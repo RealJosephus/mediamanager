@@ -1,0 +1,26 @@
+/.test-input/
+/node_modules/
+/coverage/
+/var/
+/.tools/
+/.test-output/
+/tests/**/obj/
+
+# TypeScript build output and checked-in codec modules.
+/src/**/*.js
+/src/**/*.mjs
+/src/**/*.cjs
+/packages/plugin-sdk/**/*.js
+/packages/plugin-sdk/**/*.mjs
+/packages/plugin-sdk/**/*.cjs
+/packages/plugin-sdk/**/*.d.ts
+/packages/plugin-sdk/node_modules/
+/packages/plugin-sdk/LICENSE
+/packages/plugin-sdk/build-sources.tar.gz
+/src/sdk-types/
+/plugins/**/*.js
+/plugins/**/*.mjs
+/plugins/**/*.cjs
+!/src/images/jpeg-codec/jpeg-codec.mjs
+!/src/images/system-fonts/harfbuzz/index.mjs
+!/src/storage/resources/archive-codec.mjs
