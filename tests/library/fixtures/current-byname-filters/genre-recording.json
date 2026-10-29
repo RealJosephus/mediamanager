@@ -1,0 +1,2042 @@
+{
+  "schemaVersion": 1,
+  "frozenJellyfin": true,
+  "sourceEvidenceSha256": "c8e322622ccaee0a5535d77309ab924305be27cfbdbda26cf6979d54e2b3c743",
+  "fixtureInputSha256": "51cc6013f00701de61a3e696890e9d04da2d0df3b21a17791d729c845297fea5",
+  "endpoints": [
+    "/Items",
+    "/Users/{userId}/Items"
+  ],
+  "setup": {
+    "libraryName": "Genre Filter Library",
+    "dynamicIdsExcluded": true
+  },
+  "cases": [
+    {
+      "name": "genres-pipe-or",
+      "query": "Genres=Rock%7CJazz",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 4,
+      "keys": [
+        "jazzBoth",
+        "rockBoth",
+        "rockJazzBoth",
+        "rockMapOnly"
+      ],
+      "orderedKeys": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "rockMapOnly"
+      ],
+      "items": [
+        {
+          "key": "rockBoth",
+          "name": "Rock Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "jazzBoth",
+          "name": "Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockJazzBoth",
+          "name": "Rock Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockMapOnly",
+          "name": "Rock Map Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "genres-clean-normalization",
+      "query": "Genres=Sci%20Fi",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 1,
+      "keys": [
+        "sciFiBoth"
+      ],
+      "orderedKeys": [
+        "sciFiBoth"
+      ],
+      "items": [
+        {
+          "key": "sciFiBoth",
+          "name": "Sci-Fi Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "genres-comma-is-literal",
+      "query": "Genres=Rock%2CJazz",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 1,
+      "keys": [
+        "compositeMapOnly"
+      ],
+      "orderedKeys": [
+        "compositeMapOnly"
+      ],
+      "items": [
+        {
+          "key": "compositeMapOnly",
+          "name": "Composite Map Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "genres-repeated-does-not-split",
+      "query": "Genres=Rock%7CJazz&Genres=Jazz",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 3,
+      "keys": [
+        "compositeMapOnly",
+        "jazzBoth",
+        "rockJazzBoth"
+      ],
+      "orderedKeys": [
+        "jazzBoth",
+        "rockJazzBoth",
+        "compositeMapOnly"
+      ],
+      "items": [
+        {
+          "key": "jazzBoth",
+          "name": "Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockJazzBoth",
+          "name": "Rock Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "compositeMapOnly",
+          "name": "Composite Map Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "genres-single-double-pipe-removes-empty",
+      "query": "Genres=Rock%7C%7CJazz",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 4,
+      "keys": [
+        "jazzBoth",
+        "rockBoth",
+        "rockJazzBoth",
+        "rockMapOnly"
+      ],
+      "orderedKeys": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "rockMapOnly"
+      ],
+      "items": [
+        {
+          "key": "rockBoth",
+          "name": "Rock Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "jazzBoth",
+          "name": "Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockJazzBoth",
+          "name": "Rock Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockMapOnly",
+          "name": "Rock Map Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "genres-empty-omits-filter",
+      "query": "Genres=",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 8,
+      "keys": [
+        "compositeMapOnly",
+        "jazzBoth",
+        "rockBoth",
+        "rockColumnOnly",
+        "rockColumnStoredMap",
+        "rockJazzBoth",
+        "rockMapOnly",
+        "sciFiBoth"
+      ],
+      "orderedKeys": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "items": [
+        {
+          "key": "rockBoth",
+          "name": "Rock Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "jazzBoth",
+          "name": "Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockJazzBoth",
+          "name": "Rock Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "sciFiBoth",
+          "name": "Sci-Fi Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockColumnOnly",
+          "name": "Rock Column Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockMapOnly",
+          "name": "Rock Map Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockColumnStoredMap",
+          "name": "Rock Column Stored Map",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "compositeMapOnly",
+          "name": "Composite Map Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "genres-whitespace-is-active-empty",
+      "query": "Genres=%20",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 0,
+      "keys": [],
+      "orderedKeys": [],
+      "items": [],
+      "problem": null
+    },
+    {
+      "name": "genres-repeated-empty-is-active",
+      "query": "Genres=&Genres=",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 0,
+      "keys": [],
+      "orderedKeys": [],
+      "items": [],
+      "problem": null
+    },
+    {
+      "name": "genre-ids-genre-selector",
+      "query": "GenreIds=75000000-0000-0000-0000-000000000010",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 3,
+      "keys": [
+        "rockBoth",
+        "rockJazzBoth",
+        "rockMapOnly"
+      ],
+      "orderedKeys": [
+        "rockBoth",
+        "rockJazzBoth",
+        "rockMapOnly"
+      ],
+      "items": [
+        {
+          "key": "rockBoth",
+          "name": "Rock Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockJazzBoth",
+          "name": "Rock Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockMapOnly",
+          "name": "Rock Map Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "genre-ids-musicgenre-selector-api-key-routes",
+      "query": "GenreIds=75000000-0000-0000-0000-000000000011",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "apiKey",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 3,
+      "keys": [
+        "rockBoth",
+        "rockJazzBoth",
+        "rockMapOnly"
+      ],
+      "orderedKeys": [
+        "rockBoth",
+        "rockJazzBoth",
+        "rockMapOnly"
+      ],
+      "items": [
+        {
+          "key": "rockBoth",
+          "name": "Rock Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockJazzBoth",
+          "name": "Rock Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockMapOnly",
+          "name": "Rock Map Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "genre-ids-do-not-validate-selector-type",
+      "query": "GenreIds=75000000-0000-0000-0000-000000000012",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 3,
+      "keys": [
+        "rockBoth",
+        "rockJazzBoth",
+        "rockMapOnly"
+      ],
+      "orderedKeys": [
+        "rockBoth",
+        "rockJazzBoth",
+        "rockMapOnly"
+      ],
+      "items": [
+        {
+          "key": "rockBoth",
+          "name": "Rock Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockJazzBoth",
+          "name": "Rock Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockMapOnly",
+          "name": "Rock Map Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "genre-ids-repository-uses-selector-clean-name",
+      "query": "GenreIds=75000000-0000-0000-0000-000000000013",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 1,
+      "keys": [
+        "rockColumnStoredMap"
+      ],
+      "orderedKeys": [
+        "rockColumnStoredMap"
+      ],
+      "items": [
+        {
+          "key": "rockColumnStoredMap",
+          "name": "Rock Column Stored Map",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "genre-ids-comma-or",
+      "query": "GenreIds=75000000-0000-0000-0000-000000000010,75000000-0000-0000-0000-000000000015",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 4,
+      "keys": [
+        "jazzBoth",
+        "rockBoth",
+        "rockJazzBoth",
+        "rockMapOnly"
+      ],
+      "orderedKeys": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "rockMapOnly"
+      ],
+      "items": [
+        {
+          "key": "rockBoth",
+          "name": "Rock Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "jazzBoth",
+          "name": "Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockJazzBoth",
+          "name": "Rock Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockMapOnly",
+          "name": "Rock Map Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "genre-ids-invalid-only-omits-filter",
+      "query": "GenreIds=not-a-guid",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 8,
+      "keys": [
+        "compositeMapOnly",
+        "jazzBoth",
+        "rockBoth",
+        "rockColumnOnly",
+        "rockColumnStoredMap",
+        "rockJazzBoth",
+        "rockMapOnly",
+        "sciFiBoth"
+      ],
+      "orderedKeys": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "items": [
+        {
+          "key": "rockBoth",
+          "name": "Rock Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "jazzBoth",
+          "name": "Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockJazzBoth",
+          "name": "Rock Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "sciFiBoth",
+          "name": "Sci-Fi Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockColumnOnly",
+          "name": "Rock Column Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockMapOnly",
+          "name": "Rock Map Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockColumnStoredMap",
+          "name": "Rock Column Stored Map",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "compositeMapOnly",
+          "name": "Composite Map Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "genre-ids-invalid-plus-valid-keeps-valid",
+      "query": "GenreIds=not-a-guid,75000000-0000-0000-0000-000000000010",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 3,
+      "keys": [
+        "rockBoth",
+        "rockJazzBoth",
+        "rockMapOnly"
+      ],
+      "orderedKeys": [
+        "rockBoth",
+        "rockJazzBoth",
+        "rockMapOnly"
+      ],
+      "items": [
+        {
+          "key": "rockBoth",
+          "name": "Rock Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockJazzBoth",
+          "name": "Rock Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockMapOnly",
+          "name": "Rock Map Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "genre-ids-empty-omits-filter",
+      "query": "GenreIds=",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 8,
+      "keys": [
+        "compositeMapOnly",
+        "jazzBoth",
+        "rockBoth",
+        "rockColumnOnly",
+        "rockColumnStoredMap",
+        "rockJazzBoth",
+        "rockMapOnly",
+        "sciFiBoth"
+      ],
+      "orderedKeys": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "items": [
+        {
+          "key": "rockBoth",
+          "name": "Rock Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "jazzBoth",
+          "name": "Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockJazzBoth",
+          "name": "Rock Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "sciFiBoth",
+          "name": "Sci-Fi Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockColumnOnly",
+          "name": "Rock Column Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockMapOnly",
+          "name": "Rock Map Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockColumnStoredMap",
+          "name": "Rock Column Stored Map",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "compositeMapOnly",
+          "name": "Composite Map Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "genre-ids-empty-guid-repository",
+      "query": "GenreIds=00000000-0000-0000-0000-000000000000",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 3,
+      "keys": [
+        "rockBoth",
+        "rockJazzBoth",
+        "rockMapOnly"
+      ],
+      "orderedKeys": [
+        "rockBoth",
+        "rockJazzBoth",
+        "rockMapOnly"
+      ],
+      "items": [
+        {
+          "key": "rockBoth",
+          "name": "Rock Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockJazzBoth",
+          "name": "Rock Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockMapOnly",
+          "name": "Rock Map Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "genre-ids-unknown-valid-repository",
+      "query": "GenreIds=75ffffff-ffff-ffff-ffff-ffffffffffff",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 0,
+      "keys": [],
+      "orderedKeys": [],
+      "items": [],
+      "problem": null
+    },
+    {
+      "name": "genre-ids-pipe-is-invalid",
+      "query": "GenreIds=75000000-0000-0000-0000-000000000010%7C75000000-0000-0000-0000-000000000015",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 8,
+      "keys": [
+        "compositeMapOnly",
+        "jazzBoth",
+        "rockBoth",
+        "rockColumnOnly",
+        "rockColumnStoredMap",
+        "rockJazzBoth",
+        "rockMapOnly",
+        "sciFiBoth"
+      ],
+      "orderedKeys": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "items": [
+        {
+          "key": "rockBoth",
+          "name": "Rock Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "jazzBoth",
+          "name": "Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockJazzBoth",
+          "name": "Rock Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "sciFiBoth",
+          "name": "Sci-Fi Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockColumnOnly",
+          "name": "Rock Column Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockMapOnly",
+          "name": "Rock Map Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockColumnStoredMap",
+          "name": "Rock Column Stored Map",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "compositeMapOnly",
+          "name": "Composite Map Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "genre-ids-repeated-comma-occurrence-not-split",
+      "query": "GenreIds=75000000-0000-0000-0000-000000000010,75000000-0000-0000-0000-000000000015&GenreIds=75000000-0000-0000-0000-000000000015",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 2,
+      "keys": [
+        "jazzBoth",
+        "rockJazzBoth"
+      ],
+      "orderedKeys": [
+        "jazzBoth",
+        "rockJazzBoth"
+      ],
+      "items": [
+        {
+          "key": "jazzBoth",
+          "name": "Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockJazzBoth",
+          "name": "Rock Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "genre-ids-repeated-valid-occurrences-or",
+      "query": "GenreIds=75000000-0000-0000-0000-000000000010&GenreIds=75000000-0000-0000-0000-000000000015",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 4,
+      "keys": [
+        "jazzBoth",
+        "rockBoth",
+        "rockJazzBoth",
+        "rockMapOnly"
+      ],
+      "orderedKeys": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "rockMapOnly"
+      ],
+      "items": [
+        {
+          "key": "rockBoth",
+          "name": "Rock Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "jazzBoth",
+          "name": "Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockJazzBoth",
+          "name": "Rock Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockMapOnly",
+          "name": "Rock Map Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "genres-and-genre-ids-repository",
+      "query": "Genres=Jazz&GenreIds=75000000-0000-0000-0000-000000000010",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": null,
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": false,
+      "recursive": true,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 1,
+      "keys": [
+        "rockJazzBoth"
+      ],
+      "orderedKeys": [
+        "rockJazzBoth"
+      ],
+      "items": [
+        {
+          "key": "rockJazzBoth",
+          "name": "Rock Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "memory-genres-uses-baseitems-column-api-key-routes",
+      "query": "Genres=Rock",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": "physicalRoot",
+      "auth": "apiKey",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": true,
+      "recursive": false,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 5,
+      "keys": [
+        "rockBoth",
+        "rockColumnOnly",
+        "rockColumnStoredMap",
+        "rockEmptySegmentsColumnOnly",
+        "rockJazzBoth"
+      ],
+      "orderedKeys": [
+        "rockBoth",
+        "rockColumnOnly",
+        "rockColumnStoredMap",
+        "rockEmptySegmentsColumnOnly",
+        "rockJazzBoth"
+      ],
+      "items": [
+        {
+          "key": "rockBoth",
+          "name": "Rock Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockColumnOnly",
+          "name": "Rock Column Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockColumnStoredMap",
+          "name": "Rock Column Stored Map",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockEmptySegmentsColumnOnly",
+          "name": "Rock Empty Segments Column Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockJazzBoth",
+          "name": "Rock Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "memory-genres-does-not-clean",
+      "query": "Genres=Sci%20Fi",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": "physicalRoot",
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": true,
+      "recursive": false,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 0,
+      "keys": [],
+      "orderedKeys": [],
+      "items": [],
+      "problem": null
+    },
+    {
+      "name": "memory-genres-raw-punctuation",
+      "query": "Genres=Sci-Fi",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": "physicalRoot",
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": true,
+      "recursive": false,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 1,
+      "keys": [
+        "sciFiBoth"
+      ],
+      "orderedKeys": [
+        "sciFiBoth"
+      ],
+      "items": [
+        {
+          "key": "sciFiBoth",
+          "name": "Sci-Fi Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "memory-genre-ids-uses-name-not-clean-name",
+      "query": "GenreIds=75000000-0000-0000-0000-000000000013",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": "physicalRoot",
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": true,
+      "recursive": false,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 5,
+      "keys": [
+        "rockBoth",
+        "rockColumnOnly",
+        "rockColumnStoredMap",
+        "rockEmptySegmentsColumnOnly",
+        "rockJazzBoth"
+      ],
+      "orderedKeys": [
+        "rockBoth",
+        "rockColumnOnly",
+        "rockColumnStoredMap",
+        "rockEmptySegmentsColumnOnly",
+        "rockJazzBoth"
+      ],
+      "items": [
+        {
+          "key": "rockBoth",
+          "name": "Rock Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockColumnOnly",
+          "name": "Rock Column Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockColumnStoredMap",
+          "name": "Rock Column Stored Map",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockEmptySegmentsColumnOnly",
+          "name": "Rock Empty Segments Column Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        },
+        {
+          "key": "rockJazzBoth",
+          "name": "Rock Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "memory-genre-ids-do-not-use-clean-name",
+      "query": "GenreIds=75000000-0000-0000-0000-000000000014",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": "physicalRoot",
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": true,
+      "recursive": false,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 0,
+      "keys": [],
+      "orderedKeys": [],
+      "items": [],
+      "problem": null
+    },
+    {
+      "name": "memory-genre-ids-empty-guid-is-bad-request",
+      "query": "GenreIds=00000000-0000-0000-0000-000000000000",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": "physicalRoot",
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": true,
+      "recursive": false,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 400,
+      "status": 400,
+      "contentType": "text/plain",
+      "startIndex": null,
+      "totalRecordCount": null,
+      "keys": [],
+      "orderedKeys": [],
+      "items": [],
+      "problem": {
+        "rawBody": "Error processing request."
+      }
+    },
+    {
+      "name": "memory-genres-and-genre-ids",
+      "query": "Genres=Jazz&GenreIds=75000000-0000-0000-0000-000000000010",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": "physicalRoot",
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": true,
+      "recursive": false,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 1,
+      "keys": [
+        "rockJazzBoth"
+      ],
+      "orderedKeys": [
+        "rockJazzBoth"
+      ],
+      "items": [
+        {
+          "key": "rockJazzBoth",
+          "name": "Rock Jazz Both",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "memory-genre-ids-unknown-valid",
+      "query": "GenreIds=75ffffff-ffff-ffff-ffff-ffffffffffff",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": "physicalRoot",
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": true,
+      "recursive": false,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 0,
+      "keys": [],
+      "orderedKeys": [],
+      "items": [],
+      "problem": null
+    },
+    {
+      "name": "memory-genre-ids-empty-guid-empty-folder-short-circuits",
+      "query": "GenreIds=00000000-0000-0000-0000-000000000000",
+      "scope": [],
+      "parentKey": "emptyMemoryFolder",
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": true,
+      "recursive": false,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 0,
+      "keys": [],
+      "orderedKeys": [],
+      "items": [],
+      "problem": null
+    },
+    {
+      "name": "memory-genres-precondition-short-circuits-empty-guid",
+      "query": "Genres=Missing&GenreIds=00000000-0000-0000-0000-000000000000",
+      "scope": [
+        "rockBoth",
+        "jazzBoth",
+        "rockJazzBoth",
+        "sciFiBoth",
+        "rockColumnOnly",
+        "rockMapOnly",
+        "rockColumnStoredMap",
+        "compositeMapOnly"
+      ],
+      "parentKey": "physicalRoot",
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": true,
+      "recursive": false,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 0,
+      "keys": [],
+      "orderedKeys": [],
+      "items": [],
+      "problem": null
+    },
+    {
+      "name": "memory-genres-whitespace-matches-empty-segment",
+      "query": "Genres=%20",
+      "scope": [
+        "rockEmptySegmentsColumnOnly"
+      ],
+      "parentKey": "physicalRoot",
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": true,
+      "recursive": false,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 1,
+      "keys": [
+        "rockEmptySegmentsColumnOnly"
+      ],
+      "orderedKeys": [
+        "rockEmptySegmentsColumnOnly"
+      ],
+      "items": [
+        {
+          "key": "rockEmptySegmentsColumnOnly",
+          "name": "Rock Empty Segments Column Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    },
+    {
+      "name": "memory-genres-repeated-empty-matches-empty-segment",
+      "query": "Genres=&Genres=",
+      "scope": [
+        "rockEmptySegmentsColumnOnly"
+      ],
+      "parentKey": "physicalRoot",
+      "auth": "user",
+      "endpoints": [
+        "items",
+        "legacy"
+      ],
+      "omitScope": false,
+      "omitParentId": false,
+      "omitIds": true,
+      "recursive": false,
+      "omitSortBy": false,
+      "assertOrder": false,
+      "expectedStatus": 200,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "startIndex": 0,
+      "totalRecordCount": 1,
+      "keys": [
+        "rockEmptySegmentsColumnOnly"
+      ],
+      "orderedKeys": [
+        "rockEmptySegmentsColumnOnly"
+      ],
+      "items": [
+        {
+          "key": "rockEmptySegmentsColumnOnly",
+          "name": "Rock Empty Segments Column Only",
+          "type": "Movie",
+          "parentKey": "physicalRoot"
+        }
+      ],
+      "problem": null
+    }
+  ],
+  "referenceSourceFiles": [
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/Jellyfin.Server.Implementations/Item/BaseItemRepository.cs",
+      "sha256": "05c7bab92d023931d165d462a244701980d0c2b7c1f12fb9129f2e55a5487798"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/Jellyfin.Server.Implementations/Item/BaseItemRepository.TranslateQuery.cs",
+      "sha256": "0b2d4aba6f4d73c224315c1a0abd82b3c65ba2a42683381e1e73c00b01019c06"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/Jellyfin.Server.Implementations/Item/BaseItemRepository.QueryBuilding.cs",
+      "sha256": "b4c3ddd5a657ac4d9308131bfb5bf490df11d5f56c3df50d0a1b6645d282bdb2"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/Jellyfin.Server.Implementations/Item/BaseItemRepository.Querying.cs",
+      "sha256": "c34fe8a47769180d7e0792d16fc535c83f76d66189a56af13c5071b4bfa2c013"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/src/Jellyfin.Database/Jellyfin.Database.Implementations/JellyfinQueryHelperExtensions.cs",
+      "sha256": "9d2cd70f1ecd60e9073c4d8efc01656dd0c6a8de58597e0e366608ed8539940e"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/Jellyfin.Api/Controllers/ItemsController.cs",
+      "sha256": "ea5c492f96dd9ca90e8b0723f76d188a90a26b6c645266eed284db18f8c68419"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/Jellyfin.Api/Middleware/ExceptionMiddleware.cs",
+      "sha256": "1c48cc816bf2899acbfeff9f30e9ce687c8ba689bff78e5cf1d8925d011a78b4"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/Jellyfin.Api/Controllers/LibraryStructureController.cs",
+      "sha256": "9d71cf4be8fbb7e378852977cdc01da8a8a6bf61d0a85b8823c60089ce407426"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/Jellyfin.Api/Helpers/RequestHelpers.cs",
+      "sha256": "213a922281289ea49aacd9b45a9302beeb4995160f66a8d575e7432b58d6e5e6"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/Jellyfin.Api/ModelBinders/CommaDelimitedCollectionModelBinder.cs",
+      "sha256": "64e906ad9d1c3c3f2c360ccf4bb5a28e6e1bea34578ee8429fb1959ab021c5eb"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/Jellyfin.Api/ModelBinders/PipeDelimitedCollectionModelBinder.cs",
+      "sha256": "b2ba231cf1453b15297292726082c62aa3c41b3355f2c89f75ac543c6fe6bab8"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/Jellyfin.Server.Implementations/Item/BaseItemMapper.cs",
+      "sha256": "eea80de6656ccd8f988c610b48c69a93dae9e48fffbbb7a2c568a963b3451e92"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/src/Jellyfin.Database/Jellyfin.Database.Implementations/Entities/ItemValueType.cs",
+      "sha256": "a50eadafa4ff0849395185f2a05709cbfe3de335e898855d18f3382845f49e15"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/MediaBrowser.Controller/Entities/InternalItemsQuery.cs",
+      "sha256": "d3002a8af3e88fba82a46a1541620518968677425694978c3e967e325106e964"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/MediaBrowser.Controller/Entities/BaseItem.cs",
+      "sha256": "9dc7b96a93c9fbe874cdcededdca395b5aa2df6070f5cfc9c8959539dcd76469"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/MediaBrowser.Controller/Entities/Folder.cs",
+      "sha256": "d5f227d462ce3c2df0d5a45d912778427f87321fc9d6e13d863ec28bb639e0c1"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/MediaBrowser.Controller/Entities/UserRootFolder.cs",
+      "sha256": "7c0349155c4959d5e6fb95d613739f88991cad85c7e3019104a0f76c80e48d4c"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/MediaBrowser.Controller/Entities/CollectionFolder.cs",
+      "sha256": "6250b085fafa9adbaa153063ef2abccbde20a2b04f372dbbc8fa80ee73151487"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/MediaBrowser.Controller/Entities/UserViewBuilder.cs",
+      "sha256": "006c551a073cff64101f181a1d34c2c2840ac8e8bc412ce126f6a3c36f069794"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/MediaBrowser.Controller/Entities/Genre.cs",
+      "sha256": "254d23ea47309a638a92f5be367860c5e1a5cc5db395b7017d2cfb82d290c99f"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/MediaBrowser.Controller/Entities/Audio/MusicGenre.cs",
+      "sha256": "8901cc5615e772e8accbd9f5a2c22009faa144cecc9a38b0e68d51d7ef9e7b83"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/Emby.Server.Implementations/Library/LibraryManager.cs",
+      "sha256": "4729de97560262702a44c5829bf93bbc5deec379e9b3018b231aaa6d65643c44"
+    },
+    {
+      "path": "../mediamanager-validation/20261010/results/jellyfin-designated-workspace-capture-v2/source/src/Jellyfin.Extensions/StringExtensions.cs",
+      "sha256": "d7bb65df4a0f7be86d2862a139e8f9264722e100e35973eab8df1a0347dd27e3"
+    }
+  ]
+}

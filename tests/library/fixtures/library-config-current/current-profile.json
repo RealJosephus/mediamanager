@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "kind": "same-workflow-current-native-library-mutations",
+  "scope": "Complete virtual-library path and removal mutation matrix; real file admission, failure prefixes, cache invalidation, cold reads and bidirectional file consumption.",
+  "historicalRecordingReused": false,
+  "nativeRepetitions": 2,
+  "originalCases": 59,
+  "accessibleControls": 2,
+  "sourcePaths": [
+    "Emby.Server.Implementations/Library/LibraryManager.cs",
+    "Emby.Server.Implementations/IO/ManagedFileSystem.cs",
+    "Emby.Server.Implementations/IO/MbLinkShortcutHandler.cs",
+    "MediaBrowser.Controller/IO/FileSystemHelper.cs",
+    "src/Jellyfin.Extensions/FileHelper.cs",
+    "MediaBrowser.Controller/Entities/CollectionFolder.cs",
+    "MediaBrowser.Model/Configuration/LibraryOptions.cs",
+    "Jellyfin.Api/Controllers/LibraryStructureController.cs",
+    "Emby.Server.Implementations/Serialization/MyXmlSerializer.cs",
+    "MediaBrowser.Controller/Entities/UserRootFolder.cs",
+    "MediaBrowser.Controller/Entities/AggregateFolder.cs",
+    "MediaBrowser.Model/Configuration/MediaPathInfo.cs"
+  ],
+  "inputs": [
+    {
+      "filename": "Oracle.csproj",
+      "bytes": 410,
+      "sha256": "8b40b0302a14f2ed73eabfb41e34acaa83807ab772da63ff8d0645880b688cca",
+      "role": "oracleProject"
+    },
+    {
+      "filename": "Program.cs",
+      "bytes": 18949,
+      "sha256": "cc823d810dcee903aac470b9f1deb7fe0b59289dcbc81cf5128b94a9fb35ce46",
+      "role": "nativeMutationConsumer"
+    },
+    {
+      "filename": "FileSharingProbe.cs",
+      "bytes": 3553,
+      "sha256": "4bb64b5d2ab6ad2a77063cc0357fe97feed771334042d62ac167d61f5a87c7e0",
+      "role": "nativeFileAdmission"
+    },
+    {
+      "filename": "capture.mts",
+      "bytes": 12160,
+      "sha256": "eb2f5115fbe4510b67d6a0b7dacbb226923bf5ba795a09382b7b104e08d9160c",
+      "role": "currentCaptureConsumer"
+    },
+    {
+      "filename": "held-file.mts",
+      "bytes": 7626,
+      "sha256": "38be6292bbfa4b19510dc04fa314ca6b310dc7f7f1daf38851d4f72927d4a31e",
+      "role": "realNodeAdmissionAndHolder"
+    },
+    {
+      "filename": "observations.mts",
+      "bytes": 5154,
+      "sha256": "a4aa736a3b1bb41362c0af39c7ad536ad87fd95431ae0ff16447e16e6a7862bb",
+      "role": "functionalObservationContract"
+    },
+    {
+      "filename": "../library-configuration-mutations/input.json",
+      "bytes": 29523,
+      "sha256": "3d6b0d249c82992a1a45f4f023f1a46b88a82f1bacfed1df39ced9a036724d7c",
+      "role": "unchangedOriginalNeutralInput"
+    },
+    {
+      "filename": "../../../Directory.Build.props",
+      "bytes": 780,
+      "sha256": "d13564ee3d33568e7f897c6fe74ea5e71cc5ef9539e16854e628c5295c2319bd",
+      "role": "oracleBuildConfiguration"
+    }
+  ],
+  "phaseAcceptance": false,
+  "releaseAcceptance": false,
+  "fileEnumerationInput": "Original neutral files declaration order; real raw and ordered entries retained, no fabricated entries."
+}

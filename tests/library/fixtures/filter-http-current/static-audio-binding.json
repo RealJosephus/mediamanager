@@ -1,0 +1,185 @@
+{
+  "schemaVersion": 1,
+  "kind": "same-workflow-current-native-static-audio",
+  "historicalRecordingReused": false,
+  "originalNeutralFixture": {
+    "filename": "../rating-permissions/input.json",
+    "bytes": 1783,
+    "sha256": "f2317118cd990e48bb9337dbc32a6791571fc9d5f4fa5b9363d5bd3b797cd499",
+    "role": "originalNeutralFixture"
+  },
+  "neutralFixture": {
+    "filename": "audio-input.json",
+    "bytes": 1955,
+    "sha256": "ce88db7c19e262d371e36e63f8f7fb3541242151d481458999d4720cab9257db",
+    "role": "recoveredExactNeutralFixture"
+  },
+  "nativeRecorder": {
+    "filename": "record-native.mts",
+    "bytes": 58163,
+    "sha256": "11704a6570a26c1b1b6df2b38483e0205b9b9fa82e6e5c9919215b4a50cb8a3f",
+    "role": "currentNativeRecorder"
+  },
+  "requestMatrix": {
+    "filename": "scenario.mts",
+    "bytes": 9604,
+    "sha256": "791794ac2601f408413db94d1ffe31f92a70dae91fe8ebeec858d7a4dc9d191b",
+    "role": "currentRequestMatrix"
+  },
+  "cases": [
+    {
+      "name": "static-audio-source-permissions-0",
+      "query": "IncludeItemTypes=Audio",
+      "scope": [
+        "alpha"
+      ],
+      "detailKey": "alpha",
+      "maxRating": null,
+      "blockUnrated": [],
+      "detailExpectedStatus": 200,
+      "endpoints": [
+        "detail"
+      ],
+      "transcodingPolicy": {
+        "EnableVideoPlaybackTranscoding": false,
+        "EnableAudioPlaybackTranscoding": false,
+        "EnablePlaybackRemuxing": false
+      }
+    },
+    {
+      "name": "static-audio-source-permissions-1",
+      "query": "IncludeItemTypes=Audio",
+      "scope": [
+        "alpha"
+      ],
+      "detailKey": "alpha",
+      "maxRating": null,
+      "blockUnrated": [],
+      "detailExpectedStatus": 200,
+      "endpoints": [
+        "detail"
+      ],
+      "transcodingPolicy": {
+        "EnableVideoPlaybackTranscoding": true,
+        "EnableAudioPlaybackTranscoding": false,
+        "EnablePlaybackRemuxing": false
+      }
+    },
+    {
+      "name": "static-audio-source-permissions-2",
+      "query": "IncludeItemTypes=Audio",
+      "scope": [
+        "alpha"
+      ],
+      "detailKey": "alpha",
+      "maxRating": null,
+      "blockUnrated": [],
+      "detailExpectedStatus": 200,
+      "endpoints": [
+        "detail"
+      ],
+      "transcodingPolicy": {
+        "EnableVideoPlaybackTranscoding": false,
+        "EnableAudioPlaybackTranscoding": true,
+        "EnablePlaybackRemuxing": false
+      }
+    },
+    {
+      "name": "static-audio-source-permissions-3",
+      "query": "IncludeItemTypes=Audio",
+      "scope": [
+        "alpha"
+      ],
+      "detailKey": "alpha",
+      "maxRating": null,
+      "blockUnrated": [],
+      "detailExpectedStatus": 200,
+      "endpoints": [
+        "detail"
+      ],
+      "transcodingPolicy": {
+        "EnableVideoPlaybackTranscoding": true,
+        "EnableAudioPlaybackTranscoding": true,
+        "EnablePlaybackRemuxing": false
+      }
+    },
+    {
+      "name": "static-audio-source-permissions-4",
+      "query": "IncludeItemTypes=Audio",
+      "scope": [
+        "alpha"
+      ],
+      "detailKey": "alpha",
+      "maxRating": null,
+      "blockUnrated": [],
+      "detailExpectedStatus": 200,
+      "endpoints": [
+        "detail"
+      ],
+      "transcodingPolicy": {
+        "EnableVideoPlaybackTranscoding": false,
+        "EnableAudioPlaybackTranscoding": false,
+        "EnablePlaybackRemuxing": true
+      }
+    },
+    {
+      "name": "static-audio-source-permissions-5",
+      "query": "IncludeItemTypes=Audio",
+      "scope": [
+        "alpha"
+      ],
+      "detailKey": "alpha",
+      "maxRating": null,
+      "blockUnrated": [],
+      "detailExpectedStatus": 200,
+      "endpoints": [
+        "detail"
+      ],
+      "transcodingPolicy": {
+        "EnableVideoPlaybackTranscoding": true,
+        "EnableAudioPlaybackTranscoding": false,
+        "EnablePlaybackRemuxing": true
+      }
+    },
+    {
+      "name": "static-audio-source-permissions-6",
+      "query": "IncludeItemTypes=Audio",
+      "scope": [
+        "alpha"
+      ],
+      "detailKey": "alpha",
+      "maxRating": null,
+      "blockUnrated": [],
+      "detailExpectedStatus": 200,
+      "endpoints": [
+        "detail"
+      ],
+      "transcodingPolicy": {
+        "EnableVideoPlaybackTranscoding": false,
+        "EnableAudioPlaybackTranscoding": true,
+        "EnablePlaybackRemuxing": true
+      }
+    },
+    {
+      "name": "static-audio-source-permissions-7",
+      "query": "IncludeItemTypes=Audio",
+      "scope": [
+        "alpha"
+      ],
+      "detailKey": "alpha",
+      "maxRating": null,
+      "blockUnrated": [],
+      "detailExpectedStatus": 200,
+      "endpoints": [
+        "detail"
+      ],
+      "transcodingPolicy": {
+        "EnableVideoPlaybackTranscoding": true,
+        "EnableAudioPlaybackTranscoding": true,
+        "EnablePlaybackRemuxing": true
+      }
+    }
+  ],
+  "recoveredNeutralInputSha256": "ce88db7c19e262d371e36e63f8f7fb3541242151d481458999d4720cab9257db",
+  "boundary": "Current Native static permission declarations. Actual encoder capability and playback negotiation are separate consumers."
+}
