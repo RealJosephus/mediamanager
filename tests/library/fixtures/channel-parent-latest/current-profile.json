@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "scope": "Current Channel parent Latest provider inputs and actual UserLibraryController, UserViewManager and ChannelManager oracle. No historical recording is an execution dependency.",
+  "inputs": [
+    {
+      "role": "scenarioProducer",
+      "filename": "input.mts",
+      "bytes": 9561,
+      "sha256": "19acefacb4efbeca55310e1baf674ea34a52f01c7badf207f06415ae15b67c48"
+    },
+    {
+      "role": "oracleSource",
+      "filename": "current/Program.cs",
+      "bytes": 26139,
+      "sha256": "96c78329b43e33abe6758e3ecf191bf4b6161f00b278422a016e3ec744d3c49c"
+    },
+    {
+      "role": "oracleProject",
+      "filename": "current/Oracle.csproj",
+      "bytes": 1345,
+      "sha256": "85517f503080a223ad02b544898de3832560c3e57bd871a120cb9117687bc3f6"
+    },
+    {
+      "role": "buildProperties",
+      "filename": "../../../Directory.Build.props",
+      "bytes": 780,
+      "sha256": "d13564ee3d33568e7f897c6fe74ea5e71cc5ef9539e16854e628c5295c2319bd"
+    }
+  ]
+}

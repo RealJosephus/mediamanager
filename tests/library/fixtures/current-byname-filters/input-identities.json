@@ -1,0 +1,9 @@
+{
+  "artist-input.json": "7f8c4d7ba93f213c03953460cd9cd96e0e24d8dba2ad992eb83e7e6060b960ca",
+  "studio-input.json": "5707c13b653736bf3127087c293fb63cf053f31eb4f822e70f6c37ebc557693c",
+  "genre-input.json": "51cc6013f00701de61a3e696890e9d04da2d0df3b21a17791d729c845297fea5",
+  "album-input.json": "733904cf5746e11aab5db806dd41c0d8d21636e95f519bd5465327d333ef811d",
+  "studio-expected.json": "ad999f2bbaf8114ae7bed46ec23a3eed7396e21317acbac0b26be960397d9bf5",
+  "genre-recording.json": "c4532d58c29fd66cac1efd50696f24cb9d0fcbc308724f8d7eac3bfa7aef867f",
+  "studio-recording.json": "4bbd08e4eb52656338c98ccf7e198a1af9d1aa9f00647e03b85cd1d285432506"
+}
