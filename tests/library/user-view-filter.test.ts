@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { EMPTY_ID } from '../../src/library/records.js';
+import { parseQuery } from '../../src/library/query.js';
+import { userViewQueryPlan } from '../../src/library/user-view-query.js';
+import { buildPostgresItemPageQuery } from '../../src/database/postgres-item-query.js';
+
+const mockDb = { dialect: 'postgres' as const, schemaName: 'public' };
+const id = (number: number) => `97000000-0000-0000-0000-${String(number).padStart(12, '0')}`;
+
+test('UserView query parsing ignores unbound IsFolder, keeps Filters=IsFolder, and validates image types', () => {
+  for (const IsFolder of ['true', 'false', 'invalid']) assert.deepEqual(parseQuery({ IsFolder }), {});
+  assert.deepEqual(parseQuery({ Filters: 'IsFolder' }), { filters: ['IsFolder'], isfolder: true });
+  assert.deepEqual(parseQuery({ ImageTypes: 'primary' }), { imagetypes: ['Primary'] });
+  assert.deepEqual(parseQuery({ ImageTypes: '0,Backdrop' }), { imagetypes: ['Primary', 'Backdrop'] });
+  assert.deepEqual(parseQuery({ ImageTypes: '99' }), { imagetypes: ['99'] });
+});
+
+test('PostgreSQL UserView memory-filter SQL enforces direct image rows, favorite/resume predicates, and lazy selector checks', () => {
+  const imagePlan = buildPostgresItemPageQuery(mockDb, parseQuery({ ImageTypes: '0,Backdrop' }), {
+    memoryUserViewFilter: true,
+    userId: id(999),
+  });
+  assert.match(imagePlan.text, /"BaseItemImageInfos"/u);
+  assert.doesNotMatch(imagePlan.text, /"AncestorIds".*"BaseItemImageInfos"/su);
+
+  const favPlan = buildPostgresItemPageQuery(mockDb, parseQuery({ Filters: 'IsFavoriteOrLikes' }), {
+    memoryUserViewFilter: true,
+    userId: id(999),
+  });
+  assert.match(favPlan.text, /"IsFavorite"/u);
+
+  const resumePlan = buildPostgresItemPageQuery(mockDb, parseQuery({ Filters: 'IsResumable' }), {
+    memoryUserViewFilter: true,
+    userId: id(999),
+  });
+  assert.match(resumePlan.text, /"PlaybackPositionTicks"/u);
+
+  const emptyGenrePlan = buildPostgresItemPageQuery(mockDb, parseQuery({ GenreIds: EMPTY_ID }), {
+    memoryUserViewFilter: true,
+    userId: id(999),
+  });
+  assert.ok(emptyGenrePlan.text.length > 0);
+});
+
+test('userViewQueryPlan rejects prototype-chain ViewType names safely (D07B-04)', () => {
+  const user = { Id: id(999), Policy: {} };
+  const state = { items: [], byId: new Map() };
+  for (const dangerousType of ['constructor', '__proto__', 'toString', 'valueOf']) {
+    const view = { Id: id(1), Type: 'UserView', ViewType: dangerousType, IsFolder: true };
+    const query: ReturnType<typeof parseQuery> = {};
+    const plan = userViewQueryPlan(query, view, state, user);
+    assert.equal(plan.memoryView, true);
+    assert.equal(query.includeitemtypes, undefined);
+  }
+});
