@@ -33,6 +33,8 @@ export class VirtualFileSystem {
 
   constructor(registry) { this.#registry = registry; }
 
+  mountDefinitions() { return [...this.#mounts.values()]; }
+
   mount(definition, { deferred = false } = {}) {
     if (!definition || typeof definition !== 'object' || Array.isArray(definition)
       || Object.keys(definition).some(name => !['path', 'instanceId', 'root', 'capabilities'].includes(name))) {
@@ -76,6 +78,12 @@ export class VirtualFileSystem {
     if (this.#overlays(path).size && !this.#mounts.has(path)) return syntheticEntry(path);
     const resolved = this.resolve(path);
     return { ...await resolved.adapter.stat(resolved.path, options), name: baseName(path) };
+  }
+
+  async getSpace(path, options = {}) {
+    checkAbort(options.signal);
+    const resolved = this.resolve(path);
+    return await resolved.adapter.getSpace?.(resolved.path, options) ?? null;
   }
 
   // No partial result escapes this method. Consumers must finish enumeration before deleting old records.

@@ -593,7 +593,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
   if (collectionPostScanTask) libraryScanLifecycle.postScanTasks.splice(
     libraryScanLifecycle.postScanTasks.indexOf(collectionPosterVerifyPostScanTask) + 1, 0, collectionPostScanTask);
   if (collections) rollback.push(() => collections.close());
-  const images = new ImageService({ fileSystem, store, library, vfs, identityMap:metadataIdentityMap, mediaIdentityMap:identityMap, processor: imageProcessor, metadataImages, metadataUpdates, loadContext,
+  const images = new ImageService({ fileSystem, store, library, users, vfs, identityMap:metadataIdentityMap, mediaIdentityMap:identityMap, processor: imageProcessor, metadataImages, metadataUpdates, loadContext,
     get metadataPath() { return applicationPaths.metadataPath; }, logger,
     userImagePath: imageOptions.userImagePath ?? (configurationDirectoryPath && path.join(configurationDirectoryPath, 'users')) });
   library.options.getImageDimensions = (item, image) => images.getImageDimensions(item, image);
@@ -646,10 +646,12 @@ export async function createRuntime({ database, configuration, serverId, serverN
   services.branding = branding;
   services.libraryOptionsStore = libraryOptionsStore;
   services.libraryConfiguration = libraryConfiguration;
+  services.mediaStorage = { vfs, identityMap };
   services.collections = collections;
   services.collectionPostScanTask = collectionPostScanTask;
   services.linkedChildren = linkedChildren;
   services.runWithContext = loadContext && (operation => loadContext.withScope(operation));
+  services.loadContext = loadContext;
   // Event delivery outlives its producer. Give notifier SQL and metadata work
   // their own scopes before timers or immediate batch sends can inherit a
   // request's read-only transaction, writer connection or release boundary.

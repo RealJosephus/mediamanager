@@ -4,18 +4,19 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { availableParallelism } from 'node:os';
 import { EventEmitter } from 'node:events';
-import { getNewItemId } from '../core/identity.js';
+import { getNewItemId, md5Guid } from '../core/identity.js';
+import { withCleanup } from '../core/operation-failure.js';
 import { loadLibrary, mapRecord, dtoId, idKey, sameId, nonemptyId, guid, cleanValue, dateText, dateTicks, libraryError, unsupported, repositoryCleanName, repositoryTopParentId, repositoryValue, repositoryIdPresent, NAME_TYPES, VIDEO_TYPES, MIN_DATE, EMPTY_ID } from './records.js';
 import { visibleItem, visibleLibrary } from './permissions.js';
 import { parentChainForItem, userRootItem } from './collection-membership.js';
 import { canDeleteItem, hasFileProtocol } from './delete-permission.js';
 import { requireNativeList } from './item-relations.js';
 import { parseQuery, resolveOfficialRatingRanges, binaryCompare } from './query.js';
-import { dtoOptions, prefetchPostgresDtoRelations, projectItem, projectUserData, mediaSources } from './dto.js';
+import { dtoOptions, prefetchPostgresDtoRelations, projectItem, projectUserData, projectSearchHints, mediaSources } from './dto.js';
 import { sortMediaSources } from './media-versions.js';
 import { selectDefaultTracks } from './media-streams.js';
 import { nativeContainsSubPath, nativePathWithin, sameNativePath } from './native-path.js';
-import { nativeArtistIdentity, nativeGenreIdentity, nativeMusicGenreIdentity, nativeStudioIdentity, nativeUserSubviewIdentity } from './identity.js';
+import { nativeArtistIdentity, nativeGenreIdentity, nativeMusicGenreIdentity, nativePersonIdentity, nativeStudioIdentity, nativeUserSubviewIdentity } from './identity.js';
 import { nativeYearIdentity } from './year-identity.js';
 import { nativeDateFromUnixNanoseconds, nativeGuid } from '../users/native.js';
 import { newNativeItemEntity, nativeItemDescriptor, nativeItemTypes, isNativeItemEntity, acquireNativeItemLinkOwner, bindNativeItemChannelAccess, bindNativeItemRecordingAccess } from './native-item-entity.js';
@@ -23,7 +24,7 @@ import { BoundedItemCache } from './bounded-item-cache.js';
 import { createNativeItemCohort } from './native-item-cohort.js';
 import { prepareUserRootNavigation } from './user-root-navigation.js';
 import { withPostgresCachedFolderChildren } from './postgres-cached-folder-children.js';
-import { nativeTextBytes } from '../database/native-text.js';
+import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { createPostgresFolderLinksQuery } from './postgres-folder-links-query.js';
 import { createPostgresFolderCollectionCollapse } from './postgres-folder-collection-collapse.js';
@@ -35,7 +36,7 @@ import { prepareItemsController, itemsDispatch } from './items-dispatch.js';
 import { boxSetDisplayOrder, isLegacyBoxSet } from './boxset-state.js';
 import { collectionType, groupedMediaFolders, eligibleForGrouping } from './user-view-query.js';
 import { UserViewService } from './user-view-service.js';
-import { createVirtualPathExpander, createVirtualPathReverser } from './options.js';
+import { createVirtualPathExpander, createVirtualPathReverser, defaultLibraryOptions } from './options.js';
 import { nextUpTopParentIds } from './next-up.js';
 import { childCountSourceIds } from './child-counts.js';
 import { postgresParentalRatingContext, comparisonItemRating, preferredMetadataCountryBeforeFolders } from './parental-rating.js';
@@ -46,7 +47,9 @@ import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { createPresentationUniqueKey } from './presentation-key.js';
 import { SimilarItemsManager } from './similar-items.js';
 import { readNativeImageRows } from '../database/native-relation-order.js';
-import { buildPostgresItemPageQuery, queryPostgresDtoChildCounts, queryPostgresItemPage } from '../database/postgres-item-query.js';
+import { buildPostgresItemPageQuery, queryPostgresDtoChildCounts, queryPostgresItemPage, visitPostgresItemPages,
+  visitPostgresItemPlanPages } from '../database/postgres-item-query.js';
+import { queryPostgresLibraryStatement } from '../database/postgres.js';
 import { loadPostgresItemGraph, loadPostgresNavigationRows, loadPostgresPageGraph, loadPostgresRowsByIds, queryPostgresFolderStats,
   countPostgresNullVideoTypeRows, queryPostgresAlbumSelectorIds, queryPostgresArtistSelectorId,
   queryPostgresArtistSelectorIds, queryPostgresDtoArtistIds,
@@ -56,24 +59,27 @@ import { NativeItemJsonError } from './native-item-data.js';
 import { postgresUpcomingScope, queryPostgresSeriesSeasonPage, queryPostgresUpcomingEpisodePage } from './postgres-shows-query.js';
 import { queryPostgresNextUpPage } from './postgres-next-up-query.js';
 import { queryPostgresLatestItems } from './postgres-latest-items-query.js';
-import { queryPostgresRecommendedPrograms, queryPostgresPrograms, queryPostgresChannels, queryPostgresCurrentPrograms } from './postgres-live-tv-query.js';
+import { visitPostgresRecommendedPrograms, visitPostgresPrograms, queryPostgresChannels, queryPostgresCurrentPrograms } from './postgres-live-tv-query.js';
 import { queryPostgresProgramRecordingInfo, queryPostgresSeriesTimerProgramFilter } from './postgres-live-tv-state-query.js';
 import { queryPostgresRecordingFolderSources, orderPostgresRecordingFolders, createPostgresRecordingQuery } from './postgres-live-tv-recordings-query.js';
 import { recordingSourceVisibleWithoutUser, recordingFoldersMissingUser } from './live-tv-recording-folders-access.js';
 import { queryPostgresNamedItemPage, queryPostgresNamedItemCounts, queryPostgresNamedSlug } from './postgres-named-items-query.js';
-import { dtoItemCountKinds, queryPostgresDtoItemCounts } from './postgres-dto-item-counts-query.js';
+import { visitPostgresPeople } from './postgres-people-query.js';
+import { visitPostgresMovieRecommendations } from './postgres-movie-recommendations.js';
+import { dtoItemCountKinds, queryPostgresDtoItemCounts, queryPostgresLibraryCounts } from './postgres-dto-item-counts-query.js';
 import { queryPostgresItemFilters } from './postgres-item-filters-query.js';
 import { querySuggestions } from './suggestions.js';
 import { queryYears } from './years.js';
 import { createYearSpecialChildren } from './year-user-view-source.js';
 import { queryPostgresThemeItems } from './postgres-theme-items-query.js';
-import { orderPostgresVideoPartOccurrences, queryPostgresLocalTrailers, queryPostgresVideoParts } from './postgres-owned-media-query.js';
+import { orderPostgresVideoPartOccurrences, visitPostgresOwnedExtras, queryPostgresVideoParts } from './postgres-owned-media-query.js';
 import { createPostgresItemCollectionsQuery } from './postgres-item-collections-query.js';
 import { loadLocalizationData } from '../core/localization-data.js';
 import { queryPostgresUserViewChildPresence } from './postgres-user-views-query.js';
 import { channelCatalogRange, createPostgresChannelFeatureQuery, createPostgresChannelCatalog, orderPostgresChannelProviders } from './postgres-channel-query.js';
 import { createPostgresChannelItemsQuery, createPostgresStaleChannelItemQuery } from './postgres-channel-items-query.js';
 import { queryPostgresBuiltInSearch, resolvePostgresSearchCollation } from './postgres-search-provider.js';
+import { buildSearchHintsPlan } from './search-hints.js';
 import { matchesPostgresUserViewGenre, queryPostgresUserViewGenrePage } from './postgres-user-view-genre-query.js';
 import { queryPostgresSeriesEpisodePage } from './postgres-series-episodes-query.js';
 import { filterPostgresSimilarAccessRows, hasPostgresVisibleArtistRelation, localGenreTagSimilarQuery, queryPostgresLocalSimilarRows,
@@ -247,6 +253,7 @@ export class LibraryService extends EventEmitter {
     if (!store || !serverId) throw new TypeError('LibraryService requires store and serverId.');
     expandPath ??= programDataPath ? createVirtualPathExpander(options) : undefined;
     Object.assign(this, { store, options: { fileSystem, linkedChildren, serverId, libraryOptions, programDataPath, dataPath, get metadataPath() { return options.metadataPath; }, get configuration() { const { configuration = {} } = options; return configuration; }, expandPath, userRoot, userRootPath, localization, liveTv, externalUrlRegistry, musicBrainzServer, logger }, clock, onError });
+    this.options.reversePath = identity => this.options.programDataPath ? createVirtualPathReverser(this.options)(identity) : identity;
     this.options.filterSourceIds = (db, user, ids) => this.#filterMediaSourceIds(db, user, ids);
     this.#records = new BoundedItemCache(configuration.CacheSize ?? availableParallelism() * 100,
       { onRemove: item => { this.#recordOwners.get(item)?.release(); this.#recordOwners.delete(item); } });
@@ -453,7 +460,7 @@ export class LibraryService extends EventEmitter {
     state.newUserView = item => this.#userViews?.createdInThisInstance(item.Id) === true;
     const scopedIds = state.items
       .filter(item => item !== state.transientUserRoot).map(item => item.Id);
-    const valueLinks = scopedIds.length ? await db.rows('ItemValuesMap', { whereIn: { ItemId: scopedIds } }) : [];
+    const valueLinks = state.relationPresence.ItemValuesMap ? await db.rows('ItemValuesMap', { whereIn: { ItemId: scopedIds } }) : [];
     const valueIds = [...new Set(valueLinks.map(link => link.ItemValueId))];
     const values = valueIds.length ? await db.rows('ItemValues', { whereIn: { ItemValueId: valueIds } }) : [];
     state.itemValues = values;
@@ -471,7 +478,7 @@ export class LibraryService extends EventEmitter {
         itemValues.set(value.Type, value.CleanValue);
       }
     }
-    const peopleLinks = scopedIds.length ? await db.rows('PeopleBaseItemMap', { whereIn: { ItemId: scopedIds } }) : [];
+    const peopleLinks = state.relationPresence.PeopleBaseItemMap ? await db.rows('PeopleBaseItemMap', { whereIn: { ItemId: scopedIds } }) : [];
     const peopleIds = [...new Set(peopleLinks.map(link => link.PeopleId))];
     const people = peopleIds.length ? await db.rows('Peoples', { whereIn: { Id: peopleIds } }) : [];
     state.people = people;
@@ -1390,28 +1397,32 @@ export class LibraryService extends EventEmitter {
           query.externalseriesid = external;
         }
       }
-      const page = await (recommended ? queryPostgresRecommendedPrograms : queryPostgresPrograms)(db, query, {
-        rootId: root.Id, userId: user?.Id, visibility, configuration: this.options.configuration,
-      });
-      const rows = page.rows ?? await loadPostgresRowsByIds(db, page.ids);
-      const byId = new Map(rows.map(row => [idKey(row.Id), row]));
-      const orderedRows = page.ids ? page.ids.map(id => byId.get(idKey(id))).filter(Boolean) : rows;
-      const channels = await loadPostgresRowsByIds(db, [...new Set(orderedRows.map(row => row.ChannelId).filter(nonemptyId))]);
-      const state = await this.load(db, user, {
-        baseRows: await loadPostgresPageGraph(db, orderedRows, [...navigationRows, ...channels]),
-      });
       const options = dtoOptions(input);
       for (const field of ['candelete', 'candownload', 'displaypreferencesid', 'etag']) options.fields.delete(field);
       if (user?.Policy.AllowedTags?.length) options.fields.add('tags');
-      const selected = orderedRows.map(row => state.byId.get(idKey(row.Id))).filter(Boolean);
-      // Native DTO visibility follows the manager's recommendation Take. Its
-      // result can be smaller than the repository window without changing count.
-      const visible = await this.#filterPostgresStandalonePage(db, selected, user, state);
-      await this.#prefetchPostgresDtos(visible, state, user, options);
+      const visitPrograms = recommended ? visitPostgresRecommendedPrograms : visitPostgresPrograms;
       const items = [];
-      for (const item of visible) items.push(await projectItem(item, state, user, options, this.options));
+      let selectedCount = 0;
+      const { total } = await visitPrograms(db, query, {
+        rootId: root.Id, userId: user?.Id, visibility, configuration: this.options.configuration,
+      }, async ({ rows }) => {
+        if (!rows.length) return;
+        selectedCount += rows.length;
+        const channels = await loadPostgresRowsByIds(db, [...new Set(rows.map(row => row.ChannelId).filter(nonemptyId))]);
+        const state = await this.load(db, user, {
+          baseRows: await loadPostgresPageGraph(db, rows, [...navigationRows, ...channels]),
+        });
+        await withCleanup(async () => {
+          const selected = rows.map(row => state.byId.get(idKey(row.Id))).filter(Boolean);
+          // DTO visibility follows the manager's Take. Filtering can shorten
+          // the response without changing the repository count.
+          const visible = await this.#filterPostgresStandalonePage(db, selected, user, state);
+          await this.#prefetchPostgresDtos(visible, state, user, options);
+          for (const item of visible) items.push(await projectItem(item, state, user, options, this.options));
+        }, [() => state.dispose({ session: db })], 'Live TV program page cleanup failed.');
+      });
       return { Items: items, TotalRecordCount: (!recommended || input.isairing !== true) && input.enabletotalrecordcount === false
-        ? orderedRows.length : page.total, StartIndex: input.startindex ?? 0 };
+        ? selectedCount : total, StartIndex: input.startindex ?? 0 };
     });
   }
 
@@ -1667,6 +1678,46 @@ export class LibraryService extends EventEmitter {
     return { scope, topParentIds, visibility: user ? visibility : undefined };
   }
 
+  queryItemCounts({ isFavorite } = {}, { user = null } = {}) {
+    if (!user && isFavorite !== undefined) throw libraryError(500, 'A favorite item count requires a user.');
+    return this.#runWithStates(async db => {
+      let visibility;
+      if (user) {
+        const state = await this.load(db, user, { includeUserData: false, baseRows: await loadPostgresNavigationRows(db) });
+        visibility = await this.#postgresUserViewVisibility(state, user);
+      }
+      return queryPostgresLibraryCounts(db, { userId: user?.Id, isFavorite, visibility });
+    }, { channelViews: Boolean(user) });
+  }
+
+  async #postgresUserViewVisibility(state, user) {
+    const views = await this.userViews.views(state, user, { includeHidden: true });
+    const roots = await this.navigationChildren(state, user);
+    const topParentIds = views.flatMap(item => queryTopParentIds(item, state, user, roots));
+    return { ...await this.#postgresVisibility(state, user), topParentIds };
+  }
+
+  querySearchHints(input, { user = null, signal } = {}) {
+    return this.#runWithStates(async db => {
+      const navigationRows = await loadPostgresNavigationRows(db, input.parentId);
+      const navigation = user ? await this.load(db, user, { includeUserData: false, baseRows: navigationRows }) : null;
+      const visibility = user ? await this.#postgresUserViewVisibility(navigation, user) : undefined;
+      const plan = buildSearchHintsPlan(db, input, { userId: user?.Id, visibility });
+      const SearchHints = [];
+      if (!plan) return { SearchHints, TotalRecordCount: 0 };
+      const { total } = await visitPostgresItemPlanPages(db, plan, { signal }, async page => {
+        if (!page.rows.length) return;
+        const baseRows = await loadPostgresPageGraph(db, page.rows, navigationRows);
+        const state = await this.load(db, user, { baseRows, includeUserData: false });
+        await withCleanup(async () => {
+          const items = page.rows.map(row => state.byId.get(idKey(row.Id))).filter(Boolean);
+          SearchHints.push(...await projectSearchHints(items, state, this.options));
+        }, [() => state.dispose({ session: db })], 'Search hint page cleanup failed.');
+      });
+      return { SearchHints, TotalRecordCount: total };
+    }, { channelViews: Boolean(user), signal });
+  }
+
   querySuggestions(input = {}, { user = null, signal } = {}) {
     return this.#runWithStates(db => querySuggestions(this, db, input, {
       user, signal,
@@ -1678,6 +1729,60 @@ export class LibraryService extends EventEmitter {
       filterItems: (items, state) => this.#filterPostgresStandalonePage(db, items, user, state),
       prefetchDtos: (items, state, options) => this.#prefetchPostgresDtos(items, state, user, options),
     }), { channelViews: Boolean(user), channelItems: true });
+  }
+
+  queryMovieRecommendations(input, { user, signal } = {}) {
+    if (!user) throw libraryError(400, 'Error processing request.');
+    return this.#runWithStates(async db => {
+      const parentId = nonemptyId(input.parentId) ? input.parentId : undefined;
+      const navigationRows = await loadPostgresNavigationRows(db, parentId);
+      const state = await this.load(db, user, { baseRows: navigationRows, includeUserData: false });
+      const visibility = await this.#postgresUserViewVisibility(state, user);
+      const { topParentIds, libraryTopParentIds: _libraryTopParentIds, ...baselineVisibility } = visibility;
+      let baselineScope = { topParentIds };
+      if (parentId !== undefined) {
+        const parent = state.byId.get(idKey(parentId));
+        if (!parent) baselineScope = { parentId };
+        else if (['CollectionFolder', 'UserView'].includes(parent.Type)) {
+          const roots = await this.navigationChildren(state, user);
+          const ids = queryTopParentIds(parent, state, user, roots);
+          baselineScope = ids.length ? { topParentIds: ids } : { ancestorId: parent.Type === 'UserView'
+            ? [parent.DisplayParentId, parent.ParentId, parent.Id].find(nonemptyId) : parent.Id };
+        } else if (['BoxSet', 'Playlist'].includes(parent.Type)
+          && (await queryPostgresLinkTypes(db, [parent.Id])).has(idKey(parent.Id))) {
+          baselineScope = { boxSetRepositoryId: parent.Id };
+        } else baselineScope = { ancestorId: parent.Id };
+      }
+      const options = dtoOptions(input);
+      const types = ['SimilarToRecentlyPlayed', 'SimilarToLikedItem', 'HasDirectorFromRecentlyPlayed', 'HasActorFromRecentlyPlayed'];
+      const categories = new Map();
+      await visitPostgresMovieRecommendations(db, input, {
+        userId: user.Id, visibility, baselineScope, baselineVisibility,
+        enableExternalContent: this.options.configuration.EnableExternalContentInSuggestions ?? true, signal,
+      }, async (rows, baselineNames) => {
+        const ids = rows.map(row => decodeNativeTextBytes(row.Id));
+        const page = await this.#loadPostgresItemState(db, ids, user, { navigationRows });
+        await withCleanup(async () => {
+          const items = ids.map(id => page.byId.get(idKey(id)));
+          const visible = await this.#filterPostgresStandalonePage(db, [...new Set(items.filter(Boolean))], user, page);
+          await this.#prefetchPostgresDtos(visible, page, user, options);
+          const allowed = new Set(visible);
+          for (const [index, row] of rows.entries()) {
+            const key = decodeNativeTextBytes(row.CategoryKey);
+            const identity = row.Kind + ':' + key;
+            let category = categories.get(identity);
+            if (!category) {
+              category = { CategoryId: row.Kind < 2 ? idKey(key) : md5Guid(key),
+                BaselineItemName: row.Kind < 2 ? baselineNames.get(idKey(key)) : key,
+                RecommendationType: types[row.Kind], Items: [] };
+              categories.set(identity, category);
+            }
+            if (allowed.has(items[index])) category.Items.push(await projectItem(items[index], page, user, options, this.options));
+          }
+        }, [() => page.dispose({ session: db })], 'Movie recommendation page cleanup failed.');
+      });
+      return [...categories.values()];
+    }, { channelViews: true, channelItems: requestsItemField(input, 'CanDelete'), signal });
   }
 
   async queryItemFilters(input = {}, { user = null, legacy = false } = {}) {
@@ -1764,6 +1869,36 @@ export class LibraryService extends EventEmitter {
     return this.getNamedItemDto('Studio', name, { user });
   }
 
+  queryPeople(input, { user = null, signal } = {}) {
+    return this.#runWithStates(async db => {
+      const navigationRows = await loadPostgresNavigationRows(db);
+      const navigation = await this.load(db, user, { baseRows: navigationRows, includeUserData: false });
+      const policy = user?.Policy;
+      const restricted = policy && (policy.EnableAllFolders !== true || policy.BlockedMediaFolders?.length
+        || (user.MaxParentalRatingScore ?? policy.MaxParentalRatingScore ?? policy.MaxParentalRating) != null
+        || policy.BlockedTags?.length || policy.AllowedTags?.length || policy.BlockUnratedItems?.length);
+      const visibility = restricted ? await this.#postgresUserViewVisibility(navigation, user) : undefined;
+      // The by-name list has no tagged-item counts. Its repository count is
+      // taken before dropping missing or invisible Person entities.
+      const options = dtoOptions({ ...input, fields: input.fields.filter(field => field.toLowerCase() !== 'itemcounts') });
+      const Items = [];
+      const { total, startIndex } = await visitPostgresPeople(db, input, {
+        userId: user?.Id, visibility, culture: this.options.localization?.context?.culture, signal,
+      }, async names => {
+        if (!names.length) return;
+        const ids = names.map(name => nativePersonIdentity(name, this.options).Id);
+        const state = await this.#loadPostgresItemState(db, ids, user, { navigationRows });
+        await withCleanup(async () => {
+          const items = ids.map(id => state.byId.get(idKey(id))).filter(item => item?.Type === 'Person');
+          const visible = await this.#filterPostgresStandalonePage(db, items, user, state, { skipRelatedNameCheck: true });
+          await this.#prefetchPostgresDtos(visible, state, user, options);
+          for (const item of visible) Items.push(await projectItem(item, state, user, options, this.options));
+        }, [() => state.dispose({ session: db })], 'People query page cleanup failed.');
+      });
+      return { Items, TotalRecordCount: total, StartIndex: startIndex };
+    }, { channelViews: Boolean(user), signal });
+  }
+
   queryYears(input = {}, { user = null, hasUser = Boolean(user), signal } = {}) {
     return this.#runWithStates(async db => {
       let navigationRows = await loadPostgresNavigationRows(db, input.parentId);
@@ -1783,22 +1918,9 @@ export class LibraryService extends EventEmitter {
         parent = userRootItem(state) ?? parent;
       }
       const virtualChildren = source => this.#rootVirtualChildren(source);
-      const visible = async item => {
-        if (!user) throw libraryError(400, "Value cannot be null. (Parameter 'user')");
-        const page = await this.load(db, user, { includeUserData: false,
-          baseRows: await loadPostgresItemGraph(db, [item.Id]) });
-        let failed = false, primary;
-        try {
-          this.adoptLiveItem(page, item);
-          return await this.#postgresStandaloneVisible(db, item, user, page, { checkStandaloneParents: false });
-        } catch (reason) { failed = true; primary = reason; throw reason; }
-        finally {
-          try { await page.dispose({ session: db }); }
-          catch (cleanup) { throw libraryScopeFailure(failed ? [primary, cleanup] : [cleanup], 'Year visibility release failed.'); }
-        }
-      };
+      const visiblePage = (source, entries) => this.#yearVisibilityPage(db, user, source, entries, signal);
       const specialChildren = createYearSpecialChildren({ library: this, database: db, state, user,
-        navigationRows, signal, isVisible: visible, virtualChildren,
+        navigationRows, signal, visiblePage, virtualChildren,
         visibilityFor: source => this.#postgresVisibility(source, user),
         physicalIdsFor: items => this.#postgresPhysicalIds(items, state),
         nextUpIdsFor: items => nextUpTopParentIds(items, state, folder => resolvedPhysicalFolderIds(folder, state), user, this),
@@ -1825,9 +1947,70 @@ export class LibraryService extends EventEmitter {
         }
       };
       const execute = item => queryYears({ library: this, database: db, input, user, hasUser,
-        parent: this.adoptLiveItem(state, item), state, virtualChildren, specialChildren, isVisible: visible, projectPage, signal });
+        parent: this.adoptLiveItem(state, item), state, virtualChildren, specialChildren, visiblePage, projectPage, signal });
       return this.itemCreation ? this.itemCreation.withItem(parent.Id, item => execute(item ?? parent)) : execute(parent);
     }, { channelViews: Boolean(user) });
+  }
+
+  async #yearVisibilityPage(db, user, source, entries, signal) {
+    if (!user) throw libraryError(400, "Value cannot be null. (Parameter 'user')");
+    const withGraph = async (ids, consume) => {
+      signal?.throwIfAborted();
+      const page = await this.load(db, user, { includeUserData: false,
+        baseRows: await loadPostgresItemGraph(db, ids) });
+      let failed = false, primary;
+      try { return await consume(page); }
+      catch (reason) { failed = true; primary = reason; throw reason; }
+      finally {
+        try { await page.dispose({ session: db }); }
+        catch (cleanup) { throw libraryScopeFailure(failed ? [primary, cleanup] : [cleanup], 'Year visibility release failed.'); }
+      }
+    };
+    const check = async (item, page, resolveCollectionFolders) => {
+      signal?.throwIfAborted();
+      const key = idKey(item.Id), stored = page.byId.get(key);
+      this.adoptLiveItem(page, item);
+      try {
+        return await this.#postgresStandaloneVisible(db, item, user, page,
+          { checkStandaloneParents: false, resolveCollectionFolders });
+      } finally {
+        if (stored) page.byId.set(key, stored);
+        else page.byId.delete(key);
+      }
+    };
+    const single = item => {
+      // Collection visibility can reject this live item before reading its relations.
+      if (item.Type === 'CollectionFolder' && user.Policy && !visibleLibrary(item, user, this.options.libraryOptions)) return false;
+      return withGraph([item.Id], page => check(item, page));
+    };
+    // These consumers can enumerate relations in the admitted graph. Keep
+    // their graph scoped to the individual occurrence, in traversal order.
+    const sharesGraph = (type, folder) => !folder && !NAME_TYPES.has(type) && type !== 'BoxSet' && type !== 'Playlist';
+    const mask = [];
+    for (let start = 0; start < entries.length;) {
+      let end = start + 1;
+      if (sharesGraph(entries[start].type, entries[start].folder)) {
+        while (end < entries.length && sharesGraph(entries[end].type, entries[end].folder)) end++;
+      }
+      if (end === start + 1) mask.push(await source.withSlot(entries[start].slot, single));
+      else {
+        const group = entries.slice(start, end);
+        const decisions = await withGraph(group.map(entry => entry.id), page => {
+          const resolve = this.#collectionFolderResolver(page);
+          return source.withSlots(group.map(entry => entry.slot), item => {
+            const stored = page.byId.get(idKey(item.Id));
+            // A live occurrence may have changed since it entered the queue.
+            // Use its own graph if its parent or rating lookups can differ.
+            const sameReferences = stored?.Type === item.Type && ['ParentId', 'OwnerId', 'SeasonId', 'SeriesId']
+              .every(key => idKey(stored[key]) === idKey(item[key]));
+            return sameReferences && sharesGraph(item.Type, item.IsFolder) ? check(item, page, resolve) : single(item);
+          });
+        });
+        mask.push(...decisions);
+      }
+      start = end;
+    }
+    return mask;
   }
 
   async getYearDto(year, { user = null, resolveUser } = {}) {
@@ -1843,7 +2026,7 @@ export class LibraryService extends EventEmitter {
 
   async getNamedItemDto(kind, name, { user = null } = {}) {
     return this.#runWithStates(async () => {
-    const factories = { Studio: 'getStudio', Genre: 'getGenre', MusicGenre: 'getMusicGenre', MusicArtist: 'getArtist' };
+    const factories = { Studio: 'getStudio', Genre: 'getGenre', MusicGenre: 'getMusicGenre', MusicArtist: 'getArtist', Person: 'getPerson' };
     if (!Object.hasOwn(factories, kind)) throw new TypeError('Unsupported named item kind.');
     let named;
     if (['Genre', 'MusicGenre'].includes(kind) && name.includes('-')) {
@@ -1854,7 +2037,7 @@ export class LibraryService extends EventEmitter {
         named = newNativeItemEntity('MediaBrowser.Controller.Entities.Genre');
       }
     } else named = await this[factories[kind]](name);
-    return this.#projectNamedItemDto(named, user);
+    return named ? this.#projectNamedItemDto(named, user) : null;
     }, { channelViews: Boolean(user) });
   }
 
@@ -2807,35 +2990,35 @@ export class LibraryService extends EventEmitter {
       return await project(db, buildPostgresItemPageQuery(db, pageQuery, { ...postgresQueryOptions, includeOrdinal: true }),
         owner ? { withSlot: (slot, operation) => owner.withSlot(slot, operation) } : undefined);
     }
-    const page = await queryPostgresItemPage(db, pageQuery, postgresQueryOptions);
-    const graphRows = await loadPostgresPageGraph(db, page.rows, navigationRows);
-    const state = await this.load(db, user, { baseRows: graphRows });
-    const items = [];
-    if (folderLinks) {
-      for (const selected of page.slots) {
-        if (selected.slot) await (folderCollections ?? folderLinks).withSlot(selected.slot,
-          item => items.push(this.adoptLiveItem(state, item)));
-        else { const item = state.byId.get(idKey(selected.id)); if (item) items.push(item); }
-      }
-    } else items.push(...page.rows.map(row => state.byId.get(idKey(row.Id))).filter(Boolean));
-    const start = page.startIndex;
-    state.folderStats = await queryPostgresFolderStats(db,
-      items.filter(item => item.IsFolder).map(item => item.Id), user?.Id);
-    if (!project) return { Items: items, TotalRecordCount: page.total, StartIndex: start };
-    const options = dtoOptions(query);
-    if (user?.Policy.AllowedTags?.length) options.fields.add('tags');
-    const projectionItems = searchScores && user
-      ? await this.#filterPostgresStandalonePage(db, items, user, state, { skipRelatedNameCheck: true })
-      : items;
-    await this.#prefetchPostgresDtos(projectionItems, state, user, options);
-    const dtos = [];
-    for (const item of projectionItems) {
-      dtos.push(await projectItem(item, state, user, options, this.options));
-    }
-    const totalRecordCount = searchScores ? page.total : dispatch.pageResult ? dtos.length
+    const options = project ? dtoOptions(query) : null;
+    if (options && user?.Policy.AllowedTags?.length) options.fields.add('tags');
+    const Items = [];
+    const { total, startIndex } = await visitPostgresItemPages(db, pageQuery, postgresQueryOptions, async page => {
+      const graphRows = await loadPostgresPageGraph(db, page.rows, navigationRows);
+      const state = await this.load(db, user, { baseRows: graphRows });
+      await withCleanup(async () => {
+        const items = [];
+        if (folderLinks) {
+          for (const selected of page.slots) {
+            if (selected.slot) await (folderCollections ?? folderLinks).withSlot(selected.slot,
+              item => items.push(this.adoptLiveItem(state, item)));
+            else { const item = state.byId.get(idKey(selected.id)); if (item) items.push(item); }
+          }
+        } else items.push(...page.rows.map(row => state.byId.get(idKey(row.Id))).filter(Boolean));
+        state.folderStats = await queryPostgresFolderStats(db,
+          items.filter(item => item.IsFolder).map(item => item.Id), user?.Id);
+        if (!options) { Items.push(...items); return; }
+        const projectionItems = searchScores && user
+          ? await this.#filterPostgresStandalonePage(db, items, user, state, { skipRelatedNameCheck: true })
+          : items;
+        await this.#prefetchPostgresDtos(projectionItems, state, user, options);
+        for (const item of projectionItems) Items.push(await projectItem(item, state, user, options, this.options));
+      }, [() => state.dispose({ session: db })], 'Item query page cleanup failed.');
+    });
+    const totalRecordCount = !project || searchScores ? total : dispatch.pageResult ? Items.length
       : query.enabletotalrecordcount === false && dispatch.postFilter ? 0
-        : repositoryQuery && query.enabletotalrecordcount === false ? dtos.length : page.total;
-    return { Items: dtos, TotalRecordCount: totalRecordCount, StartIndex: start };
+        : repositoryQuery && query.enabletotalrecordcount === false ? Items.length : total;
+    return { Items, TotalRecordCount: totalRecordCount, StartIndex: startIndex };
     } catch (error) { primaryError = error; primaryFailed = true; throw error; }
     finally {
       const failures = [];
@@ -3019,6 +3202,17 @@ export class LibraryService extends EventEmitter {
     return this.#getItemByName(name, nativeGenreIdentity, 'Genre', 'MediaBrowser.Controller.Entities.Genre');
   }
 
+  getPerson(name) {
+    const { Id } = nativePersonIdentity(name, this.options);
+    return this.store.run(async db => {
+      const person = this.itemCreation ? await this.itemCreation.getItemById(Id)
+        : mapRecord((await loadPostgresRowsByIds(db, [Id]))[0]);
+      if (person?.Type !== 'Person') return null;
+      person.Path = this.options.expandPath?.(person.Path) ?? person.Path;
+      return person;
+    });
+  }
+
   getStudio(name) {
     return this.#getItemByName(name, nativeStudioIdentity, 'Studio', 'MediaBrowser.Controller.Entities.Studio');
   }
@@ -3047,8 +3241,6 @@ export class LibraryService extends EventEmitter {
       if (!this.itemCreation) throw libraryError(501, `${type} creation requires the native entity lifecycle.`);
       const metadataPath = this.options.metadataPath ?? path.join(this.options.programDataPath, 'metadata');
       const assets = new MetadataImageAssets({ fileSystem: this.options.fileSystem, metadataPath });
-      const target = await assets.resolve(identity.Path);
-      if (!target.localPath) throw libraryError(501, `${type} creation requires the isolated metadata directory.`);
       const directory = await assets.createDirectory(identity.Path);
       const item = newNativeItemEntity(nativeType);
       Object.assign(item, { Id: identity.Id, Name: name, Path: identity.Path,
@@ -3291,15 +3483,23 @@ export class LibraryService extends EventEmitter {
       const values = [...plan.values, target.Path == null ? null : nativeTextBytes(target.Path), folders];
       const pathMatches = `${sql.ordinalIgnoreCaseKey('source."Path"')} IS NOT DISTINCT FROM ${sql.ordinalIgnoreCaseKey(path)}`;
       const folderSource = `(SELECT * FROM (${plan.text}) child WHERE child."NativeType"=ANY($${offset + 2}::bytea[])) source`;
-      const invalid = await db.client.query({ text: `SELECT source."Ordinal" FROM ${folderSource}
-        WHERE source."PhysicalLocations" IS NULL AND NOT (${pathMatches}) ORDER BY source."Ordinal" LIMIT 1`, values });
-      if (invalid.rows.length) throw libraryError(500, "Value cannot be null. (Parameter 'source')");
       const result = [];
       for (let after = 0n;;) {
-        const rows = (await db.client.query({ text: `SELECT source."Ordinal",source."SlotKey" FROM ${folderSource}
-          WHERE source."Ordinal">$${offset + 3} AND ((${pathMatches}) OR EXISTS(
+        const rows = (await queryPostgresLibraryStatement(db, { text: `WITH folders AS MATERIALIZED (
+            SELECT source."Ordinal",source."SlotKey",source."Path",source."PhysicalLocations" FROM ${folderSource}
+          ), invalid AS MATERIALIZED (
+            SELECT source."Ordinal" FROM folders source
+            WHERE $${offset + 3}::bigint=0 AND source."PhysicalLocations" IS NULL AND NOT (${pathMatches})
+            ORDER BY source."Ordinal" LIMIT 1
+          )
+          SELECT TRUE AS "Invalid",NULL::bigint AS "Ordinal",NULL::uuid AS "SlotKey" FROM invalid
+          UNION ALL (
+          SELECT FALSE AS "Invalid",source."Ordinal",source."SlotKey" FROM folders source
+          WHERE NOT EXISTS(SELECT 1 FROM invalid) AND source."Ordinal">$${offset + 3} AND ((${pathMatches}) OR EXISTS(
             SELECT 1 FROM unnest(source."PhysicalLocations") location WHERE ${sql.ordinalIgnoreCaseKey("COALESCE(location,decode('','hex'))")}=${sql.ordinalIgnoreCaseKey(span)}))
-          ORDER BY source."Ordinal" LIMIT 128`, values: [...values, after] })).rows;
+          ORDER BY source."Ordinal" LIMIT 128)
+          ORDER BY "Ordinal"`, values: [...values, after] })).rows;
+        if (rows.some(row => row.Invalid)) throw libraryError(500, "Value cannot be null. (Parameter 'source')");
         if (!rows.length) return result;
         for (const row of rows) await source.withSlot(row.SlotKey, folder => { state.adoptItem(folder); result.push(this.#rememberRecord(folder)); });
         after = BigInt(rows.at(-1).Ordinal);
@@ -3409,6 +3609,18 @@ export class LibraryService extends EventEmitter {
     return this.getItem(item.Id, { user, ...query });
   }
 
+  async projectMediaFolderPage(db, items) {
+    const rows = await loadPostgresRowsByIds(db, items.map(item => item.Id));
+    const state = await this.load(db, null, { baseRows: await loadPostgresPageGraph(db, rows), includeUserData: false });
+    return withCleanup(async () => {
+      const selected = dtoOptions({}, true), result = [];
+      for (const item of items) this.adoptLiveItem(state, item);
+      await this.#prefetchPostgresDtos(items, state, null, selected);
+      for (const item of items) result.push(await projectItem(item, state, null, selected, this.options));
+      return result;
+    }, [() => state.dispose({ session: db })], 'Media folder DTO page cleanup failed.');
+  }
+
   async getAdditionalParts(id, { user = null, userRoot = Boolean(user) } = {}) {
     const normalized = guid(id);
     return this.#runWithStates(async db => {
@@ -3440,6 +3652,14 @@ export class LibraryService extends EventEmitter {
   }
 
   async getLocalTrailers(id, { user } = {}) {
+    return this.#getOwnedExtras(id, user, 'trailers');
+  }
+
+  async getSpecialFeatures(id, { user } = {}) {
+    return this.#getOwnedExtras(id, user, 'features');
+  }
+
+  async #getOwnedExtras(id, user, kind) {
     if (!user) throw libraryError(404, 'User not found.');
     const normalized = guid(id);
     return this.#runWithStates(async db => {
@@ -3450,15 +3670,28 @@ export class LibraryService extends EventEmitter {
         && !await this.#postgresStandaloneVisible(db, owner, user, initial)) {
         throw libraryError(404, 'Item not found.');
       }
-      // GetExtras uses repository visibility and the actual media-version
-      // owners. AdditionalParts are not media versions and cannot lend their
-      // extras to a primary which does not own them.
-      const page = await queryPostgresLocalTrailers(db, owner.Id, { userId: user.Id,
-        visibility: await this.#postgresVisibility(initial, user) });
-      const state = await this.#loadPostgresItemState(db, [owner.Id, ...page.rows.map(row => row.Id)], user);
-      const items = page.rows.map(row => state.byId.get(idKey(row.Id))), options = dtoOptions({}, true), result = [];
-      await this.#prefetchPostgresDtos(items, state, user, options, { artistBatch: false });
-      for (const item of items) result.push(await projectItem(item, state, user, options, { ...this.options, owner }));
+      let seriesKey;
+      if (owner.Type === 'Series') {
+        const collectionFolders = await this.getCollectionFolders(owner, initial);
+        const folder = collectionFolders.find(item => item.Type === 'CollectionFolder');
+        const configured = this.options.libraryOptions;
+        const libraryOptions = (configured instanceof Map ? configured.get(idKey(folder?.Id)) : configured?.[idKey(folder?.Id)])
+          ?? defaultLibraryOptions();
+        if (libraryOptions.EnableAutomaticSeriesGrouping) {
+          seriesKey = owner.PresentationUniqueKey ?? createPresentationUniqueKey(owner, { libraryOptions, collectionFolders });
+        }
+      }
+      const result = [], options = dtoOptions({}, true);
+      await visitPostgresOwnedExtras(db, owner.Id, { kind, userId: user.Id, seriesKey,
+        visibility: await this.#postgresVisibility(initial, user) }, async ({ rows }) => {
+        if (!rows.length) return;
+        const state = await this.#loadPostgresItemState(db, [owner.Id, ...rows.map(row => row.Id)], user);
+        await withCleanup(async () => {
+          const items = rows.map(row => state.byId.get(idKey(row.Id)));
+          await this.#prefetchPostgresDtos(items, state, user, options, { artistBatch: false });
+          for (const item of items) result.push(await projectItem(item, state, user, options, { ...this.options, owner }));
+        }, [() => state.dispose({ session: db })], 'Owned extra page cleanup failed.');
+      });
       return result;
     }, { channelItems: true });
   }
@@ -3713,6 +3946,16 @@ export class LibraryService extends EventEmitter {
       for (const item of items) dtos.push(await projectItem(item, state, user, options, this.options));
       return { Items: dtos, TotalRecordCount: dtos.length, StartIndex: 0 };
     }, { channelViews: query.includeexternalcontent !== false });
+  }
+
+  async getViewGroupingOptions(user) {
+    return this.#runWithStates(async db => {
+      const state = await this.load(db, user, { baseRows: await loadPostgresNavigationRows(db), includeUserData: false });
+      const folders = await this.navigationChildren(state, user);
+      const compare = new Intl.Collator(this.options.localization?.context?.culture ?? 'en-US').compare;
+      return folders.filter(eligibleForGrouping).map(folder => ({ Id: dtoId(folder.Id), Name: folder.Name }))
+        .sort((left, right) => compare(left.Name, right.Name));
+    });
   }
 
   withChannelEntity(id, project) {

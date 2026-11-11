@@ -5,6 +5,10 @@ import { stringifyNativeJson } from '../core/json.js';
 import { HttpResult, BindingError, readBody, queryValue } from './binding.js';
 import { registerDomainRoutes } from './routes.js';
 import { registerPlaybackRoutes } from './playback-routes.js';
+import { registerLegacyHlsCacheRoutes } from './legacy-hls-cache-routes.js';
+import { registerSubtitleManagementRoutes } from './subtitle-management-routes.js';
+import { registerVideoVersionRoutes } from './video-version-routes.js';
+import { registerTrickplayRoutes } from './trickplay-routes.js';
 import { BinaryResult } from './binary-result.js';
 import { registerClientNetworkRoutes } from './client-network-routes.js';
 import { registerClientDiscoveryRoutes } from './client-discovery-routes.js';
@@ -40,6 +44,7 @@ import { registerActivityLogRoutes } from './activity-log-routes.js';
 import { registerMediaSegmentRoutes } from './media-segment-routes.js';
 import { registerLyricRoutes } from '../lyrics/routes.js';
 import { registerSystemLifecycleRoutes } from './system-lifecycle-routes.js';
+import { registerSystemInformationRoutes } from './system-information-routes.js';
 import { registerEnvironmentRoutes } from './environment-routes.js';
 import { registerClientLogRoutes } from './client-log-routes.js';
 import { registerPluginRoutes } from './plugin-routes.js';
@@ -107,6 +112,7 @@ export async function createApplication(services = {}) {
   registerMediaSegmentRoutes(add, services);
   registerLyricRoutes(add, services);
   registerSystemLifecycleRoutes(add, services);
+  registerSystemInformationRoutes(add, services, localization);
   registerClientLogRoutes(add, services, localization);
   registerEnvironmentRoutes(add, { ...services, localization });
   registerUserDataCopyRoutes(add, services);
@@ -115,6 +121,10 @@ export async function createApplication(services = {}) {
   registerPluginRoutes(add, services);
   registerDomainRoutes(add, services);
   registerPlaybackRoutes(add, services);
+  registerLegacyHlsCacheRoutes(add, services);
+  registerSubtitleManagementRoutes(add, services);
+  registerVideoVersionRoutes(add, services);
+  registerTrickplayRoutes(add, services);
   registerSessionControlRoutes(add, services);
   registerMetadataRoutes(add, services);
   registerImageRoutes(add, services);
@@ -154,6 +164,17 @@ export async function createApplication(services = {}) {
     let phase = 'admission';
     if (closing) { response.writeHead(503); response.end(); return; }
     activeRequests++;
+    const written = Promise.withResolvers();
+    const responseComplete = () => {
+      response.off('finish', responseComplete);
+      response.off('close', responseComplete);
+      written.resolve();
+    };
+    if (response.writableFinished || response.destroyed) written.resolve();
+    else {
+      response.once('finish', responseComplete);
+      response.once('close', responseComplete);
+    }
     try {
     await runInContext(async () => {
     const locale = localization.negotiate({ url: request.url, headers: request.headers });
@@ -295,6 +316,9 @@ export async function createApplication(services = {}) {
       if (!response.headersSent) { response.writeHead(500); response.end('Error processing request.'); }
       else if (!response.writableEnded) response.destroy(error);
     } finally {
+      // end() can leave bytes queued in the transport after the route and its
+      // resource scope finished. A disconnected client also ends ownership.
+      await written.promise;
       if (--activeRequests === 0) { idle?.resolve(); idle = undefined; }
     }
   };

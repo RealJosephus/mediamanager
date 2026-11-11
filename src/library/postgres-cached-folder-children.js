@@ -96,18 +96,28 @@ async function build({ session, library, item, children }, entry) {
     if (entry.invalidated) { binding.unbind(); return null; }
     construction = binding.retain();
     let ordinal = 0n;
-    const capture = async (child, live = children !== undefined) => {
-      const owner = acquireNativeItemLinkOwner(child);
+    const capturePage = async (values, { live = children !== undefined, map } = {}) => {
+      const page = [], pageOwners = [];
       let failure;
       try {
-        const slot = await cohort.capture(child, { ordinal: ++ordinal });
-        if (live) warm.set(slot, new WeakRef(child));
+        for (const value of values) {
+          let child = value;
+          if (map) {
+            child = map(value);
+            if (!child) continue;
+          }
+          pageOwners.push(acquireNativeItemLinkOwner(child));
+          page.push(child);
+        }
+        const slots = await cohort.captureSlots(page);
+        await cohort.appendSlots(slots, { ordinals: page.map(() => ++ordinal) });
+        if (live) for (const [index, child] of page.entries()) warm.set(slots[index], new WeakRef(child));
       } catch (error) { failure = error; throw error; }
       finally { await releaseAll(failure, 'Captured Folder child cleanup failed.',
-        [() => owner.release(), () => links.flushReleases({ session })]); }
+        [...pageOwners.map(owner => () => owner.release()), () => links.flushReleases({ session })]); }
     };
     if (children !== undefined) {
-      for (const child of children) await capture(child);
+      for (let offset = 0; offset < children.length; offset += 128) await capturePage(children.slice(offset, offset + 128));
     } else {
       if (ids && item.Type === 'AggregateFolder' && await ids.empty()) ids = null;
       if (ids) {
@@ -117,11 +127,20 @@ async function build({ session, library, item, children }, entry) {
           const rows = (await session.client.query({ text: `SELECT source."Ordinal",source."Id" FROM (${source.text}) source
             WHERE source."Ordinal">$${offset + 1} ORDER BY source."Ordinal" LIMIT 128`, values: [...source.values, after] })).rows;
           if (!rows.length) break;
-          for (const row of rows) {
-            const id = decodeNativeTextBytes(row.Id);
-            if (!nonemptyId(id)) throw libraryError(400, "Guid can't be empty (Parameter 'id')");
-            await library.itemCreation.withItem(id, child => child ? capture(child, true) : undefined);
-          }
+          const page = [], pageOwners = [];
+          let pageFailure;
+          try {
+            for (const row of rows) {
+              const id = decodeNativeTextBytes(row.Id);
+              if (!nonemptyId(id)) throw libraryError(400, "Guid can't be empty (Parameter 'id')");
+              await library.itemCreation.withItem(id, child => {
+                if (child) { pageOwners.push(acquireNativeItemLinkOwner(child)); page.push(child); }
+              });
+            }
+            await capturePage(page, { live: true });
+          } catch (error) { pageFailure = error; throw error; }
+          finally { await releaseAll(pageFailure, 'Folder child ID page cleanup failed.',
+            [...pageOwners.map(owner => () => owner.release()), () => links.flushReleases({ session })]); }
           after = BigInt(rows.at(-1).Ordinal);
         }
       } else {
@@ -144,10 +163,10 @@ async function build({ session, library, item, children }, entry) {
               const state = await library.load(current, null, { baseRows, includeUserData: true, includeFolderLinks: true, includeManualLinks: false, includeLinkGraph: true });
               let pageFailure;
               try {
-                for (const row of rows) {
+                await capturePage(rows, { live: false, map: row => {
                   const stored = state.byId.get(idKey(decodeNativeTextBytes(row.Id)));
-                  if (stored) await capture(hydrateNativeItemEntity(stored, stored.Type === 'Trailer' ? { trailerTypes: [] } : {}));
-                }
+                  return stored ? hydrateNativeItemEntity(stored, stored.Type === 'Trailer' ? { trailerTypes: [] } : {}) : null;
+                } });
               } catch (error) { pageFailure = error; throw error; }
               finally { await releaseAll(pageFailure, 'Cold Folder page release failed.', [() => state.dispose({ session: current })]); }
             }
@@ -173,8 +192,23 @@ async function build({ session, library, item, children }, entry) {
       if (!owners.has(child)) owners.set(child, acquireNativeItemLinkBranch(child));
       materialized.set(slot, child);
     };
+    const withSlots = async (view, current, slots, retainItems, operation) => {
+      const pageOwners = [];
+      let failure;
+      try {
+        const items = await view.withSlots(slots, (child, slot) => {
+          pageOwners.push(acquireNativeItemLinkOwner(child));
+          if (retainItems) retainItem(slot, child);
+          return child;
+        });
+        return await operation(items);
+      } catch (error) { failure = error; throw error; }
+      finally { await releaseAll(failure, 'Cached Folder page ownership release failed.',
+        [...pageOwners.map(owner => () => owner.release()), () => links.flushReleases({ session: current })]); }
+    };
     const snapshot = {
       retain: () => retainView(held, () => binding.retain(), links),
+      withSlots,
       withRetainedSlot: (view, slot, operation) => view.withSlot(slot, child => {
         retainItem(slot, child); return operation(child);
       }),
@@ -185,18 +219,10 @@ async function build({ session, library, item, children }, entry) {
         const plan = view.orderedPlan(), offset = plan.values.length;
         const rows = (await current.client.query({ text: `SELECT source."Ordinal",source."SlotKey" FROM (${plan.text}) source
           WHERE source."Ordinal">$${offset + 1} ORDER BY source."Ordinal" LIMIT $${offset + 2}`, values: [...plan.values, after, limit] })).rows;
-        const page = [], pageOwners = [];
-        let failure;
-        try {
-          for (const row of rows) await view.withSlot(row.SlotKey, child => {
-            pageOwners.push(acquireNativeItemLinkOwner(child));
-            if (retainItems) retainItem(row.SlotKey, child);
-            page.push(Object.freeze({ ordinal: BigInt(row.Ordinal), slot: row.SlotKey, item: child }));
-          });
-          return await operation(Object.freeze({ entries: Object.freeze(page), after: page.at(-1)?.ordinal ?? after }));
-        } catch (error) { failure = error; throw error; }
-        finally { await releaseAll(failure, 'Cached Folder page ownership release failed.',
-          [...pageOwners.map(owner => () => owner.release()), () => links.flushReleases({ session: current })]); }
+        return withSlots(view, current, rows.map(row => row.SlotKey), retainItems, items => {
+          const entries = rows.map((row, index) => Object.freeze({ ordinal: BigInt(row.Ordinal), slot: row.SlotKey, item: items[index] }));
+          return operation(Object.freeze({ entries: Object.freeze(entries), after: entries.at(-1)?.ordinal ?? after }));
+        });
       },
     };
     if (entry.invalidated) { binding.unbind(); return null; }
@@ -242,6 +268,7 @@ export async function withPostgresCachedFolderChildren({ session, library, item 
         const frame = current => Object.freeze({
           retain: () => frame(current.retain()), release: () => current.release(),
           withPage: (options, callback) => current.run(borrowed => borrowedSession(db => source.withPage(borrowed, db, options, callback))),
+          withSlots: (slots, callback) => current.run(borrowed => borrowedSession(db => source.withSlots(borrowed, db, slots, false, callback))),
           pages: async function* () {
             const held = current.retain();
             try {
