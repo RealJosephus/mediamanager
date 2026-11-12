@@ -43,6 +43,7 @@ const ownerMetadataRefresh = Symbol('owner metadata refresh');
 const ownedRefreshAncestors = Symbol('owned refresh ancestors');
 const liveSeriesParent = Symbol('live series parent');
 const liveMetadataItem = Symbol('live metadata item');
+const identifiedSearch = Symbol('apply remote search result');
 const snapshotFields = snapshot => ({ ...(itemRequiresJson(snapshot)
   ? typeof snapshot?.Data === 'string' ? parseLosslessJson(snapshot.Data) : snapshot?.Data : {}), ...snapshot });
 
@@ -72,6 +73,11 @@ function applySearchResult(lookup, itemType, result) {
     lookup.Name = result.Name ?? null;
     lookup.Year = result.ProductionYear ?? null;
   }
+}
+
+function setIdentifiedProviderIds(item, providerIds) {
+  item.ProviderIds = {};
+  for (const [name, value] of Object.entries(providerIds ?? {})) trySetProviderId(item, name, value);
 }
 
 function applyLiveSeriesParent(loaded, series) {
@@ -118,11 +124,11 @@ export class MetadataRefreshHost {
   #lifetime = new AbortController();
   #shutdownDrain = new AsyncLocalStorage();
   #drainingOperations = new Set();
-  constructor({ registry, loadContext, linkedChildren, store, vfs, userData, images, probe, updates, externalData, seriesLifecycle,
+  constructor({ registry, loadContext, linkedChildren, store, vfs, userData, images, probe, updates, externalData, seriesLifecycle, trickplay,
     supportedItemTypes = supported, logger = { error() {} }, now = () => new Date().toISOString() }) {
     if (!registry || !loadContext || !store) throw new TypeError('Metadata refresh requires registry, authoritative context and persistence.');
     this.linkedChildren = linkedChildren;
-    Object.assign(this, { registry, loadContext, store, vfs, userData, probe, logger, now, supportedItemTypes,
+    Object.assign(this, { registry, loadContext, store, vfs, userData, probe, trickplay, logger, now, supportedItemTypes,
       images: images ?? new MetadataImages({ logger }) });
     this.updates = updates ?? new MetadataUpdateHost({ registry, store, library: loadContext.library, images: this.images, logger, now });
     this.externalData = externalData ?? probe?.externalData ?? new ExternalDataManager({ store, vfs, logger });
@@ -155,7 +161,7 @@ export class MetadataRefreshHost {
     if (!this.supports(item)) throw Object.assign(new Error(`Metadata refresh persistence is not implemented for ${item.Type ?? item}.`), { status: 501 });
     if (modes[options.MetadataRefreshMode ?? 'FullRefresh'] == null) throw Object.assign(new TypeError('Unknown metadata refresh mode.'), { status: 400 });
     if (modes[options.ImageRefreshMode ?? 'None'] == null) throw Object.assign(new TypeError('Unknown image refresh mode.'), { status: 400 });
-    if (options.RegenerateTrickplay) throw Object.assign(new Error('Generated media is not implemented.'), { status: 501 });
+    if (options.RegenerateTrickplay && !this.trickplay) throw Object.assign(new Error('Trickplay generation requires configured media storage.'), { status: 501 });
   }
   queue(reference, options = {}, priority = 0, { ready } = {}) {
     if (!Number.isInteger(priority) || priority < 0 || priority > 2) throw new TypeError('A native refresh priority is required.');
@@ -243,6 +249,11 @@ export class MetadataRefreshHost {
   refreshLiveItem(item, options = {}) {
     if (!isNativeItemEntity(item)) throw new TypeError('Live metadata refresh requires a branded native entity.');
     return this.refresh(item, { ...options, [liveMetadataItem]: item });
+  }
+  applySearchResult(itemId, result, { replaceAllImages = true, signal } = {}) {
+    return this.refresh(itemId, { [identifiedSearch]: true, SearchResult: result, signal,
+      MetadataRefreshMode: 'FullRefresh', ImageRefreshMode: 'FullRefresh', ReplaceAllMetadata: true,
+      ReplaceAllImages: replaceAllImages, RemoveOldMetadata: true });
   }
   async refresh(reference, options = {}) {
     options = { ...options };
@@ -390,7 +401,7 @@ export class MetadataRefreshHost {
       loaded = contexts.owned;
       options = prepareOwnedItemRefresh(inheritance.ownerItem ?? contexts.owner.item, loaded.item, options, inheritance);
     } else loaded = applyLiveSeriesParent(await loadContext(reference,
-      options[liveMetadataItem] ? { draft: options[liveMetadataItem] } : undefined), options[liveSeriesParent]);
+      { draft: options[liveMetadataItem], collectionRefresh: true }), options[liveSeriesParent]);
     this.validateRefresh(loaded.item, options);
     let collectionFolderRefresh = { updateType: ItemUpdateType.None, requiresSave: false };
     // D3: configured external writers must be available before image/probe or
@@ -399,6 +410,7 @@ export class MetadataRefreshHost {
       || options[validateCollectionLocations] && loaded.item.Type === 'CollectionFolder'
       ? ItemUpdateType.MetadataDownload : ItemUpdateType.MetadataImport;
     await validateMetadataSaves(loaded, possibleWrite, this.registry);
+    if (options[identifiedSearch]) setIdentifiedProviderIds(loaded.item, options.SearchResult.ProviderIds);
     if (loaded.supportsOwnedItems?.() ?? supportsOwnedItems(loaded.item)) {
       await this.ownedLifecycle.validateBeforeRefresh(loaded, options);
       // A new part commits independently before its first provider save. D3
@@ -443,6 +455,7 @@ export class MetadataRefreshHost {
     if (loaded.item.Type === 'Series') {
       await beforeSeriesMetadataRefresh(loaded.item, options, this.seriesLifecycle);
       loaded = applyLiveSeriesParent(await loadContext(reference), options[liveSeriesParent]);
+      if (options[identifiedSearch]) setIdentifiedProviderIds(loaded.item, options.SearchResult.ProviderIds);
     }
     const initialItem = loaded.item;
     const firstRefresh = dateTicks(initialItem.DateLastRefreshed) === 0n;
@@ -581,6 +594,14 @@ export class MetadataRefreshHost {
       }
     }
     const runProviders = mode !== 0 && !item.IsLocked;
+    if (runProviders && this.trickplay && loaded.libraryOptions.ExtractTrickplayImagesDuringLibraryScan) {
+      const work = this.trickplay.refresh(item, { replace: options.RegenerateTrickplay && mode > modes.Default, libraryOptions: loaded.libraryOptions, signal });
+      const observed = work.catch(error => {
+        if (signal?.aborted && loaded.globalOptions.TrickplayOptions?.ScanBehavior === 'Blocking') throw error;
+        if (!signal?.aborted) this.logger.error(error, 'Error generating trickplay images');
+      });
+      if (loaded.globalOptions.TrickplayOptions?.ScanBehavior === 'Blocking') await observed;
+    }
     const runImageProviders = imageMode > 1 && !imagesFailed && imageProviders.length > 0;
     if (!runProviders && !runImageProviders && !options.ForceSave && !options.ReplaceAllMetadata && !firstRefresh && !requiresRefresh && !imageChanged && probeUpdate === ItemUpdateType.None && beforeSaveUpdate === ItemUpdateType.None && !(mode > 1 || imageMode > 1)) {
       await this.#afterRefresh(item, options);
