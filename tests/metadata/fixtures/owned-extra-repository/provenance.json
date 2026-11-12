@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-08T00:49:45.061Z",
+  "platform": "win32",
+  "timezone": "Asia/Taipei",
+  "fixtureFiles": [
+    {
+      "path": "tests/metadata/fixtures/owned-extra-repository/input.json",
+      "sha256": "77056b30b7e30b171d3ac3cafef05708b0feb35edb385978fffd23a2bc47db40"
+    },
+    {
+      "path": "tests/metadata/fixtures/owned-extra-repository/Oracle.csproj",
+      "sha256": "372a386027d7063cd53a534b9c62c6a837985efe34fd8f4e6150adcff049fe36"
+    },
+    {
+      "path": "tests/Directory.Build.props",
+      "sha256": "d13564ee3d33568e7f897c6fe74ea5e71cc5ef9539e16854e628c5295c2319bd"
+    },
+    {
+      "path": "tests/metadata/fixtures/owned-extra-repository/Program.cs",
+      "sha256": "e85e80b2388c8214fbcd50e45cb62d385156b94e1c14b4fc04a4058e02cd70d1"
+    },
+    {
+      "path": "tests/metadata/fixtures/owned-extra-repository/native.json",
+      "sha256": "f78b6eeada32d1b5d9fad8ebbc132965cbffa802eecf46d4d911383a5bffa67f"
+    }
+  ],
+  "reference": {
+    "head": "0a4ae54bbbd88dba2ea784837fb87282cc5f8fe6",
+    "contentSha256": "730849c1fa1300b114493c8ab3433ffbf28718c6881447a3630ffe89e5340270",
+    "sources": [
+      {
+        "path": "Emby.Server.Implementations/Library/LibraryManager.cs",
+        "sha256": "e08397f767a53a697a123b597c1050a318251cdfd928a43659b9f4f4dcedf4e0"
+      },
+      {
+        "path": "MediaBrowser.Controller/Entities/BaseItem.cs",
+        "sha256": "23d7ec8fc4117bec61c9aa233aff4d639440af0003155bf7910f864f4a7e9208"
+      },
+      {
+        "path": "Jellyfin.Server.Implementations/Item/BaseItemRepository.cs",
+        "sha256": "6d9165d848db95f7a891a8d42636ff08adea24bf666f9029e5b767b257dfce17"
+      }
+    ],
+    "jellyfinDllSha256": "4764240e1aac96609514d5f2b4860fb25e62f326c6467e3609937a9a4dc42234"
+  },
+  "oracleAssemblySha256": "b967ddd78f6f2b462237aae0072d1b1496fae387666285de576d2493db1a56af",
+  "assemblies": [
+    {
+      "name": "MediaBrowser.Controller",
+      "sha256": "ff2721fce21ced9117de4de8953e61652927060fb94cbfe46e4e358c43fe73dd"
+    },
+    {
+      "name": "Emby.Server.Implementations",
+      "sha256": "716a52fe5e71c4fa314b5ce3d4ad1862cc22a640989301e615338b4ab2f77bab"
+    },
+    {
+      "name": "Jellyfin.Server.Implementations",
+      "sha256": "78c6da33c42248d24a9282181fa86111ea86bcccd2328973da1f68dee7e50768"
+    }
+  ],
+  "scope": "Actual designated FindExtras/RefreshExtras and live entity inheritance, followed by actual BaseItem/Video.UpdateToRepositoryAsync, LibraryManager.UpdateItemsAsync and ItemPersistenceService/EF SQLite first-row save, files, events and failure/cancellation boundaries. Single-item provider controls the decision to call MetadataImport without BeforeSave/probe/provider merge; owner provider performs no save. Saver dispatch/marker, collection membership, image/media-source lists and external-file dispatch are controls. All selected columns and complete Data are recorded; DateLastSaved is range checked before normalization. No complete MetadataService, full scalar mapper, ignore/disc/network/general deletion or release acceptance."
+}

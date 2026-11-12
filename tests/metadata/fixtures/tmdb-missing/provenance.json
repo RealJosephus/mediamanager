@@ -1,0 +1,35 @@
+{
+  "processes": {
+    "build": {
+      "exitCode": 0,
+      "signal": null
+    },
+    "entities": {
+      "exitCode": 0,
+      "signal": null
+    },
+    "persistence": {
+      "exitCode": 0,
+      "signal": null
+    }
+  },
+  "oracleFiles": {
+    "Oracle.cs": "3479d2354ac5ea660b8f66199462bf0756140e68644f1b8baf53a8dc2cdc00a2",
+    "Oracle.csproj": "5f9e8f09300c987865a93ee643d1a58907ba65a5671999a688efdd4221b4f1b7",
+    "input.json": "66bb218f57ed1629e9c61744d8a52d36f78f44dc35d7c58b9820276b657c3217",
+    "persistence-input.mjs": "043138ea3b5fbc26a27288c05cc8c5270fd791c84640b5bd7ee0f2707d3bc8eb"
+  },
+  "recorderSha256": "94d08a9dc0b9ff2223dc47320f82924d9ac7daa1716c7887d66bdeecd89326a5",
+  "nativeModelSha256": "15bdf632d19440ef4a9071679d2e0e178ab299d52a425f1b6b95e5ec803d2e63",
+  "reference": {
+    "manifestSha256": "0a535c2a261093ca23f8cc5105f3bf03bc18c147b3e571b7adc806753ff47692",
+    "head": "0a4ae54bbbd88dba2ea784837fb87282cc5f8fe6",
+    "aggregateSha256": "730849c1fa1300b114493c8ab3433ffbf28718c6881447a3630ffe89e5340270"
+  },
+  "sqliteNativeSha256": "b7385d722c83fb52142a00477a726723745916d22a555711ee89834c1111fb2e",
+  "databaseSha256Before": "086991b90c36521646969989515d5bf7f351f92381de1b99fc20a156d8863500",
+  "databaseSha256After": "143f7ad0bebd45889a821e6c40a6acf7a9cf54ba074ff318fadf80376ccb2c50",
+  "nativeSha256": "42510b59ca72818b3617ae21de4d8c5657cfa6c863dee792f75eda5b28239d3c",
+  "persistenceNativeSha256": "1cfef281752f0932cab944d2b3688b6b04965064796dbe18935f1854ed202a29",
+  "phaseAcceptance": false
+}

@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-08T00:49:19.524Z",
+  "platform": "win32",
+  "timezone": "Asia/Taipei",
+  "fixtureFiles": [
+    {
+      "path": "tests/metadata/fixtures/owned-extra-discovery/input.json",
+      "sha256": "1eab603f2940c9e52d53934b9c309c6e0617b1ed9c132ac9a7b7be1ae3380c38"
+    },
+    {
+      "path": "tests/metadata/fixtures/owned-extra-discovery/Oracle.csproj",
+      "sha256": "372a386027d7063cd53a534b9c62c6a837985efe34fd8f4e6150adcff049fe36"
+    },
+    {
+      "path": "tests/Directory.Build.props",
+      "sha256": "d13564ee3d33568e7f897c6fe74ea5e71cc5ef9539e16854e628c5295c2319bd"
+    },
+    {
+      "path": "tests/metadata/fixtures/owned-extra-discovery/Program.cs",
+      "sha256": "27729c72543d661c47365e1849e8860b53492d8c50bc98e2fcd68defd7916790"
+    },
+    {
+      "path": "tests/metadata/fixtures/owned-extra-discovery/native.json",
+      "sha256": "d17d25de2c30e74d51ef42c855b490b0fe723ec0f697101de3e8b3fd69203730"
+    }
+  ],
+  "reference": {
+    "head": "0a4ae54bbbd88dba2ea784837fb87282cc5f8fe6",
+    "contentSha256": "730849c1fa1300b114493c8ab3433ffbf28718c6881447a3630ffe89e5340270",
+    "sources": [
+      {
+        "path": "Emby.Server.Implementations/Library/LibraryManager.cs",
+        "sha256": "e08397f767a53a697a123b597c1050a318251cdfd928a43659b9f4f4dcedf4e0"
+      },
+      {
+        "path": "MediaBrowser.Controller/Entities/BaseItem.cs",
+        "sha256": "23d7ec8fc4117bec61c9aa233aff4d639440af0003155bf7910f864f4a7e9208"
+      },
+      {
+        "path": "Jellyfin.Server.Implementations/Item/BaseItemRepository.cs",
+        "sha256": "6d9165d848db95f7a891a8d42636ff08adea24bf666f9029e5b767b257dfce17"
+      }
+    ],
+    "jellyfinDllSha256": "4764240e1aac96609514d5f2b4860fb25e62f326c6467e3609937a9a4dc42234"
+  },
+  "oracleAssemblySha256": "840cd8dcea2dd16e08386e6050a561dce234dc8363d25e0a3414cf662db4fefb",
+  "assemblies": [
+    {
+      "name": "MediaBrowser.Controller",
+      "sha256": "ff2721fce21ced9117de4de8953e61652927060fb94cbfe46e4e358c43fe73dd"
+    },
+    {
+      "name": "Emby.Server.Implementations",
+      "sha256": "716a52fe5e71c4fa314b5ce3d4ad1862cc22a640989301e615338b4ab2f77bab"
+    },
+    {
+      "name": "Jellyfin.Server.Implementations",
+      "sha256": "78c6da33c42248d24a9282181fa86111ea86bcccd2328973da1f68dee7e50768"
+    }
+  ],
+  "scope": "Actual designated BaseItem.RefreshMetadata/RefreshExtras, LibraryManager.FindExtras/ExtraResolver for ordinary files and Series/Season/MusicArtist/MusicAlbum directory owners, ordinary video/audio resolution, and DeleteItem with ItemPersistenceService/EF SQLite over actual files. Records discovery, name locks/correction, stable/full dispatch, owned assignment, missing extra deletion, cancellation, selected columns, complete stored Data, provider dispatch, cache and events. The single-item provider performs no save: newly discovered extras remain live entities with no DB row or Added event. Collection membership, savers, media-source list and external-file dispatch are controls. No candidate implementation, complete scanner, network/provider saves, generic deletion or release acceptance."
+}
