@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-08T00:49:32.113Z",
+  "platform": "win32",
+  "timezone": "Asia/Taipei",
+  "fixtureFiles": [
+    {
+      "path": "tests/metadata/fixtures/owned-extra-ignore/input.json",
+      "sha256": "795aa45b64559459d31469d8037711f7ee4d25213884d2d1457f521c0b8ea0db"
+    },
+    {
+      "path": "tests/metadata/fixtures/owned-extra-ignore/Oracle.csproj",
+      "sha256": "372a386027d7063cd53a534b9c62c6a837985efe34fd8f4e6150adcff049fe36"
+    },
+    {
+      "path": "tests/Directory.Build.props",
+      "sha256": "d13564ee3d33568e7f897c6fe74ea5e71cc5ef9539e16854e628c5295c2319bd"
+    },
+    {
+      "path": "tests/metadata/fixtures/owned-extra-ignore/Program.cs",
+      "sha256": "d556152955e840cc6553e9ed774c4515e486a44ec2bca9903afd2690727969df"
+    },
+    {
+      "path": "tests/metadata/fixtures/owned-extra-ignore/native.json",
+      "sha256": "d4a7816090266cada0aba7a0b916e0940894f6afba5e9d12d0fb5504d832553d"
+    }
+  ],
+  "reference": {
+    "head": "0a4ae54bbbd88dba2ea784837fb87282cc5f8fe6",
+    "contentSha256": "730849c1fa1300b114493c8ab3433ffbf28718c6881447a3630ffe89e5340270",
+    "sources": [
+      {
+        "path": "Emby.Server.Implementations/Library/LibraryManager.cs",
+        "sha256": "e08397f767a53a697a123b597c1050a318251cdfd928a43659b9f4f4dcedf4e0"
+      },
+      {
+        "path": "MediaBrowser.Controller/Entities/BaseItem.cs",
+        "sha256": "23d7ec8fc4117bec61c9aa233aff4d639440af0003155bf7910f864f4a7e9208"
+      },
+      {
+        "path": "Jellyfin.Server.Implementations/Item/BaseItemRepository.cs",
+        "sha256": "6d9165d848db95f7a891a8d42636ff08adea24bf666f9029e5b767b257dfce17"
+      }
+    ],
+    "jellyfinDllSha256": "4764240e1aac96609514d5f2b4860fb25e62f326c6467e3609937a9a4dc42234"
+  },
+  "oracleAssemblySha256": "997ae3549cf723b31b07e2d11d7d0ee523c61b12273a85975934a9054dee74ea",
+  "assemblies": [
+    {
+      "name": "MediaBrowser.Controller",
+      "sha256": "ff2721fce21ced9117de4de8953e61652927060fb94cbfe46e4e358c43fe73dd"
+    },
+    {
+      "name": "Emby.Server.Implementations",
+      "sha256": "716a52fe5e71c4fa314b5ce3d4ad1862cc22a640989301e615338b4ab2f77bab"
+    },
+    {
+      "name": "Jellyfin.Server.Implementations",
+      "sha256": "78c6da33c42248d24a9282181fa86111ea86bcccd2328973da1f68dee7e50768"
+    }
+  ],
+  "scope": "Actual designated FindExtras/RefreshExtras with the same DotIgnoreIgnoreRule instance in root filtering and ResolvePath, plus CoreResolutionIgnoreRule. Executes actual file enumeration, dedicated extra/audio resolvers, cached item correction, independent missing deletion, ItemPersistenceService/EF SQLite, files and events. Rules cover root/ancestor/nearest, empty/comments/invalid/negation, nested exclusions and unchanged mixed counts, localized numbering, Unicode and UTF-16 BOM. Single-item provider performs no save; collection/saver/media-source/extracted-file dispatch and parent namespace are controls. No complete MetadataService, generic deletion, full scanner/network/symlink/concurrent cache or release acceptance."
+}

@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-08T00:50:00.640Z",
+  "platform": "win32",
+  "timezone": "Asia/Taipei",
+  "fixtureFiles": [
+    {
+      "path": "tests/metadata/fixtures/state-owned-extras/input.json",
+      "sha256": "d0a891e8484f5c48ee2d53145e0086864a8e1050817ee8ce0faf2822e0a89cd4"
+    },
+    {
+      "path": "tests/metadata/fixtures/state-owned-extras/Oracle.csproj",
+      "sha256": "372a386027d7063cd53a534b9c62c6a837985efe34fd8f4e6150adcff049fe36"
+    },
+    {
+      "path": "tests/Directory.Build.props",
+      "sha256": "d13564ee3d33568e7f897c6fe74ea5e71cc5ef9539e16854e628c5295c2319bd"
+    },
+    {
+      "path": "tests/metadata/fixtures/state-owned-extras/Program.cs",
+      "sha256": "a48da3c36714eb7f305ef1a3ab1715558be06747b05d33e2422cafa0b4701fa8"
+    },
+    {
+      "path": "tests/metadata/fixtures/state-owned-extras/native.json",
+      "sha256": "4e8ccf3ab30f9baa77c481cebec8f346984e27e25e199e096f1b7916420cc71a"
+    }
+  ],
+  "reference": {
+    "head": "0a4ae54bbbd88dba2ea784837fb87282cc5f8fe6",
+    "contentSha256": "730849c1fa1300b114493c8ab3433ffbf28718c6881447a3630ffe89e5340270",
+    "sources": [
+      {
+        "path": "Emby.Server.Implementations/Library/LibraryManager.cs",
+        "sha256": "e08397f767a53a697a123b597c1050a318251cdfd928a43659b9f4f4dcedf4e0"
+      },
+      {
+        "path": "MediaBrowser.Controller/Entities/BaseItem.cs",
+        "sha256": "23d7ec8fc4117bec61c9aa233aff4d639440af0003155bf7910f864f4a7e9208"
+      },
+      {
+        "path": "Jellyfin.Server.Implementations/Item/BaseItemRepository.cs",
+        "sha256": "6d9165d848db95f7a891a8d42636ff08adea24bf666f9029e5b767b257dfce17"
+      }
+    ],
+    "jellyfinDllSha256": "4764240e1aac96609514d5f2b4860fb25e62f326c6467e3609937a9a4dc42234"
+  },
+  "oracleAssemblySha256": "ffa8cd3a54024af965bed40a3e0fe40ea8a98d16014a20d98e330ff6bcd657ab",
+  "assemblies": [
+    {
+      "name": "MediaBrowser.Controller",
+      "sha256": "ff2721fce21ced9117de4de8953e61652927060fb94cbfe46e4e358c43fe73dd"
+    },
+    {
+      "name": "Emby.Server.Implementations",
+      "sha256": "716a52fe5e71c4fa314b5ce3d4ad1862cc22a640989301e615338b4ab2f77bab"
+    },
+    {
+      "name": "Jellyfin.Server.Implementations",
+      "sha256": "78c6da33c42248d24a9282181fa86111ea86bcccd2328973da1f68dee7e50768"
+    }
+  ],
+  "scope": "Actual BaseItem.RefreshMetadata/RefreshExtras and LibraryManager.FindExtras for Playlist/BoxSet directories in isolated instance data, with DotIgnore/CoreResolutionIgnoreRule, native file enumeration/resolution, cached locks/names, controlled provider dispatch, independent missing deletion, ItemPersistenceService/EF SQLite, full initial BaseItems/lock rows, final selected columns/complete Data, files/cache/events and cancellation. Fresh creation dates equal the native filesystem observations and retain the controlled last-write fallback before normalization. No candidate source, full MetadataService/provider/probe/save chain, media backend, full dirty build closure, network/scanner/client or release acceptance.",
+  "repeat": {
+    "runCount": 2,
+    "sha256": "4e8ccf3ab30f9baa77c481cebec8f346984e27e25e199e096f1b7916420cc71a",
+    "oracleAssemblySha256": "f176046e2b458c4ca90b74cf89e508053cbc3c0d08701f675580d505577f7bb8"
+  }
+}
