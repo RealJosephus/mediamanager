@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "fixture": "global-scan-runtime-current",
+  "kind": "same-workflow-current-native-global-scan-runtime",
+  "scope": "Eighteen actual current Native scans with full72-column SQL and relationship effects, real cancellation outcome, two cold-reader variants, release evidence and candidate ignore-boundary consumers.",
+  "cases": 18,
+  "historicalRecordingReused": false,
+  "sourcePaths": [
+    "Emby.Server.Implementations/Library/LibraryManager.cs",
+    "MediaBrowser.Controller/Entities/Folder.cs",
+    "MediaBrowser.Controller/Entities/AggregateFolder.cs",
+    "MediaBrowser.Controller/Entities/UserRootFolder.cs",
+    "MediaBrowser.Controller/Entities/CollectionFolder.cs",
+    "MediaBrowser.Controller/Entities/BaseItem.cs",
+    "MediaBrowser.Controller/IO/FileData.cs",
+    "MediaBrowser.Controller/Library/ItemResolveArgs.cs",
+    "MediaBrowser.Controller/Providers/DirectoryService.cs",
+    "MediaBrowser.Controller/LibraryTaskScheduler/LimitedConcurrencyLibraryScheduler.cs",
+    "Emby.Server.Implementations/ApplicationHost.cs",
+    "Jellyfin.Server/CoreAppHost.cs",
+    "Emby.Server.Implementations/IO/ManagedFileSystem.cs",
+    "Emby.Server.Implementations/IO/MbLinkShortcutHandler.cs",
+    "Jellyfin.Server.Implementations/Item/BaseItemRepository.cs",
+    "Jellyfin.Server.Implementations/Item/ItemPersistenceService.cs",
+    "MediaBrowser.Providers/Manager/ProviderManager.cs",
+    "MediaBrowser.Providers/Manager/MetadataService.cs",
+    "MediaBrowser.Providers/Folders/FolderMetadataService.cs",
+    "MediaBrowser.Providers/Folders/CollectionFolderMetadataService.cs"
+  ],
+  "inputs": [
+    {
+      "filename": "Oracle.csproj",
+      "bytes": 2250,
+      "sha256": "b21b0bd297d30306a38716f3f23a239110c3a3bc21eb6f2b865222b4df91cd26",
+      "role": "current-global-scan-runtime-input"
+    },
+    {
+      "filename": "Program.cs",
+      "bytes": 5024,
+      "sha256": "656726a45fe366c7acce047efe8d99bad4ed0a159996c5fe2eaa6eb6edeff2d4",
+      "role": "current-global-scan-runtime-input"
+    },
+    {
+      "filename": "NativeScanHost.cs",
+      "bytes": 32524,
+      "sha256": "c35adfa1cc8ef439c8688ef378111e74cc36a689fc5746bd80338ffebed8a2de",
+      "role": "current-global-scan-runtime-input"
+    },
+    {
+      "filename": "capture.mts",
+      "bytes": 8006,
+      "sha256": "6dc7051926dd5e0060c7e5d5534d56d87756796b075b197cca1748ba981e76d8",
+      "role": "current-global-scan-runtime-input"
+    },
+    {
+      "filename": "README.md",
+      "bytes": 2270,
+      "sha256": "a1395a84c1922b6ba5c077b5653bb54f1fcb1b46ec2767d0b46f9316f17215d2",
+      "role": "current-global-scan-runtime-input"
+    },
+    {
+      "filename": "../global-scan-runtime/input.json",
+      "bytes": 6841,
+      "sha256": "b824aa99e7e4979efac038ac8fbd48425f39c30521ac840b6fcde673f842bd05",
+      "role": "current-global-scan-runtime-input"
+    },
+    {
+      "filename": "../../../Directory.Build.props",
+      "bytes": 780,
+      "sha256": "d13564ee3d33568e7f897c6fe74ea5e71cc5ef9539e16854e628c5295c2319bd",
+      "role": "current-global-scan-runtime-input"
+    }
+  ]
+}
