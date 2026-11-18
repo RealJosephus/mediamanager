@@ -1,5 +1,8 @@
 import fs from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { serialize, deserialize } from 'node:v8';
 import assert from 'node:assert/strict';
 import pg from 'pg';
@@ -12,6 +15,66 @@ import { nativeTextBytes } from '../../src/database/native-text.js';
 import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestRow } from '../database/postgres-fixture.js';
 
 import test from 'node:test';
+test('linked-child schema reclamation removes a crashed owner and preserves concurrent owners', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES, timeout: 60000,
+}, async t => {
+  const database = await createPostgresTestDatabase(null, 'links_orphan', { max: 1 });
+  const active = new PostgresLinkedChildrenStore({ database }), concurrent = new PostgresLinkedChildrenStore({ database });
+  const unmarked = 'mm_links_' + randomUUID().replaceAll('-', '');
+  let child, exited, abandoned;
+  try {
+    await active.initialize();
+    await database.client.query(`CREATE SCHEMA "${unmarked}"; CREATE TABLE "${unmarked}".unrelated (value integer)`);
+    const dbUrl = new URL('../../src/database/postgres.js', import.meta.url).href;
+    const linksUrl = new URL('../../src/library/postgres-linked-children.js', import.meta.url).href;
+    child = spawn(process.execPath, ['--input-type=module', '--eval', `
+      import { PostgresDatabase } from ${JSON.stringify(dbUrl)};
+      import { PostgresLinkedChildrenStore } from ${JSON.stringify(linksUrl)};
+      const database = await PostgresDatabase.open({ connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES,
+        schema: process.env.MEDIAMANAGER_LINK_TEST_SCHEMA, max: 1 });
+      const store = new PostgresLinkedChildrenStore({ database });
+      await store.initialize();
+      process.send(store.schemaName);
+    `], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+      env: { ...process.env, MEDIAMANAGER_LINK_TEST_SCHEMA: database.schemaName } });
+    exited = once(child, 'exit');
+    [abandoned] = await Promise.race([once(child, 'message'), exited.then(([code, signal]) => {
+      throw new Error(`The linked-child process exited before starting (${code ?? signal}).`);
+    })]);
+    assert.match(abandoned, /^mm_links_[a-f0-9]{32}$/u);
+
+    const tables = async schema => (await database.client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1 ORDER BY tablename',
+      [schema])).rows.map(row => row.tablename);
+    const ownedTables = ['folder_child_ids', 'item_cohorts', 'item_states', 'pins', 'rows', 'sets'];
+    await concurrent.initialize();
+    for (const schema of [active.schemaName, abandoned, concurrent.schemaName]) assert.deepEqual(await tables(schema), ownedTables);
+    assert.deepEqual(await tables(unmarked), ['unrelated']);
+
+    assert.equal(child.kill('SIGKILL'), true); await exited;
+    assert.deepEqual(await tables(abandoned), ownedTables, 'The killed process could not run graceful cleanup.');
+    const lockKey = 'mediamanager:linked-children:' + abandoned;
+    for (;;) {
+      const { free } = (await database.client.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS free',
+        [lockKey])).rows[0];
+      if (free) break;
+      await delay(20, undefined, { signal: t.signal });
+    }
+    await concurrent.close();
+    assert.deepEqual(await tables(abandoned), []);
+    assert.deepEqual(await tables(concurrent.schemaName), []);
+    assert.deepEqual(await tables(active.schemaName), ownedTables);
+    assert.deepEqual(await tables(unmarked), ['unrelated']);
+    assert.equal((await active.withSession(db => db.client.query(`SELECT count(*) AS count FROM ${active.rows}`))).rows[0].count, 0n);
+  } finally {
+    if (child) { child.kill('SIGKILL'); await Promise.allSettled([exited]); }
+    try {
+      await concurrent.close();
+      await active.close();
+      await database.client.query(`DROP SCHEMA IF EXISTS "${unmarked}" CASCADE`);
+    } finally { await dropPostgresTestDatabase(database); }
+  }
+});
+
 test('postgres: loaded empty link replacement clears only its parent and preserves caller rollback', {
   skip: !process.env.MEDIAMANAGER_TEST_POSTGRES, timeout: 30000,
 }, async t => {
@@ -41,15 +104,22 @@ test('postgres: loaded empty link replacement clears only its parent and preserv
   await database.insert('LinkedChildren', other);
   const rows = async session => (await session.rows('LinkedChildren')).sort((a, b) => a.ParentId.localeCompare(b.ParentId));
   const before = await rows(database);
+  const loaded = await database.withConnection(session => store.load(session, parentId));
+  try {
+    assert.deepEqual(await store.page(loaded), [{ Ordinal: 1n, ItemId: childId, Type: 0, Path: null, LibraryItemId: null }]);
+  } finally { await store.release(loaded); }
   assert.equal(item.LinkedChildrenLoaded, false);
   await database.transaction(session => store.persist(session, item));
   assert.deepEqual(await rows(database), before, 'An unloaded property must not clear persisted members.');
   item.LinkedChildren = null;
   await assert.rejects(database.transaction(session => store.persist(session, item)), { status: 500 });
   assert.deepEqual(await rows(database), before, 'A null sequence rejects before changing persisted members.');
-  for (const kind of ['sentinel', 'owned-empty-revision']) {
-    const empty = kind === 'sentinel' ? EMPTY_NATIVE_LINKS
-      : await store.createFromPlan({ parentId, plan: store.plan(EMPTY_NATIVE_LINKS) });
+  for (const [kind, load] of [
+    ['sentinel', () => EMPTY_NATIVE_LINKS],
+    ['owned-empty-revision', () => store.createFromPlan({ parentId, plan: store.plan(EMPTY_NATIVE_LINKS) })],
+    ['empty-cold-load', () => database.withConnection(session => store.load(session, childId))],
+  ]) {
+    const empty = await load();
     publishNativeItemLinks(item, empty);
     assert.equal(item.LinkedChildrenLoaded, true);
     const rollback = new Error('Rollback empty replacement ' + kind);
@@ -118,6 +188,14 @@ test('postgres: cold empty links preserve loaded aliases, clone snapshots and la
   }, { readOnly: true });
   const clone = own(cloneNativeItemEntity(item));
   assert.equal(clone.LinkedChildrenLoaded, true);
+  const publishedEmpty = await store.withSession(async session => {
+    const writer = await store.createWriter({ session, parentId });
+    try { return await writer.finish(); } catch (error) { await writer.abort(); throw error; }
+  });
+  publishNativeItemLinks(item, publishedEmpty);
+  assert.equal(item.LinkedChildrenLoaded, true);
+  assert.deepEqual(await rows(item.LinkedChildren), []);
+  assert.deepEqual(await rows(held), []);
   const aliases = new Map([['live', item]]), alias = aliases.get('live');
   alias.Overview = 'Unsaved alias change'; alias.Tags.push('changed'); alias.Data.Future.text = 'unsaved nested value';
   assert.deepEqual(metadata(item), { ...originalMetadata, Overview: 'Unsaved alias change', Tags: ['before', 'changed'],

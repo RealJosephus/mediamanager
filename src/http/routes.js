@@ -28,28 +28,26 @@ const itemSortNames = ['Default', 'AiredEpisodeOrder', 'Album', 'AlbumArtist', '
   'CommunityRating', 'ProductionYear', 'PlayCount', 'CriticRating', 'IsFolder', 'IsUnplayed', 'IsPlayed',
   'SeriesSortName', 'VideoBitRate', 'AirTime', 'Studio', 'IsFavoriteOrLiked', 'DateLastContentAdded',
   'SeriesDatePlayed', 'ParentIndexNumber', 'IndexNumber'];
+const itemFilterNames = ['', 'IsFolder', 'IsNotFolder', 'IsUnplayed', 'IsPlayed', 'IsFavorite', '',
+  'IsResumable', 'Likes', 'Dislikes', 'IsFavoriteOrLikes'];
 export function registerDomainRoutes(add, services) {
   const { authentication, users, devices, library, channels, liveTv, playlists, sessions, userData, hls, metadata, onError } = services;
   const query = (context, name) => queryValue(context.query, name);
   const boolean = (context, name, fallback) => booleanValue(query(context, name), name, fallback);
   const integer = (context, name, fallback) => integerValue(query(context, name), name, fallback);
   const guid = (context, name, fallback) => guidValue(context.params[name] ?? query(context, name), name, fallback);
-  const commaEnums = (context, name, names) => {
+  const commaValues = (context, name) => {
     const values = [...context.query].filter(([key]) => key.toLowerCase() === name.toLowerCase()).map(([, value]) => value);
-    const entries = values.length > 1 ? values : values[0]?.split(',').filter(Boolean) ?? [];
-    return entries.flatMap(value => {
-      try { return [enumName(value.trim(), names)]; }
-      catch { return []; }
-    });
+    return values.length > 1 ? values : values[0]?.split(',').filter(Boolean) ?? [];
   };
-  const commaGuids = (context, name) => {
-    const values = [...context.query].filter(([key]) => key.toLowerCase() === name.toLowerCase()).map(([, value]) => value);
-    const entries = values.length > 1 ? values : values[0]?.split(',').filter(Boolean) ?? [];
-    return entries.flatMap(value => {
-      try { return [guidValue(value.trim(), name)]; }
-      catch { return []; }
-    });
-  };
+  const commaEnums = (context, name, names) => commaValues(context, name).flatMap(value => {
+    try { return [enumName(value.trim(), names)]; }
+    catch { return []; }
+  });
+  const commaGuids = (context, name) => commaValues(context, name).flatMap(value => {
+    try { return [guidValue(value.trim(), name)]; }
+    catch { return []; }
+  });
   const namedDetailName = (context, parameterName) => {
     const name = context.params.name;
     if (name == null || !clrTrim(name)) throw new BindingError(parameterName, `The ${parameterName} field is required.`);
@@ -468,6 +466,21 @@ export function registerDomainRoutes(add, services) {
   });
   add('GET', '/Studios/{name}', async context => library.getStudioDto(namedDetailName(context, 'name'),
     { user: await optionalRequestUser(context) }));
+  add('GET', '/Persons', async context => {
+    const input = {
+      ...controllerDtoOptions(context), startIndex: integer(context, 'startIndex'), limit: integer(context, 'limit'),
+      searchTerm: query(context, 'searchTerm'), nameStartsWith: query(context, 'nameStartsWith'),
+      nameLessThan: query(context, 'nameLessThan'), nameStartsWithOrGreater: query(context, 'nameStartsWithOrGreater'),
+      personTypes: commaValues(context, 'personTypes').map(clrTrim), excludePersonTypes: commaValues(context, 'excludePersonTypes').map(clrTrim),
+      parentId: guid(context, 'parentId'), appearsInItemId: guid(context, 'appearsInItemId'),
+    };
+    const favorite = commaEnums(context, 'filters', itemFilterNames).includes('IsFavorite');
+    input.isFavorite = boolean(context, 'isFavorite', favorite ? true : undefined);
+    requireSupportedDtoFields(input, 'Persons', ['ItemCounts']);
+    return library.queryPeople(input, { user: await optionalRequestUser(context), signal: context.signal });
+  });
+  add('GET', '/Persons/{name}', async context => await library.getNamedItemDto('Person', namedDetailName(context, 'name'),
+    { user: await optionalRequestUser(context) }) ?? notFound());
   const namedList = async (context, kind, { artist = false, albumArtists = false, autoMusicGenre = false } = {}) => {
     const input = {
       ...controllerDtoOptions(context, { userData: artist }),
@@ -546,10 +559,41 @@ export function registerDomainRoutes(add, services) {
   });
   add('GET', ['/UserViews', '/Users/{userId}/Views'], async context => library.getViews({ includeHidden: boolean(context, 'includeHidden', false),
     includeExternalContent: boolean(context, 'includeExternalContent'), presetViews: bindUserViewPresets(context.query) }, { user: await requestUser(context) }));
+  add('GET', ['/UserViews/GroupingOptions', '/Users/{userId}/GroupingOptions'], async context => {
+    const userId = optionalRequestUserId(context);
+    if (!userId || /^0{32}$/.test(userId)) throw httpError(400, 'Error processing request.');
+    const user = await users.getUser(userId);
+    return user ? library.getViewGroupingOptions(user) : notFound();
+  });
   add('GET', ['/Items/Root', '/Users/{userId}/Items/Root'], async context => library.getRoot({ user: await requestUser(context) }));
   add('GET', '/Items/{itemId}/Ancestors', async context => {
     try { return await library.getAncestors(guid(context, 'itemId'), { user: await optionalRequestUser(context) }); }
     catch (error) { if (error.status === 404) return notFound(); throw error; }
+  });
+  add('GET', '/Items/Counts', async context => {
+    const isFavorite = boolean(context, 'isFavorite');
+    return library.queryItemCounts({ isFavorite }, { user: await optionalRequestUser(context) });
+  });
+  add('GET', '/Search/Hints', async context => {
+    const searchTerm = query(context, 'searchTerm');
+    if (!searchTerm || !clrTrim(searchTerm)) throw new BindingError('searchTerm', 'The searchTerm field is required.');
+    const input = { searchTerm, parentId: guid(context, 'parentId'), startIndex: integer(context, 'startIndex'),
+      limit: integer(context, 'limit'), includeItemTypes: commaEnums(context, 'includeItemTypes', itemKinds),
+      excludeItemTypes: commaEnums(context, 'excludeItemTypes', itemKinds), mediaTypes: commaEnums(context, 'mediaTypes', mediaTypes) };
+    for (const flag of ['isMovie', 'isSeries', 'isNews', 'isKids', 'isSports']) input[flag] = boolean(context, flag);
+    for (const flag of ['includePeople', 'includeMedia', 'includeGenres', 'includeStudios', 'includeArtists']) {
+      if (query(context, flag) === '') throw new BindingError(flag, "The value '' is invalid.");
+      input[flag] = boolean(context, flag, true);
+    }
+    return library.querySearchHints(input, { user: await optionalRequestUser(context), signal: context.signal });
+  });
+  add('GET', '/Movies/Recommendations', async context => {
+    const input = {
+      fields: commaEnums(context, 'fields', controllerItemFields).filter(value => typeof value === 'string'),
+      parentId: guid(context, 'parentId'), categoryLimit: integer(context, 'categoryLimit', 5), itemLimit: integer(context, 'itemLimit', 8),
+    };
+    requireSupportedDtoFields(input, 'Movie recommendations');
+    return library.queryMovieRecommendations(input, { user: await optionalRequestUser(context), signal: context.signal });
   });
   add('GET', ['/Items/{itemId}', '/Users/{userId}/Items/{itemId}'], async context => {
     try {
@@ -590,17 +634,17 @@ export function registerDomainRoutes(add, services) {
     try { return await library.getAdditionalParts(itemId, { user, userRoot: Boolean(userId && !/^0{32}$/.test(userId)) }); }
     catch (error) { if (error.status === 404) return notFound(); throw error; }
   });
-  add('GET', ['/Items/{itemId}/LocalTrailers', '/Users/{userId}/Items/{itemId}/LocalTrailers'], async context => {
-    const itemId = guid(context, 'itemId');
-    let userId = guid(context, 'userId', context.auth.UserId);
-    if (/^0{32}$/.test(userId ?? '')) userId = context.auth.UserId;
-    // UserLibraryController calls GetUserById even for an API key. Its empty
-    // user selector is an argument failure, while a missing real user is 404.
-    if (!userId || /^0{32}$/.test(userId)) throw httpError(400, 'Error processing request.');
-    const user = await optionalRequestUser(context);
-    try { return await library.getLocalTrailers(itemId, { user }); }
-    catch (error) { if (error.status === 404) return notFound(); throw error; }
-  });
+  for (const [endpoint, method] of [['LocalTrailers', 'getLocalTrailers'], ['SpecialFeatures', 'getSpecialFeatures']]) {
+    add('GET', [`/Items/{itemId}/${endpoint}`, `/Users/{userId}/Items/{itemId}/${endpoint}`], async context => {
+      const itemId = guid(context, 'itemId');
+      const userId = optionalRequestUserId(context);
+      // Both actions require a real user selector even for an API key.
+      if (!userId || /^0{32}$/.test(userId)) throw httpError(400, 'Error processing request.');
+      const user = await users.getUser(userId);
+      try { return await library[method](itemId, { user }); }
+      catch (error) { if (error.status === 404) return notFound(); throw error; }
+    });
+  }
   for (const [endpoint, kind] of [['ThemeSongs', 'songs'], ['ThemeVideos', 'videos'], ['ThemeMedia', 'all']]) {
     add('GET', `/Items/{itemId}/${endpoint}`, async context => {
       const itemId = guid(context, 'itemId');
