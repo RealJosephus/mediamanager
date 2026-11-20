@@ -1,171 +1,280 @@
-import { spawn } from 'node:child_process';
+import { startMediaProcess } from '../media-execution/process.js';
 import { once } from 'node:events';
+import { open } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { operationFailure, withCleanup } from '../core/operation-failure.js';
 import { ProbeReadBridge } from '../storage/probe-bridge.js';
 import { StorageError } from '../storage/errors.js';
-import { subtitleInputIndex } from './extraction.js';
-import { videoColorRange } from '../library/media-streams.js';
-import { encoderVersionAtLeast, getEncodingThreadCount } from './media-encoder.js';
+import { identityPathStyle } from '../storage/uri.js';
+import { subtitleExtensionHint } from './subtitle-source.js';
+import { getEncodingThreadCount } from './media-encoder.js';
+import { leaseDiscInput, resolveDiscInput } from '../media-execution/disc-input.js';
+import { remuxArguments, remuxPlan } from '../media-execution/streaming.js';
+import { stageSubtitleBurn } from '../media-execution/subtitle-burn.js';
+import { TranscodeJobs, transcodingInfo } from './transcode-jobs.js';
+import { TranscodeCache } from './transcode-cache.js';
+
+export { remuxArguments, remuxPlan };
 
 const failure = (code, message, cause) => Object.assign(new StorageError(code, message), cause === undefined ? {} : { cause });
-const checkAbort = signal => { if (signal?.aborted) throw failure('cancelled', 'Remuxing was cancelled.', signal.reason); };
-const operationFailure = errors => errors.length === 1 ? errors[0]
-  : Object.assign(new AggregateError(errors, errors[0]?.message ?? 'Remux cleanup failed.', { cause: errors[0] }),
-    Object.fromEntries(['code', 'status', 'statusCode'].filter(key => errors[0]?.[key] !== undefined).map(key => [key, errors[0][key]])));
-const containers = {
-  mp4: { muxer: 'mp4', mime: 'video/mp4', video: ['h264', 'hevc', 'av1', 'vp9', 'mpeg4'], audio: ['aac', 'ac3', 'eac3', 'mp3', 'alac'], subtitle: ['mov_text'] },
-  mkv: { muxer: 'matroska', mime: 'video/x-matroska', video: ['h264', 'hevc', 'av1', 'vp8', 'vp9', 'mpeg1video', 'mpeg2video', 'mpeg4', 'mjpeg'], audio: ['aac', 'ac3', 'eac3', 'mp3', 'flac', 'alac', 'opus', 'vorbis', 'dts', 'truehd', 'pcm_s16le', 'pcm_s24le', 'pcm_s32le'], subtitle: ['subrip', 'srt', 'ass', 'ssa', 'pgssub', 'dvdsub'] },
-  ts: { muxer: 'mpegts', mime: 'video/mp2t', video: ['h264', 'hevc', 'mpeg1video', 'mpeg2video', 'mpeg4'], audio: ['aac', 'ac3', 'eac3', 'mp2', 'mp3'], subtitle: ['dvbsub'] },
-  webm: { muxer: 'webm', mime: 'video/webm', video: ['vp8', 'vp9', 'av1'], audio: ['opus', 'vorbis'], subtitle: ['webvtt'] },
-  m4a: { muxer: 'mp4', mime: 'audio/mp4', audio: ['aac', 'alac', 'ac3', 'eac3', 'mp3'] },
-  mp3: { muxer: 'mp3', mime: 'audio/mpeg', audio: ['mp3'] },
-  aac: { muxer: 'adts', mime: 'audio/aac', audio: ['aac'] },
-  flac: { muxer: 'flac', mime: 'audio/flac', audio: ['flac'] },
-  ogg: { muxer: 'ogg', mime: 'audio/ogg', audio: ['vorbis', 'opus', 'flac'] },
-  wav: { muxer: 'wav', mime: 'audio/wav', audio: ['pcm_s16le', 'pcm_s24le', 'pcm_s32le', 'pcm_u8', 'pcm_f32le', 'pcm_f64le'] },
-};
-const matches = (requested, actual) => !requested || requested.toLowerCase().split(',').includes(actual?.toLowerCase()) || requested.toLowerCase() === 'copy';
-const finite = value => value == null || Number.isFinite(Number(value));
+const cleanupFailure = errors => operationFailure(errors, 'Remux cleanup failed.');
+const timeoutFailure = () => failure('timeout', 'Remuxing timed out.');
+const maxRetainedBytes = 256 * 1024 * 1024;
+const idleTimeoutMs = 10_000;
 
-export function remuxPlan(source, options = {}) {
-  options = { ...options };
-  if (source.IsInfiniteStream || source.RequiresOpening || source.RequiresClosing || source.VideoType && !['VideoFile', 'Iso'].includes(source.VideoType)
-    || /^(?:hls|applehttp|dash)$/i.test(source.Container)) throw failure('not-supported', 'Remuxing requires a finite, opened media file.');
-  const container = options.Container?.toLowerCase();
-  const output = containers[container];
-  if (!output) throw failure('not-supported', 'The requested container has no audited packet-copy muxer.');
-  const select = (type, index) => index == null ? source.MediaStreams.find(stream => stream.Type === type && !stream.IsAttachedPic && (type !== 'Audio' || stream.Index === source.DefaultAudioStreamIndex))
-    ?? source.MediaStreams.find(stream => stream.Type === type && !stream.IsAttachedPic) : source.MediaStreams.find(stream => stream.Type === type && stream.Index === index);
-  const video = options.MediaType === 'Audio' ? undefined : select('Video', options.VideoStreamIndex);
-  const audio = options.AudioStreamIndex === -1 ? undefined : select('Audio', options.AudioStreamIndex);
-  const subtitle = options.SubtitleStreamIndex >= 0 && options.SubtitleMethod === 'Embed' ? select('Subtitle', options.SubtitleStreamIndex) : undefined;
-  const streamOptions = options.StreamOptions ?? {};
-  const codecOption = (stream, name) => streamOptions[`${stream?.Codec?.toLowerCase()}-${name}`] ?? streamOptions[name];
-  for (const [name, option, stream] of [['MaxVideoBitDepth', 'videobitdepth', video], ['MaxAudioBitDepth', 'audiobitdepth', audio], ['MaxRefFrames', 'maxrefframes', video], ['MaxAudioChannels', 'audiochannels', audio], ['Level', 'level', video]]) {
-    const value = codecOption(stream, option);
-    if (value != null) options[name] = options[name] == null ? Number(value) : Math.min(Number(options[name]), Number(value));
-  }
-  options.Profile ??= codecOption(video, 'profile');
-  options.DeInterlace ||= codecOption(video, 'deinterlace')?.toLowerCase() === 'true';
-  if (codecOption(audio, 'profile') && !matches(codecOption(audio, 'profile'), audio?.Profile)) throw failure('not-supported', 'The requested audio profile requires encoding.');
-  for (const [name, value] of [['rangetype', video ? video.VideoRangeType ?? videoColorRange(video)[1] : undefined], ['rotation', video?.Rotation ?? 0], ['codectag', video?.CodecTag]]) {
-    if (codecOption(video, name) && !matches(codecOption(video, name), String(value ?? ''))) throw failure('not-supported', 'The requested video parameters cannot be met by packet copy.');
-  }
-  const separateHlsSubtitle = options.HlsManifest === true && options.SubtitleMethod === 'Hls';
-  if (!video && !audio || options.MediaType !== 'Audio' && !video || options.AudioStreamIndex >= 0 && !audio || options.VideoStreamIndex >= 0 && !video
-    || options.SubtitleStreamIndex >= 0 && (!['External', 'Drop', 'Embed'].includes(options.SubtitleMethod) && !separateHlsSubtitle || options.AlwaysBurnInSubtitleWhenTranscoding)) throw failure('not-supported', 'The selected streams require an unavailable processing branch.');
-  for (const [stream, kind] of [[video, 'video'], [audio, 'audio'], [subtitle, 'subtitle']]) {
-    if (!stream) continue;
-    const flacAudioMp4 = container === 'mp4' && options.MediaType === 'Audio' && kind === 'audio'
-      && stream.Codec?.toLowerCase() === 'flac' && !source.MediaStreams.some(value => value.Type === 'Video');
-    if (stream.IsExternal || stream.Path || !output[kind]?.includes(stream.Codec?.toLowerCase()) && !flacAudioMp4) throw failure('not-supported', 'The selected stream cannot be copied into this container.');
-  }
-  if (options.SubtitleStreamIndex >= 0 && options.SubtitleMethod === 'Embed' && !subtitle) throw failure('not-found', 'The selected subtitle stream does not exist.');
-  if (video && (options.AllowVideoStreamCopy === false || !matches(options.VideoCodec, video.Codec))
-    || audio && (options.AllowAudioStreamCopy === false || !matches(options.AudioCodec, audio.Codec))) throw failure('not-supported', 'The requested codec would require encoding.');
-  if (options.EnableAutoStreamCopy === false && (video && options.VideoCodec !== 'copy' || audio && options.AudioCodec !== 'copy')
-    || subtitle && !matches(options.SubtitleCodec, subtitle.Codec)) throw failure('not-supported', 'The request disables stream copy.');
-  if (options.DeInterlace && video?.IsInterlaced || options.RequireNonAnamorphic && video?.IsAnamorphic || options.RequireAvc && video?.IsAVC === false) throw failure('not-supported', 'The requested video processing requires decoding.');
-  const limits = [[options.MaxWidth, video?.Width], [options.MaxHeight, video?.Height], [options.MaxFramerate, video?.AverageFrameRate ?? video?.RealFrameRate],
-    [options.MaxVideoBitDepth, video?.BitDepth], [options.MaxAudioBitDepth, audio?.BitDepth], [options.MaxRefFrames, video?.RefFrames],
-    [options.VideoBitRate, video?.BitRate], [options.AudioBitRate, audio?.BitRate], [options.MaxAudioChannels, audio?.Channels], [options.TranscodingMaxAudioChannels, audio?.Channels]];
-  if (limits.some(([maximum, value]) => !finite(maximum) || maximum != null && (value == null || Number(value) > Number(maximum)))) throw failure('not-supported', 'The requested limit cannot be met by packet copy.');
-  for (const [required, value] of [[options.Width, video?.Width], [options.Height, video?.Height], [options.Framerate, video?.AverageFrameRate ?? video?.RealFrameRate], [options.AudioChannels, audio?.Channels], [options.AudioSampleRate, audio?.SampleRate]]) {
-    if (required != null && (!finite(required) || Number(required) !== Number(value))) throw failure('not-supported', 'Changing media parameters requires encoding.');
-  }
-  if (options.Profile && video && !matches(options.Profile.replaceAll(' ', ''), video.Profile?.replaceAll(' ', ''))
-    || options.Level != null && video && (!finite(options.Level) || video.Level == null || Number(video.Level) > Number(options.Level))) throw failure('not-supported', 'The requested video profile requires encoding.');
-  let start = BigInt(options.StartTimeTicks ?? 0);
-  if (start < 0n || start > 9223372036854775807n) throw failure('invalid-request', 'The start time must be a nonnegative Int64.');
-  // EncodingHelper leaves five seconds before EOF so the muxer receives packets.
-  if (start > 0n && source.RunTimeTicks > 0) {
-    const maximum = BigInt(source.RunTimeTicks) > 50000000n ? BigInt(source.RunTimeTicks) - 50000000n : 0n;
-    if (start > maximum) start = maximum;
-  }
-  return { container, ...output, streams: [video, audio, subtitle].filter(Boolean).map(stream => ({ type: stream.Type, codec: stream.Codec, index: stream.Type === 'Subtitle' ? subtitleInputIndex(source, stream) : stream.Index })),
-    start, seek: BigInt(options.StartTimeTicks ?? 0) > 0n, copyTimestamps: options.CopyTimestamps === true, m2ts: options.EnableMpegtsM2TsMode === true, mediaType: options.MediaType ?? 'Video' };
-}
-
-export function remuxArguments(url, plan, threads, version) {
-  if (!/^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{64}$/.test(url)) throw new TypeError('Remuxing requires a private VFS input.');
-  const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'http,tcp'];
-  if (plan.seek) {
-    const milliseconds = plan.start / 10000n;
-    args.push('-ss', `${String(milliseconds / 3600000n % 24n).padStart(2, '0')}:${String(milliseconds / 60000n % 60n).padStart(2, '0')}:${String(milliseconds / 1000n % 60n).padStart(2, '0')}.${String(milliseconds % 1000n).padStart(3, '0')}`);
-  }
-  if (plan.streams.some(stream => stream.type === 'Video')) args.push('-fflags', '+genpts');
-  args.push('-i', url, '-threads', String(threads));
-  for (const stream of plan.streams) args.push('-map', `0:${stream.index}`);
-  args.push('-map_metadata', '-1', '-map_chapters', '-1', '-c', 'copy');
-  const audioCodec = plan.streams.find(stream => stream.type === 'Audio')?.codec?.toLowerCase();
-  if (['opus', 'dts', 'truehd'].includes(audioCodec) || audioCodec === 'flac' && !encoderVersionAtLeast(version, 6)) args.push('-strict', '-2');
-  if (!plan.streams.some(stream => stream.type === 'Video')) args.push('-vn');
-  if (!plan.streams.some(stream => stream.type === 'Audio')) args.push('-an');
-  if (!plan.streams.some(stream => stream.type === 'Subtitle')) args.push('-sn');
-  args.push('-dn');
-  if (plan.container === 'ts') {
-    const video = plan.streams.find(stream => stream.type === 'Video');
-    if (['h264', 'hevc'].includes(video?.codec)) args.push('-bsf:v', `${video.codec}_mp4toannexb`);
-    if (plan.m2ts) args.push('-mpegts_m2ts_mode', '1');
-  }
-  if (plan.copyTimestamps) args.push('-copyts', '-avoid_negative_ts', 'disabled', '-start_at_zero');
-  if (plan.muxer === 'mp4') args.push('-movflags', plan.mediaType === 'Audio' ? 'empty_moov+delay_moov' : 'frag_keyframe+empty_moov+delay_moov');
-  args.push('-f', plan.muxer, 'pipe:1');
-  return args;
+function vobSubPair(stream) {
+  const identity = stream?.Path;
+  if (stream?.IsTextSubtitleStream || !/\.(idx|sub)$/iu.test(identity ?? '') || !/(?:dvd_?sub|vobsub)/iu.test(stream.Codec ?? '')) return;
+  return { index: identity.replace(/\.sub$/iu, '.idx'), data: identity.replace(/\.idx$/iu, '.sub') };
 }
 
 export class RemuxService {
-  #closed = false;
   #closing;
-  #jobs = new Set();
+  #jobs = new Map();
+  #lifetime = new AbortController();
+  #preparing = new Set();
+  #retiring = new Set();
+  #cache;
+  #cacheReady;
   #cleanupErrors = [];
-  constructor({ vfs, bridge, mediaEncoder, timeoutMs = 21600000, maxConcurrentRemuxes = 4, onProcess = () => {} }) {
+  constructor({ vfs, bridge, identityMap, mediaEncoder, subtitleBurn, getCacheDirectory = tmpdir,
+    jobs = new TranscodeJobs(), timeoutMs = 21600000, maxConcurrentRemuxes = 4, onError = () => {}, onProcess = () => {} }) {
     if (!vfs) throw new TypeError('Remuxing requires VFS.');
     if (!mediaEncoder) throw new TypeError('Remuxing requires its startup media encoder.');
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || !Number.isSafeInteger(maxConcurrentRemuxes) || maxConcurrentRemuxes < 1) throw new TypeError('Positive remux limits are required.');
-    Object.assign(this, { vfs, bridge: bridge ?? new ProbeReadBridge(vfs), ownsBridge: !bridge, mediaEncoder, timeoutMs, maxConcurrentRemuxes, onProcess });
+    Object.assign(this, { vfs, bridge: bridge ?? new ProbeReadBridge(vfs), ownsBridge: !bridge, identityMap, mediaEncoder, subtitleBurn,
+      jobs, timeoutMs, maxConcurrentRemuxes, getCacheDirectory, onError, onProcess });
+    this.#cache = new TranscodeCache('progressive', onError);
   }
   get available() { return this.mediaEncoder.ready; }
-  supports(source, options) {
-    if (!this.available || this.#closed) return false;
-    try { remuxPlan(source, options); return true; } catch { return false; }
+  get canOpenSidecar() { return Boolean(this.identityMap); }
+  plan(source, options, configuration = this.mediaEncoder.getEncodingOptions()) {
+    return remuxPlan(source, options, { configuration, capabilities: this.mediaEncoder.capabilities, version: this.mediaEncoder.version,
+      subtitleBurn: this.subtitleBurn, canOpenSidecar: this.canOpenSidecar });
   }
-  async stream(source, virtualPath, options, request, response, { signal } = {}) {
-    const plan = remuxPlan(source, options), threads = getEncodingThreadCount(this.mediaEncoder.getEncodingOptions(), options.CpuCoreLimit);
+  #sidecarPath(identityPath) {
+    return this.identityMap.resolve({ identityPath, style: identityPathStyle(identityPath) });
+  }
+  leaseSidecar(identityPath, lifetime) {
+    return this.bridge.lease(this.#sidecarPath(identityPath), lifetime);
+  }
+  async #leaseEmbeddedSubtitle(stream, lifetime, sidecars) {
+    const identity = stream.Path;
+    const pair = vobSubPair(stream);
+    if (pair) {
+      const { index, data } = pair;
+      try { return await this.leaseSidecar(index, { ...lifetime, version: sidecars.get(index)?.version, relatedPaths: [this.#sidecarPath(data)] }); }
+      catch (error) { if (index === identity || error.code !== 'not-found') throw error; }
+    }
+    return this.leaseSidecar(identity, { ...lifetime, version: sidecars.get(identity)?.version, extensionHint: subtitleExtensionHint(stream) });
+  }
+  supports(source, options) {
+    if (!this.available || this.#lifetime.signal.aborted) return false;
+    try { this.plan(source, options); return true; } catch { return false; }
+  }
+
+  async #cacheDirectory(signal) {
+    const directory = path.resolve(await this.getCacheDirectory());
+    signal.throwIfAborted();
+    if (this.#cacheReady?.directory !== directory) {
+      const ready = { directory, promise: this.#cache.prepare(directory) };
+      this.#cacheReady = ready;
+      ready.promise.catch(() => { if (this.#cacheReady === ready) this.#cacheReady = undefined; });
+    }
+    await this.#cacheReady.promise;
+    return directory;
+  }
+
+  async #inputSnapshot(source, virtualPath, plan, signal) {
+    const disc = plan.discInput ? await resolveDiscInput(this.vfs, source.VideoType, virtualPath, signal) : undefined;
+    const before = disc ? undefined : await this.vfs.stat(virtualPath, { signal });
+    const identities = new Set([plan.externalAudio?.path, plan.externalSubtitle?.Path, plan.burnSubtitle?.Path].filter(Boolean));
+    for (const stream of [plan.externalSubtitle, plan.burnSubtitle]) {
+      const pair = vobSubPair(stream);
+      if (pair) { identities.add(pair.index); identities.add(pair.data); }
+    }
+    const sidecars = new Map(await Promise.all([...identities].map(async identity => {
+      const virtualPath = this.#sidecarPath(identity);
+      let info;
+      try { info = await this.vfs.stat(virtualPath, { signal }); }
+      catch (error) {
+        const pair = vobSubPair(plan.externalSubtitle);
+        if (error.code !== 'not-found' || pair?.index !== identity || pair.data !== plan.externalSubtitle.Path) throw error;
+      }
+      return [identity, { path: virtualPath, version: info?.version ?? null, reliable: this.vfs.capabilities(virtualPath).reliableVersion }];
+    })));
+    const cacheable = (disc ? disc.version != null : before.version != null && this.vfs.capabilities(virtualPath).reliableVersion)
+      && [...sidecars.values()].every(value => value.version != null && value.reliable);
+    return { disc, before, sidecars, cacheable };
+  }
+
+  async #prepare(source, virtualPath, plan, signal) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(timeoutFailure()), this.timeoutMs); timer.unref();
+    const preparing = AbortSignal.any([signal, controller.signal]);
+    const pending = (async () => {
+      const directory = await this.#cacheDirectory(preparing);
+      preparing.throwIfAborted();
+      const input = await this.#inputSnapshot(source, virtualPath, plan, preparing);
+      preparing.throwIfAborted();
+      return { directory, input };
+    })();
+    this.#preparing.add(pending);
+    try { return await pending; }
+    catch (error) { if (preparing.aborted) throw preparing.reason; throw error; }
+    finally { clearTimeout(timer); this.#preparing.delete(pending); }
+  }
+
+  async stream(source, virtualPath, options, request, response, { signal, userId } = {}) {
+    const configuration = this.mediaEncoder.getEncodingOptions();
+    const plan = this.plan(source, options, configuration), threads = getEncodingThreadCount(configuration, options.CpuCoreLimit);
     if (!this.available) throw failure('unavailable', 'The ffmpeg remux process is unavailable.');
-    if (this.#closed) throw failure('closed', 'Remuxing is closed.');
-    checkAbort(signal);
+    const lifetime = this.#lifetime.signal;
+    signal = signal ? AbortSignal.any([signal, lifetime]) : lifetime;
+    signal.throwIfAborted();
     response.setHeader('Accept-Ranges', 'none');
     response.setHeader('Content-Type', plan.mime);
     if (request.method === 'HEAD') { response.end(); return; }
-    if (this.#jobs.size >= this.maxConcurrentRemuxes) throw failure('busy', 'The remux concurrency limit has been reached.');
-    const controller = new AbortController();
-    const abort = () => controller.abort(signal.reason);
-    signal?.addEventListener('abort', abort, { once: true });
-    const job = { controller };
-    this.#jobs.add(job);
-    const timer = setTimeout(() => controller.abort(failure('timeout', 'Remuxing timed out.')), this.timeoutMs); timer.unref();
-    job.done = this.#stream(virtualPath, plan, threads, response, controller.signal);
-    try { await job.done; }
-    finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); this.#jobs.delete(job); }
+    const deadline = performance.now() + this.timeoutMs;
+    const { directory, input } = await this.#prepare(source, virtualPath, plan, signal);
+    signal.throwIfAborted();
+    const { disc, before, sidecars } = input;
+    // As in Native, a seek or a different requested codec in the same session
+    // can read the existing output. Its VFS inputs still have to match.
+    const key = JSON.stringify([directory, source.Path, virtualPath, disc?.version ?? before?.version,
+      request.headers['user-agent'], options.DeviceId, options.PlaySessionId, plan.container, userId,
+      options.PermitAudioEncoding, options.PermitVideoEncoding, [...sidecars].map(([identity, input]) => [identity, input.path, input.version])]);
+    let job = this.#jobs.get(key);
+    while (job?.error || job?.controller.signal.aborted) {
+      await this.#remove(job);
+      signal.throwIfAborted();
+      job = this.#jobs.get(key);
+    }
+    if (!job) {
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining < 1) throw timeoutFailure();
+      job = this.#start(key, directory, source, virtualPath, plan, threads, options, input, remaining);
+    }
+    clearTimeout(job.idle); job.idle = undefined;
+    const reader = this.#deliver(job, response, signal);
+    job.readers.add(reader);
+    try { await reader; }
+    finally {
+      job.readers.delete(reader);
+      if (job.readers.size === 0 && !job.removing) {
+        if (signal.aborted && !job.size) await this.#remove(job);
+        else await this.#idle(job);
+      }
+    }
   }
-  async #stream(virtualPath, plan, threads, response, signal) {
-    const before = await this.vfs.stat(virtualPath, { signal });
-    const lease = await this.bridge.lease(virtualPath, { signal, version: before.version, expiresInMs: this.timeoutMs });
-    let child, done, failed, primary, killTimer;
-    const cleanupErrors = [];
-    const kill = () => { try { child?.kill(); } catch (error) { cleanupErrors.push(error); } };
-    const abort = () => { failed ??= signal.reason?.code === 'timeout' ? signal.reason : failure('cancelled', 'Remuxing was cancelled.', signal.reason); kill(); };
+
+  #start(key, directory, source, virtualPath, plan, threads, options, input, timeoutMs) {
+    const active = [...this.#jobs.values(), ...this.#retiring].filter(job => !job.finished || job.readers.size > 0).length;
+    if (active >= this.maxConcurrentRemuxes) throw failure('busy', 'The remux concurrency limit has been reached.');
+    const controller = new AbortController();
+    const job = { key, directory, controller, options, cacheable: input.cacheable, size: 0, readers: new Set() };
+    this.#jobs.set(key, job);
+    this.jobs.register(job, {
+      describe: () => transcodingInfo(plan, options, undefined, this.mediaEncoder.getEncodingOptions().HardwareAccelerationType,
+        (plan.inputVideo?.BitRate ?? 0) + (plan.audioOutput?.bitrate ?? 0)),
+      stop: () => this.#remove(job),
+      ping: () => { if (job.idle && !job.finished) this.#armIdle(job); },
+    });
+    const timer = setTimeout(() => controller.abort(timeoutFailure()), timeoutMs); timer.unref();
+    job.done = this.#produce(source, virtualPath, plan, threads, job, input, timeoutMs)
+      .catch(error => { job.error = controller.signal.aborted ? controller.signal.reason : error; })
+      .finally(() => {
+        clearTimeout(timer);
+        job.finished = true;
+        if (job.readers.size === 0 && !job.removing) this.#idle(job).catch(this.onError);
+      });
+    return job;
+  }
+
+  #armIdle(job) {
+    clearTimeout(job.idle);
+    job.idle = setTimeout(() => { this.#remove(job).catch(this.onError); }, idleTimeoutMs);
+    job.idle.unref();
+  }
+
+  async #idle(job) {
+    if (job.error || !job.cacheable || job.controller.signal.aborted) return this.#remove(job);
+    this.#armIdle(job);
+    let bytes = 0, entries = 0;
+    for (const candidate of [...this.#jobs.values()].reverse()) {
+      if (!candidate.finished || candidate.readers.size) continue;
+      if (entries >= this.maxConcurrentRemuxes || bytes + candidate.size > maxRetainedBytes) this.#remove(candidate).catch(this.onError);
+      else { entries++; bytes += candidate.size; }
+    }
+  }
+
+  async #deliver(job, response, signal) {
+    signal = AbortSignal.any([signal, job.controller.signal]);
     try {
-      checkAbort(signal);
-      const args = remuxArguments(lease.url, plan, threads, this.mediaEncoder.version);
-      try { child = spawn(this.mediaEncoder.encoderPath, args, { shell: false, windowsHide: true, env: this.mediaEncoder.environment, stdio: ['ignore', 'pipe', 'pipe'] }); }
+      let position = 0;
+      while (true) {
+        signal.throwIfAborted();
+        const available = job.size - position;
+        if (available > 0) {
+          const buffer = Buffer.allocUnsafe(Math.min(available, 65536));
+          const { bytesRead } = await job.file.read(buffer, 0, buffer.length, position);
+          signal.throwIfAborted();
+          if (!bytesRead) throw failure('invalid-response', 'The progressive output ended unexpectedly.');
+          position += bytesRead;
+          if (!response.write(buffer.subarray(0, bytesRead))) await once(response, 'drain', { signal });
+        } else if (job.finished) {
+          if (job.error) throw job.error;
+          response.end(); return;
+        } else await delay(50, undefined, { signal });
+      }
+    } catch (error) {
+      if (signal.aborted) throw signal.reason;
+      throw error;
+    }
+  }
+
+  async #produce(source, virtualPath, plan, threads, job, { disc, before, sidecars }, timeoutMs) {
+    const { signal } = job.controller;
+    job.workspace = await this.#cache.create(job.directory);
+    job.file = await open(path.join(job.workspace, 'output'), 'wx+', 0o600);
+    signal.throwIfAborted();
+    const lifetime = { signal, expiresInMs: timeoutMs };
+    const lease = disc ? await leaseDiscInput(this.bridge, disc, this.mediaEncoder, lifetime)
+      : await this.bridge.lease(virtualPath, { ...lifetime, version: before.version });
+    let child, done, failed, primary, killTimer, subtitles, externalAudio, externalSubtitle;
+    const cleanupErrors = [];
+    const kill = () => {
+      if (killTimer || !child || child.exitCode !== null || child.signalCode !== null) return;
+      try { child.kill(); } catch (error) { cleanupErrors.push(error); }
+      killTimer = setTimeout(() => {
+        if (child.exitCode !== null || child.signalCode !== null) return;
+        try { child.kill('SIGKILL'); } catch (error) { cleanupErrors.push(error); }
+      }, 1000); killTimer.unref();
+    };
+    const abort = () => { failed ??= signal.reason; kill(); };
+    const verifySidecars = () => Promise.all([...sidecars.values()].filter(value => value.version != null).map(async ({ path, version }) => {
+      if ((await this.vfs.stat(path, { signal })).version !== version) throw failure('version-changed', 'A sidecar changed during remuxing.');
+    }));
+    try {
+      signal.throwIfAborted();
+      subtitles = await stageSubtitleBurn(this.subtitleBurn, source, plan.burnSubtitle, virtualPath, signal);
+      if (plan.externalSubtitle) externalSubtitle = await this.#leaseEmbeddedSubtitle(plan.externalSubtitle, lifetime, sidecars);
+      if (plan.externalAudio) externalAudio = await this.leaseSidecar(plan.externalAudio.path, { ...lifetime, version: sidecars.get(plan.externalAudio.path)?.version });
+      await verifySidecars();
+      signal.throwIfAborted();
+      const args = remuxArguments(lease.url, plan, threads, this.mediaEncoder.version, subtitles, externalAudio?.url, externalSubtitle?.url);
+      const overrides = plan.videoOutput?.hardware?.environment;
+      const environment = overrides ? { ...(this.mediaEncoder.environment ?? process.env), ...overrides } : this.mediaEncoder.environment;
+      try { child = startMediaProcess(this.mediaEncoder.encoderPath, args, { environment, cwd: subtitles?.cwd }); }
       catch (error) { throw failure('unavailable', 'The remux process could not start.', error); }
       const started = Promise.withResolvers();
       done = new Promise(resolve => {
         child.once('spawn', started.resolve);
         child.once('error', error => {
           const startup = failure('unavailable', 'The remux process could not start.', error);
-          failed = failed === undefined ? startup : operationFailure([failed, startup]); started.reject(failed);
+          failed = failed === undefined ? startup : cleanupFailure([failed, startup]); started.reject(failed);
         });
         child.once('close', resolve);
       });
@@ -174,44 +283,74 @@ export class RemuxService {
       child.stderr.on('data', () => {});
       try {
         await started.promise;
-        this.onProcess({ pid: child.pid, args: args.map(value => value === lease.url ? '[private source]' : value) });
-        let received = false;
+        signal.throwIfAborted();
+        job.active = true;
+        this.jobs.activate(job);
+        const inputUrls = new Set([lease.url, externalSubtitle?.url, externalAudio?.url]);
+        this.onProcess({ pid: child.pid, args: args.map(value => inputUrls.has(value) ? '[private source]' : value) });
         for await (const bytes of child.stdout) {
-          checkAbort(signal); received = true;
-          if (!response.write(bytes)) await once(response, 'drain', { signal });
+          signal.throwIfAborted();
+          for (let offset = 0; offset < bytes.length;) {
+            const { bytesWritten } = await job.file.write(bytes, offset, bytes.length - offset, job.size);
+            if (!bytesWritten) throw failure('invalid-response', 'The progressive output could not be written.');
+            offset += bytesWritten;
+            job.size += bytesWritten;
+          }
         }
         await done;
         if (failed) throw failed;
-        if (child.exitCode !== 0 || !received) throw failure('invalid-response', 'The selected streams could not be remuxed.');
-        const after = await this.vfs.stat(virtualPath, { signal });
-        if (before.version != null && before.version !== after.version) throw failure('version-changed', 'The source changed during remuxing.');
-        response.end();
-      } finally {
-        if (child.exitCode === null && child.signalCode === null) {
-          kill(); killTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (error) { cleanupErrors.push(error); } }, 1000); killTimer.unref();
+        if (child.exitCode !== 0 || !job.size) throw failure('invalid-response', 'The selected streams could not be processed.');
+        if (disc) await disc.verify(signal);
+        else {
+          const after = await this.vfs.stat(virtualPath, { signal });
+          if (before.version != null && before.version !== after.version) throw failure('version-changed', 'The source changed during remuxing.');
         }
+        await verifySidecars();
+      } finally {
+        kill();
         await done;
       }
-    } catch (error) { primary = failed?.code === 'timeout' && error.code !== 'timeout' ? operationFailure([failed, error]) : error; }
+    } catch (error) { primary = error; }
     finally {
       clearTimeout(killTimer); signal.removeEventListener('abort', abort);
       if (done) await done;
+      try { await subtitles?.release(); } catch (error) { cleanupErrors.push(error); }
+      try { await externalSubtitle?.release(); } catch (error) { cleanupErrors.push(error); }
+      try { await externalAudio?.release(); } catch (error) { cleanupErrors.push(error); }
       try { await lease.release(); } catch (error) { cleanupErrors.push(error); }
       this.#cleanupErrors.push(...cleanupErrors);
     }
     const errors = primary === undefined ? cleanupErrors : [primary, ...cleanupErrors];
-    if (errors.length) throw operationFailure(errors);
+    if (errors.length) throw cleanupFailure(errors);
   }
+
+  #remove(job) {
+    if (job.removing) return job.removing;
+    job.controller.abort(failure('cancelled', 'Remuxing was stopped.'));
+    clearTimeout(job.idle);
+    if (this.#jobs.get(job.key) === job) this.#jobs.delete(job.key);
+    this.jobs.unregister(job);
+    this.#retiring.add(job);
+    job.removing = withCleanup(async () => { await job.done; await Promise.allSettled([...job.readers]); },
+      [() => job.file?.close(), () => job.workspace && this.#cache.remove(job.directory, job.workspace)], 'Remux output cleanup failed.');
+    job.removing.then(() => this.#retiring.delete(job), error => {
+      this.#retiring.delete(job); this.#cleanupErrors.push(error);
+    });
+    return job.removing;
+  }
+
   close() {
     if (this.#closing) return this.#closing;
-    this.#closed = true;
     const completion = Promise.withResolvers(); this.#closing = completion.promise;
-    for (const job of this.#jobs) job.controller.abort(failure('closed', 'Remuxing is closed.'));
+    this.#lifetime.abort(failure('closed', 'Remuxing is closed.'));
     (async () => {
-      await Promise.allSettled([...this.#jobs].map(job => job.done));
+      const jobs = [...this.#jobs.values(), ...this.#retiring];
+      await Promise.allSettled(jobs.map(job => this.#remove(job)));
+      await Promise.allSettled([...this.#preparing]);
+      this.#cache.close();
       const errors = [...this.#cleanupErrors];
       if (this.ownsBridge) try { await this.bridge.close(); } catch (error) { errors.push(error); }
-      if (errors.length) throw operationFailure(errors);
+      if (errors.length) throw cleanupFailure(errors);
     })().then(completion.resolve, completion.reject);
     return this.#closing;
   }

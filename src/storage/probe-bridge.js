@@ -5,6 +5,27 @@ import { StorageError } from './errors.js';
 import { normalizePath, baseName, parentPath } from './paths.js';
 
 const checkAbort = signal => { if (signal?.aborted) throw Object.assign(new StorageError('cancelled', 'Probe transport was cancelled.'), { cause: signal.reason }); };
+function checkLifetime(signal, expiresInMs) {
+  checkAbort(signal);
+  if (expiresInMs === null ? !signal : !Number.isSafeInteger(expiresInMs) || expiresInMs < 1) {
+    throw new TypeError('A lease requires a positive lifetime or an owning cancellation signal.');
+  }
+}
+const failureStatuses = new Map([
+  ['not-found', 404], ['permission-denied', 403], ['authentication-required', 403],
+  ['version-changed', 412], ['range-not-satisfiable', 416], ['cancelled', 499], ['timeout', 504],
+]);
+
+function failureField(error, field) {
+  try { return error?.[field]; } catch { return undefined; }
+}
+
+function rangeTotal(error) {
+  const total = failureField(failureField(error, 'details'), 'totalSize');
+  if (typeof total === 'bigint' && total >= 0n || Number.isSafeInteger(total) && total >= 0
+    || typeof total === 'string' && /^\d+$/u.test(total)) return String(total);
+  return undefined;
+}
 
 function parseRange(header) {
   if (header === undefined) return undefined;
@@ -25,6 +46,7 @@ export class ProbeReadBridge {
   #vfs;
   #server;
   #origin;
+  #acquiring = new Map();
   #leases = new Map();
   #releasing = new Set();
   #starting;
@@ -53,33 +75,61 @@ export class ProbeReadBridge {
   }
 
   async lease(path, { signal, expiresInMs = 60000, version, relatedPaths = [], extensionHint = '' } = {}) {
-    checkAbort(signal);
-    if (expiresInMs === null ? !signal : !Number.isSafeInteger(expiresInMs) || expiresInMs < 1) {
-      throw new TypeError('A lease requires a positive lifetime or an owning cancellation signal.');
-    }
+    checkLifetime(signal, expiresInMs);
     path = normalizePath(path);
     if (!['', '.smi', '.sami', '.srt', '.subrip', '.ass', '.ssa', '.vtt', '.webvtt'].includes(extensionHint)) {
       throw new TypeError('A probe filename hint must be a supported text subtitle extension.');
     }
+    if (this.#closed) throw new StorageError('closed', 'The probe bridge is closed.');
+    const controller = new AbortController(), completion = Promise.withResolvers();
+    this.#acquiring.set(controller, completion.promise);
+    try {
+      const acquisitionSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+      return await this.#openLease(path, { signal, acquisitionSignal, expiresInMs, version, relatedPaths, extensionHint });
+    } finally {
+      this.#acquiring.delete(controller);
+      completion.resolve();
+    }
+  }
+
+  async leaseBuffer(bytes, { signal, expiresInMs = 60000 } = {}) {
+    if (!Buffer.isBuffer(bytes)) throw new TypeError('A private buffer lease requires bytes.');
+    checkLifetime(signal, expiresInMs);
     await this.start();
-    const info = await this.#vfs.stat(path, { signal });
+    this.#checkAcquisition(signal);
+    return this.#registerLease(new Map([['', { bytes: Buffer.from(bytes) }]]), { signal, expiresInMs });
+  }
+
+  #checkAcquisition(signal) {
     checkAbort(signal);
     if (this.#closed) throw new StorageError('closed', 'The probe bridge is closed.');
+  }
+
+  async #openLease(path, { signal, acquisitionSignal, expiresInMs, version, relatedPaths, extensionHint }) {
+    await this.start();
+    this.#checkAcquisition(signal);
+    const info = await this.#vfs.stat(path, { signal: acquisitionSignal });
+    this.#checkAcquisition(signal);
     if (info.kind !== 'file') throw new StorageError('is-directory', 'A probe lease requires a file.');
     if (version != null && info.version !== version) throw new StorageError('version-changed', 'The leased object changed before it was opened.');
-    const token = randomBytes(32).toString('hex');
-    const expiresAt = expiresInMs === null ? null : Date.now() + expiresInMs;
     const objects = new Map();
-    const object = { path, version: version ?? info.version };
-    objects.set(relatedPaths.length ? encodeURIComponent(baseName(path)) : '', object);
+    const filename = relatedPaths.length ? encodeURIComponent(baseName(path)) : '';
+    objects.set(filename, { path, version: version ?? info.version });
     for (const related of relatedPaths) {
       const relatedPath = normalizePath(related);
       if (parentPath(relatedPath) !== parentPath(path)) throw new StorageError('invalid-path', 'Related probe objects must share their directory.');
-      const relatedInfo = await this.#vfs.stat(relatedPath, { signal });
+      const relatedInfo = await this.#vfs.stat(relatedPath, { signal: acquisitionSignal });
+      this.#checkAcquisition(signal);
       if (relatedInfo.kind !== 'file') throw new StorageError('is-directory', 'Related probe objects must be files.');
       objects.set(encodeURIComponent(baseName(relatedPath)), { path: relatedPath, version: relatedInfo.version });
     }
-    const lease = { ...object, objects, expiresAt, extensionHint, reads: new Set(), operations: new Set(), cleanupErrors: [], release: null };
+    return this.#registerLease(objects, { signal, expiresInMs, extensionHint, filename });
+  }
+
+  async #registerLease(objects, { signal, expiresInMs, extensionHint = '', filename = '' }) {
+    const token = randomBytes(32).toString('hex');
+    const expiresAt = expiresInMs === null ? null : Date.now() + expiresInMs;
+    const lease = { objects, expiresAt, extensionHint, reads: new Set(), operations: new Set(), cleanupErrors: [], release: null };
     let timer, releasing;
     const release = () => {
       if (releasing) return releasing;
@@ -101,9 +151,9 @@ export class ProbeReadBridge {
     this.#leases.set(token, lease);
     signal?.addEventListener('abort', onAbort, { once: true });
     if (expiresInMs !== null) { timer = setTimeout(onAbort, expiresInMs); timer.unref(); }
-    if (signal?.aborted) await release();
-    return { url: `${this.#origin}/${token}${extensionHint}${relatedPaths.length ? '/' + encodeURIComponent(baseName(path)) : ''}`, expiresAt, release,
-      consistency: lease.version ? 'version-precondition' : 'unversioned' };
+    if (signal?.aborted) { await release(); checkAbort(signal); }
+    return { url: `${this.#origin}/${token}${extensionHint}${filename ? '/' + filename : ''}`, expiresAt, release,
+      consistency: objects.get(filename).version ? 'version-precondition' : 'unversioned' };
   }
 
   async #serve(request, response) {
@@ -127,10 +177,18 @@ export class ProbeReadBridge {
       request.once('aborted', stop);
       response.once('close', stop);
       response.setHeader('Cache-Control', 'no-store');
+      if (object.bytes) {
+        response.setHeader('Content-Type', 'application/octet-stream');
+        response.setHeader('Content-Length', String(object.bytes.length));
+        response.setHeader('Accept-Ranges', 'none');
+        response.writeHead(200);
+        response.end(request.method === 'HEAD' ? undefined : object.bytes);
+        return;
+      }
       if (request.method === 'HEAD') {
         const info = await this.#vfs.stat(object.path, { signal: controller.signal });
         if (object.version && object.version !== info.version) throw new StorageError('version-changed', 'The leased object changed.');
-        if (info.size !== null) response.setHeader('Content-Length', String(info.size));
+        if (info.size != null) response.setHeader('Content-Length', String(info.size));
         if (info.version) response.setHeader('ETag', info.version);
         response.setHeader('Accept-Ranges', this.#vfs.capabilities(object.path).randomRead === true ? 'bytes' : 'none');
         response.writeHead(200); response.end(); return;
@@ -139,7 +197,7 @@ export class ProbeReadBridge {
         ifMatch: object.version ?? undefined, ifRange: request.headers['if-range'] });
       if (object.version && handle.version !== object.version) throw new StorageError('version-changed', 'The leased object changed during its read.');
       response.setHeader('Content-Type', handle.contentType ?? 'application/octet-stream');
-      if (handle.contentLength !== null) response.setHeader('Content-Length', String(handle.contentLength));
+      if (handle.contentLength != null) response.setHeader('Content-Length', String(handle.contentLength));
       if (handle.version) response.setHeader('ETag', handle.version);
       if (handle.rangeHonored) {
         response.setHeader('Content-Range', `bytes ${handle.range.start}-${handle.range.end}/${handle.totalSize ?? '*'}`);
@@ -154,10 +212,11 @@ export class ProbeReadBridge {
     } catch (error) {
       if (response.headersSent) response.destroy();
       else {
-        const status = ({ 'not-found': 404, 'permission-denied': 403, 'authentication-required': 403,
-          'version-changed': 412, 'range-not-satisfiable': 416, 'not-supported': 502,
-          cancelled: 499, timeout: 504 })[error.code] ?? 502;
-        if (error.code === 'range-not-satisfiable' && error.details?.totalSize != null) response.setHeader('Content-Range', `bytes */${error.details.totalSize}`);
+        const status = failureStatuses.get(failureField(error, 'code')) ?? 502;
+        if (status === 416) {
+          const total = rangeTotal(error);
+          if (total !== undefined) response.setHeader('Content-Range', `bytes */${total}`);
+        }
         response.writeHead(status); response.end();
       }
     } finally {
@@ -179,11 +238,15 @@ export class ProbeReadBridge {
 
   async #close() {
     this.#closed = true;
-    if (this.#starting) await this.#starting;
+    const acquiring = [...this.#acquiring];
+    const reason = new StorageError('closed', 'The probe bridge is closed.');
+    for (const [controller] of acquiring) controller.abort(reason);
     const errors = [], releases = new Set([...this.#releasing, ...[...this.#leases.values()].map(lease => lease.release())]);
+    const [startup] = await Promise.allSettled([this.#starting, ...acquiring.map(([, done]) => done)]);
+    if (startup.status === 'rejected') errors.push(startup.reason);
     for (const result of await Promise.allSettled([...releases])) if (result.status === 'rejected') errors.push(result.reason);
     try {
-      if (this.#server) await new Promise((resolve, reject) => {
+      if (this.#server?.listening) await new Promise((resolve, reject) => {
         this.#server.closeAllConnections();
         this.#server.close((error) => error ? reject(error) : resolve());
       });

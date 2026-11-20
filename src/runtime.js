@@ -1,8 +1,11 @@
+import { tmpdir } from 'node:os';
 import { PluginHost } from './plugins/host.js';
 import { IntroProviderManager } from './library/intro-providers.js';
 import { initializeLiveTvState } from './database/live-tv-state-import.js';
 import { LiveTvService } from './library/live-tv-service.js';
 import { LiveTvTimersService } from './library/live-tv-timers-service.js';
+import { LiveTvDvr } from './library/live-tv-dvr.js';
+import { saveRecordingAssets } from './library/live-tv-recording-assets.js';
 import { LiveTvRecordingsService } from './library/live-tv-recordings-service.js';
 import { LiveTvRecordingFolders } from './library/live-tv-recording-folders.js';
 import { LiveTvSourcesService } from './library/live-tv-sources-service.js';
@@ -42,6 +45,7 @@ import { copyNativeItemRepositoryFrame, publishNativeItemLinks } from './library
 import { CleanDatabasePostScanTask } from './library/clean-database-post-scan-task.js';
 import { SplashscreenPostScanTask } from './library/splashscreen-post-scan-task.js';
 import { ExtractionService } from './playback/extraction.js';
+import { SubtitleBurnSource } from './playback/subtitle-burn-source.js';
 import { SubtitleCache } from './playback/subtitle-cache.js';
 import { RemuxService } from './playback/remux.js';
 import { MediaEncoder } from './playback/media-encoder.js';
@@ -62,6 +66,7 @@ import { createPhotoMetadataPlugin } from './metadata/photo-provider.js';
 import { createPhotoAlbumImagePlugin } from './metadata/photo-album-provider.js';
 import { createCollectionFolderImagePlugin } from './metadata/collection-folder-image-provider.js';
 import { createChannelDynamicImagePlugin } from './metadata/channel-dynamic-image-provider.js';
+import { createMediaImageProviders } from './metadata/media-image-providers.js';
 import { createBookOpfPlugin } from './metadata/book-opf-provider.js';
 import { createBookEpubPlugin } from './metadata/book-epub-provider.js';
 import { createBookComicPlugin } from './metadata/book-comic-provider.js';
@@ -86,6 +91,12 @@ import { LibraryOptionsStore } from './library/library-options-store.js';
 import { LibraryConfigurationService } from './library/library-configuration-service.js';
 import { refreshLibraryTaskId } from './tasks/refresh-library-task.js';
 import { RefreshGuideTaskWorker, refreshGuideTaskId } from './tasks/refresh-guide-task.js';
+import { KeyframeExtractionTaskWorker } from './tasks/keyframe-extraction-task.js';
+import { AudioNormalizationTaskWorker } from './tasks/audio-normalization-task.js';
+import { ChapterImagesTaskWorker } from './tasks/chapter-images-task.js';
+import { ChapterImages } from './library/chapter-images.js';
+import { TrickplayImagesTaskWorker, TrickplayMoveImagesTaskWorker } from './tasks/trickplay-images-task.js';
+import { TrickplayGeneration } from './library/trickplay-generation.js';
 import { DisplayPreferencesService } from './users/display-preferences-service.js';
 import { StartupService } from './users/startup-service.js';
 import { clrTrim } from './metadata/whitespace.js';
@@ -299,7 +310,8 @@ export async function createRuntime({ database, configuration, serverId, serverN
   rollback.push(() => sessions.close());
   const liveTvTimers = new LiveTvTimersService({ store, serverId, liveTv, users, sessions, dataPath, onError,
     loadProgramDtos: (_database, ids) => library.loadLiveTvTimerProgramDtos(ids),
-    loadProgram: id => library.loadLiveTvTimerProgram(id) });
+    loadProgram: id => library.loadLiveTvTimerProgram(id), resolveRecordingTimer: (dto, options) => library.resolveRecordingTimer(dto, options),
+    getRecordingSeriesPrograms: (series, now) => library.getRecordingSeriesPrograms(series, now) });
   rollback.push(() => liveTvTimers.close());
   const syncPlay = new SyncPlayService({ sessions, users, library, onError });
   rollback.push(() => syncPlay.close());
@@ -349,15 +361,25 @@ export async function createRuntime({ database, configuration, serverId, serverN
   const extraction = probe ? new ExtractionService({ vfs, bridge:probe.bridge, ...extractionOptions, mediaEncoder, getEncodingOptions,
     subtitleCache: new SubtitleCache({ fileSystem, dataPath, onError }) }) : undefined;
   if (extraction) rollback.push(() => extraction.close());
-  const remux = probe ? new RemuxService({ vfs, bridge:probe.bridge, ...remuxOptions, mediaEncoder }) : undefined;
+  const subtitleBurn = extraction && new SubtitleBurnSource({ vfs, identityMap, extraction });
+  const remux = probe ? new RemuxService({ vfs, bridge:probe.bridge, identityMap, onError,
+    getCacheDirectory: () => applicationPaths.cachePath || getEncodingOptions().TranscodingTempPath
+      ? encodingPaths.getTranscodePath() : tmpdir(),
+    ...remuxOptions, mediaEncoder, subtitleBurn }) : undefined;
   if (remux) rollback.push(() => remux.close());
   const hls = probe ? new HlsService({ vfs, bridge: probe.bridge, remux, onError, ...hlsOptions,
-    mediaEncoder, getEncodingOptions, getCacheDirectory: () => encodingPaths.getTranscodePath() }) : undefined;
+    mediaEncoder, getEncodingOptions, getCacheDirectory: () => encodingPaths.getTranscodePath(),
+    onEventStop: (liveStreamId, playSessionId) => sessions.closeLiveStreamIfNeeded(liveStreamId, playSessionId) }) : undefined;
   if (hls) rollback.push(() => hls.close());
-  sessions.hls = hls;
+  sessions.playbackJobs = remux?.jobs;
   let liveTvMediaSources, liveStreams, liveStreamProbe;
   const playback = new PlaybackService({ library, vfs, identityMap, sessions, activities, get configuration() { return currentConfiguration(); }, getEncodingOptions, getNetworkConfiguration, getSmartApiUrl, serverVersion, isLocalNetwork, probe, extraction, remux, hls,
     getLiveTvMediaSources: () => liveTvMediaSources, getLiveStreams: () => liveStreams });
+  const chapterImages = probe && applicationPaths.metadataPath && new ChapterImages({ playback, probe, fileSystem, applicationPaths,
+    getConfiguration: currentConfiguration, onError });
+  if (chapterImages) probe.chapterImages = chapterImages;
+  const trickplay = probe && dataPath && new TrickplayGeneration({ playback, probe, fileSystem, getConfiguration: currentConfiguration, onError });
+  if (trickplay) rollback.push(() => trickplay.close());
   rollback.push(() => { playback.beginClose(); return playback.drainSubtitlePreparations(); });
   const { cachePath: imageCachePath, ...imageProcessorOptions } = imageOptions;
   const imageProcessor = new ImageProcessor({ fileSystem,
@@ -397,6 +419,8 @@ export async function createRuntime({ database, configuration, serverId, serverN
       get configuration() { return currentConfiguration(); }, expandPath: library.options.expandPath, logger }));
     registry.register(createCollectionFolderImagePlugin({ library, images: metadataImages }));
     registry.register(createChannelDynamicImagePlugin({ channels }));
+    if (probe && applicationPaths.cachePath) registry.register(createMediaImageProviders({ playback, probe, fileSystem,
+      getConfiguration: currentConfiguration, getCachePath: () => applicationPaths.cachePath }));
     registry.register(createBookComicPlugin({ fileSystem, openArchive: bookArchives.openArchive, logger,
       culture: () => currentConfiguration().UICulture || 'en-US' }));
     registry.register(createBookEpubPlugin({ openArchive: bookArchives.openArchive, logger }));
@@ -418,7 +442,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
     const metadataNow = () => new Date().toISOString();
     seriesLifecycle = new SeriesMetadataLifecycleHost({ store, loadContext, updates: metadataUpdates, externalData,
       itemCreation, refresh: (reference, options) => metadata.refresh(reference, options), logger, now: metadataNow });
-    metadata = new MetadataRefreshHost({ registry, loadContext, store, linkedChildren, vfs, logger, userData, probe, externalData,
+    metadata = new MetadataRefreshHost({ registry, loadContext, store, linkedChildren, vfs, logger, userData, probe, externalData, trickplay,
       images: metadataImages, updates: metadataUpdates, seriesLifecycle, now: metadataNow });
     cancelMetadata = () => metadata.cancel();
     rollback.push(async () => { await bookArchives.close(); await metadata.close(); });
@@ -500,6 +524,16 @@ export async function createRuntime({ database, configuration, serverId, serverN
   const libraryScanner = libraryScanLifecycle ? new LibraryScanService({ lifecycle: libraryScanLifecycle, onError }) : undefined;
   if (libraryScanner) rollback.push(() => libraryScanner.close());
   const tasks = new ScheduledTaskManager({ scanner: libraryScanner, localization, onError, programDataPath, configurationDirectoryPath, dataPath });
+  if (probe) {
+    await tasks.register({ create: options => new KeyframeExtractionTaskWorker({ ...options, playback }) });
+    await tasks.register({ create: options => new AudioNormalizationTaskWorker({ ...options, playback, probe }) });
+    if (chapterImages && applicationPaths.cachePath) await tasks.register({ create: options => new ChapterImagesTaskWorker({ ...options,
+      chapterImages, store, fileSystem, historyPath: () => path.join(applicationPaths.cachePath, 'chapter-failures.txt') }) });
+    if (trickplay) {
+      await tasks.register({ create: options => new TrickplayImagesTaskWorker({ ...options, trickplay, store }) });
+      await tasks.register({ create: options => new TrickplayMoveImagesTaskWorker({ ...options, trickplay, store }) });
+    }
+  }
   await plugins.bind('task', extension => tasks.register(extension));
   rollback.push(() => tasks.close());
   const libraryConfiguration = libraryScanLifecycle && libraryOptionsStore ? new LibraryConfigurationService({ fileSystem,
@@ -515,6 +549,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
   library.configuration = libraryConfiguration;
   const liveTvRecordingFolders = libraryConfiguration && dataPath ? new LiveTvRecordingFolders({ liveTv, libraryConfiguration,
     mediaAssets: libraryConfiguration.mediaAssets, dataPath,
+    onLocations: roots => ignoreRule?.setRecordingRoots(roots),
     runBackground: operation => store.runDetached(() => loadContext.withDetachedScope(operation)),
     queueLibraryScan: () => { void tasks.queueScheduled(refreshLibraryTaskId).catch(onError); }, onError
   }) : undefined;
@@ -523,7 +558,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
       ?? new MetadataImageAssets({ fileSystem, vfs, identityMap, get metadataPath() { return applicationPaths.metadataPath; }, stateRoots: [dataPath] }) }) : undefined;
   liveTvRecordingFolders?.start();
   if (liveTvRecordingFolders) rollback.push(() => liveTvRecordingFolders.close());
-  let liveTvSources, liveTvTuners, liveTvGuideImages, liveTvGuide, liveTvCountries, guideTaskConfiguration;
+  let liveTvSources, liveTvTuners, liveTvGuideImages, liveTvGuide, liveTvCountries, guideTaskConfiguration, liveTvDvr;
   if (liveTvRecordingFolders && applicationPaths.cachePath && loadContext && itemCreation && itemDeletion && metadataScanner) {
     liveTvCountries = new LiveTvCountriesClient({ get cachePath() { return applicationPaths.cachePath; }, userAgent: `MediaManager/${serverVersion}` });
     rollback.push(() => liveTvCountries.close());
@@ -551,6 +586,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
       } });
     rollback.push(() => liveStreamProbe.close());
     liveStreams = new LiveStreamsService({ tuners: liveTvTuners, library, probe: liveStreamProbe, onError,
+      getRetainedDirectory: () => applicationPaths.cachePath && path.join(applicationPaths.cachePath, 'livetv'),
       getLocalApiUrl: () => {
         const scheme = networkHost.listenWithHttps ? 'https' : 'http';
         const address = network.getBindAddress(null, { skipOverrides: true }).address;
@@ -564,6 +600,17 @@ export async function createRuntime({ database, configuration, serverId, serverN
       } });
     rollback.push(() => liveStreams.close());
     sessions.liveStreams = liveStreams;
+    if (dataPath && fileSystem && liveTvRecordingFolders) {
+      liveTvDvr = new LiveTvDvr({ timers: liveTvTimers, library, dataPath, fileSystem, mediaEncoder, liveStreams, onError,
+        configuration: liveTv.admitRead(), mediaSources: liveTvMediaSources, folders: liveTvRecordingFolders, monitor: libraryMonitor,
+        runBackground: operation => store.runDetached(() => loadContext.withDetachedScope(operation)),
+        saveAssets: options => saveRecordingAssets({ ...options, library, fileSystem, onError,
+          releaseDateFormat: (namedConfiguration?.getCurrentConfiguration('xbmcmetadata') ?? componentNfoConfiguration).ReleaseDateFormat,
+          downloadImage: (url, signal) => metadataImages.download(url, signal) }),
+        queueLibraryScan: () => { void tasks.queueScheduled(refreshLibraryTaskId).catch(onError); } });
+      liveTvTimers.dvr = liveTvDvr;
+      rollback.push(() => liveTvDvr.close());
+    }
     liveTvGuideImages = new LiveTvGuideImages({ store, linkedChildren, loadContext, itemCreation, updates: metadataUpdates,
       images: metadataImages, isImageDailyLimitActive: () => liveTvCountries.isImageDailyLimitActive(), onError,
       runWorker: operation => store.runChild(() => loadContext.withDetachedScope(operation)) });
@@ -571,7 +618,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
     const guideServices = () => [liveTvTuners];
     liveTvGuide = new LiveTvGuideService({ liveTv, services: guideServices, recordingFolders: liveTvRecordingFolders,
       sources: liveTvSources, library, store, itemCreation, itemDeletion, linkedChildren, loadContext,
-      updates: metadataUpdates, metadataScanner, images: liveTvGuideImages,
+      updates: metadataUpdates, metadataScanner, images: liveTvGuideImages, refreshSeriesTimers: signal => liveTvTimers.refreshSeriesTimers(signal),
       metadataAssets: new MetadataImageAssets({ fileSystem, vfs: metadataVfs, identityMap: metadataIdentityMap,
         get metadataPath() { return applicationPaths.metadataPath; } }), onError });
     rollback.push(() => liveTvGuide.close());
@@ -631,6 +678,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
   services.channels = channels;
   services.liveTv = liveTv;
   services.liveTvTimers = liveTvTimers;
+  services.liveTvDvr = liveTvDvr;
   services.liveTvRecordings = liveTvRecordings;
   services.liveTvRecordingFolders = liveTvRecordingFolders;
   services.liveTvSources = liveTvSources;
@@ -748,7 +796,8 @@ export async function createRuntime({ database, configuration, serverId, serverN
       // An admitted guide can still reach its token-independent image phase
       // after a program COMMIT. Keep that dependency admitted until guide drain.
       const guideImagesClosing = Promise.allSettled([guideClosing]).then(() => liveTvGuideImages?.close());
-      const publicStreamsClosing = liveStreams?.close();
+      const dvrClosing = liveTvDvr && attempt(() => liveTvDvr.close());
+      const publicStreamsClosing = dvrClosing ? dvrClosing.then(() => liveStreams?.close()) : liveStreams?.close();
       const liveProbeClosing = Promise.allSettled([publicStreamsClosing]).then(() => liveStreamProbe?.close());
       const mediaSourcesClosing = Promise.allSettled([publicStreamsClosing]).then(() => liveTvMediaSources?.close());
       const tunerClosing = Promise.allSettled([mediaSourcesClosing]).then(() => liveTvTuners?.close());
@@ -756,7 +805,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
       // A poisoned mutation owner can reject immediately. Attach the aggregate
       // handler before another close phase yields so the fatal remains part of
       // this runtime close instead of becoming an unhandled rejection.
-      const timerMutationsClosing = attempt(() => liveTvTimers.close());
+      const timerMutationsClosing = dvrClosing ? dvrClosing.then(() => attempt(() => liveTvTimers.close())) : attempt(() => liveTvTimers.close());
       // Freeze save admission before cancelling metadata. Each already queued
       // save synchronously reserved its recording-folder dependencies; those
       // reservations can finish their own reads and follow-up saves.
@@ -818,6 +867,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
         attempt(() => publicStreamsClosing),
         attempt(() => liveProbeClosing),
         attempt(() => sourcesClosing),
+        dvrClosing,
         timerMutationsClosing,
         attempt(() => channelsClosing),
         attempt(async () => {
@@ -856,6 +906,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
       await attempt(() => libraryTaskScheduler?.close());
       await attempt(() => metadata?.saver.stop());
       await attempt(() => metadata?.close());
+      await attempt(() => trickplay?.close());
       await attempt(() => metadata?.saver.dispose());
       await attempt(() => libraryOptionsStore?.close());
       await attempt(() => libraryScanHost?.close());
@@ -899,6 +950,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
         if (storageReadiness.ready) await libraryMonitor?.start();
         await tasks.initialize();
         if (storageReadiness.ready) await liveTvRecordingFolders?.reconcile();
+        await liveTvDvr?.start();
         networkHost.completeStartup();
         startupReady = true;
         return networkHost.listeners;

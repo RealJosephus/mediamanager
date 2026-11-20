@@ -11,6 +11,7 @@ import { transferDatabase, exportCurrentSqlite } from '../../src/migration/datab
 import { runNativeCompleteLibraryScan } from '../../src/migration/complete-library-verifier.js';
 import { readBlurayDiscInfo, verifyBlurayDiscInfo } from '../../src/storage/bluray-disc-info.js';
 import { normalizeProbe } from '../../src/storage/probe-normalizer.js';
+import { nativeDate } from '../../src/users/native.js';
 import { currentNativeReference } from '../../tools/compat/current-native-reference.js';
 import { createPrivateFilterOutput, filterEvidenceJson } from '../../tools/compat/filter-reference-output.js';
 import { compileOracle } from '../../tools/validation/oracle.js';
@@ -18,23 +19,24 @@ import { describeFile, sha256 } from '../../tools/validation/inventory.js';
 import { validationExecutable, validationOutputRoot } from '../../tools/validation/paths.js';
 import { createPostgresTestDatabase, dropPostgresTestDatabase } from '../database/postgres-fixture.js';
 import { declareFileTestResource } from '../helpers/file-test-resource.js';
+import { captureDiscPlayback } from '../helpers/disc-playback.js';
 import { databaseFilename, idKey, installStoppedExport, portAvailable, removeSyntheticPreparation,
   stoppedDatabase, unusedPort } from '../helpers/library-exchange-state.js';
-import { orderedExchangeSnapshot } from '../helpers/ordered-exchange-snapshot.js';
+import { observeAuthenticatedExchangeRead, orderedExchangeSnapshot } from '../helpers/ordered-exchange-snapshot.js';
 import { errorObservation } from '../helpers/error-observation.js';
 import { configureStorage, discRows, functionalJson, libraryOptions, materializeBluray,
   probeValues, technicalDto, verifyBluray } from './fixtures/real-bluray-current/scenario.js';
 import { startDvdMediaProxy as startDiscMediaProxy } from './fixtures/real-dvd-current/media-proxy.js';
 
-export function createBlurayScanExchange({ enabled, original = false, movieName, prepareInput }) {
+export function createBlurayScanExchange({ enabled, original = false, playback = false, movieName, prepareInput }) {
   const mediaLease = declareFileTestResource('native-media-5244', { enabled });
   const discovery = declareFileTestResource('hdhomerun-discovery-65001', { enabled });
-  const fixture = original ? 'real-bluray' : 'compact-bluray';
+  const fixture = original ? 'real-bluray' : playback ? 'compact-bluray-playback' : 'compact-bluray';
   return t => mediaLease.run(() => discovery.run(
-    () => runBlurayScanExchange(t, { fixture, original, movieName, prepareInput }), { signal: t.signal }), { signal: t.signal });
+    () => runBlurayScanExchange(t, { fixture, original, playback, movieName, prepareInput }), { signal: t.signal }), { signal: t.signal });
 }
 
-async function runBlurayScanExchange(t, { fixture, original, movieName, prepareInput }) {
+async function runBlurayScanExchange(t, { fixture, original, playback, movieName, prepareInput }) {
   const identity = randomUUID(), destination = path.join(validationOutputRoot(), fixture + '-' + identity);
   const output = await createPrivateFilterOutput(destination); output.addSecret(process.env.MEDIAMANAGER_TEST_POSTGRES);
   await mkdir(output.root);
@@ -48,9 +50,10 @@ async function runBlurayScanExchange(t, { fixture, original, movieName, prepareI
       candidate: 'Independent first PostgreSQL scan, Local read-only VFS media and separately writable instance metadata.',
       exchange: 'All native business tables and insertion sequences at each SQLite/PostgreSQL transfer boundary.',
       dto: 'Declared technical Movie/source fields and full stream/chapter values, metadata edits and user favorite state.',
-      excluded: ['full Movie DTO parity', 'commercial or encrypted Blu-ray', 'Blu-ray menu decoding or decoded playback', 'production scale', 'full instance packaging'] },
+      excluded: ['full Movie DTO parity', 'commercial or encrypted Blu-ray', 'Blu-ray menu decoding', ...(playback ? [] : ['decoded playback']),
+        'production scale', 'full instance packaging'] },
     requests: [], scans: [], snapshots: {}, rows: {}, shutdowns: [], nodeProbes: [], runtimeErrors: [], cleanup: {} };
-  let current, native, runtime, database, returned, sqlite, supply, proxy, token, itemId, failed = false, failure, stage = 'prepare', ownerCloseFailed = false;
+  let current, native, runtime, database, returned, sqlite, supply, proxy, token, itemId, nativePlayback, failed = false, failure, stage = 'prepare', ownerCloseFailed = false;
   const databaseOwners = new Set(), closedDatabaseOwners = new Set();
   const ownDatabase = value => { databaseOwners.add(value); return value; };
   const setStage = value => { stage = value; if (proxy) proxy.report.phase = value; };
@@ -99,6 +102,7 @@ async function runBlurayScanExchange(t, { fixture, original, movieName, prepareI
       MEDIAMANAGER_STORAGE: path.join(root, 'storage.json') },
     onError: (error, context) => report.runtimeErrors.push({ stage, route: context?.request?.url, error: errorObservation(error) }) });
     assert.ok(runtime.networkHost.listeners.some(listener => listener.port === port && listener.scheme === 'http'));
+    if (original) runtime.extraction.onProcess = entry => (report.nodeSubtitleProcesses ??= []).push(entry);
     const actualProbe = runtime.probe.probe;
     runtime.probe.probe = async function (bridge, virtualPath, options) {
       const result = await actualProbe.call(this, bridge, virtualPath, options);
@@ -139,6 +143,45 @@ async function runBlurayScanExchange(t, { fixture, original, movieName, prepareI
     assert.equal(result.value.MediaSources.length, 1);
     return { raw: result.raw, value: result.value, technical: technicalDto(result.value) };
   };
+  const capturePgs = async (side, detail) => {
+    setStage(side + '-original-bluray-pgs');
+    const tracks = detail.MediaStreams.filter(stream => stream.Type === 'Subtitle' && stream.Codec === 'pgssub' && !stream.IsExternal);
+    assert.ok(tracks.length > 0, 'The original disc must supply an embedded PGS track.');
+    const track = tracks.find(stream => stream.Language === 'eng') ?? tracks[0];
+    const requestBody = { MediaSourceId: idKey(itemId), SubtitleStreamIndex: track.Index, EnableDirectPlay: false, EnableDirectStream: false,
+      DeviceProfile: { MaxStreamingBitrate: 120000000,
+        TranscodingProfiles: [{ Type: 'Video', Context: 'Streaming', Protocol: 'http', Container: 'ts', VideoCodec: 'h264', AudioCodec: 'ac3' }],
+        SubtitleProfiles: [{ Format: 'pgssub', Method: 'External' }] } };
+    const playback = await request('/Items/' + idKey(itemId) + '/PlaybackInfo', { method: 'POST', body: requestBody });
+    assert.equal(playback.status, 200);
+    const [source] = playback.value.MediaSources;
+    assert.equal(source.VideoType, 'BluRay');
+    assert.equal(source.SupportsTranscoding, true);
+    const selected = source.MediaStreams.find(stream => stream.Type === 'Subtitle' && stream.Index === track.Index);
+    assert.equal(selected?.DeliveryMethod, 'External');
+    assert.equal(selected.SupportsExternalStream, true);
+    const url = new URL(selected.DeliveryUrl, origin);
+    assert.equal(url.origin, origin);
+    assert.match(url.pathname, /\/Stream\.pgssub$/u);
+    const response = await fetch(url, { redirect: 'error', signal: t.signal, headers: { Authorization: `MediaBrowser Token="${token}"` } });
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const result = report.subtitles[side] = { trackIndex: track.Index, codec: selected.Codec, tracks: tracks.length,
+      pathname: url.pathname, status: response.status, mime: response.headers.get('content-type')?.split(';')[0],
+      bytes: bytes.length, sha256: sha256(bytes), segments: 0, presentations: 0 };
+    assert.equal(response.status, 200, bytes.subarray(0, 240).toString());
+    for (let offset = 0; offset < bytes.length;) {
+      assert.ok(bytes.length - offset >= 13, 'The PGS segment header must be complete.');
+      assert.equal(bytes.readUInt16BE(offset), 0x5047);
+      const pts = bytes.readUInt32BE(offset + 2);
+      result.firstPts ??= pts;
+      result.lastPts = pts;
+      result.segments++;
+      if (bytes[offset + 10] === 0x16) result.presentations++;
+      offset += 13 + bytes.readUInt16BE(offset + 11);
+      assert.ok(offset <= bytes.length, 'The PGS segment payload must be complete.');
+    }
+    assert.ok(result.presentations > 1 && result.lastPts > result.firstPts);
+  };
   const edit = async fields => {
     const previous = await detail(stage + '-before-edit');
     assert.equal((await request('/Items/' + idKey(itemId), { method: 'POST', body: { ...previous.value, ...fields } })).status, 204);
@@ -158,7 +201,10 @@ async function runBlurayScanExchange(t, { fixture, original, movieName, prepareI
       'MediaBrowser.Providers/MediaInfo/FFProbeVideoInfo.cs', 'MediaBrowser.MediaEncoding/BdInfo/BdInfoExaminer.cs', 'Emby.Server.Implementations/Library/Resolvers/Movies/MovieResolver.cs',
       'MediaBrowser.MediaEncoding/Probing/MediaStreamInfo.cs', 'MediaBrowser.MediaEncoding/Probing/ProbeResultNormalizer.cs',
       'Emby.Server.Implementations/Library/LibraryManager.cs', 'Jellyfin.Api/Controllers/LibraryController.cs',
-      'Jellyfin.Api/Controllers/ItemUpdateController.cs', 'MediaBrowser.Controller/Entities/Video.cs', 'MediaBrowser.Controller/IO/LocalMediaProxy.cs']);
+      'Jellyfin.Api/Controllers/ItemUpdateController.cs', 'MediaBrowser.Controller/Entities/Video.cs', 'MediaBrowser.Controller/IO/LocalMediaProxy.cs',
+      'MediaBrowser.Controller/MediaEncoding/EncodingHelper.cs']);
+    if (original) report.subtitleSourceBindings = await current.sourceBindings(['Jellyfin.Api/Controllers/SubtitleController.cs',
+      'MediaBrowser.MediaEncoding/Subtitles/SubtitleEncoder.cs', 'MediaBrowser.MediaEncoding/Encoder/EncodingUtils.cs', 'MediaBrowser.Model/Dlna/StreamBuilder.cs']);
     await cp(current.sourceRoot, instanceRoot, { recursive: true, force: false, errorOnExist: true });
     await current.prepareClone(instanceRoot, port); report.syntheticPreparation = removeSyntheticPreparation(instanceRoot);
     await mkdir(mediaRoot);
@@ -221,7 +267,14 @@ async function runBlurayScanExchange(t, { fixture, original, movieName, prepareI
     assert.ok(report.proxy.requests.some(request => request.phase === 'native-original-bluray-scan'
       && request.file === firstNativeFile && request.method === 'GET' && request.readBytes > 0 && request.handleClosed === true),
     'The Native first scan must probe the first M2TS selected by its BDInfo result.');
-    await startNative('native-bluray-public'); report.native = await detail('native-original-bluray-detail'); await stopNative('native-baseline-complete');
+    await startNative('native-bluray-public'); report.native = await detail('native-original-bluray-detail');
+    if (original) { report.subtitles = {}; await capturePgs('native', report.native.value); }
+    if (playback) {
+      report.playback = { native: {}, node: {} };
+      nativePlayback = await captureDiscPlayback({ origin, token, itemId: idKey(itemId), detail: report.native.value,
+        root, label: 'native-disc', report: report.playback.native, signal: t.signal });
+    }
+    await stopNative('native-baseline-complete');
     await rename(instanceRoot, path.join(root, 'retained-native-instance'));
     await cp(emptyInstance, instanceRoot, { recursive: true, force: false, errorOnExist: true });
     assert.deepEqual((await describeFile(path.join(instanceRoot, 'config'))).entries, report.emptyConfiguration.entries);
@@ -241,6 +294,19 @@ async function runBlurayScanExchange(t, { fixture, original, movieName, prepareI
     report.rows.node = await discRows(database, disc); assert.equal(idKey(report.rows.node.row.Id), idKey(itemId));
     assert.deepEqual(report.rows.node.technical, report.rows.native.technical);
     report.node = await detail('node-original-bluray-detail'); assert.deepEqual(report.node.technical, report.native.technical);
+    if (original) {
+      await capturePgs('node', report.node.value);
+      assert.deepEqual(report.subtitles.node, report.subtitles.native);
+      const args = report.nodeSubtitleProcesses?.find(({ args }) => args.includes('sup'))?.args;
+      assert.ok(args, 'The Node production subtitle extractor must generate SUP.');
+      assert.deepEqual(args.slice(args.indexOf('-map'), args.indexOf('-map') + 2), ['-map', `0:${report.subtitles.node.trackIndex}`]);
+      assert.ok(args.includes('[private source]'));
+    }
+    if (nativePlayback) {
+      const nodePlayback = await captureDiscPlayback({ origin, token, itemId: idKey(itemId), detail: report.node.value,
+        root, label: 'node-disc', report: report.playback.node, signal: t.signal });
+      assert.deepEqual(nodePlayback, nativePlayback);
+    }
     const actualProbes = report.nodeProbes.filter(probe => probe.stage === 'node-original-bluray-first-scan');
     const firstProbe = actualProbes.find(probe => probe.virtualPath === virtualDisc + '/' + firstNativeFile);
     assert.ok(firstProbe, 'The independent first scan must probe the same first M2TS as Native.');
@@ -258,15 +324,24 @@ async function runBlurayScanExchange(t, { fixture, original, movieName, prepareI
     const schema = database.schemaName;
     await database.close(); closedDatabaseOwners.add(database);
     database = ownDatabase(await PostgresDatabase.open({ connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES, schema }));
+    if (!original && !playback) {
+      const [device] = await database.rows('Devices', { where: { AccessToken: token }, limit: 1 });
+      assert.ok(device);
+      await database.update('Devices', { Id: device.Id }, { DateLastActivity: nativeDate(new Date(Date.now() - 181000)) });
+    }
     report.snapshots.node = await orderedExchangeSnapshot(database, { signal: t.signal });
+    const verifyColdRead = await observeAuthenticatedExchangeRead(database, token, { signal: t.signal });
     await startNode(database, 'node-bluray-cold'); report.nodeCold = await detail('node-bluray-cold-detail');
     assert.deepEqual(report.nodeCold.technical, report.nodeChanged.technical); assert.equal(report.nodeCold.value.UserData.IsFavorite, true);
     verifyEditedMetadata(report.nodeCold);
     await stopNode('node-cold-stopped');
-    assert.deepEqual(await orderedExchangeSnapshot(database, { signal: t.signal }), report.snapshots.node);
+    const cold = await verifyColdRead(report.snapshots.node);
+    report.snapshots.nodeCold = cold.snapshot;
+    report.deviceActivity = { nodeCold: cold.activity };
+    if (!original && !playback) assert.ok(cold.activity, 'The stale device must refresh during the cold authenticated read.');
     const exported = path.join(root, 'node-export.db'); report.exported = await exportCurrentSqlite(database, exported, { signal: t.signal });
     assert.equal(report.exported.verified, true);
-    await withSqlite(exported, async source => assert.deepEqual(await orderedExchangeSnapshot(source, { signal: t.signal }), report.snapshots.node));
+    await withSqlite(exported, async source => assert.deepEqual(await orderedExchangeSnapshot(source, { signal: t.signal }), report.snapshots.nodeCold));
     await installStoppedExport({ root, instanceRoot, exported });
     await startNative('native-bluray-continuation'); report.nativeImported = await detail('native-imported-bluray');
     assert.deepEqual(report.nativeImported.technical, report.nodeCold.technical); assert.equal(report.nativeImported.value.UserData.IsFavorite, true);
@@ -284,13 +359,16 @@ async function runBlurayScanExchange(t, { fixture, original, movieName, prepareI
         instanceBinding: report.binding, portableMountContract: storage.mountContract });
     });
     assert.deepEqual(await orderedExchangeSnapshot(returned, { signal: t.signal }), report.snapshots.continued);
+    const verifyReturnedRead = await observeAuthenticatedExchangeRead(returned, token, { signal: t.signal });
     await startNode(returned, 'node-bluray-returned-cold'); report.returnedCold = await detail('node-returned-bluray-detail');
     assert.deepEqual(report.returnedCold.technical, report.nativeContinued.technical); assert.equal(report.returnedCold.value.UserData.IsFavorite, true);
     assert.equal(report.returnedCold.value.Overview, 'Native continued original Blu-ray & 保留');
     verifyEditedMetadata(report.returnedCold, 'Native continued original Blu-ray & 保留');
     await stopNode('node-returned-stopped');
-    assert.deepEqual(await orderedExchangeSnapshot(returned, { signal: t.signal }), report.snapshots.continued);
-    assert.deepEqual(await orderedExchangeSnapshot(database, { signal: t.signal }), report.snapshots.node);
+    const returnedCold = await verifyReturnedRead(report.snapshots.continued);
+    report.snapshots.returnedCold = returnedCold.snapshot;
+    report.deviceActivity.returnedCold = returnedCold.activity;
+    assert.deepEqual(await orderedExchangeSnapshot(database, { signal: t.signal }), report.snapshots.nodeCold);
     report.mediaAfter = await verifyBluray(supply, disc); assert.deepEqual(report.mediaAfter, report.materialized);
     await supply.verifyInputs();
     report[original ? 'originalInputsUnchanged' : 'inputsUnchanged'] = true;

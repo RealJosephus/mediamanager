@@ -1,20 +1,29 @@
-import { spawn } from 'node:child_process';
+import { startMediaProcess } from '../media-execution/process.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdtemp, mkdir, readdir, readFile, writeFile, stat, rm, unlink } from 'node:fs/promises';
+import { readdir, readFile, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as delay } from 'node:timers/promises';
-import { withNativeFloats } from '../core/json.js';
 import { StorageError, checkAbort } from '../storage/errors.js';
-import { singleRange } from '../http/binary-result.js';
+import { BinaryResult, singleRange } from '../http/binary-result.js';
 import { videoColorRange } from '../library/media-streams.js';
 import { remuxPlan, RemuxService } from './remux.js';
-import { encoderVersionAtLeast, getEncodingThreadCount } from './media-encoder.js';
+import { leaseDiscInput, resolveDiscInput } from '../media-execution/disc-input.js';
+import { getEncodingThreadCount } from './media-encoder.js';
+import { hlsArguments } from '../media-execution/streaming.js';
+import { stageSubtitleBurn } from '../media-execution/subtitle-burn.js';
+import { normalizeTranscodingLevel, outputVideoBitrate } from '../media-execution/video.js';
+import { matchesTranscodeJob as matchesJob, transcodingInfo } from './transcode-jobs.js';
+import { TranscodeCache } from './transcode-cache.js';
+import { LiveStreamReadBridge } from './live-stream-bridge.js';
+
+export { hlsArguments };
 
 const failure = (code, message) => new StorageError(code, message);
 const lower = value => String(value ?? '').toLowerCase();
+const liveInitUri = /#EXT-X-MAP:URI="[^"\r\n]+"/u;
 const round = value => { const floor = Math.floor(value); return value - floor === 0.5 ? floor + floor % 2 : Math.round(value); };
 const ticksPerSecond = 10000000n;
 const int64Minimum = -(2n ** 63n);
@@ -23,15 +32,16 @@ const doubleBits = Buffer.allocUnsafe(8);
 const encode = value => encodeURIComponent(value).replace(/[!'()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
 const encodeQueryValue = (value, preserveComma) => preserveComma ? encode(value).replaceAll('%2C', ',') : encode(value);
 const json = value => JSON.stringify(value, (_, value) => typeof value === 'bigint' ? value.toString() : value);
-const matchesJob = (job, deviceId, playSessionId) => playSessionId?.trim() ? lower(job.options.PlaySessionId) === lower(playSessionId) : lower(job.options.DeviceId) === lower(deviceId);
-const cacheOwners = new Set();
-const processExists = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; } };
 const cachePlan = plan => ({
   container: plan.container,
   segmentLength: plan.segmentLength,
   runtime: plan.runtime,
   keyframeSegments: plan.keyframeSegments,
   streams: plan.streams.map(stream => [stream.type, stream.index]),
+  audio: plan.audioOutput,
+  externalAudio: plan.externalAudio,
+  videoOutput: plan.videoOutput,
+  subtitle: plan.burnSubtitle?.Index,
   video: plan.video ? [lower(plan.video.Codec), String(plan.video.NalLengthSize ?? '')] : null,
 });
 
@@ -238,15 +248,18 @@ function keyframeTimeline(keyframeData, segmentLength) {
   return { keyframeSegments, keyframeStarts };
 }
 
-export function hlsPlan(source, options = {}) {
+export function hlsPlan(source, options = {}, tools) {
   const container = lower(options.SegmentContainer ?? options.Container ?? 'ts');
   if (!['ts', 'mp4'].includes(container)) throw failure('not-supported', 'HLS requires MPEG-TS or fragmented MP4 segments.');
   const audioStreams = source.MediaStreams.filter(stream => stream.Type === 'Audio').sort((a, b) => a.Index - b.Index);
   const audioOnly = options.MediaType === 'Audio';
+  const live = options.LiveInput === true && source.IsInfiniteStream === true;
   const audioIndex = (audioOnly ? undefined : audioStreams.find(stream => stream.Index === options.AudioStreamIndex)?.Index) ?? audioStreams.find(stream => stream.Channels > 0)?.Index ?? audioStreams[0]?.Index;
-  const plan = remuxPlan(source, { ...options, AudioStreamIndex: audioIndex, Container: container, StartTimeTicks: 0n, HlsManifest: true });
-  const video = source.MediaStreams.find(stream => stream.Index === plan.streams.find(stream => stream.type === 'Video')?.index);
-  const audio = source.MediaStreams.find(stream => stream.Index === plan.streams.find(stream => stream.type === 'Audio')?.index);
+  const audioCodec = options.AudioCodec || (audioOnly ? undefined : 'aac');
+  const plan = remuxPlan(source, { ...options, AudioCodec: audioCodec,
+    AudioStreamIndex: live && audioIndex === -1 ? undefined : audioIndex, Container: container, StartTimeTicks: 0n, HlsManifest: true }, tools);
+  const video = plan.inputVideo;
+  const audio = source.MediaStreams.find(stream => stream.Type === 'Audio' && stream.Index === plan.streams.find(stream => stream.type === 'Audio')?.index);
   const textSubtitles = source.MediaStreams.filter(stream => stream.Type === 'Subtitle' && stream.IsTextSubtitleStream);
   const selectedSubtitle = source.MediaStreams.find(stream => stream.Type === 'Subtitle' && stream.Index === options.SubtitleStreamIndex);
   // The current master endpoint does not bind EnableSubtitlesInManifest from
@@ -256,25 +269,23 @@ export function hlsPlan(source, options = {}) {
     && !(selectedSubtitle && options.SubtitleMethod === 'Encode');
   const externalHlsFormat = stream => ['srt', 'subrip', 'vtt', 'webvtt', 'ass', 'ssa', 'smi'].includes(lower(path.win32.extname(stream.Path ?? '').slice(1) || stream.Codec));
   const deliverable = stream => options.CanDeliverHlsSubtitle?.(stream) ?? (stream.IsExternal && externalHlsFormat(stream));
-  if (!audioOnly && (!video || !['h264', 'hevc'].includes(lower(video.Codec))) || plan.streams.some(stream => stream.type === 'Subtitle')
-    || video?.DvProfile != null || container === 'ts' && (video?.Rotation ?? 0) !== 0
+  if (!audioOnly && (!video || !['h264', 'hevc', 'av1', 'vp9'].includes(plan.videoOutput?.codec)) || plan.streams.some(stream => stream.type === 'Subtitle')
     || options.SubtitleMethod === 'Hls' && (!selectedSubtitle?.IsTextSubtitleStream || !deliverable(selectedSubtitle))
     || subtitleGroup && options.SubtitleMethod !== 'Drop' && textSubtitles.some(stream => !deliverable(stream))) throw failure('not-supported', 'This HLS stream requires an unavailable manifest or processing branch.');
-  const segmentLength = options.SegmentLength ?? (audioOnly ? 3 : 6);
-  if (!Number.isSafeInteger(segmentLength) || segmentLength <= 0 || segmentLength > 86400 || BigInt(source.RunTimeTicks ?? 0) <= 0n) throw failure('invalid-request', 'HLS requires a finite duration and a positive segment length.');
-  if ((BigInt(source.RunTimeTicks) + BigInt(segmentLength) * 10000000n - 1n) / (BigInt(segmentLength) * 10000000n) > 100000n) throw failure('invalid-request', 'The HLS playlist exceeds the supported segment count.');
-  const timeline = video ? keyframeTimeline(options.KeyframeData, segmentLength) : {};
+  const rate = plan.videoOutput?.frameRate;
+  const copy = plan.videoOutput?.encoder === 'copy';
+  const mobileApple = /appletv|cfnetwork|ipad|iphone|ipod/iu.test(options.UserAgent ?? '');
+  const segmentLength = options.SegmentLength ?? (!copy || live && !mobileApple ? 3 : 6);
+  const runtime = BigInt(source.RunTimeTicks ?? 0);
+  if (!Number.isSafeInteger(segmentLength) || segmentLength <= 0 || segmentLength > 86400 || !live && runtime <= 0n) throw failure('invalid-request', 'HLS requires a valid duration and a positive segment length.');
+  if ((runtime + BigInt(segmentLength) * 10000000n - 1n) / (BigInt(segmentLength) * 10000000n) > 100000n) throw failure('invalid-request', 'The HLS playlist exceeds the supported segment count.');
+  let playlistMilliseconds = segmentLength * 1000;
+  if (!copy && rate && Math.abs(rate - Math.floor(rate + 0.001)) > 0.001) {
+    playlistMilliseconds = Math.ceil(playlistMilliseconds * Math.ceil(rate) / rate);
+  }
+  const timeline = copy ? keyframeTimeline(options.KeyframeData, segmentLength) : {};
   if (timeline.keyframeSegments?.length > 100000) throw failure('invalid-request', 'The HLS playlist exceeds the supported segment count.');
-  return { ...plan, video, audio, segmentLength, runtime: BigInt(source.RunTimeTicks), ...timeline };
-}
-
-function videoBitrate(video, requested, outputCodec) {
-  if (!video || requested == null) return 0;
-  let bitrate = Number(requested);
-  if (video.BitRate != null) bitrate = Math.min(bitrate, video.BitRate <= 2000000 ? round(video.BitRate * 2.5) : video.BitRate <= 3000000 ? video.BitRate * 2 : video.BitRate);
-  let factor = Math.max((lower(outputCodec).split(',')[0] === 'hevc' ? 0.6 : 1) / (lower(video.Codec) === 'hevc' ? 0.6 : 1), 1);
-  factor = bitrate <= 500000 ? Math.max(factor, 4) : bitrate <= 1000000 ? Math.max(factor, 3) : bitrate <= 2000000 ? Math.max(factor, 2.5) : bitrate <= 3000000 ? Math.max(factor, 2) : bitrate >= 30000000 ? 1 : factor;
-  return Math.min(round(bitrate * factor), Number(requested), 400000000);
+  return { ...plan, video, audio, segmentLength, playlistSegmentTicks: BigInt(playlistMilliseconds) * 10000n, runtime, ...timeline };
 }
 
 function audioBitrate(audio, options) {
@@ -283,39 +294,166 @@ function audioBitrate(audio, options) {
   return ['aac', 'mp3', 'opus', 'vorbis', 'ac3', 'eac3', ''].includes(lower(options.AudioCodec)) ? Math.min(options.AudioBitRate ?? 2147483647, channels >= 6 ? 640000 : channels * 128000) : ['alac', 'flac', 'truehd'].includes(lower(options.AudioCodec)) ? audio.BitRate ?? 0 : channels * 128000;
 }
 
-export function masterPlaylist(source, options = {}, query = '') {
-  const plan = hlsPlan(source, options), { video, audio } = plan;
+const adaptiveBitrateSteps = [
+  [10000000, 2000000], [5000000, 1500000], [3000000, 1000000], [2000000, 500000],
+  [1000000, 300000], [600000, 200000], [400000, 100000],
+];
+
+const defaultPlaylistLevels = { h264: 41, hevc: 120, av1: 19 };
+const vp9PictureLevels = [[36864, 10], [73728, 11], [122880, 20], [245760, 21], [552960, 30], [983040, 31]];
+
+function transcodedPlaylistLevel(codec, options) {
+  const defaultLevel = defaultPlaylistLevels[codec];
+  if (defaultLevel == null) return;
+  const h265 = codec === 'hevc' ? options.StreamOptions?.['h265-level'] : undefined;
+  const value = [options.Level, h265, options.StreamOptions?.[`${codec}-level`]].find(entry => entry != null && entry !== '');
+  return normalizeTranscodingLevel(codec, value ?? defaultLevel);
+}
+
+function vp9PlaylistLevel(video) {
+  const pixels = (video.Width ?? 0) * (video.Height ?? 0);
+  if (pixels <= 0 || pixels > 35651584) return 0;
+  const smallPicture = vp9PictureLevels.find(([maximum]) => pixels <= maximum);
+  if (smallPicture) return smallPicture[1];
+  const sampleRate = Math.fround(Math.fround(pixels) * Math.fround(video.ReferenceFrameRate ?? 30));
+  if (pixels <= 2228224) return sampleRate <= 83558400 ? 40 : 41;
+  if (pixels <= 8912896) return sampleRate <= 311951360 ? 50 : sampleRate <= 588251136 ? 51 : 52;
+  return sampleRate <= 1176502272 ? 60 : sampleRate <= 4706009088 ? 61 : 62;
+}
+
+function playlistVideoCodec(codec, profile, level, copiedVideo) {
+  if (!level || !Number.isInteger(level)) return '';
+  const bitDepth = [8, 10, 12].includes(copiedVideo?.BitDepth) ? copiedVideo.BitDepth : 8;
+  const twoDigits = value => String(value).padStart(2, '0');
+  if (codec === 'h264') {
+    const prefix = ({ high: '6400', main: '4D40', baseline: '42E0' })[lower(profile)] ?? '4240';
+    return `avc1.${prefix}${level.toString(16).toUpperCase().padStart(2, '0')}`;
+  }
+  if (codec === 'hevc') return `hvc1.${['main10', 'main 10'].includes(lower(profile)) ? '2' : '1'}.4.L${level}.B0`;
+  if (codec === 'av1') {
+    const profileId = ({ high: 1, professional: 2 })[lower(profile)] ?? 0;
+    return `av01.${profileId}.${twoDigits(level > 0 && level <= 31 ? level : 19)}M.${twoDigits(bitDepth)}`;
+  }
+  if (codec === 'vp9' && copiedVideo) {
+    const profileId = ({ yuv422p: 1, yuv444p: 1, yuv420p10le: 2, yuv420p12le: 2,
+      yuv422p10le: 3, yuv422p12le: 3, yuv444p10le: 3, yuv444p12le: 3 })[copiedVideo.PixelFormat] ?? 0;
+    return `vp09.${twoDigits(profileId)}.${twoDigits(vp9PlaylistLevel(copiedVideo))}.${twoDigits(bitDepth)}`;
+  }
+  return '';
+}
+
+function requestedPlaylistProfile(codec, options) {
+  const value = options.Profile || options.StreamOptions?.[`${codec}-profile`];
+  return typeof value === 'string' ? value.split(/[|,]/u).find(Boolean) : undefined;
+}
+
+function playlistAudioCodec(output, stream, options) {
+  if (!output) return;
+  const copy = output.encoder === 'copy';
+  if (output.codec === 'aac') {
+    const profile = copy ? stream?.Profile : requestedPlaylistProfile('aac', options);
+    return lower(profile) === 'he-aac' ? 'mp4a.40.5' : 'mp4a.40.2';
+  }
+  if (output.codec === 'dts') {
+    const profile = copy ? lower(stream?.Profile) : 'dts';
+    if (['dts-hd hra', 'dts-hd ma', 'dts-hd ma + dts:x', 'dts-hd ma + dts:x imax'].includes(profile)) return 'dtsh';
+    return profile === 'dts express' ? 'dtse' : 'dtsc';
+  }
+  return { mp3: 'mp4a.40.34', ac3: 'ac-3', eac3: 'ec-3', alac: 'alac', flac: 'fLaC', opus: 'Opus', truehd: 'mlpa' }[output.codec];
+}
+
+export function masterPlaylist(source, options = {}, query = '', tools) {
+  const plan = hlsPlan(source, options, tools), { video, videoOutput, audio, audioOutput } = plan;
   const parameters = [...new URLSearchParams(query)];
-  const audioKey = parameters.find(entry => lower(entry[0]) === 'audiocodec');
-  if (audioKey) audioKey[1] = 'copy'; else parameters.push(['AudioCodec', 'copy']);
+  const videoCopied = videoOutput?.encoder === 'copy';
+  if (videoCopied && plan.container === 'ts' && video.Rotation) {
+    // MPEG-TS cannot carry the display matrix used by the original file.
+    const allowCopy = parameters.find(([name]) => lower(name) === 'allowvideostreamcopy');
+    if (allowCopy) allowCopy[1] = 'false'; else parameters.push(['AllowVideoStreamCopy', 'false']);
+    if (!parameters.some(([name]) => lower(name) === 'videocodec')) parameters.push(['VideoCodec', options.VideoCodec || 'h264']);
+  }
+  if (audioOutput) {
+    const audioKey = parameters.find(entry => lower(entry[0]) === 'audiocodec');
+    const codec = audioOutput.encoder === 'copy' ? 'copy' : audioOutput.codec;
+    if (audioKey) audioKey[1] = codec; else parameters.push(['AudioCodec', codec]);
+  }
   if (options.SegmentContainer && !parameters.some(([key]) => lower(key) === 'segmentcontainer')) parameters.push(['SegmentContainer', options.SegmentContainer]);
-  const variant = 'main.m3u8?' + parameters.map(([key, value]) => `${encode(key)}=${encodeQueryValue(value, Boolean(video))}`).join('&');
-  const profile = lower(video?.Profile), level = video?.Level;
-  const videoCodec = !level ? '' : lower(video.Codec) === 'h264' ? `avc1.${({ high: '6400', main: '4D40', baseline: '42E0' })[profile] ?? '4240'}${level.toString(16).toUpperCase().padStart(2, '0')}`
-    : `hvc1.${['main10', 'main 10'].includes(profile) ? '2' : '1'}.4.L${level}.B0`;
-  const audioCodec = audio && ({ aac: lower(audio.Profile) === 'he-aac' ? 'mp4a.40.5' : 'mp4a.40.2', mp3: 'mp4a.40.34', ac3: 'ac-3', eac3: 'ec-3', alac: 'alac', flac: 'fLaC' })[lower(audio.Codec)];
-  const bitrate = videoBitrate(video, options.VideoBitRate, options.VideoCodec) + audioBitrate(audio, video ? options : { ...options, AudioCodec: 'copy' });
-  const [range, rangeType] = video ? videoColorRange(video) : ['Unknown', 'Unknown'];
+  const variantUrl = entries => (plan.live ? 'live.m3u8?' : 'main.m3u8?')
+    + entries.map(([key, value]) => `${encode(key)}=${encodeQueryValue(value, Boolean(video))}`).join('&');
+  const profile = videoCopied && videoOutput.profile ? videoOutput.profile : requestedPlaylistProfile(videoOutput?.codec, options);
+  const level = (videoCopied ? videoOutput.level : undefined) ?? transcodedPlaylistLevel(videoOutput?.codec, options);
+  const videoCodec = playlistVideoCodec(videoOutput?.codec, profile, level, videoCopied ? video : undefined);
+  const audioCodec = playlistAudioCodec(audioOutput, audio, options);
+  const bitrate = outputVideoBitrate(video, options, videoOutput?.codec) + (audioOutput?.encoder === 'copy'
+    ? audioBitrate(audio, video ? options : { ...options, AudioCodec: 'copy' }) : audioOutput?.bitrate ?? 0);
+  const [range, rangeType] = video ? videoCopied ? videoColorRange(video) : ['SDR', 'SDR'] : ['Unknown', 'Unknown'];
   const subtitles = source.MediaStreams.filter(stream => stream.Type === 'Subtitle' && stream.IsTextSubtitleStream);
   const selected = source.MediaStreams.find(stream => stream.Type === 'Subtitle' && stream.Index === options.SubtitleStreamIndex);
   const subtitleGroup = subtitles.length > 0 && options.SubtitleMethod === 'Hls'
     && !(selected && options.SubtitleMethod === 'Encode') ? 'subs' : null;
-  let line = `#EXT-X-STREAM-INF:BANDWIDTH=${bitrate},AVERAGE-BANDWIDTH=${bitrate}`;
-  if (range !== 'Unknown') line += `,VIDEO-RANGE=${range === 'SDR' ? 'SDR' : rangeType.includes('HLG') || video.ColorTransfer === 'arib-std-b67' ? 'HLG' : 'PQ'}`;
-  const codecs = [videoCodec, audioCodec].filter(Boolean).join(',');
-  if (codecs) line += `,CODECS="${codecs}"`;
-  if (video?.Width && video?.Height) line += `,RESOLUTION=${video.Width}x${video.Height}`;
+  const videoRange = range === 'HDR' ? rangeType.includes('HLG') || video.ColorTransfer === 'arib-std-b67' ? 'HLG' : 'PQ' : range;
+  let attributes = '';
+  if (videoOutput?.width && videoOutput?.height) attributes += `,RESOLUTION=${videoOutput.width}x${videoOutput.height}`;
   const frameRate = video && (options.Framerate ?? (options.MaxFramerate != null ? Math.min(options.MaxFramerate, video.RealFrameRate ?? options.MaxFramerate) : video.RealFrameRate));
-  if (frameRate) line += `,FRAME-RATE=${round(frameRate * 1000) / 1000}`;
-  if (subtitleGroup) line += `,SUBTITLES="${subtitleGroup}"`;
+  if (frameRate) attributes += `,FRAME-RATE=${round(frameRate * 1000) / 1000}`;
+  if (subtitleGroup) attributes += `,SUBTITLES="${subtitleGroup}"`;
+  const streamInfo = (bandwidth, range = videoRange, codec = videoCodec, supplemental) => {
+    const rangeField = range === 'Unknown' ? '' : `,VIDEO-RANGE=${range}`;
+    const codecs = [codec, audioCodec].filter(Boolean).join(',');
+    const codecsField = codecs ? `,CODECS="${codecs}"` : '';
+    const supplementalField = supplemental ? `,SUPPLEMENTAL-CODECS="${supplemental}"` : '';
+    return `#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth},AVERAGE-BANDWIDTH=${bandwidth}${rangeField}${codecsField}${supplementalField}${attributes}`;
+  };
   const lines = ['#EXTM3U'];
+  const token = options.AccessToken ?? parameters.find(([key]) => lower(key) === 'apikey')?.[1] ?? '';
+  const mediaSourceId = options.MediaSourceId ?? source.Id;
   if (subtitleGroup && options.SubtitleMethod !== 'Drop') {
-    const token = options.AccessToken ?? parameters.find(([key]) => lower(key) === 'apikey')?.[1] ?? '';
-    const mediaSourceId = options.MediaSourceId ?? source.Id;
     const selectedIndex = options.SubtitleMethod === 'Hls' ? selected?.Index : undefined;
     for (const stream of subtitles) lines.push(`#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="${stream.DisplayTitle ?? ''}",DEFAULT=${stream.Index === selectedIndex ? 'YES' : 'NO'},FORCED=${stream.IsForced ? 'YES' : 'NO'},AUTOSELECT=YES,URI="${mediaSourceId}/Subtitles/${stream.Index}/subtitles.m3u8?SegmentLength=30&ApiKey=${token}",LANGUAGE="${stream.Language ?? 'Unknown'}"`);
   }
-  lines.push(line, variant, '');
+  const hdr = videoOutput?.hdr;
+  if (hdr?.standaloneDoviCodec) lines.push(streamInfo(bitrate, 'PQ', hdr.standaloneDoviCodec), variantUrl(parameters));
+  const supplemental = hdr?.supplementalDoviCodec ?? (hdr?.supplementalHdr10Plus && videoCodec ? `${videoCodec}/cdm4` : undefined);
+  lines.push(streamInfo(bitrate, videoRange, videoCodec, supplemental), variantUrl(parameters));
+  if (videoCopied && range === 'HDR' && options.PermitVideoEncoding !== false) {
+    const { AllowAv1Encoding, AllowHevcEncoding } = tools?.configuration ?? {};
+    const copyCodec = videoOutput.codec;
+    const sameCodecSdr = copyCodec === 'hevc' && AllowHevcEncoding || copyCodec === 'av1' && AllowAv1Encoding;
+    for (const codec of sameCodecSdr ? [copyCodec, 'h264'] : ['h264']) {
+      const variants = new URLSearchParams(parameters);
+      const settings = { VideoCodec: codec, AllowVideoStreamCopy: 'false' };
+      if (codec !== 'h264') settings[`${codec}-profile`] = 'main';
+      for (const [key, value] of Object.entries(settings)) {
+        const existing = [...variants.keys()].find(name => lower(name) === lower(key));
+        variants.set(existing ?? key, value);
+      }
+      const variantProfile = requestedPlaylistProfile(codec, options);
+      const variantLevel = transcodedPlaylistLevel(codec, options);
+      lines.push(streamInfo(bitrate, 'SDR', playlistVideoCodec(codec, variantProfile, variantLevel)), variantUrl([...variants]));
+    }
+  }
+  if (videoCopied && range === 'SDR' && videoOutput.codec === 'hevc' && level > 150) {
+    lines.push(streamInfo(bitrate, videoRange, playlistVideoCodec('hevc', profile, 150), supplemental), variantUrl(parameters));
+  }
+  if (options.EnableAdaptiveBitrateStreaming && options.RemoteClient && !plan.live && source.Path?.trim()
+    && videoOutput && !videoCopied && audioOutput?.encoder !== 'copy' && options.VideoBitRate != null) {
+    const variation = adaptiveBitrateSteps.find(([threshold]) => bitrate >= threshold)?.[1] ?? 50000;
+    const variants = parameters.filter(([key]) => lower(key) !== 'videobitrate');
+    const index = parameters.findIndex(([key]) => lower(key) === 'videobitrate');
+    const key = index < 0 ? 'VideoBitrate' : parameters[index][0];
+    const position = index < 0 ? variants.length : index;
+    for (const reduction of [variation, 2 * variation]) {
+      const entries = variants.slice();
+      entries.splice(position, 0, [key, String(options.VideoBitRate - reduction)]);
+      lines.push(streamInfo(bitrate - reduction), variantUrl(entries));
+    }
+  }
+  for (const resolution of options.TrickplayResolutions ?? []) {
+    const { Width, Height, Bandwidth } = resolution;
+    const uri = `Trickplay/${Width}/tiles.m3u8?MediaSourceId=${mediaSourceId}&ApiKey=${token}`;
+    lines.push(`#EXT-X-IMAGE-STREAM-INF:BANDWIDTH=${Bandwidth},RESOLUTION=${Width}x${Height},CODECS="jpeg",URI="${uri}"`);
+  }
+  lines.push('');
   return lines.join('\r\n');
 }
 
@@ -336,8 +474,8 @@ export function subtitlePlaylist(source, segmentLength, accessToken = '') {
   return lines.join('\r\n');
 }
 
-export function mainPlaylist(source, options = {}, query = '') {
-  const plan = hlsPlan(source, options), length = BigInt(plan.segmentLength) * ticksPerSecond;
+export function mainPlaylist(source, options = {}, query = '', tools) {
+  const plan = hlsPlan(source, options, tools), length = plan.playlistSegmentTicks;
   const suffix = query ? '?' + query.replace(/^\?/, '') + '&' : '?';
   const segment = (index, start, duration) => `hls1/main/${index}.${plan.container}${suffix}runtimeTicks=${start}&actualSegmentLengthTicks=${duration}`;
   const durations = plan.keyframeSegments ?? Array.from({ length: Number((plan.runtime + length - 1n) / length) }, (_, index) => {
@@ -358,63 +496,32 @@ export function mainPlaylist(source, options = {}, query = '') {
   return lines.join('\r\n');
 }
 
-export function hlsArguments(url, plan, directory, startNumber = 0, runtimeTicks = 0n, { threads, version, maxMuxingQueueSize }) {
-  if (!/^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{64}$/.test(url)) throw new TypeError('HLS requires a private VFS input.');
-  const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-stats', '-stats_period', '0.5', '-protocol_whitelist', 'http,tcp', '-analyzeduration', '200M', '-probesize', '1G'];
-  if (runtimeTicks > 0n) {
-    const maximum = plan.runtime > 50000000n ? plan.runtime - 50000000n : 0n;
-    const seekTicks = runtimeTicks + (plan.video ? 5000000n : 0n);
-    let milliseconds = (seekTicks > maximum ? maximum : seekTicks) / 10000n;
-    args.push('-ss', `${String(milliseconds / 3600000n % 24n).padStart(2, '0')}:${String(milliseconds / 60000n % 60n).padStart(2, '0')}:${String(milliseconds / 1000n % 60n).padStart(2, '0')}.${String(milliseconds % 1000n).padStart(3, '0')}`);
-  }
-  if (plan.video) args.push('-fflags', '+genpts');
-  args.push('-i', url, '-map_metadata', '-1', '-map_chapters', '-1', '-threads', String(threads));
-  for (const stream of plan.streams) args.push('-map', `0:${stream.index}`);
-  args.push('-map', '-0:s');
-  if (plan.video) {
-    args.push('-codec:v:0', 'copy');
-    if (lower(plan.video.Codec) === 'hevc') args.push('-tag:v:0', 'hvc1');
-    if (plan.video.NalLengthSize !== '0') args.push('-bsf:v', `${lower(plan.video.Codec)}_mp4toannexb`);
-    args.push('-start_at_zero');
-  } else args.push('-vn');
-  if (plan.audio) args.push('-codec:a:0', 'copy'); else args.push('-an');
-  if (['opus', 'dts', 'truehd'].includes(lower(plan.audio?.Codec)) || lower(plan.audio?.Codec) === 'flac' && !encoderVersionAtLeast(version, 6)) args.push('-strict', '-2');
-  args.push('-copyts', '-avoid_negative_ts', 'disabled', '-max_muxing_queue_size', String(maxMuxingQueueSize), '-f', 'hls', '-max_delay', '5000000', '-hls_time', String(plan.segmentLength), '-hls_segment_type', plan.container === 'mp4' ? 'fmp4' : 'mpegts');
-  if (plan.container === 'mp4') args.push('-hls_fmp4_init_filename', process.platform === 'win32' ? path.join(directory, 'segment-1.mp4') : 'segment-1.mp4');
-  args.push('-start_number', String(startNumber), '-hls_segment_filename', path.join(directory, `segment%d.${plan.container}`), '-hls_playlist_type', 'vod', '-hls_list_size', '0');
-  if (plan.container === 'mp4' && plan.video) args.push(encoderVersionAtLeast(version, 5) ? '-hls_segment_options' : '-hls_ts_options', 'movflags=+frag_discont+skip_sidx');
-  args.push('-y', path.join(directory, 'main.m3u8'));
-  return args;
-}
-
 const exists = async file => stat(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
-const assertJobDirectory = (root, directory) => {
-  if (path.dirname(directory) !== root || !path.basename(directory).startsWith('mediamanager-hls-')) throw new Error('Invalid HLS cache directory.');
-};
 const operationFailure = errors => errors.length === 1 ? errors[0]
   : Object.assign(new AggregateError(errors, errors[0]?.message ?? 'HLS cleanup failed.', { cause: errors[0] }),
     Object.fromEntries(['code', 'status', 'statusCode'].filter(name => errors[0]?.[name] !== undefined).map(name => [name, errors[0][name]])));
 
 export class HlsService {
   #jobs = new Map();
+  #events = new Map();
+  #liveBridge;
   #activity = new Map();
   #closed = false;
   #closing;
   #lifetime = new AbortController();
   #pending = new Set();
   #launchTail = Promise.resolve();
-  #sequence = 0;
   #cacheReady;
   #initializations = new Set();
-  #owner = randomUUID();
+  #cache;
   #cleanup = new Set();
-  constructor({ vfs, bridge, remux, mediaEncoder, getCacheDirectory, getEncodingOptions, maxConcurrentJobs = 4, idleTimeoutMs = 60000, timeoutMs = 21600000, onError = () => {}, onProcess = () => {}, onProgress = () => {} }) {
+  constructor({ vfs, bridge, remux, mediaEncoder, getCacheDirectory, getEncodingOptions, maxConcurrentJobs = 4, idleTimeoutMs = 60000, timeoutMs = 21600000, onError = () => {}, onProcess = () => {}, onProgress = () => {}, onEventStop }) {
     if (!vfs) throw new TypeError('HLS requires VFS.');
     if (!mediaEncoder) throw new TypeError('HLS requires its startup media encoder.');
     if (typeof getCacheDirectory !== 'function' || typeof getEncodingOptions !== 'function') throw new TypeError('HLS requires current encoding and transcode directory callbacks.');
     for (const value of [maxConcurrentJobs, idleTimeoutMs, timeoutMs]) if (!Number.isSafeInteger(value) || value < 1) throw new TypeError('Positive HLS limits are required.');
-    Object.assign(this, { vfs, mediaEncoder, remux: remux ?? new RemuxService({ vfs, bridge, mediaEncoder }), ownsRemux: !remux, getCacheDirectory, getEncodingOptions, maxConcurrentJobs, idleTimeoutMs, timeoutMs, onError, onProcess, onProgress });
-    cacheOwners.add(this.#owner);
+    Object.assign(this, { vfs, mediaEncoder, remux: remux ?? new RemuxService({ vfs, bridge, mediaEncoder }), ownsRemux: !remux, getCacheDirectory, getEncodingOptions, maxConcurrentJobs, idleTimeoutMs, timeoutMs, onError, onProcess, onProgress, onEventStop });
+    this.#cache = new TranscodeCache('hls', onError);
   }
   #track(operation) {
     if (this.#closed) return Promise.reject(failure('closed', 'HLS is closed.'));
@@ -431,7 +538,7 @@ export class HlsService {
         const directory = path.resolve(await this.getCacheDirectory()); this.#lifetime.signal.throwIfAborted();
         let ready = this.#cacheReady;
         if (ready?.directory !== directory) {
-          ready = { directory, promise: this.#prepareCache(directory) }; this.#cacheReady = ready;
+          ready = { directory, promise: this.#cache.prepare(directory) }; this.#cacheReady = ready;
           ready.promise.catch(() => { if (this.#cacheReady === ready) this.#cacheReady = undefined; });
         }
         await ready.promise; this.#lifetime.signal.throwIfAborted();
@@ -443,34 +550,22 @@ export class HlsService {
       } finally { if (!Object.hasOwn(initialization, 'error')) this.#initializations.delete(initialization); }
     });
   }
-  async #prepareCache(root) {
-    await mkdir(root, { recursive: true });
-    for (const entry of await readdir(root, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !/^mediamanager-hls-[A-Za-z0-9_-]+$/.test(entry.name)) continue;
-      const directory = path.join(root, entry.name);
-      try {
-        const owner = JSON.parse(await readFile(path.join(directory, 'owner.json'), 'utf8'));
-        if (owner.kind !== 'mediamanager-hls' || !Number.isSafeInteger(owner.pid) || owner.pid < 1 || typeof owner.id !== 'string') continue;
-        if (owner.pid === process.pid ? cacheOwners.has(owner.id) : processExists(owner.pid)) continue;
-        await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
-      } catch (error) { if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) this.onError(error); }
-    }
+  mediaTools(configuration = this.getEncodingOptions()) {
+    return { configuration, capabilities: this.mediaEncoder.capabilities, version: this.mediaEncoder.version,
+      subtitleBurn: this.remux.subtitleBurn, canOpenSidecar: this.remux.canOpenSidecar };
   }
-  supports(source, options) { if (!this.remux.available || this.#closed) return false; try { hlsPlan(source, options); return true; } catch { return false; } }
-  hasJob(playSessionId) {
-    if (!playSessionId) return false;
-    return [...this.#jobs.values()].some(job => lower(job.options.PlaySessionId) === lower(playSessionId) && job.active && !job.controller.signal.aborted)
-      || [...this.#activity.values()].some(activity => lower(activity.options.PlaySessionId) === lower(playSessionId));
+  plan(source, options, configuration = this.getEncodingOptions()) {
+    return hlsPlan(source, options, this.mediaTools(configuration));
   }
-  getTranscodingInfo(deviceId) {
-    if (!deviceId?.trim()) return;
-    const job = [...this.#jobs.values(), ...this.#activity.values()].filter(job => lower(job.options.DeviceId) === lower(deviceId) && (job.active == null || job.active && !job.controller.signal.aborted)).sort((a, b) => b.sequence - a.sequence)[0];
-    if (!job) return;
-    const { video, audio } = job.plan;
-    return withNativeFloats({ AudioCodec: audio?.Codec, VideoCodec: video?.Codec, Container: job.plan.container, IsVideoDirect: Boolean(video), IsAudioDirect: Boolean(audio),
-      Bitrate: job.progress?.Bitrate ?? videoBitrate(video, job.options.VideoBitRate, job.options.VideoCodec) + audioBitrate(audio, job.options),
-      ...(job.progress?.Framerate != null ? { Framerate: job.progress.Framerate } : {}), ...(job.progress?.CompletionPercentage != null ? { CompletionPercentage: job.progress.CompletionPercentage } : {}), Width: video?.Width, Height: video?.Height, AudioChannels: audio?.Channels,
-      HardwareAccelerationType: 'none', TranscodeReasons: job.options.TranscodeReasons?.split(',').filter(Boolean) ?? [] }, ['Framerate']);
+  supports(source, options) { if (!this.remux.available || this.#closed) return false; try { this.plan(source, options); return true; } catch { return false; } }
+  get jobs() { return this.remux.jobs; }
+  hasJob(playSessionId) { return this.jobs.hasJob(playSessionId); }
+  getTranscodingInfo(deviceId) { return this.jobs.getTranscodingInfo(deviceId); }
+  #describe(job) {
+    const { video, audio, audioOutput } = job.plan;
+    const bitrate = outputVideoBitrate(video, job.options, job.plan.videoOutput?.codec)
+      + (audioOutput?.encoder === 'copy' ? audioBitrate(audio, job.options) : audioOutput?.bitrate ?? 0);
+    return transcodingInfo(job.plan, job.options, job.progress, this.getEncodingOptions().HardwareAccelerationType, bitrate);
   }
 
   #reportProgress(job, progress, phase) {
@@ -478,14 +573,10 @@ export class HlsService {
     try { this.onProgress({ phase, sequence: job.sequence, DeviceId: job.options.DeviceId, PlaySessionId: job.options.PlaySessionId, ...(progress ?? {}) }); }
     catch (error) { this.onError(error); }
   }
-  ping(playSessionId, isPaused) {
-    if (!playSessionId?.trim()) return;
-    for (const job of this.#jobs.values()) if (lower(job.options.PlaySessionId) === lower(playSessionId)) { if (isPaused != null) job.isPaused = isPaused; this.#touch(job); }
-    for (const activity of this.#activity.values()) if (lower(activity.options.PlaySessionId) === lower(playSessionId) && isPaused != null) activity.isPaused = isPaused;
-  }
+  ping(playSessionId, isPaused) { this.jobs.ping(playSessionId, isPaused); }
   #touch(job) {
     clearTimeout(job.idle);
-    if (job.exited || !job.active || job.controller.signal.aborted) return;
+    if (job.exited && !job.eventId || job.eventId && job.readers || !job.active || job.controller.signal.aborted) return;
     job.idle = setTimeout(() => { this.#remove(job).catch(error => this.onError(error)); }, this.idleTimeoutMs); job.idle.unref();
   }
   #activityKey(options) {
@@ -494,24 +585,34 @@ export class HlsService {
   }
   #retainActivity(job) {
     const key = this.#activityKey(job.options); if (!key) return;
-    const activity = { plan: job.plan, options: job.options, sequence: job.sequence, isPaused: job.isPaused };
+    if (this.#activity.has(key)) this.#forgetActivity(key);
+    const activity = { active: true, plan: job.plan, options: job.options, sequence: job.sequence };
     this.#activity.set(key, activity);
+    this.jobs.register(activity, { describe: () => this.#describe(activity), stop: () => this.#forgetActivity(key) });
+  }
+  #forgetActivity(key) {
+    this.jobs.unregister(this.#activity.get(key));
+    this.#activity.delete(key);
   }
   #dropActivity(deviceId, playSessionId) {
-    for (const [key, activity] of this.#activity) if (matchesJob(activity, deviceId, playSessionId)) this.#activity.delete(key);
+    for (const [key, activity] of this.#activity) if (matchesJob(activity, deviceId, playSessionId)) this.#forgetActivity(key);
   }
   async #remove(job) {
     if (job.removing) return job.removing;
-    job.controller.abort(); clearTimeout(job.idle); clearInterval(job.cleaner); this.#jobs.delete(job.key);
+    job.controller.abort(); clearTimeout(job.idle); clearInterval(job.cleaner); this.#jobs.delete(job.key); this.jobs.unregister(job);
+    if (job.eventId) this.#events.delete(job.eventId);
     const cleanup = {};
     job.removing = (async () => {
       await job.tail; await Promise.all([...job.pendingReaders]);
       const errors = []; let directory;
       try { await job.done; } catch (error) { errors.push(error); }
+      if (job.eventId && job.options.LiveStreamId && job.done) {
+        try { await this.onEventStop?.(job.options.LiveStreamId, job.options.PlaySessionId); }
+        catch (error) { errors.push(error); }
+      }
       try { directory = await job.directory; } catch (error) { errors.push(error); }
       if (directory !== undefined) try {
-        assertJobDirectory(job.cacheDirectory, directory);
-        await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+        await this.#cache.remove(job.cacheDirectory, directory);
       } catch (error) { errors.push(error); }
       if (errors.length) throw operationFailure(errors);
     })();
@@ -519,63 +620,164 @@ export class HlsService {
     job.removing.then(() => this.#cleanup.delete(cleanup), error => { cleanup.error = error; this.onError(error); });
     return job.removing;
   }
-  async stop(deviceId, playSessionId) {
-    this.#dropActivity(deviceId, playSessionId);
-    await Promise.all([...this.#jobs.values()].filter(job => matchesJob(job, deviceId, playSessionId)).map(job => this.#remove(job)));
+  async stop(deviceId, playSessionId) { await this.jobs.stop(deviceId, playSessionId); }
+  #createJob({ key, plan, options, source, virtualPath, version, cacheDirectory, openRead, eventId, disc, audioTimeline }) {
+    if (this.#closed) throw failure('closed', 'HLS is closed.');
+    if ([...this.#jobs.values()].filter(value => !value.exited && !matchesJob(value, options.DeviceId, options.PlaySessionId)).length >= this.maxConcurrentJobs) throw failure('busy', 'The HLS concurrency limit has been reached.');
+    const job = { key, plan, options, source, virtualPath, version, cacheDirectory, openRead, eventId, disc, audioTimeline,
+      controller: new AbortController(), readers: 0, pendingReaders: new Set(), tail: Promise.resolve() };
+    job.directory = this.#cache.create(cacheDirectory);
+    job.directory.catch(() => {});
+    this.#jobs.set(key, job);
+    if (eventId) this.#events.set(eventId, job);
+    this.jobs.register(job, {
+      describe: () => this.#describe(job), stop: () => this.#remove(job),
+      ping: isPaused => { if (isPaused != null) job.isPaused = isPaused; this.#touch(job); },
+    });
+    return job;
+  }
+
+  async #withEventReader(job, request, response, operation) {
+    const reader = new AbortController();
+    const cancel = () => { if (!response.writableFinished) reader.abort(); };
+    request.once('aborted', cancel); response.once('close', cancel);
+    if (request.aborted || response.destroyed) cancel();
+    const signal = AbortSignal.any([reader.signal, job.controller.signal, this.#lifetime.signal]);
+    const finished = Promise.withResolvers();
+    job.readers++; clearTimeout(job.idle); job.pendingReaders.add(finished.promise);
+    try { return await operation(signal); }
+    finally {
+      request.removeListener('aborted', cancel); response.removeListener('close', cancel);
+      job.readers--; job.pendingReaders.delete(finished.promise); finished.resolve();
+      if (!job.readers && (!job.active || job.error && !job.served)) await this.#remove(job);
+      else this.#touch(job);
+    }
+  }
+
+  eventPlaylist(source, virtualPath, options, request, response, { openRead } = {}) {
+    return this.#track(async () => {
+      const configuration = this.getEncodingOptions();
+      const plan = { ...this.plan(source, options, configuration), execution: {
+        threads: getEncodingThreadCount(configuration, options.CpuCoreLimit), version: this.mediaEncoder.version,
+        maxMuxingQueueSize: Math.max(128, configuration.MaxMuxingQueueSize ?? 128),
+      } };
+      const { directory: cacheDirectory, available } = await this.#initialize();
+      if (!available) throw failure('unavailable', 'The HLS process is unavailable.');
+      let version;
+      const disc = !openRead && plan.discInput ? await resolveDiscInput(this.vfs, source.VideoType, virtualPath, this.#lifetime.signal) : undefined;
+      if (!openRead && !plan.burnSubtitle?.Path && !plan.externalAudio) {
+        if (disc) version = disc.version;
+        else {
+          const info = await this.vfs.stat(virtualPath, { signal: this.#lifetime.signal });
+          if (this.vfs.capabilities(virtualPath).reliableVersion) version = info.version;
+        }
+      }
+      const key = createHash('sha256').update(json(['event', cacheDirectory, source.LiveStreamId ? [source.LiveStreamId, source.Path] : virtualPath,
+        version, request.headers['user-agent'], options.DeviceId, options.PlaySessionId, cachePlan(plan)])).digest('hex');
+      const current = this.#jobs.get(key);
+      const job = current ?? this.#createJob({ key, plan, options, source, virtualPath, version, cacheDirectory, openRead, disc,
+        eventId: randomUUID().replaceAll('-', '') });
+      await this.#withEventReader(job, request, response, async signal => {
+        const directory = await job.directory, playlist = path.join(directory, 'main.m3u8');
+        if (!job.eventStart) {
+          job.eventStart = this.#start(job, plan, options, 0, 0n, undefined, signal);
+          job.eventStart.catch(() => {});
+        }
+        await job.eventStart;
+        const minSegments = current ? 0 : options.MinSegments ?? (plan.segmentLength >= 10 ? 2 : 3);
+        let text;
+        while (true) {
+          checkAbort(signal);
+          if (job.error) throw job.error;
+          try { text = await readFile(playlist, 'utf8'); }
+          catch (error) { if (!['ENOENT', 'EBUSY', 'EPERM'].includes(error.code)) throw error; }
+          if (text && (job.exited || (text.match(/^#EXTINF:/gmu)?.length ?? 0) >= minSegments)) break;
+          if (job.exited) throw failure('not-found', 'The event playlist was not produced.');
+          await delay(50, undefined, { signal });
+        }
+        if (plan.container === 'mp4') text = text.replace(liveInitUri, `#EXT-X-MAP:URI="hls/${job.eventId}/${job.eventId}-1.mp4"`);
+        response.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+        response.end(text); job.served = true;
+      });
+    });
+  }
+
+  eventArtifact(playlistId, filename, isPlaylist = false) {
+    const job = this.#events.get(lower(playlistId));
+    if (!job || (!isPlaylist && !new RegExp(`^${job.eventId}(?:[0-9]+${job.plan.container === 'mp4' ? '|-1' : ''})\\.${job.plan.container}$`, 'u').test(filename))) return null;
+    return new BinaryResult((request, response) => this.#track(async () => {
+      await this.#withEventReader(job, request, response, async signal => {
+        checkAbort(signal);
+        const file = path.join(await job.directory, isPlaylist ? 'main.m3u8' : filename);
+        if (!await exists(file)) throw Object.assign(failure('not-found', 'Hls segment not found.'), { status: 404 });
+        if (isPlaylist) {
+          let text = (await readFile(file, 'utf8')).replaceAll(`hls/${job.eventId}/`, '');
+          if (job.plan.container === 'mp4') text = text.replace(liveInitUri, `#EXT-X-MAP:URI="${job.eventId}-1.mp4"`);
+          response.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+          response.end(text);
+        } else await this.#send(file, job.plan.mime, request, response, signal);
+      });
+    }));
   }
   segment(source, virtualPath, options, index, request, response, { signal } = {}) {
     const current = this.getEncodingOptions();
     const execution = { threads: getEncodingThreadCount(current, options.CpuCoreLimit), version: this.mediaEncoder.version,
       maxMuxingQueueSize: current.MaxMuxingQueueSize > 128 ? current.MaxMuxingQueueSize : 128 };
-    return this.#track(() => this.#segment(source, virtualPath, options, execution, index, request, response,
+    return this.#track(() => this.#segment(source, virtualPath, options, current, execution, index, request, response,
       AbortSignal.any([this.#lifetime.signal, ...(signal ? [signal] : [])])));
   }
-  async #segment(source, virtualPath, options, execution, index, request, response, signal) {
-    const plan = { ...hlsPlan(source, options), execution };
+
+  async #audioInputCanSeek(virtualPath, capability, signal) {
+    if (capability !== 'conditional') return capability === true;
+    // An origin can advertise ranges and still return the whole object. Check
+    // an actual nonzero offset before FFmpeg uses a byte seek for a time cut.
+    let handle;
+    try {
+      handle = await this.vfs.openRead(virtualPath, { range: { start: 1n }, signal });
+      return handle.rangeHonored === true && handle.range?.start === 1n;
+    } catch (error) {
+      if (error.code === 'not-supported' || error.code === 'range-not-satisfiable') return false;
+      throw error;
+    } finally { await handle?.close(); }
+  }
+
+  async #segment(source, virtualPath, options, configuration, execution, index, request, response, signal) {
+    const plan = { ...this.plan(source, options, configuration), execution };
     const runtimeTicks = BigInt(options.CurrentRuntimeTicks ?? 0);
     if (BigInt(options.StartTimeTicks ?? 0) > 0n) throw failure('invalid-request', 'StartTimeTicks is not allowed for HLS segments.');
     if (!Number.isSafeInteger(index) || index < -1 || index === -1 && plan.container !== 'mp4' || runtimeTicks < 0n) throw failure('invalid-request', 'The HLS segment is invalid.');
     const { directory: cacheDirectory, available } = await this.#initialize();
     if (!available) throw failure('unavailable', 'The HLS process is unavailable.');
-    const before = await this.vfs.stat(virtualPath, { signal }); checkAbort(signal);
-    const version = this.vfs.capabilities(virtualPath).reliableVersion === true ? before.version : null;
+    const disc = plan.discInput ? await resolveDiscInput(this.vfs, source.VideoType, virtualPath, signal) : undefined;
+    const before = disc ? undefined : await this.vfs.stat(virtualPath, { signal }); checkAbort(signal);
+    const capabilities = disc ? undefined : this.vfs.capabilities(virtualPath);
+    const inputVersion = disc ? disc.version : capabilities.reliableVersion === true ? before.version : null;
+    const version = plan.burnSubtitle?.Path || plan.externalAudio ? null : inputVersion;
     // The native cache identity uses the source, user agent, device and play session.
     // Pin the VFS version and byte-producing plan so a changed object, selected stream,
     // segment length, muxer or segment-number timeline cannot reuse earlier output.
     // Canonical playlist segments share an offset of zero across their distinct ticks.
-    const canonicalStart = index >= 0 && plan.keyframeStarts?.[index] != null ? plan.keyframeStarts[index] : BigInt(Math.max(index, 0) * plan.segmentLength) * ticksPerSecond;
+    const canonicalStart = index >= 0 && plan.keyframeStarts?.[index] != null ? plan.keyframeStarts[index] : BigInt(Math.max(index, 0)) * plan.playlistSegmentTicks;
     const timelineOffset = runtimeTicks - canonicalStart;
-    const key = createHash('sha256').update(json([cacheDirectory, virtualPath, version, request.headers['user-agent'], options.DeviceId, options.PlaySessionId, cachePlan(plan), timelineOffset])).digest('hex');
-    let job = this.#jobs.get(key);
-    if (!job) {
-      if (this.#closed) throw failure('closed', 'HLS is closed.');
-      if ([...this.#jobs.values()].filter(value => !value.exited && !matchesJob(value, options.DeviceId, options.PlaySessionId)).length >= this.maxConcurrentJobs) throw failure('busy', 'The HLS concurrency limit has been reached.');
-      job = { key, plan, options, virtualPath, version, cacheDirectory, controller: new AbortController(), readers: 0, pendingReaders: new Set(), tail: Promise.resolve() };
-      job.directory = mkdtemp(path.join(cacheDirectory, 'mediamanager-hls-')).then(async directory => {
-        try { await writeFile(path.join(directory, 'owner.json'), json({ kind: 'mediamanager-hls', pid: process.pid, id: this.#owner })); return directory; }
-        catch (error) {
-          assertJobDirectory(cacheDirectory, directory);
-          try { await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 }); }
-          catch (cleanup) { throw operationFailure([error, cleanup]); }
-          throw error;
-        }
-      });
-      this.#jobs.set(key, job);
+    const weakAudioTimeline = version == null && !plan.video && plan.container === 'mp4' && timelineOffset === 0n && canonicalStart < plan.runtime;
+    const independentCopy = weakAudioTimeline && !plan.externalAudio && plan.audioOutput?.encoder === 'copy';
+    const timelineKey = createHash('sha256').update(json([cacheDirectory, virtualPath, version, request.headers['user-agent'], options.DeviceId, options.PlaySessionId, cachePlan(plan), timelineOffset])).digest('hex');
+    if (independentCopy) plan.normalizeAudioTimeline = true;
+    if (independentCopy && index > 0 && await this.#audioInputCanSeek(virtualPath, capabilities?.randomRead, signal)) {
+      const remaining = plan.runtime - canonicalStart;
+      plan.audioClipDuration = remaining < plan.playlistSegmentTicks ? remaining : plan.playlistSegmentTicks;
     }
+    const key = plan.audioClipDuration ? `${timelineKey}:${index}` : timelineKey;
+    const job = this.#jobs.get(key) ?? this.#createJob({ key, plan, options, source, virtualPath, version, cacheDirectory, disc,
+      audioTimeline: independentCopy ? timelineKey : undefined });
     job.readers++; if (!job.options.PlaySessionId?.trim()) clearTimeout(job.idle);
     let finishReader;
     const finished = new Promise(resolve => { finishReader = resolve; }); job.pendingReaders.add(finished);
     const previous = job.tail; let unlock; job.tail = new Promise(resolve => { unlock = resolve; });
     const combined = AbortSignal.any([job.controller.signal, ...(signal ? [signal] : [])]);
-    // A weak source is copied again for each non-overlapping response group.
-    // Audio fMP4 fragments must still share the initialization segment's zero
-    // origin. Starting a later fragment as a new file resets its decode clock,
-    // and the normal end-of-file seek clamp can also repeat earlier packets.
-    // Rebuild the canonical audio timeline and select the requested fragment;
-    // retain the ordinary seek branch for explicit noncanonical timelines.
-    const segmentTicks = BigInt(plan.segmentLength) * ticksPerSecond;
-    const audioFromOrigin = job.version == null && !plan.video && plan.container === 'mp4' && timelineOffset === 0n
-      && BigInt(Math.max(index, 0)) < (plan.runtime + segmentTicks - 1n) / segmentTicks;
+    // Keep one clock for inputs without byte seeks and for encoders that need
+    // their priming samples at the start of the presentation.
+    const audioFromOrigin = weakAudioTimeline && !plan.audioClipDuration;
     const copyStartNumber = audioFromOrigin ? 0 : Math.max(index, 0);
     const copyRuntimeTicks = audioFromOrigin ? 0n : runtimeTicks;
     try {
@@ -595,9 +797,10 @@ export class HlsService {
       while (true) {
         checkAbort(combined);
         if (job.error && job.active) throw job.error;
-        if (await exists(file) && (job.exited || await exists(next))) break;
+        const generated = await exists(file);
+        if (generated?.size > 0 && (job.exited || await exists(next))) break;
         if (job.exited) {
-          if (await exists(file)) break;
+          if ((await exists(file))?.size > 0) break;
           // A process can finish between selection and waiting. Reevaluate the
           // missing segment once using this request's selected copy origin.
           if (!started) { await this.#start(job, plan, options, copyStartNumber, copyRuntimeTicks, undefined, combined); started = true; continue; }
@@ -629,13 +832,15 @@ export class HlsService {
       await previous; checkAbort(signal);
       this.#dropActivity(job.options.DeviceId, job.options.PlaySessionId);
       for (const other of this.#jobs.values()) if (other !== job && matchesJob(other, job.options.DeviceId, job.options.PlaySessionId)) {
+        if (job.audioTimeline && job.audioTimeline === other.audioTimeline && other.readers) continue;
         other.active = false; clearTimeout(other.idle); other.processController?.abort(); await other.done;
       }
       if ([...this.#jobs.values()].filter(value => value !== job && value.active && !value.exited).length >= this.maxConcurrentJobs) throw failure('busy', 'The HLS concurrency limit has been reached.');
       job.processController?.abort(); await job.done;
       if (current != null) await unlink(path.join(await job.directory, `segment${current}.${plan.container}`)).catch(error => { if (error.code !== 'ENOENT') throw error; });
       checkAbort(signal);
-      job.error = undefined; job.exited = false; job.active = true; job.plan = plan; job.options = options; job.startNumber = startNumber; job.sequence = ++this.#sequence;
+      job.error = undefined; job.exited = false; job.active = true; job.plan = plan; job.options = options; job.startNumber = startNumber;
+      this.jobs.activate(job);
       this.#reportProgress(job, undefined, 'start');
       job.done = this.#run(job, startNumber, runtimeTicks);
       // The job owner observes completion even when a resource failure occurs
@@ -647,12 +852,21 @@ export class HlsService {
     const controller = new AbortController(); job.processController = controller;
     const signal = AbortSignal.any([job.controller.signal, controller.signal]);
     const timer = setTimeout(() => controller.abort(failure('timeout', 'HLS processing timed out.')), this.timeoutMs); timer.unref();
-    let lease, child;
+    let lease, child, subtitles, externalAudio;
     try {
-      lease = await this.remux.bridge.lease(job.virtualPath, { version: job.version, signal, expiresInMs: this.timeoutMs });
-      const args = hlsArguments(lease.url, job.plan, await job.directory, startNumber, runtimeTicks, job.plan.execution);
+      if (job.plan.live && job.source.BufferMs > 0) await delay(job.source.BufferMs, undefined, { signal });
+      if (job.openRead) {
+        this.#liveBridge ??= new LiveStreamReadBridge();
+        lease = await this.#liveBridge.lease(job.openRead, { signal });
+      } else if (job.disc) lease = await leaseDiscInput(this.remux.bridge, job.disc, this.mediaEncoder, { signal, expiresInMs: this.timeoutMs });
+      else lease = await this.remux.bridge.lease(job.virtualPath, { version: job.version, signal, expiresInMs: this.timeoutMs });
+      subtitles = await stageSubtitleBurn(this.remux.subtitleBurn, job.source, job.plan.burnSubtitle, job.virtualPath, signal);
+      if (job.plan.externalAudio) externalAudio = await this.remux.leaseSidecar(job.plan.externalAudio.path, { signal, expiresInMs: this.timeoutMs });
+      const args = hlsArguments(lease.url, job.plan, await job.directory, startNumber, runtimeTicks, job.plan.execution, subtitles, job.eventId, externalAudio?.url);
       checkAbort(signal);
-      child = spawn(this.mediaEncoder.encoderPath, args, { windowsHide: true, shell: false, env: this.mediaEncoder.environment, stdio: ['ignore', 'ignore', 'pipe'] });
+      const overrides = job.plan.videoOutput?.hardware?.environment;
+      const environment = overrides ? { ...(this.mediaEncoder.environment ?? process.env), ...overrides } : this.mediaEncoder.environment;
+      child = startMediaProcess(this.mediaEncoder.encoderPath, args, { environment, cwd: subtitles?.cwd, output: 'ignore' });
       if (job.plan.video && job.plan.runtime >= 3000000000n) {
         job.cleaner = setInterval(() => {
           if (job.cleaning || job.exited) return;
@@ -668,19 +882,26 @@ export class HlsService {
       };
       child.stderr.on('data', bytes => consume(decoder.write(bytes)));
       try {
-        this.onProcess({ pid: child.pid, args: args.map(value => value === lease.url ? '[private source]' : value) });
+        this.onProcess({ pid: child.pid, args: args.map(value => value === lease.url || value === externalAudio?.url ? '[private source]' : value) });
         const code = await done; const finalText = decoder.end(); diagnostics = (diagnostics + finalText).slice(-8192); progressParser.end(finalText); checkAbort(signal);
-        if (code !== 0) throw new StorageError('invalid-response', 'The HLS streams could not be copied.', { exitCode: code, diagnostic: diagnostics.replaceAll(lease.url, '[private source]') });
-        const after = await this.vfs.stat(job.virtualPath, { signal });
-        if (job.version != null && after.version !== job.version) throw failure('version-changed', 'The HLS source changed.');
+        if (code !== 0) {
+          let diagnostic = lease.redact?.(diagnostics) ?? diagnostics.replaceAll(lease.url, '[private source]');
+          if (externalAudio) diagnostic = diagnostic.replaceAll(externalAudio.url, '[private source]');
+          throw new StorageError('invalid-response', 'The HLS streams could not be processed.', { exitCode: code, diagnostic });
+        }
+        if (job.disc) await job.disc.verify(signal);
+        else if (job.version != null && (await this.vfs.stat(job.virtualPath, { signal })).version !== job.version) throw failure('version-changed', 'The HLS source changed.');
       } finally { signal.removeEventListener('abort', abort); child.kill(); await done.catch(() => {}); }
     } catch (error) { job.error = signal.aborted ? signal.reason ?? failure('cancelled', 'HLS was cancelled.') : error; }
     finally {
       clearTimeout(timer); clearTimeout(job.idle); clearInterval(job.cleaner);
       const errors = [];
       try { await job.cleaning; } catch (error) { errors.push(error); }
+      try { await subtitles?.release(); } catch (error) { errors.push(error); }
+      try { await externalAudio?.release(); } catch (error) { errors.push(error); }
       try { await lease?.release(); } catch (error) { errors.push(error); }
       job.exited = true;
+      if (job.eventId) this.#touch(job);
       try { this.#reportProgress(job, undefined, 'exit'); } catch (error) { errors.push(error); }
       if (errors.length) {
         job.error = operationFailure(job.error ? [job.error, ...errors] : errors);
@@ -728,7 +949,7 @@ export class HlsService {
     if (this.#closing) return this.#closing;
     const completion = Promise.withResolvers(); this.#closing = completion.promise;
     this.#closed = true; this.#lifetime.abort(failure('cancelled', 'Storage operation was cancelled.'));
-    this.#activity.clear();
+    for (const key of this.#activity.keys()) this.#forgetActivity(key);
     void (async () => {
       const errors = [], removing = [...this.#jobs.values()].map(job => this.#remove(job));
       await Promise.allSettled(removing);
@@ -738,7 +959,8 @@ export class HlsService {
       const cleanup = [...this.#cleanup]; await Promise.allSettled(cleanup.map(operation => operation.promise));
       errors.push(...cleanup.filter(operation => Object.hasOwn(operation, 'error')).map(operation => operation.error));
       errors.push(...[...this.#initializations].map(initialization => initialization.error));
-      cacheOwners.delete(this.#owner);
+      this.#cache.close();
+      try { await this.#liveBridge?.close(); } catch (error) { errors.push(error); }
       if (this.ownsRemux) try { await this.remux.close(); } catch (error) { errors.push(error); }
       if (errors.length) throw operationFailure(errors);
     })().then(completion.resolve, completion.reject);

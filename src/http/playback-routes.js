@@ -2,6 +2,7 @@ import { HttpResult, BindingError, member, queryValue, booleanValue, integerValu
 import { validatePlaybackBody } from './playback-binding.js';
 import { bindOpenLiveStreamBody, bindOpenLiveStreamQuery, openLiveStreamOptions, bindCloseLiveStreamQuery,
   bindLiveStreamFileContainer } from './live-stream-binding.js';
+import { clrTrim } from '../metadata/whitespace.js';
 
 export function longValue(value, name, fallback) {
   if (value == null || value === '') return fallback;
@@ -37,9 +38,9 @@ export function bindPlayback(context) {
 export function bindStreaming(context, kind) {
   const query = (context, name) => queryValue(context.query, name);
   const options = { MediaType: kind === 'Audio' ? 'Audio' : 'Video', Container: context.params.container ?? query(context, 'container'), MediaSourceId: query(context, 'mediaSourceId') };
-  for (const name of ['VideoCodec', 'AudioCodec', 'SubtitleCodec', 'SubtitleMethod', 'Profile', 'Level', 'DeviceId', 'PlaySessionId', 'SegmentContainer', 'TranscodeReasons']) options[name] = query(context, name);
+  for (const name of ['VideoCodec', 'AudioCodec', 'SubtitleCodec', 'SubtitleMethod', 'Profile', 'Level', 'DeviceId', 'PlaySessionId', 'SegmentContainer', 'TranscodeReasons', 'LiveStreamId']) options[name] = query(context, name);
   for (const name of ['AudioStreamIndex', 'VideoStreamIndex', 'SubtitleStreamIndex', 'AudioSampleRate', 'AudioChannels', 'MaxAudioChannels', 'TranscodingMaxAudioChannels', 'Width', 'Height', 'MaxWidth', 'MaxHeight', 'VideoBitRate', 'AudioBitRate', 'MaxVideoBitDepth', 'MaxAudioBitDepth', 'MaxRefFrames', 'SegmentLength', 'MinSegments', 'CpuCoreLimit']) options[name] = integerValue(query(context, name), name[0].toLowerCase() + name.slice(1));
-  for (const name of ['AllowVideoStreamCopy', 'AllowAudioStreamCopy', 'EnableAutoStreamCopy', 'CopyTimestamps', 'DeInterlace', 'RequireAvc', 'RequireNonAnamorphic', 'EnableMpegtsM2TsMode', 'AlwaysBurnInSubtitleWhenTranscoding', 'EnableSubtitlesInManifest']) options[name] = booleanValue(query(context, name), name[0].toLowerCase() + name.slice(1));
+  for (const name of ['AllowVideoStreamCopy', 'AllowAudioStreamCopy', 'EnableAutoStreamCopy', 'CopyTimestamps', 'DeInterlace', 'RequireAvc', 'RequireNonAnamorphic', 'EnableMpegtsM2TsMode', 'AlwaysBurnInSubtitleWhenTranscoding', 'EnableSubtitlesInManifest', 'EnableAudioVbrEncoding']) options[name] = booleanValue(query(context, name), name[0].toLowerCase() + name.slice(1));
   options.StreamOptions = Object.fromEntries([...context.query].filter(([name]) => /^[a-z0-9_]+-(?:profile|level|audiochannels|videobitdepth|audiobitdepth|maxrefframes|deinterlace|rangetype|rotation|codectag)$/i.test(name)).map(([name, value]) => [name.toLowerCase(), value]));
   if (options.SubtitleMethod != null) {
     const methods = ['Encode', 'Embed', 'External', 'Hls', 'Drop'];
@@ -52,7 +53,56 @@ export function bindStreaming(context, kind) {
     options[name] = value;
   }
   options.StartTimeTicks = longValue(query(context, 'startTimeTicks'), 'startTimeTicks', 0n);
-  if (query(context, 'params') || query(context, 'liveStreamId')) throw httpError(400, 'The requested streaming source is unavailable.');
+  if (query(context, 'params')) throw httpError(400, 'The requested streaming source is unavailable.');
+  return options;
+}
+
+function bindUniversalAudioQuery(query) {
+  const errors = {}, options = {};
+  const bind = (name, convert) => {
+    const values = [...query].filter(([key]) => key.toLowerCase() === name.toLowerCase()).map(([, value]) => value);
+    if (!values.length) return;
+    const parameter = name[0].toLowerCase() + name.slice(1);
+    try { options[name] = convert(clrTrim(values[0]), parameter); }
+    catch (error) {
+      if (!(error instanceof BindingError)) throw error;
+      errors[parameter] = [`The value '${values.join(',')}' is ${clrTrim(values[0]) ? 'not valid' : 'invalid'}.`];
+    }
+  };
+  const containers = [...query].filter(([name]) => name.toLowerCase() === 'container').map(([, value]) => value);
+  options.Containers = (containers.length > 1 ? containers : containers[0]?.split(',').filter(Boolean) ?? []).map(clrTrim);
+  for (const name of ['MaxAudioChannels', 'TranscodingAudioChannels', 'MaxStreamingBitrate', 'AudioBitRate', 'MaxAudioSampleRate', 'MaxAudioBitDepth']) bind(name, integerValue);
+  for (const name of ['AudioCodec', 'TranscodingContainer']) {
+    const value = queryValue(query, name);
+    if (value != null && clrTrim(value) !== '') {
+      const parameter = name[0].toLowerCase() + name.slice(1);
+      if (!/^[a-zA-Z0-9._,|\-]{0,40}$/u.test(value)) {
+        errors[parameter] = [`The field ${parameter} must match the regular expression '^[a-zA-Z0-9\\-\\._,|]{0,40}$'.`];
+      } else options[name] = value;
+    }
+  }
+  bind('UserId', guidValue);
+  bind('StartTimeTicks', longValue);
+  bind('EnableRemoteMedia', booleanValue);
+  for (const name of ['EnableRedirection', 'EnableAudioVbrEncoding']) {
+    bind(name, (value, parameter) => {
+      if (!value) throw new BindingError(parameter, 'A boolean value is required.');
+      return booleanValue(value, parameter);
+    });
+  }
+  bind('TranscodingProtocol', (value, parameter) => {
+    if (!value) return undefined;
+    if (/^(http|[+-]?0)$/iu.test(value)) return 'http';
+    if (/^(hls|\+?1)$/iu.test(value)) return 'hls';
+    throw new BindingError(parameter, 'Invalid streaming protocol.');
+  });
+  if (Object.keys(errors).length) {
+    const error = new BindingError('', 'One or more validation errors occurred.');
+    error.errors = errors;
+    throw error;
+  }
+  options.MediaSourceId = queryValue(query, 'mediaSourceId');
+  options.DeviceId = queryValue(query, 'deviceId');
   return options;
 }
 
@@ -72,6 +122,11 @@ export function registerPlaybackRoutes(add, { playback, users }) {
     return playback.info(itemId(context), { ...options, auth: context.auth, user: await user(context, options.UserId),
       posted: method === 'POST', remoteEndPoint: context.remoteEndPoint, request: context.request, signal: context.signal });
   }, { body: method === 'POST', optionalBody: true, bindBody: validatePlaybackBody });
+  for (const method of ['GET', 'HEAD']) add(method, '/Audio/{itemId}/universal', async context => {
+    const id = itemId(context), options = context.queryInput;
+    return playback.universalAudio(id, { ...options, auth: context.auth, user: await user(context, options.UserId),
+      remoteEndPoint: context.remoteEndPoint, signal: context.signal });
+  }, { bindQuery: bindUniversalAudioQuery });
   add('POST', '/LiveStreams/Open', async context => {
     const options = openLiveStreamOptions(context);
     return playback.openLiveStream(options, { user: await user(context, options.UserId), auth: context.auth,
@@ -103,10 +158,20 @@ export function registerPlaybackRoutes(add, { playback, users }) {
     await playback.stopHls(deviceId, playSessionId);
     return new HttpResult(204);
   });
+  add('GET', '/Videos/{itemId}/live.m3u8', context => playback.hlsStream(itemId(context), 'event', {
+    ...bindStreaming(context, 'Videos'), user: context.auth.User, AccessToken: context.auth.Token,
+    UserAgent: context.request.headers['user-agent'], QueryString: context.url.search.slice(1),
+  }));
   for (const kind of ['Videos', 'Audio']) for (const method of ['GET', 'HEAD']) {
     for (const playlist of method === 'HEAD' ? ['master'] : ['master', 'main']) add(method, `/${kind}/{itemId}/${playlist}.m3u8`, async context => {
       if (kind === 'Audio' && playlist === 'master' && !query(context, 'mediaSourceId')?.trim()) throw new BindingError('mediaSourceId', 'The mediaSourceId field is required.');
-      return playback.hlsStream(itemId(context), playlist, { ...bindStreaming(context, kind), user: context.auth.User, AccessToken: context.auth.Token, QueryString: context.url.search.slice(1) });
+      const options = bindStreaming(context, kind);
+      if (playlist === 'master') {
+        options.EnableAdaptiveBitrateStreaming = booleanValue(query(context, 'enableAdaptiveBitrateStreaming'), 'enableAdaptiveBitrateStreaming', false);
+        if (kind === 'Videos') options.EnableTrickplay = booleanValue(query(context, 'enableTrickplay'), 'enableTrickplay', true);
+      }
+      return playback.hlsStream(itemId(context), playlist, { ...options, user: context.auth.User, remoteEndPoint: context.remoteEndPoint,
+        AccessToken: context.auth.Token, UserAgent: context.request.headers['user-agent'], QueryString: context.url.search.slice(1) });
     });
     if (method === 'HEAD') continue;
     add(method, `/${kind}/{itemId}/hls1/{playlistId}/{segmentId}.{container}`, async context => {
@@ -120,6 +185,11 @@ export function registerPlaybackRoutes(add, { playback, users }) {
       return playback.hlsStream(itemId(context), 'segment', options);
     });
   }
+  add('GET', '/Videos/{routeItemId}/{routeMediaSourceId}/Audios/{routeIndex}/Stream.{routeFormat}', context => {
+    const { routeItemId, routeMediaSourceId, routeIndex } = context.params;
+    return playback.externalAudio(guidValue(routeItemId, 'routeItemId'), routeMediaSourceId,
+      integerValue(routeIndex, 'routeIndex'), { user: context.auth.User });
+  });
   add('GET', '/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/subtitles.m3u8', context => {
     integerValue(context.params.index, 'index');
     const segmentLength = integerValue(query(context, 'segmentLength'), 'segmentLength');
