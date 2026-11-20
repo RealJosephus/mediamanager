@@ -1,0 +1,155 @@
+import { fixtureString } from '../helpers/required-fixture.ts';
+import { fixtureValue } from '../helpers/required-fixture.ts';
+import { testDouble } from '../helpers/test-double.ts';
+import type { BinaryLike } from 'node:crypto';
+import { failureProperty } from '../../src/core/operation-failure.js';
+import { listeningPort } from '../helpers/listening-port.ts';
+import { validationExecutable } from '../../tools/validation/paths.ts';
+import test from 'node:test';
+import { createTestMediaEncoder } from '../helpers/media-encoder.ts';
+import assert from 'node:assert/strict';
+import { defaultConfiguration } from '../../src/core/configuration-xml.js';
+import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import http from 'node:http';
+import { once } from 'node:events';
+import { ExtractionService } from '../../src/playback/extraction.js';
+import { createTestPlaybackService } from '../helpers/playback-service.ts';
+import { negotiateSource } from '../../src/playback/profile.js';
+import { decodeSubtitle, convertSubtitle } from '../../src/playback/subtitles.js';
+import { extractionFixture } from './extraction-fixture.ts';
+import reference from './fixtures/graphical-subtitle-reference.json' with { type: 'json' };
+import ssaNative from './fixtures/graphical-ssa-native.json' with { type: 'json' };
+
+const digest = (bytes: BinaryLike) => createHash('sha256').update(bytes).digest('hex');
+const files = () => Object.fromEntries(reference.sources.map(entry => ['/' + entry.name, Buffer.from(entry.media, 'base64')] as const));
+
+function probe(bytes: Uint8Array<ArrayBufferLike> | Buffer<ArrayBuffer>) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(validationExecutable('ffprobe'), [
+      '-v', 'error', '-show_packets', '-show_streams', '-show_data_hash', 'sha256',
+      '-show_entries', 'stream=codec_name,width,height:packet=pts,dts,duration,size,flags,data_hash',
+      '-of', 'json', '-i', 'pipe:0',
+    ], { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const stdout: Uint8Array<ArrayBufferLike>[] = [], stderr: Uint8Array<ArrayBufferLike>[] = [];
+    child.stdout.on('data', chunk => stdout.push(chunk));
+    child.stderr.on('data', chunk => stderr.push(chunk));
+    child.once('error', reject);
+    child.once('close', code => code === 0
+      ? resolve(JSON.parse(Buffer.concat(stdout).toString('utf8')))
+      : reject(new Error(`ffprobe exited ${code}: ${Buffer.concat(stderr)}`)));
+    child.stdin.end(bytes);
+  });
+}
+
+function packetProjection(value: { streams: { codec_name: unknown; width: unknown; height: unknown; disposition: { default: unknown; }; tags: { language?: unknown; }; }[]; packets: { pts: number; dts: number; duration?: number; size: string; flags: string; data_hash: string; }[]; }) {
+  return {
+    streams: value.streams.map((stream) => ({
+      codec_name: stream.codec_name,
+      width: stream.width,
+      height: stream.height,
+      default: stream.disposition.default,
+      language: stream.tags?.language,
+    })),
+    packets: value.packets.map((packet) => ({
+      pts: packet.pts,
+      dts: packet.dts,
+      duration: packet.duration,
+      size: packet.size,
+      flags: packet.flags,
+      data_hash: packet.data_hash,
+    })),
+  };
+}
+
+test('actual PGS, VobSub and S_TEXT/SSA containers match the frozen extraction oracle', async t => {
+  const fixtureFiles = files();
+  const fixture = await extractionFixture((fixtureFiles as { '/dual-avc.m2ts': NonSharedBuffer; '/dual-avc.en.srt': Buffer<ArrayBuffer>; '/bitmap.mkv': NonSharedBuffer; '/dual-avc.pgs.mks': NonSharedBuffer; '/hdr.mkv': NonSharedBuffer; '/dual-avc.audio.mka': NonSharedBuffer; }));
+  const service = new ExtractionService({ vfs: fixture.vfs, subtitleCache: fixture.createSubtitleCache(), mediaEncoder: await createTestMediaEncoder(t), getEncodingOptions: () => defaultConfiguration('encoding') });
+  t.after(async () => { await service.close(); await fixture.close(); });
+
+  for (const expected of reference.outputs) {
+    const entry = reference.sources.find(value => value.name === expected.source);
+    const stream = entry!.source.MediaStreams.find(value => value.Index === expected.index);
+    const result = await service.subtitle(entry!.source, stream!, '/' + entry!.name);
+    assert.equal(result.format, expected.format, `${entry!.name}: native format casing`);
+    if (expected.format === 'ass') {
+      const original = Buffer.from(ssaNative.text, 'utf8');
+      assert.equal(digest(original), expected.native.sha256, 'The original upstream SSA bytes match the sealed native extraction.');
+      const lines = (bytes: Uint8Array<ArrayBufferLike> | Buffer<ArrayBuffer>) => bytes.toString('latin1').replace(/\r?\n/gu, '\n');
+      assert.equal(lines(result.bytes), lines(original), 'ASS line terminators may differ; every other byte stays exact.');
+    } else if (expected.comparison === 'bytes') {
+      assert.equal(result.bytes.length, expected.native.byteLength, `${entry!.name}: byte length`);
+      assert.equal(digest(result.bytes), expected.native.sha256, `${entry!.name}: frozen DLL bytes`);
+    } else {
+      const actualPackets = packetProjection((await probe(result.bytes) as Parameters<typeof packetProjection>[0]));
+      const nativePackets = packetProjection(expected.packetProjection!);
+      assert.deepEqual(actualPackets, nativePackets, `${entry!.name}: codec metadata, timestamps and graphical packet bytes`);
+    }
+  }
+
+  const ssa = reference.sources.find(value => value.name === 'ssa.mks');
+  assert.notEqual(Buffer.from(ssa!.media, 'base64').indexOf(Buffer.from('S_TEXT/SSA')), -1, 'The fixture must retain the legacy Matroska SSA CodecID.');
+  const extracted = await service.subtitle(ssa!.source, ssa!.source.MediaStreams[0], '/ssa.mks');
+  assert.equal(convertSubtitle(decodeSubtitle(extracted.bytes), extracted.format!, 'vtt'),
+    'WEBVTT\r\n\r\n00:00:01.180 --> 00:00:06.850\r\nLike an angel with pity on nobody');
+});
+
+test('VobSub codec links and explicit MKS serve the extracted Matroska subtitle packets', async t => {
+  const entry = reference.sources.find(value => value.name === 'vobsub.mks');
+  const freshSource = () => {
+    const source = structuredClone(entry!.source);
+    assert.ok(Reflect.deleteProperty(source.MediaStreams[0], 'Index'));
+    return source;
+  };
+  const source = freshSource();
+  const profile = { SubtitleProfiles: [{ Format: 'dvdsub', Container: 'mks', Method: 'External' }] };
+  negotiateSource(source, { Id: source.Id, MediaType: 'Video' }, profile, { AccessToken: 'isolated-test-token' });
+  const delivery = source.MediaStreams[0];
+  assert.equal(fixtureValue(delivery, "DeliveryMethod"), 'External');
+  assert.equal(delivery.Codec, 'DVDSUB');
+  assert.match((fixtureValue(delivery, "DeliveryUrl") as string), /\/Stream\.dvdsub\?ApiKey=isolated-test-token$/u);
+  const fixture = await extractionFixture({ '/vobsub.mks': Buffer.from(entry!.media, 'base64') });
+  const extraction = new ExtractionService({ vfs: fixture.vfs, subtitleCache: fixture.createSubtitleCache(), mediaEncoder: await createTestMediaEncoder(t), getEncodingOptions: () => defaultConfiguration('encoding') });
+  const playback = createTestPlaybackService({
+    library: testDouble<NonNullable<NonNullable<Parameters<typeof createTestPlaybackService>[0]>['library']>>({
+      async getItemRecord() { return { Id: source.Id, MediaType: 'Video', Path: source.Path }; },
+      async getMediaSources() { return [freshSource()]; },
+    }),
+    vfs: fixture.vfs,
+    identityMap: fixture.identityMap,
+    extraction,
+  });
+  const server = http.createServer(async (request, response: http.ServerResponse<http.IncomingMessage>) => {
+    try {
+      const pathname = new URL(request.url!, 'http://127.0.0.1').pathname;
+      const format = /\/Stream\.([^/]+)$/u.exec(pathname)?.[1] ?? pathname.slice(1);
+      const index = /\/Subtitles\/(\d+)\//u.exec(pathname)?.[1];
+      const result = await playback.subtitle(source.Id, source.Id, index === undefined ? undefined : Number(index), format);
+      await result.send(request, response);
+    } catch (error) {
+      const status = failureProperty(error, 'status');
+      response.statusCode = typeof status === 'number' ? status : 500;
+      response.setHeader('Content-Type', 'text/plain');
+      response.end('Error processing request.');
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<Error | undefined>(resolve => server.close(resolve));
+    await extraction.close();
+    await fixture.close();
+  });
+  const origin = `http://127.0.0.1:${listeningPort(server)}`;
+
+  const expected = packetProjection(reference.outputs.find(value => value.source === 'vobsub.mks')!.packetProjection!);
+  const deliveryUrl = fixtureString(delivery, 'DeliveryUrl');
+  for (const route of [deliveryUrl, deliveryUrl.replace('/Stream.dvdsub', '/Stream.mks'), '/vobsub']) {
+    const response = await fetch(origin + route);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'video/x-matroska');
+    assert.deepEqual(packetProjection((await probe(Buffer.from(await response.arrayBuffer())) as Parameters<typeof packetProjection>[0])), expected);
+  }
+});
