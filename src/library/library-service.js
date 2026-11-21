@@ -19,6 +19,8 @@ import { nativeContainsSubPath, nativePathWithin, sameNativePath } from './nativ
 import { nativeArtistIdentity, nativeGenreIdentity, nativeMusicGenreIdentity, nativePersonIdentity, nativeStudioIdentity, nativeUserSubviewIdentity } from './identity.js';
 import { nativeYearIdentity } from './year-identity.js';
 import { nativeDateFromUnixNanoseconds, nativeGuid } from '../users/native.js';
+import { guideChannelId } from './live-tv-guide-channel.js';
+import { guideProgramId } from './live-tv-guide-program.js';
 import { newNativeItemEntity, nativeItemDescriptor, nativeItemTypes, isNativeItemEntity, acquireNativeItemLinkOwner, bindNativeItemChannelAccess, bindNativeItemRecordingAccess } from './native-item-entity.js';
 import { BoundedItemCache } from './bounded-item-cache.js';
 import { createNativeItemCohort } from './native-item-cohort.js';
@@ -59,7 +61,8 @@ import { NativeItemJsonError } from './native-item-data.js';
 import { postgresUpcomingScope, queryPostgresSeriesSeasonPage, queryPostgresUpcomingEpisodePage } from './postgres-shows-query.js';
 import { queryPostgresNextUpPage } from './postgres-next-up-query.js';
 import { queryPostgresLatestItems } from './postgres-latest-items-query.js';
-import { visitPostgresRecommendedPrograms, visitPostgresPrograms, queryPostgresChannels, queryPostgresCurrentPrograms } from './postgres-live-tv-query.js';
+import { visitPostgresRecommendedPrograms, visitPostgresPrograms, queryPostgresChannels, queryPostgresCurrentPrograms,
+  queryPostgresExistingRecordingEpisodes } from './postgres-live-tv-query.js';
 import { queryPostgresProgramRecordingInfo, queryPostgresSeriesTimerProgramFilter } from './postgres-live-tv-state-query.js';
 import { queryPostgresRecordingFolderSources, orderPostgresRecordingFolders, createPostgresRecordingQuery } from './postgres-live-tv-recordings-query.js';
 import { recordingSourceVisibleWithoutUser, recordingFoldersMissingUser } from './live-tv-recording-folders-access.js';
@@ -1481,6 +1484,73 @@ export class LibraryService extends EventEmitter {
       return { item: Object.fromEntries(['Id', 'Name', 'Overview', 'StartDate', 'EndDate', 'ExternalId', 'IsRepeat']
         .map(name => [name, item[name]])), dto, channel: { Id: channel.Id, Name: channel.Name, ServiceName: channel.ServiceName } };
     });
+  }
+
+  #recordingMetadata(program, channel, ProgramId, ChannelId) {
+    const providerIds = program.ProviderIds ?? {};
+    const values = providerIds instanceof Map ? [...providerIds] : Object.entries(providerIds);
+    return { ProgramId, ChannelId: channel?.ExternalId || ChannelId, Name: program.Name,
+      StartDate: dateText(program.StartDate), EndDate: dateText(program.EndDate),
+      SeasonNumber: program.ParentIndexNumber, EpisodeNumber: program.IndexNumber, IsMovie: program.IsMovie,
+      ProductionYear: program.ProductionYear, EpisodeTitle: program.EpisodeTitle, OriginalAirDate: dateText(program.PremiereDate),
+      IsProgramSeries: program.IsSeries, IsSeries: program.IsSeries, CommunityRating: program.CommunityRating,
+      Overview: program.Overview, OfficialRating: program.OfficialRating, IsRepeat: program.IsRepeat,
+      SeriesId: program.ExternalSeriesId, ProviderIds: providerIds, Tags: program.Tags,
+      SeriesProviderIds: Object.fromEntries(values.filter(([name]) => /^series/iu.test(name)).map(([name, value]) => [name.slice(6), value])) };
+  }
+
+  resolveRecordingTimer(dto, { series = false } = {}) {
+    return this.store.run(async database => {
+      const load = async (id, type) => {
+        const item = nonemptyId(id) && await this.itemCreation.getItemById(nativeGuid(id));
+        return item?.Type === type ? item : null;
+      };
+      const hasText = value => typeof value === 'string' && Boolean(clrTrim(value));
+      const ChannelId = dto.ExternalChannelId || (await load(dto.ChannelId, 'LiveTvChannel'))?.ExternalId;
+      const ProgramId = dto.ExternalProgramId || (await load(dto.ProgramId, 'LiveTvProgram'))?.ExternalId;
+      let program = hasText(ProgramId) ? await load(guideProgramId(ProgramId), 'LiveTvProgram') : null;
+      if (series) return { ChannelId, ProgramId, ...(program && { SeriesId: program.ExternalSeriesId ?? null }) };
+      const start = Date.parse(dto.StartDate);
+      if (!program && Number.isFinite(start)) {
+        const date = value => new Date(value).toISOString();
+        const { rows } = await queryPostgresItemPage(database, {
+          includeitemtypes: ['LiveTvProgram'], sortby: ['StartDate'], limit: 1, enabletotalrecordcount: false,
+          minstartdate: date(Math.max(start - 180000, Date.parse(MIN_DATE))), maxstartdate: date(start + 180000),
+          ...(hasText(ChannelId) && { channelids: [guideChannelId('Emby', ChannelId)] }),
+        }, { configuration: this.options.configuration });
+        program = rows.length ? await load(rows[0].Id, 'LiveTvProgram') : null;
+      }
+      if (!program) return { ChannelId, ProgramId };
+      const channel = await load(program.ChannelId, 'LiveTvChannel');
+      return this.#recordingMetadata(program, channel, ProgramId, ChannelId);
+    });
+  }
+
+  visitRecordingSeriesPrograms(series, now, { signal }, visit) {
+    return this.store.run(async database => {
+      const query = { includeitemtypes: ['LiveTvProgram'], minenddate: new Date(now).toISOString(), enabletotalrecordcount: false,
+        ...(series.SeriesId ? { externalseriesid: series.SeriesId } : { name: series.Name }),
+        ...(!series.RecordAnyChannel && { channelids: [guideChannelId('Emby', series.ChannelId)] }) };
+      await visitPostgresItemPages(database, query, { signal }, async ({ rows }) => {
+        if (!rows.length) return;
+        const state = await this.load(database, null, { baseRows: rows, includeUserData: false, includeLinkGraph: false });
+        try {
+          const programs = rows.map(row => state.byId.get(idKey(row.Id))).filter(item => item?.Type === 'LiveTvProgram' && item.EndDate);
+          const channelRows = await loadPostgresRowsByIds(database, programs.map(item => item.ChannelId));
+          const channels = new Map(channelRows.map(row => [idKey(row.Id), mapRecord(row)]));
+          const existing = series.SkipEpisodesInLibrary && await queryPostgresExistingRecordingEpisodes(database, programs, { signal });
+          for (const [index, item] of programs.entries()) {
+            signal?.throwIfAborted();
+            const channel = channels.get(idKey(item.ChannelId));
+            const program = this.#recordingMetadata(item, channel, item.ExternalId, series.RecordAnyChannel ? undefined : series.ChannelId);
+            visit({ program: { ...program, ShowId: item.ShowId, Genres: [] }, channelHd: Boolean(channel?.IsHD),
+              inLibrary: Boolean(existing && existing.has(index)) });
+          }
+        } finally {
+          await state.dispose({ session: database });
+        }
+      });
+    }, { signal });
   }
 
   async resolveLiveTvRecordingFolders(paths, { user = null, includeDtos = false } = {}) {
