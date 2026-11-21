@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "mode": "build",
+  "status": "succeeded",
+  "platform": "win32-x64",
+  "inputsUnchanged": true,
+  "inputSha256": "d670548642fe15c30a05ba896dee22745be68db6ff5793806d1a0e09e5813de5",
+  "emscripten": {
+    "version": "6.0.12-git",
+    "commit": "5488e0871d46d19a3209988190fa6a653126256f",
+    "sdkCommit": "35ff8a6d150541276abbc6bae512ca90bcfbe220",
+    "sdkArchive": {
+      "url": "https://storage.googleapis.com/webassembly/emscripten-releases-builds/win/6e9f6885cb17a3d6c8fd488a5cff730f50aba61d/wasm-binaries.zip",
+      "bytes": 700727317,
+      "sha256": "51ac2e51a2c6eeba09fa04418496750662b5c1f022665814b0ee8f557c8328c9"
+    }
+  },
+  "driver": {
+    "path": "../../../../tools/build-archive-codec.mjs",
+    "bytes": 22558,
+    "sha256": "67f0b68ac96ac6acd748ff1d76888cb8814f32ace16548feec931b796f57265c"
+  },
+  "sourceManifest": {
+    "path": "../../../../tools/archive-codec-sources.json",
+    "bytes": 4195,
+    "sha256": "f1c4b29b30aa16580a27085c0b9c0e5f5caa73b7ae10a763ea18add7b9cd66ea"
+  },
+  "rar5Source": {
+    "path": "../../../../src/storage/resources/archive-codec-rar5.c",
+    "bytes": 130238,
+    "sha256": "977f96abfcb75931eb5f3489dad9d31695dd6ac12b6f2f8814f8d5772d2c2615"
+  },
+  "linkMap": {
+    "bytes": 177095,
+    "sha256": "8b42c30b2fd7a278a94c3c61671c8900fc8f1479a9ead7a702d6d77d9106992b",
+    "licensedRuntimeObjects": 69
+  },
+  "runtime": [
+    {
+      "path": "../../../../src/storage/resources/archive-codec.mjs",
+      "bytes": 14654,
+      "sha256": "ed4e0fd0d4e40c46c0fc2581b41cce7f169a21eff4312e68daf10840f8d600c8"
+    },
+    {
+      "path": "../../../../src/storage/resources/archive-codec.wasm",
+      "bytes": 363293,
+      "sha256": "b6423a47719c39ba3b02f6c822bab0e9537acec19d2f2530f652222e90b26b8f"
+    }
+  ]
+}
