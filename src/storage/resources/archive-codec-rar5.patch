@@ -1,0 +1,213 @@
+diff --git a/libarchive/archive_read_support_format_rar5.c b/libarchive/archive_read_support_format_rar5.c
+index 1cf5112..517cfba 100644
+--- a/libarchive/archive_read_support_format_rar5.c
++++ b/libarchive/archive_read_support_format_rar5.c
+@@ -105,7 +105,7 @@ static const size_t g_unpack_window_size = 0x20000;
+ 
+ struct file_header {
+ 	ssize_t bytes_remaining;
+-	ssize_t unpacked_size;
++	int64_t unpacked_size;
+ 	int64_t last_offset;         /* Used in sanity checks. */
+ 	int64_t last_size;           /* Used in sanity checks. */
+ 
+@@ -331,6 +331,8 @@ struct multivolume {
+ 
+ /* Main context structure. */
+ struct rar5 {
++	/* Fresh async selected-entry streams start with no prior file history. */
++	int independent_entries;
+ 	int header_initialized;
+ 
+ 	/* Set to 1 if current file is positioned AFTER the magic value
+@@ -886,7 +888,7 @@ static void reset_file_context(struct rar5 *rar5) {
+ 	memset(&rar5->file, 0, sizeof(rar5->file));
+ 	blake2sp_init(&rar5->file.b2state, 32);
+ 
+-	if(rar5->main.solid) {
++	if(rar5->main.solid && !rar5->independent_entries) {
+ 		rar5->cstate.solid_offset += rar5->cstate.write_ptr;
+ 	} else {
+ 		rar5->cstate.solid_offset = 0;
+@@ -1219,11 +1221,13 @@ static int rar5_bid(struct archive_read* a, int best_bid) {
+ 
+ static int rar5_options(struct archive_read *a, const char *key,
+     const char *val) {
+-	(void) a;
+-	(void) key;
+-	(void) val;
++	struct rar5 *rar5 = a->format->data;
++	if(strcmp(key, "independent-entry") == 0) {
++		rar5->independent_entries = val != NULL && val[0] != 0;
++		return ARCHIVE_OK;
++	}
+ 
+-	/* No options supported in this version. Return the ARCHIVE_WARN code
++	/* No other options supported in this version. Return the ARCHIVE_WARN code
+ 	 * to signal the options supervisor that the unpacker didn't handle
+ 	 * setting this option. */
+ 
+@@ -1916,6 +1920,12 @@ static int process_head_file(struct archive_read* a, struct rar5 *rar5,
+ 	if(r != ARCHIVE_OK)
+ 		return r;
+ 
++	if(unpacked_size > INT64_MAX) {
++		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
++		    "Unpacked file size is too large");
++		return ARCHIVE_FATAL;
++	}
++
+ 	if(file_flags & UNKNOWN_UNPACKED_SIZE) {
+ 		archive_set_error(&a->archive, ARCHIVE_ERRNO_PROGRAMMER,
+ 		    "Files with unknown unpacked size are not supported");
+@@ -1964,7 +1974,7 @@ static int process_head_file(struct archive_read* a, struct rar5 *rar5,
+ 	 * buffer first are invalid, unless previous data was encrypted, in
+ 	 * which case we may never have had the chance */
+ 
+-	if(rar5->file.solid > 0 && rar5->cstate.data_encrypted == 0 &&
++	if(!rar5->independent_entries && rar5->file.solid > 0 && rar5->cstate.data_encrypted == 0 &&
+ 	    rar5->cstate.window_buf == NULL) {
+ 		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+ 				  "Declared solid file, but no window buffer "
+@@ -2140,9 +2150,9 @@ static int process_head_file(struct archive_read* a, struct rar5 *rar5,
+ 	}
+ 
+ 	if((file_flags & UNKNOWN_UNPACKED_SIZE) == 0) {
+-		rar5->file.unpacked_size = (ssize_t) unpacked_size;
++		rar5->file.unpacked_size = (int64_t) unpacked_size;
+ 		if(rar5->file.redir_type == REDIR_TYPE_NONE)
+-			archive_entry_set_size(entry, unpacked_size);
++			archive_entry_set_size(entry, rar5->file.unpacked_size);
+ 	}
+ 
+ 	if(file_flags & UTIME) {
+@@ -2723,6 +2733,11 @@ static int rar5_read_header(struct archive_read *a,
+ }
+ 
+ static int init_unpack(struct rar5 *rar5) {
++	if(rar5->independent_entries) {
++		rar5->cstate.solid_offset = 0;
++		rar5->cstate.last_len = 0;
++		memset(rar5->cstate.dist_cache, 0, sizeof(rar5->cstate.dist_cache));
++	}
+ 	rar5->file.calculated_crc32 = 0;
+ 	init_window_mask(rar5);
+ 
+@@ -2756,6 +2771,7 @@ static int init_unpack(struct rar5 *rar5) {
+ }
+ 
+ static void update_crc(struct rar5 *rar5, const uint8_t* p, size_t to_read) {
++	if(rar5->independent_entries) return;
+     int verify_crc;
+ 
+ 	if(rar5->skip_mode) {
+@@ -2921,13 +2937,8 @@ static int parse_tables(struct archive_read* a, struct rar5 *rar5,
+ 	/* The data for table generation is compressed using a simple RLE-like
+ 	 * algorithm when storing zeroes, so we need to unpack it first. */
+ 	for(w = 0, i = 0; w < HUFF_BC;) {
+-		if(i >= rar5->cstate.cur_block_size) {
+-			/* Truncated data, can't continue. */
+-			archive_set_error(&a->archive,
+-			    ARCHIVE_ERRNO_FILE_FORMAT,
+-			    "Truncated data in huffman tables");
+-			return ARCHIVE_FAILED;
+-		}
++		if(i >= rar5->cstate.cur_block_size)
++			goto truncated;
+ 
+ 		value = (p[i] & nibble_mask) >> nibble_shift;
+ 
+@@ -2941,6 +2952,8 @@ static int parse_tables(struct archive_read* a, struct rar5 *rar5,
+ 		 * Value 15 is a flag telling us that we need to unpack more
+ 		 * bytes. */
+ 		if(value == ESCAPE) {
++			if(i >= rar5->cstate.cur_block_size)
++				goto truncated;
+ 			value = (p[i] & nibble_mask) >> nibble_shift;
+ 			if(nibble_mask == 0x0F)
+ 				++i;
+@@ -3076,6 +3089,11 @@ static int parse_tables(struct archive_read* a, struct rar5 *rar5,
+ 	}
+ 
+ 	return ARCHIVE_OK;
++
++truncated:
++	archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
++	    "Truncated data in huffman tables");
++	return ARCHIVE_FAILED;
+ }
+ 
+ /* Parses the block header, verifies its CRC byte, and saves the header
+@@ -3170,27 +3188,18 @@ static int parse_filter_data(struct archive_read* a, struct rar5 *rar5,
+ 	return ARCHIVE_OK;
+ }
+ 
+-/* Function is used during sanity checking. */
+-static int is_valid_filter_block_start(struct rar5 *rar5,
+-    uint32_t start)
++static int is_valid_filter_range(struct rar5 *rar5,
++    uint32_t start, uint32_t length)
+ {
+-	const int64_t block_start = (ssize_t) start + rar5->cstate.write_ptr;
++	const int64_t write_ptr = rar5->cstate.write_ptr;
+ 	const int64_t last_bs = rar5->cstate.last_block_start;
+ 	const ssize_t last_bl = rar5->cstate.last_block_length;
+ 
+-	if(last_bs == 0 || last_bl == 0) {
+-		/* We didn't have any filters yet, so accept this offset. */
+-		return 1;
+-	}
+-
+-	if(block_start >= last_bs + last_bl) {
+-		/* Current offset is bigger than last block's end offset, so
+-		 * accept current offset. */
+-		return 1;
+-	}
++	if(write_ptr > INT64_MAX - start - length)
++		return 0;
+ 
+-	/* Any other case is not a normal situation and we should fail. */
+-	return 0;
++	/* A zero length means there was no previous filter. */
++	return last_bl == 0 || write_ptr + start >= last_bs + last_bl;
+ }
+ 
+ /* The function will create a new filter, read its parameters from the input
+@@ -3219,7 +3228,7 @@ static int parse_filter(struct archive_read* ar, const uint8_t* p) {
+ 
+ 	if(block_length < 4 ||
+ 	    block_length > 0x400000 ||
+-	    !is_valid_filter_block_start(rar5, block_start) ||
++	    !is_valid_filter_range(rar5, block_start, block_length) ||
+ 	    (rar5->cstate.window_size > 0 &&
+ 	     (ssize_t)block_length > rar5->cstate.window_size >> 1))
+ 	{
+@@ -4105,7 +4114,7 @@ static int do_uncompress_file(struct archive_read* a) {
+ 	if(!rar5->cstate.initialized) {
+ 		/* Don't perform full context reinitialization if we're
+ 		 * processing a solid archive. */
+-		if(!rar5->main.solid || !rar5->cstate.window_buf) {
++		if(rar5->independent_entries || !rar5->main.solid || !rar5->cstate.window_buf) {
+ 			if((ret = init_unpack(rar5)) != ARCHIVE_OK)
+ 				return ret;
+ 		}
+@@ -4338,6 +4347,7 @@ static int do_unpack(struct archive_read* a, struct rar5 *rar5,
+ 
+ static int verify_checksums(struct archive_read* a) {
+ 	struct rar5 *rar5 = a->format->data;
++	if(rar5->independent_entries) return ARCHIVE_OK;
+ 	int verify_crc;
+ 
+ 	/* Check checksums only when actually unpacking the data. There's no
+@@ -4525,6 +4535,11 @@ static int rar5_read_data(struct archive_read *a, const void **buff,
+ 
+ static int rar5_read_data_skip(struct archive_read *a) {
+ 	struct rar5 *rar5 = a->format->data;
++	if(rar5->independent_entries) {
++		if(ARCHIVE_OK != consume(a, rar5->file.bytes_remaining)) return ARCHIVE_FATAL;
++		rar5->file.bytes_remaining = 0;
++		return ARCHIVE_OK;
++	}
+ 
+ 	if(rar5->main.solid && (rar5->cstate.data_encrypted == 0)) {
+ 		/* In solid archives, instead of skipping the data, we need to
