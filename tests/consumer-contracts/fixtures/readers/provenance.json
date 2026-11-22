@@ -1,0 +1,41 @@
+{
+  "recordedAt": "2026-10-11T17:15:10.940Z",
+  "files": [
+    {
+      "filename": "input.json",
+      "source": "X:/test-project-validation/20261012-r23-readers-v4/input.json",
+      "sha256": "ab25bd97940eb90d423a9642e091f87898e6022527cf774833b2374c012c798f"
+    },
+    {
+      "filename": "native.json",
+      "source": "X:/test-project-validation/20261012-r23-readers-v4/native/native.json",
+      "sha256": "48c9c0c5e32b7b4e928b94a2db0112e394a24c3c67cd98de7c02ba06a489027d"
+    },
+    {
+      "filename": "binding.json",
+      "source": "X:/test-project-validation/20261012-r23-readers-v4/binding.json",
+      "sha256": "ee1ee07664072afce8534b0a951b34a2721c5fdf3f4d5d6493ddb84144bfa55c"
+    }
+  ],
+  "references": [
+    {
+      "filename": "X:/test-project-validation/20261012-r23-readers-v4/native/record.json",
+      "sha256": "0c9e5f0aaa6e6a33891ef1005f105cb1e36d05021d98851dfcf9b3ef4a526587"
+    },
+    {
+      "filename": "X:/test-project-validation/20261012-r23-readers-v4/input.json",
+      "sha256": "ab25bd97940eb90d423a9642e091f87898e6022527cf774833b2374c012c798f"
+    },
+    {
+      "filename": "X:/test-project-validation/20261012-r23-readers-v4/native/native.json",
+      "sha256": "48c9c0c5e32b7b4e928b94a2db0112e394a24c3c67cd98de7c02ba06a489027d"
+    },
+    {
+      "filename": "X:/test-project-validation/20261012-r23-readers-v4/binding.json",
+      "sha256": "ee1ee07664072afce8534b0a951b34a2721c5fdf3f4d5d6493ddb84144bfa55c"
+    }
+  ],
+  "candidateVerified": false,
+  "phaseAcceptance": false,
+  "originalFixturesUnchanged": true
+}
