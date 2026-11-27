@@ -3,6 +3,7 @@ import { Readable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { StorageError, requireCapability } from './errors.js';
 import { ownStorageAdapter } from './ownership.js';
+import { conditionalReadVersion } from './read-version.js';
 import { VirtualFileSystem } from './vfs.js';
 import { isWithin } from './paths.js';
 import { operationFailure as collectedFailure } from '../core/operation-failure.js';
@@ -130,6 +131,7 @@ export class StorageFileSystem {
     const value = await this.vfs.stat(access, options), big = options.bigint === true;
     const mtimeNs = dateNs(value.modified), birthtimeNs = dateNs(value.created ?? value.modified);
     return { size: big ? value.size ?? 0n : Number(value.size ?? 0n), mtimeNs, birthtimeNs, ctimeNs: mtimeNs,
+      version: value.version, versionReliability: conditionalReadVersion(this.vfs, access, value) ? 'strong' : 'unavailable',
       mtimeMs: big ? mtimeNs / 1000000n : Number(mtimeNs) / 1000000,
       birthtimeMs: big ? birthtimeNs / 1000000n : Number(birthtimeNs) / 1000000,
       mtime: new Date(Number(mtimeNs / 1000000n)), birthtime: new Date(Number(birthtimeNs / 1000000n)),
@@ -173,7 +175,7 @@ export class StorageFileSystem {
   async writeFile(identity, data, options = {}) { return this.#run(async () => {
     if (typeof options === 'string') options = { encoding: options };
     const bytes = typeof data === 'string' ? Buffer.from(data, options.encoding ?? 'utf8') : data;
-    await this.vfs.write(this.accessPath(identity), bytes, { signal: options.signal, modified: options.modified,
+    await this.vfs.write(this.accessPath(identity), bytes, { signal: options.signal, atomic: options.atomic, modified: options.modified,
       overwrite: !options.flag?.includes('x'), size: bytes instanceof Uint8Array ? BigInt(bytes.length) : options.size });
   }); }
   async mkdir(identity, options = {}) { return this.#run(async () => {
