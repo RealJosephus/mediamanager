@@ -1,0 +1,796 @@
+{
+  "schemaVersion": 1,
+  "sourceInputs": [
+    {
+      "filename": "sources/libjpeg-turbo-927aabfcd26897abb9776ecf2a6c38ea5bb52ab6.tar.gz",
+      "bytes": 2329095,
+      "sha256": "a6f1f337693fcb5b64e6e5a0e005e53f361a4363567dbcb71e4e09ffdf60c0e1",
+      "originalFilename": "/home/runner/work/mediamanager/mediamanager/src/images/jpeg-codec/source-archives/libjpeg-turbo-927aabfcd26897abb9776ecf2a6c38ea5bb52ab6.tar.gz",
+      "role": "complete-original-libjpeg-turbo-archive",
+      "url": "https://chromium.googlesource.com/chromium/deps/libjpeg_turbo.git/+archive/927aabfcd26897abb9776ecf2a6c38ea5bb52ab6.tar.gz",
+      "commit": "927aabfcd26897abb9776ecf2a6c38ea5bb52ab6"
+    },
+    {
+      "filename": "recipe/source-offer.json",
+      "bytes": 6935,
+      "sha256": "448b258af2fe2252745c3e6ad5794a0d161d8bbec1a1eab5f53f74252c19f5b3",
+      "originalFilename": "/home/runner/work/mediamanager/mediamanager/src/images/jpeg-codec/source-offer.json",
+      "role": "original-codec-source-offer"
+    },
+    {
+      "filename": "recipe/generate-jpeg-scale-boundaries.c",
+      "bytes": 2158,
+      "sha256": "81240ceeabb19420d9d71e8c88e1973da040acfb9ac56bcf1d952284eb071bf2",
+      "originalFilename": "/home/runner/work/mediamanager/mediamanager/tools/images/generate-jpeg-scale-boundaries.c",
+      "role": "neutral-rgb-pattern-producer"
+    },
+    {
+      "filename": "recipe/generate-jpeg-scale-boundaries.py",
+      "bytes": 11840,
+      "sha256": "ca6513d1d8c6acb240d6348e7b1235ca50a6550b2938a7fd5f37d8f0d0d6d91b",
+      "originalFilename": "/home/runner/work/mediamanager/mediamanager/tools/images/generate-jpeg-scale-boundaries.py",
+      "role": "generation-recipe"
+    },
+    {
+      "filename": "recipe/generate-jpeg-boundaries.c",
+      "bytes": 2863,
+      "sha256": "ee41f7c6072b916234a62d36dd1b3600d0dde970b58bfbf4b381b5ea01d8d8f8",
+      "originalFilename": "/home/runner/work/mediamanager/mediamanager/tools/images/generate-jpeg-boundaries.c",
+      "role": "original-rgb-pattern-producer"
+    },
+    {
+      "filename": "recipe/generate-jpeg-scale-boundaries.yml",
+      "bytes": 976,
+      "sha256": "c0b4839007f11b4c2dbb908a193366a31aa197f2ece17c24034f43480ce1087f",
+      "originalFilename": "/home/runner/work/mediamanager/mediamanager/.github/workflows/generate-jpeg-scale-boundaries.yml",
+      "role": "generation-workflow"
+    },
+    {
+      "filename": "licenses/LICENSE.md",
+      "bytes": 5213,
+      "sha256": "60c756742db3ad1913304e8b13f0e86e22e51adb50cc0b3333c163f7e45ceec1",
+      "originalFilename": "/home/runner/work/_temp/mediamanager-jpeg-scale-inputs/libjpeg-turbo/LICENSE.md",
+      "role": "original-libjpeg-turbo-license",
+      "archiveMember": "LICENSE.md"
+    },
+    {
+      "filename": "licenses/README.ijg",
+      "bytes": 12732,
+      "sha256": "4b7b9f8c03bb8d60270dfd12684e70ab21e4abfd27e73905cd1a7c4cae6f5cdb",
+      "originalFilename": "/home/runner/work/_temp/mediamanager-jpeg-scale-inputs/libjpeg-turbo/README.ijg",
+      "role": "original-libjpeg-turbo-license",
+      "archiveMember": "README.ijg"
+    }
+  ],
+  "assets": [
+    {
+      "name": "scale-n2-width-floor",
+      "filename": "assets/scale-n2-width-floor.jpg",
+      "n": 2,
+      "widthRounding": "floor",
+      "widthBoundary": {
+        "numerator": 2048,
+        "denominator": 3
+      },
+      "scaleBoundary": {
+        "numerator": 3,
+        "denominator": 16
+      },
+      "sourceScaleRatio": {
+        "numerator": 128,
+        "denominator": 682
+      },
+      "width": 682,
+      "height": 512,
+      "bytes": 539840,
+      "sha256": "76adbc3c71e7d19c478051907b67c03e044f2e3120504862a4ff93190785ee8d",
+      "origin": "declared-neutral-rgb-pattern",
+      "header": {
+        "frameMarker": 192,
+        "precision": 8,
+        "height": 512,
+        "width": 682,
+        "components": 3,
+        "componentInfo": [
+          {
+            "id": 1,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 0
+          },
+          {
+            "id": 2,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          },
+          {
+            "id": 3,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          }
+        ],
+        "jfif": true
+      }
+    },
+    {
+      "name": "scale-n2-width-ceil",
+      "filename": "assets/scale-n2-width-ceil.jpg",
+      "n": 2,
+      "widthRounding": "ceil",
+      "widthBoundary": {
+        "numerator": 2048,
+        "denominator": 3
+      },
+      "scaleBoundary": {
+        "numerator": 3,
+        "denominator": 16
+      },
+      "sourceScaleRatio": {
+        "numerator": 128,
+        "denominator": 683
+      },
+      "width": 683,
+      "height": 512,
+      "bytes": 540837,
+      "sha256": "359f5c2a555db5cd277d4bc16184e36fecdecd39c425131cbc6c2d9e0a2b8e4d",
+      "origin": "declared-neutral-rgb-pattern",
+      "header": {
+        "frameMarker": 192,
+        "precision": 8,
+        "height": 512,
+        "width": 683,
+        "components": 3,
+        "componentInfo": [
+          {
+            "id": 1,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 0
+          },
+          {
+            "id": 2,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          },
+          {
+            "id": 3,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          }
+        ],
+        "jfif": true
+      }
+    },
+    {
+      "name": "scale-n3-width-floor",
+      "filename": "assets/scale-n3-width-floor.jpg",
+      "n": 3,
+      "widthRounding": "floor",
+      "widthBoundary": {
+        "numerator": 2048,
+        "denominator": 5
+      },
+      "scaleBoundary": {
+        "numerator": 5,
+        "denominator": 16
+      },
+      "sourceScaleRatio": {
+        "numerator": 128,
+        "denominator": 409
+      },
+      "width": 409,
+      "height": 307,
+      "bytes": 197187,
+      "sha256": "7da7b776b649897ac8512c287ef4bd9da7c86c3c30a4a89697efe0d1aaf1c8c4",
+      "origin": "declared-neutral-rgb-pattern",
+      "header": {
+        "frameMarker": 192,
+        "precision": 8,
+        "height": 307,
+        "width": 409,
+        "components": 3,
+        "componentInfo": [
+          {
+            "id": 1,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 0
+          },
+          {
+            "id": 2,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          },
+          {
+            "id": 3,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          }
+        ],
+        "jfif": true
+      }
+    },
+    {
+      "name": "scale-n3-width-ceil",
+      "filename": "assets/scale-n3-width-ceil.jpg",
+      "n": 3,
+      "widthRounding": "ceil",
+      "widthBoundary": {
+        "numerator": 2048,
+        "denominator": 5
+      },
+      "scaleBoundary": {
+        "numerator": 5,
+        "denominator": 16
+      },
+      "sourceScaleRatio": {
+        "numerator": 128,
+        "denominator": 410
+      },
+      "width": 410,
+      "height": 307,
+      "bytes": 198486,
+      "sha256": "d113be1e9a7e5d9a6a37ca8c3e0a08db4bffed25cbbdb3dd0dfab2d04ba1aea1",
+      "origin": "declared-neutral-rgb-pattern",
+      "header": {
+        "frameMarker": 192,
+        "precision": 8,
+        "height": 307,
+        "width": 410,
+        "components": 3,
+        "componentInfo": [
+          {
+            "id": 1,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 0
+          },
+          {
+            "id": 2,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          },
+          {
+            "id": 3,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          }
+        ],
+        "jfif": true
+      }
+    },
+    {
+      "name": "scale-n4-width-floor",
+      "filename": "assets/scale-n4-width-floor.jpg",
+      "n": 4,
+      "widthRounding": "floor",
+      "widthBoundary": {
+        "numerator": 2048,
+        "denominator": 7
+      },
+      "scaleBoundary": {
+        "numerator": 7,
+        "denominator": 16
+      },
+      "sourceScaleRatio": {
+        "numerator": 128,
+        "denominator": 292
+      },
+      "width": 292,
+      "height": 219,
+      "bytes": 102027,
+      "sha256": "e9a17091c8a4586e42ae80ed604881afa99ecc17d0a9b92eb2caa1dacc7ad399",
+      "origin": "declared-neutral-rgb-pattern",
+      "header": {
+        "frameMarker": 192,
+        "precision": 8,
+        "height": 219,
+        "width": 292,
+        "components": 3,
+        "componentInfo": [
+          {
+            "id": 1,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 0
+          },
+          {
+            "id": 2,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          },
+          {
+            "id": 3,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          }
+        ],
+        "jfif": true
+      }
+    },
+    {
+      "name": "scale-n4-width-ceil",
+      "filename": "assets/scale-n4-width-ceil.jpg",
+      "n": 4,
+      "widthRounding": "ceil",
+      "widthBoundary": {
+        "numerator": 2048,
+        "denominator": 7
+      },
+      "scaleBoundary": {
+        "numerator": 7,
+        "denominator": 16
+      },
+      "sourceScaleRatio": {
+        "numerator": 128,
+        "denominator": 293
+      },
+      "width": 293,
+      "height": 220,
+      "bytes": 102288,
+      "sha256": "7388e59b6e7ebf54ad9d17372512af94a497cc16a753b5f1ec137498d1c18e8d",
+      "origin": "declared-neutral-rgb-pattern",
+      "header": {
+        "frameMarker": 192,
+        "precision": 8,
+        "height": 220,
+        "width": 293,
+        "components": 3,
+        "componentInfo": [
+          {
+            "id": 1,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 0
+          },
+          {
+            "id": 2,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          },
+          {
+            "id": 3,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          }
+        ],
+        "jfif": true
+      }
+    },
+    {
+      "name": "scale-n5-width-floor",
+      "filename": "assets/scale-n5-width-floor.jpg",
+      "n": 5,
+      "widthRounding": "floor",
+      "widthBoundary": {
+        "numerator": 2048,
+        "denominator": 9
+      },
+      "scaleBoundary": {
+        "numerator": 9,
+        "denominator": 16
+      },
+      "sourceScaleRatio": {
+        "numerator": 128,
+        "denominator": 227
+      },
+      "width": 227,
+      "height": 170,
+      "bytes": 62451,
+      "sha256": "35ba6fb9ecd777e6317ab5758ca9a03997769886d90c5369692bcd7209b17e8b",
+      "origin": "declared-neutral-rgb-pattern",
+      "header": {
+        "frameMarker": 192,
+        "precision": 8,
+        "height": 170,
+        "width": 227,
+        "components": 3,
+        "componentInfo": [
+          {
+            "id": 1,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 0
+          },
+          {
+            "id": 2,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          },
+          {
+            "id": 3,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          }
+        ],
+        "jfif": true
+      }
+    },
+    {
+      "name": "scale-n5-width-ceil",
+      "filename": "assets/scale-n5-width-ceil.jpg",
+      "n": 5,
+      "widthRounding": "ceil",
+      "widthBoundary": {
+        "numerator": 2048,
+        "denominator": 9
+      },
+      "scaleBoundary": {
+        "numerator": 9,
+        "denominator": 16
+      },
+      "sourceScaleRatio": {
+        "numerator": 128,
+        "denominator": 228
+      },
+      "width": 228,
+      "height": 171,
+      "bytes": 62979,
+      "sha256": "486b042eea4d433d436f1207e5760005b7f87544f086b60f002b080963497392",
+      "origin": "declared-neutral-rgb-pattern",
+      "header": {
+        "frameMarker": 192,
+        "precision": 8,
+        "height": 171,
+        "width": 228,
+        "components": 3,
+        "componentInfo": [
+          {
+            "id": 1,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 0
+          },
+          {
+            "id": 2,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          },
+          {
+            "id": 3,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          }
+        ],
+        "jfif": true
+      }
+    },
+    {
+      "name": "scale-n6-width-floor",
+      "filename": "assets/scale-n6-width-floor.jpg",
+      "n": 6,
+      "widthRounding": "floor",
+      "widthBoundary": {
+        "numerator": 2048,
+        "denominator": 11
+      },
+      "scaleBoundary": {
+        "numerator": 11,
+        "denominator": 16
+      },
+      "sourceScaleRatio": {
+        "numerator": 128,
+        "denominator": 186
+      },
+      "width": 186,
+      "height": 139,
+      "bytes": 42409,
+      "sha256": "6a04da5ccb2060c2966e12bd871370d7f41dab63b756f57394bc615a09dc786c",
+      "origin": "declared-neutral-rgb-pattern",
+      "header": {
+        "frameMarker": 192,
+        "precision": 8,
+        "height": 139,
+        "width": 186,
+        "components": 3,
+        "componentInfo": [
+          {
+            "id": 1,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 0
+          },
+          {
+            "id": 2,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          },
+          {
+            "id": 3,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          }
+        ],
+        "jfif": true
+      }
+    },
+    {
+      "name": "scale-n6-width-ceil",
+      "filename": "assets/scale-n6-width-ceil.jpg",
+      "n": 6,
+      "widthRounding": "ceil",
+      "widthBoundary": {
+        "numerator": 2048,
+        "denominator": 11
+      },
+      "scaleBoundary": {
+        "numerator": 11,
+        "denominator": 16
+      },
+      "sourceScaleRatio": {
+        "numerator": 128,
+        "denominator": 187
+      },
+      "width": 187,
+      "height": 140,
+      "bytes": 42806,
+      "sha256": "cfafb38e0ced87da9278d1d107d9d0938e957a23ecc4001afa8589c0ca093cb4",
+      "origin": "declared-neutral-rgb-pattern",
+      "header": {
+        "frameMarker": 192,
+        "precision": 8,
+        "height": 140,
+        "width": 187,
+        "components": 3,
+        "componentInfo": [
+          {
+            "id": 1,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 0
+          },
+          {
+            "id": 2,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          },
+          {
+            "id": 3,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          }
+        ],
+        "jfif": true
+      }
+    },
+    {
+      "name": "scale-n7-width-floor",
+      "filename": "assets/scale-n7-width-floor.jpg",
+      "n": 7,
+      "widthRounding": "floor",
+      "widthBoundary": {
+        "numerator": 2048,
+        "denominator": 13
+      },
+      "scaleBoundary": {
+        "numerator": 13,
+        "denominator": 16
+      },
+      "sourceScaleRatio": {
+        "numerator": 128,
+        "denominator": 157
+      },
+      "width": 157,
+      "height": 117,
+      "bytes": 30035,
+      "sha256": "9184fed563eac03734e2c07910716dbba77e13db78e1ed08331a0f62bd6e2cea",
+      "origin": "declared-neutral-rgb-pattern",
+      "header": {
+        "frameMarker": 192,
+        "precision": 8,
+        "height": 117,
+        "width": 157,
+        "components": 3,
+        "componentInfo": [
+          {
+            "id": 1,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 0
+          },
+          {
+            "id": 2,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          },
+          {
+            "id": 3,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          }
+        ],
+        "jfif": true
+      }
+    },
+    {
+      "name": "scale-n7-width-ceil",
+      "filename": "assets/scale-n7-width-ceil.jpg",
+      "n": 7,
+      "widthRounding": "ceil",
+      "widthBoundary": {
+        "numerator": 2048,
+        "denominator": 13
+      },
+      "scaleBoundary": {
+        "numerator": 13,
+        "denominator": 16
+      },
+      "sourceScaleRatio": {
+        "numerator": 128,
+        "denominator": 158
+      },
+      "width": 158,
+      "height": 118,
+      "bytes": 30089,
+      "sha256": "9938209e14500960f9b46752e2d4dd9719c8d741fa04da74431fc60daa0f6a29",
+      "origin": "declared-neutral-rgb-pattern",
+      "header": {
+        "frameMarker": 192,
+        "precision": 8,
+        "height": 118,
+        "width": 158,
+        "components": 3,
+        "componentInfo": [
+          {
+            "id": 1,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 0
+          },
+          {
+            "id": 2,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          },
+          {
+            "id": 3,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          }
+        ],
+        "jfif": true
+      }
+    },
+    {
+      "name": "scale-n8-width-floor",
+      "filename": "assets/scale-n8-width-floor.jpg",
+      "n": 8,
+      "widthRounding": "floor",
+      "widthBoundary": {
+        "numerator": 2048,
+        "denominator": 15
+      },
+      "scaleBoundary": {
+        "numerator": 15,
+        "denominator": 16
+      },
+      "sourceScaleRatio": {
+        "numerator": 128,
+        "denominator": 136
+      },
+      "width": 136,
+      "height": 102,
+      "bytes": 22344,
+      "sha256": "432d5e577879e41073d88cd9717057d3bde155d9379bab3191a09e2118c2442f",
+      "origin": "declared-neutral-rgb-pattern",
+      "header": {
+        "frameMarker": 192,
+        "precision": 8,
+        "height": 102,
+        "width": 136,
+        "components": 3,
+        "componentInfo": [
+          {
+            "id": 1,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 0
+          },
+          {
+            "id": 2,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          },
+          {
+            "id": 3,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          }
+        ],
+        "jfif": true
+      }
+    },
+    {
+      "name": "scale-n8-width-ceil",
+      "filename": "assets/scale-n8-width-ceil.jpg",
+      "n": 8,
+      "widthRounding": "ceil",
+      "widthBoundary": {
+        "numerator": 2048,
+        "denominator": 15
+      },
+      "scaleBoundary": {
+        "numerator": 15,
+        "denominator": 16
+      },
+      "sourceScaleRatio": {
+        "numerator": 128,
+        "denominator": 137
+      },
+      "width": 137,
+      "height": 102,
+      "bytes": 22922,
+      "sha256": "36307716cc34b0a59142ee66786aac2ddb60edc92a419ce13ec13dd40df8b1da",
+      "origin": "declared-neutral-rgb-pattern",
+      "header": {
+        "frameMarker": 192,
+        "precision": 8,
+        "height": 102,
+        "width": 137,
+        "components": 3,
+        "componentInfo": [
+          {
+            "id": 1,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 0
+          },
+          {
+            "id": 2,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          },
+          {
+            "id": 3,
+            "horizontalSampling": 1,
+            "verticalSampling": 1,
+            "quantizationTable": 1
+          }
+        ],
+        "jfif": true
+      }
+    }
+  ],
+  "licenses": [
+    {
+      "filename": "licenses/LICENSE.md",
+      "bytes": 5213,
+      "sha256": "60c756742db3ad1913304e8b13f0e86e22e51adb50cc0b3333c163f7e45ceec1",
+      "archiveMember": "LICENSE.md"
+    },
+    {
+      "filename": "licenses/README.ijg",
+      "bytes": 12732,
+      "sha256": "4b7b9f8c03bb8d60270dfd12684e70ab21e4abfd27e73905cd1a7c4cae6f5cdb",
+      "archiveMember": "README.ijg"
+    }
+  ],
+  "identity": "independent-jpeg-scale-boundary-inputs"
+}
