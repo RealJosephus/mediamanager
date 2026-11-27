@@ -1,4 +1,5 @@
 import { nativeGuid } from '../../users/native.js';
+import { searchHistoryClient, searchHistoryKey } from '../../sessions/search-history.js';
 import { commonLibraryOptions, libraryLocations } from './libraries.js';
 import { readMarkers } from './chapter-markers.js';
 import {
@@ -62,12 +63,26 @@ export const streamFields = [
   'ColorPrimaries',
   'ColorSpace',
   'ColorTransfer',
+  'IsHearingImpaired',
 ];
 const chapterFields = ['ChapterIndex', 'StartPositionTicks', 'Name', 'ImagePath'];
 export const numeric = (name, value) => portableValue(name, value);
-export function fields(row, names) {
-  const columns = new Map(Object.keys(row).map((k) => [k.toLowerCase(), k]));
-  return Object.fromEntries(names.map((name) => [name, numeric(name, row[columns.get(name.toLowerCase())])]));
+export function fields(row, names, result = {}, peer) {
+  let columns;
+  for (const name of names) {
+    let column = name;
+    if (!Object.hasOwn(row, name)) {
+      columns ??= new Map(Object.keys(row).map(key => [key.toLowerCase(), key]));
+      column = columns.get(name.toLowerCase());
+      if (column === undefined && name === 'IsHearingImpaired') continue;
+    }
+    const value = numeric(name, row[column]);
+    result[name] = typeof value === 'string' && peer?.[name] === value ? peer[name] : value;
+  }
+  return result;
+}
+export function jellyfinPlaybackState(row) {
+  return { ...fields(row, stateFields), LastPlayedDate: timeToSeconds(row.LastPlayedDate) };
 }
 export function schemaColumns(db, table, schema = 'main') {
   return new Set(
@@ -81,27 +96,26 @@ function guid(value) {
   return value ? nativeGuid(value) : null;
 }
 const scan = (db, sql) => statement(db, sql).iterate();
-function baseItem(row, type) {
-  return {
-    type,
-    ...fields(row, scalarFields),
-    ParentId: null,
-    SeriesId: null,
-    Providers: [],
-    LockedFields: [],
-    Images: [],
-    Members: [],
-    People: [],
-    Chapters: [],
-    IntroSkip: null,
-    CreditsSkip: null,
-    Streams: [],
-    Artists: [],
-    AlbumArtists: [],
-    Genres: [],
-    Studios: [],
-    Tags: [],
-  };
+const relations = ['Providers', 'LockedFields', 'Images', 'Members', 'People', 'Chapters',
+  'Streams', 'Artists', 'AlbumArtists', 'Genres', 'Studios', 'Tags'];
+const itemShapes = new Map();
+function baseItem(row, type, peer) {
+  // Build each native shape once. Adding all date and relation properties
+  // separately to every spread object creates a large property table per item.
+  let shape = itemShapes.get(type);
+  if (!shape) {
+    const names = ['type', ...scalarFields, 'ParentId', 'SeriesId', ...relations.slice(0, 6),
+      'IntroSkip', 'CreditsSkip', ...relations.slice(6), 'Container'];
+    if (type === itemTypes[8]) names.push('IndexNumberEnd');
+    if (type === itemTypes[4]) names.push('CollectionType', 'PhysicalFolders', 'Locations', 'Options');
+    names.push(...dateFields, 'Album');
+    shape = Object.fromEntries(names.map(name => [name, null]));
+    itemShapes.set(type, shape);
+  }
+  const item = { ...shape, type };
+  fields(row, scalarFields, item, peer);
+  for (const name of relations) item[name] = [];
+  return item;
 }
 function register(map, key, value) {
   if (map.has(key)) throw new Error('Duplicate mapped identity: ' + key);
@@ -120,7 +134,7 @@ function jsonUser(value) {
   return user;
 }
 
-export function embyCatalog(db, serverId, report) {
+export function embyCatalog(db, serverId, report, peerRows) {
   const items = new Map(),
     users = new Map(),
     idMap = new Map(),
@@ -144,12 +158,14 @@ export function embyCatalog(db, serverId, report) {
   for (const r of scan(db, 'SELECT * FROM MediaItems ORDER BY Id')) {
     const id = fromBlob(r.guid, serverId + '/item/' + r.Id);
     register(idMap, r.Id, id);
-    register(rawItems, id, r);
+    // Only these keys are needed by the relation pass and the destination writer.
+    register(rawItems, id, { Id: r.Id, Name: r.Name, AlbumId: r.AlbumId, ParentId: r.ParentId, SeriesId: r.SeriesId });
     if (!itemTypes[Number(r.type)]) {
       report('origin-only', 'item', id, 'type', String(r.type));
       continue;
     }
-    const item = baseItem(r, itemTypes[Number(r.type)]);
+    const key = keyFor('item', id);
+    const item = baseItem(r, itemTypes[Number(r.type)], peerRows?.get(key));
     item.Container = r.Container ?? null;
     if (Number(r.type) === 8) item.IndexNumberEnd = numeric('IndexNumberEnd', r.IndexNumberEnd);
     if (Number(r.type) === 4)
@@ -175,7 +191,7 @@ export function embyCatalog(db, serverId, report) {
       return false;
     });
     register(items, r.Id, item);
-    register(rows, keyFor('item', id), item);
+    register(rows, key, item);
     if (r.UserDataKeyId != null) {
       const group = shared.get(r.UserDataKeyId) ?? [];
       group.push(id);
@@ -206,22 +222,22 @@ export function embyCatalog(db, serverId, report) {
     (r) => idMap.get(r.ListItemId),
   );
   const links =
-    'SELECT l.ItemId,l.Type,l.LinkedId,r.Name FROM ItemLinks2 l JOIN MediaItems r ON r.Id=l.LinkedId ORDER BY l.ItemId,l.Type,l.LinkOrder,l.LinkedId';
+    'SELECT l.ItemId,l.Type,l.LinkedId,r.Name FROM ItemLinks2 l JOIN MediaItems r ON r.Id=l.LinkedId WHERE l.Type IS NOT 6 ORDER BY l.ItemId,l.Type,l.LinkOrder,l.LinkedId';
   for (const r of scan(db, links)) {
     if (Number(r.Type) === 8) {
       const folder = items.get(r.ItemId);
       if (folder?.PhysicalFolders && items.has(r.LinkedId)) folder.PhysicalFolders.push(idMap.get(r.LinkedId));
       continue;
     }
-    if (Number(r.Type) === 6) {
-      const box = items.get(r.LinkedId);
-      if (box && items.has(r.ItemId)) box.Members.push(idMap.get(r.ItemId));
-      continue;
-    }
     const field = linkTypes[Number(r.Type)];
     if (field && items.has(r.ItemId) && r.Name) items.get(r.ItemId)[field].push(r.Name);
     else if (!field && ![7].includes(Number(r.Type)))
       report('origin-only', 'item', idMap.get(r.ItemId), 'ItemLinks2.Type', String(r.Type));
+  }
+  for (const { ItemId, LinkedId } of scan(db,
+    'SELECT ItemId,LinkedId FROM ItemLinks2 WHERE Type=6 ORDER BY LinkedId,LinkOrder,ItemId')) {
+    const box = items.get(LinkedId);
+    if (box && items.has(ItemId)) box.Members.push(idMap.get(ItemId));
   }
   for (const r of scan(
     db,
@@ -254,6 +270,7 @@ export function embyCatalog(db, serverId, report) {
     fields(r, streamFields),
   );
   const states = new Map();
+  const hasDateLastSearched = schemaColumns(db, 'UserDatas').has('DateLastSearchedInt');
   for (const r of scan(db, 'SELECT * FROM UserDatas ORDER BY userId,UserDataKeyId')) {
     const ids = shared.get(r.UserDataKeyId),
       user = userMap.get(r.userId);
@@ -268,12 +285,14 @@ export function embyCatalog(db, serverId, report) {
         LastPlayedDate: r.LastPlayedDateInt == null ? null : String(r.LastPlayedDateInt),
       });
       states.set(key, r);
+      if (hasDateLastSearched && r.DateLastSearchedInt != null)
+        register(rows, keyFor('search', id, user), { [searchHistoryKey]: String(r.DateLastSearchedInt) });
     }
   }
-  return { rows, items: rawItems, users, states, idMap, userMap, shared };
+  return { rows, items: rawItems, users, states, idMap, userMap, shared, hasDateLastSearched };
 }
 
-export function jellyfinCatalog(db, report) {
+export function jellyfinCatalog(db, report, peerRows) {
   const rows = new Map(),
     items = new Map(),
     users = new Map(),
@@ -285,7 +304,8 @@ export function jellyfinCatalog(db, report) {
       report('origin-only', 'item', id, 'type', r.Type);
       continue;
     }
-    const item = baseItem(r, r.Type);
+    const key = keyFor('item', id);
+    const item = baseItem(r, r.Type, peerRows?.get(key));
     let data;
     try {
       data = r.Data ? JSON.parse(r.Data) : {};
@@ -308,7 +328,7 @@ export function jellyfinCatalog(db, report) {
     item.SeriesId = guid(r.SeriesId);
     item.Album = r.Album;
     items.set(r.Id, item);
-    register(rows, keyFor('item', id), item);
+    register(rows, key, item);
   }
   for (const r of scan(db, 'SELECT * FROM Users ORDER BY Id')) {
     users.set(guid(r.Id), r);
@@ -373,7 +393,7 @@ export function jellyfinCatalog(db, report) {
     'SELECT * FROM UserData ORDER BY ItemId,UserId,LastPlayedDate DESC,PlayCount DESC,PlaybackPositionTicks DESC,CustomDataKey',
   )) {
     const key = keyFor('play', guid(r.ItemId), guid(r.UserId));
-    const record = { ...fields(r, stateFields), LastPlayedDate: timeToSeconds(r.LastPlayedDate) };
+    const record = jellyfinPlaybackState(r);
     if (!rows.has(key)) {
       rows.set(key, record);
       states.set(key, [r]);
@@ -388,6 +408,12 @@ export function jellyfinCatalog(db, report) {
         ambiguous.set(key, names);
       }
     }
+  }
+  for (const row of statement(db, `SELECT ItemId,UserId,Value FROM CustomItemDisplayPreferences
+    WHERE Client=? AND Key=? AND Value IS NOT NULL ORDER BY ItemId,UserId`).iterate(searchHistoryClient, searchHistoryKey)) {
+    const user = guid(row.UserId), key = keyFor('search', guid(row.ItemId), user);
+    if (items.has(row.ItemId) && users.has(user)) register(rows, key, { [searchHistoryKey]: row.Value });
+    else report('origin-only', 'search', key, searchHistoryKey, 'missing item or user');
   }
   return { rows, items, users, states, ambiguous };
 }
