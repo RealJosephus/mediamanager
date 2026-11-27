@@ -5,8 +5,10 @@ import { userInfo } from 'node:os';
 import { EventEmitter } from 'node:events';
 import { isDeepStrictEqual } from 'node:util';
 import { authenticatePassword, createPasswordHash } from '../core/password.js';
+import { nativeShadowViewIdentity, nativeUserViewIdentity } from '../library/identity.js';
 import { md5Guid } from '../core/identity.js';
-import { tableDefinition } from '../database/model.js';
+import { quoteIdentifier, tableDefinition } from '../database/model.js';
+import { findPostgresCultureCollation } from '../library/postgres-search-provider.js';
 import { AUTHENTICATION_PROVIDER, PASSWORD_RESET_PROVIDER, permissionNames, preferenceNames, configurationFields,
   configurationPreferences, policyPreferences, guidPreferences, subtitleModes, syncPlayModes, days, unratedItems,
   domainError, upperInvariant, nativeGuid, wireGuid, nativeDate, wireDate, enumValue, enumName, equalsIgnoreCase,
@@ -20,6 +22,7 @@ async function candidateUserIds(database, {
   publicOnly,
   authorizedDeviceId = null,
   requireRemoteAccess = false,
+  culture,
 }) {
   const parameters = [];
   const permission = (name, expected) => {
@@ -47,8 +50,12 @@ async function candidateUserIds(database, {
         AND ${nativeTextSql(database.schemaName).ordinalIgnoreCaseKey(nativeTextSql(database.schemaName).fromProjection('enabled."DeviceId"'))} = ${deviceKey}
     ))`);
   }
-  const result = await database.client.query(`SELECT u."Id" FROM "Users" u${predicates.length ? ` WHERE ${predicates.join(' AND ')}` : ''}
-    ORDER BY u."Username", u."Id"`, parameters);
+  const collation = await findPostgresCultureCollation(database, culture);
+  const username = nativeTextSql(database.schemaName).projection('u."Username"');
+  const order = username + ' COLLATE ' + quoteIdentifier(collation.Schema) + '.' + quoteIdentifier(collation.Name);
+  const result = await database.client.query('SELECT u."Id" FROM "Users" u'
+    + (predicates.length ? ' WHERE ' + predicates.join(' AND ') : '')
+    + ' ORDER BY ' + order + ', u."Username", u."Id"', parameters);
   return result.rows.map(row => decodeNativeTextBytes(row.Id));
 }
 
@@ -292,6 +299,7 @@ export class UserService extends EventEmitter {
         publicOnly,
         authorizedDeviceId,
         requireRemoteAccess,
+        culture: this.configurationOptions.getCulture?.() ?? 'en-US',
       });
       const result = [];
       const candidates = await this.loadUsers(database, ids);
@@ -304,7 +312,6 @@ export class UserService extends EventEmitter {
             || (!this.isLocalNetwork(remoteEndPoint) && !user.Policy.EnableRemoteAccess))) continue;
         result.push(user);
       }
-      result.sort((left, right) => left.Username.localeCompare(right.Username, 'en-US'));
       return result.map(user => this.getUserDto(user));
     });
   }
@@ -381,6 +388,38 @@ export class UserService extends EventEmitter {
     const row = user.Preferences.find(row => row.Kind === Kind);
     if (row) { if (row.Value !== Value) await database.update('Preferences', { Id: row.Id }, { Value }, { rowVersion: row.RowVersion }); }
     else await database.insert('Preferences', { UserId: user.Id, Kind, Value, RowVersion: 0n });
+  }
+
+  async replaceLibraryPreferences(previous, next, viewType, options) {
+    const oldId = nativeGuid(previous.Id), newId = nativeGuid(next.Id);
+    const shadow = folder => nativeShadowViewIdentity(folder, viewType, options).Id;
+    const oldShadow = shadow(previous), newShadow = shadow(next);
+    if (oldId === newId && oldShadow === newShadow) return;
+    const kinds = ['EnabledFolders', 'BlockedMediaFolders', 'EnableContentDeletionFromFolders',
+      'LatestItemExcludes', 'MyMediaExcludes', 'GroupedFolders', 'OrderedViews'].map(name => preferenceNames.indexOf(name));
+    const libraryMap = new Map([[oldId, newId]]);
+    await this.store.transaction(async database => {
+      const rows = await database.rows('Preferences', { whereIn: { Kind: kinds } });
+      for (const row of rows) {
+        if (!row.Value) continue;
+        let map = libraryMap;
+        if (['MyMediaExcludes', 'OrderedViews'].includes(preferenceNames[row.Kind])) {
+          const named = id => nativeUserViewIdentity(row.UserId, id, viewType, options).Id;
+          map = new Map([...libraryMap, [oldShadow, newShadow], [named(oldId), named(newId)]]);
+        }
+        const seen = new Set(), rewritten = [];
+        for (const value of row.Value.split(',')) {
+          let id;
+          try { id = nativeGuid(value); } catch { rewritten.push(value); continue; }
+          const replacement = map.get(id) ?? id;
+          if (seen.has(replacement)) continue;
+          seen.add(replacement);
+          rewritten.push(id === replacement ? value : (value.includes('-') ? replacement : replacement.replaceAll('-', '')).toLowerCase());
+        }
+        const Value = rewritten.join(',');
+        if (Value !== row.Value) await database.update('Preferences', { Id: row.Id }, { Value }, { rowVersion: row.RowVersion });
+      }
+    });
   }
 
   async updateConfiguration(id, request) {

@@ -207,7 +207,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
   const activities = new ActivityLogManager({ store, localization, onError });
   rollback.push(() => activities.close());
   const isLocalNetwork = address => network.isInLocalNetwork(address);
-  const users = new UserService({ store, serverId, activities, isLocalNetwork,
+  const users = new UserService({ store, serverId, activities, isLocalNetwork, getCulture: () => localization.context.culture,
     get castReceiverApplications() { return currentConfiguration().CastReceiverApplications ?? []; } });
   const liveTv = new LiveTvService({ users, configurationDirectoryPath, onError });
   rollback.push(() => liveTv.close());
@@ -399,7 +399,8 @@ export async function createRuntime({ database, configuration, serverId, serverN
     get cachePath() { return metadataOptions.similarCachePath ?? applicationPaths.cachePath; },
     logger, now: metadataOptions.similarNow });
   library.similarItems = similarItems;
-  const ignoreRule = vfs && identityMap ? new DotIgnoreRule({ vfs, identityMap: ignoreIdentityMap }) : undefined;
+  const ignoreRule = vfs && identityMap ? new DotIgnoreRule({ vfs, identityMap: ignoreIdentityMap,
+    getLibraryRoots: () => library.configuration?.getLibraryRootPaths() ?? [] }) : undefined;
   let loadContext;
   let metadata;
   let metadataUpdates;
@@ -448,6 +449,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
       itemCreation, refresh: (reference, options) => metadata.refresh(reference, options), logger, now: metadataNow });
     metadata = new MetadataRefreshHost({ registry, loadContext, store, linkedChildren, vfs, logger, userData, probe, externalData, trickplay,
       images: metadataImages, updates: metadataUpdates, seriesLifecycle, now: metadataNow });
+    playback.metadata = metadata;
     cancelMetadata = () => metadata.cancel();
     rollback.push(async () => { await bookArchives.close(); await metadata.close(); });
     Object.assign(metadata, { saver });
@@ -480,7 +482,8 @@ export async function createRuntime({ database, configuration, serverId, serverN
     linkedChildReferences, metadataScanner, scheduler: libraryTaskScheduler, onError }) : undefined;
   library.folderValidation = folderValidation;
   const itemDeletion = itemCreation ? new ItemDeletionService({ store, library, loadContext, itemCreation,
-    updates: metadataUpdates, externalData, linkedChildReferences, vfs, metadataVfs, channelManager: channels, logger }) : undefined;
+    updates: metadataUpdates, externalData, linkedChildReferences, vfs, metadataVfs, withStorageGeneration: configuredStorage.withGeneration,
+    channelManager: channels, logger }) : undefined;
   library.itemDeletion = itemDeletion;
   const unsafeItemDeletion = itemCreation ? new UnsafeItemDeletionService({ store, library, itemCreation,
     externalData, vfs, identityMap, metadataIdentityMap, logger }) : undefined;
@@ -540,10 +543,11 @@ export async function createRuntime({ database, configuration, serverId, serverN
     }
   }
   await plugins.bind('task', extension => tasks.register(extension));
-  const libraryConfiguration = libraryScanLifecycle && libraryOptionsStore ? new LibraryConfigurationService({ fileSystem,
+  const libraryConfiguration = libraryScanLifecycle && libraryOptionsStore ? new LibraryConfigurationService({ fileSystem, users,
     programDataPath, optionsStore: libraryOptionsStore, get configuration() { return currentConfiguration(); }, configurationStore,
     mediaAssets: new MetadataImageAssets({ fileSystem, vfs, identityMap, get metadataPath() { return applicationPaths.metadataPath; }, stateRoots: [dataPath].filter(Boolean) }),
     lifecycle: libraryScanLifecycle, monitor: libraryMonitor, host: libraryScanHost, refreshes,
+    invalidateDirectory: () => ignoreRule?.clearDirectoryCache(),
     refreshQueue: () => metadata.getRefreshQueue(),
     admitMetadataDrain: () => metadata.admitShutdownDrain(),
     runBackground: operation => store.runDetached(() => loadContext.withDetachedScope(operation)),

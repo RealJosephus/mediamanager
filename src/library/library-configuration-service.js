@@ -2,6 +2,8 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { decodeNativeText } from '../core/native-text.js';
 import { clrTrim } from '../metadata/whitespace.js';
+import { getNewItemId } from '../core/identity.js';
+import { collectionType } from './user-view-query.js';
 import { idKey, libraryError } from './records.js';
 import { nativeContainsSubPath, nativeFileNameWithoutExtension } from './native-path.js';
 import { nativeFileSystemPathsEqual } from './root-folder-file-data.js';
@@ -166,6 +168,22 @@ export class LibraryConfigurationService {
       }
     }
   }
+  // Read the configured shortcuts directly. Looking up virtual folders here
+  // would re-enter item resolution while a scan is checking ignore rules.
+  async getLibraryRootPaths() {
+    if (!await this.#directoryExists(this.root)) return [];
+    const roots = [];
+    const entries = await this.fileSystem.readdir(await this.#statePath(this.root), { withFileTypes: true });
+    for (const entry of entries) {
+      const directory = path.join(this.root, entry.name);
+      if (!await this.#directoryExists(directory)) continue;
+      for await (const shortcut of this.#shortcutFiles(directory)) {
+        try { roots.push(await this.#resolveShortcut(shortcut)); }
+        catch (error) { this.onError(error); }
+      }
+    }
+    return roots;
+  }
   async #syncLibraryOptionsToLocations(directory, options) {
     const root = await this.host.getUserRootFolder();
     return this.host.withCachedChildren(root, async children => {
@@ -326,6 +344,13 @@ export class LibraryConfigurationService {
       if (!await this.#directoryExists(currentPath)) return { status: 404, body: 'The media collection does not exist.' };
       const samePath = ordinalIgnoreCaseKey(currentPath) === ordinalIgnoreCaseKey(newPath);
       if (!samePath && await this.#directoryExists(newPath)) return { status: 409, body: `The media library already exists at ${newPath}.` };
+      const root = await this.host.getUserRootFolder();
+      const type = 'MediaBrowser.Controller.Entities.CollectionFolder';
+      const old = await this.host.withCachedChildren(root, children => children.firstByPath(currentPath, type));
+      const folderId = directory => getNewItemId(directory, type, { programDataPath: this.programDataPath,
+        enableCaseSensitiveItemIds: this.configuration.EnableCaseSensitiveItemIds });
+      const previous = { Name: old?.Name ?? path.basename(currentPath), Id: old?.Id ?? folderId(currentPath) };
+      const next = { Name: path.basename(newPath), Id: folderId(newPath) };
       await this.monitor.stop();
       try {
         if (samePath) {
@@ -334,6 +359,7 @@ export class LibraryConfigurationService {
           currentPath = temporary;
         }
         await this.fileSystem.rename(await this.#statePath(currentPath), await this.#statePath(newPath));
+        await this.options.users?.replaceLibraryPreferences(previous, next, collectionType(old), this.options);
       } finally {
         await this.optionsStore.clear();
         if (refreshLibrary) this.#runInBackground(async () => {

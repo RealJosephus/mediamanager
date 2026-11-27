@@ -58,17 +58,17 @@ export async function createApplication(services = {}) {
   const localization = services.localization ?? await createCoreLocalization({ serverCulture: services.configuration.UICulture || 'en-US' });
   const data = await loadLocalizationData();
   const routes = [];
-  function add(method, paths, run, { policy = 'Default', public: isPublic = false, body = false, allowForm = false, optionalBody = false, bindBody, bindQuery, bodyParameter, bodyType, bodyDocument = false, constraints = {} } = {}) {
+  function add(method, paths, run, { policy = 'Default', public: isPublic = false, body = false, allowForm = false, optionalBody = false, bindBody, bindQuery, bodyParameter, bodyType, bodyDocument = false, constraints = {}, abortOnDisconnect = false } = {}) {
     for (const path of Array.isArray(paths) ? paths : [paths]) {
       const names = [];
       const expression = path.split(/(\{\w+\})/).map(part => {
         if (/^\{\w+\}$/.test(part)) { names.push(part.slice(1, -1)); return '([^/]+)'; }
         return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       }).join('');
-      routes.push({ method, path, pattern: new RegExp(`^${expression}/?$`, 'i'), names, run, policy, isPublic, body, allowForm, optionalBody, bindBody, bindQuery, bodyParameter, bodyType, bodyDocument, constraints });
+      routes.push({ method, path, pattern: new RegExp(`^${expression}/?$`, 'i'), names, run, policy, isPublic, body, allowForm, optionalBody, bindBody, bindQuery, bodyParameter, bodyType, bodyDocument, constraints, abortOnDisconnect });
     }
   }
-  for (const method of ['GET', 'POST']) add(method, '/System/Ping', () => new HttpResult(200, 'MediaManager', { text: true }), { public: true });
+  for (const method of ['GET', 'POST']) add(method, '/System/Ping', () => 'MediaManager', { public: true });
   const isEmbyClient = context => detectEmbyClient(authentication, context);
   const clientSystemVersion = context => isEmbyClient(context) ? '4.9.5.0' : serverVersion;
   const publicSystemInfo = context => ({ LocalAddress: services.getSmartApiUrl ? services.getSmartApiUrl(context.request) : publicAddress || `http://${context.request.headers.host}${baseUrl}`,
@@ -162,12 +162,14 @@ export async function createApplication(services = {}) {
   const runInContext = services.runWithContext ?? (operation => operation());
   const handler = async (request, response) => {
     let phase = 'admission';
+    let disconnect;
     if (closing) { response.writeHead(503); response.end(); return; }
     activeRequests++;
     const written = Promise.withResolvers();
     const responseComplete = () => {
       response.off('finish', responseComplete);
       response.off('close', responseComplete);
+      if (!response.writableFinished) disconnect?.abort();
       written.resolve();
     };
     if (response.writableFinished || response.destroyed) written.resolve();
@@ -185,7 +187,7 @@ export async function createApplication(services = {}) {
         response.statusCode = result.status;
         if (result.body === undefined || result.status === 204) { response.end(); return; }
         const accept = request.headers.accept ?? '';
-        const json = !result.text || accept.includes('application/json');
+        const json = !result.text || accept.toLowerCase().includes('application/json');
         const profile = jsonProfile(accept);
         response.setHeader('Content-Type', json ? 'application/json' + (profile ? '; profile="' + profile + '"' : '') + '; charset=utf-8' : 'text/plain; charset=utf-8');
         const body = json ? stringifyNativeJson(result.body, { camel: profile === 'CamelCase' }) : result.body;
@@ -222,6 +224,21 @@ export async function createApplication(services = {}) {
           response.end(localization.text('StartupEmbyServerIsLoading'));
           return true;
         };
+        if (/^\/health\/?$/iu.test(applicationPath)) {
+          if (blocked()) { send(new HttpResult(503)); return; }
+          if (startupBlocked()) return;
+          let healthy = false;
+          try {
+            await services.store.run(database => database.client.query('SELECT 1'));
+            healthy = true;
+          } catch (error) { onError(error, { request, phase: 'database-health' }); }
+          response.writeHead(healthy ? 200 : 503, {
+            'Content-Type': 'text/plain', 'Cache-Control': 'no-store, no-cache',
+            'Pragma': 'no-cache', 'Expires': 'Thu, 01 Jan 1970 00:00:00 GMT',
+          });
+          response.end(request.method === 'HEAD' ? undefined : healthy ? 'Healthy' : 'Unhealthy');
+          return;
+        }
         if (/^\/System\/Info(?:\/Public)?\/?$/iu.test(path)) {
           response.appendHeader('Vary', 'Authorization, X-Emby-Authorization, X-Emby-Client, X-Emby-Token, X-MediaBrowser-Token');
         }
@@ -289,7 +306,13 @@ export async function createApplication(services = {}) {
         }
         if (queryError) throw queryError;
         phase = 'action';
-        const result = await route.run({ request, requestInfo, url, query: url.searchParams, queryInput, params, auth, embyPath, embyClient, remoteEndPoint, body, signal: shutdown.signal });
+        let signal = shutdown.signal;
+        if (route.abortOnDisconnect) {
+          disconnect = new AbortController();
+          if (response.destroyed && !response.writableFinished) disconnect.abort();
+          signal = AbortSignal.any([signal, disconnect.signal]);
+        }
+        const result = await route.run({ request, requestInfo, url, query: url.searchParams, queryInput, params, auth, embyPath, embyClient, remoteEndPoint, body, signal });
         if (result instanceof BinaryResult) {
           phase = 'response-stream';
           const abortStream = () => response.destroy();
@@ -301,6 +324,8 @@ export async function createApplication(services = {}) {
         }
         else send(result);
       } catch (error) {
+        if (disconnect?.signal.aborted && error === disconnect.signal.reason) return;
+        if (response.destroyed) { onError(error, { request, phase }); return; }
         if (error instanceof HttpResult) { send(error); return; }
         if (error instanceof BindingError) { send(new HttpResult(400, error.problem())); return; }
         onError(error, { request, phase });
