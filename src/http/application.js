@@ -44,6 +44,7 @@ import { registerActivityLogRoutes } from './activity-log-routes.js';
 import { registerMediaSegmentRoutes } from './media-segment-routes.js';
 import { registerLyricRoutes } from '../lyrics/routes.js';
 import { registerSystemLifecycleRoutes } from './system-lifecycle-routes.js';
+import { registerBackupRoutes } from './backup-routes.js';
 import { registerSystemInformationRoutes } from './system-information-routes.js';
 import { registerEnvironmentRoutes } from './environment-routes.js';
 import { registerClientLogRoutes } from './client-log-routes.js';
@@ -65,7 +66,14 @@ export async function createApplication(services = {}) {
         if (/^\{\w+\}$/.test(part)) { names.push(part.slice(1, -1)); return '([^/]+)'; }
         return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       }).join('');
-      routes.push({ method, path, pattern: new RegExp(`^${expression}/?$`, 'i'), names, run, policy, isPublic, body, allowForm, optionalBody, bindBody, bindQuery, bodyParameter, bodyType, bodyDocument, constraints, abortOnDisconnect });
+      // Compare paths from left to right, as ASP.NET does for inbound routes.
+      // Literal segments precede constrained or compound segments, then ordinary parameters.
+      const precedence = path.split('/').map(segment => {
+        if (!/\{\w+\}/.test(segment)) return '0';
+        const parameter = /^\{(\w+)\}$/.exec(segment);
+        return parameter && !constraints[parameter[1]] ? '2' : '1';
+      }).join('');
+      routes.push({ method, path, precedence, pattern: new RegExp(`^${expression}/?$`, 'i'), names, run, policy, isPublic, body, allowForm, optionalBody, bindBody, bindQuery, bodyParameter, bodyType, bodyDocument, constraints, abortOnDisconnect });
     }
   }
   for (const method of ['GET', 'POST']) add(method, '/System/Ping', () => 'MediaManager', { public: true });
@@ -81,6 +89,9 @@ export async function createApplication(services = {}) {
   // SystemController.GetSystemInfo permits session validation outside parental
   // schedules. Its SystemManager DTO reports the current application's state.
   add('GET', '/System/Info', async context => ({ ...publicSystemInfo(context),
+    // These legacy SystemInfo properties have fixed defaults in the native DTO.
+    CanSelfRestart: true, SystemArchitecture: 'X64', OperatingSystem: '', OperatingSystemDisplayName: '',
+    HasUpdateAvailable: false, EncoderLocation: 'System', CanLaunchWebBrowser: false,
     HasPendingRestart: services.networkHost?.hasPendingRestart ?? false, IsShuttingDown: closing, CompletedInstallations: [],
     WebSocketPortNumber: services.networkHost?.httpPort ?? 8096,
     SupportsLibraryMonitor: Boolean(services.libraryMonitor),
@@ -112,6 +123,7 @@ export async function createApplication(services = {}) {
   registerMediaSegmentRoutes(add, services);
   registerLyricRoutes(add, services);
   registerSystemLifecycleRoutes(add, services);
+  registerBackupRoutes(add, services);
   registerSystemInformationRoutes(add, services, localization);
   registerClientLogRoutes(add, services, localization);
   registerEnvironmentRoutes(add, { ...services, localization });
@@ -246,7 +258,10 @@ export async function createApplication(services = {}) {
           const match = route.pattern.exec(path);
           return match && route.names.every((name, index) => !route.constraints[name] || route.constraints[name](match[index + 1]));
         });
-        const route = matching.find(route => route.method === request.method);
+        let route;
+        for (const candidate of matching) {
+          if (candidate.method === request.method && (!route || candidate.precedence < route.precedence)) route = candidate;
+        }
         if (!route) {
           if (blocked()) { send(new HttpResult(503)); return; }
           if (startupBlocked()) return;

@@ -5,9 +5,10 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
 import { readInstanceConfiguration } from '../../src/configuration.js';
+import { readConfigurationFile } from '../../src/core/configuration-file.js';
 import { getNewItemId } from '../../src/core/identity.js';
 import { SqliteDatabase } from '../../src/database/sqlite.js';
-import { dateText, idKey } from '../../src/library/records.js';
+import { idKey } from '../../src/library/records.js';
 import { transferDatabase } from '../../src/migration/database-transfer.js';
 import { nativeGuid } from '../../src/users/native.js';
 import { currentNativeReference } from '../../tools/compat/current-native-reference.js';
@@ -22,7 +23,8 @@ export const requiredValidationServices = ['dotnet', 'jellyfinDll', 'nativeInsta
 const enabled = Boolean(process.env.MEDIAMANAGER_TEST_NATIVE_INSTANCE && process.env.MEDIAMANAGER_TEST_POSTGRES);
 const nativeCase = declareNativeHttpTestFile({ enabled });
 const fixtureTime = new Date('2025-11-07T15:23:17Z');
-const selectedLogs = { 'contract-older.LOG': 'older\n', 'contract-newest.txt': 'newest – 測試\n', 'contract-raw.dat': 'unlisted\n' };
+const selectedLogs = { 'contract-older.LOG': 'older\n', 'contract-newest.txt': 'newest – 測試\n',
+  'contract-fraction.log': 'fraction\n', 'contract-ticks.log': 'ticks\n', 'contract-raw.dat': 'unlisted\n' };
 const auth = token => `MediaBrowser Client="System information fixture", Device="Isolated", DeviceId="isolated-system-info", Version="1"${token ? `, Token="${token}"` : ''}`;
 const available = port => new Promise(resolve => {
   const probe = createServer();
@@ -33,11 +35,39 @@ async function request(origin, { route, method = 'GET', token, headers, body }) 
   const response = await fetch(origin + route, { method, signal: AbortSignal.timeout(15000),
     headers: { Accept: 'application/json', 'Accept-Encoding': 'identity', Authorization: auth(token), Connection: 'close',
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    ...(body === undefined ? {} : { body: Buffer.isBuffer(body) ? body : JSON.stringify(body) }) });
   const text = await response.text(), contentType = response.headers.get('content-type');
   return { status: response.status, contentType, text,
     length: response.headers.get('content-length'), range: response.headers.get('content-range'),
     ...(text && contentType?.includes('json') ? { json: JSON.parse(text) } : {}) };
+}
+
+async function checkEncodedConfiguration(origin, token, directory) {
+  const route = '/Startup/Configuration';
+  const initial = await request(origin, { route, token });
+  assert.equal(initial.status, 200);
+  const rows = [];
+  try {
+    let expectedName = initial.json.ServerName;
+    for (const [charset, encoding, name, expectedStatus] of [
+      ['utf-8', 'utf8', '配置 中文 A', 204],
+      ['utf-16', 'utf16le', '配置 中文 B', 204],
+      ['"UTF-16"', 'utf16le', '配置 中文 C', 204],
+      ['iso-8859-1', 'latin1', 'Unsupported charset', 415],
+    ]) {
+      const body = Buffer.from(JSON.stringify({ ...initial.json, ServerName: name }), encoding);
+      const update = await request(origin, { route, token, method: 'POST', headers: { 'Content-Type': 'application/json; charset=' + charset }, body });
+      assert.equal(update.status, expectedStatus, charset);
+      if (expectedStatus === 204) expectedName = name;
+      const get = await request(origin, { route, token });
+      const saved = await readConfigurationFile(path.join(directory, 'system.xml'), 'server');
+      assert.equal(get.status, 200);
+      assert.equal(get.json.ServerName, expectedName);
+      assert.equal(saved.ServerName, expectedName);
+      rows.push({ charset, status: update.status, readback: get.json.ServerName, persisted: saved.ServerName });
+    }
+    return rows;
+  } finally { assert.equal((await request(origin, { route, token, method: 'POST', body: initial.json })).status, 204); }
 }
 
 async function seedLibrary(settings) {
@@ -97,6 +127,8 @@ test('system storage and the log browser use the authoritative application and l
     report.reference = current.preparation;
     report.sources = await current.sourceBindings(['Jellyfin.Api/Controllers/SystemController.cs',
       'Emby.Server.Implementations/SystemManager.cs', 'Emby.Server.Implementations/IO/ManagedFileSystem.cs',
+      'MediaBrowser.Model/System/SystemInfo.cs', 'MediaBrowser.Model/System/PublicSystemInfo.cs',
+      'src/Jellyfin.Extensions/Json/Converters/JsonDateTimeConverter.cs', 'Jellyfin.Api/Controllers/StartupController.cs',
       'Jellyfin.Server.Implementations/StorageHelpers/StorageHelper.cs', 'Jellyfin.Api/Models/SystemInfoDtos/SystemStorageDto.cs']);
     await cp(current.sourceRoot, root, { recursive: true });
     await current.prepareClone(root, port);
@@ -107,8 +139,9 @@ test('system storage and the log browser use the authoritative application and l
     await mkdir(path.join(cachePath, 'images'), { recursive: true });
     await mkdir(path.join(logDirectoryPath, 'contract-subfolder.log'), { recursive: true });
     await writeFile(path.join(logDirectoryPath, 'contract-subfolder.log', 'contract-nested.log'), 'nested');
-    for (const [offset, [name, contents]] of Object.entries(selectedLogs).entries()) {
-      const filename = path.join(logDirectoryPath, name), timestamp = new Date(fixtureTime.valueOf() + offset * 1000);
+    const offsets = { 'contract-newest.txt': 1, 'contract-fraction.log': 0.125, 'contract-ticks.log': 0.1259765625 };
+    for (const [name, contents] of Object.entries(selectedLogs)) {
+      const filename = path.join(logDirectoryPath, name), timestamp = fixtureTime.valueOf() / 1000 + (offsets[name] ?? 0);
       await writeFile(filename, contents);
       await utimes(filename, timestamp, timestamp);
     }
@@ -128,6 +161,7 @@ test('system storage and the log browser use the authoritative application and l
     const samples = [
       key('mixed-case JSON ping', '/System/Ping', 200, { identity: 'anonymous', headers: { Accept: 'Application/JSON' } }),
       key('storage', '/System/Info/Storage'),
+      key('system info compatibility fields', '/System/Info'),
       key('list', '/System/Logs'),
       key('read by ordinal case-insensitive name', logRoute('CONTRACT-NEWEST.TXT')),
       key('read arbitrary enumerated file', logRoute('contract-raw.dat')),
@@ -141,6 +175,7 @@ test('system storage and the log browser use the authoritative application and l
     ];
     const observe = (origin, sample) => request(origin, { ...sample,
       token: sample.identity === 'anonymous' ? undefined : sample.identity === 'reader' ? reader : current.accessToken });
+    report.charset = { native: await checkEncodedConfiguration(nativeOrigin, current.accessToken, settings.configurationDirectoryPath) };
     for (const sample of samples) report.cases.push({ sample, native: await observe(nativeOrigin, sample) });
     await stopNative();
     const sqlite = new SqliteDatabase(fixture.databasePath, { readOnly: true, requireMigrationHistory: true });
@@ -151,12 +186,13 @@ test('system storage and the log browser use the authoritative application and l
     } finally { sqlite.close(); }
     runtime = await createTestRuntime({ ...settings, cachePath, database });
     const nodeOrigin = `http://127.0.0.1:${runtime.networkHost.listeners.find(entry => entry.scheme === 'http').port}`;
+    report.charset.node = await checkEncodedConfiguration(nodeOrigin, current.accessToken, settings.configurationDirectoryPath);
+    assert.deepEqual(report.charset.node, report.charset.native);
     const shape = ({ status, contentType, json, text, length, range }) => ({
       status, contentType, body: json === undefined ? text : projectProblemTrace(json, status),
       ...(status === 200 && contentType?.startsWith('text/plain') ? { length, range } : {}),
     });
-    const logs = response => response.json.filter(log => Object.hasOwn(selectedLogs, log.Name))
-      .map(log => ({ ...log, DateCreated: dateText(log.DateCreated), DateModified: dateText(log.DateModified) }));
+    const logs = response => response.json.filter(log => Object.hasOwn(selectedLogs, log.Name));
     const checkCapacity = async (folder, filename) => {
       assert.equal(folder.Path, filename);
       assert.equal(typeof folder.StorageType, 'string');
@@ -183,10 +219,23 @@ test('system storage and the log browser use the authoritative application and l
             }
           }
           assert.deepEqual(entry.node.json.WebFolder, { Path: '', FreeSpace: -1, UsedSpace: -1 });
+        } else if (entry.sample.name === 'system info compatibility fields') {
+          const defaults = { CanSelfRestart: true, SystemArchitecture: 'X64', OperatingSystem: '', OperatingSystemDisplayName: '',
+            HasUpdateAvailable: false, EncoderLocation: 'System', CanLaunchWebBrowser: false };
+          for (const { json } of [entry.native, entry.node]) {
+            for (const [key, value] of Object.entries(defaults)) {
+              assert.ok(Object.hasOwn(json, key), key);
+              assert.equal(typeof json[key], typeof value, key);
+              assert.equal(json[key], value, key);
+            }
+          }
         } else if (entry.sample.name === 'list') {
           assert.equal(entry.node.contentType, entry.native.contentType);
           assert.deepEqual(logs(entry.node), logs(entry.native));
-          assert.deepEqual(logs(entry.node).map(log => log.Name), ['contract-newest.txt', 'contract-older.LOG']);
+          const listed = logs(entry.node);
+          assert.deepEqual(listed.map(log => log.Name), ['contract-newest.txt', 'contract-ticks.log', 'contract-fraction.log', 'contract-older.LOG']);
+          assert.equal(listed[0].DateModified, '2025-11-07T15:23:18.0000000Z');
+          assert.equal(listed[2].DateModified, '2025-11-07T15:23:17.125Z');
           assert.equal(entry.node.json.some(log => /contract-(raw|nested|subfolder)/u.test(log.Name)), false);
         } else if (entry.sample.name === 'mixed-case JSON ping') {
           assert.equal(entry.node.contentType, entry.native.contentType);
