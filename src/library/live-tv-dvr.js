@@ -11,6 +11,7 @@ import { postProcessRecording, recordTransportStream } from '../media-execution/
 import { httpMediaUrl, isHlsManifest, udpMediaUrl } from '../media-execution/input.js';
 import { LiveStreamReadBridge } from '../playback/live-stream-bridge.js';
 import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
+import { identityPathStyle } from '../storage/uri.js';
 import { guideChannelId } from './live-tv-guide-channel.js';
 import { isFileProtocol } from './owned-items.js';
 import { findPostgresLinkedChildByPath } from './postgres-linked-child-resolution.js';
@@ -28,9 +29,9 @@ const dateParts = value => {
   return [String(date.getFullYear()).padStart(4, '0'), two(date.getMonth() + 1), two(date.getDate()),
     two(date.getHours()), two(date.getMinutes()), two(date.getSeconds())];
 };
-const pathApi = filename => /^[A-Za-z]:[\\/]|^\\\\/u.test(filename) ? path.win32 : path.posix;
+const pathApi = filename => identityPathStyle(filename) === 'windows' ? path.win32 : path.posix;
 
-function recordingLocation(timer, configuration, dataPath) {
+function recordingLocation(timer, configuration, dataPath, seriesYear) {
   const defaultPath = configuration.RecordingPath?.trim() ? configuration.RecordingPath : path.join(dataPath, 'livetv', 'recordings');
   const programSeries = timer.IsProgramSeries;
   const custom = programSeries ? configuration.SeriesRecordingPath : timer.IsMovie ? configuration.MovieRecordingPath : null;
@@ -44,7 +45,9 @@ function recordingLocation(timer, configuration, dataPath) {
   const parts = [root];
   if (configuration.EnableRecordingSubfolders && ordinalIgnoreCaseEquals(root, defaultPath)) parts.push(group);
   const year = timer.ProductionYear != null ? ` (${timer.ProductionYear})` : '';
-  parts.push(safeName((timer.Name ?? '') + (!programSeries && (timer.IsMovie || kids) ? year : '')));
+  const folder = programSeries ? safeName(timer.Name) + (seriesYear == null ? '' : ` (${seriesYear})`)
+    : safeName((timer.Name ?? '') + (timer.IsMovie || kids ? year : ''));
+  parts.push(folder);
   const seriesPath = programSeries ? api.join(...parts) : undefined;
   if (programSeries && timer.SeasonNumber != null) parts.push(`Season ${timer.SeasonNumber}`);
 
@@ -135,9 +138,11 @@ export class LiveTvDvr {
   isActive(id) { return Boolean(id && this.#jobs.get(key(id))?.writing); }
 
   #runJob(job, timer, publication) {
-    job.storage = this.retainStorage?.() ?? { fileSystem: this.fileSystem, mediaFileSystem: this.mediaFileSystem };
+    job.storage = publication?.storage ?? this.retainStorage?.() ?? { fileSystem: this.fileSystem, mediaFileSystem: this.mediaFileSystem };
     return withCleanup(() => publication ? this.#resumePublication(job, publication) : this.#record(job, timer),
-      [() => Promise.allSettled(job.readers), () => job.storage.close?.()], 'Recording storage release failed.');
+      [() => Promise.allSettled(job.readers), () => {
+        if (this.#publications.get(key(timer.Id))?.storage !== job.storage) return job.storage.close?.();
+      }], 'Recording storage release failed.');
   }
 
   #publicationRoot(fileSystem) {
@@ -321,6 +326,7 @@ export class LiveTvDvr {
           if (!exists && !this.#pathReserved(target, job)) {
             job.path = target;
             job.publication = { spool: job.spool, readPath: job.readPath, path: target, seriesPath,
+              storage: job.storage, mediaBinding: job.storage.mediaBinding?.(target),
               timer, phase: 'capturing', retryCapture: false, due: 0, readers: job.readers };
             await this.#savePublication(fileSystem, job.publication);
             return fileSystem.open(job.readPath, 'wx');
@@ -352,25 +358,25 @@ export class LiveTvDvr {
 
   async #publishRecording(job, publication, size, signal) {
     const api = pathApi(publication.path), original = api.parse(publication.path);
-    const { fileSystem } = job.storage;
+    const { fileSystem, mediaFileSystem, mediaBinding } = job.storage;
     let suffix = 0, sourceHash;
     for (;;) {
       signal.throwIfAborted();
       const target = publication.path;
       let existing;
-      try { existing = await this.mediaFileSystem.stat(target, { signal }); }
+      try { existing = await mediaFileSystem.stat(target, { signal }); }
       catch (error) { if (!missing(error)) throw error; }
       if (!existing) {
         let handle;
         this.monitor?.reportFileSystemChangeBeginning(target);
         await withCleanup(async () => {
           handle = await fileSystem.openRead(publication.readPath, { signal });
-          await this.mediaFileSystem.writeFile(target, handle.stream, { flag: 'wx', size, signal });
+          await mediaFileSystem.writeFile(target, handle.stream, { flag: 'wx', size, signal });
         }, [() => handle?.close(), () => this.monitor?.reportFileSystemChangeComplete(target, false)], 'Recording publication failed.');
         return;
       }
       if (existing.isFile()) {
-        const targetHash = await this.#checksum(this.mediaFileSystem, target, size, signal);
+        const targetHash = await this.#checksum(mediaFileSystem, target, size, signal);
         if (targetHash !== null) {
           sourceHash ??= await this.#checksum(fileSystem, publication.readPath, size, signal);
           if (targetHash === sourceHash) return;
@@ -380,16 +386,23 @@ export class LiveTvDvr {
       while (this.#pathReserved(job.path, job, publication));
       // A restart must resume the last reserved name, including when the
       // remote write completed but its response or the timer update was lost.
-      await this.#savePublication(fileSystem, { ...publication, path: job.path });
-      publication.path = job.path;
+      const reservation = { path: job.path, mediaBinding: mediaBinding?.(job.path) };
+      await this.#savePublication(fileSystem, { ...publication, ...reservation });
+      Object.assign(publication, reservation);
     }
   }
 
   async #verifyCurrentCapture(publication) {
-    if (!publication.fileIdentity) return;
-    const direct = await this.#openLocalCapture(this.mediaFileSystem, publication, 'r');
-    if (!direct?.handle) throw captureUnavailable();
-    await direct.handle.close();
+    // Post-processors and library scans resolve the path in the live namespace.
+    if (publication.fileIdentity) {
+      const direct = await this.#openLocalCapture(this.mediaFileSystem, publication, 'r');
+      if (!direct?.handle) throw captureUnavailable();
+      await direct.handle.close();
+    } else if (publication.mediaBinding && this.retainStorage) {
+      const current = this.retainStorage();
+      try { if (publication.mediaBinding !== current.mediaBinding(publication.path)) throw captureUnavailable(); }
+      finally { await current.close(); }
+    }
   }
 
   async #scanRecording(publication) {
@@ -414,6 +427,12 @@ export class LiveTvDvr {
 
   async #resumePublication(job, publication) {
     const id = key(publication.timer.Id);
+    if (!publication.fileIdentity) {
+      // A restarted process can reacquire only the configured destination.
+      // Keep the spool pending if that identity now points at different bytes.
+      if (publication.mediaBinding && publication.mediaBinding !== job.storage.mediaBinding?.(publication.path)) throw captureUnavailable();
+      publication.storage = job.storage;
+    }
     if (publication.phase === 'capturing') {
       const current = this.#timers.get(id);
       if (current && Date.now() < recordingEnd(current)) {
@@ -451,8 +470,8 @@ export class LiveTvDvr {
         await this.#publishRecording(job, publication, size, signal);
         try {
           const configuration = await this.configuration.getConfiguration();
-          await this.saveAssets?.({ timer, filename: publication.path, seriesPath, configuration, signal, fileSystem: this.fileSystem });
-          await this.#enforceKeepUpTo(timer.SeriesTimerId, seriesPath);
+          await this.saveAssets?.({ timer, filename: publication.path, seriesPath, configuration, signal, fileSystem });
+          await this.#enforceKeepUpTo(timer.SeriesTimerId, seriesPath, job.storage.isCurrent);
         } catch (error) { this.#report(error); }
       }
       if (direct && !size) {
@@ -574,7 +593,10 @@ export class LiveTvDvr {
         const channel = await this.library.itemCreation.getItemById(guideChannelId('Emby', timer.ChannelId));
         if (channel?.Type !== 'LiveTvChannel') throw libraryError(404, 'The recording channel was not found.');
         const configuration = await this.configuration.getConfiguration();
-        const location = recordingLocation(timer, configuration, this.dataPath);
+        const ids = timer.SeriesProviderIds instanceof Map ? Object.fromEntries(timer.SeriesProviderIds) : timer.SeriesProviderIds;
+        const matches = timer.IsSeries && ids && Object.keys(ids).length
+          ? await this.searchSeries?.({ Name: timer.Name, ProviderIds: ids }, signal) : undefined;
+        const location = recordingLocation(timer, configuration, this.dataPath, matches?.[0]?.ProductionYear);
         input = await this.#openInput(channel, mediaFileSystem, signal);
         output = await this.#openOutput(job, timer, location, signal);
         if (job.publication.fileIdentity) {
@@ -694,6 +716,7 @@ export class LiveTvDvr {
     this.#lifetime.abort(); clearTimeout(this.#wake);
     return this.#closing = withCleanup(async () => {
       await Promise.allSettled([this.#starting, ...[...this.#jobs.values()].map(job => job.done)]);
+      for (const publication of this.#publications.values()) await publication.storage?.close?.();
     }, [() => this.#bridge.close(), () => this.configuration.release()], 'Live TV recording shutdown failed.');
   }
 }

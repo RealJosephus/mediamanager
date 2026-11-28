@@ -7,7 +7,7 @@ import { StorageFileSystem } from './storage/files.js';
 import { assertPortableMountStorageConfiguration } from './storage/portable-mount-contract.js';
 import { isWithin, joinPath, normalizePath } from './storage/paths.js';
 import { parseSourceUri } from './storage/uri.js';
-import { operationFailure } from './core/operation-failure.js';
+import { operationFailure, withCleanup } from './core/operation-failure.js';
 
 const clone = value => structuredClone(value);
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -32,7 +32,32 @@ function validate(configuration) {
   for (const binding of configuration.bindings ?? []) if (!fields(binding,['itemId','accessPath'])) throw new TypeError('Invalid item access binding.');
   for (const mount of configuration.mounts) if (!ids.has(mount.instanceId)) throw new TypeError('A storage mount refers to an unknown instance.');
 }
-export { validate as validateStorageConfiguration };
+function storageNamespace(definition, registry, portableMountContract) {
+  const vfs = new VirtualFileSystem(registry), identityMap = new IdentityAccessMap();
+  for (const mount of definition.mounts) vfs.mount(mount,{deferred:true});
+  const mediaPrefixes=definition.prefixes.filter(prefix=>prefix.purpose!=='metadata');
+  const metadataPrefixes=definition.prefixes.filter(prefix=>prefix.purpose==='metadata');
+  for (const prefix of mediaPrefixes) identityMap.addPrefix(prefix);
+  const metadataOverrides=new IdentityAccessMap();
+  for(const prefix of metadataPrefixes)metadataOverrides.addPrefix(prefix);
+  // Preserve declared identity/access namespaces while making nested roots
+  // discoverable when their parent is enumerated through another mount.
+  mountIdentityOverlays(vfs,definition.mounts,[mediaPrefixes,metadataPrefixes]);
+  const fallback=(method,value)=>{try{return metadataOverrides[method](value);}catch(error){if(error.code!=='not-found')throw error;return identityMap[method](value);}};
+  const metadataIdentityMap={resolve:value=>fallback('resolve',value),identityFor:value=>fallback('identityFor',value),
+    exportState:()=>({prefixes:[...identityMap.exportState().prefixes,...metadataOverrides.exportState().prefixes],bindings:identityMap.exportState().bindings})};
+  for (const binding of definition.bindings ?? []) identityMap.bind(binding.itemId,binding.accessPath);
+  let ignoreIdentityMap = identityMap;
+  if (definition.ignorePrefixes) {
+    ignoreIdentityMap = new IdentityAccessMap();
+    for (const prefix of [...mediaPrefixes,...definition.ignorePrefixes]) ignoreIdentityMap.addPrefix(prefix);
+  }
+  const contract = portableMountContract === undefined ? undefined : assertPortableMountStorageConfiguration(portableMountContract,definition);
+  return { vfs, identityMap, metadataIdentityMap, ignoreIdentityMap, contract };
+}
+
+export const defaultStorageConfigurationPath = pluginDirectory => path.join(pluginDirectory, 'storage.json');
+
 async function persist(filename, value) {
   const temporary = filename + '.' + randomUUID() + '.tmp';
   try {
@@ -88,11 +113,91 @@ function mountIdentityOverlays(vfs, declarations, groups) {
   }
 }
 
+function binding(owner, resolved) {
+  const instance = owner.definition.instances.find(value => value.id === resolved.mount.instanceId);
+  return createHash('sha256').update(JSON.stringify([instance.type, instance.config, resolved.path])).digest('hex');
+}
+
+async function buildStorage(definition, { extensions, environment, portableMountContract, tolerateUnavailable, strictType,
+  spoolRoot, adapterOptions = {} }) {
+  const credential = reference => {
+    if (typeof reference !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(reference)) throw new TypeError('Storage credentialRef must name an environment variable.');
+    const token = environment[reference];
+    if (typeof token !== 'string' || !token || /[\r\n\0]/u.test(token)) throw new Error('The referenced storage credential is missing or invalid.');
+    return token;
+  };
+  validate(definition);
+  const registry = new StorageRegistry(), unavailable = [];
+  try {
+    for (const extension of extensions.values()) registry.registerType(extension.type,
+      (config, options) => extension.create(config,{...options,resolveCredential:credential}));
+    for (const instance of definition.instances) {
+      if (!extensions.has(instance.type)) { unavailable.push({id:instance.id,type:instance.type,error:'Storage plugin is unavailable.'}); continue; }
+      try {
+        if (instance.config.credentialRef !== undefined) credential(instance.config.credentialRef);
+        await registry.createInstance(instance.id, instance.type, instance.config, adapterOptions);
+      } catch (error) {
+        if (!tolerateUnavailable || instance.type === strictType) throw error;
+        unavailable.push({id:instance.id,type:instance.type,error:error.message});
+      }
+    }
+    const { vfs, identityMap, metadataIdentityMap, ignoreIdentityMap, contract } =
+      storageNamespace(definition, registry, portableMountContract);
+    const fileSystem = new StorageFileSystem({ vfs, identityMap: metadataIdentityMap });
+    const mediaFileSystem = new StorageFileSystem({ vfs, identityMap });
+    fileSystem.spoolRoot = spoolRoot;
+    return { registry,vfs,identityMap,metadataIdentityMap,ignoreIdentityMap,fileSystem,mediaFileSystem,unavailable,
+      portableMountContract:contract, definition, configurationHash: createHash('sha256').update(JSON.stringify(definition)).digest('hex'),
+      users: new Set(), reads: new Set() };
+  } catch (error) {
+    try { await registry.close(); } catch (cleanup) { throw operationFailure([error, cleanup], 'Storage initialization and cleanup failed.'); }
+    throw error;
+  }
+}
+
+export async function validateStorageConfiguration(definition, portableMountContract, { openPlugins, environment }) {
+  validate(definition);
+  storageNamespace(definition, new StorageRegistry(), portableMountContract);
+  if (!definition.mounts.some(mount => Object.values(mount.capabilities).includes(true))) return;
+  const plugins = await openPlugins();
+  await withCleanup(async () => {
+    const extensions = new Map(plugins.entries('storage').map(extension => [extension.type, extension]));
+    const owner = await buildStorage(definition, { extensions, environment, portableMountContract,
+      tolerateUnavailable: true, adapterOptions: { existingRootsOnly: true, capabilitiesOnly: true } });
+    await closeStorage(owner);
+  }, [() => plugins.close()], 'Storage inspection and plugin cleanup failed.');
+}
+
+// A restore opens its own adapters without publishing a live generation or initializing missing roots.
+export async function withArchivedStorage(definition, { plugins, environment = process.env, portableMountContract }, operation) {
+  const extensions = new Map(plugins.entries('storage').map(extension => [extension.type, extension]));
+  const owner = await buildStorage(definition, { extensions, environment, portableMountContract, tolerateUnavailable: true,
+    adapterOptions: { existingRootsOnly: true } });
+  try { return await operation(owner.fileSystem, archiveBindings(owner)); }
+  finally { await closeStorage(owner); }
+}
+
+function archiveBindings(owner) {
+  const identities = new Map();
+  return async filename => {
+    const { mount, path: backendPath, adapter } = owner.fileSystem.resolve(filename);
+    if (!identities.has(mount)) {
+      // Use the actual bound directory. A URL or configured path alone can
+      // point at a different volume between archive creation and restore.
+      const root = await adapter.fileStat?.(mount.root, { bigint: true });
+      identities.set(mount, root?.dev != null && root.ino ? [String(root.dev), String(root.ino)] : null);
+    }
+    const identity = identities.get(mount);
+    if (!identity) return null;
+    return createHash('sha256').update(JSON.stringify([mount.instanceId, backendPath, identity])).digest('hex');
+  };
+}
+
 /** Independent identity prefixes select storage instances. Metadata and each
  * media root can use different plugins; the longest prefix wins. */
-export async function createConfiguredStorage(filename, { environment = process.env, portableMountContract, plugins } = {}) {
+export async function createConfiguredStorage(filename, { environment = process.env, portableMountContract, plugins, prepareConfiguration } = {}) {
   if (!plugins) throw new TypeError('Configured storage requires a plugin host.');
-  filename ??= path.join(plugins.directory,'storage.json');
+  filename ??= defaultStorageConfigurationPath(plugins.directory);
   let configuration, current, closing, closed = false, initializing = true, tail = Promise.resolve();
   const operations = new AsyncLocalStorage();
   const activeOwner = () => operations.getStore()?.owner ?? current;
@@ -101,58 +206,8 @@ export async function createConfiguredStorage(filename, { environment = process.
   const notify = async () => { for (const listener of listeners) await listener(); };
   const report = async error => { try { await plugins.onError(error); } catch { /* Diagnostics cannot interrupt storage ownership transfer. */ } };
   const notifyBefore = async () => {
-    // Once a candidate is built and persisted, the ownership transfer must
-    // finish even if a stopped observer reports a cleanup failure.
+    // A stopped observer's cleanup failure must not strand the other observers.
     for (const listener of beforeListeners) try { await listener(); } catch (error) { await report(error); }
-  };
-  const credential = reference => {
-    if (typeof reference !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(reference)) throw new TypeError('Storage credentialRef must name an environment variable.');
-    const token = environment[reference];
-    if (typeof token !== 'string' || !token || /[\r\n\0]/u.test(token)) throw new Error('The referenced storage credential is missing or invalid.');
-    return token;
-  };
-  const build = async (definition, { tolerateUnavailable = false, strictType } = {}) => {
-    validate(definition);
-    const registry = new StorageRegistry(), vfs = new VirtualFileSystem(registry), identityMap = new IdentityAccessMap(), unavailable = [];
-    try {
-      for (const extension of extensions.values()) registry.registerType(extension.type,
-        (config, options) => extension.create(config,{...options,resolveCredential:credential}));
-      for (const instance of definition.instances) {
-        if (!extensions.has(instance.type)) { unavailable.push({id:instance.id,type:instance.type,error:'Storage plugin is unavailable.'}); continue; }
-        try {
-          if (instance.config.credentialRef !== undefined) credential(instance.config.credentialRef);
-          await registry.createInstance(instance.id,instance.type,instance.config);
-        } catch (error) {
-          if (!tolerateUnavailable || instance.type === strictType) throw error;
-          unavailable.push({id:instance.id,type:instance.type,error:error.message});
-        }
-      }
-      for (const mount of definition.mounts) vfs.mount(mount,{deferred:true});
-      const mediaPrefixes=definition.prefixes.filter(prefix=>prefix.purpose!=='metadata');
-      const metadataPrefixes=definition.prefixes.filter(prefix=>prefix.purpose==='metadata');
-      for (const prefix of mediaPrefixes) identityMap.addPrefix(prefix);
-      const metadataOverrides=new IdentityAccessMap();
-      for(const prefix of metadataPrefixes)metadataOverrides.addPrefix(prefix);
-      // Preserve declared identity/access namespaces while making nested roots
-      // discoverable when their parent is enumerated through another mount.
-      mountIdentityOverlays(vfs,definition.mounts,[mediaPrefixes,metadataPrefixes]);
-      const fallback=(method,value)=>{try{return metadataOverrides[method](value);}catch(error){if(error.code!=='not-found')throw error;return identityMap[method](value);}};
-      const metadataIdentityMap={resolve:value=>fallback('resolve',value),identityFor:value=>fallback('identityFor',value),
-        exportState:()=>({prefixes:[...identityMap.exportState().prefixes,...metadataOverrides.exportState().prefixes],bindings:identityMap.exportState().bindings})};
-      for (const binding of definition.bindings ?? []) identityMap.bind(binding.itemId,binding.accessPath);
-      let ignoreIdentityMap = identityMap;
-      if (definition.ignorePrefixes) {
-        ignoreIdentityMap = new IdentityAccessMap();
-        for (const prefix of [...mediaPrefixes,...definition.ignorePrefixes]) ignoreIdentityMap.addPrefix(prefix);
-      }
-      const contract = portableMountContract === undefined ? undefined : assertPortableMountStorageConfiguration(portableMountContract,definition);
-      const fileSystem = new StorageFileSystem({ vfs, identityMap: metadataIdentityMap });
-      const mediaFileSystem = new StorageFileSystem({ vfs, identityMap });
-      fileSystem.spoolRoot = current?.fileSystem.spoolRoot;
-      return { registry,vfs,identityMap,metadataIdentityMap,ignoreIdentityMap,fileSystem,mediaFileSystem,unavailable,
-        portableMountContract:contract, definition, configurationHash: createHash('sha256').update(JSON.stringify(definition)).digest('hex'),
-        users: new Set(), reads: new Set() };
-    } catch (error) { await registry.close(); throw error; }
   };
   const trackRetirement = operation => {
     const pending = operation.catch(report);
@@ -190,11 +245,9 @@ export async function createConfiguredStorage(filename, { environment = process.
   const retainGeneration = () => {
     if (closed) throw Object.assign(new Error('Storage is closed.'), { status: 503 });
     const owner = activeOwner(), { fileSystem, mediaFileSystem } = owner;
-    return { fileSystem, mediaFileSystem, isCurrent: () => current === owner,
+    return { fileSystem, mediaFileSystem, archiveBinding: archiveBindings(owner), isCurrent: () => current === owner,
       mediaBinding(filename) {
-        const { mount, path: backendPath } = mediaFileSystem.resolve(filename);
-        const instance = owner.definition.instances.find(value => value.id === mount.instanceId);
-        return createHash('sha256').update(JSON.stringify([instance.type, instance.config, backendPath])).digest('hex');
+        return binding(owner, mediaFileSystem.resolve(filename));
       },
       close: retain(owner.users),
     };
@@ -213,14 +266,28 @@ export async function createConfiguredStorage(filename, { environment = process.
     try { return { ...await opening, close }; }
     catch (error) { await close(); throw error; }
   };
-  const change = async (definition, save = true, strictType) => {
-    const candidate = await build(definition,{tolerateUnavailable:initializing || !save,strictType});
-    try { if (save) await persist(filename,definition); }
-    catch (error) { await candidate.registry.close(); throw error; }
+  const change = async (definition, save = true, strictType, recover = true) => {
+    const candidate = await buildStorage(definition, { extensions, environment, portableMountContract,
+      tolerateUnavailable: initializing || !save, strictType, spoolRoot: current?.fileSystem.spoolRoot });
+    try {
+      if (save && !initializing) await prepareConfiguration?.(candidate.fileSystem);
+      if (save) await persist(filename,definition);
+    } catch (error) { await retire(candidate); throw error; }
+    // A transfer notification admits observers to the published replacement
+    // while owners of unfinished uploads can still drain their old generation.
     if (!initializing) await notifyBefore();
     const previous = current; current = candidate; configuration = clone(definition);
     if (previous) await retire(previous);
-    if (save && !initializing) await notify();
+    if (save && !initializing) {
+      try { await notify(); }
+      catch (error) {
+        if (!recover) throw error;
+        // A later runtime failure must also leave the last usable mounts active.
+        try { await change(previous.definition, true, undefined, false); }
+        catch (recovery) { throw operationFailure([error, recovery], 'Storage reconfiguration and recovery failed.'); }
+        throw error;
+      }
+    }
     return clone(configuration);
   };
   const enqueue = operation => {
@@ -229,12 +296,13 @@ export async function createConfiguredStorage(filename, { environment = process.
     const promise = tail.then(() => operations.exit(operation)); tail = promise.catch(()=>{}); return promise;
   };
   try {
+    let saveDefaults = false;
     try {
       const text = await fs.readFile(filename,'utf8');
       try { configuration = JSON.parse(text); }
       catch { throw new TypeError('Storage configuration contains invalid JSON.'); }
     }
-    catch (error) { if (error.code !== 'ENOENT') throw error; configuration = {instances:[],mounts:[],prefixes:[]}; }
+    catch (error) { if (error.code !== 'ENOENT') throw error; configuration = {instances:[],mounts:[],prefixes:[]}; saveDefaults = true; }
     validate(configuration);
     // Defaults become ordinary persisted definitions. Removing a plugin never
     // removes identities, path bindings or configuration.
@@ -243,6 +311,7 @@ export async function createConfiguredStorage(filename, { environment = process.
       if (configuration.prefixes.some(prefix => prefix.purpose!=='metadata' && (definition.style === 'uri'
         ? prefix.style === 'uri' && parseSourceUri(prefix.identityRoot, { prefix: true }).canonical === parseSourceUri(definition.identityRoot, { prefix: true }).canonical
         : definition.style === 'windows' ? prefix.identityRoot.toLowerCase() === definition.identityRoot.toLowerCase() : prefix.identityRoot === definition.identityRoot))) continue;
+      saveDefaults = true;
       configuration.instances.push({id,type:extension.type,config:definition.config});
       configuration.mounts.push({path:accessRoot,instanceId:id,root:'/',capabilities:{...definition.capabilities}});
       configuration.prefixes.push({identityRoot:definition.identityRoot,accessRoot,style:definition.style,
@@ -268,7 +337,7 @@ export async function createConfiguredStorage(filename, { environment = process.
         });
       };
     });
-    await change(configuration); initializing = false;
+    await change(configuration, saveDefaults); initializing = false;
     const vfs = dynamic(() => activeOwner().vfs, {
       openRead: (filename, options) => openPinnedRead(activeOwner(), 'openRead', filename, options),
       openResponse: (filename, options) => openPinnedRead(activeOwner(), 'openResponse', filename, options),
@@ -290,8 +359,21 @@ export async function createConfiguredStorage(filename, { environment = process.
       if(!['resolve','resolveFileHandle','capabilities','stat','list','write','mkdir','delete','rename'].includes(key))return value.bind(vfs);
       return (...args)=>{const owner=activeOwner();args[0]=metadataPath(owner,args[0]);if(key==='rename')args[1]=metadataPath(owner,args[1]);return owner.vfs[key](...args);};
     }});
+    const initial = { definition: current.definition, vfs: current.vfs, media: current.identityMap, metadata: current.metadataIdentityMap };
     const unsubscribe=plugins.subscribe(()=>enqueue(notify));
     return { vfs,identityMap,metadataVfs,metadataIdentityMap,ignoreIdentityMap,fileSystem,mediaFileSystem,retainGeneration,withGeneration,
+      // An archived definition on disk must describe the same generation as its files.
+      withStableConfiguration: enqueue,
+      sourceBinding(accessPath) {
+        const owner = activeOwner();
+        return binding(owner, owner.vfs.resolve(accessPath));
+      },
+      initialSourceBinding(identityPath, metadata) {
+        try {
+          const access = (metadata ? initial.metadata : initial.media).resolve({ identityPath });
+          return binding(initial, initial.vfs.resolveMount(access));
+        } catch (error) { if (error.code !== 'not-found') throw error; return null; }
+      },
       get configurationHash() { return activeOwner().configurationHash; },
       get portableMountContract() { return current.portableMountContract; },
       configuration:()=>clone(configuration), types:()=>[...extensions.keys()],

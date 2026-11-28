@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
-import { mkdir, copyFile, writeFile } from 'node:fs/promises';
+import { mkdir, chmod, copyFile, readFile, stat, utimes, writeFile, unlink } from 'node:fs/promises';
+import { buffer } from 'node:stream/consumers';
 import { randomUUID, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +16,7 @@ import { transferDatabase } from '../../src/migration/database-transfer.js';
 import { discoverInstanceState } from '../../src/migration/instance-state.js';
 import { publishProductionTarget, readProductionTarget } from '../../src/production-target.js';
 import { nativeGuid } from '../../src/users/native.js';
+import { withBackupArchive } from '../../src/system/backup-archive.js';
 import { quoteIdentifier, tableDefinition } from '../../src/database/model.js';
 import { createPostgresTestDatabase } from '../database/postgres-fixture.js';
 import { currentNativeSqliteInputs } from '../../tools/validation/current-native-sqlite-inputs.js';
@@ -116,7 +118,7 @@ test('the actual production CLI retains its selected target across HTTP restarts
     scope: 'Direct production src/main.js child processes in one fixture-owned PostgreSQL database; two verified transferred targets, installed Local plugins, authenticated HTTP, WebSocket, same-port restart, next-process selection and natural process exit. Native HTTP policy comparison is independent.',
     requests: [], stages: [], normalShutdown: {}, fixtureCleanup: {} };
   let database, nextDatabase, source, storage, nextStorage, child, childResult, childClosed, socket, failed = false, failure;
-  let stdout = '', stderr = '';
+  let stdout = '', stderr = '', backupFile;
   const secrets = new Set();
   const connectionString = ['win32', 'darwin'].includes(process.platform) ? process.env.MEDIAMANAGER_TEST_LIFECYCLE_POSTGRES
     : process.env.MEDIAMANAGER_TEST_POSTGRES;
@@ -167,7 +169,7 @@ test('the actual production CLI retains its selected target across HTTP restarts
     secrets.add(token);
     await database.insert('ApiKeys', { Name: 'System lifecycle CLI', AccessToken: token,
       DateCreated: '2026-10-27 00:00:00', DateLastActivity: '0001-01-01 00:00:00' });
-    const definitionFile = path.join(root, 'storage.json');
+    const definitionFile = path.join(instance, 'config', 'storage.json');
     const storageDefinition = instanceRoot => ({ instances: [{ id: 'instance', type: 'local', config: { root: instanceRoot, writable: true } }],
       mounts: [{ path: '/instance', instanceId: 'instance', root: '/', capabilities: { create: true, replace: true, mkdir: true, delete: true, rename: true, atomicReplace: true } }],
       prefixes: [{ identityRoot: instanceRoot, accessRoot: '/instance', style: process.platform === 'win32' ? 'windows' : 'posix',
@@ -227,11 +229,11 @@ test('the actual production CLI retains its selected target across HTTP restarts
     launchCli();
     report.process = { pid: child.pid, executable: process.execPath, entry: main, port, schema: database.schemaName };
     const origin = 'http://127.0.0.1:' + port;
-    const call = async (route, { method = 'GET', accessToken = token, remote, body, record = true } = {}) => {
+    const call = async (route, { method = 'GET', accessToken = token, remote, body, record = true, timeout = 2000 } = {}) => {
       const response = await fetch(origin + route, { method, headers: { Accept: 'application/json',
         ...(accessToken !== null && { 'X-Emby-Token': accessToken }), ...(remote && { 'X-Forwarded-For': remote }),
         ...(body !== undefined && { 'Content-Type': 'application/json' }) },
-        ...(body !== undefined && { body: JSON.stringify(body) }), signal: AbortSignal.any([t.signal, AbortSignal.timeout(2000)]) });
+        ...(body !== undefined && { body: JSON.stringify(body) }), signal: AbortSignal.any([t.signal, AbortSignal.timeout(timeout)]) });
       const text = await response.text(); let value = null; if (text) try { value = JSON.parse(text); } catch { value = text; }
       const result = { route, method, ...(remote && { remote }), status: response.status, contentType: response.headers.get('content-type'), text, body: value };
       if (record) report.requests.push(result);
@@ -338,6 +340,160 @@ test('the actual production CLI retains its selected target across HTTP restarts
       report.requests.push({ phase: label + ' actual old owners released', before, oldConnections, socketClose: closedSocket });
       await verifyRetained(label);
     }
+    const subtitles = path.join(instance, 'data/data/subtitles'), trickplay = path.join(instance, 'data/data/trickplay');
+    await mkdir(subtitles, { recursive: true }); await mkdir(trickplay, { recursive: true });
+    const inside = path.join(subtitles, 'backup.srt'), outside = path.join(trickplay, 'backup.bin');
+    await writeFile(inside, 'saved subtitle'); await writeFile(outside, 'before');
+    const logical = path.join(path.dirname(witness), 'mounted-artwork');
+    const artworkRoot = path.join(root, 'artwork-volume'), poster = path.join(artworkRoot, 'poster.bin');
+    const originalPoster = Buffer.from('Archived poster on an independent volume.\0');
+    await mkdir(artworkRoot);
+    await writeFile(poster, originalPoster);
+    const configuration = await call('/Storage/Configuration');
+    assert.equal(configuration.status, 200);
+    const definition = configuration.body;
+    const mounted = [];
+    for (const name of ['subtitles', 'trickplay', 'playlists']) {
+      const parent = path.join(instance, 'data/data', name), identityRoot = path.join(parent, 'separate-volume');
+      const id = name + '-volume', volume = path.join(root, id), accessRoot = '/' + id;
+      await mkdir(parent, { recursive: true }); await mkdir(volume);
+      await assert.rejects(stat(identityRoot), { code: 'ENOENT' });
+      definition.instances.push({ id, type: 'local', config: { root: volume, writable: true } });
+      definition.mounts.push({ ...definition.mounts.find(mount => mount.instanceId === 'instance'), path: accessRoot, instanceId: id });
+      definition.prefixes.push({ identityRoot, accessRoot, purpose: 'metadata',
+        style: process.platform === 'win32' ? 'windows' : 'posix', returnAccess: 'Independent ' + name + ' volume.' });
+      const file = path.join(volume, 'witness.txt'), ordinary = path.join(parent, 'ordinary.txt');
+      const key = 'Data/' + name + '/separate-volume/witness.txt';
+      await writeFile(file, 'mounted ' + name); await writeFile(ordinary, 'ordinary ' + name);
+      mounted.push({ name, identityRoot, accessRoot, file, ordinary, key });
+    }
+    definition.instances.push({ id: 'artwork', type: 'local', config: { root: artworkRoot, writable: true } });
+    definition.mounts.push({ ...definition.mounts.find(mount => mount.instanceId === 'instance'), path: '/artwork', instanceId: 'artwork' });
+    definition.prefixes.push({ identityRoot: logical, accessRoot: '/artwork', purpose: 'metadata',
+      style: process.platform === 'win32' ? 'windows' : 'posix', returnAccess: 'Independent artwork volume.' });
+    assert.equal((await call('/Storage/Configuration', { method: 'POST', body: definition, timeout: 30000 })).status, 200);
+    await assert.rejects(stat(logical), { code: 'ENOENT' });
+    const selected = { Database: true, Metadata: true, Subtitles: true, Trickplay: true };
+    const configFile = path.join(instance, 'config', 'reader.json');
+    const savedTime = new Date('2020-01-02T03:04:05.125Z');
+    await writeFile(configFile, '{"theme":"blue"}');
+    for (const file of [configFile, definitionFile]) {
+      if (process.platform !== 'win32') await chmod(file, 0o640);
+      await utimes(file, savedTime, savedTime);
+    }
+    const backup = await call('/Backup/Create', { method: 'POST', body: selected, timeout: 30000 });
+    assert.equal(backup.status, 200, stderr);
+    assert.deepEqual(backup.body.Options, selected);
+    backupFile = backup.body.Path;
+    assert.equal(path.dirname(backupFile), path.join(instance, 'data/data/backups'));
+    assert.deepEqual((await call('/Backup/Manifest?path=' + encodeURIComponent(backupFile))).body, backup.body);
+    const members = { ['Data/metadata/' + path.basename(witness)]: original, 'Data/metadata/mounted-artwork/poster.bin': originalPoster };
+    for (const { name, key } of mounted) {
+      members[key] = Buffer.from('mounted ' + name);
+      members['Data/' + name + '/ordinary.txt'] = Buffer.from('ordinary ' + name);
+    }
+    const checkMembers = async archive => {
+      const keys = archive.json('mediamanager.json').files.map(file => file.key);
+      assert.equal(new Set(keys).size, keys.length);
+      for (const [key, expected] of Object.entries(members)) {
+        assert.ok(archive.directory.has(key), key);
+        assert.deepEqual(await buffer(archive.stream(archive.directory.get(key))), expected);
+      }
+    };
+    await withBackupArchive(backupFile, checkMembers);
+    const replacementVolume = path.join(root, 'replacement-artwork');
+    const replacementPoster = path.join(replacementVolume, 'poster.bin');
+    await mkdir(replacementVolume);
+    await writeFile(replacementPoster, 'independent replacement poster');
+    const changedStorage = (await call('/Storage/Configuration')).body;
+    changedStorage.instances.find(binding => binding.id === 'artwork').config.root = replacementVolume;
+    assert.equal((await call('/Storage/Configuration', { method: 'POST', body: changedStorage, timeout: 30000 })).status, 200);
+    assert.equal((await call('/Storage/Configuration')).body.instances.find(binding => binding.id === 'artwork').config.root, replacementVolume);
+    const lateUser = await call('/Users/New', { method: 'POST', body: { Name: 'After backup' } });
+    assert.equal(lateUser.status, 200);
+    assert.equal((await call('/System/Configuration', { method: 'POST', body: { ...savedConfiguration, ServerName: 'After backup' } })).status, 204);
+    assert.equal((await call('/System/Configuration')).body.ServerName, 'After backup');
+    await storage.fileSystem.writeFile(witness, Buffer.from('changed metadata'));
+    await writeFile(poster, 'changed mounted poster');
+    await writeFile(configFile, '{"theme":"red"}');
+    if (process.platform !== 'win32') await chmod(configFile, 0o600);
+    assert.equal(await readFile(witness, 'utf8'), 'changed metadata');
+    assert.equal(await readFile(poster, 'utf8'), 'changed mounted poster');
+    await writeFile(inside, 'changed subtitle'); await writeFile(outside, 'after');
+    for (const { file, ordinary } of mounted) {
+      await writeFile(file, 'changed volume'); await writeFile(ordinary, 'changed parent');
+    }
+    const restore = await call('/Backup/Restore', { method: 'POST', body: { ArchiveFileName: backupFile }, timeout: 30000 });
+    assert.equal(restore.status, 204, stderr); assert.equal(restore.text, '');
+    await until('restored configuration on the restarted listener', () => call('/System/Configuration', { record: false }),
+      value => value.status === 200 && value.body.ServerName === savedConfiguration.ServerName);
+    assert.equal((await call('/Users/' + lateUser.body.Id)).status, 404);
+    assert.deepEqual(await database.rows('Users', { where: { Id: nativeGuid(lateUser.body.Id) } }), []);
+    await verifyRetained('after actual backup restore');
+    assert.deepEqual(await readFile(witness), original);
+    assert.deepEqual(await readFile(poster), originalPoster);
+    assert.equal(await readFile(configFile, 'utf8'), '{"theme":"blue"}');
+    for (const file of [configFile, definitionFile]) {
+      const restored = await stat(file);
+      assert.equal(restored.mtime.toISOString(), savedTime.toISOString());
+      if (process.platform !== 'win32') assert.equal(restored.mode & 0o777, 0o640);
+      t.diagnostic(JSON.stringify({ configFile: path.basename(file), mode: (restored.mode & 0o777).toString(8), mtime: restored.mtime }));
+    }
+    await assert.rejects(stat(logical), { code: 'ENOENT' });
+    const restoredStorage = await call('/Storage/Configuration');
+    assert.equal(restoredStorage.status, 200);
+    assert.equal(restoredStorage.body.instances.find(binding => binding.id === 'artwork').config.root, artworkRoot);
+    assert.equal(await readFile(replacementPoster, 'utf8'), 'independent replacement poster');
+    t.diagnostic('Restored the archived poster on the selected original volume and retained the independent replacement poster.');
+    const blockedRoot = path.join(root, 'blocked-program-data');
+    await mkdir(blockedRoot);
+    await writeFile(path.join(blockedRoot, 'root'), 'existing file');
+    const lastGood = restoredStorage.body, proposed = structuredClone(lastGood);
+    const prefix = proposed.prefixes.find(entry => entry.identityRoot === path.join(instance, 'data') && entry.purpose === 'application');
+    const programMount = proposed.mounts.find(entry => entry.path === prefix.accessRoot);
+    proposed.instances.find(entry => entry.id === programMount.instanceId).config.root = blockedRoot;
+    const previousBytes = await readFile(definitionFile);
+    const rejected = await call('/Storage/Configuration', { method: 'POST', body: proposed, timeout: 30000 });
+    assert.equal(rejected.status, 409, rejected.text);
+    assert.deepEqual((await call('/Storage/Configuration')).body, lastGood);
+    assert.deepEqual(await readFile(definitionFile), previousBytes);
+    assert.equal((await call('/Storage/Status')).body.application.ready, true);
+    assert.equal(await readFile(path.join(blockedRoot, 'root'), 'utf8'), 'existing file');
+    assert.equal((await call('/Storage/Configuration', { method: 'POST', body: lastGood, timeout: 30000 })).status, 200);
+    assert.equal((await call('/Storage/Status')).body.application.ready, true);
+    t.diagnostic('Conflicting program-data root returned 409, retained the live and on-disk configuration and remained ready after resubmission.');
+    for (const { name, file, ordinary, identityRoot, accessRoot } of mounted) {
+      assert.ok(restoredStorage.body.prefixes.some(prefix => prefix.accessRoot === accessRoot));
+      assert.equal(await readFile(file, 'utf8'), 'mounted ' + name);
+      assert.equal(await readFile(ordinary, 'utf8'), 'ordinary ' + name);
+      await assert.rejects(stat(identityRoot), { code: 'ENOENT' });
+      await mkdir(identityRoot);
+      await writeFile(path.join(identityRoot, 'parent-only.bin'), 'hidden ' + name);
+    }
+    // A directory later created on the parent volume must not duplicate or shadow the bound tree.
+    await mkdir(logical);
+    await writeFile(path.join(logical, 'parent-only.bin'), 'hidden parent volume');
+    const filesOnly = await call('/Backup/Create', { method: 'POST', body: { ...selected, Database: false }, timeout: 30000 });
+    assert.equal(filesOnly.status, 200, stderr);
+    await withBackupArchive(filesOnly.body.Path, async archive => {
+      await checkMembers(archive);
+      assert.ok([...archive.directory.keys()].every(key => !key.endsWith('/parent-only.bin')));
+    });
+    assert.equal(await storage.fileSystem.readFile(outside, 'utf8'), 'before');
+    const subtitlesOnly = await call('/Backup/Create', { method: 'POST', body: { Database: false, Subtitles: true }, timeout: 30000 });
+    assert.equal(subtitlesOnly.status, 200);
+    await writeFile(inside, 'after subset backup'); await writeFile(outside, 'after');
+    const partialRestore = await call('/Backup/Restore', { method: 'POST', body: { ArchiveFileName: subtitlesOnly.body.Path }, timeout: 30000 });
+    assert.equal(partialRestore.status, 204);
+    await until('selected subtitle restored on the restarted listener', async () =>
+      (await call('/System/Configuration', { record: false })).status === 200 && await readFile(inside, 'utf8'), value => value === 'saved subtitle');
+    assert.equal(await storage.fileSystem.readFile(inside, 'utf8'), 'saved subtitle');
+    assert.equal(await storage.fileSystem.readFile(outside, 'utf8'), 'after');
+    assert.equal((await call('/Users/New', { method: 'POST', body: { Name: 'After backup' } })).status, 200);
+    report.backup = { manifest: backup.body, restore: restore.status, savedConfigurationReloaded: true,
+      lateUserRemovedAndRecreated: true, metadata: report.original.sha256, restoredMembers: Object.keys(members),
+      mountedPoster: bytesValue(await readFile(poster)), subtitleRestored: true, excludedTrickplayRetained: true };
+    t.diagnostic(JSON.stringify(report.backup));
     const beforeShutdown = await resources();
     const shutdown = await whileQueriesBlocked(() => call('/System/Shutdown', { method: 'POST', remote: '203.0.113.10' }));
     assert.equal(shutdown.status, 204); assert.equal(shutdown.text, ''); assert.equal(shutdown.contentType, null);
@@ -387,6 +543,9 @@ test('the actual production CLI retains its selected target across HTTP restarts
       try { await close(); report.fixtureCleanup[name] = true; }
       catch (error) { cleanupFailures.push(error); }
     };
+    if (backupFile && path.dirname(backupFile) === path.join(root, 'instance/data/data/backups')) {
+      await cleanup('isolated backup archive', () => unlink(backupFile));
+    }
     if (socket) await cleanup('WebSocket', () => { socket.terminate(); socket = undefined; });
     if (child && !childResult) {
       report.fixtureCleanup.forcedProcessStop = true;

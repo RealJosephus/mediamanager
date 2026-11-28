@@ -7,7 +7,7 @@ import { validateMetadataExtension } from '../metadata/registry.js';
 import { acquireOperationLease } from '../migration/operation-lease.js';
 import { liveTvSignalPositions, validateLiveTvExtension, validateLiveTvResult, validateLiveTvStreamRequest,
   validateOwnedLiveTvStream } from './live-tv-contract.js';
-import { inspectPackage, stagePackage, verifyRelease, physicalDirectory, officialPackagesPath, validPluginId } from './package.js';
+import { inspectPackage, stagePackage, stageInstalledPackage, upgradePackageDigest, verifyRelease, physicalDirectory, officialPackagesPath, validPluginId } from './package.js';
 import { createConfigurationBinding } from '../../packages/plugin-sdk/configuration.js';
 import { lyricSignalPositions, validateLyricExtension, copyLyricProviderResult } from '../lyrics/contract.js';
 import { subtitleSignalPositions, validateSubtitleExtension, copySubtitleProviderResult } from '../playback/remote-subtitles.js';
@@ -233,6 +233,8 @@ class PluginScope {
   }
 }
 
+export const defaultPluginDirectory = programDataPath => path.join(programDataPath, 'plugins', 'node');
+
 export class PluginHost {
   #state={generation:randomUUID(),plugins:{}};
   #active=new Map();
@@ -244,14 +246,18 @@ export class PluginHost {
   #sinks=new Map();
   #listeners=new Set();
   #lease;
-  static async open(options={}) {const host=new PluginHost(options);try{await host.#open();return host;}catch(e){await host.close().catch(()=>{});throw e;}}
+  static async open(options={}) {const host=new PluginHost(options);try{await host.#open(options.snapshotOf);return host;}catch(e){await host.close().catch(()=>{});throw e;}}
   constructor(paths={}) {
     const {directory,programDataPath,configurationDirectoryPath,dataPath,imageCachePath,preinstalled=officialPackagesPath,options={},configurationBindings=new Map(),onError=()=>{}}=paths;
-    this.directory=directory??(programDataPath&&path.join(programDataPath,'plugins','node'));
+    this.directory=directory??(programDataPath && defaultPluginDirectory(programDataPath));
     this.paths={programDataPath,configurationDirectoryPath,dataPath,get metadataPath(){return paths.metadataPath;},get cachePath(){return paths.cachePath;},imageCachePath};this.preinstalled=preinstalled;this.options=options;this.onError=onError;
     this.configurationBindings=configurationBindings;
   }
-  async #open() {
+  async #open(snapshotOf) {
+    if (snapshotOf) {
+      if (this.directory) throw new TypeError('A plugin snapshot requires an isolated temporary host.');
+      await physicalDirectory(snapshotOf, { missing: true });
+    }
     this.temporary=!this.directory;
     this.directory??=await fs.mkdtemp(path.join(os.tmpdir(),'mediamanager-plugins-'));
     this.paths.pluginStoragePath = this.directory;
@@ -263,7 +269,7 @@ export class PluginHost {
     const lock=path.join(this.directory,'host.lock');
     // This is diagnostic state; only the OS lease admits an owner.
     await atomicJson(lock,{pid:process.pid,token:randomUUID()});
-    try{this.#state=JSON.parse(await fs.readFile(path.join(this.directory,'state.json'),'utf8'));}
+    try{this.#state=JSON.parse(await fs.readFile(path.join(snapshotOf ?? this.directory,'state.json'),'utf8'));}
     catch(e){if(e.code!=='ENOENT')throw e;}
     if(!object(this.#state.plugins)||typeof this.#state.generation!=='string')throw new TypeError('Invalid plugin state.');
     for (const [id,record] of Object.entries(this.#state.plugins)) {
@@ -272,6 +278,10 @@ export class PluginHost {
         || record.package !== null && (!object(record.package) || record.package.manifest?.mediamanager?.id !== id
           || record.package.manifest.mediamanager.configurationKey !== record.configurationKey)) {
         throw new TypeError('Invalid persistent plugin record.');
+      }
+      if (snapshotOf && record.enabled && record.package) {
+        // Stage the verified bytes from the selected generation without acquiring its lease or changing its SDK files.
+        record.package = await stageInstalledPackage(snapshotOf, record.package, this.directory);
       }
     }
     // The state generation is the commit record. Interrupted preparations never replace it.
@@ -289,8 +299,14 @@ export class PluginHost {
         }catch(e){this.onError(e);}
       }
     }
+    for (const [id, record] of Object.entries(this.#state.plugins)) {
+      if (record.package && record.package.digestVersion === undefined) {
+        try { record.package = await upgradePackageDigest(this.directory, record.package); }
+        catch (e) { this.#failures.set(id,e.message); this.onError(e); }
+      }
+    }
     await this.#persist();
-    for(const [id,record] of Object.entries(this.#state.plugins))if(record.package&&record.enabled) {
+    for(const [id,record] of Object.entries(this.#state.plugins))if(record.package&&record.enabled&&!this.#failures.has(id)) {
       try{await this.#start(id,record);}catch(e){this.#failures.set(id,e.message);this.onError(e);}
     }
     await this.#collectPackages();
@@ -377,12 +393,15 @@ export class PluginHost {
     fields:clone(this.#active.get(id)?.module.fields??this.#binding(id,record).fields),extensions:this.#active.get(id)?.entries.map(e=>e.kind)??[]}));}
   get(id) {const entry=this.list().find(entry=>entry.id===id);if(!entry)throw error(404,'Plugin not found.');return entry;}
   subscribe(listener) {this.#listeners.add(listener);return()=>this.#listeners.delete(listener);}
+  async #packageModule(record) {
+    const directory = await verifyRelease(this.directory, record.package);
+    return import(pathToFileURL(path.join(directory,record.package.manifest.mediamanager.entry)).href);
+  }
   async #change(id,next) {
     const previous=this.#state.plugins[id];
     if(next.package && (next.enabled || next.package.digest !== previous?.package?.digest
       || JSON.stringify(next.configuration) !== JSON.stringify(previous?.configuration))) {
-      const directory=await verifyRelease(this.directory,next.package);
-      const module=await import(pathToFileURL(path.join(directory,next.package.manifest.mediamanager.entry)).href);
+      const module=await this.#packageModule(next);
       if(typeof module.activate!=='function')throw new TypeError('Plugin entry must export activate(context).');
       await module.validateConfiguration?.(clone(this.#binding(id,next).getCurrent()));
     }
@@ -418,8 +437,7 @@ export class PluginHost {
     const record=this.#required(id);if(!object(configuration))throw error(400,'Plugin configuration must be an object.');
     const binding=this.#binding(id,record);
     if(record.configurationKey!==undefined) {
-      const directory=await verifyRelease(this.directory,record.package);
-      const module=await import(pathToFileURL(path.join(directory,record.package.manifest.mediamanager.entry)).href);
+      const module=await this.#packageModule(record);
       const value={...binding.getCurrent(),...configuration};
       await module.validateConfiguration?.(value);
       await binding.save(value);
@@ -432,7 +450,13 @@ export class PluginHost {
   uninstall(id) {return this.#enqueue(async()=>{const old=this.#required(id);return this.#change(id,{...old,package:null,enabled:false});});}
   async #notify(id) {for (const listener of this.#listeners) try { await listener(this.get(id)); } catch (e) { this.onError(e); }}
   clearCache(id) {return this.#enqueue(async()=>{const record=this.#required(id),failures=[];
-    try{await this.#stop(id);await fs.rm(path.join(this.directory,'cache',id),{recursive:true,force:true});}catch(e){failures.push(e);}
+    try {
+      await this.#stop(id);
+      const module = await this.#packageModule(record);
+      const cachePath = path.join(this.directory, 'cache', id);
+      await module.clearCache?.({ paths: this.paths, cachePath, options: this.options[id] ?? {} }, this.#services);
+      await fs.rm(cachePath, { recursive: true, force: true });
+    } catch(e){failures.push(e);}
     if(record.enabled)try{await this.#start(id,record);}catch(e){this.#failures.set(id,e.message);failures.push(e);}
     await this.#notify(id);
     if(failures.length===1)throw failures[0];if(failures.length)throw new AggregateError(failures,'Plugin cache cleanup and restart failed.');

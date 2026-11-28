@@ -81,6 +81,70 @@ async function recordingFixture(t, { stream, endIn = 60000, local = false, befor
     get tuned() { return tuned; } };
 }
 
+test('DVR writes the configured local release date to movie and episode NFOs', { timeout: 30000 }, async t => {
+  for (const series of [false, true]) await t.test(series ? 'episode' : 'movie', async t => {
+    const fixture = await recordingFixture(t, { local: true, stream: async function* () { yield footage; } });
+    Object.assign(fixture.timer, { IsMovie: !series, IsSeries: series, IsProgramSeries: series,
+      OriginalAirDate: new Date(2024, 2, 7, 13, 24).toISOString() });
+    const { dvr, completed } = fixture.newDvr(100);
+    dvr.configuration.getConfiguration = async () => ({ RecordingPath: fixture.recordingRoot, SaveRecordingNFO: true });
+    dvr.saveAssets = options => saveRecordingAssets({ ...options, library: dvr.library, releaseDateFormat: 'dd MMMM yyyy HH:mm' });
+    await dvr.start(); await completed; await dvr.close();
+    assert.deepEqual(fixture.failures, []);
+    const recorded = path.parse(fixture.timer.RecordingPath);
+    assert.deepEqual(await readFile(fixture.timer.RecordingPath), footage);
+    const nfo = await readFile(path.join(recorded.dir, recorded.name + '.nfo'), 'utf8');
+    for (const tag of series ? ['aired'] : ['premiered', 'releasedate']) {
+      assert.ok(nfo.includes('<' + tag + '>07 March 2024 13:24</' + tag + '>'), nfo);
+    }
+  });
+});
+
+test('DVR completes a movie recording on a mapped UNC share with either spelling', { timeout: 20000 }, async t => {
+  const share = '\\\\nas\\Recordings';
+  for (const configured of [share, '//nas/Recordings']) {
+    const fixture = await recordingFixture(t, { local: true, stream: async function* () { yield footage; } });
+    const directory = path.join(fixture.root, 'films');
+    await mkdir(directory);
+    fixture.fileSystem.vfs.mount({ path: '/unc', instanceId: 'local', root: '/films',
+      capabilities: { create: true, replace: true, mkdir: true, delete: true, rename: true } });
+    fixture.fileSystem.identityMap.addPrefix({ identityRoot: share, accessRoot: '/unc', style: 'windows',
+      caseSensitive: false, returnAccess: 'DVR test volume' });
+    Object.assign(fixture.timer, { IsMovie: true, ProductionYear: 2020 });
+    const { dvr, attempted } = fixture.newDvr(100);
+    dvr.configuration.getConfiguration = async () => ({ RecordingPath: configured });
+    await dvr.start(); await attempted; await dvr.close();
+    assert.deepEqual(fixture.failures, [], configured);
+    assert.equal(fixture.timer.Status, 'Completed', configured);
+    const names = ['Remote DVR (2020)', 'Remote DVR (2020).ts'];
+    assert.equal(fixture.timer.RecordingPath, path.win32.join(share, ...names));
+    assert.deepEqual(await readFile(path.join(directory, ...names)), footage);
+  }
+});
+
+test('DVR separates same-name series by the first provider result and uses the plain directory without a year', { timeout: 30000 }, async t => {
+  const fixture = await recordingFixture(t, { local: true, stream: async function* () { yield footage; } });
+  for (const [i, results] of [[1, [{ ProductionYear: 1980 }, { ProductionYear: 2000 }]],
+    [2, [{ ProductionYear: 2022 }]], [3, []]]) {
+    const timer = fixture.timer;
+    Object.assign(timer, { Id: 'version-' + i, Status: 'New', Name: 'Same Show.', IsProgramSeries: true,
+      IsSeries: true, ProductionYear: 2026, SeasonNumber: 1, EpisodeNumber: i, SeriesProviderIds: { Tmdb: 'show-' + i } });
+    delete timer.RecordingPath;
+    const { dvr, completed } = fixture.newDvr(100);
+    dvr.searchSeries = async (info, signal) => {
+      assert.deepEqual(info, { Name: timer.Name, ProviderIds: { Tmdb: 'show-' + i } });
+      signal.throwIfAborted(); return results;
+    };
+    dvr.configuration.getConfiguration = async () => ({ RecordingPath: fixture.recordingRoot, SaveRecordingNFO: true });
+    dvr.saveAssets = options => saveRecordingAssets({ ...options, library: dvr.library });
+    await dvr.start(); await completed; await dvr.close();
+    const folder = path.join(fixture.recordingRoot, 'Same Show' + (results.length ? ' (' + results[0].ProductionYear + ')' : ''));
+    assert.equal(path.dirname(fixture.timer.RecordingPath), path.join(folder, 'Season 1'));
+    assert.ok((await readFile(path.join(folder, 'tvshow.nfo'), 'utf8')).includes('<tmdbid>show-' + i + '</tmdbid>'));
+  }
+  assert.deepEqual(fixture.failures, []);
+});
+
 test('DVR keeps the original local reservation through shutdowns before and after writing bytes', { timeout: 20000 }, async t => {
   const waiting = [Promise.withResolvers(), Promise.withResolvers()];
   const fixture = await recordingFixture(t, { local: true, stream: async function* (signal, tuned) {
@@ -413,5 +477,87 @@ for (const stage of ['timers', 'spool enumeration']) {
     await run.completed;
     assert.equal(fixture.tuned, 1);
     assert.deepEqual(await fixture.fileSystem.readFile(fixture.timer.RecordingPath), footage);
+  });
+}
+
+for (const restart of [false, true]) {
+  test(`a staged recording stays on its original mount through ${restart ? 'restart' : 'retry'} after a lost upload response`, { timeout: 20000 }, async t => {
+    const captured = Promise.withResolvers(), release = Promise.withResolvers();
+    const fixture = await recordingFixture(t, { beforeClose: release.resolve, stream: async function* () {
+      yield footage;
+      captured.resolve();
+      await release.promise;
+    } });
+    const { root, recordingRoot } = fixture;
+    const first = path.join(root, 'first-storage'), second = path.join(root, 'second-storage');
+    await mkdir(first);
+    await mkdir(path.join(second, 'Remote DVR'), { recursive: true });
+    const filename = path.join(root, 'storage.json');
+    const style = process.platform === 'win32' ? 'windows' : 'posix';
+    const definition = {
+      instances: [{ id: 'app', type: 'local', config: { root, writable: true } },
+        { id: 'dest', type: 'local', config: { root: first, writable: true } }],
+      mounts: [{ path: '/app', instanceId: 'app', capabilities: { create: true, replace: true, mkdir: true, rename: true, delete: true } },
+        { path: '/dest', instanceId: 'dest', capabilities: { create: true, mkdir: true } }],
+      prefixes: [{ identityRoot: root, accessRoot: '/app', style, returnAccess: 'Isolated DVR fixture' },
+        { identityRoot: recordingRoot, accessRoot: '/dest', style, returnAccess: 'Isolated DVR fixture' }],
+    };
+    await writeFile(filename, JSON.stringify(definition));
+    const storage = await openStorageFixture(t, filename);
+    storage.fileSystem.spoolRoot = path.join(root, 'spool');
+    const settings = { fileSystem: storage.fileSystem, mediaFileSystem: storage.mediaFileSystem, retainStorage: storage.retainGeneration };
+    const scanned = Promise.withResolvers();
+    const start = async retryMs => {
+      const run = fixture.newDvr(retryMs);
+      const scan = run.dvr.queueLibraryScan;
+      run.dvr.queueLibraryScan = () => { scan(); scanned.resolve(); };
+      Object.assign(run.dvr, settings);
+      await run.dvr.start();
+      return run;
+    };
+    let run;
+    try {
+      run = await start(restart ? 60000 : 100);
+      await captured.promise;
+      const original = storage.retainGeneration();
+      try {
+        const media = original.mediaFileSystem, write = media.writeFile.bind(media);
+        t.mock.method(media, 'writeFile', async (...args) => {
+          await write(...args);
+          throw new Error('Lost recording upload response');
+        }, { times: 1 });
+      } finally { original.close(); }
+      const next = storage.configuration();
+      next.instances.find(entry => entry.id === 'dest').config.root = second;
+      await storage.configure(next);
+      release.resolve();
+      await run.attempted;
+      assert.equal(fixture.timer.Status, 'InProgress');
+      if (restart) {
+        await run.dvr.close();
+        run = await start(100);
+        await run.attempted;
+        assert.equal(fixture.timer.Status, 'InProgress');
+        await storage.configure(definition);
+      }
+      await run.completed;
+      if (restart) assert.ok(fixture.failures.some(error => error.code === 'recording-unavailable'));
+      const firstFiles = await readdir(path.join(first, 'Remote DVR'));
+      const secondFiles = await readdir(path.join(second, 'Remote DVR'));
+      assert.deepEqual(secondFiles, [], 'Earlier recordings must not write bytes to the newly selected backend.');
+      assert.equal(fixture.timer.Status, 'Completed');
+      assert.deepEqual(firstFiles, [path.basename(fixture.timer.RecordingPath)]);
+      assert.deepEqual(await readFile(path.join(first, 'Remote DVR', firstFiles[0])), footage);
+      assert.equal(fixture.tuned, 1);
+      if (!restart) {
+        assert.deepEqual(fixture.scans, []);
+        assert.equal((await readdir(fixture.publicationRoot)).length, 1);
+        await storage.configure(definition);
+      }
+      await scanned.promise;
+      await run.dvr.close();
+      assert.deepEqual(fixture.scans, [fixture.timer.RecordingPath]);
+      assert.deepEqual(await readdir(fixture.publicationRoot), []);
+    } finally { release.resolve(); await run?.dvr.close(); }
   });
 }

@@ -4,7 +4,7 @@ import { EOL } from 'node:os';
 import { negotiateSource, universalAudioHlsCopyContainer } from './profile.js';
 import { decodeSubtitle, convertSubtitle } from './subtitles.js';
 import { normalizeSubtitleBytes } from './subtitle-charset.js';
-import { isExternalSubtitleFallback, subtitleInputFormat } from './subtitle-source.js';
+import { isExternalSubtitleFallback, isPgsFormat, isVobSubFormat, subtitleInputFormat } from './subtitle-source.js';
 import { identityPathStyle } from '../storage/uri.js';
 import { HttpResult, httpError, notFound } from '../http/binding.js';
 import { vfsStreamResult, BinaryResult } from '../http/binary-result.js';
@@ -12,6 +12,7 @@ import { remoteStaticStreamResult } from './remote-static.js';
 import { StorageError, checkAbort } from '../storage/errors.js';
 import { defaultVttTimestampMapMpegts, masterPlaylist, mainPlaylist, storedKeyframeData, subtitlePlaylist } from './hls.js';
 import { probeKeyframes } from '../media-execution/keyframes.js';
+import { audioCodecList } from '../media-execution/audio.js';
 import { isHlsManifest, liveHttpHlsUrl } from '../media-execution/input.js';
 import { MatroskaKeyframeService } from './matroska-keyframes.js';
 import { readTrickplayResolutions } from './trickplay.js';
@@ -53,6 +54,12 @@ function negotiatedMediaSources(sources, itemId, bitrate) {
   }).map(entry => entry.source);
 }
 
+function remoteTranscodingOptions(source, policy) {
+  if (source.IsRemote && policy.ForceRemoteSourceTranscoding) return {
+    EnableDirectPlay: false, EnableDirectStream: false, AllowVideoStreamCopy: false, AllowAudioStreamCopy: false,
+  };
+}
+
 export class PlaybackService {
   #subtitleOwner = new AbortController();
   #subtitlePreparations = new Set();
@@ -71,12 +78,12 @@ export class PlaybackService {
   }
 
   constructor(options) {
-    const { library, vfs, identityMap, sessions, activities, configuration = {}, getEncodingOptions,
+    const { library, vfs, identityMap, sidecarIdentityMap = identityMap, sessions, activities, configuration = {}, getEncodingOptions,
       getNetworkConfiguration = () => ({ BaseUrl: '' }),
       getSmartApiUrl = request => `${request.socket?.encrypted ? 'https' : 'http'}://${request.headers.host}`,
       serverVersion = '13.0.0', isLocalNetwork, probe, extraction, remux, hls, keyframes, getLiveTvMediaSources, getLiveStreams } = options;
     if (typeof getEncodingOptions !== 'function') throw new TypeError('Playback requires current encoding configuration.');
-    Object.assign(this, { library, vfs, identityMap, sessions, activities, getEncodingOptions, getNetworkConfiguration, getSmartApiUrl, serverVersion, isLocalNetwork, probe, extraction, remux, hls, getLiveTvMediaSources, getLiveStreams });
+    Object.assign(this, { library, vfs, identityMap, sidecarIdentityMap, sessions, activities, getEncodingOptions, getNetworkConfiguration, getSmartApiUrl, serverVersion, isLocalNetwork, probe, extraction, remux, hls, getLiveTvMediaSources, getLiveStreams });
     Object.defineProperty(this, 'configuration', { get() { const { configuration: current = configuration } = options; return current; } });
     this.keyframes = keyframes ?? (library?.store && vfs ? new MatroskaKeyframeService({
       store: library.store, vfs, onError: error => hls?.onError?.(error),
@@ -88,6 +95,11 @@ export class PlaybackService {
     if (!this.vfs || !this.identityMap) throw httpError(503, 'Media storage has not been configured.');
     return this.identityMap.resolve({ itemId: bindItem ? item.Id.replaceAll('-', '').toLowerCase() : undefined,
       identityPath, style: identityPathStyle(identityPath) });
+  }
+
+  #sidecarPath(identityPath) {
+    if (!this.vfs || !this.sidecarIdentityMap) throw httpError(503, 'Media storage has not been configured.');
+    return this.sidecarIdentityMap.resolve({ identityPath, style: identityPathStyle(identityPath) });
   }
 
   #canResolveSource(source) {
@@ -142,15 +154,12 @@ export class PlaybackService {
     const requestedSegmentContainer = requestedContainer === 'mp4' ? 'mp4' : 'ts';
     const hlsCopyContainers = new Map();
     for (const source of sources) {
-      if (hls && item.MediaType === 'Audio') {
+      const forced = remoteTranscodingOptions(source, user.Policy);
+      if (!forced && hls && item.MediaType === 'Audio') {
         hlsCopyContainers.set(source, universalAudioHlsCopyContainer(source, profile, maxBitrate ?? 8000000, requestedSegmentContainer));
       }
       negotiateSource(source, item, profile, { MaxStreamingBitrate: maxBitrate, MaxAudioChannels: options.MaxAudioChannels,
-        EnableTranscoding: false });
-      if (source.IsRemote && user.Policy.ForceRemoteSourceTranscoding) {
-        source.SupportsDirectPlay = false;
-        source.SupportsDirectStream = false;
-      }
+        EnableTranscoding: false, ...forced });
     }
     const source = negotiatedMediaSources(sources, item.Id, options.MaxStreamingBitrate)[0];
     if (source.SupportsDirectPlay && source.Protocol === 'Http' && source.IsRemote
@@ -167,14 +176,16 @@ export class PlaybackService {
       return vfsStreamResult(this.vfs, this.accessPath(source, source.Path), { contentType: getMimeType(source.Path) });
     }
 
-    if (!user.Policy.EnableAudioPlaybackTranscoding || source.IsRemote && user.Policy.ForceRemoteSourceTranscoding) {
+    const forced = remoteTranscodingOptions(source, user.Policy);
+    const audioCodec = forced && options.AudioCodec ? audioCodecList(options.AudioCodec).filter(codec => codec !== 'copy').join(',') : options.AudioCodec;
+    if (!user.Policy.EnableAudioPlaybackTranscoding || forced && audioCodec === '') {
       throw httpError(400, 'No compatible audio stream is available.');
     }
     const copyContainer = hlsCopyContainers.get(source);
     const container = hls ? copyContainer ?? requestedSegmentContainer : requestedContainer ?? 'mp3';
     const stream = {
-      MediaType: 'Audio', MediaSourceId: source.Id, Container: container, SegmentContainer: hls ? container : undefined,
-      AudioCodec: copyContainer ? 'copy' : options.AudioCodec ?? 'mp3', AudioSampleRate: options.MaxAudioSampleRate,
+      ...forced, MediaType: 'Audio', MediaSourceId: source.Id, Container: container, SegmentContainer: hls ? container : undefined,
+      AudioCodec: copyContainer ? 'copy' : audioCodec ?? 'mp3', AudioSampleRate: options.MaxAudioSampleRate,
       AudioBitRate: options.AudioBitRate ?? maxBitrate, MaxAudioChannels: options.MaxAudioChannels,
       AudioChannels: hls ? undefined : options.MaxAudioChannels,
       TranscodingMaxAudioChannels: options.TranscodingAudioChannels, MaxAudioBitDepth: options.MaxAudioBitDepth,
@@ -193,6 +204,7 @@ export class PlaybackService {
       SegmentContainer: container, AudioCodec: stream.AudioCodec, AudioBitRate: stream.AudioBitRate, AudioSampleRate: stream.AudioSampleRate,
       MaxAudioChannels: stream.MaxAudioChannels, TranscodingMaxAudioChannels: stream.TranscodingMaxAudioChannels,
       MaxAudioBitDepth: stream.MaxAudioBitDepth, EnableAudioVbrEncoding: stream.EnableAudioVbrEncoding,
+      allowAudioStreamCopy: stream.AllowAudioStreamCopy, allowVideoStreamCopy: stream.AllowVideoStreamCopy,
     }).filter(([, value]) => value != null));
     return this.#hlsPlaylist(source, 'master', { ...stream, QueryString: query.toString() });
   }
@@ -221,7 +233,8 @@ export class PlaybackService {
         const specific = options.MediaSourceId?.toLowerCase() === source.Id.toLowerCase();
         const policy = user.Policy;
         const mediaEncoder = this.hls?.mediaEncoder ?? this.remux?.mediaEncoder;
-        negotiateSource(source, item, profile, { ...options, MaxStreamingBitrate: max, AccessToken: auth.Token, DeviceId: auth.DeviceId, PlaySessionId: result.PlaySessionId,
+        negotiateSource(source, item, profile, { ...options, ...remoteTranscodingOptions(source, policy),
+          MaxStreamingBitrate: max, AccessToken: auth.Token, DeviceId: auth.DeviceId, PlaySessionId: result.PlaySessionId,
           EnableSubtitleExtraction: this.getEncodingOptions().EnableSubtitleExtraction,
           EnableRemuxing: policy.EnableMediaPlayback && (item.MediaType === 'Audio' ? policy.EnablePlaybackRemuxing || policy.EnableAudioPlaybackTranscoding
             : policy.EnablePlaybackRemuxing || policy.EnableAudioPlaybackTranscoding || policy.EnableVideoPlaybackTranscoding),
@@ -238,7 +251,6 @@ export class PlaybackService {
           source.SupportsTranscoding = false;
           delete source.TranscodingUrl;
         }
-        if (source.IsRemote && user.Policy.ForceRemoteSourceTranscoding) { source.SupportsDirectPlay = false; source.SupportsDirectStream = false; }
       }
       result.MediaSources = sources = negotiatedMediaSources(sources, item.Id, options.MaxStreamingBitrate);
     }
@@ -301,7 +313,7 @@ export class PlaybackService {
           ? Math.min(options.MaxStreamingBitrate ?? limit, limit) : options.MaxStreamingBitrate;
         await this.hls?.initialize();
         const policy = user.Policy;
-        negotiateSource(result.MediaSource, item, profile, { ...options, MaxStreamingBitrate: max, AccessToken: auth.Token,
+        negotiateSource(result.MediaSource, item, profile, { ...options, ...remoteTranscodingOptions(result.MediaSource, policy), MaxStreamingBitrate: max, AccessToken: auth.Token,
           DeviceId: auth.DeviceId, EnableRemuxing: this.#canUseLiveInput(result.MediaSource) && policy.EnableMediaPlayback && (policy.EnablePlaybackRemuxing
             || policy.EnableAudioPlaybackTranscoding || policy.EnableVideoPlaybackTranscoding),
           PermitAudioEncoding: policy.EnableAudioPlaybackTranscoding === true, PermitVideoEncoding: policy.EnableVideoPlaybackTranscoding === true,
@@ -359,7 +371,8 @@ export class PlaybackService {
       await this.activities.downloading(user, item, auth);
     }
     if (item.Path == null || item.Path === '') throw httpError(400, 'A download path is required.');
-    const filename = path.basename(item.Path).replaceAll('"', '');
+    const pathApi = identityPathStyle(item.Path) === 'windows' ? path.win32 : path.posix;
+    const filename = pathApi.basename(item.Path).replaceAll('"', '');
     const options = { contentType: getMimeType(item.Path), filename, serverVersion: this.serverVersion };
     const accessPath = this.accessPath(item);
     return /^https?:\/\//iu.test(item.Path)
@@ -507,7 +520,7 @@ export class PlaybackService {
     if (!stream.Path) return new HttpResult(404, 'Audio stream file not found.', { text: true });
 
     const contentType = getMimeType(stream.Path);
-    const result = vfsStreamResult(this.vfs, this.accessPath(item, stream.Path, false), {
+    const result = vfsStreamResult(this.vfs, this.#sidecarPath(stream.Path), {
       contentType, requestHeaders: { 'User-Agent': `Jellyfin-Server/${this.serverVersion}` },
     });
     return new BinaryResult(async (request, response) => {
@@ -540,14 +553,16 @@ export class PlaybackService {
     return BinaryResult.bytes(bytes, 'application/vnd.apple.mpegurl');
   }
 
-  async subtitle(itemId, mediaSourceId, index, format, options = {}) {
+  async subtitle(itemId, mediaSourceId, index, requestedFormat, options = {}) {
     const item = await this.library.getItemRecord(itemId, { user: options.user });
     const source = (await this.library.getMediaSources(item.Id, { user: options.user })).find(source => source.Id.toLowerCase() === mediaSourceId.toLowerCase());
     const stream = source?.MediaStreams.find(stream => stream.Type === 'Subtitle' && stream.Index === index);
     if (!stream) throw httpError(404, 'Subtitle stream not found.');
-    if (!format) {
+    const sourceFormat = subtitleInputFormat(stream);
+    const rawPgs = stream.IsExternal && isPgsFormat(stream.Codec) && isPgsFormat(sourceFormat) && isPgsFormat(requestedFormat);
+    if (!requestedFormat || rawPgs) {
       if (!stream.Path) throw httpError(404, 'Subtitle stream file not found.');
-      const accessPath = this.accessPath(item, stream.Path, false), contentType = getMimeType(stream.Path);
+      const accessPath = this.#sidecarPath(stream.Path), contentType = getMimeType(stream.Path);
       return /^https?:\/\//iu.test(stream.Path)
         ? remoteStaticStreamResult(this.vfs, accessPath, { serverVersion: this.serverVersion, contentType })
         : vfsStreamResult(this.vfs, accessPath, { contentType });
@@ -556,9 +571,8 @@ export class PlaybackService {
     const textFallback = isExternalSubtitleFallback(stream);
     if ((embedded || textFallback) && !this.extraction) throw httpError(503, 'Media extraction has not been configured.');
     const identityPath = embedded ? stream.Path || source.Path : stream.Path;
-    const accessPath = embedded && !stream.Path ? this.accessPath({ Id: source.Id, Path: source.Path }) : this.accessPath(item, identityPath, false);
-    format = format.toLowerCase() === 'js' ? 'json' : format.toLowerCase();
-    let inputFormat = subtitleInputFormat(stream);
+    const accessPath = embedded && !stream.Path ? this.accessPath({ Id: source.Id, Path: source.Path }) : this.#sidecarPath(identityPath);
+    requestedFormat = requestedFormat.toLowerCase() === 'js' ? 'json' : requestedFormat.toLowerCase();
     return new BinaryResult((request, response) => this.#prepareSubtitle(async () => {
       const controller = new AbortController();
       const abort = () => controller.abort();
@@ -567,7 +581,7 @@ export class PlaybackService {
       if (request.aborted || response.destroyed) abort();
       let handle, failed = false, primary, cleanupFailed = false;
       try {
-        let bytes;
+        let bytes, inputFormat = sourceFormat;
         if (embedded || textFallback) {
           const extracted = await this.extraction.subtitle(source, stream, accessPath, { signal: this.#subtitleOwner.signal });
           bytes = extracted.bytes;
@@ -585,7 +599,9 @@ export class PlaybackService {
           bytes = Buffer.concat(chunks);
         }
         checkAbort(this.#subtitleOwner.signal);
-        if (inputFormat === 'mks' && /^(?:dvdsub|vobsub)$/i.test(format)) throw httpError(400, 'Unsupported file extension: mks.');
+        const passthrough = inputFormat === 'mks' && isVobSubFormat(requestedFormat)
+          || isPgsFormat(inputFormat) && isPgsFormat(requestedFormat);
+        const format = passthrough ? inputFormat : requestedFormat;
         if (stream.IsTextSubtitleStream) bytes = normalizeSubtitleBytes(bytes);
         const text = stream.IsTextSubtitleStream ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes) : null;
         if (textFallback && !['srt', 'subrip', 'vtt', 'webvtt', 'json', 'ass', 'ssa', 'ttml'].includes(format)) throw httpError(400, `Unsupported format: ${format}`);

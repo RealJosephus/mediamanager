@@ -5,6 +5,8 @@ import { once } from 'node:events';
 import { WebDavAdapter } from '../../plugins/webdav/adapter.js';
 import { StorageRegistry } from '../../src/storage/registry.js';
 import { VirtualFileSystem } from '../../src/storage/vfs.js';
+import { StorageFileSystem } from '../../src/storage/files.js';
+import { IdentityAccessMap } from '../../src/storage/identity-mapping.js';
 import { remoteFileContract } from './remote-file-contract.js';
 
 async function server(t, handler) {
@@ -143,6 +145,49 @@ test('WebDAV file operations preserve remote bytes and refuse nonrecursive direc
   const directoryDeletes = service.requests.filter(request => request.method === 'DELETE'
     && ['/dav/file-contract/nonempty', '/dav/file-contract/empty'].includes(request.path));
   assert.equal(directoryDeletes.length, 2, 'Only the two explicitly recursive directory deletes reach HTTP.');
+});
+
+test('concurrent recursive mkdir accepts a competing collection and preserves file and server failures', { timeout: 10000 }, async t => {
+  const bothCreating = Promise.withResolvers();
+  let creates = 0;
+  const service = await writableDav(t, { async before({ request, response, path, files }) {
+    if (request.method !== 'MKCOL') return;
+    if (path === '/dav/shows') {
+      if (++creates === 2) bothCreating.resolve();
+      await bothCreating.promise;
+    } else if (path === '/dav/file') files.set(path, Buffer.from('recording'));
+    else if (path === '/dav/denied') { response.writeHead(403); response.end(); return true; }
+  } });
+  const registry = new StorageRegistry(), capabilities = { mkdir: true };
+  registry.registerType('webdav', config => new WebDavAdapter(config));
+  t.after(() => registry.close());
+  await registry.createInstance('remote', 'webdav', { baseUrl: service.origin + '/dav/', capabilities });
+  const vfs = new VirtualFileSystem(registry), identityMap = new IdentityAccessMap();
+  vfs.mount({ path: '/network', instanceId: 'remote', capabilities });
+  identityMap.addPrefix({ identityRoot: '/dvr', accessRoot: '/network', style: 'posix', returnAccess: 'DVR recordings' });
+  const files = new StorageFileSystem({ vfs, identityMap });
+  const mkdir = name => files.mkdir('/dvr/' + name, { recursive: true });
+  await Promise.all([mkdir('shows'), mkdir('shows')]);
+  assert.equal(creates, 2);
+  await assert.rejects(files.mkdir('/dvr/shows'), { code: 'EEXIST' });
+  await assert.rejects(mkdir('file'), { code: 'EEXIST' });
+  await assert.rejects(mkdir('denied'), { code: 'EACCES' });
+
+  const failure = new Error('Failed to release the MKCOL response');
+  const adapter = new WebDavAdapter({ baseUrl: service.origin + '/dav/', capabilities }, {
+    async fetch(url, options) {
+      const response = await fetch(url, options);
+      if (options.method === 'MKCOL') {
+        const cancel = response.body.cancel.bind(response.body);
+        response.body.cancel = async () => { await cancel(); throw failure; };
+      }
+      return response;
+    },
+  });
+  t.after(() => assert.rejects(adapter.close(), error =>
+    error instanceof AggregateError && error.errors.length === 1 && error.errors[0].cause === failure));
+  await assert.rejects(adapter.mkdir('/shows', { recursive: true }), error =>
+    error.code === 'already-exists' && error.errors?.[1]?.cause === failure);
 });
 
 test('WebDAV exclusive publish preserves complete entities and keeps caller capabilities separate', async t => {
@@ -561,7 +606,7 @@ test('WebDAV pagination re-enumerates, orders entries and detects directory chan
   assert.equal(listing.deletionSafe, false);
   for (const [status, code] of [[503, 'unavailable'], [401, 'authentication-required'], [429, 'rate-limited']]) {
     failureStatus = status;
-    failureCountdown = 2;
+    failureCountdown = 1;
     await assert.rejects(vfs.list('/network'), (error) => error.code === code
       && !JSON.stringify(error).includes('private partial-listing'));
   }
@@ -773,6 +818,37 @@ test('WebDAV authentication, remote failures and redirects fail closed without e
 });
 
 const redirectStatusesForTest = new Set([301, 302, 303, 307, 308]);
+
+test('aborting a VFS listing releases its in-flight Depth 1 body and the next list observes fresh contents', async t => {
+  const started = Promise.withResolvers(), closed = Promise.withResolvers();
+  let requests = 0;
+  const origin = await server(t, (request, response) => {
+    assert.equal(request.method, 'PROPFIND');
+    assert.equal(request.headers.depth, '1');
+    if (++requests === 1) {
+      response.on('close', () => closed.resolve(response.writableEnded));
+      response.writeHead(207, { 'Content-Type': 'application/xml' });
+      response.write('<d:multistatus xmlns:d="DAV:">');
+      started.resolve();
+    } else sendXml(response, [resource('/dav/', { directory: true }), resource('/dav/new.mkv')]);
+  });
+  const registry = new StorageRegistry();
+  t.after(() => registry.close());
+  registry.registerType('webdav', config => new WebDavAdapter(config));
+  await registry.createInstance('dav', 'webdav', { baseUrl: origin + '/dav/', pageSize: 1 });
+  const vfs = new VirtualFileSystem(registry);
+  vfs.mount({ path: '/network', instanceId: 'dav', capabilities: {} });
+  const controller = new AbortController();
+  const listing = vfs.list('/network', { signal: controller.signal });
+  await started.promise;
+  controller.abort();
+  await assert.rejects(listing, { code: 'cancelled' });
+  assert.equal(await closed.promise, false);
+  const fresh = await vfs.list('/network');
+  assert.deepEqual(fresh.entries.map(entry => entry.name), ['new.mkv']);
+  assert.equal(fresh.deletionSafe, false);
+  assert.equal(requests, 2);
+});
 
 test('WebDAV cancellation, timeout, close and early read close abort upstream work', async (t) => {
   let mode = 'metadata-hang';

@@ -23,6 +23,7 @@ import { guid, nonemptyId, libraryError, sameId } from './library/records.js';
 import { LibraryTaskScheduler } from './library/library-task-scheduler.js';
 import { createConfiguredStorage } from './storage-bootstrap.js';
 import { DomainStore } from './database/domain-store.js';
+import { SystemBackups } from './system/backups.js';
 import { ActivityLogManager } from './activity/manager.js';
 import { UserService, AuthenticationService, ApiKeyService, DeviceService, QuickConnectService, PasswordResetService } from './users/index.js';
 import { createAudioBookItemResolver, createAudioItemResolver, createBookItemResolver, createBoxSetItemResolver, createPhotoAlbumResolver, createPhotoItemResolver, createPlaylistItemResolver, createTvItemResolver, createVideoFileResolver, DirectoryItemResolverPipeline, FolderValidationService, LibraryDirectoryMonitor, LibraryMonitorHost, ItemCreationService, ItemDeletionService, LibraryMetadataScanService, LibraryScanHost, LibraryScanLifecycle, LibraryScanService, LibraryService, LinkedChildReferenceService, MusicGenresPostScanTask, PlaylistService, ResolvedItemLifecycleHost, SimilarItemsManager, TopLevelFolderValidationService } from './library/index.js';
@@ -78,7 +79,7 @@ import { BookArchiveService } from './storage/archive-reader.js';
 import { SyncPlayService } from './syncplay/service.js';
 import { UserViewService } from './library/user-view-service.js';
 import { ChannelService } from './library/channel-service.js';
-import { initializeLibraryRoot } from './library/root-initialization.js';
+import { initializeLibraryRoot, prepareLibraryRootDirectories } from './library/root-initialization.js';
 import { ScheduledTaskManager } from './tasks/index.js';
 import { AutoDiscoveryService } from './network/auto-discovery.js';
 import { MetadataEditorService } from './metadata/editor-service.js';
@@ -88,6 +89,7 @@ import { NamedConfigurationStore } from './core/named-configuration-store.js';
 import { EncodingPaths } from './core/encoding-paths.js';
 import { FallbackFonts } from './playback/fallback-fonts.js';
 import { defaultConfiguration } from './core/configuration-xml.js';
+import { nativePathWithin } from './library/native-path.js';
 import { DotIgnoreRule } from './library/dot-ignore-rule.js';
 import { BrandingConfigurationStore } from './branding/configuration.js';
 import { BrandingService } from './branding/service.js';
@@ -184,13 +186,21 @@ export async function createRuntime({ database, configuration, serverId, serverN
     imageCachePath: imageOptions.cachePath, onError, ...pluginOptions,
     configurationBindings: new Map([...(pluginOptions.configurationBindings ?? []), ['xbmcmetadata', nfoBinding]]) });
   rollback.push(() => plugins.close());
-  configuredStorage = await createConfiguredStorage(storageConfiguration, { plugins, environment, portableMountContract });
+  const openStorage = async () => {
+    if (!configuredStorage) {
+      configuredStorage = await createConfiguredStorage(storageConfiguration, { plugins, environment, portableMountContract, prepareConfiguration });
+      rollback.push(() => configuredStorage.close());
+    }
+    return configuredStorage;
+  };
+  const backups = dataPath && new SystemBackups({ paths: applicationPaths, openStorage, store, serverId, serverVersion });
+  await backups?.restorePending();
+  await openStorage();
   fileSystem = configuredStorage.fileSystem;
   const usesConfiguredStorage=Boolean(storageConfiguration || !vfs);
   if (usesConfiguredStorage) ({ vfs, identityMap, ignoreIdentityMap } = configuredStorage);
   const metadataVfs=usesConfiguredStorage?configuredStorage.metadataVfs:vfs;
   const metadataIdentityMap=usesConfiguredStorage?configuredStorage.metadataIdentityMap:identityMap;
-  rollback.push(() => configuredStorage.close());
   const storageReadiness = { ready: false, error: null };
   const unavailableStorage = error => ['ENOTSUP','not-supported','unmapped-path'].includes(error?.code);
   const deferUnavailable = async operation => {
@@ -256,18 +266,29 @@ export async function createRuntime({ database, configuration, serverId, serverN
     rootInitialization = Object.freeze({ aggregateFolder: aggregate.item, playlistsFolder: playlists.item,
       freshAggregateFolder: aggregate.fresh, freshPlaylistsFolder: playlists.fresh });
   };
-  const initializeStorageRoots = async () => {
-    await initializeLibraryRoot({ fileSystem, store, programDataPath, dataPath, metadataPath: applicationPaths.metadataPath, configuration: currentConfiguration(),
-      onCommitted: adoptRootInitialization });
+  async function prepareMetadataSpool(files) {
     if (!spoolRoot) return;
     const directory = spoolRoot;
-    await fileSystem.mkdir(directory, { recursive: true });
-    const info = await fileSystem.lstat(directory);
+    await files.mkdir(directory, { recursive: true });
+    const info = await files.lstat(directory);
     if (!info.isDirectory() || info.isSymbolicLink()) throw new TypeError('Metadata spool storage requires an owned state directory.');
-    const root = await fileSystem.realpath(spoolStateRoot), actual = await fileSystem.realpath(directory), relative = path.relative(root, actual);
+    const root = await files.realpath(spoolStateRoot), actual = await files.realpath(directory), relative = path.relative(root, actual);
     if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
       throw new TypeError('Metadata spool storage must remain within its owned state root.');
     }
+  }
+  async function prepareConfiguration(files) {
+    // A playlist transaction can hold the database writer until handover.
+    // Prepare the actual candidate directories without taking that writer.
+    try {
+      await prepareLibraryRootDirectories(files, programDataPath, dataPath);
+      await prepareMetadataSpool(files);
+    } catch (error) { if (!unavailableStorage(error)) throw error; }
+  }
+  const initializeStorageRoots = async () => {
+    await initializeLibraryRoot({ fileSystem, store, programDataPath, dataPath, metadataPath: applicationPaths.metadataPath, configuration: currentConfiguration(),
+      onCommitted: adoptRootInitialization });
+    await prepareMetadataSpool(fileSystem);
   };
   storageReadiness.ready = await deferUnavailable(initializeStorageRoots);
   const libraryOptionsStore = programDataPath ? new LibraryOptionsStore({ fileSystem, programDataPath, dataPath,
@@ -369,10 +390,17 @@ export async function createRuntime({ database, configuration, serverId, serverN
   const probe = vfs && identityMap ? new ProbeService({ store, vfs, identityMap, mediaEncoder, probeOptions, localization, library, externalData }) : undefined;
   if (probe) rollback.push(() => probe.close());
   const extraction = probe ? new ExtractionService({ vfs, bridge:probe.bridge, ...extractionOptions, mediaEncoder, getEncodingOptions,
-    subtitleCache: new SubtitleCache({ fileSystem, dataPath, onError }) }) : undefined;
+    subtitleCache: new SubtitleCache({ fileSystem, dataPath, onError,
+      sourceBinding: usesConfiguredStorage ? configuredStorage.sourceBinding : undefined,
+      initialSourceBinding: usesConfiguredStorage ? identity => configuredStorage.initialSourceBinding(identity,
+        nativePathWithin(identity, applicationPaths.metadataPath)) : undefined }) }) : undefined;
   if (extraction) rollback.push(() => extraction.close());
-  const subtitleBurn = extraction && new SubtitleBurnSource({ vfs, identityMap, extraction });
-  const remux = probe ? new RemuxService({ vfs, bridge:probe.bridge, identityMap, onError,
+  const sidecarIdentityMap = identityMap && { resolve(binding) {
+    const mapping = nativePathWithin(binding.identityPath, applicationPaths.metadataPath) ? metadataIdentityMap : identityMap;
+    return mapping.resolve(binding);
+  } };
+  const subtitleBurn = extraction && new SubtitleBurnSource({ vfs, identityMap: sidecarIdentityMap, extraction });
+  const remux = probe ? new RemuxService({ vfs, bridge:probe.bridge, identityMap: sidecarIdentityMap, onError,
     getCacheDirectory: () => applicationPaths.cachePath || getEncodingOptions().TranscodingTempPath
       ? encodingPaths.getTranscodePath() : tmpdir(),
     ...remuxOptions, mediaEncoder, subtitleBurn }) : undefined;
@@ -383,7 +411,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
   if (hls) rollback.push(() => hls.close());
   sessions.playbackJobs = remux?.jobs;
   let liveTvMediaSources, liveStreams, liveStreamProbe;
-  const playback = new PlaybackService({ library, vfs, identityMap, sessions, activities, get configuration() { return currentConfiguration(); }, getEncodingOptions, getNetworkConfiguration, getSmartApiUrl, serverVersion, isLocalNetwork, probe, extraction, remux, hls,
+  const playback = new PlaybackService({ library, vfs, identityMap, sidecarIdentityMap, sessions, activities, get configuration() { return currentConfiguration(); }, getEncodingOptions, getNetworkConfiguration, getSmartApiUrl, serverVersion, isLocalNetwork, probe, extraction, remux, hls,
     getLiveTvMediaSources: () => liveTvMediaSources, getLiveStreams: () => liveStreams });
   const chapterImages = probe && applicationPaths.metadataPath && new ChapterImages({ playback, probe, fileSystem, applicationPaths,
     getConfiguration: currentConfiguration, onError });
@@ -767,6 +795,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
   services.applicationPaths = applicationPaths;
   services.networkHost = networkHost;
   services.systemLifecycle = systemLifecycle;
+  services.backups = backups;
   await plugins.connect({ ...services, get configuration() { return currentConfiguration(); }, vfs, identityMap, metadataVfs, metadataIdentityMap, loadContext, seriesLifecycle, metadataImages, spoolRoot, fileSystem });
   application = await createApplication({ ...services, get configuration() { return currentConfiguration(); }, onError });
   rollback.push(async () => { application.beginClose(); await application.drainRequests(); });

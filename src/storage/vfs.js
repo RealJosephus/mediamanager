@@ -51,14 +51,18 @@ export class VirtualFileSystem {
     this.#mountRevision++;
   }
 
-  resolve(path) {
+  resolveMount(path) {
     path = normalizePath(path);
     const mount = [...this.#mounts.values()].filter((item) => isWithin(path, item.path))
       .sort((left, right) => right.path.length - left.path.length)[0];
     if (!mount) throw new StorageError('not-found', 'No storage mount resolves the virtual path.');
-    const adapter = this.#registry.getInstance(mount.instanceId);
-    return { adapter, capabilities: mountCapabilities(mount.capabilities, adapter), mount,
-      path: joinPath(mount.root, path.slice(mount.path === '/' ? 1 : mount.path.length)) };
+    return { mount, path: joinPath(mount.root, path.slice(mount.path === '/' ? 1 : mount.path.length)) };
+  }
+
+  resolve(path) {
+    const resolved = this.resolveMount(path);
+    const adapter = this.#registry.getInstance(resolved.mount.instanceId);
+    return { ...resolved, adapter, capabilities: mountCapabilities(resolved.mount.capabilities, adapter) };
   }
 
   #overlays(path) {
@@ -115,7 +119,7 @@ export class VirtualFileSystem {
       let complete = false;
       for (let pageCount = 0; pageCount < (options.maxPages ?? 100000); pageCount++) {
         checkAbort(options.signal);
-        const page = await resolved.adapter.listPage(resolved.path, { ...options, cursor });
+        const page = await resolved.adapter.listPage(resolved.path, { ...options, cursor, preferCompletePage: true });
         if (!page || !Array.isArray(page.entries) || typeof page.complete !== 'boolean' || typeof page.deletionSafe !== 'boolean') {
           throw new StorageError('invalid-response', 'The storage directory page is invalid.');
         }
