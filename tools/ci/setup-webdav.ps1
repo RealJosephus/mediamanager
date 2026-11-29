@@ -4,17 +4,17 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or -not $env:GITHU
     throw 'The isolated WebDAV executable must be provisioned in GitHub Actions.'
 }
 
-# Official release ZIP pins: https://downloads.rclone.org/v1.75.2/SHA256SUMS
-# The fixture runs this executable as an isolated, authenticated WebDAV server.
-$version = '1.75.2'
+# Official release ZIP pins: https://downloads.rclone.org/v1.76.0/SHA256SUMS
+# This release clears virtual entries when a directory is removed (rclone #10083).
+$version = '1.76.0'
 $platform = if ($IsWindows) { 'windows' } elseif ($IsMacOS) { 'osx' } elseif ($IsLinux) { 'linux' } else { throw 'Unsupported WebDAV runner OS.' }
 $architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
 $target = "$platform-$architecture"
 $releases = @{
-    'linux-x64' = @{ archive = 'linux-amd64'; sha256 = '349ac8fba6ff65d6247043f1750cdcb518ec5d500ef91463a10d37c0ccdf3702' }
-    'windows-x64' = @{ archive = 'windows-amd64'; sha256 = '8a9db2bad1dc79a65b3348fd857069598e2aab7cf4d118b77b1df23055aff818' }
-    'osx-x64' = @{ archive = 'osx-amd64'; sha256 = '574e1f31cf1c464e5fb0325cb66fcbdeaf1efa1802bd9b17f13c256fd74b6561' }
-    'osx-arm64' = @{ archive = 'osx-arm64'; sha256 = '610ab7d48615135dfc60b763858b11a426a0d3d1160c1bb76fb0ae6011b02edd' }
+    'linux-x64' = @{ archive = 'linux-amd64'; sha256 = 'b00f00b3266c3764413afe599d3ec316f6f43b3e0ea8a0bc1d186d2133e46df7' }
+    'windows-x64' = @{ archive = 'windows-amd64'; sha256 = '8b4fd2737ade4e70c057ef4a49deb7cffe94b0fb9d7587c189d149823f21a1dc' }
+    'osx-x64' = @{ archive = 'osx-amd64'; sha256 = '4f5835733d52b818340f97b1fc0348a70461534d123363a183ca2b660219595a' }
+    'osx-arm64' = @{ archive = 'osx-arm64'; sha256 = 'e72dc90b70f4947a7b72b61bde4a4fbba5777b2874fb448951ffdde67ebd0ab7' }
 }
 if (-not $releases.ContainsKey($target)) { throw "Unsupported WebDAV runner target: $target" }
 $release = $releases[$target]
