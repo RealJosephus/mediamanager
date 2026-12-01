@@ -7,6 +7,9 @@ export async function acquirePostgresWriteLock(database, {
   lockRetryMs = 25,
   lockTimeoutMs,
 } = {}) {
+  if (!database?.connectionSession) {
+    throw new Error('PostgreSQL domain write lock requires an operation connection session');
+  }
   if (!Number.isSafeInteger(lockRetryMs) || lockRetryMs < 1) {
     throw new TypeError('lockRetryMs must be a positive integer');
   }
@@ -32,6 +35,9 @@ export async function acquirePostgresWriteLock(database, {
 }
 
 export async function releasePostgresWriteLock(database) {
+  if (!database?.connectionSession) {
+    throw new Error('PostgreSQL domain write lock requires an operation connection session');
+  }
   const result = await database.client.query(
     'SELECT pg_advisory_unlock(hashtextextended($1, 0)) AS unlocked',
     [`${postgresWriteLockPrefix}${database.schemaName}`]

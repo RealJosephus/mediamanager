@@ -1,5 +1,6 @@
 import { nativeTextSql, postgresColumnType } from './native-text-sql.js';
 import { lowerInvariant } from '../core/identity.js';
+import { operationFailure } from '../core/operation-failure.js';
 import { randomUUID } from 'node:crypto';
 import { columnDefinition, quoteIdentifier as q, tableDefinition } from './model.js';
 import { postgresInvariantLowerFunctionName } from './postgres-runtime-schema.js';
@@ -112,7 +113,16 @@ export async function deletePostgresItemRowsFromPlan(database, scope, { retained
   } catch (error) { failure = error; throw error; }
   finally {
     try { await database.client.query(`DROP TABLE IF EXISTS ${relation}`); }
-    catch (error) { if (!failure || error.code !== '25P02') throw error; }
+    catch (cleanupError) {
+      if (database.connectionSession && !database.inTransaction) database.discardConnection(cleanupError);
+      if (failure) {
+        if (cleanupError.code !== '25P02') {
+          throw operationFailure([failure, cleanupError], 'PostgreSQL item deletion cleanup failed.');
+        }
+      } else {
+        throw cleanupError;
+      }
+    }
   }
 }
 
@@ -287,29 +297,137 @@ export async function deletePostgresInheritedItemValueMaps(database) {
   return BigInt(result.rowCount);
 }
 
+function normalizedUserDataDate(value) {
+  if (typeof value !== 'string' || !value) return null;
+  const match = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d{1,7}))?/u.exec(value);
+  return match ? `${match[1]}T${match[2]}.${(match[3] ?? '').padEnd(7, '0')}Z` : value;
+}
+
+function compareUserDataWinner(left, right) {
+  const leftDate = normalizedUserDataDate(left.LastPlayedDate);
+  const rightDate = normalizedUserDataDate(right.LastPlayedDate);
+  if (leftDate !== rightDate) {
+    if (leftDate === null) return 1;
+    if (rightDate === null) return -1;
+    return leftDate > rightDate ? -1 : 1;
+  }
+  const leftCount = Number(left.PlayCount ?? 0), rightCount = Number(right.PlayCount ?? 0);
+  if (leftCount !== rightCount) return rightCount - leftCount;
+  const leftPos = BigInt(left.PlaybackPositionTicks ?? 0n), rightPos = BigInt(right.PlaybackPositionTicks ?? 0n);
+  if (leftPos !== rightPos) return leftPos > rightPos ? -1 : 1;
+  return 0;
+}
+
 export async function reattachPostgresUserDataRows(database, itemId, customDataKeys, {
   placeholderId = '00000000-0000-0000-0000-000000000001',
   signal,
 } = {}) {
   signal?.throwIfAborted();
   const table = tableDefinition('UserData');
+  const userData = postgresTable(database, 'UserData');
+  const columnsSql = table.columns.map(column => q(column.name)).join(', ');
   const itemColumn = columnDefinition(table, 'ItemId');
+  const itemType = postgresColumnType(itemColumn);
   const keyColumn = columnDefinition(table, 'CustomDataKey');
-  const item = encodeValue(itemColumn, itemId, 'postgres');
+  const keyType = postgresColumnType(keyColumn);
+  const itemKey = String(itemId).replaceAll('-', '').toLowerCase();
   const placeholderKey = String(placeholderId).replaceAll('-', '').toLowerCase();
-  const keys = [...new Set(customDataKeys)].map(key => encodeValue(keyColumn, key, 'postgres'));
-  await database.client.query(`
-    UPDATE ${postgresTable(database, 'UserData')} data
-    SET "ItemId" = $1, "RetentionDate" = NULL
-    WHERE ${normalizedGuid(database, 'data."ItemId"')} = $2
-      AND data."CustomDataKey" = ANY($3::${postgresColumnType(keyColumn)}[])`, [item, placeholderKey, keys]);
+  const uniqueKeys = [...new Set(customDataKeys)];
+  const encodedKeys = uniqueKeys.map(key => encodeValue(keyColumn, key, 'postgres'));
+  if (encodedKeys.length) {
+    const encodedItem = encodeValue(itemColumn, itemId, 'postgres');
+    const useSavepoint = database.inTransaction === true;
+    const savepoint = 'mm_reattach_user_data';
+    let conflict = false;
+    if (useSavepoint) {
+      await database.client.query(`SAVEPOINT ${savepoint}`);
+      signal?.throwIfAborted();
+    }
+    try {
+      await database.client.query(`
+        UPDATE ${userData} data
+        SET "ItemId" = $1::${itemType},
+          "RetentionDate" = NULL
+        WHERE ${normalizedGuid(database, 'data."ItemId"')} = $2
+          AND data."CustomDataKey" = ANY($3::${keyType}[])`,
+        [encodedItem, placeholderKey, encodedKeys]);
+      if (useSavepoint) await database.client.query(`RELEASE SAVEPOINT ${savepoint}`);
+    } catch (error) {
+      if (error?.code !== '23505') throw error;
+      conflict = true;
+      if (useSavepoint) {
+        await database.client.query(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+        await database.client.query(`RELEASE SAVEPOINT ${savepoint}`);
+      }
+    }
+    if (conflict) {
+      signal?.throwIfAborted();
+      const detachedResult = await database.client.query(`
+        SELECT ${columnsSql}
+        FROM ${userData} data
+        WHERE ${normalizedGuid(database, 'data."ItemId"')} = $1
+          AND data."CustomDataKey" = ANY($2::${keyType}[])
+        ORDER BY data."ItemId", data."UserId", data."CustomDataKey"`, [placeholderKey, encodedKeys]);
+      signal?.throwIfAborted();
+      const detached = decodeRows('UserData', detachedResult.rows);
+      if (detached.length) {
+        const existingResult = await database.client.query(`
+          SELECT ${columnsSql}
+          FROM ${userData} data
+          WHERE ${normalizedGuid(database, 'data."ItemId"')} = $1
+          ORDER BY data."ItemId", data."UserId", data."CustomDataKey"`, [itemKey]);
+        signal?.throwIfAborted();
+        const existing = decodeRows('UserData', existingResult.rows);
+        const byUser = new Map();
+        for (const row of [...detached, ...existing]) {
+          const userKey = String(row.UserId).replaceAll('-', '').toLowerCase();
+          if (!byUser.has(userKey)) byUser.set(userKey, []);
+          byUser.get(userKey).push(row);
+        }
+        const reconciled = [];
+        for (const group of byUser.values()) {
+          const [winner] = [...group].sort(compareUserDataWinner);
+          const mergedKeys = [...new Set([...uniqueKeys, ...group.map(row => row.CustomDataKey)])];
+          for (const key of mergedKeys) {
+            reconciled.push({
+              ...winner,
+              ItemId: itemId,
+              CustomDataKey: key,
+              RetentionDate: null,
+            });
+          }
+        }
+        await database.client.query(`
+          DELETE FROM ${userData} data
+          WHERE ${normalizedGuid(database, 'data."ItemId"')} = $1
+            AND data."CustomDataKey" = ANY($2::${keyType}[])`, [placeholderKey, encodedKeys]);
+        signal?.throwIfAborted();
+        if (existing.length) {
+          await database.client.query(`
+            DELETE FROM ${userData} data
+            WHERE ${normalizedGuid(database, 'data."ItemId"')} = $1`, [itemKey]);
+          signal?.throwIfAborted();
+        }
+        if (reconciled.length) {
+          const values = [];
+          const tuples = reconciled.map(row => `(${table.columns.map(column => {
+            values.push(encodeValue(column, row[column.name], 'postgres'));
+            return `$${values.length}`;
+          }).join(', ')})`);
+          await database.client.query(`
+            INSERT INTO ${userData} (${columnsSql})
+            VALUES ${tuples.join(', ')}`, values);
+        }
+      }
+    }
+  }
   signal?.throwIfAborted();
   const attached = await database.client.query(`
-    SELECT ${table.columns.map(column => q(column.name)).join(', ')}
-    FROM ${postgresTable(database, 'UserData')} data
+    SELECT ${columnsSql}
+    FROM ${userData} data
     WHERE ${normalizedGuid(database, 'data."ItemId"')} = $1
     ORDER BY data."ItemId", data."UserId",
-      data."CustomDataKey"`, [String(itemId).replaceAll('-', '').toLowerCase()]);
+      data."CustomDataKey"`, [itemKey]);
   signal?.throwIfAborted();
   return decodeRows('UserData', attached.rows);
 }

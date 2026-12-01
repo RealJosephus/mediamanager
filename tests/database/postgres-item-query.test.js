@@ -149,7 +149,7 @@ test('PostgreSQL item query uses EXISTS relations for provider and per-user stat
   assert.ok(plan.values.some(value => Buffer.isBuffer(value) && value.equals(nativeTextOrdinalIgnoreCaseKey('tmdb'))));
   assert.match(plan.text, /"UserData"/u);
   assert.match(plan.text, /"PlaybackPositionTicks" > 0/u);
-  assert.match(plan.text, /array_agg\(u\."LastPlayedDate" ORDER BY u\."LastPlayedDate" DESC NULLS LAST\)/u);
+  assert.match(plan.text, /array_agg\([\s\S]*u\."LastPlayedDate"[\s\S]*ORDER BY [\s\S]*u\."LastPlayedDate"[\s\S]*DESC NULLS LAST\)/u);
   assert.ok(plan.values.filter(value => value === 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb').length >= 2);
 });
 
@@ -187,7 +187,7 @@ test('PostgreSQL item query applies played-folder virtual episode exclusions bef
     },
   });
   assert.match(futureEpisodes.text,
-    /NOT \(i\."IsVirtualItem" IS TRUE AND \(substring\(.*?i\."Type"\) from '\[\^\.\]\+\$'\) = 'Episode'[\s\S]*i\."PremiereDate" > \$\d+\)\)/u);
+    /NOT \(i\."IsVirtualItem" IS TRUE AND \(substring\(.*?i\."Type"\) from '\[\^\.\]\+\$'\) = 'Episode'[\s\S]*i\."PremiereDate"[\s\S]*>[\s\S]*\$\d+[\s\S]*\)\)/u);
   assert.ok(futureEpisodes.values.some(value => Buffer.isBuffer(value) && value.equals(nativeTextBytes('2026-10-09 12:00:00'))));
 
   const unplayed = buildPostgresItemPageQuery(database, {}, {

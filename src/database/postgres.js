@@ -145,18 +145,27 @@ async function dispatchCancellableQuery(client, args, signal, session, options) 
       }
     });
   });
+  let queryError, queryFailed = false;
   try {
     const result = await client.query(...args);
     signal.throwIfAborted();
     return result;
   } catch (error) {
-    if (error?.code === '57014') signal.throwIfAborted();
-    throw error;
+    if (error?.code === '57014' && signal.aborted) {
+      queryError = signal.reason;
+    } else {
+      queryError = error;
+    }
+    queryFailed = true;
+    throw queryError;
   } finally {
     pending = false;
     listener[Symbol.dispose]();
     if (cancellation) await cancellation;
-    if (cancellationFailure) throw operationFailure([signal.reason, cancellationFailure], 'PostgreSQL query cancellation failed.');
+    if (cancellationFailure) {
+      const primary = queryFailed ? queryError : signal.reason;
+      throw operationFailure([primary, cancellationFailure], 'PostgreSQL query cancellation failed.');
+    }
   }
 }
 
@@ -222,11 +231,12 @@ class OperationClientFacade {
   constructor(database, client) {
     this.database = database;
     this.physicalClient = client;
+    this.session = null;
     this.queryOverride = null;
     this.discardedError = null;
     this.dispatchQuery = (...args) => {
       if (this.discardedError) return Promise.reject(this.discardedError);
-      return this.database.dispatchOperationQuery(this.physicalClient, ...args);
+      return this.database.dispatchOperationQuery(this.physicalClient, this.session, ...args);
     };
   }
   get query() { return this.queryOverride ?? this.dispatchQuery; }
@@ -306,6 +316,7 @@ export class PostgresDatabase {
   #createChildPool;
   #backgroundPools = new Map();
   #queryTails = new WeakMap();
+  #activePlainQueries = new WeakMap();
 
   constructor(pool, schema, { client, root, createChildPool = options => new pg.Pool(options) } = {}) {
     this.pool = pool;
@@ -405,10 +416,19 @@ export class PostgresDatabase {
     }
     await this.withConnection(async database => {
       await database.client.query('BEGIN');
+      let committing = false;
       try {
         await database.client.query(`DROP SCHEMA ${q(this.schemaName)}, ${q(this.controlSchema)} CASCADE`);
-        await database.client.query('COMMIT');
+        committing = true;
+        const result = await database.client.query('COMMIT');
+        if (result?.command !== undefined && result.command !== 'COMMIT') {
+          throw new Error(`PostgreSQL schema cleanup commit ended with ${result.command}`);
+        }
       } catch (error) {
+        if (committing) {
+          database.discardConnection(error);
+          throw error;
+        }
         try { await database.client.query('ROLLBACK'); }
         catch (rollbackError) {
           database.discardConnection(rollbackError);
@@ -424,6 +444,7 @@ export class PostgresDatabase {
   operationSession(client) {
     const sessionClient = new OperationClientFacade(this.root, client);
     const session = new PostgresDatabase(this.pool, this.schemaName, { client: sessionClient, root: this.root });
+    sessionClient.session = session;
     for (const name of Object.getOwnPropertyNames(this.root)) {
       if (name === 'constructor' || typeof this.root[name] !== 'function' || typeof session[name] !== 'function') continue;
       session[name] = (...args) => this.root[name](...args);
@@ -452,29 +473,48 @@ export class PostgresDatabase {
     return root.queryHookContext.run(true, () => hook.call(root.client, ...args));
   }
 
-  dispatchOperationQuery(client, ...args) {
+  dispatchOperationQuery(client, session, ...args) {
     const root = this.root;
     const hook = root.queryHook;
-    if (!hook || root.queryHookContext.getStore()) return root.#dispatchPhysicalQuery(client, args);
-    return root.queryHookContext.run(true, () => hook.call(root.client, ...args));
+    if (!hook || root.queryHookContext.getStore()) return root.#dispatchPhysicalQuery(client, session, args);
+    const invoke = () => root.queryHookContext.run(true, () => hook.call(root.client, ...args));
+    return session && !root.operationContext.getStore()
+      ? root.operationContext.run(session, invoke) : invoke();
   }
 
-  #dispatchPhysicalQuery(client, args) {
+  #dispatchPhysicalQuery(client, boundSession, args) {
     const previous = this.#queryTails.get(client), signal = args.length === 1 && args[0]?.signal;
-    const session = this.operationContext.getStore();
+    const session = boundSession ?? this.operationContext.getStore();
     const execute = () => {
       if (session?.client.discardedError) return Promise.reject(session.client.discardedError);
       return signal ? dispatchCancellableQuery(client, args, signal, session, this.#poolOptions())
         : dispatchLibraryStatement(this, client, args);
     };
     // The driver can queue ordinary queries on a session. Keep them behind a
-    // cancellable statement until its backend signal can no longer reach them.
+    // cancellable statement until its backend signal can no longer reach them,
+    // and drain all in-flight plain queries before starting a cancellable one.
     const barrier = Boolean(signal || previous?.barrier);
-    const result = previous && barrier ? previous.result.then(execute, execute) : execute();
-    const current = { barrier, result: Promise.resolve(result) };
+    const activePlain = this.#activePlainQueries.get(client);
+    let waitFor = previous && barrier ? previous.result : null;
+    if (signal && activePlain?.size) {
+      const pendingPlain = [...activePlain];
+      waitFor = waitFor ? Promise.allSettled([waitFor, ...pendingPlain]) : Promise.allSettled(pendingPlain);
+    }
+    const result = waitFor ? waitFor.then(execute, execute) : execute();
+    const settled = Promise.resolve(result).then(() => {}, () => {});
+    if (!signal) {
+      let active = activePlain;
+      if (!active) { active = new Set(); this.#activePlainQueries.set(client, active); }
+      active.add(settled);
+      void settled.finally(() => {
+        active.delete(settled);
+        if (!active.size && this.#activePlainQueries.get(client) === active) this.#activePlainQueries.delete(client);
+      });
+    }
+    const current = { barrier, result: settled };
     this.#queryTails.set(client, current);
     const clear = () => { if (this.#queryTails.get(client) === current) this.#queryTails.delete(client); };
-    void current.result.then(clear, clear);
+    void settled.then(clear);
     return result;
   }
 
@@ -583,15 +623,13 @@ export class PostgresDatabase {
   async initialize() {
     if (!this.connectionSession) return this.withConnection(database => database.initialize());
     await this.client.query('BEGIN');
+    let committing = false;
     try {
       await this.client.query(`CREATE SCHEMA ${q(this.schemaName)}`);
       await this.client.query(`CREATE SCHEMA ${q(this.controlSchema)}`);
       await this.client.query(`SET LOCAL search_path TO ${q(this.schemaName)}, pg_catalog`);
       await this.client.query(nativeTextFunctionStatements(this.schemaName));
-      const statements = dependencyOrder().map(table => {
-        const sql = createTableSql(table, 'postgres').replace(/ text(?= |,|\n|\))/g, ' text COLLATE "C"');
-        return shortenDdl(sql);
-      });
+      const statements = dependencyOrder().map(table => shortenDdl(createTableSql(table, 'postgres')));
       for (const table of nativeModel.tables) for (const index of table.indices) statements.push(shortenDdl(createIndexSql(table, index, 'postgres', { schema: this.schemaName })));
       statements.push(`CREATE TABLE ${q(this.controlSchema)}.state (key text PRIMARY KEY, value text NOT NULL)`,
         ...postgresRelationOrderStatements(this.schemaName, this.controlSchema));
@@ -602,8 +640,16 @@ export class PostgresDatabase {
       await this.setState('modelHash', modelHash);
       await this.setState('schemaFingerprint', hash(await this.inspectSchema()));
       await this.setState('controlSchemaFingerprint', hash(await this.inspectControlSchema()));
-      await this.client.query('COMMIT');
+      committing = true;
+      const result = await this.client.query('COMMIT');
+      if (result?.command !== undefined && result.command !== 'COMMIT') {
+        throw new Error(`PostgreSQL schema initialization commit ended with ${result.command}`);
+      }
     } catch (error) {
+      if (committing) {
+        this.discardConnection(error);
+        throw error;
+      }
       try { await this.client.query('ROLLBACK'); }
       catch (rollbackError) {
         this.discardConnection(rollbackError);
@@ -1203,13 +1249,13 @@ export class PostgresDatabase {
     if (limit !== undefined) { if (!Number.isSafeInteger(limit) || limit < 0 || !Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid pagination'); args.push(limit, offset); sql += ` LIMIT $${args.length - 1} OFFSET $${args.length}`; }
     return (await this.client.query(sql, args)).rows.map(row => decodeRow(row, selected, consumer));
   }
-  async insert(name, values) {
+  async insert(name, values, { consumer = 'runtime' } = {}) {
     const table = tableDefinition(name);
     const names = Object.keys(values);
     for (const column of table.columns) if (!column.nullable && !column.generated && !names.includes(column.name)) throw new TypeError(`Missing ${name}.${column.name}`);
     const args = names.map((key) => encodeValue(columnDefinition(table, key), values[key], 'postgres'));
     const { rows } = await this.client.query(`INSERT INTO ${q(name)} (${names.map(q).join(', ')}) VALUES (${names.map((_, index) => `$${index + 1}`).join(', ')}) RETURNING *`, args);
-    return decodeRow(rows[0], table.columns);
+    return decodeRow(rows[0], table.columns, consumer);
   }
   async insertBatch(name, values) {
     if (!this.connectionSession) return this.withConnection(database => database.insertBatch(name, values));
@@ -1256,7 +1302,7 @@ export class PostgresDatabase {
     }
     return inserted;
   }
-  async upsert(name, values) {
+  async upsert(name, values, { consumer = 'runtime' } = {}) {
     const table = tableDefinition(name);
     const names = Object.keys(values);
     if (table.primaryKey.some(key => !names.includes(key))) throw new Error('Upserts require a complete primary key');
@@ -1267,7 +1313,7 @@ export class PostgresDatabase {
       ? changes.map(column => `${q(column.name)} = EXCLUDED.${q(column.name)}`).join(', ')
       : `${q(table.primaryKey[0])} = EXCLUDED.${q(table.primaryKey[0])}`;
     const { rows } = await this.client.query(`INSERT INTO ${q(name)} (${names.map(q).join(', ')}) VALUES (${names.map((_, index) => `$${index + 1}`).join(', ')}) ON CONFLICT (${table.primaryKey.map(q).join(', ')}) DO UPDATE SET ${assignments} RETURNING *`, args);
-    return decodeRow(rows[0], table.columns);
+    return decodeRow(rows[0], table.columns, consumer);
   }
   async update(name, keys, values, { rowVersion } = {}) {
     const table = tableDefinition(name);
@@ -1276,7 +1322,11 @@ export class PostgresDatabase {
     if (rowVersion !== undefined) changes.RowVersion = (BigInt(rowVersion) + 1n) & 4294967295n;
     if (!Object.keys(changes).length) throw new TypeError('An update requires at least one changed value.');
     const args = Object.entries(changes).map(([key, value]) => encodeValue(columnDefinition(table, key), value, 'postgres'));
-    const conditions = Object.entries(keys).map(([key, value]) => { args.push(encodeValue(columnDefinition(table, key), value, 'postgres')); return `${q(key)} = $${args.length}`; });
+    const conditions = Object.entries(keys).map(([key, value]) => {
+      const column = columnDefinition(table, key);
+      if (value === null) return `${q(key)} IS NULL`;
+      args.push(encodeValue(column, value, 'postgres')); return `${q(key)} = $${args.length}`;
+    });
     if (rowVersion !== undefined) { args.push(encodeValue(columnDefinition(table, 'RowVersion'), rowVersion, 'postgres')); conditions.push(`"RowVersion" = $${args.length}`); }
     const result = await this.client.query(`UPDATE ${q(name)} SET ${Object.keys(changes).map((key, index) => `${q(key)} = $${index + 1}`).join(', ')} WHERE ${conditions.join(' AND ')}`, args);
     if (rowVersion !== undefined && result.rowCount === 0) throw new Error('Concurrency conflict');

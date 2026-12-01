@@ -14,7 +14,10 @@ export const nativeTextFunctionDefinitions = Object.freeze([...source.matchAll(
 if (nativeTextFunctionDefinitions.length !== [...source.matchAll(/CREATE FUNCTION /g)].length) throw new Error('A native TEXT function definition is incomplete.');
 
 export function qualifyNativeTextSql(schema, body) {
-  for (const name of names) body = body.replaceAll(new RegExp(`\\b${name}\\(`, 'g'), `${q(schema)}.${q(name)}(`);
+  for (const name of names) {
+    const qualified = `${q(schema)}.${q(name)}(`;
+    body = body.replaceAll(new RegExp(`\\b${name}\\(`, 'g'), () => qualified);
+  }
   return body;
 }
 

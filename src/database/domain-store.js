@@ -5,25 +5,33 @@ import { operationFailure } from '../core/operation-failure.js';
 const postgresOperationAdmission = Symbol('postgres-operation-admission');
 const childAdmission = Symbol('postgres-child-admission');
 const backgroundSessionAdmission = Symbol('postgres-background-session-admission');
+const writeLockContext = new AsyncLocalStorage();
 
-async function withPostgresWriteLock(database, scope, operation, options) {
-  if (scope.writeLockDepth > 0) return operation();
-  await acquirePostgresWriteLock(database, options);
-  scope.writeLockDepth += 1;
-  let result, operationError, operationFailed = false;
-  try { result = await operation(); }
-  catch (error) { operationError = error; operationFailed = true; }
-  finally { scope.writeLockDepth -= 1; }
-  try { await releasePostgresWriteLock(database); }
-  catch (releaseError) {
-    database.discardConnection(releaseError);
-    if (operationFailed) {
-      throw operationFailure([operationError, releaseError], 'PostgreSQL write and lock release failed.');
+async function withPostgresWriteLock(database, scope, operation, options = {}) {
+  if (writeLockContext.getStore() === scope) return operation();
+  const wait = scope.writeLockTail;
+  let releaseTurn;
+  scope.writeLockTail = new Promise(resolve => { releaseTurn = resolve; });
+  try {
+    await wait;
+    options.signal?.throwIfAborted();
+    await acquirePostgresWriteLock(database, options);
+    scope.writeLockDepth += 1;
+    let result, operationError, operationFailed = false;
+    try { result = await writeLockContext.run(scope, () => operation()); }
+    catch (error) { operationError = error; operationFailed = true; }
+    finally { scope.writeLockDepth -= 1; }
+    try { await releasePostgresWriteLock(database); }
+    catch (releaseError) {
+      database.discardConnection(releaseError);
+      if (operationFailed) {
+        throw operationFailure([operationError, releaseError], 'PostgreSQL write and lock release failed.');
+      }
+      throw releaseError;
     }
-    throw releaseError;
-  }
-  if (operationFailed) throw operationError;
-  return result;
+    if (operationFailed) throw operationError;
+    return result;
+  } finally { releaseTurn(); }
 }
 
 export class DomainStore {
@@ -63,7 +71,7 @@ export class DomainStore {
       signal?.throwIfAborted();
       let finishScope;
       const finished = new Promise(resolve => { finishScope = resolve; });
-      const scope = { active: true, transaction: false, writeLockDepth: 0, database, finished };
+      const scope = { active: true, transaction: false, writeLockDepth: 0, writeLockTail: Promise.resolve(), database, finished };
       return this.#context.run(scope, async () => {
         try {
           if (readOnly) {
@@ -97,6 +105,9 @@ export class DomainStore {
       if (scope.transaction) throw new Error('Nested domain transactions are not supported.');
       scope.transaction = true;
       try {
+        if (options.readOnly === true) {
+          return await database.transaction(operation, options);
+        }
         return await withPostgresWriteLock(database, scope,
           () => database.transaction(operation, options), options);
       } finally { scope.transaction = false; }
@@ -117,7 +128,7 @@ export class DomainStore {
   // cross-process serialization for PostgreSQL.
   ensureSerializedWrites(operation, options = {}) {
     const scope = this.#context.getStore();
-    if (scope?.active && scope.writeLockDepth > 0) {
+    if (scope?.active && writeLockContext.getStore() === scope) {
       return Promise.resolve().then(() => {
         options.signal?.throwIfAborted();
         return operation(scope.database);

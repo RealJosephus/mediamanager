@@ -419,7 +419,7 @@ export function buildPostgresItemPageQuery(database, query, {
   if (playedFolderScope?.played) {
     const virtualExclusion = playedFolderScope.displayMissingEpisodes
       ? `(${leafType('i')} = 'Episode' AND i."PremiereDate" IS NOT NULL
-        AND i."PremiereDate" > ${bindNativeText(playedFolderScope.now)})`
+        AND ${nativeDateKey('i."PremiereDate"')} > ${nativeDateKey(bindNativeText(playedFolderScope.now))})`
       : 'TRUE';
     predicates.push(`NOT (i."IsVirtualItem" IS TRUE AND ${virtualExclusion})`);
   }
@@ -827,8 +827,22 @@ export function buildPostgresItemPageQuery(database, query, {
   else if (query.excludeitemtypes?.length) predicates.push(`NOT (${leafType('i')} = ANY(${bindTextArray(query.excludeitemtypes, 'excludeitemtypes')}))`);
   if (query.mediatypes?.length) predicates.push(`i."MediaType" = ANY(${bindNativeArray(query.mediatypes, 'mediatypes')})`);
   if (query.years?.length) {
-    const years = query.years.map(value => Number(value));
-    if (years.some(value => !Number.isSafeInteger(value))) throw new TypeError('years must contain integers.');
+    const years = query.years.map(value => {
+      if (typeof value === 'number') {
+        if (!Number.isInteger(value) || value < -2147483648 || value > 2147483647) {
+          throw new TypeError('years must contain 32-bit integers.');
+        }
+        return value;
+      }
+      if (typeof value === 'string') {
+        const trimmed = value.trim();
+        if (/^[+-]?\d+$/u.test(trimmed)) {
+          const parsed = BigInt(trimmed);
+          if (parsed >= -2147483648n && parsed <= 2147483647n) return Number(parsed);
+        }
+      }
+      throw new TypeError('years must contain 32-bit integers.');
+    });
     predicates.push(`i."ProductionYear" = ANY(${bind(years)}::integer[])`);
   }
 
@@ -887,7 +901,7 @@ export function buildPostgresItemPageQuery(database, query, {
     : `(i."Overview" IS NULL OR i."Overview" = '')`);
   if (query.isunaired !== undefined) {
     const comparison = query.isunaired ? '>=' : '<';
-    predicates.push(`i."PremiereDate" IS NOT NULL AND i."PremiereDate" ${comparison} ${bindNativeText(new Date().toISOString().replace('T', ' ').replace('Z', ''))}`);
+    predicates.push(`i."PremiereDate" IS NOT NULL AND ${nativeDateKey('i."PremiereDate"')} ${comparison} ${bind(new Date().toISOString().replace(/\.(\d{3})Z$/u, '.$10000Z'))}`);
   }
   if (query.hasofficialrating !== undefined) {
     const expression = `(i."OfficialRating" IS NOT NULL AND i."OfficialRating" <> '') OR EXISTS (SELECT 1 FROM ${ancestors} rating_ancestor JOIN ${baseItems} rating_item ON ${nativeTextSql(database.schemaName).guidLower("rating_item.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("rating_ancestor.\"ItemId\"")} WHERE ${nativeTextSql(database.schemaName).guidLower("rating_ancestor.\"ParentItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND rating_item."OfficialRating" IS NOT NULL AND rating_item."OfficialRating" <> '')`;
@@ -1305,8 +1319,9 @@ export function buildPostgresItemPageQuery(database, query, {
       predicates.push(query.isresumable ? resumable : `NOT (${resumable})`);
     } else {
       const resumeUser = bind(idKey(userId));
-      const lastPlayed = '(array_agg(resume_data."LastPlayedDate" ORDER BY resume_data."LastPlayedDate" DESC NULLS LAST))[1]';
-      const globalWinners = `SELECT ${nativeTextSql(database.schemaName).guidLower("resume_ranked.\"Id\"")} FROM (SELECT resume_item."Id", row_number() OVER (PARTITION BY ${familyExpression('resume_item')}, CASE WHEN ${lastPlayed} IS NULL THEN 0 ELSE 1 END ORDER BY ${lastPlayed} DESC NULLS LAST, ${nativeTextSql(database.schemaName).guidLower("resume_item.\"Id\"")} ASC) AS __resume_rank FROM ${baseItems} resume_item JOIN ${userData} resume_data ON ${nativeTextSql(database.schemaName).guidLower("resume_data.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("resume_item.\"Id\"")} WHERE ${normalizedId('resume_data."UserId"')} = ${resumeUser} AND resume_data."PlaybackPositionTicks" > 0 GROUP BY resume_item."Id", resume_item."PrimaryVersionId") resume_ranked WHERE resume_ranked.__resume_rank = 1`;
+      const lastPlayedOrder = nativeDateKey('resume_data."LastPlayedDate"');
+      const lastPlayed = `(array_agg(${lastPlayedOrder} ORDER BY ${lastPlayedOrder} COLLATE "C" DESC NULLS LAST))[1]`;
+      const globalWinners = `SELECT ${nativeTextSql(database.schemaName).guidLower("resume_ranked.\"Id\"")} FROM (SELECT resume_item."Id", row_number() OVER (PARTITION BY ${familyExpression('resume_item')}, CASE WHEN ${lastPlayed} IS NULL THEN 0 ELSE 1 END ORDER BY ${lastPlayed} COLLATE "C" DESC NULLS LAST, ${nativeTextSql(database.schemaName).guidLower("resume_item.\"Id\"")} ASC) AS __resume_rank FROM ${baseItems} resume_item JOIN ${userData} resume_data ON ${nativeTextSql(database.schemaName).guidLower("resume_data.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("resume_item.\"Id\"")} WHERE ${normalizedId('resume_data."UserId"')} = ${resumeUser} AND resume_data."PlaybackPositionTicks" > 0 GROUP BY resume_item."Id", resume_item."PrimaryVersionId") resume_ranked WHERE resume_ranked.__resume_rank = 1`;
       // Resume eligibility is evaluated against this concrete folder only.
       // Presentation-key replicas are merged later for DTO counters, not for
       // deciding whether each replica itself belongs in the result set.
@@ -1340,7 +1355,11 @@ export function buildPostgresItemPageQuery(database, query, {
   const repositoryPlayed = alias => {
     if (userId == null) return 'FALSE';
     if (!repositoryPlayedLeaves) {
-      const { topParentIds: _topParentIds, libraryTopParentIds: _libraryTopParentIds, ...leafVisibility } = visibility ?? {};
+      const leafVisibility = visibility ? Object.fromEntries(
+        ['blockedTags', 'allowedTags', 'maxRating', 'maxSubRating', 'blockUnratedTypes']
+          .filter(key => visibility[key] !== undefined)
+          .map(key => [key, visibility[key]]),
+      ) : {};
       const plan = buildPostgresItemPageQuery(database, { isfolder: false, ismissing: false }, {
         userId, visibility: leafVisibility,
       });
@@ -1871,9 +1890,11 @@ export function buildPostgresItemPageQuery(database, query, {
   const firstStudio = alias => liveAlias(alias) ? `${alias}."__Studios"[1]` : `CASE WHEN ${alias}."Studios" IS NULL THEN NULL
     ELSE ${fromProject(`split_part(${project(`${alias}."Studios"`)}, '|', 1)`)} END`;
   const naturalTextOrder = expression => ordinalKey(`CASE WHEN ${expression} IS NULL THEN NULL ELSE COALESCE((
-    SELECT string_agg(CASE WHEN memory_natural_chunk[1] ~ '^[0-9]+$'
-      THEN lpad(COALESCE(NULLIF(ltrim(memory_natural_chunk[1], '0'), ''), '0'), 20, '0')
-      ELSE lower(memory_natural_chunk[1]) END, '' ORDER BY memory_natural_ordinal)
+    SELECT string_agg(CASE WHEN memory_natural_chunk[1] ~ '^[0-9]+$' THEN (
+      SELECT CASE WHEN char_length(n) <= 20 THEN lpad(n, 20, '0')
+        ELSE repeat('9', 20) || lpad(char_length(n)::text, 10, '0') || n END
+      FROM (VALUES (COALESCE(NULLIF(ltrim(memory_natural_chunk[1], '0'), ''), '0'))) AS num(n)
+    ) ELSE memory_natural_chunk[1] END, '' ORDER BY memory_natural_ordinal)
     FROM regexp_matches(${project(expression)}, E'[0-9]+|(?:\\x01[01]|[^0-9\\x01])+', 'g')
       WITH ORDINALITY AS memory_natural_parts(memory_natural_chunk, memory_natural_ordinal)
   ), '') END`);
@@ -1912,7 +1933,7 @@ export function buildPostgresItemPageQuery(database, query, {
     ];
   };
   const memoryUserValue = (alias, column, aggregate = 'max') => userId == null ? 'NULL'
-    : `(SELECT ${column === 'LastPlayedDate' ? `(array_agg(memory_sort_data.${q(column)} ORDER BY memory_sort_data.${q(column)} DESC NULLS LAST))[1]` : `${aggregate}(memory_sort_data.${q(column)})`} FROM ${userData} memory_sort_data
+    : `(SELECT ${column === 'LastPlayedDate' ? `(array_agg(memory_sort_data.${q(column)} ORDER BY ${nativeDateKey(`memory_sort_data.${q(column)}`)} COLLATE "C" DESC NULLS LAST))[1]` : `${aggregate}(memory_sort_data.${q(column)})`} FROM ${userData} memory_sort_data
       WHERE ${nativeTextSql(database.schemaName).guidLower("memory_sort_data.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower(`${alias}."Id"`)}
         AND ${normalizedId('memory_sort_data."UserId"')} = ${memoryPlaybackUserParameter()})`;
   const memorySortExpressions = (name, alias = 'i') => {
@@ -2052,6 +2073,11 @@ export function buildPostgresItemPageQuery(database, query, {
     let dir = direction(query, index);
     if (name === 'random') { order.push('random()'); continue; }
     let expression = SORT_COLUMNS.get(name);
+    if (name === 'premieredate') {
+      expression = `COALESCE(${nativeDateKey('i."PremiereDate"')}, CASE WHEN i."ProductionYear" IS NULL THEN NULL ELSE lpad(i."ProductionYear"::text, 4, '0') || '-01-01T00:00:00.0000000Z' END) COLLATE "C"`;
+    } else if (['datecreated', 'startdate', 'datelastcontentadded'].includes(name)) {
+      expression = `${nativeDateKey(expression)} COLLATE "C"`;
+    }
     if (name === 'datelastsearched') {
       order.push(`${searchDate('i')} ${dir} ${nulls(dir)}`, `${searchHistory('i', 'Id')} ${dir}`);
       continue;
@@ -2076,12 +2102,16 @@ export function buildPostgresItemPageQuery(database, query, {
           itemPredicate = `(${itemPredicate} OR (i."PrimaryVersionId" IS NULL AND ${normalizedId('u."ItemId"')} IN (SELECT ${normalizedId('date_version."Id"')} FROM ${baseItems} date_version WHERE ${normalizedId('date_version."PrimaryVersionId"')} = ${normalizedId('i."Id"')})))`;
         }
         const userPredicate = userId == null ? '' : ` AND ${normalizedId('u."UserId"')} = ${bind(idKey(userId))}`;
-        expression = `(SELECT ${column === 'LastPlayedDate' ? `(array_agg(u.${q(column)} ORDER BY u.${q(column)} DESC NULLS LAST))[1]` : `${aggregate}(u.${q(column)})`} FROM ${userData} u WHERE ${itemPredicate}${userPredicate})`;
+        const dateOrder = nativeDateKey(`u.${q(column)}`);
+        expression = column === 'LastPlayedDate'
+          ? `(SELECT (array_agg(${dateOrder} ORDER BY ${dateOrder} COLLATE "C" DESC NULLS LAST))[1] FROM ${userData} u WHERE ${itemPredicate}${userPredicate}) COLLATE "C"`
+          : `(SELECT ${aggregate}(u.${q(column)}) FROM ${userData} u WHERE ${itemPredicate}${userPredicate})`;
       }
     }
     if (name === 'seriesdateplayed') {
       const seriesUserPredicate = userId == null ? '' : ` AND ${normalizedId('series_data."UserId"')} = ${bind(idKey(userId))}`;
-      expression = `(SELECT (array_agg(series_data."LastPlayedDate" ORDER BY series_data."LastPlayedDate" DESC NULLS LAST))[1] FROM ${baseItems} series_member JOIN ${userData} series_data ON ${nativeTextSql(database.schemaName).guidLower("series_data.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("series_member.\"Id\"")} WHERE series_member."SeriesPresentationUniqueKey" = i."PresentationUniqueKey"${seriesUserPredicate} AND series_data."Played" IS TRUE)`;
+      const seriesDateOrder = nativeDateKey('series_data."LastPlayedDate"');
+      expression = `(SELECT (array_agg(${seriesDateOrder} ORDER BY ${seriesDateOrder} COLLATE "C" DESC NULLS LAST))[1] FROM ${baseItems} series_member JOIN ${userData} series_data ON ${nativeTextSql(database.schemaName).guidLower("series_data.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("series_member.\"Id\"")} WHERE series_member."SeriesPresentationUniqueKey" = i."PresentationUniqueKey"${seriesUserPredicate} AND series_data."Played" IS TRUE) COLLATE "C"`;
     }
     if (['artist', 'albumartist', 'studio'].includes(name)) {
       const type = { artist: 0, albumartist: 1, studio: 3 }[name];
@@ -2365,6 +2395,9 @@ export function visitPostgresItemPlanPages(session, plan, options, visit) {
 
 /** Retain SQL selection and ordering while consuming a bounded batch at a time. */
 export async function visitPostgresRowPlanPages(session, plan, options, visit) {
+  if (!session.connectionSession && typeof session.withConnection === 'function') {
+    return session.withConnection(current => visitPostgresRowPlanPages(current, plan, options, visit));
+  }
   const { limit, startIndex } = plan;
   const verifySelection = rows => {
     options.validateSelection?.(rows[0]);

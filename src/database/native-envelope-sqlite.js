@@ -46,7 +46,12 @@ export function validateNativeEnvelope(value) {
       }
       database.exec('COMMIT');
     } catch (error) {
-      database.exec('ROLLBACK');
+      if (database.isTransaction) {
+        try { database.exec('ROLLBACK'); }
+        catch (rollbackError) {
+          throw new AggregateError([error, rollbackError], 'Native database envelope validation and rollback both failed', { cause: error });
+        }
+      }
       throw error;
     }
     const schema = preflightSqlite(database);

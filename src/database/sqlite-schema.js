@@ -263,15 +263,23 @@ export function preflightSqlite(database, { requireMigrationHistory = false, val
       if (differences.length) break;
     }
     // Raw TEXT bytes can cross exchange without a Unicode decoding step.
-    // Non-TEXT SQLite storage classes are not silently coerced by this view.
-    const textColumns = table.columns.filter(entry => entry.type === 'TEXT');
-    if (textColumns.length) {
+    // Non-matching SQLite storage classes are not silently coerced by this view.
+    const checkedColumns = table.columns.filter(entry => ['TEXT', 'INTEGER', 'BLOB', 'REAL'].includes(entry.type));
+    if (checkedColumns.length) {
       // Inspect every original storage class in one table scan. The minimum
-      // column position preserves the earlier column-wise failure selection.
-      const invalidColumn = database.prepare(`SELECT MIN(CASE ${textColumns.map((column, index) =>
-        `WHEN ${q(column.name)} IS NOT NULL AND typeof(${q(column.name)}) <> 'text' THEN ${index}`).join(' ')}
+      // column position preserves deterministic column-wise failure selection.
+      const invalidColumn = database.prepare(`SELECT MIN(CASE ${checkedColumns.map((column, index) => {
+        const expected = column.type === 'TEXT' ? `typeof(${q(column.name)}) <> 'text'`
+          : column.type === 'INTEGER' ? `typeof(${q(column.name)}) <> 'integer'`
+          : column.type === 'BLOB' ? `typeof(${q(column.name)}) <> 'blob'`
+          : `typeof(${q(column.name)}) NOT IN ('real', 'integer')`;
+        return `WHEN ${q(column.name)} IS NOT NULL AND ${expected} THEN ${index}`;
+      }).join(' ')}
         ELSE NULL END) AS invalid_column FROM ${q(table.name)}`).get().invalid_column;
-      if (invalidColumn !== null) differences.push(`${table.name}.${textColumns[invalidColumn].name}: unexpected native TEXT storage class`);
+      if (invalidColumn !== null) {
+        const column = checkedColumns[invalidColumn];
+        differences.push(`${table.name}.${column.name}: unexpected native ${column.type} storage class`);
+      }
     }
     if (differences.length) break;
   }

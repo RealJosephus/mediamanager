@@ -392,7 +392,7 @@ BEGIN
       component := NULL;
     END LOOP;
   END IF;
-  canonical := enum_values ->> combined;
+  canonical := CASE WHEN combined >= 0 THEN enum_values ->> combined ELSE NULL END;
   RETURN mm_text_utf8_key(COALESCE(canonical, combined::text));
 END`;
 }
@@ -442,7 +442,6 @@ DECLARE
   source text := mm_bytes_text_projection(source_bytes);
   resolver CONSTANT jsonb := ${sqlLiteral(JSON.stringify(parentalRatingResolver))}::jsonb;
   whitespace CONSTANT text := ${sqlLiteral(clrWhitespaceCharacters)};
-  numeric_whitespace CONSTANT text := ${sqlLiteral('\u0009\u000a\u000b\u000c\u000d\u0020')};
   ordinal_from CONSTANT text := ${sqlLiteral(ordinalIgnoreCaseTranslate.from)};
   ordinal_to CONSTANT text := ${sqlLiteral(ordinalIgnoreCaseTranslate.to)};
   tasks jsonb[] := ARRAY[jsonb_build_object(
@@ -1021,7 +1020,8 @@ export function postgresRuntimeSchemaFingerprint(snapshot) {
 function qualifyRuntimeSql(schema, body) {
   body = qualifyNativeTextSql(schema, body);
   for (const definition of postgresRuntimeFunctions) {
-    body = body.replaceAll(new RegExp('\\b' + definition.name + '\\(', 'g'), q(schema) + '.' + q(definition.name) + '(');
+    const qualified = q(schema) + '.' + q(definition.name) + '(';
+    body = body.replaceAll(new RegExp('\\b' + definition.name + '\\(', 'g'), () => qualified);
   }
   return body;
 }

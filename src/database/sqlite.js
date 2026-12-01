@@ -1,6 +1,6 @@
 import { sqliteCellProjection, sqliteCellParameter, sqliteSetProjection } from './native-text-sql.js';
 import { DatabaseSync, backup } from 'node:sqlite';
-import { open } from 'node:fs/promises';
+import { open, unlink } from 'node:fs/promises';
 import { nativeModel, quoteIdentifier as q, tableDefinition, columnDefinition, createTableSql, createIndexSql } from './model.js';
 import { encodeValue, decodeValue, encodeValueSet } from './values.js';
 import { scanNativeRelationRows } from './native-relation-order.js';
@@ -47,7 +47,15 @@ export class SqliteDatabase {
       if (result && typeof result.then === 'function') throw new TypeError('SQLite transaction callbacks must be synchronous');
       this.database.exec('COMMIT');
       return result;
-    } catch (error) { this.database.exec('ROLLBACK'); throw error; }
+    } catch (error) {
+      if (this.database.isTransaction) {
+        try { this.database.exec('ROLLBACK'); }
+        catch (rollbackError) {
+          throw new AggregateError([error, rollbackError], 'SQLite transaction and rollback both failed', { cause: error });
+        }
+      }
+      throw error;
+    }
   }
   relationRowsInInsertionOrder(name, options) { return scanNativeRelationRows(this, name, options); }
   rows(name, { where = {}, whereIn = {}, whereAny = {}, whereNotNull = [], columns, orderBy, limit, offset = 0, after, consumer = 'runtime' } = {}) {
@@ -181,7 +189,11 @@ export class SqliteDatabase {
     if (rowVersion !== undefined) changes.RowVersion = (BigInt(rowVersion) + 1n) & 4294967295n;
     if (!Object.keys(changes).length) throw new TypeError('An update requires at least one changed value.');
     const args = Object.entries(changes).map(([key, value]) => encodeValue(columnDefinition(table, key), value));
-    const conditions = Object.entries(keys).map(([key, value]) => { args.push(encodeValue(columnDefinition(table, key), value)); return `${q(key)} = ${sqliteCellParameter(columnDefinition(table, key))}`; });
+    const conditions = Object.entries(keys).map(([key, value]) => {
+      const column = columnDefinition(table, key);
+      if (value === null) return `${q(key)} IS NULL`;
+      args.push(encodeValue(column, value)); return `${q(key)} = ${sqliteCellParameter(column)}`;
+    });
     if (rowVersion !== undefined) { args.push(encodeValue(columnDefinition(table, 'RowVersion'), rowVersion)); conditions.push('"RowVersion" = ?'); }
     const result = statement(this.database, `UPDATE ${q(name)} SET ${Object.keys(changes).map((key) => `${q(key)} = ${sqliteCellParameter(columnDefinition(table, key))}`).join(', ')} WHERE ${conditions.join(' AND ')}`).run(...args);
     if (rowVersion !== undefined && result.changes === 0n) throw new Error('Concurrency conflict');
@@ -244,6 +256,16 @@ export class SqliteDatabase {
     try { reserved = await open(destination, 'wx'); }
     catch (error) { if (error.code === 'EEXIST') throw new Error('Snapshot destination already exists'); throw error; }
     await reserved.close();
-    await backup(this.database, destination);
+    try {
+      await backup(this.database, destination);
+    } catch (error) {
+      try { await unlink(destination); }
+      catch (cleanupError) {
+        if (cleanupError?.code !== 'ENOENT') {
+          throw new AggregateError([error, cleanupError], 'SQLite snapshot failed and partial file cleanup failed', { cause: error });
+        }
+      }
+      throw error;
+    }
   }
 }

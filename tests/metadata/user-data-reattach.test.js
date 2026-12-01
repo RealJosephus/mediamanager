@@ -143,7 +143,7 @@ for (const dialect of ['postgres']) test(`${dialect}: first-refresh user data re
     assert.equal(unrelated.RetentionDate, '2026-08-01 12:00:00');
   });
 
-  await t.test('a target primary-key conflict preserves both target and detached rows', async t => {
+  await t.test('reconciles existing and detached rows per user without primary-key conflicts', async t => {
     const { db, store, item, keys } = await fixture(t, dialect);
     await seedDetached(db, keys);
     const conflictKey = [...keys].sort().at(-1);
@@ -151,11 +151,17 @@ for (const dialect of ['postgres']) test(`${dialect}: first-refresh user data re
       ...empty('UserData'), ItemId: ids.episode, UserId: ids.user, CustomDataKey: conflictKey,
       PlayCount: 777, PlaybackPositionTicks: 777n,
     });
-    const before = await db.rows('UserData');
-    item.UserData = [{ sentinel: true }];
-    await assert.rejects(reattachUserData(store, item));
-    assert.deepEqual(await db.rows('UserData'), before);
-    assert.deepEqual(item.UserData, [{ sentinel: true }]);
+    const attached = await reattachUserData(store, item);
+    assert.deepEqual(attached.map(row => row.CustomDataKey), [...keys].sort());
+    for (const key of keys) {
+      const [row] = await db.rows('UserData', { where: { ItemId: ids.episode, UserId: ids.user, CustomDataKey: key } });
+      assert.equal(row.RetentionDate, null);
+      assert.equal(row.PlayCount, 777);
+      assert.equal(row.PlaybackPositionTicks, 777n);
+    }
+    assert.deepEqual(item.UserData, attached);
+    const remainingPlaceholder = await db.rows('UserData', { where: { ItemId: placeholderId } });
+    assert.deepEqual(remainingPlaceholder.map(row => row.CustomDataKey), ['unrelated']);
   });
 
   for (const mode of ['cancellation', 'failure']) await t.test(`${mode} after the first migrated row rolls back every row`, async t => {

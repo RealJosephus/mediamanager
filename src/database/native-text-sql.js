@@ -24,8 +24,8 @@ export function nativeTextSql(schema) {
       const target = pathKey(value), root = pathKey(parent);
       const separator = `CASE WHEN substring(${root} FROM 1 FOR 14)=decode('00770069006e0064006f00770073','hex')
         THEN decode('005c','hex') ELSE decode('002f','hex') END`;
-      const prefix = `(${root} || CASE WHEN substring(${root} FROM octet_length(${root})-1 FOR 2)
-        IN (decode('002f','hex'),decode('005c','hex')) THEN ''::bytea ELSE ${separator} END)`;
+      const prefix = `(${root} || CASE WHEN substring(${root} FROM octet_length(${root})-1 FOR 2) = ${separator}
+        THEN ''::bytea ELSE ${separator} END)`;
       return `(${target}=${root} OR substring(${target} FROM 1 FOR octet_length(${prefix}))=${prefix})`;
     },
     sqliteBinaryKey: expression => expression,

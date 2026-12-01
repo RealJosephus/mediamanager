@@ -37,13 +37,28 @@ export function encodeValue(column, value, dialect = 'sqlite') {
 export function decodeValue(column, value, dialect = 'sqlite', consumer = 'runtime') {
   if (value === null) return null;
   if (column.type === 'TEXT') return decodeNativeTextBytes(value, consumer);
-  if (column.type === 'BLOB') return Buffer.from(value);
+  if (column.type === 'BLOB') {
+    if (!(value instanceof Uint8Array)) throw new TypeError(`Invalid native BLOB: ${column.name}`);
+    return Buffer.from(value);
+  }
+  if (column.type === 'REAL') {
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new TypeError(`Invalid native REAL: ${column.name}`);
+    return value;
+  }
   if (column.type !== 'INTEGER') return value;
   if (column.clrType.replace('?', '') === 'bool') {
     if (![true, false, 0, 1, 0n, 1n].includes(value)) throw new TypeError(`Invalid native boolean: ${column.name}`);
     return value === true || value === 1 || value === 1n;
   }
-  if (typeof value === 'number' && !Number.isSafeInteger(value)) throw new TypeError(`Lossy integer result: ${column.name}`);
+  if (typeof value === 'bigint') {
+    // Exact native integer.
+  } else if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value)) throw new TypeError(`Lossy integer result: ${column.name}`);
+  } else if (typeof value === 'string' && !(dialect === 'sqlite' && consumer === 'exchange') && /^-?\d+$/u.test(value)) {
+    // PostgreSQL int8 results and JSON runtime fixtures represent exact integers as decimal strings.
+  } else {
+    throw new TypeError(`Invalid native integer: ${column.name}`);
+  }
   const integer = BigInt(value);
   encodeValue(column, integer, dialect);
   return ['long', 'uint'].includes(column.clrType.replace('?', '')) ? integer : Number(integer);
