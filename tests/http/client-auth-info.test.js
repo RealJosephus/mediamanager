@@ -2,14 +2,40 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { WebSocket } from 'ws';
+import { createApplication } from '../../src/http/application.js';
+import { registerClientDiscoveryRoutes } from '../../src/http/client-discovery-routes.js';
 import { createTestRuntime } from '../helpers/runtime.js';
 import { nativeGuid } from '../../src/users/native.js';
 import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestConnectionString } from '../database/postgres-fixture.js';
+
+test('the configured Web entry redirects GET and HEAD only to the operator-supplied client URL', async t => {
+  const client = 'https://web.example/client/index.html?theme=dark#login';
+  const application = await createApplication({ baseUrl: '/media', webClientUrl: client,
+    configuration: { IsStartupWizardCompleted: true }, authentication: { authenticate: async () => ({}) } });
+  const server = createServer(application.handler);
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(async () => { application.beginClose(); await application.drainRequests(); await new Promise(resolve => server.close(resolve)); });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  for (const prefix of ['', '/emby', '/mediabrowser']) for (const entry of ['/web', '/web/']) {
+    for (const method of ['GET', 'HEAD']) {
+      const response = await fetch(`${origin}/media${prefix}${entry}?ApiKey=private&returnUrl=ignored`,
+        { method, redirect: 'manual', headers: { Host: 'incoming.example', 'X-Forwarded-Host': 'other.example' } });
+      assert.equal(response.status, 302);
+      assert.equal(response.headers.get('location'), client);
+      assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+      assert.equal(await response.text(), '');
+    }
+  }
+  for (const webClientUrl of ['relative/path', 'file:///local/index.html', 'https://name:password@web.example']) {
+    assert.throws(() => registerClientDiscoveryRoutes(() => {}, { webClientUrl }), /MEDIAMANAGER_WEB_CLIENT_URL/u);
+  }
+});
 
 // Transport shapes are taken from the designated Jellyfin client and the
 // official Emby Web 26.0.37 ApiClient/ConnectionManager. This is an HTTP consumer,
@@ -48,6 +74,26 @@ for (const baseUrl of ['', '/media']) test(`Jellyfin and Emby auth/info coexist 
         body: text && response.headers.get('content-type')?.includes('json') ? JSON.parse(text) : null };
     };
     const jellyfin = token => ({ Authorization: `MediaBrowser Client="Jellyfin Web", Device="Browser", DeviceId="jellyfin-device", Version="13.0.0"${token ? `, Token="${token}"` : ''}` });
+    for (const method of ['GET', 'HEAD']) {
+      const initial = await fetch(`${origin}${baseUrl}/`, { method, redirect: 'manual' });
+      assert.equal(initial.status, 302);
+      assert.equal(initial.headers.get('location'), 'web/');
+      for (const prefix of ['', '/emby', '/mediabrowser']) {
+        const info = await request(`${prefix}/System/Info/Public`);
+        for (const entry of ['/web', '/web/']) {
+          const result = await fetch(`${origin}${baseUrl}${prefix}${entry}`, { method, redirect: 'manual' });
+          assert.equal(result.status, 200);
+          assert.equal(result.headers.get('location'), null);
+          assert.equal(result.headers.get('content-type'), info.type);
+          assert.match(result.headers.get('vary'), /X-Emby-Client/iu);
+          if (method === 'HEAD') assert.equal(await result.text(), '');
+          else assert.deepEqual(await result.json(), info.body);
+        }
+      }
+    }
+    const publicHead = await fetch(`${origin}${baseUrl}/System/Info/Public`, { method: 'HEAD' });
+    assert.equal(publicHead.status, 405);
+    assert.equal(publicHead.headers.get('allow'), 'GET');
     assert.equal((await request('/Startup/User')).status, 200);
     const password = randomUUID(); secrets.add(password);
     const username = 'Dual client reader';

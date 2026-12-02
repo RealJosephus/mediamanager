@@ -166,7 +166,7 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
   }finally{observation.open=false;pendingRequests.delete(observation);}
  };
  assert.equal((await request('GET','/Plugins',undefined,false,{failureStatus:401})).status,401);
- const listed=await request('GET','/Plugins');const listedBody=await listed.text();
+ const listed=await request('GET','/Plugins?includeUninstalled=true');const listedBody=await listed.text();
  assert.equal(listed.status,200,listedBody);assert.ok(listedBody,JSON.stringify(errors.map(error=>error.message)));
  assert.deepEqual(JSON.parse(listedBody).map(value=>value.id).sort(),['alist','hdhomerun','http','local','m3u','nfo','schedules-direct','skip-segments','tmdb','webdav','xmltv']);
  const command=await new Promise((resolve,reject)=>execFile(process.execPath,['tools/plugins.js','list'],{windowsHide:true,
@@ -309,8 +309,21 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
  assert.equal(runtime.plugins.get('fixture').status,'disabled');assert.equal(runtime.plugins.get('fixture').configuration.message,'persisted');
  assert.deepEqual(runtime.storage.configuration(),storageDefinition);
  assert.deepEqual(await database.rows('BaseItems',{where:{Id:id}}),rows);assert.deepEqual(await database.rows('BaseItemProviders',{where:{ItemId:id}}),providers);
+ const recoveredRecordingRoots = [];
+ const originalOnLocations = runtime.liveTvRecordingFolders.onLocations;
+ runtime.liveTvRecordingFolders.onLocations = roots => {
+   recoveredRecordingRoots.push(roots);
+   originalOnLocations(roots);
+ };
+ const originalStartDvr = runtime.liveTvDvr.start.bind(runtime.liveTvDvr);
+ let recordingRootsAtStart;
+ runtime.liveTvDvr.start = () => {
+   recordingRootsAtStart = recoveredRecordingRoots.at(-1);
+   return originalStartDvr();
+ };
  assert.equal((await request('POST','/Plugins/Install',{path:path.resolve('plugins/local')},true,{missingStorage:missingLocal})).status,200);
  assert.equal((await request('POST','/Plugins/local/Enabled',{enabled:true})).status,200);assert.equal(runtime.storageReadiness.ready,true);
+ assert.ok(Array.isArray(recordingRootsAtStart), 'Storage recovery must publish the configured recording roots before starting the DVR.');
  assert.equal((await request('POST','/Plugins/fixture/Enabled',{enabled:true})).status,200);
  assert.equal((await (await request('GET','/Fixture/Echo')).json()).label,'updated');
  const provider=runtime.metadata.registry.discover({item:{Type:'Movie'},kind:'local'}).find(provider=>provider.id==='fixture-provider');

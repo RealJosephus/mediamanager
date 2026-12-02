@@ -8,7 +8,7 @@ import { chromium } from 'playwright';
 import { browserInputs } from '../../tools/validation/browser-inputs.js';
 import { jellyfinWebInputs } from '../../tools/validation/jellyfin-web-inputs.js';
 import { validationOutputRoot } from '../../tools/validation/paths.js';
-import { createWebServerFixture, serveWebClient } from './web-fixture.js';
+import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservationPolicy, serveWebClient } from './web-fixture.js';
 
 const enabled = process.env.MEDIAMANAGER_JELLYFIN_WEB_ROOT && process.env.MEDIAMANAGER_BROWSER_EXECUTABLE
   && process.env.MEDIAMANAGER_TEST_CURRENT_NATIVE_SQLITE && process.env.MEDIAMANAGER_TEST_POSTGRES;
@@ -214,10 +214,16 @@ test('designated Jellyfin Web retains favorites, watched state and a playlist af
     'The same client must authenticate a new socket and receive the server handshake after restart.');
     report.steps.push('authenticated-websocket-reconnected');
     await page.screenshot({ path: path.join(output, 'restarted.png'), fullPage: true });
-    // Keep complete browser and server diagnostics, including those produced
-    // while the server is intentionally offline. Actual UI, HTTP, PostgreSQL,
-    // authenticated socket recovery and resource closure establish this result.
-    assert.deepEqual(client.errors, []);
+    assertWebObservationsClean({
+      fixture,
+      client,
+      pageErrors: report.pageErrors,
+      consoleErrors: report.consoleErrors,
+      requests: report.requests,
+      transitions: report.transitions,
+      allowOfflineRestart: true,
+      ...jellyfinWebObservationPolicy(client, fixture),
+    });
   } catch (error) {
     failure = error;
     report.failure = { name: error.name, message: error.message, stack: error.stack };

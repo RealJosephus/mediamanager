@@ -84,7 +84,7 @@ export async function createApplication(services = {}) {
     StartupWizardCompleted: Boolean(services.configuration.IsStartupWizardCompleted) });
   add('GET', '/System/Info/Public', publicSystemInfo, { public: true });
   registerClientNetworkRoutes(add, services);
-  registerClientDiscoveryRoutes(add, services);
+  registerClientDiscoveryRoutes(add, { webClientUrl: services.webClientUrl, publicSystemInfo });
   const configurationPages = registerClientConfigurationPages(add, services);
   // SystemController.GetSystemInfo permits session validation outside parental
   // schedules. Its SystemManager DTO reports the current application's state.
@@ -251,7 +251,7 @@ export async function createApplication(services = {}) {
           response.end(request.method === 'HEAD' ? undefined : healthy ? 'Healthy' : 'Unhealthy');
           return;
         }
-        if (/^\/System\/Info(?:\/Public)?\/?$/iu.test(path)) {
+        if (/^\/(?:System\/Info(?:\/Public)?|web)\/?$/iu.test(path)) {
           response.appendHeader('Vary', 'Authorization, X-Emby-Authorization, X-Emby-Client, X-Emby-Token, X-MediaBrowser-Token');
         }
         const matching = routes.filter(route => {
@@ -276,7 +276,16 @@ export async function createApplication(services = {}) {
         try { auth = await authentication.authenticate(request); }
         catch (error) { if (error?.status !== 401) throw error; auth = { ...authentication.read(request), IsAuthenticated: false }; }
         const embyClient = isEmbyClient({ request, auth, embyPath });
-        const isPublic = typeof route.isPublic === 'function' ? route.isPublic({ request, query: url.searchParams, params }) : route.isPublic;
+        let isPublic = false;
+        if (typeof route.isPublic === 'function') {
+          try { isPublic = Boolean(route.isPublic({ request, query: url.searchParams, params })); }
+          catch (error) {
+            if (!(error instanceof BindingError)) throw error;
+            isPublic = false;
+          }
+        } else {
+          isPublic = Boolean(route.isPublic);
+        }
         if (!isPublic) {
           phase = 'authorization';
           try {

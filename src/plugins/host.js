@@ -7,7 +7,8 @@ import { validateMetadataExtension } from '../metadata/registry.js';
 import { acquireOperationLease } from '../migration/operation-lease.js';
 import { liveTvSignalPositions, validateLiveTvExtension, validateLiveTvResult, validateLiveTvStreamRequest,
   validateOwnedLiveTvStream } from './live-tv-contract.js';
-import { inspectPackage, stagePackage, stageInstalledPackage, upgradePackageDigest, verifyRelease, physicalDirectory, officialPackagesPath, validPluginId } from './package.js';
+import { inspectPackage, stagePackage, stageInstalledPackage, stageInspectedPackage, upgradePackageDigest, verifyRelease, installedImage, imageType, physicalDirectory, officialPackagesPath, validPluginId } from './package.js';
+import { PluginCatalog, pluginGuid, nativePluginVersion, pluginManifest } from './repository.js';
 import { createConfigurationBinding } from '../../packages/plugin-sdk/configuration.js';
 import { lyricSignalPositions, validateLyricExtension, copyLyricProviderResult } from '../lyrics/contract.js';
 import { subtitleSignalPositions, validateSubtitleExtension, copySubtitleProviderResult } from '../playback/remote-subtitles.js';
@@ -23,7 +24,7 @@ const detachedProviders = {
 };
 const signals = { getMetadata:1, search:1, fetch:1, hasChanged:1, save:1, prepareSave:1, validateSave:1, preflight:1,
   getImages:1, getImage:1, getImageResponse:1, getIntros:1, getReferences:2, run:0, enrich:1, handle:0, create:1 };
-const storageSignals = {stat:1,getSpace:1,listPage:1,openRead:1,openResponse:1,write:2,mkdir:1,delete:1,rename:2,health:0,fileStat:1,openFile:2};
+const storageSignals = {stat:1,getSpace:1,listPage:1,openRead:1,openResponse:1,write:2,mkdir:1,delete:1,rename:2,health:0,fileStat:1,openFile:2,watch:1};
 
 function resourceFailure(failures,message) {
   const primary=failures[0];
@@ -165,7 +166,7 @@ class PluginScope {
         return {adapter:owner.wrap(target,'adapter'),close};
       };
       const property=Reflect.get(target,key,target);
-      if(key==='providers'&&!liveTv)return property.map(provider=>scope.wrap(provider));
+      if(key==='providers'&&!liveTv&&Array.isArray(property))return property.map(provider=>scope.wrap(provider));
       if(typeof property!=='function')return property;
       if(liveTvSignalPositions[kind]&&!Object.hasOwn(liveTvSignalPositions[kind],key))return undefined;
       if((kind==='adapter'||kind==='resource')&&key==='close')return property.bind(target);
@@ -199,6 +200,16 @@ class PluginScope {
           return result;
         }));
         if(kind==='storage'&&key==='create')return Promise.resolve(result).then(adapter=>scope.wrap(adapter,'adapter'));
+        if(kind==='adapter'&&key==='watch')return scope.track(Promise.resolve(result).then(watcher=>{
+          if(!watcher||typeof watcher.close!=='function')return watcher;
+          let closing;
+          const close=()=>closing??=scope.track(Promise.resolve().then(()=>{scope.resources.delete(close);return watcher.close();}));
+          scope.resources.add(close);
+          if(!scope.active||!scope.admitted||scope.controller.signal.aborted){
+            return closeAfterFailure(error(503,'The plugin is unavailable.'),close,'A storage watcher could not be admitted and cleanup failed.');
+          }
+          return scope.wrap({...watcher,close},'resource');
+        }));
         if(key==='prepareSave')return scope.track(Promise.resolve(result).then(prepared=>{
           let closing;
           const close=()=>closing??=scope.track(Promise.resolve().then(()=>{scope.resources.delete(close);return prepared.close?.();}));
@@ -252,6 +263,7 @@ export class PluginHost {
     this.directory=directory??(programDataPath && defaultPluginDirectory(programDataPath));
     this.paths={programDataPath,configurationDirectoryPath,dataPath,get metadataPath(){return paths.metadataPath;},get cachePath(){return paths.cachePath;},imageCachePath};this.preinstalled=preinstalled;this.options=options;this.onError=onError;
     this.configurationBindings=configurationBindings;
+    this.catalog = new PluginCatalog(this);
   }
   async #open(snapshotOf) {
     if (snapshotOf) {
@@ -259,7 +271,7 @@ export class PluginHost {
       await physicalDirectory(snapshotOf, { missing: true });
     }
     this.temporary=!this.directory;
-    this.directory??=await fs.mkdtemp(path.join(os.tmpdir(),'mediamanager-plugins-'));
+    this.directory??=await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'mediamanager-plugins-'));
     this.paths.pluginStoragePath = this.directory;
     await physicalDirectory(this.directory,{missing:true}); await fs.mkdir(this.directory,{recursive:true}); await physicalDirectory(this.directory);
     let identity=await fs.realpath(this.directory);
@@ -300,7 +312,9 @@ export class PluginHost {
       }
     }
     for (const [id, record] of Object.entries(this.#state.plugins)) {
-      if (record.package && record.package.digestVersion === undefined) {
+      const needsImageCheck = record.package?.manifest.mediamanager.imagePath != null && record.package.hasImage === undefined
+        && (!snapshotOf || record.enabled);
+      if (record.package && (record.package.digestVersion === undefined || needsImageCheck)) {
         try { record.package = await upgradePackageDigest(this.directory, record.package); }
         catch (e) { this.#failures.set(id,e.message); this.onError(e); }
       }
@@ -338,7 +352,7 @@ export class PluginHost {
   }
   async connect(services) {
     this.#services=services;
-    for(const [id,active]of [...this.#active])try{await active.module.connect?.(services);}catch(e){await this.#stop(id);this.#failures.set(id,e.message);this.onError(e);}
+    for(const [id,active]of [...this.#active])try{await active.module.connect?.(services);}catch(e){await this.#stop(id).catch(cleanup=>this.onError(cleanup));this.#failures.set(id,e.message);this.onError(e);}
   }
   async #start(id,record,{admit=true}={}) {
     const directory=await verifyRelease(this.directory,record.package), scope=new PluginScope();
@@ -385,19 +399,62 @@ export class PluginHost {
     try{await active.scope.close();}catch(e){results.push({status:'rejected',reason:e});}
     const failures=results.filter(r=>r.status==='rejected').map(r=>r.reason);if(failures.length)throw new AggregateError(failures,'Plugin shutdown failed.');
   }
-  list() {return Object.entries(this.#state.plugins).map(([id,record])=>({id,name:record.package?.manifest.mediamanager.name??id,
-    version:record.package?.manifest.version??null,digest:record.package?.digest??null,installed:Boolean(record.package),enabled:record.enabled,
-    status:this.#active.has(id)?'active':this.#failures.has(id)?'failed':record.package?record.enabled?'unavailable':'disabled':'uninstalled',
-    error:this.#failures.get(id)??null,configuration:clone(this.#binding(id,record).getCurrent()),
-    effectiveConfiguration:clone(this.#active.get(id)?.module.configuration??this.#binding(id,record).getCurrent()),
-    fields:clone(this.#active.get(id)?.module.fields??this.#binding(id,record).fields),extensions:this.#active.get(id)?.entries.map(e=>e.kind)??[]}));}
-  get(id) {const entry=this.list().find(entry=>entry.id===id);if(!entry)throw error(404,'Plugin not found.');return entry;}
+  #status(id,record) {
+    if (this.#active.has(id)) return 'active';
+    if (this.#failures.has(id)) return 'failed';
+    if (!record.package) return 'uninstalled';
+    return record.enabled ? 'unavailable' : 'disabled';
+  }
+  #describe(id,record) {
+    let binding=null, bindingError=null;
+    try{binding=this.#binding(id,record);}catch(e){bindingError=e.message;}
+    const active=this.#active.get(id);
+    const current=binding?clone(binding.getCurrent()):null;
+    const effective=active?.module.configuration!==undefined?clone(active.module.configuration):current;
+    const fields=active?.module.fields!==undefined?clone(active.module.fields):binding?clone(binding.fields):{};
+    const status=this.#status(id,record);
+    const failure=this.#failures.get(id)??(record.package&&record.enabled?bindingError:null);
+    return {id,name:record.package?.manifest.mediamanager.name??id,
+      version:record.package?.manifest.version??null,digest:record.package?.digest??null,installed:Boolean(record.package),enabled:record.enabled,
+      status,error:failure,configuration:current,effectiveConfiguration:effective,fields,
+      extensions:active?.entries.map(e=>e.kind)??[]};
+  }
+  list() {return Object.entries(this.#state.plugins).map(([id,record])=>this.#describe(id,record));}
+  manifest(id) {
+    const record = this.#required(id), status = this.#status(id,record);
+    const nativeStatus = { active: 'Active', disabled: 'Disabled', failed: 'Malfunctioned', unavailable: 'NotSupported' }[status];
+    return pluginManifest(record.package.manifest, nativeStatus, record.package.hasImage);
+  }
+  hasProfile(id) { return Object.hasOwn(this.#state.plugins, id); }
+  nativeList() {
+    return Object.entries(this.#state.plugins).filter(([,record]) => record.package).map(([id]) => {
+      const manifest = this.manifest(id);
+      return { Name: manifest.name, Version: nativePluginVersion(manifest.version),
+        ConfigurationFileName: null, Description: manifest.description, Id: manifest.guid, CanUninstall: true,
+        HasImage: Boolean(manifest.imagePath), Status: manifest.status };
+    }).sort((a, b) => a.Name.localeCompare(b.Name));
+  }
+  installedByGuid(guid, version) {
+    const id = Object.keys(this.#state.plugins).find(key => pluginGuid(key) === guid);
+    this.#required(id, version);
+    return id;
+  }
+  image(id, version) { return this.#enqueue(async () => {
+    const record = this.#required(id, version), image = record.package.manifest.mediamanager.imagePath;
+    const contentType = imageType(image);
+    if (!record.package.hasImage || !contentType) throw error(404, 'Plugin image not found.');
+    const bytes = await installedImage(this.directory, record.package, image);
+    if (!bytes) throw error(404, 'Plugin image not found.');
+    return { bytes, contentType };
+  }); }
+  get(id) {if(!Object.hasOwn(this.#state.plugins,id))throw error(404,'Plugin not found.');return this.#describe(id,this.#state.plugins[id]);}
   subscribe(listener) {this.#listeners.add(listener);return()=>this.#listeners.delete(listener);}
   async #packageModule(record) {
     const directory = await verifyRelease(this.directory, record.package);
     return import(pathToFileURL(path.join(directory,record.package.manifest.mediamanager.entry)).href);
   }
-  async #change(id,next) {
+  async #change(id,next,signal) {
+    signal?.throwIfAborted();
     const previous=this.#state.plugins[id];
     if(next.package && (next.enabled || next.package.digest !== previous?.package?.digest
       || JSON.stringify(next.configuration) !== JSON.stringify(previous?.configuration))) {
@@ -409,6 +466,7 @@ export class PluginHost {
     try {
       await this.#stop(id);
       if(next.package&&next.enabled)await this.#start(id,next,{admit:false});
+      signal?.throwIfAborted();
       const state={generation:randomUUID(),plugins:{...this.#state.plugins,[id]:next}};
       await atomicJson(path.join(this.directory,'state.json'),state);this.#state=state;
       const active=this.#active.get(id);if(active)active.scope.admitted=true;
@@ -423,16 +481,22 @@ export class PluginHost {
     return this.get(id);
   }
   update(id,source) {return this.install(source,{update:true,id});}
-  install(source,{update=false,id:expectedId}={}) {return this.#enqueue(async()=>{
-    const staged=await stagePackage(source,this.directory),id=staged.manifest.mediamanager.id,old=this.#state.plugins[id];
+  install(source,{update=false,id:expectedId}={}) {return this.#enqueue(async()=>
+    this.#install(await stagePackage(source,this.directory),{update,expectedId}));}
+  installRelease(inspected,signal) { return this.#enqueue(async () => {
+    signal.throwIfAborted();
+    return this.#install(await stageInspectedPackage(inspected, this.directory), { replace: true, signal });
+  }); }
+  async #install(staged,{update,expectedId,replace,signal}) {
+    const id=staged.manifest.mediamanager.id,old=this.#state.plugins[id];
     try{
       if(expectedId!==undefined&&id!==expectedId)throw error(409,'Update package has a different plugin identity.');
       if(update&&!old?.package)throw error(404,'Plugin is not installed.');
-      if(!update&&old?.package)throw error(409,'Plugin is already installed.');
-      if(update&&staged.manifest.name!==old.package.manifest.name)throw error(409,'Plugin package identity cannot change during update.');
-      return await this.#change(id,this.#record(staged,old?.enabled??true,old));
+      if(!update&&!replace&&old?.package)throw error(409,'Plugin is already installed.');
+      if(old?.package&&staged.manifest.name!==old.package.manifest.name)throw error(409,'Plugin package identity cannot change during update.');
+      return await this.#change(id,this.#record(staged,old?.enabled??true,old),signal);
     }finally{await this.#collectPackages();}
-  });}
+  }
   configure(id,configuration) {return this.#enqueue(async()=>{
     const record=this.#required(id);if(!object(configuration))throw error(400,'Plugin configuration must be an object.');
     const binding=this.#binding(id,record);
@@ -446,8 +510,8 @@ export class PluginHost {
     }
     return binding.save(configuration);
   });}
-  setEnabled(id,enabled) {return this.#enqueue(async()=>{if(typeof enabled!=='boolean')throw error(400,'Enabled must be a boolean.');return this.#change(id,{...this.#required(id),enabled});});}
-  uninstall(id) {return this.#enqueue(async()=>{const old=this.#required(id);return this.#change(id,{...old,package:null,enabled:false});});}
+  setEnabled(id,enabled,version) {return this.#enqueue(async()=>{if(typeof enabled!=='boolean')throw error(400,'Enabled must be a boolean.');return this.#change(id,{...this.#required(id,version),enabled});});}
+  uninstall(id,version) {return this.#enqueue(async()=>{const old=this.#required(id,version);return this.#change(id,{...old,package:null,enabled:false});});}
   async #notify(id) {for (const listener of this.#listeners) try { await listener(this.get(id)); } catch (e) { this.onError(e); }}
   clearCache(id) {return this.#enqueue(async()=>{const record=this.#required(id),failures=[];
     try {
@@ -461,7 +525,12 @@ export class PluginHost {
     await this.#notify(id);
     if(failures.length===1)throw failures[0];if(failures.length)throw new AggregateError(failures,'Plugin cache cleanup and restart failed.');
     return this.get(id);});}
-  #required(id) {if(!validPluginId(id)||!this.#state.plugins[id]?.package)throw error(404,'Plugin is not installed.');return this.#state.plugins[id];}
+  #required(id,version) {
+    const record=validPluginId(id)&&this.#state.plugins[id];
+    if(!record?.package || version !== undefined && nativePluginVersion(record.package.manifest.version) !== version)
+      throw error(404,'Plugin is not installed.');
+    return record;
+  }
   async #clearTransaction() {
     try{await fs.rm(path.join(this.directory,'transaction.json'),{force:true});}
     catch(cause){try{this.onError(cause);}catch{}}
@@ -478,10 +547,10 @@ export class PluginHost {
       try{await fs.rm(path.join(root,entry.name),{recursive:true,force:true});}catch(cause){report(cause);}
     }
   }
-  beginClose() {this.#closed=true;return this.#tail;}
+  beginClose() {this.#closed=true;return Promise.all([this.#tail,this.catalog.close()]);}
   close() {
-    if(this.#closing)return this.#closing;this.beginClose();
-    return this.#closing=(async()=>{await this.#tail;const results=await Promise.allSettled([...this.#active.keys()].map(id=>this.#stop(id)));
+    if(this.#closing)return this.#closing;const drained=this.beginClose();
+    return this.#closing=(async()=>{await drained;const results=await Promise.allSettled([...this.#active.keys()].map(id=>this.#stop(id)));
       const attempt=async operation=>{try{await operation();}catch(reason){results.push({status:'rejected',reason});}};
       if(this.#lease)await attempt(()=>fs.rm(path.join(this.directory,'host.lock'),{force:true}));
       if(this.temporary&&this.directory)await attempt(()=>fs.rm(this.directory,{recursive:true,force:true}));

@@ -8,7 +8,7 @@ import { browserInputs } from '../../tools/validation/browser-inputs.js';
 import { jellyfinWebInputs } from '../../tools/validation/jellyfin-web-inputs.js';
 import { validationOutputRoot } from '../../tools/validation/paths.js';
 import { errorObservation } from '../helpers/error-observation.js';
-import { createWebServerFixture, serveWebClient } from './web-fixture.js';
+import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservationPolicy, serveWebClient } from './web-fixture.js';
 
 const enabled = process.env.MEDIAMANAGER_JELLYFIN_WEB_ROOT && process.env.MEDIAMANAGER_BROWSER_EXECUTABLE
   && process.env.MEDIAMANAGER_TEST_CURRENT_NATIVE_SQLITE && process.env.MEDIAMANAGER_TEST_POSTGRES;
@@ -225,7 +225,14 @@ test('two designated Jellyfin Web sessions remotely pause, resume and stop decod
     assert.deepEqual(commands.map(message => message.Data.Command), ['PlayPause', 'PlayPause', 'Stop']);
     assert.ok(commands.every(message => guid(message.Data.ControllingUserId) === guid(fixture.userId)));
     report.steps.push('stop-ui-http-ws-player-and-postgres', 'ordered-authorized-remote-commands');
-    assert.deepEqual(client.errors, []);
+    assertWebObservationsClean({
+      fixture,
+      client,
+      pageErrors: report.pageErrors,
+      consoleErrors: report.consoleErrors,
+      requests: report.requests,
+      ...jellyfinWebObservationPolicy(client, fixture),
+    });
   } catch (error) {
     failure = error; failed = true; report.failure = errorObservation(error);
     for (const [actor, page] of Object.entries(pages)) {

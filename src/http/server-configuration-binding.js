@@ -46,6 +46,14 @@ definitions.ServerConfigurationDto = {
 const schema = { definitions };
 const root = { type: 'object', reference: 'ServerConfigurationDto', clrType: objectType('ServerConfigurationDto'), nullable: true };
 
+export function bindPluginRepositories(body, source) {
+  const root = fields.PluginRepositories;
+  const value = bindJsonModel(body, { schema, root, source });
+  if (!Array.isArray(value) || value.some(entry => !entry)) throw new BindingError('repositoryInfos', 'A repository list is required.');
+  validateJsonModel(value, { schema, root });
+  return value;
+}
+
 export function bindServerConfiguration(body, source) {
   const value = bindJsonModel(body, { schema, root, source });
   if (value === null) throw new BindingError('', 'A non-empty request body is required.');

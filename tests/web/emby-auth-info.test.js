@@ -9,7 +9,7 @@ import { nativeGuid } from '../../src/users/native.js';
 import { browserInputs } from '../../tools/validation/browser-inputs.js';
 import { embyWebInputs } from '../../tools/validation/emby-web-inputs.js';
 import { validationOutputRoot } from '../../tools/validation/paths.js';
-import { createWebServerFixture, serveWebClient } from './web-fixture.js';
+import { assertWebObservationsClean, createWebServerFixture, serveWebClient } from './web-fixture.js';
 
 const enabled = process.env.MEDIAMANAGER_EMBY_WEB_ROOT && process.env.MEDIAMANAGER_BROWSER_EXECUTABLE
   && process.env.MEDIAMANAGER_TEST_CURRENT_NATIVE_SQLITE && process.env.MEDIAMANAGER_TEST_POSTGRES;
@@ -97,7 +97,11 @@ test('unmodified hosted Emby Web discovers, authenticates, reads info and reconn
       }
       if (response.request().resourceType() !== 'script' || new URL(response.url()).origin === client.origin) return;
       resourceChecks.push((async () => {
-        const expected = externalInputs.get(response.url());
+        const scriptUrl = new URL(response.url());
+        const expected = externalInputs.get(response.url())
+          ?? (scriptUrl.protocol === 'http:' && scriptUrl.hostname === 'www.gstatic.com'
+            ? externalInputs.get(`https://${scriptUrl.host}${scriptUrl.pathname}${scriptUrl.search}`)
+            : undefined);
         assert.ok(expected, `Unbound external client script: ${response.url()}`);
         assert.equal(response.status(), 200);
         const bytes = await response.body(), sha256 = createHash('sha256').update(bytes).digest('hex');
@@ -214,10 +218,19 @@ test('unmodified hosted Emby Web discovers, authenticates, reads info and reconn
     await Promise.all(resourceChecks);
     assert.deepEqual(report.infoErrors, []);
     assert.deepEqual(report.externalScriptErrors, []);
-    // Page and console errors remain diagnostics. Actual UI, API, persisted
-    // settings and socket observations establish this interaction's result.
-    assert.deepEqual(report.requests.filter(request => request.origin === fixture.origin && request.status >= 400), []);
-    assert.deepEqual(client.errors, []);
+    assertWebObservationsClean({
+      fixture,
+      client,
+      pageErrors: report.pageErrors,
+      consoleErrors: report.consoleErrors,
+      requests: report.requests,
+      allowedHttpError: entry => entry.origin === 'https://mb3admin.com'
+        && entry.path === '/admin/service/registration/validateDevice'
+        && entry.status === 404,
+      allowedConsolePatterns: [
+        /^Failed to load resource: the server responded with a status of 404 \(Not Found\)$/u,
+      ],
+    });
     assert.ok(report.sockets.every(socket => socket.errors.length === 0));
   } catch (error) {
     failure = error;

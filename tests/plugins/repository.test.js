@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { buffer } from 'node:stream/consumers';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import yazl from 'yazl';
+import { ServerConfigurationStore } from '../../src/core/server-configuration-store.js';
+import { defaultConfiguration, parseConfigurationXml } from '../../src/core/configuration-xml.js';
+import { PluginCatalog } from '../../src/plugins/repository.js';
+import { createTestApplication } from '../helpers/application.js';
+import { localStateStorage } from '../helpers/local-state-storage.js';
+import { pluginFixture } from './fixture.js';
+
+const manifest = { name: '@example/example', version: '1.2.3', type: 'module', description: 'Repository example',
+  mediamanager: { id: 'example', name: 'Example', entry: 'index.js', imagePath: 'icon.png', targetAbi: '13.0.0.0' } };
+const icon = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB', 'base64');
+const files = { 'package.json': Buffer.from(JSON.stringify(manifest)), 'index.js': Buffer.from('export async function activate() { return {}; }'), 'icon.png': icon };
+
+async function zipPackage() {
+  const zip = new yazl.ZipFile(), body = buffer(zip.outputStream);
+  for (const [name, value] of Object.entries(files)) zip.addBuffer(value, name);
+  zip.end();
+  return body;
+}
+
+test('a legacy release with an unavailable optional image remains active after restart', async t => {
+  const fixture = await pluginFixture(t), source = path.join(fixture.root, 'legacy');
+  await mkdir(source);
+  await writeFile(path.join(source, 'index.js'), files['index.js']);
+  await writeFile(path.join(source, 'package.json'), files['package.json']);
+  await fixture.host.install(source);
+  await fixture.host.close();
+  const stateFile = path.join(fixture.host.directory, 'state.json');
+  const state = JSON.parse(await readFile(stateFile, 'utf8'));
+  delete state.plugins.example.package.hasImage;
+  await writeFile(stateFile, JSON.stringify(state));
+  const host = await fixture.reopen(), [plugin] = host.nativeList();
+  assert.deepEqual([plugin.Status,plugin.HasImage], ['Active',false]);
+  assert.equal(host.manifest('example').imagePath, null);
+  await assert.rejects(host.image('example', '1.2.3'), { status: 404 });
+});
+
+test('Jellyfin repository and plugin HTTP actions persist, authenticate and operate on the selected Node release', async t => {
+  const { root, host } = await pluginFixture(t), repository = path.join(root, 'repository');
+  await mkdir(path.join(repository, 'example'), { recursive: true });
+  for (const [name, bytes] of Object.entries(files)) await writeFile(path.join(repository, 'example', name), bytes);
+  const configuration = defaultConfiguration('server');
+  configuration.IsStartupWizardCompleted = true;
+  const storage = await localStateStorage(root);
+  t.after(() => storage.close());
+  const store = new ServerConfigurationStore({ configuration, configurationDirectoryPath: path.join(root, 'config'), metadataFileSystem: storage.fileSystem,
+    applicationPaths: { programDataPath: root, defaultMetadataPath: path.join(root, 'metadata'),
+      defaultCachePath: path.join(root, 'cache'), cachePath: path.join(root, 'cache') } });
+  await store.initialize();
+  t.after(() => store.close());
+  const authentication = {
+    authenticate: async request => ({ IsAuthenticated: Boolean(request.headers['x-role']), IsAdministrator: request.headers['x-role'] === 'admin' }),
+    authorize(auth, { policy }) {
+      if (!auth.IsAuthenticated) throw Object.assign(new Error(), { status: 401 });
+      if (policy === 'RequiresElevation' && !auth.IsAdministrator) throw Object.assign(new Error(), { status: 403 });
+    },
+  };
+  const app = await createTestApplication({ configuration, configurationStore: store, plugins: host, authentication });
+  app.server.listen(0, '127.0.0.1');
+  await once(app.server, 'listening');
+  t.after(async () => {
+    app.beginClose(); app.server.closeAllConnections(); await app.drainRequests();
+    await new Promise(resolve => app.server.close(resolve));
+  });
+  const origin = 'http://127.0.0.1:' + app.server.address().port;
+  const request = (method, route, body, role = 'admin', headers) => fetch(origin + route, {
+    method, headers: { ...(role && { 'x-role': role }), ...(body && { 'content-type': 'application/json' }), ...headers },
+    ...(body && { body: JSON.stringify(body) }),
+  });
+  const feeds = [{ Name: 'Test packages', Url: pathToFileURL(repository).href, Enabled: true }];
+  assert.equal((await request('GET', '/Packages', undefined, '')).status, 401);
+  assert.equal((await request('POST', '/Repositories', feeds, 'viewer')).status, 403);
+  assert.equal((await request('POST', '/Repositories', feeds)).status, 204);
+  assert.deepEqual(await (await request('GET', '/Repositories')).json(), feeds);
+  assert.deepEqual(parseConfigurationXml(await readFile(store.filename), 'server').PluginRepositories, feeds);
+  const [pkg] = await (await request('GET', '/Packages')).json();
+  assert.equal(pkg.name, 'Example'); assert.match(pkg.guid, /^[0-9a-f]{32}$/u);
+  assert.equal(pkg.versions[0].version, '1.2.3');
+  assert.equal((await request('GET', '/Packages/other?assemblyGuid='+pkg.guid)).status, 200);
+  assert.equal((await request('POST', '/Packages/Installed/Example?version=1.2.4')).status, 404);
+  assert.equal((await request('POST', '/Packages/Installed/Example?version=1.2.3&repositoryUrl='+encodeURIComponent(feeds[0].Url))).status, 204);
+  const base = '/Plugins/' + pkg.guid;
+  const [extension] = await (await request('GET','/Plugins',undefined,'admin',{'x-emby-client':'MediaManager CLI'})).json();
+  assert.equal(extension.id, 'example');
+  const [installed] = await (await request('GET', '/Plugins')).json();
+  assert.equal(Object.hasOwn(installed,'id'), false);
+  assert.deepEqual([installed.Id, installed.Name, installed.Version, installed.Status, installed.HasImage],
+    [pkg.guid, 'Example', '1.2.3', 'Active', true]);
+  assert.equal((await request('POST', base+'/1.2.4/Disable')).status, 404);
+  assert.equal((await request('POST', base+'/1.2.3.0/Disable')).status, 404);
+  assert.equal((await request('POST', base+'/1.2.3/Disable')).status, 204);
+  const info = await (await request('POST', base+'/Manifest')).json();
+  assert.deepEqual(Object.keys(info).sort(), ['assemblies','autoUpdate','category','changelog','description','guid',
+    'imagePath','name','overview','owner','status','targetAbi','timestamp','version']);
+  assert.deepEqual([info.guid,info.status,info.targetAbi], [pkg.guid,'Disabled','13.0.0.0']);
+  const image = await request('GET', base+'/1.2.3/Image', undefined, '');
+  assert.equal(image.headers.get('content-disposition'), 'attachment');
+  assert.equal(image.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), icon);
+  assert.equal((await request('POST', base+'/1.2.3/Enable')).status, 204);
+  assert.equal((await request('POST', base+'/Configuration', { retained: true })).status, 204);
+  assert.deepEqual(await (await request('GET', base+'/Configuration')).json(), { retained: true });
+  assert.equal((await (await request('GET', '/Plugins/example/Configuration')).json()).configuration.retained, true);
+  assert.equal((await request('DELETE', base+'/1.2.3')).status, 204);
+  assert.deepEqual(await (await request('GET','/Plugins', undefined, 'admin', { accept: 'application/json' })).json(), []);
+  assert.equal((await (await request('GET','/Plugins?includeUninstalled=true')).json())[0].id, 'example');
+  assert.equal((await request('POST', base+'/Manifest')).status, 404);
+  assert.equal((await request('DELETE', '/Packages/Installing/'+pkg.guid)).status, 204);
+  assert.equal((await request('POST', '/Repositories', [{ ...feeds[0], Enabled: false }])).status, 204);
+  assert.deepEqual(await (await request('GET','/Packages')).json(), []);
+});
+
+test('an explicitly declared remote Node archive is verified, cancellable, and installed by its package identity', async t => {
+  const { host } = await pluginFixture(t), bytes = await zipPackage();
+  const repository = { Name: 'Remote', Url: 'https://plugins.example/catalog.json', Enabled: true };
+  const release = { version: '1.2.3', sourceUrl: './example.zip', checksum: createHash('sha256').update(bytes).digest('hex') };
+  const future = { ...release, version: '1.3.0', targetAbi: '13.0.0.1' };
+  const pkg = { name: 'Example', mediamanager: { id: 'example' }, versions: [release, future] };
+  let hold = false, lookup;
+  const started = Promise.withResolvers();
+  host.catalog = new PluginCatalog(host, { request: async (url, { signal, allowedOrigins }) => {
+    assert.deepEqual(allowedOrigins, ['https://plugins.example']);
+    if (url === repository.Url) {
+      if (lookup) { lookup.entered.resolve(); await lookup.proceed.promise; }
+      return Response.json([{ name: 'CLR only', versions: [release] }, pkg]);
+    }
+    assert.equal(url, 'https://plugins.example/example.zip');
+    if (hold) { started.resolve(); await once(signal, 'abort'); signal.throwIfAborted(); }
+    return new Response(bytes);
+  } });
+  const available = await host.catalog.list([repository]);
+  assert.equal(available.length, 1); const guid = available[0].guid;
+  assert.deepEqual(available[0].versions.map(version => version.version), ['1.2.3']);
+  assert.deepEqual((await host.catalog.list([repository], undefined, '14.0.0'))[0].versions.map(version => version.version), ['1.3.0','1.2.3']);
+  await assert.rejects(host.catalog.install([repository], { name: 'Example', version: '1.3.0' }), { status: 404 });
+  lookup = { entered: Promise.withResolvers(), proceed: Promise.withResolvers() };
+  const resolving = host.catalog.install([repository], { name: 'Example' });
+  await lookup.entered.promise;
+  host.catalog.cancel(guid);
+  lookup.proceed.resolve();
+  await assert.rejects(resolving, /cancelled/u);
+  lookup = undefined;
+  assert.deepEqual(host.list(), []);
+  hold = true;
+  const cancelled = host.catalog.install([repository], { name: 'Example', guid });
+  await started.promise; host.catalog.cancel(guid);
+  await assert.rejects(cancelled, /cancelled/u);
+  assert.deepEqual(host.list(), []);
+  hold = false;
+  const digest = release.checksum;
+  release.checksum = '0'.repeat(64);
+  await assert.rejects(host.catalog.install([repository], { name: 'Example' }), /checksum differs/u);
+  assert.deepEqual(host.list(), []);
+  release.checksum = digest;
+  await host.catalog.install([repository], { name: 'Example' });
+  assert.equal(host.get('example').status, 'active');
+});

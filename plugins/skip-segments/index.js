@@ -66,7 +66,9 @@ export async function scanSegments(services, { signal, reportProgress }) {
     async (db) =>
       (
         await db.client.query(
-          'SELECT COUNT(*) AS n FROM "BaseItems" WHERE "IsVirtualItem" IS FALSE AND "Type" = ANY($1::bytea[])',
+          'SELECT COUNT(*) AS n FROM ' +
+            quoteIdentifier(db.schemaName) +
+            '."BaseItems" WHERE "IsVirtualItem" IS FALSE AND "Type" = ANY($1::bytea[])',
           [[Buffer.from(movie), Buffer.from(episode)]],
         )
       ).rows[0].n,
@@ -90,12 +92,15 @@ export async function scanSegments(services, { signal, reportProgress }) {
       );
       const candidates = chapterIntervals(chapters, item.RunTimeTicks).filter((s) => !held.has(s.Type));
       const references = [];
-      if (readSegmentFingerprint && item.Type === episode && item.SeasonId && item.IndexNumber != null) {
+      const hasSeasonId = typeof item.SeasonId === 'string' && item.SeasonId.length > 0 && item.SeasonId !== '00000000-0000-0000-0000-000000000000';
+      if (readSegmentFingerprint && item.Type === episode && hasSeasonId && item.IndexNumber != null) {
         // Neighbouring episodes are more likely to share a theme after a mid-season change.
         const peers = await store.run(
           async (db) => {
             const result = await db.client.query(
-              'SELECT "Id" FROM "BaseItems" WHERE "SeasonId"=$1 AND "Type"=$2 AND "IsVirtualItem" IS FALSE AND "IndexNumber"<>$3 ' +
+              'SELECT "Id" FROM ' +
+                quoteIdentifier(db.schemaName) +
+                '."BaseItems" WHERE "SeasonId"=$1 AND "Type"=$2 AND "IsVirtualItem" IS FALSE AND "IndexNumber"<>$3 ' +
                 'ORDER BY abs("IndexNumber"::bigint-$3::bigint),"IndexNumber","Id" LIMIT 12',
               [Buffer.from(item.SeasonId), Buffer.from(episode), item.IndexNumber],
             );
@@ -124,19 +129,24 @@ export async function scanSegments(services, { signal, reportProgress }) {
         }
       }
       const revision = (row) => [row.Id, row.Path, row.RunTimeTicks, row.DateModified];
-      const signature = createHash('sha256')
-        .update(
-          JSON.stringify(
-            [
-              2,
-              revision(item),
-              chapters.map((c) => [c.Name, c.StartPositionTicks]),
-              references.map(revision),
-            ],
-            (_, v) => (typeof v === 'bigint' ? String(v) : v),
-          ),
-        )
-        .digest('hex');
+      const signatureFor = (heldTypes) =>
+        createHash('sha256')
+          .update(
+            JSON.stringify(
+              [
+                3,
+                Boolean(readSegmentFingerprint),
+                Boolean(services.readSegmentCreditFrames),
+                revision(item),
+                chapters.map((c) => [c.Name, c.StartPositionTicks]),
+                references.map(revision),
+                [...heldTypes].sort((a, b) => a - b),
+              ],
+              (_, v) => (typeof v === 'bigint' ? String(v) : v),
+            ),
+          )
+          .digest('hex');
+      const signature = signatureFor(held);
       const key = Buffer.from(item.Id);
       const unchanged = await store.run(
         (db) =>
@@ -164,7 +174,7 @@ export async function scanSegments(services, { signal, reportProgress }) {
               completed = false;
             }
           }
-          const found = recurringInterval(target, other, type);
+          const found = recurringInterval(target, other, type, { expectedPeers: references.length, runtime: item.RunTimeTicks });
           if (found) candidates.push(found);
         } catch (error) {
           signal.throwIfAborted();
@@ -194,7 +204,8 @@ export async function scanSegments(services, { signal, reportProgress }) {
           candidates.map((s) => ({ ...s, Id: randomUUID().toUpperCase() })),
           signal,
         );
-      if (completed)
+      if (completed) {
+        const finalHeld = candidates.length ? await mediaSegments.heldTypes(item.Id, signal) : held;
         await store.run(
           (db) =>
             db.client.query(
@@ -203,10 +214,11 @@ export async function scanSegments(services, { signal, reportProgress }) {
                 ' SELECT "Id",$2 FROM ' +
                 quoteIdentifier(db.schemaName) +
                 '."BaseItems" WHERE "Id"=$1 ON CONFLICT(item_id) DO UPDATE SET signature=excluded.signature',
-              [key, signature],
+              [key, signatureFor(finalHeld)],
             ),
           { signal },
         );
+      }
     }
     after = { Id: page.at(-1).Id };
   }

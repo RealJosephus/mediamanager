@@ -7,7 +7,7 @@ import { chromium } from 'playwright';
 import { browserInputs } from '../../tools/validation/browser-inputs.js';
 import { jellyfinWebInputs } from '../../tools/validation/jellyfin-web-inputs.js';
 import { validationOutputRoot } from '../../tools/validation/paths.js';
-import { createWebServerFixture, serveWebClient } from './web-fixture.js';
+import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservationPolicy, serveWebClient } from './web-fixture.js';
 
 const enabled = process.env.MEDIAMANAGER_JELLYFIN_WEB_ROOT && process.env.MEDIAMANAGER_BROWSER_EXECUTABLE
   && process.env.MEDIAMANAGER_TEST_CURRENT_NATIVE_SQLITE && process.env.MEDIAMANAGER_TEST_POSTGRES;
@@ -106,6 +106,13 @@ test('designated Jellyfin Web starts an audio track through the universal stream
     report.decoded = await decoded.jsonValue();
     report.resources = Object.fromEntries(client.resources);
     assert.ok(Object.keys(report.resources).some(name => name.endsWith('.js')));
+    assertWebObservationsClean({
+      fixture,
+      client,
+      browserErrors: report.browserErrors,
+      requests: report.requests,
+      ...jellyfinWebObservationPolicy(client, fixture),
+    });
   } catch (error) { primary = new Error(redact(error.message)); throw primary; }
   finally {
     const failures = [];

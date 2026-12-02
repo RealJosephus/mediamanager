@@ -2,7 +2,7 @@
 // a dark field. A fade, a static title card or a single line of subtitles is
 // insufficient to identify credits.
 function textFrame(pixels, width, height) {
-  const words = width / 32;
+  const words = Math.ceil(width / 32);
   const mask = new Uint32Array(words * height);
   const counts = new Uint16Array(height);
   let lit = 0,
@@ -70,7 +70,8 @@ function upwardShift(before, after, words, height) {
 
 export function rollingCredits({ pixels, width, height, fps }, windowStart, runtime) {
   const size = width * height,
-    count = pixels.length / size;
+    words = Math.ceil(width / 32),
+    count = size > 0 ? Math.floor(pixels.length / size) : 0;
   const ranges = [],
     history = [];
   let first = -1,
@@ -87,7 +88,10 @@ export function rollingCredits({ pixels, width, height, fps }, windowStart, runt
         // The last decoded sample covers the fractional final frame. A scene
         // following the roll keeps its own playback time, including at EOF.
         const reachesEnd = last === count - 1 && ticks(count) >= runtime;
-        ranges.push({ Type: 4, StartTicks: ticks(first), EndTicks: reachesEnd ? runtime : ticks(last) });
+        const startTicks = ticks(first) < 0n ? 0n : ticks(first);
+        const rawEnd = ticks(last);
+        const endTicks = reachesEnd || rawEnd > runtime ? runtime : rawEnd;
+        if (endTicks > startTicks) ranges.push({ Type: 4, StartTicks: startTicks, EndTicks: endTicks });
       }
     }
     first = -1;
@@ -95,7 +99,7 @@ export function rollingCredits({ pixels, width, height, fps }, windowStart, runt
   }
   for (let i = 0; i < count; i++) {
     const frame = textFrame(pixels.subarray(i * size, (i + 1) * size), width, height);
-    const shift = upwardShift(history[i % fps], frame, width / 32, height);
+    const shift = upwardShift(history[i % fps], frame, words, height);
     history[i % fps] = frame;
     if (shift) {
       if (first < 0) first = i - fps;

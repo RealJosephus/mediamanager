@@ -10,7 +10,7 @@ import { jellyfinWebInputs } from '../../tools/validation/jellyfin-web-inputs.js
 import { validationOutputRoot } from '../../tools/validation/paths.js';
 import { md5Guid } from '../../src/core/identity.js';
 import { stringifyNativeJson } from '../../src/core/json.js';
-import { createWebServerFixture, serveWebClient } from './web-fixture.js';
+import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservationPolicy, serveWebClient } from './web-fixture.js';
 import { configureLiveTv, descriptorSnapshot, location, mediaRows, observeProductionUpgrades, prepareOriginal, savedChannelData, serveOriginal, sha256, until } from './fixtures/live-tv/scenario.js';
 import { declareFileTestResource } from '../helpers/file-test-resource.js';
 
@@ -234,6 +234,20 @@ test('designated Jellyfin Web browses official M3U live TV and opens, decodes, s
     report.mediaRowsAfter = await mediaRows(fixture.application); assert.deepEqual(report.mediaRowsAfter, report.mediaRowsBefore);
     await mark('same-browser-session-reconnected-replayed-stopped');
     assert.equal(report.requests.filter(request => request.origin === fixture.origin && /(?:master|main)\.m3u8|\/LiveTv\/LiveStreamFiles\//iu.test(request.path)).length, 0);
+    assertWebObservationsClean({
+      fixture,
+      client,
+      pageErrors: report.pageErrors,
+      consoleErrors: report.consoleErrors,
+      requests: report.requests,
+      transitions: report.transitions,
+      allowOfflineRestart: true,
+      ...jellyfinWebObservationPolicy(client, fixture, {
+        allowedHttpError: entry => entry.origin === fixture.origin
+          && entry.path === '/LiveStreams/MediaInfo'
+          && entry.status === 404,
+      }),
+    });
   } catch (error) {
     failure = error; report.failure = { name: error.name, message: error.message, stack: error.stack };
     if (page) {

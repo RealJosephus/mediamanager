@@ -3,7 +3,7 @@ import test from 'node:test';
 import { chromium } from 'playwright';
 import { browserInputs } from '../../tools/validation/browser-inputs.js';
 import { jellyfinWebInputs } from '../../tools/validation/jellyfin-web-inputs.js';
-import { createWebServerFixture, serveWebClient } from './web-fixture.js';
+import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservationPolicy, serveWebClient } from './web-fixture.js';
 
 export const requiredValidationServices = ['browser','jellyfinWeb','currentNativeSqlite','postgres'];
 
@@ -18,9 +18,16 @@ test('the official Jellyfin Web administrator creates a backup and sees the new 
   browser = await chromium.launch({headless:true,executablePath:supply.executable});
   const page = await browser.newPage({locale:'en-US',viewport:{width:1280,height:900}});
   page.setDefaultTimeout(40000);
-  const responses=[];
+  const responses=[], requests=[], pageErrors=[], consoleErrors=[];
+  page.on('pageerror', error => pageErrors.push({ message: error.message, stack: error.stack }));
+  page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()); });
+  page.on('requestfailed', request => {
+    const url = new URL(request.url());
+    requests.push({ origin: url.origin, path: url.pathname, method: request.method(), failure: request.failure()?.errorText });
+  });
   page.on('response', response=>{
     const url=new URL(response.url());
+    requests.push({ origin: url.origin, path: url.pathname, method: response.request().method(), status: response.status() });
     if(url.origin===fixture.origin && /\/Backup(?:\/|$)/i.test(url.pathname))
       responses.push({path:url.pathname,method:response.request().method(),status:response.status()});
   });
@@ -56,6 +63,17 @@ test('the official Jellyfin Web administrator creates a backup and sees the new 
   assert.deepEqual(manifest.Options, { Database: true, Metadata: false, Subtitles: true, Trickplay: false });
   await page.getByText(manifest.Path, { exact: true }).waitFor({ state: 'visible' });
   assert.ok(responses.some(r => r.method === 'GET' && r.path.toLowerCase() === '/backup' && r.status === 200));
+  assertWebObservationsClean({
+    fixture,
+    client,
+    pageErrors,
+    consoleErrors,
+    requests,
+    allowedPageError: entry => entry?.message === 'CancelledError' && /tanstack\.query-core/iu.test(entry?.stack ?? ''),
+    ...jellyfinWebObservationPolicy(client, fixture, {
+      allowedConsolePatterns: [/CancelledError[\s\S]*tanstack\.query-core/iu],
+    }),
+  });
   t.diagnostic(JSON.stringify({ source: web.receipt.sourceHead, browser: browser.version(),
     page: new URL(page.url()).hash, responses, archive: manifest.Path, options: manifest.Options }));
 });

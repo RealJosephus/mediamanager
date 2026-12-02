@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,7 +8,7 @@ import { chromium } from 'playwright';
 import { browserInputs } from '../../tools/validation/browser-inputs.js';
 import { jellyfinWebInputs } from '../../tools/validation/jellyfin-web-inputs.js';
 import { validationOutputRoot } from '../../tools/validation/paths.js';
-import { createWebServerFixture, serveWebClient } from './web-fixture.js';
+import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservationPolicy, serveWebClient } from './web-fixture.js';
 
 const preference = 'useEpisodeImagesInNextUpAndResume';
 const enabled = process.env.MEDIAMANAGER_JELLYFIN_WEB_ROOT && process.env.MEDIAMANAGER_BROWSER_EXECUTABLE
@@ -39,9 +39,10 @@ test('designated Jellyfin Web connects, logs in, browses home and persists a vis
     const staleTimeMs = Number(staleTime[1]) * 1000;
     report.cacheReadback = { source: cacheSource, sourceHead: web.receipt.sourceHead, staleTimeMs };
     report.browser = { revision: browserSupply.revision, version: browserSupply.browserVersion };
-    fixture = await createWebServerFixture();
-    report.source = fixture.source;
     client = await serveWebClient(web.runtime);
+    const clientIndex = `${client.origin}/index.html`;
+    fixture = await createWebServerFixture({ webClientUrl: clientIndex });
+    report.source = fixture.source;
     assert.notEqual(client.origin, fixture.origin);
     browser = await chromium.launch({ headless: true, executablePath: browserSupply.executable });
     report.browser.actualVersion = browser.version();
@@ -59,7 +60,15 @@ test('designated Jellyfin Web connects, logs in, browses home and persists a vis
 
     // A fresh client selects its startup route before accepting server details.
     // Follow its visible connection flow instead of racing that navigation.
-    await page.goto(`${client.origin}/index.html`);
+    const navigation = await page.goto(`${fixture.origin}/`);
+    assert.equal(navigation.status(), 200);
+    assert.equal(navigation.url(), clientIndex);
+    const entry = navigation.request().redirectedFrom();
+    assert.equal(entry.url(), `${fixture.origin}/web/`);
+    assert.equal(entry.redirectedFrom().url(), `${fixture.origin}/`);
+    assert.equal(createHash('sha256').update(await navigation.body()).digest('hex'),
+      createHash('sha256').update(await readFile(path.join(web.runtime, 'index.html'))).digest('hex'));
+    report.steps.push('server-root-to-designated-client');
     await page.locator('#selectServerPage .btnAddServer').click();
     await page.locator('#txtServerHost').fill(fixture.origin);
     await page.locator('.addServerForm button[type="submit"]').click();
@@ -137,7 +146,14 @@ test('designated Jellyfin Web connects, logs in, browses home and persists a vis
     assert.equal(await checkbox.isChecked(), true);
     report.steps.push('server-readback', 'reloaded-ui');
     await page.screenshot({ path: path.join(output, 'saved-display.png'), fullPage: true });
-    assert.deepEqual(client.errors, []);
+    assertWebObservationsClean({
+      fixture,
+      client,
+      pageErrors: report.pageErrors,
+      consoleErrors: report.consoleErrors,
+      requests: report.requests,
+      ...jellyfinWebObservationPolicy(client, fixture),
+    });
   } catch (error) {
     failure = error;
     report.failure = { name: error.name, message: error.message, stack: error.stack };

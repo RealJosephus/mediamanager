@@ -19,6 +19,7 @@ import { decodeConfigurationXml } from '../../src/core/configuration-xml.js';
 import { readXml, xmlNode } from '../../src/core/xml.js';
 import { prepareMovieMedia } from './fixtures/movie-media.js';
 import { errorObservation } from '../helpers/error-observation.js';
+export { assertWebObservationsClean, jellyfinWebObservationPolicy } from './web-observations.js';
 
 const mimeTypes = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json',
@@ -113,7 +114,7 @@ export async function serveWebClient(root) {
 
 /** Import the current native database, then use the production entry and public APIs. */
 export async function createWebServerFixture({ populated = false, audioFixture, resumePlayback = false,
-  legacyAuthorization = true, preparation = {}, signal } = {}) {
+  legacyAuthorization = true, webClientUrl, preparation = {}, signal } = {}) {
   signal?.throwIfAborted();
   const supplied = await currentNativeSqliteInputs();
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'mediamanager-web-')));
@@ -224,6 +225,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
     const environment = { ...process.env,
       MEDIAMANAGER_INSTANCE: instanceDirectory, MEDIAMANAGER_POSTGRES: process.env.MEDIAMANAGER_TEST_POSTGRES,
       MEDIAMANAGER_POSTGRES_SCHEMA: database.schemaName,
+      ...(webClientUrl ? { MEDIAMANAGER_WEB_CLIENT_URL: webClientUrl } : {}),
       ...(media ? { MEDIAMANAGER_STORAGE: path.join(directory, 'storage.json') } : {}) };
     const onRuntimeError = (error, context) => {
       errors.push(error?.message ?? String(error));

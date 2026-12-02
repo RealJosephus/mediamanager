@@ -63,6 +63,15 @@ export class ServerConfigurationStore extends EventEmitter {
     });
   }
 
+  updatePluginRepositories(repositories) {
+    return this.#enqueue(async () => {
+      const PluginRepositories = structuredClone(repositories);
+      await this.#save('system.xml', 'server', { ...this.configuration, PluginRepositories });
+      this.configuration.PluginRepositories = PluginRepositories;
+      this.#updated();
+    });
+  }
+
   updateServerValues(values) {
     if (Object.keys(values).some(name => !startupFields.has(name))) throw new TypeError('Unsupported server configuration field.');
     return this.#enqueue(async () => {

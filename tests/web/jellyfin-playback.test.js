@@ -8,7 +8,7 @@ import { chromium } from 'playwright';
 import { browserInputs } from '../../tools/validation/browser-inputs.js';
 import { jellyfinWebInputs } from '../../tools/validation/jellyfin-web-inputs.js';
 import { validationOutputRoot } from '../../tools/validation/paths.js';
-import { createWebServerFixture, serveWebClient } from './web-fixture.js';
+import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservationPolicy, serveWebClient } from './web-fixture.js';
 
 const enabled = process.env.MEDIAMANAGER_JELLYFIN_WEB_ROOT && process.env.MEDIAMANAGER_BROWSER_EXECUTABLE
   && process.env.MEDIAMANAGER_TEST_CURRENT_NATIVE_SQLITE && process.env.MEDIAMANAGER_TEST_POSTGRES;
@@ -207,6 +207,14 @@ test('designated Jellyfin Web decodes video, reports progress and resumes the pe
     assert.ok(report.userDataAfter.every(row => row.PlaybackPositionTicks === BigInt(report.resumedStop.PositionTicks)
       && row.PlaybackPositionTicks > savedTicks && row.Played === false && row.PlayCount === 2));
     report.steps.push('second-stop-progress-persisted');
+    assertWebObservationsClean({
+      fixture,
+      client,
+      pageErrors: report.pageErrors,
+      consoleErrors: report.consoleErrors,
+      requests: report.requests,
+      ...jellyfinWebObservationPolicy(client, fixture),
+    });
   } catch (error) {
     failure = error;
     report.failure = { name: error.name, message: error.message, stack: error.stack };

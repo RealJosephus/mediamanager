@@ -23,7 +23,7 @@ import { guid, nonemptyId, libraryError, sameId } from './library/records.js';
 import { LibraryTaskScheduler } from './library/library-task-scheduler.js';
 import { createConfiguredStorage, defaultStorageConfigurationPath, withArchivedStorage } from './storage-bootstrap.js';
 import { DomainStore } from './database/domain-store.js';
-import { SystemBackups } from './system/backups.js';
+import { BackupRestored, SystemBackups } from './system/backups.js';
 import { ActivityLogManager } from './activity/manager.js';
 import { UserService, AuthenticationService, ApiKeyService, DeviceService, QuickConnectService, PasswordResetService } from './users/index.js';
 import { createAudioBookItemResolver, createAudioItemResolver, createBookItemResolver, createBoxSetItemResolver, createPhotoAlbumResolver, createPhotoItemResolver, createPlaylistItemResolver, createTvItemResolver, createVideoFileResolver, DirectoryItemResolverPipeline, FolderValidationService, LibraryDirectoryMonitor, LibraryMonitorHost, ItemCreationService, ItemDeletionService, LibraryMetadataScanService, LibraryScanHost, LibraryScanLifecycle, LibraryScanService, LibraryService, LinkedChildReferenceService, MusicGenresPostScanTask, PlaylistService, ResolvedItemLifecycleHost, SimilarItemsManager, TopLevelFolderValidationService } from './library/index.js';
@@ -185,7 +185,6 @@ export async function createRuntime({ database, configuration, serverId, serverN
     get metadataPath() { return applicationPaths.metadataPath; }, get cachePath() { return applicationPaths.cachePath; },
     imageCachePath: imageOptions.cachePath, onError, ...pluginOptions,
     configurationBindings: new Map([...(pluginOptions.configurationBindings ?? []), ['xbmcmetadata', nfoBinding]]) });
-  rollback.push(() => plugins.close());
   const openStorage = async () => {
     if (!configuredStorage) {
       configuredStorage = await createConfiguredStorage(storageConfiguration, { plugins, environment, portableMountContract, prepareConfiguration });
@@ -193,11 +192,20 @@ export async function createRuntime({ database, configuration, serverId, serverN
     }
     return configuredStorage;
   };
+  let pluginsClosed = false;
+  const closePlugins = () => {
+    if (pluginsClosed) return;
+    pluginsClosed = true;
+    return plugins.close();
+  };
+  rollback.push(closePlugins);
   const backups = dataPath && new SystemBackups({ paths: applicationPaths, openStorage, store, serverId, serverVersion,
     storageConfigurationPath: storageConfiguration ?? defaultStorageConfigurationPath(plugins.directory),
     withRestoreStorage: (definition, operation) => withArchivedStorage(definition, { plugins, environment, portableMountContract }, operation) });
   await backups?.restorePending();
   await openStorage();
+  // Ensure plugins close before configuredStorage on late construction rollback.
+  rollback.push(closePlugins);
   fileSystem = configuredStorage.fileSystem;
   const usesConfiguredStorage=Boolean(storageConfiguration || !vfs);
   if (usesConfiguredStorage) ({ vfs, identityMap, ignoreIdentityMap } = configuredStorage);
@@ -344,6 +352,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
   const liveTvTimers = new LiveTvTimersService({ store, serverId, liveTv, users, sessions, dataPath, onError,
     loadProgramDtos: (_database, ids) => library.loadLiveTvTimerProgramDtos(ids),
     loadProgram: id => library.loadLiveTvTimerProgram(id), resolveRecordingTimer: (dto, options) => library.resolveRecordingTimer(dto, options),
+    loadRecordingPrograms: (ids, signal) => library.loadRecordingPrograms(ids, signal),
     visitRecordingSeriesPrograms: (series, now, options, visit) => library.visitRecordingSeriesPrograms(series, now, options, visit) });
   rollback.push(() => liveTvTimers.close());
   const syncPlay = new SyncPlayService({ sessions, users, library, onError });
@@ -432,7 +441,11 @@ export async function createRuntime({ database, configuration, serverId, serverN
     assets: new MetadataImageAssets({ fileSystem, vfs, identityMap:metadataIdentityMap, get metadataPath() { return applicationPaths.metadataPath; },
       stateRoots: [dataPath, ...(programDataPath ? [path.join(programDataPath, 'cache')] : [])] }) }) : undefined;
   if (splashscreen) rollback.push(() => splashscreen.close());
-  const metadataImages = new MetadataImages({ processor: imageProcessor, logger });
+  const metadataImages = new MetadataImages({
+    processor: imageProcessor, logger,
+    allowPrivateAddresses: imageOptions.allowPrivateAddresses === true,
+    validateProviderImageBytes: true,
+  });
   const similarItems = new SimilarItemsManager({ fileSystem, extensions: () => plugins.entries('similar'),
     get cachePath() { return metadataOptions.similarCachePath ?? applicationPaths.cachePath; },
     logger, now: metadataOptions.similarNow });
@@ -475,10 +488,9 @@ export async function createRuntime({ database, configuration, serverId, serverN
     itemCreation = new ItemCreationService({ store, library, loadContext, linkedChildren });
     library.itemCreation = itemCreation;
     rollback.push(() => itemCreation.close());
-    const saver = new MetadataSaveHost({ registry, loadContext, logger });
+    const saver = new MetadataSaveHost({ registry, loadContext, store, logger });
     saver.start(userData);
     rollback.push(() => saver.dispose());
-    rollback.push(() => saver.stop());
     metadataUpdates = new MetadataUpdateHost({ registry, store, images: metadataImages, library, logger });
     resolvedItemLifecycle = new ResolvedItemLifecycleHost({ store, loadContext, updates: metadataUpdates, images: metadataImages });
     if (probe) probe.updates = metadataUpdates;
@@ -490,6 +502,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
     playback.metadata = metadata;
     cancelMetadata = () => metadata.cancel();
     rollback.push(async () => { await bookArchives.close(); await metadata.close(); });
+    rollback.push(() => saver.stop());
     Object.assign(metadata, { saver });
   }
   library.itemCreation = itemCreation;
@@ -520,11 +533,11 @@ export async function createRuntime({ database, configuration, serverId, serverN
     linkedChildReferences, metadataScanner, scheduler: libraryTaskScheduler, onError }) : undefined;
   library.folderValidation = folderValidation;
   const itemDeletion = itemCreation ? new ItemDeletionService({ store, library, loadContext, itemCreation,
-    updates: metadataUpdates, externalData, linkedChildReferences, vfs, metadataVfs, withStorageGeneration: configuredStorage.withGeneration,
+    updates: metadataUpdates, externalData, linkedChildReferences, vfs, metadataVfs, identityMap, withStorageGeneration: configuredStorage.withGeneration,
     channelManager: channels, logger }) : undefined;
   library.itemDeletion = itemDeletion;
   const unsafeItemDeletion = itemCreation ? new UnsafeItemDeletionService({ store, library, itemCreation,
-    externalData, vfs, identityMap, metadataIdentityMap, logger }) : undefined;
+    externalData, vfs, identityMap, metadataIdentityMap, withStorageGeneration: configuredStorage.withGeneration, logger }) : undefined;
   library.unsafeItemDeletion = unsafeItemDeletion;
   const topLevelValidation = itemCreation && loadContext ? new TopLevelFolderValidationService({ library, itemCreation, loadContext,
     metadataScanner, get metadataConfiguration() { return metadataOptions.metadataConfiguration ?? getMetadataConfiguration(); },
@@ -610,8 +623,8 @@ export async function createRuntime({ database, configuration, serverId, serverN
   const liveTvRecordings = dataPath ? new LiveTvRecordingsService({ liveTv, library, dataPath,
     mediaAssets: libraryConfiguration?.mediaAssets
       ?? new MetadataImageAssets({ fileSystem, vfs, identityMap, get metadataPath() { return applicationPaths.metadataPath; }, stateRoots: [dataPath] }) }) : undefined;
-  liveTvRecordingFolders?.start();
   if (liveTvRecordingFolders) rollback.push(() => liveTvRecordingFolders.close());
+  liveTvRecordingFolders?.start();
   let liveTvSources, liveTvTuners, liveTvGuideImages, liveTvGuide, liveTvCountries, guideTaskConfiguration, liveTvDvr;
   if (liveTvRecordingFolders && applicationPaths.cachePath && loadContext && itemCreation && itemDeletion && metadataScanner) {
     liveTvCountries = new LiveTvCountriesClient({ fileSystem, get cachePath() { return applicationPaths.cachePath; }, userAgent: `MediaManager/${serverVersion}` });
@@ -667,6 +680,8 @@ export async function createRuntime({ database, configuration, serverId, serverN
           downloadImage: (url, signal) => metadataImages.download(url, signal) }),
         queueLibraryScan: () => { void tasks.queueScheduled(refreshLibraryTaskId).catch(onError); } });
       liveTvTimers.dvr = liveTvDvr;
+      library.options.isActiveRecording = item => liveTvDvr.isActiveRecording(item);
+      library.options.activeRecordingPaths = () => liveTvDvr.activeRecordingPaths();
       rollback.push(() => liveTvDvr.close());
     }
     liveTvGuideImages = new LiveTvGuideImages({ store, linkedChildren, loadContext, itemCreation, updates: metadataUpdates,
@@ -678,7 +693,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
     const guideServices = () => [liveTvTuners];
     liveTvGuide = new LiveTvGuideService({ liveTv, services: guideServices, recordingFolders: liveTvRecordingFolders,
       sources: liveTvSources, library, store, itemCreation, itemDeletion, linkedChildren, loadContext,
-      updates: metadataUpdates, metadataScanner, images: liveTvGuideImages, refreshSeriesTimers: signal => liveTvTimers.refreshSeriesTimers(signal),
+      updates: metadataUpdates, metadataScanner, images: liveTvGuideImages, refreshTimers: signal => liveTvTimers.refreshGuideTimers(signal),
       metadataAssets: new MetadataImageAssets({ fileSystem, vfs: metadataVfs, identityMap: metadataIdentityMap,
         get metadataPath() { return applicationPaths.metadataPath; } }), onError });
     rollback.push(() => liveTvGuide.close());
@@ -719,21 +734,38 @@ export async function createRuntime({ database, configuration, serverId, serverN
   rollback.push(() => metadataEditor.close());
   const itemUpdates = new MetadataEditService({ library, loadContext, updates: metadataUpdates, refreshes: metadata });
   rollback.push(() => itemUpdates.close());
+  const stopStorageAdmission = configuredStorage.subscribeAdmission?.(() => {
+    const libraryConfig = libraryConfiguration ? libraryConfiguration.admitOperation() : null;
+    return {
+      libraryConfig,
+      release() { libraryConfig?.release(); }
+    };
+  }) ?? (() => {});
   const stopBeforeStorageObserver = configuredStorage.subscribeBeforeChange(() => libraryMonitor?.stop());
-  const stopAfterStorageObserver = configuredStorage.subscribe(async () => {
+  const stopAfterStorageObserver = configuredStorage.subscribe(async admissions => {
+    const admittedConfig = Array.isArray(admissions) ? admissions.find(entry => entry?.libraryConfig)?.libraryConfig : null;
+    const recoveringStorage = !storageReadiness.ready;
     storageReadiness.ready = false; storageReadiness.error = null;
     await deferUnavailable(() => configurationStore?.initialize());
     storageReadiness.ready = await deferUnavailable(async () => {
       await initializeStorageRoots();
-      if (libraryOptionsStore) await loadLibraryOptions(database, { fileSystem, programDataPath, dataPath, metadataPath: applicationPaths.metadataPath, onError, optionsStore: libraryOptionsStore });
       await libraryOptionsStore?.clear();
-      await libraryConfiguration?.initialize();
-      await libraryMonitor?.start();
-      // Cold management mode defers the recorder until its storage is back.
-      if (networkHost.coreStartupHasCompleted) await liveTvDvr?.start();
+      if (libraryOptionsStore) await loadLibraryOptions(database, { fileSystem, programDataPath, dataPath, metadataPath: applicationPaths.metadataPath, onError, optionsStore: libraryOptionsStore });
+      if (admittedConfig) await admittedConfig.initialize();
+      else if (!closing) await libraryConfiguration?.initialize();
+      if (!closing) await libraryMonitor?.start();
+      // Cold management mode defers the recorder and port authorization persistence until storage is back.
+      if (networkHost.coreStartupHasCompleted) {
+        if (!currentConfiguration().IsPortAuthorized && configurationStore) {
+          currentConfiguration().IsPortAuthorized = true;
+          await configurationStore.saveConfiguration();
+        }
+        if (!closing && recoveringStorage) await liveTvRecordingFolders?.reconcile();
+        if (!closing) await liveTvDvr?.start();
+      }
     });
   });
-  const stopStorageObserver = () => { stopBeforeStorageObserver(); stopAfterStorageObserver(); };
+  const stopStorageObserver = () => { stopStorageAdmission(); stopBeforeStorageObserver(); stopAfterStorageObserver(); };
   rollback.push(stopStorageObserver);
   const services = { storage: configuredStorage, storageReadiness, fileSystem, get configuration() { return currentConfiguration(); }, get networkConfiguration() { return getNetworkConfiguration(); }, getNetworkConfiguration, getSmartApiUrl, network, baseUrl, publicAddress, store, activities, users, devices, library, itemCreation, itemDeletion, unsafeItemDeletion, folderValidation, linkedChildReferences, playlists, topLevelValidation, libraryScanHost, libraryScanLifecycle, libraryScanner, metadataScanner, artistsPostScanTask, genresPostScanTask, musicGenresPostScanTask, studiosPostScanTask, tasks, userData, sessions, syncPlay, refreshes, authentication, localization, playback, probe, externalData, extraction, remux, hls, images, imageProcessor, metadata, metadataUpdates, resolvedItemLifecycle, metadataEditor, itemUpdates, plugins, similarItems, ignoreRule, serverId, serverName, serverVersion };
   services.collectionPosterVerifyPostScanTask = collectionPosterVerifyPostScanTask;
@@ -799,7 +831,8 @@ export async function createRuntime({ database, configuration, serverId, serverN
   services.systemLifecycle = systemLifecycle;
   services.backups = backups;
   await plugins.connect({ ...services, get configuration() { return currentConfiguration(); }, vfs, identityMap, metadataVfs, metadataIdentityMap, loadContext, seriesLifecycle, metadataImages, spoolRoot, fileSystem });
-  application = await createApplication({ ...services, get configuration() { return currentConfiguration(); }, onError });
+  application = await createApplication({ ...services, get configuration() { return currentConfiguration(); },
+    webClientUrl: environment?.MEDIAMANAGER_WEB_CLIENT_URL, onError });
   rollback.push(async () => { application.beginClose(); await application.drainRequests(); });
   if (application.webSockets) rollback.push(() => application.webSockets.close());
   let autoDiscovery;
@@ -867,19 +900,19 @@ export async function createRuntime({ database, configuration, serverId, serverN
       const fallbackFontsClosing = attempt(() => fallbackFonts.close());
       application.webSockets?.beginClose();
       sessions.beginClose();
-      const channelsClosing = channels.close();
-      const guideClosing = liveTvGuide?.close();
+      const channelsClosing = attempt(() => channels.close());
+      const guideClosing = attempt(() => liveTvGuide?.close());
       // An admitted guide can still reach its token-independent image phase
       // after a program COMMIT. Keep that dependency admitted until guide drain.
-      const guideImagesClosing = Promise.allSettled([guideClosing]).then(() => liveTvGuideImages?.close());
+      const guideImagesClosing = attempt(() => Promise.allSettled([guideClosing]).then(() => liveTvGuideImages?.close()));
       const dvrClosing = liveTvDvr && attempt(() => liveTvDvr.close());
       // DVR cancellation releases its private opens, including before the first
       // buffered packet. Public and shared owners can drain afterward.
-      const publicStreamsClosing = dvrClosing ? dvrClosing.then(() => liveStreams?.close()) : liveStreams?.close();
-      const liveProbeClosing = Promise.allSettled([publicStreamsClosing]).then(() => liveStreamProbe?.close());
-      const mediaSourcesClosing = Promise.allSettled([publicStreamsClosing]).then(() => liveTvMediaSources?.close());
-      const tunerClosing = Promise.allSettled([mediaSourcesClosing]).then(() => liveTvTuners?.close());
-      const sourcesClosing = liveTvSources?.close();
+      const publicStreamsClosing = attempt(() => dvrClosing ? dvrClosing.then(() => liveStreams?.close()) : liveStreams?.close());
+      const liveProbeClosing = attempt(() => Promise.allSettled([publicStreamsClosing]).then(() => liveStreamProbe?.close()));
+      const mediaSourcesClosing = attempt(() => Promise.allSettled([publicStreamsClosing]).then(() => liveTvMediaSources?.close()));
+      const tunerClosing = attempt(() => Promise.allSettled([mediaSourcesClosing]).then(() => liveTvTuners?.close()));
+      const sourcesClosing = attempt(() => liveTvSources?.close());
       // A poisoned mutation owner can reject immediately. Attach the aggregate
       // handler before another close phase yields so the fatal remains part of
       // this runtime close instead of becoming an unhandled rejection.
@@ -891,8 +924,8 @@ export async function createRuntime({ database, configuration, serverId, serverN
       // Reject new Collection/configuration calls synchronously. Admitted
       // mutations and recording-folder updates already own configuration and
       // metadata permits, which remain valid while their dependencies drain.
-      const collectionsClosing = collections?.close();
-      const libraryConfigurationClosing = libraryConfiguration?.close();
+      const collectionsClosing = attempt(() => collections?.close());
+      const libraryConfigurationClosing = attempt(() => libraryConfiguration?.close());
       // Reject new key operations in the synchronous admission phase. An
       // admitted writer can still be awaiting its caller while recording
       // folders drain; accepting another writer here can form a wait cycle.
@@ -906,8 +939,10 @@ export async function createRuntime({ database, configuration, serverId, serverN
       // until these promises settle in the owner drain below.
       const quickConnectClosing = attempt(() => quickConnect.close());
       const passwordResetsClosing = attempt(() => passwordResets.close());
-      introProviders.close();
-      stopStorageObserver();
+      const introProvidersClosing = attempt(() => introProviders.close());
+      // Keep storage observers attached until admitted storage changes and HTTP
+      // requests have drained, while still preventing new admissions below.
+      stopStorageAdmission();
       // A scheduler worker can be awaiting a metadata provider's cancellation.
       // Signal it before waiting for any scan owner; savers and SQL ownership
       // remain available until those operations have completed their cleanup.
@@ -926,6 +961,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
       // older folder scan; each owner must receive cancellation to release the
       // next layer of that dependency chain.
       await Promise.all([
+        introProvidersClosing,
         quickConnectClosing,
         passwordResetsClosing,
         attempt(() => displayPreferences.close()),
@@ -933,21 +969,21 @@ export async function createRuntime({ database, configuration, serverId, serverN
         apiKeysClosing,
         attempt(() => splashscreen?.close()),
         attempt(() => branding.close()),
-        attempt(() => collectionsClosing),
-        attempt(() => libraryConfigurationClosing),
+        collectionsClosing,
+        libraryConfigurationClosing,
         attempt(() => libraryMonitor?.close()),
         taskCancellation,
         scannerCancellation,
-        attempt(() => guideClosing),
-        attempt(() => guideImagesClosing),
-        attempt(() => tunerClosing),
-        attempt(() => mediaSourcesClosing),
-        attempt(() => publicStreamsClosing),
-        attempt(() => liveProbeClosing),
-        attempt(() => sourcesClosing),
+        guideClosing,
+        guideImagesClosing,
+        tunerClosing,
+        mediaSourcesClosing,
+        publicStreamsClosing,
+        liveProbeClosing,
+        sourcesClosing,
         dvrClosing,
         timerMutationsClosing,
-        attempt(() => channelsClosing),
+        channelsClosing,
         attempt(async () => {
           await Promise.allSettled([guideClosing, guideImagesClosing, sourcesClosing]);
           await liveTvCountries?.close();
@@ -959,6 +995,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
       ]);
       await fallbackFontsClosing;
       await attempt(() => application.drainRequests());
+      stopStorageObserver();
       await attempt(() => playback.drainSubtitlePreparations());
       await pluginMutationsClosing;
       // Every admitted HTTP/setup/library/editor producer has now reached its
@@ -966,7 +1003,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
       // dependencies available until all saved updated events have handed off.
       await attempt(() => namedConfiguration?.close());
       await attempt(() => configurationStore?.close());
-      networkHost.detachConfiguration();
+      await attempt(() => networkHost.detachConfiguration());
       await attempt(() => network.close());
       configurationStore?.off('updated', configurationUpdated);
       await attempt(() => tasks.drainShutdown());
@@ -1018,8 +1055,19 @@ export async function createRuntime({ database, configuration, serverId, serverN
         // FindParts authorizes the captured ports before Kestrel starts. AppHost
         // configuration consumers are registered by NetworkHost after bind.
         if (!currentConfiguration().IsPortAuthorized) {
-          currentConfiguration().IsPortAuthorized = true;
-          await configurationStore?.saveConfiguration();
+          if (!configurationStore) {
+            currentConfiguration().IsPortAuthorized = true;
+          } else if (storageReadiness.ready) {
+            currentConfiguration().IsPortAuthorized = true;
+            try { await configurationStore.saveConfiguration(); }
+            catch (saveError) {
+              if (!unavailableStorage(saveError)) throw saveError;
+              currentConfiguration().IsPortAuthorized = false;
+              storageReadiness.ready = false;
+              storageReadiness.error = saveError.message;
+              onError?.(saveError);
+            }
+          }
         }
         await networkHost.start(application);
         await startAutoDiscovery();
@@ -1048,10 +1096,15 @@ export async function createRuntime({ database, configuration, serverId, serverN
     // Late initialization may already have admitted a provider through the
     // shared scheduler. Cancel before any rollback owner waits for that work.
     try { cancelMetadata(); } catch (cancelError) { errors.push(cancelError); }
-    try { await splashscreen?.close(); } catch (closeError) { errors.push(closeError); }
     for (const dispose of rollback.reverse()) {
       try { await dispose(); }
       catch (closeError) { errors.push(closeError); }
+    }
+    if (error instanceof BackupRestored) {
+      for (const closeError of errors.slice(1)) {
+        try { onError?.(closeError); } catch { /* Restore reload takes precedence. */ }
+      }
+      throw error;
     }
     if (errors.length > 1) throw new AggregateError(errors, 'Runtime construction and cleanup failed.');
     throw error;
