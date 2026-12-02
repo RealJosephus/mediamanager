@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { parseLosslessJson } from '../core/json.js';
@@ -35,8 +36,12 @@ function absolute(value) {
   return value;
 }
 function contains(root, filename) {
-  const api = pathApi(root), relative = api.relative(pathKey(root), pathKey(filename));
-  return pathApi(filename) === api && relative && relative !== '..' && !relative.startsWith(`..${api.sep}`) && !api.isAbsolute(relative);
+  const api = pathApi(root);
+  if (pathApi(filename) !== api) return false;
+  const rootKey = pathKey(root), fileKey = pathKey(filename);
+  if (fileKey === rootKey) return false;
+  const separator = rootKey.endsWith(api.sep) ? '' : api.sep;
+  return fileKey.startsWith(rootKey + separator);
 }
 function originalTextSubtitleFormat(filename) {
   const extension = pathApi(filename).extname(filename).slice(1).toLowerCase();
@@ -103,7 +108,7 @@ export async function validateMediaAccessPlan(plan, database) {
         const format = originalTextSubtitleFormat(sidecar.identityPath);
         if (row.MediaType !== 'Video' || sidecar.read.kind !== 'native-subtitle-original' || !format
           || !Number.isInteger(sidecar.streamIndex) || sidecar.streamIndex < 0) fail('unsupported sidecar scheme');
-        if (!streams.some(stream => stream.StreamType === 2 && stream.IsExternal && stream.StreamIndex === sidecar.streamIndex && pathKey(stream.Path) === pathKey(sidecar.identityPath)
+        if (!streams.some(stream => stream.StreamType === 2 && stream.IsExternal && stream.StreamIndex === sidecar.streamIndex && typeof stream.Path === 'string' && stream.Path && pathKey(stream.Path) === pathKey(sidecar.identityPath)
           && originalTextSubtitleCodecs[format].has(stream.Codec?.toLowerCase()))) fail('subtitle is not the saved external stream');
       } else if (row.MediaType !== 'Video' || sidecar.read.kind !== 'native-filesystem-sidecar'
         || (sidecar.stateAssetId != null && !stateAssetId.test(sidecar.stateAssetId)) || !nativeNfoPath(row, sidecar.identityPath)) {
@@ -134,7 +139,13 @@ async function readNativeFile(filename, root, expected, signal) {
   if (!before.isFile() || before.isSymbolicLink()) throw new Error('Native sidecar is not a regular file');
   const [resolvedRoot, resolvedBefore] = await Promise.all([realpath(root), realpath(filename)]);
   if (!contains(resolvedRoot, resolvedBefore)) throw new Error('Native sidecar resolves outside its declared root');
-  const handle = await open(filename, 'r');
+  let handle;
+  try {
+    handle = await open(filename, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+  } catch (error) {
+    if (error?.code === 'ELOOP') throw new Error('Native sidecar is not a regular file', { cause: error });
+    throw error;
+  }
   try {
     const [opened, afterOpen, resolvedAfterOpen] = await Promise.all([handle.stat({ bigint: true }), lstat(filename, { bigint: true }), realpath(filename)]);
     if (!opened.isFile() || !afterOpen.isFile() || afterOpen.isSymbolicLink()) throw new Error('Native sidecar is not a regular file');
@@ -219,6 +230,7 @@ export async function verifyNativeMediaAccess(plan, { database, baseUrl, accessT
         const existing = directories.get(pathKey(directory)) ?? { directory, required: [] };
         existing.required.push({ path: entry, type }); directories.set(pathKey(directory), existing);
         if (pathKey(directory) === pathKey(item.identityRoot)) break;
+        if (directory === entry) throw new Error(`Media access path ${filename} is not contained in ${item.identityRoot}`);
         entry = directory; type = 'Directory';
       }
     }

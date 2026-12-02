@@ -70,12 +70,13 @@ async function list(root, { skipState = false } = {}) {
       if (entry.name === '.' || entry.name === '..' || entry.name.includes('\\') || entry.name.includes(':'))
         throw new Error('Non-portable member: ' + entry.name);
       const name = relative ? relative + '/' + entry.name : entry.name;
-      if (entry.isSymbolicLink())
+      const info = await lstat(path.join(root, name));
+      if (info.isSymbolicLink())
         throw new Error('An explicit physical root is required for linked member: ' + name);
-      if (entry.isDirectory()) {
+      if (info.isDirectory()) {
         directories.push(name);
         await walk(name);
-      } else if (entry.isFile()) files.push(name);
+      } else if (info.isFile()) files.push(name);
       else throw new Error('Unsupported filesystem entry: ' + name);
     }
   }
@@ -358,6 +359,26 @@ async function reconcileMetadataAttributes(to, { source, target, published, base
   }
 }
 
+export async function makeWritableTree(target) {
+  let info;
+  try { info = await lstat(target); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  if (info.isSymbolicLink()) throw new Error('Refusing to modify permissions on symbolic link: ' + target);
+  if (info.isDirectory()) {
+    await chmod(target, (info.mode & 0o7777) | 0o700);
+    for (const entry of await readdir(target)) await makeWritableTree(path.join(target, entry));
+  } else if (info.isFile()) {
+    await chmod(target, (info.mode & 0o7777) | 0o600);
+  }
+}
+
+async function ensureParentWritable(directoryPath) {
+  let info;
+  try { info = await lstat(directoryPath); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  if (info.isDirectory() && !info.isSymbolicLink() && (info.mode & 0o700) !== 0o700) {
+    await chmod(directoryPath, (info.mode & 0o7777) | 0o700);
+  }
+}
+
 export async function mergeAssets(from, to, oldA, oldB, report, { include = () => true, attributes = false } = {}) {
   const read = async root => (await exists(root)) ? inventory(root, { attributes }) : assetInventory();
   const source = await read(from), target = await read(to);
@@ -378,6 +399,7 @@ export async function mergeAssets(from, to, oldA, oldB, report, { include = () =
       if (b?.kind === 'directory' && (a?.kind === 'directory' || !a && oldSource?.kind === 'directory')) {
         await merge(a?.children ?? empty, b.children, oldSource?.children ?? empty, oldTarget?.children ?? empty, name);
         if (!a && oldTarget?.kind === 'directory') {
+          await ensureParentWritable(path.dirname(destination));
           try { await rmdir(destination); }
           catch (error) { if (!['ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error; }
         }
@@ -402,16 +424,21 @@ export async function mergeAssets(from, to, oldA, oldB, report, { include = () =
         continue;
       }
       if (b && a?.kind !== b.kind) {
+        await ensureParentWritable(path.dirname(destination));
+        await makeWritableTree(destination);
         if (b.kind === 'directory') await rm(destination, { recursive: true });
         else await unlink(destination);
       }
       if (!a) continue;
       if (a.kind === 'directory') {
+        await ensureParentWritable(path.dirname(destination));
         await mkdir(destination, { recursive: true, mode: 0o700 });
         await merge(a.children, empty, empty, empty, name);
         await restoreAttributes(path.join(from, name), destination);
       } else {
+        await ensureParentWritable(path.dirname(destination));
         await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
+        if (b?.kind === 'file') await makeWritableTree(destination);
         const filename = path.join(from, name);
         await copyFile(filename, destination);
         const stat = await lstat(filename);

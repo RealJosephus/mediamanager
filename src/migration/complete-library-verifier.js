@@ -297,6 +297,7 @@ async function verifyNativeInventory(validated, client, { pageSize, signal }) {
   const reports = [];
   for (const library of validated.libraries) {
     const expectedIds = comparableSet(library.itemIds);
+    const expectedIdSet = new Set(library.itemIds);
     const seenIds = new Set(), seenPaths = new Set(), observedItems = [];
     let startIndex = 0, total;
     do {
@@ -334,7 +335,7 @@ async function verifyNativeInventory(validated, client, { pageSize, signal }) {
         if (seenPaths.has(itemPathKey)) fail('duplicate-native-item', `Native item enumeration repeated path ${item.Path}`);
         seenIds.add(itemId); seenPaths.add(itemPathKey);
         const declaration = validated.declaredItems.get(itemId);
-        if (!declaration || !library.itemIds.includes(itemId) || declaration.identityPath !== item.Path) {
+        if (!declaration || !expectedIdSet.has(itemId) || declaration.identityPath !== item.Path) {
           fail('library-item-mismatch', `Native item is extra or differs from its declaration: ${itemId}`, { libraryId: library.itemId, item });
         }
         observedItems.push({ itemId, identityPath: item.Path, mediaType: item.MediaType });

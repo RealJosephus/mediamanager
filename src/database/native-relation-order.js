@@ -12,8 +12,13 @@ const layouts = {
   [trailerTable]: { table: 'trailer_order', keys: [['type_id', 'Id', 'integer'], ['item_id', 'ItemId', 'bytea']], order: ['ItemId'] },
   ItemValues: { table: 'item_value_order', keys: [['value_id', 'ItemValueId', 'bytea']], order: ['Type', 'CleanValue'] },
   MediaSegments: { table: 'media_segment_order', keys: [['segment_id', 'Id', 'bytea']], order: ['ItemId'] },
+  ItemValuesMap: { table: 'item_value_map_order', keys: [['value_id', 'ItemValueId', 'bytea'], ['item_id', 'ItemId', 'bytea']], order: ['ItemId'] },
+  PeopleBaseItemMap: { table: 'people_map_order', keys: [['item_id', 'ItemId', 'bytea'], ['people_id', 'PeopleId', 'bytea'], ['role', 'Role', 'bytea']], order: ['ItemId', 'ListOrder'] },
 };
 export const nativeInsertionOrderedTables = Object.freeze(Object.keys(layouts));
+export const nativeMapOrderTables = Object.freeze(['ItemValuesMap', 'PeopleBaseItemMap']);
+export const nativeMapOrderVersionKey = 'nativeMapOrderVersion';
+export const nativeMapOrderReceiptKey = 'nativeMapOrderReceipt';
 export function nativeRelationOrderDefinition(name) {
   const definition = layout(name);
   return Object.freeze({ table: definition.table, keys: Object.freeze(definition.keys.map(([key, column]) => Object.freeze([key, column]))) });
@@ -29,8 +34,9 @@ const decode = (row, dialect, columns, consumer = 'runtime') => {
 };
 
 /** Persist SQLite insertion order wherever a native reader consumes it. */
-export function postgresRelationOrderStatements(schema, controlSchema) {
-  return Object.entries(layouts).flatMap(([name, { table, keys, batchOrder }]) => {
+export function postgresRelationOrderStatements(schema, controlSchema, names = nativeInsertionOrderedTables) {
+  return names.flatMap(name => {
+    const { table, keys, batchOrder } = layout(name);
     const relation = `${q(schema)}.${q(name)}`;
     const order = `${q(controlSchema)}.${q(table)}`;
     const record = `${q(controlSchema)}.${q(`record_${table}`)}`;
@@ -52,6 +58,25 @@ export function postgresRelationOrderStatements(schema, controlSchema) {
       `CREATE TRIGGER ${q(`mm_${table}`)} AFTER INSERT ON ${relation}
         FOR EACH ROW EXECUTE FUNCTION ${record}()`,
     ];
+  });
+}
+
+// Older imports exported these maps by primary key. Keep that observable order
+// until a verified replay of the original source can recover the SQLite rowids.
+export function seedLegacyMapOrder(schema, controlSchema) {
+  return nativeMapOrderTables.map(name => {
+    const { table, keys } = layout(name);
+    const columns = keys.map(([, column]) => q(column)).join(', ');
+    return `INSERT INTO ${q(controlSchema)}.${q(table)} (${keys.map(([key]) => q(key)).join(', ')})
+      SELECT ${columns} FROM ${q(schema)}.${q(name)} ORDER BY ${columns}`;
+  });
+}
+
+export function dropMapOrderStatements(schema, controlSchema) {
+  return nativeMapOrderTables.flatMap(name => {
+    const { table } = layout(name);
+    return [`DROP TRIGGER ${q('mm_' + table)} ON ${q(schema)}.${q(name)}`,
+      `DROP FUNCTION ${q(controlSchema)}.${q('record_' + table)}()`, `DROP TABLE ${q(controlSchema)}.${q(table)}`];
   });
 }
 
@@ -111,8 +136,9 @@ export async function orderNativeItemSelection(database, plan) {
   }
 }
 
-export async function verifyPostgresRelationOrder(database) {
+export async function verifyPostgresRelationOrder(database, { legacyMaps = false } = {}) {
   for (const [name, { table, keys }] of Object.entries(layouts)) {
+    if (legacyMaps && nativeMapOrderTables.includes(name)) continue;
     const storage = `${q(database.controlSchema)}.${q(table)}`;
     const present = await database.client.query('SELECT to_regclass($1) IS NOT NULL AS present', [storage]);
     if (!present.rows[0].present) {

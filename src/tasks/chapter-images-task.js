@@ -13,30 +13,46 @@ async function runChapterImages({ chapterImages, store, fileSystem, historyPath,
   try {
     const value = await fileSystem.readFile(historyPath(), { signal });
     for (const entry of value.toString('utf8').split('|').filter(Boolean)) history.set(ordinalIgnoreCaseKey(entry), entry);
-  } catch (error) { if (signal.aborted) throw error; }
+  } catch (error) {
+    if (signal.aborted) throw error;
+    if (!['ENOENT', 'not-found'].includes(error?.code)) throw error;
+  }
+  let dirty = false, failed = false;
   let after;
-  while (true) {
-    const rows = await store.run(database => database.rows('BaseItems', { where: { MediaType: 'Video', IsFolder: false, IsVirtualItem: false },
-      whereIn: { ChannelId: [null, emptyChannel] }, limit: 128, after }), { signal });
-    if (!rows.length) break;
-    for (const row of rows) {
-      signal.throwIfAborted();
-      const video = mapRecord(row);
-      if (!video || !VIDEO_TYPES.has(video.Type)) continue;
-      const key = (video.Path ?? '') + dateTicks(video.DateModified);
-      let success;
-      try { success = await chapterImages.refresh(video, { extract: !history.has(ordinalIgnoreCaseKey(key)), signal }); }
-      catch (error) {
-        if (signal.aborted) throw error;
-        if (!['not-found', 'unmapped-path', 'permission-denied', 'invalid-path'].includes(error.code)) throw error;
-        onError?.(error); success = false;
+  try {
+    while (true) {
+      const rows = await store.run(database => database.rows('BaseItems', { where: { MediaType: 'Video', IsFolder: false, IsVirtualItem: false },
+        whereIn: { ChannelId: [null, emptyChannel] }, limit: 128, after }), { signal });
+      if (!rows.length) break;
+      for (const row of rows) {
+        signal.throwIfAborted();
+        const video = mapRecord(row);
+        if (!video || !VIDEO_TYPES.has(video.Type)) continue;
+        const key = (video.Path ?? '') + dateTicks(video.DateModified);
+        let success;
+        try { success = await chapterImages.refresh(video, { extract: !history.has(ordinalIgnoreCaseKey(key)), signal }); }
+        catch (error) {
+          if (signal.aborted) throw error;
+          if (!['not-found', 'unmapped-path', 'permission-denied', 'invalid-path'].includes(error.code)) throw error;
+          onError?.(error); success = false;
+        }
+        if (!success) {
+          history.set(ordinalIgnoreCaseKey(key), key);
+          dirty = true;
+        }
       }
-      if (!success) {
-        history.set(ordinalIgnoreCaseKey(key), key);
+      after = { Id: rows.at(-1).Id };
+    }
+  } catch (error) { failed = true; throw error; }
+  finally {
+    if (dirty) {
+      if (signal.aborted || failed) {
+        try { await fileSystem.writeFile(historyPath(), [...history.values()].join('|')); }
+        catch (error) { onError?.(error); }
+      } else {
         await fileSystem.writeFile(historyPath(), [...history.values()].join('|'), { signal });
       }
     }
-    after = { Id: rows.at(-1).Id };
   }
   reportProgress(100);
 }

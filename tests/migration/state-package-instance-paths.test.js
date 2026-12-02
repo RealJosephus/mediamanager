@@ -90,7 +90,6 @@ for (const externalMetadata of [false, true]) test(`state package restores nativ
       try {
         const snapshot = await orderedExchangeSnapshot(database);
         assert.equal(snapshot.tables.length, 31);
-        assert.equal(Object.keys(snapshot.insertionOrder).length, 6);
         assert.deepEqual(snapshot, expected);
         assert.deepEqual(snapshot.tables, restored.databaseProjection.tables);
         const actual = Object.fromEntries((await database.rows('BaseItems', { consumer: 'exchange' })).map(row => [row.Id.string(), row]));

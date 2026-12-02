@@ -20,7 +20,7 @@ import {
   jsonProperty,
   keyFor,
 } from './format.js';
-import { valueTypes, personTypes, schemaColumns } from './catalog.js';
+import { valueTypes, personTypes, nextCreditOrder, schemaColumns } from './catalog.js';
 import { isMarkerField, reserveChapterIndexes, writeMarker } from './chapter-markers.js';
 import { insert, update } from './write-jellyfin.js';
 import { editEmbyLibraryOptions } from './libraries.js';
@@ -28,7 +28,12 @@ import { editEmbyLibraryOptions } from './libraries.js';
 const configName = name => typeof name === 'string' && name && !/[/\\:*?"<>|\u0000-\u001f]/u.test(name) &&
   !['.', '..'].includes(name) && !/[. ]$/u.test(name);
 
-async function renameExistingUser(db, user, id, username, root, report) {
+async function renameExistingUser(db, user, id, username, root, report, retainFieldBaseline) {
+  const duplicate = statement(
+    db,
+    "SELECT Id FROM accounts.LocalUsersv2 WHERE Id<>? AND lower(json_extract(data,'$.Name'))=lower(?)",
+  ).get(user, username);
+  if (duplicate) throw new Error('Emby username belongs to another identity: ' + username);
   const { data } = db.prepare('SELECT data FROM accounts.LocalUsersv2 WHERE Id=?').get(user);
   let updated, previousName, legacy;
   try {
@@ -41,6 +46,7 @@ async function renameExistingUser(db, user, id, username, root, report) {
       throw new Error('legacy policy directory name cannot be moved unambiguously');
     updated = editObjectFields(data, { Name: username, ...(legacy ? { UsesIdForConfigurationPath: true } : {}) });
   } catch (error) {
+    retainFieldBaseline?.('user/' + id, 'Username');
     report('conflict', 'user', id, 'Username', error.message);
     return;
   }
@@ -49,6 +55,7 @@ async function renameExistingUser(db, user, id, username, root, report) {
     const oldDir = path.join(users, previousName);
     const newDir = path.join(users, id.replaceAll('-', '').toLowerCase());
     if (oldDir !== newDir && await exists(newDir)) {
+      retainFieldBaseline?.('user/' + id, 'Username');
       report('conflict', 'user', id, 'Username', 'target policy directory already exists');
       return;
     }
@@ -105,6 +112,39 @@ function refreshSearch(db, int) {
     'INSERT INTO fts_search9(rowid,Name,OriginalTitle,SeriesName,Album) SELECT m.Id,m.Name,m.OriginalTitle,m.SeriesName,a.Name FROM MediaItems m LEFT JOIN MediaItems a ON a.Id=m.AlbumId WHERE m.Id=?',
   ).run(int);
 }
+function removableItems(db, changes, ids, report, retainRowBaseline) {
+  const pending = new Map();
+  for (const { key, value } of changes) {
+    if (value || !key.startsWith('item/')) continue;
+    const id = key.slice(5);
+    if (ids.has(id)) pending.set(ids.get(id), id);
+  }
+  if (!pending.size) return pending;
+  // Emby stores collection membership in the reverse direction to other ItemLinks2 links.
+  const owners = statement(db, `SELECT ListId AS owner FROM ListItems WHERE ListItemId=$target
+    UNION ALL SELECT LinkedId FROM ItemLinks2 WHERE ItemId=$target AND Type=6
+    UNION ALL SELECT ItemId FROM ItemLinks2 WHERE LinkedId=$target AND Type IS NOT 6
+    UNION ALL SELECT ItemId FROM ItemPeople2 WHERE PersonId=$target
+    UNION ALL SELECT Id FROM MediaItems WHERE ParentId=$target OR SeriesId=$target OR AlbumId=$target`);
+  const dependents = new Map(), retained = [];
+  for (const integer of pending.keys()) {
+    for (const { owner } of owners.iterate({ $target: integer })) {
+      if (!pending.has(owner)) retained.push(integer);
+      else {
+        if (!dependents.has(owner)) dependents.set(owner, new Set());
+        dependents.get(owner).add(integer);
+      }
+    }
+  }
+  for (const integer of retained) {
+    const id = pending.get(integer);
+    if (!pending.delete(integer)) continue;
+    retainRowBaseline?.('item/' + id);
+    report('conflict', 'item', id, 'deletion', 'preserved because a surviving Emby item still references it');
+    for (const target of dependents.get(integer) ?? []) retained.push(target);
+  }
+  return pending;
+}
 function removeMedia(db, id) {
   // Unknown references must fail the final foreign key check. A deletion only
   // touches rows owned by the item, leaving shared names, accounts and keys intact.
@@ -128,7 +168,7 @@ function removeMedia(db, id) {
   remove(db, 'MediaItems', 'Id', id);
   refreshSearch(db, id);
 }
-function relation(db, field, id, integer, value, item, find, report) {
+function relation(db, field, id, integer, value, item, find, report, retainFieldBaseline) {
   if (field === 'LockedFields') {
     const raw = db.prepare('SELECT LockedFields FROM MediaItems WHERE Id=?').get(integer).LockedFields ?? '';
     const privateFields = raw.split('|').filter((name) => name && !locks.includes(name));
@@ -137,6 +177,7 @@ function relation(db, field, id, integer, value, item, find, report) {
   }
   if (field === 'Providers') {
     if (value.some(([key, v]) => !key || key.includes('=') || key.includes('|') || String(v).includes('|'))) {
+      retainFieldBaseline?.('item/' + id, field);
       report('conflict', 'item', id, field, 'value contains the Emby delimiter');
       return;
     }
@@ -165,7 +206,8 @@ function relation(db, field, id, integer, value, item, find, report) {
     const originals = (db.prepare('SELECT Images FROM MediaItems WHERE Id=?').get(integer).Images ?? '')
       .split('|')
       .filter(Boolean);
-    if (value.some((v) => !v.ImageType || !v.Path || v.Path.includes('|'))) {
+    if (value.some((v) => !v.ImageType || !v.Path || v.Path.includes('|') || v.Path.includes('*'))) {
+      retainFieldBaseline?.('item/' + id, field);
       report('conflict', 'item', id, field, 'unsupported image type or delimiter');
       return;
     }
@@ -176,10 +218,11 @@ function relation(db, field, id, integer, value, item, find, report) {
       });
       const original = index < 0 ? null : originals.splice(index, 1)[0];
       if (original && same(imageEntries(original)[0], image)) return original;
-      const orientation =
-        original
-          ?.slice(original.lastIndexOf('*' + image.ImageType + '*') + image.ImageType.length + 2)
-          .split('*')[2] ?? 'null';
+      const marker = '*' + image.ImageType + '*';
+      const markerIndex = original ? original.lastIndexOf(marker) : -1;
+      const orientation = markerIndex >= 0
+        ? original.slice(markerIndex + marker.length).split('*')[2] ?? 'null'
+        : 'null';
       return [
         image.Path,
         image.DateModified ?? '0',
@@ -196,6 +239,7 @@ function relation(db, field, id, integer, value, item, find, report) {
   if (field === 'Members') {
     const box = item.type === itemTypes[9];
     if (box && new Set(value).size !== value.length) {
+      retainFieldBaseline?.('item/' + id, field);
       report('conflict', 'item', id, field, 'Emby collections require unique member IDs');
       return;
     }
@@ -243,8 +287,12 @@ function relation(db, field, id, integer, value, item, find, report) {
     return;
   }
   if (field === 'People') {
-    remove(db, 'ItemPeople2', 'ItemId', integer);
-    value.forEach((p, i) => {
+    const supported = personTypes.map((_, index) => index), binds = supported.map(() => '?').join(',');
+    const retained = db.prepare(`SELECT ListOrder FROM ItemPeople2
+      WHERE ItemId=? AND (PersonType IS NULL OR PersonType NOT IN (${binds}))`).all(integer, ...supported);
+    const order = nextCreditOrder(retained.map(row => row.ListOrder));
+    db.prepare(`DELETE FROM ItemPeople2 WHERE ItemId=? AND PersonType IN (${binds})`).run(integer, ...supported);
+    value.forEach(p => {
       const type = personTypes.indexOf(p.Type);
       if (type < 0) {
         report('origin-only', 'item', id, field, p.Name + ' (' + p.Type + ')');
@@ -255,7 +303,7 @@ function relation(db, field, id, integer, value, item, find, report) {
         PersonId: findOrCreateNamed(db, 23, p.Name, p.Id),
         Role: p.Role,
         PersonType: type,
-        ListOrder: i,
+        ListOrder: order(),
       });
     });
     return;
@@ -279,16 +327,28 @@ function relation(db, field, id, integer, value, item, find, report) {
     );
   }
 }
-export async function writeEmby(db, changes, catalog, source, report, root) {
+export async function writeEmby(db, changes, catalog, source, report, root, { retainRowBaseline, retainFieldBaseline } = {}) {
   const ids = new Map([...catalog.items].map(([id, r]) => [id, r.Id]));
   const userIds = new Map([...catalog.users].map(([id, r]) => [id, r.Id]));
   const items = changes.filter((c) => c.key.startsWith('item/') && c.value);
-  for (const { key, value } of items) {
+  const renamedAlbums = [];
+  // Match named links against the final catalog names and types, regardless
+  // of whether a track sorts before the album it references.
+  for (const { key, value, fields } of items) {
     const id = key.slice(5);
-    if (ids.has(id)) continue;
     const type = itemTypes.indexOf(value.type);
     if (type < 1) {
       report('origin-only', 'item', id, 'type', value.type);
+      continue;
+    }
+    if (ids.has(id)) {
+      const integer = ids.get(id), patch = {};
+      if (fields.includes('Name')) {
+        patch.Name = value.Name;
+        if (type === 12) renamedAlbums.push(integer);
+      }
+      if (fields.includes('type')) patch.type = type;
+      update(db, 'MediaItems', patch, { Id: integer });
       continue;
     }
     const result = insert(db, 'MediaItems', {
@@ -298,6 +358,22 @@ export async function writeEmby(db, changes, catalog, source, report, root) {
       UserDataKeyId: getKey(db, id),
     });
     ids.set(id, result.lastInsertRowid);
+  }
+  // Delete removed users before creating new users so reused usernames do not collide.
+  const hasAccounts = db.prepare('PRAGMA database_list').all().some(entry => entry.name === 'accounts');
+  const hasUserItemShares = Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='UserItemShares'").get());
+  const hasUserSettings = hasAccounts && Boolean(db.prepare("SELECT 1 FROM accounts.sqlite_schema WHERE type='table' AND name='UserSettings'").get());
+  for (const { key, value } of changes) {
+    if (value) continue;
+    const [kind, id] = key.split('/');
+    if (kind === 'user' && userIds.has(id)) {
+      const int = userIds.get(id);
+      remove(db, 'UserDatas', 'userId', int);
+      if (hasUserItemShares) remove(db, 'UserItemShares', 'UserId', int);
+      if (hasUserSettings) db.prepare('DELETE FROM accounts.UserSettings WHERE UserId=?').run(int);
+      db.prepare('DELETE FROM accounts.LocalUsersv2 WHERE Id=?').run(int);
+      userIds.delete(id);
+    }
   }
   for (const { key, value, fields } of changes) {
     const [kind, id] = key.split('/');
@@ -332,7 +408,7 @@ export async function writeEmby(db, changes, catalog, source, report, root) {
         userIds.set(id, r.lastInsertRowid);
         report('requires-action', 'user', id, 'login', 'review the account in Emby and set a target password');
       } else if (fields.includes('Username'))
-        await renameExistingUser(db, userIds.get(id), id, value.Username, root, report);
+        await renameExistingUser(db, userIds.get(id), id, value.Username, root, report, retainFieldBaseline);
       continue;
     }
     const int = ids.get(id);
@@ -341,12 +417,12 @@ export async function writeEmby(db, changes, catalog, source, report, root) {
     if (value.type === itemTypes[4]) {
       if (fields.includes('PhysicalFolders')) {
         db.prepare('DELETE FROM ItemLinks2 WHERE ItemId=? AND Type=8').run(int);
-        value.PhysicalFolders.forEach((child, index) => {
+        [...new Set(value.PhysicalFolders)].forEach((child, index) => {
           if (!ids.has(child)) {
             report('origin-only', 'item', id, 'PhysicalFolders', child);
             return;
           }
-          insert(db, 'ItemLinks2', { ItemId: int, Type: 8, LinkedId: ids.get(child), LinkOrder: index });
+          insert(db, 'ItemLinks2', { ItemId: int, Type: 8, LinkedId: ids.get(child), LinkOrder: index }, { ignore: true });
         });
       }
       if (fields.some((f) => ['CollectionType', 'Locations', 'Options'].includes(f))) {
@@ -364,6 +440,7 @@ export async function writeEmby(db, changes, catalog, source, report, root) {
         try {
           options = editEmbyLibraryOptions(old?.Value, value, fields);
         } catch (error) {
+          for (const field of fields) if (['CollectionType', 'Locations', 'Options'].includes(field)) retainFieldBaseline?.(key, field);
           report('conflict', 'item', id, 'Options', error.message);
         }
         if (options !== undefined && options !== old?.Value)
@@ -373,6 +450,7 @@ export async function writeEmby(db, changes, catalog, source, report, root) {
       }
     }
     for (const field of fields) {
+      if (field === 'Name' || field === 'type') continue;
       if (scalarFields.includes(field) || field === 'Container' || field === 'IndexNumberEnd')
         patch[field] = sqliteValue(field, value[field]);
       else if (dateFields.includes(field)) patch[field] = value[field] == null ? null : BigInt(value[field]);
@@ -385,7 +463,7 @@ export async function writeEmby(db, changes, catalog, source, report, root) {
       } else if (isMarkerField(field)) {
         const target = catalog.rows?.get(key);
         writeMarker(db, 'emby', int, id, field, value[field], target,
-          fields.includes('RunTimeTicks') ? value.RunTimeTicks : target?.RunTimeTicks, report);
+          fields.includes('RunTimeTicks') ? value.RunTimeTicks : target?.RunTimeTicks, report, undefined, undefined, retainFieldBaseline);
       } else if (field === 'Album') {
         const parent = ids.get(value.ParentId);
         const album =
@@ -395,20 +473,23 @@ export async function writeEmby(db, changes, catalog, source, report, root) {
         db.prepare('DELETE FROM ItemLinks2 WHERE ItemId=? AND Type=7').run(int);
         if (patch.AlbumId != null)
           insert(db, 'ItemLinks2', { ItemId: int, Type: 7, LinkedId: patch.AlbumId, LinkOrder: 0 });
-      } else if (field === 'type') patch.type = itemTypes.indexOf(value.type);
-      else relation(db, field, id, int, value[field], value, (x) => ids.get(x), report);
+      } else relation(db, field, id, int, value[field], value, (x) => ids.get(x), report, retainFieldBaseline);
     }
     update(db, 'MediaItems', patch, { Id: int });
     if (['Name', 'OriginalTitle', 'SeriesName', 'Album', 'type'].some((f) => fields.includes(f)))
       refreshSearch(db, int);
   }
+  if (renamedAlbums.length) {
+    const tracks = statement(db, 'SELECT Id FROM MediaItems WHERE AlbumId=?');
+    for (const album of renamedAlbums) for (const { Id } of tracks.iterate(album)) refreshSearch(db, Id);
+  }
   const processed = new Set();
   const plays = new Map(changes.filter((c) => c.key.startsWith('play/')).map((c) => [c.key, c]));
-  const searches = changes.filter(change => change.key.startsWith('search/'));
+  const searches = new Map(changes.filter(change => change.key.startsWith('search/')).map(change => [change.key, change]));
   const hasDateLastSearched = catalog.hasDateLastSearched ?? schemaColumns(db, 'UserDatas').has('DateLastSearchedInt');
   const isSearched = hasDateLastSearched && db.prepare('SELECT 1 FROM UserDatas WHERE UserDataKeyId=? AND userId=? AND DateLastSearchedInt IS NOT NULL');
   // A clear can release the last reason to keep a shared UserDatas row.
-  for (const { key, value } of [...searches, ...plays.values()]) {
+  for (const { key, value } of [...searches.values(), ...plays.values()]) {
     const [kind, id, user] = key.split('/'),
       int = ids.get(id),
       account = userIds.get(user);
@@ -429,69 +510,73 @@ export async function writeEmby(db, changes, catalog, source, report, root) {
     const groupKey = keyFor(kind, keyId, account);
     if (processed.has(groupKey)) continue;
     processed.add(groupKey);
-    const group = catalog.shared.get(BigInt(keyId)) ?? [id];
+    const group = (catalog.shared.get(BigInt(keyId)) ?? [id]).toSorted();
     const keys = group.map(item => keyFor(kind, item, user));
+    const changesByKey = kind === 'search' ? searches : plays;
+    const members = keys.map(member => changesByKey.get(member)).filter(Boolean);
+    const first = members[0] ?? { key, value };
     const where = { UserDataKeyId: keyId, userId: account };
     if (kind === 'search') {
-      if (!keys.every(member => same(source.rows.get(member), value ?? undefined))) {
-        report('conflict', kind, key, searchHistoryKey, 'shared search history key: ' + group.join(','));
-      } else if (!value) {
+      if (!keys.every(member => same(source.rows.get(member), first.value ?? undefined))) {
+        for (const member of keys) retainRowBaseline?.(member);
+        report('conflict', kind, first.key, searchHistoryKey, 'shared search history key: ' + group.join(','));
+      } else if (!first.value) {
         update(db, 'UserDatas', { DateLastSearchedInt: null }, where);
       } else {
         let date;
-        try { date = int64(value[searchHistoryKey]); }
-        catch (error) { report('origin-only', kind, key, searchHistoryKey, error.message); continue; }
+        try { date = int64(first.value[searchHistoryKey]); }
+        catch (error) { report('origin-only', kind, first.key, searchHistoryKey, error.message); continue; }
         saveUserData(db, where, { DateLastSearchedInt: date });
       }
       continue;
     }
-    if (!value) {
+    const deletion = members.find(member => member.value === null);
+    if (deletion) {
       if (keys.some((k) => source.rows.has(k))) {
-        report('conflict', 'play', key, 'deletion', 'shared playback key: ' + group.join(','));
+        for (const member of keys) retainRowBaseline?.(member);
+        report('conflict', 'play', deletion.key, 'deletion', 'shared playback key: ' + group.join(','));
         continue;
       }
       if (isSearched && isSearched.get(keyId, account)) {
-        report('conflict', 'play', key, 'deletion', 'native user data row still holds search history');
+        for (const member of keys) retainRowBaseline?.(member);
+        report('conflict', 'play', deletion.key, 'deletion', 'native user data row still holds search history');
         continue;
       }
       db.prepare('DELETE FROM UserDatas WHERE UserDataKeyId=? AND userId=?').run(keyId, account);
       continue;
     }
-    const fields = [...new Set(keys.flatMap((k) => plays.get(k)?.fields ?? []))].filter((f) => {
+    const fields = [...new Set(members.flatMap(member => member.fields ?? []))].filter((f) => {
       if (
         keys.every(
           (k) =>
-            source.rows.has(k) && same(source.rows.get(k)[f], value[f]) && !source.ambiguous?.get(k)?.has(f),
+            source.rows.has(k) && same(source.rows.get(k)[f], first.value[f]) && !source.ambiguous?.get(k)?.has(f),
         )
       )
         return true;
-      report('conflict', 'play', key, f, 'ambiguous playback values for ' + group.join(','));
+      for (const member of keys) retainFieldBaseline?.(member, f);
+      report('conflict', 'play', first.key, f, 'ambiguous playback values for ' + group.join(','));
       return false;
     });
     if (!fields.length) continue;
     const cols = {};
-    for (const f of fields) if (stateFields.includes(f)) cols[f] = sqliteValue(f, value[f]);
+    for (const f of fields) if (stateFields.includes(f)) cols[f] = sqliteValue(f, first.value[f]);
     if (fields.includes('LastPlayedDate'))
-      cols.LastPlayedDateInt = value.LastPlayedDate == null ? null : BigInt(value.LastPlayedDate);
+      cols.LastPlayedDateInt = first.value.LastPlayedDate == null ? null : BigInt(first.value.LastPlayedDate);
     saveUserData(db, where, cols, fields);
   }
-  for (const { key, value } of changes) {
-    if (value) continue;
-    const [kind, id] = key.split('/');
-    if (kind === 'item' && ids.has(id)) removeMedia(db, ids.get(id));
-    if (kind === 'user' && userIds.has(id)) {
-      const int = userIds.get(id);
-      remove(db, 'UserDatas', 'userId', int);
-      remove(db, 'UserItemShares', 'UserId', int);
-      db.prepare('DELETE FROM accounts.UserSettings WHERE UserId=?').run(int);
-      db.prepare('DELETE FROM accounts.LocalUsersv2 WHERE Id=?').run(int);
-    }
+  const deletedParents = [];
+  for (const int of removableItems(db, changes, ids, report, retainRowBaseline).keys()) {
+    for (const child of statement(db, 'SELECT Id FROM MediaItems WHERE ParentId=?').all(int)) deletedParents.push(child.Id);
+    removeMedia(db, int);
   }
-  if (items.some((c) => c.fields.includes('ParentId'))) {
-    const queue = items
-        .filter((c) => c.fields.includes('ParentId'))
-        .map((c) => ids.get(c.key.slice(5)))
-        .filter(Boolean),
+  if (items.some((c) => c.fields.includes('ParentId')) || deletedParents.length) {
+    const queue = [
+        ...items
+          .filter((c) => c.fields.includes('ParentId'))
+          .map((c) => ids.get(c.key.slice(5)))
+          .filter(Boolean),
+        ...deletedParents,
+      ],
       done = new Set();
     for (let i = 0; i < queue.length; i++) {
       const child = queue[i];
@@ -504,9 +589,11 @@ export async function writeEmby(db, changes, catalog, source, report, root) {
       if (parent) insert(db, 'AncestorIds2', { ItemId: child, AncestorId: child, Distance: 0 });
       while (parent) {
         if (seen.has(String(parent))) throw new Error('Cycle in Emby ancestry');
+        const parentRow = statement(db, 'SELECT ParentId FROM MediaItems WHERE Id=?').get(parent);
+        if (!parentRow) break;
         seen.add(String(parent));
         insert(db, 'AncestorIds2', { ItemId: child, AncestorId: parent, Distance: distance++ });
-        parent = statement(db, 'SELECT ParentId FROM MediaItems WHERE Id=?').get(parent)?.ParentId;
+        parent = parentRow.ParentId;
       }
       for (const row of statement(db, 'SELECT Id FROM MediaItems WHERE ParentId=?').all(child))
         queue.push(row.Id);

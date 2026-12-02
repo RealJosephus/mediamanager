@@ -8,6 +8,7 @@ import {
   pinnedNativeSqliteSchemaFingerprint,
 } from '../../src/migration/database-transfer.js';
 import { quoteIdentifier as q } from '../../src/database/model.js';
+import { collectConnectionSecrets, redactMessage } from './cli-common.js';
 import { importJellyfinSqlite } from './import-jellyfin.js';
 import { exportJellyfinSqlite } from './export-jellyfin.js';
 
@@ -122,10 +123,14 @@ finally {
     }
   }
   const failures = [...(operationError ? [operationError] : []), ...cleanupErrors];
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) {
-    throw new AggregateError(failures, 'Reference roundtrip and cleanup did not complete cleanly', {
-      cause: operationError,
-    });
+  const secrets = collectConnectionSecrets([], process.env, [connectionString]);
+  if (failures.length === 1) {
+    const redacted = redactMessage(failures[0]?.message ?? String(failures[0]), secrets);
+    console.error(redacted);
+    process.exitCode = 1;
+  } else if (failures.length > 1) {
+    const redacted = failures.map(failure => redactMessage(failure?.message ?? String(failure), secrets)).join('; ');
+    console.error(`Reference roundtrip and cleanup did not complete cleanly: ${redacted}`);
+    process.exitCode = 1;
   }
 }

@@ -154,6 +154,7 @@ export class ScheduledTaskFileStore {
   #closed = false;
   #closePromise;
   #tail = Promise.resolve();
+  #reads = new Set();
 
   constructor({ taskId, programDataPath, configurationDirectoryPath, dataPath } = {}) {
     if (typeof programDataPath !== 'string' || !path.isAbsolute(programDataPath)) {
@@ -176,14 +177,26 @@ export class ScheduledTaskFileStore {
     return Promise.reject(Object.assign(new Error('Scheduled task persistence is closed.'), { code: 'closed' }));
   }
 
-  loadTriggers() {
-    return this.#closed ? this.#closedOperation() : readJson(this.configurationPath, this.configurationRoot, {
-      bind: bindTaskTriggerInfos
+  #read(operation) {
+    if (this.#closed) return this.#closedOperation();
+    const pending = this.#tail.then(() => {
+      if (this.#closed) return this.#closedOperation();
+      return operation();
     });
+    this.#reads.add(pending);
+    const release = () => this.#reads.delete(pending);
+    void pending.then(release, release);
+    return pending;
+  }
+
+  loadTriggers() {
+    return this.#read(() => readJson(this.configurationPath, this.configurationRoot, {
+      bind: bindTaskTriggerInfos
+    }));
   }
 
   loadHistory() {
-    return this.#closed ? this.#closedOperation() : readJson(this.historyPath, this.historyRoot, { emptyIsNull: true });
+    return this.#read(() => readJson(this.historyPath, this.historyRoot, { emptyIsNull: true }));
   }
 
   #save(filename, root, value) {
@@ -198,7 +211,10 @@ export class ScheduledTaskFileStore {
   close() {
     if (!this.#closePromise) {
       this.#closed = true;
-      this.#closePromise = this.#tail;
+      this.#closePromise = (async () => {
+        await this.#tail;
+        while (this.#reads.size) await Promise.allSettled([...this.#reads]);
+      })();
     }
     return this.#closePromise;
   }

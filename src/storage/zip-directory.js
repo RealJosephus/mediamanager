@@ -20,8 +20,10 @@ export function readArchiveBytes(fd, offset, length, size) {
   return result;
 }
 
+export const DEFAULT_MAX_ZIP_ENTRIES = 65536;
+
 /** Read raw central-directory keys. ZIP entry names are data, never host paths. */
-export function readZipDirectory(fd, size, { unicodePath = false } = {}) {
+export function readZipDirectory(fd, size, { unicodePath = false, maxEntries = DEFAULT_MAX_ZIP_ENTRIES, includeAttributes = false } = {}) {
   const tailOffset = Math.max(0, size - 65557), tail = readArchiveBytes(fd, tailOffset, size - tailOffset, size);
   let index = tail.length - 22;
   for (; index >= 0; index--) {
@@ -47,6 +49,7 @@ export function readZipDirectory(fd, size, { unicodePath = false } = {}) {
   }
   // Self-extracting files can store offsets relative to the ZIP payload.
   const declared = offset;
+  if (count > maxEntries) throw invalid('The ZIP archive exceeds the maximum entry count.');
   if (count && readArchiveBytes(fd, offset, 4, size).readUInt32LE(0) !== 0x02014b50) offset = directoryEnd - directorySize;
   const adjustment = offset - declared, entries = [];
   for (let ordinal = 0; ordinal < count; ordinal++) {
@@ -82,7 +85,8 @@ export function readZipDirectory(fd, size, { unicodePath = false } = {}) {
       }
     }
     entries.push({ key, size: length, isDirectory: key.endsWith('/'), ordinal,
-      compressedSize, localOffset: localOffset + adjustment, method: header.readUInt16LE(10), flags: header.readUInt16LE(8) });
+      ...(includeAttributes && { hostSystem: header[5], attributes: header.readUInt32LE(38) }),
+      crc32: header.readUInt32LE(16), compressedSize, localOffset: localOffset + adjustment, method: header.readUInt16LE(10), flags: header.readUInt16LE(8) });
     offset += 46 + nameLength + extraLength + commentLength;
   }
   return { entries, comment: Buffer.from(tail.subarray(index + 22, index + 22 + tail.readUInt16LE(index + 20))) };

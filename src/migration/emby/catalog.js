@@ -31,6 +31,14 @@ export const personTypes = [
   'Conductor',
   'Lyricist',
 ];
+export function nextCreditOrder(retainedOrders) {
+  const occupied = new Set(retainedOrders.filter(value => value != null).map(Number));
+  let order = 0;
+  return () => {
+    while (occupied.has(order)) order++;
+    return order++;
+  };
+}
 export const streamFields = [
   'StreamIndex',
   'StreamType',
@@ -121,10 +129,17 @@ function register(map, key, value) {
   if (map.has(key)) throw new Error('Duplicate mapped identity: ' + key);
   map.set(key, value);
 }
+function rememberStoredId(spellings, id, stored, canonicalRow) {
+  if (id === stored) return;
+  if (canonicalRow.get(id)) throw new Error('Duplicate mapped identity: ' + id);
+  register(spellings, id, stored);
+}
 function readChildren(db, sql, values, field, project) {
   for (const row of scan(db, sql)) {
     const owner = values.get(row.ItemId);
-    if (owner) owner[field].push(project(row));
+    if (!owner) continue;
+    const projected = project(row);
+    if (projected !== undefined) owner[field].push(projected);
   }
 }
 function jsonUser(value) {
@@ -255,12 +270,14 @@ export function embyCatalog(db, serverId, report, peerRows) {
     'SELECT p.*,m.Name FROM ItemPeople2 p JOIN MediaItems m ON m.Id=p.PersonId ORDER BY p.ItemId,p.ListOrder,p.rowid',
     items,
     'People',
-    (r) => ({
-      Id: idMap.get(r.PersonId),
-      Name: r.Name,
-      Role: r.Role ?? '',
-      Type: personTypes[Number(r.PersonType)] ?? null,
-    }),
+    r => {
+      const type = r.PersonType == null ? undefined : personTypes[Number(r.PersonType)];
+      if (type === undefined) {
+        report('origin-only', 'item', idMap.get(r.ItemId), 'People', `${r.Name} (Emby person type ${r.PersonType})`);
+        return;
+      }
+      return { Id: idMap.get(r.PersonId), Name: r.Name, Role: r.Role ?? '', Type: type };
+    },
   );
   readChildren(db, 'SELECT * FROM Chapters3 WHERE MarkerType IS NULL OR MarkerType=0 ORDER BY ItemId,ChapterIndex', items, 'Chapters', (r) =>
     ({ ...fields(r, chapterFields), ImageDateModified: r.ImageDateModified ? String(r.ImageDateModified) : null }),
@@ -295,11 +312,16 @@ export function embyCatalog(db, serverId, report, peerRows) {
 export function jellyfinCatalog(db, report, peerRows) {
   const rows = new Map(),
     items = new Map(),
+    storedItemIds = new Map(),
+    storedPersonIds = new Map(),
     users = new Map(),
     states = new Map(),
+    searchRows = new Map(),
     ambiguous = new Map();
+  const canonicalItem = db.prepare('SELECT 1 FROM BaseItems WHERE Id=? COLLATE BINARY');
   for (const r of scan(db, 'SELECT * FROM BaseItems ORDER BY Id')) {
     const id = guid(r.Id);
+    rememberStoredId(storedItemIds, id, r.Id, canonicalItem);
     if (!itemTypes.includes(r.Type)) {
       report('origin-only', 'item', id, 'type', r.Type);
       continue;
@@ -318,7 +340,7 @@ export function jellyfinCatalog(db, report, peerRows) {
       data ??= {};
       Object.assign(item, {
         CollectionType: data.CollectionType ?? null,
-        PhysicalFolders: (data.PhysicalFolderIds ?? []).map(guid),
+        PhysicalFolders: [...new Set((data.PhysicalFolderIds ?? []).map(guid))],
         Locations: data.PhysicalLocationsList ?? [],
         Options: {},
       });
@@ -333,6 +355,16 @@ export function jellyfinCatalog(db, report, peerRows) {
   for (const r of scan(db, 'SELECT * FROM Users ORDER BY Id')) {
     users.set(guid(r.Id), r);
     register(rows, keyFor('user', guid(r.Id)), { Username: r.Username });
+  }
+  const canonicalPerson = db.prepare('SELECT 1 FROM Peoples WHERE Id=? COLLATE BINARY');
+  for (const { Id } of scan(db, 'SELECT Id FROM Peoples WHERE length(Id)<>36 OR Id<>upper(Id) COLLATE BINARY')) {
+    let id;
+    try { id = guid(Id); }
+    catch (error) {
+      if (error.status !== 400) throw error;
+      continue; // An unrelated non-GUID credit cannot match an incoming GUID.
+    }
+    rememberStoredId(storedPersonIds, id, Id, canonicalPerson);
   }
   readChildren(
     db,
@@ -409,11 +441,13 @@ export function jellyfinCatalog(db, report, peerRows) {
       }
     }
   }
-  for (const row of statement(db, `SELECT ItemId,UserId,Value FROM CustomItemDisplayPreferences
+  for (const row of statement(db, `SELECT Id,ItemId,UserId,Value FROM CustomItemDisplayPreferences
     WHERE Client=? AND Key=? AND Value IS NOT NULL ORDER BY ItemId,UserId`).iterate(searchHistoryClient, searchHistoryKey)) {
-    const user = guid(row.UserId), key = keyFor('search', guid(row.ItemId), user);
-    if (items.has(row.ItemId) && users.has(user)) register(rows, key, { [searchHistoryKey]: row.Value });
-    else report('origin-only', 'search', key, searchHistoryKey, 'missing item or user');
+    const user = guid(row.UserId), item = guid(row.ItemId), key = keyFor('search', item, user);
+    if (rows.has(keyFor('item', item)) && users.has(user)) {
+      register(rows, key, { [searchHistoryKey]: row.Value });
+      if (row.ItemId !== (storedItemIds.get(item) ?? item) || row.UserId !== users.get(user).Id) searchRows.set(key, row.Id);
+    } else report('origin-only', 'search', key, searchHistoryKey, 'missing item or user');
   }
-  return { rows, items, users, states, ambiguous };
+  return { rows, items, storedItemIds, storedPersonIds, users, states, searchRows, ambiguous };
 }

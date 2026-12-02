@@ -105,8 +105,10 @@ export function reserveChapterIndexes(db, item, chapters) {
   }
 }
 
-export function writeMarker(db, type, item, id, field, value, target, runtime, report, creditsEnd = 'preserve', skipperLayout) {
+export function writeMarker(db, type, item, id, field, value, target, runtime, report, creditsEnd = 'preserve', skipperLayout, retainFieldBaseline) {
+  const itemKey = 'item/' + id;
   if (target && !Object.hasOwn(target, field)) {
+    retainFieldBaseline?.(itemKey, field);
     report('conflict', 'item', id, field, 'target contains native markers with ambiguous or unrepresentable bounds');
     return;
   }
@@ -120,9 +122,15 @@ export function writeMarker(db, type, item, id, field, value, target, runtime, r
     value = { ...value, EndTicks: knownEnd ?? String(runtime) };
     if (!knownEnd) report('inferred', 'item', id, field, 'used the media runtime as the credits end by request');
   }
-  if (value && ((runtime != null && BigInt(value.EndTicks) > BigInt(runtime))
+  if (value && value.EndTicks != null && ((runtime != null && BigInt(value.EndTicks) > BigInt(runtime))
       || BigInt(value.StartTicks) >= BigInt(value.EndTicks)
       || (field === credits && (runtime == null || BigInt(value.EndTicks) !== BigInt(runtime))))) {
+    retainFieldBaseline?.(itemKey, field);
+    report('conflict', 'item', id, field, 'target runtime differs from segment bounds');
+    return;
+  }
+  if (value && value.EndTicks == null && (BigInt(value.StartTicks) < 0n || runtime != null && BigInt(value.StartTicks) >= BigInt(runtime))) {
+    retainFieldBaseline?.(itemKey, field);
     report('conflict', 'item', id, field, 'target runtime differs from segment bounds');
     return;
   }
@@ -131,9 +139,17 @@ export function writeMarker(db, type, item, id, field, value, target, runtime, r
     const old = statement(db,'SELECT * FROM MediaSegments WHERE ItemId=? AND Type=?').all(item, segmentType);
     if (old.length > 1) throw new Error('Ambiguous target segment identity');
     if (old[0]?.SegmentProviderId === skipperProvider && skipperLayout) {
-      if (skipperLayout === 'unknown') { report('conflict','item',id,field,'unknown Intro Skipper database format'); return; }
-      if (!updateSkipperMarker(db, skipperLayout, { ...old[0], Type: segmentType }, value, report)) return;
+      if (skipperLayout === 'unknown') {
+        retainFieldBaseline?.(itemKey, field);
+        report('conflict','item',id,field,'unknown Intro Skipper database format');
+        return;
+      }
+      if (!updateSkipperMarker(db, skipperLayout, { ...old[0], Type: segmentType }, value, report)) {
+        retainFieldBaseline?.(itemKey, field);
+        return;
+      }
     } else if (!old.length && value && blocksSkipperAddition(db, skipperLayout, item, segmentType, value)) {
+      retainFieldBaseline?.(itemKey, field);
       report('conflict','item',id,field,'Intro Skipper disabled detection or suppressed this range');
       return;
     }

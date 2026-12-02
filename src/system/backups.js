@@ -1,13 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
+import { BackupRollback, collectRetiredRestores, restoreOperationId, retireRestoreDirectory, verifyRestoreVolume } from './backup-rollback.js';
 import { parseConfigurationVersion } from '../core/configuration-xml.js';
-import { backupFormat, legacyBackupFormat, payloadPath, publicManifest, stageBackupArchive, verifyStagedPayload, withBackupArchive, writeBackupArchive } from './backup-archive.js';
-import { backupDestination, backupRoots, captureBackupFiles, captureStorageDefinition, restoreBackupFile, storageDefinitionKey, storageDefinitionTarget } from './backup-files.js';
-import { captureBackupDatabase, restoreBackupDatabase, validateBackupDatabase } from './backup-database.js';
+import { backupFormat, legacyBackupFormat, mountedTaskHistoryFormat, payloadPath, publicManifest, stageBackupArchive, verifyStagedPayload, withBackupArchive, writeBackupArchive } from './backup-archive.js';
+import { backupDestination, backupRoots, captureBackupFiles, captureStorageDefinition, restoreBackupFile, snapshotBackupFiles, storageDefinitionKey, storageDefinitionTarget, validateHostRestoreTarget, validateRestoreTarget } from './backup-files.js';
+import { captureBackupSnapshot, restoreBackupDatabase, validateBackupDatabase } from './backup-database.js';
 
 const failure = (status, message) => Object.assign(new Error(message), { status });
 const backupEngineVersion = '1.0.0';
+const foldLocalPath = (api, value) => api === path.win32 || process.platform === 'win32' || process.platform === 'darwin'
+  ? value.toLowerCase() : value;
+const pathsOverlap = (api, left, right) => {
+  const relative = api.relative(foldLocalPath(api, left), foldLocalPath(api, right));
+  return !relative || !api.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + api.sep);
+};
 export class BackupRestored extends Error {}
 
 export class SystemBackups {
@@ -40,7 +47,9 @@ export class SystemBackups {
     catch (error) { if (error.code === 'ENOENT') return []; throw error; }
     const result = [];
     for (const entry of entries.filter(entry => entry.isFile() && /\.zip$/iu.test(entry.name))) {
-      const manifest = await this.manifest(entry.name);
+      let manifest;
+      try { manifest = await this.manifest(entry.name); }
+      catch (error) { if (error?.status === 404) continue; throw error; }
       if (manifest) result.push(manifest);
     }
     return result.sort((a, b) => Date.parse(b.DateCreated) - Date.parse(a.DateCreated));
@@ -49,6 +58,7 @@ export class SystemBackups {
   async create(options) {
     await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
     const stage = await fs.mkdtemp(path.join(this.directory, '.create-'));
+    let failed = false, primary;
     try {
       const filename = path.join(this.directory, 'jellyfin-backup-' + randomUUID() + '.zip');
       const manifest = { DateCreated: new Date().toISOString(), ServerVersion: this.serverVersion, BackupEngineVersion: backupEngineVersion, Options: options };
@@ -64,15 +74,22 @@ export class SystemBackups {
             await captureStorageDefinition(this.storageConfigurationPath, storage.configuration(), save);
             await captureBackupFiles(roots.filter(root => root.local), this.directory, save, this.storageConfigurationPath);
           });
-          if (options.Database) {
-            await this.store.transaction(db => captureBackupDatabase(db, save), { readOnly: true, isolation: 'repeatable-read' });
-          }
-          await captureBackupFiles(roots.filter(root => !root.local), this.directory, save, this.storageConfigurationPath, generation);
+          const storageRoots = roots.filter(root => !root.local);
+          const inventory = options.Database ? await this.store.run(db => captureBackupSnapshot(db, save,
+            () => snapshotBackupFiles(storageRoots, this.directory, this.storageConfigurationPath, generation))) : undefined;
+          await captureBackupFiles(storageRoots, this.directory, save, this.storageConfigurationPath, generation, inventory);
         } finally { generation?.close(); }
       });
       await fs.rename(temporary, filename);
       return publicManifest(filename, manifest);
-    } finally { await fs.rm(stage, { recursive: true, force: true }); }
+    } catch (error) { failed = true; primary = error; throw error; }
+    finally {
+      try { await fs.rm(stage, { recursive: true, force: true }); }
+      catch (cleanupError) {
+        if (failed) throw new AggregateError([primary, cleanupError], primary?.message ?? 'Backup creation and stage cleanup failed.', { cause: primary });
+        throw cleanupError;
+      }
+    }
   }
 
   #checkVersions(manifest) {
@@ -93,13 +110,15 @@ export class SystemBackups {
   #plan(stage, manifest, descriptor) {
     this.#checkVersions(manifest);
     const options = manifest.Options;
-    if (![backupFormat, legacyBackupFormat].includes(descriptor.format) || descriptor.serverId !== this.serverId ||
+    if (![backupFormat, mountedTaskHistoryFormat, legacyBackupFormat].includes(descriptor.format) || descriptor.serverId !== this.serverId ||
       (options.Metadata && descriptor.metadataPath !== this.paths.metadataPath) || !Array.isArray(descriptor.files)) {
       throw failure(422, 'This backup is incompatible with the active instance or its metadata root.');
     }
-    const roots = backupRoots(this.paths, options);
+    // Older writers read task history through storage. Keep those bytes on the
+    // archived volume even when the host scheduler uses the same path spelling.
+    const roots = backupRoots(this.paths, options, { localTaskHistory: descriptor.format === backupFormat });
     const payloads = new Map(), destinations = new Map();
-    const hasDefinition = descriptor.format === backupFormat;
+    const hasDefinition = descriptor.format !== legacyBackupFormat;
     for (const [index, file] of descriptor.files.entries()) {
       const { key, size, sha256 } = file;
       if (typeof key !== 'string' || payloads.has(key) || !Number.isSafeInteger(size) || size < 0 || !/^[0-9a-f]{64}$/u.test(sha256)) {
@@ -112,37 +131,49 @@ export class SystemBackups {
       if (!target.local && (!hasDefinition || !/^[0-9a-f]{64}$/u.test(file.storageBinding))) {
         throw failure(422, 'This backup does not identify the original storage volume for ' + key + '.');
       }
-      if (hasDefinition && key !== storageDefinitionKey && target.local && !path.relative(this.storageConfigurationPath, target.filename)) {
+      if (hasDefinition && key !== storageDefinitionKey && target.local
+        && !path.relative(foldLocalPath(path, this.storageConfigurationPath), foldLocalPath(path, target.filename))) {
         throw failure(422, 'The selected storage configuration appears twice in the backup.');
       }
       if ((file.mode !== undefined && (!target.local || !Number.isInteger(file.mode) || file.mode < 0 || file.mode > 0o777))
         || (file.mtimeMs !== undefined && (!target.local || !Number.isFinite(file.mtimeMs) || !Number.isFinite(new Date(file.mtimeMs).getTime())))) {
         throw failure(422, 'Invalid backup file attributes.');
       }
-      const relative = target.api.relative(this.directory, target.filename);
-      if (!relative || !target.api.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + target.api.sep)) {
+      if (file.modified !== undefined && (target.local || typeof file.modified !== 'string'
+        || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/u.test(file.modified) || !Number.isFinite(Date.parse(file.modified)))) {
+        throw failure(422, 'Invalid backup modification time.');
+      }
+      if (pathsOverlap(target.api, this.directory, target.filename)) {
         throw failure(422, 'A backup entry overlaps the backup directory.');
       }
       destinations.set(key, target);
     }
     if (options.Database && !payloads.has('Database/catalog.json')) throw failure(422, 'The database catalog is missing.');
-    if (descriptor.format === backupFormat && !payloads.has(storageDefinitionKey)) throw failure(422, 'The archived storage definition is missing.');
-    return { payloads, destinations };
+    if (hasDefinition && !payloads.has(storageDefinitionKey)) throw failure(422, 'The archived storage definition is missing.');
+    return { payloads, destinations, storageDefinition: descriptor.files.find(file => file.key === storageDefinitionKey) };
   }
 
-  async #withRestoreFiles({ payloads, destinations }, descriptor, operation) {
-    if (!payloads.has(storageDefinitionKey)) return operation(); // Legacy local files and database rows.
-    const definition = JSON.parse(await fs.readFile(payloads.get(storageDefinitionKey), 'utf8'));
-    return this.withRestoreStorage(definition, async (files, getStorageBinding) => {
+  async #withStorage({ payloads, storageDefinition }, operation) {
+    if (!storageDefinition) return operation(); // Legacy local files and database rows.
+    const filename = payloads.get(storageDefinitionKey);
+    await verifyStagedPayload(filename, storageDefinition);
+    const definition = JSON.parse(await fs.readFile(filename, 'utf8'));
+    return this.withRestoreStorage(definition, operation);
+  }
+
+  async #withRestoreFiles(plan, descriptor, operation) {
+    const { destinations } = plan;
+    for (const [key, target] of destinations) {
+      if (target.local) await validateHostRestoreTarget(target, key);
+    }
+    return this.#withStorage(plan, async (files, getStorageBinding) => {
       for (const file of descriptor.files) {
         const target = destinations.get(file.key);
         if (!target || target.local) continue;
-        let actual;
-        try { actual = await getStorageBinding(target.filename); }
-        catch (cause) { throw Object.assign(failure(422, 'The archived volume is unavailable for ' + file.key + '.'), { cause }); }
-        if (actual !== file.storageBinding) throw failure(422, 'The original storage volume does not match ' + file.key + '.');
+        await verifyRestoreVolume(getStorageBinding, target.filename, file.storageBinding, file.key);
+        await validateRestoreTarget(files, target, file.key, file);
       }
-      return operation(files);
+      return operation(files, getStorageBinding);
     });
   }
 
@@ -153,7 +184,7 @@ export class SystemBackups {
     this.#checkVersions(manifest);
     if (!lifecycle) throw failure(503, 'The application has no lifecycle owner.');
     const reservation = lifecycle.admit('restart');
-    let stage;
+    let stage, failed = false, primary;
     try {
       stage = await fs.mkdtemp(path.join(this.directory, '.prepare-'));
       await withBackupArchive(filename, async archive => {
@@ -171,35 +202,87 @@ export class SystemBackups {
       });
       try { await fs.rename(stage, this.pending); stage = null; }
       catch (error) {
-        if (['ENOTEMPTY', 'EEXIST', 'EPERM'].includes(error.code) && await fs.stat(this.pending).catch(() => null)) {
+        if (['ENOTEMPTY', 'EEXIST', 'EPERM', 'EACCES'].includes(error.code) && await fs.stat(this.pending).catch(() => null)) {
           throw failure(409, 'Another backup restore is already pending.');
         }
         throw error;
       }
       return reservation;
-    } catch (error) { reservation.cancel(); throw error; }
-    finally { if (stage) await fs.rm(stage, { recursive: true, force: true }); }
+    } catch (error) { failed = true; primary = error; reservation.cancel(); throw error; }
+    finally {
+      if (stage) {
+        try { await fs.rm(stage, { recursive: true, force: true }); }
+        catch (cleanupError) {
+          if (failed) throw new AggregateError([primary, cleanupError], primary?.message ?? 'Backup stage cleanup failed.', { cause: primary });
+          throw cleanupError;
+        }
+      }
+    }
   }
 
   async restorePending() {
+    await collectRetiredRestores(this.directory);
     try { await fs.access(this.pending); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
-    const { manifest, descriptor } = JSON.parse(await fs.readFile(path.join(this.pending, 'request.json'), 'utf8'));
-    const plan = this.#plan(this.pending, publicManifest('', manifest), descriptor);
-    const { payloads, destinations } = plan;
-    for (const file of descriptor.files) await verifyStagedPayload(payloads.get(file.key), file);
-    const catalog = manifest.Options.Database && JSON.parse(await fs.readFile(payloads.get('Database/catalog.json'), 'utf8'));
-    // The listener is still closed. A failed file replacement rolls back SQL
-    // and leaves the complete request available for an idempotent cold retry.
-    await this.#withRestoreFiles(plan, descriptor, files => this.store.transaction(async db => {
-      if (catalog) await restoreBackupDatabase(db, payloads, catalog);
-      for (const file of descriptor.files) {
-        const target = destinations.get(file.key);
-        if (target) await restoreBackupFile(target, payloads.get(file.key), file, files);
+    const receiptKey = 'lastBackupRestore';
+    let operationId, plan, descriptor, rollback;
+    let started = false;
+    try {
+      await this.store.transaction(async db => {
+        let contents;
+        try { contents = await fs.readFile(path.join(this.pending, 'request.json'), 'utf8'); }
+        catch (error) { if (error.code === 'ENOENT' && !await fs.stat(this.pending).catch(() => null)) return; throw error; }
+        operationId = await restoreOperationId(this.pending);
+        if (await db.getState(receiptKey) === operationId) return;
+        const request = JSON.parse(contents);
+        descriptor = request.descriptor;
+        plan = this.#plan(this.pending, publicManifest('', request.manifest), descriptor);
+        const { payloads, destinations } = plan;
+        rollback = new BackupRollback(this.pending, descriptor.files, destinations);
+        await rollback.undo(open => this.#withStorage(plan, open));
+        for (const file of descriptor.files) await verifyStagedPayload(payloads.get(file.key), file);
+        const catalog = request.manifest.Options.Database && JSON.parse(await fs.readFile(payloads.get('Database/catalog.json'), 'utf8'));
+        await this.#withRestoreFiles(plan, descriptor, async (files, getBinding) => {
+          await fs.mkdir(rollback.directory, { mode: 0o700 });
+          started = true;
+          if (catalog) await restoreBackupDatabase(db, payloads, catalog);
+          for (const [index, file] of descriptor.files.entries()) {
+            const target = destinations.get(file.key);
+            if (!target) continue;
+            await rollback.prepare(index, files, getBinding);
+            if (!target.local) await verifyRestoreVolume(getBinding, target.filename, file.storageBinding, file.key);
+            await restoreBackupFile(target, payloads.get(file.key), file, files);
+          }
+        });
+        await db.setState(receiptKey, operationId);
+      });
+    } catch (error) {
+      if (!started) throw error;
+      // A COMMIT or advisory-lock release can fail after the server committed.
+      // Reacquire the writer lock on a fresh operation before compensating.
+      let committed;
+      try {
+        committed = await this.store.transaction(async db => {
+          if (await db.getState(receiptKey) === operationId) return true;
+          if (await fs.readFile(path.join(this.pending, 'operation-id'), 'utf8') !== operationId) {
+            throw new Error('Pending backup restore changed before rollback.');
+          }
+          await rollback.undo(open => this.#withStorage(plan, open));
+          return false;
+        });
+      } catch (recoveryError) {
+        throw new AggregateError([error, recoveryError], 'Backup recovery pending in ' + rollback.directory, { cause: error });
       }
-    }));
-    const applied = path.join(this.directory, '.applied-' + randomUUID());
-    await fs.rename(this.pending, applied);
-    await fs.rm(applied, { recursive: true, force: true });
+      if (!committed) throw error;
+    }
+    if (!operationId) return;
+    await this.store.transaction(async db => {
+      if (await db.getState(receiptKey) !== operationId) return;
+      let current;
+      try { current = await fs.readFile(path.join(this.pending, 'operation-id'), 'utf8'); }
+      catch (error) { if (error.code === 'ENOENT') return; throw error; }
+      if (current === operationId) await retireRestoreDirectory(this.pending, this.directory);
+    });
+    await collectRetiredRestores(this.directory);
     throw new BackupRestored('Reload restored instance configuration before admitting requests.');
   }
 }

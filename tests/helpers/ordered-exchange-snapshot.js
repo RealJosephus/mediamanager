@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { nativeInsertionOrderedTables, scanNativeRelationRows } from '../../src/database/native-relation-order.js';
+import { nativeInsertionOrderedTables, nativeMapOrderTables, scanNativeRelationRows } from '../../src/database/native-relation-order.js';
 import { tableDefinition } from '../../src/database/model.js';
 import { canonicalCell } from '../../src/database/values.js';
 import { wireDate } from '../../src/users/native.js';
@@ -13,7 +13,7 @@ export async function orderedExchangeSnapshot(database, { signal, rowTransform, 
   }
   const snapshot = await completeSnapshot(database, { signal, rowTransform }), insertionOrder = {};
   for (const name of nativeInsertionOrderedTables) {
-    if (insertionRowTransform === rowTransform) {
+    if (insertionRowTransform === rowTransform && !nativeMapOrderTables.includes(name)) {
       // databaseDigest already hashes these tables in their native insertion
       // order, including every cell. Reuse this scan at the same boundary.
       const { rows, sha256 } = snapshot.tables.find(table => table.name === name);
@@ -38,6 +38,10 @@ export async function orderedExchangeSnapshot(database, { signal, rowTransform, 
     }
     insertionOrder[name] = { rows, sha256: hash.digest('hex') };
   }
+  assert.deepEqual(new Set(Object.keys(insertionOrder)), new Set([
+    'Users', 'BaseItems', 'BaseItemImageInfos', 'BaseItemTrailerTypes', 'ItemValues', 'MediaSegments',
+    'ItemValuesMap', 'PeopleBaseItemMap',
+  ]));
   signal?.throwIfAborted();
   return { ...snapshot, insertionOrder };
 }

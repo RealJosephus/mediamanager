@@ -5,6 +5,7 @@ import { constants } from 'node:fs';
 import { access, chmod, link, mkdir, readFile, readdir, rename, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createStatePackage, verifyStatePackage, restoreStatePackage, inventoryUnder } from '../../src/migration/state-package.js';
+import { SqliteDatabase } from '../../src/database/sqlite.js';
 import { discoverInstanceState } from '../../src/migration/instance-state.js';
 import { cloneStoppedInstance } from '../../src/migration/instance-copy.js';
 import { readInstanceConfiguration } from '../../src/configuration.js';
@@ -48,6 +49,27 @@ async function resignManifest(directory, manifest) {
 
 const xml = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const captureStagingPath = destination => path.join(path.dirname(destination), `.${path.basename(destination)}.mediamanager-package-staging`);
+
+test('capture reuse compares relation order in a sealed historical state package', async t => {
+  const fixture = await createInstanceFixture(t), destination = path.join(fixture.directory, 'package');
+  seedAllTables(fixture.database);
+  const row = fixture.database.rows('ItemValuesMap')[0], value = fixture.database.rows('ItemValues')[0];
+  const second = 'BBBBBBBB-0000-4000-8000-000000000002';
+  fixture.database.insert('ItemValues', { ...value, ItemValueId: second, Value: 'Second', CleanValue: 'second' });
+  fixture.database.insert('ItemValuesMap', { ...row, ItemValueId: second });
+  const options = await fixture.packageOptions({ destination });
+  const manifest = await createStatePackage(options), filename = path.join(destination, manifest.database.path);
+  const packaged = new SqliteDatabase(filename);
+  try {
+    packaged.delete('ItemValuesMap', row);
+    packaged.insert('ItemValuesMap', row);
+  } finally { packaged.close(); }
+  // An older exporter could seal the complete file with correct cells in the wrong order.
+  manifest.database.sha256 = createHash('sha256').update(await readFile(filename)).digest('hex');
+  await resignManifest(destination, manifest);
+  assert.equal((await verifyStatePackage(destination)).generation, manifest.generation);
+  await assert.rejects(createStatePackage(options), /relation order differs from the current source snapshot/);
+});
 
 test('state package captures complete instance roots and unknown assets, then detects tampering', async t => {
   const fixture = await createInstanceFixture(t, { baseline: 'fixture-baseline' });

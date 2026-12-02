@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';
 import { exchange } from '../../src/migration/emby/exchange.js';
+import { changesBetween } from '../../src/migration/emby/reconcile.js';
 import { fromBlob, toBlob } from '../../src/migration/emby/format.js';
 import { exchangeFixture, exchangeId, stoppedEmby, withCatalog } from './emby-exchange-fixture.js';
 
@@ -26,6 +27,10 @@ async function setup(t) {
 
 test('target-only movie additions and deletions return once under their mapped native IDs', async t => {
   const { original, manager, step } = await setup(t);
+  withCatalog(manager, 'jellyfin', db => {
+    const insert = db.prepare('INSERT INTO MediaSegments(Id,ItemId,Type,StartTicks,EndTicks,SegmentProviderId) VALUES(?,?,1,0,10,?)');
+    for (const id of [101, 102]) insert.run(exchangeId(id + 100), exchangeId(id), 'isolated-test-provider');
+  });
   withCatalog(original, 'emby', db => {
     db.exec('DELETE FROM MediaItems WHERE Id=1');
     insertMovie(db, 3, 'Third');
@@ -34,12 +39,65 @@ test('target-only movie additions and deletions return once under their mapped n
   assert.equal(outbound.changes, 0);
   const inbound = await step('import', outbound.output, 'inbound');
   assert.deepEqual(jellyfinMovies(inbound.output), [[exchangeId(102), 'Second'], [exchangeId(103), 'Third']]);
+  assert.deepEqual(withCatalog(inbound.output, 'jellyfin', db => db.prepare('SELECT ItemId FROM MediaSegments').all().map(row => row.ItemId)),
+    [exchangeId(102)]);
   assert.equal(inbound.changes, 2);
   const repeated = await step('export', inbound.output, 'repeated');
   assert.deepEqual(embyMovies(repeated.output), [[2, exchangeId(2), 'Second'], [3, exchangeId(3), 'Third']]);
   const replay = await step('import', repeated.output, 'replay');
   assert.deepEqual([repeated.changes, replay.changes], [0, 0]);
   assert.deepEqual([outbound, inbound, repeated, replay].map(result => result.conflicts), [0, 0, 0, 0]);
+});
+
+test('one-sided row receipts cannot overwrite divergent values on an unpaired endpoint', () => {
+  const id = exchangeId(100), key = 'item/' + id;
+  const snapshot = Name => new Map([[key, { Name }]]);
+  const source = snapshot('Source edit'), target = snapshot('Target edit'), original = snapshot('Original');
+  for (const baselines of [[original, new Map()], [new Map(), original]]) {
+    const issues = [], retained = [];
+    const reconcile = (value, previousValue, baselines) => changesBetween(value, previousValue, ...baselines,
+      (...issue) => issues.push(issue), { retainRowBaseline: index => retained.push(index) });
+    assert.deepEqual(reconcile(source, target, baselines), []);
+    assert.deepEqual(reconcile(target, source, baselines.toReversed()), []);
+    assert.deepEqual(retained, [key, key]);
+    assert.deepEqual(issues, Array.from({ length: 2 }, () => ['conflict', 'item', id, 'Name', 'only one endpoint has a comparison baseline']));
+  }
+});
+
+test('renamed albums retain their native track links and nullable metadata across two exchanges', async t => {
+  const fixture = await exchangeFixture(t);
+  fixture.emby.exec('CREATE TABLE UserDataKeys2(Id INTEGER PRIMARY KEY, UserDataKey TEXT UNIQUE)');
+  const album = exchangeId(2), track = exchangeId(1);
+  fixture.emby.prepare('INSERT INTO MediaItems(Id,guid,type,Name) VALUES(2,?,12,?)').run(toBlob(album), 'Original album');
+  fixture.emby.prepare(`INSERT INTO MediaItems(Id,guid,type,Name,ParentId,AlbumId,Overview,DateLastSaved)
+    VALUES(1,?,11,?,2,2,?,?)`).run(toBlob(track), 'Track', 'Original notes', 1770000000);
+  fixture.emby.exec('INSERT INTO ItemLinks2(ItemId,Type,LinkedId,LinkOrder) VALUES(1,7,2,0)');
+  const original = await stoppedEmby(fixture);
+  const step = (direction, source, name, template) =>
+    exchange({ direction, source, output: path.join(fixture.directory, name), template });
+  const first = await step('import', original, 'album-initial');
+  withCatalog(first.output, 'jellyfin', db => {
+    db.prepare('UPDATE BaseItems SET Name=? WHERE Id=?').run('Renamed album', album);
+    db.prepare('UPDATE BaseItems SET Album=?,Overview=NULL,DateLastSaved=NULL WHERE Id=?').run('Renamed album', track);
+  });
+  const outbound = await step('export', first.output, 'album-outbound', original);
+  const inbound = await step('import', outbound.output, 'album-inbound');
+  const returned = await step('export', inbound.output, 'album-returned');
+  const replay = await step('import', returned.output, 'album-replayed');
+  for (const result of [outbound, returned]) withCatalog(result.output, 'emby', db => {
+    const albums = db.prepare('SELECT Id,guid,Name FROM MediaItems WHERE type=12').all();
+    assert.deepEqual(albums.map(row => [row.Id, fromBlob(row.guid), row.Name]), [[2, album, 'Renamed album']]);
+    const saved = db.prepare('SELECT ParentId,AlbumId,Overview,DateLastSaved FROM MediaItems WHERE Id=1').get();
+    assert.deepEqual({ ...saved }, { ParentId: 2, AlbumId: 2, Overview: null, DateLastSaved: null });
+    assert.equal(db.prepare('SELECT LinkedId FROM ItemLinks2 WHERE ItemId=1 AND Type=7').get().LinkedId, 2);
+  });
+  for (const result of [inbound, replay]) withCatalog(result.output, 'jellyfin', db => {
+    assert.equal(db.prepare('SELECT Name FROM BaseItems WHERE Id=?').get(album).Name, 'Renamed album');
+    const saved = db.prepare('SELECT ParentId,Album,Overview,DateLastSaved FROM BaseItems WHERE Id=?').get(track);
+    assert.deepEqual({ ...saved }, { ParentId: album, Album: 'Renamed album', Overview: null, DateLastSaved: null });
+  });
+  assert.deepEqual([outbound, inbound, returned, replay].map(result => result.conflicts), [0, 0, 0, 0]);
+  assert.deepEqual([inbound.changes, returned.changes, replay.changes], [0, 0, 0]);
 });
 
 test('editing a movie deleted by the other endpoint keeps both versions and reports the conflict on each return', async t => {

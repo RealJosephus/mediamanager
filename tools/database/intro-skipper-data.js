@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
 import { copyFile, lstat, mkdir, open, readdir, realpath, rename, rm, rmdir, unlink } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
@@ -157,7 +157,7 @@ export async function captureSkipperData(pg, files) {
               schema +
               ".intro_skipper_segments SELECT convert_to(id,'UTF8'),convert_to(item,'UTF8'),type,start,\"end\",pos FROM " +
               rows +
-              ' WHERE active',
+              ' WHERE active ON CONFLICT (id) DO NOTHING',
             [json],
           );
           batch = [];
@@ -343,7 +343,14 @@ export async function reconcileSkipperCopies(directory, postgres, { files, basel
     }
     await mkdir(directory, { recursive: true, mode: 0o700 });
     for (const suffix of ['-wal', '-shm', '-journal']) await rm(target + suffix, { force: true });
-    await copyFile(fromPg, target);
+    const temporary = path.join(directory, `.${name}.${randomUUID()}.tmp`);
+    try {
+      await copyFile(fromPg, temporary, constants.COPYFILE_EXCL);
+      await rename(temporary, target);
+    } catch (error) {
+      await rm(temporary, { force: true }).catch(() => {});
+      throw error;
+    }
   }
   return issues;
 }

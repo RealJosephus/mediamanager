@@ -149,11 +149,14 @@ export async function createLockedSqliteSnapshot(filename, {
       throw new Error('The SQLite source write barrier could not be acquired; retry from storage that permits a write-reserved migration snapshot.', { cause });
     }
     await assertSameRegularFile(source, sourceIdentity, 'SQLite source');
+    // Two-phase lock ordering: acquire any nested companion write barriers
+    // BEFORE performing main backup I/O so all databases snapshot one quiescent point.
+    if (whileLocked) await whileLocked();
+    await assertSameRegularFile(source, sourceIdentity, 'SQLite source');
     reader = new DatabaseSync(source, { readOnly: true, enableForeignKeyConstraints: true });
     await backupDatabase(reader, snapshotFilename);
     reader.close();
     reader = undefined;
-    if (whileLocked) await whileLocked();
     await assertSameRegularFile(source, sourceIdentity, 'SQLite source');
     barrier.exec('ROLLBACK');
     transaction = false;
@@ -256,15 +259,64 @@ export function combineOperationAndCleanupError(operationError, cleanupErrors, f
     databaseCliExitCodes.operation, new AggregateError(cleanupErrors, cleanupMessage));
 }
 
-function redactMessage(value) {
-  return String(value).replace(/\bpostgres(?:ql)?:\/\/[^\s"']+/giu, 'postgresql://[REDACTED]');
+export function collectConnectionSecrets(argv, environment, explicitSecrets = []) {
+  const secrets = new Set();
+  const addSecret = value => {
+    if (typeof value !== 'string' || !value) return;
+    secrets.add(value);
+    try {
+      const parsed = new URL(value);
+      if (parsed.password) {
+        secrets.add(parsed.password);
+        try { secrets.add(decodeURIComponent(parsed.password)); } catch {}
+      }
+      for (const [k, v] of parsed.searchParams.entries()) {
+        if (k.toLowerCase() === 'password' && v) {
+          secrets.add(v);
+          try { secrets.add(encodeURIComponent(v)); } catch {}
+        }
+      }
+    } catch {}
+    for (const match of value.matchAll(/\bpassword\s*=\s*(?:'((?:\\.|[^'])*)'|"((?:\\.|[^"])*)"|([^\s;]+))/giu)) {
+      const raw = match[1] ?? match[2] ?? match[3];
+      if (raw) {
+        secrets.add(raw);
+        const unescaped = raw.replace(/\\(.)/gu, '$1');
+        if (unescaped && unescaped !== raw) secrets.add(unescaped);
+      }
+    }
+  };
+  for (const secret of explicitSecrets) addSecret(secret);
+  if (Array.isArray(argv)) {
+    for (let index = 0; index < argv.length - 1; index++) {
+      if (argv[index] === '--postgres-url') addSecret(argv[index + 1]);
+      else if ((argv[index] === '--postgres-url-env' || argv[index] === '--admin-password-env') && environment) {
+        addSecret(environment[argv[index + 1]]);
+      }
+    }
+  }
+  if (environment) {
+    for (const key of ['PGPASSWORD', 'MEDIAMANAGER_POSTGRES', 'MEDIAMANAGER_TEST_POSTGRES']) addSecret(environment[key]);
+  }
+  return [...secrets].sort((left, right) => right.length - left.length);
+}
+
+export function redactMessage(value, secrets = []) {
+  let text = String(value);
+  for (const secret of [...secrets].sort((left, right) => String(right).length - String(left).length)) {
+    if (typeof secret === 'string' && secret.length > 0) text = text.replaceAll(secret, '[REDACTED]');
+  }
+  text = text
+    .replace(/\bpostgres(?:ql)?:\/\/[^\s"']+/giu, 'postgresql://[REDACTED]')
+    .replace(/\b(password\s*=\s*)(?:'(?:\\.|[^'])*'|"(?:\\.|[^"])*"|[^\s;]+)/giu, '$1[REDACTED]');
+  return text;
 }
 
 export function writeJsonLine(stream, value) {
   stream.write(`${JSON.stringify(value, (_, entry) => typeof entry === 'bigint' ? entry.toString() : entry)}\n`);
 }
 
-export async function runDatabaseCli({ argv, usage, operation, stdout = process.stdout, stderr = process.stderr }) {
+export async function runDatabaseCli({ argv, usage, operation, stdout = process.stdout, stderr = process.stderr, environment = process.env, secrets = [] }) {
   if (argv.length === 1 && argv[0] === '--help') {
     stdout.write(`${usage.trim()}\n`);
     return databaseCliExitCodes.success;
@@ -275,9 +327,10 @@ export async function runDatabaseCli({ argv, usage, operation, stdout = process.
   } catch (error) {
     const normalized = error instanceof DatabaseCliError ? error
       : cliError('UNEXPECTED_FAILURE', error?.message ?? String(error), databaseCliExitCodes.unexpected, error);
+    const resolvedSecrets = collectConnectionSecrets(argv, environment, secrets);
     writeJsonLine(stderr, {
       ok: false,
-      error: { code: normalized.code, message: redactMessage(normalized.message) },
+      error: { code: normalized.code, message: redactMessage(normalized.message, resolvedSecrets) },
     });
     return normalized.exitCode;
   }

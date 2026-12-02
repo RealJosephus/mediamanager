@@ -107,6 +107,15 @@ test('observed native media scalar paths preserve HTTP(S) URI bytes and opaque D
   }
 });
 
+test('SQLite export preserves Windows instance paths with an implicit drive', () => {
+  const projector = createSqliteExportPathProjector({ sourceContract, targetContract,
+    instanceStatePaths: { programData: 'Z:\\Jellyfin', metadata: 'Z:\\Jellyfin\\metadata' },
+    targetInstanceStatePaths: { programData: '/var/lib/jellyfin', metadata: '/var/lib/jellyfin/metadata' } });
+  const image = '\\Jellyfin\\metadata\\chapter.jpg';
+  const row = exchangeRow('Chapters', { ImagePath: image });
+  assert.equal(projector.projectRow('Chapters', row).ImagePath.string(), image);
+});
+
 test('native media HTTP policy retains exact scalar types and nested path restrictions', () => {
   const projector = createSqliteExportPathProjector({ sourceContract, targetContract });
   for (const [type, value, pattern] of [

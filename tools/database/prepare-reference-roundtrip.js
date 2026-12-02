@@ -9,7 +9,7 @@ import { discoverInstanceState } from '../../src/migration/instance-state.js';
 import { assertIsolatedInstanceOutput, cloneStoppedInstance } from '../../src/migration/instance-copy.js';
 import { quoteIdentifier as q } from '../../src/database/model.js';
 import { canonicalPortableMountContract } from '../../src/storage/portable-mount-contract.js';
-import { readStableJsonFile } from './cli-common.js';
+import { readStableJsonFile, redactMessage } from './cli-common.js';
 
 function updateRequiredConfiguration(xml, replacements, label) {
   let updated = xml;
@@ -114,7 +114,15 @@ try {
     }
     try { await postgres.close(); } catch (error) { cleanupErrors.push(error); }
   }
-  const failures = [...(operationError ? [operationError] : []), ...cleanupErrors];
+  const secrets = [process.env.MEDIAMANAGER_TEST_POSTGRES, process.env.PGPASSWORD].filter(Boolean);
+  const sanitize = error => {
+    if (!(error instanceof Error)) return new Error(redactMessage(error, secrets));
+    const redacted = new Error(redactMessage(error.message, secrets));
+    redacted.name = error.name;
+    if (error.code !== undefined) redacted.code = error.code;
+    return redacted;
+  };
+  const failures = [...(operationError ? [operationError] : []), ...cleanupErrors].map(sanitize);
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) throw new AggregateError(failures, 'Reference roundtrip and cleanup did not complete cleanly');
 }

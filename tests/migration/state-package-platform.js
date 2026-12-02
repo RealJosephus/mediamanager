@@ -80,7 +80,6 @@ export async function capturePlatformPackage(t, output) {
   try { snapshot = await orderedExchangeSnapshot(database, { rowTransform: fixturePathRoles }); }
   finally { database.close(); }
   assert.equal(snapshot.tables.length, 31);
-  assert.equal(Object.keys(snapshot.insertionOrder).length, 6);
   const control = { platform: process.platform, node: process.version, head: process.env.GITHUB_SHA ?? null,
     runId: process.env.GITHUB_RUN_ID ?? null, attempt: process.env.GITHUB_RUN_ATTEMPT ?? null,
     sourceOwner: owner, snapshot, manifestSha256: hash(await readFile(path.join(directory, 'manifest.json'))) };

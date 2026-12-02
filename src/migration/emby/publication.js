@@ -1,9 +1,10 @@
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { lstat, mkdir, open, readFile, readdir, rename, rm } from 'node:fs/promises';
 import { metadataDirectory } from './assets.js';
-import { directory, exists, inventory, stateDirectory, writeJson } from './files.js';
+import { directory, exists, inventory, makeWritableTree, stateDirectory, writeJson } from './files.js';
 
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 const seal = async (root, attributes) => digest(JSON.stringify(await inventory(root, { attributes })));
@@ -29,8 +30,19 @@ export async function openPublication(output, request) {
   const id = digest(process.platform === 'win32' ? output.toLowerCase() : output).slice(0, 32);
   const work = path.join(path.dirname(output), '.mm-exchange-' + id),
     lockName = work + '.sqlite';
-  const file = await open(lockName, 'a', 0o600);
-  await file.close();
+  let file;
+  try {
+    file = await open(lockName, fsConstants.O_CREAT | fsConstants.O_APPEND | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0), 0o600);
+  } catch (error) {
+    if (error?.code === 'ELOOP') throw new Error('Invalid migration lock file', { cause: error });
+    throw error;
+  }
+  try {
+    const opened = await file.stat();
+    if (!opened.isFile()) throw new Error('Invalid migration lock file');
+  } finally {
+    await file.close();
+  }
   const info = await lstat(lockName);
   if (!info.isFile() || info.isSymbolicLink()) throw new Error('Invalid migration lock file');
   const db = new DatabaseSync(lockName);
@@ -59,6 +71,7 @@ export async function openPublication(output, request) {
       if (await exists(output)) throw new Error('Output already exists: ' + output);
       if (await exists(build)) {
         await directory(build);
+        await makeWritableTree(build);
         await rm(build, { recursive: true });
       }
       await mkdir(build, { mode: 0o700 });
@@ -67,8 +80,8 @@ export async function openPublication(output, request) {
       build,
       target,
       pending,
-      async ready(result, inputHash) {
-        const next = { result, inputHash, sealVersion: 2, targetHash: await seal(target, true) };
+      async ready(result, inputHash, createdAdminId) {
+        const next = { result, inputHash, operationId: randomUUID(), createdAdminId, sealVersion: 2, targetHash: await seal(target, true) };
         await writeJson(record + '.new', next);
         await rename(record + '.new', record);
         pending = next;
@@ -94,6 +107,7 @@ export async function openPublication(output, request) {
         try {
           if (success || !pending) {
             await directory(work);
+            await makeWritableTree(work);
             await rm(work, { recursive: true });
           }
         } finally {

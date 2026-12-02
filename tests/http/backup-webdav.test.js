@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
-import { withBackupArchive } from '../../src/system/backup-archive.js';
 import { createMetadataHttpFixture, metadataMovieId } from '../helpers/metadata-http-fixture.js';
 import { startActualWebDav } from '../storage/helpers/actual-webdav.js';
 
 export const requiredValidationServices = ['postgres', 'webdav'];
 
-test('restore leaves both volumes and PostgreSQL intact when a WebDAV endpoint lacks a stable volume identity', async t => {
+test('backup rejects an unidentifiable WebDAV volume before publishing any archive', async t => {
   const service = await startActualWebDav();
   t.after(() => service.stop());
   const envName = 'MEDIAMANAGER_BACKUP_TEST_DAV', previous = process.env[envName];
@@ -20,7 +19,7 @@ test('restore leaves both volumes and PostgreSQL intact when a WebDAV endpoint l
       return { cancel: () => reservations.push('cancel'), commit: () => reservations.push('commit') };
     } };
     const { runtime, database, request } = await createMetadataHttpFixture(t, { systemLifecycle });
-    const backups = runtime.backups, volume = path.join(service.media, 'volume'), detached = path.join(service.media, 'detached');
+    const backups = runtime.backups, volume = path.join(service.media, 'volume');
     const key = 'art.bin', identity = path.join(backups.paths.metadataPath, 'remote-art');
     await mkdir(volume);
     await writeFile(path.join(volume, key), 'archived A');
@@ -32,26 +31,20 @@ test('restore leaves both volumes and PostgreSQL intact when a WebDAV endpoint l
     assert.equal((await request('/Storage/Configuration', { method: 'POST', body: config })).status, 200);
     const marker = path.join(backups.paths.configurationDirectoryPath, 'preferences.json');
     await writeFile(marker, '1');
-    const archive = await backups.create({ Database: true, Metadata: true, Subtitles: false, Trickplay: false });
-    await withBackupArchive(archive.Path, zip => {
-      const member = zip.json('mediamanager.json').files.find(file => file.key === 'Data/metadata/remote-art/' + key);
-      assert.equal(member.storageBinding, null);
-    });
+    const refused = await request('/Backup/Create', { method: 'POST', body: { Database: true, Metadata: true } });
+    assert.equal(refused.status, 422);
+    assert.deepEqual(await backups.list(), []);
+    const databaseOnly = await backups.create({ Database: true, Metadata: false, Subtitles: false, Trickplay: false });
+    assert.ok(databaseOnly.Path);
     const selection = await readFile(backups.storageConfigurationPath);
     await database.update('BaseItems', { Id: metadataMovieId }, { Name: 'current database' });
     await writeFile(marker, '2');
-    await rename(volume, detached);
-    await writeFile(path.join(detached, key), 'current A');
-    await mkdir(volume);
-    await writeFile(path.join(volume, key), 'independent B');
-    assert.equal((await request('/Backup/Restore', { method: 'POST', body: { ArchiveFileName: archive.Path } })).status, 422);
-    assert.deepEqual(reservations, ['restart', 'cancel']);
+    assert.deepEqual(reservations, []);
     await assert.rejects(stat(backups.pending), { code: 'ENOENT' });
     assert.equal((await database.rows('BaseItems', { where: { Id: metadataMovieId } }))[0].Name, 'current database');
     assert.deepEqual(await readFile(backups.storageConfigurationPath), selection);
     assert.equal(await readFile(marker, 'utf8'), '2');
-    assert.equal(await readFile(path.join(detached, key), 'utf8'), 'current A');
-    assert.equal(await readFile(path.join(volume, key), 'utf8'), 'independent B');
+    assert.equal(await readFile(path.join(volume, key), 'utf8'), 'archived A');
   } finally {
     if (previous === undefined) delete process.env[envName]; else process.env[envName] = previous;
   }

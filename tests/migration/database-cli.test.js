@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync, backup } from 'node:sqlite';
 import { access, copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -18,6 +18,8 @@ import {
 } from '../../src/migration/database-transfer.js';
 import { importJellyfinSqlite, runImportJellyfinCli } from '../../tools/database/import-jellyfin.js';
 import { exportJellyfinSqlite, runExportJellyfinCli } from '../../tools/database/export-jellyfin.js';
+import { runEmby } from '../../tools/database/emby.js';
+import { exchangeFixture, stoppedEmby } from './emby-exchange-fixture.js';
 import { createLockedSqliteSnapshot, databaseCliExitCodes, DatabaseCliError } from '../../tools/database/cli-common.js';
 import { currentNativeSqliteInputs } from '../../tools/validation/current-native-sqlite-inputs.js';
 
@@ -551,6 +553,69 @@ test('PostgreSQL schema cleanup rejects a database open that did not create the 
       await cleanup.connect();
       await cleanup.query(`DROP SCHEMA IF EXISTS ${q(schema)}, ${q(`${schema}__mm`)} CASCADE`);
     } finally { await cleanup.end().catch(() => {}); }
+  }
+});
+
+test('schema cleanup preserves a replacement with the same name and rolls back both renames', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES, timeout: 60_000,
+}, async () => {
+  const suffix = randomUUID().replaceAll('-', '').slice(0, 16);
+  const schema = 'cleanup_' + suffix, moved = 'moved_' + suffix;
+  const owner = await PostgresDatabase.open({ connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES,
+    schema, create: true, deferRuntimeSchemaInitialization: true });
+  try {
+    await owner.client.query(`ALTER SCHEMA ${q(schema)} RENAME TO ${q(moved)};
+      CREATE SCHEMA ${q(schema)}; CREATE TABLE ${q(schema)}.replacement(value integer);
+      INSERT INTO ${q(schema)}.replacement VALUES (17)`);
+    await assert.rejects(owner.dropSchemasCreatedByThisOpen(), /ownership changed/u);
+    assert.deepEqual((await owner.client.query(`SELECT value FROM ${q(schema)}.replacement`)).rows, [{ value: 17 }]);
+    assert.ok(await owner.getState('schemaCreation'));
+    await owner.client.query(`DROP SCHEMA ${q(schema)} CASCADE; ALTER SCHEMA ${q(moved)} RENAME TO ${q(schema)}`);
+    await owner.dropSchemasCreatedByThisOpen();
+  } finally {
+    try { await owner.client.query(`DROP SCHEMA IF EXISTS ${[schema, moved, schema + '__mm'].map(q).join(', ')} CASCADE`); }
+    finally { await owner.close(); }
+  }
+});
+
+test('Emby import resumes its own empty schema after creation committed before the data receipt', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES, timeout: 120_000,
+}, async t => {
+  const fixture = await exchangeFixture(t);
+  const source = await stoppedEmby(fixture), output = path.join(fixture.directory, 'manager');
+  const schema = 'emby_resume_' + randomUUID().replaceAll('-', '').slice(0, 16);
+  const options = { connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES, schema, deferRuntimeSchemaInitialization: true };
+  const run = () => runEmby('import', ['--source', source, '--output', output, '--schema', schema,
+    '--postgres-url-env', 'MEDIAMANAGER_TEST_POSTGRES']);
+  const open = PostgresDatabase.open.bind(PostgresDatabase);
+  const interrupted = t.mock.method(PostgresDatabase, 'open', async requested => {
+    const database = await open(requested);
+    if (!requested.create) return database;
+    await database.close();
+    throw new Error('interrupted after schema creation');
+  });
+  let observer;
+  try {
+    await assert.rejects(run(), /interrupted after schema creation/u);
+    interrupted.mock.restore();
+    observer = await open(options);
+    assert.equal(await observer.readTransferReceipt(), null);
+    const creation = await observer.getState('schemaCreation');
+    await observer.client.query(`DELETE FROM ${q(observer.controlSchema)}.state WHERE key = 'schemaCreation'`);
+    await assert.rejects(run(), /does not belong to this schema creation/u);
+    await assert.rejects(access(output), { code: 'ENOENT' });
+    await observer.client.query(`INSERT INTO ${q(observer.controlSchema)}.state VALUES ('schemaCreation',$1)`, [creation]);
+    const result = await run();
+    assert.equal(result.output, output);
+    assert.ok(await observer.readTransferReceipt());
+    await access(path.join(output, 'data', 'data', 'device.txt'));
+  } finally {
+    const cleanup = new pg.Client({ connectionString: options.connectionString });
+    try {
+      await observer?.close();
+      await cleanup.connect();
+      await cleanup.query(`DROP SCHEMA IF EXISTS ${q(schema)}, ${q(schema + '__mm')} CASCADE`);
+    } finally { await cleanup.end(); }
   }
 });
 

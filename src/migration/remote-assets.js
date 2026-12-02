@@ -12,7 +12,30 @@ const remotePlans = new WeakMap();
 const safeRelative = value => typeof value === 'string' && value && !/[\\:\0]/u.test(value) && !value.startsWith('/') && !value.split('/').some(part => !part || part === '.' || part === '..');
 const safeAssetId = value => typeof value === 'string' && /^[a-z0-9][a-z0-9._-]{0,127}$/u.test(value);
 const sha256Pattern = /^[a-f0-9]{64}$/u;
-const pathsCollide = (left, right) => left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
+class PathPrefixTracker {
+  #exact = new Set();
+  #ancestors = new Set();
+  add(value) {
+    const normalized = value === '/' ? '/' : value.replace(/^\/+|\/+$/gu, '');
+    if (this.#exact.has(normalized) || this.#ancestors.has(normalized) || (normalized !== '/' && this.#exact.has('/'))) {
+      return false;
+    }
+    const parts = normalized === '/' ? [] : normalized.split('/');
+    let prefix = '';
+    for (let index = 0; index < parts.length - 1; index++) {
+      prefix = prefix ? `${prefix}/${parts[index]}` : parts[index];
+      if (this.#exact.has(prefix)) return false;
+    }
+    this.#exact.add(normalized);
+    if (normalized !== '/') this.#ancestors.add('/');
+    prefix = '';
+    for (let index = 0; index < parts.length - 1; index++) {
+      prefix = prefix ? `${prefix}/${parts[index]}` : parts[index];
+      this.#ancestors.add(prefix);
+    }
+    return true;
+  }
+}
 const normalizeThrown = (value, label) => value instanceof Error ? value : new Error(`${label}: ${String(value)}`, { cause: value });
 const physicalIdentity = value => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
 const sameObject = (left, right) => left.dev === right.dev && left.ino === right.ino;
@@ -127,7 +150,7 @@ async function digestRemote(vfs, virtualPath, version, signal, { maxBytes, expec
   }
 }
 
-async function readBoundLocalAsset(filesRootBinding, file, maxAssetBytes) {
+async function readBoundLocalAsset(filesRootBinding, file, maxAssetBytes, { collect = true } = {}) {
   if (file.bytes > maxAssetBytes) throw new Error('Remote state asset exceeds the restore limit.');
   const parts = file.path.split('/'), filename = path.resolve(filesRootBinding.filename, ...parts);
   const bindings = await bindDirectoryChain(filesRootBinding, parts.slice(0, -1), {
@@ -151,11 +174,17 @@ async function readBoundLocalAsset(filesRootBinding, file, maxAssetBytes) {
       throw new Error('Remote state asset payload changed before it could be opened safely.');
     }
     await assertDirectoryBindings(bindings);
-    const payload = Buffer.allocUnsafe(file.bytes);
+    const chunkBuffer = Buffer.allocUnsafe(Math.min(64 * 1024, Math.max(1, file.bytes)));
+    const hash = createHash('sha256');
+    const chunks = collect ? [] : null;
     let offset = 0;
-    while (offset < payload.length) {
-      const { bytesRead } = await handle.read(payload, offset, payload.length - offset, offset);
+    while (offset < file.bytes) {
+      const length = Math.min(chunkBuffer.length, file.bytes - offset);
+      const { bytesRead } = await handle.read(chunkBuffer, 0, length, offset);
       if (!bytesRead) break;
+      const slice = chunkBuffer.subarray(0, bytesRead);
+      hash.update(slice);
+      if (chunks) chunks.push(Buffer.from(slice));
       offset += bytesRead;
     }
     const extra = Buffer.allocUnsafe(1), extraRead = (await handle.read(extra, 0, 1, offset)).bytesRead;
@@ -164,9 +193,9 @@ async function readBoundLocalAsset(filesRootBinding, file, maxAssetBytes) {
     if (generation(before) !== generation(after)) throw new Error('Remote state asset payload changed while it was read.');
     await assertDirectoryBindings(bindings);
     if (offset !== file.bytes || extraRead) throw new Error('Remote state asset payload size changed while it was read.');
-    const payloadSha256 = createHash('sha256').update(payload).digest('hex');
+    const payloadSha256 = hash.digest('hex');
     if (payloadSha256 !== file.sha256) throw new Error('Remote state asset payload checksum mismatch.');
-    return payload;
+    return chunks ? Buffer.concat(chunks, file.bytes) : undefined;
   } catch (error) { failed = true; primary = error; throw error; }
   finally {
     try { await handle.close(); }
@@ -181,7 +210,7 @@ async function readBoundLocalAsset(filesRootBinding, file, maxAssetBytes) {
 export async function inspectRemoteAssets({ vfs, assets, signal, maxAssetBytes = 256 * 1024 * 1024 }) {
   if (!vfs || !Array.isArray(assets)) throw new TypeError('Remote assets require a VFS and explicit inventory.');
   if (!Number.isSafeInteger(maxAssetBytes) || maxAssetBytes < 1) throw new TypeError('Invalid remote asset size limit.');
-  const planned = [], restorePaths = [], assetIds = new Set(), virtualPaths = new Set();
+  const planned = [], restorePaths = new PathPrefixTracker(), assetIds = new Set(), virtualPaths = new Set();
   for (const asset of assets) {
     checkAbort(signal);
     if (!asset || typeof asset !== 'object' || Array.isArray(asset)
@@ -191,10 +220,10 @@ export async function inspectRemoteAssets({ vfs, assets, signal, maxAssetBytes =
     }
     const virtualPath = normalizePath(asset.virtualPath);
     const restoreKey = asset.restorePath, assetKey = asset.assetId;
-    if (restorePaths.some(existing => pathsCollide(existing, restoreKey))) throw new Error('Colliding remote asset restore path.');
+    if (!restorePaths.add(restoreKey)) throw new Error('Colliding remote asset restore path.');
     if (assetIds.has(assetKey)) throw new Error('Duplicate remote state asset ID.');
     if (virtualPaths.has(virtualPath)) throw new Error('Duplicate remote state virtual path.');
-    restorePaths.push(restoreKey); assetIds.add(assetKey); virtualPaths.add(virtualPath);
+    assetIds.add(assetKey); virtualPaths.add(virtualPath);
     const metadata = await vfs.stat(virtualPath, { signal });
     if (metadata.kind !== 'file') throw new Error('Only remote sidecar files may be captured.');
     const version = conditionalVersion(vfs, virtualPath, metadata);
@@ -248,11 +277,11 @@ export async function captureRemoteAssets(options) {
     const filename = path.join(filesRoot.filename, ...parts);
     const temporary = path.join(path.dirname(filename), `.${path.basename(filename)}.mediamanager-tmp-${randomUUID()}`);
     const output = await open(temporary, 'wx', 0o600);
-    const temporaryMetadata = await output.stat({ bigint: true });
-    let handle, thrown;
+    let temporaryMetadata, handle, thrown;
     const digest = createHash('sha256');
     let bytes = 0;
     try {
+      temporaryMetadata = await output.stat({ bigint: true });
       try { handle = await vfs.openRead(asset.virtualPath, { ...(asset.version !== null && { ifMatch: asset.version }), signal }); }
       catch (error) {
         if (error?.code === 'version-changed') throw new Error('Remote state changed during generation capture.', { cause: error });
@@ -306,7 +335,7 @@ export async function captureRemoteAssets(options) {
             path: relative,
             bytes,
             sha256: capturedSha256,
-          }, maxAssetBytes);
+          }, maxAssetBytes, { collect: false });
         } catch (existingError) {
           throw new Error('Remote state capture target differs from the bound generation.', { cause: existingError });
         }
@@ -372,17 +401,17 @@ export async function restoreRemoteAssets(options) {
     throw new TypeError('Remote restore requires a package directory, VFS and positive asset size limit.');
   }
   const files = validateRemoteAssetManifest(manifest.remoteAssets);
+  const manifestAssetIds = new Set(files.map(file => file.remote.assetId));
   if (!targets || typeof targets !== 'object' || Array.isArray(targets)
     || Object.keys(targets).length !== files.length
-    || Object.keys(targets).some(assetId => !safeAssetId(assetId) || !files.some(file => file.remote.assetId === assetId))
+    || Object.keys(targets).some(assetId => !safeAssetId(assetId) || !manifestAssetIds.has(assetId))
     || files.some(file => !Object.hasOwn(targets, file.remote.assetId))) {
     throw new TypeError('Remote restore targets must use the canonical manifest asset IDs.');
   }
-  const operations = [], seen = [];
+  const operations = [], seen = new PathPrefixTracker();
   for (const file of files) {
     const target = normalizePath(targets?.[file.remote.assetId]);
-    if (seen.some(existing => pathsCollide(existing, target))) throw new Error('Duplicate remote restore target or ancestor/descendant collision.');
-    seen.push(target);
+    if (!seen.add(target)) throw new Error('Duplicate remote restore target or ancestor/descendant collision.');
     const capabilities = vfs.capabilities(target);
     if (!capabilities.create) throw new Error('Remote restore requires create permission.');
     let current;
@@ -411,7 +440,7 @@ export async function restoreRemoteAssets(options) {
     throw error;
   }
   for (const operation of operations) {
-    try { await readBoundLocalAsset(filesRoot, operation.file, maxAssetBytes); }
+    try { await readBoundLocalAsset(filesRoot, operation.file, maxAssetBytes, { collect: false }); }
     catch (error) { if (error.code === 'ENOENT') throw new Error('Remote state asset payload is missing.', { cause: error }); throw error; }
   }
   const progress = { generation: manifest.generation, completed: [], complete: false };

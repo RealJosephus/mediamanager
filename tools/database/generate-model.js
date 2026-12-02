@@ -88,7 +88,7 @@ export async function generateModel(sourceRoot, destination) {
   return model;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   const model = await generateModel(process.argv[2] ?? 'D:/jellyfin', process.argv[3] ?? 'src/database/native-model.json');
   console.log(JSON.stringify({ tables: model.tables.length, columns: model.tables.reduce((count, table) => count + table.columns.length, 0), migrations: model.migrations.length }));
 }

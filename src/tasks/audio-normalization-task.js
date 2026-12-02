@@ -1,5 +1,6 @@
 import { md5Guid } from '../core/identity.js';
 import { withCleanup } from '../core/operation-failure.js';
+import { quoteIdentifier as q } from '../database/model.js';
 import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.js';
 import { idKey } from '../library/records.js';
 import { measureLoudness, loudnessTimeoutMs } from '../media-execution/loudness.js';
@@ -13,19 +14,21 @@ const collectionType = 'MediaBrowser.Controller.Entities.CollectionFolder';
 const columns = ['Id', 'Path', 'DateModified'];
 const isLocal = track => typeof track.Path === 'string' && track.Path !== '' && !track.Path.includes('://');
 
-async function candidateRows(database, condition, parameters, after) {
+async function candidateRows(database, buildCondition, parameters, after) {
+  const schema = q(database.schemaName);
+  const condition = typeof buildCondition === 'function' ? buildCondition(schema) : buildCondition;
   const result = await database.client.query(
-    `SELECT item."Id", item."Path", item."DateModified" FROM "BaseItems" item
+    `SELECT item."Id", item."Path", item."DateModified" FROM ${schema}."BaseItems" item
      WHERE ${condition} AND ($${parameters.length + 1}::bytea IS NULL OR item."Id" > $${parameters.length + 1})
      ORDER BY item."Id" LIMIT 128`, [...parameters, after]);
   return result.rows.map(row => Object.fromEntries(columns.map(column => [column,
     row[column] == null ? null : decodeNativeTextBytes(row[column])])));
 }
 
-async function* candidates(store, condition, parameters, signal) {
+async function* candidates(store, buildCondition, parameters, signal) {
   let after = null;
   while (true) {
-    const rows = await store.run(database => candidateRows(database, condition, parameters, after), { signal });
+    const rows = await store.run(database => candidateRows(database, buildCondition, parameters, after), { signal });
     if (!rows.length) return;
     for (const row of rows) yield row;
     after = nativeTextBytes(rows.at(-1).Id);
@@ -34,8 +37,8 @@ async function* candidates(store, condition, parameters, signal) {
 
 async function albumTracks(store, album, signal) {
   const tracks = [];
-  for await (const row of candidates(store, `item."Type" = $1 AND (item."ParentId" = $2 OR EXISTS (
-      SELECT 1 FROM "AncestorIds" ancestor WHERE ancestor."ItemId" = item."Id" AND ancestor."ParentItemId" = $2))`,
+  for await (const row of candidates(store, schema => `item."Type" = $1 AND (item."ParentId" = $2 OR EXISTS (
+      SELECT 1 FROM ${schema}."AncestorIds" ancestor WHERE ancestor."ItemId" = item."Id" AND ancestor."ParentItemId" = $2))`,
   [nativeTextBytes(audioType), nativeTextBytes(album.Id)], signal)) {
     if (isLocal(row)) tracks.push(row);
   }
@@ -68,8 +71,8 @@ async function runAudioNormalization(playback, probe, onError, { signal, reportP
   for (const libraryItem of libraries) {
     const physical = await library.getPhysicalScanRoots({ collectionId: libraryItem.Id, signal });
     const roots = physical.map(root => nativeTextBytes(root.Id));
-    const membership = roots.length ? 'item."TopParentId" = ANY($2::bytea[])'
-      : `EXISTS (SELECT 1 FROM "AncestorIds" ancestor WHERE ancestor."ItemId" = item."Id" AND ancestor."ParentItemId" = $2)`;
+    const membership = schema => roots.length ? 'item."TopParentId" = ANY($2::bytea[])'
+      : `EXISTS (SELECT 1 FROM ${schema}."AncestorIds" ancestor WHERE ancestor."ItemId" = item."Id" AND ancestor."ParentItemId" = $2)`;
     const parent = roots.length ? roots : nativeTextBytes(libraryItem.Id);
     const pending = [];
     let nextSave = Date.now() + 300000;
@@ -85,11 +88,12 @@ async function runAudioNormalization(playback, probe, onError, { signal, reportP
       pending.length = 0;
     };
     for (const [type, album] of [[albumType, true], [audioType, false]]) {
-      const filter = `item."Type" = $1 AND ${membership} AND item."LUFS" IS NULL AND item."NormalizationGain" IS NULL`
+      const filter = schema => `item."Type" = $1 AND ${membership(schema)} AND item."LUFS" IS NULL AND item."NormalizationGain" IS NULL`
         + (album ? '' : ' AND item."MediaType" = $3');
       const parameters = [nativeTextBytes(type), parent, ...(album ? [] : [nativeTextBytes('Audio')])];
       const total = Number(await store.run(async database => {
-        const { rows } = await database.client.query(`SELECT count(*) AS total FROM "BaseItems" item WHERE ${filter}`, parameters);
+        const schema = q(database.schemaName);
+        const { rows } = await database.client.query(`SELECT count(*) AS total FROM ${schema}."BaseItems" item WHERE ${filter(schema)}`, parameters);
         return rows[0].total;
       }, { signal }));
       let scanned = 0;
@@ -106,7 +110,7 @@ async function runAudioNormalization(playback, probe, onError, { signal, reportP
           pending.push({ item, lufs });
         }
         if (Date.now() > nextSave) { await save(); nextSave = Date.now() + 300000; }
-        reportProgress(100 * (completed + (album ? 0 : 0.5) + Math.min(1, ++scanned / total) / 2) / libraries.length);
+        reportProgress(100 * (completed + (album ? 0 : 0.5) + Math.min(1, ++scanned / Math.max(total, 1)) / 2) / libraries.length);
       }
       // Native carries a single pending album into its track phase and only
       // saves a phase batch when it has more than one item.

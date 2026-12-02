@@ -99,7 +99,7 @@ async function copyTree(source, target, context) {
     if (childBefore.isSymbolicLink()) throw new Error(`Stopped Jellyfin instance contains a symbolic link: ${sourceChild}`);
     if (childBefore.isDirectory()) await copyTree(sourceChild, targetChild, context);
     else if (childBefore.isFile()) {
-      if (sourceChild === context.systemPath) {
+      if (context.systemPath && pathKey(sourceChild) === pathKey(context.systemPath)) {
         const content = rebaseSystemConfiguration(await readFile(sourceChild), context.rebasedPaths);
         await writeFile(targetChild, content, { flag: 'wx', mode: 0o600 });
         await chmod(targetChild, Number(childBefore.mode & 0o777n));

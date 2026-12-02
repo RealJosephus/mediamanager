@@ -6,10 +6,12 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createInflateRaw, inflateRawSync } from 'node:zlib';
 import yazl from 'yazl';
-import { readArchiveBytes, readZipDirectory, zipEntryDataRange } from '../storage/zip-directory.js';
+import { DEFAULT_MAX_ZIP_ENTRIES, readArchiveBytes, readZipDirectory, zipEntryDataRange } from '../storage/zip-directory.js';
 
 export const legacyBackupFormat = 'MediaManager.PostgreSQL.1';
-export const backupFormat = 'MediaManager.PostgreSQL.2';
+export const mountedTaskHistoryFormat = 'MediaManager.PostgreSQL.2';
+export const backupFormat = 'MediaManager.PostgreSQL.3';
+export const maxBackupEntries = DEFAULT_MAX_ZIP_ENTRIES;
 const maxDescriptorSize = 64 * 1024 * 1024;
 
 export async function withBackupArchive(filename, operation) {
@@ -59,7 +61,7 @@ export function publicManifest(filename, value) {
   return { Path: filename, DateCreated, ServerVersion, BackupEngineVersion, Options };
 }
 
-async function copyAndHash(input, destination, limit) {
+export async function copyAndHash(input, destination, limit, { flush = false } = {}) {
   const hash = createHash('sha256');
   let size = 0;
   async function* checked() {
@@ -70,20 +72,22 @@ async function copyAndHash(input, destination, limit) {
       yield chunk;
     }
   }
-  if (destination) await pipeline(checked(), createWriteStream(destination, { flags: 'wx', mode: 0o600 }));
+  if (destination) await pipeline(checked(), createWriteStream(destination, { flags: 'wx', mode: 0o600, flush }));
   else for await (const _ of checked()) { /* consume for validation */ }
   return { size, sha256: hash.digest('hex') };
 }
 
 export const payloadPath = (stage, index) => path.join(stage, String(index));
 
-export async function writeBackupArchive(filename, stage, manifest, descriptor, capture) {
+export async function writeBackupArchive(filename, stage, manifest, descriptor, capture, { maxEntries = maxBackupEntries } = {}) {
   const files = [];
   await capture(async (key, stream, attributes) => {
+    if (files.length + 3 > maxEntries) throw new Error('Backup exceeds the maximum supported ZIP entry count.');
     const digest = await copyAndHash(stream, payloadPath(stage, files.length), Number.MAX_SAFE_INTEGER);
     files.push({ key, ...digest, ...attributes });
     return digest.size;
   });
+  if (files.length + 2 > maxEntries) throw new Error('Backup exceeds the maximum supported ZIP entry count.');
   const index = Buffer.from(JSON.stringify({ ...descriptor, files }));
   if (index.length > maxDescriptorSize) throw new Error('Backup inventory is too large.');
   const zip = new yazl.ZipFile();
@@ -94,6 +98,14 @@ export async function writeBackupArchive(filename, stage, manifest, descriptor, 
   const saved = pipeline(zip.outputStream, createWriteStream(filename, { flags: 'wx', mode: 0o600 }));
   zip.end();
   await saved;
+  await withBackupArchive(filename, archive => {
+    if (archive.directory.size !== files.length + 2) throw new Error('Created backup archive directory count mismatch.');
+    publicManifest(filename, archive.json('manifest.json'));
+    const written = archive.json('mediamanager.json');
+    if (!Array.isArray(written?.files) || written.files.length !== files.length) {
+      throw new Error('Created backup archive inventory verification failed.');
+    }
+  });
 }
 
 export async function stageBackupArchive(archive, stage, files) {

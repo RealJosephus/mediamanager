@@ -101,6 +101,11 @@ function canonicalInstanceStateRoots(value) {
   return result;
 }
 
+// Windows considers a single leading separator absolute, even though its drive
+// is implicit. Preserve such identities without resolving the consumer drive.
+const fullyQualifiedInstancePath = (value, api) => api.isAbsolute(value)
+  && (api !== path.win32 || api.parse(value).root.length > 1);
+
 function virtualInstanceStatePath(value, roots, targetRoots = null) {
   if (!roots || typeof value !== 'string') return value;
   const sourcePath = roots.pathApi, targetPath = targetRoots?.pathApi ?? sourcePath;
@@ -119,7 +124,7 @@ function virtualInstanceStatePath(value, roots, targetRoots = null) {
     const virtual = /^(%AppDataPath%|%MetadataPath%)(?:[\\/](.*))?$/iu.exec(value);
     if (virtual) return virtual[1] + (virtual[2] === undefined ? '' : targetPath.sep + targetRelative(virtual[2]));
   }
-  if (!sourcePath.isAbsolute(value)) return value;
+  if (!fullyQualifiedInstancePath(value, sourcePath)) return value;
   if (instancePathApi(value) !== sourcePath) return value;
   // Match Jellyfin's ReverseVirtualPath ordering: first DataPath
   // (ProgramDataPath/data), then internal metadata. In particular,
@@ -137,6 +142,19 @@ function virtualInstanceStatePath(value, roots, targetRoots = null) {
     }
   }
   return value;
+}
+
+function sameInstancePath(left, right, roots) {
+  const a = virtualInstanceStatePath(left, roots);
+  const b = virtualInstanceStatePath(right, roots);
+  if (a === b) return true;
+  if (!roots) return false;
+  const api = roots.pathApi;
+  if (fullyQualifiedInstancePath(a, api) && fullyQualifiedInstancePath(b, api) && instancePathApi(a) === api && instancePathApi(b) === api) {
+    const ra = api.resolve(a), rb = api.resolve(b);
+    return api === path.win32 ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+  }
+  return api === path.win32 && a.toLowerCase() === b.toLowerCase();
 }
 
 function propertyNodes(node, name) {
@@ -180,7 +198,7 @@ function projectBaseItemData(value, project, label, { physicalLocationOwnerPath,
       // belongs to instance state; every other location still needs a mount.
       const owner = property === 'PhysicalLocationsList' && typeof physicalLocationOwnerPath === 'string'
         && typeof item.value === 'string'
-        && virtualInstanceStatePath(item.value, instanceRoots) === virtualInstanceStatePath(physicalLocationOwnerPath, instanceRoots);
+        && sameInstancePath(item.value, physicalLocationOwnerPath, instanceRoots);
       stringNode(item, `${label}.${property}[${index}]`, project, replacements,
         owner ? { instanceState: true, allowInternalPath: true } : {});
     }
@@ -222,13 +240,22 @@ export function createSqliteExportPathProjector({ sourceContract = null, targetC
     const { instanceState = false, allowInstanceState = false, ...pathOptions } = options;
     const instanceProjected = instanceState || allowInstanceState
       ? virtualInstanceStatePath(value, instanceRoots, targetInstanceRoots) : value;
-    const projectPath = instanceState ? auditInstancePath : projectMediaPath;
-    const projected = projectPath(instanceProjected, {
-      label,
-      requireMount: sourceContract !== null,
-      ...pathOptions,
-      ...(instanceState ? { requireMount: false } : {}),
-    });
+    const translatedToTargetInstance = (instanceState || allowInstanceState) && instanceProjected !== value;
+    let projected;
+    if (translatedToTargetInstance) {
+      // Validate source value against source contract without re-projecting the
+      // already-translated target instance-state path through source mounts.
+      auditInstancePath(value, { label, requireMount: false, ...pathOptions, allowInternalPath: true });
+      projected = instanceProjected;
+    } else {
+      const projectPath = instanceState ? auditInstancePath : projectMediaPath;
+      projected = projectPath(instanceProjected, {
+        label,
+        requireMount: sourceContract !== null,
+        ...pathOptions,
+        ...(instanceState ? { requireMount: false } : {}),
+      });
+    }
     if (projected !== value) statistics.rewrittenPaths += 1;
     return projected;
   };
@@ -321,7 +348,7 @@ export async function rewriteSqliteExportPaths(database, options = {}) {
     }
     database.database.exec('COMMIT');
   } catch (error) {
-    database.database.exec('ROLLBACK');
+    try { database.database.exec('ROLLBACK'); } catch { /* Preserve primary failure. */ }
     throw error;
   }
   return projector.statistics();

@@ -76,6 +76,22 @@ function fixture(t, schema) {
 }
 const modern =
   'CREATE TABLE skipper.Segments(Id TEXT PRIMARY KEY,ItemId TEXT,Type INTEGER,StartTicks INTEGER,EndTicks INTEGER,Source INTEGER,State INTEGER,ConfigHash TEXT,UpdatedAt TEXT);CREATE TABLE skipper.DisabledItems(ItemId TEXT PRIMARY KEY);CREATE TABLE skipper.ProjectionQueue(ItemId TEXT PRIMARY KEY,Version INTEGER,AttemptCount INTEGER,NextAttemptAt TEXT,Failure TEXT)';
+
+test('Intro Skipper matches stored segment ids regardless of case and leaves foreign ownership intact', t => {
+  const db = fixture(t, modern);
+  const stored = first.toLowerCase(), issues = [];
+  db.prepare("INSERT INTO skipper.Segments VALUES(?,?,0,1,7,5,0,'','2026-01-01')").run(first, item);
+  db.prepare('INSERT INTO MediaSegments VALUES(?,?,5,1,3,?)').run(stored, item, skipperProvider);
+  const rows = () => db.prepare('SELECT Id,EndTicks,SegmentProviderId FROM MediaSegments').all().map(row => ({ ...row }));
+  projectSkipper(db, 'v2', assert.fail);
+  assert.deepEqual(rows(), [{ Id: stored, EndTicks: 7, SegmentProviderId: skipperProvider }]);
+
+  db.exec("UPDATE MediaSegments SET EndTicks=4,SegmentProviderId='external'");
+  projectSkipper(db, 'v2', (...issue) => issues.push(issue));
+  assert.deepEqual(rows(), [{ Id: stored, EndTicks: 4, SegmentProviderId: 'external' }]);
+  assert.deepEqual(issues, [['conflict', 'item', item, 'IntroSkipper', 'segment identity already belongs to another provider']]);
+});
+
 test('Intro Skipper v2 mirrors the authoritative manual rows and suppression state, and returns edits to the private database', (t) => {
   const db = fixture(t, modern),
     issues = [],

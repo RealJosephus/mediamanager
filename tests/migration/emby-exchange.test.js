@@ -65,6 +65,96 @@ test('sealed receipts carry target edits across both directions and keep diverge
   assert.equal(resolved.conflicts, 0);
 });
 
+test('a Jellyfin shortcut leaves an Emby playlist edit pending until the shortcut is removed', async t => {
+  const fixture = await exchangeFixture(t);
+  const add = fixture.emby.prepare('INSERT INTO MediaItems(Id,guid,type,Name) VALUES(?,?,?,?)');
+  for (const [id, type] of [[1, 16], [2, 5], [3, 5]]) add.run(id, toBlob(exchangeId(id)), type, 'Item ' + id);
+  const step = (direction, source, name, template) => exchange({ direction, source, output: path.join(fixture.directory, name), template });
+  const initial = await step('import', await stoppedEmby(fixture), 'initial');
+  const origin = await step('export', initial.output, 'origin');
+  withCatalog(origin.output, 'emby', db => db.exec('INSERT INTO ListItems(ListId,ListItemId,ListItemOrder) VALUES(1,2,0)'));
+  withCatalog(initial.output, 'jellyfin', db => db.prepare('INSERT INTO LinkedChildren(ParentId,ChildId,SortOrder,ChildType) VALUES(?,?,0,1)')
+    .run(exchangeId(1), exchangeId(3)));
+  const blocked = await step('import', origin.output, 'blocked', initial.output);
+  assert.ok((JSON.parse(await readFile(blocked.report))).issues.some(issue => issue.status === 'conflict' && issue.field === 'Members'));
+  withCatalog(blocked.output, 'jellyfin', db => db.exec('DELETE FROM LinkedChildren WHERE ChildType<>0'));
+  const returned = await step('export', blocked.output, 'returned');
+  const retry = await step('import', returned.output, 'retry');
+  assert.deepEqual(withCatalog(retry.output, 'jellyfin', db => db.prepare('SELECT ChildId FROM LinkedChildren WHERE ParentId=? AND ChildType=0')
+    .all(exchangeId(1)).map(row => row.ChildId)), [exchangeId(2)]);
+});
+
+test('cast edits preserve peer-exclusive credit types and positions in both directions', async t => {
+  const fixture = await exchangeFixture(t);
+  const add = fixture.emby.prepare('INSERT INTO MediaItems(Id,guid,type,Name) VALUES(?,?,?,?)');
+  for (const [id, type, name] of [[1, 5, 'Movie'], [2, 23, 'Actor'], [3, 23, 'Opaque credit']]) {
+    add.run(id, toBlob(exchangeId(id)), type, name);
+  }
+  fixture.emby.exec("INSERT INTO ItemPeople2 VALUES(1,2,0,'Before',0),(1,3,41,'Emby only',1)");
+  const step = (direction, source, name) => exchange({ direction, source, output: path.join(fixture.directory, name) });
+  const initial = await step('import', await stoppedEmby(fixture), 'people-import');
+  assert.ok((JSON.parse(await readFile(initial.report))).issues.some(issue => issue.status === 'origin-only'
+    && issue.field === 'People' && issue.reason.includes('41')));
+  withCatalog(initial.output, 'jellyfin', db => {
+    db.exec("UPDATE PeopleBaseItemMap SET Role='Manager edit' WHERE Role='Before'");
+    db.prepare("INSERT INTO Peoples(Id,Name,PersonType) VALUES(?,'Writer','Author')").run(exchangeId(4));
+    db.prepare("INSERT INTO PeopleBaseItemMap(ItemId,PeopleId,Role,ListOrder,SortOrder) SELECT Id,?,'Jellyfin only',1,7 FROM BaseItems WHERE Name='Movie'").run(exchangeId(4));
+  });
+  const outbound = await step('export', initial.output, 'people-export');
+  withCatalog(outbound.output, 'emby', db => {
+    assert.deepEqual(db.prepare('SELECT PersonType,Role,ListOrder FROM ItemPeople2 ORDER BY ListOrder').all().map(row => Object.values(row)),
+      [[0, 'Manager edit', 0], [41, 'Emby only', 1]]);
+    db.exec("UPDATE ItemPeople2 SET Role='Emby edit' WHERE PersonType=0");
+  });
+  const returned = await step('import', outbound.output, 'people-return');
+  const credits = withCatalog(returned.output, 'jellyfin', db => db.prepare(`SELECT p.PersonType,m.Role,m.ListOrder,m.SortOrder
+    FROM PeopleBaseItemMap m JOIN Peoples p ON p.Id=m.PeopleId ORDER BY m.ListOrder`).all().map(row => Object.values(row)));
+  assert.deepEqual(credits, [['Actor', 'Emby edit', 0, 0], ['Author', 'Jellyfin only', 1, 7]]);
+});
+
+test('an Emby-only playlist protects referenced items until its membership is removed', async t => {
+  const { emby, readEmby, report, directory, issues } = await exchangeFixture(t);
+  const add = emby.prepare('INSERT INTO MediaItems(Id,guid,type,Name) VALUES(?,?,?,?)');
+  for (const [id, type] of [[1, 16], [2, 5], [3, 5]]) add.run(id, toBlob(exchangeId(id)), type, 'Item ' + id);
+  emby.exec('INSERT INTO ListItems(ListId,ListItemId,ListItemOrder) VALUES(1,2,0)');
+  const changes = [2, 3].map(id => ({ key: 'item/' + exchangeId(id), value: null, fields: [] }));
+  const retained = [];
+  const write = () => writeEmby(emby, changes, readEmby(), { rows: new Map() }, report, directory, { retainRowBaseline: key => retained.push(key) });
+  await write();
+  assert.deepEqual(emby.prepare('SELECT Id FROM MediaItems ORDER BY Id').all().map(row => row.Id), [1, 2]);
+  assert.deepEqual(retained, ['item/' + exchangeId(2)]);
+  assert.ok(issues.some(([status,, id, field]) => status === 'conflict' && id === exchangeId(2) && field === 'deletion'));
+  assert.equal(emby.prepare('SELECT ListItemId FROM ListItems').get().ListItemId, 2);
+  emby.exec('DELETE FROM ListItems');
+  await write();
+  assert.deepEqual(emby.prepare('SELECT Id FROM MediaItems').all().map(row => row.Id), [1]);
+});
+
+test('resumed administrator imports verify the original password in current and legacy preparations', async t => {
+  const fixture = await exchangeFixture(t);
+  fixture.emby.prepare('INSERT INTO accounts.LocalUsersv2 VALUES(?,?,?)').run(1, toBlob(exchangeId(1)), '{"Name":"Alice"}');
+  const source = await stoppedEmby(fixture), adminPassword = 'original credential';
+  const interrupt = () => { throw new Error('test interruption'); };
+  for (const legacy of [false, true]) {
+    const output = path.join(fixture.directory, legacy ? 'legacy' : 'current');
+    const args = { direction: 'import', source, output, adminUser: 'alice', adminPassword };
+    await assert.rejects(exchange({ ...args, afterDatabaseCommit: interrupt }), /test interruption/u);
+    if (legacy) {
+      const work = (await readdir(fixture.directory, { withFileTypes: true })).find(entry => entry.isDirectory() && entry.name.startsWith('.mm-exchange-'));
+      const filename = path.join(fixture.directory, work.name, 'ready.json');
+      const ready = JSON.parse(await readFile(filename, 'utf8'));
+      delete ready.createdAdminId;
+      delete ready.operationId;
+      await writeFile(filename, JSON.stringify(ready));
+    }
+    await assert.rejects(exchange({ ...args, adminPassword: 'a different credential' }), /password differs from the prepared migration/u);
+    await assert.rejects(fs.stat(output), { code: 'ENOENT' });
+    await exchange(args);
+    const user = withCatalog(output, 'jellyfin', db => db.prepare('SELECT Username,Password FROM Users').get());
+    await authenticatePassword('Alice', adminPassword, user);
+  }
+});
+
 test('first import selects one administrator by normalized login and publishes no instance for invalid choices', async t => {
   const fixture = await exchangeFixture(t);
   const put = fixture.emby.prepare('INSERT INTO accounts.LocalUsersv2 VALUES(?,?,?)');
@@ -190,7 +280,7 @@ test('an Emby virtual library deletion retires its configuration and preserves i
   const { emby, jellyfin, directory, readEmby, readJellyfin, applyToJellyfin, report } = fixture;
   const instance = path.join(directory, 'target'), programDataPath = path.join(instance, 'data');
   const configured = path.join(programDataPath, 'root', 'default'), origin = path.join(directory, 'source');
-  const names = ['Archived', 'Edited Options', 'Edited Row'];
+  const names = ['Archived', 'Edited Options', 'Edited Row', 'Referenced Library'];
   const destinations = names.map(name => path.join(configured, name));
   for (const [index, name] of names.entries()) {
     const destination = destinations[index];
@@ -212,6 +302,7 @@ test('an Emby virtual library deletion retires its configuration and preserves i
   const editedOptions = '<LibraryOptions><IndependentField>keep me</IndependentField></LibraryOptions>';
   await writeFile(path.join(destinations[1], 'options.xml'), editedOptions);
   jellyfin.prepare('UPDATE BaseItems SET Name=? WHERE Id=?').run('Independently renamed', exchangeId(3));
+  jellyfin.prepare('INSERT INTO LinkedChildren(ParentId,ChildId,SortOrder,ChildType) VALUES(?,?,0,0)').run(exchangeId(3), exchangeId(4));
   emby.exec('DELETE FROM MediaItems');
   const afterSource = readEmby(), target = readJellyfin();
   await readJellyfinLibraryOptions(target, instance);
@@ -219,15 +310,18 @@ test('an Emby virtual library deletion retires its configuration and preserves i
   const removals = await reconcileJellyfinLibraryRemovals(changes, instance, {
     sourceRows: afterSource.rows, targetRows: target.rows, previousSource: source.rows, previousTargetAssets: baseline.members, report,
   });
-  assert.deepEqual(removals.changes.filter(change => !change.value).map(change => change.key), ['item/' + exchangeId(1)]);
+  assert.deepEqual(removals.changes.filter(change => !change.value).map(change => change.key), [1, 4].map(id => 'item/' + exchangeId(id)));
   jellyfin.exec('BEGIN IMMEDIATE; PRAGMA defer_foreign_keys=ON');
   await writeJellyfin(jellyfin, removals.changes, target, afterSource, report);
   await writeJellyfinLibraryOptions(removals.changes, instance, report);
   jellyfin.exec('COMMIT');
+  await removals.removeDeletedLibraries(readJellyfin().rows);
   await mergeAssets(origin, configured, baseline, baseline, report, {
     include: name => !removals.excludedDirectories.has(name.split('/')[0]) && !/^[^/]+\/options\.xml$/iu.test(name),
   });
-  assert.deepEqual((await readdir(configured)).sort(), ['Edited Options', 'Edited Row']);
+  assert.deepEqual((await readdir(configured)).sort(), ['Edited Options', 'Edited Row', 'Referenced Library']);
+  assert.equal(await readFile(path.join(destinations[3], 'options.xml'), 'utf8'), '<LibraryOptions/>');
+  assert.equal(await readFile(path.join(destinations[3], 'media.mblink'), 'utf8'), '/owned/Referenced Library');
   assert.equal(await readFile(path.join(destinations[1], 'options.xml'), 'utf8'), editedOptions);
   assert.equal(await readFile(path.join(destinations[2], 'media.mblink'), 'utf8'), '/owned/Edited Row');
   assert.ok(fixture.issues.some(([status, kind, id, field, reason]) => status === 'conflict' && kind === 'item'
@@ -251,7 +345,8 @@ test('an Emby virtual library deletion retires its configuration and preserves i
   try {
     const listed = await service.getVirtualFolders();
     assert.deepEqual(listed.map(({ Name, ItemId }) => [Name, ItemId?.replaceAll('-', '')]).sort(),
-      [['Edited Options', exchangeId(2).replaceAll('-', '')], ['Edited Row', exchangeId(3).replaceAll('-', '')]]);
+      [['Edited Options', exchangeId(2).replaceAll('-', '')], ['Edited Row', exchangeId(3).replaceAll('-', '')],
+        ['Referenced Library', exchangeId(4).replaceAll('-', '')]]);
   } finally { await service.close(); }
 });
 
@@ -475,6 +570,31 @@ test('an Emby episode that moves to a different series is listed under its new s
   const forSeries = async seriesKey => (await database.withConnection(db => queryPostgresSeriesEpisodePage(db, { seriesKey }))).rows.map(row => row.Id);
   const listing = { oldSeries: await forSeries('series-a'), newSeries: await forSeries('series-b') };
   assert.deepEqual(listing, { oldSeries: [], newSeries: [exchangeId(30)] });
+});
+
+test('Emby hierarchy changes retain the live TV view as the native top parent', async t => {
+  const { jellyfin, issues, report } = await exchangeFixture(t);
+  const [root, folder, view, movie] = [901, 902, 903, 904].map(exchangeId);
+  const viewType = 'MediaBrowser.Controller.Entities.UserView', movieType = 'MediaBrowser.Controller.Entities.Movies.Movie';
+  for (const [Id, Type, ParentId, Data] of [
+    [root, 'MediaBrowser.Controller.Entities.AggregateFolder', null, '{}'],
+    [folder, 'MediaBrowser.Controller.Entities.Folder', root, '{}'],
+    [view, viewType, folder, '{"CollectionType":10,"Legacy":1,"Legacy":2}'],
+    [movie, movieType, folder, '{}'],
+  ]) insert(jellyfin, 'BaseItems', { Id, Type, ParentId, Data, TopParentId: folder,
+    IsFolder: Id === movie ? 0 : 1, IsInMixedFolder: 0, IsLocked: 0, IsMovie: Id === movie ? 1 : 0,
+    IsRepeat: 0, IsSeries: 0, IsVirtualItem: 0 });
+  const empty = { rows: new Map(), users: new Map(), states: new Map() };
+  const topParent = jellyfin.prepare('SELECT TopParentId FROM BaseItems WHERE Id=?');
+
+  await writeJellyfin(jellyfin, [{ key: 'item/' + movie, value: { type: movieType, ParentId: view }, fields: ['ParentId'] }], empty, empty, report);
+  assert.equal(topParent.get(movie).TopParentId, view);
+
+  await writeJellyfin(jellyfin, [{ key: 'item/' + view, value: { type: viewType, CollectionType: 'movies' }, fields: ['CollectionType'] }], empty, empty, report);
+  assert.equal(topParent.get(movie).TopParentId, folder);
+  assert.equal(jellyfin.prepare('SELECT Data FROM BaseItems WHERE Id=?').get(view).Data,
+    '{"CollectionType":"movies","Legacy":1,"Legacy":2}');
+  assert.deepEqual(issues, []);
 });
 
 test('Emby search history imports into PostgreSQL and round-trips a Node mark and clear through SQLite', {
@@ -804,8 +924,16 @@ test('a shared Emby playback key accepts agreed fields, preserves divergent prog
   assert.equal(report.length, 1);
   assert.equal(report[0][3], 'PlayCount');
   source.rows.delete(left);
-  await apply([{ key: left, value: null, fields: [] }]);
-  assert.equal(db.prepare('SELECT count(*) AS n FROM UserDatas').get().n, 1);
+  const mixed = [{ key: left, value: null, fields: [] }, { key: right, value: b, fields: ['PlayCount'] }];
+  for (const changes of [mixed, mixed.toReversed()]) {
+    const retained = [], conflicts = [];
+    await writeEmby(db, changes, catalog, source, (...issue) => conflicts.push(issue), undefined, {
+      retainRowBaseline: key => retained.push(key), retainFieldBaseline: assert.fail,
+    });
+    assert.deepEqual(retained, [left, right]);
+    assert.deepEqual(conflicts, [['conflict', 'play', left, 'deletion', 'shared playback key: a,b']]);
+    assert.equal(db.prepare('SELECT PlayCount FROM UserDatas').get().PlayCount, 7);
+  }
   source.rows.delete(right);
   await apply([
     { key: left, value: null, fields: [] },
@@ -865,4 +993,106 @@ test('a stopped Emby custom metadata base and foreign sidecar paths become porta
   assert.deepEqual(issues[0].slice(0, 4), ['conflict', 'asset', 'poster.jpg', 'bytes']);
   assert.equal(await readFile(path.join(to, 'poster.jpg'), 'utf8'), 'target edit');
   assert.equal(await readFile(path.join(instance, 'config/system.xml'), 'utf8'), xml);
+});
+
+test('foreign UNC asset roots capture and rewrite mixed-separator paths with their physical spelling', async t => {
+  const { directory } = await exchangeFixture(t);
+  const physical = path.join(directory, 'sidecars'), instance = path.join(directory, 'instance');
+  await mkdir(physical);
+  await mkdir(instance);
+  await writeFile(path.join(physical, 'German.flac'), 'external track');
+  await writeFile(path.join(physical, 'Poster.jpg'), 'cover');
+  const row = { Images: [{ Path: '//Nas/Share/films/POSTER.JPG' }], Chapters: [],
+    Streams: [{ IsExternal: 1, Path: '\\\\nas\\share\\FILMS\\GERMAN.FLAC' }] };
+  const rows = new Map([['item/movie', row]]), issues = [], report = (...issue) => issues.push(issue);
+  for (const [index, identityRoot] of ['//NAS/Share/Films', '\\\\NAS\\Share\\Films'].entries()) {
+    const assets = await collectAssets({ instance, original: instance, type: 'emby',
+      stage: path.join(directory, 'capture-' + index), roots: [{ id: 'films', identityRoot, directory: physical }], rows, report });
+    const projected = (await projectAssetRows(rows, assets, report)).rows.get('item/movie');
+    assert.equal(projected.Images[0].Path, path.join('%MetadataPath%', 'migration-assets', 'films', 'Poster.jpg'));
+    assert.equal(projected.Streams[0].Path, path.join('%MetadataPath%', 'migration-assets', 'films', 'German.flac'));
+    assert.equal(await readFile(path.join(assets.directory, 'migration-assets', 'films', 'German.flac'), 'utf8'), 'external track');
+  }
+  assert.deepEqual(issues, []);
+});
+
+test('writeJellyfin protects conflict-retained descendants from ON DELETE CASCADE and preserves LinkedChildren FK targets', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mm-p0-06-'));
+  let db;
+  t.after(async () => {
+    db?.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const dbPath = path.join(root, 'jellyfin.db');
+  const sqlite = new SqliteDatabase(dbPath, { create: true });
+  sqlite.close();
+
+  db = new DatabaseSync(dbPath);
+  db.exec('PRAGMA foreign_keys = ON');
+
+  const parentId = exchangeId(901), childId = exchangeId(902), playlistId = exchangeId(903), linkedId = exchangeId(904);
+  const seedItem = (Id, Type, Name, ParentId = null) => insert(db, 'BaseItems', {
+    Id, Type, Name, ParentId, IsFolder: Type.endsWith('Folder') || Type.endsWith('Playlist') ? 1 : 0,
+    IsInMixedFolder: 0, IsLocked: 0, IsMovie: Type.endsWith('Movie') ? 1 : 0, IsRepeat: 0, IsSeries: 0, IsVirtualItem: 0,
+  });
+  seedItem(parentId, 'MediaBrowser.Controller.Entities.Folder', 'SeriesFolder');
+  seedItem(childId, 'MediaBrowser.Controller.Entities.Movies.Movie', 'EditedChild', parentId);
+  seedItem(playlistId, 'MediaBrowser.Controller.Playlists.Playlist', 'KeptPlaylist');
+  seedItem(linkedId, 'MediaBrowser.Controller.Entities.Movies.Movie', 'LinkedMovie');
+  insert(db, 'LinkedChildren', { ParentId: playlistId, ChildId: linkedId, SortOrder: 0, ChildType: 0 });
+
+  const issues = [], retained = new Set();
+  const empty = { rows: new Map(), users: new Map(), states: new Map() };
+  db.exec('BEGIN IMMEDIATE; PRAGMA defer_foreign_keys = ON');
+  await writeJellyfin(
+    db,
+    [
+      { key: 'item/' + parentId, value: null, fields: [] },
+      { key: 'item/' + linkedId, value: null, fields: [] },
+    ],
+    empty,
+    empty,
+    (...entry) => issues.push(entry),
+    { retainRowBaseline: key => retained.add(key) },
+  );
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  db.exec('COMMIT');
+
+  assert.ok(db.prepare('SELECT 1 FROM BaseItems WHERE Id=?').get(parentId), 'parent of surviving edited child must remain');
+  assert.ok(db.prepare('SELECT 1 FROM BaseItems WHERE Id=?').get(childId), 'surviving edited child must not be cascade-deleted');
+  assert.ok(db.prepare('SELECT 1 FROM BaseItems WHERE Id=?').get(linkedId), 'LinkedChildren target of surviving playlist must remain');
+  assert.ok(retained.has('item/' + parentId));
+  assert.ok(retained.has('item/' + linkedId));
+  assert.ok(issues.some(entry => entry[0] === 'conflict' && entry[2] === parentId));
+  assert.ok(issues.some(entry => entry[0] === 'conflict' && entry[2] === linkedId));
+});
+
+test('collectAssets captures Emby custom MetadataPath nested inside the program-data root and mergeAssets handles read-only target files', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mm-nested-meta-'));
+  t.after(async () => {
+    try { await fs.chmod(path.join(root, 'dest', 'poster.jpg'), 0o600); } catch {}
+    await rm(root, { recursive: true, force: true });
+  });
+  const instance = path.join(root, 'emby');
+  const nestedBase = path.join(instance, 'custom-meta');
+  await mkdir(path.join(instance, 'config'), { recursive: true });
+  await mkdir(path.join(nestedBase, 'metadata'), { recursive: true });
+  await writeFile(
+    path.join(instance, 'config', 'system.xml'),
+    `<ServerConfiguration><MetadataPath>${nestedBase.replaceAll('&', '&amp;')}</MetadataPath></ServerConfiguration>`,
+  );
+  await writeFile(path.join(nestedBase, 'metadata', 'nested.jpg'), 'nested-bytes');
+  const assets = await collectAssets({
+    instance, original: instance, type: 'emby', stage: path.join(root, 'stage'), roots: [], report: () => {},
+  });
+  assert.equal(await readFile(path.join(assets.directory, 'nested.jpg'), 'utf8'), 'nested-bytes');
+
+  const src = path.join(root, 'src'), dest = path.join(root, 'dest');
+  await mkdir(src); await mkdir(dest);
+  await writeFile(path.join(src, 'poster.jpg'), 'v1');
+  const first = await mergeAssets(src, dest, undefined, undefined, () => {});
+  await fs.chmod(path.join(dest, 'poster.jpg'), 0o444);
+  await writeFile(path.join(src, 'poster.jpg'), 'v2');
+  await mergeAssets(src, dest, first.source, first.target, () => {});
+  assert.equal(await readFile(path.join(dest, 'poster.jpg'), 'utf8'), 'v2');
 });

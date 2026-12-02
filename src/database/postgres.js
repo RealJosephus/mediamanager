@@ -2,7 +2,7 @@ import { postgresColumnType } from './native-text-sql.js';
 import { isServerIdentity } from '../core/server-identity.js';
 import { nativeTextFunctionStatements, nativeTextFunctionsSha256, assertNativeTextFunctionDefinitions } from './native-text-functions.js';
 import pg from 'pg';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { addAbortListener } from 'node:events';
 import { operationFailure, withCleanup } from '../core/operation-failure.js';
@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { nativeModel, postgresStorageModel, quoteIdentifier as q, tableDefinition, columnDefinition, createTableSql, createIndexSql, dependencyOrder } from './model.js';
 import { parseNativeEnvelope, serializeNativeEnvelope } from './native-envelope.js';
 import { encodeValue, decodeValue, encodeValueSet } from './values.js';
-import { postgresRelationOrderStatements,
+import { postgresRelationOrderStatements, nativeMapOrderTables, nativeMapOrderVersionKey, nativeMapOrderReceiptKey, seedLegacyMapOrder,
   scanNativeRelationRows, verifyPostgresRelationOrder } from './native-relation-order.js';
 import {
   createPostgresRuntimeFunctionSql,
@@ -113,7 +113,7 @@ function hasTransactionControl(sql) {
 }
 const queryText = query => typeof query === 'string' ? query : query?.text ?? '';
 const closedClientMessage = 'Client was closed and is not queryable';
-const schemaCreationOwners = new WeakSet();
+const schemaCreationOwners = new WeakMap();
 const libraryStatementDefinitions = new WeakMap();
 const admittedLibraryQueries = new WeakMap();
 const libraryStatementLimit = 128;
@@ -312,6 +312,7 @@ export function canonicalTransferReceipt(value) {
 }
 
 export class PostgresDatabase {
+  #expectedCreationId;
   #childPool;
   #createChildPool;
   #backgroundPools = new Map();
@@ -363,6 +364,7 @@ export class PostgresDatabase {
     connectionString,
     schema,
     create = false,
+    creationId,
     max = 10,
     connectionTimeoutMillis = 10_000,
     idleTimeoutMillis = 30_000,
@@ -370,6 +372,9 @@ export class PostgresDatabase {
     deferRuntimeSchemaInitialization = false
   }) {
     if (!/^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(schema ?? '')) throw new Error('An explicit schema of at most 40 ASCII characters is required');
+    if (creationId !== undefined && (typeof creationId !== 'string'
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(creationId)))
+      throw new TypeError('A schema creation ID must be a UUIDv4');
     if (!Number.isSafeInteger(max) || max < 1) throw new TypeError('max must be a positive integer');
     for (const [name, value] of Object.entries({ connectionTimeoutMillis, idleTimeoutMillis })) {
       if (!Number.isSafeInteger(value) || value < 0) throw new TypeError(`${name} must be a non-negative integer`);
@@ -382,11 +387,15 @@ export class PostgresDatabase {
     }
     const pool = new pg.Pool({ connectionString, types, max, connectionTimeoutMillis, idleTimeoutMillis });
     const database = new PostgresDatabase(pool, schema);
+    database.#expectedCreationId = creationId;
     try {
       if (create) {
-        await database.initialize();
-        schemaCreationOwners.add(database);
+        const owner = await database.initialize(creationId);
+        schemaCreationOwners.set(database, owner);
+      } else if (creationId !== undefined) {
+        await database.assertTransferTargetOwnership();
       }
+      if (!create) await database.ensureNativeMapOrder(runtimeSchemaLockTimeoutMillis);
       await database.preflight();
       if (!deferRuntimeSchemaInitialization) {
         await database.#initializeRuntimeSchema({ lockTimeoutMs: runtimeSchemaLockTimeoutMillis, refreshStatistics: false });
@@ -411,14 +420,26 @@ export class PostgresDatabase {
   /** Drop only schemas atomically created by this object's successful create-open. */
   async dropSchemasCreatedByThisOpen() {
     if (this.connectionSession) throw new Error('A PostgreSQL operation session does not own schemas');
-    if (!schemaCreationOwners.has(this)) {
+    const owner = schemaCreationOwners.get(this);
+    if (!owner) {
       throw new Error('PostgreSQL schemas are not owned by this database open');
     }
     await this.withConnection(async database => {
       await database.client.query('BEGIN');
       let committing = false;
       try {
-        await database.client.query(`DROP SCHEMA ${q(this.schemaName)}, ${q(this.controlSchema)} CASCADE`);
+        // Move both names inside this transaction. A concurrent rename/replacement
+        // can only make us reject and roll back, or operate on a different name.
+        const application = 'mm_cleanup_' + randomUUID().replaceAll('-', '');
+        const control = application + '__mm';
+        await database.client.query(`ALTER SCHEMA ${q(this.schemaName)} RENAME TO ${q(application)}`);
+        await database.client.query(`ALTER SCHEMA ${q(this.controlSchema)} RENAME TO ${q(control)}`);
+        const current = await database.#schemaCreation(owner.id, application, control);
+        if (owner.applicationOid !== current.applicationOid || owner.controlOid !== current.controlOid
+          || !await database.#hasSchemaCreation(current, control)) {
+          throw new Error('PostgreSQL schema ownership changed before cleanup');
+        }
+        await database.client.query(`DROP SCHEMA ${q(application)}, ${q(control)} CASCADE`);
         committing = true;
         const result = await database.client.query('COMMIT');
         if (result?.command !== undefined && result.command !== 'COMMIT') {
@@ -544,7 +565,7 @@ export class PostgresDatabase {
   async withBackgroundConnection(operation, job) {
     if (this.connectionSession) throw new Error('A PostgreSQL operation session cannot own a background pool');
     if (this.closed) throw new Error(closedClientMessage);
-    if (!['guide', 'recording-retention'].includes(job)) throw new TypeError('Unknown PostgreSQL background session owner');
+    if (!['guide', 'recording-retention', 'user-administration'].includes(job)) throw new TypeError('Unknown PostgreSQL background session owner');
     let pool = this.#backgroundPools.get(job);
     if (!pool) {
       pool = new pg.Pool({ ...this.#poolOptions(), max: 1 });
@@ -620,8 +641,26 @@ export class PostgresDatabase {
     }
     return this.withConnection(session => session.client.query(...args));
   }
-  async initialize() {
-    if (!this.connectionSession) return this.withConnection(database => database.initialize());
+  async #schemaCreation(id, application = this.schemaName, control = this.controlSchema) {
+    const { rows } = await this.client.query(
+      'SELECT pg_catalog.to_regnamespace($1)::oid::text AS "applicationOid", pg_catalog.to_regnamespace($2)::oid::text AS "controlOid"',
+      [q(application), q(control)]);
+    return { id, ...rows[0] };
+  }
+  async #hasSchemaCreation(owner, control = this.controlSchema) {
+    const { rows } = await this.client.query(`SELECT value FROM ${q(control)}.state WHERE key = 'schemaCreation'`);
+    return rows[0]?.value === JSON.stringify(owner);
+  }
+  async assertTransferTargetOwnership() {
+    const id = this.root.#expectedCreationId ?? schemaCreationOwners.get(this.root)?.id;
+    if (!id) return;
+    if (!this.connectionSession) return this.withConnection(session => session.assertTransferTargetOwnership());
+    if (!await this.#hasSchemaCreation(await this.#schemaCreation(id))) {
+      throw new Error('PostgreSQL target does not belong to this schema creation');
+    }
+  }
+  async initialize(creationId = randomUUID()) {
+    if (!this.connectionSession) return this.withConnection(database => database.initialize(creationId));
     await this.client.query('BEGIN');
     let committing = false;
     try {
@@ -638,13 +677,18 @@ export class PostgresDatabase {
       // PostgreSQL still stops at the first error and the owner rolls back.
       await this.client.query(statements.join(';\n'));
       await this.setState('modelHash', modelHash);
+      await this.setState(nativeMapOrderVersionKey, '1');
       await this.setState('schemaFingerprint', hash(await this.inspectSchema()));
       await this.setState('controlSchemaFingerprint', hash(await this.inspectControlSchema()));
+      const owner = await this.#schemaCreation(creationId);
+      await this.client.query(`INSERT INTO ${q(this.controlSchema)}.state (key, value) VALUES ('schemaCreation', $1)`,
+        [JSON.stringify(owner)]);
       committing = true;
       const result = await this.client.query('COMMIT');
       if (result?.command !== undefined && result.command !== 'COMMIT') {
         throw new Error(`PostgreSQL schema initialization commit ended with ${result.command}`);
       }
+      return owner;
     } catch (error) {
       if (committing) {
         this.discardConnection(error);
@@ -659,6 +703,7 @@ export class PostgresDatabase {
     }
   }
   async setState(key, value) {
+    if (key === 'schemaCreation') throw new Error('PostgreSQL schema creation ownership is immutable');
     if (key === 'instanceBinding') throw new Error('The PostgreSQL instance binding is write-once; use writeInstanceBinding');
     if (key === 'nativeEnvelope') throw new Error('The PostgreSQL native envelope is write-once; use writeNativeEnvelope');
     if (key === 'transferReceipt') throw new Error('The PostgreSQL transfer receipt is write-once; use writeTransferReceipt');
@@ -980,6 +1025,24 @@ export class PostgresDatabase {
     };
   }
   async inspectControlSchema() { return this.inspectSchema(this.controlSchema); }
+  async ensureNativeMapOrder(lockTimeoutMs = 30_000) {
+    if (await this.getState(nativeMapOrderVersionKey) === '1') return;
+    const install = async db => {
+      const maps = nativeMapOrderTables.map(name => q(db.schemaName) + '.' + q(name));
+      await db.client.query('LOCK TABLE ' + maps.join(', ') + ', ' + q(db.controlSchema) + '.state IN SHARE ROW EXCLUSIVE MODE');
+      const version = await db.getState(nativeMapOrderVersionKey);
+      if (version === '1') return;
+      if (version !== undefined) throw new Error('Unsupported PostgreSQL relation map order version');
+      await db.preflight({ legacyMaps: true });
+      await db.client.query([...postgresRelationOrderStatements(db.schemaName, db.controlSchema, nativeMapOrderTables),
+        ...seedLegacyMapOrder(db.schemaName, db.controlSchema)].join(';\n'));
+      if (await db.readTransferReceipt()) await db.setState(nativeMapOrderReceiptKey, 'legacy');
+      await db.setState(nativeMapOrderVersionKey, '1');
+      await db.setState('schemaFingerprint', hash(withoutPostgresRuntimeIndexes(await db.inspectSchema())));
+      await db.setState('controlSchemaFingerprint', hash(await db.inspectControlSchema()));
+    };
+    return this.inTransaction ? install(this) : this.transaction(install, { isolation: 'read-committed', lockTimeoutMs });
+  }
   async ensureMediaSegmentStorage() {
     if (await this.getState('mediaSegmentStorageVersion') === '1') return;
     const install = async db => {
@@ -1003,10 +1066,10 @@ export class PostgresDatabase {
     };
     return this.inTransaction ? install(this) : this.transaction(install, { isolation: 'read-committed' });
   }
-  async preflight() {
+  async preflight({ legacyMaps = false } = {}) {
     if (!this.connectionSession) return this.withConnection(database => database.inTransaction
-      ? database.preflight()
-      : database.transaction(session => session.preflight(), {
+      ? database.preflight({ legacyMaps })
+      : database.transaction(session => session.preflight({ legacyMaps }), {
         readOnly: true,
         isolation: 'repeatable-read',
       }));
@@ -1020,7 +1083,7 @@ export class PostgresDatabase {
     assertNativeTextFunctionDefinitions(schemaSnapshot, this.schemaName);
     if (await this.getState('schemaFingerprint') !== hash(withoutPostgresRuntimeIndexes(schemaSnapshot))) throw new Error('PostgreSQL schema differs from its verified creation state');
     if (await this.getState('controlSchemaFingerprint') !== hash(await this.inspectControlSchema())) throw new Error('PostgreSQL control schema differs from its verified creation state');
-    await verifyPostgresRelationOrder(this);
+    await verifyPostgresRelationOrder(this, { legacyMaps });
     const expectedRuntimeFingerprint = await this.getState(postgresRuntimeSchemaFingerprintKey);
     if (expectedRuntimeFingerprint !== undefined) {
       if (expectedRuntimeFingerprint !== postgresRuntimeSchemaFingerprint(schemaSnapshot)) {

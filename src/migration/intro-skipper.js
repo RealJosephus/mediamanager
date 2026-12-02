@@ -106,7 +106,7 @@ export function* skipperRows(db, layout, schema = 'main') {
           db,
           'SELECT s.*, EXISTS(SELECT 1 FROM ' +
             schema +
-            '.DisabledItems d WHERE d.ItemId=s.ItemId) AS disabled FROM ' +
+            '.DisabledItems d WHERE d.ItemId=s.ItemId COLLATE NOCASE) AS disabled FROM ' +
             schema +
             '.Segments s ORDER BY s.ItemId,s.Type,s.StartTicks',
         )
@@ -116,30 +116,40 @@ export function* skipperRows(db, layout, schema = 'main') {
             (legacyDisable
               ? '(s.IsUserProvided=0 AND EXISTS(SELECT 1 FROM ' +
                 schema +
-                '.DbDisabledEpisode d WHERE d.EpisodeId=s.ItemId))'
+                '.DbDisabledEpisode d WHERE d.EpisodeId=s.ItemId COLLATE NOCASE))'
               : '0') +
             ' AS disabled FROM ' +
             schema +
-            '.DbSegment s ORDER BY s.ItemId,s.Type,s.Start',
+            '.DbSegment s ORDER BY upper(s.ItemId),s.Type,s.Start',
         );
   let previousItem, previousType;
   for (const r of rows.iterate()) {
+    if (r.Type == null) continue;
     const type = skipperTypes[Number(r.Type)];
     if (!type) continue;
     const item = nativeGuid(r.ItemId);
-    // The legacy provider casts seconds * TicksPerSecond to Int64 (truncation).
-    if (
-      layout === 'legacy' &&
-      (!Number.isSafeInteger(Math.trunc(r.Start * 1e7)) || !Number.isSafeInteger(Math.trunc(r.End * 1e7)))
-    )
-      continue;
-    const start = layout === 'v2' ? r.StartTicks : BigInt(Math.trunc(r.Start * 1e7));
-    const end = layout === 'v2' ? r.EndTicks : BigInt(Math.trunc(r.End * 1e7));
+    let start, end;
+    if (layout === 'v2') {
+      if (r.StartTicks == null || r.EndTicks == null) continue;
+      if (typeof r.StartTicks === 'number' && !Number.isInteger(r.StartTicks)) continue;
+      if (typeof r.EndTicks === 'number' && !Number.isInteger(r.EndTicks)) continue;
+      start = BigInt(r.StartTicks);
+      end = BigInt(r.EndTicks);
+    } else {
+      // The legacy provider casts seconds * TicksPerSecond to Int64 (truncation).
+      if (r.Start == null || r.End == null) continue;
+      const startSeconds = Number(r.Start), endSeconds = Number(r.End);
+      if (!Number.isFinite(startSeconds) || !Number.isFinite(endSeconds)) continue;
+      const startTicksNum = Math.trunc(startSeconds * 1e7), endTicksNum = Math.trunc(endSeconds * 1e7);
+      if (!Number.isSafeInteger(startTicksNum) || !Number.isSafeInteger(endTicksNum)) continue;
+      start = BigInt(startTicksNum);
+      end = BigInt(endTicksNum);
+    }
     if (start < 0n || end <= start) continue;
     const id = layout === 'v2' ? nativeGuid(r.Id) : nativeGuid(md5Guid([item, type, start, end].join('/')));
     const active =
       layout === 'v2'
-        ? r.State === 0n && (r.Source === 5n || !r.disabled)
+        ? BigInt(r.State ?? -1) === 0n && (BigInt(r.Source ?? -1) === 5n || !r.disabled)
         : !r.disabled && (type === 1 || item !== previousItem || type !== previousType);
     if (active) {
       previousItem = item;
@@ -153,12 +163,12 @@ export function* skipperRows(db, layout, schema = 'main') {
 // Jellyfin database is refreshed. Other providers never participate.
 export function projectSkipper(db, layout, report) {
   db.exec(
-    'CREATE TEMP TABLE skipper_projection(id TEXT PRIMARY KEY,item TEXT,type INTEGER,start INTEGER,end INTEGER)',
+    'CREATE TEMP TABLE skipper_projection(id TEXT PRIMARY KEY COLLATE NOCASE,item TEXT,type INTEGER,start INTEGER,end INTEGER,existing_id TEXT,foreign_owner INTEGER NOT NULL DEFAULT 0)',
   );
   try {
-    const insert = db.prepare('INSERT INTO temp.skipper_projection VALUES(?,?,?,?,?)');
+    const insert = db.prepare('INSERT OR IGNORE INTO temp.skipper_projection(id,item,type,start,end) VALUES(?,?,?,?,?)');
     const legacyId = db.prepare(
-      'SELECT Id FROM MediaSegments WHERE ItemId=? AND Type=? AND StartTicks=? AND EndTicks=? AND SegmentProviderId=? ORDER BY rowid LIMIT 1',
+      'SELECT Id FROM MediaSegments WHERE ItemId=? COLLATE NOCASE AND Type=? AND StartTicks=? AND EndTicks=? AND SegmentProviderId=? ORDER BY rowid LIMIT 1',
     );
     for (const r of skipperRows(db, layout, 'skipper'))
       if (r.active) {
@@ -166,13 +176,17 @@ export function projectSkipper(db, layout, report) {
         insert.run(id, r.item, r.type, r.start, r.end);
       }
     db.prepare(
-      'DELETE FROM MediaSegments WHERE SegmentProviderId=? AND Type IN (1,2,3,4,5) AND NOT EXISTS(SELECT 1 FROM temp.skipper_projection p WHERE p.id=MediaSegments.Id)',
+      'DELETE FROM MediaSegments WHERE SegmentProviderId=? AND Type IN (1,2,3,4,5) AND NOT EXISTS(SELECT 1 FROM temp.skipper_projection p WHERE p.id=MediaSegments.Id COLLATE NOCASE)',
     ).run(skipperProvider);
-    const foreign = db
-      .prepare(
-        'SELECT p.item FROM temp.skipper_projection p JOIN MediaSegments s ON p.id=s.Id WHERE s.SegmentProviderId<>?',
-      )
-      .all(skipperProvider);
+    // Keep the stored primary key spelling and reserve ids held by any other provider.
+    db.prepare(`UPDATE temp.skipper_projection AS p SET existing_id=matches.existing_id, foreign_owner=matches.foreign_owner
+      FROM (SELECT p.id, COALESCE(
+        MIN(s.Id COLLATE BINARY) FILTER (WHERE s.SegmentProviderId=? AND s.Id COLLATE BINARY=p.id),
+        MIN(s.Id COLLATE BINARY) FILTER (WHERE s.SegmentProviderId=?)) AS existing_id,
+        MAX(s.SegmentProviderId IS NOT ?) AS foreign_owner
+        FROM MediaSegments s CROSS JOIN temp.skipper_projection p WHERE p.id=s.Id COLLATE NOCASE GROUP BY p.id) matches
+      WHERE p.id=matches.id`).run(skipperProvider, skipperProvider, skipperProvider);
+    const foreign = db.prepare('SELECT item FROM temp.skipper_projection WHERE foreign_owner=1 ORDER BY id').iterate();
     for (const row of foreign)
       report(
         'conflict',
@@ -181,9 +195,13 @@ export function projectSkipper(db, layout, report) {
         'IntroSkipper',
         'segment identity already belongs to another provider',
       );
-    db.prepare(
-      'INSERT INTO MediaSegments(Id,ItemId,Type,StartTicks,EndTicks,SegmentProviderId) SELECT p.id,p.item,p.type,p.start,p.end,? FROM temp.skipper_projection p JOIN BaseItems b ON p.item=b.Id WHERE true ON CONFLICT(Id) DO UPDATE SET ItemId=excluded.ItemId,Type=excluded.Type,StartTicks=excluded.StartTicks,EndTicks=excluded.EndTicks WHERE MediaSegments.SegmentProviderId=excluded.SegmentProviderId AND (MediaSegments.ItemId,MediaSegments.Type,MediaSegments.StartTicks,MediaSegments.EndTicks) IS NOT (excluded.ItemId,excluded.Type,excluded.StartTicks,excluded.EndTicks)',
-    ).run(skipperProvider);
+    db.prepare(`INSERT INTO MediaSegments(Id,ItemId,Type,StartTicks,EndTicks,SegmentProviderId)
+      SELECT COALESCE(p.existing_id,p.id),b.Id,p.type,p.start,p.end,?
+      FROM temp.skipper_projection p JOIN BaseItems b ON p.item=b.Id COLLATE NOCASE WHERE p.foreign_owner=0
+      ON CONFLICT(Id) DO UPDATE SET ItemId=excluded.ItemId,Type=excluded.Type,StartTicks=excluded.StartTicks,EndTicks=excluded.EndTicks
+      WHERE MediaSegments.SegmentProviderId=excluded.SegmentProviderId
+        AND (MediaSegments.ItemId,MediaSegments.Type,MediaSegments.StartTicks,MediaSegments.EndTicks)
+          IS NOT (excluded.ItemId,excluded.Type,excluded.StartTicks,excluded.EndTicks)`).run(skipperProvider);
   } finally {
     db.exec('DROP TABLE temp.skipper_projection');
   }
@@ -220,8 +238,12 @@ export function blocksSkipperAddition(db, layout, item, type, value) {
 }
 
 function legacySeconds(start, end) {
-  const seconds = [Number(start) / 1e7, Number(end) / 1e7];
-  return [start, end].every((ticks, i) => BigInt(Math.trunc(seconds[i] * 1e7)) === ticks) ? seconds : null;
+  if (start == null || end == null) return null;
+  const startBig = BigInt(start), endBig = BigInt(end);
+  const startNum = Number(startBig), endNum = Number(endBig);
+  if (!Number.isSafeInteger(startNum) || !Number.isSafeInteger(endNum)) return null;
+  const seconds = [startNum / 1e7, endNum / 1e7];
+  return [startBig, endBig].every((ticks, i) => BigInt(Math.trunc(seconds[i] * 1e7)) === ticks) ? seconds : null;
 }
 
 function queueProjection(db, item) {
@@ -291,13 +313,13 @@ export function updateSkipperMarker(db, layout, segment, value, report) {
   const current = bigQuery(db, 'SELECT * FROM skipper.Segments WHERE Id=? COLLATE NOCASE AND State=0').get(
     segment.Id,
   );
-  if (!current || current.StartTicks !== segment.StartTicks || current.EndTicks !== segment.EndTicks)
+  if (!current || BigInt(current.StartTicks) !== BigInt(segment.StartTicks) || BigInt(current.EndTicks) !== BigInt(segment.EndTicks))
     return reject('native segment changed');
   const now = new Date().toISOString().replace('T', ' ').replace('Z', '');
   if (value) {
     const occupied = db
       .prepare(
-        'SELECT 1 FROM skipper.Segments WHERE ItemId=? AND Type=? AND StartTicks=? AND EndTicks=? AND Id<>?',
+        'SELECT 1 FROM skipper.Segments WHERE ItemId=? COLLATE NOCASE AND Type=? AND StartTicks=? AND EndTicks=? AND Id<>? COLLATE NOCASE',
       )
       .get(current.ItemId, mode, start, end, current.Id);
     if (occupied) return reject('a native segment or suppression already occupies the requested range');
@@ -307,7 +329,7 @@ export function updateSkipperMarker(db, layout, segment, value, report) {
   } else if (current.Source === 5n) db.prepare('DELETE FROM skipper.Segments WHERE Id=?').run(current.Id);
   else db.prepare('UPDATE skipper.Segments SET State=1,UpdatedAt=? WHERE Id=?').run(now, current.Id);
   if (!value && db.prepare("SELECT 1 FROM skipper.sqlite_schema WHERE name='AnalyzedItems'").get())
-    db.prepare('DELETE FROM skipper.AnalyzedItems WHERE ItemId=? AND Type=?').run(current.ItemId, mode);
+    db.prepare('DELETE FROM skipper.AnalyzedItems WHERE ItemId=? COLLATE NOCASE AND Type=?').run(current.ItemId, mode);
   queueProjection(db, current.ItemId);
   return true;
 }

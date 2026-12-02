@@ -150,14 +150,15 @@ export function changesBetween(source, target, baseSource, baseTarget, report, {
         else if (value[name]) report('conflict', kind, id, name, 'pre-existing or unrepresentable target markers');
         continue;
       }
-      if (targetEdited) {
-        if (before) retainFieldBaseline?.(key, name);
-        report('conflict', kind, id, name, 'both endpoints edited');
+      if (!before || !previous) {
+        retainRowBaseline?.(key);
+        report('conflict', kind, id, name, before || previous
+          ? 'only one endpoint has a comparison baseline' : 'identity already exists on the target');
         continue;
       }
-      if (!before && !previous) {
-        retainRowBaseline?.(key);
-        report('conflict', kind, id, name, 'identity already exists on the target');
+      if (targetEdited) {
+        retainFieldBaseline?.(key, name);
+        report('conflict', kind, id, name, 'both endpoints edited');
         continue;
       }
       changed.push(name);

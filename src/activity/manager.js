@@ -101,9 +101,14 @@ export class ActivityLogManager extends EventEmitter {
   }
 
   cleanThrough(cutoff) {
+    if (this.#closing) return Promise.reject(Object.assign(new Error('Activity logging is closing.'), { code: 'closed', status: 503 }));
     const value = nativeTextBytes(nativeDate(cutoff));
-    return this.store.runDetached(() => this.store.transaction(database => database.client.query(
+    const pending = this.store.runDetached(() => this.store.transaction(database => database.client.query(
       `DELETE FROM ${quoteIdentifier(database.schemaName)}."ActivityLogs" WHERE "DateCreated" <= $1`, [value])));
+    this.#pending.add(pending);
+    const release = () => this.#pending.delete(pending);
+    void pending.then(release, release);
+    return pending;
   }
 
   close() {

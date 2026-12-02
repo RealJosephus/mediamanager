@@ -169,7 +169,7 @@ const libraryConfigRoot = instance => path.join(instance, 'data', 'root', 'defau
 const filename = (instance, folder) => path.join(libraryConfigRoot(instance), libraryDirectoryName(folder), 'options.xml');
 
 export async function reconcileJellyfinLibraryRemovals(changes, instance, {
-  sourceRows, targetRows, previousSource, previousTargetAssets, report,
+  sourceRows, targetRows, previousSource, previousTargetAssets, report, retainRowBaseline,
 }) {
   const deletions = new Set(changes.filter(({ value }) => !value).map(({ key }) => key));
   const libraries = new Map();
@@ -182,7 +182,7 @@ export async function reconcileJellyfinLibraryRemovals(changes, instance, {
   const replacements = new Set(changes.filter(({ key, value }) => key.startsWith('item/') && value?.type === itemTypes[4])
     .map(({ value }) => libraryDirectoryName(value)));
   const baseline = assetInventory(previousTargetAssets);
-  const excludedDirectories = new Set(), conflicts = new Set();
+  const excludedDirectories = new Set(), conflicts = new Set(), removals = new Map();
   for (const [name, keys] of libraries) {
     if (!keys.some(key => previousSource.get(key)?.type === itemTypes[4] && !sourceRows.has(key))) continue;
     // Stale source-side files cannot recreate a deleted library or remove
@@ -201,11 +201,17 @@ export async function reconcileJellyfinLibraryRemovals(changes, instance, {
       || current.directories.some(member => !beforeDirectories.has(prefix + member))) {
       for (const key of keys) {
         conflicts.add(key);
+        retainRowBaseline?.(key);
         report('conflict', 'item', key.slice(5), 'deletion', 'target library configuration directory has edits');
       }
-    } else await rm(await ordinaryDirectory(directory), { recursive: true });
+    } else removals.set(directory, keys);
   }
-  return { changes: changes.filter(({ key, value }) => value || !conflicts.has(key)), excludedDirectories };
+  return { changes: changes.filter(({ key, value }) => value || !conflicts.has(key)), excludedDirectories,
+    async removeDeletedLibraries(committedRows) {
+      for (const [directory, keys] of removals) {
+        if (keys.every(key => !committedRows.has(key))) await rm(await ordinaryDirectory(directory), { recursive: true });
+      }
+    } };
 }
 
 export async function readJellyfinLibraryOptions(view, instance) {
@@ -219,7 +225,7 @@ export async function readJellyfinLibraryOptions(view, instance) {
     if (options.PathInfos?.length) row.Locations = libraryLocations(options);
   }
 }
-export async function writeJellyfinLibraryOptions(changes, instance, report) {
+export async function writeJellyfinLibraryOptions(changes, instance, report, { retainFieldBaseline } = {}) {
   for (const { key, value, fields } of changes) {
     if (
       !key.startsWith('item/') ||
@@ -233,6 +239,7 @@ export async function writeJellyfinLibraryOptions(changes, instance, report) {
     try {
       bytes = editJellyfinLibraryOptions(before, value, fields);
     } catch (error) {
+      for (const field of fields) if (['Options', 'Locations'].includes(field)) retainFieldBaseline?.(key, field);
       report('conflict', 'item', key.slice(5), 'Options', error.message);
       continue;
     }

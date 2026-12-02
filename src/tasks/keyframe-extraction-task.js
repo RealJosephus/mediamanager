@@ -21,7 +21,7 @@ async function runKeyframeExtraction(playback, { signal, reportProgress }) {
     return Number(result.rows[0].total);
   }, { signal });
   let after, completed = 0;
-  while (completed < total) {
+  while (true) {
     const rows = await store.run(database => database.rows('BaseItems', {
       columns: ['Id', 'Path'], where: { MediaType: 'Video', IsVirtualItem: false },
       whereIn: { Type: itemTypes, ChannelId: [null, emptyChannel] }, after, limit: pageSize,
@@ -37,7 +37,7 @@ async function runKeyframeExtraction(playback, { signal, reportProgress }) {
           if (signal.aborted || !['invalid-path', 'not-found', 'permission-denied', 'not-directory'].includes(error.code)) throw error;
         }
       }
-      reportProgress(100 * ++completed / total);
+      reportProgress(Math.min(100, 100 * ++completed / Math.max(total, 1)));
     }
     after = { Id: rows.at(-1).Id };
   }

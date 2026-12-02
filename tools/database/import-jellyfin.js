@@ -182,9 +182,10 @@ export async function runImportJellyfinCli(argv = process.argv.slice(2), options
     operation: args => importJellyfinSqlite(args, options),
     stdout: options.stdout,
     stderr: options.stderr,
+    environment: options.environment,
   });
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   process.exitCode = await runImportJellyfinCli();
 }

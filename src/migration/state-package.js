@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { decodeServerIdentity } from '../core/server-identity.js';
-import fs, { mkdir, readdir, lstat, rename, unlink, lutimes, realpath, open, mkdtemp, rmdir } from 'node:fs/promises';
+import fs, { mkdir, readdir, lstat, rename, rm, unlink, lutimes, realpath, open, mkdtemp, rmdir } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseConfigurationXml } from '../core/configuration-xml.js';
-import { exportCurrentSqlite, databaseDigest, databaseDigestWithProjection, getNativeEnvelope } from './database-transfer.js';
+import { exportCurrentSqlite, databaseDigest, databaseDigestWithProjection, getNativeEnvelope, mapOrderDigests } from './database-transfer.js';
 import { verifyPostgresTransferContract } from '../database/postgres-transfer-contract.js';
 import { SqliteDatabase } from '../database/sqlite.js';
 import { captureRemoteAssets, inspectRemoteAssets, verifyRemoteGeneration, restoreRemoteAssets, validateRemoteAssetManifest } from './remote-assets.js';
@@ -456,10 +456,12 @@ export async function inventoryUnder(root, fileSystem = fs) {
       const current = path.join(relative, entry.name);
       const metadata = await fileSystem.lstat(path.join(root, current));
       if (metadata.isSymbolicLink()) throw new Error(`State package refuses symbolic links: ${current}`);
-      if (entry.isDirectory()) {
+      const isDir = typeof metadata.isDirectory === 'function' ? metadata.isDirectory() : entry.isDirectory();
+      const isFile = typeof metadata.isFile === 'function' ? metadata.isFile() : entry.isFile();
+      if (isDir) {
         directories.push(current);
         await visit(current);
-      } else if (entry.isFile()) files.push(current);
+      } else if (isFile) files.push(current);
       else throw new Error(`Unsupported state file: ${current}`);
     }
     await assertPhysicalDirectory(root, directory, 'State inventory', fileSystem);
@@ -949,6 +951,7 @@ async function captureSourceIdentity(database, instanceState, remotePlan,
     return {
       tables,
       projectedTables,
+      mapOrder: await mapOrderDigests(current, { signal }),
       pathProjection: projector.statistics(),
       instanceBinding: postgresContract?.instanceBinding ?? null,
       portableMountContract: sourcePortableMountContract,
@@ -965,7 +968,7 @@ async function captureSourceIdentity(database, instanceState, remotePlan,
     try { databaseState = await capture(database); database.database.exec('COMMIT'); }
     catch (error) { database.database.exec('ROLLBACK'); throw error; }
   }
-  return {
+  const identity = {
     instanceIdentityDigest: instanceState.identity.digest,
     stateGeneration: instanceState.identity.stateGeneration,
     database: {
@@ -981,6 +984,7 @@ async function captureSourceIdentity(database, instanceState, remotePlan,
     },
     remoteAssets: remotePlan?.assets ?? [],
   };
+  return { identity, mapOrder: databaseState.mapOrder };
 }
 
 function captureRequestDigest({ sourceSha256, baseline, extensionState, mediaAccess, portableMountContract }) {
@@ -1186,7 +1190,7 @@ async function createStatePackageOwned(options, lease) {
   await validateMediaAccessPlan(sourceMediaAccess, database);
   mediaAccess = projectMediaAccessPlan(sourceMediaAccess, sourcePortableMountContract, exportPortableMountContract);
   const remotePlan = remoteState ? await inspectRemoteAssets({ ...remoteState, signal }) : undefined;
-  const sourceIdentity = await captureSourceIdentity(database, instanceState, remotePlan, {
+  const { identity: sourceIdentity, mapOrder } = await captureSourceIdentity(database, instanceState, remotePlan, {
     requirePinnedEnvelope: !testOnlyAllowSyntheticEnvelope,
     targetPortableMountContract: exportPortableMountContract,
     instanceStatePaths: { programData: instanceState.paths.programData, metadata: instanceState.paths.metadata },
@@ -1214,7 +1218,7 @@ async function createStatePackageOwned(options, lease) {
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   if (destinationMetadata) {
     if (!destinationMetadata.isDirectory() || destinationMetadata.isSymbolicLink()) throw new Error('State package destination already exists and is not a complete package directory');
-    const existing = await verifyStatePackage(destination);
+    const { manifest: existing } = await verifyStatePackageDetailed(destination, mapOrder);
     if (existing.captureRequestSha256 !== requestSha256 || canonicalJson(existing.source) !== canonicalJson(sourceIdentity)) {
       throw new Error('Existing state package was created from a different request or source generation');
     }
@@ -1252,9 +1256,13 @@ async function createStatePackageOwned(options, lease) {
       progress = validateCaptureProgress(persistedProgress, expectedProgress);
       destination = progress.destination;
     }
+    let hasCommitted = false;
     try {
       await lstat(path.join(staging, 'COMMITTED'));
-      const committed = await verifyStatePackage(staging);
+      hasCommitted = true;
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (hasCommitted) {
+      const { manifest: committed } = await verifyStatePackageDetailed(staging, mapOrder);
       if (committed.captureRequestSha256 !== requestSha256 || canonicalJson(committed.source) !== canonicalJson(sourceIdentity)) {
         throw new Error('Committed state package staging was created from a different request or source generation');
       }
@@ -1266,7 +1274,7 @@ async function createStatePackageOwned(options, lease) {
       lease.assertHeld();
       await rename(staging, destination);
       return committed;
-    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
   } else {
     lease.assertHeld();
     await mkdir(staging, { recursive: false });
@@ -1339,7 +1347,7 @@ async function createStatePackageOwned(options, lease) {
             { expectedBytes: file.bytes, expectedSha256: file.hash });
           reused = true;
         } catch (error) {
-          if (!/checksum mismatch/u.test(error.message)) throw error;
+          if (!/checksum mismatch|exceeds its size limit/u.test(error.message)) throw error;
         }
       }
       if (!reused) await atomicCopyVerified(file.sourceRoot, file.original, capturedFilesRoot, output,
@@ -1421,13 +1429,15 @@ async function createStatePackageOwned(options, lease) {
       if (JSON.stringify(currentDirectories) !== JSON.stringify(capturedDirectories)) throw new Error(`State directory inventory changed: ${label}`);
     }
     if (remoteState) await verifyRemoteGeneration(remoteState.vfs, manifest.remoteAssets, signal);
-    const finalSourceIdentity = await captureSourceIdentity(database, instanceState, remotePlan, {
+    const finalSource = await captureSourceIdentity(database, instanceState, remotePlan, {
       requirePinnedEnvelope: !testOnlyAllowSyntheticEnvelope,
       targetPortableMountContract: exportPortableMountContract,
       instanceStatePaths: { programData: instanceState.paths.programData, metadata: instanceState.paths.metadata },
       signal,
     });
-    if (canonicalJson(finalSourceIdentity) !== canonicalJson(sourceIdentity)) throw new Error('Package source database or remote generation changed during capture');
+    if (canonicalJson(finalSource.identity) !== canonicalJson(sourceIdentity) || canonicalJson(finalSource.mapOrder) !== canonicalJson(mapOrder)) {
+      throw new Error('Package source database or remote generation changed during capture');
+    }
     const finalWriteBarrier = await assertCaptureSessionHeld(captureSession, instanceState, 'post');
     if (JSON.stringify(finalWriteBarrier) !== JSON.stringify(writeBarrier)) throw new Error('Capture session evidence changed during state packaging');
     await validateWriteBarrier(writeBarrier, instanceState);
@@ -1439,7 +1449,7 @@ async function createStatePackageOwned(options, lease) {
     const commit = { generation: progress.generation,
       manifestSha256: (await readRegularFileBounded(staging, manifestFilename, controlFileLimits.manifest, 'State package manifest')).sha256 };
     lease.assertHeld(); await writeJsonAtomic(staging, 'COMMITTED', committedTemporaryPath, commit);
-    const verified = await verifyStatePackage(staging);
+    const { manifest: verified } = await verifyStatePackageDetailed(staging, mapOrder);
     signal?.throwIfAborted();
     lease.assertHeld();
     await rename(staging, destination);
@@ -1452,7 +1462,7 @@ async function createStatePackageOwned(options, lease) {
   }
 }
 
-async function verifyStatePackageDetailed(directory) {
+async function verifyStatePackageDetailed(directory, expectedMapOrder) {
   directory = path.resolve(directory);
   await assertPhysicalDirectory(directory, directory, 'State package');
   await validatePackageControlInventory(directory);
@@ -1533,7 +1543,7 @@ async function verifyStatePackageDetailed(directory) {
   if (manifest.database.path !== 'jellyfin.db') throw new Error('Database package checksum mismatch');
   const temporaryDirectory = await realpath(await mkdtemp(path.join(tmpdir(), 'mediamanager-state-verify-')));
   const temporaryDatabase = path.join(temporaryDirectory, 'jellyfin.db');
-  let database;
+  let database, failure;
   try {
     await atomicCopyVerified(directory, path.join(directory, 'jellyfin.db'), temporaryDirectory, temporaryDatabase,
       'Database package verification', { expectedSha256: manifest.database.sha256 });
@@ -1544,6 +1554,11 @@ async function verifyStatePackageDetailed(directory) {
     });
     if (JSON.stringify(await databaseDigest(database, { rowTransform: pathProjector.projectRow }))
       !== JSON.stringify(manifest.database.tables)) throw new Error('Database content digest mismatch');
+    // Historical manifests seal the complete SQLite file but hash map rows by
+    // primary key. Compare the sealed file's order directly on capture/reuse.
+    if (expectedMapOrder && canonicalJson(await mapOrderDigests(database)) !== canonicalJson(expectedMapOrder)) {
+      throw new Error('Packaged database relation order differs from the current source snapshot');
+    }
     if (pathProjector.statistics().auditedPaths !== manifest.database.pathProjection.auditedPaths) {
       throw new Error('Database portable path audit differs from its manifest');
     }
@@ -1551,11 +1566,21 @@ async function verifyStatePackageDetailed(directory) {
       throw new Error('Database native envelope mismatch');
     }
     await validateMediaAccessPlan(manifest.mediaAccess, database);
-  }
-  finally {
-    database?.close();
-    try { await unlink(temporaryDatabase); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    await rmdir(temporaryDirectory);
+  } catch (error) {
+    failure = error;
+    throw error;
+  } finally {
+    const cleanupErrors = [];
+    if (database) {
+      try { database.close(); } catch (error) { cleanupErrors.push(error); }
+    }
+    try { await rm(temporaryDirectory, { recursive: true, force: true }); }
+    catch (error) { cleanupErrors.push(error); }
+    if (cleanupErrors.length) {
+      throw failure ? new AggregateError([failure, ...cleanupErrors], failure.message, { cause: failure })
+        : cleanupErrors.length === 1 ? cleanupErrors[0]
+          : new AggregateError(cleanupErrors, 'State package verification cleanup failed');
+    }
   }
   return { manifest, manifestSha256: manifestControl.sha256 };
 }
@@ -1670,7 +1695,7 @@ async function restorePreparedStatePackage({ directory, manifest, manifestSha256
           { expectedBytes: file.bytes, expectedSha256: file.sha256 });
         reused = restoredFileModeMatches(file, inspected.metadata) && restoredFileTimeMatches(file, inspected.metadata);
       } catch (error) {
-        if (!/checksum mismatch/u.test(error.message)) throw error;
+        if (!/checksum mismatch|exceeds its size limit/u.test(error.message)) throw error;
       }
     }
     if (!reused) {

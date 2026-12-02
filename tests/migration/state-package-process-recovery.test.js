@@ -211,7 +211,7 @@ test('postgres: recovered current native state package preserves mutations throu
       const tables = createSqliteExportPathProjector(projectionOptions), order = createSqliteExportPathProjector(projectionOptions);
       const expected = await orderedExchangeSnapshot(packaged, { rowTransform: tables.projectRow, insertionRowTransform: order.projectRow });
       const actual = await orderedExchangeSnapshot(restored);
-      assert.equal(actual.tables.length, 31); assert.equal(Object.keys(actual.insertionOrder).length, 6);
+      assert.equal(actual.tables.length, 31);
       assert.deepEqual(actual, expected);
       report.restoreSnapshots = { expected, actual, projectionOptions };
     } finally { packaged.close(); }

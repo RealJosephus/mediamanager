@@ -5,7 +5,8 @@ import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalNativeSqliteSchema } from '../../database/sqlite-schema.js';
 import { pinnedNativeSqliteMigrationHistory } from '../../database/native-envelope.js';
-import { nativeGuid } from '../../users/native.js';
+import { equalsIgnoreCase, nativeGuid } from '../../users/native.js';
+import { parsePasswordHash, verifyPasswordHash } from '../../core/password.js';
 import { embyCatalog, jellyfinCatalog } from './catalog.js';
 import { changesBetween } from './reconcile.js';
 import { activeSystemRoots, alignIdentities, translatedKey, translatedRows } from './identities.js';
@@ -32,6 +33,33 @@ import { attachSkipper, projectSkipper } from '../intro-skipper.js';
 
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 const jellyDb = (root) => path.join(root, 'data', 'data', 'jellyfin.db');
+
+async function verifyPreparedAdministrator(location, pending, username, password, seed) {
+  if (!username || pending.createdAdminId === null) return;
+  let account;
+  const db = connect(location, 'jellyfin', true);
+  try {
+    if (pending.createdAdminId !== undefined) {
+      account = db.prepare('SELECT Password FROM Users WHERE Id=?').get(pending.createdAdminId);
+    } else {
+      // Old preparations omitted the created account ID. Imported accounts keep
+      // the source login, while users already in the seed keep their credentials.
+      const users = db.prepare('SELECT Id,Username,Password FROM Users').all().filter(user => equalsIgnoreCase(user.Username, username));
+      if (await exists(jellyDb(seed))) {
+        const original = connect(seed, 'jellyfin', true);
+        try {
+          const existsInSeed = original.prepare('SELECT 1 FROM Users WHERE Id=?');
+          const added = users.filter(user => !existsInSeed.get(user.Id));
+          if (!added.length) return;
+          if (added.length === 1) account = added[0];
+        } finally { original.close(); }
+      } else if (users.length === 1) account = users[0];
+    }
+  } finally { db.close(); }
+  if (!account?.Password || !await verifyPasswordHash(parsePasswordHash(account.Password), password)) {
+    throw new Error('The administrator password differs from the prepared migration');
+  }
+}
 
 function verifyDb(db, schemas) {
   for (const schema of schemas) {
@@ -238,8 +266,12 @@ export async function exchange({
   let success = false;
   async function publish(pending, resuming) {
     const already = resuming && (await publication.validate(pending));
+    if (resuming && direction === 'import') {
+      await verifyPreparedAdministrator(already ? output : target, pending, adminUser, adminPassword,
+        template ?? path.join(source, stateDirectory, 'origin'));
+    }
     if (!already) {
-      if (finishTarget) await finishTarget(target, work, pending.inputHash, resuming);
+      if (finishTarget) await finishTarget(target, work, pending.inputHash, resuming, pending.operationId);
       if (afterDatabaseCommit) await afterDatabaseCommit();
       await publication.publish();
     }
@@ -260,7 +292,7 @@ export async function exchange({
       stats,
       inputAssets,
       pathMaps,
-      retainedSourceColumns, importedMarkerReader, excludedLibraryDirectories,
+      retainedSourceColumns, importedMarkerReader, excludedLibraryDirectories, removeDeletedLibraries, createdAdminId,
       issues = preparationIssues ?? [];
     const rowChunks = {}, previousTargetRows = new Map();
     const state = path.join(target, stateDirectory);
@@ -415,6 +447,11 @@ export async function exchange({
           users: new Map([...sourceView.users].map(([id, row]) => [aliases.users[id] ?? id, row])),
         };
         const previousSource = translatedRows(beforeSource.rows, aliases, targetAssets.rows, false);
+        const retainRowBaseline = baseline && (key => retainedRows.add(key));
+        const retainFieldBaseline = (key, field) => {
+          if (!retainedFields.has(key)) retainedFields.set(key, []);
+          retainedFields.get(key).push(field);
+        };
         let changes = changesBetween(
           aligned.rows,
           targetAssets.rows,
@@ -426,11 +463,8 @@ export async function exchange({
             sourceHasSearchHistory: sourceView.hasDateLastSearched,
             pendingProviders, pendingProviderEdits, legacyProviderItems,
             rememberTargetEdit: (id, provider) => providerState.targetEdits.push({ id, provider }),
-            retainRowBaseline: baseline && (key => retainedRows.add(key)),
-            retainFieldBaseline(key, field) {
-              if (!retainedFields.has(key)) retainedFields.set(key, []);
-              retainedFields.get(key).push(field);
-            },
+            retainRowBaseline,
+            retainFieldBaseline,
           },
         );
         targetDb.exec('BEGIN IMMEDIATE; PRAGMA defer_foreign_keys=ON');
@@ -438,28 +472,36 @@ export async function exchange({
           if (targetType === 'jellyfin') {
             const libraryRemovals = await reconcileJellyfinLibraryRemovals(changes, target, {
               sourceRows: aligned.rows, targetRows: targetView.rows, previousSource,
-              previousTargetAssets: baseline?.assets?.libraries?.source, report,
+              previousTargetAssets: baseline?.assets?.libraries?.source, report, retainRowBaseline,
             });
             changes = libraryRemovals.changes;
             excludedLibraryDirectories = libraryRemovals.excludedDirectories;
+            removeDeletedLibraries = libraryRemovals.removeDeletedLibraries;
           }
           const writes = [...targetAssets.changes, ...changes];
-          if (targetType === 'emby') await writeEmby(targetDb, writes, targetView, aligned, report, target);
-          else {
-            await writeJellyfin(targetDb, writes, targetView, aligned, report, {
+          if (targetType === 'emby') {
+            await writeEmby(targetDb, writes, targetView, aligned, report, target, {
+              retainRowBaseline, retainFieldBaseline,
+            });
+          } else {
+            createdAdminId = await writeJellyfin(targetDb, writes, targetView, aligned, report, {
               adminUser,
               adminPassword,
               creditsEnd,
               skipperTarget,
               previousSource,
               previousTarget: beforeTarget.rows,
+              retainRowBaseline,
+              retainFieldBaseline,
             });
-            await writeJellyfinLibraryOptions(writes, target, report);
+            await writeJellyfinLibraryOptions(writes, target, report, { retainFieldBaseline });
           }
           verifyDb(targetDb, targetType === 'emby' ? ['main', 'accounts'] : ['main']);
           targetDb.exec('COMMIT');
         } catch (error) {
-          targetDb.exec('ROLLBACK');
+          try { targetDb.exec('ROLLBACK'); } catch (rollbackError) {
+            throw new AggregateError([error, rollbackError], error.message, { cause: error });
+          }
           throw error;
         }
         stats = { sourceRecords: sourceView.rows.size, changes: changes.length };
@@ -485,6 +527,7 @@ export async function exchange({
     const committedDb = connect(target, targetType, true);
     try {
       const committed = getCatalog(targetType, committedDb, targetId, silent);
+      await removeDeletedLibraries?.(committed.rows);
       importedMarkerReader = targetType === 'jellyfin' && Boolean(committedDb.prepare(
         'SELECT 1 FROM MediaSegments WHERE SegmentProviderId=? LIMIT 1').get(markerProviderId));
       if (targetType === 'jellyfin') await readJellyfinLibraryOptions(committed, target);
@@ -537,7 +580,7 @@ export async function exchange({
       issues,
     });
     const inputHash = prepareTarget
-      ? await prepareTarget(target, jellyDb(target), sourceId, targetId, work)
+      ? await prepareTarget(target, jellyDb(target), sourceId, targetId, work, { capturedSource: captured })
       : null;
     const result = {
       output,
@@ -546,7 +589,7 @@ export async function exchange({
       conflicts: issues.filter((i) => i.status === 'conflict').length,
       report: path.join(output, stateDirectory, 'report.json'),
     };
-    return await publish(await publication.ready(result, inputHash), false);
+    return await publish(await publication.ready(result, inputHash, createdAdminId), false);
   } finally {
     await publication.close(success);
   }

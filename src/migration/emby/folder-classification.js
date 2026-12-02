@@ -3,6 +3,7 @@ import { DomainStore } from '../../database/domain-store.js';
 import { quoteIdentifier } from '../../database/model.js';
 import { nativeTextBytes } from '../../database/native-text.js';
 import { EMPTY_ID, idKey } from '../../library/records.js';
+import { nativeGuid } from '../../users/native.js';
 import { musicArtistType, nonFolderNameTypes } from './format.js';
 
 const emptyParents = ['', EMPTY_ID, idKey(EMPTY_ID)];
@@ -15,7 +16,7 @@ export function repairEmbySqliteFolders(db, sourceRows) {
       (Type=? AND (ParentId IS NULL OR ParentId IN (${placeholders(emptyParents)}))))`);
   const repair = db.prepare('UPDATE BaseItems SET IsFolder=0 WHERE Id=?');
   for (const { Id } of legacyFolders.all(...nonFolderNameTypes, musicArtistType, ...emptyParents)) {
-    if (sourceRows.has('item/' + Id)) repair.run(Id);
+    if (sourceRows.has('item/' + nativeGuid(Id))) repair.run(Id);
   }
 }
 

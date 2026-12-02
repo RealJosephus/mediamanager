@@ -126,16 +126,48 @@ def verify_external_audio(root, dll, jellyfin, emby):
 
     # The pinned Jellyfin build routes local media through its own loopback proxy.
     proxy_tracks = [manager / "data/metadata/migration-assets/media" / track for track in tracks]
+    proxy_report = ""
     with subprocess.Popen(["node", "tools/ci/migration-media-proxy.mjs", *proxy_tracks,
                            *(accessible / movie for movie in movies)], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as proxy:
+        primary_error = None
         try:
-            assert proxy.stdout.readline().strip() == "ready"
+            import threading
+            ready_line = []
+            def _read_ready():
+                ready_line.append(proxy.stdout.readline().strip())
+            reader = threading.Thread(target=_read_ready, daemon=True)
+            reader.start()
+            reader.join(timeout=20)
+            if reader.is_alive():
+                raise TimeoutError("Timed out waiting for migration-media-proxy ready signal")
+            assert ready_line and ready_line[0] == "ready", ready_line
             jellyfin(dll, manager, fresh=False, inspect_playback=native)
+        except BaseException as exc:
+            primary_error = exc
+            raise
         finally:
-            proxy.stdin.close()
-            proxy_report = proxy.stdout.read().strip()
-            assert proxy.wait(timeout=20) == 0, proxy_report
+            if proxy.stdin is not None:
+                try:
+                    if not proxy.stdin.closed:
+                        proxy.stdin.close()
+                except OSError:
+                    pass
+                proxy.stdin = None
+            try:
+                stdout_rest, _ = proxy.communicate(timeout=20)
+                proxy_report = (stdout_rest or "").strip()
+            except subprocess.TimeoutExpired:
+                proxy.kill()
+                try:
+                    stdout_rest, _ = proxy.communicate(timeout=5)
+                    proxy_report = (stdout_rest or "").strip()
+                except subprocess.TimeoutExpired:
+                    pass
+                if primary_error is None:
+                    raise TimeoutError("Timed out waiting for migration-media-proxy to exit")
+            if primary_error is None:
+                assert proxy.returncode == 0, proxy_report
     requests = json.loads(proxy_report)
     assert not requests["errors"], requests
     for track in proxy_tracks:

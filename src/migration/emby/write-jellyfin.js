@@ -5,6 +5,7 @@ import {
   PASSWORD_RESET_PROVIDER,
   permissionNames,
   equalsIgnoreCase,
+  nativeGuid,
   upperInvariant,
 } from '../../users/native.js';
 import { cleanValue } from '../../library/records.js';
@@ -26,7 +27,7 @@ import {
   editObjectFields,
   same,
 } from './format.js';
-import { jellyfinPlaybackState, valueTypes } from './catalog.js';
+import { jellyfinPlaybackState, nextCreditOrder, personTypes, valueTypes } from './catalog.js';
 import { isMarkerField, writeMarker } from './chapter-markers.js';
 import { repairEmbySqliteFolders } from './folder-classification.js';
 
@@ -79,7 +80,8 @@ function changeValues(db, id, field, values) {
   }
   update(db, 'BaseItems', { [field]: values.length ? values.join('|') : null }, { Id: id });
 }
-function changeRelations(db, id, name, values, report) {
+function changeRelations(db, itemId, name, values, catalog, report, retainFieldBaseline) {
+  const id = catalog.storedItemIds?.get(itemId) ?? itemId;
   switch (name) {
     case 'Providers': {
       const next = new Map(values);
@@ -107,7 +109,7 @@ function changeRelations(db, id, name, values, report) {
       for (const image of values) {
         const type = images.indexOf(image.ImageType);
         if (type < 0) {
-          report('origin-only', 'item', id, 'Images', String(image.ImageType));
+          report('origin-only', 'item', itemId, 'Images', String(image.ImageType));
           continue;
         }
         const index = old.findIndex((r) => r.Path === image.Path && Number(r.ImageType) === type);
@@ -127,20 +129,31 @@ function changeRelations(db, id, name, values, report) {
     }
     case 'Members':
       if (db.prepare('SELECT 1 FROM LinkedChildren WHERE ParentId=? AND ChildType<>0 LIMIT 1').get(id)) {
-        report('conflict', 'item', id, 'Members', 'target folder also has non-manual links');
+        retainFieldBaseline?.('item/' + itemId, name);
+        report('conflict', 'item', itemId, 'Members', 'target folder also has non-manual links');
         break;
       }
       remove(db, 'LinkedChildren', id, 'ParentId');
       values.forEach((child, i) => {
-        if (knownParent(db, child))
-          insert(db, 'LinkedChildren', { ParentId: id, ChildId: child, SortOrder: i, ChildType: 0 });
-        else report('origin-only', 'item', id, 'Members', String(child));
+        const childId = knownParent(db, catalog.storedItemIds?.get(child) ?? child);
+        if (childId)
+          insert(db, 'LinkedChildren', { ParentId: id, ChildId: childId, SortOrder: i, ChildType: 0 });
+        else report('origin-only', 'item', itemId, 'Members', String(child));
       });
       break;
-    case 'People':
-      remove(db, 'PeopleBaseItemMap', id);
-      values.forEach((p, i) => {
-        const exact = p.Id && db.prepare('SELECT Id,Name,PersonType FROM Peoples WHERE Id=?').get(p.Id);
+    case 'People': {
+      const binds = personTypes.map(() => '?').join(',');
+      const retained = db.prepare(`SELECT m.ListOrder, m.SortOrder FROM PeopleBaseItemMap m JOIN Peoples p ON p.Id=m.PeopleId
+        WHERE m.ItemId=? AND (p.PersonType IS NULL OR p.PersonType NOT IN (${binds}))`).all(id, ...personTypes);
+      const order = nextCreditOrder(retained.flatMap(row => [row.ListOrder, row.SortOrder]));
+      db.prepare(`DELETE FROM PeopleBaseItemMap WHERE ItemId=? AND PeopleId IN (
+        SELECT Id FROM Peoples WHERE PersonType IN (${binds}))`).run(id, ...personTypes);
+      values.forEach(p => {
+        if (!personTypes.includes(p.Type)) {
+          report('origin-only', 'item', itemId, 'People', `${p.Name} (${p.Type})`);
+          return;
+        }
+        const exact = p.Id && db.prepare('SELECT Id,Name,PersonType FROM Peoples WHERE Id=?').get(catalog.storedPersonIds?.get(p.Id) ?? p.Id);
         const existing =
           (exact?.Name === p.Name && exact.PersonType === p.Type ? exact : null) ??
           db.prepare('SELECT Id FROM Peoples WHERE Name=? AND PersonType IS ? LIMIT 1').get(p.Name, p.Type);
@@ -151,18 +164,20 @@ function changeRelations(db, id, name, values, report) {
             .prepare('SELECT 1 FROM PeopleBaseItemMap WHERE ItemId=? AND PeopleId=? AND Role=?')
             .get(id, personId, p.Role ?? '')
         ) {
-          report('origin-only', 'item', id, 'People', 'duplicate credit ' + p.Name);
+          report('origin-only', 'item', itemId, 'People', 'duplicate credit ' + p.Name);
           return;
         }
+        const index = order();
         insert(db, 'PeopleBaseItemMap', {
           ItemId: id,
           PeopleId: personId,
           Role: p.Role ?? '',
-          ListOrder: i,
-          SortOrder: i,
+          ListOrder: index,
+          SortOrder: index,
         });
       });
       break;
+    }
     case 'Chapters':
     case 'Streams': {
       const table = name === 'Streams' ? 'MediaStreamInfos' : 'Chapters',
@@ -191,13 +206,18 @@ function changeRelations(db, id, name, values, report) {
       if (Object.hasOwn(valueTypes, name)) changeValues(db, id, name, values);
   }
 }
-function refreshHierarchy(db, changes, previousRows, sourceRows, report) {
+function refreshHierarchy(db, changes, previousRows, sourceRows, storedItemId, report) {
   const [seriesType, seasonType, episodeType] = itemTypes.slice(6, 9);
-  const get = db.prepare('SELECT Id,Type,Name,ParentId,SeriesId,SeasonId,ParentIndexNumber FROM BaseItems WHERE Id=?');
+  const get = db.prepare(`SELECT Id,Type,Name,ParentId,SeriesId,SeasonId,ParentIndexNumber,
+    CASE WHEN json_valid(Data) THEN (
+      SELECT CAST(entry.value AS TEXT) FROM json_each(Data) entry
+      WHERE entry.key='CollectionType' ORDER BY entry.id DESC LIMIT 1
+    ) END AS CollectionType
+    FROM BaseItems WHERE Id=?`);
   const children = db.prepare('SELECT Id FROM BaseItems WHERE ParentId=?');
   const seasons = db.prepare('SELECT Id,Name,SeriesId FROM BaseItems WHERE ParentId=? AND Type=? AND IndexNumber=? LIMIT 2');
   const directEpisodes = db.prepare('SELECT Id FROM BaseItems WHERE ParentId=? AND Type=?');
-  const renameEpisodes = db.prepare('UPDATE BaseItems SET SeasonName=? WHERE Type=? AND SeasonId=?');
+  const seasonNames = new Map();
   const walk = (item) => {
     const seen = new Set([item.Id]);
     const parents = [];
@@ -213,17 +233,25 @@ function refreshHierarchy(db, changes, previousRows, sourceRows, report) {
   const pending = new Set(), physical = new Set(), seasonParents = new Set();
   for (const { key, value, fields } of changes) {
     if (!key.startsWith('item/')) continue;
-    const id = key.slice(5);
+    const id = storedItemId(key.slice(5));
     if (!value) for (const child of children.all(id)) physical.add(child.Id);
-    if (fields.includes('ParentId') || fields.includes('type')) physical.add(id);
+    if (fields.some(field => ['ParentId', 'type', 'CollectionType'].includes(field))) physical.add(id);
     if (value?.type === episodeType && fields.some(field => ['SeriesId', 'ParentIndexNumber'].includes(field)))
       pending.add(id);
-    if (value?.type === seasonType && fields.includes('Name')) renameEpisodes.run(value.Name, episodeType, id);
+    if (value?.type === seasonType && fields.includes('Name')) seasonNames.set(key.slice(5), value.Name);
     const previous = previousRows.get(key);
     if (!value || fields.some(field => ['IndexNumber', 'ParentId', 'type'].includes(field))) {
-      if (previous?.type === seasonType && previous.ParentId) seasonParents.add(previous.ParentId);
+      if (previous?.type === seasonType && previous.ParentId) seasonParents.add(storedItemId(previous.ParentId));
       const parentId = value?.type === seasonType && get.get(id)?.ParentId;
       if (parentId) seasonParents.add(parentId);
+    }
+  }
+  if (seasonNames.size) {
+    const episodes = db.prepare('SELECT DISTINCT SeasonId FROM BaseItems WHERE Type=? AND SeasonId IS NOT NULL');
+    const renameEpisodes = db.prepare('UPDATE BaseItems SET SeasonName=?,SeasonId=? WHERE Type=? AND SeasonId=?');
+    for (const { SeasonId } of episodes.all(episodeType)) {
+      const id = nativeGuid(SeasonId);
+      if (seasonNames.has(id)) renameEpisodes.run(seasonNames.get(id), storedItemId(id), episodeType, SeasonId);
     }
   }
   for (const id of seasonParents)
@@ -241,8 +269,8 @@ function refreshHierarchy(db, changes, previousRows, sourceRows, report) {
   // Earlier exchanges can have the correct mapped parents but lack SeasonId.
   const missing = db.prepare('SELECT Id,ParentId,SeriesId,ParentIndexNumber FROM BaseItems WHERE Type=? AND SeasonId IS NULL AND ParentId IS NOT NULL');
   for (const item of missing.iterate(episodeType)) {
-    const origin = sourceRows.get('item/' + item.Id);
-    if (origin?.type === episodeType && origin.ParentId === item.ParentId && origin.SeriesId === item.SeriesId &&
+    const origin = sourceRows.get('item/' + nativeGuid(item.Id));
+    if (origin?.type === episodeType && storedItemId(origin.ParentId) === item.ParentId && origin.SeriesId === (item.SeriesId && nativeGuid(item.SeriesId)) &&
         origin.ParentIndexNumber === item.ParentIndexNumber) pending.add(item.Id);
   }
   for (const id of pending) {
@@ -258,32 +286,37 @@ function refreshHierarchy(db, changes, previousRows, sourceRows, report) {
       if (candidates.length === 1) [season] = candidates;
       if (candidates.length > 1) reason = 'multiple seasons under the parent series have the same season number';
     }
-    const linkedSeries = get.get(season?.SeriesId ?? null);
+    const linkedSeries = get.get(season?.SeriesId ? storedItemId(nativeGuid(season.SeriesId)) : null);
     const seriesId = series?.Id ?? (linkedSeries?.Type === seriesType ? linkedSeries.Id : null);
-    if (season && seriesId && [item.SeriesId, season.SeriesId].some(id => id && id !== seriesId)) {
+    if (season && seriesId && [item.SeriesId, season.SeriesId].some(id => id && nativeGuid(id) !== nativeGuid(seriesId))) {
       season = null;
       reason = 'season parent and recorded series disagree';
     }
-    if (!season) report('requires-action', 'item', id, 'SeasonId', reason);
+    if (!season) report('requires-action', 'item', nativeGuid(id), 'SeasonId', reason);
     update(db, 'BaseItems', {
       SeasonId: season?.Id ?? null,
       SeasonName: season?.Name ?? null,
-      ...(season && seriesId && !item.SeriesId ? { SeriesId: seriesId } : {}),
+      ...(season && seriesId && item.SeriesId !== seriesId ? { SeriesId: seriesId } : {}),
     }, { Id: id });
   }
 
 }
 
-function refreshSeriesKeys(db, targetRows, sourceRows, previousSource, previousTarget) {
+function refreshSeriesKeys(db, targetRows, sourceRows, previousSource, previousTarget, storedItemId) {
   const [seriesType, seasonType, episodeType] = itemTypes.slice(6, 9);
   const mismatches = db.prepare(`SELECT child.Id,child.Type,child.SeriesId,child.SeriesPresentationUniqueKey,
-      NULLIF(series.PresentationUniqueKey,'') AS seriesKey
+      series.Id AS matchedSeries, NULLIF(series.PresentationUniqueKey,'') AS seriesKey
     FROM BaseItems child LEFT JOIN BaseItems series ON series.Id=child.SeriesId AND series.Type=?
-    WHERE child.Type IN (?,?) AND NULLIF(child.SeriesPresentationUniqueKey,'') IS NOT NULLIF(series.PresentationUniqueKey,'')`);
-  const fillSeriesKey = db.prepare('UPDATE BaseItems SET SeriesPresentationUniqueKey=? WHERE Id=?');
+    WHERE child.Type IN (?,?) AND (NULLIF(child.SeriesPresentationUniqueKey,'') IS NOT NULLIF(series.PresentationUniqueKey,'')
+      OR (child.SeriesId IS NOT NULL AND series.Id IS NULL))`);
+  const seriesById = db.prepare("SELECT NULLIF(PresentationUniqueKey,'') AS seriesKey FROM BaseItems WHERE Id=? AND Type=?");
+  const fillSeriesKey = db.prepare('UPDATE BaseItems SET SeriesPresentationUniqueKey=?,SeriesId=? WHERE Id=?');
   for (const item of mismatches.all(seriesType, seasonType, episodeType)) {
-    const key = 'item/' + item.Id, origin = sourceRows.get(key);
-    if (origin?.type !== item.Type || origin.SeriesId !== item.SeriesId || origin.SeriesPresentationUniqueKey) continue;
+    const key = 'item/' + nativeGuid(item.Id), origin = sourceRows.get(key);
+    if (origin?.type !== item.Type || origin.SeriesId !== (item.SeriesId && nativeGuid(item.SeriesId)) || origin.SeriesPresentationUniqueKey) continue;
+    const seriesId = storedItemId(origin.SeriesId);
+    const seriesKey = !item.matchedSeries && seriesId !== item.SeriesId ? seriesById.get(seriesId, seriesType)?.seriesKey ?? null : item.seriesKey;
+    if (seriesId === item.SeriesId && seriesKey === item.SeriesPresentationUniqueKey) continue;
     const saved = previousTarget?.get(key);
     if (saved && targetRows.get(key)?.SeriesPresentationUniqueKey !== saved.SeriesPresentationUniqueKey) continue;
     if (item.SeriesPresentationUniqueKey) {
@@ -293,11 +326,13 @@ function refreshSeriesKeys(db, targetRows, sourceRows, previousSource, previousT
           saved?.SeriesPresentationUniqueKey !== item.SeriesPresentationUniqueKey ||
           previousTarget.get('item/' + saved.SeriesId)?.PresentationUniqueKey !== item.SeriesPresentationUniqueKey) continue;
     }
-    fillSeriesKey.run(item.seriesKey, item.Id);
+    fillSeriesKey.run(seriesKey, seriesId, item.Id);
   }
 }
-export async function writeJellyfin(db, changes, catalog, source, report, { adminUser, adminPassword, creditsEnd, skipperTarget, previousSource, previousTarget } = {}) {
-  let adminId;
+export async function writeJellyfin(db, changes, catalog, source, report, { adminUser, adminPassword, creditsEnd, skipperTarget, previousSource, previousTarget, retainRowBaseline, retainFieldBaseline } = {}) {
+  const storedItemId = id => catalog.storedItemIds?.get(id) ?? id;
+  const storedUserId = id => catalog.users.get(id)?.Id ?? id;
+  let adminId, createdAdminId = null;
   if (adminUser != null) {
     const matches = [...source.users].filter(([, row]) => equalsIgnoreCase(JSON.parse(row.data).Name, adminUser));
     if (matches.length !== 1 || !adminPassword) {
@@ -310,8 +345,10 @@ export async function writeJellyfin(db, changes, catalog, source, report, { admi
   const items = changes.filter((c) => c.key.startsWith('item/') && c.value);
   const storedTypeAndParent = db.prepare('SELECT Type, ParentId FROM BaseItems WHERE Id=?');
   for (const { key, value } of items) {
-    const [, id] = key.split('/');
-    if (!storedTypeAndParent.get(id)) {
+    const id = storedItemId(key.slice(5));
+    const stored = storedTypeAndParent.get(id);
+    if (stored && !itemTypes.includes(stored.Type)) throw new Error(`Cannot replace unsupported Jellyfin item type ${stored.Type} at ${key}.`);
+    if (!stored) {
       insert(db, 'BaseItems', {
         ...defaults('BaseItems'),
         Id: id,
@@ -320,10 +357,17 @@ export async function writeJellyfin(db, changes, catalog, source, report, { admi
       });
     }
   }
-  for (const { key, value, fields } of changes) {
+  // Remove deleted users before inserting new accounts so reused usernames do not violate uniqueness.
+  for (const { key, value } of changes) {
+    if (value) continue;
     const [kind, id] = key.split('/');
+    if (kind === 'user') remove(db, 'Users', storedUserId(id), 'Id');
+  }
+  for (const { key, value, fields } of changes) {
+    const [kind, canonicalId] = key.split('/');
     if (!value || (kind !== 'item' && kind !== 'user')) continue;
     if (kind === 'user') {
+      const id = canonicalId;
       if (!catalog.users.has(id)) {
         const account = source.users.get(id);
         const original = account ? JSON.parse(account.data) : {};
@@ -342,6 +386,7 @@ export async function writeJellyfin(db, changes, catalog, source, report, { admi
           RememberSubtitleSelections: 1,
           EnableUserPreferenceAccess: 1,
         });
+        if (admin) createdAdminId = id;
         for (const [i, name] of permissionNames.entries()) {
           const permission = admin
             ? name === 'IsAdministrator' || name === 'EnableMediaPlayback' || name === 'EnableAllFolders'
@@ -362,11 +407,11 @@ export async function writeJellyfin(db, changes, catalog, source, report, { admi
           db,
           'Users',
           { Username: value.Username, NormalizedUsername: upperInvariant(value.Username) },
-          { Id: id },
+          { Id: storedUserId(id) },
         );
       continue;
     }
-    const patch = {};
+    const id = storedItemId(canonicalId), patch = {};
     const keys = {
       Container: 'Container',
       IndexNumberEnd: 'IndexNumberEnd',
@@ -375,7 +420,8 @@ export async function writeJellyfin(db, changes, catalog, source, report, { admi
       CollectionType: 'CollectionType',
     };
     const edits = Object.fromEntries(
-      fields.filter((f) => Object.hasOwn(keys, f)).map((f) => [keys[f], value[f]]),
+      fields.filter((f) => Object.hasOwn(keys, f)).map((f) =>
+        [keys[f], f === 'PhysicalFolders' ? value[f].map(storedItemId) : value[f]]),
     );
     if (Object.keys(edits).length) {
       const current = db.prepare('SELECT Data FROM BaseItems WHERE Id=?').get(id)?.Data;
@@ -383,20 +429,21 @@ export async function writeJellyfin(db, changes, catalog, source, report, { admi
         try {
           patch.Data = editObjectFields(current, edits);
         } catch (e) {
-          report('conflict', 'item', id, 'Data', e.message);
+          for (const f of fields) if (Object.hasOwn(keys, f)) retainFieldBaseline?.(key, f);
+          report('conflict', 'item', canonicalId, 'Data', e.message);
         }
       }
     }
     for (const field of fields) {
       if (scalarFields.includes(field) || field === 'Album') patch[field] = sqliteValue(field, value[field]);
       else if (dateFields.includes(field)) patch[field] = fromSeconds(value[field]);
-      else if (['ParentId', 'SeriesId'].includes(field)) patch[field] = knownParent(db, value[field]);
+      else if (['ParentId', 'SeriesId'].includes(field)) patch[field] = knownParent(db, storedItemId(value[field]));
       else if (field === 'type') patch.Type = value.type;
       else if (isMarkerField(field)) {
         const target = catalog.rows?.get(key);
-        writeMarker(db, 'jellyfin', id, id, field, value[field], target,
-          fields.includes('RunTimeTicks') ? value.RunTimeTicks : target?.RunTimeTicks, report, creditsEnd, skipperTarget);
-      } else changeRelations(db, id, field, value[field], report);
+        writeMarker(db, 'jellyfin', id, canonicalId, field, value[field], target,
+          fields.includes('RunTimeTicks') ? value.RunTimeTicks : target?.RunTimeTicks, report, creditsEnd, skipperTarget, retainFieldBaseline);
+      } else changeRelations(db, canonicalId, field, value[field], catalog, report, retainFieldBaseline);
     }
     if (Object.hasOwn(patch, 'Type') || Object.hasOwn(patch, 'ParentId')) {
       const stored = storedTypeAndParent.get(id);
@@ -409,21 +456,25 @@ export async function writeJellyfin(db, changes, catalog, source, report, { admi
     update(db, 'BaseItems', patch, { Id: id });
   }
   for (const { key, value, fields } of changes.filter((c) => c.key.startsWith('play/'))) {
-    const [, id, user] = key.split('/');
-    const customDataKey = id.replaceAll('-', '').toLowerCase();
+    const [, canonicalId, canonicalUser] = key.split('/');
+    const id = storedItemId(canonicalId), user = storedUserId(canonicalUser);
+    const customDataKey = canonicalId.replaceAll('-', '').toLowerCase();
     const original = catalog.states.get(key);
     if (!value) {
       // Prefer the key written by exchange, then the native item GUID fallback.
       const mapped = original?.find(row => row.CustomDataKey === customDataKey)
-        ?? original?.find(row => row.CustomDataKey === id.toLowerCase());
+        ?? original?.find(row => row.CustomDataKey === canonicalId.toLowerCase());
       if (mapped && same(jellyfinPlaybackState(mapped), catalog.rows.get(key))) {
         db.prepare('DELETE FROM UserData WHERE ItemId=? AND UserId=? AND CustomDataKey=?')
           .run(mapped.ItemId, mapped.UserId, mapped.CustomDataKey);
       } else if (mapped) {
+        retainRowBaseline?.(key);
         report('conflict', 'play', key, 'deletion', 'mapped playback differs from the reconciled target record');
       }
-      if (original?.some(row => row !== mapped))
+      if (original?.some(row => row !== mapped)) {
+        retainRowBaseline?.(key);
         report('conflict', 'play', key, 'deletion', 'preserved playback for other native custom keys');
+      }
       continue;
     }
     if (!knownParent(db, id) || !db.prepare('SELECT 1 FROM Users WHERE Id=?').get(user)) {
@@ -437,6 +488,7 @@ export async function writeJellyfin(db, changes, catalog, source, report, { admi
     if (original) {
       for (const name of Object.keys(data)) {
         if (original.some((row) => row[name] !== original[0][name])) {
+          retainFieldBaseline?.(key, name);
           report('conflict', 'play', key, name, 'target has differing native custom keys');
           delete data[name];
         }
@@ -455,19 +507,67 @@ export async function writeJellyfin(db, changes, catalog, source, report, { admi
   const saveSearch = db.prepare(`INSERT INTO CustomItemDisplayPreferences (ItemId,UserId,Client,Key,Value) VALUES (?,?,?,?,?)
     ON CONFLICT(UserId,ItemId,Client,Key) DO UPDATE SET Value=excluded.Value`);
   for (const { key, value } of changes.filter(change => change.key.startsWith('search/'))) {
-    const [, id, user] = key.split('/');
+    const [, canonicalId, canonicalUser] = key.split('/');
+    const id = storedItemId(canonicalId), user = storedUserId(canonicalUser);
+    const existing = catalog.searchRows?.get(key);
+    if (existing != null) {
+      if (value) update(db, 'CustomItemDisplayPreferences', { ItemId: id, UserId: user, Value: value[searchHistoryKey] }, { Id: existing });
+      else remove(db, 'CustomItemDisplayPreferences', existing, 'Id');
+      continue;
+    }
     if (!value) clearSearch.run(id, user, searchHistoryClient, searchHistoryKey);
     else if (knownParent(db, id) && db.prepare('SELECT 1 FROM Users WHERE Id=?').get(user))
       saveSearch.run(id, user, searchHistoryClient, searchHistoryKey, value[searchHistoryKey]);
     else report('origin-only', 'search', key, 'identity', 'missing item or user');
   }
+  const pendingItemDeletes = new Set();
   for (const { key, value } of changes) {
     if (value) continue;
     const [kind, id] = key.split('/');
-    if (kind === 'item') remove(db, 'BaseItems', id, 'Id');
-    if (kind === 'user') remove(db, 'Users', id, 'Id');
+    if (kind === 'item') pendingItemDeletes.add(storedItemId(id));
   }
-  refreshHierarchy(db, changes, catalog.rows, source.rows, report);
-  refreshSeriesKeys(db, catalog.rows, source.rows, previousSource, previousTarget);
+  if (pendingItemDeletes.size) {
+    // Protect conflict-retained descendants from BaseItems.ParentId ON DELETE CASCADE
+    // and avoid BaseItems.OwnerId / LinkedChildren.ChildId NO ACTION foreign-key failures
+    // by retaining any deletion target still referenced by a surviving row.
+    const parentRows = db.prepare('SELECT Id, ParentId, OwnerId FROM BaseItems WHERE ParentId IS NOT NULL OR OwnerId IS NOT NULL').all();
+    const linkRows = db.prepare('SELECT ParentId, ChildId FROM LinkedChildren').all();
+    const protect = (id, reason) => {
+      if (!pendingItemDeletes.delete(id)) return false;
+      const canonicalId = nativeGuid(id);
+      retainRowBaseline?.('item/' + canonicalId);
+      report('conflict', 'item', canonicalId, 'deletion', reason);
+      return true;
+    };
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const row of parentRows) {
+        if (!pendingItemDeletes.has(row.Id) && row.ParentId && pendingItemDeletes.has(row.ParentId)) {
+          if (protect(row.ParentId, 'preserved because surviving descendant has target edits')) changed = true;
+        }
+        if (!pendingItemDeletes.has(row.Id) && row.OwnerId && pendingItemDeletes.has(row.OwnerId)) {
+          if (protect(row.OwnerId, 'preserved because surviving owned item still references it')) changed = true;
+        }
+      }
+      for (const link of linkRows) {
+        if (!pendingItemDeletes.has(link.ParentId) && pendingItemDeletes.has(link.ChildId)) {
+          if (protect(link.ChildId, 'preserved because surviving item still references it in LinkedChildren')) changed = true;
+        }
+      }
+    }
+    for (const id of pendingItemDeletes) {
+      remove(db, 'LinkedChildren', id, 'ParentId');
+      remove(db, 'MediaSegments', id);
+      remove(db, 'BaseItems', id, 'Id');
+    }
+  }
+  const effectiveChanges = changes.filter(change => {
+    if (change.value || !change.key.startsWith('item/')) return true;
+    return pendingItemDeletes.has(storedItemId(change.key.slice(5)));
+  });
+  refreshHierarchy(db, effectiveChanges, catalog.rows, source.rows, storedItemId, report);
+  refreshSeriesKeys(db, catalog.rows, source.rows, previousSource, previousTarget, storedItemId);
   repairEmbySqliteFolders(db, source.rows);
+  return createdAdminId;
 }

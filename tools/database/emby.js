@@ -16,9 +16,12 @@ import { reconcileSkipperCopies, snapshotJellyfinAndSkipper } from './intro-skip
 import {
   parseNamedOptions,
   closeResources,
+  combineOperationAndCleanupError,
   readStableJsonFile,
   readExplicitPostgresUrl,
   readExplicitPostgresSchema,
+  collectConnectionSecrets,
+  redactMessage,
 } from './cli-common.js';
 
 const usage = [
@@ -55,8 +58,11 @@ export async function runEmby(command, argv, environment = process.env, { afterD
     ? ['--postgres-url-env', args['--postgres-url-env']]
     : ['--postgres-url', args['--postgres-url']];
   const common = [...pgarg, '--schema', args['--schema']];
-  const envKey = args['--admin-password-env'],
-    adminPassword = envKey && environment[envKey];
+  const envKey = args['--admin-password-env'];
+  if (envKey && !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(envKey)) {
+    throw new Error('--admin-password-env must name one environment variable.');
+  }
+  const adminPassword = envKey && environment[envKey];
   if (Boolean(args['--admin-user']) !== Boolean(adminPassword))
     throw new Error(
       'An administrator name and nonempty password environment variable must be supplied together',
@@ -130,7 +136,7 @@ export async function runEmby(command, argv, environment = process.env, { afterD
         : undefined,
     prepareTarget:
       command === 'import'
-        ? async (root, filename, sourceId, targetId, work) => {
+        ? async (root, filename, sourceId, targetId, work, { capturedSource }) => {
             const dir = path.join(root, stateDirectory);
             const binding = path.join(dir, 'binding.json'),
               mounts = path.join(dir, 'mounts.json');
@@ -146,13 +152,14 @@ export async function runEmby(command, argv, environment = process.env, { afterD
               contract ??
               ((await exists(savedMounts(root)))
                 ? canonicalPortableMountContract(JSON.parse(await readFile(savedMounts(root), 'utf8')))
-                : await embyLibraryMounts(path.join(dir, 'origin')));
+                : await embyLibraryMounts(capturedSource));
             await writeFile(savedMounts(root), JSON.stringify(selected), { mode: 0o600 });
             await writeFile(mounts, JSON.stringify(selected), { mode: 0o600 });
             const { main: snapshot, companions } = await snapshotJellyfinAndSkipper(filename, path.join(path.dirname(filename), 'introskipper'));
             const stable = path.join(work, 'postgres-input.db');
             const skipper = path.join(work, 'postgres-skipper');
             const hashes = {};
+            let operationError;
             try {
               if (companions.length) await mkdir(skipper, { mode: 0o700 });
               for (const { name, snapshot: file } of [{ name: '', snapshot }, ...companions]) {
@@ -162,16 +169,19 @@ export async function runEmby(command, argv, environment = process.env, { afterD
                 await file.assertUnchanged();
                 hashes[name] = await fileHash(destination);
               }
+            } catch (error) {
+              operationError = error;
             } finally {
               const errors = await closeResources([snapshot, ...companions.map(file => file.snapshot)]);
-              if (errors.length) throw new AggregateError(errors, 'Could not release prepared database snapshots');
+              const combined = combineOperationAndCleanupError(operationError, errors, 'SNAPSHOT_CLEANUP_FAILED');
+              if (combined) throw combined;
             }
             return hashes;
           }
         : undefined,
     finishTarget:
       command === 'import'
-        ? async (root, work, inputHash, resuming) => {
+        ? async (root, work, inputHash, resuming, operationId) => {
             const filename = path.join(work, 'postgres-input.db'),
               state = path.join(root, stateDirectory);
             // Previously staged imports only sealed the main SQLite snapshot.
@@ -202,13 +212,14 @@ export async function runEmby(command, argv, environment = process.env, { afterD
                 createSourceSnapshot: async () => ({ filename, assertUnchanged, async close() {} }),
                 openPostgres: async (options) => {
                   try {
-                    return await PostgresDatabase.open(options);
+                    return await PostgresDatabase.open({ ...options, creationId: operationId });
                   } catch (error) {
                     if (!resuming) throw error;
-                    const db = await PostgresDatabase.open({ ...options, create: false });
+                    const db = await PostgresDatabase.open({ ...options, create: false, creationId: operationId });
                     try {
-                      const receipt = await db.readTransferReceipt();
-                      if (!receipt)
+                      // Older preparations lack a creation ID and can only be
+                      // resumed after the authenticated data transfer committed.
+                      if (operationId === undefined && !await db.readTransferReceipt())
                         throw new Error('Existing PostgreSQL schema has no committed migration receipt');
                       reused = db;
                       return db;
@@ -227,13 +238,16 @@ export async function runEmby(command, argv, environment = process.env, { afterD
         : undefined,
   });
 }
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   if (process.argv.includes('--help')) console.log(usage);
-  else
+  else {
+    const argv = process.argv.slice(3);
+    const secrets = collectConnectionSecrets(argv, process.env);
     try {
-      console.log(JSON.stringify(await runEmby(process.argv[2], process.argv.slice(3)), null, 2));
+      console.log(JSON.stringify(await runEmby(process.argv[2], argv), null, 2));
     } catch (error) {
-      console.error(error.message);
+      console.error(redactMessage(error?.message ?? String(error), secrets));
       process.exitCode = 1;
     }
+  }
 }

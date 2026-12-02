@@ -1,14 +1,17 @@
 import path from 'node:path';
-import { copyFile, lstat, mkdir, readFile, readdir, rename, utimes, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
+import { lstat, mkdir, open, readFile, readdir, rename, utimes, writeFile } from 'node:fs/promises';
 import { readXml, textOf } from '../../core/xml.js';
 import { decodeConfigurationXml } from '../../core/configuration-xml.js';
 import { ordinalIgnoreCaseKey } from '../../storage/ordinal-comparer.js';
+import { identityPathStyle } from '../../storage/uri.js';
 import { rebaseSystemConfiguration } from '../instance-system-configuration.js';
 import { cloneDirectory, directory, exists, fileHash, inside } from './files.js';
 
 export const metadataDirectory = (root, type) => path.join(root, type === 'emby' ? '' : 'data', 'metadata');
 export const libraryRoot = (root, type) => path.join(root, type === 'emby' ? '' : 'data', 'root');
-const pathApi = (value) => (/^(?:[a-z]:[\\/]|\\\\)/iu.test(value) ? path.win32 : path.posix);
+const pathApi = value => identityPathStyle(value) === 'windows' ? path.win32 : path.posix;
 const sidecar =
   /\.(?:nfo|xml|jpe?g|png|webp|avif|gif|bmp|tiff?|srt|vtt|ass|ssa|sub|idx|sup|lrc|bif|trickplay)$/iu;
 function relativeTo(root, value) {
@@ -106,7 +109,9 @@ async function snapshotSidecars(entry, destination, selected, report) {
       if (member.name.includes(':') || member.name.includes('\\'))
         throw new Error('Non-portable asset member ' + member.name);
       const name = rel ? rel + '/' + member.name : member.name;
-      if (member.isSymbolicLink()) {
+      const from = path.join(root, name);
+      const entryStat = await lstat(from, { bigint: true });
+      if (entryStat.isSymbolicLink()) {
         if (collect)
           report(
             'external',
@@ -117,23 +122,78 @@ async function snapshotSidecars(entry, destination, selected, report) {
           );
         continue;
       }
-      if (member.isDirectory()) {
+      if (entryStat.isDirectory()) {
         for (const [k, v] of await walk(name, collect)) result.set(k, v);
         continue;
       }
-      if (!member.isFile() || (!sidecar.test(member.name) && !selected.has(assetKey(entry, name)))) continue;
-      const from = path.join(root, name),
-        to = path.join(destination, name);
-      const sha = await fileHash(from);
+      if (!entryStat.isFile() || (!sidecar.test(member.name) && !selected.has(assetKey(entry, name)))) continue;
+      const to = path.join(destination, name);
+      let handle;
+      try {
+        handle = await open(from, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+      } catch (error) {
+        if (error?.code === 'ELOOP') throw new Error('Source sidecar changed to a symbolic link: ' + name, { cause: error });
+        throw error;
+      }
+      let sha, openedStat;
+      try {
+        openedStat = await handle.stat({ bigint: true });
+        if (!openedStat.isFile() || (entryStat.dev != null && entryStat.ino != null && (openedStat.dev !== entryStat.dev || openedStat.ino !== entryStat.ino))) {
+          throw new Error('Source sidecar changed before reading: ' + name);
+        }
+        const h = createHash('sha256');
+        const buffer = Buffer.allocUnsafe(64 * 1024);
+        let position = 0;
+        if (collect) {
+          await mkdir(path.dirname(to), { recursive: true, mode: 0o700 });
+          const targetExists = await exists(to);
+          if (targetExists) {
+            for (;;) {
+              const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+              if (!bytesRead) break;
+              position += bytesRead;
+              h.update(buffer.subarray(0, bytesRead));
+            }
+            sha = h.digest('hex');
+            if ((await fileHash(to)) !== sha) throw new Error('Sidecar collides with existing metadata: ' + name);
+          } else {
+            const out = await open(to, 'wx', 0o600);
+            try {
+              for (;;) {
+                const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+                if (!bytesRead) break;
+                position += bytesRead;
+                const chunk = buffer.subarray(0, bytesRead);
+                h.update(chunk);
+                let written = 0;
+                while (written < chunk.length) {
+                  written += (await out.write(chunk, written, chunk.length - written)).bytesWritten;
+                }
+              }
+            } finally {
+              await out.close();
+            }
+            sha = h.digest('hex');
+            await utimes(to, Number(openedStat.atimeNs) / 1e9, Number(openedStat.mtimeNs) / 1e9);
+            if ((await fileHash(to)) !== sha) throw new Error('Sidecar changed while copying: ' + name);
+          }
+        } else {
+          for (;;) {
+            const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+            if (!bytesRead) break;
+            position += bytesRead;
+            h.update(buffer.subarray(0, bytesRead));
+          }
+          sha = h.digest('hex');
+        }
+        const afterStat = await handle.stat({ bigint: true });
+        if (afterStat.size !== openedStat.size || afterStat.mtimeNs !== openedStat.mtimeNs || afterStat.ctimeNs !== openedStat.ctimeNs) {
+          throw new Error('Sidecar changed while reading: ' + name);
+        }
+      } finally {
+        await handle.close();
+      }
       result.set(name, sha);
-      if (!collect) continue;
-      await mkdir(path.dirname(to), { recursive: true, mode: 0o700 });
-      if ((await exists(to)) && (await fileHash(to)) !== sha)
-        throw new Error('Sidecar collides with existing metadata: ' + name);
-      const stat = await lstat(from);
-      await copyFile(from, to);
-      await utimes(to, stat.atime, stat.mtime);
-      if ((await fileHash(to)) !== sha) throw new Error('Sidecar changed while copying: ' + name);
     }
     return result;
   }
@@ -150,7 +210,8 @@ async function snapshotSidecars(entry, destination, selected, report) {
 }
 function activeMetadata(instance, original, type, settings, override) {
   if (override) return override;
-  if (!settings.identity || (type === 'emby' && inside(original, settings.setting))) return metadataDirectory(instance, type);
+  if (!settings.identity) return metadataDirectory(instance, type);
+  if (type === 'emby' && relativeTo(original, settings.setting) === '') return metadataDirectory(instance, type);
   const local = relativeTo(original, settings.identity);
   return local === null ? settings.identity : path.join(instance, local);
 }

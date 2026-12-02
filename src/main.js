@@ -41,7 +41,7 @@ export async function prepareProductionDatabase(database, expectedServerId) {
 }
 
 export async function startProductionInstance({ environment = process.env, args = [], onError = error => console.error(error),
-  systemLifecycle, onApplication } = {}) {
+  systemLifecycle, onApplication, _restoreAttempts = 0 } = {}) {
   environment = await resolveProductionEnvironment(environment);
   if (environment.MEDIAMANAGER_DATABASE !== undefined) {
     throw new Error('MEDIAMANAGER_DATABASE is no longer supported; the production runtime always uses PostgreSQL.');
@@ -122,7 +122,9 @@ export async function startProductionInstance({ environment = process.env, args 
       catch { /* Cleanup reporting must never replace the startup failure. */ }
     }
     if (error instanceof BackupRestored) {
-      return startProductionInstance({ environment, args, onError, systemLifecycle, onApplication });
+      if (systemLifecycle?.closing) throw Object.assign(new Error('Backup restore completed during shutdown.', { cause: error }), { code: 'closed' });
+      if (_restoreAttempts >= 3) throw new Error('Backup restore reload exceeded its retry limit.', { cause: error });
+      return startProductionInstance({ environment, args, onError, systemLifecycle, onApplication, _restoreAttempts: _restoreAttempts + 1 });
     }
     throw error;
   }

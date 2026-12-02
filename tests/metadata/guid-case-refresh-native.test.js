@@ -226,7 +226,7 @@ test('same-run Native SQLite Guid spelling is measured through real cold/warm re
       report.cases.push(observation);
       let source = new SqliteDatabase(control.filename, { readOnly: true, requireMigrationHistory: true }); sqliteOwners.push(source);
       const original = await orderedExchangeSnapshot(source, { signal: t.signal });
-      assert.equal(original.tables.length, 31); assert.equal(Object.keys(original.insertionOrder).length, 6);
+      assert.equal(original.tables.length, 31);
       observation.original = original;
       observation.originalRootRows = await rootRowEvidence(source);
       const database = ownPostgres(await createPostgresTestDatabase(null, 'guid_premise', { deferRuntimeSchemaInitialization: true }));

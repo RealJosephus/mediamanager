@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { quoteIdentifier as q, tableDefinition } from '../database/model.js';
 import { decodeValue } from '../database/values.js';
 import { nativeTextBytes } from '../database/native-text.js';
@@ -52,6 +53,7 @@ export function queryActivityLog(store, input, { signal, consume } = {}) {
     if (input.severity !== undefined) predicates.push(`a."LogSeverity" = ${bind(input.severity, 'integer')}`);
     const from = `FROM ${q(database.schemaName)}."ActivityLogs" a LEFT JOIN ${q(database.schemaName)}."Users" u ON a."UserId" = u."Id"`;
     const where = predicates.length ? ' WHERE ' + predicates.join(' AND ') : '';
+    signal?.throwIfAborted();
     const count = (await database.client.query(`SELECT COUNT(*)::integer AS count ${from}${where}`, values)).rows[0].count;
     let order = input.sortBy.length ? input.sortBy.map((field, index) => {
       const descending = (input.sortOrder[index] ?? input.sortOrder[0] ?? 0) !== 0;
@@ -70,16 +72,18 @@ export function queryActivityLog(store, input, { signal, consume } = {}) {
     const metadata = { TotalRecordCount: count, StartIndex: input.startIndex ?? 0 };
     if (!consume) {
       if (limit < 0 || limit > 128) throw new TypeError('Large activity responses require a streaming consumer.');
+      signal?.throwIfAborted();
       return { Items: (await database.client.query(select, values)).rows.map(rowDto), ...metadata };
     }
     signal?.throwIfAborted();
-    await database.client.query(`DECLARE activity_log_entries NO SCROLL CURSOR FOR ${select}`, values);
+    const cursor = 'activity_log_' + randomUUID().replaceAll('-', '');
+    await database.client.query(`DECLARE ${cursor} NO SCROLL CURSOR FOR ${select}`, values);
     let primary, failed = false;
     try {
       async function* pages() {
         for (;;) {
           signal?.throwIfAborted();
-          const rows = (await database.client.query('FETCH FORWARD 128 FROM activity_log_entries')).rows;
+          const rows = (await database.client.query(`FETCH FORWARD 128 FROM ${cursor}`)).rows;
           signal?.throwIfAborted();
           if (!rows.length) return;
           yield rows.map(rowDto);
@@ -89,7 +93,7 @@ export function queryActivityLog(store, input, { signal, consume } = {}) {
     } catch (error) {
       failed = true; primary = error; throw error;
     } finally {
-      try { await database.client.query('CLOSE activity_log_entries'); }
+      try { await database.client.query(`CLOSE ${cursor}`); }
       catch (error) {
         database.discardConnection(error);
         if (failed) throw Object.assign(new AggregateError([primary, error], primary?.message ?? 'Activity query and cursor cleanup failed.', { cause: primary }),
@@ -97,5 +101,5 @@ export function queryActivityLog(store, input, { signal, consume } = {}) {
         throw error;
       }
     }
-  }, { signal, readOnly: Boolean(consume) });
+  }, { signal, readOnly: true, isolation: 'repeatable-read' });
 }

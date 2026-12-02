@@ -2,6 +2,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
+import { decodeConfigurationXml } from '../../core/configuration-xml.js';
 import { parseLibraryOptions } from '../../library/options.js';
 import { canonicalIdentityRoot, canonicalPortableMountContract } from '../../storage/portable-mount-contract.js';
 import { ordinalIgnoreCaseKey } from '../../storage/ordinal-comparer.js';
@@ -29,7 +30,7 @@ export async function embyLibraryMounts(root) {
       if (!entry.isDirectory()) continue;
       const options = path.join(libraries, entry.name, 'options.xml');
       if (!(await exists(options))) continue;
-      const library = parseLibraryOptions(await readFile(options, 'utf8'));
+      const library = parseLibraryOptions(decodeConfigurationXml(await readFile(options)));
       paths.push(...(library.PathInfos ?? []));
     }
   }
