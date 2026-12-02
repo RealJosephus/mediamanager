@@ -7,19 +7,40 @@ export class NativeHttpStream {
     this.consumers = new Set(); this.done = false; this.error = null; this.reading = null; this.closing = null;
     this.initialChunk = null;
   }
-  async prime() {
+  async prime(signal) {
     this.priming = true;
+    let onAbort;
     try {
       while (true) {
-        const result = await this.reader.read();
+        signal?.throwIfAborted();
+        const read = this.reader.read();
+        let result;
+        if (signal) {
+          void read.catch(() => {});
+          result = await Promise.race([read, new Promise((_, reject) => {
+            onAbort = () => reject(signal.reason);
+            signal.addEventListener('abort', onAbort, { once: true });
+            if (signal.aborted) onAbort();
+          })]);
+          signal.removeEventListener('abort', onAbort);
+          onAbort = undefined;
+        } else {
+          result = await read;
+        }
         if (result.done) {
           this.done = true;
           throw Object.assign(new Error('Zero bytes copied from stream SharedHttpStream'), { nativeException: 'EndOfStreamException', code: 'unexpected-eof' });
         }
         if (result.value.length) { this.initialChunk = Buffer.from(result.value); return; }
       }
-    } catch (cause) { this.error = cause; this.done = true; throw cause; }
-    finally { this.priming = false; }
+    } catch (cause) {
+      this.error = cause; this.done = true;
+      if (signal?.aborted) void this.close().catch(() => {});
+      throw cause;
+    } finally {
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+      this.priming = false;
+    }
   }
   lease(onClosed) {
     if (this.done || this.closing) throw new Error('The original HTTP input is unavailable.');
@@ -79,18 +100,46 @@ export class NativeHttpStream {
 /** Each acquisition owns the upstream independently of reading bytes. Only a
  * first next() registers a byte consumer and participates in backpressure. */
 export class NativeHttpInput {
-  constructor(open, onClosed, { primeFirstBytes = false } = {}) {
+  constructor(open, onClosed, { primeFirstBytes = false, openTimeoutMs, primeTimeoutMs } = {}) {
     this.controller = new AbortController(); this.states = new Set(); this.closing = null;
     let finished = false;
     const finish = () => { if (!finished) { finished = true; onClosed(this); } };
-    this.opening = Promise.resolve().then(() => { this.controller.signal.throwIfAborted(); return open(this.controller.signal); })
-      .then(response => {
-        this.hub = new NativeHttpStream(response, () => { this.controller.abort(); });
-        if (primeFirstBytes && (this.closing || this.controller.signal.aborted)) {
-          return this.hub.close().then(() => { throw this.controller.signal.reason ?? new DOMException('The original input was closed.', 'AbortError'); });
-        }
-        return primeFirstBytes ? this.hub.prime().then(() => this.hub, cause => { throw this.controller.signal.aborted ? this.controller.signal.reason : cause; }) : this.hub;
-      });
+    this.opening = Promise.resolve().then(async () => {
+      this.controller.signal.throwIfAborted();
+      let openTimer;
+      if (openTimeoutMs > 0) {
+        openTimer = setTimeout(() => this.controller.abort(new DOMException('Timed out opening the original HTTP stream.', 'TimeoutError')), openTimeoutMs);
+        openTimer.unref?.();
+      }
+      let response;
+      try { response = await open(this.controller.signal); }
+      finally { clearTimeout(openTimer); }
+      this.hub = new NativeHttpStream(response, () => { this.controller.abort(); });
+      if (primeFirstBytes && (this.closing || this.controller.signal.aborted)) {
+        await this.hub.close();
+        throw this.controller.signal.reason ?? new DOMException('The original input was closed.', 'AbortError');
+      }
+      if (!primeFirstBytes) return this.hub;
+      let primeTimer;
+      const primeAbort = new AbortController();
+      if (primeTimeoutMs > 0) {
+        primeTimer = setTimeout(() => {
+          const reason = new DOMException('Timed out waiting for the first HTTP stream bytes.', 'TimeoutError');
+          primeAbort.abort(reason);
+          this.controller.abort(reason);
+        }, primeTimeoutMs);
+        primeTimer.unref?.();
+      }
+      try {
+        const primeSignal = primeTimeoutMs > 0 ? AbortSignal.any([this.controller.signal, primeAbort.signal]) : this.controller.signal;
+        await this.hub.prime(primeSignal);
+        return this.hub;
+      } catch (cause) {
+        throw this.controller.signal.aborted ? this.controller.signal.reason : cause;
+      } finally {
+        clearTimeout(primeTimer);
+      }
+    });
     this.finish = finish;
     void this.opening.catch(() => {
       this.controller.abort();

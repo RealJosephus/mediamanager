@@ -115,12 +115,19 @@ export class LiveTvRecordingFolders {
     }
     const configuration = await access.getConfiguration();
     if (configuration.MediaLocationsCreated == null) throw new TypeError('The recorded media locations are null.');
-    const pathsToRemove = [...new Set(configuration.MediaLocationsCreated)].filter(location => !currentPaths.has(location));
+    const activeLocations = [...currentPaths];
+    const pathsToRemove = [...new Set(configuration.MediaLocationsCreated)]
+      .filter(location => !activeLocations.some(current => nativeFileSystemPathsEqual(current, location)));
     if (pathsAdded.length || pathsToRemove.length) {
-      const removed = new Set(pathsToRemove);
-      configuration.MediaLocationsCreated = [...new Set([...configuration.MediaLocationsCreated, ...pathsAdded])]
-        .filter(location => !removed.has(location));
-      await access.saveConfiguration(configuration, 'livetv');
+      const previousLocations = configuration.MediaLocationsCreated;
+      const nextLocations = [...new Set([...previousLocations, ...pathsAdded])]
+        .filter(location => !pathsToRemove.some(removed => nativeFileSystemPathsEqual(removed, location)));
+      const changed = nextLocations.length !== previousLocations.length
+        || nextLocations.some((location, index) => location !== previousLocations[index]);
+      if (changed) {
+        configuration.MediaLocationsCreated = nextLocations;
+        await access.saveConfiguration(configuration, 'livetv');
+      }
     }
     for (const location of pathsToRemove) await this.#removePath(libraryConfiguration, location);
   }

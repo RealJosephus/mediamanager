@@ -7,6 +7,7 @@ import { md5Guid } from '@mediamanager/plugin-sdk/core/identity';
 import { decodeNativeTextEncoding } from '@mediamanager/plugin-sdk/core/native-text';
 import { XmlError } from '@mediamanager/plugin-sdk/core/xml';
 import { clrTrim } from '@mediamanager/plugin-sdk/metadata/whitespace';
+import { safeOutboundFetch } from '@mediamanager/plugin-sdk/metadata/outbound-fetch';
 import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '@mediamanager/plugin-sdk/storage/ordinal-comparer';
 import { dateTicks } from '@mediamanager/plugin-sdk/library/records';
 import { hasXmlTvRoot, indexXmlTv } from './reader.js';
@@ -31,16 +32,22 @@ const missingCodes = new Set(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'not-found
 const fileVersion = stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs ?? stat.mtimeMs, stat.ctimeNs ?? stat.ctimeMs].join(':');
 
 function xmlText(bytes, validateEncoding = true) {
-  const value = Buffer.from(bytes);
+  const value = Buffer.isBuffer(bytes) ? bytes : bytes instanceof Uint8Array
+    ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength) : Buffer.from(bytes);
   const utf32le = value.length >= 4 && (value[0] === 0xff && value[1] === 0xfe && value[2] === 0 && value[3] === 0
     || value[0] === 60 && value[1] === 0 && value[2] === 0 && value[3] === 0);
   const utf32be = value.length >= 4 && (value[0] === 0 && value[1] === 0 && value[2] === 0xfe && value[3] === 0xff
     || value[0] === 0 && value[1] === 0 && value[2] === 0 && value[3] === 60);
-  let encoding = utf32le ? 'utf-32le' : utf32be ? 'utf-32be'
-    : value[0] === 0xff && value[1] === 0xfe || value[0] === 60 && value[1] === 0 ? 'utf-16le'
-      : value[0] === 0xfe && value[1] === 0xff || value[0] === 0 && value[1] === 60 ? 'utf-16be' : 'utf-8';
-  const declaration = decodeNativeTextEncoding(value.subarray(0, Math.min(value.length, 1024)), encoding).match(/^\uFEFF?<\?xml\s+[^?]*encoding\s*=\s*['"]([^'"]+)['"]/u);
-  if (declaration) encoding = declaration[1].toLowerCase();
+  const bomUtf8 = value.length >= 3 && value[0] === 0xef && value[1] === 0xbb && value[2] === 0xbf;
+  const bomUtf16le = !utf32le && value.length >= 2 && value[0] === 0xff && value[1] === 0xfe;
+  const bomUtf16be = !utf32be && value.length >= 2 && value[0] === 0xfe && value[1] === 0xff;
+  const signature = utf32le ? 'utf-32le' : utf32be ? 'utf-32be'
+    : bomUtf16le || value[0] === 60 && value[1] === 0 ? 'utf-16le'
+      : bomUtf16be || value[0] === 0 && value[1] === 60 ? 'utf-16be' : 'utf-8';
+  const declaration = decodeNativeTextEncoding(value.subarray(0, Math.min(value.length, 1024)), signature).match(/^\uFEFF?<\?xml\s+[^?]*encoding\s*=\s*['"]([^'"]+)['"]/u);
+  const declared = declaration?.[1].toLowerCase();
+  const encoding = !declared || declared === 'utf-16' && signature.startsWith('utf-16')
+    || declared === 'utf-32' && signature.startsWith('utf-32') ? signature : declared;
   if (!validateEncoding) return decodeNativeTextEncoding(value, encoding);
   try {
     if (['utf-32', 'utf-32le', 'utf-32be'].includes(encoding)) {
@@ -51,10 +58,12 @@ function xmlText(bytes, validateEncoding = true) {
         const scalar = littleEndian ? value.readUInt32LE(index) : value.readUInt32BE(index);
         if (scalar > 0x10ffff || scalar >= 0xd800 && scalar <= 0xdfff) throw new Error('An XML UTF-32 scalar is invalid.');
       }
-    } else if (/^utf-?(?:8|16(?:le|be)?)$/u.test(encoding)) {
-      // XmlReader uses throwing decoders. StreamReader's replacement fallback
-      // in the general text helper must not silently repair malformed XML.
-      new TextDecoder(encoding, { fatal: true }).decode(value);
+      return decodeNativeTextEncoding(value, encoding);
+    }
+    if (/^utf-?(?:8|16(?:le|be)?)$/u.test(encoding)) {
+      // XmlReader uses throwing decoders. Decode once without duplicating the buffer.
+      const resolvedEncoding = bomUtf16be ? 'utf-16be' : bomUtf16le ? 'utf-16le' : bomUtf8 ? 'utf-8' : encoding;
+      return new TextDecoder(resolvedEncoding, { fatal: true }).decode(value);
     }
     return decodeNativeTextEncoding(value, encoding);
   } catch (cause) { throw new XmlError('The XML byte encoding is invalid: ' + cause.message); }
@@ -105,15 +114,31 @@ export function xmlTvCacheFile(root, id) {
 /** XMLTV listings with owned cache files and mapped local source access. */
 export function createXmlTvListingsProvider(pathOptions = {}) {
   const { source, preferredMetadataLanguage = 'en', fetch: fetchImpl = globalThis.fetch,
-    fileSystem = fs, now = Date.now, logger = {}, downloadTimeoutMs = timeoutMilliseconds } = pathOptions;
+    fileSystem = fs, now = Date.now, logger = {}, downloadTimeoutMs = timeoutMilliseconds,
+    maxDecompressedBytes = 256 * 1024 * 1024, maxIndexCacheBytes = 128 * 1024 * 1024, indexTtlMs = age } = pathOptions;
   const getCachePath = () => {
     const cachePath = pathOptions.cachePath;
     if (typeof cachePath !== 'string' || !path.isAbsolute(cachePath)) throw new TypeError('XMLTV requires an absolute owned cache directory.');
     return cachePath;
   };
   getCachePath();
-  const failures = new Map(), indexes = new Map(), lifetime = new AbortController(), work = new Set();
-  let closing;
+  const failures = new Map(), indexes = new Map(), cacheWork = new Map(), lifetime = new AbortController(), work = new Set();
+  let closing, cachedIndexBytes = 0;
+  const evictIndex = filename => {
+    const existing = indexes.get(filename);
+    if (!existing) return;
+    indexes.delete(filename);
+    cachedIndexBytes = Math.max(0, cachedIndexBytes - existing.bytes);
+  };
+  const pruneIndexes = (current = now()) => {
+    for (const [key, value] of indexes) {
+      if (value.readers === 0 && value.settled && current - value.lastUsed > indexTtlMs) evictIndex(key);
+    }
+    for (const [key, value] of indexes) {
+      if (indexes.size <= indexLimit && cachedIndexBytes <= maxIndexCacheBytes) break;
+      if (value.readers === 0 && value.settled) evictIndex(key);
+    }
+  };
   const report = cause => { try { void Promise.resolve(logger.error?.(cause)).catch(() => {}); } catch { /* Diagnostics do not replace I/O. */ } };
   const exists = async filename => {
     try { const stat = await fileSystem.stat(filename, { bigint: true }); return stat.isFile() ? stat : null; }
@@ -128,15 +153,33 @@ export function createXmlTvListingsProvider(pathOptions = {}) {
   const optionsSignal = signal => signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
   const language = info => info.PreferredLanguage && clrTrim(info.PreferredLanguage) ? info.PreferredLanguage
     : typeof preferredMetadataLanguage === 'function' ? preferredMetadataLanguage() : preferredMetadataLanguage;
-  const getXml = async (info, signal, rejectedVersion) => {
-    const cacheRoot = path.resolve(getCachePath());
-    const filename = xmlTvCacheFile(cacheRoot, info.Id);
+  // Reads can overlap. Invalidating waits for earlier readers to finish
+  // publishing and makes subsequent reads wait for the removal.
+  const withCacheFile = (filename, invalidate, operation) => {
+    const key = process.platform === 'win32' ? ordinalIgnoreCaseKey(filename) : filename;
+    let state = cacheWork.get(key);
+    if (!state) { state = { pending: new Set() }; cacheWork.set(key, state); }
+    const ready = invalidate ? Promise.allSettled(state.pending) : state.invalidation;
+    const pending = Promise.resolve(ready).then(operation);
+    state.pending.add(pending);
+    if (invalidate) state.invalidation = pending.catch(() => {});
+    return pending.finally(() => {
+      state.pending.delete(pending);
+      if (!state.pending.size) cacheWork.delete(key);
+    });
+  };
+  const getXml = async (info, filename, signal, rejectedVersion) => {
+    const cacheRoot = path.dirname(filename);
     const existing = await exists(filename), current = now();
     const cached = existing && fileVersion(existing) !== rejectedVersion ? existing : null;
     const loadedFile = (stat, index) => ({ filename, version: fileVersion(stat), index });
     if (cached && Number(cached.mtimeMs) >= current - age) return loadedFile(cached);
     if (info.Path === null || info.Path === undefined) throw new TypeError('The XMLTV path is null.');
-    const remote = /^http/iu.test(info.Path), failed = failures.get(info.Path);
+    const remote = /^http/iu.test(info.Path);
+    for (const [key, ts] of failures) {
+      if (current - ts >= age) failures.delete(key);
+    }
+    const failed = failures.get(info.Path);
     if (remote && failed !== undefined && current - failed < age) {
       if (cached) return loadedFile(cached);
       throw error('download-backoff', 'Skipping the XMLTV download after a recent failure: ' + info.Path);
@@ -152,9 +195,11 @@ export function createXmlTvListingsProvider(pathOptions = {}) {
     try {
       let original = info.Path;
       if (remote) {
-        response = await fetchImpl(info.Path, { signal: downloadSignal });
+        response = await safeOutboundFetch(info.Path, { fetch: fetchImpl, signal: downloadSignal,
+          allowedPrivateHosts: [new URL(info.Path).hostname] });
         if (!response.ok) throw Object.assign(error('http-error', 'Response status code does not indicate success: ' + response.status + '.'), { httpStatus: response.status });
         original = response.url || info.Path; input = response.body;
+        if (!input) throw error('empty-download', 'Downloaded XMLTV file is empty: ' + info.Path);
       } else {
         if (!source?.openRead) throw Object.assign(new Error('The XMLTV source has no mapped storage access.'), { code: 'unmapped-path' });
         sourceHandle = await source.openRead(info.Path, { signal: downloadSignal }); input = sourceHandle.stream;
@@ -163,11 +208,19 @@ export function createXmlTvListingsProvider(pathOptions = {}) {
       activeTemporaryFiles.add(temporaryIdentity); ownsTemporary = true;
       handle = await fileSystem.open(temporary, 'w');
       const compressed = ['.gz', '.gzip'].includes(path.extname(original.split('?')[0]).toLowerCase());
+      let writtenBytes = 0;
+      const writeChunk = async chunk => {
+        writtenBytes += chunk.byteLength;
+        if (writtenBytes > maxDecompressedBytes) {
+          throw error('size-limit-exceeded', `The XMLTV file exceeded the maximum allowed size of ${maxDecompressedBytes} bytes.`);
+        }
+        await handle.writeFile(chunk);
+      };
       if (compressed) {
         await pipeline(Readable.from(input), createGunzip(), async stream => {
-          for await (const chunk of stream) await handle.writeFile(chunk);
+          for await (const chunk of stream) await writeChunk(chunk);
         }, { signal: downloadSignal });
-      } else for await (const chunk of input) { downloadSignal.throwIfAborted(); await handle.writeFile(chunk); }
+      } else for await (const chunk of input) { downloadSignal.throwIfAborted(); await writeChunk(chunk); }
       await handle.close(); handle = undefined;
       const downloaded = await exists(temporary);
       if (!downloaded?.size) throw error('empty-download', 'Downloaded XMLTV file is empty: ' + info.Path);
@@ -197,7 +250,7 @@ export function createXmlTvListingsProvider(pathOptions = {}) {
       }
       if (ownsTemporary) await removeTemp(temporary);
       if (signal.aborted) throw signal.reason ?? cause;
-      if (cached || cause.code !== 'invalid-xmltv-document') failures.set(info.Path, now());
+      if (remote && cause.code !== 'EBUSY' && (cached || cause.code !== 'invalid-xmltv-document')) failures.set(info.Path, now());
       report(cause);
       const retained = await exists(filename);
       if (retained && fileVersion(retained) !== rejectedVersion) return loadedFile(retained);
@@ -213,24 +266,42 @@ export function createXmlTvListingsProvider(pathOptions = {}) {
   };
   const loadVersion = async ({ filename, version, index }, signal) => {
     signal.throwIfAborted();
+    const current = now();
+    pruneIndexes(current);
     let entry = indexes.get(filename);
     if (entry?.version !== version) {
+      if (entry) evictIndex(filename);
       const controller = new AbortController();
       const owned = optionsSignal(controller.signal);
-      entry = { version, controller, readers: 0, settled: Boolean(index),
+      entry = { version, controller, readers: 0, settled: Boolean(index), bytes: index?.estimatedBytes ?? 0, lastUsed: current,
         pending: index ? Promise.resolve(index) : invoke(async () => {
+          const stat = await fileSystem.stat(filename, { bigint: true });
+          if (maxDecompressedBytes > 0 && stat.size > BigInt(maxDecompressedBytes)) {
+            throw error('size-limit-exceeded', `The cached XMLTV file exceeded the maximum allowed size of ${maxDecompressedBytes} bytes.`);
+          }
           const bytes = await fileSystem.readFile(filename, { signal: owned });
           owned.throwIfAborted();
           return indexXmlTv(xmlText(bytes), owned);
         }) };
-      entry.pending.then(() => { entry.settled = true; }, () => {
+      cachedIndexBytes += entry.bytes;
+      entry.pending.then(loaded => {
         entry.settled = true;
-        if (indexes.get(filename) === entry) indexes.delete(filename);
+        const delta = (loaded?.estimatedBytes ?? 0) - entry.bytes;
+        entry.bytes = loaded?.estimatedBytes ?? 0;
+        if (indexes.get(filename) === entry) {
+          cachedIndexBytes = Math.max(0, cachedIndexBytes + delta);
+          pruneIndexes(now());
+        }
+      }, () => {
+        entry.settled = true;
+        if (indexes.get(filename) === entry) evictIndex(filename);
       });
+    } else {
+      entry.lastUsed = current;
     }
     indexes.delete(filename);
     indexes.set(filename, entry);
-    if (indexes.size > indexLimit) indexes.delete(indexes.keys().next().value);
+    pruneIndexes(current);
 
     let abort;
     entry.readers++;
@@ -242,22 +313,27 @@ export function createXmlTvListingsProvider(pathOptions = {}) {
       return await Promise.race([entry.pending, canceled]);
     } finally {
       signal.removeEventListener('abort', abort);
+      entry.lastUsed = now();
       if (--entry.readers === 0 && !entry.settled) {
-        if (indexes.get(filename) === entry) indexes.delete(filename);
+        if (indexes.get(filename) === entry) evictIndex(filename);
         entry.controller.abort();
+      } else if (entry.readers === 0) {
+        pruneIndexes(entry.lastUsed);
       }
     }
   };
   const load = async (info, signal) => {
     signal.throwIfAborted();
-    const cached = await getXml(info, signal);
-    const index = await loadVersion(cached, signal);
-    if (index.hasTvRoot) return index;
-    // A fresh file published by an earlier version may contain a different
-    // document type. Refill it without deleting a concurrent replacement.
-    const replacement = await loadVersion(await getXml(info, signal, cached.version), signal);
-    if (!replacement.hasTvRoot) throw invalidXmlTvDocument();
-    return replacement;
+    const filename = xmlTvCacheFile(path.resolve(getCachePath()), info.Id);
+    return withCacheFile(filename, false, async () => {
+      const cached = await getXml(info, filename, signal);
+      const index = await loadVersion(cached, signal);
+      if (index.hasTvRoot) return index;
+      // Refill a different document type left fresh by an earlier version.
+      const replacement = await loadVersion(await getXml(info, filename, signal, cached.version), signal);
+      if (!replacement.hasTvRoot) throw invalidXmlTvDocument();
+      return replacement;
+    });
   };
   const getChannels = async (info, signal) => {
     const combined = optionsSignal(signal), index = await load(info, combined);
@@ -265,6 +341,19 @@ export function createXmlTvListingsProvider(pathOptions = {}) {
     return index.channels(language(info), combined);
   };
   return Object.freeze({ type: 'xmltv', name: 'XmlTV', get cachePath() { return getCachePath(); },
+    invalidateCache(id, { signal } = {}) {
+      return invoke(() => {
+        let filename;
+        try { filename = xmlTvCacheFile(path.resolve(getCachePath()), id); }
+        catch (cause) { if (cause.code === 'invalid-path') return; throw cause; }
+        return withCacheFile(filename, true, async () => {
+          optionsSignal(signal).throwIfAborted();
+          evictIndex(filename);
+          try { await fileSystem.unlink(filename); }
+          catch (cause) { if (!['ENOENT', 'not-found'].includes(cause.code)) throw cause; }
+        });
+      });
+    },
     getPrograms(info, channelId, startDateUtc, endDateUtc, { signal } = {}) {
       return invoke(async () => {
         if (typeof channelId !== 'string' || !clrTrim(channelId)) throw new TypeError("Value cannot be null. (Parameter 'channelId')");
@@ -295,7 +384,7 @@ export function createXmlTvListingsProvider(pathOptions = {}) {
     },
     close() {
       lifetime.abort();
-      return closing ??= (async () => { while (work.size) await Promise.allSettled([...work]); indexes.clear(); })();
+      return closing ??= (async () => { while (work.size) await Promise.allSettled([...work]); indexes.clear(); cachedIndexBytes = 0; })();
     },
   });
 }

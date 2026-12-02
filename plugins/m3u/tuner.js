@@ -3,10 +3,11 @@ import { isIP } from 'node:net';
 import { lookup } from 'node:dns/promises';
 import { md5Guid } from '@mediamanager/plugin-sdk/core/identity';
 import { validateNativeLiveTvSource } from '@mediamanager/plugin-sdk/live-tv/contract';
-import { ordinalIgnoreCaseEquals } from '@mediamanager/plugin-sdk/storage/ordinal-comparer';
+import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '@mediamanager/plugin-sdk/storage/ordinal-comparer';
 import { decodeM3u, isEmptyM3u, parseM3uText } from './parser.js';
 import { createMediaSource } from './source.js';
 import { NativeHttpInput, NativeReservationInput } from '@mediamanager/plugin-sdk/live-tv/raw-input';
+import { safeOutboundFetch } from '@mediamanager/plugin-sdk/metadata/outbound-fetch';
 
 // Channel ordering/cache behavior follows the designated Jellyfin
 // BaseTunerHost.cs and M3UTunerHost.cs (GPL-2.0-only).
@@ -24,8 +25,10 @@ export class M3uTuner {
   #cacheWrites = new Set(); #pathOptions;
   constructor(pathOptions = {}) {
     this.#pathOptions = pathOptions;
-    const { fetch = globalThis.fetch, logger = { error() {}, warn() {} }, isLocalNetwork } = pathOptions;
-    Object.assign(this, { fetch, logger, networkOverride: isLocalNetwork });
+    const { fetch = globalThis.fetch, logger = { error() {}, warn() {} }, isLocalNetwork,
+      httpTimeoutMs = 100000, streamOpenTimeoutMs = Math.min(httpTimeoutMs, 15000),
+      streamPrimeTimeoutMs = Math.min(httpTimeoutMs, 15000), maxPlaylistBytes = 64 * 1024 * 1024 } = pathOptions;
+    Object.assign(this, { fetch, logger, networkOverride: isLocalNetwork, httpTimeoutMs, streamOpenTimeoutMs, streamPrimeTimeoutMs, maxPlaylistBytes });
   }
   get cachePath() { return this.#pathOptions.cachePath; }
   connect({ liveTv, fileSystem, users } = {}) {
@@ -52,9 +55,25 @@ export class M3uTuner {
   async #listing(info, signal) {
     if (!info || typeof info.Url !== 'string') throw new TypeError('A tuner URL is required.');
     if (/^http/iu.test(info.Url)) {
-      const response = await this.fetch(info.Url, { signal, headers: info.UserAgent ? { 'User-Agent': info.UserAgent } : {} });
-      if (!response.ok) { await response.body?.cancel(); throw new Error('The M3U source returned HTTP ' + response.status + '.'); }
-      return { stream: response.body ?? [], close: async () => { try { await response.body?.cancel(); } catch (error) { if (error.code !== 'ERR_INVALID_STATE') throw error; } } };
+      const deadline = new AbortController();
+      const timer = setTimeout(() => deadline.abort(new DOMException('The M3U HTTP request timed out.', 'TimeoutError')), this.httpTimeoutMs);
+      timer.unref?.();
+      try {
+        const response = await safeOutboundFetch(info.Url, { fetch: this.fetch, signal: AbortSignal.any([signal, deadline.signal]),
+          headers: info.UserAgent ? { 'User-Agent': info.UserAgent } : {}, allowedPrivateHosts: [new URL(info.Url).hostname] });
+        if (!response.ok) { await response.body?.cancel(); throw new Error('The M3U source returned HTTP ' + response.status + '.'); }
+        return {
+          stream: response.body ?? [],
+          signal: AbortSignal.any([signal, deadline.signal]),
+          close: async () => {
+            clearTimeout(timer);
+            try { await response.body?.cancel(); } catch (error) { if (error.code !== 'ERR_INVALID_STATE') throw error; }
+          },
+        };
+      } catch (error) {
+        clearTimeout(timer);
+        throw error;
+      }
     }
     return this.fileSystem.openRead(info.Url, { signal });
   }
@@ -62,7 +81,7 @@ export class M3uTuner {
     if (enableCache && info.Id && this.#memory.has(info.Id)) return this.#memory.get(info.Id);
     const source = await this.#listing(info, signal); let channels;
     try {
-      const text = await decodeM3u(source.stream, { signal });
+      const text = await decodeM3u(source.stream, { signal: source.signal ?? signal, maxBytes: this.maxPlaylistBytes });
       channels = parseM3uText(text, { channelIdPrefix: channelPrefix(info), tunerHostId: info.Id });
       if (!channels.length && !isEmptyM3u(text)) throw new Error('The M3U source did not return a valid channel playlist.');
     } finally { await source.close(); }
@@ -71,17 +90,14 @@ export class M3uTuner {
   }
   async #writeCache(filename, channels, signal) {
     if (this.#cacheWrites.has(filename)) throw Object.assign(new Error('The tuner cache is in use.'), { code: 'EBUSY' });
-    this.#cacheWrites.add(filename); let file;
+    this.#cacheWrites.add(filename);
     try {
       signal.throwIfAborted();
       await this.fileSystem.mkdir(path.dirname(filename), { recursive: true });
-      try { file = await this.fileSystem.open(filename, 'r+'); }
-      catch (error) { if (error.code !== 'ENOENT') throw error; file = await this.fileSystem.open(filename, 'wx'); }
-      // Native AsyncFile.OpenWrite uses OpenOrCreate, preserving an old suffix
-      // when a shorter JSON list overwrites the beginning of an existing file.
       signal.throwIfAborted();
-      await file.writeFile(JSON.stringify(channels.map(channel => ({ ...channel, ChannelType: 0 }))));
-    } finally { try { await file?.close(); } finally { this.#cacheWrites.delete(filename); } }
+      await this.fileSystem.writeFile(filename, JSON.stringify(channels.map(channel => ({ ...channel, ChannelType: 0 }))),
+        { signal, atomic: true });
+    } finally { this.#cacheWrites.delete(filename); }
   }
   getChannels(enableCache, options) {
     return this.getChannelListing(enableCache, options).then(listing => listing.channels);
@@ -89,23 +105,28 @@ export class M3uTuner {
   getChannelListing(enableCache, options) {
     return this.#run(options, async (configuration, signal) => {
       const result = [];
+      const seenIds = new Set();
       let complete = true;
       for (const info of configuration.TunerHosts.filter(info => equals(info.Type, this.type))) {
         const filename = this.#cacheFile(info);
         try {
           const channels = await this.#channels(info, enableCache, signal);
           // Native deduplicates against earlier hosts, not inside this batch.
-          const fresh = channels.filter(channel => !result.some(value => equals(value.Id, channel.Id))); result.push(...fresh);
+          const fresh = channels.filter(channel => !seenIds.has(channel.Id == null ? null : ordinalIgnoreCaseKey(channel.Id)));
+          result.push(...fresh);
+          for (const channel of fresh) seenIds.add(channel.Id == null ? null : ordinalIgnoreCaseKey(channel.Id));
           if (!enableCache) try {
             await this.#writeCache(filename, channels, signal);
-          } catch (error) { if (!ioError(error) && !['EBUSY', 'EEXIST'].includes(error.code)) throw error; }
+          } catch (error) { if (!ioError(error) && !['EBUSY', 'EEXIST', 'ENOTSUP'].includes(error.code)) throw error; }
         } catch (error) {
           signal.throwIfAborted(); this.#report(error);
           complete = false;
           if (enableCache) try {
             const cache = JSON.parse(await this.fileSystem.readFile(filename, { encoding: 'utf8', signal }));
             if (!Array.isArray(cache)) throw new TypeError('A tuner channel cache must be an array.');
-            result.push(...cache.map(channel => ({ ...channel, ChannelType: channel.ChannelType === 0 ? 'TV' : channel.ChannelType === 1 ? 'Radio' : channel.ChannelType })));
+            const restored = cache.map(channel => ({ ...channel, ChannelType: channel.ChannelType === 0 ? 'TV' : channel.ChannelType === 1 ? 'Radio' : channel.ChannelType }));
+            result.push(...restored);
+            for (const channel of restored) seenIds.add(channel.Id == null ? null : ordinalIgnoreCaseKey(channel.Id));
           } catch (fallback) { if (!ioError(fallback)) throw fallback; }
         }
       }
@@ -161,14 +182,25 @@ export class M3uTuner {
           if (info.TunerCount > 0 && suppliedCount >= info.TunerCount) throw conflict();
         };
         checkLimit();
+        const requestStream = (signal, method) => {
+          const configured = /^https?:\/\//iu.test(info.Url) ? new URL(info.Url) : new URL(mediaSource.Path);
+          return safeOutboundFetch(mediaSource.Path, { fetch: this.fetch, signal, method,
+            headers: mediaSource.RequiredHttpHeaders, allowedPrivateHosts: [configured.hostname], lookup: this.#pathOptions.lookup });
+        };
         let nativeSharedHttpStream = false;
         if (mediaSource.Protocol === 'Http' && info.AllowStreamSharing && !info.EnableStreamLooping) {
           const extension = path.extname(new URL(mediaSource.Path).pathname).toLowerCase();
           nativeSharedHttpStream = ['.ts', '.tsv', '.m2t'].includes(extension);
-          if (!extension) try {
-            const head = await this.fetch(mediaSource.Path, { method: 'HEAD', signal });
-            nativeSharedHttpStream = head.ok && head.headers.get('content-type')?.split(';')[0].toLowerCase() === 'video/mp2t'; await head.body?.cancel();
-          } catch (error) { signal.throwIfAborted(); this.#report(error); }
+          if (!extension) {
+            const headDeadline = new AbortController();
+            const headTimer = setTimeout(() => headDeadline.abort(new DOMException('The M3U HEAD request timed out.', 'TimeoutError')), this.streamOpenTimeoutMs);
+            headTimer.unref?.();
+            try {
+              const head = await requestStream(AbortSignal.any([signal, headDeadline.signal]), 'HEAD');
+              nativeSharedHttpStream = head.ok && head.headers.get('content-type')?.split(';')[0].toLowerCase() === 'video/mp2t'; await head.body?.cancel();
+            } catch (error) { signal.throwIfAborted(); this.#report(error); }
+            finally { clearTimeout(headTimer); }
+          }
         }
         if (!nativeSharedHttpStream) {
           // Native LiveStream.Open reserves/describes its source. It does not
@@ -181,10 +213,8 @@ export class M3uTuner {
         // Fresh provider opens are independent. DefaultLiveTvService decides
         // reuse by its ordered OriginalStreamId registry; retain owns a new
         // consumer of precisely this input without reopening its upstream.
-        const input = new NativeHttpInput(async upstreamSignal => {
-          const response = await this.fetch(mediaSource.Path, { signal: upstreamSignal, headers: mediaSource.RequiredHttpHeaders });
-          return response;
-        }, input => this.#hubs.delete(input), { primeFirstBytes: true });
+        const input = new NativeHttpInput(requestStream, input => this.#hubs.delete(input),
+          { primeFirstBytes: true, openTimeoutMs: this.streamOpenTimeoutMs, primeTimeoutMs: this.streamPrimeTimeoutMs });
         input.tunerHostId = info.Id; this.#hubs.add(input);
         return await this.#ownedInput(input, source, signal);
       } catch (error) { signal.throwIfAborted(); this.#report(error); }

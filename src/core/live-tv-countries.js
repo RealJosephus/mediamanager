@@ -21,11 +21,38 @@ function day(value, utc = true) {
   return utc ? date.toISOString().slice(0, 10) : `${String(date.getFullYear()).padStart(4, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
-const imageKey = url => url.replace(/^.*?\/image\//iu, '').split('?')[0];
+const imageKey = url => url.replace(/^.*?\/image\//iu, '').split(/[?#]/u, 1)[0];
+export function isSchedulesDirectUrl(url) {
+  if (typeof url !== 'string' || !url) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.replace(/\.+$/u, '').toLowerCase();
+    return host === 'schedulesdirect.org' || host.endsWith('.schedulesdirect.org');
+  } catch {
+    return false;
+  }
+}
+
+export function schedulesDirectArtworkUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.origin === 'https://json.schedulesdirect.org' && !url.username && !url.password
+      && url.pathname.startsWith('/20141201/image/') ? url : null;
+  } catch { return null; }
+}
+
+export function removeSchedulesDirectArtworkToken(value) {
+  const url = schedulesDirectArtworkUrl(value);
+  if (!url) return value;
+  for (const name of [...url.searchParams.keys()]) if (name.toLowerCase() === 'token') url.searchParams.delete(name);
+  return url.href;
+}
 
 /** Shared Schedules Direct country cache and per-image admission state. */
 export class LiveTvCountriesClient {
   #cache;
+  #httpLifetime = new AbortController();
   #closed = false;
   #closing;
   #work = new Set();
@@ -39,13 +66,13 @@ export class LiveTvCountriesClient {
   #rejectionWrite = Promise.resolve();
   constructor(options = {}) {
     const { cachePath, fileSystem = fs, fetch = globalThis.fetch, now = () => new Date(), url = countryUrl,
-      timeoutMs = 100000, userAgent } = options;
+      timeoutMs = 100000, userAgent, onError = () => {} } = options;
     if (typeof cachePath !== 'string' || !cachePath || typeof fileSystem?.stat !== 'function'
       || typeof fileSystem?.readFile !== 'function' || typeof fileSystem?.open !== 'function'
       || typeof fileSystem?.mkdir !== 'function' || typeof fileSystem?.unlink !== 'function'
       || typeof fetch !== 'function' || typeof now !== 'function' || !Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647
       || userAgent !== undefined && typeof userAgent !== 'string') throw new TypeError('Country discovery requires its instance cache, filesystem, HTTP client and clock.');
-    Object.assign(this, { fileSystem, fetch, now, url, timeoutMs, userAgent, pathOptions: options });
+    Object.assign(this, { fileSystem, fetch, now, url, timeoutMs, userAgent, onError, pathOptions: options });
   }
   get cachePath() { return this.pathOptions.cachePath; }
   get tokenGeneration() { return this.#tokenGeneration; }
@@ -61,7 +88,8 @@ export class LiveTvCountriesClient {
 
   initialize() { return this.#admit(() => this.#initialize()); }
   #initialize() {
-    return this.#initialization ??= this.#loadDailyLimitDate().then(value => { this.#imageLimitDate = value; });
+    return this.#initialization ??= this.#loadDailyLimitDate().then(value => { this.#imageLimitDate = value; })
+      .catch(error => { this.#initialization = undefined; throw error; });
   }
   async #exists(filename) {
     try { return !(await this.fileSystem.stat(filename)).isDirectory(); }
@@ -89,8 +117,11 @@ export class LiveTvCountriesClient {
   }
 
   async #limitActive(metadata) {
-    if (metadata) await (this.#metadataInitialization ??= this.#loadDailyLimitDate('sd-metadata-limit.txt').then(date => { this.#metadataLimitDate = date; }));
-    else await this.#initialize();
+    if (metadata) {
+      await (this.#metadataInitialization ??= this.#loadDailyLimitDate('sd-metadata-limit.txt')
+        .then(date => { this.#metadataLimitDate = date; })
+        .catch(error => { this.#metadataInitialization = undefined; throw error; }));
+    } else await this.#initialize();
     const date = metadata ? this.#metadataLimitDate : this.#imageLimitDate;
     if (date === null) return false;
     if (date >= day(this.now())) return true;
@@ -114,10 +145,10 @@ export class LiveTvCountriesClient {
         }
       }
       return keys;
-    })();
+    })().catch(error => { this.#rejectedImages = undefined; throw error; });
   }
   canDownloadImage(url) {
-    return this.#admit(async () => !/schedulesdirect/iu.test(url) || !await this.#limitActive(false)
+    return this.#admit(async () => !isSchedulesDirectUrl(url) || !await this.#limitActive(false)
       && !(await this.#imageKeys()).has(imageKey(url)));
   }
   async #markLimit(metadata) {
@@ -132,10 +163,10 @@ export class LiveTvCountriesClient {
   }
   markImageLimit() { return this.#admit(() => this.#markLimit(false)); }
   markMetadataLimit() { return this.#admit(() => this.#markLimit(true)); }
-  reportImageSuccess(url) { if (/schedulesdirect/iu.test(url)) this.#consecutiveFailures = 0; }
+  reportImageSuccess(url) { if (isSchedulesDirectUrl(url)) this.#consecutiveFailures = 0; }
   reportImageFailure(url, error) {
     return this.#admit(async () => {
-      if (!/schedulesdirect/iu.test(url)) return false;
+      if (!isSchedulesDirectUrl(url)) return false;
       const code = error.sdCode;
       if (code == null) {
         if (++this.#consecutiveFailures === 10) await this.#markLimit(false);
@@ -152,10 +183,13 @@ export class LiveTvCountriesClient {
           const file = path.join(this.cachePath, 'sd-rejected-images.txt');
           const write = this.#rejectionWrite.then(async () => {
             await this.fileSystem.mkdir(this.cachePath, { recursive: true });
-            const prior = await this.#exists(file) ? await this.fileSystem.readFile(file, 'utf8') : '';
-            await this.fileSystem.writeFile(file, prior + day(this.now()) + '\t' + key + '\n');
+            const line = day(this.now()) + '\t' + key + '\n';
+            const handle = await this.fileSystem.open(file, 'a');
+            try { await handle.writeFile(line); } finally { await handle.close(); }
           });
-          this.#rejectionWrite = write.catch(() => {});
+          this.#rejectionWrite = write.catch(writeError => {
+            try { void Promise.resolve(this.onError?.(writeError)).catch(() => {}); } catch { /* Diagnostics cannot replace failure classification. */ }
+          });
           await this.#rejectionWrite;
         }
       }
@@ -190,13 +224,16 @@ export class LiveTvCountriesClient {
     let response, bytes; const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(new DOMException('The HTTP client request timed out.', 'TimeoutError')), this.timeoutMs); timer.unref?.();
     try {
-      response = await this.fetch(this.url, { signal: timeout.signal, headers: { Accept: 'application/json; q=1.0, application/xml; q=0.9, */*; q=0.8',
+      const signal = AbortSignal.any([timeout.signal, this.#httpLifetime.signal]);
+      response = await this.fetch(this.url, { signal, headers: { Accept: 'application/json; q=1.0, application/xml; q=0.9, */*; q=0.8',
         ...(this.userAgent ? { 'User-Agent': this.userAgent } : {}) } });
       // Default HttpClient.GetAsync buffers content before EnsureSuccessStatusCode.
       bytes = Buffer.from(await response.arrayBuffer());
+      signal.throwIfAborted();
       if (!response.ok) throw Object.assign(new Error(`Response status code does not indicate success: ${response.status}.`),
         { code: 'http-error', httpStatus: response.status, status: 500 });
     } catch (error) {
+      this.#httpLifetime.signal.throwIfAborted();
       throw httpFailure(error);
     } finally { clearTimeout(timer); await response?.body?.cancel().catch(() => {}); }
     await this.fileSystem.mkdir(path.dirname(filename), { recursive: true });
@@ -213,6 +250,7 @@ export class LiveTvCountriesClient {
   close() {
     if (this.#closing) return this.#closing;
     this.#closed = true;
+    this.#httpLifetime.abort(unavailable());
     return this.#closing = (async () => { while (this.#work.size) await Promise.allSettled([...this.#work]); })();
   }
 }

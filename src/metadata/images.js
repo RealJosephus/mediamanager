@@ -1,5 +1,8 @@
-import { imagePathApi, imageIdentityPath } from './image-assets.js';
+import { imagePathApi, imageIdentityPath, readImageMetadataBytes, sameImageModification } from './image-assets.js';
+import { checkSvg } from '../images/processor.js';
 import { imageSavePaths, internalImagePath, multipleImages, containingImageFolder } from './image-paths.js';
+import { isSchedulesDirectUrl, removeSchedulesDirectArtworkToken, schedulesDirectArtworkUrl } from '../core/live-tv-countries.js';
+import { safeOutboundFetch } from './outbound-fetch.js';
 import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { clrTrim } from './whitespace.js';
 import { nativeDate } from '../sessions/user-data.js';
@@ -71,13 +74,105 @@ export function publishNativeImageInfos(item, images) {
     BlurHash: image.BlurHash ?? (image.Blurhash == null ? null : Buffer.from(image.Blurhash).toString('utf8')) }));
 }
 
+const defaultResponseArrayBuffer = new Response().arrayBuffer;
+const ftypImageBrands = new Set(['avif', 'avis', 'mif1', 'msf1', 'heic', 'heix', 'hevc', 'hevx']);
+
+function hasValidImageMagic(bytes, mimeType) {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) return false;
+  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) return false; // reject gzip-disguised payloads
+  const isSvgMime = String(mimeType ?? '').toLowerCase() === 'image/svg+xml';
+  if (isSvgMime) {
+    try { checkSvg(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), 'image.svg'); return true; }
+    catch { return false; }
+  }
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+    && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return true; // PNG
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return true; // JPEG
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38
+    && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) return true; // GIF
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return true; // WebP
+  if (bytes.length >= 26 && bytes[0] === 0x42 && bytes[1] === 0x4d) return true; // BMP
+  if (bytes.length >= 4 && ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00)
+    || (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a))) return true; // TIFF
+  if (bytes.length >= 4 && bytes[0] === 0x00 && bytes[1] === 0x00 && (bytes[2] === 0x01 || bytes[2] === 0x02) && bytes[3] === 0x00) return true; // ICO/CUR
+  if (bytes.length >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+    const brand = Buffer.from(bytes.buffer, bytes.byteOffset + 8, 4).toString('ascii').toLowerCase();
+    if (ftypImageBrands.has(brand)) return true; // AVIF/HEIF
+  }
+  return false;
+}
+
+async function readStreamWithLimit(response, limit, signal, overflowError) {
+  if (typeof response.body?.getReader === 'function' && response.arrayBuffer === defaultResponseArrayBuffer) {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    let onAbort;
+    try {
+      for (;;) {
+        signal?.throwIfAborted();
+        const read = reader.read();
+        let next;
+        if (signal) {
+          void read.catch(() => {});
+          next = await Promise.race([read, new Promise((_, reject) => {
+            onAbort = () => reject(signal.reason);
+            signal.addEventListener('abort', onAbort, { once: true });
+            if (signal.aborted) onAbort();
+          })]);
+          signal.removeEventListener('abort', onAbort);
+          onAbort = undefined;
+        } else {
+          next = await read;
+        }
+        if (next.done) break;
+        const chunk = Buffer.from(next.value.buffer, next.value.byteOffset, next.value.byteLength);
+        total += chunk.length;
+        if (limit > 0 && total > limit) throw overflowError();
+        chunks.push(chunk);
+      }
+    } finally {
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks, total);
+  }
+  const pending = response.arrayBuffer();
+  let raw;
+  if (signal) {
+    void pending.catch(() => {});
+    let onAbort;
+    try {
+      raw = await Promise.race([pending, new Promise((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener('abort', onAbort, { once: true });
+        if (signal.aborted) onAbort();
+      })]);
+    } finally {
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+    }
+  } else {
+    raw = await pending;
+  }
+  const bytes = Buffer.from(raw);
+  if (limit > 0 && bytes.length > limit) throw overflowError();
+  return bytes;
+}
+
 export class MetadataImages {
   #cache = new Map();
+  #cacheBytes = 0;
   #requests = new Map();
   #operations = new Set();
   #cacheTimer;
   #lifetime = new AbortController();
-  constructor({ fetch = globalThis.fetch, now = () => Date.now(), logger = { error() {} }, processor = new ImageProcessor({ logger }), monitor } = {}) { Object.assign(this, { fetch, now, logger, processor, monitor }); }
+  constructor({ fetch = globalThis.fetch, now = () => Date.now(), logger = { error() {} }, processor = new ImageProcessor({ logger }), monitor,
+    maxImageBytes = 50 * 1024 * 1024, maxCacheBytes = 64 * 1024 * 1024, maxCacheEntries = 256, timeoutMs = 30_000,
+    allowPrivateAddresses = false, lookup, validateProviderImageBytes = false, schedulesDirectArtworkToken } = {}) {
+    Object.assign(this, { fetch, now, logger, processor, monitor, maxImageBytes, maxCacheBytes, maxCacheEntries, timeoutMs,
+      allowPrivateAddresses, lookup, validateProviderImageBytes, schedulesDirectArtworkToken });
+  }
   #runOperation(signal, operation) {
     this.#lifetime.signal.throwIfAborted();
     const task = operation(signal ? AbortSignal.any([signal, this.#lifetime.signal]) : this.#lifetime.signal);
@@ -85,11 +180,27 @@ export class MetadataImages {
     task.then(() => this.#operations.delete(task), () => this.#operations.delete(task));
     return task;
   }
+  #deleteCacheEntry(url, entry) {
+    this.#cache.delete(url);
+    this.#cacheBytes = Math.max(0, this.#cacheBytes - (entry?.bytes?.length ?? 0));
+  }
+  #storeCacheEntry(url, entry) {
+    const size = entry?.bytes?.length ?? 0;
+    if (size > this.maxCacheBytes) return;
+    const existing = this.#cache.get(url);
+    if (existing) this.#deleteCacheEntry(url, existing);
+    for (const [key, oldest] of this.#cache) {
+      if (this.#cache.size < this.maxCacheEntries && this.#cacheBytes + size <= this.maxCacheBytes) break;
+      this.#deleteCacheEntry(key, oldest);
+    }
+    this.#cache.set(url, entry);
+    this.#cacheBytes += size;
+  }
   #expireCache() {
     clearTimeout(this.#cacheTimer); this.#cacheTimer = undefined;
     const now = this.now(); let expires = Infinity;
     for (const [url, entry] of this.#cache) {
-      if (entry.expires <= now) this.#cache.delete(url);
+      if (entry.expires <= now) this.#deleteCacheEntry(url, entry);
       else expires = Math.min(expires, entry.expires);
     }
     if (expires !== Infinity && !this.#lifetime.signal.aborted) {
@@ -146,14 +257,32 @@ export class MetadataImages {
       try { file = await loaded.imageAssets.stat(image.Path, { signal }); }
       catch (error) { if (signal?.aborted) throw error; this.logger.error(error, 'Cannot get image file information'); continue; }
       if (file.kind !== 'file') continue;
-      const old = { Width: image.Width, Height: image.Height, Blurhash: image.Blurhash && Buffer.from(image.Blurhash).toString('utf8'), DateModified: image.DateModified };
-      let bytes, size = { Width: image.Width ?? 0, Height: image.Height ?? 0 };
-      try { bytes = await loaded.imageAssets.read(image.Path, { signal }); size = await this.processor.getImageSize(bytes, image.Path, { signal }); image.Width = size.Width; image.Height = size.Height; }
-      catch (error) { if (signal?.aborted) throw error; this.logger.error(error, 'Cannot get image dimensions'); image.Width = image.Height = 0; size = { Width: 0, Height: 0 }; }
-      try { image.Blurhash = Buffer.from(bytes ? await this.processor.getImageBlurHash(bytes, image.Path, size, { signal }) : '', 'utf8'); }
-      catch (error) { if (signal?.aborted) throw error; this.logger.error(error, 'Cannot compute image BlurHash'); image.Blurhash = Buffer.alloc(0); }
+      const previousHash = image.Blurhash == null ? image.BlurHash : Buffer.from(image.Blurhash).toString('utf8');
+      const old = { Width: image.Width, Height: image.Height, DateModified: image.DateModified };
+      let input, fullBytes, size = { Width: 0, Height: 0 };
+      try {
+        input = await readImageMetadataBytes(loaded.imageAssets, image.Path, { signal });
+        if (input.complete) fullBytes = input.bytes;
+        size = await this.processor.getImageSize(input.bytes, image.Path, { signal });
+      }
+      catch (error) { if (signal?.aborted) throw error; this.logger.error(error, 'Cannot get image dimensions'); }
+      const sameSourcePrefix = input?.complete === false && sameImageModification(old.DateModified, file.modified);
+      if (!sameSourcePrefix || size.Width > 0 && size.Height > 0) {
+        image.Width = size.Width; image.Height = size.Height;
+      }
+      const sizeChanged = old.Width !== image.Width || old.Height !== image.Height;
+      // Local replacement can leave an old hash on a row with dimensions
+      // reset to zero. Retain a hash only when its measured row still matches.
+      let hash = '';
+      if (sameSourcePrefix && old.Width > 0 && old.Height > 0 && !sizeChanged) hash = previousHash ?? '';
+      else if (fullBytes) {
+        try { hash = await this.processor.getImageBlurHash(fullBytes, image.Path, size, { signal }); }
+        catch (error) { if (signal?.aborted) throw error; this.logger.error(error, 'Cannot compute image BlurHash'); }
+      }
+      image.Blurhash = Buffer.from(hash, 'utf8');
+      if (Object.hasOwn(image, 'BlurHash')) image.BlurHash = hash;
       image.DateModified = modified(file);
-      changed ||= old.Width !== image.Width || old.Height !== image.Height || old.Blurhash !== image.Blurhash.toString('utf8') || old.DateModified !== image.DateModified;
+      changed ||= sizeChanged || previousHash !== hash || old.DateModified !== image.DateModified;
     }
     changed = await this.validate(images, loaded.imageAssets, signal) || changed;
     if (persistImages) {
@@ -316,6 +445,13 @@ export class MetadataImages {
     let changed = await this.validate(images, loaded.imageAssets, signal);
     const folder = loaded.item?.Path && containingImageFolder(loaded.item);
     const storedWithMedia = candidate => folder && ordinalIgnoreCaseKey(folder).includes(ordinalIgnoreCaseKey(imagePathApi(candidate.Path).dirname(candidate.Path)));
+    const updateFileDate = (old, file) => {
+      const current = modified(file);
+      if (old.DateModified !== current && (old.Width > 0 || old.Height > 0) && !sameImageModification(old.DateModified, file.modified)) {
+        old.Width = old.Height = 0; changed = true;
+      }
+      old.DateModified = current;
+    };
     const foundTypes = [];
     for (const type of singular) {
       const file = candidates.find(image => image.Type === type); if (!file) continue;
@@ -323,18 +459,24 @@ export class MetadataImages {
       const old = images.find(image => image.Type === type);
       if (!old) { images.push(row(file, type)); changed = true; }
       else if (!same(old.Path, file.Path)) { Object.assign(old, { Path: file.Path, DateModified: modified(file), Width: 0, Height: 0 }); changed = true; }
-      else { if (old.DateModified !== modified(file) && (old.Width > 0 || old.Height > 0)) { old.Width = old.Height = 0; changed = true; } old.DateModified = modified(file); }
+      else updateFileDate(old, file);
     }
     for (const file of candidates.filter(image => image.Type === 'Backdrop')) {
       if (storedWithMedia(file)) foundTypes.push('Backdrop');
       const old = images.find(image => image.Type === 'Backdrop' && same(image.Path, file.Path));
       if (!old) { images.push(row(file, 'Backdrop')); changed = true; }
-      else if (!remote(old)) { if (old.DateModified !== modified(file) && (old.Width > 0 || old.Height > 0)) { old.Width = old.Height = 0; changed = true; } old.DateModified = modified(file); }
+      else if (!remote(old)) updateFileDate(old, file);
     }
     this.updateReplaceImages(options, foundTypes);
     return changed;
   }
   async download(url, signal) {
+    url = removeSchedulesDirectArtworkToken(url);
+    let parsed;
+    try { parsed = new URL(url); } catch { throw Object.assign(new Error('The image URL is invalid.'), { code: 'http-error', status: 400 }); }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw Object.assign(new Error(`Unsupported image URL scheme '${parsed.protocol}'.`), { code: 'http-error', status: 400 });
+    }
     signal = signal ? AbortSignal.any([signal, this.#lifetime.signal]) : this.#lifetime.signal;
     while (true) {
       signal.throwIfAborted();
@@ -345,22 +487,54 @@ export class MetadataImages {
     this.#expireCache();
     const cached = this.#cache.get(url); if (cached) return cached;
     const task = (async () => {
+      const requestSignal = this.timeoutMs > 0 ? AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]) : signal;
       let response;
-      try { response = await this.fetch(url, { signal }); }
-      catch (error) { if (signal?.aborted || error?.name === 'AbortError') throw error; throw downloadFailure(error, 'http-error'); }
-      const value = await this.#readResponse(response, url, signal);
-      const entry = { ...value, expires: this.now() + 10000 }; this.#cache.set(url, entry); this.#expireCache(); return entry;
+      const artworkUrl = schedulesDirectArtworkUrl(url);
+      try {
+        let token;
+        if (artworkUrl) {
+          const listingId = /^#listing=([a-f0-9]{32})$/iu.exec(artworkUrl.hash)?.[1];
+          artworkUrl.hash = '';
+          token = await this.schedulesDirectArtworkToken?.(requestSignal, listingId);
+          if (token) artworkUrl.searchParams.set('token', token);
+        }
+        response = await safeOutboundFetch(artworkUrl?.href ?? url, {
+          fetch: this.fetch,
+          signal: requestSignal,
+          allowPrivateAddresses: !artworkUrl && this.allowPrivateAddresses === true,
+          ...(token && { redirectUrl: target => {
+            for (const [name, value] of [...target.searchParams]) if (value === token) target.searchParams.delete(name, value);
+            return target;
+          } }),
+          lookup: this.lookup,
+        });
+      }
+      catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') throw error;
+        if (artworkUrl) throw Object.assign(new Error('Schedules Direct artwork could not be fetched.'),
+          { code: 'http-error', status: error.status ?? 502, ...(error.sdCode && { sdCode: error.sdCode }) });
+        throw downloadFailure(error, 'http-error');
+      }
+      const value = await this.#readResponse(response, url, requestSignal, { validateMagic: true });
+      const entry = { ...value, expires: this.now() + 10000 }; this.#storeCacheEntry(url, entry); this.#expireCache(); return entry;
     })();
     this.#requests.set(url, task); try { return await task; } finally { this.#requests.delete(url); }
   }
   async close() {
-    this.#lifetime.abort(); clearTimeout(this.#cacheTimer); this.#cacheTimer = undefined; this.#cache.clear();
+    this.#lifetime.abort(); clearTimeout(this.#cacheTimer); this.#cacheTimer = undefined; this.#cache.clear(); this.#cacheBytes = 0;
     await Promise.allSettled([...this.#requests.values(), ...this.#operations]);
   }
-  async #readResponse(response, url, signal) {
+  async #readResponse(response, url, signal, { validateMagic = false } = {}) {
     try {
-      if (/schedulesdirect/iu.test(url) && response.headers.get('content-type')?.includes('json')) {
-        const result = await response.json().catch(() => null);
+      const limit = this.maxImageBytes;
+      if (isSchedulesDirectUrl(url) && response.headers.get('content-type')?.includes('json')) {
+        const errorLimit = limit > 0 ? Math.min(limit, 65536) : 65536;
+        let result = null;
+        try {
+          const errorBytes = await readStreamWithLimit(response, errorLimit, signal,
+            () => Object.assign(new Error('Schedules Direct error payload exceeded limit.'), { code: 'http-error', status: 413 }));
+          result = errorBytes.length ? JSON.parse(errorBytes.toString('utf8')) : null;
+        } catch { result = null; }
         throw Object.assign(new Error('Schedules Direct did not return an image.'), {
           code: 'http-error', status: response.status, sdCode: result?.code,
         });
@@ -368,18 +542,29 @@ export class MetadataImages {
       if (!response.ok) throw Object.assign(new Error(`Image download returned HTTP ${response.status}.`), { code: 'http-error', status: response.status });
       let mimeType = response.headers.get('content-type')?.split(';')[0];
       if (!mimeType && /\/imagecache\//i.test(url)) mimeType = 'image/png';
-      if (!mimeType || mimeType.toLowerCase() === 'application/octet-stream') mimeType = mimeTypes[imagePathApi(url).extname(new URL(url).pathname).toLowerCase()] ?? 'application/octet-stream';
+      if (!mimeType || mimeType.toLowerCase() === 'application/octet-stream') {
+        let pathname = '';
+        try { pathname = new URL(url).pathname; } catch { pathname = String(url ?? ''); }
+        mimeType = mimeTypes[imagePathApi(url).extname(pathname).toLowerCase()] ?? 'application/octet-stream';
+      }
       if (!/^image\//i.test(mimeType)) throw Object.assign(new Error(`Request returned '${mimeType}' instead of an image type`), { code: 'http-error', status: 404 });
-      const contentLength = response.headers.get('content-length');
-      const bytes = Buffer.from(await response.arrayBuffer()); signal?.throwIfAborted();
-      return { mimeType, bytes, contentLength: contentLength != null && /^\d+$/.test(contentLength) ? Number(contentLength) : null };
-    } finally { await response.body?.cancel().catch(() => {}); }
+      const contentLengthHeader = response.headers.get('content-length');
+      const contentLength = contentLengthHeader != null && /^\d+$/.test(contentLengthHeader) ? Number(contentLengthHeader) : null;
+      const tooLarge = () => Object.assign(new Error('The remote image exceeds the maximum supported size.'), { code: 'http-error', status: 413 });
+      if (contentLength != null && limit > 0 && contentLength > limit) throw tooLarge();
+      const bytes = await readStreamWithLimit(response, limit, signal, tooLarge);
+      signal?.throwIfAborted();
+      if (validateMagic && !hasValidImageMagic(bytes, mimeType)) {
+        throw Object.assign(new Error('The remote response did not contain valid image data.'), { code: 'http-error', status: 415 });
+      }
+      return { mimeType, bytes, contentLength };
+    } finally { await response.body?.cancel?.().catch(() => {}); }
   }
   async #downloadProvider(provider, url, signal) {
     let response;
     try { response = await provider.getImageResponse(url, { signal }); }
     catch (error) { if (signal?.aborted || error?.name === 'AbortError') throw error; throw downloadFailure(error); }
-    return this.#readResponse(response, url, signal);
+    return this.#readResponse(response, url, signal, { validateMagic: this.validateProviderImageBytes === true });
   }
   async saveRemote(loaded, images, image, { signal, index, download, beforeWrite } = {}) {
     const source = await (download ? download(image.Url, signal) : this.download(image.Url, signal));
@@ -418,7 +603,16 @@ export class MetadataImages {
         }
       };
       try { file = await write(path); }
-      catch (error) { if (!['permission-denied', 'unavailable', 'not-supported'].includes(error?.code) || paths.length !== retries.length || same(path, retries[i])) throw error; file = await write(retries[i]); }
+      catch (error) {
+        if (!['permission-denied', 'unavailable', 'not-supported'].includes(error?.code) || !retries.length) throw error;
+        const fallback = retries[i];
+        if (!fallback) {
+          if (saved.length > 0) continue;
+          throw error;
+        }
+        if (same(path, fallback)) throw error;
+        file = await write(fallback);
+      }
       saved.push(file);
     }
     if (old) Object.assign(old, { Path: saved[0].Path, DateModified: modified(saved[0]), Width: 0, Height: 0 }); else images.push(row(saved[0], image.Type));
@@ -446,7 +640,14 @@ export class MetadataImages {
       // DirectoryService.GetFile receives the literal NFO value; Windows FileInfo rejects file URIs.
       if (/^file:/i.test(image.Url)) continue;
       try { const file = await loaded.imageAssets.stat(imageIdentityPath(image.Url), options); if (file.kind === 'file' && !files.some(value => value.Type === image.Type)) files.push({ ...file, Type: image.Type }); }
-      catch (error) { if (error?.code !== 'not-found') throw error; }
+      catch (error) {
+        if (error?.code === 'not-found') continue;
+        if (error?.code === 'unmapped-path' || error?.code === 'invalid-path') {
+          this.logger.warn?.(`Skipping unmapped or invalid local NFO image path: ${image.Url}`);
+          continue;
+        }
+        throw error;
+      }
     }
     this.updateReplaceImages(options, foundTypes);
     return await this.merge(images, files, loaded, options.signal, options) || changed;

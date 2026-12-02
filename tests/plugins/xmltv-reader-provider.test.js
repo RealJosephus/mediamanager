@@ -82,7 +82,9 @@ test('XMLTV reader and provider records match the actual designated provider and
   [...utf32Body].forEach((character, index) => utf32.writeUInt32LE(character.codePointAt(0), 4 + index * 4));
   const invalidUtf8 = Buffer.concat([Buffer.from('<tv>' + channel + '<programme channel="c1" start="20261021010000" stop="20261021020000"><title>'),
     Buffer.from([0xff]), Buffer.from('</title>' + optional + '</programme></tv>')]);
-  for (const [name, bytes] of [['utf16-input', utf16], ['utf32-input', utf32], ['invalid-utf8-input', invalidUtf8]]) {
+  for (const [name, bytes] of [['utf16-input', utf16], ['utf32-input', utf32],
+    ['utf16be-without-bom', Buffer.from(utf16.subarray(2)).swap16()],
+    ['utf32be-without-bom', Buffer.from(utf32.subarray(4)).swap32()], ['invalid-utf8-input', invalidUtf8]]) {
     input.xmlCases.push({ ...base, name, sourceBase64: bytes.toString('base64') });
   }
   const inputBytes = Buffer.from(JSON.stringify(input)), filename = path.join(directory, 'input.json'); await writeFile(filename, inputBytes, { flag: 'wx' });
@@ -94,6 +96,8 @@ test('XMLTV reader and provider records match the actual designated provider and
   for (const sample of native.dateCases) assert.deepEqual(parseXmlTvDate(sample.input), sample.value ?? null, 'ParseDate:' + sample.input);
   for (const sample of input.xmlCases) {
     const expected = native.xmlCases.find(entry => entry.name === sample.name), root = path.join(directory, 'node', sample.name);
+    const utf32Control = sample.name === 'utf32be-without-bom' ? native.xmlCases.find(entry => entry.name === 'utf32-input') : undefined;
+    if (utf32Control) assert.ok(expected.observations.find(entry => entry.operation === 'channels').error);
     await mkdir(root, { recursive: true }); await writeFile(path.join(root, 'source.xml'), sample.sourceBase64 ? Buffer.from(sample.sourceBase64, 'base64') : sample.xml);
     const adapter = await LocalAdapter.open({ root }), cachePath = path.join(root, 'cache', 'xmltv');
     const configuredLanguage = Object.hasOwn(sample, 'serverLanguage') ? sample.serverLanguage : 'en';
@@ -102,6 +106,7 @@ test('XMLTV reader and provider records match the actual designated provider and
     try {
       const info = { ...sample.info, Id: sample.name, Path: path.join(root, 'source.xml') };
       for (const observation of expected.observations) {
+        const content = utf32Control?.observations.find(entry => entry.operation === observation.operation) ?? observation;
         let value, error;
         try {
           if (observation.operation === 'readerChannels') value = readXmlTvChannels(sample.xml, info.PreferredLanguage && clrTrim(info.PreferredLanguage) ? info.PreferredLanguage : configuredLanguage)
@@ -113,12 +118,13 @@ test('XMLTV reader and provider records match the actual designated provider and
         } catch (caught) { error = caught; }
         comparisons.push({ name: sample.name, operation: observation.operation, value, error: error?.message,
           errorDiagnostic: error && { name: error.name, code: error.code, message: error.message, stack: error.stack },
-          nativeValue: observation.value, nativeError: observation.error });
-        if (observation.error) assert.ok(error, sample.name + ':' + observation.operation + ': native parse/projection failure must propagate.');
+          nativeValue: observation.value, nativeError: observation.error,
+          ...(utf32Control && { contentControl: { name: utf32Control.name, value: content.value, error: content.error } }) });
+        if (content.error) assert.ok(error, sample.name + ':' + observation.operation + ': native parse/projection failure must propagate.');
         else {
           assert.equal(error, undefined, sample.name + ':' + observation.operation + ': ' + (error?.stack ?? ''));
           const project = observation.operation === 'readerChannels' ? readerChannelValues : value => value;
-          assert.deepEqual(wire(project(value)), wire(project(observation.value)), sample.name + ':' + observation.operation);
+          assert.deepEqual(wire(project(value)), wire(project(content.value)), sample.name + ':' + observation.operation);
         }
       }
       const cached = await readFile(path.join(cachePath, sample.name + '.xml'));

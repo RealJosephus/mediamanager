@@ -14,6 +14,16 @@ export function hasDefaultImageOptions(options, source, size) {
     || options.MaxWidth != null && size.Width > options.MaxWidth || options.MaxHeight != null && size.Height > options.MaxHeight
     || options.FillWidth != null && size.Width > options.FillWidth || options.FillHeight != null && size.Height > options.FillHeight);
 }
+export const MAX_IMAGE_DIMENSION = 16384;
+export const MAX_IMAGE_PIXELS = 67_108_864;
+export function assertImageDimensions(width, height, { maxDimension = MAX_IMAGE_DIMENSION, maxPixels = MAX_IMAGE_PIXELS } = {}) {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0
+    || width > maxDimension || height > maxDimension || width * height > maxPixels) {
+    throw Object.assign(new RangeError(`Image dimensions ${width}x${height} exceed the supported processing budget.`), {
+      code: 'image-dimensions-limit', status: 400
+    });
+  }
+}
 export function roundEven(value) { const floor = Math.floor(value), remainder = value - floor; return remainder < 0.5 ? floor : remainder > 0.5 ? floor + 1 : floor % 2 ? floor + 1 : floor; }
 export function newImageSize(options, size) {
   let Width = size.Width, Height = size.Height;
@@ -23,6 +33,14 @@ export function newImageSize(options, size) {
   if (options.MaxHeight > 0 && options.MaxHeight < Height) { Width = roundEven(options.MaxHeight / Height * Width); Height = options.MaxHeight; }
   if (options.MaxWidth > 0 && options.MaxWidth < Width) { Height = roundEven(options.MaxWidth / Width * Height); Width = options.MaxWidth; }
   if (options.FillWidth || options.FillHeight) { const scale = Math.min(Width / (options.FillWidth || 1), Height / (options.FillHeight || 1)); if (scale >= 1) { Width = Math.ceil(Width / scale); Height = Math.ceil(Height / scale); } }
-  if (Width > 0 && Height > 0 && size.Width > 0 && size.Height > 0) { const scale = Math.max(Width / size.Width, Height / size.Height); if (scale > 1) { Width = Math.max(1, Math.min(size.Width, roundEven(Width / scale))); Height = Math.max(1, Math.min(size.Height, roundEven(Height / scale))); } }
+  if (size.Width > 0 && size.Height > 0) {
+    Width = Math.max(1, Width);
+    Height = Math.max(1, Height);
+    const scale = Math.max(Width / size.Width, Height / size.Height);
+    if (scale > 1) {
+      Width = Math.max(1, Math.min(size.Width, roundEven(Width / scale)));
+      Height = Math.max(1, Math.min(size.Height, roundEven(Height / scale)));
+    }
+  }
   return { Width, Height };
 }

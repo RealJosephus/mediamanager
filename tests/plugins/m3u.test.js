@@ -102,11 +102,17 @@ for (const preinstalled of [false, true]) for (const id of ['.', '..']) test(`M3
   const closeErrors = [];
   try {
     const filename = path.join(value.root, 'playlist.m3u'), source = 'rtsp://203.0.113.9/cache-' + id.length;
-    await writeFile(filename, playlist([source])); value.configure([defaults({ Id: id, Url: filename })]); await value.connect();
+    await writeFile(filename, playlist([source, 'rtsp://203.0.113.9/removed']));
+    value.configure([defaults({ Id: id, Url: filename })]); await value.connect();
     const force = value.tuner, forcePhase = { name: 'force', source: filename, startedAt: new Date().toISOString() };
     observed.phases.push(forcePhase);
-    const first = await force.getChannels(false, {}), cacheFile = path.join(value.cachePath, id + '_channels');
+    const cacheFile = path.join(value.cachePath, id + '_channels');
+    assert.equal((await force.getChannels(false, {})).length, 2);
+    const previousSize = (await readFile(cacheFile)).length;
+    await writeFile(filename, playlist([source]));
+    const first = await force.getChannels(false, {});
     const bytes = await readFile(cacheFile);
+    assert.ok(bytes.length < previousSize);
     Object.assign(forcePhase, { channels: first, cacheFile, bytesBase64: bytes.toString('base64') });
     assert.equal(first[0].Path, source);
     assert.deepEqual(JSON.parse(bytes).map(channel => ({ ...channel, ChannelType: channel.ChannelType === 0 ? 'TV' : channel.ChannelType })), JSON.parse(JSON.stringify(first)));
@@ -245,7 +251,7 @@ test('fresh native HTTP opens stay distinct while manifests looping and unshared
   const value = await fixture(t); value.configure([defaults({ Url: origin + '/playlist' })]); await value.connect();
   const chosen = await selected(value), first = await open(value, chosen), second = await open(value, chosen), child = await first.sharing.retain({});
   assert.equal(requests.filter(request => request.method === 'HEAD').length, 2);
-  assert.notEqual(requests.find(request => request.method === 'HEAD').userAgent, 'ControlledM3U/1.0');
+  assert.ok(requests.filter(request => request.method === 'HEAD').every(request => request.userAgent === 'ControlledM3U/1.0'));
   assert.equal(requests.filter(request => request.path === '/stream' && request.method === 'GET').length, 2);
   await first.close(); assert.equal(child.sharing.enabled, true);
   await child.close(); assert.equal(first.sharing.enabled, false); assert.equal(second.sharing.enabled, true);

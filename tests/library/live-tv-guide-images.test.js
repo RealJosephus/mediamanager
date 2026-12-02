@@ -84,6 +84,7 @@ async function setup(t, sample, { parallelism = 1, limit, onError = () => {}, up
   for (const [index, item] of items.entries()) await cohort.capture(item, { ordinal: BigInt(index + 1) });
   let calls = 0;
   const updates = decorateUpdates?.(fixture.host.updates, fixture) ?? fixture.host.updates;
+  fixture.host.images.allowPrivateAddresses = true;
   const service = new LiveTvGuideImages({ store: fixture.store, linkedChildren: fixture.linkedChildren, loadContext: fixture.loadContext,
     itemCreation: fixture.library.itemCreation, updates, images: fixture.host.images, parallelism, onError,
     canDownloadImage: url => !(/schedulesdirect/iu.test(url) && (limit?.() ?? sample.limits[Math.min(calls++, sample.limits.length - 1)])),

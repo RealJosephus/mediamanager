@@ -112,15 +112,16 @@ import { StartupService } from './users/startup-service.js';
 import { clrTrim } from './metadata/whitespace.js';
 import { createConfigurationBinding, namedConfigurationCodec } from '../packages/plugin-sdk/configuration.js';
 import { networkConfigurationBaseUrl } from './core/network-configuration.js';
+import { identityPathStyle, parseSourceUri } from './storage/uri.js';
 import { NetworkService } from './network/network-service.js';
 import { NetworkHost } from './network/host.js';
 
-function absoluteApplicationPath(value, name) {
+function absoluteApplicationPath(value, name, api = path) {
   if (value == null) return undefined;
-  if (typeof value !== 'string' || !path.isAbsolute(value)) {
+  if (typeof value !== 'string' || !api.isAbsolute(value)) {
     throw new TypeError(`${name} must be an absolute path.`);
   }
-  return path.resolve(value);
+  return api.resolve(value);
 }
 
 export async function createRuntime({ database, configuration, serverId, serverName = configuration?.ServerName || 'MediaManager', serverVersion = '13.0.0',
@@ -132,7 +133,9 @@ export async function createRuntime({ database, configuration, serverId, serverN
   programDataPath = absoluteApplicationPath(programDataPath, 'programDataPath');
   configurationDirectoryPath = absoluteApplicationPath(configurationDirectoryPath, 'configurationDirectoryPath');
   dataPath = absoluteApplicationPath(dataPath, 'dataPath');
-  metadataPath = absoluteApplicationPath(metadataPath, 'metadataPath');
+  const metadataStyle = identityPathStyle(metadataPath);
+  if (metadataStyle === 'uri') parseSourceUri(metadataPath);
+  else metadataPath = absoluteApplicationPath(metadataPath, 'metadataPath', metadataStyle === 'windows' ? path.win32 : path.posix);
   cachePath = absoluteApplicationPath(cachePath, 'cachePath');
   logDirectoryPath = absoluteApplicationPath(logDirectoryPath, 'logDirectoryPath');
   const rollback = [];
@@ -206,8 +209,8 @@ export async function createRuntime({ database, configuration, serverId, serverN
   await openStorage();
   // Ensure plugins close before configuredStorage on late construction rollback.
   rollback.push(closePlugins);
-  fileSystem = configuredStorage.fileSystem;
   const usesConfiguredStorage=Boolean(storageConfiguration || !vfs);
+  if (usesConfiguredStorage || !fileSystem) fileSystem = configuredStorage.fileSystem;
   if (usesConfiguredStorage) ({ vfs, identityMap, ignoreIdentityMap } = configuredStorage);
   const metadataVfs=usesConfiguredStorage?configuredStorage.metadataVfs:vfs;
   const metadataIdentityMap=usesConfiguredStorage?configuredStorage.metadataIdentityMap:identityMap;
@@ -245,6 +248,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
   const spoolStateRoot = dataPath ?? applicationPaths.metadataPath;
   const spoolRoot = spoolStateRoot && path.join(spoolStateRoot, 'metadata-spool');
   fileSystem.spoolRoot = spoolRoot;
+  if (configuredStorage?.mediaFileSystem) configuredStorage.mediaFileSystem.spoolRoot = spoolRoot;
   const bookArchives = new BookArchiveService({ vfs, identityMap,
     spoolPath: programDataPath && path.join(programDataPath, 'cache', 'book-archives') });
   rollback.push(() => bookArchives.close());
@@ -441,10 +445,12 @@ export async function createRuntime({ database, configuration, serverId, serverN
     assets: new MetadataImageAssets({ fileSystem, vfs, identityMap:metadataIdentityMap, get metadataPath() { return applicationPaths.metadataPath; },
       stateRoots: [dataPath, ...(programDataPath ? [path.join(programDataPath, 'cache')] : [])] }) }) : undefined;
   if (splashscreen) rollback.push(() => splashscreen.close());
+  let liveTvSources;
   const metadataImages = new MetadataImages({
     processor: imageProcessor, logger,
     allowPrivateAddresses: imageOptions.allowPrivateAddresses === true,
     validateProviderImageBytes: true,
+    schedulesDirectArtworkToken: (signal, listingId) => liveTvSources?.schedulesDirectArtworkToken(signal, listingId),
   });
   const similarItems = new SimilarItemsManager({ fileSystem, extensions: () => plugins.entries('similar'),
     get cachePath() { return metadataOptions.similarCachePath ?? applicationPaths.cachePath; },
@@ -610,7 +616,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
     refreshQueue: () => metadata.getRefreshQueue(),
     admitMetadataDrain: () => metadata.admitShutdownDrain(),
     runBackground: operation => store.runDetached(() => loadContext.withDetachedScope(operation)),
-    queueLibraryScan: () => { void tasks.queueScheduled(refreshLibraryTaskId).catch(onError); }, onError
+    queueLibraryScan: () => tasks.queueScheduled(refreshLibraryTaskId), onError
   }) : undefined;
   if (libraryConfiguration) { rollback.push(() => libraryConfiguration.close()); await deferUnavailable(()=>libraryConfiguration.initialize()); }
   library.configuration = libraryConfiguration;
@@ -625,7 +631,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
       ?? new MetadataImageAssets({ fileSystem, vfs, identityMap, get metadataPath() { return applicationPaths.metadataPath; }, stateRoots: [dataPath] }) }) : undefined;
   if (liveTvRecordingFolders) rollback.push(() => liveTvRecordingFolders.close());
   liveTvRecordingFolders?.start();
-  let liveTvSources, liveTvTuners, liveTvGuideImages, liveTvGuide, liveTvCountries, guideTaskConfiguration, liveTvDvr;
+  let liveTvTuners, liveTvGuideImages, liveTvGuide, liveTvCountries, guideTaskConfiguration, liveTvDvr;
   if (liveTvRecordingFolders && applicationPaths.cachePath && loadContext && itemCreation && itemDeletion && metadataScanner) {
     liveTvCountries = new LiveTvCountriesClient({ fileSystem, get cachePath() { return applicationPaths.cachePath; }, userAgent: `MediaManager/${serverVersion}` });
     rollback.push(() => liveTvCountries.close());
@@ -653,6 +659,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
       } });
     rollback.push(() => liveStreamProbe.close());
     liveStreams = new LiveStreamsService({ tuners: liveTvTuners, library, probe: liveStreamProbe, onError,
+      onStreamClosed: id => sessions.clearLiveStreamMappings(id),
       getRetainedDirectory: () => applicationPaths.cachePath && path.join(applicationPaths.cachePath, 'livetv'),
       getLocalApiUrl: () => {
         const scheme = networkHost.listenWithHttps ? 'https' : 'http';

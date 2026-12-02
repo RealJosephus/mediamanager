@@ -163,7 +163,7 @@ test('runtime shutdown after a real guide program COMMIT drains its subsequent i
     database = await createPostgresTestDatabase(null, 'live_tv_runtime_close');
     t.signal.throwIfAborted();
     runtime = await createTestRuntime({ database, programDataPath, configuration: { IsStartupWizardCompleted: true },
-      serverId: 'live-tv-runtime-close', onError: error => errors.push({ error, phase: shutdownStarted ? 'shutdown' : 'running' }) });
+      serverId: 'live-tv-runtime-close', imageOptions: { allowPrivateAddresses: true }, onError: error => errors.push({ error, phase: shutdownStarted ? 'shutdown' : 'running' }) });
     const configuration = await runtime.liveTv.getConfiguration();
     configuration.TunerHosts = [{ ...structuredClone(liveTvModel.definitions.TunerHostInfo.defaults),
       Id: 'a9810000000000000000000000000001', Type: 'm3u', Url: playlist, AllowStreamSharing: true }];

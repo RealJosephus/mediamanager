@@ -52,7 +52,7 @@ export async function orderPostgresRecordingFolders(database, folders, { culture
 }
 
 /** Existing recordings retain repository filtering, offset, count and paging. */
-export async function createPostgresRecordingQuery(database, input, { folderIds, userId, visibility } = {}) {
+export async function createPostgresRecordingQuery(database, input, { folderIds, userId, visibility, activeRecordingPaths = [] } = {}) {
   if (!Array.isArray(folderIds) || folderIds.some(id => typeof id !== 'string')) {
     throw new TypeError('Recording queries require folder identifiers.');
   }
@@ -74,13 +74,23 @@ export async function createPostgresRecordingQuery(database, input, { folderIds,
   const values = [...source.values];
   let incomplete = '';
   if (input.isinprogress === true) {
-    // Apply IsCompleteMedia after the repository offset. Built-in recording
-    // execution is absent; external Channel livestreams remain incomplete.
+    // Apply IsCompleteMedia after the repository offset: external Channel
+    // livestreams and active built-in DVR recordings remain incomplete.
     values.push(nativeTextBytes('livestream'));
-    incomplete = `WHERE substring(${sql.projection('item."Type"')} from '[^.]+$') IN ('Video', 'Movie', 'Episode', 'MusicVideo', 'Trailer')
-        AND COALESCE(${sql.guidKey('item."ChannelId"')}, '') NOT IN ('', '${'0'.repeat(32)}')
+    const livestreamTag = `$${values.length}::bytea`;
+    const videoTypes = `substring(${sql.projection('item."Type"')} from '[^.]+$') IN ('Video', 'Movie', 'Episode', 'MusicVideo', 'Trailer')`;
+    const externalLivestream = `(COALESCE(${sql.guidKey('item."ChannelId"')}, '') NOT IN ('', '${'0'.repeat(32)}')
         AND EXISTS (SELECT 1 FROM unnest(string_to_array(${sql.projection('item."Tags"')}, '|')) tag(value)
-          WHERE ${sql.ordinalIgnoreCaseKey(sql.fromProjection('tag.value'))} = ${sql.ordinalIgnoreCaseKey('$' + values.length + '::bytea')})`;
+          WHERE ${sql.ordinalIgnoreCaseKey(sql.fromProjection('tag.value'))} = ${sql.ordinalIgnoreCaseKey(livestreamTag)}))`;
+    const activePaths = Array.isArray(activeRecordingPaths)
+      ? activeRecordingPaths.filter(value => typeof value === 'string' && value.length > 0) : [];
+    let dvrActive = '';
+    if (activePaths.length) {
+      values.push(activePaths.map(identity => nativeTextBytes(identity)));
+      dvrActive = ` OR (item."Path" IS NOT NULL AND ${sql.ordinalIgnoreCaseKey('item."Path"')} = ANY(
+        SELECT ${sql.ordinalIgnoreCaseKey('active.value')} FROM unnest($${values.length}::bytea[]) AS active(value)))`;
+    }
+    incomplete = `WHERE ${videoTypes} AND (${externalLivestream}${dvrActive})`;
   }
   const name = 'mm_recordings_' + randomUUID().replaceAll('-', '');
   const captured = `${q('pg_temp')}.${q(name)}`;

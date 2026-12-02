@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PluginHost } from '../../src/plugins/host.js';
 import { createConfiguredStorage } from '../../src/storage-bootstrap.js';
+import { LiveTvSourcesService } from '../../src/library/live-tv-sources-service.js';
 import { createXmlTvListingsProvider } from '../../plugins/xmltv/provider.js';
 import { assertValidationOutputChild, validationOutputRoot } from '../../tools/validation/paths.js';
 
@@ -261,6 +262,8 @@ test('installed and official XMLTV packages use ordinary listings activation and
       assert.equal(provider.cachePath, explicitCachePath);
       assert.deepEqual(await provider.getLineups(info, '', ''), [{ Id: 'c1', Name: 'English' }]);
       assert.deepEqual(await fs.readFile(path.join(explicitCachePath, 'legal-non-guid-id.xml')), xml);
+      await provider.invalidateCache(info.Id);
+      assert.deepEqual(await fs.readdir(explicitCachePath), []);
       await assert.rejects(fs.stat(currentCachePath), { code: 'ENOENT' });
       assert.deepEqual(await fs.readdir(path.join(root, 'host', 'cache', 'xmltv')), []);
       await host.setEnabled('xmltv', false);
@@ -268,6 +271,41 @@ test('installed and official XMLTV packages use ordinary listings activation and
       assert.deepEqual(await fs.readdir(path.join(cachePath, 'xmltv')), ['legal-non-guid-id.xml']);
     } finally { try { await host.close(); } finally { await storage?.close(); } }
   }
+});
+
+test('updating or deleting an XMLTV listing invalidates its custom ID at the active provider cache root', { timeout: 10000 }, async t => {
+  const root = await ownedRoot(t), cachePath = path.join(root, 'plugin-cache');
+  const original = { Type: 'xmltv', Id: 'Guide-North', Path: 'https://guide.invalid/old' };
+  const next = { ...original, Path: 'https://guide.invalid/new' };
+  const entered = Promise.withResolvers(), release = Promise.withResolvers(), saved = Promise.withResolvers();
+  const provider = createXmlTvListingsProvider({ cachePath, async fetch(url) {
+    if (url === original.Path) { entered.resolve(); await release.promise; }
+    return new Response(xml.toString().replace('English', url === original.Path ? 'Old guide' : 'New guide'));
+  } });
+  const configuration = { ListingProviders: [original] }, refreshed = [];
+  const access = () => ({ getConfiguration: () => configuration, saveConfiguration: () => saved.resolve(), release() {} });
+  const sources = new LiveTvSourcesService({ liveTv: { admitRead: access, admitMutation: access },
+    plugins: { entries: () => [provider] }, fileSystem: fs, cachePath: path.join(root, 'server-cache'),
+    async refreshGuide() {
+      for (const info of configuration.ListingProviders) refreshed.push((await provider.getChannels(info))[0].Name);
+    } });
+  try {
+    const reading = provider.getChannels(original);
+    await entered.promise;
+    const updating = sources.saveListingProvider(next);
+    await saved.promise;
+    // Let the old read finish publishing after the settings have changed.
+    release.resolve();
+    assert.equal((await reading)[0].Name, 'Old guide');
+    await updating;
+    assert.deepEqual(refreshed, ['New guide']);
+    const filename = path.join(cachePath, 'Guide-North.xml');
+    assert.match(await fs.readFile(filename, 'utf8'), /New guide/);
+    await sources.saveListingProvider({ ...next, Id: 'GUIDE-NORTH' });
+    assert.deepEqual(await fs.readdir(cachePath), ['GUIDE-NORTH.xml']);
+    await sources.deleteListingsProvider('guide-north');
+    assert.deepEqual(await fs.readdir(cachePath), []);
+  } finally { release.resolve(); await sources.close(); await provider.close(); }
 });
 
 test('an admitted XMLTV download keeps its cache target while the next request reads the updated path', { timeout: 30000 }, async t => {

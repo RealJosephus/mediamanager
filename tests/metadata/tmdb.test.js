@@ -18,6 +18,15 @@ function fixtureClient(handler, options = {}) {
   return { client, calls };
 }
 
+test('TMDB redacts the API key from response read errors', async t => {
+  const failure = Object.assign(new Error('Read failed for fixture-key.', { cause: 'Transport context fixture-key.' }), { code: 'EIO' });
+  const { client } = fixtureClient(() => new Response(new ReadableStream({ start: controller => controller.error(failure) }), {
+    headers: { 'Content-Type': 'application/json' },
+  }));
+  t.after(() => client.close());
+  await assert.rejects(client.request('movie/1'), { message: 'Read failed for REDACTED.', cause: 'Transport context REDACTED.', code: 'EIO' });
+});
+
 test('all cold TMDB lookups cancel the configuration transport before requesting details', async () => {
   const lookups = [
     (client, options) => client.movie(1, 'en', null, 'US', options),

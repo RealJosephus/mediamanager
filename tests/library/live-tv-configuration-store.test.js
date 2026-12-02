@@ -106,6 +106,24 @@ test('a cold configuration key cannot read a file while a save has truncated it'
   } finally { release.resolve(); await Promise.allSettled([saved, cold]); }
 });
 
+test('a configuration close failure preserves the original write failure', async t => {
+  const writeFailure = Object.assign(new Error('Controlled write failure.'), { code: 'ENOSPC' });
+  const closeFailure = Object.assign(new Error('Controlled close failure.'), { code: 'EIO' });
+  const { service } = await fixture(t, { ...fs, async open(...args) {
+    const file = await fs.open(...args);
+    return {
+      async writeFile() { throw writeFailure; },
+      async close() { await file.close(); throw closeFailure; },
+    };
+  } });
+  await assert.rejects(service.saveConfiguration(reader.defaultConfiguration('livetv')), error => {
+    assert.equal(error.code, 'ENOSPC');
+    assert.equal(error.cause, writeFailure);
+    assert.deepEqual(error.errors, [writeFailure, closeFailure]);
+    return true;
+  });
+});
+
 test('named Live TV close drains admitted writes in order and rejects new work', { timeout: 10000 }, async t => {
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
   let writes = 0, closed = 0;

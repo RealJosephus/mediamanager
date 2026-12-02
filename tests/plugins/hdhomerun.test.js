@@ -20,6 +20,7 @@ import { LiveTvTunerService } from '../../src/library/live-tv-tuner-service.js';
 export const requiredValidationServices = ['dotnet', 'jellyfinDll', 'nativeInstance'];
 const enabled = process.env.MEDIAMANAGER_JELLYFIN_DLL && process.env.MEDIAMANAGER_TEST_NATIVE_INSTANCE;
 const resourceLease = enabled ? await acquireTestResource('hdhomerun-discovery-65001') : null;
+after(async () => { await resourceLease?.release(); });
 const turn = () => new Promise(resolve => setImmediate(resolve));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const wire = value => JSON.parse(JSON.stringify(value, (_key, value) => value === null ? undefined : value));
@@ -112,11 +113,12 @@ test('installed and official HDHomeRun use shared admitted configuration and a m
 });
 
 for (const preinstalled of [false, true]) for (const id of ['.', '..']) test(`HDHomeRun ${preinstalled ? 'official' : 'installed'} cache ${JSON.stringify(id)} survives a fresh cold source failure`, { timeout: 30000 }, async t => {
-  let sourceFails = false;
+  let sourceFails = false, twoChannels = true;
   const requests = [], origin = await server(t, (request, response) => {
     requests.push({ url: request.url, status: sourceFails ? 503 : 200 });
     response.writeHead(sourceFails ? 503 : 200, { 'Content-Type': 'application/json' });
-    response.end(sourceFails ? '{}' : JSON.stringify(request.url === '/discover.json' ? device(origin) : [channel(origin)]));
+    response.end(sourceFails ? '{}' : JSON.stringify(request.url === '/discover.json' ? device(origin)
+      : twoChannels ? [channel(origin), channel(origin, { GuideNumber: '8.1', GuideName: 'Removed' })] : [channel(origin)]));
   });
   const value = await fixture(t, { preinstalled }), observed = { id, preinstalled, requests, phases: [], diagnostics: value.diagnostics, cleanup: {} };
   let failure, failed = false;
@@ -125,8 +127,13 @@ for (const preinstalled of [false, true]) for (const id of ['.', '..']) test(`HD
     value.configure([defaults({ Id: id, Url: origin })]); await value.connect();
     const force = value.tuner, forcePhase = { name: 'force', source: origin, startedAt: new Date().toISOString() };
     observed.phases.push(forcePhase);
-    const first = await force.getChannels(false, {}), cacheFile = path.join(value.cachePath, id + '_channels');
+    const cacheFile = path.join(value.cachePath, id + '_channels');
+    assert.equal((await force.getChannels(false, {})).length, 2);
+    const previousSize = (await fs.readFile(cacheFile)).length;
+    twoChannels = false;
+    const first = await force.getChannels(false, {});
     const bytes = await fs.readFile(cacheFile);
+    assert.ok(bytes.length < previousSize);
     Object.assign(forcePhase, { channels: first, cacheFile, bytesBase64: bytes.toString('base64'), sha256: sha(bytes) });
     assert.equal(first[0].Path, origin + '/live.ts');
     assert.deepEqual(wire(JSON.parse(bytes).map(channel => ({ ...channel, ChannelType: channel.ChannelType === 0 ? 'TV' : channel.ChannelType }))), wire(first));
@@ -533,6 +540,16 @@ test('HDHomeRun designated model/lineup/cache/validation/source construction and
         report.comparisons.push({ name: sample.name, index: observation.index, actual: actualValues, expected: expectedValues,
           raw: { actual: observation.actual, native: expected.observations[observation.index] } });
         if (sample.cacheIdentity) cacheIdentityComparisons.push({ actualValues, expectedValues, name: sample.name, index: observation.index });
+        else if (sample.name === 'cache-retention-and-short-write' && observation.index >= 2) {
+          const previous = Buffer.from(expected.observations[0].cacheBase64, 'base64'), empty = Buffer.from('[]');
+          assert.deepEqual(Buffer.from(expectedValues.cacheBase64, 'base64'), Buffer.concat([empty, previous.subarray(empty.length)]));
+          const corrected = { ...expectedValues, cacheBase64: empty.toString('base64') };
+          if (sample.actions[observation.index].restart) {
+            assert.equal(expectedValues.error, true);
+            Object.assign(corrected, { value: [], error: false });
+          }
+          assert.deepEqual(actualValues, corrected, sample.name + ':' + observation.index);
+        }
         else assert.deepEqual(actualValues, expectedValues, sample.name + ':' + observation.index);
       }
     }
@@ -582,6 +599,3 @@ test('HDHomeRun designated model/lineup/cache/validation/source construction and
   }
   if (failure) throw failure;
 });
-
-// Release after all test hooks, streams, processes and resource postconditions.
-after(async () => { await resourceLease?.release(); });

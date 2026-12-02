@@ -12,7 +12,7 @@ import { tokenizeJson } from '../core/json-tokens.js';
 import { md5Guid, lowerInvariant } from '../core/identity.js';
 import { quoteIdentifier as q } from '../database/model.js';
 import { nativeGuid } from '../users/native.js';
-import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
+import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { loadPostgresRowsByIds } from './postgres-library-query.js';
 import { queryPostgresLiveTvTimerPage } from './postgres-live-tv-timers-query.js';
 import { imageTagAndBlurHash } from './dto-inherited-images.js';
@@ -177,10 +177,10 @@ export class LiveTvTimersService {
   #closePromise;
   #poisoned;
 
-  constructor({ store, serverId, loadProgramDtos, liveTv, loadProgram, resolveRecordingTimer, visitRecordingSeriesPrograms, users, sessions, dataPath,
+  constructor({ store, serverId, loadProgramDtos, liveTv, loadProgram, resolveRecordingTimer, loadRecordingPrograms, visitRecordingSeriesPrograms, users, sessions, dataPath,
     stateFileSystem = fs, onError = () => {} } = {}) {
     if (!store || typeof loadProgramDtos !== 'function') throw new TypeError('Timer reads require PostgreSQL and program DTO projection.');
-    Object.assign(this, { store, serverId, loadProgramDtos, liveTv, loadProgram, resolveRecordingTimer, visitRecordingSeriesPrograms, users, sessions, dataPath,
+    Object.assign(this, { store, serverId, loadProgramDtos, liveTv, loadProgram, resolveRecordingTimer, loadRecordingPrograms, visitRecordingSeriesPrograms, users, sessions, dataPath,
       stateFileSystem, onError });
     this.stateDirectory = dataPath && path.join(dataPath, 'livetv');
   }
@@ -229,8 +229,8 @@ export class LiveTvTimersService {
 
   async updateTimer(dto) {
     this.#assertRecorder(dto.ServiceName);
-    const existingSeries = !nonblank(dto.ExternalId) && nonblank(dto.Id) ? await this.getSeriesTimer(dto.Id) : null;
-    const id = dto.ExternalId || existingSeries?.ExternalId;
+    const existingTimer = !nonblank(dto.ExternalId) && nonblank(dto.Id) ? await this.getTimer(dto.Id) : null;
+    const id = dto.ExternalId || existingTimer?.ExternalId;
     return this.#mutate(document => {
       const index = document.timers.rows.findIndex(row => row && nonblank(id) && ordinalIgnoreCaseEquals(stateText(row.id), id));
       if (index < 0) throw libraryError(404, 'The Live TV timer was not found.');
@@ -272,7 +272,7 @@ export class LiveTvTimersService {
   }
 
   async #seriesFromDto(dto) {
-    if (!dto.Days) throw libraryError(400, 'Days are required.');
+    if (!Array.isArray(dto.Days)) throw libraryError(400, 'Days are required.');
     const references = await this.resolveRecordingTimer(dto, { series: true });
     return { ...select(dto, ['Name', 'Overview', ...seriesTimerSettings]), ...references,
       StartDate: timerDate(dto.StartDate), EndDate: timerDate(dto.EndDate) };
@@ -303,6 +303,37 @@ export class LiveTvTimersService {
         events.push(...plan.events);
       }
       return files.size ? { document: next, files, events } : null;
+    });
+  }
+
+  async refreshGuideTimers(signal) {
+    if (!this.dvr) return;
+    await this.refreshSeriesTimers(signal);
+    signal?.throwIfAborted();
+    return this.#mutate(async document => {
+      const timers = recordingEntries(document, 'timers'), remove = new Set(), changes = new Map();
+      const now = Date.now();
+      for (let offset = 0; offset < timers.length; offset += 128) {
+        signal?.throwIfAborted();
+        const scheduled = [];
+        for (const [i, timer] of timers.slice(offset, offset + 128).entries()) {
+          if (!timer?.Id || timer.Status === 'Completed' || this.dvr.isActive(timer.Id)) continue;
+          if (Date.parse(timer.EndDate) < now) remove.add(offset + i);
+          else if (nonblank(timer.ProgramId) && nonblank(timer.ChannelId)) scheduled.push([offset + i, timer]);
+        }
+        if (!scheduled.length) continue;
+        const programs = await this.loadRecordingPrograms([...new Set(scheduled.map(([, timer]) => timer.ProgramId))], signal);
+        const programsByKey = new Map([...programs].map(([id, value]) => [ordinalIgnoreCaseKey(id), value]));
+        for (const [index, timer] of scheduled) {
+          const program = programs.get(timer.ProgramId) ?? programsByKey.get(ordinalIgnoreCaseKey(timer.ProgramId));
+          if (program) changes.set(index, { ...program, ChannelId: program.ChannelId || timer.ChannelId });
+          else remove.add(index);
+        }
+      }
+      signal?.throwIfAborted();
+      if (!changes.size && !remove.size) return null;
+      const plan = timerMutation(document, { changes, remove });
+      return sameSources(document, plan.document) ? null : plan;
     });
   }
 

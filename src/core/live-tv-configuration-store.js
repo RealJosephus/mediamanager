@@ -1,6 +1,7 @@
 import path from 'node:path';
 import * as fs from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
+import { withCleanup } from './operation-failure.js';
 import model from './resources/live-tv-configuration-model.json' with { type: 'json' };
 import { createConfigurationReader } from './configuration-xml.js';
 import { createConfigurationWriter, readConfigurationFile } from './configuration-file.js';
@@ -167,14 +168,14 @@ export class LiveTvConfigurationStore extends EventEmitter {
         await this.fileSystem.mkdir(path.dirname(filename), { recursive: true });
         let info;
         try { info = await this.fileSystem.stat(filename); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-        if (process.platform === 'win32' && info?.isFile() && !(info.mode & 0o222)) {
+        if (process.platform === 'win32' && info?.isFile() && typeof info.mode === 'number' && !(info.mode & 0o222)) {
           throw Object.assign(new Error('Native configuration is read-only.'), { code: 'EACCES' });
         }
         // Native FileMode.Create truncates before serialization. A serialization
         // or write failure keeps both the new live object and the file prefix.
         const file = await this.fileSystem.open(filename, 'w');
-        try { await file.writeFile(serializeLiveTvConfiguration('livetv', configuration)); }
-        finally { await file.close(); }
+        await withCleanup(() => file.writeFile(serializeLiveTvConfiguration('livetv', configuration)),
+          [() => file.close()], 'Live TV configuration writing and closing failed.');
         saved = true;
         this.emit('updated', { key, configuration });
       } finally { this.#completeObserver(consumer, saved); }

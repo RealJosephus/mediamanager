@@ -107,7 +107,7 @@ export class LiveTvGuideImages {
       const url = image.Path;
       if (!await this.canDownloadImage(url)) { rejected.add(image); continue; }
       try {
-        const converted = await this.#convert(item, image);
+        const converted = await this.#convert(item, image, signal);
         item.ImageInfos[index] = converted;
         await this.reportImageSuccess?.(url);
       } catch (error) {
@@ -127,16 +127,17 @@ export class LiveTvGuideImages {
     }
   }
 
-  async #convert(item, image) {
+  async #convert(item, image, signal) {
     for (const url of image.Path.split('|')) {
+      signal?.throwIfAborted();
       try {
         const loaded = await this.loadContext(item.Id, { draft: item }); let primary;
         try {
           const original = [...item.ImageInfos], rows = imageRows(item);
           loaded.context.images = rows;
-          await this.images.saveRemote(loaded, rows, { Url: url, Type: image.Type }, { index: 0 });
+          await this.images.saveRemote(loaded, rows, { Url: url, Type: image.Type }, { index: 0, signal });
           publishNativeImageInfos(item, rows); restoreReferences(item, original);
-          try { await this.updates.update(loaded, { Item: item, Images: rows }, ItemUpdateType.ImageUpdate); }
+          try { await this.updates.update(loaded, { Item: item, Images: rows }, ItemUpdateType.ImageUpdate, { signal }); }
           finally { restoreReferences(item, original); }
           const result = item.ImageInfos.find(value => value.Type === image.Type);
           if (!result) throw failure(`Downloaded ${image.Type} image 0 from ${url} is not attached to ${item.Name} (${item.Id})`);

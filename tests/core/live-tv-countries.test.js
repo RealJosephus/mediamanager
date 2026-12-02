@@ -215,15 +215,19 @@ test('countries failed write leaves truncation prefix and no memory publication,
   assert.deepEqual(await retry.getCountries(), payload); assert.equal(requests, 2);
 });
 
-test('countries close rejects new work but drains held real HTTP without cancelling its body or write', async t => {
-  const root = await temp(t), entered = Promise.withResolvers(), release = Promise.withResolvers();
-  const origin = await serverFixture(t, async (_request, response) => { response.writeHead(200); response.write(payload.subarray(0, 2)); entered.resolve(); await release.promise; response.end(payload.subarray(2)); });
+test('countries close aborts a pending HTTP response without publishing a partial cache', async t => {
+  const root = await temp(t), entered = Promise.withResolvers(), disconnected = Promise.withResolvers();
+  const origin = await serverFixture(t, (_request, response) => {
+    response.once('close', disconnected.resolve);
+    response.writeHead(200); response.write(payload.subarray(0, 2)); entered.resolve();
+  });
   const client = new LiveTvCountriesClient({ cachePath: root, url: origin }); const pending = client.getCountries();
-  t.after(async () => { release.resolve(); await Promise.allSettled([pending]); await client.close(); });
-  await entered.promise; let drained = false; const closing = client.close().then(() => { drained = true; });
+  const rejected = assert.rejects(pending, { status: 503 });
+  t.after(() => client.close());
+  await entered.promise; const closing = client.close();
   await assert.rejects(client.getCountries(), { status: 503 }); await assert.rejects(client.initialize(), { status: 503 }); await assert.rejects(client.isImageDailyLimitActive(), { status: 503 });
-  await new Promise(resolve => setImmediate(resolve)); assert.equal(drained, false); release.resolve(); assert.deepEqual(await pending, payload); await closing;
-  assert.equal(drained, true); assert.deepEqual(await fs.readFile(path.join(root, 'sd-countries.json')), payload);
+  await Promise.all([closing, rejected, disconnected.promise]);
+  assert.equal(await fileExists(path.join(root, 'sd-countries.json')), false);
 });
 
 test('countries independent HTTP deadline closes a held body and retains public 500 with upstream status as diagnostics', { timeout: 15000 }, async t => {

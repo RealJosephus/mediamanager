@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createSchedulesDirectProvider } from '../../plugins/schedules-direct/provider.js';
-import { LiveTvCountriesClient } from '../../src/core/live-tv-countries.js';
+import { LiveTvCountriesClient, removeSchedulesDirectArtworkToken } from '../../src/core/live-tv-countries.js';
 import { compileOracle } from '../../tools/validation/oracle.js';
 import { validationOutputRoot } from '../../tools/validation/paths.js';
 
@@ -39,7 +39,10 @@ test('Schedules Direct matches the native provider and exchanges cached lineups,
       const lineups = await provider.getLineups(info, 'USA', '12345');
       const channels = (await provider.getChannels(info)).map(({ Id, Name, Number, CallSign }) => ({ Id, Name, Number, CallSign }));
       const [program] = await provider.getPrograms(info, 'I21.json.schedulesdirect.org', '2025-03-01T12:00:00Z', '2025-03-01T13:00:00Z');
-      const reference = native.rounds[Math.min(index, 1)];
+      const reference = structuredClone(native.rounds[Math.min(index, 1)]);
+      for (const field of ['ImageUrl', 'ThumbImageUrl']) {
+        if (Object.hasOwn(reference.program, field)) reference.program[field] = removeSchedulesDirectArtworkToken(reference.program[field]);
+      }
       const observed = { lineups, channels, program: Object.fromEntries(Object.keys(reference.program).map(key => [key, program[key] ?? null])), calls };
       rounds.push(observed);
       assert.deepEqual(observed, reference);

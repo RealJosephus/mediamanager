@@ -184,6 +184,18 @@ async function assertReleased(fixture) {
   });
 }
 
+test('guide persists the Schedules Direct artwork address without its session token', { skip: !enabled }, async t => {
+  const fixture = await setup(t);
+  fixture.setChannels([channel('one')]);
+  const artwork = 'https://json.schedulesdirect.org/20141201/image/fixture.png';
+  fixture.setPrograms(async () => [program('artwork', { ImageUrl: artwork + '?token=sample-session' })]);
+  await fixture.refresh();
+  assert.deepEqual(fixture.errors, []);
+  const images = await fixture.database.rows('BaseItemImageInfos', { where: { ItemId: guideProgramId('artwork') } });
+  assert.deepEqual(images.map(image => image.Path), [artwork]);
+  await assertReleased(fixture);
+});
+
 test('guide refresh materializes all channels before programs and uses real saves, channel refresh and retained deletion', { skip: !enabled, timeout: 180000 }, async t => {
   const fixture = await setup(t), removed = await stale(fixture);
   fixture.setChannels([channel('one'), channel('two')]);

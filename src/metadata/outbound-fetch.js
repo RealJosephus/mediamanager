@@ -3,6 +3,22 @@ import { isIP } from 'node:net';
 import { Agent } from 'undici';
 
 const redirectStatuses = new Set([301, 302, 303, 307, 308]);
+const sensitiveRedirectHeaders = new Set([
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'x-api-key',
+  'x-emby-token',
+  'x-mediabrowser-token',
+  'token',
+]);
+
+function stripSensitiveHeaders(headers) {
+  if (!headers) return headers;
+  const filtered = new Headers(headers);
+  for (const name of sensitiveRedirectHeaders) filtered.delete(name);
+  return filtered;
+}
 
 function isBlockedIpv4Parts(a, b, c, _d) {
   if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
@@ -166,13 +182,16 @@ export async function safeOutboundFetch(url, {
   maxRedirects = 5,
   allowPrivateAddresses = false,
   allowedOrigins = null,
+  redirectUrl,
   lookup,
 } = {}) {
-  let current = url;
+  let current = url, initialOrigin = null, currentHeaders = headers;
   const resolveDns = Boolean(lookup) || fetchImpl === globalThis.fetch;
   for (let hop = 0; hop <= maxRedirects; hop++) {
     signal?.throwIfAborted();
     const { parsed, rawHost, needsDns } = validateOutboundUrlSync(current, { allowPrivateAddresses, allowedOrigins, signal });
+    if (initialOrigin === null) initialOrigin = parsed.origin;
+    else if (parsed.origin !== initialOrigin) currentHeaders = stripSensitiveHeaders(currentHeaders);
     const addresses = needsDns && resolveDns && await assertSafeOutboundHostDns(rawHost, { lookup, signal });
     signal?.throwIfAborted();
     // Keep the original URL and TLS server name. Every socket opened for
@@ -185,7 +204,7 @@ export async function safeOutboundFetch(url, {
     } } });
     let response;
     try {
-      response = await fetchImpl(parsed.toString(), { signal, headers, redirect: 'manual', ...(dispatcher && { dispatcher }) });
+      response = await fetchImpl(parsed.toString(), { signal, headers: currentHeaders, redirect: 'manual', ...(dispatcher && { dispatcher }) });
     } finally {
       // Graceful close waits for the response body to be consumed or cancelled.
       if (dispatcher) void dispatcher.close().catch(() => {});
@@ -195,7 +214,10 @@ export async function safeOutboundFetch(url, {
       await response.body?.cancel?.().catch(() => {});
       if (!location) throw blockedError('Outbound redirect response had no Location header.', 502);
       if (hop >= maxRedirects) throw blockedError('Outbound request exceeded the maximum redirect count.', 502);
-      try { current = new URL(location, parsed).toString(); }
+      try {
+        const target = new URL(location, parsed);
+        current = (redirectUrl?.(target) ?? target).toString();
+      }
       catch { throw blockedError('Outbound redirect Location header is invalid.', 502); }
       continue;
     }

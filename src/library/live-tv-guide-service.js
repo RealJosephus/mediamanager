@@ -4,9 +4,10 @@ import { nativeTextSql } from '../database/native-text-sql.js';
 import { decodeNativeTextBytes } from '../database/native-text.js';
 import { onMetadataChanged } from '../metadata/metadata-changed.js';
 import { ItemUpdateType } from '../metadata/save-manager.js';
-import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
+import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { normalizeProbeFileDate } from '../storage/probe-lifecycle.js';
 import { nativeDate } from '../sessions/user-data.js';
+import { removeSchedulesDirectArtworkToken } from '../core/live-tv-countries.js';
 import { buildPostgresItemPageQuery } from '../database/postgres-item-query.js';
 import { createNativeItemCohort } from './native-item-cohort.js';
 import { acquireNativeItemLinkOwner } from './native-item-entity.js';
@@ -17,6 +18,36 @@ import { EMPTY_ID, idKey, libraryError, MIN_DATE } from './records.js';
 
 const time = value => new Date(value instanceof Date ? value.getTime() : value);
 const offset = (value, milliseconds) => new Date(time(value).getTime() + milliseconds).toISOString();
+const remoteImageFields = ['ImageUrl', 'ThumbImageUrl', 'LogoImageUrl', 'BackdropImageUrl'];
+function sanitizeRemoteImageUrl(value) {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (!trimmed) return value;
+  const allowed = [];
+  for (const part of value.split('|')) {
+    try {
+      const { protocol, username, password } = new URL(part.trim());
+      if ((protocol === 'http:' || protocol === 'https:') && !username && !password) {
+        allowed.push(removeSchedulesDirectArtworkToken(part));
+      }
+    } catch { /* Invalid remote image address. */ }
+  }
+  return allowed.length ? allowed.join('|') : null;
+}
+function sanitizeExternalImageUrls(info) {
+  if (!info || typeof info !== 'object') return info;
+  let sanitized;
+  const fields = /^https?:/iu.test(info.ImagePath ?? '') ? [...remoteImageFields, 'ImagePath'] : remoteImageFields;
+  for (const field of fields) {
+    if (!Object.hasOwn(info, field)) continue;
+    const next = sanitizeRemoteImageUrl(info[field]);
+    if (next !== info[field]) {
+      sanitized ??= { ...info };
+      sanitized[field] = next;
+    }
+  }
+  return sanitized ?? info;
+}
 
 /** Guide refresh keeps captured channels, program membership and stale-item
  * selection in SQL. Recording timer executors are outside this service. */
@@ -26,7 +57,7 @@ export class LiveTvGuideService {
   #closing;
 
   constructor({ liveTv, services, recordingFolders, sources, library, store, itemCreation, itemDeletion,
-    linkedChildren, loadContext, updates, metadataScanner, images, metadataAssets, refreshSeriesTimers,
+    linkedChildren, loadContext, updates, metadataScanner, images, metadataAssets, refreshTimers, refreshSeriesTimers,
     now = () => new Date(), onError = () => {} } = {}) {
     if (typeof liveTv?.admitRead !== 'function' || typeof services !== 'function'
       || typeof recordingFolders?.reconcile !== 'function' || typeof sources?.scanForTunerDeviceChanges !== 'function'
@@ -37,7 +68,7 @@ export class LiveTvGuideService {
       throw new TypeError('Guide refresh requires live providers, SQL ownership, mapped images and repository lifecycles.');
     }
     Object.assign(this, { liveTv, services, recordingFolders, sources, library, store, itemCreation, itemDeletion,
-      linkedChildren, loadContext, updates, metadataScanner, images, metadataAssets, refreshSeriesTimers, now, onError });
+      linkedChildren, loadContext, updates, metadataScanner, images, metadataAssets, refreshTimers: refreshTimers ?? refreshSeriesTimers, now, onError });
   }
 
   #report(cause) { try { void Promise.resolve(this.onError(cause)).catch(() => {}); } catch { /* Logging cannot change the refresh boundary. */ } }
@@ -45,8 +76,10 @@ export class LiveTvGuideService {
   refresh({ signal, reportProgress } = {}) {
     if (typeof reportProgress !== 'function') return Promise.reject(new TypeError('Guide refresh requires progress reporting.'));
     if (this.#lifetime.signal.aborted) return Promise.reject(libraryError(503, 'Guide refresh is closing.'));
+    let combined;
+    try { combined = signal ? AbortSignal.any([signal, this.#lifetime.signal]) : this.#lifetime.signal; }
+    catch (error) { return Promise.reject(error); }
     const access = this.liveTv.admitRead();
-    const combined = signal ? AbortSignal.any([signal, this.#lifetime.signal]) : this.#lifetime.signal;
     const pending = Promise.resolve().then(() => this.#refresh(access, combined, reportProgress)).finally(() => access.release());
     this.#work.add(pending);
     const finished = () => this.#work.delete(pending); pending.then(finished, finished);
@@ -64,8 +97,9 @@ export class LiveTvGuideService {
   }
 
   async #channel(info, serviceName, parent, signal) {
-    const existing = await this.itemCreation.getItemById(guideChannelId(serviceName, info.Id));
-    const result = await materializeGuideChannel(info, { existing, serviceName, parent, now: this.now,
+    const sanitized = sanitizeExternalImageUrls(info);
+    const existing = await this.itemCreation.getItemById(guideChannelId(serviceName, sanitized.Id));
+    const result = await materializeGuideChannel(sanitized, { existing, serviceName, parent, now: this.now,
       getImageFileInfo: identity => this.#fileInfo(identity) });
     if (result.isNew) await this.itemCreation.createItems([result.item], parent, { creationIntent: 'library-save' });
     else if (result.isUpdated) await this.#updateChannel(result.item, signal);
@@ -78,15 +112,15 @@ export class LiveTvGuideService {
     return updateLiveItemRepository(item, { ...this, updateReason: ItemUpdateType.MetadataImport, signal, includeChildren: false, images });
   }
 
-  async #channelPrograms(service, channel, signal, seen, session, days, maxCacheDate) {
+  async #channelPrograms(service, channel, signal, seen, session, days, maxCacheDate, channelInfo) {
     const start = offset(this.now(), -3600000), end = offset(start, days * 86400000);
-    const programs = await service.getPrograms(channel.ExternalId, start, end, { signal });
+    const programs = await service.getPrograms(channel.ExternalId, start, end, channelInfo ? { signal, channel: channelInfo } : { signal });
     signal.throwIfAborted();
     const loaded = await this.loadContext(channel.Id, { draft: channel });
     try {
       await withGuideProgramBatch({ ...this, channel, metadataChanged: async item => onMetadataChanged(item, await loaded.parentalRating(item)), now: this.now }, async batch => {
         try {
-          for (const info of programs) await batch.consume(info);
+          for (const info of programs) await batch.consume(sanitizeExternalImageUrls(info));
           batch.seal();
           await batch.saveNew({ signal });
           if (batch.counts.new) {
@@ -118,6 +152,11 @@ export class LiveTvGuideService {
     const { channels: incoming, complete } = service.getChannelListing
       ? await service.getChannelListing(options) : { channels: await service.getChannels(options), complete: true };
     signal.throwIfAborted();
+    const incomingById = new Map();
+    for (const info of incoming) {
+      const channelKey = info?.Id == null ? null : ordinalIgnoreCaseKey(info.Id);
+      if (!incomingById.has(channelKey)) incomingById.set(channelKey, info);
+    }
     const parent = await this.library.getInternalLiveTvFolder(), parentOwner = acquireNativeItemLinkOwner(parent);
     let channels, errors = !complete, ordinal = 0n;
     try {
@@ -132,7 +171,8 @@ export class LiveTvGuideService {
       progress(15);
       // Native GetGuideDays is evaluated even when every channel failed.
       const configuration = await access.getConfiguration();
-      const guideDays = configuration.GuideDays == null ? 7 : Math.max(1, Math.min(14, configuration.GuideDays));
+      const rawDays = configuration.GuideDays;
+      const guideDays = rawDays == null || !Number.isFinite(Number(rawDays)) ? 7 : Math.max(1, Math.min(14, Number(rawDays)));
       const maxCacheDate = offset(this.now(), 2 * 86400000);
       let completed = 0;
       for (let after = 0n; ;) {
@@ -142,7 +182,8 @@ export class LiveTvGuideService {
           for (const entry of page.entries) {
             signal.throwIfAborted();
             await session.client.query(`INSERT INTO ${seenChannels} VALUES($1) ON CONFLICT DO NOTHING`, [idKey(entry.item.Id)]);
-            try { await this.#channelPrograms(service, entry.item, signal, seenPrograms, session, guideDays, maxCacheDate); }
+            const channelKey = entry.item.ExternalId == null ? null : ordinalIgnoreCaseKey(entry.item.ExternalId);
+            try { await this.#channelPrograms(service, entry.item, signal, seenPrograms, session, guideDays, maxCacheDate, incomingById.get(channelKey)); }
             catch (cause) { signal.throwIfAborted(); errors = true; this.#report(cause); }
             progress(15 + 85 * (++completed / incoming.length));
           }
@@ -159,6 +200,7 @@ export class LiveTvGuideService {
     const table = q('mm_guide_clean_' + randomUUID().replaceAll('-', ''));
     const plan = buildPostgresItemPageQuery(session, { includeitemtypes: [type] }, { includeOrdinal: true });
     const key = nativeTextSql(session.schemaName).guidKey;
+    let failed = false, primary;
     try {
       await session.client.query(`CREATE TEMP TABLE ${table} AS SELECT source."__ordinal" AS "Ordinal",source."Id",
         EXISTS(SELECT 1 FROM ${seen} seen WHERE seen."Key"=${key('source."Id"')}) AS "Retained" FROM (${plan.text}) source
@@ -178,9 +220,14 @@ export class LiveTvGuideService {
         }
         after = BigInt(rows.at(-1).Ordinal);
       }
-    } finally {
+    } catch (error) { failed = true; primary = error; throw error; }
+    finally {
       try { await session.client.query(`DROP TABLE IF EXISTS ${table}`); }
-      catch (cause) { session.discardConnection(cause); throw cause; }
+      catch (cause) {
+        session.discardConnection(cause);
+        if (failed) throw new AggregateError([primary, cause], primary?.message ?? 'Guide cleanup failed.', { cause: primary });
+        throw cause;
+      }
     }
   }
 
@@ -191,6 +238,7 @@ export class LiveTvGuideService {
     await this.store.runBackgroundSession('guide', async session => {
       if (session.inTransaction) throw new TypeError('Guide refresh must own an autocommit SQL session.');
       const suffix = randomUUID().replaceAll('-', ''), seenChannels = q('mm_guide_channels_' + suffix), seenPrograms = q('mm_guide_programs_' + suffix);
+      let failed = false, primary;
       try {
         await session.client.query(`CREATE TEMP TABLE ${seenChannels}("Key" text PRIMARY KEY);CREATE TEMP TABLE ${seenPrograms}("Key" text PRIMARY KEY)`);
         let clean = true;
@@ -205,13 +253,18 @@ export class LiveTvGuideService {
           await this.#clean('LiveTvProgram', seenPrograms, signal, progress, session);
         }
         progress(100);
-      } finally {
+      } catch (error) { failed = true; primary = error; throw error; }
+      finally {
         try { await session.client.query(`DROP TABLE IF EXISTS ${seenChannels};DROP TABLE IF EXISTS ${seenPrograms}`); }
-        catch (cause) { session.discardConnection(cause); throw cause; }
+        catch (cause) {
+          session.discardConnection(cause);
+          if (failed) throw new AggregateError([primary, cause], primary?.message ?? 'Guide cleanup failed.', { cause: primary });
+          throw cause;
+        }
       }
     }, { signal });
     signal.throwIfAborted();
-    await this.refreshSeriesTimers?.(signal);
+    await this.refreshTimers?.(signal);
   }
 
   close() {

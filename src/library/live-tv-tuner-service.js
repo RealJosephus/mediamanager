@@ -82,12 +82,15 @@ export class LiveTvTunerService {
     });
   }
 
-  getPrograms(channelId, startDateUtc, endDateUtc, { signal } = {}) {
+  getPrograms(channelId, startDateUtc, endDateUtc, { signal, channel: resolved } = {}) {
     return this.#run(signal, async combined => {
-      const { channels } = await this.#channels(true, combined);
-      const channel = channels.find(value => value.Id == null || channelId == null
-        ? value.Id == null && channelId == null : ordinalIgnoreCaseEquals(value.Id, channelId));
-      if (!channel) throw libraryError(500, 'Sequence contains no matching element.');
+      let channel = resolved;
+      if (!channel) {
+        const { channels } = await this.#channels(true, combined);
+        channel = channels.find(value => value.Id == null || channelId == null
+          ? value.Id == null && channelId == null : ordinalIgnoreCaseEquals(value.Id, channelId));
+        if (!channel) throw libraryError(500, 'Sequence contains no matching element.');
+      }
       return this.sources.getPrograms(channel, startDateUtc, endDateUtc, { signal: combined });
     });
   }
@@ -105,11 +108,19 @@ export class LiveTvTunerService {
     });
   }
 
+  #hasActiveLease(group) {
+    for (const lease of group.leases) if (!lease.closed) return true;
+    return false;
+  }
+
   #snapshots(groups) {
-    return groups.map(group => ({ OriginalStreamId: group.originalStreamId, ConsumerCount: group.leases.size,
-      TunerHostId: group.tunerHostId,
-      EnableStreamSharing: !this.#lifetime.signal.aborted && group.leases.size > 0 && group.input?.enabled === true,
-      MediaSource: structuredClone(group.source) }));
+    return groups.map(group => {
+      const activeCount = [...group.leases].filter(lease => !lease.closed).length;
+      return { OriginalStreamId: group.originalStreamId, ConsumerCount: activeCount,
+        TunerHostId: group.tunerHostId,
+        EnableStreamSharing: !this.#lifetime.signal.aborted && activeCount > 0 && group.input?.enabled === true,
+        MediaSource: structuredClone(group.source) };
+    });
   }
   getLiveStreams() { return this.#snapshots(this.#streams); }
 
@@ -158,7 +169,16 @@ export class LiveTvTunerService {
       }).catch(cause => { this.#closeFailures.push(cause); throw cause; }));
     };
     state.close = close;
-    const iterator = lease.stream?.[Symbol.asyncIterator]();
+    let iterator, clonedSource;
+    try {
+      iterator = lease.stream?.[Symbol.asyncIterator]();
+      clonedSource = structuredClone(lease.mediaSource);
+    } catch (error) {
+      group.leases.delete(state);
+      state.closed = true;
+      void lease.close().catch(cleanup => { this.#closeFailures.push(cleanup); });
+      throw error;
+    }
     const available = () => { if (state.closed || this.#lifetime.signal.aborted) throw libraryError(503, 'The original stream consumer is closed.'); signal.throwIfAborted(); };
     const stream = iterator && { [Symbol.asyncIterator]() { return this; }, next: (...args) => this.#track(Promise.resolve().then(() => {
       available(); return iterator.next(...args);
@@ -167,16 +187,18 @@ export class LiveTvTunerService {
     signal.addEventListener('abort', aborted, { once: true });
     const consumer = Object.freeze({ mode: lease.mode, ...(lease.profile === undefined ? {} : { profile: lease.profile }),
       tunerHostId: group.tunerHostId,
-      originalStreamId: group.originalStreamId, mediaSource: structuredClone(lease.mediaSource), ...(stream ? { stream } : {}),
+      originalStreamId: group.originalStreamId, mediaSource: clonedSource, ...(stream ? { stream } : {}),
       ...(group.sharing ? { sharing: group.sharing } : {}), forkRead: options => this.#forkRead(group, options), close });
     this.#owned.set(consumer, { group, state }); return consumer;
   }
 
   async #retain(group, signal) {
     signal.throwIfAborted();
-    if (!group.leases.size || group.input?.enabled !== true) throw libraryError(503, 'The original stream input is unavailable.');
+    if (!this.#hasActiveLease(group) || group.input?.enabled !== true) throw libraryError(503, 'The original stream input is unavailable.');
     const lease = await group.input.retain({ signal });
-    if (signal.aborted || this.#lifetime.signal.aborted) return this.#rejectLease(lease, signal.reason ?? libraryError(503, 'Live TV tuners are closing.'));
+    if (signal.aborted || this.#lifetime.signal.aborted || !this.#hasActiveLease(group)) {
+      return this.#rejectLease(lease, signal.reason ?? libraryError(503, 'The original stream input is unavailable.'));
+    }
     if (lease.mediaSource.Id !== group.source.Id || lease.tunerHostId !== group.tunerHostId) {
       return this.#rejectLease(lease, new TypeError('A retained original stream changed its source or tuner host.'));
     }
@@ -242,7 +264,7 @@ export class LiveTvTunerService {
         const group = { originalStreamId, tunerHostId: lease.tunerHostId, input: lease.sharing, source: structuredClone(lease.mediaSource),
           leases: new Set(), readers: new Set(), readLifetime: new AbortController() };
         const consumer = this;
-        if (group.input) group.sharing = Object.freeze({ get enabled() { return !consumer.#lifetime.signal.aborted && group.leases.size > 0 && group.input.enabled; },
+        if (group.input) group.sharing = Object.freeze({ get enabled() { return !consumer.#lifetime.signal.aborted && consumer.#hasActiveLease(group) && group.input.enabled; },
           retain: options => this.#run(options?.signal, request => this.#streamOperation(() => this.#retain(group, request))) });
         this.#streams.push(group); return this.#ownLease(lease, group, combined);
       }

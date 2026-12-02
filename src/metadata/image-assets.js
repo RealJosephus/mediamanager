@@ -2,9 +2,34 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { StorageFileSystem } from '../storage/files.js';
+import { StorageError } from '../storage/errors.js';
+import { isWithin, normalizePath } from '../storage/paths.js';
 import { conditionalReadVersion } from '../storage/read-version.js';
 import { fileURLToPath } from 'node:url';
-import { operationFailure } from '../core/operation-failure.js';
+import { operationFailure, withCleanup } from '../core/operation-failure.js';
+import { dateTicks } from '../library/records.js';
+import { normalizeProbeFileDate } from '../storage/probe-lifecycle.js';
+
+export const maxBufferedImageBytes = 128 * 1024 * 1024;
+const metadataHeaderBytes = 1024 * 1024;
+
+export function sameImageModification(previous, observed) {
+  if (!previous || !observed) return false;
+  try {
+    const ticks = dateTicks(normalizeProbeFileDate(observed));
+    return ticks > 0n && ticks === dateTicks(normalizeProbeFileDate(previous));
+  } catch { return false; }
+}
+
+// Large originals can still supply dimensions and leading photo tags. Only
+// complete inputs are passed on to pixel decoders and BlurHash.
+export async function readImageMetadataBytes(assets, identity, options) {
+  try { return { bytes: await assets.read(identity, options), complete: true }; }
+  catch (error) {
+    if (error?.code !== 'image-input-limit' || error instanceof AggregateError) throw error;
+    return { bytes: await assets.read(identity, { ...options, maxBytes: metadataHeaderBytes, prefix: true }), complete: false };
+  }
+}
 
 export const imagePathApi = value => /^[A-Za-z]:[\\/]|^\\\\|^\/\//.test(value ?? '') ? path.win32 : path.posix;
 export function imageIdentityPath(value) {
@@ -109,10 +134,20 @@ export class MetadataImageAssets {
     const stateOwned = roots.some(root => root && contained(root, path.resolve(identity)));
     try { if (!stateOwned && this.identityMap) return { accessPath: this.identityMap.resolve({ identityPath: identity, style: imagePathApi(identity) === path.win32 ? 'windows' : 'posix' }), identity }; }
     catch (error) { if (error?.code !== 'not-found') throw error; }
-    if (!stateOwned && this.scope) {
+    if (!stateOwned && this.scope && imagePathApi(identity) === this.scope.api
+      && this.scope.api.isAbsolute(identity) === this.scope.api.isAbsolute(this.scope.identity)) {
       const relative = this.scope.api.relative(this.scope.identity, identity);
       if (relative === '' || relative !== '..' && !relative.startsWith(`..${this.scope.api.sep}`) && !this.scope.api.isAbsolute(relative)) {
-        return { identity, accessPath: path.posix.join(this.scope.access, relative.replaceAll('\\', '/')) };
+        const segments = relative === '' ? [] : this.scope.api === path.win32 ? relative.split(/[\\/]/u) : relative.split('/');
+        if (segments.some(segment => !segment || segment === '.' || segment === '..' || /[/\\\0]/u.test(segment))) {
+          throw new StorageError('invalid-path', 'Scoped image path cannot be represented within the item VFS scope.');
+        }
+        const scopeRoot = normalizePath(this.scope.access);
+        const accessPath = segments.length ? normalizePath(`${scopeRoot}/${segments.join('/')}`) : scopeRoot;
+        if (!isWithin(accessPath, scopeRoot)) {
+          throw new StorageError('permission-denied', 'Scoped image path escapes its item VFS scope.');
+        }
+        return { identity, accessPath };
       }
     }
     const target = path.resolve(identity);
@@ -164,16 +199,36 @@ export class MetadataImageAssets {
     await this.#resolve(identity, undefined, roots);
     return this.fileSystem.stat(location.localPath, { bigint: true });
   }
-  async read(identity, options = {}) {
-    const handle = await this.openRead(identity, options), failures = [];
-    let bytes;
-    try { const chunks = []; for await (const chunk of handle.stream) { options.signal?.throwIfAborted(); chunks.push(Buffer.from(chunk)); } bytes = Buffer.concat(chunks); }
-    catch (error) { failures.push(error); }
-    try { await handle.close(); } catch (error) { failures.push(error); }
-    if (failures.length === 1) throw failures[0];
-    if (failures.length) throw Object.assign(new AggregateError(failures, failures[0]?.message ?? 'Image asset read failed.', { cause: failures[0] }),
-      Object.fromEntries(['code', 'status', 'statusCode'].filter(key => failures[0]?.[key] !== undefined).map(key => [key, failures[0][key]])));
-    return bytes;
+  async read(identity, { maxBytes = maxBufferedImageBytes, prefix = false, ...options } = {}) {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > maxBufferedImageBytes) {
+      throw new RangeError('Invalid buffered image byte limit.');
+    }
+    const handle = await this.openRead(identity, options);
+    return withCleanup(async () => {
+      options.signal?.throwIfAborted();
+      const announced = handle.contentLength ?? handle.size ?? handle.totalSize;
+      const tooLarge = () => Object.assign(new RangeError('Image input exceeds the buffered byte limit.'), { code: 'image-input-limit' });
+      if (!prefix && announced != null && announced > maxBytes) throw tooLarge();
+      const expected = Math.min(maxBytes, Number(announced ?? 0));
+      let bytes = Buffer.alloc(0), used = 0;
+      for await (const chunk of handle.stream) {
+        options.signal?.throwIfAborted();
+        if (!prefix && chunk.byteLength > maxBytes - used) throw tooLarge();
+        const length = Math.min(chunk.byteLength, maxBytes - used);
+        const end = used + length;
+        if (end > bytes.length) {
+          const capacity = Math.min(maxBytes, Math.max(expected, end, bytes.length * 2));
+          const grown = Buffer.allocUnsafe(capacity);
+          bytes.copy(grown, 0, 0, used);
+          bytes = grown;
+        }
+        bytes.set(chunk.subarray(0, length), used);
+        used = end;
+        if (prefix && used === maxBytes) break;
+      }
+      options.signal?.throwIfAborted();
+      return bytes.subarray(0, used);
+    }, [() => handle.close()], 'Image asset read failed.');
   }
   async openRead(identity, options = {}) {
     try {
@@ -285,12 +340,26 @@ export class MetadataImageAssets {
   async deleteDirectory(identity, options = {}) {
     try {
       const roots = this.#roots(), location = await this.#resolve(identity, undefined, roots); options.signal?.throwIfAborted();
-      if (!location.localPath) return await this.vfs.delete(location.accessPath, { ...options, recursive: true });
+      if (!location.localPath) {
+        const resolved = this.vfs.resolve(location.accessPath);
+        if (resolved.path === resolved.mount.root) {
+          throw new StorageError('permission-denied', 'A media mount root cannot be deleted as an extracted directory.');
+        }
+        return await this.vfs.delete(location.accessPath, { ...options, recursive: true });
+      }
       const target = path.resolve(location.localPath);
       if (roots.some(root => root && path.relative(root, target) === '')) throw Object.assign(new Error('An instance state root cannot be removed as an extracted directory.'), { code: 'permission-denied' });
       if (!(await this.fileSystem.stat(target)).isDirectory()) throw Object.assign(new Error('Extracted data path is not a directory.'), { code: 'ENOTDIR', path: target });
       await this.fileSystem.rm(target, { ...options, recursive:true });
     } catch (error) { throw errorCode(error); }
+  }
+  async directorySnapshot(identity, options = {}) {
+    const location = await this.resolve(identity);
+    if (location.accessPath) return this.vfs.list(location.accessPath, options);
+    if (this.fileSystem.vfs && this.fileSystem.accessPath) {
+      return this.fileSystem.vfs.list(this.fileSystem.accessPath(location.localPath), options);
+    }
+    return { deletionSafe: false, entries: await this.list(identity, options) };
   }
   async list(identity, options = {}) {
     try { const roots = this.#roots(), location = await this.#resolve(identity, undefined, roots); options.signal?.throwIfAborted();

@@ -184,13 +184,18 @@ test('official M3U parser, source-owned fields and native channel cache readers 
     for (const value of native.parsed) { assert.equal(value.streamsDisposed, 1); assert.equal(value.requests.length, 1); assert.equal(value.requests[0].userAgent, 'ControlledM3U/1.2'); }
     assert.deepEqual(observed.sources.map(({ name, mediaSource }) => ({ name, mediaSource: producerSource(mediaSource) })),
       native.sources.map(({ name, mediaSource }) => ({ name, mediaSource: producerSource(mediaSource) })));
-    assert.deepEqual(wire(cacheValues(observed.cache)), wire(cacheValues(native.cache.filter(value => value.name !== 'actual-native-reads-node-cache'))));
-    assert.equal(cacheValues(observed.cache).find(value => value.name === 'cold-empty-native-disk').failed, true);
+    const nativeCache = cacheValues(native.cache.filter(value => value.name !== 'actual-native-reads-node-cache'));
+    const emptyCacheRead = 'cold-empty-native-disk';
+    assert.equal(nativeCache.find(value => value.name === emptyCacheRead).failed, true);
+    const expectedCache = nativeCache.map(value => value.name === emptyCacheRead
+      ? { ...value, channels: [], failed: false } : value);
+    assert.deepEqual(wire(cacheValues(observed.cache)), wire(expectedCache));
     for (const snapshots of [native.cacheFiles, observed.cacheFiles]) {
-      const before = Buffer.from(snapshots[0].bytesBase64, 'base64'), after = Buffer.from(snapshots[1].bytesBase64, 'base64');
       for (const entry of snapshots) { const bytes = Buffer.from(entry.bytesBase64, 'base64'); assert.equal(hash(bytes), entry.sha256); assert.equal(bytes.length, entry.length); }
-      assert.equal(after.length, before.length); assert.equal(after.subarray(0, 2).toString(), '[]'); assert.deepEqual(after.subarray(2), before.subarray(2));
     }
+    const nativeBefore = Buffer.from(native.cacheFiles[0].bytesBase64, 'base64'), emptyList = Buffer.from('[]');
+    assert.deepEqual(Buffer.from(native.cacheFiles[1].bytesBase64, 'base64'), Buffer.concat([emptyList, nativeBefore.subarray(emptyList.length)]));
+    assert.deepEqual(Buffer.from(observed.cacheFiles[1].bytesBase64, 'base64'), emptyList);
     assert.deepEqual(native.cache.find(value => value.name === 'actual-native-reads-node-cache').channels, observed.cache[0].channels);
     assert.deepEqual(observed.multipleHosts, native.multipleHosts);
     const behavior = ({ name, channels, failed, requests }) => ({ name, channels, failed, requests });

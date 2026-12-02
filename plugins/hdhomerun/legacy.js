@@ -30,7 +30,9 @@ function controlValue(packet) {
   if (packet.readUInt16BE() !== 5 || packet.readUInt32LE(packet.length - 4) !== crc32(packet.subarray(0, -4))) return null;
   const nameEnd = 6 + packet[5];
   if (packet[4] !== 3 || packet[nameEnd] !== 4) return null;
-  const end = nameEnd + 2 + packet[nameEnd + 1];
+  const valueLength = packet[nameEnd + 1];
+  if (!valueLength) return null;
+  const end = nameEnd + 2 + valueLength;
   if (end > packet.length - 4 || packet[end - 1] !== 0) return null;
   return packet.toString('utf8', nameEnd + 2, end - 1);
 }
@@ -46,44 +48,89 @@ export async function openLegacyStream(deviceUrl, channelUrl, numTuners, signal)
   tcp.on('error', () => {});
   const udp = createSocket('udp4');
   const key = randomInt(1, 0x80000000);
-  let tuner, reading, pending = Buffer.alloc(0), udpOpened = false, closeWork, deadline;
+  let tuner, reading, pending = Buffer.alloc(0), udpOpened = false, udpClosing = false, closeWork, deadline;
   const udpClosed = Promise.withResolvers();
   udp.once('close', udpClosed.resolve);
+  const closeUdp = () => {
+    if (udpClosing) return;
+    udpClosing = true;
+    try { udp.close(); } catch { udpClosed.resolve(); }
+  };
   const connectSignal = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
-  const exchange = async (index, name, value, lock, active) => {
+  const exchangeWith = async (connection, index, name, value, lock, active) => {
     active.throwIfAborted();
-    const abort = () => tcp.destroy();
+    const { socket } = connection;
+    const abort = () => socket.destroy();
     active.addEventListener('abort', abort, { once: true });
     try {
-      await new Promise((resolve, reject) => tcp.write(controlRequest(index, name, value, lock), error => error ? reject(error) : resolve()));
-      while (pending.length < 4 || pending.length < pending.readUInt16BE(2) + 8) {
-        const next = await reading.next();
+      await new Promise((resolve, reject) => socket.write(controlRequest(index, name, value, lock), error => error ? reject(error) : resolve()));
+      let buffer = connection.getPending();
+      const iter = connection.getReading();
+      while (buffer.length < 4 || buffer.length < buffer.readUInt16BE(2) + 8) {
+        const next = await iter.next();
         active.throwIfAborted();
         if (next.done) throw unavailable('The HDHomeRun control connection ended.');
-        pending = Buffer.concat([pending, next.value]);
+        buffer = Buffer.concat([buffer, next.value]);
       }
-      const length = pending.readUInt16BE(2) + 8, packet = pending.subarray(0, length);
-      pending = pending.subarray(length);
+      const length = buffer.readUInt16BE(2) + 8, packet = buffer.subarray(0, length);
+      connection.setPending(buffer.subarray(length));
       return controlValue(packet);
     } finally { active.removeEventListener('abort', abort); }
   };
+  const primaryConnection = {
+    socket: tcp,
+    getReading: () => reading,
+    getPending: () => pending,
+    setPending: value => { pending = value; },
+  };
+  const exchange = (index, name, value, lock, active) => exchangeWith(primaryConnection, index, name, value, lock, active);
   const release = async () => {
-    if (tuner === undefined || tcp.destroyed) return;
+    if (tuner === undefined) return;
+    const lockedTuner = tuner;
+    tuner = undefined;
     const active = AbortSignal.timeout(5000);
-    try { await exchange(tuner, 'target', 'none', key, active); }
+    let control = !tcp.destroyed && tcp.writable && reading ? primaryConnection : null;
+    let reconnectSocket;
+    const ensureControl = async () => {
+      if (control && !control.socket.destroyed && control.socket.writable) return control;
+      reconnectSocket?.destroy();
+      reconnectSocket = createConnection({ host, port });
+      reconnectSocket.on('error', () => {});
+      await once(reconnectSocket, 'connect', { signal: active });
+      const iter = reconnectSocket[Symbol.asyncIterator]();
+      let buffer = Buffer.alloc(0);
+      control = {
+        socket: reconnectSocket,
+        getReading: () => iter,
+        getPending: () => buffer,
+        setPending: value => { buffer = value; },
+      };
+      return control;
+    };
+    const sendRelease = async (name, value) => {
+      const current = await ensureControl();
+      try { return await exchangeWith(current, lockedTuner, name, value, key, active); }
+      catch (error) {
+        if (current.socket !== tcp || active.aborted) throw error;
+        control = null;
+        const fresh = await ensureControl();
+        return exchangeWith(fresh, lockedTuner, name, value, key, active);
+      }
+    };
+    try { await sendRelease('target', 'none'); }
     finally {
-      try { await exchange(tuner, 'lockkey', 'none', key, active); }
-      finally { tuner = undefined; }
+      try { await sendRelease('lockkey', 'none'); }
+      finally { reconnectSocket?.destroy(); }
     }
   };
   const close = () => closeWork ??= (async () => {
     clearTimeout(deadline);
     signal.removeEventListener('abort', onAbort);
-    if (udpOpened) udp.close();
+    closeUdp();
     try { await release(); }
     finally {
       tcp.destroy();
-      if (udpOpened) await udpClosed.promise;
+      await udpClosed.promise;
     }
   })();
   let stream;
@@ -97,7 +144,7 @@ export async function openLegacyStream(deviceUrl, channelUrl, numTuners, signal)
   try {
     await once(tcp, 'connect', { signal: connectSignal });
     reading = tcp[Symbol.asyncIterator]();
-    const listening = once(udp, 'listening');
+    const listening = once(udp, 'listening', { signal: connectSignal });
     udp.bind(0, '0.0.0.0');
     await listening;
     udpOpened = true;

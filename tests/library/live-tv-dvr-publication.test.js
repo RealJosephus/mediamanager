@@ -10,6 +10,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { LocalAdapter } from '../../plugins/local/adapter.js';
 import { LiveTvDvr } from '../../src/library/live-tv-dvr.js';
 import { saveRecordingAssets } from '../../src/library/live-tv-recording-assets.js';
+import { planSeriesEpisodes } from '../../src/library/live-tv-series-schedule.js';
+import { postProcessRecording } from '../../src/media-execution/recording.js';
 import { PlaybackService } from '../../src/playback/service.js';
 import { StorageFileSystem } from '../../src/storage/files.js';
 import { IdentityAccessMap, StorageError, StorageRegistry, VirtualFileSystem } from '../../src/storage/index.js';
@@ -18,7 +20,7 @@ import { openStorageFixture } from '../storage/configured-fixture.js';
 
 const footage = Buffer.alloc(3760, 0x47), foreign = Buffer.alloc(footage.length, 0x11);
 
-async function recordingFixture(t, { stream, endIn = 60000, local = false, beforeClose } = {}) {
+async function recordingFixture(t, { stream, endIn = 60000, local = false, beforeClose, subdirectory = '' } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'mediamanager-dvr-remote-'));
   const registry = new StorageRegistry(), instances = [];
   t.after(async () => {
@@ -33,7 +35,7 @@ async function recordingFixture(t, { stream, endIn = 60000, local = false, befor
   const remote = await registry.createInstance('remote', 'remote', {});
   const vfs = new VirtualFileSystem(registry), identityMap = new IdentityAccessMap();
   const remoteRoot = path.join(root, 'remote'), spoolRoot = path.join(root, 'spool');
-  const recordingRoot = local ? path.join(root, 'local') : remoteRoot;
+  const recordingRoot = path.join(local ? path.join(root, 'local') : remoteRoot, subdirectory);
   const publicationRoot = path.join(spoolRoot, 'dvr-publications');
   for (const [id, directory, capabilities] of [
     ['local', root, { create: true, replace: true, mkdir: true, delete: true, rename: true }],
@@ -81,6 +83,39 @@ async function recordingFixture(t, { stream, endIn = 60000, local = false, befor
     get tuned() { return tuned; } };
 }
 
+test('DVR recreates a remote recording directory removed during capture', { timeout: 20000 }, async t => {
+  const fixture = await recordingFixture(t, { endIn: 1500, subdirectory: 'recordings', stream: async function* (signal) {
+    yield footage;
+    await fixture.remote.delete('/recordings', { recursive: true });
+    if (!signal.aborted) await once(signal, 'abort');
+  } });
+  const run = fixture.newDvr(100);
+  await run.dvr.start();
+  await run.attempted;
+  assert.deepEqual(fixture.failures, []);
+  assert.equal(fixture.timer.Status, 'Completed');
+  assert.equal(path.dirname(fixture.timer.RecordingPath), path.join(fixture.recordingRoot, fixture.timer.Name));
+  assert.deepEqual(await fixture.fileSystem.readFile(fixture.timer.RecordingPath), footage);
+  assert.deepEqual(await readdir(fixture.publicationRoot), []);
+});
+
+test('a failed staged file open never advertises a recording publication', { timeout: 20000 }, async t => {
+  const fixture = await recordingFixture(t, { stream: async function* () { yield footage; } });
+  const open = fixture.fileSystem.open.bind(fixture.fileSystem), observed = [];
+  t.mock.method(fixture.fileSystem, 'open', async (filename, flags, ...args) => {
+    if (path.basename(filename) !== 'recording.ts' || flags !== 'wx') return open(filename, flags, ...args);
+    observed.push(await readdir(path.dirname(filename)));
+    throw new StorageError('unavailable', 'The staged file could not be opened.');
+  });
+  const run = fixture.newDvr(100);
+  await run.dvr.start();
+  await run.attempted;
+  assert.deepEqual(observed, [[]]);
+  assert.equal(fixture.timer.Status, 'New');
+  assert.equal(fixture.timer.RetryCount, 1);
+  assert.deepEqual(await readdir(fixture.publicationRoot), []);
+});
+
 test('DVR writes the configured local release date to movie and episode NFOs', { timeout: 30000 }, async t => {
   for (const series of [false, true]) await t.test(series ? 'episode' : 'movie', async t => {
     const fixture = await recordingFixture(t, { local: true, stream: async function* () { yield footage; } });
@@ -100,9 +135,12 @@ test('DVR writes the configured local release date to movie and episode NFOs', {
   });
 });
 
-test('DVR completes a movie recording on a mapped UNC share with either spelling', { timeout: 20000 }, async t => {
+test('DVR completes movie recordings on mapped UNC paths including titles with Windows device stems', { timeout: 20000 }, async t => {
   const share = '\\\\nas\\Recordings';
-  for (const configured of [share, '//nas/Recordings']) {
+  for (const [configured, title, stem] of [
+    [share, 'Remote DVR', 'Remote DVR'], ['//nas/Recordings', 'Remote DVR', 'Remote DVR'],
+    [share, 'AUX.FM', 'AUX_.FM'], ['//nas/Recordings', 'com0.music', 'com0_.music'],
+  ]) {
     const fixture = await recordingFixture(t, { local: true, stream: async function* () { yield footage; } });
     const directory = path.join(fixture.root, 'films');
     await mkdir(directory);
@@ -110,13 +148,13 @@ test('DVR completes a movie recording on a mapped UNC share with either spelling
       capabilities: { create: true, replace: true, mkdir: true, delete: true, rename: true } });
     fixture.fileSystem.identityMap.addPrefix({ identityRoot: share, accessRoot: '/unc', style: 'windows',
       caseSensitive: false, returnAccess: 'DVR test volume' });
-    Object.assign(fixture.timer, { IsMovie: true, ProductionYear: 2020 });
+    Object.assign(fixture.timer, { Name: title, IsMovie: true, ProductionYear: 2020 });
     const { dvr, attempted } = fixture.newDvr(100);
     dvr.configuration.getConfiguration = async () => ({ RecordingPath: configured });
     await dvr.start(); await attempted; await dvr.close();
     assert.deepEqual(fixture.failures, [], configured);
     assert.equal(fixture.timer.Status, 'Completed', configured);
-    const names = ['Remote DVR (2020)', 'Remote DVR (2020).ts'];
+    const names = [stem + ' (2020)', stem + ' (2020).ts'];
     assert.equal(fixture.timer.RecordingPath, path.win32.join(share, ...names));
     assert.deepEqual(await readFile(path.join(directory, ...names)), footage);
   }
@@ -561,3 +599,85 @@ for (const restart of [false, true]) {
     } finally { release.resolve(); await run?.dvr.close(); }
   });
 }
+
+test('postProcessRecording substitutes {path} per parsed argument without argument injection', { timeout: 10000 }, async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mediamanager-postproc-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const output = path.join(root, 'argv.json');
+  const script = path.join(root, 'capture.mjs');
+  await writeFile(script, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(output)}, JSON.stringify(process.argv.slice(2)));\n`);
+  const injectedFilename = path.join(root, 'Show "Injected" --flag \\\\end.ts');
+  const result = await postProcessRecording({
+    RecordingPostProcessor: process.execPath,
+    RecordingPostProcessorArguments: `"${script}" --input "{path}" --suffix="{path}"`,
+  }, injectedFilename);
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(JSON.parse(await readFile(output, 'utf8')), ['--input', injectedFilename, `--suffix=${injectedFilename}`]);
+});
+
+test('recording post-processing terminates a program that exceeds its allotted time', { timeout: 5000 }, async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mediamanager-postproc-timeout-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const script = path.join(root, 'wait.mjs');
+  await writeFile(script, 'setInterval(() => {}, 1000);\n');
+  await assert.rejects(postProcessRecording({ RecordingPostProcessor: process.execPath,
+    RecordingPostProcessorArguments: `"${script}"` }, path.join(root, 'recording.ts'), { timeoutMs: 100 }), { code: 'timeout' });
+});
+
+test('saveRecordingAssets refuses untrusted local image paths outside metadata/data roots', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mediamanager-rec-assets-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const metadataPath = path.join(root, 'metadata'), recordingDir = path.join(root, 'recordings');
+  const secretFile = path.join(root, 'secret.txt');
+  await mkdir(metadataPath, { recursive: true });
+  await mkdir(recordingDir, { recursive: true });
+  await writeFile(secretFile, 'top-secret');
+  const copied = [], errors = [];
+  const fileSystem = {
+    mkdir: async () => {},
+    writeFile: async () => {},
+    copyFile: async (src, dst) => { copied.push([src, dst]); },
+  };
+  await saveRecordingAssets({
+    timer: { Name: 'News', ProgramId: 'p1', StartDate: '2026-01-01T00:00:00Z' },
+    filename: path.join(recordingDir, 'News.ts'),
+    configuration: { SaveRecordingNFO: false, SaveRecordingImages: true },
+    library: {
+      options: { metadataPath },
+      itemCreation: { getItemById: async () => ({ Name: 'News', ImageInfos: [{ Type: 'Primary', Path: secretFile }] }) },
+    },
+    fileSystem,
+    onError: error => errors.push(error),
+  });
+  assert.deepEqual(copied, []);
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].code, 'invalid-path');
+});
+
+test('planSeriesEpisodes retains program-matched adopted manual timers when deleteInvalid is enabled', async () => {
+  const series = { Id: 'series-1', ProgramId: 'prog-1', SeriesId: 'show-1', RecordAnyTime: true, RecordAnyChannel: true };
+  const entries = [
+    { Id: 'manual-uuid', ProgramId: 'prog-1', SeriesTimerId: 'series-1', Status: 'New', IsManual: true, StartDate: '2050-01-01T01:00:00Z' },
+    { Id: 'stale-auto', ProgramId: 'prog-removed', SeriesTimerId: 'series-1', Status: 'New', IsManual: false, StartDate: '2050-01-01T02:00:00Z' },
+  ];
+  const plan = await planSeriesEpisodes(series, entries, async visit => {
+    visit({ program: { ProgramId: 'prog-1', Name: 'Pilot', StartDate: '2050-01-01T01:00:00Z', EndDate: '2050-01-01T02:00:00Z' } });
+  }, { deleteInvalid: true, isActive: () => false, now: Date.parse('2026-01-01T00:00:00Z') });
+  assert.equal(entries[0].Status, 'New');
+  assert.equal(entries[0].IsManual, true);
+  assert.equal(entries[1].Status, 'Cancelled');
+  assert.deepEqual(plan.events.filter(event => event.type === 'TimerCancelled').map(event => event.data.Id), ['stale-auto']);
+});
+
+test('automatic series timers honor selected days and preserve manual timers', async () => {
+  const series = { Id: 'series-days', Days: ['Monday'], RecordAnyTime: true, RecordAnyChannel: true };
+  const manual = { Id: 'manual', ProgramId: 'manual-program', Status: 'New', IsManual: true };
+  const plan = await planSeriesEpisodes(series, [manual], async visit => {
+    for (const [ProgramId, StartDate] of [['monday', '2026-07-06T12:00:00Z'],
+      ['tuesday', '2026-07-07T12:00:00Z'], ['manual-program', '2026-07-07T13:00:00Z']]) {
+      visit({ program: { ProgramId, StartDate } });
+    }
+  }, { isActive: () => false, now: Date.parse('2026-07-01T00:00:00Z') });
+  assert.deepEqual(plan.append.map(timer => [timer.ProgramId, timer.Status]), [['monday', 'New'], ['tuesday', 'Cancelled']]);
+  assert.equal(manual.Status, 'New');
+});

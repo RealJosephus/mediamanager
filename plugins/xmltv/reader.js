@@ -40,19 +40,23 @@ export function parseXmlTvDate(value) {
 // before the shared cursor decodes numeric character references.
 function normalizedXml(source, rootOnly = false) {
   const xml = String(source).replace(/\r\n?/gu, '\n');
-  let result = '', index = 0, rootStarted = false, doctypeSeen = false;
+  const parts = [];
+  let index = 0, rootStarted = false, doctypeSeen = false;
   while (index < xml.length) {
     if (xml.startsWith('<!--', index) || xml.startsWith('<![CDATA[', index)) {
-      const ending = xml.startsWith('<!--', index) ? '-->' : ']]>', end = xml.indexOf(ending, index);
+      const ending = xml.startsWith('<!--', index) ? '-->' : ']]>', end = xml.indexOf(ending, index + (ending === '-->' ? 4 : 9));
       if (end < 0) throw new XmlError('An XML comment or CDATA section was not closed.');
-      result += xml.slice(index, end + ending.length); index = end + ending.length; continue;
+      parts.push(xml.slice(index, end + ending.length)); index = end + ending.length; continue;
     }
     if (xml.startsWith('<!DOCTYPE', index)) {
-      const declaration = xml.slice(index + 9);
-      if (rootStarted || doctypeSeen || !/^[\t\n ]+/u.test(declaration) || !clrTrim(declaration)
-        || ['>', '[', ']'].includes(clrTrim(declaration)[0])) throw new XmlError('The document type declaration is invalid.');
+      let wsEnd = index + 9;
+      while (wsEnd < xml.length && (xml[wsEnd] === ' ' || xml[wsEnd] === '\t' || xml[wsEnd] === '\n')) wsEnd++;
+      const nextChar = xml[wsEnd];
+      if (rootStarted || doctypeSeen || wsEnd === index + 9 || !nextChar || nextChar === '>' || nextChar === '[' || nextChar === ']') {
+        throw new XmlError('The document type declaration is invalid.');
+      }
       doctypeSeen = true;
-      let quote, depth = 0, end = index + 9;
+      let quote, depth = 0, end = wsEnd;
       for (; end < xml.length; end++) {
         const char = xml[end];
         if (quote) { if (char === quote) quote = undefined; continue; }
@@ -71,22 +75,30 @@ function normalizedXml(source, rootOnly = false) {
     }
     if (xml[index] === '<') {
       if (!xml.startsWith('<?', index) && !xml.startsWith('</', index)) rootStarted = true;
-      let quote;
+      let quote, spanStart = index;
       do {
         const char = xml[index++];
         if (quote) {
-          result += /[\t\n]/u.test(char) ? ' ' : char;
-          if (char === quote) quote = undefined;
+          if (char === '\t' || char === '\n') {
+            if (index - 1 > spanStart) parts.push(xml.slice(spanStart, index - 1));
+            parts.push(' ');
+            spanStart = index;
+          } else if (char === quote) quote = undefined;
         } else {
-          result += char;
           if (char === '"' || char === "'") quote = char;
-          if (char === '>') break;
+          else if (char === '>') break;
         }
       } while (index < xml.length);
+      if (index > spanStart) parts.push(xml.slice(spanStart, index));
       if (rootOnly && rootStarted) break;
-    } else result += xml[index++];
+    } else {
+      const nextTag = xml.indexOf('<', index);
+      const end = nextTag < 0 ? xml.length : nextTag;
+      parts.push(xml.slice(index, end));
+      index = end;
+    }
   }
-  return result;
+  return parts.join('');
 }
 
 export function hasXmlTvRoot(source) {
@@ -114,12 +126,20 @@ function document(source) {
   }
   if (roots.length !== 1) throw new XmlError('An XML document must have exactly one root element.');
   const nodes = [];
-  const flatten = node => {
-    const entry = { node, end: 0 }, index = nodes.push(entry) - 1;
-    for (const child of node.children) flatten(child);
-    nodes[index].end = nodes.length;
-  };
-  flatten(roots[0]); return nodes;
+  const stack = [{ node: roots[0], childIndex: 0, entryIndex: -1 }];
+  while (stack.length) {
+    const frame = stack[stack.length - 1];
+    if (frame.entryIndex < 0) {
+      frame.entryIndex = nodes.push({ node: frame.node, end: 0 }) - 1;
+    }
+    if (frame.childIndex < frame.node.children.length) {
+      stack.push({ node: frame.node.children[frame.childIndex++], childIndex: 0, entryIndex: -1 });
+    } else {
+      nodes[frame.entryIndex].end = nodes.length;
+      stack.pop();
+    }
+  }
+  return nodes;
 }
 const scalar = node => {
   if (node.children.length) throw new XmlError('ReadElementContentAsString cannot read an element with child elements.');
@@ -140,7 +160,16 @@ function image(node) {
   return populated ? { Type: type ?? 'Poster', Path: path || null } : null;
 }
 
-function group(content, start, language, multiple = false, all = () => {}) {
+function selectGroupValue(values, language, multiple = false) {
+  if (multiple) {
+    const matching = values.some(entry => entry.language === language);
+    return values.filter(entry => !matching || entry.language === language).map(entry => entry.value);
+  }
+  const chosen = values.find(entry => entry.language === language || ordinalIgnoreCaseEquals(entry.language, language))
+    ?? values.find(entry => entry.language == null || !clrTrim(entry.language)) ?? values[0];
+  return chosen?.value ?? null;
+}
+function readGroupValues(content, start, all = () => {}) {
   const name = content[start].name, values = [];
   let index = start;
   for (; index < content.length; index++) {
@@ -148,13 +177,12 @@ function group(content, start, language, multiple = false, all = () => {}) {
     if (node.name !== name) break;
     const value = scalar(node); all(value); values.push({ value, language: node.attributes.lang ?? null });
   }
-  if (multiple) {
-    const matching = values.some(entry => entry.language === language);
-    return { next: index, values: values.filter(entry => !matching || entry.language === language).map(entry => entry.value) };
-  }
-  const chosen = values.find(entry => entry.language === language || ordinalIgnoreCaseEquals(entry.language, language))
-    ?? values.find(entry => entry.language == null || !clrTrim(entry.language)) ?? values[0];
-  return { next: index, value: chosen?.value ?? null };
+  return { next: index, values };
+}
+function group(content, start, language, multiple = false, all = () => {}) {
+  const { next, values } = readGroupValues(content, start, all);
+  const selected = selectGroupValue(values, language, multiple);
+  return multiple ? { next, values: selected } : { next, value: selected };
 }
 function firstPosition(nodes, name) {
   const tv = nodes.findIndex(entry => entry.node.name === 'tv'); if (tv < 0) return -1;
@@ -174,26 +202,50 @@ function numericChannel(value) {
   return null;
 }
 
-function channelsFromDocument(nodes, language, signal) {
-  const result = [];
-  for (let position = firstPosition(nodes, 'channel'); position >= 0; position = following(nodes, nodes[position].end, 'channel')) {
-    signal?.throwIfAborted();
-    const node = nodes[position].node, Id = node.attributes.id;
-    if (!Id) continue;
-    const channel = { Id, DisplayName: null, Number: null, Icons: null };
+function groupBytes(values) {
+  let bytes = 64;
+  for (const entry of values) bytes += 48 + (entry.value?.length ?? 0) * 2 + (entry.language?.length ?? 0) * 2;
+  return bytes;
+}
+
+function indexChannelRecord(node) {
+  const Id = node.attributes.id;
+  if (!Id) return null;
+  const record = { Id, displayNameGroup: null, Number: null, Icons: null, error: null };
+  try {
     for (let index = 0; index < node.content.length;) {
       const child = node.content[index]; if (typeof child === 'string') { index++; continue; }
       if (child.name === 'display-name') {
-        const value = group(node.content, index, language, false, text => { const number = numericChannel(text); if (number !== null) channel.Number = number; });
-        channel.DisplayName = value.value; index = value.next;
+        const value = readGroupValues(node.content, index, text => { const number = numericChannel(text); if (number !== null) record.Number = number; });
+        record.displayNameGroup = value.values; index = value.next;
       } else if (child.name === 'icon') {
-        const value = icon(child); if (value) (channel.Icons ??= []).push(value); index++;
+        const value = icon(child); if (value) (record.Icons ??= []).push(value); index++;
       } else if (child.name === 'url') { scalar(child); index += 2; }
       else index++;
     }
-    if (channel.DisplayName) result.push(channel);
+  } catch (error) { record.error = error; }
+  return record;
+}
+
+function channelsFromRecords(records, language, signal) {
+  const result = [];
+  for (const record of records) {
+    signal?.throwIfAborted();
+    if (record.error) throw record.error;
+    const DisplayName = record.displayNameGroup ? selectGroupValue(record.displayNameGroup, language, false) : null;
+    if (DisplayName) result.push({ Id: record.Id, DisplayName, Number: record.Number, Icons: record.Icons ? record.Icons.map(value => ({ ...value })) : null });
   }
   return result;
+}
+
+function channelsFromDocument(nodes, language, signal) {
+  const records = [];
+  for (let position = firstPosition(nodes, 'channel'); position >= 0; position = following(nodes, nodes[position].end, 'channel')) {
+    signal?.throwIfAborted();
+    const record = indexChannelRecord(nodes[position].node);
+    if (record) records.push(record);
+  }
+  return channelsFromRecords(records, language, signal);
 }
 
 export function readXmlTvChannels(xml, language = null) {
@@ -250,23 +302,75 @@ function credits(node) {
   }
 }
 
+function indexProgrammeRecord(entry) {
+  const node = entry.node, ChannelId = node.attributes.channel;
+  const StartDate = parseXmlTvDate(node.attributes.start) ?? emptyOffset, EndDate = parseXmlTvDate(node.attributes.stop) ?? emptyOffset;
+  const record = {
+    ChannelId, StartDate, EndDate, startTicks: dateTicks(StartDate.utc), endTicks: dateTicks(EndDate.utc),
+    titleGroup: null, descGroup: null, subTitleGroup: null, hasSubTitle: false, premiereGroup: null, categoryGroups: [],
+    ProgramId: null, Episode: null, Icons: null, Images: null, Ratings: null, StarRatings: null, CopyrightDate: null,
+    IsPreviouslyShown: false, IsNew: false, IsLive: false, error: null,
+  };
+  let bytes = 256 + ChannelId.length * 2;
+  try {
+    for (let index = 0; index < node.content.length;) {
+      const child = node.content[index]; if (typeof child === 'string') { index++; continue; }
+      const name = child.name.toLowerCase();
+      if (['title', 'desc', 'sub-title', 'premiere', 'category', 'keyword', 'country'].includes(name)) {
+        const value = readGroupValues(node.content, index); index = value.next;
+        if (name === 'category') { record.categoryGroups.push(value.values); bytes += groupBytes(value.values); }
+        else if (name === 'title') { record.titleGroup = value.values; bytes += groupBytes(value.values); }
+        else if (name === 'desc') { record.descGroup = value.values; bytes += groupBytes(value.values); }
+        else if (name === 'sub-title') { record.hasSubTitle = true; record.subTitleGroup = value.values; bytes += groupBytes(value.values); }
+        else if (name === 'premiere') { record.premiereGroup = value.values; bytes += groupBytes(value.values); }
+      } else if (name === 'icon') { const value = icon(child); if (value) { (record.Icons ??= []).push(value); bytes += 48 + (value.Source?.length ?? 0) * 2; } index++; }
+      else if (name === 'image') { const value = image(child); if (value) { (record.Images ??= []).push(value); bytes += 64 + (value.Path?.length ?? 0) * 2; } index += 2; }
+      else if (name === 'url' || name === 'language' || name === 'orig-language') { scalar(child); index += 2; }
+      else if (name === 'episode-num') { episodeNumber(child, record); index++; }
+      else if (name === 'new' || name === 'live') { record[name === 'new' ? 'IsNew' : 'IsLive'] = true; index++; }
+      else if (name === 'previously-shown') {
+        const previous = child.attributes.start ? parseXmlTvDate(child.attributes.start) : null;
+        if (!child.attributes.start || previous === null || dateTicks(previous.utc) !== record.startTicks) record.IsPreviouslyShown = true;
+        index++;
+      } else if (name === 'date') { const value = scalar(child); if (!value) record.CopyrightDate = null; else record.CopyrightDate = parseXmlTvDate(value) ?? record.CopyrightDate; index++; }
+      else if (name === 'rating' || name === 'star-rating') {
+        const value = rating(child, name === 'star-rating'); if (value) { (record[name === 'rating' ? 'Ratings' : 'StarRatings'] ??= []).push(value); bytes += 48 + (value.Value?.length ?? 0) * 2; } index++;
+      } else if (name === 'quality') { scalar(child); index++; }
+      else if (name === 'credits') { credits(child); index++; }
+      else index++;
+    }
+  } catch (error) { record.error = error; }
+  return { record, bytes };
+}
+
 export function indexXmlTv(xml, signal) {
   signal?.throwIfAborted();
-  const nodes = document(xml), channels = new Map();
+  const nodes = document(xml), hasTvRoot = nodes[0].node.name === 'tv';
+  const channelRecords = [], channels = new Map();
+  let estimatedBytes = 256;
+  for (let position = firstPosition(nodes, 'channel'); position >= 0; position = following(nodes, nodes[position].end, 'channel')) {
+    signal?.throwIfAborted();
+    const record = indexChannelRecord(nodes[position].node);
+    if (record) {
+      channelRecords.push(record);
+      estimatedBytes += 128 + record.Id.length * 2 + (record.displayNameGroup ? groupBytes(record.displayNameGroup) : 0);
+    }
+  }
   for (let position = firstPosition(nodes, 'programme'); position >= 0; position = following(nodes, position + 1, 'programme')) {
     signal?.throwIfAborted();
-    const entry = nodes[position], node = entry.node, ChannelId = node.attributes.channel;
+    const entry = nodes[position], ChannelId = entry.node.attributes.channel;
     if (!ChannelId) continue;
-    const StartDate = parseXmlTvDate(node.attributes.start) ?? emptyOffset, EndDate = parseXmlTvDate(node.attributes.stop) ?? emptyOffset;
+    const { record, bytes } = indexProgrammeRecord(entry);
+    estimatedBytes += bytes;
     const key = channelKey(ChannelId);
     let entries = channels.get(key);
     if (!entries) { entries = []; channels.set(key, entries); }
-    entries.push({ position, after: entry.end, node, ChannelId, StartDate, EndDate,
-      startTicks: dateTicks(StartDate.utc), endTicks: dateTicks(EndDate.utc) });
+    entries.push({ position, after: entry.end, record });
   }
   return {
-    hasTvRoot: nodes[0].node.name === 'tv',
-    channels: (language, signal) => channelsFromDocument(nodes, language, signal),
+    hasTvRoot,
+    estimatedBytes,
+    channels: (language, signal) => channelsFromRecords(channelRecords, language, signal),
     programs: options => programsFromIndex(channels.get(channelKey(options.channelId)) ?? [], options),
   };
 }
@@ -278,39 +382,38 @@ export function readXmlTvPrograms(xml, options = {}) {
 function programsFromIndex(entries, { startDateUtc, endDateUtc, language = null, signal }) {
   const result = [], start = dateTicks(startDateUtc), end = dateTicks(endDateUtc);
   let next = 0;
-  for (const { position, after, node, ChannelId, StartDate, EndDate, startTicks, endTicks } of entries) {
+  for (const { position, after, record } of entries) {
     signal?.throwIfAborted();
-    if (position < next || endTicks < start || startTicks >= end) continue;
-    const program = { ChannelId, StartDate, EndDate, Title: null, Description: null, ProgramId: null, Categories: [],
-      Episode: null, Icons: null, Images: null, Ratings: null, StarRatings: null, CopyrightDate: null,
-      IsPreviouslyShown: false, IsNew: false, IsLive: false, Premiere: null };
-    for (let index = 0; index < node.content.length;) {
-      const child = node.content[index]; if (typeof child === 'string') { index++; continue; }
-      const name = child.name.toLowerCase();
-      if (['title', 'desc', 'sub-title', 'premiere', 'category', 'keyword', 'country'].includes(name)) {
-        const value = group(node.content, index, language, name === 'category' || name === 'keyword'); index = value.next;
-        if (name === 'category') program.Categories.push(...value.values);
-        else if (name === 'title') program.Title = value.value;
-        else if (name === 'desc') program.Description = value.value;
-        else if (name === 'sub-title') { program.Episode ??= { Title: null, Series: null, Episode: null }; program.Episode.Title = value.value; }
-        else if (name === 'premiere') program.Premiere = value.value;
-      } else if (name === 'icon') { const value = icon(child); if (value) (program.Icons ??= []).push(value); index++; }
-      else if (name === 'image') { const value = image(child); if (value) (program.Images ??= []).push(value); index += 2; }
-      else if (name === 'url' || name === 'language' || name === 'orig-language') { scalar(child); index += 2; }
-      else if (name === 'episode-num') { episodeNumber(child, program); index++; }
-      else if (name === 'new' || name === 'live') { program[name === 'new' ? 'IsNew' : 'IsLive'] = true; index++; }
-      else if (name === 'previously-shown') {
-        const previous = child.attributes.start ? parseXmlTvDate(child.attributes.start) : null;
-        if (!child.attributes.start || previous === null || dateTicks(previous.utc) !== dateTicks(StartDate.utc)) program.IsPreviouslyShown = true;
-        index++;
-      } else if (name === 'date') { const value = scalar(child); if (!value) program.CopyrightDate = null; else program.CopyrightDate = parseXmlTvDate(value) ?? program.CopyrightDate; index++; }
-      else if (name === 'rating' || name === 'star-rating') {
-        const value = rating(child, name === 'star-rating'); if (value) (program[name === 'rating' ? 'Ratings' : 'StarRatings'] ??= []).push(value); index++;
-      } else if (name === 'quality') { scalar(child); index++; }
-      else if (name === 'credits') { credits(child); index++; }
-      else index++;
-    }
-    result.push(program); next = after;
+    if (position < next || record.endTicks < start || record.startTicks >= end) continue;
+    if (record.error) throw record.error;
+    const Categories = [];
+    for (const values of record.categoryGroups) Categories.push(...selectGroupValue(values, language, true));
+    const Episode = record.Episode || record.hasSubTitle
+      ? {
+        Title: record.subTitleGroup ? selectGroupValue(record.subTitleGroup, language, false) : null,
+        Series: record.Episode?.Series ?? null,
+        Episode: record.Episode?.Episode ?? null,
+      } : null;
+    result.push({
+      ChannelId: record.ChannelId,
+      StartDate: record.StartDate,
+      EndDate: record.EndDate,
+      Title: record.titleGroup ? selectGroupValue(record.titleGroup, language, false) : null,
+      Description: record.descGroup ? selectGroupValue(record.descGroup, language, false) : null,
+      ProgramId: record.ProgramId,
+      Categories,
+      Episode,
+      Icons: record.Icons ? record.Icons.map(value => ({ ...value })) : null,
+      Images: record.Images ? record.Images.map(value => ({ ...value })) : null,
+      Ratings: record.Ratings ? record.Ratings.map(value => ({ ...value })) : null,
+      StarRatings: record.StarRatings ? record.StarRatings.map(value => ({ ...value })) : null,
+      CopyrightDate: record.CopyrightDate,
+      IsPreviouslyShown: record.IsPreviouslyShown,
+      IsNew: record.IsNew,
+      IsLive: record.IsLive,
+      Premiere: record.premiereGroup ? selectGroupValue(record.premiereGroup, language, false) : null,
+    });
+    next = after;
   }
   return result;
 }

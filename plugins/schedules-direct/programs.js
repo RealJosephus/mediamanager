@@ -39,13 +39,18 @@ function program(station, airing, detail, images) {
     IsPremiere: Boolean(airing.premiere || /premiere/iu.test(airing.isPremiereOrFinale)), Etag: airing.md5, ...images,
   };
 }
-async function artwork(entries, { api, token, imagePolicy }) {
+async function artwork(entries, { api, imagePolicy, listingId }) {
   const images = [];
-  for (const image of entries) {
-    if (!image.uri?.trim()) continue;
+  const list = Array.isArray(entries) ? entries : [];
+  for (const image of list) {
+    if (!image || typeof image !== 'object' || typeof image.uri !== 'string' || !image.uri.trim()) continue;
     const absolute = /^https?:\/\//iu.test(image.uri);
-    if (!absolute && !token) continue;
-    const url = absolute ? image.uri : api + '/image/' + image.uri + '?token=' + encodeURIComponent(token);
+    let url = absolute ? image.uri : api + '/image/' + image.uri;
+    if (url.startsWith(api + '/image/') && /^[a-f0-9]{32}$/iu.test(listingId ?? '')) {
+      const location = new URL(url);
+      location.hash = 'listing=' + listingId;
+      url = location.href;
+    }
     if (!imagePolicy?.canDownloadImage || await imagePolicy.canDownloadImage(url)) images.push({ ...image, url });
   }
   const withText = images.filter(value => value.text?.toLowerCase() === 'yes');
@@ -124,16 +129,17 @@ export async function getSchedulePrograms(station, start, end, client) {
     if (await client.imagePolicy?.isImageDailyLimitActive()) break;
     try {
       for (const entry of await post('/metadata/programs/', ids.slice(index, index + 500)) ?? []) {
+        if (!entry || typeof entry !== 'object') continue;
         if (entry.code) await applyCode(entry.code);
         else if (entry.programID) images.push(entry);
       }
     } catch { signal?.throwIfAborted(); }
   }
   const byProgram = new Map();
-  if (images.length) {
-    const token = await client.getToken();
-    for (const entry of images) byProgram.set(entry.programID, await artwork(entry.data ?? [], { ...client, token }));
+  for (const entry of images) {
+    try { byProgram.set(entry.programID, await artwork(entry.data, client)); }
+    catch { signal?.throwIfAborted(); }
   }
   return airings.map(row => program(station, row, details.get(row.programID),
-    near(row) ? byProgram.get(images.find(entry => row.programID.startsWith(entry.programID))?.programID) : {}));
+    near(row) ? byProgram.get(images.find(entry => row.programID.startsWith(entry.programID))?.programID) ?? {} : {}));
 }

@@ -310,8 +310,13 @@ export function registerDomainRoutes(add, services) {
   }, { policy: 'LiveTvAccess' });
   add('POST', '/LiveTv/Programs', async context => {
     const input = context.body;
+    if (input.userid && !context.auth.IsAdministrator && !context.auth.IsApiKey
+      && input.userid.replaceAll('-', '').toLowerCase() !== context.auth.UserId?.replaceAll('-', '').toLowerCase()) {
+      throw httpError(403, 'Forbidden');
+    }
+    const effectiveUserId = input.userid ?? (!context.auth.IsAdministrator && !context.auth.IsApiKey ? context.auth.UserId : null);
     requireSupportedDtoFields({ fields: input.fields ?? [] }, 'Live TV');
-    return library.queryLiveTvPrograms(input, { user: input.userid ? await users.getUser(input.userid) : null });
+    return library.queryLiveTvPrograms(input, { user: effectiveUserId ? await users.getUser(effectiveUserId) : null });
   }, { policy: 'LiveTvAccess', ...programsBodyBinding({ sortNames: itemSortNames, fields: controllerItemFields, imageTypes: itemImageTypes }) });
   add('GET', '/LiveTv/Programs/{programId}', async context => {
     if (!clrTrim(context.params.programId)) throw new BindingError('programId', 'The programId field is required.');

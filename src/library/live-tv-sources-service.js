@@ -43,9 +43,20 @@ function epgChannels(channels) {
   return { ids, numbers, names };
 }
 
-function mappedChannel(channel, mappings, epg) {
+function mappingIndex(mappings) {
+  const index = new Map();
+  for (const mapping of sequence(mappings)) {
+    const key = mapping.Name == null ? null : ordinalIgnoreCaseKey(mapping.Name);
+    if (!index.has(key)) index.set(key, mapping);
+  }
+  return index;
+}
+
+function mappedChannel(channel, mappings, epg, indexedMappings = null) {
+  let lookup = indexedMappings;
   const mapped = value => {
-    const mapping = sequence(mappings).find(mapping => equals(mapping.Name, value));
+    lookup ??= mappingIndex(mappings);
+    const mapping = lookup.get(value == null ? null : ordinalIgnoreCaseKey(value));
     return !blank(mapping?.Value) ? mapping.Value : value;
   };
   if (!blank(channel.Id)) {
@@ -66,8 +77,8 @@ function mappedChannel(channel, mappings, epg) {
   return null;
 }
 
-function tunerMapping(channel, mappings, providerChannels) {
-  const provider = mappedChannel(channel, mappings, epgChannels(providerChannels));
+function tunerMapping(channel, mappings, epg, indexedMappings = null) {
+  const provider = mappedChannel(channel, mappings, epg, indexedMappings);
   return { Id: channel.Id, Name: !blank(channel.Number) ? channel.Number + ' ' + (channel.Name ?? '') : channel.Name,
     ProviderChannelId: provider?.Id ?? null, ProviderChannelName: provider?.Name ?? null };
 }
@@ -156,10 +167,11 @@ export class LiveTvSourcesService {
 
   discoverTuners(newDevicesOnly = false) {
     return this.#run(false, async access => {
-      const configured = sequence((await access.getConfiguration()).TunerHosts).filter(tuner => !blank(tuner.DeviceId)).map(tuner => tuner.DeviceId);
+      const configured = new Set(sequence((await access.getConfiguration()).TunerHosts)
+        .filter(tuner => !blank(tuner.DeviceId)).map(tuner => ordinalIgnoreCaseKey(tuner.DeviceId)));
       const result = [];
       for (const provider of this.#tuners()) for (const tuner of await this.#discover(provider)) {
-        if (!newDevicesOnly || !configured.some(id => equals(id, tuner.DeviceId))) result.push(tuner);
+        if (!newDevicesOnly || tuner.DeviceId == null || !configured.has(ordinalIgnoreCaseKey(tuner.DeviceId))) result.push(tuner);
       }
       return result;
     });
@@ -193,19 +205,28 @@ export class LiveTvSourcesService {
       await this.#provider(info.Type).validate(info, validateLogin, validateListings);
       const configuration = await access.getConfiguration();
       const index = sequence(configuration.ListingProviders).findIndex(provider => equals(provider.Id, info.Id));
+      const previous = blank(info.Id) ? null : configuration.ListingProviders[index];
       if (index === -1 || blank(info.Id)) { info.Id = this.newId(); configuration.ListingProviders = [...configuration.ListingProviders, info]; }
       else configuration.ListingProviders[index] = info;
       await access.saveConfiguration(configuration);
-      await this.#invalidate(info.Id);
+      if (previous && (previous.Id !== info.Id || !equals(previous.Type, info.Type))) await this.#invalidate(previous.Id, previous.Type);
+      await this.#invalidate(info.Id, info.Type);
       await this.refreshGuide();
       return info;
     });
   }
 
-  async #invalidate(id) {
+  async #invalidate(id, type) {
     if (id == null) throw libraryError(400, 'Value cannot be null.');
     this.#epgChannels.delete(ordinalIgnoreCaseKey(id));
-    const safeId = guidFileId(id);
+    const provider = type && this.plugins.entries('listings').find(entry => equals(entry.type, type));
+    if (provider?.invalidateCache) {
+      try { await provider.invalidateCache(id); }
+      catch (error) { if (isIo(error) || isUnauthorized(error)) this.#report(error); else throw error; }
+      return;
+    }
+    // A disabled XMLTV plugin can still have listings in the default cache.
+    const safeId = equals(type, 'xmltv') && typeof id === 'string' && !/[\\/:\0]/u.test(id) ? id : guidFileId(id);
     if (!safeId) return;
     const filename = path.join(this.cachePath, 'xmltv', safeId + '.xml');
     try {
@@ -229,9 +250,13 @@ export class LiveTvSourcesService {
   deleteListingsProvider(id = null) {
     return this.#run(true, async access => {
       const configuration = await access.getConfiguration();
+      const removed = sequence(configuration.ListingProviders).filter(provider => equals(provider.Id, id));
       configuration.ListingProviders = sequence(configuration.ListingProviders).filter(provider => !equals(provider.Id, id));
       await access.saveConfiguration(configuration);
-      if (id != null && id !== '') await this.#invalidate(id);
+      if (id != null && id !== '') {
+        if (removed.length) for (const info of removed) await this.#invalidate(info.Id, info.Type);
+        else await this.#invalidate(id);
+      }
       await this.refreshGuide();
     });
   }
@@ -248,6 +273,18 @@ export class LiveTvSourcesService {
   async #providers(access) {
     return sequence((await access.getConfiguration()).ListingProviders).map(info => ({ info,
       provider: this.plugins.entries('listings').find(provider => equals(provider.type, info.Type)) })).filter(value => value.provider);
+  }
+
+  schedulesDirectArtworkToken(signal, listingId) {
+    return this.#run(false, async access => {
+      for (const { provider, info } of await this.#providers(access)) {
+        if (!equals(provider.type, 'SchedulesDirect') || !provider.artworkToken) continue;
+        if (listingId && !equals(info.Id, listingId)) continue;
+        const token = await provider.artworkToken(info, { signal });
+        if (token) return token;
+      }
+      return null;
+    });
   }
 
   async #epg(provider, info, enableCache, options) {
@@ -282,12 +319,14 @@ export class LiveTvSourcesService {
     return this.#run(false, async access => {
       if (channels == null) throw libraryError(400, "Value cannot be null. (Parameter 'channels')");
       for (const { provider, info } of await this.#providers(access)) {
-        const enabled = channels.filter(channel => this.#enabled(info, channel.TunerHostId));
+        const enabledTuners = this.#enabledSet(info);
+        const enabled = channels.filter(channel => this.#enabled(info, channel.TunerHostId, enabledTuners));
         if (!enabled.length) continue;
         try {
           const epg = await this.#epg(provider, info, enableCache, { signal });
+          const mappings = info.ChannelMappings != null ? mappingIndex(info.ChannelMappings) : null;
           for (const channel of enabled) {
-            const selected = mappedChannel(channel, info.ChannelMappings, epg);
+            const selected = mappedChannel(channel, info.ChannelMappings, epg, mappings);
             if (selected && !blank(selected.ImageUrl)) channel.ImageUrl = selected.ImageUrl;
           }
         } catch (error) { if (error.code !== 'not-supported') this.#report(error); }
@@ -295,16 +334,23 @@ export class LiveTvSourcesService {
     });
   }
 
-  #enabled(info, id) {
+  #enabledSet(info) {
+    if (info.EnableAllTuners || info.EnabledTuners == null) return null;
+    return new Set(info.EnabledTuners.map(value => value == null ? null : ordinalIgnoreCaseKey(value)));
+  }
+
+  #enabled(info, id, enabledSet = null) {
     if (info.EnableAllTuners) return true;
     if (blank(id)) throw libraryError(400, 'The tuner host identifier is required.');
+    if (enabledSet) return enabledSet.has(ordinalIgnoreCaseKey(id));
     return sequence(info.EnabledTuners).some(value => equals(value, id));
   }
 
   async #tunerChannels(info) {
     const channels = [];
+    const enabledTuners = this.#enabledSet(info);
     for (const tuner of this.#tuners()) {
-      try { channels.push(...(await tuner.getChannels(false)).filter(channel => this.#enabled(info, channel.TunerHostId))); }
+      try { channels.push(...(await tuner.getChannels(false)).filter(channel => this.#enabled(info, channel.TunerHostId, enabledTuners))); }
       catch (error) { this.#report(error); }
     }
     return channels;
@@ -316,7 +362,9 @@ export class LiveTvSourcesService {
       const provider = this.#provider(info.Type);
       const tunerChannels = await this.#tunerChannels(info);
       const providerChannels = await provider.getChannels(info);
-      return { TunerChannels: tunerChannels.map(channel => tunerMapping(channel, info.ChannelMappings, providerChannels)),
+      const epg = tunerChannels.length ? epgChannels(providerChannels) : null;
+      const mappings = tunerChannels.length && info.ChannelMappings != null ? mappingIndex(info.ChannelMappings) : null;
+      return { TunerChannels: tunerChannels.map(channel => tunerMapping(channel, info.ChannelMappings, epg, mappings)),
         ProviderChannels: providerChannels.map(channel => ({ Name: channel.Name, Id: channel.Id })),
         Mappings: info.ChannelMappings, ProviderName: provider.name };
     });
@@ -334,7 +382,9 @@ export class LiveTvSourcesService {
       await access.saveConfiguration(configuration);
       const channels = await this.#tunerChannels(info);
       const providerChannels = await this.#provider(info.Type).getChannels(info);
-      const mappings = channels.map(channel => tunerMapping(channel, info.ChannelMappings, providerChannels));
+      const epg = channels.length ? epgChannels(providerChannels) : null;
+      const indexed = channels.length && info.ChannelMappings != null ? mappingIndex(info.ChannelMappings) : null;
+      const mappings = channels.map(channel => tunerMapping(channel, info.ChannelMappings, epg, indexed));
       await this.refreshGuide();
       return first(mappings, mapping => equals(mapping.Id, tunerChannelId));
     });

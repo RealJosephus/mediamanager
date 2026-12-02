@@ -12,11 +12,38 @@ const parts = value => value.split(',').filter(value => value !== '');
 const stripNumber = value => value.replace(/^[ .]+|[ .]+$/gu, '');
 
 function attributes(text) {
-  const values = new Map(); let remaining = text;
+  const values = new Map();
+  let remaining = text;
+  let lowerRemaining = lowerInvariant(text);
+  const removed = new Set();
   for (const match of text.matchAll(/([a-z0-9\-_]+)="([^"]+)"/giu)) {
-    const [, key, value] = match; values.set(lowerInvariant(key), value);
-    const remove = lowerInvariant(key + '="' + value + '"'); let offset;
-    while ((offset = lowerInvariant(remaining).indexOf(remove)) !== -1) remaining = remaining.slice(0, offset) + remaining.slice(offset + remove.length);
+    const [, key, value] = match;
+    values.set(lowerInvariant(key), value);
+    const remove = lowerInvariant(key + '="' + value + '"');
+    if (!remove || removed.has(remove)) continue;
+    removed.add(remove);
+    if (lowerRemaining.length !== remaining.length) {
+      let offset;
+      while ((offset = lowerInvariant(remaining).indexOf(remove)) !== -1) {
+        remaining = remaining.slice(0, offset) + remaining.slice(offset + remove.length);
+      }
+      lowerRemaining = lowerInvariant(remaining);
+      continue;
+    }
+    let pos = lowerRemaining.indexOf(remove);
+    if (pos === -1) continue;
+    const chunks = [], lowerChunks = [];
+    let cursor = 0;
+    while (pos !== -1) {
+      chunks.push(remaining.slice(cursor, pos));
+      lowerChunks.push(lowerRemaining.slice(cursor, pos));
+      cursor = pos + remove.length;
+      pos = lowerRemaining.indexOf(remove, cursor);
+    }
+    chunks.push(remaining.slice(cursor));
+    lowerChunks.push(lowerRemaining.slice(cursor));
+    remaining = chunks.join('');
+    lowerRemaining = lowerChunks.join('');
   }
   return { values, remaining };
 }
@@ -82,8 +109,18 @@ export function isEmptyM3u(text) {
     lines.every(line => line.startsWith('#') && !/^#EXTINF:/iu.test(line));
 }
 
-export async function decodeM3u(bytes, { signal } = {}) {
-  const chunks = []; for await (const chunk of bytes) { signal?.throwIfAborted(); chunks.push(Buffer.from(chunk)); }
+export async function decodeM3u(bytes, { signal, maxBytes = 64 * 1024 * 1024 } = {}) {
+  const chunks = [];
+  let totalBytes = 0;
+  for await (const chunk of bytes) {
+    signal?.throwIfAborted();
+    const buffer = Buffer.from(chunk);
+    totalBytes += buffer.length;
+    if (totalBytes > maxBytes) {
+      throw Object.assign(new Error(`The M3U playlist exceeded the maximum allowed size of ${maxBytes} bytes.`), { code: 'size-limit-exceeded' });
+    }
+    chunks.push(buffer);
+  }
   const data = Buffer.concat(chunks); let encoding = 'utf-8', offset = 0;
   if (data.subarray(0, 4).equals(Buffer.from([0xff, 0xfe, 0, 0]))) { encoding = 'utf-32le'; offset = 4; }
   else if (data.subarray(0, 4).equals(Buffer.from([0, 0, 0xfe, 0xff]))) { encoding = 'utf-32be'; offset = 4; }

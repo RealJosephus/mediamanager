@@ -1,8 +1,9 @@
 import path from 'node:path';
 import { validateNativeLiveTvSource } from '@mediamanager/plugin-sdk/live-tv/contract';
 import { NativeHttpInput } from '@mediamanager/plugin-sdk/live-tv/raw-input';
-import { ordinalIgnoreCaseEquals } from '@mediamanager/plugin-sdk/storage/ordinal-comparer';
+import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '@mediamanager/plugin-sdk/storage/ordinal-comparer';
 import { clrTrim } from '@mediamanager/plugin-sdk/metadata/whitespace';
+import { safeOutboundFetch } from '@mediamanager/plugin-sdk/metadata/outbound-fetch';
 import { parseModel, parseLineup, parseChannelCache, serializeChannelCache } from './json.js';
 import { advertisedDeviceProfiles, createMediaSource, getApiUrl, supportsTranscoding } from './source.js';
 import { discoverDevices } from './discovery.js';
@@ -17,6 +18,71 @@ const unavailable = () => error('The HDHomeRun tuner is unavailable.', { status:
 const forbidden = message => error(message, { code: 'not-supported', status: 400, statusCode: 400 });
 const conflict = () => error('Unable to find host to play channel', { status: 409 });
 const io = cause => ['ENOENT', 'ENOTDIR', 'EIO', 'ENOSPC', 'EDQUOT', 'EBUSY', 'EROFS', 'ENAMETOOLONG', 'ENOTEMPTY', 'EMFILE', 'ENFILE', 'EEXIST'].includes(cause?.code);
+async function readBoundedBytes(response, maxBytes, signal) {
+  signal?.throwIfAborted();
+  const contentLengthHeader = response.headers?.get?.('content-length');
+  if (contentLengthHeader != null && /^\d+$/u.test(contentLengthHeader) && maxBytes > 0 && Number(contentLengthHeader) > maxBytes) {
+    throw error('The HDHomeRun JSON response exceeded the maximum allowed size.', { code: 'size-limit-exceeded' });
+  }
+  if (typeof response.body?.getReader === 'function') {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    let onAbort;
+    try {
+      for (;;) {
+        signal?.throwIfAborted();
+        const read = reader.read();
+        let next;
+        if (signal) {
+          void read.catch(() => {});
+          next = await Promise.race([read, new Promise((_, reject) => {
+            onAbort = () => reject(signal.reason);
+            signal.addEventListener('abort', onAbort, { once: true });
+            if (signal.aborted) onAbort();
+          })]);
+          signal.removeEventListener('abort', onAbort);
+          onAbort = undefined;
+        } else {
+          next = await read;
+        }
+        if (next.done) break;
+        const chunk = Buffer.from(next.value.buffer, next.value.byteOffset, next.value.byteLength);
+        total += chunk.length;
+        if (maxBytes > 0 && total > maxBytes) {
+          throw error('The HDHomeRun JSON response exceeded the maximum allowed size.', { code: 'size-limit-exceeded' });
+        }
+        chunks.push(chunk);
+      }
+    } finally {
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks, total);
+  }
+  const bodyPromise = response.arrayBuffer();
+  let raw;
+  if (signal) {
+    void bodyPromise.catch(() => {});
+    let onAbort;
+    try {
+      raw = await Promise.race([bodyPromise, new Promise((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener('abort', onAbort, { once: true });
+        if (signal.aborted) onAbort();
+      })]);
+    } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    }
+  } else {
+    raw = await bodyPromise;
+  }
+  const bytes = Buffer.from(raw);
+  if (maxBytes > 0 && bytes.length > maxBytes) {
+    throw error('The HDHomeRun JSON response exceeded the maximum allowed size.', { code: 'size-limit-exceeded' });
+  }
+  return bytes;
+}
 const channelDefaults = { Name: null, Number: null, Id: null, Path: null, TunerChannelId: null, CallSign: null, TunerHostId: null,
   ChannelType: 'TV', ChannelGroup: null, ImagePath: null, ImageUrl: null, HasImage: null, IsFavorite: null, IsHD: null, AudioCodec: null, VideoCodec: null, Tags: null };
 function defaultTuner(url, model) {
@@ -33,8 +99,9 @@ export class HdHomerunTuner {
   constructor(pathOptions = {}) {
     this.#pathOptions = pathOptions;
     const { fetch = globalThis.fetch, logger = { error() {} }, discoveryAddress = '255.255.255.255', discoveryPort = 65001,
-      createSocket, httpTimeoutMs = 100000, userAgent } = pathOptions;
-    Object.assign(this, { fetch, logger, discoveryAddress, discoveryPort, createSocket, httpTimeoutMs, userAgent });
+      createSocket, httpTimeoutMs = 100000, streamOpenTimeoutMs = Math.min(httpTimeoutMs, 15000),
+      streamPrimeTimeoutMs = Math.min(httpTimeoutMs, 15000), maxJsonBytes = 16 * 1024 * 1024, userAgent } = pathOptions;
+    Object.assign(this, { fetch, logger, discoveryAddress, discoveryPort, createSocket, httpTimeoutMs, streamOpenTimeoutMs, streamPrimeTimeoutMs, maxJsonBytes, userAgent });
   }
   get cachePath() { return this.#pathOptions.cachePath; }
   connect({ liveTv, fileSystem } = {}) {
@@ -62,29 +129,42 @@ export class HdHomerunTuner {
     if (info.Id != null && /[\\/:\0]/u.test(info.Id)) throw new TypeError('A tuner cache identity must be one file-name component.');
     return path.join(cachePath, (info.Id ?? '') + '_channels');
   }
-  async #request(url, signal) {
+  async #request(url, signal, { timed = true, deviceHost } = {}) {
     let uri;
     try { uri = new URL(url); } catch { throw error('An invalid request URI was provided. The request URI must be absolute.'); }
     if (!['http:', 'https:'].includes(uri.protocol)) throw error('Only HTTP and HTTPS requests are supported.', { code: 'not-supported' });
-    const deadline = new AbortController(), timer = setTimeout(() => deadline.abort(new DOMException('The HTTP client request timed out.', 'TimeoutError')), this.httpTimeoutMs); timer.unref?.();
+    const deadline = timed ? new AbortController() : null;
+    const timer = timed ? setTimeout(() => deadline.abort(new DOMException('The HTTP client request timed out.', 'TimeoutError')), this.httpTimeoutMs) : null;
+    timer?.unref?.();
+    const requestSignal = deadline ? AbortSignal.any([signal, deadline.signal]) : signal;
     try {
-      const response = await this.fetch(url, { signal: AbortSignal.any([signal, deadline.signal]),
+      const response = await safeOutboundFetch(uri, { fetch: this.fetch, signal: requestSignal,
+        allowedPrivateHosts: [deviceHost ?? uri.hostname], lookup: this.#pathOptions.lookup,
         headers: { Accept: 'application/json; q=1.0, application/xml; q=0.9, */*; q=0.8', ...(this.userAgent ? { 'User-Agent': this.userAgent } : {}) } });
-      if (signal.aborted || deadline.signal.aborted) { await response.body?.cancel().catch(() => {}); throw signal.reason ?? deadline.signal.reason; }
+      if (requestSignal.aborted) { await response.body?.cancel().catch(() => {}); throw requestSignal.reason; }
       return response;
     } finally { clearTimeout(timer); }
   }
   async #json(url, signal, parse, ensureSuccess, onFailedResponse) {
-    const response = await this.#request(url, signal);
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(new DOMException('The HTTP client request timed out.', 'TimeoutError')), this.httpTimeoutMs);
+    timer.unref?.();
+    const requestSignal = AbortSignal.any([signal, deadline.signal]);
+    let response;
     try {
+      response = await this.#request(url, requestSignal, { timed: false });
       if (ensureSuccess && !response.ok) throw error(`Response status code ${response.status}.`, { code: 'http-error', httpStatus: response.status });
       if (!response.ok) onFailedResponse?.();
-      const bytes = await response.arrayBuffer(); signal.throwIfAborted();
+      const bytes = await readBoundedBytes(response, this.maxJsonBytes, requestSignal);
+      requestSignal.throwIfAborted();
       const charset = /\bcharset\s*=\s*["']?([^;"'\s]+)/iu.exec(response.headers.get('content-type') ?? '')?.[1] ?? 'utf-8';
       const decoder = new TextDecoder(charset, { fatal: /^utf-?8$/iu.test(charset) });
       const text = decoder.decode(bytes);
       return parse(text);
-    } finally { await response.body?.cancel().catch(() => {}); }
+    } finally {
+      clearTimeout(timer);
+      await response?.body?.cancel().catch(() => {});
+    }
   }
   async #modelInfo(info, throwAll, signal) {
     if (info.Id && this.#model.has(info.Id)) return this.#model.get(info.Id);
@@ -114,12 +194,11 @@ export class HdHomerunTuner {
   }
   async #writeCache(filename, channels, signal) {
     if (this.#cacheWrites.has(filename)) throw Object.assign(new Error('The tuner cache is in use.'), { code: 'EBUSY' });
-    this.#cacheWrites.add(filename); let file;
+    this.#cacheWrites.add(filename);
     try {
       await this.fileSystem.mkdir(path.dirname(filename), { recursive: true }); signal.throwIfAborted();
-      try { file = await this.fileSystem.open(filename, 'r+'); } catch (cause) { if (cause.code !== 'ENOENT') throw cause; file = await this.fileSystem.open(filename, 'wx'); }
-      signal.throwIfAborted(); await file.writeFile(serializeChannelCache(channels));
-    } finally { try { await file?.close(); } finally { this.#cacheWrites.delete(filename); } }
+      await this.fileSystem.writeFile(filename, serializeChannelCache(channels), { signal, atomic: true });
+    } finally { this.#cacheWrites.delete(filename); }
   }
   getChannels(enableCache, options) {
     return this.getChannelListing(enableCache, options).then(listing => listing.channels);
@@ -127,17 +206,26 @@ export class HdHomerunTuner {
   getChannelListing(enableCache, options) {
     return this.#run(options, async (configuration, signal) => {
       const result = [];
+      const seenIds = new Set();
       let complete = true;
       for (const info of this.#hosts(configuration)) {
         const filename = this.#cacheFile(info);
         try {
           const channels = await this.#hostChannels(info, enableCache, signal, () => { complete = false; });
-          result.push(...channels.filter(channel => !result.some(prior => equals(prior.Id, channel.Id))));
-          if (!enableCache) try { await this.#writeCache(filename, channels, signal); } catch (cause) { if (!io(cause)) throw cause; }
+          const fresh = channels.filter(channel => !seenIds.has(channel.Id == null ? null : ordinalIgnoreCaseKey(channel.Id)));
+          result.push(...fresh);
+          for (const channel of fresh) seenIds.add(channel.Id == null ? null : ordinalIgnoreCaseKey(channel.Id));
+          if (!enableCache) try { await this.#writeCache(filename, channels, signal); } catch (cause) {
+            if (!io(cause) && cause?.code !== 'ENOTSUP') throw cause;
+          }
         } catch (cause) {
           complete = false;
           this.#report(cause);
-          if (enableCache) try { result.push(...parseChannelCache(await this.fileSystem.readFile(filename, { encoding: 'utf8', signal }))); }
+          if (enableCache) try {
+            const restored = parseChannelCache(await this.fileSystem.readFile(filename, { encoding: 'utf8', signal }));
+            result.push(...restored);
+            for (const channel of restored) seenIds.add(channel.Id == null ? null : ordinalIgnoreCaseKey(channel.Id));
+          }
           catch (fallback) { if (!io(fallback)) throw fallback; }
         }
       }
@@ -198,7 +286,10 @@ export class HdHomerunTuner {
         }
         const source = validateNativeLiveTvSource({ mode: selected.mode, profile, mediaSource }); signal.throwIfAborted();
         const input = new NativeHttpInput(upstream => isLegacy ? openLegacyStream(mediaSource.Path, channel.Path, model.TunerCount, upstream)
-          : this.#request(mediaSource.Path, upstream), value => this.#inputs.delete(value), { primeFirstBytes: true });
+          : this.#request(mediaSource.Path, upstream, { timed: false, deviceHost: new URL(getApiUrl(info)).hostname }), value => this.#inputs.delete(value), {
+          primeFirstBytes: true,
+          ...(isLegacy ? {} : { openTimeoutMs: this.streamOpenTimeoutMs, primeTimeoutMs: this.streamPrimeTimeoutMs }),
+        });
         input.tunerHostId = info.Id;
         this.#inputs.add(input); return await this.#owned(input, source, signal);
       } catch (cause) { if (cause.code === 'not-supported') throw cause; this.#report(cause); }

@@ -13,7 +13,9 @@ export const seriesTimerSettings = ['ChannelId', 'Days', 'StartDate', 'EndDate',
 export const selectTimerFields = (record, fields) => Object.fromEntries(fields.map(field => [field, record[field]]));
 const day = 864000000000n;
 const closeTime = (a, b) => {
-  const difference = dateTicks(a) % day - dateTicks(b) % day;
+  let difference = dateTicks(a) % day - dateTicks(b) % day;
+  if (difference > day / 2n) difference -= day;
+  else if (difference < -day / 2n) difference += day;
   return difference > -6000000000n && difference < 6000000000n;
 };
 
@@ -88,7 +90,8 @@ export async function planSeriesEpisodes(series, entries, visitCandidates, { ado
     if (match !== undefined) selected.add(key);
     const index = match ?? firstForProgram(programId);
     const existing = entries[index];
-    if (existing && (isActive(Id) || isActive(existing.Id))) return;
+    if (match === undefined && existing && typeof existing.Id === 'string') selected.add(ordinalIgnoreCaseKey(existing.Id));
+    if (existing && (existing.Status === 'Completed' || isActive(Id) || isActive(existing.Id))) return;
     const cancel = !existing?.IsManual && (
       !series.RecordAnyTime && !closeTime(series.StartDate, program.StartDate)
       || series.RecordNewOnly && program.IsRepeat

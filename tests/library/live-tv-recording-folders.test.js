@@ -162,3 +162,82 @@ test('recording folder observer drains admitted work and rejects new reconciliat
     assert.equal(admitted, 1);
   } finally { release.resolve(); await service.close(); }
 });
+
+test('persistent virtual-folder creation failure stops saving and drains close cleanly', async () => {
+  const dataPath = path.resolve('isolated-persistent-failure-data');
+  const moviePath = path.join(dataPath, 'movies');
+  const configuration = { ...configurationDefaults(), MovieRecordingPath: moviePath };
+  const errors = [];
+  let addAttempts = 0, saveCount = 0, shouldFail = true;
+  const folders = [];
+  let observerReserve = null;
+  const liveTv = {
+    getConfiguration: async () => configuration,
+    saveConfiguration: async (value) => {
+      saveCount++;
+      Object.assign(configuration, value);
+      if (observerReserve) {
+        const child = observerReserve();
+        child.commit(liveTv);
+      }
+    },
+    bindSaveObserver(reserve) {
+      let active = true;
+      const dispatch = parent => {
+        const reservation = reserve(parent);
+        const scopedAccess = {
+          getConfiguration: async () => configuration,
+          saveConfiguration: async value => {
+            saveCount++;
+            Object.assign(configuration, value);
+            const next = dispatch(reservation);
+            next.commit(scopedAccess);
+          },
+        };
+        return { ...reservation, commit: () => reservation.commit(scopedAccess) };
+      };
+      observerReserve = () => dispatch();
+      return {
+        enqueue() {
+          if (!active) return Promise.reject(new Error('closed'));
+          const reservation = dispatch();
+          reservation.commit();
+          return reservation.completion;
+        },
+        close() { active = false; },
+      };
+    },
+  };
+  const libraryConfiguration = {
+    admitOperation() { return { ...libraryConfiguration, release() {} }; },
+    getVirtualFolders: async () => [...folders],
+    addVirtualFolder: async (name, type, options) => {
+      addAttempts++;
+      if (shouldFail) throw Object.assign(new Error('Persistent add failure'), { code: 'EIO' });
+      folders.push({ ...folderDefaults(), Name: name, CollectionType: type, Locations: options.PathInfos.map(info => info.Path) });
+    },
+    removeVirtualFolder: async () => {},
+    removeMediaPath: async () => {},
+  };
+  const service = new LiveTvRecordingFolders({
+    liveTv, libraryConfiguration, dataPath,
+    mediaAssets: { stat: async identity => ({ kind: identity === moviePath ? 'directory' : 'file' }) },
+    queueLibraryScan: () => {}, onError: error => errors.push(error),
+  });
+  service.start();
+  await service.reconcile();
+  await service.drain();
+  // First run records MediaLocationsCreated and triggers one observer follow-up;
+  // follow-up sees no change to MediaLocationsCreated and stops without saving.
+  assert.equal(saveCount, 1);
+  assert.equal(addAttempts, 2);
+  assert.equal(errors.length, 2);
+  // Once the transient error clears, a subsequent reconcile registers the folder.
+  shouldFail = false;
+  await service.reconcile();
+  await service.drain();
+  assert.equal(folders.length, 1);
+  assert.deepEqual(folders[0].Locations, [moviePath]);
+  assert.equal(saveCount, 1);
+  await service.close();
+});

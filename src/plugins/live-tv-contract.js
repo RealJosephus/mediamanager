@@ -3,7 +3,7 @@
 // not public HTTP DTOs or permission to run recording/transcoding executors.
 export const liveTvSignalPositions = Object.freeze({
   tuner: Object.freeze({ getChannels: 1, getChannelListing: 1, getChannelStream: 3, getChannelStreamMediaSources: 1, discoverDevices: 1, validate: 1 }),
-  listings: Object.freeze({ getPrograms: 4, validate: 3, getLineups: 3, getChannels: 1 }),
+  listings: Object.freeze({ getPrograms: 4, validate: 3, getLineups: 3, getChannels: 1, invalidateCache: 1, artworkToken: 1 }),
   channel: Object.freeze({ getChannelFeatures: 0, isEnabledFor: 1, getChannelItems: 1,
     getChannelImage: 1, getSupportedChannelImages: 0, getChannelItemMediaInfo: 1,
     getLatestMedia: 1, getCacheKey: 1, canDelete: 1, deleteItem: 1 }),

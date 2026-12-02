@@ -7,6 +7,20 @@ import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
 import { guideProgramId } from './live-tv-guide-program.js';
 
 const text = value => typeof value === 'string' && value.trim() ? value : undefined;
+const allowedLocalImageExtensions = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.tbn', '.svg']);
+function withinRoot(root, candidate) {
+  if (typeof root !== 'string' || !root.trim()) return false;
+  const api = imagePathApi(root);
+  const relative = api.relative(api.resolve(root), api.resolve(candidate));
+  return relative === '' || relative !== '..' && !relative.startsWith(`..${api.sep}`) && !api.isAbsolute(relative);
+}
+function trustedLocalImagePath(candidate, library) {
+  if (typeof candidate !== 'string' || !candidate.trim() || candidate.includes('\0')) return false;
+  const api = imagePathApi(candidate);
+  if (!allowedLocalImageExtensions.has(api.extname(candidate).toLowerCase())) return false;
+  const roots = [library?.options?.metadataPath, library?.options?.dataPath].filter(value => typeof value === 'string' && value.trim());
+  return !roots.length || roots.some(root => withinRoot(root, candidate));
+}
 const providerId = (program, name) => {
   const ids = program ?? {}, entries = ids instanceof Map ? [...ids] : Object.entries(ids);
   return entries.find(([key]) => ordinalIgnoreCaseEquals(key, name))?.[1];
@@ -73,11 +87,23 @@ export async function saveRecordingAssets({ timer, filename, seriesPath, configu
     signal?.throwIfAborted();
     const base = program.IsSeries ? stem + '-thumb' : names[Type];
     try {
-      if (/^https?:\/\//iu.test(Path)) {
-        const { bytes, mimeType } = await downloadImage(Path, signal);
+      if (/^https?:\/\//iu.test(Path.trim())) {
+        const urls = Path.split('|').map(part => part.trim()).filter(part => /^https?:\/\//iu.test(part));
+        let downloaded, lastError;
+        for (const url of urls) {
+          signal?.throwIfAborted();
+          try { downloaded = await downloadImage(url, signal); break; }
+          catch (error) { if (signal?.aborted) throw error; lastError = error; }
+        }
+        if (!downloaded) throw lastError;
+        const { bytes, mimeType } = downloaded;
         const extension = { 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif' }[mimeType] ?? '.jpg';
         await fileSystem.writeFile(api.join(destination, base + extension), bytes, { signal });
-      } else await fileSystem.copyFile(Path, api.join(destination, base + (imagePathApi(Path).extname(Path) || '.jpg')));
+      } else if (trustedLocalImagePath(Path, library)) {
+        await fileSystem.copyFile(Path, api.join(destination, base + (imagePathApi(Path).extname(Path) || '.jpg')));
+      } else {
+        throw Object.assign(new Error('Refusing to copy untrusted local recording image path.'), { code: 'invalid-path', path: Path });
+      }
     } catch (error) { onError?.(error); }
   }
 }

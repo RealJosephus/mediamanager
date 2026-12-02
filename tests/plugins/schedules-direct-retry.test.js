@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
 import { createSchedulesDirectProvider } from '../../plugins/schedules-direct/provider.js';
+import { MetadataImages } from '../../src/metadata/images.js';
 
 const start = '2025-03-01T12:00:00Z', end = '2025-03-01T13:00:00Z';
 const account = { Username: 'user', Password: 'example', ListingsId: 'A' };
@@ -25,7 +27,35 @@ test('a canceled status check permits an immediate independent listings refresh'
   assert.equal(checks, 2);
 });
 
-test('artwork uses the renewed session when the guide hash request had to renew the token', async () => {
+test('canceling one caller of a shared status check does not delay it or interrupt another caller', { timeout: 5000 }, async () => {
+  const started = Promise.withResolvers(), proceed = Promise.withResolvers(), canceled = new AbortController();
+  let checks = 0;
+  const provider = createSchedulesDirectProvider({ cachePath: '/unused', now: () => Date.parse(start), fetch: async (url, init) => {
+    const route = routeOf(url);
+    if (route === '/status') { checks++; started.resolve(init.signal); await proceed.promise; }
+    return Response.json(routes[init.method + ' ' + route]);
+  } });
+  const first = provider.getChannels(account);
+  let second;
+  try {
+    const transport = await started.promise;
+    second = provider.getChannels(account, { signal: canceled.signal });
+    const reason = new Error('Second caller canceled.');
+    let finished = false;
+    const outcome = second.catch(error => { finished = true; return error; });
+    await setImmediate();
+    canceled.abort(reason);
+    await setImmediate();
+    assert.equal(finished, true);
+    assert.equal(await outcome, reason);
+    assert.equal(transport.aborted, false);
+    proceed.resolve();
+    assert.equal((await first)[0].Number, '7');
+    assert.equal(checks, 1);
+  } finally { proceed.resolve(); await Promise.allSettled([first, second]); }
+});
+
+test('artwork leaves the renewed session token out of the guide URL', async () => {
   let tokens = 0, hashes = 0;
   const provider = createSchedulesDirectProvider({ cachePath: '/unused', now: () => Date.parse(start), fetch: async (url, init) => {
     const route = routeOf(url);
@@ -34,7 +64,28 @@ test('artwork uses the renewed session when the guide hash request had to renew 
     if (['/schedules','/programs','/metadata/programs/'].includes(route)) assert.equal(init.headers.token, 'fixture-2');
     return Response.json(routes[init.method + ' ' + route]);
   } });
-  const [program] = await provider.getPrograms(account, '21', start, end);
+  const listingId = 'c05260e9063a4d5f9a635a350424d161';
+  const [program] = await provider.getPrograms({ ...account, Id: listingId }, '21', start, end);
   assert.equal(tokens, 2);
-  assert.equal(new URL(program.ImageUrl).searchParams.get('token'), 'fixture-2');
+  assert.equal(new URL(program.ImageUrl).searchParams.has('token'), false);
+  assert.equal(new URL(program.ImageUrl).hash, '#listing=' + listingId);
+  assert.equal(await provider.artworkToken(account), 'fixture-2');
+});
+
+test('artwork authorizes only the download and keeps the configured listing identity', async t => {
+  const listingId = 'c05260e9063a4d5f9a635a350424d161';
+  const png = await readFile(new URL('../images/fixtures/splashscreen/assets/portrait.png', import.meta.url));
+  const requested = [];
+  const service = new MetadataImages({
+    lookup: async () => ['93.184.216.34'],
+    schedulesDirectArtworkToken: (_signal, id) => { assert.equal(id, listingId); return 'sample-current-token'; },
+    fetch: async url => { requested.push(new URL(url)); return new Response(png, { headers: { 'Content-Type': 'image/png' } }); }
+  });
+  t.after(() => service.close());
+  const address = `https://json.schedulesdirect.org/20141201/image/fixture.png#listing=${listingId}`;
+  const result = await service.download(address);
+  assert.deepEqual(result.bytes, png);
+  assert.equal(requested.length, 1);
+  assert.equal(requested[0].searchParams.get('token'), 'sample-current-token');
+  assert.equal(requested[0].hash, '');
 });

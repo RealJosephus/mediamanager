@@ -221,7 +221,7 @@ test('a recording keeps its original Local backend through HTTP remap and publis
   }
 });
 
-test('DVR retention pages remain ordered across deletes and preserve active files and Native state', {
+test('DVR retention pages preserve active and untracked files while pruning completed timers', {
   skip: !postgresTestConnectionString, timeout: 120000,
 }, async t => {
   const seriesId = 'BatchRetain', title = 'Batch DVR';
@@ -348,11 +348,10 @@ test('DVR retention pages remain ordered across deletes and preserve active file
     assert.ok(sweep, 'The active recording did not reach retention.');
     assert.ifError(sweep.failure);
     assert.equal(sweep.active, true);
-    assert.equal(deletedEpisodes.length, episodes.length - 2);
-    assert.deepEqual(deletedEpisodes, episodes.slice(0, -2).toReversed().map(episode => episode.filename));
+    assert.deepEqual(deletedEpisodes, []);
     assert.deepEqual(pages.timers.slice(0, 2), [128, history.length - 128]);
-    assert.deepEqual(pages.episodes.slice(0, 2), [128, episodes.length + 1 - 128]);
-    for (const filename of [activeFile, virtual.filename, retry.RecordingPath, ...episodes.slice(-2).map(row => row.filename)]) {
+    assert.deepEqual(pages.episodes, []);
+    for (const filename of [activeFile, virtual.filename, retry.RecordingPath, ...episodes.map(row => row.filename)]) {
       assert.deepEqual(await readFile(filename), footage);
     }
     release.resolve(); await attemptsFinished[0].promise;
@@ -423,6 +422,43 @@ test('series planning updates the first saved program alias after an exact ID ma
     [0, 'updated', 'InProgress'], [1, 'Old', 'New'],
   ]);
   assert.deepEqual(entries.slice(1).map(timer => [timer.Id, timer.Status]), [['first-manual', 'New'], ['second-manual', 'Cancelled']]);
+});
+
+test('guide refresh updates one-off timers, removes withdrawn programs and preserves active and completed recordings', {
+  skip: !postgresTestConnectionString, timeout: 30000,
+}, async t => {
+  const start = '2050-01-01T10:00:00Z', end = '2050-01-01T11:00:00Z', channel = 'guide-channel';
+  const scheduled = (Id, extra = {}) => ({ Id, ProgramId: Id, ChannelId: channel, Name: 'Old name', Status: 'New',
+    StartDate: start, EndDate: end, ...extra });
+  const fixture = await timerFixture(t, 'live_tv_guide_timers', { timers: JSON.stringify([
+    scheduled('moved', { PrePaddingSeconds: 30, Custom: 'retain' }), scheduled('withdrawn'),
+    scheduled('completed', { Status: 'Completed' }), scheduled('active', { Status: 'InProgress' }),
+    scheduled('manual', { ProgramId: null }), scheduled('expired', { EndDate: '2000-01-01T10:00:00Z' }),
+  ]) });
+  const service = fixture.primaryService, database = fixture.primaryDatabase;
+  const library = new LibraryService({ store: fixture.primaryStore, serverId: 'guide-refresh', fileSystem: testFileSystem });
+  const navigation = await attachLibraryNavigation(library);
+  try {
+    const channelId = guideChannelId('Emby', channel);
+    await database.insert('BaseItems', postgresTestRow('BaseItems', { Id: channelId,
+      Type: 'MediaBrowser.Controller.LiveTv.LiveTvChannel', ExternalId: channel, Name: 'Channel', Data: '{}' }));
+    await database.insert('BaseItems', postgresTestRow('BaseItems', { Id: guideProgramId('moved'),
+      Type: 'MediaBrowser.Controller.LiveTv.LiveTvProgram', ExternalId: 'moved', Name: 'Corrected name', ChannelId: channelId,
+      StartDate: '2050-01-01T12:00:00Z', EndDate: '2050-01-01T13:00:00Z', IndexNumber: 7, Data: '{}' }));
+    service.loadRecordingPrograms = library.loadRecordingPrograms.bind(library);
+    let synced;
+    service.dvr = { isActive: id => id === 'active', syncTimers: timers => { synced = timers; } };
+    assert.equal(await service.refreshGuideTimers(), true);
+    const timers = JSON.parse((await assertSourceMatchesFile(database, 'timers', fixture.timerFile)).bytes);
+    assert.deepEqual(timers.map(timer => timer.Id), ['moved', 'completed', 'active', 'manual']);
+    assert.deepEqual(synced.map(timer => timer.Id), timers.map(timer => timer.Id));
+    assert.equal(timers[0].Name, 'Corrected name');
+    assert.equal(Date.parse(timers[0].StartDate), Date.parse('2050-01-01T12:00:00Z'));
+    assert.equal(timers[0].EpisodeNumber, 7);
+    assert.equal(timers[0].PrePaddingSeconds, 30);
+    assert.equal(timers[0].Custom, 'retain');
+    assert.equal(await service.refreshGuideTimers(), false);
+  } finally { await navigation.close(); }
 });
 
 test('series refresh batches PostgreSQL work while retaining the saved order and episode choices', {

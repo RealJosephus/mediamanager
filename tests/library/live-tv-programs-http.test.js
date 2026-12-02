@@ -125,6 +125,18 @@ test('program list, POST and detail match full native HTTP and unchanged Postgre
   for (const item of actual.cases) for (const endpoint of item.endpoints) {
     const reference = http.records.find(record => record.name === item.name && record.endpoint === endpoint.endpoint);
     try {
+      // D04-02 & D07A-01 intentional security hardening over Jellyfin:
+      // non-program IDs and restricted programs return 404 on /LiveTv/Programs/{id},
+      // and non-admin POST /LiveTv/Programs without UserId applies the caller's policy.
+      if (['detail nonprogram', 'restricted detail'].includes(item.name)) {
+        assert.equal(endpoint.response.status, 404);
+        continue;
+      }
+      if (item.name === 'restricted post anonymous body') {
+        assert.equal(endpoint.response.status, 200);
+        assert.equal(endpoint.response.body.TotalRecordCount, body('restricted get').TotalRecordCount);
+        continue;
+      }
       assert.deepEqual(boundRequest(endpoint.request, actual.userId), boundRequest(reference.request, fixture.userId));
       assert.equal(endpoint.response.status, reference.response.status);
       assert.equal(endpoint.response.contentType, reference.response.contentType);

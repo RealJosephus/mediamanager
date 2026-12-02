@@ -94,8 +94,9 @@ function processArguments(line) {
 export async function postProcessRecording(configuration, filename, { signal } = {}) {
   const executable = configuration.RecordingPostProcessor;
   if (!executable?.trim() || signal?.aborted) return;
-  const line = (configuration.RecordingPostProcessorArguments ?? '"{path}"').replace(/\{path\}/giu, () => filename);
-  const child = startMediaProcess(executable, processArguments(line), { output: 'ignore' });
+  const template = configuration.RecordingPostProcessorArguments ?? '"{path}"';
+  const args = processArguments(template).map(argument => argument.replace(/\{path\}/giu, () => filename));
+  const child = startMediaProcess(executable, args, { output: 'ignore' });
   let startupError, killTimer;
   child.on('error', error => { startupError ??= error; });
   child.stderr.resume();
