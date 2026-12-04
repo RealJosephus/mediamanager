@@ -9,7 +9,7 @@ import { parseLosslessJson } from '../../src/core/json.js';
 import { recordUserDataBinding, normalizeUserDataBinding } from '../sessions/user-data-binding-scenario.js';
 import { runtimeDateFixture } from '../sessions/runtime-date-fixture.js';
 
-test('UserData HTTP native comparison retains standard-runtime date differences on PostgreSQL', {
+test('UserData HTTP native comparison accounts for runtime dates and rejects non-finite ratings on PostgreSQL', {
   skip: !process.env.MEDIAMANAGER_TEST_POSTGRES
 }, async () => {
   const dateDifferences = runtimeDateFixture();
@@ -38,7 +38,11 @@ test('UserData HTTP native comparison retains standard-runtime date differences 
     if (process.env.MEDIAMANAGER_USER_DATA_EVIDENCE) await writeFile(`${process.env.MEDIAMANAGER_USER_DATA_EVIDENCE}/postgres.json`, JSON.stringify({ compatible: differences.length === 0, actual, differences, errors, finalRows }, (_key, value) => typeof value === 'bigint' ? JSON.rawJSON(value.toString()) : value, 2), { flag: 'wx' });
     assert.equal(actual.records.length, expected.records.length);
     const reviewed = Object.entries(dateDifferences.userDataDto).filter(([, entry]) => entry.reference.LastPlayedDate.utcTicks !== entry.candidate.LastPlayedDate.utcTicks);
-    assert.deepEqual(differences.map(entry => entry.name), reviewed.map(([name]) => name));
+    // The native DTO accepts a named NaN and fails while saving. The API rejects it before writing.
+    const invalidRating = differences.find(entry => entry.name === 'Rating-14');
+    assert.deepEqual(differences.map(entry => entry.name).sort(), ['Rating-14', ...reviewed.map(([name]) => name)].sort());
+    assert.equal(invalidRating.expected.response.status, 500);
+    assert.deepEqual(invalidRating.actual, { ...invalidRating.expected, response: { ...invalidRating.expected.response, status: 400 } });
     for (const [name, entry] of reviewed) {
       const difference = differences.find(value => value.name === name);
       const expected = structuredClone(difference.expected);

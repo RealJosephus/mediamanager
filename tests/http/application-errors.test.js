@@ -105,9 +105,9 @@ test('a rejected response cleanup preserves completed bytes and its actual failu
   t.diagnostic(JSON.stringify({ failures: owned.diagnostics }));
 });
 
-for (const disconnect of [false, true]) test(`request drain waits for response ${disconnect ? 'close' : 'finish'} under backpressure`, {
+for (const outcome of ['finish', 'disconnect', 'shutdown timeout']) test(`request drain honours ${outcome} under backpressure`, {
   timeout: 10000,
-}, async () => {
+}, async t => {
   const application = await createApplication({ configuration: { IsStartupWizardCompleted: true },
     authentication: { authenticate: async () => ({}) } });
   const writing = Promise.withResolvers(), release = Promise.withResolvers(), bytes = [];
@@ -121,9 +121,10 @@ for (const disconnect of [false, true]) test(`request drain waits for response $
   const response = new ServerResponse(request);
   response.assignSocket(socket);
   const handling = application.handler(request, response);
-  const finished = once(response, disconnect ? 'close' : 'finish');
+  const finished = once(response, outcome === 'finish' ? 'finish' : 'close');
   try {
     await writing.promise;
+    if (outcome === 'shutdown timeout') t.mock.timers.enable({ apis: ['setTimeout'] });
     application.beginClose();
     let drained = false;
     const drain = application.drainRequests().then(() => { drained = true; });
@@ -133,11 +134,13 @@ for (const disconnect of [false, true]) test(`request drain waits for response $
     assert.equal(response.writableFinished, false);
     assert.equal(drained, false);
 
-    if (disconnect) socket.destroy();
+    if (outcome === 'shutdown timeout') t.mock.timers.tick(5000);
+    else if (outcome === 'disconnect') socket.destroy();
     else release.resolve();
     await finished;
     await drain;
-    if (!disconnect) assert.match(Buffer.concat(bytes).toString(), /\r\n\r\n"MediaManager"$/u);
+    if (outcome === 'finish') assert.match(Buffer.concat(bytes).toString(), /\r\n\r\n"MediaManager"$/u);
+    else assert.equal(socket.destroyed, true);
   } finally {
     release.resolve(); socket.destroy();
     await handling;

@@ -77,6 +77,24 @@ test('paused reports and clocks more than two seconds out of sync ignore elapsed
   }
 });
 
+test('a failed or stale queue selection preserves playback and a new position is bounded', async () => {
+  const h = await harness(); await h.play();
+  const state = h.group.state, item = h.group.queue.current, position = h.group.position;
+  await h.run('SetPlaylistItem', { PlaylistItemId: emptyGuid });
+  assert.equal(h.group.queue.current, item);
+  assert.equal(h.group.state, state);
+  const lookup = h.group.item, failure = new Error('Temporary item read failure.');
+  h.group.item = async () => { throw failure; };
+  await assert.rejects(h.run('Play', { PlayingQueue: [second], PlayingItemPosition: 0 }), error => error === failure);
+  assert.equal(h.group.queue.current, item);
+  assert.equal(h.group.state, state);
+  assert.equal(h.group.position, position);
+  h.group.item = lookup;
+  await h.run('Play', { PlayingQueue: [second], PlayingItemPosition: 0, StartPositionTicks: -(1n << 63n) });
+  assert.equal(h.group.queue.itemId, second);
+  assert.equal(h.group.position, 0n);
+});
+
 test('repeated buffering does not extend the deadline; a new seek starts a fresh period', async () => {
   const h = await harness(); await h.play(); await h.run('Buffer', { PlaylistItemId: h.group.queue.currentId });
   assert.equal(h.group.deadline, 30000); h.advance(29000);
@@ -166,4 +184,39 @@ test('a blocked connection cannot delay another member, and each member retains 
     assert.deepEqual(messages.map(message => [message.id, message.data.Type ?? message.data.Command]), [['b', 'GroupJoined'], ['b', 'Stop']]);
   } finally { release(); await service.close(); }
   assert.deepEqual(messages.filter(message => message.id === 'a').map(message => message.data.Type ?? message.data.Command), ['GroupJoined', 'Stop', 'UserJoined']);
+});
+
+test('one room can change playback while another is checking a playlist', async () => {
+  const sessions = new EventEmitter(), entered = Promise.withResolvers(), release = Promise.withResolvers();
+  sessions.getPlaybackItem = () => null;
+  sessions.sendCommand = async () => {};
+  const service = new SyncPlayService({ sessions, users: { getUser: async Id => ({ Id }) }, library: {
+    async getItemRecord() { entered.resolve(); await release.promise; return { Id: first }; },
+  } });
+  try {
+    const roomA = await service.create(a, 'A'), roomB = await service.create(b, 'B');
+    const slow = service.handle(a, 'Queue', { ItemIds: [first], Mode: 'Queue' });
+    await entered.promise;
+    let sameRoomDone = false, otherRoomDone = false;
+    const sameRoom = service.handle(a, 'SetRepeatMode', { Mode: 'RepeatOne' }).then(() => { sameRoomDone = true; });
+    const otherRoom = service.handle(b, 'SetRepeatMode', { Mode: 'RepeatAll' }).then(() => { otherRoomDone = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(sameRoomDone, false);
+    assert.equal(otherRoomDone, true);
+    release.resolve();
+    await Promise.all([slow, sameRoom, otherRoom]);
+    assert.equal((await service.get(a, roomA.GroupId)).GroupName, 'A');
+    assert.equal((await service.get(b, roomB.GroupId)).GroupName, 'B');
+  } finally { release.resolve(); await service.close(); }
+});
+
+test('stale NextItem restores previous playback state and deleted queued items do not crash runtime lookup', async () => {
+  const h = await harness();
+  await h.play();
+  await h.run('NextItem', { PlaylistItemId: '99999999999999999999999999999999' });
+  assert.equal(h.group.state.type, 'Playing');
+  h.group.item = async () => null;
+  await h.run('NextItem', { PlaylistItemId: h.group.queue.currentId });
+  assert.equal(h.group.runtime, 0n);
+  assert.equal(h.group.state.type, 'Waiting');
 });

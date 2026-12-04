@@ -58,15 +58,17 @@ export class NetworkService {
     if (typeof getNetworkConfiguration !== 'function' || typeof getInterfaces !== 'function'
       || typeof lookup !== 'function' || typeof getApplicationHost !== 'function') throw new TypeError('Network services require current configuration, interfaces, DNS and application host functions.');
     Object.assign(this, { getNetworkConfiguration, namedConfiguration, getInterfaces, lookup, getApplicationHost, publishedUrl, logger });
+    try { this.#classifier = createNetworkClassifier(this.getNetworkConfiguration() ?? {}); }
+    catch { this.#classifier = createNetworkClassifier(); }
     this.#updated = ({ key, configuration }) => { if (key === 'network') this.updateSettings(configuration); };
   }
 
   initialize() {
     if (this.#closed) return Promise.reject(Object.assign(new Error('Network services are closing.'), { code: 'closed', status: 503 }));
-    return this.#initialization ??= (async () => {
+    if (this.#initialization) return this.#initialization;
+    const pending = (async () => {
       const configuration = this.getNetworkConfiguration();
       this.updateSettings(configuration);
-      this.namedConfiguration?.on('updated', this.#updated);
       // ForwardedHeadersOptions is constructed from the startup configuration.
       // Replacing a named current does not rebuild this request middleware.
       if (configuration.KnownProxies.length) {
@@ -83,11 +85,20 @@ export class NetworkService {
           let addresses;
           try { addresses = await this.lookup(hostAndPort(clrTrim(proxy)).address, { all: true }); }
           catch (error) { if (['ENOTFOUND', 'EAI_AGAIN', 'EAI_FAIL', 'ENODATA'].includes(error.code)) continue; throw error; }
-          for (const { address } of addresses) if (familyEnabled(address, configuration)) trusted.push(networkSubnet(address));
+          for (const { address: raw } of addresses) {
+            const normalized = networkAddress(raw);
+            if (!normalized || normalized === '0.0.0.0' || normalized === '::') continue;
+            if (!familyEnabled(normalized, configuration)) continue;
+            trusted.push(networkSubnet(normalized + '/' + (isIP(normalized) === 4 ? 32 : 128)));
+          }
         }
         this.#proxy = trusted.filter(Boolean);
       }
+      if (!this.#closed) this.namedConfiguration?.on('updated', this.#updated);
     })();
+    this.#initialization = pending;
+    void pending.catch(() => { if (this.#initialization === pending) this.#initialization = undefined; });
+    return pending;
   }
 
   updateSettings(configuration) {
@@ -112,8 +123,12 @@ export class NetworkService {
     this.#interfaces = interfaces;
     const bind = configuration.LocalNetworkAddresses;
     if (bind.length && nonempty(bind[0])) {
-      const addresses = new Set(bind.map(value => networkSubnet(value)?.address
-        ?? interfaces.find(item => ordinalIgnoreCaseEquals(item.name, value))?.address).filter(Boolean));
+      const addresses = new Set();
+      for (const value of bind) {
+        const address = networkSubnet(value)?.address;
+        if (address) addresses.add(address);
+        else for (const item of interfaces) if (ordinalIgnoreCaseEquals(item.name, value)) addresses.add(item.address);
+      }
       interfaces = interfaces.filter(item => addresses.has(item.address));
       for (const address of ['127.0.0.1', '::1']) if (addresses.has(address) && !interfaces.some(value => value.address === address)) {
         interfaces.push({ address, name: 'lo', index: 0, subnet: networkSubnet(address === '::1' ? address : '127.0.0.0/8') });
@@ -122,6 +137,7 @@ export class NetworkService {
     if (configuration.IgnoreVirtualInterfaces) {
       for (const raw of configuration.VirtualInterfaceNames) {
         const prefix = raw.replaceAll('*', '');
+        if (!prefix) continue;
         for (let index = interfaces.length - 1; index >= 0; index -= 1) {
           if (ordinalIgnoreCaseEquals(interfaces[index].name.slice(0, prefix.length), prefix)) interfaces.splice(index, 1);
         }
@@ -139,9 +155,9 @@ export class NetworkService {
       this.#published = published; return;
     }
     for (const entry of configuration.PublishedServerUriBySubnet) {
-      const parts = entry.split('=');
-      if (parts.length !== 2) { this.logger.error?.(new Error('Unable to parse bind override: ' + entry)); return; }
-      const [identifier, raw] = parts, replacement = clrTrim(raw);
+      const separator = typeof entry === 'string' ? entry.indexOf('=') : -1;
+      if (separator <= 0) { this.logger.error?.(new Error('Unable to parse bind override: ' + entry)); continue; }
+      const identifier = entry.slice(0, separator), raw = entry.slice(separator + 1), replacement = clrTrim(raw);
       if (ordinalIgnoreCaseEquals(identifier, 'all')) {
         published.length = 0;
         add(networkSubnet('0.0.0.0/0'), replacement); add(networkSubnet('::/0'), replacement); break;
@@ -235,11 +251,16 @@ export class NetworkService {
       const original = addresses.at(-1 - index), scheme = schemes.at(-1 - index), host = hosts.at(-1 - index);
       const address = original ? endpointAddress(original) : null;
       if (original && !address) break;
-      if (scheme && !/^[A-Za-z][A-Za-z0-9+.-]*$/u.test(scheme)) break;
-      if (host && /[\s/\\?#@]/u.test(host)) break;
-      if (address) { info.remoteEndPoint = networkAddress(address); info.isLocal = info.localAddress === address; }
-      if (scheme) info.scheme = scheme;
-      if (host) info.host = host;
+      if (address) {
+        const normalized = networkAddress(address);
+        info.remoteEndPoint = normalized;
+        info.isLocal = info.localAddress != null && networkAddress(info.localAddress) === normalized;
+      }
+      // Source classification still uses the trusted address chain when a
+      // proxy omits or emits invalid optional protocol or host metadata.
+      if (scheme && /^https?$/iu.test(scheme)) info.scheme = scheme;
+      if (host && !/[\s/\\?#@]/u.test(host) && URL.canParse(`http://${host}`)) info.host = host;
+      if (!address) break;
     }
     return info;
   }
@@ -257,8 +278,10 @@ export class NetworkService {
 
   getSmartApiUrl(request, info = this.getRequestInfo(request)) {
     if (this.getNetworkConfiguration().EnablePublishedServerUriByRequest) {
-      const host = new URL(info.scheme + '://' + info.host);
-      return this.getLocalApiUrl(host.hostname, { scheme: info.scheme, port: host.port ? Number(host.port) : -1 });
+      try {
+        const host = new URL(info.scheme + '://' + info.host);
+        return this.getLocalApiUrl(host.hostname, { scheme: info.scheme, port: host.port ? Number(host.port) : -1 });
+      } catch { /* Fall back to address-based URL when the Host header is malformed. */ }
     }
     return this.getApiUrlForAddress(info.remoteEndPoint);
   }

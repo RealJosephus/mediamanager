@@ -78,7 +78,7 @@ async function released(entry, report) {
   if (errors.length) throw new AggregateError(errors, 'The actual listener endpoint was not completely released.', { cause: errors[0] });
 }
 
-async function fixture(t, label, httpPort, httpsPort) {
+async function fixture(t, label, httpPort, httpsPort, { enableHttps = true, requireHttps = true } = {}) {
   const captured = await currentNetworkListeners({ signal: t.signal });
   const root = path.join(captured.output, 'production-host-' + label); await fs.mkdir(root);
   const report = { schemaVersion: 1, scope: 'Partial production Node NetworkService/NetworkHost, real Server/Named stores and Local metadata I/O, createApplication and controlled administrator authorization. Actual HTTP/TLS, XML and resource ownership. No PostgreSQL, full Runtime/FindParts/FFmpeg/UDP, real authentication graph or whole Native server claim.',
@@ -138,7 +138,7 @@ async function fixture(t, label, httpPort, httpsPort) {
       IsStartupWizardCompleted: true, IsPortAuthorized: true };
     const networkConfiguration = { ...defaultConfiguration('network'), BaseUrl: '/a', EnableIPv4: true, EnableIPv6: false,
       LocalNetworkAddresses: ['127.0.0.1'], KnownProxies: ['127.0.0.1'], AutoDiscovery: false,
-      InternalHttpPort: httpPort, InternalHttpsPort: httpsPort, EnableHttps: true, RequireHttps: true,
+      InternalHttpPort: httpPort, InternalHttpsPort: httpsPort, EnableHttps: enableHttps, RequireHttps: requireHttps,
       CertificatePath: captured.preparedCertificates.a.file.filename, CertificatePassword: captured.preparedCertificates.password };
     await writeConfigurationFile(path.join(config, 'system.xml'), 'server', configuration);
     await writeConfigurationFile(path.join(config, 'network.xml'), 'network', networkConfiguration);
@@ -279,6 +279,21 @@ test('production host serves Native certificate A and preserves redirect, captur
     const oldInfo = await wire(state, https, '/a/System/Info'); assert.equal(oldInfo.json.WebSocketPortNumber, httpPort);
     assert.equal((await wire(state, http, rawPath)).headers.location, redirect.headers.location);
   } catch (error) { report.failure = namedError(error); throw error; }
+}));
+
+test('internal callback URLs keep using the real listener after HTTPS is enabled at runtime', settings, nativeCallback(async t => {
+  const [httpPort, httpsPort] = await ports();
+  const state = await fixture(t, 'hot-https-callback', httpPort, httpsPort, { enableHttps: false, requireHttps: false });
+  const [http] = await state.host.start(state.application);
+  state.host.completeStartup();
+  const next = { ...state.named.getCurrentConfiguration('network'), EnableHttps: true };
+  assert.equal((await wire(state, http, '/a/System/Configuration/network', { body: next })).status, 204);
+  assert.equal(new URL(state.network.getLocalApiUrl('127.0.0.1')).protocol, 'https:');
+  const callback = state.host.getListeningApiUrl('127.0.0.1');
+  assert.equal(callback, `http://127.0.0.1:${http.port}/a`);
+  const ping = await fetch(callback + '/System/Ping', { signal: t.signal });
+  assert.equal(ping.status, 200);
+  await ping.text();
 }));
 
 test('a second TLS bind failure keeps the original EADDRINUSE and releases the first real HTTP listener', settings, nativeCallback(async t => {

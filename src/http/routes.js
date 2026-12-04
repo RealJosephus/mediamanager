@@ -173,15 +173,19 @@ export function registerDomainRoutes(add, services) {
   add('POST', ['/Users/Password', '/Users/{userId}/Password'], async context => {
     const body = validateUserBody('password', context.body);
     const user = await updateTarget(context, 'User is not allowed to update the password.');
-    if (member(body, 'ResetPassword') === true) await users.changePassword(user.Id, '');
-    else {
+    const selfChange = context.auth.UserId && guidValue(user.Id, 'userId') === context.auth.UserId;
+    const exceptToken = selfChange ? context.auth.Token : undefined;
+    if (member(body, 'ResetPassword') === true) {
+      await users.changePassword(user.Id, '');
+      await authentication.revokeUserTokens(user.Id, exceptToken);
+    } else {
       const explicitId = context.params.userId ?? query(context, 'userId');
       if (!context.auth.IsAdministrator || explicitId && guidValue(explicitId, 'userId') === context.auth.UserId) {
         const verified = await users.authenticateUser(user.Username, member(body, 'CurrentPw') ?? '', { remoteEndPoint: context.remoteEndPoint, isUserSession: false });
         if (!verified) return new HttpResult(403, 'Invalid user or password entered.');
       }
       await users.changePassword(user.Id, member(body, 'NewPw') ?? '');
-      await authentication.revokeUserTokens(user.Id, context.auth.Token);
+      await authentication.revokeUserTokens(user.Id, exceptToken);
     }
     return noContent();
   }, { body: true });
@@ -196,12 +200,11 @@ export function registerDomainRoutes(add, services) {
   }, { policy: 'IgnoreParentalControl' });
   add('DELETE', '/Users/{userId}', async context => {
     const id = guid(context, 'userId');
-    const user = await users.getUser(id);
-    if (!user) return new HttpResult(404);
-    await authentication.revokeUserTokens(id);
-    if (playlists) await playlists.removeForDeletedUser(user);
-    await users.deleteUser(id);
-    return noContent();
+    const deleted = await users.deleteUser(id, { allowMissing: true, beforeDelete: async user => {
+      await authentication.revokeUserTokens(id);
+      if (playlists) await playlists.removeForDeletedUser(user);
+    } });
+    return deleted ? noContent() : new HttpResult(404);
   }, { policy: 'RequiresElevation' });
   add('GET', '/Auth/Providers', () => [{ Name: 'Default', Id: AUTHENTICATION_PROVIDER }], { policy: 'RequiresElevation' });
   add('GET', '/Auth/PasswordResetProviders', () => [{ Name: 'Default Password Reset Provider', Id: PASSWORD_RESET_PROVIDER }], { policy: 'RequiresElevation' });

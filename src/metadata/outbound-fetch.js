@@ -27,6 +27,7 @@ function isBlockedIpv4Parts(a, b, c, _d) {
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
   if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 192 && b === 88 && c === 99) return true;
   if (a === 198 && (b === 18 || b === 19)) return true;
   if (a === 198 && b === 51 && c === 100) return true;
   if (a === 203 && b === 0 && c === 113) return true;
@@ -84,6 +85,7 @@ export function isBlockedIpAddress(address) {
     }
     if (g[0] === 0x0064 && g[1] === 0xff9b && (g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 || g[2] === 1)) return true; // NAT64
     if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true; // discard
+    if (g[0] === 0x2002 || g[0] === 0x2001 && g[1] === 0) return true; // IPv6 transition ranges
     if (g[0] === 0x2001 && g[1] === 0x0db8) return true; // documentation
     if ((g[0] & 0xfe00) === 0xfc00) return true; // ULA
     if ((g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0) return true; // link-local / site-local
@@ -97,8 +99,10 @@ function blockedError(message, status = 400) {
   return Object.assign(new Error(message), { code: 'http-error', status });
 }
 
+const canonicalHost = hostname => hostname.replace(/^\[|\]$|\.+$/gu, '').toLowerCase();
+
 function isBlockedHostname(hostname) {
-  const normalized = hostname.replace(/\.+$/u, '').toLowerCase();
+  const normalized = canonicalHost(hostname);
   if (!normalized) return true;
   return normalized === 'localhost'
     || normalized.endsWith('.localhost')
@@ -106,7 +110,7 @@ function isBlockedHostname(hostname) {
     || normalized.endsWith('.internal');
 }
 
-function validateOutboundUrlSync(url, { allowPrivateAddresses = false, allowedOrigins = null, signal } = {}) {
+function validateOutboundUrlSync(url, { allowPrivateAddresses = false, allowedPrivateHosts = [], allowedOrigins = null, signal } = {}) {
   signal?.throwIfAborted();
   let parsed;
   try { parsed = new URL(url); } catch { throw blockedError('The outbound URL is invalid.', 400); }
@@ -123,7 +127,7 @@ function validateOutboundUrlSync(url, { allowPrivateAddresses = false, allowedOr
   }
   const rawHost = parsed.hostname.replace(/^\[|\]$/gu, '');
   let needsDns = false;
-  if (!allowPrivateAddresses) {
+  if (!allowPrivateAddresses && !allowedPrivateHosts.some(host => canonicalHost(host) === canonicalHost(rawHost))) {
     if (isBlockedHostname(rawHost)) {
       throw blockedError('Outbound requests to local or internal hostnames are not allowed.', 400);
     }
@@ -148,7 +152,7 @@ async function assertSafeOutboundHostDns(rawHost, { lookup, signal } = {}) {
           if (signal.aborted) { reject(signal.reason); return; }
           const onAbort = () => reject(signal.reason);
           signal.addEventListener('abort', onAbort, { once: true });
-          Promise.resolve(resolver(rawHost)).then(
+          Promise.resolve().then(() => { signal.throwIfAborted(); return resolver(rawHost); }).then(
             value => { signal.removeEventListener('abort', onAbort); resolve(value); },
             error => { signal.removeEventListener('abort', onAbort); reject(error); },
           );
@@ -166,49 +170,54 @@ async function assertSafeOutboundHostDns(rawHost, { lookup, signal } = {}) {
   return addresses.map(address => ({ address, family: isIP(address) }));
 }
 
-export async function assertSafeOutboundUrl(url, { allowPrivateAddresses = false, allowedOrigins = null, lookup, resolveDns = true, signal } = {}) {
-  const { parsed, rawHost, needsDns } = validateOutboundUrlSync(url, { allowPrivateAddresses, allowedOrigins, signal });
-  if (needsDns && (lookup || resolveDns)) {
-    await assertSafeOutboundHostDns(rawHost, { lookup, signal });
+/** Resolve a permitted destination once and retain those addresses for the transport. */
+export async function approveOutboundDestination(url, options = {}) {
+  const { parsed, rawHost, needsDns } = validateOutboundUrlSync(url, options);
+  const addresses = needsDns ? await assertSafeOutboundHostDns(rawHost, options) : null;
+  options.signal?.throwIfAborted();
+  const approvedLookup = addresses && ((host, lookupOptions, callback) => {
+    const candidates = canonicalHost(host) === canonicalHost(rawHost)
+      ? addresses.filter(record => !lookupOptions.family || record.family === lookupOptions.family) : [];
+    if (!candidates.length) return callback(blockedError('No approved address for the requested host.'));
+    if (lookupOptions.all) return callback(null, candidates);
+    callback(null, candidates[0].address, candidates[0].family);
+  });
+  return { url: parsed, approvedLookup };
+}
+
+export async function assertSafeOutboundUrl(url, options) { return (await approveOutboundDestination(url, options)).url; }
+
+export async function fetchApprovedDestination(destination, fetchImpl, options) {
+  // Keep the original URL and TLS server name while using only the already
+  // approved addresses for every connection on this hop.
+  const dispatcher = destination.approvedLookup && new Agent({ connect: { lookup: destination.approvedLookup } });
+  try {
+    return await fetchImpl(destination.url.toString(), { ...options, redirect: 'manual', ...(dispatcher && { dispatcher }) });
+  } finally {
+    if (dispatcher) void dispatcher.close().catch(() => {});
   }
-  signal?.throwIfAborted();
-  return parsed;
 }
 
 export async function safeOutboundFetch(url, {
   fetch: fetchImpl = globalThis.fetch,
   signal,
   headers,
+  method,
   maxRedirects = 5,
   allowPrivateAddresses = false,
+  allowedPrivateHosts = [],
   allowedOrigins = null,
   redirectUrl,
   lookup,
 } = {}) {
   let current = url, initialOrigin = null, currentHeaders = headers;
-  const resolveDns = Boolean(lookup) || fetchImpl === globalThis.fetch;
   for (let hop = 0; hop <= maxRedirects; hop++) {
     signal?.throwIfAborted();
-    const { parsed, rawHost, needsDns } = validateOutboundUrlSync(current, { allowPrivateAddresses, allowedOrigins, signal });
+    const destination = await approveOutboundDestination(current, { allowPrivateAddresses, allowedPrivateHosts, allowedOrigins, lookup, signal });
+    const parsed = destination.url;
     if (initialOrigin === null) initialOrigin = parsed.origin;
     else if (parsed.origin !== initialOrigin) currentHeaders = stripSensitiveHeaders(currentHeaders);
-    const addresses = needsDns && resolveDns && await assertSafeOutboundHostDns(rawHost, { lookup, signal });
-    signal?.throwIfAborted();
-    // Keep the original URL and TLS server name. Every socket opened for
-    // this hop can use only the results already approved for this host.
-    const dispatcher = addresses && new Agent({ connect: { lookup(host, options, callback) {
-      const candidates = host === rawHost ? addresses.filter(record => !options.family || record.family === options.family) : [];
-      if (!candidates.length) return callback(blockedError('No approved address for the requested host.'));
-      if (options.all) return callback(null, candidates);
-      callback(null, candidates[0].address, candidates[0].family);
-    } } });
-    let response;
-    try {
-      response = await fetchImpl(parsed.toString(), { signal, headers: currentHeaders, redirect: 'manual', ...(dispatcher && { dispatcher }) });
-    } finally {
-      // Graceful close waits for the response body to be consumed or cancelled.
-      if (dispatcher) void dispatcher.close().catch(() => {});
-    }
+    const response = await fetchApprovedDestination(destination, fetchImpl, { signal, headers: currentHeaders, ...(method && { method }) });
     if (redirectStatuses.has(response.status)) {
       const location = response.headers?.get?.('location');
       await response.body?.cancel?.().catch(() => {});
@@ -216,9 +225,10 @@ export async function safeOutboundFetch(url, {
       if (hop >= maxRedirects) throw blockedError('Outbound request exceeded the maximum redirect count.', 502);
       try {
         const target = new URL(location, parsed);
-        current = (redirectUrl?.(target) ?? target).toString();
+        current = new URL(redirectUrl?.(target) ?? target, parsed);
       }
       catch { throw blockedError('Outbound redirect Location header is invalid.', 502); }
+      if (parsed.protocol === 'https:' && current.protocol !== 'https:') throw blockedError('Outbound redirect cannot downgrade HTTPS.', 502);
       continue;
     }
     return response;

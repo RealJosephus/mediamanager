@@ -1,10 +1,12 @@
 import { Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
-import { StorageError, checkAbort, requireCapability } from '@mediamanager/plugin-sdk/storage/errors';
+import { StorageError, checkAbort, requireCapability, waitForStorageRead } from '@mediamanager/plugin-sdk/storage/errors';
 import { baseName, normalizePath, parentPath, validateName } from '@mediamanager/plugin-sdk/storage/paths';
 import { normalizeRange, parseContentRange, rangeHeader, resolveRange, unsignedInteger } from '@mediamanager/plugin-sdk/storage/range';
+import { approveOutboundDestination, fetchApprovedDestination } from '@mediamanager/plugin-sdk/metadata/outbound-fetch';
 
 const redirectStatuses = new Set([301, 302, 303, 307, 308]);
+const blockedDownloadHosts = new Set(['169.254.169.254', '169.254.170.2', 'fd00:ec2::254', 'metadata.google.internal']);
 const configurableCapabilities = Object.freeze(['create', 'replace', 'mkdir', 'delete', 'rename']);
 
 function writableCapabilities(value) {
@@ -216,8 +218,13 @@ export class AListAdapter {
     try {
       const headers = new Headers(request.headers);
       if (this.#credentialRef) {
-        const token = await this.#resolveCredential(this.#credentialRef, { signal: scope.signal });
-        if (typeof token !== 'string' || !token || /[\r\n]/u.test(token)) throw new StorageError('authentication-required', 'AList credentials are unavailable.');
+        let token;
+        try { token = await this.#resolveCredential(this.#credentialRef, { signal: scope.signal }); }
+        catch (error) {
+          if (scope.signal.aborted || error instanceof StorageError && error.code === 'cancelled') throw error;
+          throw new StorageError('authentication-required', 'AList credentials are unavailable.');
+        }
+        if (typeof token !== 'string' || !token || /[\r\n\0]/u.test(token)) throw new StorageError('authentication-required', 'AList credentials are unavailable.');
         headers.set('Authorization', token);
       }
       checkAbort(scope.signal);
@@ -290,14 +297,26 @@ export class AListAdapter {
   }
 
   async #download(url, headers, scope) {
+    const allowedPrivateHosts = [this.#baseUrl.hostname];
     for (let redirects = 0; redirects <= 5; redirects++) {
-      const response = await this.#fetch(url, { method: 'GET', headers, redirect: 'manual', signal: scope.signal });
+      const host = url.hostname.replace(/^\[|\]$|\.+$/gu, '').toLowerCase();
+      if (blockedDownloadHosts.has(host)) throw new StorageError('invalid-response', 'The backend download target is disallowed.');
+      let destination;
+      try { destination = await approveOutboundDestination(url, { allowedPrivateHosts, signal: scope.signal }); }
+      catch (cause) {
+        if (scope.signal.aborted) throw scope.signal.reason;
+        throw Object.assign(new StorageError('invalid-response', 'The backend download target is disallowed.'), { cause });
+      }
+      const response = await fetchApprovedDestination(destination, this.#fetch, { method: 'GET', headers, signal: scope.signal });
       if (!redirectStatuses.has(response.status)) return response;
       let next, primary;
       try {
         const location = response.headers.get('location');
         if (!location || redirects === 5) throw new StorageError('invalid-response', 'The backend download redirect chain is invalid.');
         next = safeUrl(location, url);
+        if (url.protocol === 'https:' && next.protocol !== 'https:') {
+          throw new StorageError('invalid-response', 'The backend download redirect target is disallowed.');
+        }
       } catch (error) { primary = scope.error(error); }
       await this.#discardDownloadResponse(response, scope, primary);
       if (primary) throw primary;
@@ -457,7 +476,7 @@ export class AListAdapter {
       if (!Number.isFinite(modified)) throw new TypeError('The modification time is invalid.');
       headers['Last-Modified'] = String(modified);
     }
-    const scope = this.#scope(options), errors = [], aborted = Promise.withResolvers();
+    const scope = this.#scope(options), errors = [];
     const cancellation = new StorageError('cancelled', 'The AList upload was cancelled.');
     let iterator, upload, uploadFinished, uploadClosed, sourceClose, sourceNext, bodyFailed = false, bodyFailure;
     const closeSource = () => {
@@ -467,8 +486,7 @@ export class AListAdapter {
       }
       return sourceClose;
     };
-    const cancel = () => { aborted.reject(cancellation); upload?.destroy(cancellation); closeSource(); };
-    void aborted.promise.catch(() => {});
+    const cancel = () => { upload?.destroy(cancellation); closeSource(); };
     try {
       const input = bytes ? [bytes] : data;
       const iterate = input?.[Symbol.asyncIterator] ?? input?.[Symbol.iterator];
@@ -480,7 +498,7 @@ export class AListAdapter {
           for (;;) {
             checkAbort(scope.signal);
             sourceNext = Promise.resolve().then(() => iterator.next());
-            const part = await Promise.race([sourceNext, aborted.promise]);
+            const part = await waitForStorageRead(sourceNext, scope.signal, () => cancellation);
             checkAbort(scope.signal);
             if (part.done) break;
             const chunk = await part.value;

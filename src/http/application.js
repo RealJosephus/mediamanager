@@ -167,7 +167,19 @@ export async function createApplication(services = {}) {
   let activeRequests = 0;
   let idle;
   const shutdown = new AbortController();
-  const beginClose = () => { closing = true; shutdown.abort(); };
+  const pendingResponses = new Set();
+  let transportDeadline;
+  const beginClose = () => {
+    if (closing) return;
+    closing = true;
+    shutdown.abort();
+    if (pendingResponses.size) {
+      transportDeadline = setTimeout(() => {
+        for (const response of pendingResponses) response.destroy();
+      }, 5000);
+      transportDeadline.unref();
+    }
+  };
   const drainRequests = async () => {
     while (activeRequests) { idle ??= Promise.withResolvers(); await idle.promise; }
   };
@@ -181,11 +193,14 @@ export async function createApplication(services = {}) {
     const responseComplete = () => {
       response.off('finish', responseComplete);
       response.off('close', responseComplete);
+      pendingResponses.delete(response);
+      if (!pendingResponses.size) clearTimeout(transportDeadline);
       if (!response.writableFinished) disconnect?.abort();
       written.resolve();
     };
     if (response.writableFinished || response.destroyed) written.resolve();
     else {
+      pendingResponses.add(response);
       response.once('finish', responseComplete);
       response.once('close', responseComplete);
     }
@@ -207,6 +222,7 @@ export async function createApplication(services = {}) {
         if (request.method !== 'HEAD') response.write(body);
         response.end();
       };
+      const requestInfo = services.network?.getRequestInfo(request) ?? requestNetworkInfo(request);
       try {
         phase = 'routing';
         const url = requestUrl(request);
@@ -216,7 +232,6 @@ export async function createApplication(services = {}) {
         const redirect = baseUrlRedirect(request, getNetworkConfiguration().BaseUrl);
         if (redirect !== null) { response.setHeader('Location', redirect); send(new HttpResult(302)); return; }
         phase = 'routing';
-        const requestInfo = services.network?.getRequestInfo(request) ?? requestNetworkInfo(request);
         const blocked = () => services.network && !requestIsLocal(requestInfo)
           && !services.network.shouldAllowServerAccess(requestInfo.remoteEndPoint);
         const prefix = baseUrl;
@@ -289,7 +304,7 @@ export async function createApplication(services = {}) {
         if (!isPublic) {
           phase = 'authorization';
           try {
-            const policy = typeof route.policy === 'function' ? route.policy({ request, auth, embyClient, url, params }) : route.policy;
+            const policy = typeof route.policy === 'function' ? route.policy({ request, auth, embyPath, embyClient, url, params }) : route.policy;
             authentication.authorize(auth, { policy, remoteEndPoint, startupWizardCompleted: Boolean(services.configuration.IsStartupWizardCompleted) });
           }
           catch (error) {

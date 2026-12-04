@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket } from 'ws';
 import { createWebSocketServer } from '../../src/http/websocket.js';
@@ -49,12 +49,39 @@ function inbox(socket) {
   };
 }
 
-async function connect(origin) {
-  const socket = new WebSocket(origin.replace('http', 'ws') + '/socket?ApiKey=test-token');
+async function connect(origin, path = '/socket?ApiKey=test-token') {
+  const socket = new WebSocket(origin.replace('http', 'ws') + path);
   const received = inbox(socket);
   await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
   await received.next(message => message.MessageType === 'ForceKeepAlive');
   return { socket, received };
+}
+
+for (const stage of ['localization', 'controller attachment']) {
+  test(`a failed WebSocket ${stage} closes the client and allows a new connection`, { timeout: 5000 }, async t => {
+    const server = createServer(), sessions = new FakeSessions(), errors = [];
+    const failure = new Error(`Controlled ${stage} failure`);
+    let remainingFailures = 1;
+    const failOnce = expected => { if (stage === expected && remainingFailures-- > 0) throw failure; };
+    const attach = sessions.attachController.bind(sessions);
+    sessions.attachController = (...args) => { failOnce('controller attachment'); return attach(...args); };
+    const webSockets = createWebSocketServer({ sessions,
+      authentication: { authenticate: async () => ({ IsAuthenticated: true }) },
+      localization: { negotiate: () => ({ uiCulture: 'en-US' }),
+        run: (_locale, operation) => { failOnce('localization'); return operation(); } },
+      onError: error => errors.push(error),
+    });
+    webSockets.attach(server);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(async () => { await webSockets.close(); await new Promise(resolve => server.close(resolve)); });
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const first = new WebSocket(origin.replace('http', 'ws') + '/socket');
+    assert.deepEqual((await once(first, 'close')).slice(0, 1), [1000]);
+    assert.deepEqual(errors, [failure]);
+    const { socket } = await connect(origin);
+    try { assert.equal(sessions.attachments, 1); }
+    finally { socket.close(); await once(socket, 'close'); }
+  });
 }
 
 test('authenticated control messages accept 64 KiB and close with 1009 one byte over', { timeout: 5000 }, async t => {
@@ -136,6 +163,102 @@ test('one session sends UserDataChanged only to its most recently active open We
     if (!webSocketsClosed) await webSockets.close();
     if (server.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
+});
+
+test('locking a user closes established and concurrently authenticated sockets for that user', { timeout: 5000 }, async t => {
+  const server = createServer(), users = new EventEmitter(), sessions = new FakeSessions();
+  const user = { Id: '11111111111111111111111111111111', Policy: { IsDisabled: false } };
+  const other = { Id: '22222222222222222222222222222222', Policy: { IsDisabled: false } };
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const activity = [];
+  sessions.logActivity = async auth => { activity.push(auth.User.Id); return { Id: auth.User.Id }; };
+  let locked = false;
+  const webSockets = createWebSocketServer({
+    users, sessions,
+    authentication: { async authenticate(request) {
+      const query = new URL(request.url, 'http://localhost').searchParams;
+      if (query.has('other')) return { IsAuthenticated: true, User: other };
+      if (locked) throw Object.assign(new Error('User account has been disabled.'), { status: 401 });
+      if (query.has('pending')) { started.resolve(); await release.promise; }
+      return { IsAuthenticated: true, User: user };
+    } },
+    localization: { negotiate: () => ({ uiCulture: 'en-US' }), run: (_locale, operation) => operation() },
+  });
+  webSockets.attach(server);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { release.resolve(); await webSockets.close(); await new Promise(resolve => server.close(resolve)); });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const current = await connect(origin), unaffected = await connect(origin, '/socket?other');
+  const pending = new WebSocket(origin.replace('http', 'ws') + '/socket?pending');
+  const closed = Promise.all([once(current.socket, 'close'), once(pending, 'close')]);
+  await started.promise;
+  locked = true;
+  users.emit('UserLockedOut', { ...user, Policy: { IsDisabled: true } });
+  release.resolve();
+  assert.deepEqual((await closed).map(([code]) => code), [1008, 1008]);
+  assert.deepEqual(activity, [user.Id, other.Id]);
+  unaffected.socket.send(JSON.stringify({ MessageType: 'KeepAlive' }));
+  await unaffected.received.next(message => message.MessageType === 'KeepAlive');
+});
+
+test('a local WebSocket retains access after a policy update and closes when its device loses access', { timeout: 5000 }, async t => {
+  const server = createServer(), users = new EventEmitter();
+  const user = { Id: '11111111111111111111111111111111', Policy: { Allowed: true } };
+  const remoteEndPoints = [];
+  const webSockets = createWebSocketServer({ users, sessions: new FakeSessions(),
+    authentication: {
+      async authenticate() { return { IsAuthenticated: true, User: user, DeviceId: 'player' }; },
+      checkUserAccess(_user, { remoteEndPoint }) { remoteEndPoints.push(remoteEndPoint); },
+      checkDeviceAccess(current, deviceId) { if (!current.Policy.Allowed && deviceId === 'player') throw new Error('Device blocked'); }
+    },
+    localization: { negotiate: () => ({ uiCulture: 'en-US' }), run: (_locale, operation) => operation() }
+  });
+  webSockets.attach(server);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await webSockets.close(); await new Promise(resolve => server.close(resolve)); });
+  const { socket, received } = await connect(`http://127.0.0.1:${server.address().port}`);
+  users.emit('UserUpdated', user);
+  socket.send(JSON.stringify({ MessageType: 'KeepAlive' }));
+  await received.next(message => message.MessageType === 'KeepAlive');
+  const closed = once(socket, 'close');
+  users.emit('UserUpdated', { ...user, Policy: { Allowed: false } });
+  assert.equal((await closed)[0], 1008);
+  assert.deepEqual(remoteEndPoints, ['127.0.0.1', '127.0.0.1']);
+});
+
+test('one client can keep receiving session snapshots while another client waits on its lookup', { timeout: 5000 }, async t => {
+  const server = createServer(), sessions = new FakeSessions();
+  const lookup = Promise.withResolvers(), resume = Promise.withResolvers();
+  let generation = 0;
+  sessions.getSessions = async auth => {
+    if (auth.DeviceId === 'waiting') { lookup.resolve(); await resume.promise; }
+    return [{ generation }];
+  };
+  const webSockets = createWebSocketServer({ sessions,
+    authentication: { async authenticate(request) {
+      return { IsAuthenticated: true, DeviceId: new URL(request.url, 'http://localhost').searchParams.get('device') };
+    } },
+    localization: { negotiate: () => ({ uiCulture: 'en-US' }), run: (_locale, operation) => operation() }
+  });
+  webSockets.attach(server);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { resume.resolve(); await webSockets.close(); await new Promise(resolve => server.close(resolve)); });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const slow = await connect(origin, '/socket?device=waiting'), ready = await connect(origin, '/socket?device=ready');
+  for (const client of [slow, ready]) {
+    client.socket.send(JSON.stringify({ MessageType: 'SessionsStart', Data: '0,1000' }));
+    client.socket.send(JSON.stringify({ MessageType: 'KeepAlive' }));
+    await client.received.next(message => message.MessageType === 'KeepAlive');
+  }
+  const snapshot = number => message => message.MessageType === 'Sessions' && message.Data[0].generation === number;
+  generation = 1;
+  sessions.emit('PlaybackProgress', { IsAutomated: false });
+  await Promise.all([lookup.promise, ready.received.next(snapshot(1))]);
+  generation = 2;
+  sessions.emit('PlaybackProgress', { IsAutomated: false });
+  await ready.received.next(snapshot(2));
+  resume.resolve();
+  await slow.received.next(snapshot(2));
 });
 
 test('close waits for an established controller detach within the shutdown deadline', async () => {
@@ -333,4 +456,26 @@ test('close destroys and bounds a raw upgrade waiting on authentication', async 
     if (!closed) await webSockets.close();
     if (server.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
+});
+
+test('WebSocket upgrade enforces authentication.authorize policy checks', { timeout: 5000 }, async t => {
+  const server = createServer();
+  const webSockets = createWebSocketServer({
+    authentication: {
+      authenticate: async () => ({ IsAuthenticated: true, User: { Id: 'u1', Policy: { EnableRemoteAccess: false } } }),
+      authorize() { throw Object.assign(new Error('Forbidden'), { status: 403 }); },
+    },
+    sessions: new FakeSessions(),
+    localization: { negotiate: () => ({ uiCulture: 'en-US' }), run: (_locale, operation) => operation() },
+  });
+  webSockets.attach(server);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await webSockets.close(); await new Promise(resolve => server.close(resolve)); });
+  const socket = new WebSocket(`ws://127.0.0.1:${server.address().port}/socket?ApiKey=test-token`);
+  const status = await new Promise((resolve, reject) => {
+    socket.once('unexpected-response', (_req, res) => resolve(res.statusCode));
+    socket.once('open', () => reject(new Error('Unauthorized WebSocket upgrade should not succeed.')));
+    socket.once('error', () => {});
+  });
+  assert.equal(status, 403);
 });

@@ -173,7 +173,7 @@ export function defaultUserData(key) {
 }
 function likesFromRating(rating) { return rating == null ? null : rating >= minLikeRating; }
 function assignRating(data, rating) {
-  if (rating != null && (typeof rating !== 'number' || rating < 0 || rating > 10)) {
+  if (rating != null && (!Number.isFinite(rating) || rating < 0 || rating > 10)) {
     throw domainError(400, 'A 0 to 10 rating is required for UserItemData.');
   }
   data.Rating = rating;
@@ -457,8 +457,11 @@ export class UserDataService extends EventEmitter {
           operations.push({ state, data, event: { Keys: state.keys, UserData: data, SaveReason: 'TogglePlayed',
             UserId: userId, Item: state.item, ChangeReferences: changeReferences } });
         };
+        const directIds = new Set(items.map(item => guidN(item.Id)));
+        const propagatedIds = new Set();
         for (const item of items) {
-          const direct = states.get(guidN(item.Id));
+          const itemKey = guidN(item.Id);
+          const direct = states.get(itemKey);
           if (!direct) continue;
           if (played) {
             direct.data.PlayCount = Math.max(datePlayed == null ? direct.data.PlayCount
@@ -469,10 +472,12 @@ export class UserDataService extends EventEmitter {
             direct.data.PlaybackPositionTicks = 0n;
           } else resetPlayed(direct.data);
           operationFor(direct);
-          for (const version of families.get(guidN(item.Id)) ?? [item]) {
-            if (sameGuid(version.Id, item.Id)) continue;
-            const alternate = states.get(guidN(version.Id));
+          for (const version of families.get(itemKey) ?? [item]) {
+            const versionKey = guidN(version.Id);
+            if (sameGuid(version.Id, item.Id) || directIds.has(versionKey) || propagatedIds.has(versionKey)) continue;
+            const alternate = states.get(versionKey);
             if (!alternate) continue;
+            propagatedIds.add(versionKey);
             if (played) { alternate.data.Played = true; alternate.data.PlaybackPositionTicks = 0n; }
             else resetPlayed(alternate.data);
             operationFor(alternate);
@@ -580,13 +585,15 @@ export class UserDataService extends EventEmitter {
       }
     }, { start: 'PlaybackStart', progress: 'PlaybackProgress', stop: 'PlaybackFinished' }[phase]);
     if (phase !== 'start' && data?.Played) await this.propagatePlayed(user.Id, item, true);
-    if (phase === 'progress' && ((!user.RememberAudioSelections && info.AudioStreamIndex != null) || (!user.RememberSubtitleSelections && info.SubtitleStreamIndex != null))) {
-      await this.store.transaction(async (db) => {
-        await db.updateWhere('UserData', { ItemId: item.Id, UserId: user.Id }, {
-          AudioStreamIndex: null,
-          SubtitleStreamIndex: null,
+    if (phase === 'progress') {
+      const clear = {};
+      if (!(user.RememberAudioSelections ?? user.Configuration?.RememberAudioSelections) && info.AudioStreamIndex != null) clear.AudioStreamIndex = null;
+      if (!(user.RememberSubtitleSelections ?? user.Configuration?.RememberSubtitleSelections) && info.SubtitleStreamIndex != null) clear.SubtitleStreamIndex = null;
+      if (Object.keys(clear).length) {
+        await this.store.transaction(async (db) => {
+          await db.updateWhere('UserData', { ItemId: item.Id, UserId: nativeGuid(user.Id) }, clear);
         });
-      });
+      }
     }
     return phase === 'stop' && completed;
   }

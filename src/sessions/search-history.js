@@ -5,10 +5,11 @@ export const searchHistoryKey = 'DateLastSearched';
 
 export async function markSearchedItems({ users, library, userData }, userId, ids, { clock = () => Date.now() } = {}) {
   const owner = nativeGuid(userId);
-  if (!await users.getUser(owner)) throw domainError(500, 'Object reference not set to an instance of an object.');
+  const user = await users.getUser(owner);
+  if (!user) throw domainError(500, 'Object reference not set to an instance of an object.');
   for (const id of [...new Set(ids.map(nativeGuid))]) {
     let item;
-    try { item = await library.getItemRecord(id); }
+    try { item = await library.getItemRecord(id, { user }); }
     catch (error) { if (error.status === 404) continue; throw error; }
     await userData.mutate(owner, item, async (_data, database) => {
       const where = { UserId: owner, ItemId: nativeGuid(item.Id), Client: searchHistoryClient, Key: searchHistoryKey };

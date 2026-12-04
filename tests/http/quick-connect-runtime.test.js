@@ -95,6 +95,11 @@ test('postgres: Quick Connect checks caller access and target device limits befo
   assert.equal((await approve(normal.AccessToken)).status, 403);
   assert.equal((await state.request('/QuickConnect/Authorize?userId=bad', { method: 'POST' })).status, 401);
   const current = await state.runtime.users.getUser(second);
+  await state.runtime.users.updatePolicy(second, { ...current.Policy, IsDisabled: true });
+  const beforeDisabledApproval = await state.database.rows('Devices');
+  assert.equal((await approve(elevated.AccessToken)).status, 401);
+  assert.deepEqual(await state.database.rows('Devices'), beforeDisabledApproval);
+  assert.equal((await state.request('/QuickConnect/Connect?secret=' + initiated.Secret)).body.Authenticated, false);
   await state.runtime.users.updatePolicy(second, { ...current.Policy, EnableAllDevices: false, EnabledDevices: ['different-device'] });
   const before = await state.database.rows('Devices');
   assert.equal((await approve(elevated.AccessToken)).status, 403);
@@ -194,6 +199,20 @@ for (const name of quickConnectInput.directCases) test('postgres: current Native
   const devices = await state.database.rows('Devices'), current = await state.runtime.users.getUser(id);
   const actual = { name, status, session, deviceCount: devices.length, oldTokenRetained: devices.some(device => device.AccessToken === 'old-token'),
     loginUnchanged: current.LastLoginDate === '1970-01-01 00:00:00', InvalidLoginAttemptCount: current.InvalidLoginAttemptCount };
-  await currentNative.recordComparison({ scope: 'postgres-direct-authentication', name, actual, expected });
-  assert.deepEqual(actual, directAuthenticationObservation(expected));
+  const nativeObservation = directAuthenticationObservation(expected);
+  if (name === 'disabled-user') {
+    // The Native direct entry point can create credentials that its HTTP token policy rejects.
+    // MediaManager applies the disabled-user check before any credential or session mutation.
+    assert.equal(nativeObservation.status, 200);
+    assert.equal(nativeObservation.oldTokenRetained, false);
+    const policyExpected = { name, status: 401, session: null, deviceCount: 1, oldTokenRetained: true,
+      loginUnchanged: true, InvalidLoginAttemptCount: 4 };
+    await currentNative.recordComparison({ scope: 'postgres-direct-authentication', name, actual, expected, policyExpected });
+    assert.deepEqual(actual, policyExpected);
+    assert.deepEqual(devices.map(device => device.AccessToken), ['old-token']);
+    assert.deepEqual(state.authenticated, []);
+  } else {
+    await currentNative.recordComparison({ scope: 'postgres-direct-authentication', name, actual, expected });
+    assert.deepEqual(actual, nativeObservation);
+  }
 });

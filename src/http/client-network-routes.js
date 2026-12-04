@@ -1,9 +1,12 @@
-import { randomFillSync } from 'node:crypto';
+import { randomFill } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { promisify } from 'node:util';
 import { BindingError, integerValue, queryValue } from './binding.js';
 import { BinaryResult } from './binary-result.js';
 import { requestIsLocal, requestNetworkInfo } from '../network/http-request.js';
+
+const randomFillAsync = promisify(randomFill);
 
 // SystemController.GetEndpointInfo and MediaInfoController.GetBitrateTestBytes
 // in the designated Jellyfin source. Both are used by the unmodified Web client.
@@ -25,10 +28,10 @@ export function registerClientNetworkRoutes(add, { authentication }) {
       response.setHeader('Content-Length', length);
       // Bound each allocation and let pipeline own disconnect/backpressure.
       // No media encoder, database or persistent file participates in this test.
-      const chunks = function* () {
+      const chunks = async function* () {
         for (let remaining = length; remaining > 0;) {
           const chunk = Buffer.allocUnsafe(Math.min(65536, remaining));
-          randomFillSync(chunk);
+          await randomFillAsync(chunk);
           remaining -= chunk.length;
           yield chunk;
         }

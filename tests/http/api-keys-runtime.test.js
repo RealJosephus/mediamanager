@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { WebSocket } from 'ws';
 import { createRuntime } from '../../src/runtime.js';
 import { createTestRuntime } from '../helpers/runtime.js';
 import { ApiKeyService } from '../../src/users/api-key-service.js';
@@ -66,6 +68,34 @@ test('postgres: real API-key management enforces elevated authorization, persist
   assert.equal((await state.request('/Auth/Keys', { token: login.AccessToken })).status, 403);
   assert.equal((await state.database.rows('Devices', { where: { AccessToken: login.AccessToken }, limit: 1 })).length, 1);
   assert.equal((await state.request('/Auth/Keys', { token: bootstrap.AccessToken })).body.TotalRecordCount, 3);
+});
+
+for (const lost of [false, true]) test('revocation closes only the WebSocket authenticated by that key, lost commit response=' + lost, { ...enabled, timeout: 30000 }, async t => {
+  const state = await setup(t);
+  const connect = async token => {
+    const socket = new WebSocket(state.origin.replace('http:', 'ws:') + '/socket?ApiKey=' + token);
+    state.releases.push(() => socket.terminate());
+    await once(socket, 'message');
+    return socket;
+  };
+  const first = await state.runtime.apiKeys.create('Integration');
+  const second = await state.runtime.apiKeys.create('Integration');
+  const socket = await connect(first.AccessToken);
+  const independent = await connect(second.AccessToken);
+  const closed = once(socket, 'close');
+  if (lost) {
+    const store = state.runtime.store, transaction = store.transaction.bind(store);
+    t.mock.method(store, 'transaction', async (...args) => {
+      await transaction(...args);
+      throw new Error('API key commit response lost');
+    }, { times: 1 });
+    await assert.rejects(state.runtime.apiKeys.revoke(first.AccessToken), /commit response lost/u);
+  } else {
+    assert.equal((await state.request('/Auth/Keys/' + first.AccessToken, { method: 'DELETE', token: second.AccessToken })).status, 204);
+  }
+  assert.equal((await closed)[0], 1008);
+  assert.equal(independent.readyState, WebSocket.OPEN);
+  assert.equal((await state.request('/Auth/Keys', { token: first.AccessToken })).status, 401);
 });
 
 test('read-only HTTP authentication proceeds while the schema writer lock is held', { ...enabled, timeout: 30000 }, async t => {

@@ -40,12 +40,17 @@ export function networkSubnet(rule) {
   if (rule == null) return null;
   const input = clrTrim(rule);
   const slash = input.indexOf('/');
-  const value = networkAddress(slash < 0 ? input : input.slice(0, slash));
+  const rawAddress = slash < 0 ? input : input.slice(0, slash);
+  const value = networkAddress(rawAddress);
   if (!value) return null;
   const family = isIP(value) === 4 ? 'ipv4' : 'ipv6';
   const maximum = family === 'ipv4' ? 32 : 128;
-  const bits = slash < 0 ? value === '0.0.0.0' || value === '::' ? 0 : maximum : Number(input.slice(slash + 1));
-  if (slash >= 0 && !/^\d+$/.test(input.slice(slash + 1)) || !Number.isInteger(bits) || bits < 0 || bits > maximum) return null;
+  const trimmedRaw = rawAddress.replace(/^\[|\]$/gu, '').replace(/%[^:]+$/, '');
+  const mappedIpv4 = family === 'ipv4' && isIP(trimmedRaw) === 6;
+  let bits = slash < 0 ? value === '0.0.0.0' || value === '::' ? 0 : maximum : Number(input.slice(slash + 1));
+  if (slash >= 0 && !/^\d+$/.test(input.slice(slash + 1)) || !Number.isInteger(bits)) return null;
+  if (mappedIpv4 && slash >= 0 && bits >= 96 && bits <= 128) bits -= 96;
+  if (bits < 0 || bits > maximum) return null;
   const list = new BlockList();
   try { list.addSubnet(value, bits, family); } catch { return null; }
   return { address: value, prefixLength: bits, family, contains(input) {

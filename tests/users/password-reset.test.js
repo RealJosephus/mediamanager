@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rmdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { PasswordResetService } from '../../src/users/password-reset-service.js';
 
 test('password reset selects enabled provider identities and saves the captured user only after successful local start', async t => {
@@ -28,6 +31,16 @@ test('redemption retains provider registration order, includes disabled provider
   await assert.rejects(service.redeem('PIN'), /Default failed/u); assert.deepEqual(calls, []);
   service.defaultProvider.redeem = async () => ({ Success: false });
   assert.deepEqual(await service.redeem('PIN'), { Success: true, UsersReset: ['Example'] }); assert.deepEqual(calls, ['PIN']);
+});
+
+test('a custom reset provider can redeem a PIN absent from the default reset files', async t => {
+  const programDataPath = await mkdtemp(path.join(tmpdir(), 'mm-reset-provider-'));
+  const service = new PasswordResetService({ users: {}, programDataPath, providers: [{ id: 'Example', enabled: true,
+    start() {}, async redeem(pin) { return { Success: pin === 'CUSTOM', UsersReset: pin === 'CUSTOM' ? ['Example'] : [] }; }
+  }] });
+  t.after(async () => { await service.close(); await rmdir(programDataPath); });
+  assert.deepEqual(await service.redeem('CUSTOM'), { Success: true, UsersReset: ['Example'] });
+  await assert.rejects(service.redeem('MISSING'), { status: 404 });
 });
 
 test('password reset closure rejects new requests and drains the admitted provider and user save', async () => {

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -886,6 +887,42 @@ test('WebSocket authorization, cross-user control, subscription visibility and h
     await runtime.sessions.sendPlaystate(first.SessionInfo.Id, { Command: 'Pause' }, { controllingSessionId: other.SessionInfo.Id });
     for (let count = 0; count < 50 && !english.messages.some(entry => entry.MessageType === 'Playstate'); count++) await delay(10);
     assert.equal(english.messages.find(entry => entry.MessageType === 'Playstate').Data.ControllingUserId, second.Id);
+    const remainingAdmin = await runtime.users.createUser({ Name: 'RemainingAdministrator' });
+    await runtime.users.updatePolicy(remainingAdmin.Id, { ...remainingAdmin.Policy, IsAdministrator: true });
+    const authenticated = Promise.withResolvers(), resumeUpgrade = Promise.withResolvers();
+    const authenticate = runtime.authentication.authenticate.bind(runtime.authentication);
+    let pendingUpgrade = true;
+    runtime.authentication.authenticate = async request => {
+      const auth = await authenticate(request);
+      if (pendingUpgrade) {
+        pendingUpgrade = false;
+        authenticated.resolve();
+        await resumeUpgrade.promise;
+      }
+      return auth;
+    };
+    try {
+      const opening = new WebSocket(origin.replace('http', 'ws') + '/socket?ApiKey=' + first.AccessToken);
+      sockets.push(opening);
+      const signal = AbortSignal.timeout(10000);
+      const existingClosed = once(english.ws, 'close', { signal }), openingClosed = once(opening, 'close', { signal });
+      await authenticated.promise;
+      await runtime.users.updatePolicy(user.Id, { ...(await runtime.users.getUser(user.Id)).Policy, IsAdministrator: false });
+      resumeUpgrade.resolve();
+      assert.equal((await existingClosed)[0], 1008);
+      assert.equal((await openingClosed)[0], 1008);
+      assert.equal(chinese.ws.readyState, WebSocket.OPEN);
+    } finally {
+      resumeUpgrade.resolve();
+      runtime.authentication.authenticate = authenticate;
+    }
+    const reconnected = await connected(first.AccessToken, 'en-US');
+    reconnected.ws.send('{"MessageType":"KeepAlive"}');
+    for (let count = 0; count < 50 && !reconnected.messages.some(entry => entry.MessageType === 'KeepAlive'); count++) await delay(10);
+    assert.ok(reconnected.messages.some(entry => entry.MessageType === 'KeepAlive'));
+    await runtime.sessions.reportCapabilities(other.SessionInfo.Id, { SupportsMediaControl: true });
+    for (let count = 0; count < 50 && !reconnected.messages.some(entry => entry.MessageType === 'Sessions'); count++) await delay(10);
+    assert.deepEqual(reconnected.messages.find(entry => entry.MessageType === 'Sessions')?.Data.map(session => session.Id), [first.SessionInfo.Id]);
     await runtime.authentication.logout(other.AccessToken);
     for (let count = 0; count < 50 && chinese.ws.readyState !== WebSocket.CLOSED; count++) await delay(10);
     assert.equal(chinese.ws.readyState, WebSocket.CLOSED);

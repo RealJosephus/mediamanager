@@ -9,6 +9,7 @@ const sameName = (left, right) => comparer.compare(caseKey(left), caseKey(right)
 
 export class StartupService {
   #pending = new Set();
+  #userTail = Promise.resolve();
   #closed = false;
   #closing;
 
@@ -67,15 +68,19 @@ export class StartupService {
   }
 
   updateUser(input) {
-    return this.#run(async () => {
-      const user = await this.users.getFirstUser();
-      if (!user) return 'missing';
-      if (user.Password != null && user.Password !== '') return 'configured';
-      if (input.Password == null || clrTrim(input.Password) === '') return 'empty-password';
-      await this.users.saveUserSnapshot(user);
-      if (input.Name != null && !sameName(input.Name, user.Username)) await this.users.renameUser(user.Id, user.Username, input.Name);
-      if (input.Password !== '') await this.users.changePassword(user.Id, input.Password);
-      return 'updated';
+    return this.#run(() => {
+      const operation = this.#userTail.then(async () => {
+        const user = await this.users.getFirstUser();
+        if (!user) return 'missing';
+        if (user.Password != null && user.Password !== '') return 'configured';
+        if (input.Password == null || clrTrim(input.Password) === '') return 'empty-password';
+        await this.users.saveUserSnapshot(user);
+        if (input.Name != null && !sameName(input.Name, user.Username)) await this.users.renameUser(user.Id, user.Username, input.Name);
+        if (input.Password !== '') await this.users.changePassword(user.Id, input.Password);
+        return 'updated';
+      });
+      this.#userTail = operation.catch(() => {});
+      return operation;
     });
   }
 

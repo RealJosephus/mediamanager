@@ -1,5 +1,5 @@
 import upperMapping from './resources/invariant-upper.json' with { type: 'json' };
-import { clrTrim, clrWhitespace } from '../metadata/whitespace.js';
+import { clrTrim, clrTrimStart, clrWhitespace } from '../metadata/whitespace.js';
 
 const guidWhitespace = new RegExp(`[${clrWhitespace}]`, 'gu');
 
@@ -32,21 +32,43 @@ export const guidPreferences = new Set(['BlockedChannels', 'BlockedMediaFolders'
 export function domainError(status, message) { return Object.assign(new Error(message), { status, statusCode: status }); }
 export function upperInvariant(value) { return [...String(value)].map(char => upperMapping[char] ?? char).join(''); }
 export function equalsIgnoreCase(left, right) { return upperInvariant(left ?? '') === upperInvariant(right ?? ''); }
+
+export function parseXGuid(text, { collection = false } = {}) {
+  if (!text.startsWith('{') || !text.endsWith('}')) return undefined;
+  const source = collection ? text : text.replace(guidWhitespace, '');
+  const structure = /^\{([^{}]*)\{([^{}]*)\}([^{}]*)\}$/u.exec(source);
+  if (!structure || clrTrim(structure[3])) return undefined;
+  const header = structure[1].split(',', 5), bytes = structure[2].split(',', 9);
+  if (header.length !== 4 || clrTrim(header[3]) || bytes.length !== 8) return undefined;
+  const fields = [...header.slice(0, 3), ...bytes];
+  const parts = [];
+  for (const [index, field] of fields.entries()) {
+    const token = collection ? clrTrim(field) : field;
+    if (!/^0x/iu.test(token)) return undefined;
+    let digits = token.slice(2);
+    if (collection) {
+      digits = clrTrimStart(digits);
+      if (digits.startsWith('+')) digits = clrTrimStart(digits.slice(1));
+    }
+    if (!/^[0-9a-f]+$/iu.test(digits)) return undefined;
+    digits = digits.replace(/^0+/u, '');
+    if (digits.length > (index < 3 ? 8 : 2)) return undefined;
+    // Both middle fields are read as UInt32 before narrowing to UInt16.
+    const width = index === 0 ? 8 : index < 3 ? 4 : 2;
+    parts.push(digits.slice(-width).padStart(width, '0'));
+  }
+  return parts.join('');
+}
+
 export function nativeGuid(value) {
   const text = clrTrim(String(value ?? ''));
-  let raw = text;
-  const hex = text.replace(guidWhitespace, '').match(/^\{0x(0*[0-9a-f]{1,8}),0x(0*[0-9a-f]{1,8}),0x(0*[0-9a-f]{1,8}),\{0x(0*[0-9a-f]{1,2}),0x(0*[0-9a-f]{1,2}),0x(0*[0-9a-f]{1,2}),0x(0*[0-9a-f]{1,2}),0x(0*[0-9a-f]{1,2}),0x(0*[0-9a-f]{1,2}),0x(0*[0-9a-f]{1,2}),0x(0*[0-9a-f]{1,2})\}\}$/i);
-  if (hex) {
-    // Guid.Parse reads the first three X fields as UInt32, then keeps the middle fields' low 16 bits.
-    const parts = hex.slice(1).map((part, index) => {
-      const width = index === 0 ? 8 : index < 3 ? 4 : 2;
-      return part.replace(/^0+/u, '').slice(-width).padStart(width, '0');
-    });
-    return nativeGuid(parts.join(''));
+  let raw = parseXGuid(text);
+  if (raw === undefined) {
+    raw = text;
+    if ((text.startsWith('{') && text.endsWith('}')) || (text.startsWith('(') && text.endsWith(')'))) raw = text.slice(1, -1);
+    if (/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(raw)) raw = raw.replaceAll('-', '');
+    else if (!/^[0-9a-fA-F]{32}$/.test(raw) || raw !== text) throw domainError(400, 'Invalid GUID.');
   }
-  if ((text.startsWith('{') && text.endsWith('}')) || (text.startsWith('(') && text.endsWith(')'))) raw = text.slice(1, -1);
-  if (/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(raw)) raw = raw.replaceAll('-', '');
-  else if (!/^[0-9a-fA-F]{32}$/.test(raw) || raw !== text) throw domainError(400, 'Invalid GUID.');
   return raw.toUpperCase().replace(/^(........)(....)(....)(....)(............)$/, '$1-$2-$3-$4-$5');
 }
 export const wireGuid = value => nativeGuid(value).replaceAll('-', '').toLowerCase();

@@ -44,6 +44,7 @@ test('actual route plugins publish configuration pages with client permissions a
   };
   assert.equal((await request('/web/ConfigurationPages')).status, 401);
   assert.equal((await request('/web/ConfigurationPages', reader)).status, 403);
+  assert.equal((await request('/web/ConfigurationPages', emby)).status, 403);
   assert.deepEqual((await request('/web/ConfigurationPages', admin)).body, []);
   assert.deepEqual((await request('/emby/web/ConfigurationPages?EnableInUserMenu=true', emby)).body, []);
   const publicPage = { name: 'ReaderPage', displayName: 'Reader settings', enableInUserMenu: true, isMainConfigPage: true,

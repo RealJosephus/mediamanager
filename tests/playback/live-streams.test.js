@@ -42,7 +42,7 @@ function input({ bytes = false, firstChunk, readStarted } = {}) {
 
 function fixture({ bytes = false, probe = { async addMediaInfo(value) { return addLiveMediaInfo(value); } },
   opening, getRetainedDirectory, firstChunk, readStarted } = {}) {
-  const inputs = [], calls = [], errors = [];
+  const inputs = [], calls = [], errors = [], closedStreams = [];
   const tuner = { async getChannelStreamMediaSources() { return [{ mode: 'native', mediaSource: source() }]; },
     async getChannelStream(channel, original, current, options) {
       calls.push({ channel, original, current }); const selected = input({ bytes, firstChunk, readStarted }); inputs.push(selected);
@@ -53,9 +53,9 @@ function fixture({ bytes = false, probe = { async addMediaInfo(value) { return a
   const library = { itemCreation: { async getItemById(id) {
     assert.equal(id.replaceAll('-', ''), channelId); return { Type: 'LiveTvChannel', ChannelType: 'TV', ExternalId: 'external-channel', ServiceName: 'Emby' };
   } } };
-  const streams = new LiveStreamsService({ tuners, library, probe, getRetainedDirectory,
+  const streams = new LiveStreamsService({ tuners, library, probe, getRetainedDirectory, onStreamClosed: id => closedStreams.push(id),
     getLocalApiUrl: () => 'http://127.0.0.1:1', onError: error => errors.push(error) });
-  return { streams, tuners, inputs, calls, errors, async close() { await streams.close(); await tuners.close(); } };
+  return { streams, tuners, inputs, calls, errors, closedStreams, async close() { await streams.close(); await tuners.close(); } };
 }
 
 for (const shared of [false, true]) test(`DVR shutdown before the first packet releases its lease with ${shared ? 'a shared viewer' : 'no viewer'}`, {
@@ -135,6 +135,7 @@ test('public counter closes reuse only the same input while private HTTP readers
     assert.equal(value.streams.snapshot()[0].ConsumerCount, 2); assert.equal(value.streams.snapshot()[0].ReaderCount, 1);
     assert.equal(value.tuners.getLiveStreams()[0].ConsumerCount, 2);
     await value.streams.closeLiveStream(id.toUpperCase()); assert.equal(value.streams.snapshot()[0].ConsumerCount, 1);
+    assert.deepEqual(value.closedStreams, [], 'The other owner still needs its session mapping.');
     assert.equal(value.inputs[0].records[2].closed, false);
     value.inputs[0].records[2].gate = gate;
     reading = reader.read(); void reading.catch(() => {}); let drained = false;
@@ -143,6 +144,7 @@ test('public counter closes reuse only the same input while private HTTP readers
     assert.equal(value.streams.getLiveStream(id), null); assert.throws(() => value.streams.streamFile(unique, 'video/mp2t'), { status: 404 });
     release(); await closing; await Promise.allSettled([reading]); await reader.cancel().catch(() => {}); reader.releaseLock();
     assert.deepEqual(value.streams.snapshot(), []); assert.deepEqual(value.tuners.getLiveStreams(), []);
+    assert.deepEqual(value.closedStreams, [id]);
     assert.ok(value.inputs[0].records.every(record => record.closed && record.closes === 1));
   } finally {
     release(); await Promise.allSettled([closing, reading]); await value.close();
@@ -167,6 +169,7 @@ test('a fresh source with the same public ID replaces its visible input without 
     assert.deepEqual(value.streams.snapshot(), []); assert.equal(value.inputs[2].records[0].closed, true);
     assert.equal(value.inputs[0].records[0].closed, false); assert.equal(value.inputs[1].records[0].closed, false);
     await value.close(); assert.ok(value.inputs.every(item => item.records.every(record => record.closed && record.closes === 1)));
+    assert.deepEqual(value.closedStreams, [first.MediaSource.LiveStreamId], 'Draining retired inputs must not invalidate a newer entry with the same public ID.');
   } finally { await value.close(); }
 });
 

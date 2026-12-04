@@ -187,6 +187,31 @@ test('an EntryCreated observer failure retains the PG commit and later consumers
   report.observations.push({ committedDespiteObserverFailure: rows, next });
 });
 
+test('invalid credentials are audited uniformly and a disabled user receives policy details only after password verification', options, async t => {
+  const { manager, store, observer, clock, ownSessions } = await fixture(t, 'activity_unknown_login');
+  const users = new UserService({ store, serverId, activities: manager, now: clock });
+  const sessions = ownSessions(new SessionService({ store, users, serverId, clock, automaticProgress: false }));
+  const authentication = new AuthenticationService({ store, users, sessions, activities: manager, serverId, now: clock });
+  const known = await users.createUser({ Name: 'Known account', Password: 'controlled password' });
+  const disabled = await users.createUser({ Name: 'Disabled account', Password: 'controlled password' });
+  await users.updatePolicy(disabled.Id, { ...disabled.Policy, IsDisabled: true });
+  const client = { Client: 'Activity PG consumer', Device: 'Controlled device', DeviceId: 'invalid-login', Version: '1' };
+  const login = (Username, Pw) => authentication.login({ Username, Pw }, client, { remoteEndPoint: '127.0.0.1' });
+  for (const username of ['Unregistered account', known.Name, disabled.Name]) {
+    await assert.rejects(login(username, 'incorrect password'), { status: 401, message: 'Invalid username or password entered.' });
+  }
+  await assert.rejects(login(disabled.Name, 'controlled password'), { status: 403 });
+  const failures = await observer.rows('ActivityLogs', { where: { Type: 'AuthenticationFailed' }, orderBy: [{ column: 'Id', direction: 'ASC' }] });
+  assert.equal(failures.length, 3);
+  assert.ok(failures.every(row => row.UserId === zeroUser));
+  for (const [index, username] of ['Unregistered account', known.Name, disabled.Name].entries()) {
+    assert.ok(failures[index].Name.includes(username));
+  }
+  assert.equal((await users.getUser(known.Id)).InvalidLoginAttemptCount, 1);
+  assert.equal((await users.getUser(disabled.Id)).InvalidLoginAttemptCount, 0);
+  assert.deepEqual(await observer.rows('Devices'), []);
+});
+
 test('activity close rejects new writes and waits for a real PG lock and the committed event', options, async t => {
   const context = await fixture(t, 'activity_close'), { database, store, manager, observer, report, sql } = context;
   const blocker = await database.pool.connect(); let creating, closing, closingAgain;

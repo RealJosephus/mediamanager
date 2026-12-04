@@ -43,19 +43,23 @@ export class SyncPlayQueue {
     this.changed();
   }
   setItem(id, field = 'PlaylistItemId') {
-    this.index = this.playlist.findIndex(item => item[field] === guidKey(id));
+    const key = guidKey(id), index = this.playlist.findIndex(item => item[field] === key);
+    if (index === -1) return false;
+    this.index = index;
     this.changed();
-    return this.index !== -1;
+    return true;
   }
   append(ids, next = false) {
     const items = this.createItems(ids);
     if (next) {
       const sortedIndex = this.shuffleMode === 'Shuffle' ? this.sorted.indexOf(this.current) : this.index;
-      this.sorted.splice(sortedIndex + 1, 0, ...items);
-      if (this.shuffleMode === 'Shuffle') this.shuffled.splice(this.index + 1, 0, ...items);
+      this.sorted = this.sorted.slice(0, sortedIndex + 1).concat(items, this.sorted.slice(sortedIndex + 1));
+      if (this.shuffleMode === 'Shuffle') {
+        this.shuffled = this.shuffled.slice(0, this.index + 1).concat(items, this.shuffled.slice(this.index + 1));
+      }
     } else {
-      this.sorted.push(...items);
-      if (this.shuffleMode === 'Shuffle') this.shuffled.push(...items);
+      this.sorted = this.sorted.concat(items);
+      if (this.shuffleMode === 'Shuffle') this.shuffled = this.shuffled.concat(items);
     }
     this.changed();
   }

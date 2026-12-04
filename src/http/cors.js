@@ -12,11 +12,13 @@ function normalizeOrigin(origin) {
 
 export function applyCors(request, response, configuration) {
   const origin = request.headers.origin;
-  if (origin === undefined) return false;
   const hosts = configuration.CorsHosts === undefined ? ['*'] : configuration.CorsHosts;
-  const anyOrigin = hosts.length === 0 || hosts.length === 1 && hosts[0] === '*';
+  const configured = Array.isArray(hosts);
+  const anyOrigin = configured && (hosts.length === 0 || hosts.length === 1 && hosts[0] === '*');
+  if (!anyOrigin) response.appendHeader('Vary', 'Origin');
+  if (origin === undefined) return false;
   const preflight = request.method === 'OPTIONS' && Object.hasOwn(request.headers, 'access-control-request-method');
-  if (origin && (anyOrigin || hosts.map(normalizeOrigin).includes(origin))) {
+  if (origin && (anyOrigin || configured && hosts.some(host => typeof host === 'string' && normalizeOrigin(host) === origin))) {
     response.setHeader('Access-Control-Allow-Origin', anyOrigin ? '*' : origin);
     if (!anyOrigin) response.setHeader('Access-Control-Allow-Credentials', 'true');
     if (preflight) {
@@ -24,9 +26,6 @@ export function applyCors(request, response, configuration) {
       if (method) response.setHeader('Access-Control-Allow-Methods', method);
       const headers = request.headers['access-control-request-headers']?.split(',').map(value => value.trim()).filter(Boolean);
       if (headers?.length) response.setHeader('Access-Control-Allow-Headers', headers.join(','));
-    }
-    if (!anyOrigin && hosts.length > 1) {
-      response.appendHeader('Vary', 'Origin');
     }
   }
   // The CORS middleware terminates every preflight, including denied origins;

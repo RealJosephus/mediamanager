@@ -3,11 +3,21 @@ import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
 import { validateHeaderValue } from 'node:http';
 
 export function requestNetworkInfo(request) {
-  const local = request.socket?.localAddress, remote = request.socket?.remoteAddress;
-  return { remoteEndPoint: networkAddress(remote ?? '') ?? '127.0.0.1',
-    localAddress: local == null ? null : connectionAddress(local),
-    isLocal: local == null && remote == null || local != null && remote != null && connectionAddress(local) === connectionAddress(remote),
-    scheme: request.socket?.encrypted ? 'https' : 'http', host: request.headers.host ?? 'localhost' };
+  const socket = request.socket;
+  const hasRealSocket = socket != null
+    && ('remoteAddress' in socket || 'localAddress' in socket || 'destroyed' in socket || 'readable' in socket);
+  const local = socket?.localAddress, remote = socket?.remoteAddress;
+  const parsedRemote = remote == null ? null : networkAddress(remote);
+  const parsedLocal = local == null ? null : connectionAddress(local);
+  return {
+    remoteEndPoint: hasRealSocket ? parsedRemote : (parsedRemote ?? '127.0.0.1'),
+    localAddress: parsedLocal,
+    isLocal: hasRealSocket
+      ? (parsedLocal != null && remote != null && parsedLocal === connectionAddress(remote))
+      : (local == null && remote == null || parsedLocal != null && remote != null && parsedLocal === connectionAddress(remote)),
+    scheme: socket?.encrypted ? 'https' : 'http',
+    host: request.headers.host ?? 'localhost',
+  };
 }
 
 export function requestIsLocal(info) {
@@ -17,13 +27,20 @@ export function requestIsLocal(info) {
 export function requestUrl(request) {
   const source = request.url ?? '/';
   const origin = (request.socket?.encrypted ? 'https://' : 'http://') + (request.headers.host ?? 'localhost');
-  if (!source.startsWith('/')) return new URL(source, origin);
-  // Origin-form can begin with several slashes. URL(source, origin) would
-  // reinterpret them as an authority and silently remove part of the path.
-  const result = new URL(origin), query = source.indexOf('?');
-  result.pathname = query < 0 ? source : source.slice(0, query);
-  result.search = query < 0 ? '' : source.slice(query);
-  return result;
+  try {
+    if (!source.startsWith('/')) return new URL(source, origin);
+    // Origin-form can begin with several slashes. URL(source, origin) would
+    // reinterpret them as an authority and silently remove part of the path.
+    const result = new URL(origin), query = source.indexOf('?');
+    result.pathname = query < 0 ? source : source.slice(0, query);
+    result.search = query < 0 ? '' : source.slice(query);
+    return result;
+  } catch (error) {
+    if (error?.code === 'ERR_INVALID_URL') {
+      throw Object.assign(new TypeError('Invalid request URL or Host header.', { cause: error }), { status: 400, statusCode: 400 });
+    }
+    throw error;
+  }
 }
 
 export function requestPath(request) {

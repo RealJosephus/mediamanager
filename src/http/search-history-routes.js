@@ -3,6 +3,7 @@ import { bindJsonModel } from './json-model-binding.js';
 import { embyTextResponse } from './client-protocol.js';
 import { clearSearchHistory, markSearchedItems } from '../sessions/search-history.js';
 
+const maxSearchedItemsBatch = 500;
 const schema = { definitions: { SearchedItems: { defaults: { Ids: null }, fields: { Ids: {
   type: 'array', nullable: true, clrType: 'System.String[]', item: { type: 'string', nullable: true, clrType: 'System.String' },
 } } } } };
@@ -19,6 +20,7 @@ export function registerSearchHistoryRoutes(add, services) {
       if (clear) await clearSearchHistory(services, owner);
       else {
         if (context.body.Ids === null) return embyTextResponse(500, 'Object reference not set to an instance of an object.');
+        if (context.body.Ids.length > maxSearchedItemsBatch) return embyTextResponse(400, 'Too many searched item ids.');
         const ids = context.body.Ids.map(id => guidValue(id, 'id'));
         await markSearchedItems(services, owner, ids);
       }

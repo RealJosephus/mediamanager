@@ -4,9 +4,12 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { tableDefinition } from '../../src/database/model.js';
+import { DomainStore } from '../../src/database/domain-store.js';
+import { PostgresDatabase } from '../../src/database/postgres.js';
 import { createTestRuntime } from '../helpers/runtime.js';
 import { nativeGuid } from '../../src/users/native.js';
-import { createPostgresTestDatabase, dropPostgresTestDatabase } from '../database/postgres-fixture.js';
+import { UserService } from '../../src/users/user-service.js';
+import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestConnectionString } from '../database/postgres-fixture.js';
 
 async function setup(t) {
   const prefix = path.join(tmpdir(), 'mediamanager-http-users-');
@@ -81,6 +84,64 @@ test('HTTP user deletion stops after token revocation if playlist persistence fa
   assert.ok(await runtime.users.getUser(victim.Id));
   assert.equal((await request('/Users/Me', { token: login.data.AccessToken })).status, 401,
     'The native controller commits token revocation before playlist cleanup.');
+});
+
+test('rejecting deletion of the last user or administrator preserves their tokens and playlists', async t => {
+  const { runtime, request, admin, adminToken } = await setup(t);
+  const owner = await runtime.users.getUser(admin.Id);
+  const privateItem = await runtime.playlists.create({ name: 'Private', user: owner, isPublic: false });
+  const remove = () => request(`/Users/${admin.Id}`, { method: 'DELETE', token: adminToken });
+  assert.equal((await remove()).status, 500);
+  assert.equal((await request('/Users/Me', { token: adminToken })).status, 200);
+  assert.equal((await runtime.playlists.get(privateItem.Id, { user: owner })).OpenAccess, false);
+
+  const reader = await runtime.users.createUser({ Name: 'Reader' });
+  const shared = await runtime.playlists.create({ name: 'Shared', user: owner, isPublic: false,
+    users: [{ UserId: reader.Id, CanEdit: true }] });
+  const original = await runtime.playlists.get(shared.Id, { user: owner });
+  assert.equal((await remove()).status, 400);
+  assert.equal((await request('/Users/Me', { token: adminToken })).status, 200);
+  assert.equal((await runtime.playlists.get(privateItem.Id, { user: owner })).OpenAccess, false);
+  assert.deepEqual(await runtime.playlists.get(shared.Id, { user: owner }), original);
+});
+
+test('overlapping administrator deletion and demotion keep the surviving administrator across database connections', {
+  timeout: 60000,
+}, async t => {
+  const { runtime, request, admin, adminToken } = await setup(t);
+  const other = await runtime.users.createUser({ Name: 'OtherAdministrator' });
+  await runtime.users.updatePolicy(other.Id, { ...other.Policy, IsAdministrator: true });
+  const peer = await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema: runtime.store.database.schemaName });
+  const peerStore = new DomainStore(peer);
+  const peerUsers = new UserService({ store: peerStore, serverId: runtime.serverId });
+  const cleanupEntered = Promise.withResolvers(), resume = Promise.withResolvers(), policyStarted = Promise.withResolvers();
+  const cleanup = runtime.playlists.removeForDeletedUser.bind(runtime.playlists);
+  runtime.playlists.removeForDeletedUser = async user => {
+    cleanupEntered.resolve();
+    await resume.promise;
+    return cleanup(user);
+  };
+  const query = peer.client.query.bind(peer.client);
+  peer.client.query = (...args) => {
+    if (typeof args[0] === 'string' && args[0].includes('pg_advisory_xact_lock')) policyStarted.resolve();
+    return query(...args);
+  };
+  let deleting, demoting;
+  try {
+    deleting = request(`/Users/${other.Id}`, { method: 'DELETE', token: adminToken });
+    assert.equal(await Promise.race([cleanupEntered.promise.then(() => true), deleting.then(() => false)]), true);
+    demoting = peerUsers.updatePolicy(admin.Id, { ...admin.Policy, IsAdministrator: false }).then(() => 204, error => error.status);
+    await Promise.race([policyStarted.promise, demoting]);
+    resume.resolve();
+    assert.equal((await deleting).status, 204);
+    assert.equal(await demoting, 403);
+    assert.equal((await request('/Users/Me', { token: adminToken })).data.Policy.IsAdministrator, true);
+  } finally {
+    resume.resolve();
+    await Promise.allSettled([deleting, demoting]);
+    runtime.playlists.removeForDeletedUser = cleanup;
+    await peerStore.close();
+  }
 });
 
 test('HTTP user creation, public listing, configuration and rename use persisted native users', async t => {

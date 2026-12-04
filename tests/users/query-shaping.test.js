@@ -19,6 +19,7 @@ function catalogResponse(query) {
 }
 const storeFor = database => ({
   database,
+  serializeUserAdministration: operation => operation(),
   run: operation => operation(database),
   transaction: operation => operation(database)
 });

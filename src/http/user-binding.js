@@ -42,37 +42,100 @@ const clrTypes = { boolean: 'System.Boolean', integer: 'System.Int32', number: '
 
 function sourceLocations(text) {
   const locations = new Map();
-  let index = 0;
-  const whitespace = () => { while (/\s/.test(text[index] ?? '') && index < text.length) index++; };
-  function quoted() {
+  let index = 0, scanned = 0, line = 0, bytePos = 0;
+  const maxRecordedDepth = 32;
+  const advancePosition = target => {
+    while (scanned < target) {
+      const code = text.charCodeAt(scanned);
+      if (code === 0x0a) { line++; bytePos = 0; scanned++; }
+      else if (code <= 0x7f) { bytePos += 1; scanned++; }
+      else if (code <= 0x7ff) { bytePos += 2; scanned++; }
+      else if (code >= 0xd800 && code <= 0xdbff && scanned + 1 < text.length) {
+        const low = text.charCodeAt(scanned + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) { bytePos += 4; scanned += 2; }
+        else { bytePos += 3; scanned++; }
+      } else { bytePos += 3; scanned++; }
+    }
+    return { line, position: bytePos };
+  };
+  const whitespace = () => {
+    while (index < text.length) {
+      const code = text.charCodeAt(index);
+      if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) index++;
+      else break;
+    }
+  };
+  function quoted(parse) {
     const start = index++;
-    while (index < text.length) { if (text[index++] === '"') break; if (text[index - 1] === '\\') index++; }
-    return JSON.parse(text.slice(start, index));
+    while (index < text.length) {
+      const ch = text[index++];
+      if (ch === '"') break;
+      if (ch === '\\') index++;
+    }
+    return parse ? JSON.parse(text.slice(start, index)) : null;
   }
-  function value(path) {
+  const stack = [{ kind: 'value', path: '$', depth: 0 }];
+  while (stack.length && index < text.length) {
+    const frame = stack.pop();
     whitespace();
-    if (text[index] === '{') {
-      index++; whitespace();
-      while (text[index] !== '}') {
-        const key = quoted(); whitespace(); index++; value(`${path}.${key}`); whitespace();
-        if (text[index] !== ',') break;
-        index++; whitespace();
+    if (frame.kind === 'value') {
+      const ch = text[index];
+      if (ch === '{') {
+        index++;
+        whitespace();
+        if (text[index] === '}') {
+          index++;
+          if (frame.path !== null) locations.set(frame.path, advancePosition(index));
+        } else {
+          stack.push({ kind: 'object', path: frame.path, depth: frame.depth });
+        }
+      } else if (ch === '[') {
+        index++;
+        whitespace();
+        if (text[index] === ']') {
+          index++;
+          if (frame.path !== null) locations.set(frame.path, advancePosition(index));
+        } else {
+          stack.push({ kind: 'array', path: frame.path, depth: frame.depth, item: 0 });
+        }
+      } else if (ch === '"') {
+        quoted(false);
+        if (frame.path !== null) locations.set(frame.path, advancePosition(index));
+      } else {
+        while (index < text.length && !/[\s,}\]]/.test(text[index])) index++;
+        if (frame.path !== null) locations.set(frame.path, advancePosition(index));
       }
-      index++;
-    } else if (text[index] === '[') {
-      index++; whitespace();
-      for (let item = 0; text[index] !== ']'; item++) {
-        value(`${path}[${item}]`); whitespace();
-        if (text[index] !== ',') break;
-        index++; whitespace();
+    } else if (frame.kind === 'object') {
+      const recordChild = frame.path !== null && frame.depth < maxRecordedDepth;
+      const key = quoted(recordChild);
+      whitespace();
+      if (text[index] === ':') index++;
+      const childPath = recordChild ? `${frame.path}.${key}` : null;
+      stack.push({ kind: 'object-after', path: frame.path, depth: frame.depth });
+      stack.push({ kind: 'value', path: childPath, depth: frame.depth + 1 });
+    } else if (frame.kind === 'object-after') {
+      if (text[index] === ',') {
+        index++;
+        stack.push({ kind: 'object', path: frame.path, depth: frame.depth });
+      } else {
+        if (text[index] === '}') index++;
+        if (frame.path !== null) locations.set(frame.path, advancePosition(index));
       }
-      index++;
-    } else if (text[index] === '"') quoted();
-    else while (index < text.length && !/[\s,}\]]/.test(text[index])) index++;
-    const consumed = text.slice(0, index);
-    locations.set(path, { line: consumed.split('\n').length - 1, position: Buffer.byteLength(consumed.slice(consumed.lastIndexOf('\n') + 1)) });
+    } else if (frame.kind === 'array') {
+      const recordChild = frame.path !== null && frame.depth < maxRecordedDepth;
+      const childPath = recordChild ? `${frame.path}[${frame.item}]` : null;
+      stack.push({ kind: 'array-after', path: frame.path, depth: frame.depth, item: frame.item + 1 });
+      stack.push({ kind: 'value', path: childPath, depth: frame.depth + 1 });
+    } else if (frame.kind === 'array-after') {
+      if (text[index] === ',') {
+        index++;
+        stack.push({ kind: 'array', path: frame.path, depth: frame.depth, item: frame.item });
+      } else {
+        if (text[index] === ']') index++;
+        if (frame.path !== null) locations.set(frame.path, advancePosition(index));
+      }
+    }
   }
-  value('$');
   return locations;
 }
 
@@ -133,7 +196,6 @@ export function validateUserBody(kind, body) {
     if (context.source !== undefined) {
       if (!raw.has(this)) raw.set(this, new Map());
       raw.get(this).set(key, context.source);
-      if (typeof value === 'number' && !Number.isSafeInteger(value) && /^-?\d+$/.test(context.source)) return BigInt(context.source);
     }
     return value;
   });
@@ -142,8 +204,9 @@ export function validateUserBody(kind, body) {
   catch (error) {
     if (!(error instanceof BindingError)) throw error;
     const parameter = { login: 'request', create: 'request', configuration: 'userConfig', policy: 'newPolicy', password: 'request', update: 'updateUser' }[kind];
+    const locations = source ? sourceLocations(source) : null;
     for (const path of Object.keys(error.errors)) {
-      const location = source && sourceLocations(source).get(path);
+      const location = locations?.get(path);
       if (location) error.errors[path] = error.errors[path].map(message => message.replace(`Path: ${path}.`, `Path: ${path} | LineNumber: ${location.line} | BytePositionInLine: ${location.position}.`));
     }
     error.errors = { [parameter]: [`The ${parameter} field is required.`], ...error.errors };

@@ -4,6 +4,7 @@ import { MetadataImages } from '../../src/metadata/images.js';
 
 const pngBytes = (...tail) => Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...tail]);
 const response = () => new Response(pngBytes(1, 2, 3), { headers: { 'content-type': 'image/png' } });
+const lookup = async () => ['93.184.216.34'];
 const abortable = signal => new Promise((resolve, reject) => {
   signal.throwIfAborted(); signal.addEventListener('abort', () => reject(signal.reason), { once: true });
 });
@@ -23,7 +24,7 @@ const cancelled = (operation, signal = AbortSignal.abort()) => operation.then(
 test('download cache reuses live bytes, refreshes expired URLs and rejects work after close', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
   const requests = [];
-  const service = new MetadataImages({ fetch: async url => {
+  const service = new MetadataImages({ lookup, fetch: async url => {
     requests.push(url); return new Response(pngBytes(requests.length, 2, 3), { headers: { 'content-type': 'image/png' } });
   } });
   t.after(() => service.close());
@@ -45,10 +46,15 @@ test('download cache reuses live bytes, refreshes expired URLs and rejects work 
 
 test('a canceled URL owner releases the lock and an independent waiter downloads successfully', { timeout: 3000 }, async t => {
   let requests = 0;
-  const service = new MetadataImages({ fetch: async (_, { signal }) => ++requests === 1 ? abortable(signal) : response() });
+  const started = Promise.withResolvers();
+  const service = new MetadataImages({ lookup, fetch: async (_, { signal }) => {
+    started.resolve();
+    return ++requests === 1 ? abortable(signal) : response();
+  } });
   t.after(() => service.close());
   const controller = new AbortController();
   const owner = cancelled(service.download('https://fixture/poster.png', controller.signal), controller.signal);
+  await started.promise;
   const waiter = service.download('https://fixture/poster.png');
   controller.abort(false); await owner;
   assert.deepEqual((await waiter).bytes, pngBytes(1, 2, 3)); assert.equal(requests, 2);
@@ -56,9 +62,14 @@ test('a canceled URL owner releases the lock and an independent waiter downloads
 
 test('canceling a queued waiter returns promptly without canceling the URL owner', { timeout: 3000 }, async t => {
   let release, requests = 0, ownerSignal;
-  const service = new MetadataImages({ fetch: async (_, { signal }) => { requests++; ownerSignal = signal; return new Promise(resolve => { release = () => resolve(response()); }); } });
+  const started = Promise.withResolvers();
+  const service = new MetadataImages({ lookup, fetch: async (_, { signal }) => {
+    requests++; ownerSignal = signal; started.resolve();
+    return new Promise(resolve => { release = () => resolve(response()); });
+  } });
   t.after(() => service.close());
   const owner = service.download('https://fixture/poster.png'), controller = new AbortController();
+  await started.promise;
   const waiter = cancelled(service.download('https://fixture/poster.png', controller.signal), controller.signal);
   controller.abort(0); await waiter; assert.equal(ownerSignal.aborted, false);
   release(); await owner; assert.equal(requests, 1);
@@ -66,7 +77,7 @@ test('canceling a queued waiter returns promptly without canceling the URL owner
 
 test('queued callers retry independently after a failed download and share a successful cached response', async t => {
   let requests = 0;
-  const service = new MetadataImages({ fetch: async () => ++requests === 1 ? new Response('', { status: 500 }) : response() });
+  const service = new MetadataImages({ lookup, fetch: async () => ++requests === 1 ? new Response('', { status: 500 }) : response() });
   t.after(() => service.close());
   const failed = assert.rejects(service.download('https://fixture/poster.png'), error => error.status === 500);
   const second = service.download('https://fixture/poster.png'), third = service.download('https://fixture/poster.png');
@@ -74,7 +85,7 @@ test('queued callers retry independently after a failed download and share a suc
 });
 
 test('closing image downloads cancels owners and independent waiters and rejects new work', { timeout: 3000 }, async () => {
-  const service = new MetadataImages({ fetch: async (_, { signal }) => abortable(signal) });
+  const service = new MetadataImages({ lookup, fetch: async (_, { signal }) => abortable(signal) });
   const tasks = ['one', 'one', 'two'].map(key => cancelled(service.download(`https://fixture/${key}.png`)));
   await service.close(); await Promise.all(tasks);
   await cancelled(service.download('https://fixture/new.png'));

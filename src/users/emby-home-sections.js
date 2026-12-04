@@ -91,13 +91,14 @@ export async function saveHomeSection({ store, users }, userId, input) {
 }
 
 export async function changeHomeSections({ store, users }, userId, action, input) {
-  if (input.Ids === null) throw domainError(400, "Value cannot be null. (Parameter 'source')");
+  if (!Array.isArray(input?.Ids)) throw domainError(400, "Value cannot be null. (Parameter 'source')");
   return store.transaction(async database => {
     const user = await requireUser(users, database, userId), state = await readLayout(database, user);
     const sections = state.sections.length ? state.sections : defaultLayout(user), selected = new Set(input.Ids);
     const remaining = sections.filter(section => !selected.has(section.Id));
     if (action === 'Move') {
-      const position = Math.max(0, Math.min(sections.length, input.NewIndex));
+      const targetIndex = Number(input.NewIndex);
+      const position = Number.isFinite(targetIndex) ? Math.max(0, Math.min(sections.length, Math.trunc(targetIndex))) : 0;
       const removedBefore = sections.slice(0, position).filter(section => selected.has(section.Id)).length;
       remaining.splice(position - removedBefore, 0, ...sections.filter(section => selected.has(section.Id)));
     }

@@ -46,3 +46,57 @@ test('Quick Connect closes admission synchronously and drains admitted direct au
   assert.equal(closed, false); release.resolve(); assert.equal(await operation, true); await closing;
   assert.equal(closed, true); assert.throws(() => service.authenticate(first.Secret), { status: 503 });
 });
+
+test('Quick Connect rejects concurrent authorize races and enforces active request capacity', async t => {
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  let authCalls = 0;
+  const service = new QuickConnectService({
+    configuration: {},
+    maxRequests: 2,
+    authentication: {
+      async authenticateDirect() {
+        authCalls++;
+        started.resolve();
+        await release.promise;
+        return { AccessToken: 'token-' + authCalls };
+      },
+    },
+  });
+  t.after(() => service.close());
+  const first = service.initiate(authorization);
+  const second = service.initiate(authorization);
+  assert.notEqual(first.Code, second.Code);
+  assert.throws(() => service.initiate(authorization), { status: 503 });
+  const pending = service.authorize(userId, first.Code);
+  await started.promise;
+  await assert.rejects(service.authorize(userId, first.Code), { status: 500 });
+  release.resolve();
+  assert.equal(await pending, true);
+  assert.equal(authCalls, 1);
+  assert.deepEqual(service.authenticate(first.Secret), { AccessToken: 'token-1' });
+});
+
+test('Quick Connect retains capacity through in-flight authorization and the separate result expiry', async t => {
+  let time = Date.parse('2026-10-14T01:00:00Z');
+  const release = Promise.withResolvers();
+  const result = { AccessToken: 'completed-authorization' };
+  const service = new QuickConnectService({ configuration: {}, maxRequests: 1, now: () => new Date(time),
+    authentication: { async authenticateDirect() { await release.promise; return result; } } });
+  t.after(() => { release.resolve(); return service.close(); });
+
+  const first = service.initiate(authorization);
+  const pending = service.authorize(userId, first.Code);
+  time += 660_001;
+  assert.throws(() => service.connect(first.Secret), { status: 404 });
+  assert.throws(() => service.initiate(authorization), { status: 503 });
+
+  release.resolve();
+  assert.equal(await pending, true);
+  assert.deepEqual(service.authenticate(first.Secret), result);
+  time += 600_000;
+  assert.throws(() => service.initiate(authorization), { status: 503 });
+  assert.deepEqual(service.authenticate(first.Secret), result);
+  time++;
+  assert.notEqual(service.initiate(authorization).Secret, first.Secret);
+  assert.throws(() => service.authenticate(first.Secret), { status: 404 });
+});

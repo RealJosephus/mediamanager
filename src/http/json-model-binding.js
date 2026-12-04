@@ -8,7 +8,12 @@ import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
 
 export function bindJsonModel(body, { schema, root, source = body?.[Symbol.for('mediamanager.jsonSource')], caseInsensitiveProperties = true } = {}) {
   source ??= JSON.stringify(body, (_key,value)=>typeof value==='bigint'?JSON.rawJSON(value.toString()):value);
-  JSON.parse(source);
+  let document;
+  try { document = tokenizeJson(source); }
+  catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    throw new BindingError('$', 'The request body is not valid JSON.');
+  }
   function convert(node, rule, path, baseOffset = 0) {
     const { value } = node;
     const nestedNullable = rule.nullable && ['boolean','integer','long','double','float','datetime'].includes(rule.type);
@@ -47,7 +52,11 @@ export function bindJsonModel(body, { schema, root, source = body?.[Symbol.for('
     if (rule.type === 'integer' || rule.type === 'long') {
       const text = typeof value === 'string' ? value : source.slice(node.start,node.end);
       if (!/^[+-]?\d+$/.test(text) || typeof value === 'boolean') return failure();
-      const number = BigInt(text), min = rule.type === 'long' ? -9223372036854775808n : -2147483648n, max = rule.type === 'long' ? 9223372036854775807n : 2147483647n;
+      const negative = text.startsWith('-');
+      const digits = text.slice(negative || text.startsWith('+') ? 1 : 0).replace(/^0+/u, '');
+      if (digits.length > (rule.type === 'long' ? 19 : 10)) return failure();
+      const number = BigInt((negative ? '-' : '') + (digits || '0'));
+      const min = rule.type === 'long' ? -9223372036854775808n : -2147483648n, max = rule.type === 'long' ? 9223372036854775807n : 2147483647n;
       if (number < min || number > max) return failure();
       return rule.type === 'long' ? number : Number(number);
     }
@@ -146,7 +155,7 @@ export function bindJsonModel(body, { schema, root, source = body?.[Symbol.for('
     }
     throw new TypeError(`Unsupported model property type: ${rule.type}`);
   }
-  return convert(tokenizeJson(source),root,'$');
+  return convert(document,root,'$');
 }
 
 // ASP.NET validates non-nullable references after deserialization succeeds.

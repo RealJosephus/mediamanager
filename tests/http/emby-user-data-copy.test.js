@@ -12,11 +12,84 @@ import { PostgresDatabase } from '../../src/database/postgres.js';
 import { DomainStore } from '../../src/database/domain-store.js';
 import { nativeGuid } from '../../src/users/native.js';
 import { copyUserData } from '../../src/users/user-data-copy.js';
+import { UserService } from '../../src/users/user-service.js';
+import { AuthenticationService } from '../../src/users/authentication-service.js';
 import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestConnectionString, postgresTestRow } from '../database/postgres-fixture.js';
 
 const bytes = await readFile(new URL('./fixtures/emby-user-data-copy/reference.json', import.meta.url));
 assert.equal(createHash('sha256').update(bytes).digest('hex'), 'a589a699d61ee42e3d58687fad8d3a3e3f4a0b91a5c6cafe614ace5ed360dbbb');
 const reference = JSON.parse(bytes), native = label => reference.records.find(record => record.label === label);
+
+test('policy copy reuses the administration lock for every target when the ordinary pool has one connection', {
+  skip: !postgresTestConnectionString, timeout: 30000,
+}, async t => {
+  const database = await createPostgresTestDatabase(t, 'copy_policy_single', { max: 1, connectionTimeoutMillis: 5000 });
+  const store = new DomainStore(database);
+  const users = new UserService({ store, serverId: 'policy-copy' });
+  try {
+    const source = await users.createUser({ Name: 'Source' });
+    const targets = [await users.createUser({ Name: 'First' }), await users.createUser({ Name: 'Second' })];
+    await users.updatePolicy(source.Id, { ...source.Policy, RemoteClientBitrateLimit: 14000 });
+    const notifications = [], locks = [];
+    const query = database.client.query.bind(database.client);
+    database.client.query = (...args) => {
+      if (typeof args[0] === 'string' && args[0].includes('pg_advisory_xact_lock')) locks.push(args[1]);
+      return query(...args);
+    };
+    const sessions = { async sendMessageToUserSessions(targets) { notifications.push(...targets); } };
+    const targetIds = targets.map(user => user.Id);
+    await store.run(() => copyUserData({ users, store, sessions }, source.Id, targetIds, ['userpolicy']));
+    assert.equal(locks.length, 1);
+    assert.deepEqual(notifications, targetIds.map(nativeGuid));
+    for (const id of targetIds) assert.equal((await users.getUser(id)).Policy.RemoteClientBitrateLimit, 14000);
+  } finally { await store.close(); }
+});
+
+test('policy copy disables a user while an admitted login finishes its database work', {
+  skip: !postgresTestConnectionString, timeout: 30000,
+}, async t => {
+  const database = await createPostgresTestDatabase(t, 'copy_disabled_policy', { max: 2, connectionTimeoutMillis: 5000 });
+  const store = new DomainStore(database);
+  const users = new UserService({ store, serverId: 'policy-copy' });
+  const loggingActivity = Promise.withResolvers(), resumeLogin = Promise.withResolvers(), revoking = Promise.withResolvers();
+  const userUpdates = [], ended = [];
+  const sessions = {
+    async logActivity() {
+      loggingActivity.resolve();
+      await resumeLogin.promise;
+      await store.serializeWrites(db => db.client.query('SELECT 1'), { lockTimeoutMs: 2000 });
+      return { Id: 'admitted-login' };
+    },
+    async endByDevice(deviceId) { ended.push(deviceId); },
+    async sendMessageToUserSessions(targetIds, _, payload) { userUpdates.push({ targetIds, payload }); },
+  };
+  const authentication = new AuthenticationService({ store, users, sessions, serverId: 'policy-copy' });
+  let login;
+  try {
+    await users.createUser({ Name: 'Admin' });
+    const source = await users.createUser({ Name: 'Source' });
+    const target = await users.createUser({ Name: 'Target' });
+    await users.updatePolicy(source.Id, { ...source.Policy, IsDisabled: true });
+    const revokeUserTokens = authentication.revokeUserTokens.bind(authentication);
+    t.mock.method(authentication, 'revokeUserTokens', (...args) => { revoking.resolve(); return revokeUserTokens(...args); });
+    login = authentication.authenticateDirect(target.Id, { DeviceId: 'copy-login', Device: 'Test device', Client: 'Test client', Version: '1' });
+    await Promise.race([loggingActivity.promise, login]);
+    const copy = copyUserData({ users, store, sessions }, source.Id, [target.Id], ['userpolicy']);
+    await Promise.race([revoking.promise, copy]);
+    resumeLogin.resolve();
+    const [{ AccessToken }] = await Promise.all([login, copy]);
+    assert.equal((await users.getUser(target.Id)).Policy.IsDisabled, true);
+    assert.deepEqual(await database.rows('Devices', { where: { AccessToken } }), []);
+    assert.deepEqual(ended, ['copy-login']);
+    assert.equal(userUpdates.length, 1);
+    assert.deepEqual(userUpdates[0].targetIds, [nativeGuid(target.Id)]);
+    assert.equal(userUpdates[0].payload.Policy.IsDisabled, true);
+  } finally {
+    resumeLogin.resolve();
+    await login?.catch(() => {});
+    await store.close();
+  }
+});
 
 for (const [label, reason] of [['false', false], ['zero', 0], ['empty string', ''], ['null', null], ['undefined', undefined]]) {
   test(`user copy preserves a ${label} failure after its first real PostgreSQL target commits`, {

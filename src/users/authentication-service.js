@@ -4,12 +4,19 @@ import { readAuthorization } from '../core/authorization.js';
 import { domainError, nativeGuid, wireGuid, nativeDate, wireDate, equalsIgnoreCase, scheduleAllowed,
   normalizeMembers, permissionNames } from './native.js';
 import { isDefaultLocalNetwork } from './network.js';
+import { operationFailure } from '../core/operation-failure.js';
 
 const empty = value => !value || !value.trim();
 const zeroGuid = '00000000000000000000000000000000';
+const authorizationPolicies = new Set([
+  'Default', 'RequiresElevation', 'IgnoreParentalControl', 'FirstTimeSetupOrDefault', 'FirstTimeSetupOrElevated',
+  'FirstTimeSetupOrIgnoreParentalControl', 'LiveTvAccess', 'LiveTvManagement', 'CollectionManagement',
+  'LyricManagement', 'SubtitleManagement', 'Download', 'SyncPlayHasAccess', 'SyncPlayCreateGroup',
+  'SyncPlayJoinGroup', 'SyncPlayIsInGroup',
+]);
 
 export class AuthenticationService extends EventEmitter {
-  #loginTail = Promise.resolve();
+  #loginTails = new Map();
   constructor({ store, users, sessions, activities, serverId, serverName = 'MediaManager', serverVersion = '13.0.0',
     enableLegacyAuthorization = false, isLocalNetwork = isDefaultLocalNetwork, now = () => new Date(),
     logger = { error() {} } } = {}) {
@@ -33,6 +40,7 @@ export class AuthenticationService extends EventEmitter {
     const result = selected ?? await this.store.transaction(database => this.#authenticateToken(database, auth, true));
     if (!result.IsAuthenticated) throw domainError(401, 'Invalid token.');
     if (result.User?.Policy.IsDisabled) throw domainError(401, 'User account has been disabled.');
+    if (result.User) this.checkDeviceAccess(result.User, result.DeviceId);
     return result;
   }
 
@@ -41,7 +49,7 @@ export class AuthenticationService extends EventEmitter {
     if (device) {
       const result = { ...auth, IsAuthenticated: true };
       if (empty(result.Client)) result.Client = device.AppName;
-      if (empty(result.DeviceId)) result.DeviceId = device.DeviceId;
+      result.DeviceId = device.DeviceId;
       const canUpdate = !result.Client.toLowerCase().includes('chromecast'), changes = {};
       if (empty(result.Device)) result.Device = device.DeviceName;
       else if (canUpdate && !equalsIgnoreCase(result.Device, device.DeviceName)) changes.DeviceName = result.Device;
@@ -72,11 +80,18 @@ export class AuthenticationService extends EventEmitter {
     return true;
   }
 
+  checkDeviceAccess(user, deviceId) {
+    if (this.users.canAccessDevice?.(user, deviceId) === false) {
+      throw domainError(403, 'User is not allowed access from this device.');
+    }
+  }
+
   authorize(auth, { policy = 'Default', remoteEndPoint, startupWizardCompleted = true, requiredPermission } = {}) {
     if (Array.isArray(policy)) {
       for (const requirement of policy) this.authorize(auth, { policy: requirement, remoteEndPoint, startupWizardCompleted, requiredPermission });
       return true;
     }
+    if (!authorizationPolicies.has(policy)) throw domainError(403, '');
     const firstTimeSetup = policy.startsWith('FirstTimeSetup');
     if (firstTimeSetup && !startupWizardCompleted) {
       if (auth?.IsAuthenticated && !auth.IsApiKey && auth.User) this.checkUserAccess(auth.User, { remoteEndPoint, ignoreParentalControl: true });
@@ -108,40 +123,55 @@ export class AuthenticationService extends EventEmitter {
       && !auth.User.Permissions.some(permission => permission.Kind === permissionNames.indexOf('Enable' + policy) && permission.Value)) throw domainError(403, '');
     if (policy === 'Download' && !auth.IsAdministrator && !auth.User.Policy.EnableContentDownloading) throw domainError(403, '');
     if (policy === 'FirstTimeSetupOrElevated' && !auth.IsAdministrator) throw domainError(403, '');
-    if (requiredPermission && !auth.User.Permissions.some(permission => permission.Value && permission.Kind === requiredPermission)) throw domainError(403, '');
+    if (requiredPermission != null && !auth.User.Permissions.some(permission => permission.Value && permission.Kind === requiredPermission)) throw domainError(403, '');
     return true;
+  }
+
+  #serializeLogin(key, operation) {
+    const previous = this.#loginTails.get(key) ?? Promise.resolve();
+    const task = previous.then(operation);
+    const settled = task.catch(() => {});
+    this.#loginTails.set(key, settled);
+    void settled.finally(() => { if (this.#loginTails.get(key) === settled) this.#loginTails.delete(key); });
+    return task;
   }
 
   async login(request, authorization, { remoteEndPoint } = {}) {
     const input = normalizeMembers(request, { Username: null, Pw: null });
     for (const field of ['Client', 'DeviceId', 'Device', 'Version']) if (typeof authorization[field] !== 'string' || !authorization[field]) throw domainError(400, `Value cannot be null or empty. (Parameter '${field}')`);
-    const operation = this.#loginTail.then(async () => {
-      const user = await this.users.authenticateUser(input.Username, input.Pw, { remoteEndPoint, isUserSession: true });
-      if (!user) await this.activities?.authenticationFailed(input.Username, remoteEndPoint);
-      return this.#createSession(user, authorization, { remoteEndPoint });
+    let user;
+    try { user = await this.users.authenticateUser(input.Username, input.Pw, { remoteEndPoint, isUserSession: true }); }
+    catch (error) {
+      if (error?.status === 401) await this.activities?.authenticationFailed(input.Username, remoteEndPoint);
+      throw error;
+    }
+    if (!user) await this.activities?.authenticationFailed(input.Username, remoteEndPoint);
+    if (!user) throw domainError(401, 'Invalid username or password entered.');
+    return this.#serializeLogin(user.Id, async () => {
+      const current = typeof this.users.getUser === 'function' ? await this.users.getUser(user.Id) : user;
+      if (!current || current.Policy.IsDisabled || current.Password !== user.Password) {
+        throw domainError(401, 'Invalid username or password entered.');
+      }
+      return this.#createSession(current, authorization, { remoteEndPoint, responseUser: user });
     });
-    this.#loginTail = operation.catch(() => {});
-    return operation;
   }
 
   async authenticateDirect(userId, authorization) {
     for (const field of ['Client', 'DeviceId', 'Device', 'Version']) {
       if (typeof authorization[field] !== 'string' || !authorization[field]) throw domainError(400, `${field} is required.`);
     }
-    const operation = this.#loginTail.then(async () => {
-      const id = nativeGuid(userId);
+    const id = nativeGuid(userId);
+    return this.#serializeLogin(id, async () => {
       const user = id === '00000000-0000-0000-0000-000000000000' ? null : await this.users.getUser(id);
       if (!user) throw domainError(400, 'Invalid username');
       return this.#createSession(user, authorization, {});
     });
-    this.#loginTail = operation.catch(() => {});
-    return operation;
   }
 
-  async #createSession(user, authorization, { remoteEndPoint }) {
-    if (!user) throw domainError(401, 'Invalid username or password entered.');
-    if (!this.users.canAccessDevice(user, authorization.DeviceId)) throw domainError(403, 'User is not allowed access from this device.');
-    const count = this.sessions?.countUserSessions(user.Id) ?? 0;
+  async #createSession(user, authorization, { remoteEndPoint, responseUser = user }) {
+    if (!user || user.Policy.IsDisabled) throw domainError(401, 'Invalid username or password entered.');
+    this.checkDeviceAccess(user, authorization.DeviceId);
+    const count = this.sessions?.countUserSessions(user.Id, { excludingDeviceId: authorization.DeviceId }) ?? 0;
     if (user.MaxActiveSessions >= 1 && count >= user.MaxActiveSessions) throw domainError(403, 'User is at their maximum number of sessions.');
     const existing = await this.store.run(database => database.rows('Devices', {
       where: { UserId: user.Id, DeviceId: authorization.DeviceId },
@@ -150,7 +180,9 @@ export class AuthenticationService extends EventEmitter {
     for (const previous of existing) {
       try {
         await this.store.transaction(database => database.delete('Devices', { Id: previous.Id }));
-        await this.sessions?.endByDevice(previous.DeviceId);
+        this.emit('TokenRevoked', previous.AccessToken);
+        await this.sessions?.endByDevice(previous.DeviceId, user.Id);
+        await this.sessions?.endByToken?.(previous.AccessToken);
       } catch (error) {
         this.logger.error?.(error, 'Error while logging out existing session.');
       }
@@ -164,12 +196,24 @@ export class AuthenticationService extends EventEmitter {
     }));
     const auth = { ...authorization, Token: device.AccessToken, User: user, UserId: wireGuid(user.Id),
       IsAuthenticated: true, IsApiKey: false, IsAdministrator: user.Policy.IsAdministrator };
-    if (!this.sessions) throw new Error('A SessionService is required for authentication.');
-    const session = await this.sessions.logActivity(auth, { remoteEndPoint });
-    const result = { User: this.users.getUserDto(user), SessionInfo: session, AccessToken: device.AccessToken, ServerId: this.serverId };
-    this.emit('AuthenticationResult', result);
-    await this.activities?.authenticationSucceeded(result);
-    return result;
+    try {
+      if (!this.sessions) throw new Error('A SessionService is required for authentication.');
+      const session = await this.sessions.logActivity(auth, { remoteEndPoint });
+      const result = { User: this.users.getUserDto(responseUser), SessionInfo: session, AccessToken: device.AccessToken, ServerId: this.serverId };
+      this.emit('AuthenticationResult', result);
+      await this.activities?.authenticationSucceeded(result);
+      return result;
+    } catch (error) {
+      const errors = [error];
+      try {
+        await this.store.transaction(database => database.delete('Devices', { Id: device.Id }));
+        this.emit('TokenRevoked', device.AccessToken);
+      }
+      catch (cleanup) { errors.push(cleanup); }
+      try { await this.sessions?.endByToken?.(device.AccessToken); }
+      catch (cleanup) { errors.push(cleanup); }
+      throw operationFailure(errors, 'Authentication and session cleanup failed.');
+    }
   }
 
   async logout(token) {
@@ -179,18 +223,31 @@ export class AuthenticationService extends EventEmitter {
       if (device) await database.delete('Devices', { Id: device.Id });
       return device;
     });
-    if (device) await this.sessions?.endByDevice(device.DeviceId);
+    if (device) {
+      this.emit('TokenRevoked', device.AccessToken);
+      await this.sessions?.endByDevice(device.DeviceId, device.UserId);
+    }
+    await this.sessions?.endByToken?.(token);
   }
 
   async revokeUserTokens(userId, exceptToken) {
     const normalizedUserId = nativeGuid(userId);
-    const devices = (await this.store.run(database => database.rows('Devices', {
-      where: { UserId: normalizedUserId }, columns: ['Id', 'DeviceId', 'AccessToken'],
-    }))).filter(device => !equalsIgnoreCase(exceptToken, device.AccessToken));
-    for (const device of devices) {
-      await this.store.transaction(database => database.delete('Devices', { Id: device.Id }));
-      await this.sessions?.endByDevice(device.DeviceId);
-    }
+    return this.#serializeLogin(normalizedUserId, async () => {
+      const devices = await this.store.transaction(async database => {
+        const rows = (await database.rows('Devices', {
+          where: { UserId: normalizedUserId }, columns: ['Id', 'DeviceId', 'AccessToken'],
+        })).filter(device => !equalsIgnoreCase(exceptToken, device.AccessToken));
+        for (const device of rows) {
+          await database.delete('Devices', { Id: device.Id });
+        }
+        return rows;
+      });
+      for (const device of devices) this.emit('TokenRevoked', device.AccessToken);
+      for (const device of devices) {
+        await this.sessions?.endByDevice(device.DeviceId, normalizedUserId);
+        await this.sessions?.endByToken?.(device.AccessToken);
+      }
+    });
   }
 
 }

@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 const derive = promisify(pbkdf2);
 export const DEFAULT_ITERATIONS = 210000;
 export const DEFAULT_HASH_METHOD = 'PBKDF2-SHA512';
+const unavailablePasswordSalt = Buffer.alloc(16);
 
 function passwordText(value) {
   if (value===null || value===undefined) return '';
@@ -75,6 +76,10 @@ export async function createPasswordHash(password) {
   const salt=randomBytes(16);
   return serializePasswordHash({id:DEFAULT_HASH_METHOD,parameters:new Map([['iterations',String(DEFAULT_ITERATIONS)]]),salt,
     hash:await derive(passwordText(password),salt,DEFAULT_ITERATIONS,64,'sha512')});
+}
+
+export async function deriveUnavailablePassword(password) {
+  await derive(passwordText(password), unavailablePasswordSalt, DEFAULT_ITERATIONS, 64, 'sha512');
 }
 
 export async function authenticatePassword(username,password,user) {

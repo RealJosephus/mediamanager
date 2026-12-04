@@ -78,7 +78,9 @@ test('native XML string properties retain numeric and boolean text through the r
   const body = await response.json();
   assert.equal(body.ServerName, '00123');
   assert.equal(body.StartupWizardCompleted, true);
-  assert.equal((await fetch(base + '/System/Info/Public')).status, 404);
+  const unprefixed = await fetch(base + '/System/Info/Public', { redirect: 'manual' });
+  assert.equal(unprefixed.status, 302);
+  assert.equal(unprefixed.headers.get('location'), '../../native/web/');
 });
 
 test('native XML validates primitive types and distinguishes missing and empty sort arrays', async t => {

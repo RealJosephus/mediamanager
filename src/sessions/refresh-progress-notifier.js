@@ -72,6 +72,12 @@ export class RefreshProgressNotifier {
     const now = nowValue instanceof Date ? nowValue.getTime() : Number(nowValue);
     const last = this.#last.get(key);
     if (last !== undefined && progress > 0 && progress < 100 && now - last < this.throttleMs) return;
+    if (this.#last.size >= 4096) {
+      for (const [entryKey, timestamp] of this.#last) {
+        if (now - timestamp >= this.throttleMs) this.#last.delete(entryKey);
+      }
+      if (this.#last.size >= 4096) this.#last.delete(this.#last.keys().next().value);
+    }
     this.#last.set(key, now);
     this.#queue(item, progress, this.refreshes.snapshot?.() ?? new Map());
   }

@@ -64,7 +64,8 @@ test('internal original image storage reads bytes, replaces old assets and denie
   await assets.write(oldPath, Buffer.from('old image'));
   let requests = 0;
   const bytes = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('source bytes without decoding')]);
-  const service = new MetadataImages({ fetch: async () => { requests++; return new Response(bytes, { headers: { 'content-type': 'image/png' } }); } });
+  const service = new MetadataImages({ lookup: async () => ['93.184.216.34'],
+    fetch: async () => { requests++; return new Response(bytes, { headers: { 'content-type': 'image/png' } }); } });
   const images = [{ Type: 'Primary', Path: oldPath, Width: 200, Height: 300, Blurhash: 'preserved' }];
   const loaded = { item: { Id: id, Type: 'Movie', Path: 'https://fixture/movie.mkv', IsFileProtocol: false, SupportsLocalMetadata: false }, imageAssets: assets, metadataPath, saveLocalMetadataEnabled: false, globalOptions: {}, nfoConfiguration: {},
     capturePathScope() { return { metadataPath, imageAssets: assets }; } };
@@ -93,7 +94,7 @@ test('UserView instance roots permit definition assets while media assets still 
 test('NFO artwork import continues after HTTP failures and accepts the first existing local candidate', async t => {
   const { adapter, assets } = await fixture(t); await adapter.write('/poster.png', Buffer.from([1]));
   const errors = [], requests = [];
-  const service = new MetadataImages({ fetch: async url => {
+  const service = new MetadataImages({ lookup: async () => ['93.184.216.34'], fetch: async url => {
     requests.push(String(url)); return new Response('not an image', { headers: { 'content-type': 'text/html' } });
   }, logger: { error: error => errors.push(error) } });
   t.after(async () => { await service.close(); await service.processor.close(); });

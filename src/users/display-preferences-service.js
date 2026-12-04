@@ -207,12 +207,22 @@ export class DisplayPreferencesService {
           this.onError(new Error(`Invalid ViewType: ${value}`)); custom.delete(key);
         }
       }
+      if (custom.size > 10000) throw domainError(400, 'Too many custom display preferences.');
       const item = await this.#item(database, where);
       Object.assign(item, { SortBy: input.SortBy ?? 'SortName', SortOrder: enumNumber(input.SortOrder, 'SortOrder'),
         RememberIndexing: input.RememberIndexing, RememberSorting: input.RememberSorting, ItemId: where.ItemId });
       await this.store.transaction(async database => {
         await database.deleteWhere('CustomItemDisplayPreferences', where);
-        for (const [Key, Value] of custom) await database.insert('CustomItemDisplayPreferences', { ...where, Key, Value });
+        const customRows = [...custom].map(([Key, Value]) => ({ ...where, Key, Value }));
+        if (customRows.length) {
+          if (typeof database.insertBatch === 'function') {
+            for (let offset = 0; offset < customRows.length; offset += 500) {
+              await database.insertBatch('CustomItemDisplayPreferences', customRows.slice(offset, offset + 500));
+            }
+          } else {
+            for (const row of customRows) await database.insert('CustomItemDisplayPreferences', row);
+          }
+        }
       });
       await this.store.transaction(database => database.update('ItemDisplayPreferences', { Id: item.Id }, item));
       await this.store.transaction(async database => {

@@ -45,5 +45,13 @@ test('HTTP CORS matches the supplied native policy and middleware before authent
   const project = rows => rows.map(row => ({ ...row, headers: Object.fromEntries(Object.entries(row.headers).map(([name, value]) =>
     [name, ['access-control-allow-methods', 'access-control-allow-headers', 'vary'].includes(name)
       ? value.split(',').map(value => value.trim()) : value])) }));
-  assert.deepEqual(project(actual), project(native.results));
+  // Origin-specific responses carry Vary even on a denial so a shared cache
+  // cannot serve that response to another origin. Authorization and all
+  // Access-Control headers still match the native result.
+  const expected = native.results.map(row => {
+    const hosts = inputs.find(input => input.name === row.name).hosts;
+    return hosts?.length && (hosts.length !== 1 || hosts[0] !== '*')
+      ? { ...row, headers: { ...row.headers, vary: row.headers.vary ?? 'Origin' } } : row;
+  });
+  assert.deepEqual(project(actual), project(expected));
 });

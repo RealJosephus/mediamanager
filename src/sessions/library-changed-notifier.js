@@ -57,7 +57,8 @@ export class LibraryChangedNotifier {
   }
 
   #schedule() {
-    const delay = this.delayMs ?? Number(this.configuration.LibraryUpdateDuration ?? libraryChangedDefaultDelayMs / 1000) * 1000;
+    const configured = Number(this.configuration.LibraryUpdateDuration ?? libraryChangedDefaultDelayMs / 1000) * 1000;
+    const delay = this.delayMs ?? (Number.isFinite(configured) && configured >= 0 ? Math.min(configured, 2_147_483_647) : libraryChangedDefaultDelayMs);
     this.#timer = this.schedule(this.#onTimer, delay);
     this.#timer?.unref?.();
   }

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { domainError, nativeDate, wireDate } from './native.js';
 
 export function apiKeyDto(key) {
@@ -7,12 +8,13 @@ export function apiKeyDto(key) {
     DateCreated: wireDate(key.DateCreated), DateLastActivity: '0001-01-01T00:00:00.0000000Z' };
 }
 
-export class ApiKeyService {
+export class ApiKeyService extends EventEmitter {
   #pending = new Set();
   #closed = false;
   #closing;
 
   constructor({ store, now = () => new Date() } = {}) {
+    super();
     if (!store) throw new TypeError('API keys require a PostgreSQL store.');
     Object.assign(this, { store, now });
   }
@@ -48,7 +50,21 @@ export class ApiKeyService {
   }
 
   revoke(token) {
-    return this.#run(() => this.store.transaction(database => database.deleteWhere('ApiKeys', { AccessToken: token })));
+    return this.#run(async () => {
+      let deleted = 0;
+      try {
+        await this.store.transaction(async database => {
+          deleted = await database.deleteWhere('ApiKeys', { AccessToken: token });
+        });
+      } catch (error) {
+        // A lost COMMIT response can leave the key revoked in PostgreSQL.
+        // Close its active sockets; a still-valid key can authenticate again.
+        if (deleted) this.emit('revoked', token);
+        throw error;
+      }
+      this.emit('revoked', token);
+      return deleted;
+    });
   }
 
   close() {

@@ -141,7 +141,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
   const rollback = [];
   let splashscreen;
   let cancelMetadata = () => {};
-  let plugins, configuredStorage, fileSystem;
+  let plugins, configuredStorage, fileSystem, closing;
   try {
   const store = new DomainStore(database);
   rollback.push(() => store.close());
@@ -469,7 +469,10 @@ export async function createRuntime({ database, configuration, serverId, serverN
   // context loader separately requires VFS mappings for media-side items.
   if (programDataPath || vfs && identityMap) {
     const registry = new MetadataRegistry();
-    await plugins.bind('metadata',extension=>{registry.register(extension);return()=>registry.unregister(extension.id);});
+    await plugins.bind('metadata', (extension, _id, admission) => {
+      registry.register(extension, admission?.isAdmitted);
+      return () => registry.unregister(extension.id);
+    });
     registry.register(createLocalXmlPlugin({ fileSystem, vfs:metadataVfs, linkedChildren, spoolRoot, externalIdInfos: item => registry.discover({ item, kind: 'externalId' })
       .map(provider => provider.getExternalIdInfo()) }));
     registry.register(createPlaylistItemsPlugin({ fileSystem, vfs, linkedChildren, spoolRoot }));
@@ -607,7 +610,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
       await tasks.register({ create: options => new TrickplayMoveImagesTaskWorker({ ...options, trickplay, store }) });
     }
   }
-  await plugins.bind('task', extension => tasks.register(extension));
+  await plugins.bind('task', (extension, _id, admission) => tasks.register(extension, admission));
   const libraryConfiguration = libraryScanLifecycle && libraryOptionsStore ? new LibraryConfigurationService({ fileSystem, users,
     programDataPath, optionsStore: libraryOptionsStore, get configuration() { return currentConfiguration(); }, configurationStore,
     mediaAssets: new MetadataImageAssets({ fileSystem, vfs, identityMap, get metadataPath() { return applicationPaths.metadataPath; }, stateRoots: [dataPath].filter(Boolean) }),
@@ -646,7 +649,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
     liveTvTuners = new LiveTvTunerService({ plugins, sources: liveTvSources, liveTv, onError });
     rollback.push(() => liveTvTuners.close());
     liveTvMediaSources = new LiveTvMediaSources({ tuners: liveTvTuners, library, onError,
-      getLocalApiUrl: () => network.getLocalApiUrl('127.0.0.1') });
+      getLocalApiUrl: () => networkHost.getListeningApiUrl('127.0.0.1') });
     rollback.push(() => liveTvMediaSources.close());
     liveStreamProbe = new LiveStreamProbe({ get cachePath() { return applicationPaths.cachePath; }, mediaEncoder, probeOptions, onError,
       probeFile: async (source, options) => {
@@ -661,17 +664,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
     liveStreams = new LiveStreamsService({ tuners: liveTvTuners, library, probe: liveStreamProbe, onError,
       onStreamClosed: id => sessions.clearLiveStreamMappings(id),
       getRetainedDirectory: () => applicationPaths.cachePath && path.join(applicationPaths.cachePath, 'livetv'),
-      getLocalApiUrl: () => {
-        const scheme = networkHost.listenWithHttps ? 'https' : 'http';
-        const address = network.getBindAddress(null, { skipOverrides: true }).address;
-        const host = address.replace(/^\[|\]$/gu, '');
-        const listeners = networkHost.listeners.filter(entry => entry.scheme === scheme && entry.server.listening);
-        const listener = listeners.find(entry => entry.address === host)
-          ?? listeners.find(entry => entry.address === '::' || entry.address === '0.0.0.0' && !host.includes(':'))
-          ?? listeners[0];
-        const target = listener && !['0.0.0.0', '::'].includes(listener.address) ? listener.address : address;
-        return network.getLocalApiUrl(target, { scheme, port: listener?.port });
-      } });
+      getLocalApiUrl: () => networkHost.getListeningApiUrl() });
     rollback.push(() => liveStreams.close());
     sessions.liveStreams = liveStreams;
     if (dataPath && fileSystem && liveTvRecordingFolders) {
@@ -737,6 +730,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
   metadataUpdates ??= images.metadataUpdates;
   const userViews = new UserViewService({ fileSystem, library, users, updates: metadataUpdates, metadata, images: metadataImages, refreshes });
   library.userViews = userViews;
+  rollback.push(() => userViews.dispose());
   const metadataEditor = new MetadataEditorService({ library, get configuration() { return currentConfiguration(); }, configurationStore, localization });
   rollback.push(() => metadataEditor.close());
   const itemUpdates = new MetadataEditService({ library, loadContext, updates: metadataUpdates, refreshes: metadata });
@@ -873,7 +867,7 @@ export async function createRuntime({ database, configuration, serverId, serverN
       return autoDiscovery.start();
     })();
   };
-  let closing, starting, startupReady;
+  let starting, startupReady;
   const startupPrepared = Promise.withResolvers();
   let wizardCompleted = Boolean(currentConfiguration().IsStartupWizardCompleted);
   const configurationUpdateWork = new Set();

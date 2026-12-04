@@ -48,7 +48,8 @@ for (const postgres of [true]) test('native PostgreSQL image dimensions and inte
   await db.update('BaseItems', { Id: ids.actor }, { Path: path.join(directory, 'People', 'A', 'Actor'), IsFolder: false });
   const loadPerson = trackMetadataContexts(createMetadataContextLoader({fileSystem: testFileSystem,  store, library, linkedChildren, spoolRoot, vfs, identityMap }), contextLoaders);
   const loaded = await loadPerson(ids.actor); assert.equal(loaded.context.accessPath, undefined); assert.equal(loaded.saveLocalMetadataEnabled, true);
-  const manager = new MetadataImages({ fetch: async () => new Response(original, { headers: { 'content-type': 'image/png' } }) });
+  const manager = new MetadataImages({ lookup: async () => ['93.184.216.34'],
+    fetch: async () => new Response(original, { headers: { 'content-type': 'image/png' } }) });
   const images = [];
   await manager.saveRemote(loaded, images, { Type: 'Primary', Url: 'https://isolated.invalid/person.png' });
   assert.equal(images[0].Path, path.join(directory, 'People', 'A', 'Actor', 'folder.png'));

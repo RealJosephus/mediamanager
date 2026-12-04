@@ -99,10 +99,14 @@ export class UserDataChangeNotifier {
 
   async #send(changes) {
     for (const [userId, changedItems] of changes) {
-      await this.sessions.sendMessageToUserSessions([userId], 'UserDataChanged', async () => ({
-        UserId: userId,
-        UserDataList: await this.#userDataList(userId, changedItems)
-      }));
+      try {
+        await this.sessions.sendMessageToUserSessions([userId], 'UserDataChanged', async () => ({
+          UserId: userId,
+          UserDataList: await this.#userDataList(userId, changedItems)
+        }));
+      } catch (error) {
+        try { this.onError(error); } catch { /* Error reporting must not reject the notifier lifetime. */ }
+      }
     }
   }
 

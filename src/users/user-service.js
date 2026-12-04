@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { userInfo } from 'node:os';
 import { EventEmitter } from 'node:events';
 import { isDeepStrictEqual } from 'node:util';
-import { authenticatePassword, createPasswordHash } from '../core/password.js';
+import { authenticatePassword, createPasswordHash, deriveUnavailablePassword } from '../core/password.js';
 import { nativeShadowViewIdentity, nativeUserViewIdentity } from '../library/identity.js';
 import { md5Guid } from '../core/identity.js';
 import { quoteIdentifier, tableDefinition } from '../database/model.js';
@@ -328,22 +328,31 @@ export class UserService extends EventEmitter {
   async createUser(request) {
     const { Name, Password } = normalizeMembers(request, { Name: null, Password: null });
     validateUsername(Name);
-    const user = await this.store.transaction(async database => {
-      return this.loadUser(database, await insertUser(database, Name));
-    });
-    this.emit('UserCreated', user);
-    await this.activities?.userEvent('UserCreated', user);
-    if (Password !== null) {
-      await this.changePassword(user.Id, Password);
-      return this.getUserDto(await this.getUser(user.Id));
+    if (Password !== null && (typeof Password !== 'string' || !Password.isWellFormed())) {
+      throw domainError(400, 'Password must be a valid string.');
     }
-    return this.getUserDto(user);
+    const hash = Password ? await createPasswordHash(Password) : null;
+    const { created, current } = await this.store.transaction(async database => {
+      const created = await this.loadUser(database, await insertUser(database, Name));
+      if (hash === null) return { created, current: created };
+      await database.update('Users', { Id: created.Id }, { Password: hash }, { rowVersion: created.RowVersion });
+      return { created, current: await this.loadUser(database, created.Id) };
+    });
+    this.emit('UserCreated', created);
+    await this.activities?.userEvent('UserCreated', created);
+    if (Password !== null) {
+      await this.#notifyPasswordChanged(current);
+      return this.getUserDto(await this.getUser(current.Id));
+    }
+    return this.getUserDto(created);
   }
 
   async initialize() {
     await this.store.transaction(async database => {
       if ((await database.rows('Users', { columns: ['Id'], limit: 1 })).length) return;
-      const currentName = userInfo().username;
+      let currentName = '';
+      try { currentName = userInfo().username; }
+      catch (error) { if (error?.code !== 'ERR_SYSTEM_ERROR') throw error; }
       const name = matchesUsernamePattern(currentName) ? currentName : 'MyJellyfinUser';
       await insertUser(database, name, { ...defaultPermissions(), IsAdministrator: true,
         EnableContentDeletion: true, EnableRemoteControlOfOtherUsers: true });
@@ -422,36 +431,47 @@ export class UserService extends EventEmitter {
     });
   }
 
-  async updateConfiguration(id, request) {
+  async #applyConfiguration(database, user, request) {
     const configuration = normalizeMembers(request, defaultConfiguration());
+    const values = Object.fromEntries(configurationFields.map(name => [name, configuration[name]]));
+    values.SubtitleMode = enumValue(configuration.SubtitleMode, subtitleModes);
+    if (configuration.CastReceiverId && this.castReceiverApplications.some(app => app.Id === configuration.CastReceiverId)) values.CastReceiverId = configuration.CastReceiverId;
+    await database.update('Users', { Id: user.Id }, values, { rowVersion: user.RowVersion });
+    for (const [name, preference] of Object.entries(configurationPreferences)) await this.setPreference(database, user, preference, configuration[name]);
+  }
+
+  async updateConfiguration(id, request) {
     return this.store.transaction(async database => {
       const user = await this.loadUser(database, id);
       if (!user) throw domainError(404, 'User not found');
-      const values = Object.fromEntries(configurationFields.map(name => [name, configuration[name]]));
-      values.SubtitleMode = enumValue(configuration.SubtitleMode, subtitleModes);
-      if (configuration.CastReceiverId && this.castReceiverApplications.some(app => app.Id === configuration.CastReceiverId)) values.CastReceiverId = configuration.CastReceiverId;
-      await database.update('Users', { Id: user.Id }, values, { rowVersion: user.RowVersion });
-      for (const [name, preference] of Object.entries(configurationPreferences)) await this.setPreference(database, user, preference, configuration[name]);
+      await this.#applyConfiguration(database, user, request);
     });
   }
 
   async updateUser(id, request) {
     const dto = normalizeMembers(request, { Name: null, Configuration: defaultConfiguration() });
     validateUsername(dto.Name);
-    await this.store.transaction(async database => {
-      const user = await this.loadUser(database, id);
+    const updated = await this.store.transaction(async database => {
+      let user = await this.loadUser(database, id);
       if (!user) throw domainError(404, 'User not found');
-      if (dto.Name === user.Username) return;
-      if ((await database.rows('Users', {
-        where: { NormalizedUsername: upperInvariant(dto.Name) }, columns: ['Id'], limit: 2
-      })).some(row => row.Id !== user.Id)) throw domainError(400, `A user with the name '${dto.Name}' already exists.`);
-      await database.update('Users', { Id: user.Id }, { Username: dto.Name, NormalizedUsername: upperInvariant(dto.Name) }, { rowVersion: user.RowVersion });
+      if (dto.Name !== user.Username) {
+        if ((await database.rows('Users', {
+          where: { NormalizedUsername: upperInvariant(dto.Name) }, columns: ['Id'], limit: 2
+        })).some(row => row.Id !== user.Id)) throw domainError(400, `A user with the name '${dto.Name}' already exists.`);
+        await database.update('Users', { Id: user.Id }, { Username: dto.Name, NormalizedUsername: upperInvariant(dto.Name) }, { rowVersion: user.RowVersion });
+        user = await this.loadUser(database, id);
+      }
+      await this.#applyConfiguration(database, user, dto.Configuration);
+      return this.loadUser(database, id);
     });
-    await this.updateConfiguration(id, dto.Configuration);
-    this.emit('UserUpdated', await this.getUser(id));
+    this.emit('UserUpdated', updated);
   }
 
   async updatePolicy(id, request, { currentToken = null } = {}) {
+    return this.store.serializeUserAdministration(() => this.#updatePolicy(id, request, currentToken));
+  }
+
+  async #updatePolicy(id, request, currentToken) {
     const policy = normalizeMembers(request, defaultPolicy());
     for (const key of ['AuthenticationProviderId', 'PasswordResetProviderId']) if (typeof policy[key] !== 'string' || !policy[key].trim()) throw domainError(400, `The ${key} field is required.`);
     const result = await this.store.transaction(async database => {
@@ -461,8 +481,11 @@ export class UserService extends EventEmitter {
         where: { Kind: permissionNames.indexOf('IsAdministrator'), Value: true }, columns: ['Id'], limit: 2
       });
       if (!policy.IsAdministrator && user.Policy.IsAdministrator && administrators.length === 1) throw domainError(403, 'There must be at least one user in the system with administrative access.');
-      if (policy.IsDisabled && user.Policy.IsAdministrator) throw domainError(403, 'Administrators cannot be disabled.');
+      if (policy.IsDisabled && (user.Policy.IsAdministrator || policy.IsAdministrator)) throw domainError(403, 'Administrators cannot be disabled.');
       if (policy.IsDisabled && !user.Policy.IsDisabled && (await enabledUserSample(database)).length === 1) throw domainError(403, 'There must be at least one enabled user in the system.');
+      if (policy.LoginAttemptsBeforeLockout != null && (!Number.isInteger(policy.LoginAttemptsBeforeLockout) || policy.LoginAttemptsBeforeLockout < -1)) {
+        throw domainError(400, 'LoginAttemptsBeforeLockout must be -1 or greater.');
+      }
       const values = { MaxParentalRatingScore: policy.MaxParentalRating, MaxParentalRatingSubScore: policy.MaxParentalSubRating,
         EnableUserPreferenceAccess: policy.EnableUserPreferenceAccess, RemoteClientBitrateLimit: policy.RemoteClientBitrateLimit,
         AuthenticationProviderId: policy.AuthenticationProviderId, PasswordResetProviderId: policy.PasswordResetProviderId,
@@ -489,49 +512,85 @@ export class UserService extends EventEmitter {
 
   async changePassword(id, password) {
     if (typeof password !== 'string') throw domainError(400, 'Password must be a string.');
+    if (!password.isWellFormed()) throw domainError(400, 'Password contains invalid Unicode characters.');
+    const existing = await this.store.run(database => this.loadUser(database, id), { readOnly: true });
+    if (!existing) throw domainError(404, 'User not found');
+    if (existing.Policy.IsAdministrator && clrTrim(password) === '') throw domainError(400, 'Admin user passwords must not be empty');
+    const usesDefaultProvider = user => !user.AuthenticationProviderId || equalsIgnoreCase(user.AuthenticationProviderId, AUTHENTICATION_PROVIDER);
+    const hash = password && usesDefaultProvider(existing) ? await createPasswordHash(password) : null;
     const user = await this.store.transaction(async database => {
       const user = await this.loadUser(database, id);
       if (!user) throw domainError(404, 'User not found');
       if (user.Policy.IsAdministrator && clrTrim(password) === '') throw domainError(400, 'Admin user passwords must not be empty');
-      if (!user.AuthenticationProviderId || equalsIgnoreCase(user.AuthenticationProviderId, AUTHENTICATION_PROVIDER)) {
-        const hash = password ? await createPasswordHash(password) : null;
-        if (hash !== user.Password) await database.update('Users', { Id: user.Id }, { Password: hash }, { rowVersion: user.RowVersion });
+      if (usesDefaultProvider(user)) {
+        const nextHash = password ? (hash ?? await createPasswordHash(password)) : null;
+        if (nextHash !== user.Password) await database.update('Users', { Id: user.Id }, { Password: nextHash }, { rowVersion: user.RowVersion });
       }
       return this.loadUser(database, id);
     });
+    await this.#notifyPasswordChanged(user);
+  }
+
+  async #notifyPasswordChanged(user) {
     this.emit('UserPasswordChanged', user);
     await this.activities?.userEvent('UserPasswordChanged', user);
   }
 
-  async deleteUser(id) {
-    const user = await this.store.transaction(async database => {
-      const user = await this.loadUser(database, id);
-      if (!user) throw domainError(404, 'User not found');
-      if ((await database.rows('Users', { columns: ['Id'], limit: 2 })).length === 1) throw domainError(500, `The user '${user.Username}' cannot be deleted because there must be at least one user in the system.`);
-      if (user.Policy.IsAdministrator && (await database.rows('Permissions', {
-        where: { Kind: permissionNames.indexOf('IsAdministrator'), Value: true }, columns: ['Id'], limit: 2
-      })).length === 1) throw domainError(400, `The user '${user.Username}' cannot be deleted because there must be at least one admin user in the system.`);
-      await database.delete('Users', { Id: user.Id });
-      return user;
+  async #deletableUser(database, id) {
+    const user = await this.loadUser(database, id);
+    if (!user) return null;
+    if ((await database.rows('Users', { columns: ['Id'], limit: 2 })).length === 1) throw domainError(500, `The user '${user.Username}' cannot be deleted because there must be at least one user in the system.`);
+    if (user.Policy.IsAdministrator && (await database.rows('Permissions', {
+      where: { Kind: permissionNames.indexOf('IsAdministrator'), Value: true }, columns: ['Id'], limit: 2
+    })).length === 1) throw domainError(400, `The user '${user.Username}' cannot be deleted because there must be at least one admin user in the system.`);
+    return user;
+  }
+
+  async deleteUser(id, { beforeDelete, allowMissing = false } = {}) {
+    const user = await this.store.serializeUserAdministration(async () => {
+      const current = await this.store.run(database => this.#deletableUser(database, id), { readOnly: true });
+      if (!current) {
+        if (allowMissing) return null;
+        throw domainError(404, 'User not found');
+      }
+      await beforeDelete?.(current);
+      await this.store.transaction(database => database.delete('Users', { Id: current.Id }));
+      return current;
     });
+    if (!user) return null;
     this.emit('UserDeleted', user);
     await this.activities?.userEvent('UserDeleted', user);
+    return user;
   }
 
   async authenticateUser(username, password, { remoteEndPoint, isUserSession = true } = {}) {
     if (typeof username !== 'string' || !username.trim()) throw domainError(400, 'Value cannot be null. (Parameter \'username\')');
-    const result = await this.store.transaction(async database => {
+    const candidate = await this.store.run(async database => {
       const row = (await database.rows('Users', { where: { NormalizedUsername: upperInvariant(username) }, limit: 1 }))[0];
-      if (!row) return { error: domainError(401, 'Invalid username or password entered.') };
-      const user = await this.loadUser(database, row.Id);
-      let success = false;
-      if (equalsIgnoreCase(user.AuthenticationProviderId, AUTHENTICATION_PROVIDER)) {
-        try { await authenticatePassword(username, password, user); success = true; }
-        catch (error) { if (error.message !== 'Invalid username or password') throw error; }
+      return row ? this.loadUser(database, row.Id) : null;
+    }, { readOnly: true });
+    const candidatePassword = candidate?.Password;
+    const validPassword = password == null || typeof password === 'string' && password.isWellFormed();
+    let success = false;
+    if (candidate && equalsIgnoreCase(candidate.AuthenticationProviderId, AUTHENTICATION_PROVIDER)
+      && validPassword && candidatePassword !== '' && (candidatePassword != null || !password)) {
+      try { await authenticatePassword(username, password, candidate); success = true; }
+      catch (error) { if (error.message !== 'Invalid username or password') throw error; }
+    } else {
+      await deriveUnavailablePassword(validPassword ? password : null);
+    }
+    if (!candidate) throw domainError(401, 'Invalid username or password entered.');
+    const result = await this.store.transaction(async database => {
+      const user = await this.loadUser(database, candidate.Id);
+      if (!user || success && (user.Password !== candidatePassword
+        || !equalsIgnoreCase(user.AuthenticationProviderId, candidate.AuthenticationProviderId))) {
+        return { error: domainError(401, 'Invalid username or password entered.') };
       }
-      if (user.Policy.IsDisabled) return { error: domainError(403, `The ${user.Username} account is currently disabled. Please consult with your administrator.`) };
-      if (!user.Policy.EnableRemoteAccess && !this.isLocalNetwork(remoteEndPoint)) return { error: domainError(403, 'Forbidden.') };
-      if (!scheduleAllowed(user, this.now())) return { error: domainError(403, 'User is not allowed access at this time.') };
+      let accessError;
+      if (user.Policy.IsDisabled) accessError = `The ${user.Username} account is currently disabled. Please consult with your administrator.`;
+      else if (!user.Policy.EnableRemoteAccess && !this.isLocalNetwork(remoteEndPoint)) accessError = 'Forbidden.';
+      else if (!scheduleAllowed(user, this.now())) accessError = 'User is not allowed access at this time.';
+      if (accessError) return success ? { error: domainError(403, accessError) } : { user: null };
       if (success) {
         const values = { InvalidLoginAttemptCount: 0 };
         if (isUserSession) values.LastActivityDate = values.LastLoginDate = nativeDate(this.now());
@@ -544,7 +603,7 @@ export class UserService extends EventEmitter {
         return { user: authenticated };
       }
       const attempts = user.InvalidLoginAttemptCount + 1;
-      const locked = user.LoginAttemptsBeforeLockout !== null && attempts >= user.LoginAttemptsBeforeLockout;
+      const locked = !user.Policy.IsAdministrator && user.LoginAttemptsBeforeLockout !== null && attempts >= user.LoginAttemptsBeforeLockout;
       // The pinned lockout branch saves the increment, then performs a second SQL increment.
       await database.update('Users', { Id: user.Id }, { InvalidLoginAttemptCount: attempts + Number(locked) }, locked ? { rowVersion: user.RowVersion } : {});
       if (locked) {
@@ -557,6 +616,7 @@ export class UserService extends EventEmitter {
     });
     if (result.error) throw result.error;
     if (result.locked) {
+      await this.authentication?.revokeUserTokens(result.locked.Id);
       this.emit('UserLockedOut', result.locked);
       await this.activities?.userEvent('UserLockedOut', result.locked);
     }

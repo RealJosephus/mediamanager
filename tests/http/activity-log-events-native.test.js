@@ -31,6 +31,7 @@ const nativeCallback = declareNativeHttpTestFile({ enabled: Boolean(enabled) });
 const discovery = declareFileTestResource('hdhomerun-discovery-65001', { enabled: Boolean(enabled) });
 const inputBytes = await readFile(new URL('./fixtures/activity-log-events-current/input.json', import.meta.url));
 const input = JSON.parse(inputBytes), types = new Set(input.types);
+const unknownLoginStep = 'unknown-user-does-not-publish-failed-authentication';
 const authorization = (token, deviceId = 'activity-events-admin') => `MediaBrowser Client="${input.client}", Device="${input.device}", DeviceId="${deviceId}", Version="1"${token ? `, Token="${token}"` : ''}`;
 
 test('real user, authentication and Download producers commit activity before real ActivityLog WS consumption', {
@@ -49,7 +50,7 @@ test('real user, authentication and Download producers commit activity before re
   const secret = value => { if (value) { output.addSecret(value); secrets.add(String(value)); } return value; };
   Object.values(passwords).forEach(secret);
   const report = { inputSha256: sha(inputBytes), preparation: [], native: [], node: [], identitiesByRuntime: {}, sourceReads: [], cleanup: [], diagnostics: [],
-    mismatches: [], coveredTypes: input.types, outOfScopeProducers: ['Session', 'Playback', 'scheduled tasks', 'plugins'],
+    mismatches: [], policyDifferences: [], coveredTypes: input.types, outOfScopeProducers: ['Session', 'Playback', 'scheduled tasks', 'plugins'],
     fullInstanceVerified: false, productionScaleVerified: false, phaseAcceptance: false, releaseAcceptance: false };
   let current, native, runtime, database, reader, nativeFailureDatabase, proxy, side, activeStep, failure, restoreSourceRead;
   let safeToRemove = true;
@@ -276,7 +277,8 @@ test('real user, authentication and Download producers commit activity before re
       await barrier(client); await client.snapshots;
     }
     assert.equal(observation.response.status, sample.status, sample.name);
-    assert.deepEqual(observation.scopedAdded.map(row => row.Type), sample.events, sample.name + ' persistent activity prefix');
+    const activityTypes = side.label === 'node' && sample.name === unknownLoginStep ? ['AuthenticationFailed'] : sample.events;
+    assert.deepEqual(observation.scopedAdded.map(row => row.Type), activityTypes, sample.name + ' persistent activity prefix');
     if (sample.operation === 'create' && sample.status === 200) {
       assert.equal(idKey(observation.afterUsers[sample.user].Id), idKey(side.users[sample.user].id));
       assert.equal(observation.afterUsers[sample.user].Username, input.users[sample.user]);
@@ -402,7 +404,14 @@ test('real user, authentication and Download producers commit activity before re
     await idle(); await runPhase('node');
     for (const sample of input.steps) {
       const expected = report.native.find(entry => entry.name === sample.name), actual = report.node.find(entry => entry.name === sample.name);
-      try { assert.deepEqual(actual.functional, expected.functional); }
+      try {
+        if (sample.name === unknownLoginStep) {
+          const [invalidPasswordEvent] = report.native.find(entry => entry.name === 'existing-user-wrong-password').functional.activity;
+          assert.deepEqual(actual.functional.activity, [{ ...invalidPasswordEvent, Name: `Failed login attempt from ${sample.username}` }]);
+          assert.deepEqual({ ...actual.functional, activity: [] }, expected.functional);
+          report.policyDifferences.push({ name: sample.name, native: expected.functional.activity, node: actual.functional.activity });
+        } else assert.deepEqual(actual.functional, expected.functional);
+      }
       catch (error) { report.mismatches.push({ name: sample.name, message: error.message }); }
     }
     assert.deepEqual(report.mismatches, []);

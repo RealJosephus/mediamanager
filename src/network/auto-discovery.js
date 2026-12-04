@@ -2,6 +2,7 @@ import { createSocket as createDatagramSocket } from 'node:dgram';
 
 const discoveryQuestion = 'who is JellyfinServer?';
 const defaultCloseTimeoutMs = 1_000;
+const maxPendingDiscoveryRequests = 64;
 
 function abortError() {
   return Object.assign(new Error('UDP auto-discovery was closed.'), { name: 'AbortError', code: 'ABORT_ERR' });
@@ -75,6 +76,7 @@ export class AutoDiscoveryService {
   #socketClosePromise;
   #startPromise;
   #tail = Promise.resolve();
+  #pendingCount = 0;
 
   constructor({ enabled = true, serverId, serverName = 'MediaManager', resolveAddress,
     createSocket = createDatagramSocket, host = '0.0.0.0', port = 7359,
@@ -117,7 +119,13 @@ export class AutoDiscoveryService {
     };
     const onMessage = (message, remote) => {
       if (this.#closed) return;
-      const operation = this.#tail.then(() => this.#respond(message, remote));
+      if (!remote || !Number.isInteger(remote.port) || remote.port <= 0 || remote.port > 65_535) return;
+      const localPort = this.address()?.port;
+      if (localPort && remote.port === localPort) return;
+      if (!containsOrdinalIgnoreCase(message.toString('utf8'), discoveryQuestion)) return;
+      if (this.#pendingCount >= maxPendingDiscoveryRequests) return;
+      this.#pendingCount += 1;
+      const operation = this.#tail.then(() => this.#respond(remote)).finally(() => { this.#pendingCount -= 1; });
       this.#tail = operation.catch(error => {
         if (!this.#closed && error?.name !== 'AbortError') report(this.onError, error);
       });
@@ -144,8 +152,7 @@ export class AutoDiscoveryService {
     }
   }
 
-  async #respond(message, remote) {
-    if (!containsOrdinalIgnoreCase(message.toString('utf8'), discoveryQuestion)) return;
+  async #respond(remote) {
     const Address = await this.resolveAddress(remote, { signal: this.#controller.signal });
     if (this.#closed || this.#controller.signal.aborted || Address == null || Address === '') return;
     if (typeof Address !== 'string') throw new TypeError('Discovery address resolver must return a string or null.');

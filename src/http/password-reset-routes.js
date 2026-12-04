@@ -1,5 +1,6 @@
 import { BindingError } from './binding.js';
 import { bindJsonModel, validateJsonModel } from './json-model-binding.js';
+import { requestIsLocal } from '../network/http-request.js';
 
 function bodyBinding(type, field) {
   const schema = { definitions: { [type]: { defaults: { [field]: null }, required: [field], nonEmpty: [field], jsonRequired: [field],
@@ -16,8 +17,7 @@ function bodyBinding(type, field) {
 export function registerPasswordResetRoutes(add, { passwordResets, authentication }) {
   if (!passwordResets) return;
   add('POST', '/Users/ForgotPassword', context => {
-    const socket = context.request.socket;
-    const local = socket.localAddress == null && socket.remoteAddress == null || socket.localAddress === socket.remoteAddress;
+    const local = context.requestInfo ? requestIsLocal(context.requestInfo) : false;
     return passwordResets.start(context.body.EnteredUsername, local || authentication.isLocalNetwork(context.remoteEndPoint));
   }, { ...bodyBinding('ForgotPasswordDto', 'EnteredUsername'), bodyParameter: 'forgotPasswordRequest' });
   add('POST', '/Users/ForgotPassword/Pin', context => passwordResets.redeem(context.body.Pin), {

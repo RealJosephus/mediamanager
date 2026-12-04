@@ -143,7 +143,8 @@ test('NFO saves the remote stub and then rewrites its local path during independ
     getLocalAlternateVersionIds: async () => [],
     globalOptions: {}, nfoConfiguration: {}, libraryOptions: { MetadataSavers: ['Nfo'] },
     context: { accessPath: '/images/movie.mkv', images, people: [], mediaStreams: [] } };
-  const manager = new MetadataImages({ fetch: async () => new Response(bytes, { headers: { 'content-type': 'image/png' } }) });
+  const manager = new MetadataImages({ lookup: async () => ['93.184.216.34'],
+    fetch: async () => new Response(bytes, { headers: { 'content-type': 'image/png' } }) });
   const saverPaths = [], persistedPaths = [];
   class ControlledUpdates extends MetadataUpdateHost {
     async update(context, result, reason, options = {}) {
@@ -172,6 +173,7 @@ for (const mode of ['io', 'invalid-nfo-text', 'type-error', 'metadata-conflict']
     const remotePath = 'https://provider.invalid/original.png', localPath = path.win32.join(root, 'movie-poster.png');
     const images = [row('Primary', remotePath)], calls = [], logs = [];
     const service = new MetadataImages({
+      lookup: async () => ['93.184.216.34'],
       fetch: async url => {
         assert.equal(url, remotePath); calls.push('fetch');
         return new Response(bytes, { headers: { 'content-type': 'image/png' } });

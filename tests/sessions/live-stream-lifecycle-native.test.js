@@ -59,6 +59,7 @@ async function runNode(sample, native) {
     const library = { itemCreation: { async getItemById() { return channel; } },
       async getItemRecord() { return channel; }, async getItemDto() { return { Id: channel.Id, Name: 'Generated DTO ' + ++dtoLookups }; } };
     streams = new LiveStreamsService({ library, getLocalApiUrl: () => 'http://127.0.0.1:1', probe: { async addMediaInfo() {} },
+      onStreamClosed: id => sessions.clearLiveStreamMappings(id),
       tuners: { name: 'Emby', async getChannelStreamMediaSources() { return [{ mediaSource: structuredClone(source) }]; },
         getChannelStream: () => acquireLease() }, onError });
     for (let index = 0; index < sample.opens; index++) {

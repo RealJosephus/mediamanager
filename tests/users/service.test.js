@@ -49,6 +49,48 @@ test('postgres: user DTO defaults match the real pinned Jellyfin HTTP response',
     assert.deepEqual(await users.listUsers({ publicOnly: true, ...network }), []);
   });
 
+  test('postgres: user creation commits credentials before native events and rolls back a failed password write', async t => {
+    const { database, users } = await fixture(t);
+    const events = [];
+    for (const type of ['UserCreated', 'UserPasswordChanged']) {
+      users.on(type, user => events.push(['event', type, Boolean(user.Password), user.RowVersion]));
+    }
+    users.activities = { async userEvent(type, user) {
+      const committed = await users.getUser(user.Id);
+      events.push(['activity', type, Boolean(committed.Password), committed.RowVersion]);
+    } };
+    const protectedUser = await users.createUser({ Name: 'Protected', Password: 'installed on creation' });
+    assert.equal(protectedUser.HasPassword, true);
+    assert.deepEqual(events.splice(0), [
+      ['event', 'UserCreated', false, 0n], ['activity', 'UserCreated', true, 1n],
+      ['event', 'UserPasswordChanged', true, 1n], ['activity', 'UserPasswordChanged', true, 1n],
+    ]);
+    assert.equal(await users.authenticateUser('Protected', '', network), null);
+    assert.equal((await users.authenticateUser('Protected', 'installed on creation', network)).Id, nativeGuid(protectedUser.Id));
+
+    for (const supplied of [false, true]) {
+      const user = await users.createUser({ Name: supplied ? 'Empty' : 'Omitted', ...(supplied ? { Password: '' } : {}) });
+      assert.equal(user.HasPassword, expectedNewUser.HasPassword);
+      const types = supplied ? ['UserCreated', 'UserPasswordChanged'] : ['UserCreated'];
+      assert.deepEqual(events.splice(0), types.flatMap(type => [['event', type, false, 0n], ['activity', type, false, 0n]]));
+      assert.equal((await users.authenticateUser(user.Name, '', network)).Id, nativeGuid(user.Id));
+    }
+
+    const failure = `"${database.schemaName}".test_initial_password_failure`;
+    await database.client.query(`CREATE FUNCTION ${failure}() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'Injected initial password failure'; END $$`);
+    try {
+      await database.client.query(`CREATE TRIGGER test_initial_password_failure BEFORE INSERT OR UPDATE ON "Users"
+        FOR EACH ROW WHEN (NEW."Password" IS NOT NULL) EXECUTE FUNCTION ${failure}()`);
+      await assert.rejects(users.createUser({ Name: 'RolledBack', Password: 'cannot persist' }), /Injected initial password failure/u);
+      assert.deepEqual(await database.rows('Users', { where: { Username: 'RolledBack' } }), []);
+      assert.deepEqual(events, []);
+    } finally {
+      await database.client.query('DROP TRIGGER IF EXISTS test_initial_password_failure ON "Users"');
+      await database.client.query(`DROP FUNCTION ${failure}()`);
+    }
+  });
+
   test('postgres: password login persists native Devices and reauth rotates only the same user/device token', async t => {
     const { database, users, authentication, sessions } = await fixture(t);
     const created = await users.createUser({ Name: 'Reader', Password: 'correct password' });
@@ -179,6 +221,8 @@ test('postgres: user DTO defaults match the real pinned Jellyfin HTTP response',
     assert.equal(apiAuth.IsApiKey, true);
     assert.equal(apiAuth.User, null);
     assert.equal(authentication.authorize(apiAuth, { policy: 'RequiresElevation' }), true);
+    assert.throws(() => authentication.authorize(apiAuth, { policy: 'FirstTimeSetupUnregistered', startupWizardCompleted: false }),
+      { status: 403 });
     const keyDtos = await apiKeys.list();
     assert.equal(keyDtos.Items[0].Id, 0);
     assert.equal(keyDtos.Items[0].AppName, 'Tests');
@@ -235,16 +279,29 @@ test('postgres: user DTO defaults match the real pinned Jellyfin HTTP response',
   test('postgres: concurrent logins honor session limits and persistent device restrictions', async t => {
     const { database, users, authentication, sessions } = await fixture(t);
     const created = await users.createUser({ Name: 'Restricted', Password: 'password' });
-    await users.updatePolicy(created.Id, { ...created.Policy, MaxActiveSessions: 1, EnableAllDevices: false, EnabledDevices: [client.DeviceId] });
+    const devices = [client.DeviceId, 'second-approved-device'];
+    await users.updatePolicy(created.Id, { ...created.Policy, MaxActiveSessions: 1, EnableAllDevices: false, EnabledDevices: devices });
     await assert.rejects(authentication.login({ Username: 'Restricted', Pw: 'password' }, { ...client, DeviceId: 'unapproved' }, network), { status: 403 });
-    const outcomes = await Promise.allSettled([1, 2].map(() => authentication.login({ Username: 'Restricted', Pw: 'password' }, client, network)));
+    const outcomes = await Promise.allSettled(devices.map(DeviceId => authentication.login({ Username: 'Restricted', Pw: 'password' }, { ...client, DeviceId }, network)));
     assert.equal(outcomes.filter(outcome => outcome.status === 'fulfilled').length, 1);
     assert.equal(outcomes.find(outcome => outcome.status === 'rejected').reason.status, 403);
     assert.equal(sessions.countUserSessions(created.Id), 1);
-    assert.equal((await database.rows('Devices')).length, 1);
+    const stored = await database.rows('Devices');
+    assert.equal(stored.length, 1);
+    const { DeviceId, AccessToken: previousToken } = stored[0];
+    await authentication.login({ Username: 'Restricted', Pw: 'password' }, { ...client, DeviceId }, network);
+    assert.equal(sessions.countUserSessions(created.Id), 1);
+    const replacement = await database.rows('Devices');
+    assert.equal(replacement.length, 1);
+    assert.notEqual(replacement[0].AccessToken, previousToken);
     const current = await users.getUser(created.Id);
     await assert.rejects(users.updatePolicy(created.Id, { ...current.Policy, EnabledDevices: null }), { status: 400 });
     assert.deepEqual((await users.getUser(created.Id)).Policy, current.Policy);
+    const [{ AccessToken }] = await database.rows('Devices');
+    const request = { headers: { Authorization: `MediaBrowser Token="${AccessToken}"` }, url: '/' };
+    assert.equal((await authentication.authenticate(request)).DeviceId, DeviceId);
+    await users.updatePolicy(created.Id, { ...current.Policy, EnabledDevices: [] });
+    await assert.rejects(authentication.authenticate(request), { status: 403 });
   });
 
 test('native uppercase, GUID/date formatting and inclusive parental schedule use pinned rules', () => {

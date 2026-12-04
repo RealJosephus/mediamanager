@@ -24,13 +24,13 @@ export function registerClientConfigurationPages(add, { plugins }) {
       if (!(error instanceof BindingError)) throw error;
       return embyTextResponse(500, 'Unrecognized Guid format.');
     }
-    // Emby exposes page metadata to authenticated readers, including another
-    // user's menu. Configuration changes are authorized by the plugin's API.
+    // The Emby compatibility route exposes menu metadata to authenticated
+    // readers. Configuration changes are authorized by the plugin's API.
     return activePages().filter(page => (main === undefined || page.info.EnableInMainMenu === main)
       && (userMenu === undefined || page.enableInUserMenu === userMenu))
       .map(page => ({ ...page.info, ...(context.embyClient && { EnableInUserMenu: page.enableInUserMenu,
         ConfigurationPageType: page.isMainConfigPage ? 'PluginConfiguration' : 'None' }) }));
-  }, { policy: context => context.embyClient ? 'Default' : 'RequiresElevation' });
+  }, { policy: context => context.embyPath && context.embyClient ? 'Default' : 'RequiresElevation' });
   for (const method of ['GET', 'HEAD']) add(method, '/web/ConfigurationPage', context => {
     const name = queryValue(context.query, 'name');
     const page = name == null ? undefined : activePages().find(page => ordinalIgnoreCaseEquals(page.info.Name, name));

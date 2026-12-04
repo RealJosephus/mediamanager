@@ -24,13 +24,13 @@ export class LiveStreamsService {
   #work = new Set();
   #tail = Promise.resolve();
   #closing;
-  constructor({ tuners, library, probe, getLocalApiUrl, getRetainedDirectory, idleLeaseTimeoutMs = defaultIdleLeaseTimeoutMs, maxBufferBytes, onError = () => {} } = {}) {
+  constructor({ tuners, library, probe, getLocalApiUrl, getRetainedDirectory, idleLeaseTimeoutMs = defaultIdleLeaseTimeoutMs, maxBufferBytes, onStreamClosed, onError = () => {} } = {}) {
     if (typeof tuners?.getChannelStream !== 'function' || typeof library?.itemCreation?.getItemById !== 'function'
       || typeof probe?.addMediaInfo !== 'function' || typeof getLocalApiUrl !== 'function') throw new TypeError('Public live streams require typed library, original tuners and probing.');
     if (idleLeaseTimeoutMs !== Infinity && idleLeaseTimeoutMs !== 0 && (!Number.isSafeInteger(idleLeaseTimeoutMs) || idleLeaseTimeoutMs < 1)) {
       throw new TypeError('Idle lease timeout must be a positive integer, 0, or Infinity.');
     }
-    Object.assign(this, { tuners, library, probe, getLocalApiUrl, getRetainedDirectory, idleLeaseTimeoutMs, maxBufferBytes, onError });
+    Object.assign(this, { tuners, library, probe, getLocalApiUrl, getRetainedDirectory, idleLeaseTimeoutMs, maxBufferBytes, onStreamClosed, onError });
   }
   #track(work) { this.#work.add(work); const done = () => this.#work.delete(work); work.then(done, done); return work; }
   #serial(operation) { const pending = this.#tail.then(operation); this.#tail = pending.catch(() => {}); return pending; }
@@ -213,7 +213,10 @@ export class LiveStreamsService {
     const last = entry.owners.length === 0;
     if (last) {
       this.#clearIdleTimer(entry);
-      if (this.#entries.get(entry.identity) === entry) this.#entries.delete(entry.identity);
+      if (this.#entries.get(entry.identity) === entry) {
+        this.#entries.delete(entry.identity);
+        try { this.onStreamClosed?.(entry.source.LiveStreamId); } catch (error) { this.#report(error); }
+      }
       this.#unique.delete(key(entry.uniqueId)); this.#retired.delete(entry); entry.lifetime.abort();
     } else {
       this.#scheduleIdleReap(entry);

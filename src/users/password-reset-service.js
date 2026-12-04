@@ -1,6 +1,6 @@
 import path from 'node:path';
 import * as fs from 'node:fs/promises';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { md5Guid } from '../core/identity.js';
 import { tokenizeJson } from '../core/json-tokens.js';
 import { parseJsonDateTime } from '../http/json-date-time.js';
@@ -48,11 +48,15 @@ function readResetFile(bytes) {
 }
 
 async function deleteResetFile(filename) {
-  await physicalPath(filename);
-  if (process.platform === 'win32' && !((await fs.stat(filename)).mode & 0o200)) {
-    throw Object.assign(new Error('The password reset file is read-only.'), { code: 'EPERM' });
+  try {
+    await physicalPath(filename);
+    if (process.platform === 'win32' && !((await fs.stat(filename)).mode & 0o200)) {
+      throw Object.assign(new Error('The password reset file is read-only.'), { code: 'EPERM' });
+    }
+    await fs.unlink(filename);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
   }
-  await fs.unlink(filename);
 }
 
 export class DefaultPasswordResetProvider {
@@ -72,37 +76,67 @@ export class DefaultPasswordResetProvider {
 
   async start(user, enteredUsername, isInNetwork) {
     const expiration = wireDate(new Date(this.now().getTime() + 30 * 60_000).toISOString());
-    const filename = path.join(this.#root(), prefix + md5Guid(upperInvariant(enteredUsername)) + '.json');
+    const root = this.#root();
+    const filename = path.join(root, prefix + md5Guid(upperInvariant(enteredUsername)) + '.json');
     if (user && isInNetwork) {
       const pin = randomBytes(4).toString('hex').toUpperCase().match(/../gu).join('-');
       await physicalPath(filename, { missing: true });
-      await fs.writeFile(filename, JSON.stringify({ Pin: pin, UserName: user.Username, PinFile: filename, ExpirationDate: expiration }));
+      try {
+        const existing = await fs.stat(filename);
+        if (existing.isDirectory()) throw Object.assign(new Error('Target password reset path is a directory.'), { code: 'EISDIR' });
+        if (!(existing.mode & 0o200)) throw Object.assign(new Error('The password reset file is read-only.'), { code: 'EACCES' });
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error;
+      }
+      const payload = JSON.stringify({ Pin: pin, UserName: user.Username, PinFile: filename, ExpirationDate: expiration });
+      const temporary = path.join(root, `.${prefix}-${randomUUID()}.tmp`);
+      let created = false;
+      try {
+        await fs.writeFile(temporary, payload, { flag: 'wx', mode: 0o600 });
+        created = true;
+        await fs.rename(temporary, filename);
+        created = false;
+      } finally {
+        if (created) await fs.rm(temporary, { force: true }).catch(() => {});
+      }
     }
     return { Action: 'PinCode', PinFile: filename, PinExpirationDate: expiration };
   }
 
   async redeem(pin) {
     const root = this.#root(), usersReset = [];
+    const expectedPinBytes = Buffer.from(pin.replaceAll('-', ''), 'utf8');
     await physicalPath(root);
     const directory = await fs.opendir(root);
     for await (const entry of directory) {
       const name = process.platform === 'win32' ? entry.name.toLowerCase() : entry.name;
       if (!name.startsWith(prefix) || entry.isDirectory()) continue;
       const filename = path.join(root, entry.name);
-      await physicalPath(filename);
-      if (!(await fs.stat(filename)).isFile()) continue;
-      const reset = readResetFile(await fs.readFile(filename));
+      let bytes;
+      try {
+        await physicalPath(filename);
+        if (!(await fs.stat(filename)).isFile()) continue;
+        bytes = await fs.readFile(filename);
+      } catch (error) {
+        if (error?.code === 'ENOENT') continue;
+        throw error;
+      }
+      const reset = readResetFile(bytes);
       if (reset.ExpirationDate.ticks < currentTicks(this.now)) {
         await deleteResetFile(filename);
-      } else if (reset.Pin.replaceAll('-', '') === pin.replaceAll('-', '')) {
-        const user = await this.users.getUserByName(reset.UserName);
-        if (!user) throw domainError(404, `User with a username of ${reset.UserName} not found`);
-        await this.users.changePassword(user.Id, pin);
-        usersReset.push(user.Username);
-        await deleteResetFile(filename);
+      } else {
+        const storedPinBytes = Buffer.from(reset.Pin.replaceAll('-', ''), 'utf8');
+        if (storedPinBytes.length === expectedPinBytes.length && timingSafeEqual(storedPinBytes, expectedPinBytes)) {
+          const user = await this.users.getUserByName(reset.UserName);
+          if (!user) throw domainError(404, `User with a username of ${reset.UserName} not found`);
+          await this.users.changePassword(user.Id, pin);
+          usersReset.push(user.Username);
+          await deleteResetFile(filename);
+        }
       }
     }
-    if (!usersReset.length) throw domainError(404, `No Users found with a password reset request matching pin ${pin}`);
+    if (!usersReset.length) throw Object.assign(domainError(404, `No Users found with a password reset request matching pin ${pin}`),
+      { code: 'reset-pin-not-found' });
     return { Success: true, UsersReset: usersReset };
   }
 }
@@ -149,10 +183,17 @@ export class PasswordResetService {
 
   redeem(pin) {
     return this.#run(async () => {
+      let unmatchedDefault;
       for (const provider of this.providers) {
-        const result = await provider.redeem(pin);
-        if (result.Success) return result;
+        try {
+          const result = await provider.redeem(pin);
+          if (result.Success) return result;
+        } catch (error) {
+          if (provider !== this.defaultProvider || error?.code !== 'reset-pin-not-found') throw error;
+          unmatchedDefault = error;
+        }
       }
+      if (unmatchedDefault) throw unmatchedDefault;
       return { Success: false, UsersReset: [] };
     });
   }

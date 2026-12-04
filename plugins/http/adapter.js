@@ -5,9 +5,11 @@ import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { StorageError, checkAbort } from '@mediamanager/plugin-sdk/storage/errors';
 import { normalizeRange, rangeHeader, parseContentRange, resolveRange } from '@mediamanager/plugin-sdk/storage/range';
 import { sourceUriFromPath } from '@mediamanager/plugin-sdk/storage/uri';
+import { approveOutboundDestination } from '@mediamanager/plugin-sdk/metadata/outbound-fetch';
 
 const redirects = new Set([300, 301, 302, 303, 307, 308]);
 const decoders = { gzip: createGunzip, deflate: createInflate, br: createBrotliDecompress };
+const maxDecompressedBytes = 512 * 1024 * 1024;
 const ignoreError = () => {};
 
 function sourceUrl(path) {
@@ -67,15 +69,25 @@ export class HttpAdapter {
   #scope(options) {
     checkAbort(options.signal);
     if (this.#closed) throw new StorageError('closed', 'HTTP storage is closed.');
-    const duration = options.deadline === undefined ? this.#timeoutMs : Math.min(this.#timeoutMs, options.deadline - Date.now());
-    if (!Number.isFinite(duration)) throw new TypeError('The HTTP operation deadline must be a timestamp.');
-    if (duration <= 0) throw new StorageError('timeout', 'The HTTP operation deadline expired.');
+    const nextDuration = () => options.deadline === undefined ? this.#timeoutMs : Math.min(this.#timeoutMs, options.deadline - Date.now());
+    const initialDuration = nextDuration();
+    if (!Number.isFinite(initialDuration)) throw new TypeError('The HTTP operation deadline must be a timestamp.');
+    if (initialDuration <= 0) throw new StorageError('timeout', 'The HTTP operation deadline expired.');
     const controller = new AbortController(), resources = new Set();
-    let timedOut = false, closing;
+    let timedOut = false, closing, timer;
     const aborted = () => controller.abort(options.signal?.reason);
-    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, duration); timer.unref();
+    const arm = () => {
+      clearTimeout(timer);
+      if (closing || controller.signal.aborted) return;
+      const duration = nextDuration();
+      if (duration <= 0) { timedOut = true; controller.abort(); return; }
+      timer = setTimeout(() => { timedOut = true; controller.abort(); }, duration);
+      timer.unref();
+    };
+    arm();
     const scope = {
       signal: controller.signal,
+      progress: () => arm(),
       own(resource) {
         resource.on('error', ignoreError);
         const closed = resource.closed ? Promise.resolve() : new Promise(resolve => resource.once('close', resolve));
@@ -113,13 +125,14 @@ export class HttpAdapter {
     return scope;
   }
 
-  #get(url, headers, scope) {
+  #get(url, headers, scope, lookup) {
     return new Promise((resolve, reject) => {
       const transport = url.protocol === 'https:' ? https : http;
       // NamedClient.Default selects UTF-8 for request header values. Node writes
       // HTTP/1 header strings as Latin-1, so supply their actual UTF-8 octets.
       const encodedHeaders = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, Buffer.from(String(value), 'utf8').toString('latin1')]));
-      const request = scope.own(transport.request(url, { method: 'GET', headers: encodedHeaders, signal: scope.signal, agent: false }, response => resolve(scope.own(response))));
+      const request = scope.own(transport.request(url, { method: 'GET', headers: encodedHeaders, signal: scope.signal, agent: false,
+        ...(lookup && { lookup }) }, response => resolve(scope.own(response))));
       request.once('socket', socket => scope.own(socket));
       request.once('error', reject);
       request.end();
@@ -127,10 +140,21 @@ export class HttpAdapter {
   }
 
   async #follow(url, headers, scope) {
+    const allowedPrivateHosts = [url.hostname];
     for (let count = 0; ; count++) {
+      let destination;
+      try {
+        const address = new URL(url);
+        address.username = ''; address.password = '';
+        destination = await approveOutboundDestination(address, { allowedPrivateHosts, signal: scope.signal });
+      }
+      catch (cause) {
+        if (scope.signal.aborted) throw scope.signal.reason;
+        throw Object.assign(new StorageError('invalid-response', 'The HTTP source destination is disallowed.'), { cause });
+      }
       let response;
       for (let attempt = 0; ; attempt++) {
-        try { response = await this.#get(url, headers, scope); break; }
+        try { response = await this.#get(url, headers, scope, destination.approvedLookup); break; }
         catch (cause) { if (scope.signal.aborted || cause.code !== 'ECONNRESET' || attempt >= 3) throw cause; }
       }
       if (!redirects.has(response.statusCode) || !response.headers.location || count >= 50) return response;
@@ -165,6 +189,7 @@ export class HttpAdapter {
       if (options.ifMatch !== undefined) headers['If-Match'] = options.ifMatch;
       upstream = await this.#follow(url, headers, scope);
       checkAbort(scope.signal);
+      scope.progress();
       const encoding = upstream.headers['content-encoding']?.split(',').at(-1).trim().toLowerCase();
       const decompress = Object.hasOwn(decoders, encoding) ? decoders[encoding] : undefined;
       const contentLength = decompress ? null : length(upstream.headers['content-length']);
@@ -193,7 +218,9 @@ export class HttpAdapter {
         try {
           for await (const chunk of decoder ?? upstream) {
             checkAbort(scope.signal);
+            if (chunk.byteLength) scope.progress();
             count += BigInt(chunk.byteLength);
+            if (decoder && count > BigInt(maxDecompressedBytes)) throw new StorageError('invalid-response', 'The decompressed HTTP source exceeded its maximum allowed length.');
             if (expectedLength !== null && count > expectedLength && !compressedProxy) throw new StorageError('invalid-response', 'The HTTP source exceeded its declared length.');
             yield chunk;
           }

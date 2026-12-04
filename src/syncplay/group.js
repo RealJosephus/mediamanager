@@ -56,17 +56,45 @@ export class SyncPlayGroup {
     for (const member of this.members.values()) if (!await this.hasAccess(member.userId, ids)) return false;
     return true;
   }
-  async updateRuntime(allowEmpty = false) { this.runtime = allowEmpty && this.queue.itemId === emptyGuid ? 0n : BigInt((await this.item(this.queue.itemId)).RunTimeTicks ?? 0); }
+  async updateRuntime(allowEmpty = false) {
+    if (allowEmpty && this.queue.itemId === emptyGuid) { this.runtime = 0n; return; }
+    const record = await this.item(this.queue.itemId);
+    this.runtime = BigInt(record?.RunTimeTicks ?? 0);
+  }
   sanitize(value) {
     if (this.runtime < 0n) throw new RangeError('The runtime is less than zero.');
     const position = BigInt(value ?? 0);
     return position < 0n ? 0n : position > this.runtime ? this.runtime : position;
   }
+  async #selectPlaylistItem(action, request, session) {
+    const replace = action === 'Play';
+    const ids = request.PlayingQueue, index = request.PlayingItemPosition;
+    let id;
+    if (replace) {
+      if (!Array.isArray(ids) || !Number.isSafeInteger(index) || index < 0 || index >= ids.length
+        || !await this.allHaveAccess(ids)) return;
+      id = ids[index];
+    } else {
+      id = this.queue.playlist.find(item => item.PlaylistItemId === guidKey(request.PlaylistItemId))?.ItemId;
+      if (id === undefined) return;
+    }
+    const position = replace ? BigInt(request.StartPositionTicks ?? 0) : 0n;
+    const item = await this.item(id);
+    const runtime = maxTicks(0n, BigInt(item?.RunTimeTicks ?? 0));
+    if (replace) { this.queue.reset(); this.queue.setPlaylist(ids); this.queue.setIndex(index); }
+    else this.queue.setItem(request.PlaylistItemId);
+    this.runtime = runtime;
+    this.position = this.sanitize(position);
+    this.activity = this.clock();
+    this.setState('Waiting', { initialState: this.state.initialState ?? this.state.type, resumePlaying: true, positionJumped: true });
+    this.queueUpdate(session, replace ? 'NewPlaylist' : 'SetCurrentItem');
+    this.setAllBuffer(true);
+  }
   async create(session, fullItem) {
     this.addSession(session);
     this.restart();
     if (fullItem) {
-      this.queue.reset(); this.queue.setPlaylist(session.NowPlayingQueue.map(entry => entry.Id)); this.queue.setItem(fullItem.Id, 'ItemId');
+      this.queue.reset(); this.queue.setPlaylist((session.NowPlayingQueue ?? []).filter(entry => entry?.Id != null).map(entry => entry.Id)); this.queue.setItem(fullItem.Id, 'ItemId');
       this.runtime = BigInt(fullItem.RunTimeTicks ?? 0); this.position = BigInt(session.PlayState.PositionTicks ?? 0);
       this.setState('Waiting', { resumePlaying: !session.PlayState.IsPaused });
     }
@@ -79,8 +107,9 @@ export class SyncPlayGroup {
     await this.handle('SessionJoined', {}, session);
   }
   async leave(session) {
+    this.members.delete(session.Id.toLowerCase());
+    this.updateDeadline();
     await this.handle('SessionLeaving', {}, session);
-    this.members.delete(session.Id.toLowerCase()); this.updateDeadline();
     this.update(session, 'GroupLeft', dashed(this.id), 'current'); this.update(session, 'UserLeft', session.UserName, 'others');
   }
   async timeout() {
@@ -102,6 +131,7 @@ export class SyncPlayGroup {
   async handle(action, request, session, previous = this.state.type) {
     const state = this.state;
     // Actions shared by all four native states.
+    if (action === 'Play' || action === 'SetPlaylistItem') return this.#selectPlaylistItem(action, request, session);
     if (action === 'RemoveFromPlaylist') {
       let removed;
       if (request.ClearPlaylist) {
@@ -135,7 +165,11 @@ export class SyncPlayGroup {
       const member = this.members.get(session.Id.toLowerCase()); if (member) member.ignoreWait = request.IgnoreWait;
       this.updateDeadline();
       if (state.type === 'Waiting' && !this.buffering) {
-        if (state.resumePlaying) await this.transition('Playing', 'Unpause', {}, session); else this.setState('Paused');
+        if (state.resumePlaying) await this.transition('Playing', 'Unpause', {}, session);
+        else {
+          this.setState('Paused');
+          if (this.members.size) { this.command(session, 'Pause'); this.stateUpdate(session, 'Pause'); }
+        }
       }
       return;
     }
@@ -146,7 +180,7 @@ export class SyncPlayGroup {
       else await this.transition('Waiting', action, request, session);
       return;
     }
-    if (['Play', 'SetPlaylistItem', 'NextItem', 'PreviousItem'].includes(action)) return this.transition('Waiting', action, request, session);
+    if (action === 'NextItem' || action === 'PreviousItem') return this.transition('Waiting', action, request, session);
     if (state.type === 'Idle') {
       if (action === 'Unpause') return this.transition('Waiting', action, request, session);
       this.command(session, 'Stop', previous === 'Idle' ? 'current' : 'all'); return;
@@ -187,31 +221,22 @@ export class SyncPlayGroup {
     if (action === 'SessionLeaving') {
       this.setBuffer(session, false);
       if (!this.buffering) {
-        if (state.resumePlaying) await this.transition('Playing', 'Unpause', {}, session); else this.setState('Paused');
+        if (!this.members.size) this.setState(state.resumePlaying ? 'Playing' : 'Paused');
+        else if (state.resumePlaying) await this.transition('Playing', 'Unpause', {}, session);
+        else { this.setState('Paused'); this.command(session, 'Pause'); this.stateUpdate(session, 'Pause'); }
       }
       return;
     }
     if (action === 'Stop') return this.transition('Idle', action, request, session);
-    if (['Play', 'SetPlaylistItem', 'NextItem', 'PreviousItem'].includes(action)) {
-      state.resumePlaying = true;
-      let success = false;
-      let reason;
-      if (action === 'Play') {
-        const ids = request.PlayingQueue, index = request.PlayingItemPosition;
-        success = ids.length > 0 && index >= 0 && index < ids.length && await this.allHaveAccess(ids);
-        if (success) { this.queue.reset(); this.queue.setPlaylist(ids); this.queue.setIndex(index); await this.updateRuntime(); this.position = request.StartPositionTicks; this.activity = this.clock(); }
-        reason = 'NewPlaylist';
-      } else if (action === 'SetPlaylistItem') {
-        success = this.queue.setItem(request.PlaylistItemId); await this.updateRuntime(!success); this.restart(); reason = 'SetCurrentItem';
-      } else {
-        if (guidKey(request.PlaylistItemId) !== this.queue.currentId) return;
-        success = this.queue.advance(action === 'NextItem' ? 1 : -1);
-        if (success) { await this.updateRuntime(); this.restart(); }
-        reason = action;
+    if (action === 'NextItem' || action === 'PreviousItem') {
+      if (guidKey(request.PlaylistItemId) !== this.queue.currentId || !this.queue.advance(action === 'NextItem' ? 1 : -1)) {
+        this.setState(previous === 'Playing' || previous === 'Paused' ? previous : 'Idle');
+        return;
       }
-      state.positionJumped = success;
-      if (!success) this.setState(previous === 'Playing' || previous === 'Paused' ? previous : 'Idle');
-      else { this.queueUpdate(session, reason); this.setAllBuffer(true); }
+      state.resumePlaying = true;
+      await this.updateRuntime(); this.restart();
+      state.positionJumped = true;
+      this.queueUpdate(session, action); this.setAllBuffer(true);
       return;
     }
     if (action === 'Unpause') {

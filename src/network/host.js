@@ -1,4 +1,4 @@
-import { createServer as createHttpServer } from 'node:http';
+import { createServer as createHttpServer, validateHeaderValue } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import * as fs from 'node:fs/promises';
 import { clrTrim } from '../metadata/whitespace.js';
@@ -49,6 +49,25 @@ export class NetworkHost {
   get coreStartupHasCompleted() { return this.#startupComplete; }
   get listeners() { return this.#listeners.map(({ scheme, address, port, family, server, bound }) => ({ scheme, address, port, family, server, bound })); }
 
+  getListeningApiUrl(address = this.network.getBindAddress(null, { skipOverrides: true }).address) {
+    const preferredScheme = this.#redirectHttps || this.listenWithHttps ? 'https' : 'http';
+    const listening = this.#listeners.filter(entry => entry.server.listening);
+    const preferred = listening.filter(entry => entry.scheme === preferredScheme);
+    const candidates = preferred.length ? preferred : listening;
+    const host = address.replace(/^\[|\]$/gu, '');
+    const ipv6 = host.includes(':');
+    const listener = candidates.find(entry => entry.address === host)
+      ?? candidates.find(entry => entry.address === '::' && (ipv6 || !entry.ipv6Only) || entry.address === '0.0.0.0' && !ipv6)
+      ?? candidates[0];
+    let target = host;
+    if (listener?.address === '::') {
+      if (listener.ipv6Only && !ipv6) target = '::1';
+    } else if (listener?.address === '0.0.0.0') {
+      if (ipv6) target = '127.0.0.1';
+    } else if (listener) target = listener.address;
+    return this.network.getLocalApiUrl(target, { scheme: listener?.scheme ?? preferredScheme, port: listener?.port });
+  }
+
   initialize() {
     if (this.#closed) return Promise.reject(closed());
     return this.#initializing ??= (async () => {
@@ -67,11 +86,18 @@ export class NetworkHost {
 
   httpsRedirect(request, info) {
     if (!this.#redirectHttps || info.scheme.toLowerCase() === 'https') return null;
-    const target = new URL('https://' + info.host);
-    target.port = this.#httpsPort === 443 ? '' : String(this.#httpsPort);
-    // Redirect preserves the encoded origin-form path and query, including a
-    // captured Map prefix. Forwarded scheme/host were processed by the caller.
-    return target.origin + (request.url?.startsWith('/') ? request.url : new URL(request.url, target).pathname + new URL(request.url, target).search);
+    let target, destination;
+    try {
+      target = new URL('https://' + info.host);
+      target.port = this.#httpsPort === 443 ? '' : String(this.#httpsPort);
+      // Redirect preserves the encoded origin-form path and query, including a
+      // captured Map prefix. Forwarded scheme/host were processed by the caller.
+      destination = target.origin + (request.url?.startsWith('/') ? request.url : new URL(request.url, target).pathname + new URL(request.url, target).search);
+      validateHeaderValue('Location', destination);
+    } catch (error) {
+      throw Object.assign(new TypeError('Invalid redirect target.', { cause: error }), { status: 400, statusCode: 400 });
+    }
+    return destination;
   }
 
   start(application) {
@@ -85,10 +111,12 @@ export class NetworkHost {
       await this.initialize();
       this.signal.throwIfAborted();
       if (this.#baseUrl && this.#baseUrl.endsWith('/')) throw Object.assign(new TypeError('The application path prefix must not end with a slash.'), { code: 'invalid-application-path' });
-      const addresses = this.network.getAllBindInterfaces();
+      const current = this.getNetworkConfiguration();
+      const ipv6Only = current.EnableIPv6 && !current.EnableIPv4;
+      const addresses = ipv6Only && !nonempty(current.LocalNetworkAddresses?.[0]) ? ['::'] : this.network.getAllBindInterfaces();
       const specifications = addresses.flatMap(address => [
-        { scheme: 'http', address, port: this.#httpPort },
-        ...(this.listenWithHttps ? [{ scheme: 'https', address, port: this.#httpsPort }] : []),
+        { scheme: 'http', address, port: this.#httpPort, ipv6Only },
+        ...(this.listenWithHttps ? [{ scheme: 'https', address, port: this.#httpsPort, ipv6Only }] : []),
       ]);
       if (!specifications.length) {
         const fallback = new URL(this.fallbackUrl);
@@ -137,7 +165,8 @@ export class NetworkHost {
         const aborted = () => failed(this.signal.reason);
         server.once('error', failed).once('listening', listening);
         this.signal.addEventListener('abort', aborted, { once: true });
-        try { this.signal.throwIfAborted(); server.listen({ host: specification.address, port: specification.port, ipv6Only: specification.address !== '::', signal: this.signal }); }
+        try { this.signal.throwIfAborted(); server.listen({ host: specification.address, port: specification.port,
+          ipv6Only: specification.ipv6Only === true || specification.address !== '::', signal: this.signal }); }
         catch (error) { server.off('error', failed); failed(error); }
       });
       server.on('error', error => {
@@ -145,7 +174,14 @@ export class NetworkHost {
         try { void Promise.resolve(this.onError(error, { phase: 'listener', scheme: entry.scheme, address: entry.address, port: entry.port })).catch(failure => this.#backgroundErrors.push(failure)); }
         catch (failure) { this.#backgroundErrors.push(failure); }
       });
-    } catch (error) { application.webSockets?.detach(server); throw error; }
+    } catch (error) {
+      application.webSockets?.detach(server);
+      if (specification.optional) {
+        const index = this.#listeners.indexOf(entry);
+        if (index >= 0) this.#listeners.splice(index, 1);
+      }
+      throw error;
+    }
   }
 
   completeStartup() { this.signal.throwIfAborted(); this.#startupComplete = true; }
@@ -156,7 +192,7 @@ export class NetworkHost {
     if (this.#httpPort !== 0 && this.#httpsPort !== 0
       && (network.InternalHttpPort !== this.#httpPort || network.InternalHttpsPort !== this.#httpsPort) && system.IsPortAuthorized) {
       system.IsPortAuthorized = false;
-      await this.configurationStore.saveConfiguration();
+      await this.configurationStore?.saveConfiguration();
       restart = true;
     }
     if (nonempty(network.CertificatePath) && network.CertificatePath !== this.#certificatePath) {

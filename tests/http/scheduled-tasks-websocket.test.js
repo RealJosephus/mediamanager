@@ -141,9 +141,7 @@ test('scheduled task subscriptions force lifecycle snapshots, throttle progress 
     ];
     tasks.emit('started', { Task: tasks.values[0] });
     const adminStarted = await admin.received.next(message => message.MessageType === 'ScheduledTasksInfo');
-    const readerStarted = await reader.received.next(message => message.MessageType === 'ScheduledTasksInfo');
     assert.deepEqual(adminStarted.Data.map(task => task.Name), ['Alpha', 'Zulu']);
-    assert.deepEqual(readerStarted.Data.map(task => task.Name), ['Alpha', 'Zulu']);
     assert.match(adminStarted.MessageId, /^[0-9a-f]{32}$/u);
 
     tasks.values[0].CurrentProgressPercentage = 10;
@@ -156,10 +154,8 @@ test('scheduled task subscriptions force lifecycle snapshots, throttle progress 
     tasks.emit('progress', { Task: tasks.values[0], Progress: 20 });
     await admin.received.next(message => message.MessageType === 'ScheduledTasksInfo'
       && message.Data.some(task => task.CurrentProgressPercentage === 10));
-    await reader.received.next(message => message.MessageType === 'ScheduledTasksInfo'
-      && message.Data.some(task => task.CurrentProgressPercentage === 10));
     assert.equal(count(admin, 'ScheduledTasksInfo'), 2);
-    assert.equal(count(reader, 'ScheduledTasksInfo'), 2);
+    assert.equal(count(reader, 'ScheduledTasksInfo'), 0);
 
     reader.socket.send(stringifyNativeJson({ MessageType: 'SessionsStart', Data: ' 0 , +1000 ' }));
     reader.socket.send(stringifyNativeJson({ MessageType: 'ScheduledTasksInfoStop' }));
@@ -184,7 +180,7 @@ test('scheduled task subscriptions force lifecycle snapshots, throttle progress 
       MessageType: 'ScheduledTaskEnded', MessageId: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', Data: result
     });
     await delay(20);
-    assert.equal(count(reader, 'ScheduledTasksInfo'), 2, 'stopping removes the reader task-info subscription');
+    assert.equal(count(reader, 'ScheduledTasksInfo'), 0, 'ordinary authenticated sessions cannot subscribe to task information');
     assert.equal(count(reader, 'ScheduledTaskEnded'), 0, 'ordinary authenticated sessions do not receive task results');
 
     listGate = Promise.withResolvers();

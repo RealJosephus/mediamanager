@@ -1,6 +1,6 @@
 import { nativeTextBytes } from '../database/native-text.js';
 import { quoteIdentifier as q, tableDefinition } from '../database/model.js';
-import { nativeGuid, domainError } from './native.js';
+import { nativeGuid, domainError, permissionNames } from './native.js';
 import { searchHistoryClient, searchHistoryKey } from '../sessions/search-history.js';
 import { copyHomeSections } from './emby-home-sections.js';
 
@@ -32,29 +32,58 @@ async function copyPlaybackData(database, sourceId, targetId) {
 export async function copyUserData({ store, users, displayPreferences, sessions, onError = () => {} }, sourceId, targetIds, options) {
   const source = nativeGuid(sourceId), targets = [...new Set(targetIds.map(nativeGuid))];
   const selected = new Set(options), notifications = [];
+  const copyPolicy = selected.has('userpolicy');
+  const copyConfiguration = selected.has('userconfiguration');
+  const copyData = selected.has('userdata');
   let failure, failed = false;
-  try { await store.serializeWrites(async database => {
-    const original = await users.loadUser(database, source);
-    if (!original) throw domainError(500, 'Object reference not set to an instance of an object.');
-    const settings = selected.has('userconfiguration') ? await displayPreferences.getUserSettings(source) : null;
-    for (const target of targets) {
-      if (target === source) continue;
-      if (!await users.loadUser(database, target)) throw domainError(500, 'Object reference not set to an instance of an object.');
-      if (selected.has('userpolicy')) {
-        await users.updatePolicy(target, original.Policy);
-        notifications.push({ target, data: users.getUserDto(await users.getUser(target)), type: 'UserPolicyUpdated' });
-      }
-      if (selected.has('userconfiguration')) {
-        await users.updateConfiguration(target, original.Configuration);
-        await displayPreferences.updateUserSettings(target, settings);
-        await store.transaction(database => copyHomeSections(database, source, target));
-        const updated = await users.getUser(target);
-        users.emit('UserUpdated', updated);
-        notifications.push({ target, data: users.getUserDto(updated), type: 'UserConfigurationUpdated' });
-      }
-      if (selected.has('userdata')) await store.transaction(database => copyPlaybackData(database, source, target));
+  const loadUser = async (database, id) => {
+    const user = await users.loadUser(database, id);
+    if (!user) throw domainError(500, 'Object reference not set to an instance of an object.');
+    return user;
+  };
+  const loadSource = async database => ({
+    original: await loadUser(database, source),
+    settings: copyConfiguration ? await displayPreferences.getUserSettings(source) : null,
+  });
+  const copyTargetData = async (database, target, { original, settings }) => {
+    await loadUser(database, target);
+    if (copyConfiguration) {
+      await users.updateConfiguration(target, original.Configuration);
+      await displayPreferences.updateUserSettings(target, settings);
+      await store.transaction(database => copyHomeSections(database, source, target));
+      const updated = await users.getUser(target);
+      users.emit('UserUpdated', updated);
+      notifications.push({ target, data: users.getUserDto(updated), type: 'UserConfigurationUpdated' });
     }
-  }); } catch (error) { failure = error; failed = true; }
+    if (copyData) await store.transaction(database => copyPlaybackData(database, source, target));
+  };
+  try {
+    if (copyPolicy) await store.serializeUserAdministration(async () => {
+      const snapshot = await store.run(loadSource);
+      for (const target of targets) {
+        if (target === source) continue;
+        const { original } = snapshot;
+        const policy = { ...original.Policy };
+        const lyricKind = permissionNames.indexOf('EnableLyricManagement');
+        const lyricRow = original.Permissions?.find(row => row.Kind === lyricKind);
+        if (lyricRow !== undefined) policy.EnableLyricManagement = Boolean(lyricRow.Value);
+        await store.run(database => loadUser(database, target));
+        // Disabling a user can wait for login and session cleanup. Those
+        // operations must be able to acquire their own connection and write lock.
+        await users.updatePolicy(target, policy);
+        notifications.push({ target, data: users.getUserDto(await users.getUser(target)), type: 'UserPolicyUpdated' });
+        if (copyConfiguration || copyData) {
+          await store.serializeWrites(database => copyTargetData(database, target, snapshot));
+        }
+      }
+    });
+    else await store.serializeWrites(async database => {
+      const snapshot = await loadSource(database);
+      for (const target of targets) {
+        if (target !== source) await copyTargetData(database, target, snapshot);
+      }
+    });
+  } catch (error) { failure = error; failed = true; }
   // Network delivery cannot retain the database writer lock or reverse a
   // committed copy. Earlier successful targets still receive their updates.
   for (const { target, data, type } of notifications) try {

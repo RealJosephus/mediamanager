@@ -1,6 +1,6 @@
 import { cleanValue, guid, idKey, libraryError, repositoryCleanName, repositoryValue, unsupported } from './records.js';
 import { BindingError } from '../http/binding.js';
-import { clrTrim, clrWhitespace } from '../metadata/whitespace.js';
+import { clrTrim } from '../metadata/whitespace.js';
 import { lowerInvariant } from '../core/identity.js';
 import { parseInvariantDate } from '../core/invariant-date-parse.js';
 import { getRatingScore } from '../core/localization-data.js';
@@ -8,6 +8,7 @@ import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { imageTypes as imageTypeNames } from '../metadata/image-paths.js';
 import { sortMemoryItems } from './memory-sort.js';
 import { randomBytes } from 'node:crypto';
+import { parseXGuid } from '../users/native.js';
 
 const arrays = Object.assign(Object.create(null), {
   includeitemtypes: ',', excludeitemtypes: ',', ids: ',', excludeitemids: ',', mediatypes: ',', fields: ',', filters: ',',
@@ -170,23 +171,8 @@ function collectionGuidValue(value) {
   if (d) return d[1].toLowerCase();
   const n = /^([0-9a-f]{32})$/iu.exec(text);
   if (n) return guid(n[1]);
-  const space = `[${clrWhitespace}]*`;
-  const hexValue = `0x${space}\\+?${space}([0-9a-f]+)`;
-  const bytes = Array.from({ length: 8 }, () => hexValue).join(`${space},${space}`);
-  const x = new RegExp(`^\\{${space}${hexValue}${space},${space}${hexValue}${space},${space}${hexValue}${space},${space}\\{${space}${bytes}${space}\\}${space}\\}$`, 'iu').exec(text);
-  if (x) {
-    const values = x.slice(1).map(part => BigInt(`0x${part}`));
-    if (values.slice(0, 3).some(part => part > 0xffffffffn)
-      || values.slice(3).some(part => part > 0xffn)) return undefined;
-    values[1] &= 0xffffn;
-    values[2] &= 0xffffn;
-    const hex = (part, width) => part.toString(16).padStart(width, '0');
-    const parts = [hex(values[0], 8), hex(values[1], 4), hex(values[2], 4),
-      `${hex(values[3], 2)}${hex(values[4], 2)}`,
-      values.slice(5).map(part => hex(part, 2)).join('')];
-    return parts.join('-').toLowerCase();
-  }
-  return undefined;
+  const x = parseXGuid(text, { collection: true });
+  return x && guid(x);
 }
 
 function int32Value(value) {

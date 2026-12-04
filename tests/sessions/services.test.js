@@ -26,7 +26,7 @@ async function seed(db) {
     ChannelId: null, ExternalId: null, PrimaryVersionId: null, ExtraType: null, IsFolder: false, RunTimeTicks: 72000000000n
   });
 }
-async function services(db) {
+async function services(db, sessionClock = clock) {
   const store = new DomainStore(db);
   await store.transaction(seed);
   const administrators = new Map([[guidN(USER), true], [guidN(SECOND), false]]);
@@ -45,9 +45,41 @@ async function services(db) {
     getItemDto: async (item) => ({ Id: guidN(item.Id), Name: item.Name, RunTimeTicks: item.RunTimeTicks }),
   };
   const userData = new UserDataService({ store, library, users, clock });
-  const sessions = new SessionService({ store, library, users, userData, serverId: 'server', clock, automaticProgress: false });
+  const sessions = new SessionService({ store, library, users, userData, serverId: 'server', clock: sessionClock, automaticProgress: false });
   return { store, users, library, userData, sessions };
 }
+
+test('session lists follow the latest activity and a delayed disconnect preserves a replacement session', async t => {
+  const db = await createPostgresTestDatabase(t, 'session_reconnect_order');
+  let now = clock();
+  const { sessions, users } = await services(db, () => now);
+  try {
+    const auth = { Client: 'App', DeviceId: 'desktop', Version: '1', User: await users.getUser(USER) };
+    const first = await sessions.logActivity(auth);
+    const detachOld = sessions.attachController(first.Id, { isActive: () => false });
+    now = new Date(now.valueOf() + 1000);
+    const second = await sessions.logActivity({ ...auth, DeviceId: 'tablet' });
+    const ids = async () => (await sessions.getSessions(auth)).map(session => session.Id);
+    assert.deepEqual(await ids(), [second.Id, first.Id]);
+    now = new Date(now.valueOf() + 1000);
+    await sessions.logActivity(auth);
+    assert.deepEqual(await ids(), [first.Id, second.Id]);
+
+    const ended = [];
+    sessions.on('SessionEnded', event => ended.push(event.SessionInfo.Id));
+    await sessions.endSession(first.Id);
+    const replacement = await sessions.logActivity(auth);
+    assert.equal(replacement.Id, first.Id);
+    sessions.attachController(replacement.Id, { isActive: () => true });
+    await detachOld();
+    assert.equal(sessions.getSession(replacement.Id).IsActive, true);
+    assert.deepEqual(ended, [first.Id]);
+  } finally {
+    await sessions.close();
+    await db.close();
+  }
+});
+
 test('postgres: concurrent persisted playback, key preference, alternate propagation and events', async t => {
     const db = await createPostgresTestDatabase(t, 'sessions_playback');
     let sessions;
