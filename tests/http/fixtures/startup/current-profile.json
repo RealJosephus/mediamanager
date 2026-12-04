@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "scope": "Tracked neutral Startup scenarios used with the current designated Native HTTP and XML readers.",
+  "inputs": [
+    {
+      "role": "scenarios",
+      "filename": "input.json",
+      "bytes": 16789,
+      "sha256": "7561da59b7bf5a8545781a44f4481a57c185e15564bc3ae73ff67c64e1a4ab1a"
+    },
+    {
+      "role": "oracleSource",
+      "filename": "current/Program.cs",
+      "bytes": 17463,
+      "sha256": "d3f97d9e52037788f6d4a594d81d72a84ef6f87826c5e3e269e9d930e7724082"
+    },
+    {
+      "role": "oracleProject",
+      "filename": "current/Oracle.csproj",
+      "bytes": 1396,
+      "sha256": "c5936b638687cacfe334bd87f44813ff790ff5cb0708e981702d45fbdcc94916"
+    },
+    {
+      "role": "functionalProjection",
+      "filename": "../../startup-current-observations.mts",
+      "bytes": 1534,
+      "sha256": "1fbf8b28b99af52af7e66a4c652766fc53ef73c61a87f431459ab27cc8f50dd5"
+    },
+    {
+      "role": "buildProperties",
+      "filename": "../../../Directory.Build.props",
+      "bytes": 780,
+      "sha256": "d13564ee3d33568e7f897c6fe74ea5e71cc5ef9539e16854e628c5295c2319bd"
+    },
+    {
+      "role": "stateProjection",
+      "filename": "observations.mts",
+      "bytes": 6580,
+      "sha256": "d4fd4a430a1071486cb28270261a78977c51a4018a9f93e9c074d6605c25dc3c"
+    }
+  ]
+}
