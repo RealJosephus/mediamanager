@@ -1,4 +1,5 @@
-import { validationExecutable, validationOutputRoot, validationPath } from '../validation/paths.js';
+import { assertValidationOutputChild, validationExecutable, validationPath } from '../validation/paths.js';
+import { relocateFileContent } from './relocate-paths.js';
 // Isolated frozen-Jellyfin oracle for HTTP(S) .strm static playback.
 // The reference runtime and source database are copied; neither is modified.
 import assert from 'node:assert/strict';
@@ -18,9 +19,8 @@ const [outputArgument, nativePortArgument, upstreamPortArgument, tlsPortArgument
 if (!outputArgument || !nativePortArgument || !upstreamPortArgument || !tlsPortArgument) {
   throw new Error('Usage: node tools/compat/record-remote-static.js <new-evidence-directory> <native-port> <upstream-port> <tls-port>');
 }
-const evidence = validationPath(path.resolve(repo, outputArgument));
-const allowedRoot = validationOutputRoot();
-if (evidence === allowedRoot || !evidence.startsWith(allowedRoot + path.sep) || existsSync(evidence)) {
+const evidence = assertValidationOutputChild(validationPath(path.resolve(repo, outputArgument)));
+if (existsSync(evidence)) {
   throw new Error('Evidence must be a new child directory of the configured validation output root.');
 }
 const nativePort = Number(nativePortArgument), upstreamPort = Number(upstreamPortArgument), tlsPort = Number(tlsPortArgument);
@@ -116,11 +116,9 @@ async function prepareReference() {
   } });
   await mkdir(path.join(reference, 'log'), { recursive: true });
   await cp(sourceDatabase, databasePath, { force: false, errorOnExist: true });
-  const sourceForms = [sourceRoot, sourceRoot.replaceAll('\\', '/'), sourceRoot.replaceAll('\\', '\\\\')];
   for (const file of await walk(reference)) {
     if (!/\.(?:json|xml)$/u.test(file)) continue;
-    let content = await readFile(file, 'utf8');
-    for (const oldPath of sourceForms) content = content.replaceAll(oldPath, reference);
+    let content = relocateFileContent(file, await readFile(file, 'utf8'), sourceRoot, reference);
     if (path.basename(file).toLowerCase() === 'network.xml') {
       content = content.replace(/<(InternalHttpPort|PublicHttpPort)>\d+<\/\1>/gu, (_, name) => `<${name}>${nativePort}</${name}>`);
       content = content.replace(/<AutoDiscovery>true<\/AutoDiscovery>/gu, '<AutoDiscovery>false</AutoDiscovery>');

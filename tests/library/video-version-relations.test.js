@@ -164,6 +164,10 @@ for (const mode of ['version-link-conflict', 'database-failure']) test(
       const imageHost = value.host.images, images = loaded.context.images, logs = [];
       const bytes = await readFile(new URL('../images/fixtures/processor/original-http.png', import.meta.url));
       let requests = 0, persistedImages = 0, convertedPath, convertedBytes;
+      imageHost.lookup = async host => {
+        assert.equal(host, 'version-image.invalid');
+        return ['93.184.216.34'];
+      };
       imageHost.fetch = async url => {
         assert.equal(url, remotePath); requests++;
         return new Response(bytes, { headers: { 'content-type': 'image/png' } });

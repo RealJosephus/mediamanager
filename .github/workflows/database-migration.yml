@@ -22,7 +22,10 @@ on:
       - 'tests/migration/skip-segments.test.js'
       - 'tools/ci/*migration*'
       - 'tools/ci/fetch-emby-server.ps1'
+      - 'tools/ci/setup-media.ps1'
+      - 'tools/ci/verify-dotnet.ps1'
       - 'tests/fixtures/jellyfin-reference/**'
+      - 'tests/fixtures/recorded-native/**'
       - '.github/workflows/database-migration.yml'
   pull_request:
     paths:
@@ -45,11 +48,17 @@ on:
       - 'tests/migration/skip-segments.test.js'
       - 'tools/ci/*migration*'
       - 'tools/ci/fetch-emby-server.ps1'
+      - 'tools/ci/setup-media.ps1'
+      - 'tools/ci/verify-dotnet.ps1'
       - 'tests/fixtures/jellyfin-reference/**'
+      - 'tests/fixtures/recorded-native/**'
       - '.github/workflows/database-migration.yml'
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: database-migration-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'automatic' }}
+  cancel-in-progress: true
 jobs:
   emby-inputs:
     name: Freeze official Emby inputs
@@ -118,7 +127,7 @@ jobs:
         with:
           postgres-version: '17'
           user: validation
-      - run: npm ci --bin-links=false
+      - run: npm ci --bin-links=false --ignore-scripts
       - name: Prepare official server
         shell: pwsh
         env:
@@ -196,7 +205,7 @@ jobs:
         with:
           postgres-version: '17'
           user: validation
-      - run: npm ci --bin-links=false
+      - run: npm ci --bin-links=false --ignore-scripts
       - name: Prepare official media tools
         shell: pwsh
         env:

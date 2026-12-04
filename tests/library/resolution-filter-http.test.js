@@ -18,6 +18,12 @@ function expectedContract(entry) {
   };
 }
 
+function expectedStartIndex(query, status) {
+  if (status !== 200) return null;
+  const raw = new URLSearchParams(query).get('StartIndex');
+  return raw == null ? 0 : Number(raw);
+}
+
 for (const dialect of ['postgres']) {
   test(`${dialect}: ${native.cases.length} candidate cases / ${expectedHttpCases} Items requests match frozen Jellyfin v3`, {
     skip: dialect === 'postgres' && !process.env.MEDIAMANAGER_TEST_POSTGRES,
@@ -26,6 +32,8 @@ for (const dialect of ['postgres']) {
       dialect,
       fixture: input,
       connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES,
+      captureStartIndex: true,
+      captureOrder: true,
     });
     assert.equal(actual.cases.length, native.cases.length);
     assert.equal(actual.httpCases, expectedHttpCases);
@@ -38,7 +46,12 @@ for (const dialect of ['postgres']) {
       assert.equal(actualCase.auth, expected.auth, actualCase.name);
       assert.deepEqual(actualCase.endpoints.map(entry => entry.endpoint), expected.endpoints, actualCase.name);
       for (const endpoint of actualCase.endpoints) {
-        assert.deepEqual(endpoint.contract, expectedContract(expected), `${dialect}:${actualCase.name}:${endpoint.endpoint}`);
+        const { startIndex, orderedKeys, orderedIds, ...contract } = endpoint.contract;
+        assert.deepEqual(contract, expectedContract(expected), `${dialect}:${actualCase.name}:${endpoint.endpoint}`);
+        assert.equal(startIndex, expectedStartIndex(actualCase.query, expected.status),
+          `${dialect}:${actualCase.name}:${endpoint.endpoint}:startIndex`);
+        assert.equal(orderedKeys.length, expected.keys.length, `${dialect}:${actualCase.name}:${endpoint.endpoint}:orderedKeys`);
+        assert.equal(orderedIds.length, expected.keys.length, `${dialect}:${actualCase.name}:${endpoint.endpoint}:orderedIds`);
       }
     }
     assert.deepEqual(actual.afterReads, actual.beforeReads, `${dialect}: media tables changed during HTTP reads`);

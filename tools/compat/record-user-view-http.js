@@ -1178,11 +1178,11 @@ const contract = captureContract(records, setupRecords, caseStages, stages);
 const checks = Object.fromEntries(Object.entries(contract).filter(([, value]) => typeof value === 'boolean'));
 await current.finish();
 const passed = !outcomeError && Object.values(checks).every(Boolean)
-  && lifecycle.shutdownStatus === 204 && lifecycle.result.code === 0 && lifecycle.result.signal === null
-  && lifecycle.pidGone && lifecycle.portAvailable;
+  && lifecycle?.shutdownStatus === 204 && lifecycle?.result?.code === 0 && lifecycle?.result?.signal === null
+  && Boolean(lifecycle?.pidGone) && Boolean(lifecycle?.portAvailable);
 const summary = { passed, candidateVerified: false, cases: records.length, snapshots: caseStages.length,
-  processResult: lifecycle.result, portAvailable: lifecycle.portAvailable, pidGone: lifecycle.pidGone,
-  cleanShutdown: lifecycle.shutdownStatus === 204, ...inputHashes, checks, contractFailures: contract.responseFailures,
+  processResult: lifecycle?.result ?? null, portAvailable: Boolean(lifecycle?.portAvailable), pidGone: Boolean(lifecycle?.pidGone),
+  cleanShutdown: lifecycle?.shutdownStatus === 204, ...inputHashes, checks, contractFailures: contract.responseFailures,
   error: outcomeError ? { name: outcomeError.name, message: outcomeError.message, stack: outcomeError.stack } : null };
 await writeFile(path.join(outputRoot, 'summary.json'), json(summary), { flag: 'wx' });
 await writeFile(path.join(outputRoot, 'provenance.json'), json({ scenario: scenarioName, preparation,
@@ -1194,6 +1194,6 @@ finally { await privateOutput.publishAndClose(); }
 throw privateOutput.publicError(failure);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   await recordUserViewHttp(...process.argv.slice(2));
 }

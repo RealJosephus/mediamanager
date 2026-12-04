@@ -1,4 +1,4 @@
-import { validationExecutable, validationOutputRoot, validationPath } from '../validation/paths.js';
+import { assertValidationOutputChild, validationExecutable, validationPath } from '../validation/paths.js';
 // Record actual frozen-DLL episode and media-source ordering arithmetic.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -11,8 +11,8 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const [outputArgument] = process.argv.slice(2);
 if (!outputArgument) throw new Error('Usage: node tools/compat/record-next-up-order.js <new-evidence-directory>');
-const output = validationPath(path.resolve(root, outputArgument)), evidenceRoot = validationOutputRoot();
-if (!output.startsWith(evidenceRoot + path.sep) || existsSync(output)) throw new Error('Output must be a new evidence child directory.');
+const output = assertValidationOutputChild(validationPath(path.resolve(root, outputArgument)));
+if (existsSync(output)) throw new Error('Output must be a new evidence child directory.');
 await mkdir(output, { recursive: true });
 const episodes = [];
 const values = [null, -2147483648, -1, 0, 1, 1000, 2147483647];

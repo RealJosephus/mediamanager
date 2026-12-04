@@ -54,22 +54,26 @@ async function smokeRuntime(root) {
   // Resolve validate-reference's runtime imports before its documented argument guard.
   await assert.rejects(nodeCommand([path.join(root, 'tools/database/validate-reference.js')], { cwd: root }),
     error => error.message.includes('SOURCE_SQLITE NEW_EVIDENCE_DIRECTORY'));
-  const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('MEDIAMANAGER_')));
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('MEDIAMANAGER_')));
   await assert.rejects(nodeCommand([path.join(root, 'src/main.js')], { cwd: root, env: environment }),
     error => error.message.includes('MEDIAMANAGER_POSTGRES is required'));
   return { dependencies, sdkExports: Object.keys(sdk.exports), plugins,
     nativeImageBindings: true, bootstrapConfigurationGuard: true, databaseCliHelp: true };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const root = fileURLToPath(new URL('../../', import.meta.url));
+if (import.meta.main) {
+  const root = await realpath(fileURLToPath(new URL('../../', import.meta.url)));
   if (process.argv.length === 3 && process.argv[2] === '--smoke') console.log(JSON.stringify(await smokeRuntime(root)));
   else if (process.argv.length <= 3) {
     const receipt = await prepareRelease(root);
     if (process.argv[2]) {
-      const filename = path.resolve(process.argv[2]); inside(path.join(root, '.test-output'), filename);
-      if (path.dirname(filename) !== path.join(root, '.test-output')) throw new Error('Receipt must be a new direct child of .test-output.');
-      await writeJson(filename, receipt);
+      const filename = path.resolve(process.argv[2]);
+      const outputDirectory = path.join(root, '.test-output');
+      const resolvedParent = await realpath(path.dirname(filename));
+      const canonicalFile = path.join(resolvedParent, path.basename(filename));
+      inside(outputDirectory, canonicalFile);
+      if (resolvedParent !== outputDirectory) throw new Error('Receipt must be a new direct child of .test-output.');
+      await writeJson(canonicalFile, receipt);
     }
     else console.log(JSON.stringify(receipt, null, 2));
   } else throw new Error('Usage: node tools/release/prepare.js [NEW_RECEIPT_PATH]');

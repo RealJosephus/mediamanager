@@ -23,6 +23,12 @@ function expectedContract(entry) {
   };
 }
 
+function expectedStartIndex(query, status) {
+  if (status !== 200) return null;
+  const raw = new URLSearchParams(query).get('StartIndex');
+  return raw == null ? 0 : Number(raw);
+}
+
 for (const dialect of ['postgres']) {
   test(`${dialect}: ${native.cases.length} person-filter cases / ${expectedHttpCases} Items requests match frozen Jellyfin`, {
     skip: dialect === 'postgres' && !process.env.MEDIAMANAGER_TEST_POSTGRES,
@@ -32,6 +38,8 @@ for (const dialect of ['postgres']) {
       fixture: candidateInput,
       connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES,
       scenarioName: 'person-filter',
+      captureStartIndex: true,
+      captureOrder: true,
       captureSortNames: true,
       captureErrorText: true,
     });
@@ -46,7 +54,13 @@ for (const dialect of ['postgres']) {
       assert.equal(actualCase.auth, expected.auth, actualCase.name);
       assert.deepEqual(actualCase.endpoints.map(entry => entry.endpoint), expected.endpoints, actualCase.name);
       for (const endpoint of actualCase.endpoints) {
-        assert.deepEqual(endpoint.contract, expectedContract(expected), `${dialect}:${actualCase.name}:${endpoint.endpoint}`);
+        const { startIndex, orderedIds, ...rest } = endpoint.contract;
+        const contract = expected.orderedKeys ? rest : (({ orderedKeys: _ignored, ...other }) => other)(rest);
+        assert.deepEqual(contract, expectedContract(expected), `${dialect}:${actualCase.name}:${endpoint.endpoint}`);
+        assert.equal(startIndex, expectedStartIndex(actualCase.query, expected.status),
+          `${dialect}:${actualCase.name}:${endpoint.endpoint}:startIndex`);
+        assert.deepEqual([...orderedIds].sort(), expected.ids,
+          `${dialect}:${actualCase.name}:${endpoint.endpoint}:ids`);
         if (expected.orderedKeys) {
           assert.deepEqual(endpoint.contract.orderedKeys, expected.orderedKeys,
             `${dialect}:${actualCase.name}:${endpoint.endpoint}:order`);

@@ -8,6 +8,105 @@ const companionPackages = new Map([
   ['@napi-rs/canvas', '@napi-rs/canvas-'],
 ]);
 
+const spdxTextMatchers = new Map([
+  ['Apache-2.0', text => /apache license[\s\S]*?version 2\.0/iu.test(text)],
+  ['GPL-3.0-only', text => /gnu general public license[\s\S]*?version 3/iu.test(text)],
+  ['GPL-3.0-or-later', text => /gnu general public license[\s\S]*?version 3/iu.test(text)],
+  ['GPL-2.0-only', text => /gnu general public license[\s\S]*?version 2/iu.test(text)],
+  ['GPL-2.0-or-later', text => /gnu general public license[\s\S]*?version 2/iu.test(text)],
+  ['MIT', text => completeMitText(text) || /permission is hereby granted, free of charge/iu.test(text)],
+  ['ISC', text => /permission to use, copy, modify, and(?:\/or)? distribute this software/iu.test(text)],
+  ['BSD-2-Clause', text => /redistribution and use in source and binary forms/iu.test(text)],
+  ['BSD-3-Clause', text => /redistribution and use in source and binary forms/iu.test(text)],
+  ['0BSD', text => /permission to use, copy, modify, and\/or distribute/iu.test(text)],
+  ['MPL-2.0', text => /mozilla public license[\s\S]*?version 2\.0/iu.test(text)],
+  ['BlueOak-1.0.0', text => /blue oak model license/iu.test(text)],
+]);
+
+const spdxOperators = new Set(['AND', 'OR', 'WITH']);
+const spdxIdentifier = /^(?:DocumentRef-[A-Za-z0-9.-]+:)?[A-Za-z0-9][A-Za-z0-9.-]*\+?$/u;
+
+export function isCompoundSpdx(expression) {
+  return typeof expression === 'string' && /[()]|(?:^|\s)(?:AND|OR|WITH)(?:\s|$)/u.test(expression);
+}
+
+/**
+ * Splits a compound SPDX license expression into top-level AND clauses, where
+ * each clause is an array of OR-alternative license identifiers.
+ */
+export function parseSpdxClauses(expression) {
+  if (typeof expression !== 'string' || !expression.trim()) return [];
+  const tokens = expression.match(/\(|\)|[^\s()]+/gu) ?? [];
+  let index = 0;
+  function identifier() {
+    const token = tokens[index++];
+    if (!token || spdxOperators.has(token) || !spdxIdentifier.test(token)) throw new SyntaxError('Expected an SPDX identifier.');
+    return token;
+  }
+  function parseOr() {
+    let left = parseAnd();
+    while (tokens[index] === 'OR') {
+      index++;
+      const right = parseAnd();
+      const combined = [];
+      for (const l of left) for (const r of right) combined.push([...l, ...r]);
+      left = combined;
+    }
+    return left;
+  }
+  function parseAnd() {
+    let left = parsePrimary();
+    while (tokens[index] === 'AND') {
+      index++;
+      left = [...left, ...parsePrimary()];
+    }
+    return left;
+  }
+  function parsePrimary() {
+    if (tokens[index] === '(') {
+      index++;
+      const inner = parseOr();
+      if (tokens[index++] !== ')') throw new SyntaxError('Expected a closing SPDX parenthesis.');
+      return inner;
+    }
+    const id = identifier();
+    if (tokens[index] !== 'WITH') return [[id]];
+    index++;
+    return [[`${id} WITH ${identifier()}`]];
+  }
+  try {
+    const clauses = parseOr();
+    return index === tokens.length ? clauses : [];
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return [];
+  }
+}
+
+const spdxExceptionMatchers = new Map([
+  ['LLVM-exception', text => /llvm exceptions to the apache 2\.0 license/iu.test(text)],
+  ['Classpath-exception-2.0', text => /classpath exception/iu.test(text)],
+  ['GCC-exception-3.1', text => /gcc runtime library exception/iu.test(text)],
+]);
+
+function spdxComponentCovered(spdxId, combinedTexts) {
+  const parts = spdxId.split(/\s+WITH\s+/u).map(part => part.trim());
+  const baseId = parts[0];
+  const exceptionId = parts[1];
+  let baseCovered = false;
+  if (baseId === 'LGPL-3.0-or-later' || baseId === 'LGPL-3.0-only' || baseId === 'LGPL-3.0') {
+    baseCovered = combinedTexts.some(text => /gnu lesser general public license[\s\S]*?version 3/iu.test(text))
+      && combinedTexts.some(text => /gnu general public license[\s\S]*?version 3/iu.test(text));
+  } else {
+    const matcher = spdxTextMatchers.get(baseId);
+    baseCovered = matcher ? combinedTexts.some(matcher) : false;
+  }
+  if (!baseCovered) return false;
+  if (!exceptionId) return true;
+  const exceptionMatcher = spdxExceptionMatchers.get(exceptionId);
+  return exceptionMatcher ? combinedTexts.some(exceptionMatcher) : false;
+}
+
 export function completeMitText(text) {
   const normalized = text.replace(/\s+/gu, ' ').toLowerCase();
   return normalized.includes('copyright')
@@ -19,6 +118,7 @@ export function completeMitText(text) {
 export async function resolveDependencyLicenseTexts(root, packages, manifests) {
   const catalog = JSON.parse(await readFile(path.join(root, materialsPath, 'index.json'), 'utf8'));
   const documents = new Map(catalog.documents.map(document => [document.path, document]));
+  const standardLicenses = catalog.standardLicenses ?? {};
   const verified = new Set();
   async function documentPath(filename) {
     const document = documents.get(filename);
@@ -33,6 +133,9 @@ export async function resolveDependencyLicenseTexts(root, packages, manifests) {
     }
     return relative;
   }
+  const addUnique = (target, items) => {
+    for (const item of items) if (!target.includes(item)) target.push(item);
+  };
   for (const pkg of packages) {
     if (pkg.distribution.workspace) continue;
     for (const source of catalog.packages.filter(entry => entry.name === pkg.name && entry.version === pkg.version
@@ -45,9 +148,9 @@ export async function resolveDependencyLicenseTexts(root, packages, manifests) {
       }
       const licenseTexts = await Promise.all(source.licenseTexts.map(documentPath));
       const notices = await Promise.all((source.notices ?? []).map(documentPath));
-      pkg.licenses.push(...licenseTexts, ...notices);
-      pkg.licenseTexts.push(...licenseTexts);
-      pkg.licenseSources = [{ metadata: metadataPath, gitHead: source.gitHead, licenseTexts, notices }];
+      addUnique(pkg.licenses, [...licenseTexts, ...notices]);
+      addUnique(pkg.licenseTexts, licenseTexts);
+      pkg.licenseSources = [...(pkg.licenseSources ?? []), { metadata: metadataPath, gitHead: source.gitHead, licenseTexts, notices }];
     }
   }
   for (const [ownerName, prefix] of companionPackages) {
@@ -56,10 +159,53 @@ export async function resolveDependencyLicenseTexts(root, packages, manifests) {
     for (const pkg of packages) {
       if (!pkg.name.startsWith(prefix) || pkg.version !== owner.version || pkg.license !== owner.license
         || manifest.optionalDependencies?.[pkg.name] !== pkg.version) continue;
-      pkg.licenseTexts.push(...owner.licenseTexts);
-      pkg.licenses.push(...owner.licenseTexts);
-      pkg.licenseSources = [{ package: owner.path, version: owner.version, licenseTexts: owner.licenseTexts }];
+      addUnique(pkg.licenseTexts, owner.licenseTexts);
+      addUnique(pkg.licenses, owner.licenseTexts);
+      pkg.licenseSources = [...(pkg.licenseSources ?? []), { package: owner.path, version: owner.version, licenseTexts: owner.licenseTexts }];
     }
   }
-  return packages.filter(pkg => !pkg.distribution.workspace && !pkg.licenseTexts.length).map(pkg => pkg.path);
+  const unavailable = [];
+  for (const pkg of packages) {
+    if (pkg.distribution.workspace) continue;
+    const license = pkg.license;
+    const clauses = parseSpdxClauses(license);
+    if (typeof license === 'string' && !clauses.length && !/^SEE LICENSE IN \S.*$/u.test(license)) {
+      unavailable.push(pkg.path);
+      continue;
+    }
+    const requiresClauseCheck = isCompoundSpdx(pkg.license) || /^LGPL-3\.0(?:-(?:only|or-later))?$/u.test(pkg.license ?? '');
+    if (!requiresClauseCheck) {
+      if (!pkg.licenseTexts.length) unavailable.push(pkg.path);
+      continue;
+    }
+    const readTexts = async () => Promise.all(pkg.licenseTexts.map(async relative => {
+      try { return await readFile(path.join(root, relative), 'utf8'); }
+      catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
+    }));
+    let texts = await readTexts();
+    for (const alternatives of clauses) {
+      if (alternatives.some(id => spdxComponentCovered(id, texts))) continue;
+      for (const id of alternatives) {
+        const baseId = id.split(/\s+WITH\s+/u)[0].trim();
+        const standardDocs = standardLicenses[baseId];
+        if (!Array.isArray(standardDocs) || !standardDocs.length) continue;
+        const resolvedDocs = await Promise.all(standardDocs.map(documentPath));
+        const extraNotices = /^@img\/sharp-(?:win32|wasm32)/u.test(pkg.name ?? '') && documents.has('sharp-libvips-THIRD-PARTY-NOTICES.md')
+          ? [await documentPath('sharp-libvips-THIRD-PARTY-NOTICES.md')]
+          : [];
+        addUnique(pkg.licenseTexts, resolvedDocs);
+        addUnique(pkg.licenses, [...resolvedDocs, ...extraNotices]);
+        pkg.licenseSources = [...(pkg.licenseSources ?? []), {
+          standardLicense: baseId,
+          licenseTexts: resolvedDocs,
+          ...(extraNotices.length ? { notices: extraNotices } : {}),
+        }];
+        texts = await readTexts();
+        if (spdxComponentCovered(id, texts)) break;
+      }
+    }
+    const complete = clauses.every(alternatives => alternatives.some(id => spdxComponentCovered(id, texts)));
+    if (!complete || !pkg.licenseTexts.length) unavailable.push(pkg.path);
+  }
+  return unavailable;
 }

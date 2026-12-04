@@ -1,25 +1,33 @@
 import { validationPath } from '../validation/paths.js';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { extractCSharpMethod } from './csharp-extract.js';
 
+export { extractCSharpMethod };
+
+const escapeXmlAttr = value => String(value)
+  .replaceAll('&', '&amp;')
+  .replaceAll('<', '&lt;')
+  .replaceAll('>', '&gt;')
+  .replaceAll('"', '&quot;')
+  .replaceAll("'", '&apos;');
+
+if (import.meta.main) {
 const root = validationPath(resolve('.test-input/oracle'));
 await mkdir(root, { recursive: true });
 const source = validationPath(resolve('.test-input/baselines/jellyfin-current/source'));
+const escapedSource = escapeXmlAttr(source);
 const auth = await readFile(`${source}/Jellyfin.Server.Implementations/Security/AuthorizationContext.cs`, 'utf8');
 const signature = 'public static Dictionary<string, string> GetParts(';
-const start = auth.indexOf(signature);
-let end = auth.indexOf('{', start) + 1;
-let depth = 1;
-while (depth) { if (auth[end] === '{') depth++; else if (auth[end] === '}') depth--; end++; }
-const parts = auth.slice(start, end);
+const parts = extractCSharpMethod(auth, signature);
 await writeFile(`${root}/Oracle.csproj`, `<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
   <ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" />
-    <Compile Include="${source}/MediaBrowser.Common/Extensions/BaseExtensions.cs" Link="BaseExtensions.cs" />
-    <Compile Include="${source}/MediaBrowser.Model/Cryptography/PasswordHash.cs" Link="PasswordHash.cs" />
-    <Compile Include="${source}/MediaBrowser.Model/Cryptography/Constants.cs" Link="Constants.cs" />
-    <Compile Include="${source}/MediaBrowser.Model/Cryptography/ICryptoProvider.cs" Link="ICryptoProvider.cs" />
-    <Compile Include="${source}/Emby.Server.Implementations/Cryptography/CryptographyProvider.cs" Link="CryptographyProvider.cs" />
+    <Compile Include="${escapedSource}/MediaBrowser.Common/Extensions/BaseExtensions.cs" Link="BaseExtensions.cs" />
+    <Compile Include="${escapedSource}/MediaBrowser.Model/Cryptography/PasswordHash.cs" Link="PasswordHash.cs" />
+    <Compile Include="${escapedSource}/MediaBrowser.Model/Cryptography/Constants.cs" Link="Constants.cs" />
+    <Compile Include="${escapedSource}/MediaBrowser.Model/Cryptography/ICryptoProvider.cs" Link="ICryptoProvider.cs" />
+    <Compile Include="${escapedSource}/Emby.Server.Implementations/Cryptography/CryptographyProvider.cs" Link="CryptographyProvider.cs" />
   </ItemGroup>
 </Project>`);
 await writeFile(`${root}/Program.cs`, `using System.Globalization;
@@ -127,3 +135,4 @@ ${parts}
 }
 `);
 console.log(root);
+}

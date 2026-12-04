@@ -1,4 +1,5 @@
-import { validationExecutable, validationOutputRoot, validationPath } from '../validation/paths.js';
+import { assertValidationOutputChild, validationExecutable, validationPath } from '../validation/paths.js';
+import { relocateFileContent } from './relocate-paths.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync } from 'node:fs';
@@ -15,9 +16,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../
 const [outputArgument, portArgument] = process.argv.slice(2);
 if (!outputArgument || !portArgument) throw new Error('Usage: node tools/compat/record-vobsub-mks-http.js <new-evidence-directory> <loopback-port>');
 
-const outputRoot = validationPath(path.resolve(repoRoot, outputArgument));
-const allowedRoot = validationOutputRoot();
-if (outputRoot === allowedRoot || !outputRoot.startsWith(allowedRoot + path.sep)) throw new Error('The evidence directory must be a new child of the configured validation output root.');
+const outputRoot = assertValidationOutputChild(validationPath(path.resolve(repoRoot, outputArgument)));
 if (existsSync(outputRoot)) throw new Error(`Evidence directory already exists: ${outputRoot}`);
 const port = Number(portArgument);
 if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === 5244) throw new Error('The isolated port must be an integer from 1024 through 65535 other than 5244.');
@@ -76,8 +75,7 @@ async function prepareReference() {
   await cp(sourceDatabase, databasePath, { force: false, errorOnExist: true });
   for (const file of await walk(referenceRoot)) {
     if (!/\.(?:json|xml)$/u.test(file)) continue;
-    let text = await readFile(file, 'utf8');
-    text = text.replaceAll(sourceRoot, referenceRoot).replaceAll(sourceRoot.replaceAll('\\', '/'), referenceRoot.replaceAll('\\', '/'));
+    let text = relocateFileContent(file, await readFile(file, 'utf8'), sourceRoot, referenceRoot);
     if (path.basename(file).toLowerCase() === 'network.xml') {
       text = text.replace(/<(InternalHttpPort|PublicHttpPort)>\d+<\/\1>/gu, (_match, name) => `<${name}>${port}</${name}>`);
       text = text.replace(/<AutoDiscovery>true<\/AutoDiscovery>/gu, '<AutoDiscovery>false</AutoDiscovery>');

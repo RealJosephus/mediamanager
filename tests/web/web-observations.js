@@ -48,7 +48,7 @@ export function assertWebObservationsClean({
   const unexpectedConsole = [...consoleErrors, ...browserErrors].filter(entry => {
     const text = consoleText(entry);
     if (allowedConsolePatterns.some(pattern => pattern.test(text))) return false;
-    if (allowOfflineRestart && (withinRestart(entry?.at) || offlineConsolePattern.test(text))) return false;
+    if (withinRestart(entry?.at) && offlineConsolePattern.test(text)) return false;
     return true;
   });
   assert.deepEqual(unexpectedConsole, [], 'Unexpected browser console errors.');
@@ -67,7 +67,8 @@ export function assertWebObservationsClean({
   const unexpectedFailures = requests.filter(entry => {
     if (!entry?.failure) return false;
     if (/ERR_ABORTED/iu.test(entry.failure)) return false;
-    if (allowOfflineRestart && (withinRestart(entry.at) || /ERR_CONNECTION_REFUSED|ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE|ERR_FAILED/iu.test(entry.failure))) return false;
+    if (withinRestart(entry.at) && (!fixture?.origin || entry.origin === fixture.origin)
+      && /ERR_CONNECTION_REFUSED|ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE|ERR_FAILED/iu.test(entry.failure)) return false;
     if (allowedRequestFailure(entry)) return false;
     return true;
   });

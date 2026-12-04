@@ -22,7 +22,7 @@ export function signalProcess(inspector, expected, signal) {
   catch (reason) { if (reason?.code === 'ESRCH') return false; throw reason; }
 }
 
-if (process.argv[1] === thisFile && process.argv[2] === '--signal') {
+if (import.meta.main && process.argv[2] === '--signal') {
   assert.equal(process.argv.length, 5); assert.equal(process.getuid(), 0);
   const expected = JSON.parse(process.argv[3]); assert.equal(expected.uid, 0);
   const inspector = await darwinProcessInspector();

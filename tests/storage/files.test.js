@@ -8,6 +8,37 @@ import { StorageRegistry, VirtualFileSystem, IdentityAccessMap } from '../../src
 import { StorageFileSystem } from '../../src/storage/files.js';
 import { MemoryStorageAdapter } from '../../src/storage/testing/memory-adapter.js';
 
+test('mapped stat tolerates missing or invalid timestamps from remote storage', async t => {
+  const registry = new StorageRegistry(), vfs = new VirtualFileSystem(registry), identityMap = new IdentityAccessMap();
+  t.after(() => registry.close());
+  registry.registerType('memory', () => new MemoryStorageAdapter());
+  const adapter = await registry.createInstance('remote', 'memory', {});
+  vfs.mount({ path: '/remote', instanceId: 'remote', capabilities: { create: true } });
+  identityMap.addPrefix({ identityRoot: '/portable', accessRoot: '/remote', returnAccess: 'Remote timestamp fixture' });
+  const files = new StorageFileSystem({ vfs, identityMap });
+  await files.writeFile('/portable/movie.mkv', 'test', { flag: 'wx' });
+  const stat = adapter.stat.bind(adapter);
+  adapter.stat = async (...args) => ({ ...await stat(...args), created: 'unknown', modified: '2024-01-02T03:04:05.123456789Z' });
+  const actual = await files.stat('/portable/movie.mkv', { bigint: true });
+  assert.equal(actual.mtimeNs, 1704164645123456789n);
+  assert.equal(actual.birthtimeNs, actual.mtimeNs);
+  adapter.stat = async (...args) => ({ ...await stat(...args), created: 'unknown', modified: 'unknown' });
+  assert.equal((await files.stat('/portable/movie.mkv', { bigint: true })).mtimeNs, 0n);
+});
+
+test('a Local instance requires a directory both at startup and when checking health', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'storage-file-root-'));
+  const root = path.join(directory, 'media');
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  await fs.mkdir(root);
+  const adapter = await LocalAdapter.open({ root });
+  t.after(() => adapter.close());
+  await fs.rmdir(root);
+  await fs.writeFile(root, 'a regular file');
+  assert.equal((await adapter.health()).state, 'not-directory');
+  await assert.rejects(LocalAdapter.open({ root }), { code: 'not-directory' });
+});
+
 test('recursive directories and realpath retain mapped identity style and reject host escapes', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'storage-identity-paths-'));
   const disk = path.join(root, 'disk'), outside = path.join(root, 'outside');

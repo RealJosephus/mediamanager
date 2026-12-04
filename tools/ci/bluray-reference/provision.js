@@ -21,8 +21,12 @@ for (let index = 2; index < process.argv.length; index += 2) {
 assert.equal(process.env.GITHUB_ACTIONS, 'true');
 assert.equal(process.env.MEDIAMANAGER_CI_BLURAY_REFERENCE, 'true');
 assert.ok(process.env.RUNNER_TEMP && options['--output'] && options['--archive-tool']);
-const temporaryRoot = await realpath(process.env.RUNNER_TEMP), output = path.resolve(options['--output']);
-assert.equal(path.dirname(output), temporaryRoot, 'Use a fresh direct child of the actual runner temporary directory.');
+const temporaryRoot = await realpath(process.env.RUNNER_TEMP);
+const requestedOutput = path.resolve(options['--output']);
+const outputParent = await realpath(path.dirname(requestedOutput));
+const outputName = path.basename(requestedOutput);
+assert.ok(outputName && !path.relative(temporaryRoot, outputParent), 'Use a fresh direct child of the actual runner temporary directory.');
+const output = path.join(outputParent, outputName);
 await mkdir(output);
 const evidence = path.join(output, 'evidence'), work = path.join(output, 'work'), media = path.join(output, 'media');
 await mkdir(evidence); await mkdir(work); await mkdir(media);
@@ -95,12 +99,13 @@ try {
   const producerPaths = ['tools/ci/bluray-reference/provision.js', 'tools/ci/bluray-reference/http-source.js', 'tools/ci/bluray-reference/torrent.js',
     'tools/ci/bluray-reference/sintel.json', 'tools/ci/bluray-reference/first-sintel-ci/complete-files.json', '.github/workflows/ci.yml',
     ...source.metadata.map(member => 'tools/ci/bluray-reference/' + member.path)];
+  const nodeExecutable = await realpath(process.execPath);
   state.producer = { identity: Object.fromEntries(['GITHUB_REPOSITORY', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_SHA',
     'GITHUB_JOB', 'GITHUB_WORKFLOW_REF', 'GITHUB_WORKFLOW_SHA', 'RUNNER_OS', 'RUNNER_ARCH'].map(name => {
     assert.ok(process.env[name], 'Missing same-run source identity ' + name); return [name, process.env[name]];
   })), checkout: { head: (await execute('git', ['rev-parse', 'HEAD'], { cwd: repository })).stdout.trim(),
     tree: (await execute('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repository })).stdout.trim() },
-  node: { filename: await realpath(process.execPath), version: process.version, ...await digestFile(process.execPath) }, files: [] };
+  node: { filename: nodeExecutable, version: process.version, ...await digestFile(nodeExecutable) }, files: [] };
   assert.equal(state.producer.checkout.head, process.env.GITHUB_SHA);
   for (const relative of producerPaths) state.producer.files.push({ path: relative, ...await digestFile(path.join(repository, relative)) });
   await writeFile(path.join(evidence, 'source.json'), sourceBytes, { flag: 'wx' });

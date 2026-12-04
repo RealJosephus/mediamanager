@@ -112,6 +112,10 @@ async function fixtureFor(t, dialect, sample) {
     calls.push({ action: 'fetch', url: image.Url, cancellable: options.signal != null });
     return saveRemote(context, images, image, options);
   };
+  images.lookup = async host => {
+    assert.equal(host, 'isolated.invalid');
+    return ['93.184.216.34'];
+  };
   images.fetch = async url => url.endsWith('404') ? new Response('Missing image', { status: 404 })
     : url.endsWith('500') ? new Response('Retryable image', { status: 500 }) : new Response(picture, { headers: { 'content-type': 'image/png' } });
   const deleteWhere = database.deleteWhere.bind(database);

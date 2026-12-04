@@ -2,7 +2,7 @@
 // Responses and persistence snapshots are observed from Jellyfin; candidate
 // expectations are deliberately not an input to this recorder.
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync } from 'node:fs';
 import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 import { assertValidationOutputChild, validationExecutable, validationOutputRoot,
   validationPath } from '../validation/paths.js';
 import { captureFilterReferencePreparation } from './filter-reference-inputs.mjs';
+import { forceKillProcessTree } from './native-shutdown.js';
+import { relocateFileContent } from './relocate-paths.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const modes = {
@@ -244,11 +246,9 @@ async function prepareReference() {
   });
   await mkdir(path.join(referenceRoot, 'log'), { recursive: true });
   await cp(sourceDatabase, databasePath, { force: false, errorOnExist: true });
-  const sourceForms = [sourceRoot, sourceRoot.replaceAll('\\', '/'), sourceRoot.replaceAll('\\', '\\\\')];
   for (const file of await walk(referenceRoot)) {
     if (!/\.(?:json|xml)$/u.test(file)) continue;
-    let content = await readFile(file, 'utf8');
-    for (const source of sourceForms) content = content.replaceAll(source, referenceRoot);
+    let content = relocateFileContent(file, await readFile(file, 'utf8'), sourceRoot, referenceRoot);
     if (path.basename(file).toLowerCase() === 'network.xml') {
       content = content.replace(/<(InternalHttpPort|PublicHttpPort)>\d+<\/\1>/gu,
         (_match, name) => `<${name}>${port}</${name}>`);
@@ -365,13 +365,12 @@ async function stopReference(instance, token) {
   if (instance.child.exitCode === null) {
     result = await Promise.race([instance.completion, delay(20_000).then(() => null)]);
     if (result === null) {
-      instance.child.kill();
+      if (process.platform === 'win32') forceKillProcessTree(instance.child);
+      else instance.child.kill();
       result = await Promise.race([instance.completion, delay(10_000).then(() => null)]);
     }
     if (result === null && instance.child.pid) {
-      spawnSync('taskkill', ['/PID', String(instance.child.pid), '/T', '/F'], {
-        cwd: repoRoot, windowsHide: true, encoding: 'utf8', timeout: 10_000,
-      });
+      forceKillProcessTree(instance.child);
       result = await Promise.race([instance.completion, delay(10_000).then(() => null)]);
     }
   } else {

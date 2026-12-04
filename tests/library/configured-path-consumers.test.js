@@ -89,7 +89,7 @@ test('postgres: UnsafeFast deletes data and source files under the active metada
   let metadataPath = first;
   const externalData = new ExternalDataManager({ store, fileSystem: testFileSystem, get metadataPath() { return metadataPath; } });
   const service = new UnsafeItemDeletionService({ store, library, itemCreation: library.itemCreation, externalData });
-  const source = root => path.join(root, 'genres', 'Action');
+  const source = root => path.join(root, 'Genre', 'Action');
   const internal = root => path.join(root, 'library', key.slice(0, 2), key);
   for (const root of [first, second]) {
     await save(path.join(source(root), 'poster.png'), 'source image');

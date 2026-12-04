@@ -67,7 +67,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: macos-operation-lease-${{ github.sha }}
+          name: macos-operation-lease-${{ github.sha }}-${{ github.run_attempt }}
           path: .test-output/macos-operation-lease
           if-no-files-found: error
           retention-days: 30

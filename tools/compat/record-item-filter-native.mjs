@@ -15,8 +15,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const repoRoot = path.resolve(process.cwd());
 const validationModule = await import(pathToFileURL(path.join(repoRoot, 'tools/validation/paths.js')));
 const preparationModule = await import(pathToFileURL(path.join(repoRoot, 'tools/compat/filter-reference-inputs.mjs')));
+const relocateModule = await import(pathToFileURL(path.join(repoRoot, 'tools/compat/relocate-paths.js')));
 const { assertValidationOutputChild, validationExecutable, validationOutputRoot, validationPath } = validationModule;
 const { captureFilterReferencePreparation } = preparationModule;
+const { relocateFileContent } = relocateModule;
 const idKey = value => String(value).replaceAll('-', '').toLowerCase();
 const upperId = value => String(value).toUpperCase();
 const sha256Bytes = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -349,11 +351,9 @@ async function prepareReference(port) {
   });
   await mkdir(path.join(referenceRoot, 'log'), { recursive: true });
   await cp(sourceDatabase, databasePath, { errorOnExist: true, force: false });
-  const sourceForms = [sourceRoot, sourceRoot.replaceAll('\\', '/'), sourceRoot.replaceAll('\\', '\\\\')];
   for (const filename of await walk(referenceRoot)) {
     if (!/\.(?:json|xml)$/u.test(filename)) continue;
-    let content = await readFile(filename, 'utf8');
-    for (const source of sourceForms) content = content.replaceAll(source, referenceRoot);
+    let content = relocateFileContent(filename, await readFile(filename, 'utf8'), sourceRoot, referenceRoot);
     if (path.basename(filename).toLowerCase() === 'network.xml') {
       content = content.replace(/<(InternalHttpPort|PublicHttpPort)>\d+<\/\1>/gu,
         (_match, name) => `<${name}>${port}</${name}>`);
@@ -805,9 +805,13 @@ async function stopReference(instance, token, origin, setupRecords) {
       processResult = await Promise.race([instance.completion, delay(10000).then(() => null)]);
     }
     if (!processResult && instance.child.pid) {
-      spawnSync('taskkill', ['/PID', String(instance.child.pid), '/T', '/F'], {
-        cwd: repoRoot, windowsHide: true, encoding: 'utf8', timeout: 10000,
-      });
+      if (process.platform === 'win32') {
+        spawnSync('taskkill', ['/PID', String(instance.child.pid), '/T', '/F'], {
+          cwd: repoRoot, windowsHide: true, encoding: 'utf8', timeout: 10000,
+        });
+      } else {
+        try { instance.child.kill('SIGKILL'); } catch { /* Already exited. */ }
+      }
       processResult = await Promise.race([instance.completion, delay(10000).then(() => null)]);
     }
   } else {
@@ -981,7 +985,7 @@ try {
   if (instance) lifecycle = await stopReference(instance, token, origin, setupRecords);
   try { fullDatabaseAfterRun = completeDatabaseSnapshot(); }
   catch (error) { outcomeError ??= error; }
-  if (baselineDatabaseBytes && lifecycle.pidGone && lifecycle.portAvailable && lifecycle.databaseUnlocked) {
+  if (baselineDatabaseBytes && lifecycle?.pidGone && lifecycle?.portAvailable && lifecycle?.databaseUnlocked) {
     try { await restoreSerializedDatabase(baselineDatabaseBytes); }
     catch (error) { outcomeError ??= error; }
   }

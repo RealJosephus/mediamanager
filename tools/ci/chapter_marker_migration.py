@@ -1,4 +1,5 @@
 """Read typed playback markers through each native HTTP API, using a real scanned video."""
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -83,7 +84,7 @@ def marker_roundtrip(work, package, dll, jellyfin, emby, template, target_user, 
     mapping.write_text(json.dumps({"users": {account: target_user}}))
     start, finish, credits = 10000001, 34000003, 82000009
     points = [(0, 0, "Scene"), (1, start, "My opening"), (2, finish, "Intro End"), (3, credits, "Credits Start")]
-    with sqlite3.connect(original / "data/library.db") as db:
+    with closing(sqlite3.connect(original / "data/library.db")) as db, db:
         key, runtime = db.execute("SELECT Id,RunTimeTicks FROM MediaItems WHERE Path=?", (str(film),)).fetchone()
         assert runtime and runtime > credits
         db.execute("DELETE FROM Chapters3 WHERE ItemId=?", (key,))
@@ -104,7 +105,7 @@ def marker_roundtrip(work, package, dll, jellyfin, emby, template, target_user, 
     for suffix in ("-wal", "-shm", "-journal"):
         Path(str(database) + suffix).unlink(missing_ok=True)
     exported.replace(database)
-    with sqlite3.connect(database) as db:
+    with closing(sqlite3.connect(database)) as db, db:
         movie = db.execute("SELECT Id FROM BaseItems WHERE Path=?", (str(film),)).fetchone()[0]
         id_before = db.execute("SELECT Id,SegmentProviderId FROM MediaSegments WHERE Type=5 AND ItemId=?", (movie,)).fetchone()
         assert id_before
@@ -116,7 +117,7 @@ def marker_roundtrip(work, package, dll, jellyfin, emby, template, target_user, 
         def verify(get, user):
             segments = get("/MediaSegments/" + movie)["Items"]
             if [[s["Type"], s["StartTicks"], s["EndTicks"]] for s in segments] != expected_segments:
-                with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as reader:
+                with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as reader, reader:
                     rows = reader.execute("SELECT Type,StartTicks,EndTicks,SegmentProviderId FROM MediaSegments WHERE ItemId=?", (movie,)).fetchall()
                 raise AssertionError({"actual": segments, "expected": expected_segments, "rows": rows,
                     "plugins": [(p.get("Name"), p.get("Status")) for p in get("/Plugins")],
@@ -132,7 +133,7 @@ def marker_roundtrip(work, package, dll, jellyfin, emby, template, target_user, 
     shutil.copy2(Path(os.environ["MEDIAMANAGER_MARKER_PLUGIN"]).with_name("meta.json"), plugins)
     jellyfin(dll, manager, fresh=False, inspect_playback=check(expected))
     new_end = finish + 7
-    with sqlite3.connect(database) as db:
+    with closing(sqlite3.connect(database)) as db, db:
         db.execute("UPDATE MediaSegments SET EndTicks=? WHERE Id=?", (new_end, id_before[0]))
         db.execute("DELETE FROM MediaSegments WHERE ItemId=? AND Type=4", (movie,))
     jellyfin(dll, manager, fresh=False, inspect_playback=check([["Intro", start, new_end]]))
@@ -164,7 +165,7 @@ def verify_skipper_sources(command, pg, work, original, movie, storage, username
     def inspect(schema, before, after):
         subprocess.run(["node", "tools/ci/verify-marker-api-migration.mjs", str(case), schema, str(storage), username, movie,
                         json.dumps(before), json.dumps(after)], env={**os.environ, "MM_FIXTURE_PASSWORD": password}, check=True)
-    with sqlite3.connect(dbfile) as db:
+    with closing(sqlite3.connect(dbfile)) as db, db:
         runtime = db.execute("SELECT RunTimeTicks FROM BaseItems WHERE Id=?", (movie,)).fetchone()[0]
         db.executemany("INSERT INTO Chapters(ItemId,ChapterIndex,StartPositionTicks,Name) VALUES(?,?,?,?)",
                        [(movie,1,70000003,"End Credits"),(movie,2,91000005,"Stinger")])
@@ -174,7 +175,7 @@ def verify_skipper_sources(command, pg, work, original, movie, storage, username
     inspect(schema,[intro],[intro,["Outro",70000003,91000005]])
     after_scan = work / "analysis-reopened.db"
     assert command("export-jellyfin","--output",after_scan,*pg(schema))["verified"]
-    with sqlite3.connect(after_scan) as db:
+    with closing(sqlite3.connect(after_scan)) as db, db:
         assert db.execute("SELECT StartTicks,EndTicks FROM MediaSegments WHERE Type=4 AND ItemId=?", (movie,)).fetchone() == (70000003,91000005)
     installed = case / "data/plugins/Intro Skipper_12.0.7.0"
     installed.mkdir(parents=True)
@@ -199,9 +200,9 @@ def verify_skipper_sources(command, pg, work, original, movie, storage, username
              ("334ACDD9-219B-4A6F-8D02-FC98A9F33BD6",movie,1,70000003,91000005,2,1)])
         wal.commit()
         assert (private / "introskipper-v2.db-wal").stat().st_size > 32
-        with sqlite3.connect((private / "introskipper-v2.db").as_uri() + "?immutable=1", uri=True) as db:
+        with closing(sqlite3.connect((private / "introskipper-v2.db").as_uri() + "?immutable=1", uri=True)) as db, db:
             assert db.execute("SELECT count(*) FROM Segments WHERE ItemId=?", (movie,)).fetchone() == (0,)
-        with sqlite3.connect(dbfile) as db:
+        with closing(sqlite3.connect(dbfile)) as db, db:
             db.execute("DELETE FROM MediaSegments WHERE ItemId=?", (movie,))
         schema = "marker_skipper_v2"
         assert "introskipper-v2.db" in import_to(schema)["introSkipperDatabases"]
@@ -211,20 +212,20 @@ def verify_skipper_sources(command, pg, work, original, movie, storage, username
     inspect(schema,manual,manual)
     restored = work / "restored-skipper"
     assert command("export-jellyfin","--output",work/"with-skipper.db","--intro-skipper-output",restored,*pg(schema))["verified"]
-    with sqlite3.connect(restored / "introskipper-v2.db") as db:
+    with closing(sqlite3.connect(restored / "introskipper-v2.db")) as db, db:
         assert db.execute("SELECT Source,State,EndTicks FROM Segments WHERE ItemId=? ORDER BY Type", (movie,)).fetchall() == [(5,0,end+11),(2,1,91000005)]
         assert db.execute("SELECT Value FROM OpaqueState").fetchone()[0] == bytes([0,255,16])
     native_emby, native_jellyfin = work/"skipper-to-emby", work/"skipper-back"
     exchange("export",case,native_emby,schema)
     with emby(package, native_emby, port) as (call, account):
         assert ("IntroEnd",end+11,"Intro End") in native_chapters(call, account, emby_item)
-    with sqlite3.connect(native_emby/"data/library.db") as db:
+    with closing(sqlite3.connect(native_emby/"data/library.db")) as db, db:
         changed = db.execute("UPDATE Chapters3 SET StartPositionTicks=? WHERE ItemId=? AND MarkerType=2", (end+23, emby_item))
         assert changed.rowcount == 1
         index = db.execute("SELECT coalesce(max(ChapterIndex),-1)+1 FROM Chapters3 WHERE ItemId=?", (emby_item,)).fetchone()[0]
         db.execute("INSERT INTO Chapters3(ItemId,ChapterIndex,MarkerType,StartPositionTicks,Name) VALUES(?,?,3,95000001,'Credits Start')", (emby_item,index))
     exchange("import",native_emby,native_jellyfin,"marker_skipper_native_return","--credits-end","runtime")
-    with sqlite3.connect(native_jellyfin/"data/data/introskipper/introskipper-v2.db") as db:
+    with closing(sqlite3.connect(native_jellyfin/"data/data/introskipper/introskipper-v2.db")) as db, db:
         assert db.execute("SELECT EndTicks,Source FROM Segments WHERE Id='76968930-36BC-4736-BC3F-33E753020064'").fetchone() == (end+23,5)
         assert db.execute("SELECT StartTicks,EndTicks,Source FROM Segments WHERE ItemId=? AND Type=1 AND State=0", (movie,)).fetchone() == (95000001,runtime,5)
     def final_native_read(get, user):

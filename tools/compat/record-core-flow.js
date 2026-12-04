@@ -1,5 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { filterEvidenceJson } from './filter-reference-output.js';
 
 export async function recordCoreFlow(base, identities) {
   if (new URL(base).hostname !== '127.0.0.1') throw new Error('Only isolated loopback services are allowed.');
@@ -57,9 +58,9 @@ export async function recordCoreFlow(base, identities) {
   return records;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/(?=[A-Za-z]:)/, ''))) {
+if (import.meta.main) {
   const [base, directory, name = 'reference-responses.json'] = process.argv.slice(2);
   const records = await recordCoreFlow(base, JSON.parse(await readFile(path.join(directory, 'identities.json'), 'utf8')));
-  await writeFile(path.join(directory, name), JSON.stringify(records, null, 2));
+  await writeFile(path.join(directory, name), filterEvidenceJson(records, new Set(['isolated-core-flow-password', 'isolated-reader-password'])));
   console.log(JSON.stringify(records.map(({ name, status }) => ({ name, status }))));
 }

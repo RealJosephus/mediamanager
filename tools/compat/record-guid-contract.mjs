@@ -8,10 +8,11 @@ const output = path.resolve(process.argv[2] ?? '');
 if (!process.argv[2]) throw new Error('Usage: node tools/compat/record-guid-contract.mjs NEW_OUTPUT_DIRECTORY');
 const fixture = path.join(repositoryRoot, 'tests/users/fixtures/guid-contract');
 const buildSource = path.join(process.env.MEDIAMANAGER_VALIDATION_JELLYFIN_ROOT, 'source');
+const designatedSource = process.env.MEDIAMANAGER_JELLYFIN_SOURCE || 'D:/jellyfin';
 const sourceFiles = ['src/Jellyfin.Extensions/Json/Converters/JsonGuidConverter.cs',
   'src/Jellyfin.Extensions/Json/Converters/JsonNullableGuidConverter.cs', 'src/Jellyfin.Extensions/Json/JsonDefaults.cs'];
 const sources = await Promise.all(sourceFiles.map(async relative => {
-  const designated = await describeFile(path.join('D:/jellyfin', relative));
+  const designated = await describeFile(path.join(designatedSource, relative));
   const built = await describeFile(path.join(buildSource, relative));
   if (!designated.sha256 || designated.sha256 !== built.sha256) throw new Error('Reference source differs: ' + relative);
   return { path: relative, sha256: designated.sha256 };
@@ -30,7 +31,7 @@ for (const observed of native.assemblies) {
     matchingLibraryAssemblies.push({ name: observed.name, ...baseline });
   }
 }
-for (const source of sources) for (const root of ['D:/jellyfin', buildSource]) {
+for (const source of sources) for (const root of [designatedSource, buildSource]) {
   if ((await describeFile(path.join(root, source.path))).sha256 !== source.sha256) throw new Error('Source drifted: ' + source.path);
 }
 const proof = { inputSha256: sha256(await readFile(path.join(fixture, 'input.json'))), nativeSha256: sha256(bytes), sources,

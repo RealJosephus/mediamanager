@@ -115,7 +115,16 @@ export async function acquireTestResource(key, {
               'Unexpected files remain in the test resource lease; they were preserved.', current);
           }
           await unlink(filename);
-          await rmdir(directory);
+          const deadline = performance.now() + publicationMilliseconds;
+          for (;;) {
+            try { await rmdir(directory); break; }
+            catch (error) {
+              if (process.platform !== 'win32' || !['ENOTEMPTY', 'EBUSY', 'EPERM'].includes(error.code) || performance.now() >= deadline) throw error;
+              const remaining = await readdir(directory).catch(() => null);
+              if (remaining && remaining.length > 0) throw error;
+              await delay(pollMilliseconds);
+            }
+          }
           released = true;
           await diagnostic.record('released');
         })();

@@ -2,10 +2,10 @@
 
 `real-bluray-native.test.js` uses the designated current Native build and
 stopped instance and PostgreSQL. Actions `bluray_reference=true` selects the
-complete original disc for this scenario. The same-job source contract is
-documented in `README.md` and
-`tools/ci/bluray-reference/CONSUMER-SUPPLY.md`. The complete frozen official ISO
-and every original UDF/BDMV member remain mandatory before and after the test.
+complete original disc for this scenario. The test verifies the frozen official
+ISO and every original UDF/BDMV member before and after execution.
+[Fixture inputs](README.md) · [CI provisioning](../../../../tools/ci/bluray-reference/README.md#use-sintel-in-a-consumer-test)
+
 Ordinary hard links materialize all 14 complete BDMV files, both M2TS streams,
 all backups and every empty original directory at one isolated `Sintel (2010)`
 Movie path. Complete before/after file hashes cover this scanner input and the

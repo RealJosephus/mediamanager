@@ -54,6 +54,7 @@ test('policy copy disables a user while an admitted login finishes its database 
   const loggingActivity = Promise.withResolvers(), resumeLogin = Promise.withResolvers(), revoking = Promise.withResolvers();
   const userUpdates = [], ended = [];
   const sessions = {
+    countUserSessions() { return 0; },
     async logActivity() {
       loggingActivity.resolve();
       await resumeLogin.promise;

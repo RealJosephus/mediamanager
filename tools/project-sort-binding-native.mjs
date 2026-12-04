@@ -18,7 +18,7 @@ for(const s of [stages.value.afterReads,stages.value.afterShutdown])assert.equal
 for(const [i,s]of endpoints.value.endpointStages.entries()){assert.deepEqual([s.name,s.endpoint],[http.value.records[i].name,http.value.records[i].endpoint]);assert.equal(stable({database:s.database,filesystem:s.filesystem}),stable(state));}
 for(const r of audit.value.sourceBindings){const b=await readFile(validationPath(path.resolve(root,r.path)));assert.equal(sha(b),r.sha256,r.path);}
 for(const [dir,o]of [['sort-asp-binding-converter-native-v1',oracle.value],['sort-asp-binding-converter-native-v2',partial.value]]){
- assert.equal(o.actualBinder,true);assert.equal(o.actualGetOrderBy,true);for(const a of o.assemblies)assert.equal(sha(await readFile(a.path)),a.sha256);
+ assert.equal(o.actualBinder,true);assert.equal(o.actualGetOrderBy,true);for(const a of o.assemblies)assert.equal(sha(await readFile(validationPath(path.resolve(root,a.path)))),a.sha256);
  for(const file of ['Program.cs','Oracle.csproj']){const relative='.test-input/evidence/'+dir+'/'+file,b=await readFile(validationPath(path.resolve(root,relative)));bindings.push({path:relative,bytes:b.length,sha256:sha(b)});}
 }
 const responses=[],indices=new Map(),records=http.value.records.map(({response,...r})=>{const key=stable(response);let index=indices.get(key);if(index===undefined){index=responses.length;indices.set(key,index);responses.push(response);}return{...r,responseIndex:index};});

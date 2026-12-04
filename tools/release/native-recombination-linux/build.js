@@ -4,6 +4,7 @@ import { access, copyFile, cp, lstat, mkdir, readFile, readdir, realpath, unlink
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { finished } from 'node:stream/promises';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { createReleaseDirectory, dependencySkip, deliverySkip, fileIdentity, gitCommand, inside, json, tree, verifyFiles, writeJson } from '../materials.js';
 import { recombinationInputs, originalInlineEdits, pristineSourceSnapshot, originalPatchForExecution } from './inputs.js';
@@ -32,25 +33,35 @@ function commands(output, signal) {
     await writeJson(path.join(directory, 'started.json'), started);
     const stdout = createWriteStream(path.join(directory, 'stdout.txt'), { flags: 'wx' });
     const stderr = createWriteStream(path.join(directory, 'stderr.txt'), { flags: 'wx' });
+    let text = '', capturedBytes = 0, failure, killTimer, terminated = false;
+    const decoder = new StringDecoder('utf8');
+    stdout.on('error', error => { failure ??= error; terminate(); });
+    stderr.on('error', error => { failure ??= error; terminate(); });
     const child = spawn(tool, args, { cwd, env, detached: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    let text = '', failure, killTimer;
     const terminate = () => {
-      if (!child.pid) return;
+      if (terminated || !child.pid) return;
+      terminated = true;
       try { process.kill(-child.pid, 'SIGTERM'); } catch (error) { if (error.code !== 'ESRCH') failure ??= error; }
       killTimer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') failure ??= error; } }, 5000);
       killTimer.unref();
     };
     child.stdout.pipe(stdout); child.stderr.pipe(stderr);
-    if (capture) child.stdout.on('data', chunk => {
-      if (Buffer.byteLength(text) + chunk.length > 16 * 1024 * 1024) { failure ??= new Error('Captured native command output exceeds its complete bound.'); terminate(); }
-      else text += chunk.toString('utf8');
-    });
+    if (capture) {
+      child.stdout.on('data', chunk => {
+        if (terminated) return;
+        capturedBytes += chunk.length;
+        if (capturedBytes > 16 * 1024 * 1024) { failure ??= new Error('Captured native command output exceeds its complete bound.'); terminate(); }
+        else text += decoder.write(chunk);
+      });
+    }
     child.once('error', error => { failure ??= error; });
     signal.addEventListener('abort', terminate, { once: true });
     if (signal.aborted) terminate();
     const ended = await new Promise(resolve => child.once('close', (code, reason) => resolve({ code, signal: reason })));
     clearTimeout(killTimer); signal.removeEventListener('abort', terminate);
-    await Promise.all([finished(stdout), finished(stderr)]);
+    if (capture && !terminated) text += decoder.end();
+    const streamResults = await Promise.allSettled([finished(stdout), finished(stderr)]);
+    for (const outcome of streamResults) if (outcome.status === 'rejected') failure ??= outcome.reason;
     await writeJson(path.join(directory, 'completed.json'), { ...started, ...ended, acceptedCodes, finished: new Date().toISOString(), aborted: signal.aborted,
       stdout: await fileIdentity(path.join(directory, 'stdout.txt')), stderr: await fileIdentity(path.join(directory, 'stderr.txt')) });
     signal.throwIfAborted();
@@ -230,7 +241,7 @@ async function exercise(output, signal) {
   catch (error) { await unlink(path.join(output, 'receipt.json')); throw error; }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   if (process.env.GITHUB_ACTIONS !== 'true' || process.platform !== 'linux' || process.arch !== 'x64') throw new Error('Run native recombination in Linux x64 GitHub Actions.');
   if (process.argv.length !== 3) throw new Error('Usage: node tools/release/native-recombination-linux/build.js NEW_OUTPUT_UNDER_TEST_OUTPUT');
   const output = path.resolve(process.argv[2]); await createReleaseDirectory(root, output);

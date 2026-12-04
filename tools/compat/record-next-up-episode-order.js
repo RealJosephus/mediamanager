@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { validationExecutable, validationOutputRoot, validationPath } from '../validation/paths.js';
+import { assertValidationOutputChild, validationExecutable, validationPath } from '../validation/paths.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -9,8 +9,7 @@ import path from 'node:path';
 const root = process.cwd();
 const [directory] = process.argv.slice(2);
 if (!directory || process.argv.length !== 3) throw new Error('Usage: node tools/compat/record-next-up-episode-order.js <new-evidence-directory>');
-const output = validationPath(path.resolve(root, directory));
-assert.ok(output.startsWith(validationOutputRoot() + path.sep));
+const output = assertValidationOutputChild(validationPath(path.resolve(root, directory)));
 await mkdir(output, { recursive: false });
 const reference = JSON.parse(await readFile(validationPath(path.join(root, 'tests/library/fixtures/next-up/order-native.json'))));
 const sequences = [];

@@ -21,15 +21,16 @@ const sourceFiles = [
   'src/Jellyfin.Database/Jellyfin.Database.Implementations/DescendantQueryHelper.cs',
 ];
 const builtSource = path.join(process.env.MEDIAMANAGER_VALIDATION_JELLYFIN_ROOT, 'source');
+const designatedSource = process.env.MEDIAMANAGER_JELLYFIN_SOURCE || 'D:/jellyfin';
 const sources = await Promise.all(sourceFiles.map(async relative => {
-  const designated = await describeFile(path.join('D:/jellyfin', relative));
+  const designated = await describeFile(path.join(designatedSource, relative));
   const compiledCopy = await describeFile(path.join(builtSource, relative));
   if (!designated.sha256 || designated.sha256 !== compiledCopy.sha256) throw new Error(`Reference source differs: ${relative}`);
   return { path: relative, sha256: designated.sha256, designatedSourceMatchesOracleBuildCopy: true };
 }));
 const record = await recordOracle({ project: path.join(fixture, 'Oracle.csproj'), output,
   args: ['{output}/case', path.join(fixture, 'input.json'), '{output}/native.json'] });
-for (const source of sources) for (const root of ['D:/jellyfin', builtSource]) {
+for (const source of sources) for (const root of [designatedSource, builtSource]) {
   if ((await describeFile(path.join(root, source.path))).sha256 !== source.sha256) throw new Error(`Reference source drifted: ${source.path}`);
 }
 const nativeBytes = await readFile(path.join(output, 'native.json'));

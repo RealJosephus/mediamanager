@@ -1,5 +1,5 @@
 import { assertValidationOutputChild, validationExecutable, validationOutputRoot } from '../../tools/validation/paths.js';
-import test, { after } from 'node:test';
+import test, { after, before } from 'node:test';
 import { acquireTestResource } from '../helpers/test-resource-lease.js';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
@@ -41,7 +41,10 @@ const id = '22222222-2222-2222-2222-222222222222';
 const negativeId = '92929292-9292-9292-9292-929292929292';
 const enabled = process.env.MEDIAMANAGER_TEST_NATIVE_INSTANCE && process.env.MEDIAMANAGER_JELLYFIN_DLL && process.env.MEDIAMANAGER_DOTNET
   && process.env.MEDIAMANAGER_TEST_POSTGRES && process.env.MEDIAMANAGER_ALIST_EXECUTABLE && process.env.MEDIAMANAGER_WEBDAV_EXECUTABLE;
-const resourceLease = enabled ? await acquireTestResource('native-media-5244') : null;
+let resourceLease;
+before(async ({ signal }) => {
+  if (enabled) resourceLease = await acquireTestResource('native-media-5244', { signal });
+});
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const json = value => JSON.stringify(value, (_, entry) => typeof entry === 'bigint' ? entry.toString() : entry, 2);
 const errorValue = (value, seen = new WeakSet()) => {

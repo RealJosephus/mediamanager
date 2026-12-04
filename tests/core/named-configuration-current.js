@@ -8,7 +8,7 @@ import { describeFile } from '../../tools/validation/inventory.js';
 import { verifyNativeBuild } from '../../tools/validation/native-build-inputs.js';
 import { compileOracle } from '../../tools/validation/oracle.js';
 import { assertValidationOutputChild, validationOutputRoot } from '../../tools/validation/paths.js';
-import { configurationJson, configurationValue } from './fixtures/configuration/observations.js';
+import { configurationJson, configurationValue, namedError } from './fixtures/configuration/observations.js';
 import { namedConfigurationInput } from './fixtures/named-configuration-current/input.js';
 import { projectProblemTrace } from '../helpers/http-body-projection.js';
 
@@ -17,10 +17,7 @@ export const namedInput = namedConfigurationInput();
 const fixture = new URL('./fixtures/named-configuration-current/', import.meta.url);
 const project = fileURLToPath(new URL('Oracle.csproj', fixture));
 export const namedHash = bytes => createHash('sha256').update(bytes).digest('hex');
-export const namedError = error => error == null || typeof error !== 'object' ? error
-  : Array.isArray(error) ? error.map(namedError)
-    : Object.fromEntries([...new Set([...Object.getOwnPropertyNames(error), ...(error instanceof Error ? ['name'] : [])])]
-      .map(name => [name, namedError(error[name])]));
+export { namedError };
 // Project the live reason before diagnostic serialization loses its type.
 // Ordinary business name/stack fields remain part of the public payload.
 export function namedFailurePayload(error) {

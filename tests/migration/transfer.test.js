@@ -96,6 +96,7 @@ class MockPostgresTarget {
     this.schemaName = 'mock_target';
     this.controlSchema = 'mock_target__mm';
     this.dialect = 'postgres';
+    this.connectionSession = true;
     this.inTransaction = false;
     this.loseCommitAcknowledgement = loseCommitAcknowledgement;
     this.pendingControl = null;
@@ -113,9 +114,10 @@ class MockPostgresTarget {
       this.writeLockHeld = false;
       this.writeLockEvents.push('release');
       return { rows: [{ unlocked }] };
-    } else if (sql === 'BEGIN ISOLATION LEVEL REPEATABLE READ') {
-      this.store.database.database.exec('BEGIN IMMEDIATE');
-      this.store.database.database.exec('PRAGMA defer_foreign_keys = ON');
+    } else if (sql === 'BEGIN ISOLATION LEVEL REPEATABLE READ' || sql === 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY') {
+      const readOnly = sql.endsWith(' READ ONLY');
+      this.store.database.database.exec(readOnly ? 'BEGIN' : 'BEGIN IMMEDIATE');
+      if (!readOnly) this.store.database.database.exec('PRAGMA defer_foreign_keys = ON');
       this.pendingControl = structuredClone(this.store.control);
     } else if (sql === 'COMMIT') {
       this.store.database.database.exec('COMMIT');
@@ -292,6 +294,15 @@ test('SQLite export publishes atomically, removes failed staging files and can r
     const linkedResume = await exportSynthetic(source, filename);
     assert.equal(linkedResume.verified, true);
     assert.deepEqual(await readdir(directory), ['current.db']);
+
+    const sidecar = `${filename}-wal`, standalone = await readFile(filename);
+    await writeFile(sidecar, 'uncheckpointed companion', { flag: 'wx' });
+    await assert.rejects(exportSynthetic(source, filename), error => {
+      assert.match(error.cause?.message, /nonempty -wal sidecar/u);
+      return true;
+    });
+    assert.deepEqual(await readFile(filename), standalone);
+    await rm(sidecar);
 
     await writeFile(path.join(directory, 'occupied.db'), 'keep-me', { flag: 'wx' });
     await assert.rejects(exportSynthetic(source, path.join(directory, 'occupied.db')), /target already exists/iu);

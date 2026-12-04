@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { copyFile, mkdir, readdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describeFile, sha256 } from './inventory.js';
@@ -14,15 +14,19 @@ function validateProcessTimeout(processTimeoutMs) {
 }
 
 async function oracleSourceFiles(project) {
+  const directory = path.dirname(project);
+  const sourceNames = (await readdir(directory)).filter(name => name.endsWith('.cs')).sort();
   return [project, path.join(repositoryRoot, 'tests/Directory.Build.props'),
-    ...(await readdir(path.dirname(project))).filter(name => name.endsWith('.cs')).map(name => path.join(path.dirname(project), name))];
+    ...sourceNames.map(name => path.join(directory, name))];
 }
 
 async function buildOracle({ project, output, environment }) {
   project = path.resolve(repositoryRoot, project);
   output = path.resolve(repositoryRoot, output);
   assertIsolatedOutput(output, environment);
-  const dotnet = validationExecutable('dotnet', environment);
+  const dotnet = await realpath(validationExecutable('dotnet', environment));
+  const launch = (args, timeout) => spawnSync(dotnet, args, { cwd: repositoryRoot, env: environment,
+    windowsHide: true, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout });
   const name = path.basename(project, '.csproj');
   await mkdir(path.dirname(output), { recursive: true });
   await mkdir(output);
@@ -37,29 +41,27 @@ async function buildOracle({ project, output, environment }) {
     '-p:UseSharedCompilation=false',
     `-p:BaseOutputPath=${path.join(output, 'bin')}${path.sep}`,
     `-p:BaseIntermediateOutputPath=${path.join(output, 'obj')}${path.sep}`];
-  const build = await observeExecutionPhase('oracle.build', () => spawnSync(dotnet, buildArgs,
-    { cwd: repositoryRoot, env: environment, windowsHide: true, encoding: 'utf8',
-      maxBuffer: 32 * 1024 * 1024, timeout: 120000 }), { environment, fixture: project,
+  const build = await observeExecutionPhase('oracle.build', () => launch(buildArgs, 120000), { environment, fixture: project,
       resultKind: value => value.status === 0 && !value.error ? 'succeeded' : 'failed' });
   await writeFile(path.join(output, 'build.stdout.txt'), build.stdout || '', { flag: 'wx' });
   await writeFile(path.join(output, 'build.stderr.txt'), build.stderr || '', { flag: 'wx' });
   const dll = path.join(output, 'bin/Release/net10.0', name + '.dll');
-  return { project, output, environment, dotnet, sourceFiles, sources, isolatedProject, buildArgs, build, dll };
+  return { project, output, environment, dotnet, launch, sourceFiles, sources, isolatedProject, buildArgs, build, dll };
 }
 
 async function executeOracle(context, { output, args, processTimeoutMs }) {
-  const { project, environment, dotnet, sources, buildArgs, build, dll } = context;
+  const { project, environment, dotnet, launch, sources, buildArgs, build, dll } = context;
   const processArgs = [dll, ...args.map(argument => argument.replaceAll('{output}', output))];
-  const run = build.status === 0 ? await observeExecutionPhase('oracle.process', () => spawnSync(dotnet, processArgs,
-    { cwd: repositoryRoot, env: environment, windowsHide: true, encoding: 'utf8',
-      maxBuffer: 32 * 1024 * 1024, timeout: processTimeoutMs }), { environment, fixture: project,
+  const run = build.status === 0 ? await observeExecutionPhase('oracle.process', () => launch(processArgs, processTimeoutMs), { environment, fixture: project,
       resultKind: value => value.status === 0 && !value.error ? 'succeeded' : 'failed' }) : null;
   if (run) {
     await writeFile(path.join(output, 'stdout.txt'), run.stdout || '', { flag: 'wx' });
     await writeFile(path.join(output, 'stderr.txt'), run.stderr || '', { flag: 'wx' });
   }
+  const outputNames = (await readdir(output, { withFileTypes: true }))
+    .filter(entry => entry.isFile()).map(entry => entry.name).sort();
   const outputs = [];
-  for (const entry of await readdir(output, { withFileTypes: true })) if (entry.isFile()) outputs.push(await describeFile(path.join(output, entry.name)));
+  for (const name of outputNames) outputs.push(await describeFile(path.join(output, name)));
   const record = { schemaVersion: 1, recordedAt: new Date().toISOString(), project, dotnet: await describeFile(dotnet),
     node: process.version, timezone: environment.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone,
     jellyfinDll: environment.MEDIAMANAGER_JELLYFIN_DLL ? await describeFile(environment.MEDIAMANAGER_JELLYFIN_DLL) : null,
@@ -79,7 +81,7 @@ async function publishRecord(output, record) {
 
 export async function recordOracle({ project, output, args = [], environment = process.env, processTimeoutMs = 120000 }) {
   validateProcessTimeout(processTimeoutMs);
-  const context = await buildOracle({ project, output, environment });
+  const context = await buildOracle({ project, output, environment: { ...environment } });
   return publishRecord(context.output, await executeOracle(context, { output: context.output, args, processTimeoutMs }));
 }
 
@@ -170,7 +172,7 @@ export async function compileOracle({ project, output, environment = process.env
   } };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   const [project, output, ...args] = process.argv.slice(2);
   if (!project || !output) throw new Error('Usage: node tools/validation/oracle.js PROJECT NEW_OUTPUT_DIRECTORY [ORACLE_ARGUMENTS; {output} expands to the new directory]');
   recordOracle({ project, output, args }).then(record => console.log(JSON.stringify({ passed: record.passed, output, sourceFilesSha256: record.sourceFilesSha256 })))

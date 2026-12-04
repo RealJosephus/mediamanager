@@ -91,7 +91,7 @@ export async function projectGenreMenu({ directory, inputPath, outputPath, error
   return binding;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   const [kind = 'main'] = process.argv.slice(2);
   const definition = kind === 'main'
     ? { directory: '.test-input/evidence/user-view-genre-menu-native-v1/native-run-v2',

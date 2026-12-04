@@ -84,6 +84,21 @@ jobs:
           $env:TEMP = $env:RUNNER_TEMP
           $env:TMP = $env:RUNNER_TEMP
           $env:TMPDIR = $env:RUNNER_TEMP
+          $latestByOs = @{}
+          foreach ($source in Get-ChildItem -LiteralPath $env:MEDIAMANAGER_STATE_PACKAGE_INPUTS -Directory) {
+            if ($source.Name -match '^state-package-source-(.+)-([0-9a-f]{40})-(\d+)$') {
+              $osName = $Matches[1]
+              $attempt = [int]$Matches[3]
+              if (-not $latestByOs.ContainsKey($osName) -or $attempt -gt $latestByOs[$osName].Attempt) {
+                if ($latestByOs.ContainsKey($osName)) {
+                  Remove-Item -LiteralPath $latestByOs[$osName].Directory.FullName -Recurse -Force
+                }
+                $latestByOs[$osName] = @{ Attempt = $attempt; Directory = $source }
+              } else {
+                Remove-Item -LiteralPath $source.FullName -Recurse -Force
+              }
+            }
+          }
           foreach ($source in Get-ChildItem -LiteralPath $env:MEDIAMANAGER_STATE_PACKAGE_INPUTS -Directory) {
             tar -xf (Join-Path $source.FullName 'state-package-source.tar') -C $source.FullName
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

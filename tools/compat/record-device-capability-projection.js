@@ -1,4 +1,6 @@
-import { validationExecutable, validationOutputRoot, validationPath } from '../validation/paths.js';
+import { assertValidationOutputChild, validationExecutable, validationPath } from '../validation/paths.js';
+import { filterEvidenceJson, redactPlainText } from './filter-reference-output.js';
+import { relocateFileContent } from './relocate-paths.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync } from 'node:fs';
@@ -15,11 +17,7 @@ if (!outputArgument || !portArgument) {
   throw new Error('Usage: node tools/compat/record-device-capability-projection.js <new-evidence-directory> <loopback-port>');
 }
 
-const outputRoot = validationPath(path.resolve(repoRoot, outputArgument));
-const allowedRoot = validationOutputRoot();
-if (outputRoot === allowedRoot || !outputRoot.startsWith(allowedRoot + path.sep)) {
-  throw new Error('The evidence directory must be a new child of the configured validation output root.');
-}
+const outputRoot = assertValidationOutputChild(validationPath(path.resolve(repoRoot, outputArgument)));
 if (existsSync(outputRoot)) throw new Error(`Evidence directory already exists: ${outputRoot}`);
 
 const port = Number(portArgument);
@@ -43,7 +41,8 @@ const defaultDeviceCapabilities = {
   SupportsPersistentIdentifier: true
 };
 
-const json = value => JSON.stringify(value, (_key, item) => typeof item === 'bigint' ? item.toString() : item, 2) + '\n';
+const evidenceSecrets = new Set([password]);
+const json = value => filterEvidenceJson(value, evidenceSecrets);
 const delay = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
 async function sha256(file) {
@@ -82,11 +81,9 @@ async function prepareReference() {
   await mkdir(path.join(referenceRoot, 'log'), { recursive: true });
   await cp(sourceDatabase, databasePath, { force: false, errorOnExist: true });
 
-  const sourceForms = [sourceRoot, sourceRoot.replaceAll('\\', '/'), sourceRoot.replaceAll('\\', '\\\\')];
   for (const file of await walk(referenceRoot)) {
     if (!/\.(?:json|xml)$/u.test(file)) continue;
-    let text = await readFile(file, 'utf8');
-    for (const source of sourceForms) text = text.replaceAll(source, referenceRoot);
+    let text = relocateFileContent(file, await readFile(file, 'utf8'), sourceRoot, referenceRoot);
     if (path.basename(file).toLowerCase() === 'network.xml') {
       text = text.replace(/<(InternalHttpPort|PublicHttpPort)>\d+<\/\1>/gu, (_match, name) => `<${name}>${port}</${name}>`);
       text = text.replace(/<AutoDiscovery>true<\/AutoDiscovery>/gu, '<AutoDiscovery>false</AutoDiscovery>');
@@ -364,6 +361,12 @@ if (!cleanShutdown || !portReleased || processResult?.code !== 0) {
 await writeFile(path.join(outputRoot, 'native-http.json'), json({ schemaVersion: 1, origin, records }), { flag: 'wx' });
 await writeFile(path.join(outputRoot, 'database-stages.json'), json(databaseStages), { flag: 'wx' });
 await writeFile(path.join(outputRoot, 'summary.json'), json(summary), { flag: 'wx' });
+for (const logName of ['reference-stdout.log', 'reference-stderr.log']) {
+  const logFile = path.join(outputRoot, logName);
+  const logText = await readFile(logFile, 'utf8');
+  const redacted = redactPlainText(logText, evidenceSecrets);
+  if (redacted !== logText) await writeFile(logFile, redacted, { flag: 'w' });
+}
 
 const sourcePaths = [
   'Jellyfin.Api/Controllers/SessionController.cs',

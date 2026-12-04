@@ -89,7 +89,8 @@ test('postgres: library structure HTTP preserves options, shortcuts, deferred re
   assert.deepEqual(current.LibraryOptions.PathInfos, requested.PathInfos); assert.equal(current.LibraryOptions.Enabled, false);
   await state.reopen();
   assert.deepEqual((await state.list())[0], current);
-  const finalName = path.sep === '\\' ? 'Closed lifecycle' : 'Closed lifecycle. ';
+  assert.equal((await state.request('/Library/VirtualFolders/Name?name=Renamed&newName=' + encodeURIComponent('Closed lifecycle. '))).status, 400);
+  const finalName = 'Closed lifecycle';
   assert.equal((await state.request('/Library/VirtualFolders/Name?name=Renamed&newName=' + encodeURIComponent(finalName))).status, 204);
   assert.equal((await state.request('/Library/VirtualFolders/Paths/Update', {
     body: { Name: finalName, PathInfo: { Path: 'Z:\\Unmapped\\Ignored' } },

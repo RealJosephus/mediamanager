@@ -86,3 +86,34 @@ test('hosted Emby rejects entry or worker changes before publishing the inputs',
     assert.equal(report.version, '29.0.0');
   }
 });
+
+test('hosted Emby cancels oversized client and external resources before reading the rest', async t => {
+  const assets = publication('29.0.0');
+  const chunk = new Uint8Array(1024 * 1024);
+  for (const [resource, limit] of [
+    ['https://app.emby.media/index.html', 64],
+    ['https://www.gstatic.com/cv/js/sender/v1/cast_sender.js', 8],
+  ]) {
+    const { environment, receipt } = await fixture(t);
+    const { request } = hostedRequest(assets);
+    let chunksRead = 0, cancelled = false;
+    const body = new ReadableStream({
+      pull(controller) {
+        if (chunksRead === limit + 2) { controller.close(); return; }
+        chunksRead++;
+        controller.enqueue(chunk);
+      },
+      cancel() { cancelled = true; },
+    }, { highWaterMark: 0 });
+    await assert.rejects(captureHostedEmbyWeb(environment, (url, options) => {
+      if (String(url) !== resource) return request(url, options);
+      const response = new Response(body);
+      Object.defineProperty(response, 'url', { value: resource });
+      return response;
+    }), /exceeds the size limit/u);
+    assert.equal(chunksRead, limit + 1);
+    assert.equal(cancelled, true);
+    await assert.rejects(readFile(environment.GITHUB_ENV), { code: 'ENOENT' });
+    assert.equal(JSON.parse(await readFile(receipt, 'utf8')).status, 'failed');
+  }
+});

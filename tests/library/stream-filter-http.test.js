@@ -15,6 +15,14 @@ function expectedContract(entry, endpoint) {
   return expected;
 }
 
+const itemById = new Map(input.items.map(item => [item.id.replaceAll('-', '').toLowerCase(), item]));
+
+function expectedStartIndex(query, status) {
+  if (status !== 200) return null;
+  const raw = new URLSearchParams(query).get('StartIndex');
+  return raw == null ? 0 : Number(raw);
+}
+
 for (const dialect of ['postgres']) {
   test(`${dialect}: ${native.cases.length} stream-filter cases / ${expectedHttpCases} Items requests match frozen Jellyfin`, {
     skip: dialect === 'postgres' && !process.env.MEDIAMANAGER_TEST_POSTGRES,
@@ -25,6 +33,9 @@ for (const dialect of ['postgres']) {
       connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES,
       scenarioName: 'stream-filter',
       fields: 'MediaStreams',
+      captureStartIndex: true,
+      captureOrder: true,
+      captureResponseBodies: true,
     });
     assert.equal(actual.cases.length, native.cases.length);
     assert.equal(actual.httpCases, expectedHttpCases);
@@ -37,7 +48,27 @@ for (const dialect of ['postgres']) {
       assert.equal(actualCase.auth, expected.auth, actualCase.name);
       assert.deepEqual(actualCase.endpoints.map(entry => entry.endpoint), expected.endpoints, actualCase.name);
       for (const endpoint of actualCase.endpoints) {
-        assert.deepEqual(endpoint.contract, expectedContract(expected, endpoint.endpoint), `${dialect}:${actualCase.name}:${endpoint.endpoint}`);
+        const expectedEp = expectedContract(expected, endpoint.endpoint);
+        const { startIndex, orderedKeys, orderedIds, ...contract } = endpoint.contract;
+        assert.deepEqual(contract, expectedEp, `${dialect}:${actualCase.name}:${endpoint.endpoint}`);
+        assert.equal(startIndex, expectedStartIndex(actualCase.query, expectedEp.status),
+          `${dialect}:${actualCase.name}:${endpoint.endpoint}:startIndex`);
+        assert.equal(orderedKeys.length, expectedEp.keys.length, `${dialect}:${actualCase.name}:${endpoint.endpoint}:orderedKeys`);
+        assert.equal(orderedIds.length, expectedEp.keys.length, `${dialect}:${actualCase.name}:${endpoint.endpoint}:orderedIds`);
+        if (expectedEp.status === 200) {
+          assert.ok(Array.isArray(endpoint.response?.body?.Items), `${dialect}:${actualCase.name}:${endpoint.endpoint}:Items`);
+          assert.equal(endpoint.response.body.Items.length, expectedEp.keys.length);
+          for (const item of endpoint.response.body.Items) {
+            if (item.Type === 'Movie') {
+              assert.ok(Array.isArray(item.MediaStreams), `${dialect}:${actualCase.name}:${endpoint.endpoint}:${item.Id}:MediaStreams`);
+              const seeded = itemById.get(String(item.Id).replaceAll('-', '').toLowerCase());
+              if (seeded && Array.isArray(seeded.streams) && seeded.streams.length > 0) {
+                assert.ok(item.MediaStreams.length >= seeded.streams.length,
+                  `${dialect}:${actualCase.name}:${endpoint.endpoint}:${seeded.key}:streamCount`);
+              }
+            }
+          }
+        }
       }
     }
     assert.deepEqual(actual.afterReads, actual.beforeReads, `${dialect}: media tables changed during HTTP reads`);

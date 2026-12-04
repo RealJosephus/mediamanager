@@ -27,6 +27,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-native-source-graph-${{ github.sha }}
+          overwrite: true
           path: |
             .test-output/mxe-native-source-graph
             .test-output/mxe-native-work-*

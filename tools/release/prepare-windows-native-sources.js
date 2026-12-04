@@ -125,6 +125,6 @@ export async function prepareWindowsNativeSources(root, output) {
   return receipt;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   await prepareWindowsNativeSources(process.cwd(), process.argv[2] ?? '.test-output/windows-native-source-preparation');
 }

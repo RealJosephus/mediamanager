@@ -1,4 +1,5 @@
 """Read migrated episode ownership from the native API and the first-party detection task."""
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -66,7 +67,7 @@ def verify_episodes(root, dll, jellyfin, emby, password):
                 raise AssertionError(f"Emby did not finish probing all episode durations: {items}")
         mapping = case / "identities.json"
         mapping.write_text(json.dumps({"users": {account: target_user}}))
-        with sqlite3.connect(original / "data/library.db") as db:
+        with closing(sqlite3.connect(original / "data/library.db")) as db, db:
             emby_items = {name: db.execute("SELECT Id,ParentId,SeriesId FROM MediaItems WHERE Path=? AND type=8",
                                            (str(location),)).fetchone() for name, location in paths.items()}
             series = emby_items["first"][2]
@@ -88,9 +89,9 @@ def verify_episodes(root, dll, jellyfin, emby, password):
                          "--identity-map", mapping, "--mount-contract", mounts)
         command("emby", schema, "export", "--source", manager, "--output", returned)
         shutil.copytree(manager, repaired)
-        with sqlite3.connect(repaired / "data/data/jellyfin.db") as db:
+        with closing(sqlite3.connect(repaired / "data/data/jellyfin.db")) as db, db:
             db.execute("UPDATE BaseItems SET SeasonId=NULL, SeasonName=NULL WHERE Path=?", (str(paths["first"]),))
-        with sqlite3.connect(returned / "data/library.db") as db:
+        with closing(sqlite3.connect(returned / "data/library.db")) as db, db:
             db.execute("UPDATE MediaItems SET ParentId=?,ParentIndexNumber=2 WHERE Id=?", (seasons[2], emby_items["moved"][0]))
         after = command("emby", schema + "_edit", "import", "--source", returned, "--output", edited,
                         "--template", repaired, "--mount-contract", mounts)
@@ -102,7 +103,7 @@ def verify_episodes(root, dll, jellyfin, emby, password):
             for suffix in ("-wal", "-shm", "-journal"):
                 Path(str(database) + suffix).unlink(missing_ok=True)
             exported.replace(database)
-            with sqlite3.connect(database) as db:
+            with closing(sqlite3.connect(database)) as db, db:
                 rows = {name: db.execute("SELECT Id,ParentId,SeriesId,SeasonId,SeasonName FROM BaseItems WHERE Path=?",
                                          (str(location),)).fetchone() for name, location in paths.items()}
                 ids = {name: row[0] for name, row in rows.items()}
@@ -121,7 +122,7 @@ def verify_episodes(root, dll, jellyfin, emby, password):
                     OwnerId,PrimaryVersionId,TopParentId FROM BaseItems
                     WHERE Id=? OR SeriesId=? ORDER BY Type,Id""", (show, show))]
             source_database = (returned if moved else original) / "data/library.db"
-            with sqlite3.connect(source_database) as db:
+            with closing(sqlite3.connect(source_database)) as db, db:
                 db.row_factory = sqlite3.Row
                 emby_catalog = [dict(row) for row in db.execute("""SELECT hex(guid) AS Guid, Id,Type,ParentId,SeriesId,
                     IndexNumber,ParentIndexNumber,PresentationUniqueKey,SeriesPresentationUniqueKey,RunTimeTicks

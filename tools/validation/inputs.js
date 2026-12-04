@@ -289,6 +289,15 @@ export function executionManifestReferences(contract, content, filename) {
 }
 
 export async function captureInputIdentity({ selected, dependencies, preflight, environment = process.env }) {
+  const entries = [];
+  const captureProvisioned = async (reason, load) => {
+    try { return await load(environment); }
+    catch (error) {
+      entries.push({ filename: reason, kind: 'provisioned-input', reasons: [reason], requiredReasons: [reason],
+        required: true, available: false, error: error.message, ...(error.code && { errorCode: error.code }) });
+      return null;
+    }
+  };
   const closure = dependencyClosure(dependencies, selected);
   const targets = new Map();
   const add = (filename, reason, required = true, expectedDigests = [], invalidDigest = false) => {
@@ -316,7 +325,9 @@ export async function captureInputIdentity({ selected, dependencies, preflight, 
       && entry.imports.includes('src/images/system-fonts/index.js'));
   if (environment.MEDIAMANAGER_CI_ALIST_REFERENCE === 'true'
     && closure.some(entry => entry.services?.includes('alist'))) {
-    for (const input of await alistBuildInputs(environment)) add(input.filename, 'service:alist-build-input', true, [input.sha256]);
+    for (const input of await captureProvisioned('service:alist-build-input', alistBuildInputs) ?? []) {
+      add(input.filename, 'service:alist-build-input', true, [input.sha256]);
+    }
   }
   let systemFonts;
   if (usesSystemFonts) {
@@ -546,45 +557,24 @@ export async function captureInputIdentity({ selected, dependencies, preflight, 
   const usesNativeReference = environment.MEDIAMANAGER_CI_NATIVE_REFERENCE === 'true'
     && (usesCurrentNativeSqlite || usesNativeInstance || closure.some(entry => entry.services?.includes('jellyfinDll')));
   if (usesNativeReference) {
-    for (const input of (await nativeBuildInputs(environment)).inputs) {
+    for (const input of (await captureProvisioned('runtime:native-reference', nativeBuildInputs))?.inputs ?? []) {
       add(input.filename, `runtime:native-reference:${input.reason}`, true, input.sha256 ? [input.sha256] : []);
     }
   }
-  if (usesCurrentNativeSqlite) {
-    for (const input of (await currentNativeSqliteInputs(environment)).inputs) {
-      add(input.filename, 'runtime:current-native-sqlite', true, [input.sha256]);
-    }
-  } else if (usesNativeInstance) {
-    for (const input of (await nativeInstanceInputs(environment)).inputs) {
-      add(input.filename, 'runtime:native-instance', true, [input.sha256]);
-    }
-  }
-  if (closure.some(entry => entry.services?.includes('dvdReference'))) {
-    for (const input of (await dvdReferenceInputs(environment)).inputs) {
-      add(input.filename, 'runtime:original-dvd', true, [input.sha256]);
-    }
-  }
-  if (closure.some(entry => entry.services?.includes('blurayReference'))) {
-    for (const input of (await blurayReferenceInputs(environment)).inputs) {
-      add(input.filename, 'runtime:original-bluray', true, [input.sha256]);
-    }
-  }
-  if (environment.MEDIAMANAGER_CI_EMBY_WEB === 'true' && closure.some(entry => entry.services?.includes('embyWeb'))) {
-    for (const input of (await embyWebInputs(environment)).inputs) {
-      add(input.filename, 'runtime:emby-web', true, [input.sha256]);
-    }
-  }
-  if (environment.MEDIAMANAGER_CI_WEB_CLIENTS === 'true' || environment.MEDIAMANAGER_CI_EMBY_WEB === 'true') {
-    if (closure.some(entry => entry.services?.includes('jellyfinWeb'))) {
-      for (const input of (await jellyfinWebInputs(environment)).inputs) {
-        add(input.filename, 'runtime:jellyfin-web', true, [input.sha256]);
-      }
-    }
-    if (closure.some(entry => entry.services?.includes('browser'))) {
-      for (const input of (await browserInputs(environment)).inputs) {
-        add(input.filename, 'runtime:browser', true, [input.sha256]);
-      }
-    }
+  const needs = service => closure.some(entry => entry.services?.includes(service));
+  const embyWeb = environment.MEDIAMANAGER_CI_EMBY_WEB === 'true';
+  const jellyfinWeb = environment.MEDIAMANAGER_CI_WEB_CLIENTS === 'true';
+  for (const [needed, reason, load] of [
+    [usesCurrentNativeSqlite, 'runtime:current-native-sqlite', currentNativeSqliteInputs],
+    [!usesCurrentNativeSqlite && usesNativeInstance, 'runtime:native-instance', nativeInstanceInputs],
+    [needs('dvdReference'), 'runtime:original-dvd', dvdReferenceInputs],
+    [needs('blurayReference'), 'runtime:original-bluray', blurayReferenceInputs],
+    [embyWeb && needs('embyWeb'), 'runtime:emby-web', embyWebInputs],
+    [jellyfinWeb && needs('jellyfinWeb'), 'runtime:jellyfin-web', jellyfinWebInputs],
+    [(embyWeb || jellyfinWeb) && needs('browser'), 'runtime:browser', browserInputs],
+  ]) {
+    if (!needed) continue;
+    for (const input of (await captureProvisioned(reason, load))?.inputs ?? []) add(input.filename, reason, true, [input.sha256]);
   }
   for (const service of preflight.services) {
     if (!service.filename) continue;
@@ -608,9 +598,8 @@ export async function captureInputIdentity({ selected, dependencies, preflight, 
       if (target) add(target.trim(), `tool:${tool.name}-shim-target`);
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
-  add(process.execPath, 'runtime:node');
+  add(await realpath(process.execPath), 'runtime:node');
   add(path.join(repositoryRoot, 'node_modules'), 'runtime:node-modules');
-  const entries = [];
   const browserRoot = typeof environment.PLAYWRIGHT_BROWSERS_PATH === 'string' ? path.resolve(environment.PLAYWRIGHT_BROWSERS_PATH) : null;
   for (const [filename, { reasons, requiredReasons, expectedDigests, invalidDigest }] of [...targets].sort(([left], [right]) => left.localeCompare(right))) {
     if (!requiredReasons.size) continue;
@@ -632,12 +621,14 @@ export async function captureInputIdentity({ selected, dependencies, preflight, 
   // Preserve unavailable or digest-mismatched input receipts for diagnosis;
   // they cannot admit test execution and must not claim a full verification.
   if (usesNativeReference && currentEntriesReady(entries, preflight.ready)) {
-    const verified = await verifyNativeBuild(environment);
-    const source = verified.identityEntries.find(entry => entry.kind === 'designated-source-files');
     const reason = 'runtime:native-reference:live-designated-source';
-    entries.push({ reasons: [reason], requiredReasons: [reason], required: true, ...source });
-    entries.sort((left, right) => left.filename.localeCompare(right.filename));
+    const verified = await captureProvisioned(reason, verifyNativeBuild);
+    if (verified) {
+      const source = verified.identityEntries.find(entry => entry.kind === 'designated-source-files');
+      entries.push({ reasons: [reason], requiredReasons: [reason], required: true, ...source });
+    }
   }
+  entries.sort((left, right) => left.filename.localeCompare(right.filename));
   const identity = { schemaVersion: currentInputSchemaVersion,
     scope: 'Current release inputs for selected tests: required transitive local src/test/tool imports, imported local data files, declared/local fixture inputs, dynamic fixture siblings, explicitly required transitive JSON descriptors, configured native/runtime dependencies, Node modules and tool executables, plus service availability/version. Optional historical provenance is excluded and reported separately. Required ownership is recorded per reason. Ordinary DTO paths are not interpreted as dependencies. Dynamic reads outside these inputs require separate evidence.',
     entries, services, tools, ...(systemFonts ? { systemFonts } : {}), preflightReady: preflight.ready,

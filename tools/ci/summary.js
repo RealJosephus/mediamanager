@@ -1,3 +1,6 @@
+const reasons = record => [...new Set(record.reasons.map(reason =>
+  [reason.code, reason.service ?? reason.tool].filter(Boolean).join(': ')))].join(', ').slice(0, 300).replaceAll('|', '\\|');
+
 export function ciSummary(scope, result) {
   const lines = ['## Cross-platform CI validation', '',
     `Platform: ${scope.platform}. Discovered: **${scope.discovered.length}**. Selected: **${scope.selected.length}**. Excluded: **${scope.excluded.length}**.`, '',
@@ -14,10 +17,15 @@ export function ciSummary(scope, result) {
       ? 'The strict full profile retains every discovered test. Release acceptance still requires two independent runs of the same candidate and current release inputs.'
       : 'This is an explicit available-input subset; release full-profile acceptance remains separate.'}`, '',
     `Current release inputs ready: **${scope.currentReleaseInputReady === true}**. Historical archive complete: **${scope.historicalArchiveComplete === true}** (diagnostic only; it never changes selection, outcome, or release-pair acceptance).`, '',
-    'All selected tests retain the strict zero-failure, zero-skip, registration and unchanged-current-input gates. Test failures never change selection.', '',
-    '### Excluded files', '', '| Test | Dependency or scope reason |', '| --- | --- |'];
-  for (const record of scope.excluded) lines.push(`| ${record.path} | ${[...new Set(record.reasons.map(reason =>
-    [reason.code, reason.service ?? reason.tool].filter(Boolean).join(': ')))].join(', ').slice(0, 300).replaceAll('|', '\\|')} |`);
+    'All selected tests retain the strict zero-failure, zero-skip, registration and unchanged-current-input gates. Test failures never change selection.', ''];
+  const related = scope.changeRelatedExclusions ?? [];
+  if (related.length) {
+    lines.push('### Changed inputs with unavailable test consumers', '', '| Test | Dependency reason |', '| --- | --- |',
+      ...related.slice(0, 20).map(record => `| ${record.path} | ${reasons(record)} |`), '');
+    if (related.length > 20) lines.push(`All ${related.length} unavailable consumers are listed in scope.json.`, '');
+  }
+  lines.push('### Excluded files', '', '| Test | Dependency or scope reason |', '| --- | --- |');
+  for (const record of scope.excluded) lines.push(`| ${record.path} | ${reasons(record)} |`);
   if (!scope.excluded.length) lines.push('| None | All discovered test files selected |');
   if (scope.infrastructureErrors.length) lines.push('', '### Infrastructure errors', '',
     ...scope.infrastructureErrors.slice(0, 20).map(error => `- ${error.code}: ${String(error.filename ?? '').slice(0, 240)}`));

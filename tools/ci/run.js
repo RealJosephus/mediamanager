@@ -6,7 +6,7 @@ import { inventory, sha256 } from '../validation/inventory.js';
 import { captureInputIdentity } from '../validation/inputs.js';
 import { repositoryRoot, validationExecutable, validationOutputRoot } from '../validation/paths.js';
 import { applyInputIdentity, ciProfile, ciTestConcurrency, classify, provisionedServicesFor, provisionedTools, restrictToRequested } from './scope.js';
-import { affectedUnavailable, applyAffectedSelection, changedFilesForEvent, selectAffected } from './affected.js';
+import { affectedUnavailable, applyAffectedSelection, changedFilesForEvent, selectAffected, unavailableChangedTests } from './affected.js';
 import { partitionSelection } from './shards.js';
 import { ciSummary } from './summary.js';
 import { releasePairEnabled, runReleasePair, validateReleasePairEnvironment } from './release-pair.js';
@@ -70,8 +70,8 @@ export async function main(argv = process.argv.slice(2)) {
   log(`Discovering test dependencies; evidence: ${output}`);
   const dependencies = await preparing('Discovering dependencies', () => inventory(environment));
   await save(path.join(output, 'inventory.json'), dependencies);
-  const git = spawnSync('git', ['ls-files', '-z'], { cwd: repositoryRoot, windowsHide: true, encoding: 'utf8' });
-  if (git.status !== 0) throw new Error('Cannot identify files shipped by the repository.');
+  const git = spawnSync('git', ['ls-files', '-z'], { cwd: repositoryRoot, windowsHide: true, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 60000 });
+  if (git.status !== 0) throw new Error(`Cannot identify files shipped by the repository (${git.error?.code ?? git.status}).`);
   const tracked = new Set(git.stdout.split('\0').filter(Boolean));
   const classification = await preparing('Classifying available dependencies', () => classify({ dependencies, tracked, environment }));
   // Availability is diagnostic in full mode; it must never remove a test.
@@ -102,6 +102,7 @@ export async function main(argv = process.argv.slice(2)) {
       infrastructureErrors.push({ code: 'requested-test-unavailable', filename, reasons: record.reasons });
     }
   }
+  const changeRelatedExclusions = unavailableChangedTests(classification, impact, dependencies);
   const sharding = partitionSelection(classification, environment, full ? 'full' : 'ci-available', request.requested);
   const scope = { schemaVersion: 1, profile: full ? 'full' : 'ci-available', phaseAcceptance: false, createdAt: new Date().toISOString(),
     platform: process.platform, node: process.version, testConcurrency: ciTestConcurrency(environment), planOnly, releasePair, requested: request.requested, impact, sharding,
@@ -111,7 +112,7 @@ export async function main(argv = process.argv.slice(2)) {
     provisionedServices: provisionedServicesFor(environment), provisionedTools, discovered: classification.records.map(record => record.path).sort(),
     selected: classification.records.filter(record => record.selected).map(record => record.path).sort(),
     excluded: classification.records.filter(record => !record.selected),
-    records: classification.records, infrastructureErrors, currentInputEntriesSha256: identity?.entriesSha256 ?? null,
+    records: classification.records, changeRelatedExclusions, infrastructureErrors, currentInputEntriesSha256: identity?.entriesSha256 ?? null,
     currentReleaseInputReady: identity?.currentReleaseInputReady ?? null,
     historicalArchiveComplete: identity?.historicalArchiveComplete ?? null,
     historicalArchive: identity?.historicalArchive ?? null };
@@ -150,6 +151,6 @@ export async function main(argv = process.argv.slice(2)) {
     : ['passed', 'not-applicable'].includes(result.outcome) ? 0 : 2;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   main().then(code => { process.exitCode = code; }).catch(error => { console.error(error.stack); process.exitCode = 2; });
 }

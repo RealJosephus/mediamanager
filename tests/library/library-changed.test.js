@@ -260,8 +260,9 @@ for (const dialect of ['postgres']) test(`${dialect}: library update projection 
       }));
       const invalidSharesPlaylist = mapRecord(item('C4444444-4444-4444-4444-000000000003', 'Playlist', {
         Path: path.join(library.options.programDataPath, 'data', 'playlists', 'invalid-shares'),
-        Data: JSON.stringify({ OpenAccess: true, Shares: null }),
+        Data: JSON.stringify({ OpenAccess: false, Shares: [] }),
       }));
+      invalidSharesPlaylist.Shares = {};
       const failureFor = async candidates => {
         try { await library.getLibraryUpdateInfo({ itemsAdded: candidates }, { user: channelUser }); }
         catch (error) { return { status: error.statusCode ?? error.status ?? 500, message: error.message }; }

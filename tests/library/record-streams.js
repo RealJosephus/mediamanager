@@ -1,9 +1,11 @@
 import { validationPath } from '../../tools/validation/paths.js';
+import { relocateFileContent } from '../../tools/compat/relocate-paths.js';
+import { relocateDatabaseRows } from '../../tools/compat/relocate-database.js';
 // Records a real Jellyfin response using only an isolated copied instance.
 import { cp, readFile, writeFile, readdir, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { SqliteDatabase } from '../../src/database/sqlite.js';
-import { nativeModel, tableDefinition } from '../../src/database/model.js';
+import { tableDefinition } from '../../src/database/model.js';
 import { getNewItemId } from '../../src/core/identity.js';
 
 const scenario = validationPath(path.resolve('.test-input/evidence/core-flow-20260926'));
@@ -16,13 +18,12 @@ if (process.argv[2] === 'prepare') {
   const source = path.join(scenario, 'reference');
   await cp(source, root, { recursive: true });
   await cp(path.join(scenario, 'initial.db'), filename);
-  const replace = text => text.replaceAll(source.replaceAll('\\', '\\\\'), root.replaceAll('\\', '\\\\')).replaceAll(source, root).replaceAll(source.replaceAll('\\', '/'), root.replaceAll('\\', '/'));
   async function updateFiles(directory) {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const target = path.join(directory, entry.name);
       if (entry.isDirectory()) await updateFiles(target);
       else if (/\.(xml|json)$/i.test(entry.name)) {
-        let contents = replace(await readFile(target, 'utf8'));
+        let contents = relocateFileContent(target, await readFile(target, 'utf8'), source, root);
         if (entry.name === 'network.xml') contents = contents.replace(/<(InternalHttpPort|PublicHttpPort)>\d+<\/\1>/g, (_, tag) => `<${tag}>18309</${tag}>`);
         await writeFile(target, contents);
       }
@@ -31,10 +32,7 @@ if (process.argv[2] === 'prepare') {
   await updateFiles(validationPath(path.join(root, 'config')));
   const db = new SqliteDatabase(filename, { requireMigrationHistory: true });
   db.transaction(() => {
-    for (const table of nativeModel.tables) for (const row of db.rows(table.name)) {
-      const changes = Object.fromEntries(Object.entries(row).filter(([, value]) => typeof value === 'string' && value !== replace(value)).map(([key, value]) => [key, replace(value)]));
-      if (Object.keys(changes).length) db.update(table.name, Object.fromEntries(table.primaryKey.map(key => [key, row[key]])), changes);
-    }
+    relocateDatabaseRows(db, source, root);
     const media = db.rows('BaseItems').find(item => item.Id.toLowerCase() === identities.movie);
     db.update('BaseItems', { Id: media.Id }, { TotalBitrate: null });
     const streams = [

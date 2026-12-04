@@ -4,6 +4,64 @@ import { publishProductionTarget, readProductionTarget } from '../src/production
 
 const usage = 'Usage: npm run target:publish -- --source <proposed-target.json> --output <current-target.json>';
 
+function lookupEnvValue(environment, name) {
+  if (!environment || !name) return undefined;
+  if (Object.hasOwn(environment, name)) return environment[name];
+  if (process.platform === 'win32') {
+    const targetKey = name.toUpperCase();
+    for (const [key, value] of Object.entries(environment)) {
+      if (key.toUpperCase() === targetKey) return value;
+    }
+  }
+  return undefined;
+}
+
+function redactConnectionSecrets(description, connection, environment) {
+  let message = description;
+  const sources = [connection];
+  for (const key of ['PGPASSWORD', 'MEDIAMANAGER_POSTGRES', 'MEDIAMANAGER_TEST_POSTGRES']) {
+    const envVal = lookupEnvValue(environment, key);
+    if (envVal) sources.push(envVal);
+  }
+  const tokens = new Set();
+  for (const value of sources) {
+    if (typeof value !== 'string' || !value) continue;
+    tokens.add(value);
+    try {
+      const parsed = new URL(value);
+      if (parsed.password) {
+        tokens.add(parsed.password);
+        try { tokens.add(decodeURIComponent(parsed.password)); } catch {}
+      }
+      for (const [k, v] of parsed.searchParams.entries()) {
+        if (k.toLowerCase() === 'password' && v) {
+          tokens.add(v);
+          try { tokens.add(encodeURIComponent(v)); } catch {}
+        }
+      }
+    } catch { /* non-URL libpq string handled below */ }
+    for (const match of value.matchAll(/\bpassword\s*=\s*(?:'((?:\\.|[^'])*)'|"((?:\\.|[^"])*)"|([^\s;]+))/giu)) {
+      const secret = match[1] ?? match[2] ?? match[3];
+      if (secret) {
+        tokens.add(secret);
+        const unescaped = secret.replace(/\\(.)/gu, '$1');
+        if (unescaped && unescaped !== secret) tokens.add(unescaped);
+      }
+    }
+  }
+  if (typeof connection === 'string' && connection) {
+    message = message.replaceAll(connection, '[PostgreSQL connection redacted]');
+    tokens.delete(connection);
+  }
+  for (const token of [...tokens].sort((a, b) => b.length - a.length)) {
+    message = message.replaceAll(token, '[REDACTED]');
+  }
+  return message
+    .replace(/\b(?:postgres(?:ql)?|socket):\/\/[^\s"'<>]+/giu, 'postgresql://[REDACTED]')
+    .replace(/\bsocket:[^\s"'<>]+/giu, 'socket:[REDACTED]')
+    .replace(/\b(password\s*=\s*)(?:'(?:\\.|[^'])*'|"(?:\\.|[^"])*"|[^\s;]+)/giu, '$1[REDACTED]');
+}
+
 export async function runPublishTargetCli(argv = process.argv.slice(2), { environment = process.env, stdout = process.stdout, stderr = process.stderr } = {}) {
   if (argv.length === 1 && argv[0] === '--help') { stdout.write(usage + '\n'); return 0; }
   let target;
@@ -20,14 +78,12 @@ export async function runPublishTargetCli(argv = process.argv.slice(2), { enviro
     const result = await publishProductionTarget(options['--output'], target, { environment });
     stdout.write(JSON.stringify({ ok: true, ...result }) + '\n'); return 0;
   } catch (error) {
-    const connection = target && environment[target.postgresUrlEnvironment];
-    const description = String(error?.message ?? error);
-    const message = (typeof connection === 'string' && connection ? description.replaceAll(connection, '[PostgreSQL connection redacted]') : description)
-      .replace(/\bpostgres(?:ql)?:\/\/[^\s"']+/giu, 'postgresql://[REDACTED]');
+    const connection = target && lookupEnvValue(environment, target.postgresUrlEnvironment);
+    const message = redactConnectionSecrets(String(error?.message ?? error), connection, environment);
     stderr.write(JSON.stringify({ ok: false, error: { message } }) + '\n'); return 1;
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   process.exitCode = await runPublishTargetCli();
 }

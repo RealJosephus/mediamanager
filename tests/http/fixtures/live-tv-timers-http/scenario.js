@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { relocateDatabaseText, relocateFileContent } from '../../../../tools/compat/relocate-paths.js';
 import { createServer } from 'node:net';
 import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -122,9 +123,8 @@ async function rebaseConfiguration(directory, previous, replacement) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const filename = path.join(directory, entry.name);
     if (entry.isDirectory()) await rebaseConfiguration(filename, previous, replacement);
-    else if (/\.(xml|json)$/iu.test(entry.name)) await writeFile(filename, (await readFile(filename, 'utf8'))
-      .replaceAll(previous.replaceAll('\\', '\\\\'), replacement.replaceAll('\\', '\\\\'))
-      .replaceAll(previous.replaceAll('\\', '/'), replacement.replaceAll('\\', '/')).replaceAll(previous, replacement));
+    else if (/\.(xml|json)$/iu.test(entry.name)) await writeFile(filename,
+      relocateFileContent(filename, await readFile(filename, 'utf8'), previous, replacement));
   }
 }
 
@@ -168,9 +168,9 @@ export async function createTimerRuntime({ sourceRoot, root, serverId, errors, d
         const insert = async (table, rows) => {
           for (const row of rows) {
             const values = { ...row };
-            if (table === 'BaseItems') for (const key of ['Path', 'Data']) if (typeof values[key] === 'string') values[key] = values[key]
-              .replaceAll(sourceRoot.replaceAll('\\', '\\\\'), root.replaceAll('\\', '\\\\'))
-              .replaceAll(sourceRoot.replaceAll('\\', '/'), root.replaceAll('\\', '/')).replaceAll(sourceRoot, root);
+            if (table === 'BaseItems') for (const key of ['Path', 'Data']) if (typeof values[key] === 'string') {
+              values[key] = relocateDatabaseText(values[key], sourceRoot, root);
+            }
             await session.insert(table, values);
           }
         };

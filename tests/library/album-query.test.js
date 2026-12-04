@@ -389,7 +389,7 @@ test('AlbumIds applies only on repository dispatch and preserves user-root versu
     assert.deepEqual(names(memoryMedia), ['Memory media A extra', 'Memory media Z primary'],
       'the memory path cannot resurrect excluded rows and sorts a materialized item by its Name-derived SortName');
     await database.update('BaseItems', { Id: ids.memoryMediaAlternate }, { Width: 720, Height: 480 });
-    assert.deepEqual(names(await library.queryItems({ ParentId: ids.memoryMediaFolder, Recursive: false, IsHD: false }, { user })), [],
+    assert.deepEqual(names(await library.queryItems({ Ids: [ids.memoryMediaPrimary, ids.memoryMediaExtra], IsHD: false }, { user })), [],
       'a lower-resolution alternate cannot make an HD primary eligible for the SD bucket');
 
     assert.deepEqual(names(await library.queryItems({ ParentId: ids.physical, Recursive: true,

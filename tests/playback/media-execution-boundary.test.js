@@ -31,10 +31,13 @@ const reviewedWorkerImports = new Map([
   ['storage/archive-worker.js', ['parentPort', 'workerData']],
   ['images/jpeg-codec/index.js', ['Worker']],
   ['images/jpeg-codec/worker.js', ['parentPort']],
+  ['images/render-worker.js', ['Worker']],
+  ['images/render-worker-entry.js', ['parentPort']],
 ]);
 const reviewedWorkerConstructions = new Map([
   ['storage/archive-reader.js', "newWorker(newURL('./archive-worker.js',import.meta.url),{workerData,trackUnmanagedFds:true})"],
   ['images/jpeg-codec/index.js', "newWorker(newURL('./worker.js',import.meta.url),{trackUnmanagedFds:true})"],
+  ['images/render-worker.js', "newWorker(newURL('./render-worker-entry.js',import.meta.url))"],
 ]);
 const reviewedResourceReflection = new Map([
   ['plugins/host.js', new Set(['Object.getPrototypeOf(value)', 'Reflect.get(target,key,target)', 'Reflect.getOwnPropertyDescriptor(value,key)'])],

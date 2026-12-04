@@ -1,4 +1,4 @@
-import { validationExecutable, validationOutputRoot, validationPath } from '../validation/paths.js';
+import { assertValidationOutputChild, validationExecutable, validationPath } from '../validation/paths.js';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -18,9 +18,8 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../
 const [outputArgument] = process.argv.slice(2);
 if (!outputArgument) throw new Error('Usage: node tools/compat/record-vobsub-mks-candidate.js <existing-evidence-directory>');
 if (!process.env.MEDIAMANAGER_TEST_POSTGRES) throw new Error('An isolated PostgreSQL connection is required.');
-const outputRoot = validationPath(path.resolve(repoRoot, outputArgument));
-const allowedRoot = validationOutputRoot();
-if (!outputRoot.startsWith(allowedRoot + path.sep) || !existsSync(outputRoot)) throw new Error('The evidence directory must already exist below .test-input/evidence.');
+const outputRoot = assertValidationOutputChild(validationPath(path.resolve(repoRoot, outputArgument)));
+if (!existsSync(outputRoot)) throw new Error('The evidence directory must already exist.');
 const outputFile = path.join(outputRoot, 'candidate-http.json');
 if (existsSync(outputFile)) throw new Error(`Candidate evidence already exists: ${outputFile}`);
 

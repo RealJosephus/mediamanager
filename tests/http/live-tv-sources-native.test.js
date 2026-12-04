@@ -1,4 +1,4 @@
-import test, { after } from 'node:test';
+import test, { after, before } from 'node:test';
 import { acquireTestResource } from '../helpers/test-resource-lease.js';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
@@ -23,7 +23,10 @@ import { canonical, canonicalRows, databaseFilename, idKey, initialConfiguration
 
 export const requiredValidationServices = ['dotnet', 'jellyfinDll', 'nativeInstance', 'postgres'];
 const enabled = process.env.MEDIAMANAGER_TEST_NATIVE_INSTANCE && process.env.MEDIAMANAGER_TEST_POSTGRES && process.env.MEDIAMANAGER_JELLYFIN_DLL;
-const resourceLease = enabled ? await acquireTestResource('hdhomerun-discovery-65001') : null;
+let resourceLease;
+before(async ({ signal }) => {
+  if (enabled) resourceLease = await acquireTestResource('hdhomerun-discovery-65001', { signal });
+});
 const inputBytes = await readFile(new URL('./fixtures/live-tv-sources-http/input.json', import.meta.url)), input = JSON.parse(inputBytes);
 const authorization = token => `MediaBrowser Client="Live TV sources", Device="Isolated", DeviceId="live-tv-sources-http", Version="1"${token ? `, Token="${token}"` : ''}`;
 const wire = (response, route, options) => ({ status: response.status, contentType: response.contentType,

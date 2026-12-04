@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { existsSync, lstatSync, realpathSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import recordedInputs from './recorded-inputs.json' with { type: 'json' };
 
@@ -96,11 +96,19 @@ export function validationExecutable(name, environment = process.env) {
   const variable = `MEDIAMANAGER_${name.toUpperCase()}`;
   if (environment[variable]) return path.resolve(repositoryRoot, environment[variable]);
   const searchPath = environment.PATH || environment.Path || '';
-  const suffixes = process.platform === 'win32' ? ['', ...(environment.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';')] : [''];
+  const hasExtension = path.extname(name) !== '';
+  const pathext = (environment.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
+  const suffixes = process.platform === 'win32'
+    ? (hasExtension ? ['', ...pathext] : [...pathext, ''])
+    : [''];
   for (const directory of searchPath.split(path.delimiter).filter(Boolean)) {
     for (const suffix of suffixes) {
       const filename = path.resolve(directory.replace(/^"|"$/gu, ''), name + suffix.toLowerCase());
-      if (existsSync(filename)) return filename;
+      try {
+        if (!statSync(filename).isFile()) continue;
+        if (process.platform !== 'win32') accessSync(filename, fsConstants.X_OK);
+        return filename;
+      } catch { continue; }
     }
   }
   return name;
@@ -149,9 +157,13 @@ function resolvedExistingAncestor(filename) {
 
 export function assertIsolatedOutput(filename, environment = process.env) {
   const output = resolvedExistingAncestor(filename);
+  const absoluteDirname = value => typeof value === 'string' && path.isAbsolute(value) ? path.dirname(value) : null;
   const protectedRoots = [
     environment.MEDIAMANAGER_JELLYFIN_SOURCE || 'D:/jellyfin',
     environment.MEDIAMANAGER_ALIST_SOURCE || 'D:/alist',
+    environment.MEDIAMANAGER_NATIVE_BUILD_ROOT,
+    environment.MEDIAMANAGER_NATIVE_INSTANCE_ROOT,
+    environment.MEDIAMANAGER_ALIST_BUILD_ROOT,
     environment.MEDIAMANAGER_VALIDATION_INPUT_ROOT,
     environment.MEDIAMANAGER_ITEM_FILTER_INPUT_ROOT,
     environment.MEDIAMANAGER_USER_VIEW_INPUT_ROOT,
@@ -172,8 +184,13 @@ export function assertIsolatedOutput(filename, environment = process.env) {
     environment.PLAYWRIGHT_BROWSERS_PATH,
     environment.MEDIAMANAGER_VALIDATION_REFERENCE_ROOT,
     environment.MEDIAMANAGER_DOTNET_ROOT,
-    environment.MEDIAMANAGER_JELLYFIN_DLL && path.dirname(environment.MEDIAMANAGER_JELLYFIN_DLL),
-    environment.MEDIAMANAGER_DOTNET && path.dirname(environment.MEDIAMANAGER_DOTNET),
+    absoluteDirname(environment.MEDIAMANAGER_JELLYFIN_DLL),
+    absoluteDirname(environment.MEDIAMANAGER_DOTNET),
+    absoluteDirname(environment.MEDIAMANAGER_ALIST_EXECUTABLE),
+    absoluteDirname(environment.MEDIAMANAGER_WEBDAV_EXECUTABLE),
+    absoluteDirname(environment.MEDIAMANAGER_FFMPEG),
+    absoluteDirname(environment.MEDIAMANAGER_FFPROBE),
+    absoluteDirname(environment.MEDIAMANAGER_BROWSER_EXECUTABLE),
   ].filter(Boolean);
   for (const root of protectedRoots) {
     const protectedRoot = resolvedExistingAncestor(root);

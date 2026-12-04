@@ -41,7 +41,7 @@ async function project(dir,prefix){
   tables,tableCounts:Object.fromEntries(tables.map(name=>[name,state.database.tables[name].length])),endpointSnapshots:endpoints.endpointStages.length,completeStageWindows:3,allRecordedStateEqual:true,processReclaimed:true,reclaimSha256:bound.at(-1).sha256};
  const projection={format:1,frozenJellyfin:true,inputSha256:sha(inputBytes),sourceBindings:bound.slice(bindingsStart),summary,audit,nativeState:state,seedBaseItems:state.database.tables.BaseItems,
   http:{records,responses:values},projection:'Complete raw HTTP responses deduplicated by exact JSON encoding; records retain route/query/endpoint/name/scope. All 1216/edge endpoint complete states and three windows mechanically verified identical before retaining one full state. Eleven media tables plus UserData; four filesystem domains. No raw authentication setup data projected.'};
- await writeFile(resolve(output,prefix+'-native.json'),json(projection));await writeFile(validationPath(resolve(root,dir,'independent-audit.json')),json({...audit,sourceBindings:projection.sourceBindings}));
+ await writeFile(resolve(output,prefix+'-native.json'),json(projection));await writeFile(resolve(output,prefix+'-independent-audit.json'),json({...audit,sourceBindings:projection.sourceBindings}));
  return {prefix,cases:http.records.length,uniqueResponses:values.length};
 }
 const projects=[await project('.test-input/evidence/memory-sort-full-http-native-v1','main')];

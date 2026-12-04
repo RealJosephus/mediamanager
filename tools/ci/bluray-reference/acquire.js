@@ -6,7 +6,7 @@ import { access, appendFile, lstat, mkdir, open, readFile, readdir, realpath, st
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readTorrent, safeMember, verifyTorrentFiles } from './torrent.js';
-import { downloadOriginalIso } from './http-source.js';
+import { downloadOriginalIso, originalRedirectTarget } from './http-source.js';
 
 const options = {}, optionErrors = [];
 const optionNames = ['--source', '--output', '--torrent-tool', '--archive-tool', '--disc-tool'];
@@ -27,10 +27,12 @@ if (sourceId !== 'avchdcoder' && Object.hasOwn(options, '--torrent-tool')) {
 }
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Original Blu-ray acquisition runs only in GitHub Actions.');
 assert.ok(process.env.RUNNER_TEMP && options['--output']);
-const temporaryRoot = await realpath(process.env.RUNNER_TEMP), output = path.resolve(options['--output']);
-const relative = path.relative(temporaryRoot, output);
-assert.ok(relative && !path.isAbsolute(relative) && !relative.split(path.sep).includes('..'));
-assert.equal(await realpath(path.dirname(output)), temporaryRoot, 'Use a fresh direct child of RUNNER_TEMP.');
+const temporaryRoot = await realpath(process.env.RUNNER_TEMP);
+const requestedOutput = path.resolve(options['--output']);
+const outputParent = await realpath(path.dirname(requestedOutput));
+const outputName = path.basename(requestedOutput);
+assert.ok(outputName && !path.relative(temporaryRoot, outputParent), 'Use a fresh direct child of RUNNER_TEMP.');
+const output = path.join(outputParent, outputName);
 await mkdir(output);
 const evidence = path.join(output, 'evidence'), work = path.join(output, 'work'), media = path.join(output, 'media');
 await mkdir(evidence); await mkdir(work); await mkdir(media);
@@ -62,7 +64,10 @@ async function smallDownload(url, purpose, limit = 1024 * 1024) {
         .filter(name => response.headers.has(name)).map(name => [name, response.headers.get(name)])) };
     state.http.push(observation); await save();
     if ([301, 302, 303, 307, 308].includes(response.status)) {
-      await response.body?.cancel(); current = new URL(response.headers.get('location'), current); continue;
+      await response.body?.cancel();
+      if (redirect === 6) break;
+      current = originalRedirectTarget(response, current);
+      continue;
     }
     assert.equal(response.status, 200, purpose + ' could not be read.');
     const chunks = []; let bytes = 0;

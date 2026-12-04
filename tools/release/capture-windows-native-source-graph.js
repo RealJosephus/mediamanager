@@ -177,6 +177,6 @@ export async function captureWindowsNativeSourceGraph(root, output) {
 const isSameSet = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
 const isIdentity = (actual, pin) => actual.bytes === pin.bytes && actual.sha256 === pin.sha256;
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   await captureWindowsNativeSourceGraph(process.cwd(), process.argv[2] ?? '.test-output/mxe-native-source-graph');
 }

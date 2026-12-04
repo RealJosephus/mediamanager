@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { recordOracle } from '../validation/oracle.js';
 import { describeFile } from '../validation/inventory.js';
 
-const [output, buildSource, designatedSource = 'D:/jellyfin'] = process.argv.slice(2);
+const [output, buildSource, designatedSource = process.env.MEDIAMANAGER_JELLYFIN_SOURCE || 'D:/jellyfin'] = process.argv.slice(2);
 if (!output || !path.isAbsolute(buildSource ?? '') || !path.isAbsolute(designatedSource)
   || !process.env.MEDIAMANAGER_JELLYFIN_DLL) {
   throw new Error('Supply a new output directory, the isolated build source, the designated source, and MEDIAMANAGER_JELLYFIN_DLL.');

@@ -8,6 +8,7 @@ const output = process.argv[2];
 if (!output || !path.isAbsolute(output)) throw new Error('Usage: node tools/compat/record-quick-connect.js NEW_ABSOLUTE_EVIDENCE_DIRECTORY');
 const fixture = path.resolve('tests/http/fixtures/quick-connect');
 const buildSource = path.join(process.env.MEDIAMANAGER_VALIDATION_JELLYFIN_ROOT, 'source');
+const designatedSource = process.env.MEDIAMANAGER_JELLYFIN_SOURCE || 'D:/jellyfin';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const previous = await readFile(path.join(fixture, 'provenance.json'), 'utf8').then(JSON.parse)
   .catch(error => { if (error.code === 'ENOENT') return null; throw error; });
@@ -20,7 +21,7 @@ const sources = ['Emby.Server.Implementations/QuickConnect/QuickConnectManager.c
   'Jellyfin.Server/Extensions/ApiServiceCollectionExtensions.cs'];
 async function captureSources() {
   return Promise.all(sources.map(async filename => {
-    const designated = await readFile(path.join('D:/jellyfin', filename)), copied = await readFile(path.join(buildSource, filename));
+    const designated = await readFile(path.join(designatedSource, filename)), copied = await readFile(path.join(buildSource, filename));
     assert.ok(designated.equals(copied), filename);
     return { filename, sha256: hash(designated), designatedSourceMatchesOracleBuildCopy: true };
   }));

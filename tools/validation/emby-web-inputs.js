@@ -32,7 +32,9 @@ export async function embyWebInputs(environment = process.env) {
   await bind(producer, receipt.builder);
   if (!Array.isArray(receipt.externalResources) || receipt.externalResources.length !== 2) throw new Error('Emby Web startup dependencies are incomplete.');
   for (const resource of receipt.externalResources) {
-    if (new URL(resource.url).hostname !== 'www.gstatic.com' || new URL(resource.resolvedUrl).hostname !== 'www.gstatic.com'
+    const requested = new URL(resource.url), resolved = new URL(resource.resolvedUrl);
+    if (requested.protocol !== 'https:' || resolved.protocol !== 'https:'
+      || requested.hostname !== 'www.gstatic.com' || resolved.hostname !== 'www.gstatic.com'
       || !/^external\/[01]\.js$/u.test(resource.path)) throw new Error('Invalid external Emby Web input.');
     await bind(member(resource.path), resource);
   }

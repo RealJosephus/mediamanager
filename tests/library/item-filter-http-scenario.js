@@ -705,17 +705,24 @@ function routeFor(endpoint, testCase, fixture, userId, fields) {
   return `${prefix}?${common.join('&')}`;
 }
 
-function responseContract(response, keyById, {
+export function responseContract(response, keyById, {
   assertOrder = false, captureOrder = false, captureItems = false, captureParentItems = false,
   captureStartIndex = false, captureTags = false, captureOfficialRatings = false,
   captureSortNames = false, captureErrorText = false, detail = false,
 } = {}) {
+  const problem = response.status >= 400
+    ? captureErrorText && !(response.body && typeof response.body === 'object')
+      ? null
+      : projectProblemSummary(response.body && typeof response.body === 'object' ? response.body : { rawBody: response.bodyText }, response.status)
+    : null;
   if (detail) return {
     status: response.status,
     contentType: response.contentType,
     key: response.body?.Id ? keyById.get(idKey(response.body.Id)) ?? `unknown:${response.body.Id}` : null,
     name: response.body?.Name ?? null,
     tags: response.body?.Tags ?? null,
+    ...(captureErrorText && response.status >= 400 ? { errorText: response.bodyText } : {}),
+    problem,
   };
   const items = Array.isArray(response.body) ? response.body : Array.isArray(response.body?.Items) ? response.body.Items : [];
   const orderedIds = items.map(item => idKey(item.Id));
@@ -756,11 +763,7 @@ function responseContract(response, keyById, {
           : keyById.get(idKey(item.ParentId)) ?? `unknown:${item.ParentId}`,
       })),
     } : {}),
-    problem: response.status >= 400
-      ? captureErrorText && !(response.body && typeof response.body === 'object')
-        ? null
-        : projectProblemSummary(response.body && typeof response.body === 'object' ? response.body : { rawBody: response.bodyText }, response.status)
-      : null,
+    problem,
   };
 }
 

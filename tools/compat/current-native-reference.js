@@ -11,6 +11,7 @@ import { validationExecutable } from '../validation/paths.js';
 import { resolveNativeTools, verifyNativeProcessInputs } from './native-process-inputs.js';
 import { prepareNativeApplicationData } from '../validation/native-application-data.js';
 import { stopNativeReference } from './native-shutdown.js';
+import { relocateDatabaseText, relocateFileContent, relocatePathString } from './relocate-paths.js';
 import { observeExecutionPhase } from '../validation/execution-diagnostics.js';
 
 /** A fresh clone of this workflow's stopped instance; no historical identity fallback. */
@@ -66,14 +67,12 @@ export async function currentNativeReference({ fixtureUserId } = {}) {
     },
     async prepareClone(referenceRoot, port) {
       return observeExecutionPhase('native.prepare-clone', async () => {
-        const rebase = value => value.replaceAll(sourceRoot.replaceAll('\\', '\\\\'), referenceRoot.replaceAll('\\', '\\\\'))
-          .replaceAll(sourceRoot.replaceAll('\\', '/'), referenceRoot.replaceAll('\\', '/')).replaceAll(sourceRoot, referenceRoot);
         async function visit(directory) {
           for (const entry of await readdir(directory, { withFileTypes: true })) {
             const filename = path.join(directory, entry.name);
             if (entry.isDirectory()) await visit(filename);
             else if (/\.(?:xml|json)$/iu.test(entry.name)) {
-              let value = rebase(await readFile(filename, 'utf8'));
+              let value = relocateFileContent(filename, await readFile(filename, 'utf8'), sourceRoot, referenceRoot);
               if (entry.name.toLowerCase() === 'network.xml') value = value
                 .replace(/<(InternalHttpPort|PublicHttpPort)>\d+<\/\1>/gu, (_, name) => `<${name}>${port}</${name}>`)
                 .replace(/<AutoDiscovery>true<\/AutoDiscovery>/gu, '<AutoDiscovery>false</AutoDiscovery>');
@@ -86,8 +85,8 @@ export async function currentNativeReference({ fixtureUserId } = {}) {
         try {
           // Relocate only existing instance paths; synthetic media identities stay literal.
           for (const item of clone.prepare('SELECT "Id", "Path", "Data" FROM "BaseItems"').all()) {
-            const itemPath = item.Path == null ? null : rebase(item.Path);
-            const data = item.Data == null ? null : rebase(item.Data);
+            const itemPath = item.Path == null ? null : relocatePathString(item.Path, sourceRoot, referenceRoot);
+            const data = item.Data == null ? null : relocateDatabaseText(item.Data, sourceRoot, referenceRoot);
             if (itemPath !== item.Path || data !== item.Data) clone.prepare('UPDATE "BaseItems" SET "Path" = ?, "Data" = ? WHERE "Id" = ?')
               .run(itemPath, data, item.Id);
           }

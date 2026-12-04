@@ -1,4 +1,5 @@
 import { assertValidationOutputChild, validationExecutable, validationPath } from '../validation/paths.js';
+import { relocateFileContent } from './relocate-paths.js';
 // Isolated frozen-Jellyfin oracle for redirects involving publicly trusted HTTPS endpoints.
 // The stopped reference instance and its initial database are copied; neither input is modified.
 import assert from 'node:assert/strict';
@@ -128,11 +129,9 @@ async function prepareReference(sourceInputsBefore) {
   const copiedDatabaseSha256 = sha256(await readFile(databasePath));
   assert.equal(copiedDatabaseSha256, sourceInputsBefore.sourceDatabaseSha256,
     'The working database must begin as an exact source-database copy.');
-  const sourceForms = [sourceRoot, sourceRoot.replaceAll('\\', '/'), sourceRoot.replaceAll('\\', '\\\\')];
   for (const file of await walk(reference)) {
     if (!/\.(?:json|xml)$/u.test(file)) continue;
-    let content = await readFile(file, 'utf8');
-    for (const oldPath of sourceForms) content = content.replaceAll(oldPath, reference);
+    let content = relocateFileContent(file, await readFile(file, 'utf8'), sourceRoot, reference);
     if (path.basename(file).toLowerCase() === 'network.xml') {
       content = content.replace(/<(InternalHttpPort|PublicHttpPort)>\d+<\/\1>/gu,
         (_, name) => `<${name}>${nativePort}</${name}>`);

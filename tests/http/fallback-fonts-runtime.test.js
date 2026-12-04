@@ -59,7 +59,7 @@ test('postgres: named encoding updates switch mapped font bytes and empty-path s
   const next = { ...before, FallbackFontPath: fontB, SubtitleExtractionTimeoutMinutes: 32 };
   await replace(next); assert.deepEqual(await getEncoding(), next);
   assert.deepEqual(await font('SHARED.ttf'), bytesB);
-  assert.deepEqual(await font('NOT-A-FONT.TXT'), Buffer.from('arbitrary extension from the configured directory'));
+  assert.deepEqual(await font('NOT-A-FONT.TXT'), Buffer.alloc(0));
   assert.equal((await list()).find(value => value.Name === 'Shared.TTF')?.Size, bytesB.length);
   assert.deepEqual(await font('missing.ttf'), Buffer.alloc(0));
   assert.equal((await fetch(origin + '/FallbackFont/Fonts')).status, 401);

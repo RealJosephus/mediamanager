@@ -8,8 +8,7 @@ import { parseConfigurationXml } from '../../src/core/configuration-xml.js';
 import { createConfigurationBinding, namedConfigurationCodec } from '../../packages/plugin-sdk/configuration.js';
 import { localStateStorage } from '../helpers/local-state-storage.js';
 import { validationOutputRoot, assertValidationOutputChild } from '../../tools/validation/paths.js';
-import { namedError } from '../core/named-configuration-current.js';
-import { configurationJson } from '../core/fixtures/configuration/observations.js';
+import { configurationJson, namedError } from '../core/fixtures/configuration/observations.js';
 
 test('third-party named configuration binding saves without stopping an admitted real reader and drains its mutation lane', { timeout: 30000 }, async t => {
   const output = path.resolve(validationOutputRoot()); await fs.mkdir(output, { recursive: true });

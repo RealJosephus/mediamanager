@@ -69,11 +69,15 @@ export async function generateModel(sourceRoot, destination) {
     }
   }
   const dataMigrations = [];
-  for (const folder of ['Routines', 'PreStartupRoutines']) for (const filename of (await readdir(path.join(sourceRoot, 'Jellyfin.Server/Migrations', folder))).filter((name) => name.endsWith('.cs'))) {
-    const relative = `Jellyfin.Server/Migrations/${folder}/${filename}`;
-    const content = await readFile(path.join(sourceRoot, relative), 'utf8');
-    for (const [, timestamp, name] of content.matchAll(/\[JellyfinMigration\("([^"]+)", nameof\(([^)]+)\)/g)) dataMigrations.push(`${timestamp.replace(/[-T:]/g, '')}_${name}`);
-    sources.push({ path: relative, sha256: createHash('sha256').update(content).digest('hex') });
+  for (const folder of ['Routines', 'PreStartupRoutines']) {
+    const directory = path.join(sourceRoot, 'Jellyfin.Server/Migrations', folder);
+    const filenames = (await readdir(directory)).filter(name => name.endsWith('.cs')).sort();
+    for (const filename of filenames) {
+      const relative = `Jellyfin.Server/Migrations/${folder}/${filename}`;
+      const content = await readFile(path.join(directory, filename), 'utf8');
+      for (const [, timestamp, name] of content.matchAll(/\[JellyfinMigration\("([^"]+)", nameof\(([^)]+)\)/g)) dataMigrations.push(`${timestamp.replace(/[-T:]/g, '')}_${name}`);
+      sources.push({ path: relative, sha256: createHash('sha256').update(content).digest('hex') });
+    }
   }
   // Defaults introduced by migration operations remain in SQLite even though the
   // EF model snapshot no longer declares them. Verified against a runtime EF database.

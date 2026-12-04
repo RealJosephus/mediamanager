@@ -6,6 +6,12 @@ const responseHeaders = response => Object.fromEntries(['content-type', 'content
   'content-range', 'last-modified', 'etag', 'location'].filter(name => response.headers.has(name))
   .map(name => [name, response.headers.get(name)]));
 
+export function originalRedirectTarget(response, current) {
+  const location = response.headers.get('location');
+  assert.ok(location, 'Original Blu-ray redirect is missing Location.');
+  return new URL(location, current);
+}
+
 /** Obtain the entire original HTTPS object once, without an encoder or a range
  * substitute. The caller independently rereads the completed disk file. */
 export async function downloadOriginalIso(descriptor, filename, { signal, timeoutMinutes, onResponse, onProgress }) {
@@ -35,8 +41,8 @@ export async function downloadOriginalIso(descriptor, filename, { signal, timeou
         receivedAt: new Date().toISOString(), headers: responseHeaders(response) });
       if (![301, 302, 303, 307, 308].includes(response.status)) break;
       await response.body?.cancel();
-      assert.ok(redirects < 6 && response.headers.has('location'), 'Original ISO exceeded its redirect limit.');
-      current = new URL(response.headers.get('location'), current);
+      assert.ok(redirects < 6, 'Original ISO exceeded its redirect limit.');
+      current = originalRedirectTarget(response, current);
     }
     assert.equal(response.status, 200, 'The complete original ISO requires a successful full-object response.');
     assert.ok(!response.headers.has('content-range'), 'A partial original ISO response is not a complete source.');

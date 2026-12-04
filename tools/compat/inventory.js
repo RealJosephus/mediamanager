@@ -24,6 +24,7 @@ export async function inventory(source) {
       const text = await readFile(path, 'utf8');
       const className = /class\s+(\w+Controller)\b/.exec(text)?.[1];
       const classOffset = text.search(/class\s+\w+Controller\b/);
+      if (classOffset < 0) continue;
       const prefix = text.slice(0, classOffset);
       const classRoutes = [...prefix.matchAll(/\[Route\("([^"]*)"\)\]/g)].map(match => match[1]);
       if (!classRoutes.length && /:\s*BaseJellyfinApiController/.test(text)) classRoutes.push('[controller]');
@@ -50,7 +51,7 @@ export async function inventory(source) {
     runtimeVerified: false };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (import.meta.main) {
   const source = process.argv[2] ?? '.test-input/baselines/jellyfin-current/source';
   const result = await inventory(source);
   await mkdir(validationPath('.test-input/evidence'), { recursive: true });

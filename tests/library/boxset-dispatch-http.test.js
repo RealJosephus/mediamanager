@@ -118,6 +118,7 @@ for (const dialect of dialects) {
             assert.equal(observed.key, expected?.Id ? keyById.get(idKey(expected.Id)) : null);
             assert.equal(observed.name, expected?.Name ?? null);
             assert.deepEqual(observed.tags, expected?.Tags ?? null);
+            assert.deepEqual(observed.problem, expectedProblem(native.response));
           } else {
             assert.equal(observed.totalRecordCount, expected?.TotalRecordCount ?? null);
             assert.equal(observed.startIndex, expected?.StartIndex ?? null);

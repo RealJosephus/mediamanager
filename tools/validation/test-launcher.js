@@ -54,6 +54,6 @@ export async function launchSelectedTests(filename, expectedSha256) {
   finally { stopObserving(); await diagnostics.close(); }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   launchSelectedTests(process.argv[2], process.argv[3]).catch(error => { console.error(error); process.exitCode = 1; });
 }

@@ -5,8 +5,10 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { detachedProcessGroup, stopOwnedProcessTree, windowsBatchArguments } from './owned-process.js';
 
 const manifestUrl = new URL('./archive-codec-sources.json', import.meta.url);
+const processHelper = new URL('./owned-process.js', import.meta.url);
 const repository = fileURLToPath(new URL('../', import.meta.url));
 const usage = `Build the pinned Book archive codec into a new output directory.
 
@@ -112,7 +114,7 @@ export async function buildArchiveCodec(options) {
   const manifest = JSON.parse(await fs.readFile(manifestUrl, 'utf8'));
   if (manifest.schemaVersion !== 1) throw new Error('Unsupported archive codec source manifest.');
   const manifestDirectory = path.dirname(fileURLToPath(manifestUrl));
-  const pinned = [await pinFile(fileURLToPath(manifestUrl)), await pinFile(fileURLToPath(import.meta.url))];
+  const pinned = await Promise.all([manifestUrl, new URL(import.meta.url), processHelper].map(url => pinFile(fileURLToPath(url))));
   for (const descriptor of manifest.files) {
     const actual = await pinFile(path.resolve(manifestDirectory, descriptor.filename));
     if (actual.sha256 !== descriptor.sha256 || actual.bytes !== descriptor.bytes) throw new Error('Tracked codec input differs from its manifest: ' + descriptor.filename);
@@ -148,35 +150,71 @@ export async function buildArchiveCodec(options) {
   const environment = { ...process.env, EM_CONFIG: options.emConfig, EM_CACHE: options.emCache, EM_FROZEN_CACHE: '1',
     EMCC_SKIP_SANITY_CHECK: '1', EMSDK_PYTHON: options.python, PYTHONDONTWRITEBYTECODE: '1',
     TEMP: path.join(output, 'tmp'), TMP: path.join(output, 'tmp'), TMPDIR: path.join(output, 'tmp') };
-  const commands = []; let currentChild, interrupted = false;
-  const interrupt = () => { interrupted = true; currentChild?.kill('SIGTERM'); };
+  const commands = []; let stopCurrent, interrupted = false;
+  const interrupt = () => { interrupted = true; stopCurrent?.(); };
   process.on('SIGINT', interrupt); process.on('SIGTERM', interrupt);
-  async function run(executable, args, label, cwd = output) {
+  async function run(executable, args, label, cwd = output, envOverride = environment, timeoutMs = 30 * 60 * 1000, windowsVerbatimArguments = false) {
     if (interrupted) throw new Error('Archive codec build interrupted.');
     const ordinal = String(commands.length + 1).padStart(2, '0'), base = path.join(output, 'logs', ordinal + '-' + label);
-    const stdout = await fs.open(base + '.stdout.txt', 'wx'), stderr = await fs.open(base + '.stderr.txt', 'wx');
-    const command = { executable, args, cwd, label, stdout: base + '.stdout.txt', stderr: base + '.stderr.txt', startedAt: new Date().toISOString() };
-    commands.push(command);
-    await fs.writeFile(base + '.command.json', JSON.stringify(command, null, 2) + '\n', { flag: 'wx' });
-    process.stdout.write('Running ' + label + '; logs: ' + base + '\n');
+    let stdout, stderr;
     try {
+      stdout = await fs.open(base + '.stdout.txt', 'wx');
+      stderr = await fs.open(base + '.stderr.txt', 'wx');
+      const command = { executable, args, cwd, label, stdout: base + '.stdout.txt', stderr: base + '.stderr.txt', startedAt: new Date().toISOString(),
+        ...(windowsVerbatimArguments && { windowsVerbatimArguments }) };
+      commands.push(command);
+      await fs.writeFile(base + '.command.json', JSON.stringify(command, null, 2) + '\n', { flag: 'wx' });
+      process.stdout.write('Running ' + label + '; logs: ' + base + '\n');
+      let timedOut = false;
       const result = await new Promise((resolve, reject) => {
-        const child = spawn(executable, args, { cwd, env: environment, windowsHide: true, stdio: ['ignore', stdout.fd, stderr.fd] });
-        currentChild = child;
-        child.once('error', reject); child.once('close', (status, signal) => resolve({ status, signal }));
+        const child = spawn(executable, args, { cwd, env: envOverride, detached: detachedProcessGroup,
+          windowsHide: true, windowsVerbatimArguments, stdio: ['ignore', stdout.fd, stderr.fd] });
+        let finishStopping;
+        stopCurrent = () => { finishStopping ??= stopOwnedProcessTree(child); };
+        if (interrupted) stopCurrent();
+        const timer = timeoutMs > 0 ? setTimeout(() => { timedOut = true; stopCurrent(); }, timeoutMs) : null;
+        timer?.unref?.();
+        const settle = () => { clearTimeout(timer); finishStopping?.(); finishStopping = undefined; };
+        child.once('error', error => { settle(); reject(error); });
+        child.once('close', (status, signal) => { settle(); resolve({ status, signal }); });
       });
-      Object.assign(command, result, { finishedAt: new Date().toISOString() });
+      Object.assign(command, result, { timedOut, finishedAt: new Date().toISOString() });
       await fs.writeFile(base + '.result.json', JSON.stringify(command, null, 2) + '\n', { flag: 'wx' });
+      if (timedOut) throw new Error(label + ' timed out; inspect ' + base + '.stderr.txt');
       if (result.status !== 0) throw new Error(label + ' failed; inspect ' + base + '.stderr.txt');
-    } finally { currentChild = undefined; await stdout.close(); await stderr.close(); }
+    } finally {
+      stopCurrent = undefined;
+      await Promise.allSettled([stdout?.close(), stderr?.close()]);
+    }
   }
-  const emscriptenCommand = (entry, args) => entry.toLowerCase().endsWith('.py') ? [options.python, [entry, ...args]] : [entry, args];
-  const compile = (args, label) => { const [executable, parameters] = emscriptenCommand(options.emcc, args); return run(executable, parameters, label); };
-  const archive = (args, label) => { const [executable, parameters] = emscriptenCommand(options.emar, args); return run(executable, parameters, label); };
+  const isolatedGitEnv = {
+    ...Object.fromEntries(Object.entries(environment).filter(([name]) => !name.toUpperCase().startsWith('GIT_'))),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+  };
+  const emscriptenCommand = async (entry, args) => {
+    const lower = entry.toLowerCase();
+    if (lower.endsWith('.py')) return [options.python, [entry, ...args]];
+    if (process.platform === 'win32' && (lower.endsWith('.bat') || lower.endsWith('.cmd'))) {
+      const pythonEntry = entry.replace(/\.(?:bat|cmd)$/iu, '.py');
+      try {
+        if ((await fs.stat(pythonEntry)).isFile()) return [options.python, [pythonEntry, ...args]];
+      } catch { /* Fall back to cmd.exe only when no sibling Python entry point exists. */ }
+      return [process.env.ComSpec || 'cmd.exe', windowsBatchArguments(entry, args), true];
+    }
+    return [entry, args];
+  };
+  const runEmscripten = async (entry, args, label) => {
+    const [executable, parameters, verbatim = false] = await emscriptenCommand(entry, args);
+    return run(executable, parameters, label, output, environment, undefined, verbatim);
+  };
+  const compile = (args, label) => runEmscripten(options.emcc, args, label);
+  const archive = (args, label) => runEmscripten(options.emar, args, label);
   const prefix = path.join(output, 'prefix'), build = path.join(output, 'build');
   let archiveLibrary, zlibLibrary, bzip2Library, lzmaLibrary, includeDirectory, status = 'failed', error;
   try {
     await fs.copyFile(fileURLToPath(import.meta.url), path.join(output, 'inputs', 'build-archive-codec.mjs'), fs.constants.COPYFILE_EXCL);
+    await fs.copyFile(fileURLToPath(processHelper), path.join(output, 'inputs', 'owned-process.js'), fs.constants.COPYFILE_EXCL);
     await fs.copyFile(fileURLToPath(manifestUrl), path.join(output, 'inputs', 'archive-codec-sources.json'), fs.constants.COPYFILE_EXCL);
     for (const source of manifest.sourceArchives) await fs.copyFile(path.join(options.sourceRoot, source.archiveName), path.join(output, 'inputs', source.archiveName), fs.constants.COPYFILE_EXCL);
     for (const file of manifest.files) {
@@ -189,7 +227,7 @@ export async function buildArchiveCodec(options) {
         const source = manifest.sourceArchives.find(value => value.name === patch.component), directory = path.join(output, 'sources', source.directory);
         const actual = await pinFile(path.join(directory, patch.member));
         if (actual.sha256 !== patch.originalSha256) throw new Error('Unexpected unpatched source: ' + patch.member);
-        await run(options.git, ['-c', 'core.autocrlf=false', 'apply', '--whitespace=error-all', path.join(output, 'inputs', path.basename(patch.filename))], 'patch-' + path.basename(patch.filename), directory);
+        await run(options.git, ['-c', 'core.autocrlf=false', 'apply', '--whitespace=error-all', path.join(output, 'inputs', path.basename(patch.filename))], 'patch-' + path.basename(patch.filename), directory, isolatedGitEnv);
         if ((await pinFile(path.join(directory, patch.member))).sha256 !== patch.patchedSha256) throw new Error('Patched source mismatch: ' + patch.member);
       }
       const common = ['-G', 'Ninja', '-DCMAKE_MAKE_PROGRAM=' + options.ninja, '-DCMAKE_TOOLCHAIN_FILE=' + options.toolchainFile,
@@ -226,7 +264,7 @@ export async function buildArchiveCodec(options) {
     await compile([bridge, '-I' + includeDirectory, archiveLibrary, zlibLibrary, bzip2Library, lzmaLibrary, '-O3',
       '-Wl,-Map=' + path.join(output, 'link.map'), '-o', payload,
       '-sMODULARIZE=1', '-sEXPORT_ES6=1', '-sENVIRONMENT=node', '-sFILESYSTEM=0', '-sALLOW_MEMORY_GROWTH=1', '-sINITIAL_MEMORY=4194304',
-      '-sEXPORTED_FUNCTIONS=["_malloc","_free","_mm_rar4_independent"]', '-sEXPORTED_RUNTIME_METHODS=["UTF8ToString","HEAPU8"]'], 'link-codec');
+      '-sEXPORTED_FUNCTIONS=_malloc,_free,_mm_rar4_independent', '-sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU8'], 'link-codec');
     status = 'succeeded';
   } catch (failure) { error = { name: failure.name, message: failure.message }; }
   finally { process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', interrupt); }
@@ -247,7 +285,7 @@ export async function buildArchiveCodec(options) {
   return receipt;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (import.meta.main) {
   try {
     const options = parseArguments(process.argv.slice(2));
     if (options.help) process.stdout.write(usage);

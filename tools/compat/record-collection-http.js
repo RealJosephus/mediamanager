@@ -16,6 +16,7 @@ const nativeBytes = await readFile(path.join(output, 'native.json'));
 const native = JSON.parse(nativeBytes);
 const directory = path.dirname(process.env.MEDIAMANAGER_JELLYFIN_DLL);
 const buildSource = process.env.MEDIAMANAGER_VALIDATION_JELLYFIN_ROOT && path.join(process.env.MEDIAMANAGER_VALIDATION_JELLYFIN_ROOT, 'source');
+const designatedSource = process.env.MEDIAMANAGER_JELLYFIN_SOURCE || 'D:/jellyfin';
 if (!buildSource) throw new Error('The isolated oracle build source root is required.');
 const sourcePaths = ['Jellyfin.Api/Controllers/CollectionController.cs', 'Jellyfin.Api/ModelBinders/CommaDelimitedCollectionModelBinder.cs',
   'Jellyfin.Api/Auth/DefaultAuthorizationPolicy/DefaultAuthorizationHandler.cs', 'Jellyfin.Api/Auth/UserPermissionPolicy/UserPermissionHandler.cs',
@@ -24,7 +25,7 @@ const sourcePaths = ['Jellyfin.Api/Controllers/CollectionController.cs', 'Jellyf
   'Emby.Server.Implementations/Collections/CollectionManager.cs', 'Emby.Server.Implementations/IO/ManagedFileSystem.cs'];
 const sources = [];
 for (const filename of sourcePaths) {
-  const designated = await readFile(path.join('D:/jellyfin', filename));
+  const designated = await readFile(path.join(designatedSource, filename));
   const copied = await readFile(path.join(buildSource, filename));
   if (!designated.equals(copied)) throw new Error(`Designated source differs from the oracle build copy: ${filename}`);
   sources.push({ filename, sha256: hash(designated), designatedSourceMatchesOracleBuildCopy: true });

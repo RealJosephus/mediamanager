@@ -183,9 +183,10 @@ test('D11-02: subtitle burn-in tracks final GPU surface across soft-decode+hard-
   assert.equal(finalVideoSurface(null, ['format=nv12|p010le|videotoolbox_vld', 'hwupload', 'scale_vt=w=1280:h=720', 'hwdownload', 'format=nv12'], 'libx264'), null);
 });
 
-test('a nonzero hardware subtitle source offset is accepted by FFmpeg without a GPU', { skip: process.platform === 'darwin' }, async t => {
-  const configuration = { ...defaultConfiguration('encoding'), HardwareAccelerationType: 'nvenc',
-    HardwareDecodingCodecs: [], EnableTonemapping: true };
+test('a nonzero hardware subtitle source offset is accepted by FFmpeg without a GPU', async t => {
+  const mac = process.platform === 'darwin';
+  const configuration = { ...defaultConfiguration('encoding'), HardwareAccelerationType: mac ? 'videotoolbox' : 'nvenc',
+    HardwareDecodingCodecs: mac ? ['hevc'] : [], EnableTonemapping: true };
   const plan = remuxPlan({ Id: 'text', VideoType: 'VideoFile', Protocol: 'File', Container: 'mkv', MediaStreams: [hdr10Video, textSubtitle] },
     { Container: 'mkv', VideoCodec: 'h264', MaxWidth: 1280, VideoBitRate: 8_000_000, StartTimeTicks: 123000000n,
       AllowVideoStreamCopy: false, SubtitleStreamIndex: 2, SubtitleMethod: 'Encode' },

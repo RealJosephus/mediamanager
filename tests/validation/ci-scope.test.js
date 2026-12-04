@@ -12,7 +12,7 @@ import { captureInputIdentity, executionManifestContract, executionManifestRefer
 import { designatedJellyfinRepository, verifyDesignatedJellyfinSourcePackage } from '../../tools/validation/designated-jellyfin-source.js';
 import { repositoryRoot, validationPath } from '../../tools/validation/paths.js';
 import { nativeBuildInputs, verifyNativeBuild, verifyNativeRuntime } from '../../tools/validation/native-build-inputs.js';
-import { describeFile, filesIn } from '../../tools/validation/inventory.js';
+import { analyzeJavaScriptDependencies, describeFile, filesIn } from '../../tools/validation/inventory.js';
 
 const ownPath = 'tests/validation/ci-scope.test.js';
 const otherPath = 'tests/core/password.test.js';
@@ -23,6 +23,26 @@ const entry = (filename, overrides = {}) => ({ path: filename, test: true, impor
 const relative = filename => path.relative(repositoryRoot, filename).replaceAll('\\', '/');
 const description = filename => ({ filename, available: true, kind: 'file' });
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+
+test('native shutdown requires taskkill only on a Windows runner', async () => {
+  const helperPath = 'tools/compat/native-shutdown.js';
+  const helperSource = await readFile(path.join(repositoryRoot, helperPath), 'utf8');
+  for (const platform of ['linux', 'darwin', 'win32']) {
+    const { tools } = analyzeJavaScriptDependencies(helperSource, { platform });
+    assert.deepEqual(tools, platform === 'win32' ? ['taskkill'] : []);
+    const dependencies = { entries: [entry(otherPath, { imports: [helperPath] }), entry(helperPath, { test: false, tools })] };
+    const result = await classify({ dependencies, tracked: new Set([otherPath, helperPath]), environment: {}, platform });
+    assert.deepEqual(result.records[0].reasons, []);
+  }
+  const branch = "if ('win32' !== process.platform) spawnSync('tar'); else spawnSync('taskkill');";
+  const launch = "import { spawnSync } from 'node:child_process'; ";
+  assert.deepEqual(analyzeJavaScriptDependencies(launch + branch, { platform: 'linux' }).tools, ['tar']);
+  const shadowed = launch + 'function run(process) {' + branch + '}';
+  assert.deepEqual(analyzeJavaScriptDependencies(shadowed, { platform: 'linux' }).tools, ['tar', 'taskkill']);
+  const unconditional = { entries: [entry(otherPath, { tools: ['taskkill'] })] };
+  const linux = await classify({ dependencies: unconditional, tracked: new Set([otherPath]), environment: {}, platform: 'linux' });
+  assert.equal(linux.records[0].reasons[0].code, 'tool-not-provisioned');
+});
 
 test('provisioning records its plan and appends usable flags without replacing earlier job environment values', async t => {
   const output = path.join(repositoryRoot, '.test-output');
@@ -205,16 +225,30 @@ test('by-name execution inputs distinguish full selected recordings from the fil
 
 test('CI statically resolves platform and provisioned-service guards without executing unknown probes', () => {
   const source = `
+    import test from 'node:test';
     const postgres = process.env.MEDIAMANAGER_TEST_POSTGRES;
     const windowsOnly = { skip: process.platform !== 'win32' };
     const service = { skip: !postgres };
     const unknownProbe = { skip: probeAvailability() };
     const knownConjunction = { skip: unknownCondition && !postgres };
+    const pagination = { skip: 10, limit: 20 };
+    function helper(query) { const { skip } = query; return { skip: true, value: skip }; }
+    test('windows', windowsOnly, () => {});
+    test('service', service, () => {
+      const postgres = false;
+      return { skip: !postgres };
+    });
+    test('unknown', unknownProbe, () => {});
+    test('known', { ...knownConjunction, timeout: 1000 }, () => {});
+    test('unknown truthy operand', { skip: (unknownCondition || 'a') === 'a' }, () => {});
+    test('unknown falsy operand', { skip: (unknownCondition && false) === false }, () => {});
+    test('known truthiness', { skip: Boolean(unknownCondition || 'a') }, () => {});
+    void pagination; void helper;
   `;
   for (const platform of ['win32', 'linux', 'darwin']) {
     const guards = skipGuards(source, { MEDIAMANAGER_TEST_POSTGRES: '<provisioned>' }, platform);
     assert.deepEqual(guards.map(guard => guard.status), [platform === 'win32' ? 'runs' : 'skips',
-      'runs', 'runtime-check', 'runs']);
+      'runs', 'runtime-check', 'runs', 'runtime-check', 'runtime-check', 'skips']);
   }
 });
 
@@ -257,6 +291,13 @@ test('CI selects a configured WebDAV executable and leaves missing provisioned b
   assert.ok(classification.records.every(record => record.selected), 'failed provisioning must not silently remove the WebDAV consumer');
 });
 
+async function assertUnavailableProvisioning(capture, expected, message) {
+  const identity = await capture;
+  assert.equal(identity.currentReleaseInputReady, false, message);
+  const unavailable = identity.entries.filter(entry => entry.kind === 'provisioned-input' && !entry.available);
+  assert.ok(unavailable.some(entry => expected.test(entry.error)), message ?? JSON.stringify(unavailable));
+}
+
 test('CI native reference provisioning is an explicit promise independent of runtime file availability', async () => {
   const dependencies = { entries: [entry(ownPath, { services: ['jellyfinDll'] }), entry(otherPath)] };
   const tracked = new Set([ownPath, otherPath]);
@@ -267,7 +308,7 @@ test('CI native reference provisioning is an explicit promise independent of run
   const promised = await classify({ dependencies, tracked, environment });
   assert.ok(promised.records.every(record => record.selected), 'missing provisioning must not narrow selection');
   assert.deepEqual(provisionedServicesFor(environment), ['postgres', 'dotnet', 'jellyfinDll']);
-  await assert.rejects(captureInputIdentity({ dependencies, selected: [ownPath], environment,
+  await assertUnavailableProvisioning(captureInputIdentity({ dependencies, selected: [ownPath], environment,
     preflight: { ready: true, services: [], tools: [] } }), /requires its build root, Jellyfin DLL and isolated \.NET root/u);
   assert.equal(promised.records[0].selected, true);
 });
@@ -286,7 +327,7 @@ test('CI AList provisioning requires an explicit API-host promise and cannot nar
     reasons: ['service:alist'], requiredReasons: ['service:alist'] }] }, tracked);
   assert.deepEqual(errors.map(error => error.code), ['input-unavailable']);
   assert.equal(promised.records[0].selected, true, 'failed AList supply stays an infrastructure error');
-  await assert.rejects(captureInputIdentity({ dependencies, selected: [ownPath], environment,
+  await assertUnavailableProvisioning(captureInputIdentity({ dependencies, selected: [ownPath], environment,
     preflight: { ready: true, services: [], tools: [] } }), /requires its build root and executable path/u);
 });
 
@@ -323,7 +364,7 @@ test('CI native instance supply is explicit, depends on the build and never supp
   const promised = await classify({ dependencies, tracked, environment });
   assert.equal(promised.records[0].selected, true, 'an unavailable promised instance must fail provisioning instead of shrinking selection');
   assert.equal(promised.records[1].selected, false, 'fresh generated instances cannot replace historical query SQLite pins');
-  await assert.rejects(captureInputIdentity({ dependencies, selected: [ownPath], environment,
+  await assertUnavailableProvisioning(captureInputIdentity({ dependencies, selected: [ownPath], environment,
     preflight: { ready: true, services: [], tools: [] } }), /requires its build root, Jellyfin DLL and isolated \.NET root/u);
   assert.equal(promised.records[0].selected, true);
 });
@@ -348,7 +389,7 @@ test('CI current SQLite supply requires an instance and leaves historical SQLite
     reasons: ['service:currentNativeSqlite'], requiredReasons: ['service:currentNativeSqlite'] }] }, tracked);
   assert.equal(errors[0].code, 'input-unavailable');
   assert.equal(promised.records[0].selected, true, 'failed promised supply remains an infrastructure error');
-  await assert.rejects(captureInputIdentity({ dependencies, selected: [ownPath], environment,
+  await assertUnavailableProvisioning(captureInputIdentity({ dependencies, selected: [ownPath], environment,
     preflight: { ready: true, services: [], tools: [] } }), /requires its build root, Jellyfin DLL and isolated \.NET root/u);
 });
 
@@ -369,7 +410,7 @@ test('CI Web consumers require explicit browser and client supply without hiding
     reasons: ['service:browser'], requiredReasons: ['service:browser'] }] }, tracked);
   assert.equal(errors[0].code, 'input-unavailable');
   assert.equal(promised.records[0].selected, true);
-  await assert.rejects(captureInputIdentity({ dependencies, selected: [ownPath], environment,
+  await assertUnavailableProvisioning(captureInputIdentity({ dependencies, selected: [ownPath], environment,
     preflight: { ready: true, services: [], tools: [] } }), /requires an explicit same-run build root and runtime/u);
 });
 
@@ -388,7 +429,7 @@ test('CI hosted Emby supply selects its own consumer and retains missing-input f
     reasons: ['service:embyWeb'], requiredReasons: ['service:embyWeb'] }] }, tracked);
   assert.equal(errors[0].code, 'input-unavailable');
   assert.equal(promised.records.find(record => record.path === ownPath).selected, true);
-  await assert.rejects(captureInputIdentity({ dependencies, selected: [ownPath], environment,
+  await assertUnavailableProvisioning(captureInputIdentity({ dependencies, selected: [ownPath], environment,
     preflight: { ready: true, services: [], tools: [] } }), /Emby Web requires its same-run input root/u);
 });
 
@@ -588,7 +629,7 @@ test('CI binds same-run native receipts, source offer and runtime only for selec
       'Each independent tree reads every binary byte, including a multi-chunk tail, despite unchanged file size and timestamp.');
     assert.equal((await verifyNativeRuntime(environment)).runtimeIdentitySha256, runtime.runtimeIdentitySha256,
       'Build-only cache bytes are not inputs to an already built full-host execution.');
-    await assert.rejects(capture([ownPath]), expected,
+    await assertUnavailableProvisioning(capture([ownPath]), expected,
       'Strict before/after captures still verify the complete live SDK and NuGet build closure.');
     await writeFile(filename, original); await utimes(filename, info.atime, info.mtime);
     assert.equal((await verifyNativeBuild(environment)).identitySha256, verified.identitySha256);
@@ -712,7 +753,7 @@ test('CI binds same-run native receipts, source offer and runtime only for selec
   const sourceMember = designated.manifest.files[0], sourceFilename = path.join(sourceRoot, ...sourceMember.path.split('/'));
   const sourceBytes = await readFile(sourceFilename); await writeFile(sourceFilename, 'changed sealed source bytes');
   await assert.rejects(verifyNativeBuild(environment), /source live byte tree differs/u);
-  await assert.rejects(capture([ownPath]), /source live byte tree differs/u,
+  await assertUnavailableProvisioning(capture([ownPath]), /source live byte tree differs/u,
     'Strict capture independently verifies the complete live designated source tree.');
   assert.equal((await verifyNativeRuntime(environment)).runtimeIdentitySha256, runtime.runtimeIdentitySha256,
     'An execution identity describes actual runtime bytes and the sealed source receipts, not a new source compilation.');
@@ -792,10 +833,10 @@ test('CI binds same-run native receipts, source offer and runtime only for selec
   assert.deepEqual(applyInputIdentity(classification, { entries: bound }, new Set()), [], 'same-run build inputs need no Git tracked-file exemption');
   await write('receipts', 'build-receipt.json', JSON.stringify({ ...receipt,
     source: { ...receipt.source, head: '0'.repeat(40) } }));
-  await assert.rejects(capture([ownPath]), /does not identify the designated Jellyfin source/u);
+  await assertUnavailableProvisioning(capture([ownPath]), /does not identify the designated Jellyfin source/u);
   await write('receipts', 'build-receipt.json', JSON.stringify({ ...receipt,
     sourceOffer: [...receipt.sourceOffer.slice(0, 3), receipt.sourceOffer[0]] }));
-  await assert.rejects(capture([ownPath]), /source offer is incomplete/u);
+  await assertUnavailableProvisioning(capture([ownPath]), /source offer is incomplete/u);
   const manifestPath = designated.attachments.sourceManifest.descriptor.path;
   const offeredManifest = receipt.sourceOffer.find(file => file.path === manifestPath);
   assert.ok(offeredManifest);
@@ -803,29 +844,29 @@ test('CI binds same-run native receipts, source offer and runtime only for selec
     sha256: (offeredManifest.sha256.startsWith('0') ? '1' : '0') + offeredManifest.sha256.slice(1) };
   await write('receipts', 'build-receipt.json', JSON.stringify({ ...receipt,
     sourceOffer: receipt.sourceOffer.map(file => file.path === manifestPath ? mismatchedManifest : file) }));
-  await assert.rejects(capture([ownPath]), /source offer differs/u);
+  await assertUnavailableProvisioning(capture([ownPath]), /source offer differs/u);
   await write('receipts', 'build-receipt.json', JSON.stringify({ ...receipt,
     restoreIsolation: { ...receipt.restoreIsolation, config: { ...receipt.restoreIsolation.config, sha256: '0'.repeat(64) } } }));
-  await assert.rejects(capture([ownPath]), /restore isolation/u);
+  await assertUnavailableProvisioning(capture([ownPath]), /restore isolation/u);
   await write('receipts', 'build-receipt.json', JSON.stringify({ ...receipt,
     commands: receipt.commands.map((value, index) => index === 2 ? { ...value, exitCode: 1 } : value) }));
-  await assert.rejects(capture([ownPath]), /command evidence differs/u);
+  await assertUnavailableProvisioning(capture([ownPath]), /command evidence differs/u);
   await write('receipts', 'build-receipt.json', JSON.stringify({ ...receipt,
     commands: receipt.commands.map((value, index) => index === 2
       ? { ...value, arguments: value.arguments.filter(argument => argument !== '-p:Configuration=Release') } : value) }));
-  await assert.rejects(capture([ownPath]), /command evidence differs/u);
+  await assertUnavailableProvisioning(capture([ownPath]), /command evidence differs/u);
   await write('receipts', 'build-receipt.json', JSON.stringify({ ...receipt,
     commands: receipt.commands.map((value, index) => index === 3
       ? { ...value, arguments: value.arguments.filter(argument => argument !== '--no-restore') } : value) }));
-  await assert.rejects(capture([ownPath]), /command evidence differs/u);
+  await assertUnavailableProvisioning(capture([ownPath]), /command evidence differs/u);
   await write('receipts', 'build-receipt.json', JSON.stringify({ ...receipt,
     evidenceScope: { ...receipt.evidenceScope, offlineReplaySelfContained: true } }));
-  await assert.rejects(capture([ownPath]), /complete same-run byte closure/u);
+  await assertUnavailableProvisioning(capture([ownPath]), /complete same-run byte closure/u);
   await write('receipts', 'build-receipt.json', JSON.stringify(receipt));
-  await assert.rejects(capture([ownPath], { GITHUB_REPOSITORY: 'other/example' }), /workflow run: repository/u);
-  await assert.rejects(capture([ownPath], { GITHUB_RUN_ID: 'different-run' }), /workflow run: runId/u);
-  await assert.rejects(capture([ownPath], { GITHUB_JOB: 'build' }), /producer workflow/u);
-  await assert.rejects(capture([ownPath], { GITHUB_WORKFLOW: 'Different workflow' }), /producer workflow/u);
+  await assertUnavailableProvisioning(capture([ownPath], { GITHUB_REPOSITORY: 'other/example' }), /workflow run: repository/u);
+  await assertUnavailableProvisioning(capture([ownPath], { GITHUB_RUN_ID: 'different-run' }), /workflow run: runId/u);
+  await assertUnavailableProvisioning(capture([ownPath], { GITHUB_JOB: 'build' }), /producer workflow/u);
+  await assertUnavailableProvisioning(capture([ownPath], { GITHUB_WORKFLOW: 'Different workflow' }), /producer workflow/u);
   const producerFile = path.join(root, 'receipts', 'build-receipt.json');
   const verifyTrigger = async (eventName, ref) => {
     const workflowRef = `${designatedJellyfinRepository}/.github/workflows/ci.yml@${ref}`;
@@ -840,15 +881,15 @@ test('CI binds same-run native receipts, source offer and runtime only for selec
   } finally {
     await writeFile(producerFile, JSON.stringify(receipt));
   }
-  await assert.rejects(capture([ownPath], { MEDIAMANAGER_CHECKOUT_TREE: 'd'.repeat(40) }), /checkout HEAD and tree/u);
-  await assert.rejects(capture([ownPath], { MEDIAMANAGER_CI_MATRIX_OS: matrixOs === 'windows-2025' ? 'ubuntu-24.04' : 'windows-2025' }), /runner platform/u);
+  await assertUnavailableProvisioning(capture([ownPath], { MEDIAMANAGER_CHECKOUT_TREE: 'd'.repeat(40) }), /checkout HEAD and tree/u);
+  await assertUnavailableProvisioning(capture([ownPath], { MEDIAMANAGER_CI_MATRIX_OS: matrixOs === 'windows-2025' ? 'ubuntu-24.04' : 'windows-2025' }), /runner platform/u);
   const mismatchedSnapshot = JSON.stringify({ ...JSON.parse(snapshot), files: designated.manifest.files.map((file, index) => ({
     path: file.path, bytes: file.size, sha256: index === 0 ? '0'.repeat(64) : file.sha256, matches: true,
   })) });
   const mismatchedBefore = await write('receipts', 'source-before.json', mismatchedSnapshot);
   const mismatchedAfter = await write('receipts', 'source-after.json', mismatchedSnapshot);
   await write('receipts', 'build-receipt.json', JSON.stringify({ ...receipt, sourceBefore: mismatchedBefore, sourceAfter: mismatchedAfter }));
-  await assert.rejects(capture([ownPath]), /snapshot does not match/u);
+  await assertUnavailableProvisioning(capture([ownPath]), /snapshot does not match/u);
   await write('receipts', 'source-before.json', snapshot); await write('receipts', 'source-after.json', snapshot);
   await write('receipts', 'build-receipt.json', JSON.stringify(receipt));
   await write('runtime', 'MediaBrowser.Providers.dll', 'changed runtime dependency');
@@ -869,8 +910,8 @@ test('CI binds same-run native receipts, source offer and runtime only for selec
   assert.ok(applyInputIdentity(classification, { entries: nativeInputs(missing) }, new Set()).some(error => error.code === 'input-unavailable'));
   assert.equal(classification.records[0].selected, true);
   await write('receipts', 'build-receipt.json', JSON.stringify({ ...receipt, sourceUnchanged: false }));
-  await assert.rejects(capture([ownPath]), /complete same-run byte closure/u);
-  await assert.rejects(capture([ownPath], { MEDIAMANAGER_JELLYFIN_DLL: path.join(root, 'unverified.dll') }), /same-run runtime/u);
+  await assertUnavailableProvisioning(capture([ownPath]), /complete same-run byte closure/u);
+  await assertUnavailableProvisioning(capture([ownPath], { MEDIAMANAGER_JELLYFIN_DLL: path.join(root, 'unverified.dll') }), /same-run runtime/u);
 });
 
 test('native producers immediately verify the dependency-free restore and no-restore byte closure', async () => {

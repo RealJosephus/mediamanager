@@ -1,6 +1,7 @@
 import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { relocateDatabaseText, relocateFileContent } from './relocate-paths.js';
 import { fileURLToPath } from 'node:url';
 import { SqliteDatabase } from '../../src/database/sqlite.js';
 import { tableDefinition } from '../../src/database/model.js';
@@ -26,14 +27,13 @@ await mkdir(destination, { recursive: true });
 for (const name of ['data', 'config', 'cache', 'log']) {
   await cp(path.join(source, name), path.join(destination, name), { recursive: true, force: false, errorOnExist: true });
 }
-const replace = text => text.replaceAll(source.replaceAll('\\', '\\\\'), destination.replaceAll('\\', '\\\\'))
-  .replaceAll(source, destination).replaceAll(source.replaceAll('\\', '/'), destination.replaceAll('\\', '/'));
 async function rebaseConfig(directory) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const filename = path.join(directory, entry.name);
     if (entry.isDirectory()) await rebaseConfig(filename);
     else if (/\.(?:xml|json)$/iu.test(entry.name)) {
-      const before = await readFile(filename, 'utf8'), after = replace(before);
+      const before = await readFile(filename, 'utf8');
+      const after = relocateFileContent(filename, before, source, destination);
       if (before !== after) await writeFile(filename, after);
     }
   }
@@ -67,7 +67,11 @@ try {
   const common = { ...empty, DateCreated: '2026-10-03 00:00:00', DateModified: '2026-10-03 00:00:00', DateLastSaved: '2026-10-03 00:00:00',
     ChannelId: '00000000-0000-0000-0000-000000000000', Data: '{}', Genres: '', Tags: '', Studios: '', ProductionLocations: '', TopParentId: ids.folder };
   database.transaction(() => {
-    for (const item of items) if (item.Path != null && replace(item.Path) !== item.Path) database.update('BaseItems', { Id: item.Id }, { Path: replace(item.Path) });
+    for (const item of items) {
+      if (item.Path == null) continue;
+      const relocated = relocateDatabaseText(item.Path, source, destination);
+      if (relocated !== item.Path) database.update('BaseItems', { Id: item.Id }, { Path: relocated });
+    }
     database.update('Devices', { Id: device.Id }, { DeviceId: 'fixture-oracle' });
     database.insert('BaseItems', { ...common, Id: ids.folder, Type: 'MediaBrowser.Controller.Entities.Folder', ParentId: aggregate.Id,
       Name: 'Synthetic Media', CleanName: 'synthetic media', SortName: 'synthetic media', IsFolder: true, MediaType: 'Unknown', UnratedType: 'Other', Path: 'Z:\\SyntheticMedia' });

@@ -1,4 +1,4 @@
-import { validationExecutable, validationOutputRoot, validationPath } from '../validation/paths.js';
+import { assertValidationOutputChild, validationExecutable, validationPath } from '../validation/paths.js';
 import { currentNativeReference } from './current-native-reference.js';
 import { createPrivateFilterOutput } from './filter-reference-output.js';
 import assert from 'node:assert/strict';
@@ -18,11 +18,7 @@ if (!outputArgument || !portArgument || !modes.has(modeArgument)) {
   throw new Error('Usage: node tools/compat/record-album-filters.js <new-evidence-directory> <preferred-loopback-port> [main|discover]');
 }
 
-const publicOutputRoot = validationPath(path.resolve(repoRoot, outputArgument));
-const allowedRoot = validationOutputRoot();
-if (publicOutputRoot === allowedRoot || !publicOutputRoot.startsWith(allowedRoot + path.sep)) {
-  throw new Error('The evidence directory must be a new child of the configured validation output root.');
-}
+const publicOutputRoot = assertValidationOutputChild(validationPath(path.resolve(repoRoot, outputArgument)));
 if (existsSync(publicOutputRoot)) throw new Error(`Evidence directory already exists: ${publicOutputRoot}`);
 
 const preferredPort = Number(portArgument);
@@ -1234,6 +1230,6 @@ finally { await privateOutput.publishAndClose(); }
 throw privateOutput.publicError(failure);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   await recordAlbumFilters(...process.argv.slice(2));
 }

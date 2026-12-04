@@ -19,7 +19,7 @@ import { LiveTvTunerService } from '../../src/library/live-tv-tuner-service.js';
 
 export const requiredValidationServices = ['dotnet', 'jellyfinDll', 'nativeInstance'];
 const enabled = process.env.MEDIAMANAGER_JELLYFIN_DLL && process.env.MEDIAMANAGER_TEST_NATIVE_INSTANCE;
-const resourceLease = enabled ? await acquireTestResource('hdhomerun-discovery-65001') : null;
+let resourceLease;
 after(async () => { await resourceLease?.release(); });
 const turn = () => new Promise(resolve => setImmediate(resolve));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -425,6 +425,7 @@ test('HDHomeRun caller cancellation drains a real discovery HTTP body and UDP so
 test('HDHomeRun designated model/lineup/cache/validation/source construction and UDP discovery match actual components over real HTTP', {
   skip: !enabled, timeout: 240000,
 }, async t => {
+  resourceLease = await acquireTestResource('hdhomerun-discovery-65001', { signal: t.signal });
   let input; const requests = [];
   const origin = await server(t, (request, response) => {
     const name = request.headers['x-fixture-sample'], step = Number(request.headers['x-fixture-step']), model = request.url.endsWith('/discover.json');

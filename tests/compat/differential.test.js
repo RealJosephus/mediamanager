@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compareObservations } from '../../src/compat/differential.js';
+import { compareObservations } from './differential.js';
 
 test('differential detects intentional response, state, event and asset mutations', () => {
   const reference = { status: 200, headers: { 'content-language': 'zh-CN' }, body: { Id: 'a', Ticks: 9007199254740993n },

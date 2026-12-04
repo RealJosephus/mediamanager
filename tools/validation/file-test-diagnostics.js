@@ -29,7 +29,8 @@ export async function fileTestDiagnostics(files, environment = process.env) {
     }, null, 2) + '\n', { flag: 'wx' });
     await Promise.all(entries.map(entry => mkdir(path.join(root, entry.directory))));
   } catch { return empty; }
-  const selected = new Map(entries.map(entry => [entry.absolute, entry]));
+  const keyFor = filename => process.platform === 'win32' ? filename.toLowerCase() : filename;
+  const selected = new Map(entries.map(entry => [keyFor(entry.absolute), entry]));
   const listeners = [];
   const pending = new Set();
   let scheduled;
@@ -61,7 +62,7 @@ export async function fileTestDiagnostics(files, environment = process.env) {
       for (const type of eventTypes) {
         const listener = data => {
           if (typeof data?.file !== 'string') return;
-          const entry = selected.get(path.resolve(repository, data.file));
+          const entry = selected.get(keyFor(path.resolve(repository, data.file)));
           if (!entry) return;
           try {
             const record = { sequence: ++entry.sequence, at: new Date().toISOString(), type,

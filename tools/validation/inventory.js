@@ -324,7 +324,30 @@ function repositoryInspectionUses(nodes, syntax, sourcePath, requireNames) {
   return result();
 }
 
-export function analyzeJavaScriptDependencies(source, { sourcePath } = {}) {
+function inactivePlatformBranches(nodes, platform) {
+  const inactive = new WeakSet();
+  // Only fold direct comparisons against Node's global. A shadowed binding
+  // or an unknown condition keeps both branches in the dependency inventory.
+  const shadowed = nodes.some(({ node }) => patternBinds(node.id, 'process') || patternBinds(node.local, 'process')
+    || patternBinds(node.param, 'process') || node.params?.some(parameter => patternBinds(parameter, 'process'))
+    || patternBinds(node.left, 'process'));
+  if (shadowed) return inactive;
+  for (const { node } of nodes) {
+    if (node.type !== 'IfStatement' && node.type !== 'ConditionalExpression') continue;
+    const test = node.test;
+    if (test.type !== 'BinaryExpression' || !['===', '!=='].includes(test.operator)) continue;
+    const isPlatform = operand => operand.object?.type === 'Identifier' && operand.object.name === 'process'
+      && memberName(operand) === 'platform';
+    const name = isPlatform(test.left) ? staticString(test.right) : isPlatform(test.right) ? staticString(test.left) : null;
+    if (name === null) continue;
+    const matches = test.operator === '===' ? name === platform : name !== platform;
+    const unreachable = matches ? node.alternate : node.consequent;
+    if (unreachable) inactive.add(unreachable);
+  }
+  return inactive;
+}
+
+export function analyzeJavaScriptDependencies(source, { sourcePath, platform = process.platform } = {}) {
   let syntax;
   try {
     syntax = parse(source, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true });
@@ -342,6 +365,8 @@ export function analyzeJavaScriptDependencies(source, { sourcePath } = {}) {
   const environmentVariables = new Set();
   const nodes = [];
   walkSyntax(syntax, (node, parent, ancestors) => nodes.push({ node, parent, ancestors }));
+  const inactiveBranches = inactivePlatformBranches(nodes, platform);
+  const toolReachable = (node, ancestors) => !inactiveBranches.has(node) && !ancestors.some(parent => inactiveBranches.has(parent));
   const mediaExecutableArguments = new WeakSet();
   if (sourcePath === 'src/media-execution/process.js') {
     const launcher = syntax.body.find(node => node.type === 'ExportNamedDeclaration'
@@ -385,6 +410,7 @@ export function analyzeJavaScriptDependencies(source, { sourcePath } = {}) {
   const processNamespaces = new Set(['process']);
   const runtimeModuleMembers = new Set(['getBuiltinModule', 'binding', '_linkedBinding', 'dlopen']);
   const workerNames = new Set();
+  const realpathNames = new Set();
   const validationExecutableNames = new Set(['validationExecutable']);
   for (const { node } of nodes) {
     if (node.type !== 'ImportDeclaration') continue;
@@ -397,10 +423,12 @@ export function analyzeJavaScriptDependencies(source, { sourcePath } = {}) {
     if (['cluster', 'vm', 'inspector', 'repl'].includes(moduleName)) unsafeRuntimeLoads.push(node);
     if (moduleName === 'worker_threads') {
       if (node.specifiers.some(specifier => specifier.type !== 'ImportSpecifier'
-        || !['Worker', 'parentPort', 'workerData', 'isMainThread', 'threadId'].includes(specifier.imported.name))) unsafeRuntimeLoads.push(node);
+        || !['Worker', 'MessageChannel', 'parentPort', 'workerData', 'isMainThread', 'threadId'].includes(specifier.imported.name))) unsafeRuntimeLoads.push(node);
       for (const specifier of node.specifiers) if (specifier.type === 'ImportSpecifier' && specifier.imported.name === 'Worker') workerNames.add(specifier.local.name);
     }
     for (const specifier of node.specifiers) {
+      if (['fs', 'fs/promises'].includes(moduleName) && specifier.type === 'ImportSpecifier'
+        && ['realpath', 'realpathSync'].includes(specifier.imported.name)) realpathNames.add(specifier.local.name);
       if (moduleName === 'module' && specifier.type === 'ImportSpecifier' && specifier.imported.name === 'createRequire') {
         createRequireNames.add(specifier.local.name);
       } else if (moduleName === 'module'
@@ -722,6 +750,10 @@ export function analyzeJavaScriptDependencies(source, { sourcePath } = {}) {
     else parameterDefaults.set(node.left.name, node.right);
   }
   const resolveExecutable = (node, seen = new Set()) => {
+    if (node?.type === 'AwaitExpression') return resolveExecutable(node.argument, seen);
+    if (node?.type === 'CallExpression' && node.callee?.type === 'Identifier' && realpathNames.has(node.callee.name)) {
+      return resolveExecutable(node.arguments[0], seen);
+    }
     // The reviewed media launcher receives the configured FFmpeg or ffprobe path.
     if (mediaExecutableArguments.has(node)) return { resolved: true, tools: ['ffmpeg', 'ffprobe'] };
     const literal = staticString(node);
@@ -864,7 +896,7 @@ export function analyzeJavaScriptDependencies(source, { sourcePath } = {}) {
     if (node.type === 'CallExpression' && node.callee?.type === 'Identifier'
       && validationExecutableNames.has(node.callee.name)) {
       const configured = staticString(node.arguments[0]);
-      if (configured) tools.add(configured.replace(/\.exe$/iu, '').toLowerCase());
+      if (configured && toolReachable(node, ancestors)) tools.add(configured.replace(/\.exe$/iu, '').toLowerCase());
     }
     if (node.type === 'MemberExpression' && node.object?.type === 'Identifier'
       && moduleNamespaces.has(node.object.name) && node.computed && memberName(node) === null) {
@@ -892,14 +924,14 @@ export function analyzeJavaScriptDependencies(source, { sourcePath } = {}) {
     }
     if (node.type === 'AssignmentPattern' && node.left?.type === 'Identifier' && node.left.name === 'executable') {
       const value = staticString(node.right);
-      if (['ffmpeg', 'ffprobe', 'dotnet'].includes(value)) tools.add(value);
+      if (['ffmpeg', 'ffprobe', 'dotnet'].includes(value) && toolReachable(node, ancestors)) tools.add(value);
     }
     const launcherCall = node.type === 'CallExpression' && (node.callee?.type === 'Identifier'
       && launchers.has(node.callee.name)
       || node.callee?.type === 'MemberExpression' && node.callee.object?.type === 'Identifier'
         && childProcessNamespaces.has(node.callee.object.name)
         && ['spawn', 'spawnSync', 'execFile', 'execFileSync'].includes(memberName(node.callee)));
-    if (launcherCall) {
+    if (launcherCall && toolReachable(node, ancestors)) {
       const resolution = resolveExecutable(node.arguments[0]);
       nodeExecutionSource(node);
       for (const tool of resolution.tools) tools.add(tool);
@@ -1099,15 +1131,16 @@ export async function inventory(environment = process.env) {
           const expression=source.slice(entry.start,entry.end);
           return !/^import\(pathToFileURL\(path\.join\(directory,(?:record|next)\.package\.manifest\.mediamanager\.entry\)\)\.href(?:\+'\?activation='\+randomUUID\(\))?\)$/u.test(expression);
         });
-        for(const name of await readdir(path.join(repositoryRoot,'plugins'))){
+        for(const entry of await readdir(path.join(repositoryRoot,'plugins'),{withFileTypes:true})){
+          if(!entry.isDirectory())continue;
+          const name=entry.name;
           const manifest=JSON.parse(await readFile(path.join(repositoryRoot,'plugins',name,'package.json'),'utf8'));
           analysis.importSpecifiers.push({kind:'module',specifier:`../../plugins/${name}/${manifest.mediamanager.entry}`},
             {kind:'module',specifier:`../../plugins/${name}/package.json`});
         }
         analysis.importSpecifiers.push({kind:'module',specifier:'../../packages/plugin-sdk/package.json'});
       }
-      const variables = [...new Set([...source.matchAll(/process\.env\.(MEDIAMANAGER_[A-Z0-9_]+)/gu)].map(match => match[1])
-        .concat(analysis.environmentVariables.filter(name => name.startsWith('MEDIAMANAGER_'))))].sort();
+      const variables = analysis.environmentVariables.filter(name => name.startsWith('MEDIAMANAGER_'));
       const declaredReferences = [];
       for (const declaration of analysis.referenceDeclarations) {
         declaredReferences.push({ ...declaration,

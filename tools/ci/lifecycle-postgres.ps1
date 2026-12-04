@@ -2,8 +2,8 @@ param([Parameter(Mandatory)][ValidateSet('start', 'stop')][string]$Mode)
 
 $ErrorActionPreference = 'Stop'
 if ((!$IsWindows -and !$IsMacOS) -or $env:GITHUB_ACTIONS -ne 'true') { throw 'The lifecycle database is reserved for Windows and macOS Actions jobs.' }
-$root = Join-Path $env:RUNNER_TEMP 'mediamanager-lifecycle-postgres'
-$data = Join-Path $root 'data'
+$root = [IO.Path]::GetFullPath((Join-Path $env:RUNNER_TEMP 'mediamanager-lifecycle-postgres'))
+$data = [IO.Path]::GetFullPath((Join-Path $root 'data'))
 $pidFile = Join-Path $data 'postmaster.pid'
 $port = 55432
 $evidence = $env:MEDIAMANAGER_VALIDATION_OUTPUT_ROOT
@@ -49,13 +49,20 @@ function Read-Postmaster {
 
 function Test-MacOSPostmasterRemains($postmaster) {
     # A post-stop lookup can return a process whose start time is already unavailable.
+    $lastStartedAt = $null
     for ($probe = 0; $probe -lt 20; $probe++) {
         if ($probe -gt 0) { Start-Sleep -Milliseconds 100 }
+        $startedAt = $null
         $remaining = Get-Process -Id $postmaster.id -ErrorAction SilentlyContinue
         if ($null -eq $remaining) { return $false }
         try {
-            if ($remaining.HasExited -eq $true) { return $false }
-            $startedAt = $remaining.StartTime
+            try {
+                if ($remaining.HasExited -eq $true) { return $false }
+                $startedAt = $remaining.StartTime
+                $lastStartedAt = $startedAt
+            } catch {
+                continue
+            }
             if ($null -ne $startedAt -and $startedAt.ToUniversalTime().ToString('o') -cne $postmaster.startedAt) {
                 return $false
             }
@@ -63,7 +70,7 @@ function Test-MacOSPostmasterRemains($postmaster) {
             $remaining.Dispose()
         }
     }
-    if ($null -eq $startedAt) { throw 'Cannot verify that the lifecycle postmaster exited.' }
+    if ($null -eq $lastStartedAt) { throw 'Cannot verify that the lifecycle postmaster exited.' }
     return $true
 }
 
@@ -138,7 +145,7 @@ try {
         Invoke-PostgresTool 'pg_ctl' @('-D', $data, '-m', 'fast', '-w', 'stop')
         if ($IsWindows) {
             $remaining = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $($postmaster.id)"
-            $sameProcessRemains = $remaining -and $remaining.CreationDate.ToUniversalTime().ToString('o') -eq $postmaster.startedAt
+            $sameProcessRemains = $remaining -and $null -ne $remaining.CreationDate -and $remaining.CreationDate.ToUniversalTime().ToString('o') -eq $postmaster.startedAt
         } else {
             $sameProcessRemains = Test-MacOSPostmasterRemains $postmaster
         }
@@ -150,5 +157,6 @@ try {
 } catch { $failures.Add($_.Exception.Message) }
 $receipt.errors = @($failures)
 $receipt.clean = $receipt.stopped -and $failures.Count -eq 0
+New-Item -ItemType Directory -Path $evidence -Force | Out-Null
 $receipt | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $evidence 'lifecycle-postgres-after.json') -Encoding utf8
 if (!$receipt.clean) { throw ('Lifecycle PostgreSQL cleanup failed. ' + ($failures -join ' ')) }

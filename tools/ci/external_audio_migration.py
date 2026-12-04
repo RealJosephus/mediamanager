@@ -1,4 +1,5 @@
 """Return referenced external audio through the patched Jellyfin native route."""
+from contextlib import closing
 from hashlib import sha256
 import json
 import os
@@ -50,7 +51,7 @@ def verify_external_audio(root, dll, jellyfin, emby):
             time.sleep(.5)
         else:
             raise AssertionError(f"Official Emby did not scan the mounted fixture: {items}")
-    with sqlite3.connect(emby_root / "data/library.db") as db:
+    with closing(sqlite3.connect(emby_root / "data/library.db")) as db, db:
         db.row_factory = sqlite3.Row
         emby_ids = [db.execute("SELECT Id FROM MediaItems WHERE Path=?", (str(old / movie),)).fetchone()[0] for movie in movies]
         for index, (item, name) in enumerate(zip(emby_ids, tracks)):
@@ -94,7 +95,7 @@ def verify_external_audio(root, dll, jellyfin, emby):
     for suffix in ("-wal", "-shm", "-journal"):
         Path(str(database) + suffix).unlink(missing_ok=True)
     native_db.replace(database)
-    with sqlite3.connect(database) as db:
+    with closing(sqlite3.connect(database)) as db, db:
         items = [db.execute("SELECT Id FROM BaseItems WHERE Path=?", (str(accessible / movie),)).fetchone()[0] for movie in movies]
         assert db.execute("SELECT StreamIndex,StreamType,Path FROM MediaStreamInfos WHERE ItemId=? AND IsExternal=1 ORDER BY StreamIndex", (items[0],)).fetchall() == [
             (7, 0, "%MetadataPath%/migration-assets/media/" + tracks[0]), (8, 2, "%MetadataPath%/migration-assets/media/" + idx)]

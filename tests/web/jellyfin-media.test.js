@@ -47,7 +47,7 @@ test('designated Jellyfin Web retains favorites, watched state and a playlist af
     page = await context.newPage();
     page.setDefaultTimeout(30000);
     page.on('pageerror', error => report.pageErrors.push({ at: new Date().toISOString(), message: error.message, stack: error.stack }));
-    page.on('console', message => { if (message.type() === 'error') report.consoleErrors.push(message.text()); });
+    page.on('console', message => { if (message.type() === 'error') report.consoleErrors.push({ at: new Date().toISOString(), text: message.text() }); });
     page.on('response', response => report.requests.push({ at: new Date().toISOString(), ...requestPath(response.url()), method: response.request().method(), status: response.status() }));
     page.on('requestfailed', request => report.requests.push({ at: new Date().toISOString(), ...requestPath(request.url()), method: request.method(), failure: request.failure()?.errorText }));
     page.on('websocket', socket => {

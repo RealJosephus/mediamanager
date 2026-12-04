@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { copyFile, lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import { completeMitText, resolveDependencyLicenseTexts } from './license-texts.js';
+import { detachedProcessGroup, stopOwnedProcessTree } from '../owned-process.js';
 
 const slash = value => value.split(path.sep).join('/');
 export const json = async filename => JSON.parse(await readFile(filename, 'utf8'));
@@ -76,36 +77,76 @@ export async function removeOwned(root, filename) {
   await rm(filename, { recursive: true, force: true });
 }
 
-function collect(child) {
+function collect(child, { timeoutMs = 10 * 60 * 1000 } = {}) {
   return new Promise((resolve, reject) => {
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
-    let stdout = '', stderr = '', stdoutBytes = 0, overflow = false;
+    let stdout = '', stderr = '', stdoutBytes = 0, failure, finishStopping;
+    const stop = error => {
+      if (failure) return;
+      failure = error;
+      finishStopping = stopOwnedProcessTree(child);
+    };
+    const timer = timeoutMs > 0 ? setTimeout(() => stop(new Error(`${path.basename(child.spawnfile)} timed out after ${timeoutMs}ms.`)), timeoutMs) : null;
+    timer?.unref?.();
     child.stdout.on('data', chunk => {
-      stdout += chunk;
+      if (failure) return;
       stdoutBytes += Buffer.byteLength(chunk);
-      if (stdoutBytes > 16 * 1024 * 1024) { overflow = true; child.kill(); }
+      if (stdoutBytes > 16 * 1024 * 1024) return stop(new Error('Command output exceeds the complete-output limit.'));
+      stdout += chunk;
     });
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-1024 * 1024); });
-    child.once('error', reject);
-    child.once('close', (code, signal) => overflow ? reject(new Error('Command output exceeds the complete-output limit.'))
-      : code === 0 && !signal ? resolve(stdout)
-      : reject(new Error(`${path.basename(child.spawnfile)} failed (${signal ?? code}): ${stderr || stdout}`)));
+    function settle() {
+      clearTimeout(timer);
+      finishStopping?.();
+      finishStopping = undefined;
+    }
+    child.once('error', error => { settle(); reject(failure ?? error); });
+    child.once('close', (code, signal) => {
+      settle();
+      if (failure) return reject(failure);
+      if (code === 0 && !signal) return resolve(stdout);
+      reject(new Error(`${path.basename(child.spawnfile)} failed (${signal ?? code}): ${stderr || stdout}`));
+    });
   });
 }
 
+const allowedToolEnvironmentKeys = new Set([
+  'PATH', 'PATHEXT', 'SYSTEMROOT', 'COMSPEC', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR',
+  'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA',
+  'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY',
+]);
+
+export function minimalToolEnv(source = process.env, extra = {}) {
+  const result = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (value === undefined) continue;
+    if (allowedToolEnvironmentKeys.has(key.toUpperCase())) result[key] = value;
+  }
+  return { ...result, ...extra };
+}
+
 export function nodeCommand(args, { cwd, env = process.env } = {}) {
-  return collect(spawn(process.execPath, args, { cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }));
+  return collect(spawn(process.execPath, args, { cwd, env, detached: detachedProcessGroup, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }));
 }
 
 export function gitCommand(args, { cwd } = {}) {
-  return collect(spawn('git', args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }));
+  return collect(spawn('git', args, { cwd, detached: detachedProcessGroup, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }));
 }
 
 export async function npmCli() {
-  for (const filename of [process.env.npm_execpath,
-    path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js'),
-    path.resolve(path.dirname(process.execPath), '../lib/node_modules/npm/bin/npm-cli.js')].filter(Boolean)) {
-    try { if ((await lstat(filename)).isFile()) return filename; } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const candidates = [
+    { filename: path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js'), fromEnv: false },
+    { filename: path.resolve(path.dirname(process.execPath), '../lib/node_modules/npm/bin/npm-cli.js'), fromEnv: false },
+    { filename: process.env.npm_execpath, fromEnv: true },
+  ].filter(candidate => Boolean(candidate.filename));
+  for (const { filename, fromEnv } of candidates) {
+    try {
+      if (!(await stat(filename)).isFile()) continue;
+      if (fromEnv && path.basename(await realpath(filename)) !== 'npm-cli.js') continue;
+      return filename;
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
   throw new Error('Node.js with its npm CLI is required.');
 }
@@ -115,10 +156,11 @@ export async function install(root, cache, work, offline = false) {
   const config = path.join(work, 'npmrc'), globalConfig = path.join(work, 'global-npmrc');
   await writeFile(config, '', { flag: 'wx' }); await writeFile(globalConfig, '', { flag: 'wx' });
   const cli = await npmCli();
+  const env = minimalToolEnv(process.env);
   await nodeCommand([cli, 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund',
-    '--cache', cache, '--userconfig', config, '--globalconfig', globalConfig, ...(offline ? ['--offline'] : [])], { cwd: root });
+    '--cache', cache, '--userconfig', config, '--globalconfig', globalConfig, ...(offline ? ['--offline'] : [])], { cwd: root, env });
   return (await nodeCommand([cli, '--version', '--cache', cache,
-    '--userconfig', config, '--globalconfig', globalConfig], { cwd: root })).trim();
+    '--userconfig', config, '--globalconfig', globalConfig], { cwd: root, env })).trim();
 }
 
 export const dependencySkip = name => name === 'node_modules/.package-lock.json' || name === 'node_modules/.bin'
@@ -129,9 +171,15 @@ export async function dependencyMaterials(root, lock, cacheFiles) {
   const packages = [], manifests = new Map();
   const integrities = new Map();
   for (const entry of cacheFiles) {
-    const hash = createHash('sha512');
-    for await (const chunk of createReadStream(path.join(root, entry.path))) hash.update(chunk);
-    integrities.set('sha512-' + hash.digest('base64'), entry.path);
+    const hashes = { sha512: createHash('sha512'), sha384: createHash('sha384'), sha256: createHash('sha256') };
+    for await (const chunk of createReadStream(path.join(root, entry.path))) {
+      hashes.sha512.update(chunk);
+      hashes.sha384.update(chunk);
+      hashes.sha256.update(chunk);
+    }
+    for (const [algorithm, digest] of Object.entries(hashes)) {
+      integrities.set(`${algorithm}-${digest.digest('base64')}`, entry.path);
+    }
   }
   for (const [name, locked] of Object.entries(lock.packages)) {
     if (!name.startsWith('node_modules/')) continue;
@@ -165,7 +213,8 @@ export async function dependencyMaterials(root, lock, cacheFiles) {
       }
     }
     const distribution = locked.link ? { workspace: locked.resolved }
-      : { url: locked.resolved, integrity: locked.integrity, archive: integrities.get(locked.integrity) };
+      : { url: locked.resolved, integrity: locked.integrity,
+        archive: String(locked.integrity ?? '').split(/\s+/u).map(token => integrities.get(token)).find(Boolean) };
     if (!locked.link && !distribution.archive) throw new Error('Locked npm distribution is absent from the supplied cache: ' + name);
     packages.push({ path: name, name: manifest.name, version: manifest.version, license: manifest.license,
       licenses, licenseTexts, distribution, repository: manifest.repository,
@@ -661,6 +710,7 @@ export async function sourceMaterials(root, files) {
     'src/images/jpeg-codec/runtime-source-offer.json',
     'tests/storage/fixtures/archive-codec-current/source-offer.json',
     'tests/fixtures/recorded-native/jellyfin-source-package.json',
+    'tests/fixtures/jellyfin-reference/jellyfin-source-package.json',
   ];
   const requireFile = (relative, pin) => requirePinnedMember(entries, relative, pin);
   const limitations = [];

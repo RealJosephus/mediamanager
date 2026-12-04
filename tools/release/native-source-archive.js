@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
@@ -35,7 +35,8 @@ export async function readNativeSourceArchive(filename, members, capture, work) 
   }
   const files = names.map(name => expected.get(name)).filter(member => member.kind === 'file');
   if (!files.length || files.some(file => /[\r\n\0]/u.test(file.path))) throw new Error('Original native source file selection is incomplete.');
-  const selector = path.join(work, 'regular-members.txt'); await writeFile(selector, files.map(file => file.path).join('\n') + '\n', { flag: 'wx' });
+  const selector = path.join(work, `regular-members-${randomUUID()}.txt`);
+  await writeFile(selector, files.map(file => file.path).join('\n') + '\n', { flag: 'wx' });
   const extraction = tar(['-xOf', archive, '-T', path.basename(selector)], work), wanted = new Set(capture), captured = new Map();
   let index = 0, size = 0, hash = createHash('sha256'), blob = createHash('sha1').update(`blob ${files[0].bytes}\0`), chunks = [];
   const finish = () => {
@@ -61,5 +62,6 @@ export async function readNativeSourceArchive(filename, members, capture, work) 
     while (index < files.length && size === files[index].bytes) finish();
     if (index !== files.length || [...wanted].some(name => !captured.has(name))) throw new Error('Complete original native source file stream is incomplete.');
   } catch (error) { extraction.child.kill(); await extraction.settled; throw error; }
+  finally { await unlink(selector).catch(() => {}); }
   return captured;
 }

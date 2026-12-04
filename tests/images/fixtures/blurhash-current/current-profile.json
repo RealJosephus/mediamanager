@@ -100,8 +100,8 @@
     {
       "role": "jpegCodec",
       "filename": "../../../../src/images/jpeg-codec/index.js",
-      "bytes": 4681,
-      "sha256": "c58768e84d6fb02fa2032d8ba7a794b56be49e7b83b678e170383e5e9d4c20b6"
+      "bytes": 4581,
+      "sha256": "cef2b6f1b1caded626ae898475516b44dd4f6634f1215c961d6d5f92ecd1363f"
     },
     {
       "role": "jpegCodec",

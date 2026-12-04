@@ -54,7 +54,7 @@ export async function verifyBaseline(manifestPath) {
     contentUnchanged: true, statusUnchanged: true, fileDiscoveryUnchanged: true, contentDigest: manifest.contentDigest };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (import.meta.main) {
   const [manifestPath, ...extra] = process.argv.slice(2);
   if (!manifestPath || extra.length) throw new Error('Usage: node tools/compat/verify-baseline.js MANIFEST');
   console.log(JSON.stringify(await verifyBaseline(resolve(manifestPath))));

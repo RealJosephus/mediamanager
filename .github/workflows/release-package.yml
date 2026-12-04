@@ -42,6 +42,8 @@ jobs:
         run: node tools/release/package.js .test-output/release-package
       - name: Archive and relocate the actual delivery
         shell: pwsh
+        env:
+          COPYFILE_DISABLE: '1'
         run: |
           tar -czf .test-output/mediamanager.tar.gz -C .test-output release-package
           if ($LASTEXITCODE -ne 0) { throw 'Release archive creation failed.' }
@@ -69,11 +71,25 @@ jobs:
         env:
           MEDIAMANAGER_TEST_POSTGRES: postgresql://validation@127.0.0.1:5432/postgres
         run: node tools/ci/release-health.mjs
+      - name: Set up the minimum supported Node.js version
+        if: runner.os == 'Linux'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24.2.0'
+      - name: Exercise packaged CLI entry points on minimum Node.js
+        if: runner.os == 'Linux'
+        working-directory: .test-output/relocated/release-package
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e "require('node:assert/strict').equal(require('./package.json').engines.node, '>=' + process.versions.node)"
+          node tools/database/export-jellyfin.js --help | grep -F 'npm run db:export'
+          node tools/publish-target.js --help | grep -F 'npm run target:publish'
       - name: Preserve independently inspectable material receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-materials-${{ matrix.os }}-${{ github.sha }}
+          name: release-materials-${{ matrix.os }}-${{ github.sha }}-${{ github.run_attempt }}
           path: |
             .test-output/release-package.receipt.json
             .test-output/release-package/release.json
@@ -86,7 +102,7 @@ jobs:
       - name: Preserve the verified delivery archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mediamanager-${{ matrix.os }}-${{ github.sha }}
+          name: mediamanager-${{ matrix.os }}-${{ github.sha }}-${{ github.run_attempt }}
           path: .test-output/mediamanager.tar.gz
           compression-level: 0
           if-no-files-found: error

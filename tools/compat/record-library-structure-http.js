@@ -9,6 +9,7 @@ const fixture = path.resolve('tests/http/fixtures/library-structure'), input = p
 const previousProof = await readFile(path.join(fixture, 'provenance.json'), 'utf8').then(JSON.parse).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
 const previousBytes = await readFile(path.join(fixture, 'native.json')).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
 const buildSource = path.join(process.env.MEDIAMANAGER_VALIDATION_JELLYFIN_ROOT ?? '', 'source');
+const designatedSource = process.env.MEDIAMANAGER_JELLYFIN_SOURCE || 'D:/jellyfin';
 if (!process.env.MEDIAMANAGER_VALIDATION_JELLYFIN_ROOT) throw new Error('The isolated oracle build source root is required.');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const filenames = ['Jellyfin.Api/Controllers/LibraryStructureController.cs', 'Jellyfin.Api/ModelBinders/CommaDelimitedCollectionModelBinder.cs',
@@ -25,7 +26,7 @@ const filenames = ['Jellyfin.Api/Controllers/LibraryStructureController.cs', 'Je
 async function snapshot() {
   const sources = [];
   for (const filename of filenames) {
-    const designated = await readFile(path.join('D:/jellyfin', filename)), copied = await readFile(path.join(buildSource, filename));
+    const designated = await readFile(path.join(designatedSource, filename)), copied = await readFile(path.join(buildSource, filename));
     if (!designated.equals(copied)) throw new Error(`Designated source differs from the oracle build copy: ${filename}`);
     sources.push({ filename, sha256: hash(designated), designatedSourceMatchesOracleBuildCopy: true });
   }

@@ -295,17 +295,26 @@ export function inventoryCandidateDifferences(dependencies, candidate) {
 }
 
 async function candidateIdentity() {
-  const git = args => spawnSync('git', args, { cwd: repositoryRoot, encoding: 'utf8', windowsHide: true });
+  const git = args => spawnSync('git', args, { cwd: repositoryRoot, encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 1024 * 1024, timeout: 60000 });
   const head = git(['rev-parse', 'HEAD']);
   const status = git(['status', '--porcelain=v1', '-z']);
   const files = git(['ls-files', '-c', '-o', '--exclude-standard', '-z']);
-  if ([head, status, files].some(result => result.status !== 0)) throw new Error('Cannot capture candidate Git identity.');
-  const entries = [];
-  for (const filename of [...new Set(files.stdout.split('\0').filter(Boolean))].sort()) {
-    const description = await describeFile(path.resolve(repositoryRoot, filename));
-    entries.push({ path: filename, available: description.available,
-      ...(description.sha256 ? { sha256: description.sha256, bytes: description.bytes } : {}) });
-  }
+  const failed = [head, status, files].find(result => result.status !== 0);
+  if (failed) throw new Error(`Cannot capture candidate Git identity (${failed.error?.code ?? failed.status}).`);
+  const sorted = [...new Set(files.stdout.split('\0').filter(Boolean))].sort();
+  const entries = new Array(sorted.length);
+  let cursor = 0;
+  const workerCount = Math.min(16, Math.max(1, sorted.length));
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    for (;;) {
+      const index = cursor++;
+      if (index >= sorted.length) return;
+      const filename = sorted[index];
+      const description = await describeFile(path.resolve(repositoryRoot, filename));
+      entries[index] = { path: filename, available: description.available,
+        ...(description.sha256 ? { sha256: description.sha256, bytes: description.bytes } : {}) };
+    }
+  }));
   return { head: head.stdout.trim(), status: status.stdout.split('\0').filter(Boolean), entries,
     entriesSha256: sha256(JSON.stringify(entries)) };
 }
@@ -378,24 +387,39 @@ export async function main(argv = process.argv.slice(2)) {
     await writeFile(selectionFile, selectionBytes, { flag: 'wx' });
     const args = [testLauncher, selectionFile, selectionSha256];
     record.command = { executable: process.execPath, args, selectionFile, selectionSha256 };
+    const childEnvironment = await prepareTestExecutionEnvironment(environment, output, selectionSha256);
     const raw = createWriteStream(path.join(output, 'test.tap'), { flags: 'wx' });
     const errors = createWriteStream(path.join(output, 'stderr.txt'), { flags: 'wx' });
-    const childEnvironment = await prepareTestExecutionEnvironment(environment, output, selectionSha256);
     const code = await phase(`execute ${selected.length} test files`, async () => {
-      const child = spawn(process.execPath, args, { cwd: repositoryRoot, env: childEnvironment,
-        windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-      child.stdout.pipe(raw);
-      child.stderr.pipe(errors);
-      const forward = progressForwarder({ environment, selected });
-      child.stderr.on('data', forward);
+      let child;
+      let forward;
       const streams = Promise.all([raw, errors].map(stream => new Promise((resolve, reject) => {
-        stream.once('finish', resolve); stream.once('error', reject);
+        stream.once('finish', resolve);
+        stream.once('close', resolve);
+        stream.once('error', error => {
+          try { child?.kill(); } catch { }
+          reject(error);
+        });
       })));
+      streams.catch(() => {});
       try {
+        child = spawn(process.execPath, args, { cwd: repositoryRoot, env: childEnvironment,
+          windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        child.stdout.pipe(raw);
+        child.stderr.pipe(errors);
+        forward = progressForwarder({ environment, selected });
+        child.stderr.on('data', forward);
         const exitCode = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
         await streams;
         return exitCode;
-      } finally { child.stderr.removeListener('data', forward); }
+      } catch (error) {
+        raw.destroy();
+        errors.destroy();
+        await Promise.allSettled([streams]);
+        throw error;
+      } finally {
+        if (child && forward) child.stderr.removeListener('data', forward);
+      }
     });
     const counts = parseTapSummary(await readFile(path.join(output, 'test.tap'), 'utf8'));
     Object.assign(record, { executed: true, exitCode: code, counts });
@@ -435,6 +459,6 @@ export async function main(argv = process.argv.slice(2)) {
   return record.outcome === 'passed' ? 0 : 2;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   main().then(code => { process.exitCode = code; }).catch(error => { console.error(error.message); process.exitCode = 2; });
 }

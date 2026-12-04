@@ -244,6 +244,10 @@ test('remote image localization publishes the nested ImageUpdate before the reso
   const fixtureState = await fixture(t, 'postgres', input.find(sample => sample.name === 'Movie-mixed'), {
     logger: { error: error => errors.push(error.message) },
     configureLifecycle(current) {
+      current.images.lookup = async host => {
+        assert.equal(host, 'images.invalid');
+        return ['93.184.216.34'];
+      };
       current.images.fetch = async () => new Response(png, { headers: { 'content-type': 'image/png' } });
       const load = current.lifecycle.loadContext;
       current.lifecycle.loadContext = async reference => ({ ...await load(reference),

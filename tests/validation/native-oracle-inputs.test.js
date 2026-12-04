@@ -8,6 +8,12 @@ import { repositoryRoot } from '../../tools/validation/paths.js';
 // Inspect checked-in declarations without importing or executing their consumers.
 const repositoryText = filename => readFile(path.join(repositoryRoot, filename), 'utf8');
 
+test('native oracle execution binds its canonical dotnet executable', async () => {
+  const analysis = analyzeJavaScriptDependencies(await repositoryText('tools/validation/oracle.js'));
+  assert.deepEqual(analysis.tools, ['dotnet']);
+  assert.deepEqual(analysis.unresolvedExecutables, []);
+});
+
 test('native configuration consumers declare the Jellyfin assembly service before oracle execution', async () => {
   for (const filename of ['tests/core/configuration-file.test.js', 'tests/core/configuration-runtime.test.js']) {
     const analysis = analyzeJavaScriptDependencies(await repositoryText(filename));

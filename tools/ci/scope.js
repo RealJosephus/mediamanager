@@ -7,7 +7,9 @@ import { releasePairEnabled } from './release-pair.js';
 import { fullPartitionScopeValid } from '../validation/full-partitions.js';
 
 export const provisionedServices = ['postgres', 'dotnet'];
-export const provisionedTools = ['dotnet', 'ffmpeg', 'ffprobe', 'git', 'tar'];
+export const provisionedToolsFor = platform => ['dotnet', 'ffmpeg', 'ffprobe', 'git', 'tar',
+  ...(platform === 'win32' ? ['taskkill'] : [])];
+export const provisionedTools = provisionedToolsFor(process.platform);
 
 export function ciTestConcurrency(environment) {
   const value = environment.MEDIAMANAGER_CI_TEST_CONCURRENCY ?? '1';
@@ -78,67 +80,268 @@ export const provisionedServicesFor = environment => {
 };
 
 const unknown = Symbol('unknown');
+const truthy = Symbol('truthy');
+const falsy = Symbol('falsy');
+const exact = value => value !== unknown && value !== truthy && value !== falsy;
+const truthiness = value => exact(value) ? Boolean(value) : value === unknown ? unknown : value === truthy;
 const key = node => node?.computed ? node.property?.value : node?.property?.name;
-function walk(node, visit) {
-  if (!node || typeof node !== 'object') return;
-  if (node.type) visit(node);
-  for (const value of Object.values(node)) {
-    if (Array.isArray(value)) value.forEach(child => walk(child, visit));
-    else if (value && typeof value === 'object') walk(value, visit);
+const testRegistrationNames = new Set(['test', 'describe', 'it', 'suite']);
+const testModifierNames = new Set(['skip', 'only', 'todo']);
+
+function collectPatternNames(pattern, names) {
+  if (!pattern) return;
+  switch (pattern.type) {
+    case 'Identifier': names.add(pattern.name); break;
+    case 'AssignmentPattern': collectPatternNames(pattern.left, names); break;
+    case 'RestElement': collectPatternNames(pattern.argument, names); break;
+    case 'ArrayPattern': for (const element of pattern.elements) collectPatternNames(element, names); break;
+    case 'ObjectPattern': for (const prop of pattern.properties) collectPatternNames(prop.type === 'RestElement' ? prop.argument : prop.value, names); break;
   }
 }
 
-// Evaluate only side-effect-free syntax. Unknown guards remain subject to the
-// strict runner's zero-skip gate; test code is never imported to select scope.
+function createScope(parent = null) {
+  return { parent, consts: new Map(), shadowed: new Set(), contextParams: new Set() };
+}
+
+function lookupConst(scope, name) {
+  for (let current = scope; current; current = current.parent) {
+    if (current.consts.has(name)) return { init: current.consts.get(name), scope: current };
+    if (current.shadowed.has(name)) return null;
+  }
+  return null;
+}
+
+function isUnshadowed(scope, name) {
+  for (let current = scope; current && current.parent; current = current.parent) {
+    if (current.consts.has(name) || current.shadowed.has(name)) return false;
+  }
+  return true;
+}
+
+function isContextParam(scope, name) {
+  for (let current = scope; current; current = current.parent) {
+    if (current.contextParams.has(name)) return true;
+    if (current.consts.has(name) || current.shadowed.has(name)) return false;
+  }
+  return false;
+}
+
+// Evaluate only side-effect-free syntax on real node:test registrations with
+// lexical scope tracking. Unknown guards remain subject to the strict runner's
+// zero-skip gate; test code is never imported to select scope.
 export function skipGuards(source, environment, platform) {
   const syntax = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
-  const declarations = new Map(), guards = [];
-  walk(syntax, node => {
-    if (node.type === 'VariableDeclaration' && node.kind === 'const') for (const declaration of node.declarations) {
-      if (declaration.id.type !== 'Identifier') continue;
-      const name = declaration.id.name;
-      declarations.set(name, declarations.has(name) ? null : declaration.init);
+  const testImports = new Set();
+  const namespaceImports = new Set();
+  for (const statement of syntax.body) {
+    if (statement.type !== 'ImportDeclaration' || statement.source?.value !== 'node:test') continue;
+    for (const specifier of statement.specifiers) {
+      if (specifier.type === 'ImportDefaultSpecifier') testImports.add(specifier.local.name);
+      else if (specifier.type === 'ImportSpecifier' && testRegistrationNames.has(specifier.imported?.name ?? specifier.imported?.value)) {
+        testImports.add(specifier.local.name);
+      } else if (specifier.type === 'ImportNamespaceSpecifier') namespaceImports.add(specifier.local.name);
     }
-    if (node.type === 'Property' && !node.computed && (node.key.name ?? node.key.value) === 'skip') guards.push(node.value);
-  });
-  const evaluate = (node, seen = new Set()) => {
+  }
+
+  const guards = [];
+
+  const classifyTestCallee = (callee, scope) => {
+    if (!callee) return null;
+    if (callee.type === 'Identifier') {
+      if (testImports.has(callee.name) && isUnshadowed(scope, callee.name)) return { mode: 'register' };
+      return null;
+    }
+    if (callee.type === 'MemberExpression' && !callee.computed && callee.property?.type === 'Identifier') {
+      const prop = callee.property.name;
+      if (callee.object?.type === 'Identifier') {
+        const obj = callee.object.name;
+        if (testImports.has(obj) && isUnshadowed(scope, obj) && testModifierNames.has(prop)) {
+          return { mode: prop === 'skip' ? 'skip' : 'register' };
+        }
+        if (namespaceImports.has(obj) && isUnshadowed(scope, obj) && testRegistrationNames.has(prop)) {
+          return { mode: 'register' };
+        }
+        if (isContextParam(scope, obj) && prop === 'test') {
+          return { mode: 'register' };
+        }
+      } else if (callee.object?.type === 'MemberExpression' && testModifierNames.has(prop)) {
+        const inner = classifyTestCallee(callee.object, scope);
+        if (inner?.mode === 'register') return { mode: prop === 'skip' ? 'skip' : 'register' };
+      }
+    }
+    return null;
+  };
+
+  const resolveObjectExpression = (node, scope, seen = new Set()) => {
+    if (!node) return null;
+    if (node.type === 'ObjectExpression') return { node, scope };
+    if (node.type === 'Identifier' && !seen.has(node.name)) {
+      const binding = lookupConst(scope, node.name);
+      if (binding?.init) return resolveObjectExpression(binding.init, binding.scope, new Set([...seen, node.name]));
+    }
+    return null;
+  };
+
+  const findSkipProperty = (objectExpr, scope, seen = new Set()) => {
+    let found = null;
+    for (const property of objectExpr.properties) {
+      if (property.type === 'SpreadElement') {
+        const spread = resolveObjectExpression(property.argument, scope, seen);
+        if (spread) {
+          const nested = findSkipProperty(spread.node, spread.scope, seen);
+          if (nested) found = nested;
+        }
+      } else if (property.type === 'Property' && !property.computed && (property.key.name ?? property.key.value) === 'skip') {
+        found = { node: property.value, scope };
+      }
+    }
+    return found;
+  };
+
+  const evaluate = (node, scope, seen = new Set()) => {
     if (!node) return unknown;
     if (node.type === 'Literal') return node.value;
-    if (node.type === 'Identifier' && node.name === 'undefined') return undefined;
-    if (node.type === 'Identifier' && declarations.has(node.name) && !seen.has(node.name)) {
-      return evaluate(declarations.get(node.name), new Set([...seen, node.name]));
+    if (node.type === 'Identifier' && node.name === 'undefined' && isUnshadowed(scope, 'undefined')) return undefined;
+    if (node.type === 'Identifier' && !seen.has(node.name)) {
+      const binding = lookupConst(scope, node.name);
+      if (binding?.init) return evaluate(binding.init, binding.scope, new Set([...seen, node.name]));
+      return unknown;
     }
-    if (node.type === 'MemberExpression' && node.object?.name === 'process' && key(node) === 'platform') return platform;
+    if (node.type === 'CallExpression' && node.callee?.type === 'Identifier' && node.callee.name === 'Boolean'
+      && isUnshadowed(scope, 'Boolean') && node.arguments.length === 1) {
+      return truthiness(evaluate(node.arguments[0], scope, seen));
+    }
+    if (node.type === 'MemberExpression' && node.object?.name === 'process' && key(node) === 'platform'
+      && isUnshadowed(scope, 'process')) return platform;
     if (node.type === 'MemberExpression' && node.object?.type === 'MemberExpression'
-      && node.object.object?.name === 'process' && key(node.object) === 'env' && typeof key(node) === 'string') return environment[key(node)];
+      && node.object.object?.name === 'process' && key(node.object) === 'env' && typeof key(node) === 'string'
+      && isUnshadowed(scope, 'process')) return environment[key(node)];
     if (node.type === 'UnaryExpression' && node.operator === '!') {
-      const value = evaluate(node.argument, seen); return value === unknown ? unknown : !value;
+      const truth = truthiness(evaluate(node.argument, scope, seen));
+      return truth === unknown ? unknown : !truth;
+    }
+    if (node.type === 'ConditionalExpression') {
+      const testValue = truthiness(evaluate(node.test, scope, seen));
+      if (testValue === unknown) return unknown;
+      return evaluate(testValue ? node.consequent : node.alternate, scope, seen);
     }
     if (node.type === 'LogicalExpression') {
-      const left = evaluate(node.left, seen), right = evaluate(node.right, seen);
-      if (node.operator === '&&') {
-        if (left !== unknown && !left) return left;
-        if (right !== unknown && !right) return right;
-        return left === unknown ? unknown : right;
-      }
-      if (node.operator === '||') {
-        if (left !== unknown && left) return left;
-        if (right !== unknown && right) return right;
-        return left === unknown ? unknown : right;
-      }
+      if (node.operator !== '&&' && node.operator !== '||') return unknown;
+      const winning = node.operator === '||';
+      const left = evaluate(node.left, scope, seen), leftTruth = truthiness(left);
+      if (leftTruth === winning) return left;
+      const right = evaluate(node.right, scope, seen);
+      if (leftTruth !== unknown) return right;
+      if (truthiness(right) === winning) return winning ? truthy : falsy;
+      return unknown;
     }
     if (node.type === 'BinaryExpression') {
-      const left = evaluate(node.left, seen), right = evaluate(node.right, seen);
-      if (left === unknown || right === unknown) return unknown;
+      const left = evaluate(node.left, scope, seen), right = evaluate(node.right, scope, seen);
+      if (!exact(left) || !exact(right)) return unknown;
       if (node.operator === '===') return left === right;
       if (node.operator === '!==') return left !== right;
     }
     return unknown;
   };
-  return guards.map(node => {
-    const result = evaluate(node);
-    return { expression: source.slice(node.start, node.end), status: result === unknown ? 'runtime-check' : result ? 'skips' : 'runs' };
-  });
+
+  const declareBlockBindings = (statements, scope) => {
+    for (const statement of statements) {
+      if (!statement) continue;
+      if (statement.type === 'VariableDeclaration') {
+        for (const declaration of statement.declarations) {
+          if (statement.kind === 'const' && declaration.id.type === 'Identifier') {
+            scope.consts.set(declaration.id.name, declaration.init);
+          } else {
+            collectPatternNames(declaration.id, scope.shadowed);
+          }
+        }
+      } else if (statement.type === 'FunctionDeclaration' && statement.id?.name) {
+        scope.shadowed.add(statement.id.name);
+      } else if (statement.type === 'ClassDeclaration' && statement.id?.name) {
+        scope.shadowed.add(statement.id.name);
+      }
+    }
+  };
+
+  const visit = (node, scope, testCallback = false) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'Program' || node.type === 'BlockStatement') {
+      const next = node.type === 'Program' ? scope : createScope(scope);
+      declareBlockBindings(node.body, next);
+      for (const statement of node.body) visit(statement, next);
+      return;
+    }
+    if (node.type === 'ForStatement' || node.type === 'ForInStatement' || node.type === 'ForOfStatement') {
+      const next = createScope(scope);
+      const init = node.type === 'ForStatement' ? node.init : node.left;
+      if (init?.type === 'VariableDeclaration') declareBlockBindings([init], next);
+      for (const [prop, value] of Object.entries(node)) {
+        if (prop === 'type' || prop === 'start' || prop === 'end') continue;
+        if (Array.isArray(value)) value.forEach(child => visit(child, next));
+        else if (value && typeof value === 'object') visit(value, next);
+      }
+      return;
+    }
+    if (node.type === 'CatchClause') {
+      const next = createScope(scope);
+      collectPatternNames(node.param, next.shadowed);
+      visit(node.body, next);
+      return;
+    }
+    if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
+      const next = createScope(scope);
+      if (node.id?.name) next.shadowed.add(node.id.name);
+      for (const param of node.params) collectPatternNames(param, next.shadowed);
+      if (testCallback && node.params[0]?.type === 'Identifier') {
+        next.contextParams.add(node.params[0].name);
+      }
+      if (node.body?.type === 'BlockStatement') {
+        declareBlockBindings(node.body.body, next);
+        for (const statement of node.body.body) visit(statement, next);
+      } else {
+        visit(node.body, next);
+      }
+      return;
+    }
+    if (node.type === 'CallExpression') {
+      const registration = classifyTestCallee(node.callee, scope);
+      if (registration) {
+        if (registration.mode === 'skip') {
+          guards.push({ expression: source.slice(node.callee.start, node.callee.end), status: 'skips' });
+        } else {
+          for (const argument of node.arguments) {
+            const resolved = resolveObjectExpression(argument, scope);
+            if (!resolved) continue;
+            const skipProp = findSkipProperty(resolved.node, resolved.scope);
+            if (skipProp) {
+              const result = truthiness(evaluate(skipProp.node, skipProp.scope));
+              guards.push({
+                expression: source.slice(skipProp.node.start, skipProp.node.end),
+                status: result === unknown ? 'runtime-check' : result ? 'skips' : 'runs',
+              });
+            }
+            break;
+          }
+        }
+        visit(node.callee, scope);
+        for (let index = 0; index < node.arguments.length; index++) {
+          const arg = node.arguments[index];
+          const isCallback = index === node.arguments.length - 1
+            && (arg?.type === 'FunctionExpression' || arg?.type === 'ArrowFunctionExpression');
+          visit(arg, scope, isCallback);
+        }
+        return;
+      }
+    }
+    for (const [prop, value] of Object.entries(node)) {
+      if (prop === 'type' || prop === 'start' || prop === 'end') continue;
+      if (Array.isArray(value)) value.forEach(child => visit(child, scope));
+      else if (value && typeof value === 'object') visit(value, scope);
+    }
+  };
+
+  visit(syntax, createScope());
+  return guards;
 }
 
 export function repositoryRelative(filename) {
@@ -174,6 +377,7 @@ export async function classify({ dependencies, tracked, environment, platform = 
   const records = [], closures = new Map();
   const guards = new Map();
   const services = provisionedServicesFor(environment);
+  const tools = provisionedToolsFor(platform);
   // Provisioning failures must fail execution, never make the selected scope smaller.
   const plannedEnvironment = { ...environment, MEDIAMANAGER_TEST_POSTGRES: environment.MEDIAMANAGER_TEST_POSTGRES || '<provisioned>',
     MEDIAMANAGER_DOTNET: environment.MEDIAMANAGER_DOTNET || '<provisioned>',
@@ -205,7 +409,7 @@ export async function classify({ dependencies, tracked, environment, platform = 
       for (const name of entry.services.filter(name => !services.includes(name))) {
         record.reasons.push({ code: 'service-not-provisioned', consumer: entry.path, service: name });
       }
-      for (const name of entry.tools.filter(name => !provisionedTools.includes(name))) {
+      for (const name of entry.tools.filter(name => !tools.includes(name))) {
         record.reasons.push({ code: 'tool-not-provisioned', consumer: entry.path, tool: name });
       }
       if (entry.conditionalRegistration) record.reasons.push({ code: 'conditional-registration', consumer: entry.path });

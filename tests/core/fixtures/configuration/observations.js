@@ -21,3 +21,8 @@ export const configurationObservation = row => ({ name: row.name, root: row.root
 
 export const configurationJson = value => JSON.stringify(value, (_, entry) => typeof entry === 'bigint' ? JSON.rawJSON(entry.toString())
   : typeof entry === 'number' && !Number.isFinite(entry) ? String(entry) : entry, 2) + '\n';
+
+export const namedError = error => error == null || typeof error !== 'object' ? error
+  : Array.isArray(error) ? error.map(namedError)
+    : Object.fromEntries([...new Set([...Object.getOwnPropertyNames(error), ...(error instanceof Error ? ['name'] : [])])]
+      .map(name => [name, namedError(error[name])]));

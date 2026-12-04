@@ -9,6 +9,18 @@ export const hostedEmbyOrigin = 'https://app.emby.media/';
 const builderPath = fileURLToPath(import.meta.url);
 const hash = (bytes, algorithm = 'sha256') => createHash(algorithm).update(bytes).digest('hex');
 
+async function readResourceBytes(response, limit, label) {
+  if (!response.body) return Buffer.alloc(0);
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of response.body) {
+    bytes += chunk.byteLength;
+    assert.ok(bytes <= limit, `${label} exceeds the size limit.`);
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, bytes);
+}
+
 export function hostedEmbyVersion(entry) {
   const versions = new Set(Array.from(entry.toString('utf8').matchAll(/\sdata-appversion\s*=\s*(["'])([^"'<>]+)\1/giu),
     match => match[2].trim()));
@@ -73,8 +85,7 @@ export async function captureHostedEmbyWeb(environment, request = fetch) {
   async function download(url) {
     const response = await request(url, { cache: 'no-store', signal: AbortSignal.timeout(60000), redirect: 'error' });
     assert.equal(response.status, 200, `Cannot download hosted client resource: ${url.pathname}`);
-    const bytes = Buffer.from(await response.arrayBuffer());
-    assert.ok(bytes.length <= 64 * 1024 * 1024, `Hosted client resource exceeds the size limit: ${url.pathname}`);
+    const bytes = await readResourceBytes(response, 64 * 1024 * 1024, `Hosted client resource ${url.pathname}`);
     return { bytes, url: url.href, contentType: response.headers.get('content-type') };
   }
 
@@ -141,13 +152,14 @@ export async function captureHostedEmbyWeb(environment, request = fetch) {
     receipt.externalResources = [];
     for (const [index, url] of [
       'https://www.gstatic.com/cv/js/sender/v1/cast_sender.js',
-      'http://www.gstatic.com/eureka/clank/156/cast_sender.js',
+      'https://www.gstatic.com/eureka/clank/156/cast_sender.js',
     ].entries()) {
       const response = await request(url, { signal: AbortSignal.timeout(60000) });
       assert.equal(response.status, 200, `Cannot capture external client script: ${url}`);
-      assert.equal(new URL(response.url).hostname, 'www.gstatic.com');
-      const bytes = Buffer.from(await response.arrayBuffer());
-      assert.ok(bytes.length <= 8 * 1024 * 1024);
+      const resolvedUrl = new URL(response.url);
+      assert.equal(resolvedUrl.protocol, 'https:');
+      assert.equal(resolvedUrl.hostname, 'www.gstatic.com');
+      const bytes = await readResourceBytes(response, 8 * 1024 * 1024, `External client script ${url}`);
       const relative = `external/${index}.js`;
       await writeFile(path.join(output, relative), bytes, { flag: 'wx' });
       receipt.externalResources.push({ path: relative, url, resolvedUrl: response.url,
@@ -176,6 +188,6 @@ export async function captureHostedEmbyWeb(environment, request = fetch) {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === builderPath) {
+if (import.meta.main) {
   await captureHostedEmbyWeb(process.env);
 }

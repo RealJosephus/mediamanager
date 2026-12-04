@@ -38,6 +38,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: canvas-source-graph-${{ matrix.os }}-${{ github.sha }}
+          overwrite: true
           path: |
             ${{ runner.temp }}/mediamanager-canvas-source-graph/receipt.json
             ${{ runner.temp }}/mediamanager-canvas-source-graph/Cargo.lock
@@ -66,6 +67,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: windows-rsvg-source-graph-${{ github.sha }}
+          overwrite: true
           path: |
             ${{ runner.temp }}/mediamanager-windows-source-graph/receipt.json
             ${{ runner.temp }}/mediamanager-windows-source-graph/pristine
@@ -110,6 +112,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: posix-rsvg-source-graph-${{ matrix.platform }}-${{ github.sha }}
+          overwrite: true
           path: |
             ${{ runner.temp }}/mediamanager-posix-source-graph/receipt.json
             ${{ runner.temp }}/mediamanager-posix-source-graph/inputs

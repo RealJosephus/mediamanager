@@ -51,7 +51,7 @@ export function createProcessInspector(binding) {
     }
     return buffer.subarray(0, bytes).toString('utf8');
   }
-  function identity(pid) {
+  function observeIdentity(pid, includeComm = false) {
     assert.ok(Number.isInteger(pid) && pid > 0 && pid <= 0x7fffffff, 'A positive process PID is required.');
     for (let attempt = 0; attempt < 4; attempt++) {
       const before = unique(pid); if (!before) return null;
@@ -64,13 +64,16 @@ export function createProcessInspector(binding) {
       if (before.uniqueId !== after.uniqueId || before.pidVersion !== after.pidVersion
         || before.executableUuid !== after.executableUuid || before.parentUniqueId !== after.parentUniqueId
         || before.originalParentPidVersion !== after.originalParentPidVersion
-        || first.parentPid !== last.parentPid || first.uid !== last.uid || first.gid !== last.gid) continue;
+        || first.parentPid !== last.parentPid || first.uid !== last.uid || first.gid !== last.gid
+        || (includeComm && first.comm !== last.comm)) continue;
+      if (includeComm) return { ...last, ...after, executable: filename };
       const { comm, ...details } = last;
       return { ...details, ...after, executable: filename };
     }
     throw Object.assign(new Error('The process changed identity during every bounded observation.'),
       { code: 'MACOS_PROCESS_IDENTITY_CHANGED', pid });
   }
+  function identity(pid) { return observeIdentity(pid, false); }
   function listPids(pid, children) {
     // libproc returns a PID count for listchildpids, but bytes for listpids.
     // A full buffer is never accepted as a complete snapshot.
@@ -119,8 +122,11 @@ export function createProcessInspector(binding) {
       const candidate = short(pid);
       // Unrelated kernel/zombie executables have no role in Terminal ownership.
       if (!candidate || candidate.uid !== uid || candidate.comm !== name) continue;
-      const current = identity(pid);
-      if (current && current.uid === uid && candidate.comm === name) result.push(current);
+      const observed = observeIdentity(pid, true);
+      if (observed && observed.uid === uid && observed.comm === name) {
+        const { comm, ...current } = observed;
+        result.push(current);
+      }
     }
     return result;
   }

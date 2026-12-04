@@ -479,6 +479,7 @@ for (const dialect of dialects) {
     await seedFamily(fixture, { mixed: true });
     const bytes = await readFile(new URL('../images/fixtures/processor/original-http.png', import.meta.url));
     let requests = 0;
+    fixture.host.images.lookup = async () => ['93.184.216.34'];
     fixture.host.images.fetch = async () => { requests++; return new Response(bytes, { headers: { 'content-type': 'image/png' } }); };
     for (const [index, ImageType] of [0, 2].entries()) await fixture.database.insert('BaseItemImageInfos', {
       Id: `97c70000-0000-0000-0000-00000000008${index}`, ItemId: ownerId, ImageType,

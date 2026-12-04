@@ -62,7 +62,9 @@
         "GPL-3.0.txt",
         "LGPL-3.0.txt"
       ],
-      "notices": ["sharp-libvips-THIRD-PARTY-NOTICES.md"]
+      "notices": [
+        "sharp-libvips-THIRD-PARTY-NOTICES.md"
+      ]
     },
     {
       "name": "@img/sharp-libvips-darwin-x64",
@@ -75,7 +77,9 @@
         "GPL-3.0.txt",
         "LGPL-3.0.txt"
       ],
-      "notices": ["sharp-libvips-THIRD-PARTY-NOTICES.md"]
+      "notices": [
+        "sharp-libvips-THIRD-PARTY-NOTICES.md"
+      ]
     },
     {
       "name": "@img/sharp-libvips-linux-x64",
@@ -88,7 +92,9 @@
         "GPL-3.0.txt",
         "LGPL-3.0.txt"
       ],
-      "notices": ["sharp-libvips-THIRD-PARTY-NOTICES.md"]
+      "notices": [
+        "sharp-libvips-THIRD-PARTY-NOTICES.md"
+      ]
     },
     {
       "name": "@nodable/entities",
@@ -97,10 +103,28 @@
       "integrity": "sha512-8L9xFeTYKhm49xfIypoe2W5wV1m/3Z58kT+7kR9A8OyFxcPduI4VmxaUMQyKYrRjUoLLSXv6EKKID5Tvj9cUVw==",
       "metadata": "nodable-entities-metadata.json",
       "gitHead": "d2070d76a8ba07e6c7fa142caeb51ffd756e47eb",
-      "licenseTexts": ["entities-LICENSE"],
+      "licenseTexts": [
+        "entities-LICENSE"
+      ],
       "notices": []
     }
   ],
+  "standardLicenses": {
+    "LGPL-3.0-or-later": [
+      "GPL-3.0.txt",
+      "LGPL-3.0.txt"
+    ],
+    "LGPL-3.0-only": [
+      "GPL-3.0.txt",
+      "LGPL-3.0.txt"
+    ],
+    "GPL-3.0-or-later": [
+      "GPL-3.0.txt"
+    ],
+    "GPL-3.0-only": [
+      "GPL-3.0.txt"
+    ]
+  },
   "limitations": [
     "These documents supply declared package license texts and an upstream notice table. They do not establish complete constituent licensing, corresponding upstream source or a reproducible native toolchain.",
     "The sharp-libvips notice table is the original file at the npm gitHead; its external links are preserved and do not assert that linked current content was used by the published binary.",

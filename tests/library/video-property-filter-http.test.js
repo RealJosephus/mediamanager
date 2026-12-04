@@ -18,6 +18,12 @@ function expectedContract(entry) {
   };
 }
 
+function expectedStartIndex(query, status) {
+  if (status !== 200) return null;
+  const raw = new URLSearchParams(query).get('StartIndex');
+  return raw == null ? 0 : Number(raw);
+}
+
 for (const dialect of ['postgres']) {
   test(`${dialect}: ${native.cases.length} Is3D/VideoTypes cases / ${expectedHttpCases} Items requests match frozen Jellyfin`, {
     skip: dialect === 'postgres' && !process.env.MEDIAMANAGER_TEST_POSTGRES,
@@ -27,6 +33,8 @@ for (const dialect of ['postgres']) {
       fixture: input,
       connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES,
       scenarioName: 'video-property-filter',
+      captureStartIndex: true,
+      captureOrder: true,
     });
     assert.equal(actual.cases.length, native.cases.length);
     assert.equal(actual.httpCases, expectedHttpCases);
@@ -39,7 +47,14 @@ for (const dialect of ['postgres']) {
       assert.equal(actualCase.auth, expected.auth, actualCase.name);
       assert.deepEqual(actualCase.endpoints.map(entry => entry.endpoint), expected.endpoints, actualCase.name);
       for (const endpoint of actualCase.endpoints) {
-        assert.deepEqual(endpoint.contract, expectedContract(expected), `${dialect}:${actualCase.name}:${endpoint.endpoint}`);
+        const { startIndex, orderedKeys, orderedIds, ...contract } = endpoint.contract;
+        assert.deepEqual(contract, expectedContract(expected), `${dialect}:${actualCase.name}:${endpoint.endpoint}`);
+        assert.equal(startIndex, expectedStartIndex(actualCase.query, expected.status),
+          `${dialect}:${actualCase.name}:${endpoint.endpoint}:startIndex`);
+        assert.deepEqual([...orderedIds].sort(), expected.ids,
+          `${dialect}:${actualCase.name}:${endpoint.endpoint}:ids`);
+        assert.equal(orderedKeys.length, expected.keys.length,
+          `${dialect}:${actualCase.name}:${endpoint.endpoint}:orderedKeys`);
       }
     }
     assert.deepEqual(actual.afterReads, actual.beforeReads, `${dialect}: media tables changed during HTTP reads`);

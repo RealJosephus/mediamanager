@@ -16,6 +16,9 @@ test('prepared oracle processes retain independent inputs and state while reject
   for (const name of ['Oracle.csproj', 'Program.cs']) {
     await copyFile(new URL('./fixtures/prepared-oracle/' + name, import.meta.url), path.join(source, name));
   }
+  for (const name of ['ZSupplement.cs', 'ASupplement.cs']) {
+    await writeFile(path.join(source, name), '// Included source.\n');
+  }
   const project = path.join(source, 'Oracle.csproj'), buildRoot = path.join(root, 'build');
   const secret = 'Unrelated environment credential must stay private';
   const environment = { ...process.env, ORACLE_FIXTURE_VALUE: 'Captured environment', ORACLE_FIXTURE_SECRET: secret };
@@ -26,6 +29,8 @@ test('prepared oracle processes retain independent inputs and state while reject
   const recordedBuild = JSON.parse(await readFile(receiptFile, 'utf8'));
   assert.equal(recordedBuild.kind, 'oracle-build'); assert.equal(recordedBuild.passed, true);
   assert.deepEqual(recordedBuild.sourceFiles, owner.buildRecord.sourceFiles);
+  assert.deepEqual(recordedBuild.sourceFiles.map(value => path.basename(value.filename)),
+    ['Oracle.csproj', 'Directory.Build.props', 'ASupplement.cs', 'Program.cs', 'ZSupplement.cs']);
   assert.equal(JSON.stringify(recordedBuild).includes(secret), false);
   const observations = [];
   for (const [name, bytes] of [['initial', Buffer.from('First input\0東京')], ['repeat', Buffer.from([0xff, 0, 13, 10, 0x7f])]]) {
@@ -39,6 +44,8 @@ test('prepared oracle processes retain independent inputs and state while reject
     assert.equal(native.inputSha256, sha256(bytes)); assert.equal(native.inputBase64, bytes.toString('base64'));
     assert.equal(native.environmentValue, 'Captured environment'); assert.equal(native.outputRoot, output);
     assert.equal(native.previousState, null); assert.equal(await readFile(path.join(output, 'state.txt'), 'utf8'), sha256(bytes));
+    const outputNames = record.outputs.map(value => path.basename(value.filename));
+    assert.deepEqual(outputNames, outputNames.toSorted());
     assert.equal(record.outputs.find(value => value.filename === path.join(output, 'native.json')).sha256, sha256(nativeBytes));
     assert.equal(record.verification.before.buildReceipt.sha256, receipt.sha256);
     assert.equal(record.verification.after.buildReceipt.sha256, receipt.sha256);
@@ -82,9 +89,14 @@ test('prepared oracle processes retain independent inputs and state while reject
   assert.equal(recovered.passed, true); assert.equal((await describeFile(receiptFile)).sha256, receipt.sha256);
 
   const singleRoot = path.join(root, 'single-call');
-  const single = await recordOracle({ project, output: singleRoot, args: [input, '{output}/native.json'], environment });
+  const singleEnvironment = { ...environment, ORACLE_FIXTURE_VALUE: 'Single call environment' };
+  const singlePending = recordOracle({ project, output: singleRoot, args: [input, '{output}/native.json'], environment: singleEnvironment });
+  singleEnvironment.ORACLE_FIXTURE_VALUE = 'Changed after recording began';
+  const single = await singlePending;
   assert.equal(single.passed, true); assert.equal(single.build.status, 0); assert.equal(single.process.status, 0);
   assert.equal(single.oracleAssembly.filename, path.join(singleRoot, 'bin', 'Release', 'net10.0', 'Oracle.dll'));
-  assert.equal((JSON.parse(await readFile(path.join(singleRoot, 'native.json'), 'utf8'))).inputSha256, sha256(await readFile(input)));
+  const singleNative = JSON.parse(await readFile(path.join(singleRoot, 'native.json'), 'utf8'));
+  assert.equal(singleNative.inputSha256, sha256(await readFile(input)));
+  assert.equal(singleNative.environmentValue, 'Single call environment');
   t.diagnostic(JSON.stringify({ output: root, independentProcesses: true, preparedBuildDriftRejected: true }));
 });

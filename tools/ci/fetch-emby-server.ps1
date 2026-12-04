@@ -70,8 +70,8 @@ if ($FreezeMigrationInputs) {
     return
 }
 
-$root = Join-Path $env:RUNNER_TEMP 'mediamanager-emby-reference'
-if ($Alternate) { $root = Join-Path $env:RUNNER_TEMP 'mediamanager-emby-alternate' }
+$root = [IO.Path]::GetFullPath((Join-Path $env:RUNNER_TEMP 'mediamanager-emby-reference'))
+if ($Alternate) { $root = [IO.Path]::GetFullPath((Join-Path $env:RUNNER_TEMP 'mediamanager-emby-alternate')) }
 if (Test-Path -LiteralPath $root) { throw 'Emby reference output must be a new directory.' }
 $receipts = Join-Path $root 'receipts'
 [IO.Directory]::CreateDirectory($receipts) | Out-Null
@@ -115,7 +115,7 @@ try {
     $receipt.bytes = (Get-Item -LiteralPath $archive).Length
     $receipt.sha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($receipt.bytes -ne $receipt.expectedBytes -or ($expected -and $receipt.sha256 -ne $expected)) { throw 'The official Emby package differs from the designated release.' }
-    $package = Join-Path $root 'package'
+    $package = [IO.Path]::GetFullPath((Join-Path $root 'package'))
     $zip = [IO.Compression.ZipFile]::OpenRead($archive)
     try {
         foreach ($entry in $zip.Entries) {

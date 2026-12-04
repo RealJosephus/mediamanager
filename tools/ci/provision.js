@@ -59,6 +59,6 @@ export async function main(environment = process.env) {
   return plan;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   main().catch(error => { console.error(error); process.exitCode = 1; });
 }

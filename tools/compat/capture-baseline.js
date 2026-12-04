@@ -89,7 +89,7 @@ export async function captureBaseline(source, destination) {
   return manifest;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (import.meta.main) {
   const [source, destination, ...extra] = process.argv.slice(2);
   if (!source || !destination || extra.length) throw new Error('Usage: node tools/compat/capture-baseline.js SOURCE NEW_DESTINATION');
   await mkdir(dirname(resolve(destination)), { recursive: true });

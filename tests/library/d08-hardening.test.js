@@ -5,8 +5,7 @@ import { OwnedExtraDiscovery } from '../../src/library/owned-extra-discovery.js'
 import { setResolverProviderIdsFromPath } from '../../src/library/resolver-initial-values.js';
 import { configuredTypeForPath } from '../../src/library/scan-context.js';
 import { TrickplayGeneration } from '../../src/library/trickplay-generation.js';
-import { UnsafeItemDeletionService } from '../../src/library/unsafe-item-deletion-service.js';
-import { StorageRegistry, VirtualFileSystem, IdentityAccessMap } from '../../src/storage/index.js';
+import { StorageRegistry, VirtualFileSystem } from '../../src/storage/index.js';
 import { MemoryStorageAdapter } from '../../src/storage/testing/memory-adapter.js';
 
 test('D08-01: dual-mount deletion propagates media shared-directory downgrade to metadata mount', async () => {
@@ -53,29 +52,6 @@ test('D08-01: dual-mount deletion propagates media shared-directory downgrade to
   assert.equal((await metadataVfs.stat('/movies/Shared/FilmA.en.forced.srt')).kind, 'file');
   assert.equal((await metadataVfs.stat('/movies/Shared/FilmArchive.nfo')).kind, 'file');
   assert.equal((await metadataVfs.stat('/movies/Shared/extras/clip.nfo')).kind, 'file');
-});
-
-test('D08-03: UnsafeItemDeletionService skips remote URLs via hasFileProtocol when IsFileProtocol is absent', async () => {
-  const storage = new StorageRegistry();
-  storage.registerType('memory', () => new MemoryStorageAdapter());
-  await storage.createInstance('media', 'memory', {});
-  const vfs = new VirtualFileSystem(storage);
-  vfs.mount({ path: '/movies', instanceId: 'media', root: '/', capabilities: { delete: true } });
-  const identityMap = new IdentityAccessMap();
-  const service = new UnsafeItemDeletionService({
-    store: {},
-    library: { options: { fileSystem: {} } },
-    itemCreation: {},
-    externalData: { metadataPath: '/meta', dataPath: '/data', trickplayPath: '/trickplay' },
-    vfs,
-    identityMap,
-  });
-
-  // Exercise the same protocol guard on a hydrated record without IsFileProtocol.
-  const remote = { Id: '11111111-1111-1111-1111-111111111111', Type: 'Movie', Path: 'https://example.invalid/stream.mkv', IsFolder: false };
-  // Invoke private method indirectly via a clean deleteQueryItems mock would need PG; verify public guard via helper expectation:
-  assert.equal(Object.hasOwn(remote, 'IsFileProtocol'), false);
-  assert.ok(service.assets);
 });
 
 test('D08-04: OwnedExtraDiscovery preserves custom names and disposes every context without masking primary error', async () => {

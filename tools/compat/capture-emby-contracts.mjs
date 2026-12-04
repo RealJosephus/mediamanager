@@ -54,10 +54,16 @@ async function inventory(directory) {
 const archive = await describe(path.join(root, 'release.zip'));
 assert.equal(archive.sha256, input.expectedSha256);
 assert.equal(archive.bytes, input.expectedBytes);
+const scenarioProducerPath = scenario === 'section-items'
+  ? fileURLToPath(new URL('./emby-section-items-scenario.mjs', import.meta.url))
+  : scenario.startsWith('home-')
+    ? fileURLToPath(new URL('./emby-home-sections-scenario.mjs', import.meta.url))
+    : scenario.startsWith('search-')
+      ? fileURLToPath(new URL('./emby-search-history-scenario.mjs', import.meta.url))
+      : fileURLToPath(import.meta.url);
 const report = { kind: 'actual-emby-http-reference', version: input.version, scenario, input, archive,
   producer: { path: fileURLToPath(import.meta.url), ...await describe(fileURLToPath(import.meta.url)) },
-  scenarioProducer: { ...await describe(fileURLToPath(new URL(scenario === 'section-items' ? './emby-section-items-scenario.mjs'
-    : scenario.startsWith('home-') ? './emby-home-sections-scenario.mjs' : './emby-search-history-scenario.mjs', import.meta.url))) },
+  scenarioProducer: { path: scenarioProducerPath, ...await describe(scenarioProducerPath) },
   dotnet: { path: dotnet, ...await describe(dotnet) }, referenceBefore: await inventory(packageRoot),
   mediaTools: await Promise.all(['MEDIAMANAGER_FFMPEG', 'MEDIAMANAGER_FFPROBE'].map(async name => ({ name,
     path: process.env[name], ...await describe(process.env[name]) }))),
@@ -132,10 +138,13 @@ async function call(label, route, { token = adminToken, method = 'GET', body, fo
   report.requests.push(record);
   return record;
 }
+const openSockets = [];
 async function connect(userId, token) {
   const observation = { userId, messages: [], errors: [] };
   report.sockets.push(observation);
-  const socket = new WebSocket(`${origin.replace(/^http/u, 'ws')}/emby?api_key=${encodeURIComponent(token)}&deviceId=${encodeURIComponent(tokenDevices.get(token))}`);
+  const deviceId = tokenDevices.get(token) ?? 'emby-contracts-admin';
+  const socket = new WebSocket(`${origin.replace(/^http/u, 'ws')}/emby?api_key=${encodeURIComponent(token)}&deviceId=${encodeURIComponent(deviceId)}`);
+  openSockets.push(socket);
   socket.addEventListener('message', event => {
     try { observation.messages.push(JSON.parse(String(event.data))); }
     catch (error) { observation.errors.push(error.message); }
@@ -311,23 +320,32 @@ try {
   failure = error;
   report.outcome = 'failed'; report.failure = { message: error.message, stack: error.stack };
 } finally {
+  for (const socket of openSockets) {
+    try { socket.close(); } catch { /* ignore */ }
+  }
   await stop().catch(error => { failure ??= error; report.shutdownFailure = error.message; });
   report.processesStopped = report.processes.every(process => process.stopped);
   try {
     const logs = path.join(instance, 'logs');
     report.instanceLogs = [];
-    for (const entry of await readdir(logs, { withFileTypes: true })) {
+    const logEntries = await readdir(logs, { withFileTypes: true }).catch(error => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    for (const entry of logEntries) {
       if (!entry.isFile() || !/\.(?:txt|log)$/iu.test(entry.name)) continue;
       const text = await readFile(path.join(logs, entry.name), 'utf8');
       const name = 'instance-' + entry.name;
       await writeFile(path.join(receipts, name), redact(text), { flag: 'wx' });
       report.instanceLogs.push({ name, ...await describe(path.join(receipts, name)) });
     }
-    const actualInstance = await realpath(instance);
-    assert.equal(path.dirname(actualInstance), root);
-    assert.equal(path.basename(actualInstance), 'instance');
-    await rm(actualInstance, { recursive: true });
-    report.instanceRemoved = true;
+    const actualInstance = await realpath(instance).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error));
+    if (actualInstance) {
+      assert.equal(path.dirname(actualInstance), root);
+      assert.equal(path.basename(actualInstance), 'instance');
+      await rm(actualInstance, { recursive: true });
+      report.instanceRemoved = true;
+    }
   } catch (error) { failure ??= error; report.cleanupFailure = error.message; }
   if (failure) report.outcome = 'failed';
   await writeFile(path.join(receipts, 'server.log'), redact(output), { flag: 'wx' });

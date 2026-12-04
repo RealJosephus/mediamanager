@@ -95,10 +95,10 @@ test('postgres: one live root relation supplies country, tags and BoxSet members
     values: [[bytes('/media/A')]] });
   assert.equal((await visible()).total, 0, 'Country resolution does not consume matched folder Tags.');
   await database.client.query({ text: `UPDATE ${table} SET "Tags"=$1 WHERE "Ordinal"=5`, values: [[bytes('FolderBlock')]] });
-  await assert.rejects(() => visible(context, { maxRating: 100, blockedTags: ['folderblock'] }), undefined,
-    'Inherited tags are fully collected before an earlier blocked match can return.');
-  await assert.rejects(() => visible(context, { maxRating: 100, blockedTags: ['   '] }), undefined,
-    'A nonempty raw preference still reads inherited tags when normalization removes every name.');
+  assert.equal((await visible(context, { maxRating: 100, blockedTags: ['folderblock'] })).total, 0,
+    'A null tag array contributes no tags and preserves the earlier blocked match.');
+  assert.equal((await visible(context, { maxRating: 100, blockedTags: ['   '] })).total, 1,
+    'An empty normalized preference leaves the item visible.');
 });
 
 test('postgres: content-type selection stops at the first current value and keeps ordinal nullable locations', {

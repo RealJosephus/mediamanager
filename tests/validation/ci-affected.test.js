@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { affectedUnavailable, applyAffectedSelection, changedFilesForEvent, parseGitChanges, selectAffected } from '../../tools/ci/affected.js';
+import { affectedUnavailable, applyAffectedSelection, changedFilesForEvent, parseGitChanges, selectAffected, unavailableChangedTests } from '../../tools/ci/affected.js';
 import { repositoryRoot } from '../../tools/validation/paths.js';
 import { analyzeJavaScriptDependencies, caseFoldedEntryMap, inventory, resolveLocalImport } from '../../tools/validation/inventory.js';
 import { planAffectedInputs } from '../../tools/ci/provision.js';
@@ -270,6 +270,9 @@ test('file-reference admission requires an AST read capability instead of reader
 
 test('actual BookPhoto edits retain their Native consumers and real repository scanners without inheriting every oracle descriptor user', async () => {
   const dependencies = await inventory();
+  const environmentOf = filename => dependencies.entries.find(entry => entry.path === filename).variables;
+  assert.ok(!environmentOf('tests/validation/d13-hardening.test.js').includes('MEDIAMANAGER_JELLYFIN_DLL'));
+  assert.ok(environmentOf('tests/library/unsafe-fast-deletion-native.test.js').includes('MEDIAMANAGER_JELLYFIN_DLL'));
   const changed = ['tests/library/book-photo-global-runtime.test.js', 'tests/library/book-photo-global.test.js'];
   const result = selectAffected({ dependencies, tracked: new Set(dependencies.entries.map(value => value.path)),
     comparison: comparison(changed.map(filename => change(filename))) });
@@ -408,4 +411,16 @@ test('fallback and manual modes preserve existing availability selection, while 
   applyAffectedSelection(classification, noOp);
   assert.ok(classification.records.every(record => record.selected === false));
   assert.deepEqual(affectedUnavailable(classification, noOp), []);
+});
+
+test('fallback reports unavailable tests that consume a changed production module', () => {
+  const source = 'src/library/item.js', helper = 'tests/helpers/item.js';
+  const entries = [entry(source), entry(helper, { imports: [source] }), entry(first, { imports: [helper] }), entry(second, { imports: [source] }), entry(unrelated)];
+  const impact = plan(entries, [change(source)]);
+  const reasons = [{ code: 'service-not-provisioned', service: 'jellyfinDll' }];
+  const classification = { records: [{ path: first, selected: false, reasons }, { path: second, selected: true, reasons: [] },
+    { path: unrelated, selected: false, reasons }] };
+  assert.equal(impact.mode, 'allavailable');
+  assert.deepEqual(unavailableChangedTests(classification, impact, { entries }), [{ path: first, reasons }]);
+  assert.deepEqual(affectedUnavailable(classification, impact), []);
 });

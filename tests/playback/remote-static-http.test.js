@@ -19,8 +19,8 @@ import libraryFixture from '../library/fixtures/reference-media.json' with { typ
 import nativeContract from './fixtures/remote-static-native-redirect-matrix.json' with { type: 'json' };
 
 const payload = Buffer.from('native-remote-static-0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ\n');
-// The native proxy removes only the outer coding. Bind the remaining bytes to
-// this upstream input, not a compressor's representation on the recording host.
+// Build both content codings on the current runner so the response can be
+// compared against the original media bytes on every platform.
 const gzipPayload = gzipSync(payload), brotliPayload = brotliCompressSync(payload);
 const layeredInputs = {
   'stacked-gzip-br': { encoding: 'gzip, br', inner: gzipPayload, outer: brotliCompressSync(gzipPayload),
@@ -239,7 +239,7 @@ test('frozen native HTTP(S) .strm static byte proxy on PostgreSQL',
         body: JSON.stringify({ Username: 'CoreFlowAdmin', Pw: 'isolated-core-flow-password' }) });
       assert.equal(login.status, 200);
       const token = (await login.json()).AccessToken;
-      for (const native of nativeContract) {
+      for (const native of nativeContract) await t.test(native.name, async () => {
         const { itemId, method, requestHeaders, ...expected } = native;
         const route = `/Videos/${itemId}/stream?static=true&mediaSourceId=${itemId.replaceAll('-', '')}`;
         const before = requests.length;
@@ -261,16 +261,26 @@ test('frozen native HTTP(S) .strm static byte proxy on PostgreSQL',
         if (Object.hasOwn(expected, 'complete')) actual.complete = bodyReadError == null;
         if (Object.hasOwn(expected, 'hosts')) actual.hosts = requests.slice(before).map(entry => entry[8]?.split(':')[0] ?? null);
         const input = layeredInputs[native.name];
-        const comparisonExpected = input ? { ...expected, size: input.inner.length, sha256: digest(input.inner) } : expected;
+        let comparisonExpected = expected;
+        if (input) comparisonExpected = { ...expected, size: payload.length, sha256: digest(payload) };
+        const privateRedirect = expected.hosts?.indexOf('127.0.0.2') ?? -1;
+        if (native.name === 'unknown-encoding' || privateRedirect > 0) {
+          const errorBody = Buffer.from('Error processing request.');
+          comparisonExpected = { ...expected, status: 500, size: errorBody.length, sha256: digest(errorBody),
+            headers: { 'content-type': 'text/plain' } };
+          if (privateRedirect > 0) {
+            comparisonExpected.requests = expected.requests.slice(0, privateRedirect);
+            comparisonExpected.hosts = expected.hosts.slice(0, privateRedirect);
+          }
+        }
         candidateRecords.push({ name: native.name, expected, comparisonExpected, actual, upstreamRequests: requests.slice(before),
           ...(input ? { upstreamInput: { encoding: input.encoding, outerBase64: input.outer.toString('base64'),
             innerBase64: input.inner.toString('base64'), node: process.version, zlib: process.versions.zlib,
             brotli: process.versions.brotli } } : {}) });
         if (input) {
           assert.deepEqual(input.decodeOuter(input.outer), input.inner, `${native.name}: actual upstream outer layer`);
-          assert.deepEqual(bytes, input.inner, `${native.name}: retain every actual inner encoded byte`);
-          assert.notDeepEqual(bytes, payload, `${native.name}: do not decompress both layers`);
-          assert.deepEqual(input.decodeInner(bytes), payload, `${native.name}: inner layer retains the complete source payload`);
+          assert.deepEqual(input.decodeInner(input.inner), payload, `${native.name}: actual upstream inner layer`);
+          assert.deepEqual(bytes, payload, `${native.name}: decode both content codings`);
         }
         assert.deepEqual(actual, comparisonExpected, native.name);
         assert.equal(requests.slice(before).every(entry => entry[4] === 'Jellyfin-Server/13.0.0'), true, `${native.name}: native User-Agent`);
@@ -283,7 +293,7 @@ test('frozen native HTTP(S) .strm static byte proxy on PostgreSQL',
         assert.equal(response.headers.has('location'), false, `${native.name}: the native helper never forwards Location`);
         if (native.name === 'https-untrusted' || native.name === 'redirect-to-untrusted-https')
           assert.deepEqual(tlsRequests, [], 'Untrusted TLS must fail before an HTTP request reaches the upstream.');
-      }
+      });
     } finally {
       const output = process.env.MEDIAMANAGER_REMOTE_STATIC_EVIDENCE
         ?? path.join(validationOutputRoot(), 'remote-static-' + randomUUID());

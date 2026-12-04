@@ -1,4 +1,5 @@
-import { validationExecutable, validationOutputRoot, validationPath } from '../validation/paths.js';
+import { assertValidationOutputChild, validationExecutable, validationPath } from '../validation/paths.js';
+import { relocateFileContent } from './relocate-paths.js';
 // Isolated frozen-Jellyfin oracle for legacy/modern BoxSet children, display ordering and per-user access.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -15,9 +16,8 @@ import { getNewItemId } from '../../src/core/identity.js';
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const [outputArgument, portArgument] = process.argv.slice(2);
 if (!outputArgument || !portArgument) throw new Error('Usage: node record-native.mjs <new-evidence-directory> <loopback-port>');
-const output = validationPath(path.resolve(repo, outputArgument));
-const allowedRoot = validationOutputRoot();
-if (output === allowedRoot || !output.startsWith(allowedRoot + path.sep) || existsSync(output)) {
+const output = assertValidationOutputChild(validationPath(path.resolve(repo, outputArgument)));
+if (existsSync(output)) {
   throw new Error('Evidence must be a new child directory of the configured validation output root.');
 }
 const port = Number(portArgument);
@@ -119,11 +119,9 @@ async function prepareReference() {
   } });
   await mkdir(path.join(reference, 'log'), { recursive: true });
   await cp(sourceDatabase, databasePath, { force: false, errorOnExist: true });
-  const sourceForms = [source, source.replaceAll('\\', '/'), source.replaceAll('\\', '\\\\')];
   for (const file of await walk(reference)) {
     if (!/\.(?:json|xml)$/u.test(file)) continue;
-    let content = await readFile(file, 'utf8');
-    for (const oldPath of sourceForms) content = content.replaceAll(oldPath, reference);
+    let content = relocateFileContent(file, await readFile(file, 'utf8'), source, reference);
     if (path.basename(file).toLowerCase() === 'network.xml') {
       content = content.replace(/<(InternalHttpPort|PublicHttpPort)>\d+<\/\1>/gu, (_, name) => `<${name}>${port}</${name}>`);
       content = content.replace(/<AutoDiscovery>true<\/AutoDiscovery>/gu, '<AutoDiscovery>false</AutoDiscovery>');
@@ -352,7 +350,8 @@ finally {
     }
     instance.closeDescriptors();
   }
-  stages.afterShutdown = { database: databaseSnapshot(), filesystem: await filesystemSnapshot() };
+  try { stages.afterShutdown = { database: databaseSnapshot(), filesystem: await filesystemSnapshot() }; }
+  catch (error) { outcomeError ??= error; }
   await writeFile(path.join(output, 'native-http.json'), json({ origin, records }), { flag: 'wx' });
   await writeFile(path.join(output, 'setup-http.json'), json({ origin, records: setupRecords }), { flag: 'wx' });
   await writeFile(path.join(output, 'stages.json'), json({ schemaVersion: 1, targetKeys, ...stages }), { flag: 'wx' });
@@ -360,11 +359,12 @@ finally {
     passed: !outcomeError && records.length === fixture.cases.reduce((count, item) => count + (item.endpoints?.length ?? 2), 0)
       && records.every(record => [200, 401, 404].includes(record.response.status))
       && result?.code === 0 && await available()
-      && Object.values(stages).every(stage => stage.database.foreignKeyCheck.length === 0)
-      && stable(stages.before.database) === stable(stages.afterReads.database)
-      && stable(stages.before.database) === stable(stages.afterShutdown.database)
-      && stable(stages.before.filesystem) === stable(stages.afterReads.filesystem)
-      && stable(stages.before.filesystem) === stable(stages.afterShutdown.filesystem),
+      && Boolean(stages.before && stages.afterReads && stages.afterShutdown)
+      && Object.values(stages).every(stage => stage?.database?.foreignKeyCheck?.length === 0)
+      && stable(stages.before?.database) === stable(stages.afterReads?.database)
+      && stable(stages.before?.database) === stable(stages.afterShutdown?.database)
+      && stable(stages.before?.filesystem) === stable(stages.afterReads?.filesystem)
+      && stable(stages.before?.filesystem) === stable(stages.afterShutdown?.filesystem),
     cases: records.length,
     processResult: result,
     portAvailable: await available(),

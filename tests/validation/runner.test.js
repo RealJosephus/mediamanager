@@ -207,6 +207,16 @@ test('dependency parser covers compact modules, static dynamic imports, CommonJS
   assert.equal(dynamic.unresolvedImports.length, 2);
   assert.ok(dynamic.unresolvedImports.every(entry => entry.reason === 'non-static-specifier'));
 
+  const worker = analyzeJavaScriptDependencies(`
+    import { Worker, MessageChannel } from 'node:worker_threads';
+    const channel = new MessageChannel();
+    const worker = new Worker(new URL('./owned-worker.js', import.meta.url));
+    worker.postMessage({ channel: channel.port2 }, [channel.port2]);
+  `);
+  assert.deepEqual(worker.importSpecifiers, [{ kind: 'module', specifier: './owned-worker.js' }]);
+  assert.deepEqual(worker.unresolvedImports, []);
+  assert.deepEqual(worker.unresolvedExecutables, []);
+
   const bridges = analyzeJavaScriptDependencies(`
     import { createRequire as makeRequire } from 'node:module';
     import { spawn as launch } from 'node:child_process';

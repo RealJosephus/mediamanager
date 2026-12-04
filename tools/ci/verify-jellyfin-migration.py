@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 import urllib.parse
 import wave
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from chapter_marker_migration import verify_chapter_markers
 from episode_migration import verify_episodes
 from external_audio_migration import verify_external_audio
@@ -149,7 +149,7 @@ def observe(dll, instance, fresh, seed_media=False):
     assert dbfile.is_file(), dbfile
     fingerprint_js = """import {DatabaseSync} from 'node:sqlite'; import {inspectSqliteSchema} from './src/database/sqlite-schema.js'; const db = new DatabaseSync(process.argv[1], {readOnly:true}); try { console.log(inspectSqliteSchema(db).fingerprint); } finally { db.close(); }"""
     fingerprint = subprocess.check_output(["node","--input-type=module","-e",fingerprint_js,str(dbfile)],text=True).strip()
-    with sqlite3.connect(dbfile.as_uri()+"?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(dbfile.as_uri()+"?mode=ro", uri=True)) as db, db:
         integrity = db.execute("PRAGMA integrity_check").fetchall()
         fk = db.execute("PRAGMA foreign_key_check").fetchall()
         assert integrity == [("ok",)] and not fk, (integrity, fk)
@@ -259,7 +259,7 @@ else {if((await db.rows('BaseItems',{where:key}))[0]?.Name!=='PG edited native a
     exported = json.loads(subprocess.check_output(["node", "tools/database/export-jellyfin.js", "--output", str(result_file), *pg], text=True))
     assert imported["verified"] and exported["verified"]
     assert imported["migrationHistoryRows"] == exported["migrationHistoryRows"] == len(samples[label]["history"])
-    with sqlite3.connect(result_file) as db:
+    with closing(sqlite3.connect(result_file)) as db, db:
         assert dict(db.execute('SELECT MigrationId, ProductVersion FROM "__EFMigrationsHistory"')) == samples[label]["history"]
     restored_db = restored / "data/data/jellyfin.db"
     for suffix in ("-shm","-wal","-journal"):

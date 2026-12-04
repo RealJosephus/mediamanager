@@ -16,6 +16,7 @@ export async function packageRelease(root, output) {
   const sourceFiles = (await gitCommand(['ls-files', '-z'], { cwd: root })).split('\0').filter(Boolean).sort();
   const temporaryParent = await createReleaseDirectory(root, output);
   const work = path.join(temporaryParent, 'release-build-' + randomUUID()); await mkdir(work);
+  let published = false, failed = false, primary;
   try {
     await copyRegular(root, output, sourceFiles);
     const cache = path.join(work, 'cache');
@@ -24,6 +25,9 @@ export async function packageRelease(root, output) {
     await cp(cache, cacheOutput, { recursive: true, filter: filename => path.basename(filename) !== '_logs' });
     const cacheFiles = await tree(output, 'dependency-cache');
     const dependencies = await dependencyMaterials(output, await json(path.join(output, 'package-lock.json')), cacheFiles);
+    if (dependencies.unavailableLicenseTexts.length > 0) {
+      throw new Error('Release has unresolved dependency license texts: ' + dependencies.unavailableLicenseTexts.join(', '));
+    }
     const installedFiles = await tree(output, 'node_modules', dependencySkip);
     const files = await tree(output, '', deliverySkip);
     const sources = await sourceMaterials(output, files), pkg = await json(path.join(output, 'package.json'));
@@ -54,11 +58,23 @@ export async function packageRelease(root, output) {
     await writeJson(path.join(output, 'release.json'), manifest);
     await writeJson(output + '.receipt.json', { candidate: manifest.candidate, builtWith: manifest.builtWith,
       manifest: { path: 'release.json', ...await fileIdentity(path.join(output, 'release.json')) } });
+    published = true;
     return manifest;
-  } finally { await removeOwned(temporaryParent, work); }
+  } catch (error) { failed = true; primary = error; throw error; }
+  finally {
+    const cleanupErrors = [];
+    try { await removeOwned(temporaryParent, work); } catch (error) { cleanupErrors.push(error); }
+    if (!published) {
+      try { await removeOwned(temporaryParent, output); } catch (error) { cleanupErrors.push(error); }
+    }
+    if (cleanupErrors.length) {
+      if (failed) throw new AggregateError([primary, ...cleanupErrors], primary?.message ?? 'Release packaging and cleanup failed.', { cause: primary });
+      throw cleanupErrors.length === 1 ? cleanupErrors[0] : new AggregateError(cleanupErrors, 'Release cleanup failed.');
+    }
+  }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   if (process.env.GITHUB_ACTIONS !== 'true') throw new Error('Build release packages in GitHub Actions.');
   if (process.argv.length !== 3) throw new Error('Usage: node tools/release/package.js NEW_OUTPUT_UNDER_TEST_OUTPUT');
   const root = fileURLToPath(new URL('../../', import.meta.url));

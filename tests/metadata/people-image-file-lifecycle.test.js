@@ -113,6 +113,10 @@ async function fixtureFor(t, dialect, sample) {
     if (sample.blurFailure) throw Object.assign(new Error('Injected image BlurHash failure'), { code: 'io' });
     return 'controlled';
   };
+  fixture.host.images.lookup = async host => {
+    assert.equal(host, 'isolated.invalid');
+    return ['93.184.216.34'];
+  };
   fixture.host.images.fetch = async url => {
     calls.push({ action: 'fetch', url, cancellable: false });
     if (url.endsWith('404')) return new Response('Missing', { status: 404 });

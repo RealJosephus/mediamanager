@@ -179,3 +179,22 @@ export function affectedUnavailable(classification, plan) {
     return record?.selected ? [] : [{ code: 'affected-test-unavailable', filename, reasons: record?.reasons ?? [{ code: 'test-not-discovered' }] }];
   });
 }
+
+export function unavailableChangedTests(classification, plan, dependencies) {
+  if (plan.mode !== 'allavailable' || !plan.changes.length) return [];
+  const dependents = new Map();
+  for (const entry of dependencies.entries) {
+    const inputs = [...entry.imports, ...entry.importedFiles.map(relativeInput),
+      ...entry.fixtureReferences.map(reference => relativeInput(reference.filename)),
+      ...entry.declaredReferences.filter(reference => !reference.dynamic).map(reference => relativeInput(reference.filename))];
+    for (const input of new Set(inputs.filter(Boolean))) {
+      if (!dependents.has(input)) dependents.set(input, []);
+      dependents.get(input).push(entry.path);
+    }
+  }
+  const consumers = new Set(plan.changes.flatMap(change => [change.path, change.previousPath].filter(Boolean)));
+  // Adding to the Set walks the reverse dependency graph without revisiting cycles.
+  for (const input of consumers) for (const consumer of dependents.get(input) ?? []) consumers.add(consumer);
+  return classification.records.filter(record => !record.selected && consumers.has(record.path))
+    .map(record => ({ path: record.path, reasons: record.reasons }));
+}

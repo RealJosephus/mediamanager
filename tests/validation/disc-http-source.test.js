@@ -5,6 +5,16 @@ import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { archiveFailureObservation, createArchiveIsoDownloader } from '../../tools/ci/disc-reference/http-source.js';
+import { originalRedirectTarget } from '../../tools/ci/bluray-reference/http-source.js';
+
+test('Blu-ray source redirects require a nonempty Location and resolve relative destinations', () => {
+  const url = new URL('https://publisher.example/media/source.iso');
+  const redirect = headers => new Response(null, { status: 302, headers });
+  assert.throws(() => originalRedirectTarget(redirect({}), url), /missing Location/u);
+  assert.throws(() => originalRedirectTarget(redirect({ Location: ' ' }), url), /missing Location/u);
+  assert.equal(originalRedirectTarget(redirect({ Location: 'original.iso' }), url).href,
+    'https://publisher.example/media/original.iso');
+});
 
 // These controlled opaque byte streams exercise transport ownership only.
 // They are not an ISO, licensed media acquisition, or a real-source receipt.

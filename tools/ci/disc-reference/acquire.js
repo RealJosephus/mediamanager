@@ -26,7 +26,8 @@ for (let index = 2; index < process.argv.length; index += 2) {
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Original disc acquisition must run in GitHub Actions.');
 assert.ok(process.env.RUNNER_TEMP && options['--output'] && options['--archive-tool'], 'Supply isolated output and an actual archive executable.');
 const temporaryRoot = await realpath(process.env.RUNNER_TEMP);
-const output = path.resolve(options['--output']);
+const requestedOutput = path.resolve(options['--output']);
+const output = path.join(await realpath(path.dirname(requestedOutput)), path.basename(requestedOutput));
 const relativeOutput = path.relative(temporaryRoot, output);
 assert.ok(relativeOutput && !path.isAbsolute(relativeOutput) && !relativeOutput.split(path.sep).includes('..'),
   'Disc acquisition output must be a fresh directory inside RUNNER_TEMP.');
@@ -106,6 +107,7 @@ async function command(label, executable, arguments_, timeoutMs = 30 * 60_000) {
   const record = { label, executable, arguments: arguments_, startedAt: new Date().toISOString(),
     stdoutFilename, stderrFilename, timeoutMs, exitCode: null, signal: null, passed: false };
   state.processes.push(record); await save();
+  deadline.throwIfAborted();
   const child = spawn(executable, arguments_, { cwd: work, windowsHide: true, shell: false,
     env: { ...process.env, LC_ALL: 'C', LANG: 'C', TZ: 'UTC' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let failure;
@@ -217,8 +219,9 @@ try {
     'tools/ci/disc-reference/source.json',
     '.github/workflows/disc-reference.yml', '.github/workflows/ci.yml'])
     producerFiles.push({ path: relative, ...await fileHashes(path.join(repository, relative)) });
+  const nodeExecutable = await realpath(process.execPath);
   state.producer = { identity, checkout, files: producerFiles,
-    node: { filename: await realpath(process.execPath), version: process.version, ...await fileHashes(process.execPath) } };
+    node: { filename: nodeExecutable, version: process.version, ...await fileHashes(nodeExecutable) } };
   await writeFile(path.join(evidence, 'source.json'), descriptorBytes, { flag: 'wx' });
   state.source = { ...source, variant, descriptorSha256: hash(descriptorBytes), license: descriptor.license,
     licenseSource: descriptor.licenseSource, licenseUrl: descriptor.licenseUrl, attribution: descriptor.attribution };

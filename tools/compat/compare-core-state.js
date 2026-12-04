@@ -2,34 +2,72 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { SqliteDatabase } from '../../src/database/sqlite.js';
 
-const [scenario, candidateDirectory] = process.argv.slice(2);
-const ids = JSON.parse(await readFile(path.join(scenario, 'identities.json'), 'utf8'));
 const id = value => value?.replaceAll('-', '').toLowerCase();
-const reference = new SqliteDatabase(path.join(scenario, 'reference/data/data/jellyfin.db'), { readOnly: true, requireMigrationHistory: true });
-const candidate = new SqliteDatabase(path.join(candidateDirectory, 'flow-final.db'), { readOnly: true, requireMigrationHistory: true });
-try {
+
+export function compareCoreStateDatabases(reference, candidate, ids) {
   const differences = [];
-  const ignored = ['LastLoginDate', 'LastActivityDate'];
+  const users = new Set([id(ids.adminId), id(ids.readerId)].filter(Boolean));
+  const ignoredAlways = new Set(['LastLoginDate', 'LastActivityDate', 'RowVersion']);
+  const surrogateIdTables = new Set(['Permissions', 'Preferences', 'AccessSchedules']);
+  const guidColumns = new Set(['Id', 'UserId', 'ItemId']);
+  const equalValue = (column, left, right) => guidColumns.has(column) ? id(left) === id(right) : left === right;
   for (const name of ['Users', 'Permissions', 'Preferences', 'AccessSchedules', 'UserData']) {
-    const select = db => db.rows(name).filter(row => [ids.adminId, ids.readerId].includes(id(name === 'Users' ? row.Id : row.UserId)));
+    const select = db => db.rows(name).filter(row => users.has(id(name === 'Users' ? row.Id : row.UserId)));
     const expected = select(reference), actual = select(candidate);
-    const key = row => name === 'Users' ? id(row.Id) : name === 'UserData' ? `${id(row.UserId)}/${id(row.ItemId)}/${row.CustomDataKey}` : `${id(row.UserId)}/${row.Kind ?? row.Id}`;
-    for (const row of expected) {
-      const found = actual.find(entry => key(entry) === key(row));
-      if (!found) { differences.push({ table: name, key: key(row), missing: true }); continue; }
-      for (const column of Object.keys(row)) {
-        if (ignored.includes(column)) continue;
-        if (row[column] !== found[column]) differences.push({ table: name, key: key(row), column,
+    const key = row => {
+      if (name === 'Users') return id(row.Id);
+      if (name === 'UserData') return `${id(row.UserId)}/${id(row.ItemId)}/${row.CustomDataKey}`;
+      if (name === 'AccessSchedules') return `${id(row.UserId)}/${row.DayOfWeek}/${row.StartHour}/${row.EndHour}`;
+      return `${id(row.UserId)}/${row.Kind ?? row.Id}`;
+    };
+    const columns = row => Object.keys(row).filter(column => !ignoredAlways.has(column) && !(column === 'Id' && surrogateIdTables.has(name)));
+    const actualByKey = new Map();
+    for (const row of actual) {
+      const rowKey = key(row);
+      if (!actualByKey.has(rowKey)) actualByKey.set(rowKey, []);
+      actualByKey.get(rowKey).push(row);
+    }
+    // Match equal rows first so the order of duplicate business keys is immaterial.
+    const unmatched = expected.filter(row => {
+      const group = actualByKey.get(key(row));
+      const compared = columns(row);
+      const index = group?.findIndex(found => compared.every(column => equalValue(column, row[column], found[column]))) ?? -1;
+      if (index < 0) return true;
+      group.splice(index, 1);
+      return false;
+    });
+    for (const row of unmatched) {
+      const rowKey = key(row);
+      const found = actualByKey.get(rowKey)?.shift();
+      if (!found) { differences.push({ table: name, key: rowKey, missing: true }); continue; }
+      for (const column of columns(row)) {
+        if (!equalValue(column, row[column], found[column])) differences.push({ table: name, key: rowKey, column,
           ...(column === 'Password' ? { valuesRedacted: true } : { expected: row[column], actual: found[column] }) });
       }
     }
-    for (const row of actual) if (!expected.some(entry => key(entry) === key(row))) differences.push({ table: name, key: key(row), unexpected: true });
+    for (const group of actualByKey.values()) {
+      for (const row of group) differences.push({ table: name, key: key(row), unexpected: true });
+    }
   }
   const report = { checkedAt: new Date().toISOString(), tables: ['Users', 'Permissions', 'Preferences', 'AccessSchedules', 'UserData'],
-    normalized: ignored.map(column => `${column}: generated wall clock timestamp`), differences,
+    normalized: ['LastLoginDate: generated wall clock timestamp', 'LastActivityDate: generated wall clock timestamp', 'RowVersion/surrogate Id: non-business sequence columns', 'GUID fields: casing and hyphenation'],
+    differences,
     nativeLogoutRevokedDevices: reference.rows('Devices').filter(row => row.DeviceId.startsWith('core-flow')).length === 0,
     candidateLogoutRevokedDevices: candidate.rows('Devices').filter(row => row.DeviceId.startsWith('core-flow')).length === 0 };
-  const json = JSON.stringify(report, (_, value) => typeof value === 'bigint' ? value.toString() : value, 2);
-  await writeFile(path.join(candidateDirectory, 'state-report.json'), json);
-  console.log(json);
-} finally { reference.close(); candidate.close(); }
+  report.passed = differences.length === 0 && report.nativeLogoutRevokedDevices && report.candidateLogoutRevokedDevices;
+  return report;
+}
+
+if (import.meta.main) {
+  const [scenario, candidateDirectory] = process.argv.slice(2);
+  const ids = JSON.parse(await readFile(path.join(scenario, 'identities.json'), 'utf8'));
+  const reference = new SqliteDatabase(path.join(scenario, 'reference/data/data/jellyfin.db'), { readOnly: true, requireMigrationHistory: true });
+  const candidate = new SqliteDatabase(path.join(candidateDirectory, 'flow-final.db'), { readOnly: true, requireMigrationHistory: true });
+  try {
+    const report = compareCoreStateDatabases(reference, candidate, ids);
+    const json = JSON.stringify(report, (_, value) => typeof value === 'bigint' ? value.toString() : value, 2);
+    await writeFile(path.join(candidateDirectory, 'state-report.json'), json);
+    console.log(json);
+    if (!report.passed) process.exitCode = 1;
+  } finally { reference.close(); candidate.close(); }
+}

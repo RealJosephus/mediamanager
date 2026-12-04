@@ -1,4 +1,4 @@
-import test, { after } from 'node:test';
+import test, { after, before } from 'node:test';
 import { acquireTestResource } from '../helpers/test-resource-lease.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -23,7 +23,10 @@ import { startMediaProxy } from './fixtures/tv-library-exchange/media-proxy.js';
 export const requiredValidationServices = ['dotnet', 'jellyfinDll', 'nativeInstance', 'postgres'];
 const enabled = process.env.MEDIAMANAGER_TEST_NATIVE_INSTANCE && process.env.MEDIAMANAGER_TEST_POSTGRES
   && process.env.MEDIAMANAGER_JELLYFIN_DLL;
-const resourceLease = enabled ? await acquireTestResource('native-media-5244') : null;
+let resourceLease;
+before(async ({ signal }) => {
+  if (enabled) resourceLease = await acquireTestResource('native-media-5244', { signal });
+});
 
 function publicItem(item) {
   const value = Object.fromEntries(['Name', 'Type', 'Path', 'Overview', 'IndexNumber', 'ParentIndexNumber',

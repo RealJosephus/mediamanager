@@ -1,4 +1,6 @@
 import { validationPath } from '../validation/paths.js';
+import { relocateFileContent } from './relocate-paths.js';
+import { relocateDatabaseRows } from './relocate-database.js';
 import { readFile, writeFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { SqliteDatabase } from '../../src/database/sqlite.js';
@@ -11,14 +13,13 @@ const allowed = validationPath(path.resolve('.test-input/evidence')) + path.sep;
 if (!root.startsWith(allowed)) throw new Error('This fixture tool only writes isolated evidence directories.');
 const oldRoot = validationPath(path.resolve('.test-input/reference-instance'));
 const instance = validationPath(path.join(root, 'reference'));
-const replacePaths = (text) => text.replaceAll(oldRoot.replaceAll('\\', '\\\\'), instance.replaceAll('\\', '\\\\')).replaceAll(oldRoot, instance).replaceAll(oldRoot.replaceAll('\\', '/'), instance.replaceAll('\\', '/'));
 async function rebaseFiles(directory) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const filename = path.join(directory, entry.name);
     if (entry.isDirectory()) await rebaseFiles(filename);
     else if (/\.(?:xml|json)$/i.test(entry.name)) {
       const before = await readFile(filename, 'utf8');
-      const after = replacePaths(before);
+      const after = relocateFileContent(filename, before, oldRoot, instance);
       if (after !== before) await writeFile(filename, after);
     }
   }
@@ -27,10 +28,7 @@ await rebaseFiles(path.join(instance, 'config'));
 const db = new SqliteDatabase(path.join(instance, 'data/data/jellyfin.db'), { requireMigrationHistory: true });
 const ids = { folder: '11111111-1111-1111-1111-111111111111', movie: '22222222-2222-2222-2222-222222222222', other: '33333333-3333-3333-3333-333333333333' };
 db.transaction(() => {
-  for (const table of nativeModel.tables) for (const row of db.rows(table.name)) {
-    const changes = Object.fromEntries(Object.entries(row).filter(([, value]) => typeof value === 'string' && replacePaths(value) !== value).map(([key, value]) => [key, replacePaths(value)]));
-    if (Object.keys(changes).length) db.update(table.name, Object.fromEntries(table.primaryKey.map((key) => [key, row[key]])), changes);
-  }
+  relocateDatabaseRows(db, oldRoot, instance);
   const aggregate = db.rows('BaseItems').find((row) => row.Type.endsWith('.AggregateFolder'));
   const table = nativeModel.tables.find((table) => table.name === 'BaseItems');
   const empty = Object.fromEntries(table.columns.map((column) => [column.name, column.nullable ? null : column.clrType === 'bool' ? false : 0]));
