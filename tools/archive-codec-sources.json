@@ -51,8 +51,8 @@
     },
     {
       "filename": "../src/storage/resources/archive-codec-rar5.patch",
-      "bytes": 3881,
-      "sha256": "0c46ee71f8b1b8b7036ed2e16e43cb8bab7810b477e569d91c6c467a483b05ca"
+      "bytes": 7973,
+      "sha256": "592637b39e4f04c3376e2da5cf801d212c2afba35a0cd20c370f4c5ae9e2d186"
     },
     {
       "filename": "archive-codec-zlib.patch",
@@ -80,7 +80,7 @@
       "filename": "../src/storage/resources/archive-codec-rar5.patch",
       "member": "libarchive/archive_read_support_format_rar5.c",
       "originalSha256": "0a21cc37ef7ae0f83bbffdac1b08414380787ddf1cddae7b8539985e4b28e3ab",
-      "patchedSha256": "accd665e38fd253c4b6b89ee0fb686c2eb117daac9bfeab4d7ae97b62db7010d"
+      "patchedSha256": "977f96abfcb75931eb5f3489dad9d31695dd6ac12b6f2f8814f8d5772d2c2615"
     }
   ],
   "bridge": {

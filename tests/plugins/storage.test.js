@@ -106,11 +106,16 @@ test('media and metadata select independent plugins for each nested identity pre
  await storage.fileSystem.writeFile(photo.Path,Buffer.from('different metadata object'));
  const assets=new MetadataImageAssets({fileSystem:storage.fileSystem,vfs:storage.vfs,identityMap:storage.metadataIdentityMap});
  assert.equal((await assets.forItem(photo,photoPath).read(photo.Path)).toString(),'photo source');
+ await storage.vfs.write(parent.replace('.mkv','.en.mkv'),Buffer.from('neighbor'));
+ await storage.metadataVfs.write(parent.replace('.mkv','.en.srt'),Buffer.from('neighbor subtitle'));
  const remove=prepareItemSourceDeletion({item:{Path:'Z:\\Movies\\movie.mkv'},accessPath:parent,vfs:storage.vfs,metadataVfs:storage.metadataVfs,fileLeaf:true,mixed:true});
  await remove();
  await assert.rejects(fs.stat(path.join(root,'media','movie.mkv')),{code:'ENOENT'});
  await assert.rejects(fs.stat(path.join(root,'metadata','movie.nfo')),{code:'ENOENT'});
+ assert.equal(await fs.readFile(path.join(root,'media','movie.en.mkv'),'utf8'),'neighbor');
+ assert.equal(await fs.readFile(path.join(root,'metadata','movie.en.srt'),'utf8'),'neighbor subtitle');
  assert.equal(await fs.readFile(path.join(root,'nested','movie.mkv'),'utf8'),'child');
+ assert.match(await fs.readFile(path.join(root,'metadata','Kids','movie.nfo'),'utf8'),/<title>Child<\/title>/);
 });
 
 test('persisted portable media identities allow finer storage choices and independent metadata across restart',async t=>{

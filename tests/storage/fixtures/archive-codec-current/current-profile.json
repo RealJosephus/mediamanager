@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "fixture": "archive-codec-current",
-  "scope": "Current published codec byte/source/license integrity and actual selected-image readers with exact recovered sources; historical builds remain separate and no rebuild or release acceptance is claimed.",
+  "scope": "Current archive codec build, license and source integrity, and selected-image reader behavior.",
   "inputs": [
     {
       "filename": "functional-cases.json",
@@ -59,9 +59,9 @@
     },
     {
       "filename": "../../../../tools/archive-codec-sources.json",
-      "sha256": "78abdfea8965364d868476852a8f21accdd75b7f72461c7ff1ba2418df8513d2",
+      "sha256": "f1c4b29b30aa16580a27085c0b9c0e5f5caa73b7ae10a763ea18add7b9cd66ea",
       "bytes": 4195,
-      "role": "unchanged-historical-record"
+      "role": "current-build-input"
     },
     {
       "filename": "../archive-codec/provenance.json",
@@ -83,8 +83,8 @@
     },
     {
       "filename": "../../../../src/storage/resources/archive-codec.wasm",
-      "sha256": "29500511ab901881802d1819f3f334cfe8f9881db495c83237e12ab2012c2d86",
-      "bytes": 363215,
+      "sha256": "b6423a47719c39ba3b02f6c822bab0e9537acec19d2f2530f652222e90b26b8f",
+      "bytes": 363293,
       "role": "published-payload"
     },
     {
@@ -101,14 +101,14 @@
     },
     {
       "filename": "../../../../src/storage/resources/archive-codec-rar5.patch",
-      "sha256": "0c46ee71f8b1b8b7036ed2e16e43cb8bab7810b477e569d91c6c467a483b05ca",
-      "bytes": 3881,
+      "sha256": "592637b39e4f04c3376e2da5cf801d212c2afba35a0cd20c370f4c5ae9e2d186",
+      "bytes": 7973,
       "role": "source-patch"
     },
     {
       "filename": "../../../../src/storage/resources/archive-codec-rar5.c",
-      "sha256": "accd665e38fd253c4b6b89ee0fb686c2eb117daac9bfeab4d7ae97b62db7010d",
-      "bytes": 130247,
+      "sha256": "977f96abfcb75931eb5f3489dad9d31695dd6ac12b6f2f8814f8d5772d2c2615",
+      "bytes": 130238,
       "role": "modified-source"
     },
     {
@@ -149,20 +149,20 @@
     },
     {
       "filename": "prepare_source_offer.py",
-      "sha256": "9e45eae3abf5ed43d53da749b1bf2455e49aeb9751c2db9e688e92a28e739511",
-      "bytes": 11932,
+      "sha256": "03846adc1c41c8421a122c5deec0949d308d220ac619625866c12f48b53c0bde",
+      "bytes": 12210,
       "role": "consumer-input"
     },
     {
       "filename": "README.md",
-      "sha256": "673ad8068108aee402d7ef5caf15d9aba124d984e4b5baab0aa31431561eb96a",
-      "bytes": 2897,
+      "sha256": "6504366facb8801e2dfad80f8b4ffbb830d82c41827db684916766ceb8b37df1",
+      "bytes": 2584,
       "role": "consumer-input"
     },
     {
       "filename": "source-offer.json",
-      "sha256": "e37462117dfb57f2b7d4dcdc93a31560ed132b17004cc719180bd2973225eb6f",
-      "bytes": 197103,
+      "sha256": "d7c9aa58d18ac4183decae397feebb0a59db35c996f0e5a664246aaa7fb9d91f",
+      "bytes": 197255,
       "role": "consumer-input"
     },
     {
@@ -278,6 +278,12 @@
       "sha256": "3d61fa2660e029a46f86ccd9170c98bee9e21e93b149752f4f1f6972a99b1d65",
       "bytes": 415,
       "role": "source-patch"
+    },
+    {
+      "filename": "build-receipt.json",
+      "bytes": 1773,
+      "sha256": "ccbbbdc6c490f31826d0f7483a5abd7fcba16e02451cf6b514536fc1aff73ebe",
+      "role": "current-build-receipt"
     }
   ]
 }

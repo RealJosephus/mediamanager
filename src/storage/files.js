@@ -42,8 +42,9 @@ async function withCleanup(operation, cleanups) {
   return value;
 }
 const dateNs = value => {
-  if (!value) return 0n;
+  if (!value) return undefined;
   const milliseconds = Date.parse(value), fraction = /\.(\d+)/u.exec(value)?.[1] ?? '';
+  if (!Number.isFinite(milliseconds)) return undefined;
   return BigInt(milliseconds - ((milliseconds % 1000) + 1000) % 1000) * 1000000n
     + BigInt(fraction.padEnd(9, '0').slice(0, 9));
 };
@@ -63,7 +64,11 @@ export class StorageFileSystem {
   #closing;
   #opening = new Set();
   #handles = new Set();
-  constructor({ vfs, identityMap }) { Object.assign(this, { vfs, identityMap }); }
+  #openReader;
+  constructor({ vfs, identityMap, openReader }) {
+    Object.assign(this, { vfs, identityMap });
+    this.#openReader = openReader ?? ((filename, options) => vfs.openRead(filename, options));
+  }
   accessPath(identity) {
     return this.identityMap.resolve({ identityPath: identity,
       style: identityPathStyle(identity) });
@@ -130,7 +135,7 @@ export class StorageFileSystem {
       if (resolved.adapter.fileStat) return resolved.adapter.fileStat(resolved.path, options);
     }
     const value = await this.vfs.stat(access, options), big = options.bigint === true;
-    const mtimeNs = dateNs(value.modified), birthtimeNs = dateNs(value.created ?? value.modified);
+    const mtimeNs = dateNs(value.modified) ?? 0n, birthtimeNs = dateNs(value.created) ?? mtimeNs;
     return { size: big ? value.size ?? 0n : Number(value.size ?? 0n), mtimeNs, birthtimeNs, ctimeNs: mtimeNs,
       version: value.version, versionReliability: conditionalReadVersion(this.vfs, access, value) ? 'strong' : 'unavailable',
       mtimeMs: big ? mtimeNs / 1000000n : Number(mtimeNs) / 1000000,
@@ -142,8 +147,9 @@ export class StorageFileSystem {
   getSpace(identity, options) { return this.vfs.getSpace(this.accessPath(identity), options); }
   async realpath(identity) {
     // Validate access and let the storage adapter reject links before returning
-    // a normalized identity. The backing storage path is never an identity.
+    // a normalized file identity or the original source URI.
     await this.stat(identity);
+    if (identityPathStyle(identity) === 'uri') return identity;
     return identityPathApi(identity).resolve(identity);
   }
   async readdir(identity, options = {}) { return this.#run(async () => {
@@ -153,13 +159,13 @@ export class StorageFileSystem {
   }); }
   async readFile(identity, options = {}) { return this.#run(async () => {
     const encoding = typeof options === 'string' ? options : options.encoding;
-    const handle = await this.vfs.openRead(this.accessPath(identity), typeof options === 'string' ? {} : options);
+    const handle = await this.openRead(identity, typeof options === 'string' ? {} : options);
     return withCleanup(async () => {
       const chunks = []; for await (const chunk of handle.stream) chunks.push(Buffer.from(chunk));
       const bytes = Buffer.concat(chunks); return encoding ? bytes.toString(encoding) : bytes;
     }, [() => handle.close()]);
   }); }
-  openRead(identity, options = {}) { return this.vfs.openRead(this.accessPath(identity), options); }
+  openRead(identity, options = {}) { return this.#openReader(this.accessPath(identity), options); }
   createReadStream(identity, options = {}) {
     const owner = this;
     return Readable.from((async function* () {
@@ -283,11 +289,11 @@ export class StorageFileSystem {
           return aborting.then(() => { throw new StorageError('closed', 'The storage file was aborted before commit.'); });
         }
         let handle;
-        closing = withCleanup(async () => {
+        closing = owner.#run(() => withCleanup(async () => {
           await file.close(); handle = await spoolOwner.adapter.openRead(spool.path);
           await targetOwner.adapter.write(resolved.path, handle.stream, { metadataHidden: options?.metadataHidden,
             overwrite: flags !== 'wx', size: readSize(handle) });
-        }, [() => handle?.close(), ...cleanupSpool]);
+        }, [() => handle?.close(), ...cleanupSpool]));
         void closing.then(() => owner.#handles.delete(entry), () => owner.#handles.delete(entry));
         return closing;
       };

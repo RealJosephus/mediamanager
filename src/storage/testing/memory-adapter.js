@@ -42,6 +42,11 @@ export class MemoryStorageAdapter {
     return entry;
   }
 
+  #hasChildren(path) {
+    for (const key of this.#entries.keys()) if (key !== path && isWithin(key, path)) return true;
+    return false;
+  }
+
   #info(path, entry) {
     return { name: baseName(path), kind: entry.kind, size: entry.kind === 'file' ? BigInt(entry.data.length) : null,
       modified: entry.modified ?? null, created: null, version: `"memory-${entry.revision}"` };
@@ -147,16 +152,23 @@ export class MemoryStorageAdapter {
       requireCapability(this, 'conditionalWrite');
       if (this.#info(path, entry).version !== options.ifMatch) throw new StorageError('version-changed', 'The object version changed.');
     }
-    for (const key of this.#entries.keys()) if (isWithin(key, path)) this.#entries.delete(key);
+    if (entry.kind === 'directory' && options.recursive === true) {
+      for (const key of this.#entries.keys()) if (isWithin(key, path)) this.#entries.delete(key);
+    } else {
+      if (entry.kind === 'directory' && this.#hasChildren(path)) throw new StorageError('not-empty', 'The directory is not empty.');
+      this.#entries.delete(path);
+    }
     this.#revision++;
   }
 
   async rename(path, destination, options = {}) {
     this.#check(options.signal);
     requireCapability(this, 'rename');
+    if (options.overwrite === true) requireCapability(this, 'replace');
     path = normalizePath(path);
     destination = normalizePath(destination);
-    if (path === '/' || (destination !== path && isWithin(destination, path))) throw new StorageError('invalid-path', 'A directory cannot be moved into itself.');
+    if (path === '/' || destination === '/') throw new StorageError('permission-denied', 'Storage roots cannot be renamed.');
+    if (destination !== path && isWithin(destination, path)) throw new StorageError('invalid-path', 'A directory cannot be moved into itself.');
     const entry = this.#get(path);
     if (options.ifMatch !== undefined) {
       requireCapability(this, 'conditionalWrite');
@@ -164,7 +176,14 @@ export class MemoryStorageAdapter {
     }
     if (this.#get(parentPath(destination)).kind !== 'directory') throw new StorageError('not-directory', 'The parent is not a directory.');
     if (path === destination) return;
-    if (this.#entries.has(destination)) throw new StorageError('already-exists', 'The destination already exists.');
+    const target = this.#entries.get(destination);
+    if (target) {
+      if (options.overwrite !== true) throw new StorageError('already-exists', 'The destination already exists.');
+      if (target.kind !== entry.kind) {
+        throw new StorageError(target.kind === 'directory' ? 'is-directory' : 'not-directory', 'The destination has a different type.');
+      }
+      if (target.kind === 'directory' && this.#hasChildren(destination)) throw new StorageError('not-empty', 'The directory is not empty.');
+    }
     for (const [key, value] of [...this.#entries]) if (isWithin(key, path)) {
       this.#entries.delete(key);
       this.#entries.set(`${destination}${key.slice(path.length)}`, value);

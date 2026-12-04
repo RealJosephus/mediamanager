@@ -7,6 +7,7 @@ import path from 'node:path';
 import { setImmediate as immediate } from 'node:timers/promises';
 import { LocalAdapter } from '../../plugins/local/adapter.js';
 import { AListAdapter } from '../../plugins/alist/adapter.js';
+import { WebDavAdapter } from '../../plugins/webdav/adapter.js';
 import { StorageRegistry } from '../../src/storage/registry.js';
 import { validationOutputRoot } from '../../tools/validation/paths.js';
 
@@ -16,6 +17,43 @@ async function pending(operation) {
   void operation.then(() => { settled = true; }, () => { settled = true; });
   await immediate(); assert.equal(settled, false, 'An admitted next() still owns its real source descriptor.');
 }
+
+test('streamed uploads release completed chunk waits before the producer finishes', async t => {
+  const output = path.resolve(validationOutputRoot()); await fs.mkdir(output, { recursive: true });
+  const root = await fs.mkdtemp(path.join(output, 'upload-chunk-waits-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const contents = Buffer.from(Array.from({ length: 192 }, (_, index) => index));
+  for (const backend of ['local', 'alist', 'webdav-replace', 'webdav-create']) await t.test(backend, async t => {
+    const streamed = [];
+    const fetch = async (_url, request) => {
+      if (request.method === 'PUT') for await (const part of request.body) streamed.push(Buffer.from(part));
+      if (backend === 'alist') return Response.json({ code: 200, data: null });
+      return new Response(null, { status: request.method === 'DELETE' ? 204 : 201 });
+    };
+    const config = { baseUrl: 'http://localhost/', capabilities: { create: true, replace: true } };
+    const adapter = backend === 'local' ? await LocalAdapter.open({ root, writable: true })
+      : backend === 'alist' ? new AListAdapter(config, { fetch }) : new WebDavAdapter(config, { fetch });
+    t.after(() => adapter.close());
+    // A race subscribes to both inputs, even after the chunk wins. Counting
+    // subscribers directly avoids depending on GC scheduling or heap size.
+    const subscriptions = new WeakMap(), race = Promise.race;
+    let maximum = 0;
+    t.mock.method(Promise, 'race', function (inputs) {
+      if (Array.isArray(inputs)) for (const input of inputs) if (input instanceof Promise) {
+        const count = (subscriptions.get(input) ?? 0) + 1;
+        subscriptions.set(input, count); maximum = Math.max(maximum, count);
+      }
+      return race.call(this, inputs);
+    });
+    async function* chunks() {
+      for (let index = 0; index < contents.length; index++) yield contents.subarray(index, index + 1);
+    }
+    await adapter.write('/target.bin', chunks(), { size: BigInt(contents.length), overwrite: backend !== 'webdav-create' });
+    const bytes = backend === 'local' ? await fs.readFile(path.join(root, 'target.bin')) : Buffer.concat(streamed);
+    assert.deepEqual(bytes, contents);
+    assert.ok(maximum < 8, `One promise retained ${maximum} chunk waits`);
+  });
+});
 
 test('Local and AList drain an independent source read after return has already completed', { timeout: 90000 }, async t => {
   const output = path.resolve(validationOutputRoot()); await fs.mkdir(output, { recursive: true });

@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { once } from 'node:events';
-import { gzipSync } from 'node:zlib';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
 
 export async function startHttpSource({ bytes = Buffer.from('0123456789') } = {}) {
   const events = [], waiters = new Set(), sockets = new Set();
@@ -21,6 +21,17 @@ export async function startHttpSource({ bytes = Buffer.from('0123456789') } = {}
       response.writeHead(name === '/denied' ? 403 : 404); response.end(name === '/denied' ? 'source denied body' : 'source missing body'); return;
     }
     if (name === '/multi') { response.writeHead(418); response.end(request.headers.range + '|' + request.headers['if-range']); return; }
+    if (name === '/stacked' || name === '/stacked-range') {
+      const compressed = brotliCompressSync(gzipSync(bytes));
+      response.setHeader('Content-Encoding', 'gzip, br');
+      response.setHeader('Content-Length', compressed.length);
+      if (name === '/stacked-range') {
+        response.statusCode = 206;
+        response.setHeader('Content-Range', `bytes 0-${compressed.length - 1}/${compressed.length}`);
+      }
+      response.end(compressed);
+      return;
+    }
     if (name === '/gzip' || name === '/gzip-range') {
       const compressed = gzipSync(bytes);
       const partial = name === '/gzip-range';

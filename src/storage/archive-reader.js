@@ -3,11 +3,16 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { operationFailure, withCleanup } from '../core/operation-failure.js';
+import { identityPathStyle } from './uri.js';
 
 const unavailable = message => Object.assign(new Error(message), { code: 'not-supported', status: 503 });
 const closedError = () => Object.assign(new Error('The archive reader is closed.'), { code: 'closed' });
 const startArchiveWorker = workerData => new Worker(new URL('./archive-worker.js', import.meta.url), { workerData, trackUnmanagedFds: true });
 const cleanupMessage = 'Archive cleanup failed.';
+const archiveTooLarge = () => unavailable('The archive exceeds the supported file range.');
+const defaultMaxArchiveBytes = 512 * 1024 * 1024;
+const defaultMaxEntryBytes = 128 * 1024 * 1024;
+const defaultMaxEntries = 65536;
 
 /** Operation-owned archive access. Only the selected entry is decoded into memory. */
 export class BookArchiveService {
@@ -15,8 +20,13 @@ export class BookArchiveService {
   #opening = new Set();
   #leases = new Set();
   #close;
-  constructor({ vfs, identityMap, spoolPath, createWorker = startArchiveWorker } = {}) {
-    Object.assign(this, { vfs, identityMap, spoolPath, createWorker });
+  constructor({ vfs, identityMap, spoolPath, createWorker = startArchiveWorker,
+    maxArchiveBytes = defaultMaxArchiveBytes, maxEntryBytes = defaultMaxEntryBytes, maxEntries = defaultMaxEntries,
+    decodeTimeoutMs = 60_000 } = {}) {
+    if (!Number.isInteger(decodeTimeoutMs) || decodeTimeoutMs < 1 || decodeTimeoutMs > 2147483647) {
+      throw new RangeError('The archive decode timeout must be a positive timer interval.');
+    }
+    Object.assign(this, { vfs, identityMap, spoolPath, createWorker, maxArchiveBytes, maxEntryBytes, maxEntries, decodeTimeoutMs });
     this.openArchive = this.openArchive.bind(this);
   }
   openArchive(item, options = {}) {
@@ -32,7 +42,7 @@ export class BookArchiveService {
     signal = signal ? AbortSignal.any([signal, this.#lifetime.signal]) : this.#lifetime.signal;
     signal.throwIfAborted();
     const access = this.identityMap.resolve({ itemId: item.Id, identityPath: item.Path,
-      style: /^[A-Za-z]:[\\/]|^\\\\/u.test(item.Path) ? 'windows' : 'posix' });
+      style: identityPathStyle(item.Path) });
     await fs.mkdir(this.spoolPath, { recursive: true });
     const filename = path.join(this.spoolPath, 'archive-' + randomUUID() + '.tmp');
     const removeSpools = async () => {
@@ -52,16 +62,18 @@ export class BookArchiveService {
     try {
       destination = await fs.open(filename, 'wx');
       source = await this.vfs.openRead(access, { signal });
+      const announcedSize = source.contentLength ?? source.totalSize ?? source.size;
+      if (announcedSize != null && announcedSize > this.maxArchiveBytes) throw archiveTooLarge();
       for await (const chunk of source.stream) {
         signal.throwIfAborted();
         size += chunk.length;
-        if (!Number.isSafeInteger(size)) throw unavailable('The archive exceeds the supported file range.');
+        if (!Number.isSafeInteger(size) || size > this.maxArchiveBytes) throw archiveTooLarge();
         await destination.writeFile(chunk);
       }
       await closeSource();
       await closeDestination();
       signal.throwIfAborted();
-      worker = this.createWorker({ filename, size, zipOnly });
+      worker = this.createWorker({ filename, size, zipOnly, maxEntryBytes: this.maxEntryBytes, maxEntries: this.maxEntries });
       const pending = new Map(); let ordinal = 0, closing;
       const fail = error => { for (const { reject } of pending.values()) reject(error); pending.clear(); };
       const ready = new Promise((resolve, reject) => pending.set(0, { resolve, reject }));
@@ -96,17 +108,32 @@ export class BookArchiveService {
           readSignal?.addEventListener('abort', abort, { once: true });
           const id = ++ordinal;
           try {
-            const bytes = await new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); worker.postMessage({ id, ordinal: index }); });
-            return Buffer.from(bytes);
+            const bytes = await awaitDecode(new Promise((resolve, reject) => {
+              pending.set(id, { resolve, reject });
+              try { worker.postMessage({ id, ordinal: index }); }
+              catch (error) { pending.delete(id); reject(error); }
+            }));
+            lifetime.throwIfAborted(); readSignal?.throwIfAborted();
+            return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+          } catch (error) {
+            if (closing) return await withCleanup(() => { throw error; }, [() => closing], cleanupMessage);
+            throw error;
           } finally { readSignal?.removeEventListener('abort', abort); }
         },
         findEntry(key) { return lease.entries.find(entry => entry.key === key) ?? null; }
       };
       const owner = this;
+      const awaitDecode = async completion => {
+        const timer = setTimeout(() => {
+          const error = Object.assign(new Error('Archive decoding exceeded its time budget.'), { code: 'timeout' });
+          lease.close(error).catch(() => {});
+        }, owner.decodeTimeoutMs);
+        try { return await completion; } finally { clearTimeout(timer); }
+      };
       this.#leases.add(lease);
       signal.addEventListener('abort', onAbort, { once: true });
       if (signal.aborted) onAbort();
-      const result = await ready;
+      const result = await awaitDecode(ready);
       lease.entries = result.entries;
       lease.comment = Buffer.from(result.comment);
       signal.throwIfAborted();

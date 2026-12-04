@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { HttpAdapter } from '../../plugins/http/adapter.js';
 import { StorageRegistry, VirtualFileSystem, IdentityAccessMap, ProbeReadBridge } from '../../src/storage/index.js';
+import { StorageFileSystem } from '../../src/storage/files.js';
 import { sourceUriPath } from '../../src/storage/uri.js';
 import { vfsStreamResult } from '../../src/http/binary-result.js';
 import { createConfiguredStorage } from '../../src/storage-bootstrap.js';
@@ -32,6 +33,9 @@ test('HTTP storage preserves URL identity and signed query, proves GET-only meta
   assert.deepEqual(await readStorageHandle(await f.vfs.openRead(access)), f.source.bytes);
   const receipt = await f.source.observe(entry => entry.target === '/bytes?sig=Ab%2f%2F+%252F&part=1&part=2');
   assert.equal(receipt.method, 'GET'); await receipt.socketClosed;
+  const files = new StorageFileSystem({ vfs: f.vfs, identityMap: f.identityMap });
+  assert.equal(await files.realpath(identity), identity);
+  await assert.rejects(files.realpath(f.source.origin + '/missing'), { code: 'ENOENT' });
   const info = await f.vfs.stat(f.access('/chunked'));
   assert.equal(info.kind, 'file'); assert.equal(info.size, null); assert.equal(info.modified, null); assert.equal(info.version, null);
   await assert.rejects(f.vfs.stat(f.access('/missing')), error => error.code === 'not-found' && error.details.status === 404);
@@ -75,7 +79,9 @@ test('HTTP normal reads validate actual ranges, ignored ranges, redirects and de
   assert.ok(f.source.events.some(entry => entry.target === '/bytes?redirected=%2f+%252F'));
   const compressed = await f.vfs.openRead(f.access('/gzip'));
   assert.equal(compressed.contentLength, null); assert.deepEqual(await readStorageHandle(compressed), f.source.bytes);
-  for (const target of ['/gzip-range', '/gzip-range?chunked']) {
+  const stacked = await f.vfs.openRead(f.access('/stacked'));
+  assert.equal(stacked.contentLength, null); assert.deepEqual(await readStorageHandle(stacked), f.source.bytes);
+  for (const target of ['/gzip-range', '/gzip-range?chunked', '/stacked-range']) {
     const compressedRange = await f.vfs.openResponse(f.access(target), { rangeHeader: 'bytes=0-' });
     assert.equal(compressedRange.statusCode, 206); assert.equal(compressedRange.contentLength, null);
     assert.deepEqual(await readStorageHandle(compressedRange), f.source.bytes);

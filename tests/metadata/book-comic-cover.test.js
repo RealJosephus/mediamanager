@@ -43,7 +43,7 @@ test('Comic covers copy the actual native selected archive stream through real m
 });
 
 test('Comic cover closes its operation-owned archive after selection, read failure and cancellation', async () => {
-  for (const failure of ['no-image', 'read', 'cancel', 'none']) {
+  for (const failure of ['no-image', 'read', 'cancel', 'cancel-after-read', 'none']) {
     const events = [], entry = { key: failure === 'no-image' ? 'text.xml' : 'cover.png', size: 4, isDirectory: false };
     const signal = new AbortController();
     const [, provider] = createBookComicPlugin({ openArchive: async () => ({ entries: [entry],
@@ -51,6 +51,7 @@ test('Comic cover closes its operation-owned archive after selection, read failu
       async read(value, options) { assert.equal(value, entry); events.push('read');
         if (failure === 'read') throw new Error('Injected archive read failure.');
         if (failure === 'cancel') { signal.abort(); options.signal.throwIfAborted(); }
+        if (failure === 'cancel-after-read') signal.abort();
         return Buffer.from('copy'); },
       async close() { events.push('close'); } }) }).providers;
     const result = await provider.getImage({ Path: 'Z:\\missing-mapping\\book.cbz' }, { signal: signal.signal });

@@ -202,3 +202,29 @@ test('registry shutdown waits for a pending factory and its failed real Local cl
     }
   });
 });
+
+test('unregistering a storage type only closes instances of the retired registration', { timeout: 30000 }, async t => {
+  const f = await fixture(t), active = await f.local(), pending = await f.local(), replacement = await f.local();
+  const release = Promise.withResolvers();
+  f.releaseOnCleanup(() => release.resolve());
+  const factory = async ({ candidate, wait }) => {
+    if (wait) await release.promise;
+    return candidate.adapter;
+  };
+  f.registry.registerType('local-fixture', factory);
+  await f.registry.createInstance('active', 'local-fixture', { candidate: active });
+  const creating = observed(f.registry.createInstance('pending', 'local-fixture', { candidate: pending, wait: true }));
+  const retiring = f.registry.unregisterType('local-fixture');
+  try {
+    f.registry.registerType('local-fixture', factory);
+    await f.registry.createInstance('replacement', 'local-fixture', { candidate: replacement });
+    await remainsPending(retiring);
+  } finally { release.resolve(); }
+  const rejected = await creating;
+  assert.equal(rejected.failed, true);
+  assert.equal(rejected.error.code, 'not-supported');
+  await retiring;
+  assert.throws(() => fstatSync(active.fd), { code: 'EBADF' });
+  assert.throws(() => fstatSync(pending.fd), { code: 'EBADF' });
+  assert.deepEqual(await localBytes(f.registry.getInstance('replacement')), source);
+});

@@ -105,7 +105,7 @@ static const size_t g_unpack_window_size = 0x20000;
 
 struct file_header {
 	ssize_t bytes_remaining;
-	ssize_t unpacked_size;
+	int64_t unpacked_size;
 	int64_t last_offset;         /* Used in sanity checks. */
 	int64_t last_size;           /* Used in sanity checks. */
 
@@ -1920,6 +1920,12 @@ static int process_head_file(struct archive_read* a, struct rar5 *rar5,
 	if(r != ARCHIVE_OK)
 		return r;
 
+	if(unpacked_size > INT64_MAX) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "Unpacked file size is too large");
+		return ARCHIVE_FATAL;
+	}
+
 	if(file_flags & UNKNOWN_UNPACKED_SIZE) {
 		archive_set_error(&a->archive, ARCHIVE_ERRNO_PROGRAMMER,
 		    "Files with unknown unpacked size are not supported");
@@ -2144,9 +2150,9 @@ static int process_head_file(struct archive_read* a, struct rar5 *rar5,
 	}
 
 	if((file_flags & UNKNOWN_UNPACKED_SIZE) == 0) {
-		rar5->file.unpacked_size = (ssize_t) unpacked_size;
+		rar5->file.unpacked_size = (int64_t) unpacked_size;
 		if(rar5->file.redir_type == REDIR_TYPE_NONE)
-			archive_entry_set_size(entry, unpacked_size);
+			archive_entry_set_size(entry, rar5->file.unpacked_size);
 	}
 
 	if(file_flags & UTIME) {
@@ -2931,13 +2937,8 @@ static int parse_tables(struct archive_read* a, struct rar5 *rar5,
 	/* The data for table generation is compressed using a simple RLE-like
 	 * algorithm when storing zeroes, so we need to unpack it first. */
 	for(w = 0, i = 0; w < HUFF_BC;) {
-		if(i >= rar5->cstate.cur_block_size) {
-			/* Truncated data, can't continue. */
-			archive_set_error(&a->archive,
-			    ARCHIVE_ERRNO_FILE_FORMAT,
-			    "Truncated data in huffman tables");
-			return ARCHIVE_FAILED;
-		}
+		if(i >= rar5->cstate.cur_block_size)
+			goto truncated;
 
 		value = (p[i] & nibble_mask) >> nibble_shift;
 
@@ -2951,6 +2952,8 @@ static int parse_tables(struct archive_read* a, struct rar5 *rar5,
 		 * Value 15 is a flag telling us that we need to unpack more
 		 * bytes. */
 		if(value == ESCAPE) {
+			if(i >= rar5->cstate.cur_block_size)
+				goto truncated;
 			value = (p[i] & nibble_mask) >> nibble_shift;
 			if(nibble_mask == 0x0F)
 				++i;
@@ -3086,6 +3089,11 @@ static int parse_tables(struct archive_read* a, struct rar5 *rar5,
 	}
 
 	return ARCHIVE_OK;
+
+truncated:
+	archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+	    "Truncated data in huffman tables");
+	return ARCHIVE_FAILED;
 }
 
 /* Parses the block header, verifies its CRC byte, and saves the header
@@ -3180,27 +3188,18 @@ static int parse_filter_data(struct archive_read* a, struct rar5 *rar5,
 	return ARCHIVE_OK;
 }
 
-/* Function is used during sanity checking. */
-static int is_valid_filter_block_start(struct rar5 *rar5,
-    uint32_t start)
+static int is_valid_filter_range(struct rar5 *rar5,
+    uint32_t start, uint32_t length)
 {
-	const int64_t block_start = (ssize_t) start + rar5->cstate.write_ptr;
+	const int64_t write_ptr = rar5->cstate.write_ptr;
 	const int64_t last_bs = rar5->cstate.last_block_start;
 	const ssize_t last_bl = rar5->cstate.last_block_length;
 
-	if(last_bs == 0 || last_bl == 0) {
-		/* We didn't have any filters yet, so accept this offset. */
-		return 1;
-	}
+	if(write_ptr > INT64_MAX - start - length)
+		return 0;
 
-	if(block_start >= last_bs + last_bl) {
-		/* Current offset is bigger than last block's end offset, so
-		 * accept current offset. */
-		return 1;
-	}
-
-	/* Any other case is not a normal situation and we should fail. */
-	return 0;
+	/* A zero length means there was no previous filter. */
+	return last_bl == 0 || write_ptr + start >= last_bs + last_bl;
 }
 
 /* The function will create a new filter, read its parameters from the input
@@ -3229,7 +3228,7 @@ static int parse_filter(struct archive_read* ar, const uint8_t* p) {
 
 	if(block_length < 4 ||
 	    block_length > 0x400000 ||
-	    !is_valid_filter_block_start(rar5, block_start) ||
+	    !is_valid_filter_range(rar5, block_start, block_length) ||
 	    (rar5->cstate.window_size > 0 &&
 	     (ssize_t)block_length > rar5->cstate.window_size >> 1))
 	{

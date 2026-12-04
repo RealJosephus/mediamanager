@@ -29,8 +29,11 @@ function huffman(lengths) {
 const fixedLiteral = huffman(Array.from({ length: 288 }, (_, symbol) => symbol < 144 ? 8 : symbol < 256 ? 9 : symbol < 280 ? 7 : 8));
 const fixedDistance = huffman(new Array(32).fill(5));
 
+const defaultMaxSize = 128 * 1024 * 1024;
+
 /** Decode one selected ZIP entry using bounded input and a 64 KiB history window. */
-export function readDeflate64(fd, start, compressedSize, expectedSize) {
+export function readDeflate64(fd, start, compressedSize, expectedSize, maxSize = defaultMaxSize) {
+  if (!Number.isSafeInteger(expectedSize) || expectedSize < 0 || expectedSize > maxSize) throw invalid();
   const input = Buffer.allocUnsafe(65536), window = Buffer.alloc(65536), chunks = [];
   let position = start, remaining = compressedSize, cursor = 0, available = 0, value = 0, bitCount = 0, written = 0;
   let chunk = Buffer.allocUnsafe(65536), chunkLength = 0;
@@ -49,12 +52,16 @@ export function readDeflate64(fd, start, compressedSize, expectedSize) {
     return result;
   } };
   const append = byte => {
+    if (written >= expectedSize || written >= maxSize) throw invalid();
     window[written & 65535] = byte; written++;
     chunk[chunkLength++] = byte;
     if (chunkLength === chunk.length) { chunks.push(chunk); chunk = Buffer.allocUnsafe(65536); chunkLength = 0; }
   };
-  const finish = () => { if (chunkLength) chunks.push(chunk.subarray(0, chunkLength)); return Buffer.concat(chunks, written); };
-  if (!expectedSize) return finish();
+  const finish = () => {
+    if (written !== expectedSize) throw invalid();
+    if (chunkLength) chunks.push(chunk.subarray(0, chunkLength));
+    return Buffer.concat(chunks, written);
+  };
   let final;
   do {
     final = bits.read(1); const type = bits.read(2);
@@ -63,7 +70,7 @@ export function readDeflate64(fd, start, compressedSize, expectedSize) {
       const length = bits.read(16), complement = bits.read(16);
       if ((length ^ complement) !== 65535) throw invalid();
       for (let index = 0; index < length; index++) {
-        append(bits.read(8)); if (written === expectedSize) return finish();
+        append(bits.read(8));
       }
       continue;
     }
@@ -100,10 +107,9 @@ export function readDeflate64(fd, start, compressedSize, expectedSize) {
         const offset = (distanceCode < 4 ? distanceCode + 1 : (2 + (distanceCode & 1)) * 2 ** distanceExtra + 1) + bits.read(distanceExtra);
         if (offset > Math.min(written, window.length)) throw invalid();
         for (let count = 0; count < length; count++) {
-          append(window[(written - offset) & 65535]); if (written === expectedSize) return finish();
+          append(window[(written - offset) & 65535]);
         }
       }
-      if (written === expectedSize) return finish();
     }
   } while (!final);
   return finish();

@@ -50,7 +50,7 @@ test('DVD source verification ignores unrelated writes but rejects file replacem
   const current = await getDvdMediaFiles(f.vfs, f.root);
   await f.write('VTS_03_1.VOB');
   await assert.rejects(verifyDvdMediaFiles(f.vfs, f.root, current), { code: 'version-changed' });
-  await f.adapter.delete('/Movie.Edition/VIDEO_TS');
+  await f.adapter.delete('/Movie.Edition/VIDEO_TS', { recursive: true });
   await assert.rejects(verifyDvdMediaFiles(f.vfs, f.root, current), { code: 'version-changed' });
 });
 

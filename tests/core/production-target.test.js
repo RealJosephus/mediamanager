@@ -179,6 +179,12 @@ test('verified target publication preserves active HTTP writers and cold Postgre
     const requestedMount = { ...mount, capabilities: { create: true } };
     const definition = (type, config) => ({ instances: [{ id: mount.instanceId, type, config }],
       mounts: [requestedMount], prefixes: [] });
+    await writeFile(explicit, JSON.stringify(definition('webdav', { baseUrl: 'https://example.invalid/',
+      capabilities: { create: true }, credentialRef: 'MEDIAMANAGER_TEST_UNSUPPLIED_TARGET_CREDENTIAL' })));
+    const unavailable = await publish({ ...targets[1], storageConfigurationPath: explicit });
+    assert.equal(unavailable.code, 1);
+    assert.match(unavailable.stderr, /writable mount.*unavailable/iu);
+    assert.deepEqual(await readFile(currentFile), originalSelection);
     for (const [type, config, storageConfigurationPath] of [
       ['local', { root, writable: false }, explicit], ['local', { root }, null],
       ['http', {}, explicit], ['webdav', { baseUrl: 'https://example.invalid/', capabilities: { replace: true } }, explicit],

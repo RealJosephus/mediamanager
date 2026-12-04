@@ -103,19 +103,27 @@ test('configured remote library saves retain their original target and spool acr
       }
       await configuring;
       stopBefore();
-      assert.deepEqual(await fs.readFile(path.join(oldRoot, 'options.xml')), expected);
+      const expectedOld = phase === 'after-write' ? beforeA : expected;
+      assert.deepEqual(await fs.readFile(path.join(oldRoot, 'options.xml')), expectedOld);
       assert.deepEqual(await fs.readFile(path.join(newRoot, 'options.xml')), beforeB);
       assert.deepEqual(await fs.readdir(spoolRoot), []);
       if (moveSpool) assert.deepEqual(await fs.readFile(path.join(newSpoolRoot, temporary)), sentinel);
-      release.resolve(); await saving; selected = false;
-      report.observations.afterTransfer = { oldTarget: expected.toString('base64'), newTarget: beforeB.toString('base64'),
+      release.resolve();
+      if (phase === 'after-write') {
+        await assert.rejects(saving, { code: 'closed' });
+        saving = undefined;
+      } else {
+        await saving;
+      }
+      selected = false;
+      report.observations.afterTransfer = { oldTarget: expectedOld.toString('base64'), newTarget: beforeB.toString('base64'),
         originalSpoolEmpty: true, unrelatedSpoolPreserved: moveSpool };
       await options.save('Z:\\Library', { ...defaultLibraryOptions(), PreferredMetadataLanguage: 'de' });
       const subsequent = await fs.readFile(path.join(newRoot, 'options.xml'));
       assert.equal(parseLibraryOptions(subsequent.toString('utf8')).PreferredMetadataLanguage, 'de');
-      assert.deepEqual(await fs.readFile(path.join(oldRoot, 'options.xml')), expected);
+      assert.deepEqual(await fs.readFile(path.join(oldRoot, 'options.xml')), expectedOld);
       assert.deepEqual(await fs.readdir(moveSpool ? newSpoolRoot : spoolRoot), moveSpool ? [temporary] : []);
-      report.observations.subsequentSave = { oldTarget: expected.toString('base64'), newTarget: subsequent.toString('base64') };
+      report.observations.subsequentSave = { oldTarget: expectedOld.toString('base64'), newTarget: subsequent.toString('base64') };
       assert.deepEqual(report.errors, []);
     });
   }

@@ -6,7 +6,7 @@ import { StorageError, checkAbort, requireCapability, waitForStorageRead } from 
 import { normalizePath } from '@mediamanager/plugin-sdk/storage/paths';
 import { resolveRange } from '@mediamanager/plugin-sdk/storage/range';
 import { hostFolderCapacity } from '@mediamanager/plugin-sdk/storage/host-capacity';
-import { setHostFileTimes } from '@mediamanager/plugin-sdk/storage/host-file-times';
+import { lstatHostFile, setHostFileTimes, statHostFileHandle } from '@mediamanager/plugin-sdk/storage/host-file-times';
 import { setWindowsMetadataAttributes } from '@mediamanager/plugin-sdk/storage/host-file-attributes';
 import { renameExclusive } from '@mediamanager/plugin-sdk/storage/rename-exclusive';
 import { watchDirectory } from './watch.js';
@@ -154,33 +154,34 @@ export class LocalAdapter {
       const property = Reflect.get(object, key, object);
       return typeof property === 'function' ? (...args) => {
         if (closing || owner.#closed) throw new StorageError('closed', 'The storage file is closed.');
-        checkAbort(options.signal); return property.apply(object, args);
+        checkAbort(options.signal);
+        return key === 'stat' ? statHostFileHandle(object, args[0]) : property.apply(object, args);
       } : property;
     } });
     this.#handles.add(handle); return handle;
   }
   openFile(value, flags, options = {}) { return this.#operation(options, signal => this.#file(value, flags, { ...options, signal })); }
-  fileStat(value, options = {}) { return this.#operation(options, async () => creationStat(await fs.lstat(await this.#target(value), options))); }
-  stat(value, options = {}) { return this.#operation(options, async () => entry(path.posix.basename(value), await fs.lstat(await this.#target(value), { bigint: true }))); }
+  fileStat(value, options = {}) { return this.#operation(options, async () => creationStat(await lstatHostFile(await this.#target(value), options))); }
+  stat(value, options = {}) { return this.#operation(options, async () => entry(path.posix.basename(value), await lstatHostFile(await this.#target(value), { bigint: true }))); }
   getSpace(value, options = {}) {
     return this.#operation(options, async signal => hostFolderCapacity(await this.#target(value), { signal }));
   }
   listPage(value, options = {}) {
     return this.#operation(options, async signal => {
       if (options.cursor != null) throw new StorageError('invalid-response', 'Local directory cursor is invalid.');
-      const target = await this.#target(value), before = await fs.lstat(target, { bigint: true });
+      const target = await this.#target(value), before = await lstatHostFile(target, { bigint: true });
       if (!before.isDirectory()) throw new StorageError('not-directory', 'Local object is not a directory.');
       const entries = [];
       let skipped = false;
       for (const name of await fs.readdir(target)) {
         checkAbort(signal);
-        const item = await fs.lstat(path.join(target, name), { bigint: true });
+        const item = await lstatHostFile(path.join(target, name), { bigint: true });
         if (options.regularEntriesOnly && !item.isFile() && !item.isDirectory()) { skipped = true; continue; }
         if (item.isSymbolicLink()) throw new StorageError('permission-denied', 'Local directory contains a link.', { reason: 'link' });
         if (!item.isFile() && !item.isDirectory()) throw new StorageError('not-supported', 'Local directory contains a special file.');
         entries.push(entry(name, item));
       }
-      const after = await fs.lstat(target, { bigint: true });
+      const after = await lstatHostFile(target, { bigint: true });
       if (version(before) !== version(after)) throw new StorageError('version-changed', 'The local directory changed during enumeration.');
       return { entries, complete: true, nextCursor: null, snapshot: version(after), consistency: 'snapshot', deletionSafe: !skipped };
     });
@@ -307,7 +308,7 @@ export class LocalAdapter {
             }
           }
           if (metadataFile && options.metadataHidden) setWindowsMetadataAttributes(await this.#target(value), { hidden: true });
-          result = { size: count, version: version(await fs.lstat(target, { bigint: true })), atomic: options.atomic === true };
+          result = { size: count, version: version(await lstatHostFile(target, { bigint: true })), atomic: options.atomic === true };
         }
       } catch (error) { errors.push(error); }
       finally {

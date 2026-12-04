@@ -96,7 +96,8 @@ export async function verifyProductionDatabaseContract(database, expectedServerI
 
 /** Publish a verified choice for the next process; existing runtimes retain their owners. */
 export async function publishProductionTarget(filename, value, { environment = process.env } = {}) {
-  const target = canonicalProductionTarget(value), connectionString = connectionValue(target, captureEnvironment(environment));
+  const capturedEnvironment = captureEnvironment(environment);
+  const target = canonicalProductionTarget(value), connectionString = connectionValue(target, capturedEnvironment);
   const requested = absolutePath(filename, 'Production target filename');
   const settings = await inspectInstanceConfiguration(target.instancePath);
   const database = await PostgresDatabase.open({ connectionString, schema: target.postgresSchema, deferRuntimeSchemaInitialization: true });
@@ -114,7 +115,7 @@ export async function publishProductionTarget(filename, value, { environment = p
       if (error.code === 'ENOENT' && target.storageConfigurationPath === null) return;
       throw error;
     }
-    await validateStorageConfiguration(JSON.parse(contents), mounts, { environment,
+    await validateStorageConfiguration(JSON.parse(contents), mounts, { environment: capturedEnvironment,
       openPlugins: () => PluginHost.open({ snapshotOf: pluginDirectory }) });
   }, () => database.close(), 'Production target verification and PostgreSQL close failed.');
   const directory = await realpath(path.dirname(requested)), destination = path.join(directory, path.basename(requested));

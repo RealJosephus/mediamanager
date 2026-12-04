@@ -5,6 +5,8 @@ import { PostgresDatabase } from '../../src/database/postgres.js';
 import { SqliteDatabase } from '../../src/database/sqlite.js';
 import { quoteIdentifier as q } from '../../src/database/model.js';
 import { databaseDigest, transferDatabase } from '../../src/migration/database-transfer.js';
+import { portableMountContractStateKey, readPortableMountContract, serializePortableMountContract,
+  writePortableMountContract } from '../../src/storage/portable-mount-contract.js';
 import { seedAllTables } from '../database/fixtures.js';
 
 const connectionString = process.env.MEDIAMANAGER_TEST_POSTGRES;
@@ -87,6 +89,49 @@ test('real PostgreSQL instance bindings are write-once, idempotent and cannot by
   await assert.rejects(database.writeInstanceBinding(differentBinding), /instance binding differs/);
   assert.deepEqual(await database.readInstanceBinding(), instanceBinding);
   assert.equal(await database.getState('instanceBinding'), JSON.stringify(instanceBinding));
+});
+
+test('real PostgreSQL preserves the first portable mount contract when both writers observe an empty state', postgresOptions, async t => {
+  const schema = uniqueSchema('mount');
+  const connections = [];
+  t.after(() => closeAndDrop(connections, [schema]));
+  const first = await PostgresDatabase.open({ connectionString, schema, create: true });
+  connections.push(first);
+  const second = await PostgresDatabase.open({ connectionString, schema });
+  connections.push(second);
+
+  const contract = identityRoot => ({ mounts: [{ mountId: 'movies', identityRoot, accessRoot: '/vfs/movies',
+    pathStyle: 'posix', caseSensitive: true, returnPolicy: 'required' }] });
+  const original = contract('/media/first'), replacement = contract('/media/second');
+  const bothRead = Promise.withResolvers(), firstWritten = Promise.withResolvers();
+  let initialReads = 0;
+  const participant = (database, leader) => ({
+    dialect: database.dialect,
+    async getState(key) {
+      const value = await database.getState(key);
+      if (initialReads < 2) {
+        assert.equal(value, undefined);
+        if (++initialReads === 2) bothRead.resolve();
+        await bothRead.promise;
+      }
+      return value;
+    },
+    async setState(...args) {
+      if (!leader) await firstWritten.promise;
+      try { await database.setState(...args); }
+      finally { if (leader) firstWritten.resolve(); }
+    },
+  });
+  const [accepted, conflicting] = await Promise.allSettled([
+    writePortableMountContract(participant(first, true), original),
+    writePortableMountContract(participant(second, false), replacement),
+  ]);
+  assert.equal(accepted.status, 'fulfilled');
+  assert.equal(conflicting.status, 'rejected');
+  assert.match(conflicting.reason.message, /contract differs/u);
+  await assert.rejects(second.setState(portableMountContractStateKey, serializePortableMountContract(replacement)), /write-once/u);
+  assert.equal(serializePortableMountContract(await readPortableMountContract(second)), serializePortableMountContract(original));
+  assert.deepEqual(await writePortableMountContract(second, original), accepted.value);
 });
 
 test('real PostgreSQL preflight rejects structural control-schema tampering', postgresOptions, async (t) => {

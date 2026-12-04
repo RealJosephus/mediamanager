@@ -68,7 +68,7 @@ function validateAdapter(instance) {
 export class StorageRegistry {
   #types = new Map();
   #instances = new Map();
-  #instanceTypes = new Map();
+  #instanceRegistrations = new Map();
   #failures = new Map();
   #pending = new Map();
   #closed = false;
@@ -78,18 +78,21 @@ export class StorageRegistry {
     if (this.#closed) throw new StorageError('closed', 'The storage registry is closed.');
     if (typeof type !== 'string' || !type || typeof factory !== 'function') throw new TypeError('A type and factory are required.');
     if (this.#types.has(type)) throw new StorageError('already-exists', 'The storage type is already registered.');
-    this.#types.set(type, factory);
+    this.#types.set(type, { factory });
   }
 
   hasInstance(id) { return this.#instances.has(id); }
 
   async unregisterType(type) {
+    const registration = this.#types.get(type);
+    if (!registration) return;
     this.#types.delete(type);
-    await Promise.allSettled([...this.#pending.values()].filter(value => value.type === type).map(value => value.done.promise));
+    await Promise.allSettled([...this.#pending.values()]
+      .filter(value => value.registration === registration).map(value => value.done.promise));
     const instances = [];
-    for (const [id, owner] of this.#instanceTypes) if (owner === type) {
+    for (const [id, owner] of this.#instanceRegistrations) if (owner === registration) {
       const instance = this.#instances.get(id); if (instance) instances.push(instance);
-      this.#instances.delete(id); this.#instanceTypes.delete(id);
+      this.#instances.delete(id); this.#instanceRegistrations.delete(id);
       this.#failures.delete(id);
     }
     await closeAdapters(instances);
@@ -99,28 +102,32 @@ export class StorageRegistry {
     if (this.#closed) throw new StorageError('closed', 'The storage registry is closed.');
     if (typeof id !== 'string' || !id) throw new TypeError('An instance ID is required.');
     if (this.#instances.has(id) || this.#pending.has(id)) throw new StorageError('already-exists', 'The storage instance already exists.');
-    const factory = this.#types.get(type);
-    if (!factory) throw new StorageError('not-supported', 'The storage type is not registered.');
+    const registration = this.#types.get(type);
+    if (!registration) throw new StorageError('not-supported', 'The storage type is not registered.');
+    const { factory } = registration;
     checkAbort(context.signal);
     const done = Promise.withResolvers();
-    this.#pending.set(id, { type, done });
+    this.#pending.set(id, { registration, done });
     let instance;
     try {
       instance = await factory(config, context);
       validateAdapter(instance);
       checkAbort(context.signal);
       if (this.#closed) throw new StorageError('closed', 'The storage registry closed during initialization.');
-      if (this.#types.get(type) !== factory) throw new StorageError('not-supported', 'The storage type was removed during initialization.');
+      if (this.#types.get(type) !== registration) throw new StorageError('not-supported', 'The storage type was removed during initialization.');
       this.#instances.set(id, instance);
       this.#failures.delete(id);
-      this.#instanceTypes.set(id, type);
+      this.#instanceRegistrations.set(id, registration);
       return instance;
     } catch (error) {
       const errors = [error];
       try { const close = instance?.close; if (typeof close === 'function') await close.call(instance); }
       catch (cleanup) { errors.push(cleanup); }
       const failure = storageRegistryFailure(errors, 'Storage initialization and cleanup failed.');
-      if (!this.#closed && this.#types.get(type) === factory) { this.#failures.set(id,failure); this.#instanceTypes.set(id,type); }
+      if (!this.#closed && this.#types.get(type) === registration) {
+        this.#failures.set(id, failure);
+        this.#instanceRegistrations.set(id, registration);
+      }
       throw failure;
     } finally {
       this.#pending.delete(id);
@@ -143,7 +150,7 @@ export class StorageRegistry {
       await Promise.allSettled([...this.#pending.values()].map(value => value.done.promise));
       const closing = closeAdapters([...this.#instances.values()]);
       this.#instances.clear();
-      this.#instanceTypes.clear();
+      this.#instanceRegistrations.clear();
       this.#failures.clear();
       await closing;
     })();

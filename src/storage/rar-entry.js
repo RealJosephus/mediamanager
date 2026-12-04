@@ -2,6 +2,7 @@ import { closeSync, openSync, readSync, unlinkSync, writeSync } from 'node:fs';
 import { createDecipheriv, createHash } from 'node:crypto';
 
 const signature = Buffer.from([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00]);
+export const DEFAULT_MAX_RAR_ENTRIES = 65536;
 const invalid = message => Object.assign(new Error(message), { code: 'invalid-archive' });
 const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
   for (let bit = 0; bit < 8; bit++) value = value & 1 ? value >>> 1 ^ 0xedb88320 : value >>> 1;
@@ -28,9 +29,10 @@ function isRar4(fd, size) {
   if (!Number.isSafeInteger(size) || size < 0) throw new TypeError('Invalid RAR source size.');
   return size >= signature.length && readBytes(fd, 0, signature.length, size).equals(signature);
 }
-function* fileHeaders(fd, size) {
-  let position = signature.length, index = 0;
+function* fileHeaders(fd, size, { maxEntries = DEFAULT_MAX_RAR_ENTRIES, maxHeaders = maxEntries * 4 + 1024 } = {}) {
+  let position = signature.length, index = 0, headers = 0;
   while (position + 7 <= size) {
+    if (++headers > maxHeaders) throw invalid('The RAR archive exceeds the maximum header count.');
     const prefix = readBytes(fd, position, 7, size), type = prefix[2], flags = prefix.readUInt16LE(3), length = prefix.readUInt16LE(5);
     if (length < 7) throw invalid('The RAR header is truncated.');
     const header = readBytes(fd, position, length, size);
@@ -38,6 +40,7 @@ function* fileHeaders(fd, size) {
     if (flags & 0x8000 && length < 11) throw invalid('The RAR data header is truncated.');
     let packed = flags & 0x8000 ? BigInt(header.readUInt32LE(7)) : 0n;
     if (type === 0x74) {
+      if (index >= maxEntries) throw invalid('The RAR archive exceeds the maximum entry count.');
       const nameOffset = flags & 0x100 ? 40 : 32;
       if (length < nameOffset) throw invalid('The RAR file header is truncated.');
       let unpacked = BigInt(header.readUInt32LE(11));
@@ -53,10 +56,10 @@ function* fileHeaders(fd, size) {
     position += length + Number(packed);
   }
 }
-function selectedHeader(fd, size, ordinal) {
+function selectedHeader(fd, size, ordinal, options = {}) {
   if (!Number.isSafeInteger(ordinal) || ordinal < 0) throw new TypeError('Invalid RAR entry ordinal.');
   if (!isRar4(fd, size)) return null;
-  for (const entry of fileHeaders(fd, size)) if (entry.ordinal === ordinal) {
+  for (const entry of fileHeaders(fd, size, options)) if (entry.ordinal === ordinal) {
     if (entry.flags & 3) throw invalid('A split RAR entry requires additional archive volumes.');
     // A fresh native compressed solid selection has no allocated window.
     // Stored entries do not use that window.
@@ -95,10 +98,10 @@ function unicodeName(bytes, encoded) {
 /** Native RAR4 directory order includes directories and duplicate FILE headers.
  * Only header bytes are read. Names remain data, never access paths. Unicode
  * filename decoding follows the pinned SharpCompress FileNameDecoder source. */
-export function readRar4Directory(fd, size) {
+export function readRar4Directory(fd, size, options = {}) {
   if (!isRar4(fd, size)) return null;
   const entries = [];
-  for (const { header, flags, nameOffset, unpacked, ordinal } of fileHeaders(fd, size)) {
+  for (const { header, flags, nameOffset, unpacked, ordinal } of fileHeaders(fd, size, options)) {
     const declaredLength = header.readInt16LE(26);
     if (declaredLength < 0) throw invalid('The RAR filename length is invalid.');
     const bytes = header.subarray(nameOffset, nameOffset + Math.min(4096, declaredLength));
@@ -142,8 +145,8 @@ function writeAll(fd, bytes) {
  * read-only archive descriptor; output is a caller-owned create-only spool.
  * Keys remain header data. They never become filesystem paths. The worker
  * must enable mm_rar4_independent on the new reader before mm_open. */
-export function prepareRar4Entry(fd, size, ordinal, outputFilename) {
-  const entry = selectedHeader(fd, size, ordinal);
+export function prepareRar4Entry(fd, size, ordinal, outputFilename, options = {}) {
+  const entry = selectedHeader(fd, size, ordinal, options);
   if (!entry) return null;
   const { header, flags, nameEnd, saltLength, packed, dataOffset } = entry;
   if (saltLength && packed % 16) throw invalid('The encrypted RAR AES data is truncated.');

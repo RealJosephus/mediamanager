@@ -1150,6 +1150,14 @@ async function createStatePackageOwned(options, lease) {
     testOnlyAllowSyntheticEnvelope = false, targetPortableMountContract } = options;
   if (typeof testOnlyAllowSyntheticEnvelope !== 'boolean') throw new TypeError('testOnlyAllowSyntheticEnvelope must be a boolean');
   instanceState = validateInstanceStateSnapshot(instanceState);
+  destination = await prospectivePhysicalPath(path.resolve(destination), 'State package destination');
+  const staging = await prospectivePhysicalPath(packageStagingPath(destination), 'State package capture staging path');
+  for (const source of [instanceState.instanceRoot, ...Object.values(instanceState.roots)]) {
+    const root = path.resolve(source);
+    if ([destination, staging].some(target => inside(root, target) || inside(target, root))) {
+      throw new Error('State package source and destination must not overlap');
+    }
+  }
   const writeBarrier = await assertCaptureSessionHeld(captureSession, instanceState, 'pre');
   await validateWriteBarrier(writeBarrier, instanceState);
   const { roots } = instanceState;
@@ -1203,13 +1211,6 @@ async function createStatePackageOwned(options, lease) {
   const pathKey = value => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
   const databaseFiles = new Set([...sourceDatabasePaths, ...(database.dialect === 'sqlite' ? [database.filename] : [])]
     .flatMap(filename => [filename, `${filename}-wal`, `${filename}-shm`]).map(pathKey));
-  destination = await prospectivePhysicalPath(path.resolve(destination), 'State package destination');
-  let staging = packageStagingPath(destination);
-  const physicalDestination = destination;
-  const physicalStaging = await prospectivePhysicalPath(staging, 'State package capture staging path');
-  staging = physicalStaging;
-  for (const source of Object.values(roots)) if (inside(path.resolve(source), physicalDestination) || inside(physicalDestination, path.resolve(source))
-    || inside(path.resolve(source), physicalStaging) || inside(physicalStaging, path.resolve(source))) throw new Error('State package source and destination must not overlap');
   const requestSha256 = captureRequestDigest({ sourceSha256, baseline, extensionState, mediaAccess,
     portableMountContract: exportPortableMountContract });
   const expectedProgress = { destination, requestSha256, sourceSha256 };

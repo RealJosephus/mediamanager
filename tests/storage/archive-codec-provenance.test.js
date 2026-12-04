@@ -18,14 +18,16 @@ const hash = data => createHash('sha256').update(data).digest('hex');
 const sourceMap = new Map(), sourceBytes = new Map();
 let output, licenses, rar4, rar5, builder;
 const report = { schemaVersion: 1, scope: profile.scope, sourceIntegrityVerified: false,
-  licenseSlicesVerified: false, bridgeAndPatchesVerified: false, functionalConsumersVerified: false, newCodecBuildExecuted: false,
+  licenseSlicesVerified: false, bridgeAndPatchesVerified: false, buildReceiptVerified: false,
+  functionalConsumersVerified: false, newCodecBuildExecuted: false,
   historicalLinkMapReplayed: false, phaseAcceptance: false, releaseAcceptance: false,
   packageInputs: [], originalSources: [], functionalCases: [] };
 
 async function checkedFile(entry) {
-  const data = await readFile(new URL(entry.filename, root));
-  assert.equal(data.length, entry.bytes, entry.filename);
-  assert.equal(hash(data), entry.sha256, entry.filename);
+  const filename = entry.filename ?? entry.path;
+  const data = await readFile(new URL(filename, root));
+  assert.equal(data.length, entry.bytes, filename);
+  assert.equal(hash(data), entry.sha256, filename);
   return data;
 }
 
@@ -101,7 +103,7 @@ test('current codec package retains exact payloads, complete upstream archives a
     assert.equal(restored.sha256, entry.sha256, entry.filename);
     assert.equal(restored.bytes, entry.bytes, entry.filename);
   }
-  for (const artifact of [...licenses.outputs, ...licenses.finalCodecBuild.artifacts]) {
+  for (const artifact of licenses.outputs) {
     assert.ok(profile.inputs.some(entry => entry.sha256 === artifact.sha256 && entry.bytes === artifact.bytes), artifact.filename);
   }
   report.sourceIntegrityVerified = true;
@@ -146,13 +148,38 @@ test('current bridge and patches bind both complete modified RAR sources and the
     assert.ok(builder.patches.some(entry => entry.patchedSha256 === source.sha256
       && entry.originalSha256 === restored.derivedFrom.sha256));
   }
-  const rar5Source = await readFile(new URL('../../../../src/storage/resources/' + rar5.files.find(entry => entry.filename.endsWith('.c')).filename, root));
-  assert.equal(hash(rar5Source), patched.find(entry => entry.filename.endsWith('rar5.c')).sha256);
+  const rar5Source = patched.find(entry => entry.filename.endsWith('rar5.c'));
+  const originalRar5 = rar5.files.find(entry => entry.filename.endsWith('.c'));
+  assert.equal(rar5Source.sha256, originalRar5.sha256);
+  assert.equal(rar5Source.bytes, originalRar5.bytes);
   assert.deepEqual([...new Set(licenses.finalCodecBuild.runtimeObjects.map(entry => entry.source.filename))].sort(), offer.runtimeSourceOriginals);
   for (const source of licenses.finalCodecBuild.runtimeObjects.map(entry => entry.source))
     assert.equal(hash(sourceBytes.get(source.filename)), source.sha256, source.filename);
   assert.equal(hash(await readFile(new URL('../../../../src/storage/resources/archive-codec.c', root))), builder.bridge.sha256);
   report.bridgeAndPatchesVerified = true;
+});
+
+test('the rebuilt codec payloads match the receipt and current RAR5 inputs', async () => {
+  const build = JSON.parse(await checkedFile(offer.buildRecord));
+  assert.equal(build.mode, 'build');
+  assert.equal(build.status, 'succeeded');
+  assert.equal(build.inputsUnchanged, true);
+  assert.equal(build.linkMap.licensedRuntimeObjects, licenses.finalCodecBuild.runtimeObjects.length);
+  assert.deepEqual(build.runtime.map(entry => path.posix.basename(entry.path)),
+    ['archive-codec.mjs', 'archive-codec.wasm']);
+  const manifest = JSON.parse(await checkedFile(build.sourceManifest));
+  assert.deepEqual(manifest.sourceArchives, builder.sourceArchives);
+  for (const entry of [build.driver, build.rar5Source, ...build.runtime]) await checkedFile(entry);
+  const rar5Patch = manifest.patches.find(entry => entry.member.endsWith('/archive_read_support_format_rar5.c'));
+  assert.equal(rar5Patch.originalSha256, rar5.source.originalSourceSha256);
+  assert.equal(rar5Patch.patchedSha256, build.rar5Source.sha256);
+  const manifestUrl = new URL(build.sourceManifest.path, root);
+  for (const input of manifest.files) {
+    const data = await readFile(new URL(input.filename, manifestUrl));
+    assert.equal(data.length, input.bytes, input.filename);
+    assert.equal(hash(data), input.sha256, input.filename);
+  }
+  report.buildReceiptVerified = true;
 });
 
 test('the published codec decodes original RAR4, RAR5 and LZMA2 selected images through the actual Book archive consumer', async t => {

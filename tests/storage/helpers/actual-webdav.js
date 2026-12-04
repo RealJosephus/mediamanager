@@ -28,12 +28,13 @@ async function availablePort(requestedPort) {
 }
 
 /** Run an actual external rclone WebDAV server over a new synthetic-only local root. */
-export async function startActualWebDav({ evidenceDirectory, port: requestedPort = 0, basePath = '/dav', sourceRoot } = {}) {
+export async function startActualWebDav({ evidenceDirectory, port: requestedPort = 0, basePath = '/dav', sourceRoot, directoryCacheMs = 0 } = {}) {
   const configured = process.env.MEDIAMANAGER_WEBDAV_EXECUTABLE;
   if (typeof configured !== 'string' || !configured) throw new TypeError('An actual WebDAV executable path is required.');
   if (!path.isAbsolute(configured)) throw new TypeError('An absolute actual WebDAV executable path is required.');
   const executable = path.resolve(configured);
   if (typeof basePath !== 'string' || !/^\/[A-Za-z0-9._~-]+$/u.test(basePath)) throw new TypeError('Invalid isolated WebDAV base path.');
+  if (!Number.isSafeInteger(directoryCacheMs) || directoryCacheMs < 0) throw new TypeError('Invalid WebDAV directory cache duration.');
   let externalSource;
   if (sourceRoot !== undefined) {
     if (typeof sourceRoot !== 'string' || !path.isAbsolute(sourceRoot)) {
@@ -64,7 +65,7 @@ export async function startActualWebDav({ evidenceDirectory, port: requestedPort
   const authorization = `Basic ${Buffer.from(`${username}:${password}`, 'utf8').toString('base64')}`;
   const baseUrl = `http://127.0.0.1:${port}${basePath}/`;
   const args = ['serve', 'webdav', media, '--addr', `127.0.0.1:${port}`, '--baseurl', basePath,
-    '--user', username, '--pass', password, '--dir-cache-time', '0s', '--poll-interval', '0',
+    '--user', username, '--pass', password, '--dir-cache-time', `${directoryCacheMs}ms`, '--poll-interval', '0',
     '--config', config, '--log-level', 'INFO'];
   let child;
   let output = '';
@@ -88,7 +89,7 @@ export async function startActualWebDav({ evidenceDirectory, port: requestedPort
       await mkdir(evidenceDirectory, { recursive: true });
       await writeFile(path.join(evidenceDirectory, 'actual-service.log'), redact(output));
       await writeFile(path.join(evidenceDirectory, 'actual-instance.json'), `${JSON.stringify({
-        executable, executableSha256, version, root, media, basePath, port, temporaryRootRemoved: true,
+        executable, executableSha256, version, root, media, basePath, port, directoryCacheMs, temporaryRootRemoved: true,
         stopped: true, pid: child?.pid, backend: 'rclone WebDAV over an isolated local root', externalSourceRoot: sourceRoot !== undefined,
         referenceDataOpened: false, credentials: 'redacted',
       }, null, 2)}\n`);

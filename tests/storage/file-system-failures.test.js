@@ -232,5 +232,10 @@ test('sequential metadata close waits for actual copy cleanup, preserves every f
   });
   const prepared = await current.files.open('Z:\\remote\\completed.bin', 'wx'); await prepared.writeFile(sourceBytes); await prepared.close();
   assert.deepEqual(await fs.readFile(path.join(current.remoteRoot, 'completed.bin')), sourceBytes);
+
+  const conflict = await current.files.open('Z:\\remote\\completed.bin', 'wx');
+  await conflict.writeFile('replacement');
+  await assert.rejects(conflict.close(), { code: 'EEXIST', storageCode: 'already-exists' });
+  assert.deepEqual(await fs.readFile(path.join(current.remoteRoot, 'completed.bin')), sourceBytes);
   assert.deepEqual(await fs.readdir(path.join(current.diskRoot, 'spool')), []);
 });

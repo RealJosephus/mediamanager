@@ -1,9 +1,9 @@
 # Current archive codec package and recovered sources
 
-The codec package consumer binds the unchanged distributed WASM/JavaScript,
-bridge, patches, notices and complete corresponding source files. It retains
-four original SHA-256 pinned release archives and a complete Emscripten source
-archive acquired at commit `ce6d2aad8bbf1e508e5a6d112f986617198bdc0d`. All 77
+The codec package consumer binds the distributed WASM and JavaScript to the
+current build receipt and checks the bridge, patches, notices and source files.
+It retains four original SHA-256 pinned release archives and an Emscripten
+source archive acquired at commit `ce6d2aad8bbf1e508e5a6d112f986617198bdc0d`. All 77
 required Emscripten source/license members match their original recorded hashes;
 the original toolchain commit remains unknown. This is source recovery, not a
 claim that the old toolchain, link or compiled objects were reconstructed.
@@ -25,11 +25,9 @@ downloads and applies the two source patches; it never compiles or executes the
 codec. Its download directory must contain the archive/file identities recorded
 by this offer. Missing or mismatched source bytes remain an explicit failure.
 
-The five existing resource/builder/wrapper records remain unchanged. Their old
-prototype, link/relink, native helper, compiled-library and build-environment
-paths are historical evidence, not runtime source files or inputs to this
-consumer. Their records and original hashes remain reachable through
-`historicalManifests`; no old execution is relabeled as newly passed.
+The original resource, builder and wrapper records remain reachable through
+`historicalManifests`. The current `build-receipt.json` binds the fresh
+source-package build and its published payloads.
 
 Three retained original RAR4, RAR5 and LZMA2 byte vectors execute the published
 WASM through the real BookArchiveService. The test checks selected JPEG bytes,
@@ -39,5 +37,3 @@ original bound native catalog identifies the selected raw ordinal; current
 lookup uses that entry's actual key, retaining the original recorded key in the
 report. The current RAR directory and Comic consumers compare complete keys,
 ordinals and cover selection against fresh Native observations separately.
-Neither this source recovery nor these package checks claim a complete build,
-complete instance exchange, phase acceptance or release acceptance.

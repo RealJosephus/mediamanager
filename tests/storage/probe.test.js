@@ -24,8 +24,23 @@ async function fixture(t, bytes = Buffer.from('0123456789')) {
   vfs.mount({ path: '/network', instanceId: 'test', capabilities: {} });
   const bridge = new ProbeReadBridge(vfs);
   t.after(async () => { await bridge.close(); await registry.close(); });
-  return { adapter, bridge };
+  return { adapter, bridge, registry, vfs };
 }
+
+test('an active probe lease cannot read a different mount with the same entity tag', async t => {
+  const { bridge, registry, vfs } = await fixture(t);
+  const lease = await bridge.lease('/network/media');
+  const replacement = await registry.createInstance('replacement', 'fixture', {});
+  await replacement.write('/media', Buffer.from('abcdefghij'));
+  vfs.mount({ path: '/network/media', root: '/media', instanceId: 'replacement', capabilities: {} });
+  assert.equal((await fetch(lease.url, { method: 'HEAD' })).status, 412);
+  const prior = await fetch(lease.url, { headers: { Range: 'bytes=2-4' } });
+  assert.equal(prior.status, 412);
+  await prior.arrayBuffer();
+  const next = await bridge.lease('/network/media');
+  assert.equal(await (await fetch(next.url, { headers: { Range: 'bytes=2-4' } })).text(), 'cde');
+  await next.release(); await lease.release();
+});
 
 test('private probe leases support HEAD, exact seeks, conditional versions and revocation', async (t) => {
   const { adapter, bridge } = await fixture(t);
@@ -275,7 +290,7 @@ test('HTTP probe arguments follow baseline precedence without media generation f
   const url = `http://127.0.0.1:1234/${'a'.repeat(64)}`;
   assert.deepEqual(buildHttpProbeArguments(url, { analyzeDurationMs: 1234, configuredAnalyzeDuration: '2M', configuredProbeSize: '1G',
     userAgent: 'Test "Agent"', extractChapters: true, threads: 2 }),
-  ['-analyzeduration', '1234000', '-probesize', '1G', '-user_agent', 'Test "Agent"', '-i', url,
+  ['-analyzeduration', '1234000', '-probesize', '1G', '-user_agent', 'Test "Agent"', '-protocol_whitelist', 'http,tcp', '-i', url,
     '-threads', '2', '-v', 'warning', '-print_format', 'json', '-show_streams', '-show_chapters', '-show_format']);
   const fallback = buildHttpProbeArguments(url, { configuredAnalyzeDuration: '200M' });
   assert.equal(fallback[1], '200M');
@@ -287,6 +302,7 @@ test('HTTP probe arguments follow baseline precedence without media generation f
 });
 
 test('remote probe arguments preserve the four shortcut protocols and RTSP transport options', () => {
+  const whitelists = { 'http:': 'http,tcp', 'https:': 'https,tls,tcp,http', 'rtsp:': 'rtsp,rtp,udp,tcp,http,https,tls', 'rtp:': 'rtp,udp' };
   for (const url of ['HTTP://media.invalid/audio%20track.flac?token=fixture',
     'https://media.invalid/audio.flac', 'rtsp://media.invalid:8554/audio', 'rtp://239.0.0.1:5004']) {
     const protocol = new URL(url).protocol;
@@ -295,6 +311,7 @@ test('remote probe arguments preserve the four shortcut protocols and RTSP trans
       userAgent: 'Test "Agent"', extractChapters: true, threads: 2
     }), ['-analyzeduration', '1234000', '-probesize', '1G', '-user_agent', 'Test "Agent"',
       ...(protocol === 'rtsp:' ? ['-rtsp_transport', 'tcp+udp', '-rtsp_flags', 'prefer_tcp'] : []),
+      '-protocol_whitelist', whitelists[protocol],
       '-i', url, '-threads', '2', '-v', 'warning', '-print_format', 'json',
       '-show_streams', '-show_chapters', '-show_format']);
     const fallback = buildRemoteProbeArguments(url, { configuredAnalyzeDuration: '200M' });

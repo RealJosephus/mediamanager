@@ -25,9 +25,11 @@ export const DEFAULT_MAX_ZIP_ENTRIES = 65536;
 /** Read raw central-directory keys. ZIP entry names are data, never host paths. */
 export function readZipDirectory(fd, size, { unicodePath = false, maxEntries = DEFAULT_MAX_ZIP_ENTRIES, includeAttributes = false } = {}) {
   const tailOffset = Math.max(0, size - 65557), tail = readArchiveBytes(fd, tailOffset, size - tailOffset, size);
-  let index = tail.length - 22;
-  for (; index >= 0; index--) {
-    if (tail.readUInt32LE(index) === 0x06054b50 && index + 22 + tail.readUInt16LE(index + 20) <= tail.length) break;
+  let index = -1;
+  for (let candidate = tail.length - 22; candidate >= 0; candidate--) {
+    if (tail.readUInt32LE(candidate) !== 0x06054b50 || candidate + 22 + tail.readUInt16LE(candidate + 20) !== tail.length) continue;
+    if (index !== -1) throw invalid('The ZIP end-of-directory record is ambiguous.');
+    index = candidate;
   }
   if (index < 0) throw invalid('The ZIP end-of-directory record is missing.');
   const end = tailOffset + index;
@@ -50,14 +52,19 @@ export function readZipDirectory(fd, size, { unicodePath = false, maxEntries = D
   // Self-extracting files can store offsets relative to the ZIP payload.
   const declared = offset;
   if (count > maxEntries) throw invalid('The ZIP archive exceeds the maximum entry count.');
-  if (count && readArchiveBytes(fd, offset, 4, size).readUInt32LE(0) !== 0x02014b50) offset = directoryEnd - directorySize;
-  const adjustment = offset - declared, entries = [];
+  if (count && (offset > directoryEnd - 4 || readArchiveBytes(fd, offset, 4, directoryEnd).readUInt32LE(0) !== 0x02014b50)) {
+    offset = directoryEnd - directorySize;
+  }
+  if (offset < 0 || directorySize > directoryEnd - offset) throw invalid('The ZIP central directory is outside its declared range.');
+  const adjustment = offset - declared, limit = offset + directorySize, entries = [];
   for (let ordinal = 0; ordinal < count; ordinal++) {
-    const header = readArchiveBytes(fd, offset, 46, size);
+    const header = readArchiveBytes(fd, offset, 46, limit);
     if (header.readUInt32LE(0) !== 0x02014b50) throw invalid('The ZIP central directory is invalid.');
     const nameLength = header.readUInt16LE(28), extraLength = header.readUInt16LE(30), commentLength = header.readUInt16LE(32);
-    const name = readArchiveBytes(fd, offset + 46, nameLength, size);
-    const extra = readArchiveBytes(fd, offset + 46 + nameLength, extraLength, size);
+    const entryLength = 46 + nameLength + extraLength + commentLength;
+    if (entryLength > limit - offset) throw invalid('A ZIP central directory entry is truncated.');
+    const name = readArchiveBytes(fd, offset + 46, nameLength, limit);
+    const extra = readArchiveBytes(fd, offset + 46 + nameLength, extraLength, limit);
     let compressedSize = header.readUInt32LE(20), length = header.readUInt32LE(24), localOffset = header.readUInt32LE(42);
     if ([compressedSize, length, localOffset].includes(0xffffffff)) {
       let found = false;
@@ -87,7 +94,7 @@ export function readZipDirectory(fd, size, { unicodePath = false, maxEntries = D
     entries.push({ key, size: length, isDirectory: key.endsWith('/'), ordinal,
       ...(includeAttributes && { hostSystem: header[5], attributes: header.readUInt32LE(38) }),
       crc32: header.readUInt32LE(16), compressedSize, localOffset: localOffset + adjustment, method: header.readUInt16LE(10), flags: header.readUInt16LE(8) });
-    offset += 46 + nameLength + extraLength + commentLength;
+    offset += entryLength;
   }
   return { entries, comment: Buffer.from(tail.subarray(index + 22, index + 22 + tail.readUInt16LE(index + 20))) };
 }

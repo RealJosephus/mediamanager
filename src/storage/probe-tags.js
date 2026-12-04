@@ -4,7 +4,24 @@ import { ordinalIgnoreCaseEquals as same, ordinalIgnoreCaseKey } from './ordinal
 import { trySetProviderId } from '../metadata/provider-ids.js';
 
 const text = value => typeof value === 'string' && clrTrim(value).length > 0;
-const distinct = values => [...new Map(values.map(value => [ordinalIgnoreCaseKey(value), value])).keys()].map(key => values.find(value => ordinalIgnoreCaseKey(value) === key));
+function distinct(values) {
+  const seen = new Set(), result = [];
+  for (const value of values) {
+    const key = ordinalIgnoreCaseKey(value);
+    if (!seen.has(key)) { seen.add(key); result.push(value); }
+  }
+  return result;
+}
+function parsePerformer(value) {
+  const lines = /[\r\n\u2028\u2029]/u.test(value) ? value.split(/[\r\n\u2028\u2029]/u) : [value];
+  for (const line of lines) {
+    const close = line.lastIndexOf(')');
+    if (close < 2) continue;
+    const open = line.lastIndexOf(' (', close - 2);
+    if (open >= 0) return { name: line.slice(0, open), instrument: line.slice(open + 2, close) };
+  }
+  return null;
+}
 const split = (value, comma = false) => String(value).split(comma && !/[/;|\\]/u.test(value) ? /,/u : /[/;|\\]/u).map(clrTrim).filter(Boolean);
 const number = value => /^[+-]?\d+$/u.test(clrTrim(value ?? '')) && Number(value) >= -2147483648 && Number(value) <= 2147483647 ? Number(value) : null;
 const whitelist = ['AC/DC', 'A/T/O/S', 'As/Hi Soundworks', 'Au/Ra', 'Bremer/McCoy', 'b/bqスタヂオ', 'DOV/S', "DJ'TEKINA//SOMETHING", 'IX/ON', 'J-CORE SLi//CER', 'M(a/u)SH', 'Kaoru/Brilliance', 'signum/ii', 'Richiter(LORB/DUGEM DI BARAT)', '이달의 소녀 1/3', 'R!N / Gemie', 'LOONA 1/3', 'LOONA / yyxy', 'LOONA / ODD EYE CIRCLE', 'K/DA', '22/7', '諭吉佳作/men', '//dARTH nULL', 'Phantom/Ghost', 'She/Her/Hers', "5/8erl in Ehr'n", 'Smith/Kotzen', 'We;Na', 'LSR/CITY', 'Kairon; IRSE!'];
@@ -80,8 +97,16 @@ function date(value) {
   if (/^\d{4}$/u.test(value)) value += '-01-01';
   if (/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?Z)?$/u.test(value)) {
     const [year, month, day] = value.slice(0, 10).split('-').map(Number);
-    if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return null;
-    return value.includes('T') ? value.replace(/(?:\.(\d+))?Z$/u, (_, fraction) => `.${(fraction ?? '').padEnd(7, '0')}Z`) : `${value}T00:00:00.0000000Z`;
+    if (year < 1 || year > 9999 || month < 1 || month > 12) return null;
+    const monthEnd = new Date(0);
+    monthEnd.setUTCFullYear(year, month, 0);
+    if (day < 1 || day > monthEnd.getUTCDate()) return null;
+    if (value.includes('T')) {
+      const [hour, minute, second] = value.slice(11, 19).split(':').map(Number);
+      if (hour > 23 || minute > 59 || second > 59) return null;
+      return value.replace(/(?:\.(\d+))?Z$/u, (_, fraction) => `.${(fraction ?? '').padEnd(7, '0')}Z`);
+    }
+    return `${value}T00:00:00.0000000Z`;
   }
   const parsed = new Date(/(?:Z|[+-]\d{2}:?\d{2})$/u.test(value) ? value : `${value} UTC`);
   const fraction = /T\d{2}:\d{2}:\d{2}\.(\d+)/u.exec(value)?.[1];
@@ -129,7 +154,7 @@ export function descriptiveProbeInfo(raw, { isAudio = false } = {}) {
       if (!text(tags.get(key))) continue;
       for (const Name of split(tags.get(key))) {
         if (key !== 'performer') info.People.push({ Name, Type: type, Role: null });
-        else { const match = /(?<name>.*) \((?<instrument>.*)\)/u.exec(Name); if (match) info.People.push({ Name: match.groups.name, Type: type, Role: match.groups.instrument.replace(/\b\p{L}/gu, letter => letter.toUpperCase()) }); }
+        else { const match = parsePerformer(Name); if (match) info.People.push({ Name: match.name, Type: type, Role: match.instrument.replace(/\b\p{L}/gu, letter => letter.toUpperCase()) }); }
       }
     }
     info.AlbumArtists = artists(first('albumartist', 'album artist', 'album_artist'), true);

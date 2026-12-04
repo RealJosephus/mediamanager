@@ -1,5 +1,6 @@
 import { postgresColumnType } from './native-text-sql.js';
 import { isServerIdentity } from '../core/server-identity.js';
+import { portableMountContractStateKey } from '../storage/portable-mount-contract.js';
 import { nativeTextFunctionStatements, nativeTextFunctionsSha256, assertNativeTextFunctionDefinitions } from './native-text-functions.js';
 import pg from 'pg';
 import { createHash, randomUUID } from 'node:crypto';
@@ -52,12 +53,17 @@ function hasTransactionControlWithStringMode(sql, backslashEscapes) {
       continue;
     }
     if (current === '-' && next === '-') {
-      position = sql.indexOf('\n', position + 2);
-      if (position < 0) break;
+      position += 2;
+      while (position < sql.length && sql[position] !== '\r' && sql[position] !== '\n') position++;
       statements[statements.length - 1] += ' ';
       continue;
     }
-    if (current === '/' && next === '*') { blockDepth = 1; position += 2; continue; }
+    if (current === '/' && next === '*') {
+      statements[statements.length - 1] += ' ';
+      blockDepth = 1;
+      position += 2;
+      continue;
+    }
     if (current === "'") {
       position++;
       while (position < sql.length) {
@@ -311,6 +317,13 @@ export function canonicalTransferReceipt(value) {
   };
 }
 
+export function postgresPoolOptions(pool) {
+  const options = { ...pool.options };
+  // pg keeps explicit passwords on its options as non-enumerable values.
+  if (Object.hasOwn(pool.options, 'password')) options.password = pool.options.password;
+  return options;
+}
+
 export class PostgresDatabase {
   #expectedCreationId;
   #childPool;
@@ -318,6 +331,7 @@ export class PostgresDatabase {
   #backgroundPools = new Map();
   #queryTails = new WeakMap();
   #activePlainQueries = new WeakMap();
+  #borrowedClients = new WeakMap();
 
   constructor(pool, schema, { client, root, createChildPool = options => new pg.Pool(options) } = {}) {
     this.pool = pool;
@@ -353,11 +367,33 @@ export class PostgresDatabase {
     };
     // Acquire also observes an existing client when this owner borrows it.
     pool.on?.('connect', track);
-    pool.on?.('acquire', track);
+    pool.on?.('acquire', client => { track(client); this.#borrowClient(client); });
+    pool.on?.('release', (_error, client) => {
+      const owner = this.#borrowedClients.get(client);
+      if (owner) this.#stopBorrowingClient(client, owner);
+    });
     // pg has already removed the idle client when it reports this error.
     pool.on?.('error', error => process.emitWarning('An idle PostgreSQL connection was discarded.', {
       code: 'MEDIAMANAGER_POSTGRES_IDLE_CONNECTION', detail: error.message
     }));
+  }
+
+  #borrowClient(client) {
+    let owner = this.#borrowedClients.get(client);
+    if (!owner) {
+      owner = { onError: error => {
+        owner.error ??= error;
+        owner.session?.discardConnection(error);
+      } };
+      client.on?.('error', owner.onError);
+      this.#borrowedClients.set(client, owner);
+    }
+    return owner;
+  }
+
+  #stopBorrowingClient(client, owner) {
+    client.removeListener?.('error', owner.onError);
+    if (this.#borrowedClients.get(client) === owner) this.#borrowedClients.delete(client);
   }
 
   static async open({
@@ -508,7 +544,7 @@ export class PostgresDatabase {
     const session = boundSession ?? this.operationContext.getStore();
     const execute = () => {
       if (session?.client.discardedError) return Promise.reject(session.client.discardedError);
-      return signal ? dispatchCancellableQuery(client, args, signal, session, this.#poolOptions())
+      return signal ? dispatchCancellableQuery(client, args, signal, session, postgresPoolOptions(this.pool))
         : dispatchLibraryStatement(this, client, args);
     };
     // The driver can queue ordinary queries on a session. Keep them behind a
@@ -556,7 +592,7 @@ export class PostgresDatabase {
     if (this.connectionSession) throw new Error('A PostgreSQL operation session cannot own a child pool');
     if (this.closed) throw new Error(closedClientMessage);
     if (!this.#childPool) {
-      this.#childPool = this.#createChildPool(this.#poolOptions());
+      this.#childPool = this.#createChildPool(postgresPoolOptions(this.pool));
       this.#observePool(this.#childPool);
     }
     return this.#withPool(this.#childPool, operation);
@@ -565,38 +601,38 @@ export class PostgresDatabase {
   async withBackgroundConnection(operation, job) {
     if (this.connectionSession) throw new Error('A PostgreSQL operation session cannot own a background pool');
     if (this.closed) throw new Error(closedClientMessage);
-    if (!['guide', 'recording-retention', 'user-administration'].includes(job)) throw new TypeError('Unknown PostgreSQL background session owner');
+    if (!['guide', 'recording-retention', 'refresh-people', 'user-administration'].includes(job)) throw new TypeError('Unknown PostgreSQL background session owner');
     let pool = this.#backgroundPools.get(job);
     if (!pool) {
-      pool = new pg.Pool({ ...this.#poolOptions(), max: 1 });
+      pool = new pg.Pool({ ...postgresPoolOptions(this.pool), max: 1 });
       this.#backgroundPools.set(job, pool);
       this.#observePool(pool);
     }
     return this.#withPool(pool, operation);
   }
 
-  #poolOptions() {
-    const options = { ...this.pool.options };
-    // pg keeps explicit passwords on its options as non-enumerable values.
-    if (Object.hasOwn(this.pool.options, 'password')) options.password = this.pool.options.password;
-    return options;
-  }
-
   async #withPool(pool, operation) {
     const client = await pool.connect();
+    const owner = this.#borrowClient(client);
     let setupError, setupFailed = false, operationError, operationFailed = false, session;
     try {
       try {
         if (this.closed) throw new Error(closedClientMessage);
+        if (owner.error) throw owner.error;
         await this.configureConnection(client);
+        if (owner.error) throw owner.error;
       } catch (error) { setupError = error; setupFailed = true; throw error; }
-      session = this.operationSession(client);
-      try { return await this.operationContext.run(session, () => operation(session)); }
+      session = owner.session = this.operationSession(client);
+      try {
+        const result = await this.operationContext.run(session, () => operation(session));
+        if (owner.error) throw owner.error;
+        return result;
+      }
       finally { session.connectionActive = false; }
     } catch (error) { operationError = error; operationFailed = true; throw error; }
     finally {
-      const releaseError = setupFailed ? setupError instanceof Error ? setupError
-        : new Error('PostgreSQL operation connection setup failed', { cause: setupError }) : session?.connectionReleaseError;
+      const releaseError = owner.error ?? (setupFailed ? setupError instanceof Error ? setupError
+        : new Error('PostgreSQL operation connection setup failed', { cause: setupError }) : session?.connectionReleaseError);
       const cleanupErrors = [];
       if (releaseError) {
         // Pool release starts disposal but does not wait for the physical
@@ -612,6 +648,7 @@ export class PostgresDatabase {
         // Its dispatch may already have returned the client; do not replay it.
         try { client.release(); } catch (error) { cleanupErrors.push(error); }
       }
+      this.#stopBorrowingClient(client, owner);
       if (cleanupErrors.length) {
         if (operationFailed) {
           let message = 'PostgreSQL operation and connection cleanup failed';
@@ -702,12 +739,14 @@ export class PostgresDatabase {
       throw error;
     }
   }
-  async setState(key, value) {
+  async setState(key, value, { ifAbsent = false } = {}) {
     if (key === 'schemaCreation') throw new Error('PostgreSQL schema creation ownership is immutable');
     if (key === 'instanceBinding') throw new Error('The PostgreSQL instance binding is write-once; use writeInstanceBinding');
     if (key === 'nativeEnvelope') throw new Error('The PostgreSQL native envelope is write-once; use writeNativeEnvelope');
     if (key === 'transferReceipt') throw new Error('The PostgreSQL transfer receipt is write-once; use writeTransferReceipt');
-    await this.client.query(`INSERT INTO ${q(this.controlSchema)}.state (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [key, value]);
+    if (key === portableMountContractStateKey && !ifAbsent) throw new Error('The PostgreSQL portable VFS mount contract is write-once');
+    const conflictAction = ifAbsent ? 'DO NOTHING' : 'DO UPDATE SET value = EXCLUDED.value';
+    await this.client.query(`INSERT INTO ${q(this.controlSchema)}.state (key, value) VALUES ($1, $2) ON CONFLICT (key) ${conflictAction}`, [key, value]);
   }
   async getState(key) { return (await this.client.query(`SELECT value FROM ${q(this.controlSchema)}.state WHERE key = $1`, [key])).rows[0]?.value; }
   async readInstanceBinding() {

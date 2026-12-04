@@ -90,7 +90,7 @@ function playlist(bytes, filename, clips, media) {
     // In/out values are 45 kHz timestamps. Preserve the reference's high-bit mask.
     const timeIn = (u32(item, 12) & 0x7fffffff) / 45000;
     const timeOut = (u32(item, 16) & 0x7fffffff) / 45000;
-    const clip = makeClip(name, timeIn, timeOut, total, 0, (timeOut - timeIn) / total);
+    const clip = makeClip(name, timeIn, timeOut, total, 0, 0);
     const loopKey = `${clip.name}:${timeIn}`;
     if (seen.has(loopKey)) hasLoops = true;
     seen.add(loopKey); allClips.push(clip); mainClips.push(clip); total += clip.length;
@@ -103,6 +103,7 @@ function playlist(bytes, filename, clips, media) {
       }
     }
   }
+  for (const clip of mainClips) clip.relativeLength = total > 0 ? clip.length / total : 0;
   const chapterBlock = range(bytes, marks + 4, u32(bytes, marks));
   const chapters = [];
   for (let index = 0; index < u16(chapterBlock, 0); index++) {
@@ -179,7 +180,8 @@ async function verify(vfs, state, signal) {
 async function readMetadata(vfs, filename, state, signal) {
   const before = snapshot(filename, await vfs.stat(filename, { signal })); state.sources.set(filename, before);
   if (BigInt(before.size) > BigInt(metadataLimit)) throw new StorageError('not-supported', 'Blu-ray metadata exceeds the bounded read size.');
-  const handle = await vfs.openRead(filename, { signal, ifMatch: before.version ?? undefined });
+  const strongVersion = typeof before.version === 'string' && !/^W\//u.test(before.version) ? before.version : undefined;
+  const handle = await vfs.openRead(filename, { signal, ifMatch: strongVersion });
   let failure;
   try {
     checkAbort(signal);

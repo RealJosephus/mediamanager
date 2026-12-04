@@ -173,7 +173,7 @@ export async function writePortableMountContract(database, value) {
   if (current && serializePortableMountContract(current) !== serialized) {
     throw new Error('Stored portable VFS mount contract differs');
   }
-  if (!current) await database.setState(portableMountContractStateKey, serialized);
+  if (!current) await database.setState(portableMountContractStateKey, serialized, { ifAbsent: true });
   const actual = await database.getState(portableMountContractStateKey);
   if (actual !== serialized) throw new Error('Stored portable VFS mount contract differs');
   return parsePortableMountContract(actual);
@@ -264,12 +264,16 @@ function safeTargetSegments(segments, style) {
 }
 
 function relativeSegments(value, mount) {
-  const api = mount.pathStyle === 'windows' ? path.win32 : path.posix;
-  const normalized = mount.pathStyle === 'windows' ? path.win32.normalize(value.replaceAll('/', '\\')) : path.posix.normalize(value);
-  const relative = api.relative(mount.identityRoot, normalized);
-  if (relative === '') return [];
-  const segments = relative.split(mount.pathStyle === 'windows' ? /[\\/]/u : '/');
-  if (api.isAbsolute(relative) || segments.some(segment => segment === '..')) throw new Error('A Jellyfin media path escaped its portable mount');
+  const windows = mount.pathStyle === 'windows';
+  const normalized = windows ? path.win32.normalize(value.replaceAll('/', '\\')) : path.posix.normalize(value);
+  const root = windows ? path.win32.normalize(mount.identityRoot.replaceAll('/', '\\')) : path.posix.normalize(mount.identityRoot);
+  if (!identityWithin(normalized, mount)) throw new Error('A Jellyfin media path escaped its portable mount');
+  const separator = windows ? '\\' : '/';
+  const rootPrefix = root.endsWith(separator) ? root : root + separator;
+  const suffix = identityKey(normalized, mount) === identityKey(root, mount) ? '' : normalized.slice(rootPrefix.length);
+  if (suffix === '') return [];
+  const segments = suffix.split(windows ? /[\\/]/u : '/').filter(Boolean);
+  if (segments.some(segment => segment === '..')) throw new Error('A Jellyfin media path escaped its portable mount');
   return segments;
 }
 

@@ -542,7 +542,7 @@ async function setup(t, collectionType, { writable = true, global = false } = {}
       if (episodeId) assert.equal(episode.Id, episodeId);
       episodeId = episode.Id;
     }
-    await adapter.delete(directory);
+    await adapter.delete(directory, { recursive: true });
     await runtime.metadata.queue(ids.folder, { MetadataRefreshMode: 'Default', ImageRefreshMode: 'None' });
     assert.deepEqual(await database.rows('BaseItems', { where: { Id: episodeId } }), []);
     assert.deepEqual(await database.rows('MediaStreamInfos', { where: { ItemId: episodeId } }), []);

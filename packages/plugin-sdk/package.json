@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "type": "module",
   "license": "GPL-2.0-only",
+  "dependencies": {
+    "koffi": "3.3.3"
+  },
   "exports": {
     "./storage/errors": "./storage/errors.js",
     "./storage/paths": "./storage/paths.js",

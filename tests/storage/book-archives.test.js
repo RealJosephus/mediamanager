@@ -79,6 +79,23 @@ test('archive cancellation belongs to each read after the opening prefix', async
   await assert.rejects(archive.read(archive.entries[0]), { code: 'closed' });
 });
 
+test('an archive with a known oversized length is released before any payload reads', async t => {
+  const filename = fileURLToPath(new URL('local-central-name-mismatch.zip', fixture));
+  const original = await fs.readFile(filename);
+  let closed = 0;
+  const { service, bind } = await setup(t, {
+    maxArchiveBytes: original.length - 1,
+    vfs: { async openRead() {
+      return { contentLength: BigInt(original.length), stream: (async function* () {
+        assert.fail('Over-budget archives must be rejected before pulling bytes.');
+      })(), async close() { closed++; } };
+    } },
+    createWorker() { assert.fail('Over-budget archives do not start a decoder.'); },
+  });
+  await assert.rejects(service.openArchive(bind(filename), { zipOnly: true }), { code: 'not-supported', status: 503 });
+  assert.equal(closed, 1);
+});
+
 test('a terminal worker failure releases its spool and rejects repeated reads', async t => {
   let worker;
   const { service, bind } = await setup(t, { createWorker() {
@@ -103,6 +120,34 @@ test('service close terminates owned readers and refuses new admission', async t
   await service.close(); await service.close();
   await assert.rejects(archive.read(archive.entries[0]), { code: 'closed' });
   await assert.rejects(service.openArchive(item), { code: 'closed' });
+});
+
+for (const stage of ['directory', 'entry']) test(`archive ${stage} decoding has a deadline and releases its spool`, async t => {
+  let terminations = 0;
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  const { service, bind } = await setup(t, { decodeTimeoutMs: 50, createWorker() {
+    const worker = new EventEmitter();
+    worker.postMessage = () => {};
+    worker.terminate = async () => { terminations++; entered.resolve(); await resume.promise; return 0; };
+    if (stage === 'entry') setImmediate(() => worker.emit('message', {
+      id: 0, result: { entries: [{ key: 'cover.png', size: 1 }], comment: [] },
+    }));
+    return worker;
+  } });
+  const opening = service.openArchive(bind(fileURLToPath(new URL('local-central-name-mismatch.zip', fixture))));
+  let settled = false;
+  const result = opening.then(archive => archive.read(archive.entries[0])).finally(() => { settled = true; });
+  const rejected = assert.rejects(result, { code: 'timeout' });
+  void rejected.catch(() => {});
+  try {
+    await Promise.race([entered.promise, rejected]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false, 'The caller waits for the owned worker to terminate.');
+  } finally {
+    resume.resolve();
+    await rejected;
+  }
+  assert.equal(terminations, 1);
 });
 
 test('forced worker termination removes both original and actual derived encrypted-entry spools', { timeout: 10000 }, async t => {

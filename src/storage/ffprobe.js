@@ -23,20 +23,28 @@ function numericOption(value, name) {
   return value;
 }
 
+const remoteProtocolWhitelist = {
+  'http:': 'http,tcp',
+  'https:': 'https,tls,tcp,http',
+  'rtsp:': 'rtsp,rtp,udp,tcp,http,https,tls',
+  'rtp:': 'rtp,udp',
+  'udp:': 'udp',
+};
+
 // A VFS lease is always HTTP input,
 // so the native inputProtocol == File first-video-frame branch does not apply here.
 export function buildHttpProbeArguments(url, options = {}) {
   const input = new URL(url);
-  if (input.protocol !== 'http:' || input.hostname !== '127.0.0.1' || !/^\/[a-f0-9]{64}(?:\/[^/]+)?$/u.test(input.pathname)
+  if (input.protocol !== 'http:' || input.hostname !== '127.0.0.1' || !/^\/[a-f0-9]{64}(?:\.[A-Za-z0-9]{1,16}|\/[^/]+)?$/u.test(input.pathname)
     || input.username || input.password || input.search || input.hash) throw new TypeError('ffprobe requires a private bridge lease.');
-  return probeArguments(input.href, options);
+  return probeArguments(input.href, options, false, 'http,tcp');
 }
 
 export function buildRemoteProbeArguments(url, options = {}) {
   if (typeof url !== 'string' || /[\0\r\n]/u.test(url)) throw new TypeError('Remote probing requires a shortcut URL.');
   const input = new URL(url);
   if (!['http:', 'https:', 'rtsp:', 'rtp:'].includes(input.protocol)) throw new TypeError('Unsupported shortcut probe protocol.');
-  return probeArguments(url, options, input.protocol === 'rtsp:');
+  return probeArguments(url, options, input.protocol === 'rtsp:', remoteProtocolWhitelist[input.protocol]);
 }
 
 function probeArguments(input, {
@@ -102,7 +110,7 @@ export async function probeLiveRaw(url, {
   if (typeof url !== 'string' || /[\0\r\n]/u.test(url)) throw new TypeError('A live probe requires an original tuner URL.');
   const input = new URL(url);
   if (!['http:', 'https:', 'rtsp:', 'rtp:', 'udp:'].includes(input.protocol)) throw new TypeError('Unsupported live probe protocol.');
-  return runProbe(probeArguments(url, options, input.protocol === 'rtsp:', input.protocol === 'udp:' ? 'udp' : undefined), url,
+  return runProbe(probeArguments(url, options, input.protocol === 'rtsp:', remoteProtocolWhitelist[input.protocol]), url,
     { executable, environment, signal, timeoutMs, maxOutputBytes, sourceConsistency: 'unversioned' });
 }
 

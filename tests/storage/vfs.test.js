@@ -161,6 +161,21 @@ test('storage operations work through a non-HTTP adapter', async (t) => {
   assert.deepEqual((await vfs.list('/network/library')).entries, []);
 });
 
+test('memory storage requires explicit subtree deletion and replacement', async t => {
+  const { registry, vfs } = await fixture();
+  t.after(() => registry.close());
+  vfs.mount({ path: '/memory', instanceId: 'first', capabilities: allWrites });
+  await vfs.mkdir('/memory/album');
+  await vfs.write('/memory/album/new-track', Buffer.from('new track'));
+  await vfs.write('/memory/album/track', Buffer.from('old track'));
+  await assert.rejects(vfs.rename('/memory/album/new-track', '/memory/album/track'), { code: 'already-exists' });
+  await vfs.rename('/memory/album/new-track', '/memory/album/track', { overwrite: true });
+  await assert.rejects(vfs.delete('/memory/album'), { code: 'not-empty' });
+  assert.equal(await readText(await vfs.openRead('/memory/album/track')), 'new track');
+  await vfs.delete('/memory/album', { recursive: true });
+  await assert.rejects(vfs.stat('/memory/album'), { code: 'not-found' });
+});
+
 test('complete listing never returns a partial page after failure, repetition or snapshot change', async (t) => {
   const { registry, first, vfs } = await fixture();
   t.after(() => registry.close());
@@ -196,7 +211,9 @@ test('deletion safety requires adapter capability, a stable snapshot, every page
   const listPage = first.listPage.bind(first);
 
   first.listPage = async (...args) => ({ ...await listPage(...args), deletionSafe: false });
-  assert.equal((await vfs.list('/root')).deletionSafe, false);
+  const incomplete = await vfs.list('/root');
+  assert.equal(incomplete.deletionSafe, false);
+  assert.equal(incomplete.directFilesComplete, false);
   first.listPage = async (...args) => {
     const { deletionSafe: _, ...page } = await listPage(...args);
     return page;
@@ -206,7 +223,13 @@ test('deletion safety requires adapter capability, a stable snapshot, every page
 
   await second.write('/nested', Buffer.from('nested'));
   vfs.mount({ path: '/root/nested', instanceId: 'second', root: '/', capabilities: {} });
-  assert.equal((await vfs.list('/root')).deletionSafe, false);
+  const overlaid = await vfs.list('/root');
+  assert.equal(overlaid.deletionSafe, false);
+  assert.equal(overlaid.directFilesComplete, true);
+  vfs.mount({ path: '/root/one', instanceId: 'second', capabilities: {} });
+  const shadowed = await vfs.list('/root');
+  assert.equal(shadowed.entries.find(entry => entry.name === 'one').kind, 'directory');
+  assert.equal(shadowed.directFilesComplete, false);
 
   const weakRegistry = new StorageRegistry();
   t.after(() => weakRegistry.close());
@@ -222,6 +245,7 @@ test('deletion safety requires adapter capability, a stable snapshot, every page
   const listing = await weakVfs.list('/weak');
   assert.equal(listing.consistency, 'snapshot');
   assert.equal(listing.deletionSafe, false);
+  assert.equal(listing.directFilesComplete, false);
 });
 
 test('readonly capabilities and cancelled writes report real failures', async (t) => {

@@ -221,6 +221,35 @@ async function scenario(label, run) {
   if (cleanupErrors.length) throw new AggregateError(cleanupErrors, 'Runtime restoration cleanup failed.', { cause: cleanupErrors[0] });
 }
 
+test('postgres: a mapped metadata path from another OS survives a configuration save and cold restart', enabled, async () => {
+  await scenario('mapped-metadata', async state => {
+    const windows = process.platform !== 'win32', api = windows ? path.win32 : path.posix;
+    const identity = windows ? 'Z:\\MediaManager\\Metadata' : '/srv/mediamanager/metadata';
+    const volume = path.join(state.root, 'artwork-volume');
+    await fs.mkdir(volume);
+    await state.open(); await state.principals();
+    const storage = await state.call('/Storage/Configuration');
+    assert.equal(storage.status, 200);
+    storage.body.instances.push({ id: 'foreign-artwork', type: 'local', config: { root: volume, writable: true } });
+    storage.body.mounts.push({ instanceId: 'foreign-artwork', path: '/foreign-artwork',
+      capabilities: { create: true, replace: true, delete: true, mkdir: true, atomicReplace: true } });
+    storage.body.prefixes.push({ identityRoot: identity, accessRoot: '/foreign-artwork', purpose: 'metadata',
+      style: windows ? 'windows' : 'posix', returnAccess: 'Mapped artwork volume' });
+    assert.equal((await state.call('/Storage/Configuration', { method: 'POST', body: storage.body })).status, 200);
+    const config = await state.call('/System/Configuration');
+    assert.equal((await state.call('/System/Configuration', { method: 'POST', body: { ...config.body, MetadataPath: identity } })).status, 204);
+    const witness = api.join(identity, 'witness.txt');
+    await state.runtime.fileSystem.writeFile(witness, 'before restart');
+    await state.close(); await state.open();
+    assert.equal((await state.call('/System/Info')).body.InternalMetadataPath, identity);
+    const coldStorage = (await state.call('/Storage/Configuration')).body;
+    assert.ok(!coldStorage.instances.some(instance => instance.type === 'local' && instance.config.root === path.resolve(identity)));
+    assert.equal(await state.runtime.fileSystem.readFile(witness, 'utf8'), 'before restart');
+    await state.runtime.fileSystem.writeFile(witness, 'after restart');
+    assert.equal(await fs.readFile(path.join(volume, 'witness.txt'), 'utf8'), 'after restart');
+  });
+});
+
 test('postgres: saved paths and version survive a real cold runtime and cleared cache resets only after another cold start', enabled, async () => {
   await scenario('paths', async state => {
     const metadata = path.join(state.programDataPath, 'selected-metadata'), cache = path.join(state.programDataPath, 'selected-cache');

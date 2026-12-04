@@ -962,6 +962,25 @@ test('WebDAV resolves namespace declarations on each response and scalar element
   }
 });
 
+test('WebDAV accepts directory and file metadata with vendor extensions', async t => {
+  const file = resource('/dav/file', { size: 17 }).replace('<d:prop>', '<d:prop>'
+    + '<details xmlns="urn:example:storage"><d:getcontentlength>49</d:getcontentlength></details>'
+    + '<d:getcontentlength xmlns:d="urn:example:storage">38</d:getcontentlength>');
+  const document = multistatus([
+    '<vendor:summary xmlns:vendor="urn:example:storage">Available</vendor:summary>',
+    resource('/dav/', { directory: true }), file,
+  ]);
+  const origin = await server(t, (_request, response) => {
+    response.writeHead(207, { 'Content-Type': 'application/xml' });
+    response.end(document);
+  });
+  const adapter = new WebDavAdapter({ baseUrl: `${origin}/dav/` });
+  t.after(() => adapter.close());
+  const page = await adapter.listPage('/');
+  assert.equal(page.complete, true);
+  assert.deepEqual(page.entries.map(({ name, size }) => ({ name, size })), [{ name: 'file', size: 17n }]);
+});
+
 test('WebDAV rejects scalar namespace rebinding and does not leak sibling declarations', async t => {
   let document;
   const origin = await server(t, (_request, response) => {

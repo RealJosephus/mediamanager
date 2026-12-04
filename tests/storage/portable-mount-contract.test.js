@@ -57,7 +57,10 @@ test('portable mount contract persists canonically through generic PostgreSQL st
   const database = {
     dialect: 'postgres',
     async getState(key) { return state.get(key); },
-    async setState(key, value) { state.set(key, value); },
+    async setState(key, value, { ifAbsent } = {}) {
+      assert.equal(ifAbsent, true);
+      if (!state.has(key)) state.set(key, value);
+    },
   };
   const written = await writePortableMountContract(database, windowsContract());
   assert.equal(state.get(portableMountContractStateKey), serializePortableMountContract(written));

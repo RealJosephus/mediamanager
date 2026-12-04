@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { getSystemErrorName } from 'node:util';
+import { MessageChannel, Worker } from 'node:worker_threads';
 import koffi from 'koffi';
 
 const windowsCodes = new Map([
@@ -7,6 +8,49 @@ const windowsCodes = new Map([
   [80, 'EEXIST'], [145, 'ENOTEMPTY'], [183, 'EEXIST'], [267, 'ENOTDIR'],
 ]);
 let rename;
+
+function unixFailure(errno, complete) {
+  const number = -errno;
+  complete(null, number < 0 ? getSystemErrorName(number) : 'EIO', number);
+}
+
+function bindLinuxRename() {
+  const library = koffi.load(null);
+  const dlsym = library.func('void *dlsym(void *handle, const char *name)');
+  const currentDirectory = -100, renameNoReplace = 1;
+  if (dlsym(null, 'renameat2')) {
+    const move = library.func('int renameat2(int fromDir, const char *from, int toDir, const char *to, unsigned int flags)');
+    return (source, target, complete) => move.async(currentDirectory, source, currentDirectory, target, renameNoReplace,
+      (error, status) => error || status === 0 ? complete(error) : unixFailure(koffi.errno(), complete));
+  }
+
+  // Linux UAPI syscall tables for the architectures with Koffi Linux builds.
+  const number = { arm: 382, arm64: 276, ia32: 353, loong64: 276, ppc64: 357, riscv64: 276, x64: 316 }[process.arch];
+  if (number === undefined) throw Object.assign(new Error(`Exclusive rename is unavailable on Linux ${process.arch}.`), { code: 'ENOSYS' });
+  let worker;
+  return (source, target, complete) => {
+    if (!worker) {
+      const current = new Worker(new URL('./linux-rename-worker.js', import.meta.url), { workerData: { number, currentDirectory, renameNoReplace } });
+      const retire = () => { if (worker === current) worker = undefined; };
+      current.once('error', retire);
+      current.once('exit', retire);
+      current.unref();
+      worker = current;
+    }
+    const { port1: reply, port2: channel } = new MessageChannel();
+    const lost = () => complete(new Error('The Linux exclusive rename worker stopped before returning a result.'));
+    const close = () => { reply.off('close', lost); reply.close(); };
+    reply.once('close', lost);
+    reply.once('message', ({ error, status, errno }) => {
+      close();
+      if (error || status === 0) complete(error);
+      else unixFailure(errno, complete);
+    });
+    reply.ref();
+    try { worker.postMessage({ source, target, channel }, [channel]); }
+    catch (error) { close(); channel.close(); complete(error); }
+  };
+}
 
 function bindRename() {
   if (process.platform === 'win32') {
@@ -19,21 +63,13 @@ function bindRename() {
       complete(null, windowsCodes.get(errno) ?? 'EIO', errno);
     });
   }
-  const result = complete => (error, status) => {
-    if (error || status === 0) return complete(error);
-    const errno = -koffi.errno();
-    complete(null, getSystemErrorName(errno), errno);
-  };
   if (process.platform === 'darwin') {
     const move = koffi.load('/usr/lib/libSystem.B.dylib').func('int renamex_np(const char *from, const char *to, unsigned int flags)');
     const renameExcl = 0x4;
-    return (source, target, complete) => move.async(source, target, renameExcl, result(complete));
+    return (source, target, complete) => move.async(source, target, renameExcl,
+      (error, status) => error || status === 0 ? complete(error) : unixFailure(koffi.errno(), complete));
   }
-  if (process.platform === 'linux') {
-    const move = koffi.load(null).func('int renameat2(int fromDir, const char *from, int toDir, const char *to, unsigned int flags)');
-    const currentDirectory = -100, renameNoReplace = 1;
-    return (source, target, complete) => move.async(currentDirectory, source, currentDirectory, target, renameNoReplace, result(complete));
-  }
+  if (process.platform === 'linux') return bindLinuxRename();
   throw new Error('Exclusive file rename is unavailable on this platform.');
 }
 

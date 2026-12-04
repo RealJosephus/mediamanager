@@ -65,7 +65,7 @@ function windowsRootLength(value) {
   return index;
 }
 
-const pathIsWindows = value => process.platform === 'win32' || /^[A-Za-z]:|\\/u.test(value ?? '');
+const pathIsWindows = value => /^[A-Za-z]:|\\|^\/\/[^/]+\/[^/]+/u.test(value ?? '');
 
 // Path.GetFileName retains an empty name after a trailing separator.
 export function nativeFileName(value, { windows = pathIsWindows(value) } = {}) {

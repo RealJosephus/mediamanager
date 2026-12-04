@@ -76,9 +76,12 @@ test('third-party storage uses the same instance lifecycle and rolls back an unu
  assert.equal((await storage.vfs.stat('/external/file')).size,4n);
  const handle=await storage.vfs.openRead('/external/file');const chunks=[];for await(const value of handle.stream)chunks.push(value);await handle.close();assert.equal(Buffer.concat(chunks).toString(),'test');
  await fixture.host.setEnabled('storage-fixture',false);await assert.rejects(storage.vfs.stat('/external/file'),{code:'not-supported'});
- await inspect();
+ await assert.rejects(inspect(),/writable mount.*unavailable/iu);
+ candidate.mounts[0].capabilities.create=false;
+ await assert.rejects(inspect(),/read-only mount.*unavailable/iu);
  assert.equal(storage.configuration().instances.length,1);
  await fixture.host.setEnabled('storage-fixture',true);assert.equal(storage.status()[0].available,true);
+ await inspect();
  await fixture.host.uninstall('storage-fixture');assert.match(await fs.readFile(path.join(fixture.host.directory,'data','storage-fixture','closed'),'utf8'),/closed/);
  assert.equal(storage.configuration().instances.length,1);
 });

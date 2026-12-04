@@ -1,6 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import { MIMEType } from 'node:util';
+import { Transform } from 'node:stream';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { StorageError, checkAbort } from '@mediamanager/plugin-sdk/storage/errors';
 import { normalizeRange, rangeHeader, parseContentRange, resolveRange } from '@mediamanager/plugin-sdk/storage/range';
@@ -10,6 +11,7 @@ import { approveOutboundDestination } from '@mediamanager/plugin-sdk/metadata/ou
 const redirects = new Set([300, 301, 302, 303, 307, 308]);
 const decoders = { gzip: createGunzip, deflate: createInflate, br: createBrotliDecompress };
 const maxDecompressedBytes = 512 * 1024 * 1024;
+const maxContentCodingLayers = 4;
 const ignoreError = () => {};
 
 function sourceUrl(path) {
@@ -27,6 +29,30 @@ function length(value) {
 function responseType(value) {
   if (typeof value !== 'string') return undefined;
   try { new MIMEType(value); return value; } catch { return undefined; }
+}
+
+function decodeContent(body, coding, scope) {
+  const encodings = (coding ?? '').split(',').map(value => value.trim().toLowerCase())
+    .filter(value => value && value !== 'identity');
+  if (encodings.length > maxContentCodingLayers || encodings.some(name => !Object.hasOwn(decoders, name))) {
+    throw new StorageError('invalid-response', 'The HTTP source returned an unsupported content encoding.');
+  }
+  let wireDecoder;
+  for (const name of encodings.reverse()) {
+    const decoder = scope.own(decoders[name]());
+    wireDecoder ??= decoder;
+    let bytes = 0;
+    const limited = scope.own(new Transform({ transform(chunk, _encoding, done) {
+      bytes += chunk.byteLength;
+      if (bytes > maxDecompressedBytes) done(new StorageError('invalid-response', 'The decompressed HTTP source exceeded its maximum allowed length.'));
+      else done(null, chunk);
+    } }));
+    body.once('error', cause => decoder.destroy(cause));
+    decoder.once('error', cause => limited.destroy(cause));
+    body.pipe(decoder).pipe(limited);
+    body = limited;
+  }
+  return { body, wireDecoder };
 }
 
 function responseRange(value) {
@@ -179,7 +205,6 @@ export class HttpAdapter {
 
   async #openResponse(path, options) {
     const url = sourceUrl(path), scope = this.#scope(options);
-    let upstream, decoder;
     try {
       const userAgent = options.requestHeaders?.get?.('User-Agent') ?? options.requestHeaders?.['User-Agent'] ?? options.requestHeaders?.['user-agent'];
       const headers = { 'User-Agent': userAgent || 'Jellyfin-Server/13.0.0', Accept: 'application/json; q=1.0, application/xml; q=0.9, */*; q=0.8',
@@ -187,12 +212,11 @@ export class HttpAdapter {
       if (options.rangeHeader !== undefined) headers.Range = options.rangeHeader;
       if (options.ifRange !== undefined) headers['If-Range'] = options.ifRange;
       if (options.ifMatch !== undefined) headers['If-Match'] = options.ifMatch;
-      upstream = await this.#follow(url, headers, scope);
+      const upstream = await this.#follow(url, headers, scope);
       checkAbort(scope.signal);
       scope.progress();
-      const encoding = upstream.headers['content-encoding']?.split(',').at(-1).trim().toLowerCase();
-      const decompress = Object.hasOwn(decoders, encoding) ? decoders[encoding] : undefined;
-      const contentLength = decompress ? null : length(upstream.headers['content-length']);
+      const { body, wireDecoder } = decodeContent(upstream, upstream.headers['content-encoding'], scope);
+      const contentLength = wireDecoder ? null : length(upstream.headers['content-length']);
       const responseHeaders = { 'accept-ranges': upstream.headers['accept-ranges'] ?? (upstream.statusCode === 206 ? 'bytes' : 'none') };
       const type = responseType(upstream.headers['content-type']), range = responseRange(upstream.headers['content-range']);
       let expectedLength = contentLength;
@@ -204,27 +228,21 @@ export class HttpAdapter {
       if (type !== undefined) responseHeaders['content-type'] = type;
       if (range !== undefined) responseHeaders['content-range'] = range;
       if (contentLength !== null) responseHeaders['content-length'] = String(contentLength);
-      if (decompress) {
-        decoder = scope.own(decompress());
-        upstream.once('error', cause => decoder.destroy(cause));
-        upstream.pipe(decoder);
-      }
       const stream = async function* () {
         let count = 0n;
         // The static HTTP proxy decodes both ranges of an encoded entity
         // and sources that compress the selected bytes. VFS byte reads
         // always require the requested number of decoded bytes.
-        const compressedProxy = decoder && !options.range;
+        const compressedProxy = wireDecoder && !options.range;
         try {
-          for await (const chunk of decoder ?? upstream) {
+          for await (const chunk of body) {
             checkAbort(scope.signal);
             if (chunk.byteLength) scope.progress();
             count += BigInt(chunk.byteLength);
-            if (decoder && count > BigInt(maxDecompressedBytes)) throw new StorageError('invalid-response', 'The decompressed HTTP source exceeded its maximum allowed length.');
             if (expectedLength !== null && count > expectedLength && !compressedProxy) throw new StorageError('invalid-response', 'The HTTP source exceeded its declared length.');
             yield chunk;
           }
-          if (expectedLength !== null && count !== expectedLength && !(compressedProxy && BigInt(decoder.bytesWritten) === expectedLength)) {
+          if (expectedLength !== null && count !== expectedLength && !(compressedProxy && BigInt(wireDecoder.bytesWritten) === expectedLength)) {
             throw new StorageError('invalid-response', 'The HTTP source body does not match its declared length.');
           }
         } catch (cause) { throw scope.error(cause); }

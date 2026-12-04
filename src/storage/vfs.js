@@ -112,7 +112,7 @@ export class VirtualFileSystem {
     const entries = new Map();
     let snapshot;
     let consistency = 'snapshot';
-    let deletionSafe = Boolean(resolved && resolved.capabilities.directorySnapshot === true && overlays.size === 0);
+    let directFilesComplete = resolved?.capabilities.directorySnapshot === true;
     if (resolved) {
       const cursors = new Set();
       let cursor = null;
@@ -126,7 +126,7 @@ export class VirtualFileSystem {
         if (pageCount === 0) snapshot = page.snapshot ?? null;
         else if ((page.snapshot ?? null) !== snapshot) throw new StorageError('version-changed', 'The directory changed during enumeration.');
         if (page.consistency !== 'snapshot' || snapshot === null) consistency = 'weak';
-        if (page.deletionSafe !== true) deletionSafe = false;
+        if (!page.deletionSafe) directFilesComplete = false;
         for (const entry of page.entries) {
           validateName(entry.name);
           if (entries.has(entry.name)) throw new StorageError('incomplete-listing', 'The directory enumeration repeated an entry.');
@@ -146,12 +146,16 @@ export class VirtualFileSystem {
       }
       if (!complete) throw new StorageError('incomplete-listing', 'The directory page limit was exceeded.');
     }
-    for (const [name, entry] of overlays) entries.set(name, entry);
+    for (const [name, entry] of overlays) {
+      // An overlaid directory can hide a file that owns a sibling sidecar.
+      if (entries.get(name)?.kind === 'file') directFilesComplete = false;
+      entries.set(name, entry);
+    }
     checkAbort(options.signal);
     if (mountRevision !== this.#mountRevision) throw new StorageError('version-changed', 'The mount namespace changed during enumeration.');
-    deletionSafe = deletionSafe && consistency === 'snapshot' && typeof snapshot === 'string' && snapshot.length > 0;
+    directFilesComplete = directFilesComplete && consistency === 'snapshot' && typeof snapshot === 'string' && snapshot.length > 0;
     return { entries: [...entries.values()], complete: true, consistency, snapshot: snapshot ?? null,
-      deletionSafe };
+      directFilesComplete, deletionSafe: directFilesComplete && overlays.size === 0 };
   }
 
   async openReadSnapshot(path, options = {}) {

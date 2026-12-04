@@ -91,30 +91,44 @@ test('stopping installed spool or target plugins drains actual remote files and 
       assert.equal((await rawFile.stat()).size, bytes.length);
       assert.equal((await fs.readdir(spoolRoot)).length, 1);
       const unsubscribe = storage.subscribeBeforeChange(() => revoking.resolve());
-      if (phase === 'upload-response') { closing = outcome(file.close()); await entered.promise; }
-      stopping = outcome(host.setEnabled(plugin, false));
-      await revoking.promise;
-      await assert.rejects(async () => (plugin === 'local' ? oldSpool : oldTarget).stat('/'), { status: 503 });
-      await Promise.race([entered.promise, stopping.then(() => { throw new Error('Plugin stop returned before the owned upload.'); })]);
-      closing ??= outcome(file.close());
-      const shared = file.close(); assert.equal(file.close(), shared); void shared.catch(() => {});
-      await pending(stopping); await pending(closing);
-      assert.equal(rawFile.fd, -1, 'The actual spool FileHandle must be closed before upload.');
-      release.resolve(); const [stopResult, closeResult] = await Promise.all([stopping, closing]); unsubscribe();
-      assert.deepEqual(await fs.readdir(spoolRoot), []); assert.equal(deleted, 1);
-      assert.deepEqual(await fs.readFile(target), failing ? before : bytes);
-      if (failing) {
-        assert.equal(closeResult.error.errors.length, 2);
-        assert.equal(closeResult.error.errors[0].code, 'permission-denied');
-        assert.equal(closeResult.error.errors[1], cleanupReason);
-        assert.equal(stopResult.error.errors[0], closeResult.error);
-        assert.equal(host.get(plugin).status, 'active');
-        assert.equal(host.get(plugin).enabled, true);
-        report.failures = { file: errorObservation(closeResult.error), stop: errorObservation(stopResult.error) };
-      } else {
-        assert.equal(closeResult.error, undefined); assert.equal(stopResult.error, undefined);
+      if (phase === 'after-write') {
+        stopping = outcome(host.setEnabled(plugin, false));
+        await revoking.promise;
+        await assert.rejects(async () => (plugin === 'local' ? oldSpool : oldTarget).stat('/'), { status: 503 });
+        const stopResult = await stopping; unsubscribe();
+        assert.equal(stopResult.error, undefined);
+        assert.equal(rawFile.fd, -1, 'The actual spool FileHandle must be closed on abort.');
+        assert.deepEqual(await fs.readdir(spoolRoot), []); assert.equal(deleted, 1);
+        assert.deepEqual(report.requests, [], 'Uncommitted spool handles must not be published on plugin stop.');
+        assert.deepEqual(await fs.readFile(target), before);
+        await assert.rejects(file.close(), { code: 'closed' });
         assert.equal(host.get(plugin).status, 'disabled');
         assert.equal(storage.status().find(instance => instance.id === (plugin === 'local' ? 'spool' : 'remote')).available, false);
+      } else {
+        closing = outcome(file.close()); await entered.promise;
+        stopping = outcome(host.setEnabled(plugin, false));
+        await revoking.promise;
+        await assert.rejects(async () => (plugin === 'local' ? oldSpool : oldTarget).stat('/'), { status: 503 });
+        await Promise.race([entered.promise, stopping.then(() => { throw new Error('Plugin stop returned before the owned upload.'); })]);
+        const shared = file.close(); assert.equal(file.close(), shared); void shared.catch(() => {});
+        await pending(stopping); await pending(closing);
+        assert.equal(rawFile.fd, -1, 'The actual spool FileHandle must be closed before upload.');
+        release.resolve(); const [stopResult, closeResult] = await Promise.all([stopping, closing]); unsubscribe();
+        assert.deepEqual(await fs.readdir(spoolRoot), []); assert.equal(deleted, 1);
+        assert.deepEqual(await fs.readFile(target), failing ? before : bytes);
+        if (failing) {
+          assert.equal(closeResult.error.errors.length, 2);
+          assert.equal(closeResult.error.errors[0].code, 'permission-denied');
+          assert.equal(closeResult.error.errors[1], cleanupReason);
+          assert.equal(stopResult.error.errors[0], closeResult.error);
+          assert.equal(host.get(plugin).status, 'active');
+          assert.equal(host.get(plugin).enabled, true);
+          report.failures = { file: errorObservation(closeResult.error), stop: errorObservation(stopResult.error) };
+        } else {
+          assert.equal(closeResult.error, undefined); assert.equal(stopResult.error, undefined);
+          assert.equal(host.get(plugin).status, 'disabled');
+          assert.equal(storage.status().find(instance => instance.id === (plugin === 'local' ? 'spool' : 'remote')).available, false);
+        }
       }
       selected = false;
       if (!failing) await host.setEnabled(plugin, true);
@@ -123,7 +137,7 @@ test('stopping installed spool or target plugins drains actual remote files and 
       await options.save('Z:\\Library', { ...defaultLibraryOptions(), PreferredMetadataLanguage: 'de' });
       assert.equal(parseLibraryOptions((await fs.readFile(target)).toString('utf8')).PreferredMetadataLanguage, 'de');
       assert.deepEqual(await fs.readdir(spoolRoot), []); assert.deepEqual(report.errors, []);
-      report.observations = { originalFdClosed: true, spoolEmpty: true, originalTarget: (failing ? before : bytes).toString('base64'),
+      report.observations = { originalFdClosed: true, spoolEmpty: true, originalTarget: (failing || phase === 'after-write' ? before : bytes).toString('base64'),
         subsequentSave: (await fs.readFile(target)).toString('base64'), restoredStatus: host.get(plugin).status };
     });
   }

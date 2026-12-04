@@ -80,7 +80,7 @@ def apply_patch(original, patch):
 licenses_file = ROOT / "src/storage/resources/archive-codec-licenses-provenance.json"
 rar4_file = ROOT / "src/storage/resources/archive-codec-rar4.provenance.json"
 rar5_file = ROOT / "src/storage/resources/archive-codec-rar5-provenance.json"
-builder_file = ROOT / "tools/archive-codec-sources.json"
+builder_file = HERE / "sources/patched-libarchive/archive-codec-sources-initial.json"
 wrapper_file = ROOT / "tests/storage/fixtures/archive-codec/provenance.json"
 licenses, rar4, builder = map(read_json, [licenses_file, rar4_file, builder_file])
 archives, opened, sources, missing = [], {}, [], []
@@ -183,7 +183,8 @@ for filename, entry in sorted(requirements.items()):
         name = filename.rsplit("/", 1)[-1]
         original = opened["libarchive"].extractfile("libarchive-3.8.10/libarchive/" + name).read()
         patch_name = "archive-codec-rar4.patch" if name.endswith("rar.c") else "archive-codec-rar5.patch"
-        patch = ROOT / "src/storage/resources" / patch_name
+        patch = (ROOT / "src/storage/resources" / patch_name if patch_name == "archive-codec-rar4.patch"
+                 else HERE / "sources/patched-libarchive/archive-codec-rar5-initial.patch")
         data = apply_patch(original, patch.read_bytes())
         target = HERE / "sources/patched-libarchive" / name
         preserve(target, data)
@@ -201,7 +202,7 @@ for filename, entry in sorted(requirements.items()):
 for archive in opened.values():
     archive.close()
 manifest = {"schemaVersion": 1,
-            "scope": "Exact source recovery and unchanged published codec/license package identity; no compilation, historical build replay, or release acceptance.",
+            "scope": "Exact source recovery and license verification for the original codec, with a recorded build for the current package.",
             "sourceRecoveryComplete": not missing,
             "newCodecBuildExecuted": False, "historicalLinkMapReplayed": False,
             "archives": archives, "sources": sources, "unresolvedSources": missing,
@@ -213,6 +214,8 @@ manifest = {"schemaVersion": 1,
             "runtimeSourceOriginals": sorted({entry["source"]["filename"] for entry in licenses["finalCodecBuild"]["runtimeObjects"]}),
             "functionalConsumers": ["tests/metadata/book-comic-provider.test.js", "tests/metadata/book-comic-cover.test.js",
                                     "tests/storage/book-archives.test.js", "tests/storage/rar-entry.test.js"]}
+build_record = descriptor(HERE / "build-receipt.json")
+manifest["buildRecord"] = {"path": build_record.pop("filename"), **build_record}
 (HERE / "source-offer.json").write_bytes((json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 print(json.dumps({"sourceRecoveryComplete": not missing, "sources": len(sources), "missing": missing,
                   "archiveBytes": sum(entry["bytes"] for entry in archives), "sectionCount": len(licenses["sections"])}))

@@ -119,8 +119,12 @@ function isPeerMediaFile(name, itemType) {
   return itemType === 'Photo' && photoMediaExtensions.has(ext);
 }
 
+function hasCompleteFileListing({ listing }) {
+  return listing?.deletionSafe === true || listing?.directFilesComplete === true;
+}
+
 export function nonVideoSidecarMatcher(scopes, { itemType, identityFilename } = {}) {
-  if (scopes.some(scope => scope.listing?.deletionSafe !== true)) return () => false;
+  if (!scopes.every(hasCompleteFileListing)) return () => false;
   const peerStems = new Set(), peerKeys = new Set();
   for (const { listing, sourceName } of scopes) for (const { name, kind } of listing.entries) {
     if (kind !== 'file' || name === sourceName) continue;
@@ -149,7 +153,7 @@ export function nonVideoSidecarMatcher(scopes, { itemType, identityFilename } = 
 // Media and metadata may live on different stores. Either can contain a
 // competing media item, even if its sidecars are visible only on the other one.
 export function videoSidecarMatcher(scopes, { mixed = false } = {}) {
-  if (scopes.some(scope => scope.listing?.deletionSafe !== true)) return () => false;
+  if (!scopes.every(hasCompleteFileListing)) return () => false;
   const peerStems = new Set(), peerKeys = new Set();
   for (const { listing, sourceName } of scopes) for (const { name, kind } of listing.entries) {
     if (kind !== 'file' || name === sourceName || !isPeerMediaFile(name)) continue;

@@ -21,6 +21,19 @@ export function checkAbort(signal) {
   if (signal?.aborted) throw Object.assign(new StorageError('cancelled', 'Storage operation was cancelled.'), { cause: signal.reason });
 }
 
+/** Interrupt only the current read. Its producer still owns and joins the original promise during shutdown. */
+export async function waitForStorageRead(read, signal, cancellation) {
+  let abort;
+  try {
+    const interrupted = new Promise((_, reject) => {
+      abort = () => reject(cancellation());
+      signal.addEventListener('abort', abort, { once: true });
+      if (signal.aborted) abort();
+    });
+    return await Promise.race([read, interrupted]);
+  } finally { signal.removeEventListener('abort', abort); }
+}
+
 export function requireCapability(adapter, capability) {
   if (!adapter.capabilities?.[capability]) {
     throw new StorageError('not-supported', `Storage does not support ${capability}.`);

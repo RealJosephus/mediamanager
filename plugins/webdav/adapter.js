@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
-import { StorageError, checkAbort, requireCapability } from '@mediamanager/plugin-sdk/storage/errors';
+import { StorageError, checkAbort, requireCapability, waitForStorageRead } from '@mediamanager/plugin-sdk/storage/errors';
 import { baseName, isWithin, normalizePath, parentPath, validateName } from '@mediamanager/plugin-sdk/storage/paths';
 import { normalizeRange, parseContentRange, rangeHeader, resolveRange, unsignedInteger } from '@mediamanager/plugin-sdk/storage/range';
 
@@ -123,22 +123,23 @@ function qualifiedName(name) {
     : { prefix: name.slice(0, separator), local: name.slice(separator + 1) };
 }
 
-function normalizeDavNode(node, inheritedNamespaces = new Map()) {
-  if (Array.isArray(node)) return node.map((item) => normalizeDavNode(item, inheritedNamespaces));
+function normalizeDavNode(node, namespaces) {
   if (!node || typeof node !== 'object') return node;
-  const namespaces = namespaceBindings(node, inheritedNamespaces);
   const normalized = {};
   for (const [key, value] of Object.entries(node)) {
     if (key.startsWith('@_')) continue;
     if (key === '#text') { normalized[key] = value; continue; }
     const { prefix, local } = qualifiedName(key);
-    const items = list(value).map(item => {
+    const items = [];
+    for (const item of list(value)) {
       const childNamespaces = namespaceBindings(item, namespaces);
-      if (!local || childNamespaces.get(prefix) !== 'DAV:') throw invalidResponse('WebDAV returned an element outside the DAV namespace.');
-      return normalizeDavNode(item, childNamespaces);
-    });
+      const namespace = childNamespaces.get(prefix);
+      if (!local || (prefix && !namespace)) throw invalidResponse('WebDAV returned an invalid XML namespace.');
+      if (namespace === 'DAV:') items.push(normalizeDavNode(item, childNamespaces));
+    }
+    if (!items.length) continue;
     if (Object.hasOwn(normalized, local)) normalized[local] = [...list(normalized[local]), ...items];
-    else normalized[local] = Array.isArray(value) ? items : items[0];
+    else normalized[local] = items.length === 1 ? items[0] : items;
   }
   return normalized;
 }
@@ -361,7 +362,10 @@ export class WebDavAdapter {
         clearTimeout(timer);
         options.signal?.removeEventListener('abort', onAbort);
         this.#operations.delete(scope);
-        if (!retained && !cleanup) this.#cleanupFailures.push(...scope.responseCloseFailures);
+        if (!retained && !cleanup) {
+          this.#cleanupFailures.push(...scope.responseCloseFailures);
+          if (this.#cleanupFailures.length > 256) this.#cleanupFailures.splice(0, this.#cleanupFailures.length - 256);
+        }
         completed.resolve();
       },
     };
@@ -608,9 +612,18 @@ export class WebDavAdapter {
       if (options.ifMatch && version !== options.ifMatch) {
         throw new StorageError(version ? 'version-changed' : 'not-supported', 'WebDAV did not prove the requested object version.');
       }
-      if (response.status === 206 && typeof options.ifRange === 'string' && /^"[^"\r\n\0]*"$/u.test(options.ifRange)
-        && version !== options.ifRange) {
-        throw new StorageError(version ? 'version-changed' : 'not-supported', 'WebDAV returned a different entity for the conditional range.');
+      if (response.status === 206 && typeof options.ifRange === 'string') {
+        if (/^"[^"\r\n\0]*"$/u.test(options.ifRange)) {
+          if (version !== options.ifRange) {
+            throw new StorageError(version ? 'version-changed' : 'not-supported', 'WebDAV returned a different entity for the conditional range.');
+          }
+        } else {
+          const modified = response.headers.get('last-modified');
+          const expectedTime = Date.parse(options.ifRange), actualTime = modified ? Date.parse(modified) : Number.NaN;
+          if (!Number.isFinite(actualTime) || actualTime !== expectedTime) {
+            throw new StorageError(modified ? 'version-changed' : 'not-supported', 'WebDAV returned a different modification date for the conditional range.');
+          }
+        }
       }
       const rangeHonored = response.status === 206;
       let range = null;
@@ -758,7 +771,7 @@ export class WebDavAdapter {
     const parent = parentPath(path);
     const scratch = `${parent === '/' ? '' : parent}/.mediamanager-create-${randomUUID()}`;
     let owned = false, published = false, failed = false, failure;
-    let upload, uploadClosed, uploadFinished, iterator, sourceClose;
+    let upload, uploadClosed, uploadFinished, iterator, sourceClose, sourceNext;
     const cleanupErrors = [];
     const cancellation = new StorageError('cancelled', 'The WebDAV upload was cancelled.');
     const closeSource = () => {
@@ -791,7 +804,10 @@ export class WebDavAdapter {
         for (;;) {
           checkAbort(scope.signal);
           let part;
-          try { part = await iterator.next(); }
+          try {
+            sourceNext = Promise.resolve().then(() => iterator.next());
+            part = await waitForStorageRead(sourceNext, scope.signal, () => cancellation);
+          }
           catch (reason) {
             if (reason instanceof Error) throw reason;
             const error = new StorageError('unavailable', 'The WebDAV upload source failed.');
@@ -800,11 +816,13 @@ export class WebDavAdapter {
           }
           checkAbort(scope.signal);
           if (part.done) break;
-          if (!(part.value instanceof Uint8Array)) throw new TypeError('Upload chunks must be bytes.');
-          count += BigInt(part.value.byteLength);
+          const bytes = await part.value;
+          checkAbort(scope.signal);
+          if (!(bytes instanceof Uint8Array)) throw new TypeError('Upload chunks must be bytes.');
+          count += BigInt(bytes.byteLength);
           if (count > size) throw invalidResponse('The WebDAV upload exceeded its declared length.');
-          if (part.value.byteLength) scope.progress();
-          yield part.value;
+          if (bytes.byteLength) scope.progress();
+          yield bytes;
         }
         if (count !== size) throw invalidResponse('The WebDAV upload ended before its declared length.');
       }
@@ -844,6 +862,7 @@ export class WebDavAdapter {
         if (!(error instanceof StorageError)) Object.defineProperty(safe, 'cause', { value: error });
         cleanupErrors.push(safe);
       }
+      if (sourceNext) await Promise.allSettled([sourceNext]);
       if (uploadClosed) await uploadClosed;
       if (uploadFinished) {
         try { await uploadFinished; }
@@ -866,10 +885,11 @@ export class WebDavAdapter {
       }
       scope.dispose();
       pending.resolve(cleanupErrors);
-      // A failed cleanup remains visible to close; it cannot be acknowledged
-      // as released merely because its request has settled.
-      if (!cleanupErrors.length) this.#creates.delete(pending.promise);
+      this.#creates.delete(pending.promise);
       if (cleanupErrors.length) {
+        for (const err of cleanupErrors) {
+          if (this.#cleanupFailures.length < 256) this.#cleanupFailures.push(err);
+        }
         const primary = failed ? failure : cleanupErrors[0];
         const error = new StorageError(primary.code, 'The WebDAV create could not finish every owned operation.',
           { ...primary.details, publicationConfirmed: published });
@@ -907,7 +927,7 @@ export class WebDavAdapter {
     };
     if (options.overwrite === false) return this.#create(path, data, size, headers, options);
     if (options.ifMatch !== undefined) headers['If-Match'] = options.ifMatch;
-    const scope = this.#scope(options), errors = [], aborted = Promise.withResolvers();
+    const scope = this.#scope(options), errors = [];
     const cancellation = new StorageError('cancelled', 'The WebDAV upload was cancelled.');
     let iterator, upload, uploadFinished, uploadClosed, sourceClose, sourceNext, result, bodyFailed = false, bodyFailure;
     const closeSource = () => {
@@ -917,8 +937,7 @@ export class WebDavAdapter {
       }
       return sourceClose;
     };
-    const cancel = () => { aborted.reject(cancellation); upload?.destroy(cancellation); closeSource(); };
-    void aborted.promise.catch(() => {});
+    const cancel = () => { upload?.destroy(cancellation); closeSource(); };
     try {
       const input = bytes ? [bytes] : data;
       const iterate = input?.[Symbol.asyncIterator] ?? input?.[Symbol.iterator];
@@ -930,7 +949,7 @@ export class WebDavAdapter {
           for (;;) {
             checkAbort(scope.signal);
             sourceNext = Promise.resolve().then(() => iterator.next());
-            const part = await Promise.race([sourceNext, aborted.promise]);
+            const part = await waitForStorageRead(sourceNext, scope.signal, () => cancellation);
             checkAbort(scope.signal);
             if (part.done) break;
             const chunk = await part.value;
@@ -995,8 +1014,24 @@ export class WebDavAdapter {
     if (path === '/') throw new StorageError('permission-denied', 'The WebDAV root cannot be created.');
     try { await this.#mutation('mkdir', path, { method: 'MKCOL', statuses: [201], options }); }
     catch (error) {
-      if (!options.recursive || error.code !== 'already-exists' || error.errors) throw error;
-      if ((await this.stat(path, options)).kind !== 'directory') throw error;
+      if (!options.recursive || error.errors) throw error;
+      if (error.code === 'already-exists') {
+        if ((await this.stat(path, options)).kind !== 'directory') throw error;
+        return;
+      }
+      if (error.details?.status === 409) {
+        const parent = parentPath(path);
+        if (parent !== '/' && parent !== path) {
+          await this.mkdir(parent, options);
+          try { await this.#mutation('mkdir', path, { method: 'MKCOL', statuses: [201], options }); }
+          catch (retryError) {
+            if (retryError.code !== 'already-exists' || retryError.errors) throw retryError;
+            if ((await this.stat(path, options)).kind !== 'directory') throw retryError;
+          }
+          return;
+        }
+      }
+      throw error;
     }
   }
 

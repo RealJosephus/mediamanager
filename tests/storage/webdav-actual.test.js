@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { StorageRegistry, VirtualFileSystem, IdentityAccessMap, ProbeReadBridge, probeRaw } from '../../src/storage/index.js';
 import { WebDavAdapter } from '../../plugins/webdav/adapter.js';
 import { createNfoPlugin } from '../../plugins/nfo/plugin.js';
@@ -60,7 +61,9 @@ test('remote TV scan reports both the original failure and a failed cleanup', as
 test('actual external rclone WebDAV supports independent VFS access, writes, NFO and ffprobe', {
   skip: !executable ? 'An actual rclone WebDAV executable is required.' : false,
 }, async (t) => {
-  const service = await startActualWebDav({ evidenceDirectory });
+  // rclone schedules VFS directory cleanup at twice this interval. A zero
+  // interval repeatedly requeues cleanup while newly written entries exist.
+  const service = await startActualWebDav({ evidenceDirectory, directoryCacheMs: 1000 });
   const requests = [];
   const checks = [];
   let currentAuthorization = service.authorization;
@@ -86,6 +89,14 @@ test('actual external rclone WebDAV supports independent VFS access, writes, NFO
     create: true, replace: true, mkdir: true, rename: true, delete: true,
   } });
   vfs.mount({ path: '/readonly', instanceId: 'actual', root: '/', capabilities: {} });
+  const waitForBackendEntry = async (directory, name, present) => {
+    const signal = AbortSignal.any([t.signal, AbortSignal.timeout(10_000)]);
+    for (;;) {
+      const { entries } = await vfs.list(directory, { signal });
+      if (entries.some(entry => entry.name === name) === present) return;
+      await delay(100, undefined, { signal });
+    }
+  };
   const identityMap = new IdentityAccessMap();
   identityMap.addPrefix({ identityRoot: service.media, accessRoot: '/network', style: fixturePathStyle, caseSensitive: false,
     returnAccess: 'The isolated rclone source root remains directly enumerable by the stopped native instance during return-access validation.' });
@@ -240,8 +251,10 @@ test('actual external rclone WebDAV supports independent VFS access, writes, NFO
     const first = await registry.getInstance('actual').listPage('/');
     assert.equal(first.complete, false);
     await writeFile(path.join(service.media, 'outside-change.txt'), 'changed outside WebDAV');
+    await waitForBackendEntry('/network', 'outside-change.txt', true);
     await assert.rejects(registry.getInstance('actual').listPage('/', { cursor: first.nextCursor }), { code: 'version-changed' });
     await rm(path.join(service.media, 'outside-change.txt'));
+    await waitForBackendEntry('/network', 'outside-change.txt', false);
     checks.push({ operation: 'paginated PROPFIND/directory mutation', passed: true, deletionSafe: false });
   });
 
@@ -249,6 +262,7 @@ test('actual external rclone WebDAV supports independent VFS access, writes, NFO
     const directory = path.join(service.media, 'large-listing');
     await mkdir(directory);
     for (let i = 0; i < 421; i++) await writeFile(path.join(directory, i + '.txt'), '');
+    await waitForBackendEntry('/network', 'large-listing', true);
     const list = async () => {
       const before = requests.length;
       const result = await vfs.list('/network/large-listing');
@@ -258,6 +272,7 @@ test('actual external rclone WebDAV supports independent VFS access, writes, NFO
     };
     assert.equal((await list()).length, 421);
     await rm(path.join(directory, '201.txt'));
+    await waitForBackendEntry('/network/large-listing', '201.txt', false);
     assert.deepEqual(new Set(await list()), new Set(Array.from({ length: 421 }, (_, i) => i + '.txt').filter(name => name !== '201.txt')));
   });
 

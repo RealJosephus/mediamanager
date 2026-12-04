@@ -189,6 +189,7 @@ export async function buildArchiveCodec(options) {
   }
   const isolatedGitEnv = {
     ...Object.fromEntries(Object.entries(environment).filter(([name]) => !name.toUpperCase().startsWith('GIT_'))),
+    GIT_CEILING_DIRECTORIES: output,
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
   };

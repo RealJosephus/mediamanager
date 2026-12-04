@@ -3,6 +3,10 @@ import { normalizePath } from './paths.js';
 import { ordinalIgnoreCaseKey } from './ordinal-comparer.js';
 
 const scheme = /^[A-Za-z][A-Za-z0-9+.-]*:/u;
+const canonicalUriPath = value => value.replace(/%[0-9a-f]{2}/giu, token => {
+  const character = String.fromCharCode(Number.parseInt(token.slice(1), 16));
+  return /^[A-Za-z0-9._~-]$/u.test(character) ? character : token.toUpperCase();
+});
 
 export function identityPathStyle(value) {
   return /^(?:[A-Za-z]:|\\\\|\/\/[^\\/]+[\\/][^\\/]+)/u.test(value ?? '') ? 'windows'
@@ -10,7 +14,7 @@ export function identityPathStyle(value) {
 }
 
 export function parseSourceUri(value, { prefix = false } = {}) {
-  if (typeof value !== 'string' || !scheme.test(value) || /[\0\r\n]/u.test(value)) {
+  if (typeof value !== 'string' || !scheme.test(value) || /[\\\u0000-\u001f\u007f]/u.test(value)) {
     throw new StorageError('invalid-path', 'The source URI must be absolute.');
   }
   if (prefix && /^[A-Za-z][A-Za-z0-9+.-]*:$/u.test(value)) {
@@ -22,8 +26,14 @@ export function parseSourceUri(value, { prefix = false } = {}) {
   if (prefix && (url.search || url.hash || url.username || url.password)) {
     throw new StorageError('invalid-path', 'A source URI prefix cannot contain credentials, a query or a fragment.');
   }
-  const origin = url.origin === 'null' ? `${url.protocol}//${url.host}` : url.origin;
-  const pathname = prefix ? url.pathname.replace(/\/+$/u, '') : url.pathname;
+  const origin = url.origin === 'null' ? `${url.protocol}//${url.host.toLowerCase()}` : url.origin;
+  const pathname = canonicalUriPath(prefix ? url.pathname.replace(/\/+$/u, '') : url.pathname);
+  const rawPath = value.slice(value.indexOf(':') + 1).replace(/^\/\/[^/?#]*/u, '').split(/[?#]/u, 1)[0];
+  const disallowed = /(?:%00|%5c)/iu;
+  const traversal = /(?:^|\/|%2f)(?:\.|%2e){1,2}(?:\/|%2f|$)/iu;
+  if (disallowed.test(pathname) || disallowed.test(rawPath) || traversal.test(pathname) || traversal.test(rawPath)) {
+    throw new StorageError('invalid-path', 'The source URI path contains disallowed encoded or traversal segments.');
+  }
   return { scheme: url.protocol, origin, pathname, canonical: origin + pathname };
 }
 

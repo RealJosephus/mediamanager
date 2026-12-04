@@ -170,6 +170,26 @@ test('configured storage fails closed when runtime paths drift from PostgreSQL p
   assert.equal(fixture.calls.length, 0);
 });
 
+test('open identity-path file readers retain their original storage generation', async t => {
+  const fixture = await setup(t);
+  const storage = await openStorageFixture(t, fixture.filename, { environment: fixture.environment });
+  const old = storage.vfs.resolve('/media/media.wav');
+  const release = fixture.holdNextRead();
+  let handle;
+  try {
+    handle = await storage.mediaFileSystem.openRead('Z:\\Isolated\\media.wav', { signal: t.signal });
+    const stream = handle.stream[Symbol.asyncIterator]();
+    assert.equal(Buffer.from((await stream.next()).value).toString(), '0');
+    await storage.configure(fixture.configuration);
+    assert.notEqual(storage.vfs.resolve('/media/media.wav').adapter, old.adapter);
+    assert.equal((await old.adapter.stat(old.path)).kind, 'file');
+    release();
+    const remaining = [];
+    for (let next = await stream.next(); !next.done; next = await stream.next()) remaining.push(next.value);
+    assert.equal(Buffer.concat(remaining).toString(), '123456789');
+  } finally { release(); await handle?.close(); }
+});
+
 test('storage keeps unavailable instances recoverable and rejects invalid configuration without exposing secrets', async t => {
   const fixture = await setup(t);
   const environment = {};

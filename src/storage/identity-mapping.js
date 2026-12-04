@@ -1,5 +1,5 @@
 import { StorageError } from './errors.js';
-import { isWithin, joinPath, normalizePath } from './paths.js';
+import { baseName, isWithin, joinPath, normalizePath, parentPath } from './paths.js';
 import { ordinalIgnoreCaseKey } from './ordinal-comparer.js';
 import { identityPathStyle, parseSourceUri, sourceUriWithin, sourceUriPath, sourceUriFromPath } from './uri.js';
 
@@ -11,8 +11,10 @@ function bindingKey(value) {
 function validateIdentity(path, style) {
   if (style === 'uri') return parseSourceUri(path, { prefix: true }).canonical;
   if (typeof path !== 'string' || !path || path.includes('\0')) throw new StorageError('invalid-path', 'The identity path is invalid.');
-  const canonical = style === 'windows' ? path.replaceAll('\\', '/')
+  const translated = style === 'windows' ? path.replaceAll('\\', '/')
     .replace(/^\/\/\?\/UNC\//iu, '//').replace(/^\/\/\?\/(?=[A-Za-z]:\/)/u, '') : path;
+  const unc = style === 'windows' && translated.startsWith('//');
+  const canonical = (unc ? '/' : '') + translated.replace(/\/{2,}/gu, '/');
   if (canonical.split('/').some((part) => part === '.' || part === '..')) throw new StorageError('invalid-path', 'Identity paths cannot contain relative segments.');
   if (style === 'windows' ? !/^(?:[A-Za-z]:\/|\/\/[^/]+\/[^/]+)/u.test(canonical) : !canonical.startsWith('/')) {
     throw new StorageError('invalid-path', 'The identity path must be absolute in its declared path style.');
@@ -24,6 +26,13 @@ function validateIdentity(path, style) {
 export class IdentityAccessMap {
   #bindings = new Map();
   #prefixes = [];
+  #mounts;
+  #mountTrees = new Map();
+  #lookup = [];
+
+  constructor(mounts = []) {
+    this.#mounts = mounts.map(({path, caseSensitive}) => ({path: normalizePath(path), caseSensitive}));
+  }
 
   bind(itemId, virtualPath) {
     this.#bindings.set(bindingKey(itemId), normalizePath(virtualPath));
@@ -52,7 +61,37 @@ export class IdentityAccessMap {
     if (this.#prefixes.some((mapping) => isWithin(accessRoot, mapping.accessRoot) || isWithin(mapping.accessRoot, accessRoot))) {
       throw new StorageError('already-exists', 'Overlapping access roots would make reverse identity mapping ambiguous.');
     }
+    if (style !== 'uri') {
+      // Old mount declarations inherit the containing identity's comparison.
+      // A subvolume can override that rule independently of the parent.
+      const directories = new Set(), declared = new Map();
+      for (const mount of this.#mounts) {
+        let location = mount.path;
+        if (mount.caseSensitive !== undefined) declared.set(location, mount.caseSensitive);
+        while (location !== accessRoot && isWithin(location, accessRoot)) {
+          directories.add(location);
+          location = parentPath(location);
+        }
+      }
+      const branch = (name, sensitive) => ({name, sensitive, children: new Map(), folded: new Map()});
+      const top = branch('', caseSensitive), nodes = new Map([[accessRoot, top]]);
+      for (const location of [...directories].sort((a, b) => a.length - b.length)) {
+        const parent = nodes.get(parentPath(location)), name = baseName(location);
+        const node = branch(name, declared.get(location) ?? parent.sensitive), key = ordinalIgnoreCaseKey(name);
+        const sibling = parent.folded.get(key);
+        if (sibling && (!node.sensitive || !sibling.sensitive)) {
+          throw new StorageError('already-exists', 'Nested storage mounts have ambiguous casing at ' + location + '.');
+        }
+        parent.children.set(name, node);
+        parent.folded.set(key, node);
+        nodes.set(location, node);
+      }
+      if (directories.size) this.#mountTrees.set(accessRoot, top);
+    }
     this.#prefixes.push(Object.freeze({ identityRoot, accessRoot, style, caseSensitive, canonicalRoot, returnAccess }));
+    this.#lookup = this.#prefixes.map(prefix => ({...prefix,
+      comparisonRoot: prefix.caseSensitive ? prefix.canonicalRoot : ordinalIgnoreCaseKey(prefix.canonicalRoot)}))
+      .sort((a, b) => b.canonicalRoot.length - a.canonicalRoot.length);
   }
 
   resolve({ itemId, identityPath, style = identityPathStyle(identityPath) }) {
@@ -65,10 +104,25 @@ export class IdentityAccessMap {
       return joinPath(mapping.accessRoot, sourceUriPath(identityPath));
     }
     const canonical = validateIdentity(identityPath, style);
-    const mapping = this.#prefixes.filter((item) => item.style === style && isWithin(item.caseSensitive ? canonical : ordinalIgnoreCaseKey(canonical), item.caseSensitive ? item.canonicalRoot : ordinalIgnoreCaseKey(item.canonicalRoot)))
-      .sort((left, right) => right.canonicalRoot.length - left.canonicalRoot.length)[0];
+    let folded;
+    const mapping = this.#lookup.find(item => item.style === style && isWithin(item.caseSensitive ? canonical
+      : (folded ??= ordinalIgnoreCaseKey(canonical)), item.comparisonRoot));
     if (!mapping) throw new StorageError('not-found', 'No access mapping resolves the identity path.');
-    return joinPath(mapping.accessRoot, canonical.slice(mapping.canonicalRoot.length));
+    const suffix = canonical.slice(mapping.canonicalRoot.length);
+    let node = this.#mountTrees.get(mapping.accessRoot);
+    if (!node) return joinPath(mapping.accessRoot, suffix);
+    const segments = suffix.split('/').filter(Boolean);
+    for (let index = 0; index < segments.length; index++) {
+      const name = segments[index];
+      let child = node.children.get(name);
+      if (!child) {
+        child = node.folded.get(ordinalIgnoreCaseKey(name));
+        if (!child || child.sensitive) break;
+      }
+      segments[index] = child.name;
+      node = child;
+    }
+    return joinPath(mapping.accessRoot, segments.join('/'));
   }
 
   identityFor(virtualPath) {

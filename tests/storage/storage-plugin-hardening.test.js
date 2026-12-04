@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
-import { openSync, closeSync } from 'node:fs';
+import { createReadStream, openSync, closeSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { crc32 } from 'node:zlib';
@@ -12,6 +13,7 @@ import { LocalAdapter } from '../../plugins/local/adapter.js';
 import { AListAdapter } from '../../plugins/alist/adapter.js';
 import { BookArchiveService } from '../../src/storage/archive-reader.js';
 import { readRar4Directory } from '../../src/storage/rar-entry.js';
+import { readZipDirectory } from '../../src/storage/zip-directory.js';
 import { readDeflate64 } from '../../src/storage/deflate64.js';
 import { readBlurayDiscInfo } from '../../src/storage/bluray-disc-info.js';
 import { makeBlurayFiles } from './fixtures/bluray-disc-info/fixture.js';
@@ -41,22 +43,32 @@ function rarBlock(type, flags, extra = Buffer.alloc(0)) {
   return header;
 }
 
+function storedRar4Member(name, length = 0, checksum = 0) {
+  const nameBytes = Buffer.from(name);
+  const body = Buffer.alloc(25 + nameBytes.length);
+  body.writeUInt32LE(length, 0);
+  body.writeUInt32LE(length, 4);
+  body[8] = 3;
+  body.writeUInt32LE(checksum, 9);
+  body[17] = 20;
+  body[18] = 0x30;
+  body.writeUInt16LE(nameBytes.length, 19);
+  body.writeUInt32LE(0o100644, 21);
+  nameBytes.copy(body, 25);
+  return rarBlock(0x74, 0x8000, body);
+}
+
+const rar4Prefix = Buffer.concat([Buffer.from([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00]), rarBlock(0x73, 0, Buffer.alloc(6))]);
+
 function rar4Archive(fileCount, extraNonFileBlocks = 0) {
-  const parts = [Buffer.from([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00]), rarBlock(0x73, 0, Buffer.alloc(6))];
+  const parts = [rar4Prefix];
   for (let i = 0; i < extraNonFileBlocks; i++) parts.push(rarBlock(0x75, 0));
-  for (let i = 0; i < fileCount; i++) {
-    const name = Buffer.from(`f${i}.txt`);
-    const body = Buffer.alloc(25 + name.length);
-    body.writeUInt16LE(name.length, 19);
-    body[18] = 0x30;
-    name.copy(body, 25);
-    parts.push(rarBlock(0x74, 0x8000, body));
-  }
+  for (let i = 0; i < fileCount; i++) parts.push(storedRar4Member(`f${i}.txt`));
   parts.push(rarBlock(0x7b, 0));
   return Buffer.concat(parts);
 }
 
-function storedZip(name, data, overrideCrc = null) {
+function storedZip(name, data, overrideCrc = null, comment = Buffer.alloc(0)) {
   const nameBytes = Buffer.from(name, 'utf8');
   const checksum = overrideCrc ?? crc32(data);
   const local = Buffer.alloc(30 + nameBytes.length);
@@ -87,8 +99,67 @@ function storedZip(name, data, overrideCrc = null) {
   eocd.writeUInt16LE(1, 10);
   eocd.writeUInt32LE(central.length, 12);
   eocd.writeUInt32LE(local.length + data.length, 16);
-  return Buffer.concat([local, data, central, eocd]);
+  eocd.writeUInt16LE(comment.length, 20);
+  return Buffer.concat([local, data, central, eocd, comment]);
 }
+
+test('a normal 64 MiB stored RAR member returns exact bytes and records peak RSS during the worker read', async t => {
+  const root = await makeTempDir(t, 'rar-read-memory-');
+  const filename = path.join(root, 'book.cbr'), spoolPath = path.join(root, 'spool');
+  const chunk = Buffer.alloc(65536, 'readable archive member contents\n');
+  const repeats = 1024, size = repeats * chunk.length, name = 'chapter.txt';
+  const expected = createHash('sha256');
+  let checksum = 0;
+  for (let index = 0; index < repeats; index++) {
+    checksum = crc32(chunk, checksum);
+    expected.update(chunk);
+  }
+  const source = await fs.open(filename, 'wx');
+  try {
+    await source.writeFile(rar4Prefix);
+    await source.writeFile(storedRar4Member(name, size, checksum));
+    for (let index = 0; index < repeats; index++) await source.writeFile(chunk);
+    await source.writeFile(rarBlock(0x7b, 0));
+  } finally { await source.close(); }
+
+  const identityMap = new IdentityAccessMap();
+  identityMap.bind('book', '/book.cbr');
+  const vfs = { async openRead() {
+    const stream = createReadStream(filename);
+    return { stream, close() { stream.destroy(); } };
+  } };
+  const service = new BookArchiveService({ vfs, identityMap, spoolPath, maxEntryBytes: size });
+  t.after(() => service.close());
+  const archive = await service.openArchive({ Id: 'book', Path: '/original/book.cbr' });
+  try {
+    const entry = archive.findEntry(name);
+    assert.equal(entry.size, size);
+    const initialPeakRssKiB = process.resourceUsage().maxRSS;
+    const output = await archive.read(entry);
+    const peakRssKiB = process.resourceUsage().maxRSS;
+    assert.equal(output.length, size);
+    assert.equal(createHash('sha256').update(output).digest('hex'), expected.digest('hex'));
+    t.diagnostic(JSON.stringify({ memberBytes: size, initialPeakRssKiB, peakRssKiB, peakRssIncreaseKiB: peakRssKiB - initialPeakRssKiB }));
+  } finally { await archive.close(); }
+  assert.deepEqual(await fs.readdir(spoolPath), []);
+});
+
+test('ZIP directory reads keep an archive comment and adjust offsets for a prepended stub', async t => {
+  const root = await makeTempDir(t, 'zip-directory-');
+  const filename = path.join(root, 'book.zip');
+  const comment = Buffer.from('Archive notes for the first volume');
+  const stub = Buffer.from('Self-extractor stub\n');
+  const data = Buffer.from('first chapter');
+  const bytes = Buffer.concat([stub, storedZip('chapter.txt', data, null, comment)]);
+  await fs.writeFile(filename, bytes);
+  const fd = openSync(filename, 'r');
+  try {
+    const result = readZipDirectory(fd, bytes.length);
+    assert.deepEqual(result.comment, comment);
+    assert.deepEqual(result.entries.map(({ key, size, localOffset }) => ({ key, size, localOffset })),
+      [{ key: 'chapter.txt', size: data.length, localOffset: stub.length }]);
+  } finally { closeSync(fd); }
+});
 
 test('D06-01: remote spool handles abort without publishing on shutdown, explicit abort, or open race', async t => {
   const spoolDir = await makeTempDir(t, 'd06-01-spool-');

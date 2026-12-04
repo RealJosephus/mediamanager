@@ -9,7 +9,7 @@ import { discoverInstanceState } from '../../src/migration/instance-state.js';
 import { assertIsolatedInstanceOutput, cloneStoppedInstance } from '../../src/migration/instance-copy.js';
 import { quoteIdentifier as q } from '../../src/database/model.js';
 import { canonicalPortableMountContract } from '../../src/storage/portable-mount-contract.js';
-import { readStableJsonFile, redactMessage } from './cli-common.js';
+import { collectConnectionSecrets, readStableJsonFile, redactMessage } from './cli-common.js';
 
 function updateRequiredConfiguration(xml, replacements, label) {
   let updated = xml;
@@ -114,7 +114,7 @@ try {
     }
     try { await postgres.close(); } catch (error) { cleanupErrors.push(error); }
   }
-  const secrets = [process.env.MEDIAMANAGER_TEST_POSTGRES, process.env.PGPASSWORD].filter(Boolean);
+  const secrets = collectConnectionSecrets([], process.env, [process.env.MEDIAMANAGER_TEST_POSTGRES]);
   const sanitize = error => {
     if (!(error instanceof Error)) return new Error(redactMessage(error, secrets));
     const redacted = new Error(redactMessage(error.message, secrets));

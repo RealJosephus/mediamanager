@@ -37,7 +37,7 @@
       "role": "comicProfile",
       "filename": "../book-comic/current-profile.json",
       "bytes": 8236,
-      "sha256": "57ad047ef41cdb31631efc3868fa4c4b0bbece619a3e46bf16ea13b1c360ad37"
+      "sha256": "121df549f55ac7974b397f2320396fb49c7950fd35ad4d217c43a1ffafe5462d"
     },
     {
       "role": "scenarios",
@@ -168,8 +168,8 @@
     {
       "role": "codecArtifact",
       "filename": "../../../../src/storage/resources/archive-codec.wasm",
-      "bytes": 363215,
-      "sha256": "29500511ab901881802d1819f3f334cfe8f9881db495c83237e12ab2012c2d86"
+      "bytes": 363293,
+      "sha256": "b6423a47719c39ba3b02f6c822bab0e9537acec19d2f2530f652222e90b26b8f"
     },
     {
       "role": "codecSource",
@@ -186,14 +186,14 @@
     {
       "role": "codecSource",
       "filename": "../../../../src/storage/resources/archive-codec-rar5.patch",
-      "bytes": 3881,
-      "sha256": "0c46ee71f8b1b8b7036ed2e16e43cb8bab7810b477e569d91c6c467a483b05ca"
+      "bytes": 7973,
+      "sha256": "592637b39e4f04c3376e2da5cf801d212c2afba35a0cd20c370f4c5ae9e2d186"
     },
     {
       "role": "codecSource",
       "filename": "../../../../src/storage/resources/archive-codec-rar5.c",
-      "bytes": 130247,
-      "sha256": "accd665e38fd253c4b6b89ee0fb686c2eb117daac9bfeab4d7ae97b62db7010d"
+      "bytes": 130238,
+      "sha256": "977f96abfcb75931eb5f3489dad9d31695dd6ac12b6f2f8814f8d5772d2c2615"
     },
     {
       "role": "codecLicense",

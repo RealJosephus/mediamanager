@@ -6,6 +6,8 @@ Register a factory with `context.register('storage', { type, create, defaults })
 
 A mount maps a virtual `path` to an `instanceId` and adapter `root` (default `/`). The longest matching mount wins. Each mount, including a plugin default, explicitly grants the write capabilities it needs from the instance. `atomicReplace` also requires `replace`. To accept an ISO timestamp in `write(path, bytes, { modified })`, declare `writeModified` and expose the stored value in `stat().modified`.
 
+On Linux, the Local adapter uses the kernel's exclusive rename operation to publish files and directories without replacing a destination. Its native storage helpers use Koffi. On 32-bit musl installations, build Koffi for the host ABI before loading these helpers.
+
 Before publishing a writable mount, the host checks the configured instance and credentials in a temporary plugin host. The factory receives `capabilitiesOnly: true` and `existingRootsOnly: true`. It can return the configured adapter without opening a connection or creating a root. The host reads its capabilities and closes it.
 
 An `itemId` binding takes precedence over the stored library path. Otherwise the longest matching `posix`, `windows` or `uri` identity prefix selects the access path. Media and metadata can use separate mounts. URI prefixes match the scheme, origin and path. Use `@mediamanager/plugin-sdk/storage/uri` to encode the complete URI, including its original query, as one adapter name. Portable File mount roots use filesystem paths. [URI helpers](uri.js)

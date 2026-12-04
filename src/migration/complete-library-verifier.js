@@ -28,12 +28,12 @@ const exactKeys = (value, allowed, description) => {
 };
 const normalizeGuid = value => observedGuid.test(value ?? '') ? value.replaceAll('-', '').toLowerCase() : undefined;
 const pathApi = value => /^[A-Za-z]:[\\/]|^\\\\/u.test(value) ? path.win32 : path.posix;
-const identityPath = (value, description) => {
+const identityPath = (value, description, code = 'invalid-declaration') => {
   const api = typeof value === 'string' ? pathApi(value) : path.posix;
   if (typeof value !== 'string' || !value || /[\0\r\n]/u.test(value) || /(^|[\\/])\.\.?([\\/]|$)/u.test(value)
     || !api.isAbsolute(value) || value.includes('://') || /^\/(?:[\\/])/u.test(value)
     || api === path.win32 && !/^[A-Za-z]:[\\/]|^\\\\[^\\/]+[\\/][^\\/]+/u.test(value)) {
-    fail('invalid-declaration', `${description} must be an absolute filesystem path without traversal`);
+    fail(code, `${description} must be an absolute filesystem path without traversal`);
   }
   return value;
 };
@@ -272,7 +272,7 @@ function observedVirtualFolder(folder, index) {
   if (invalidFields.length) {
     fail('invalid-response', 'Native virtual folder response contains an unknown entry', { index, invalidFields, folder });
   }
-  const locations = folder.Locations.map((location, index) => identityPath(location, `native virtual folder location ${index}`));
+  const locations = folder.Locations.map((location, index) => identityPath(location, `native virtual folder location ${index}`, 'invalid-response'));
   const locationKeys = comparableSet(locations, identityPathKey);
   if (locationKeys.length !== locations.length) fail('invalid-response', 'Native virtual folder contains duplicate locations');
   return { itemId, name: folder.Name, collectionType: folder.CollectionType, locations, locationKeys };
@@ -331,7 +331,7 @@ async function verifyNativeInventory(validated, client, { pageSize, signal }) {
         if (!itemId || typeof item.Path !== 'string' || item.IsFolder !== false || !['Audio', 'Video'].includes(item.MediaType)
           || item.LocationType !== 'FileSystem') fail('invalid-response', 'Native item enumeration contains an unknown or non-filesystem item');
         if (seenIds.has(itemId)) fail('duplicate-native-item', `Native item enumeration repeated ${itemId}`);
-        const itemPathKey = identityPathKey(identityPath(item.Path, 'native item path'));
+        const itemPathKey = identityPathKey(identityPath(item.Path, 'native item path', 'invalid-response'));
         if (seenPaths.has(itemPathKey)) fail('duplicate-native-item', `Native item enumeration repeated path ${item.Path}`);
         seenIds.add(itemId); seenPaths.add(itemPathKey);
         const declaration = validated.declaredItems.get(itemId);

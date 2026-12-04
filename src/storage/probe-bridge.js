@@ -108,30 +108,42 @@ export class ProbeReadBridge {
     if (this.#closed) throw new StorageError('closed', 'The probe bridge is closed.');
   }
 
+  #checkMount({ path, resolvedMount }) {
+    if (!resolvedMount) return;
+    const current = this.#vfs.resolve(path);
+    if (current.adapter !== resolvedMount.adapter || current.path !== resolvedMount.path) {
+      throw new StorageError('version-changed', 'The leased storage mount changed.');
+    }
+  }
+
   async #openLease(path, { signal, acquisitionSignal, expiresInMs, version, relatedPaths, extensionHint, beforeRead, snapshotDirectory }) {
     await this.start();
     this.#checkAcquisition(signal);
+    const resolvedMount = this.#vfs.resolve?.(path);
     const info = await this.#vfs.stat(path, { signal: acquisitionSignal });
     this.#checkAcquisition(signal);
     if (info.kind !== 'file') throw new StorageError('is-directory', 'A probe lease requires a file.');
     if (version != null && info.version !== version) throw new StorageError('version-changed', 'The leased object changed before it was opened.');
     const objects = new Map();
     const filename = relatedPaths.length ? encodeURIComponent(baseName(path)) : '';
-    objects.set(filename, { path, version: info.version, ifMatch: conditionalReadVersion(this.#vfs, path, info) });
+    objects.set(filename, { path, resolvedMount, version: info.version, ifMatch: conditionalReadVersion(this.#vfs, path, info) });
     for (const related of relatedPaths) {
       const relatedPath = normalizePath(related);
       if (parentPath(relatedPath) !== parentPath(path)) throw new StorageError('invalid-path', 'Related probe objects must share their directory.');
+      const relatedMount = this.#vfs.resolve?.(relatedPath);
       const relatedInfo = await this.#vfs.stat(relatedPath, { signal: acquisitionSignal });
       this.#checkAcquisition(signal);
       if (relatedInfo.kind !== 'file') throw new StorageError('is-directory', 'Related probe objects must be files.');
       objects.set(encodeURIComponent(baseName(relatedPath)), {
-        path: relatedPath, version: relatedInfo.version, ifMatch: conditionalReadVersion(this.#vfs, relatedPath, relatedInfo),
+        path: relatedPath, resolvedMount: relatedMount, version: relatedInfo.version, ifMatch: conditionalReadVersion(this.#vfs, relatedPath, relatedInfo),
       });
     }
+    for (const object of objects.values()) this.#checkMount(object);
     if (snapshotDirectory) {
       try {
         for (const object of objects.values()) {
           object.snapshot = await stageReadSnapshot(this.#vfs, object.path, object, snapshotDirectory, acquisitionSignal);
+          this.#checkMount(object);
           object.version = object.snapshot.version;
         }
         this.#checkAcquisition(signal);
@@ -205,6 +217,7 @@ export class ProbeReadBridge {
         response.end(request.method === 'HEAD' ? undefined : object.bytes);
         return;
       }
+      if (!object.snapshot) this.#checkMount(object);
       if (request.method === 'HEAD') {
         const info = object.snapshot ?? await this.#vfs.stat(object.path, { signal: controller.signal });
         if (object.version && object.version !== info.version) throw new StorageError('version-changed', 'The leased object changed.');

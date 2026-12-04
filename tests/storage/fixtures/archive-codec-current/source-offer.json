@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "scope": "Exact source recovery and unchanged published codec/license package identity; no compilation, historical build replay, or release acceptance.",
+  "scope": "Exact source recovery and license verification for the original codec, with a recorded build for the current package.",
   "sourceRecoveryComplete": true,
   "newCodecBuildExecuted": false,
   "historicalLinkMapReplayed": false,
@@ -3264,7 +3264,7 @@
         "member": "libarchive-3.8.10/libarchive/archive_read_support_format_rar5.c",
         "sha256": "0a21cc37ef7ae0f83bbffdac1b08414380787ddf1cddae7b8539985e4b28e3ab",
         "patch": {
-          "filename": "../../../../src/storage/resources/archive-codec-rar5.patch",
+          "filename": "sources/patched-libarchive/archive-codec-rar5-initial.patch",
           "bytes": 3881,
           "sha256": "0c46ee71f8b1b8b7036ed2e16e43cb8bab7810b477e569d91c6c467a483b05ca"
         }
@@ -3297,7 +3297,7 @@
     },
     {
       "name": "builder",
-      "filename": "../../../../tools/archive-codec-sources.json",
+      "filename": "sources/patched-libarchive/archive-codec-sources-initial.json",
       "bytes": 4195,
       "sha256": "78abdfea8965364d868476852a8f21accdd75b7f72461c7ff1ba2418df8513d2",
       "role": "unchanged-historical-record"
@@ -3637,5 +3637,10 @@
     "tests/metadata/book-comic-cover.test.js",
     "tests/storage/book-archives.test.js",
     "tests/storage/rar-entry.test.js"
-  ]
+  ],
+  "buildRecord": {
+    "path": "build-receipt.json",
+    "bytes": 1773,
+    "sha256": "ccbbbdc6c490f31826d0f7483a5abd7fcba16e02451cf6b514536fc1aff73ebe"
+  }
 }
