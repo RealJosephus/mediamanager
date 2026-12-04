@@ -8,7 +8,7 @@ import { nativeContainsSubPath } from '../library/native-path.js';
 
 const empty = value => value == null || value === '';
 const missing = value => value == null;
-const unique = values => values.filter((value, index) => values.findIndex(entry => ordinalIgnoreCaseKey(entry) === ordinalIgnoreCaseKey(value)) === index);
+const unique = values => firstBy(values, ordinalIgnoreCaseKey);
 const videoTypes = new Set(['Movie', 'Video', 'MusicVideo', 'Episode', 'Trailer']);
 const idIsValid = isValidProviderId;
 const cleanIds = person => {
@@ -18,19 +18,26 @@ const cleanIds = person => {
 
 function mergePeople(source, target) {
   const nameKey = person => ordinalIgnoreCaseKey(removeDiacritics(person.Name));
-  const names = [...new Set(target.map(nameKey))];
-  for (const key of names) {
-    const candidates = source.filter(person => nameKey(person) === key);
-    if (!candidates.length) continue;
-    target.filter(person => nameKey(person) === key).forEach((person, index) => {
-      const candidate = candidates[index] ?? candidates[0];
-      for (const [name, value] of Object.entries(candidate.ProviderIds ?? {})) {
-        if (!Object.keys(person.ProviderIds).some(existing => ordinalIgnoreCaseKey(existing) === ordinalIgnoreCaseKey(name))) Object.defineProperty(person.ProviderIds,name,{value,enumerable:true,writable:true,configurable:true});
-      }
-      if (!person.ImageUrl?.trim()) person.ImageUrl = candidate.ImageUrl;
-      if (!person.Role?.trim() && candidate.Role?.trim()) person.Role = candidate.Role;
-      if (person.SortOrder == null && candidate.SortOrder != null) person.SortOrder = candidate.SortOrder;
-    });
+  const groups = new Map();
+  for (const person of source) {
+    const key = nameKey(person);
+    if (!groups.has(key)) groups.set(key, { candidates: [], index: 0 });
+    groups.get(key).candidates.push(person);
+  }
+  for (const person of target) {
+    const group = groups.get(nameKey(person));
+    if (!group) continue;
+    const candidate = group.candidates[group.index++] ?? group.candidates[0];
+    const ids = new Set(Object.keys(person.ProviderIds).map(ordinalIgnoreCaseKey));
+    for (const [name, value] of Object.entries(candidate.ProviderIds ?? {})) {
+      const key = ordinalIgnoreCaseKey(name);
+      if (ids.has(key)) continue;
+      Object.defineProperty(person.ProviderIds, name, { value, enumerable: true, writable: true, configurable: true });
+      ids.add(key);
+    }
+    if (!person.ImageUrl?.trim()) person.ImageUrl = candidate.ImageUrl;
+    if (!person.Role?.trim() && candidate.Role?.trim()) person.Role = candidate.Role;
+    if (person.SortOrder == null && candidate.SortOrder != null) person.SortOrder = candidate.SortOrder;
   }
 }
 

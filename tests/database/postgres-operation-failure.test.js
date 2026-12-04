@@ -35,6 +35,27 @@ test('a swallowed SQL error must not report a committed domain transaction', asy
   }), 'saved');
   assert.deepEqual((await database.client.query('SELECT * FROM commit_tag')).rows, [{ id: 1 }]);
 });
+
+test('a disconnected borrowed PostgreSQL client fails its owner and is discarded', { timeout: 15000 }, async t => {
+  const database = await createPostgresTestDatabase(t, 'borrowed_disconnect', { max: 2 });
+  const backend = Promise.withResolvers(), resumeOwner = Promise.withResolvers(), disconnected = Promise.withResolvers();
+  database.pool.once('acquire', client => client.once('error', disconnected.resolve));
+  const operation = database.withConnection(async db => {
+    const [row] = (await db.client.query('SELECT pg_backend_pid() AS pid')).rows;
+    backend.resolve(row.pid);
+    await resumeOwner.promise;
+  });
+  const failure = assert.rejects(operation, { code: '57P01' });
+  try {
+    const pid = await Promise.race([backend.promise, failure]);
+    assert.ok(pid);
+    const [termination] = (await database.client.query('SELECT pg_terminate_backend($1) AS terminated', [pid])).rows;
+    assert.equal(termination.terminated, true);
+    await disconnected.promise;
+  } finally { resumeOwner.resolve(); await failure; }
+  const [next] = (await database.client.query('SELECT pg_backend_pid() AS pid')).rows;
+  assert.notEqual(next.pid, await backend.promise);
+});
 const reasonCases = [
   { name: 'public', create: publicError },
   ...['message', 'code', 'status', 'statusCode'].map(property => ({ name: `getter-${property}`, property, create() {

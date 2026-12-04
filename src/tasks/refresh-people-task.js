@@ -1,6 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { md5Guid } from '../core/identity.js';
+import { withCleanup } from '../core/operation-failure.js';
 import { quoteIdentifier as q } from '../database/model.js';
 import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.js';
+import { nativeTextSql } from '../database/native-text-sql.js';
 import { nativePersonIdentity } from '../library/identity.js';
 import { dateTicks, idKey } from '../library/records.js';
 import { nativeDate } from '../users/native.js';
@@ -8,7 +11,7 @@ import { ScheduledTaskWorker } from './refresh-library-task.js';
 
 const personType = nativeTextBytes('MediaBrowser.Controller.Entities.Person');
 
-async function reconcileCredits(store, signal) {
+async function reconcileCredits(store, names, signal) {
   return store.transaction(async db => {
     const people = q(db.schemaName) + '."Peoples"', credits = q(db.schemaName) + '."PeopleBaseItemMap"';
     const ranked = `SELECT "Id", first_value("Id") OVER (PARTITION BY "Name", "PersonType" ORDER BY "Id") AS keeper FROM ${people}`;
@@ -19,56 +22,85 @@ async function reconcileCredits(store, signal) {
       ORDER BY p."Id" ON CONFLICT ("ItemId", "PeopleId", "Role") DO NOTHING`, signal });
     await db.client.query({ text: `DELETE FROM ${people} WHERE "Id" IN (SELECT "Id" FROM (${ranked}) p WHERE "Id" <> keeper)`, signal });
     await db.client.query({ text: `DELETE FROM ${people} p WHERE NOT EXISTS (SELECT 1 FROM ${credits} c WHERE c."PeopleId" = p."Id")`, signal });
-    return (await db.client.query({ text: `SELECT DISTINCT "Name" FROM ${people} ORDER BY "Name"`, signal })).rows;
+    await db.client.query({ text: `CREATE TEMP TABLE ${names} AS SELECT DISTINCT "Name" FROM ${people}`, signal });
   }, { signal });
 }
 
 async function refreshPeople({ store, library, lifecycle, metadataScanner, logger, clock }, { signal, reportProgress }) {
   if (lifecycle.isScanRunning) return;
-  const names = await reconcileCredits(store, signal);
-  reportProgress(33);
-  const initial = await store.run(async db => (await db.client.query({ text: `SELECT "Id" FROM ${q(db.schemaName)}."BaseItems"
-    WHERE "Type" = $1`, values: [personType], signal })).rows, { signal });
-  const live = new Set();
-  const attempt = async (label, action) => {
-    signal.throwIfAborted();
-    try { await action(); }
-    catch (error) {
-      if (signal.aborted || error?.name === 'AbortError') throw error;
-      logger?.error?.(error, 'Error refreshing person ' + label);
-    }
-  };
-  for (const [index, row] of names.entries()) {
-    const name = decodeNativeTextBytes(row.Name);
-    live.add(idKey(nativePersonIdentity(name, library.options).Id));
-    await attempt(name, async () => {
-      const item = await library.getOrCreatePerson(name);
-      if (!dateTicks(item.DateLastRefreshed)) await metadataScanner.refreshLiveItem(item, { signal, IsAutomated: false });
-    });
-    reportProgress(33 + 33 * (index + 1) / names.length);
-  }
-  const dead = initial.filter(row => !live.has(idKey(decodeNativeTextBytes(row.Id)))).map(row => row.Id);
-  signal.throwIfAborted();
-  if (dead.length) await store.run(db => library.deleteQueryItemsUnsafeFast({ includeitemtypes: ['Person'], islocked: false }, {
-    deleteSourceFiles: true, itemIdsPlan: { text: `SELECT "Id" FROM ${q(db.schemaName)}."BaseItems" WHERE "Id" = ANY($1::bytea[])`, values: [dead] },
-  }), { signal });
-  reportProgress(66);
-  const cutoff = nativeDate(new Date(clock().valueOf() - 30 * 86_400_000));
-  // Fix the candidate set before refreshing. Each successful refresh can remove its own row from the predicate.
-  const candidates = await store.run(async db => (await db.client.query({ text: `SELECT p."Id",
-    (p."Overview" IS NOT NULL AND octet_length(p."Overview") > 0) AS overview, image.present
-    FROM ${q(db.schemaName)}."BaseItems" p CROSS JOIN LATERAL (SELECT EXISTS (
-      SELECT 1 FROM ${q(db.schemaName)}."BaseItemImageInfos" i WHERE i."ItemId" = p."Id" AND i."ImageType" = 0) AS present) image
-    WHERE p."Type" = $1 AND (p."DateLastRefreshed" IS NULL OR p."DateLastRefreshed" < $2)
-      AND (NOT image.present OR COALESCE(octet_length(p."Overview"), 0) = 0) ORDER BY p."Id"`,
-    values: [personType, nativeTextBytes(cutoff)], signal })).rows, { signal });
-  for (const [index, row] of candidates.entries()) {
-    const id = decodeNativeTextBytes(row.Id);
-    await attempt(id, () => metadataScanner.refreshItem(id, { signal, IsAutomated: false,
-      MetadataRefreshMode: row.overview ? 'ValidationOnly' : 'FullRefresh', ImageRefreshMode: row.present ? 'ValidationOnly' : 'FullRefresh' }));
-    reportProgress(66 + 34 * (index + 1) / candidates.length);
-  }
-  reportProgress(100);
+  await store.runBackgroundSession('refresh-people', async db => {
+    const suffix = randomUUID().replaceAll('-', '');
+    const [names, initial, live, candidates] = ['names', 'initial', 'live', 'candidates'].map(name => q(`mm_people_${name}_${suffix}`));
+    const items = `${q(db.schemaName)}."BaseItems"`, images = `${q(db.schemaName)}."BaseItemImageInfos"`;
+    const run = (text, values = []) => db.client.query({ text, values, signal });
+    const attempt = async (label, action) => {
+      signal.throwIfAborted();
+      try { await store.runDetached(action); }
+      catch (error) {
+        if (signal.aborted || error?.name === 'AbortError') throw error;
+        logger?.error?.(error, 'Error refreshing person ' + label);
+      }
+    };
+    const eachPage = async (table, column, visit) => {
+      const key = q(column);
+      await run(`CREATE UNIQUE INDEX ON ${table} (${key})`);
+      const [{ count }] = (await run(`SELECT count(*) FROM ${table}`)).rows;
+      for (let after = null, index = 0; ;) {
+        const { rows } = after === null
+          ? await run(`SELECT * FROM ${table} ORDER BY ${key} LIMIT 128`)
+          : await run(`SELECT * FROM ${table} WHERE ${key}>$1 ORDER BY ${key} LIMIT 128`, [after]);
+        if (!rows.length) return;
+        await visit(rows, index, Number(count));
+        index += rows.length;
+        after = rows.at(-1)[column];
+      }
+    };
+    await withCleanup(async () => {
+      await reconcileCredits(store, names, signal);
+      reportProgress(33);
+      await run(`CREATE TEMP TABLE ${initial} AS SELECT "Id" FROM ${items} WHERE "Type"=$1`, [personType]);
+      await run(`CREATE TEMP TABLE ${live} (id text PRIMARY KEY)`);
+      await eachPage(names, 'Name', async (rows, offset, total) => {
+        const entries = rows.map(row => decodeNativeTextBytes(row.Name));
+        await run(`INSERT INTO ${live} SELECT unnest($1::text[]) ON CONFLICT DO NOTHING`,
+          [entries.map(name => idKey(nativePersonIdentity(name, library.options).Id))]);
+        for (const [index, name] of entries.entries()) {
+          await attempt(name, async () => {
+            const item = await library.getOrCreatePerson(name);
+            if (!dateTicks(item.DateLastRefreshed)) await metadataScanner.refreshLiveItem(item, { signal, IsAutomated: false });
+          });
+          reportProgress(33 + 33 * (offset + index + 1) / total);
+        }
+      });
+      const absent = `SELECT "Id" FROM ${initial} WHERE NOT EXISTS (SELECT 1 FROM ${live} WHERE id=${nativeTextSql(db.schemaName).guidKey('"Id"')})`;
+      signal.throwIfAborted();
+      if ((await run(`SELECT EXISTS(${absent}) AS present`)).rows[0].present) {
+        await library.deleteQueryItemsUnsafeFast({ includeitemtypes: ['Person'], islocked: false }, {
+          deleteSourceFiles: true, itemIdsPlan: { text: absent, values: [] },
+        });
+      }
+      reportProgress(66);
+      const cutoff = nativeDate(new Date(clock().valueOf() - 30 * 86_400_000));
+      // Freeze the set before refreshes change its selection predicate.
+      await run(`CREATE TEMP TABLE ${candidates} AS SELECT p."Id", COALESCE(octet_length(p."Overview"), 0)>0 AS overview,
+        image.present FROM ${items} p CROSS JOIN LATERAL (SELECT EXISTS (
+          SELECT 1 FROM ${images} i WHERE i."ItemId"=p."Id" AND i."ImageType"=0) AS present) image
+        WHERE p."Type"=$1 AND (p."DateLastRefreshed" IS NULL OR p."DateLastRefreshed"<$2)
+          AND (NOT image.present OR COALESCE(octet_length(p."Overview"), 0)=0)`, [personType, nativeTextBytes(cutoff)]);
+      await eachPage(candidates, 'Id', async (rows, offset, total) => {
+        for (const [index, row] of rows.entries()) {
+          const id = decodeNativeTextBytes(row.Id);
+          await attempt(id, () => metadataScanner.refreshItem(id, { signal, IsAutomated: false,
+            MetadataRefreshMode: row.overview ? 'ValidationOnly' : 'FullRefresh', ImageRefreshMode: row.present ? 'ValidationOnly' : 'FullRefresh' }));
+          reportProgress(66 + 34 * (offset + index + 1) / total);
+        }
+      });
+      reportProgress(100);
+    }, [async () => {
+      try { await db.client.query(`DROP TABLE IF EXISTS ${names},${initial},${live},${candidates}`); }
+      catch (error) { db.discardConnection(error); throw error; }
+    }], 'Refresh People cleanup failed.');
+  }, { signal });
 }
 
 export class RefreshPeopleTaskWorker extends ScheduledTaskWorker {

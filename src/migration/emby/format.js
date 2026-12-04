@@ -148,7 +148,8 @@ export function sqliteValue(name, value) {
 }
 export function timeToSeconds(value) {
   if (!value) return null;
-  const millis = Date.parse(value.replace(' ', 'T').replace(/Z?$/, 'Z'));
+  const text = value.replace(' ', 'T');
+  const millis = Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/iu.test(text) ? text : text + 'Z');
   if (!Number.isFinite(millis)) throw new Error('Unsupported native timestamp: ' + value);
   return String(Math.floor(millis / 1000));
 }

@@ -42,3 +42,20 @@ test('Collection task retains admission through final progress and temporary rel
   releaseCleanup(); await running;
   assert.deepEqual(actions, ['admit', 'progress', 'cleanup', 'release']);
 });
+
+test('a failed relation cleanup discards the connection and retains the original error', async () => {
+  const primary = new Error('Collection selection failed.');
+  const cleanup = new Error('Temporary relation cleanup failed.');
+  const seen = [];
+  const db = { schemaName: 'admission', discardConnection(error) { seen.push(error); },
+    client: { async query() { throw cleanup; } } };
+  const task = new CollectionPostScanTask({ source: { ...unusedSource, getRootFolder() { throw primary; } },
+    store: { run: callback => callback(db) },
+    collections: { admitPostScanOperation: () => ({ release() { seen.push('released'); } }) } });
+  await assert.rejects(task.run(), error => {
+    assert.equal(error.cause, primary);
+    assert.deepEqual(error.errors, [primary, cleanup]);
+    return true;
+  });
+  assert.deepEqual(seen, [cleanup, 'released']);
+});

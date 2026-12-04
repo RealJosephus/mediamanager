@@ -4,6 +4,8 @@ import { buildPostgresItemPageQuery } from '../database/postgres-item-query.js';
 import { idKey } from './records.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { nativeTextBytes, decodeNativeTextBytes } from '../database/native-text.js';
+import { dropPostgresTemporaryTables } from '../database/postgres-temporary-tables.js';
+import { withCleanup } from '../core/operation-failure.js';
 
 const sourceTypes = ['MediaBrowser.Controller.Entities.Audio.Audio', 'MediaBrowser.Controller.Entities.MusicVideo',
   'MediaBrowser.Controller.Entities.Audio.MusicAlbum', 'MediaBrowser.Controller.Entities.Audio.MusicArtist'];
@@ -28,8 +30,7 @@ export class MusicGenresPostScanTask {
       const sql = nativeTextSql(db.schemaName);
       const table = name => `${q(db.schemaName)}.${q(name)}`;
       const plan = buildPostgresItemPageQuery(db, { includeitemtypes: ['MusicGenre'] }, { groupByPresentationKey: false });
-      let failed = false;
-      try {
+      return withCleanup(async () => {
         await db.client.query({ text: `/* music-genre-maintenance-names */
           CREATE TEMP TABLE ${names} AS
           SELECT row_number() OVER (ORDER BY selected."CleanValue" NULLS FIRST) AS "Ordinal", selected."Name"
@@ -65,11 +66,7 @@ export class MusicGenresPostScanTask {
           if (page.rows.length < 128) break;
         }
         reportProgress(100);
-      } catch (error) { failed = true; throw error; }
-      finally {
-        try { await db.client.query(`DROP TABLE IF EXISTS ${initial}, ${names}`); }
-        catch (cleanupError) { if (!failed) throw cleanupError; }
-      }
+      }, [() => dropPostgresTemporaryTables(db, [initial, names])], 'Music genre post-scan cleanup failed.');
     });
   }
 }

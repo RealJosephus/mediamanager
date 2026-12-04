@@ -1106,12 +1106,11 @@ export class PostgresDatabase {
     return this.inTransaction ? install(this) : this.transaction(install, { isolation: 'read-committed' });
   }
   async preflight({ legacyMaps = false } = {}) {
-    if (!this.connectionSession) return this.withConnection(database => database.inTransaction
-      ? database.preflight({ legacyMaps })
-      : database.transaction(session => session.preflight({ legacyMaps }), {
-        readOnly: true,
-        isolation: 'repeatable-read',
-      }));
+    if (!this.connectionSession) return this.withConnection(database => database.preflight({ legacyMaps }));
+    if (!this.inTransaction) return this.transaction(database => database.preflight({ legacyMaps }), {
+      readOnly: true,
+      isolation: 'repeatable-read',
+    });
     // The preceding reference has the same columns and constraints. Its existing
     // index definitions remain bound to the schema fingerprint recorded at creation.
     const storedModelHash = await this.getState('modelHash');

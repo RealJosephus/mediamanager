@@ -256,6 +256,7 @@ export class PluginHost {
   #services;
   #sinks=new Map();
   #listeners=new Set();
+  #images=new WeakMap();
   #lease;
   static async open(options={}) {const host=new PluginHost(options);try{await host.#open(options.snapshotOf);return host;}catch(e){await host.close().catch(()=>{});throw e;}}
   constructor(paths={}) {
@@ -443,9 +444,13 @@ export class PluginHost {
     const record = this.#required(id, version), image = record.package.manifest.mediamanager.imagePath;
     const contentType = imageType(image);
     if (!record.package.hasImage || !contentType) throw error(404, 'Plugin image not found.');
-    const bytes = await installedImage(this.directory, record.package, image);
+    let bytes = this.#images.get(record.package);
+    if (!bytes) {
+      bytes = await installedImage(this.directory, record.package, image);
+      if (bytes && bytes.length <= 512 * 1024) this.#images.set(record.package, bytes);
+    }
     if (!bytes) throw error(404, 'Plugin image not found.');
-    return { bytes, contentType };
+    return { bytes: Buffer.from(bytes), contentType };
   }); }
   get(id) {if(!Object.hasOwn(this.#state.plugins,id))throw error(404,'Plugin not found.');return this.#describe(id,this.#state.plugins[id]);}
   subscribe(listener) {this.#listeners.add(listener);return()=>this.#listeners.delete(listener);}

@@ -1067,8 +1067,9 @@ export function buildPostgresItemPageQuery(database, query, {
   }
 
   const relatedDirectOrContainer = directPredicate => `(${directPredicate.replaceAll('item.', 'i.')} OR (i."IsFolder" IS TRUE AND (EXISTS (SELECT 1 FROM ${ancestors} media_ancestor JOIN ${baseItems} item ON ${nativeTextSql(database.schemaName).guidLower("item.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("media_ancestor.\"ItemId\"")} WHERE ${nativeTextSql(database.schemaName).guidLower("media_ancestor.\"ParentItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND ${directPredicate}) OR EXISTS (SELECT 1 FROM ${links} media_link JOIN ${baseItems} item ON ${nativeTextSql(database.schemaName).guidLower("item.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("media_link.\"ChildId\"")} WHERE ${nativeTextSql(database.schemaName).guidLower("media_link.\"ParentId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND ${directPredicate}))))`;
+  const hasDataMarker = (alias, value) => `COALESCE(position(${bind(nativeTextBytes(value))}::bytea IN ${alias}."Data"), 0) > 0`;
   if (query.is3d !== undefined) {
-    const expression = relatedDirectOrContainer(`strpos(COALESCE(${project('item."Data"')}, ''), 'Video3DFormat') > 0`);
+    const expression = relatedDirectOrContainer(hasDataMarker('item', 'Video3DFormat'));
     predicates.push(query.is3d ? expression : `NOT ${expression}`);
   }
   if (query.videotypes?.length) {
@@ -1164,7 +1165,7 @@ export function buildPostgresItemPageQuery(database, query, {
 
   const folderAwareBoolean = directCondition => `(${directCondition.replaceAll('candidate.', 'i.')} OR EXISTS (SELECT 1 FROM ${ancestors} boolean_ancestor JOIN ${baseItems} candidate ON ${nativeTextSql(database.schemaName).guidLower("candidate.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("boolean_ancestor.\"ItemId\"")} WHERE ${nativeTextSql(database.schemaName).guidLower("boolean_ancestor.\"ParentItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND ${directCondition}) OR EXISTS (SELECT 1 FROM ${links} boolean_link JOIN ${baseItems} candidate ON ${nativeTextSql(database.schemaName).guidLower("candidate.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("boolean_link.\"ChildId\"")} WHERE ${nativeTextSql(database.schemaName).guidLower("boolean_link.\"ParentId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND ${directCondition}))`;
   if (query.isplaceholder !== undefined) {
-    const expression = folderAwareBoolean(`strpos(COALESCE(${project('candidate."Data"')}, ''), 'IsPlaceHolder":true') > 0`);
+    const expression = folderAwareBoolean(hasDataMarker('candidate', 'IsPlaceHolder":true'));
     predicates.push(query.isplaceholder ? expression : `NOT ${expression}`);
   }
   for (const [key, extraPredicate] of [

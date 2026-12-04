@@ -133,6 +133,16 @@ test('postgres: loaded empty link replacement clears only its parent and preserv
     assert.deepEqual(await rows(database), [other], kind + ': committed empty replacement preserves the other parent.');
     await database.insert('LinkedChildren', target);
   }
+  const storedChild = 'ef630000000000000000000000000004';
+  const incomingChild = 'EF630000-0000-0000-0000-000000000004';
+  await database.insert('BaseItems', postgresTestRow('BaseItems', { Id: storedChild, Type: folderType, Name: 'Restored child' }));
+  item.Id = parentId.replaceAll('-', '').toUpperCase();
+  publishNativeItemLinks(item, await store.createFromPlan({ parentId: item.Id, plan: {
+    text: `SELECT 1::bigint AS "Ordinal", NULL::bytea AS "ItemId", 0 AS "Type", NULL::bytea AS "Path", $1::bytea AS "LibraryItemId"`,
+    values: [nativeTextBytes(incomingChild)],
+  } }));
+  await database.transaction(session => store.persist(session, item));
+  assert.deepEqual(await rows(database), [{ ...target, ChildId: storedChild }, other]);
 });
 
 test('postgres: cold empty links preserve loaded aliases, clone snapshots and later mutable branches with max1', {

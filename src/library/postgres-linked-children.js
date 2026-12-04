@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import pg from 'pg';
-import { PostgresDatabase } from '../database/postgres.js';
+import { PostgresDatabase, postgresPoolOptions } from '../database/postgres.js';
 import { quoteIdentifier as q,tableDefinition } from '../database/model.js';
 import { decodeValue } from '../database/values.js';
 import { nativeTextBytes, decodeNativeTextBytes } from '../database/native-text.js';
@@ -10,7 +10,7 @@ import { nativeGuid } from '../users/native.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { createNativeResourceGraph } from './native-resource-graph.js';
 import { mapRecord } from './records.js';
-import { operationFailure as linkOperationFailure } from '../core/operation-failure.js';
+import { operationFailure as linkOperationFailure, withCleanup } from '../core/operation-failure.js';
 
 const handles = new WeakSet();
 const revisionObservers = new WeakMap();
@@ -79,7 +79,7 @@ export class PostgresLinkedChildrenStore {
       if (!database.pool?.options) throw new TypeError('The runtime link repository requires the native database pool configuration.');
       // Independent admission avoids nested AsyncLocalStorage reuse and a
       // deadlock when every native request connection is already checked out.
-      const pool = new pg.Pool({ ...database.pool.options, max: 1 });
+      const pool = new pg.Pool({ ...postgresPoolOptions(database.pool), max: 1 });
       this.relationDatabase = new PostgresDatabase(pool, database.schemaName);
       const native = database.root ?? database, relations = this.relationDatabase;
       // Reuse the actual query observer while pinning its forwarding facade to
@@ -159,10 +159,7 @@ export class PostgresLinkedChildrenStore {
 
   async initialize() {
     if (this.#closed || this.#schemaLease) throw new Error('SQL link runtime initializes exactly once.');
-    const poolOptions = this.relationDatabase.pool.options;
-    const options = { ...poolOptions };
-    if (Object.hasOwn(poolOptions, 'password')) options.password = poolOptions.password;
-    const lease = this.#schemaLease = new pg.Client(options);
+    const lease = this.#schemaLease = new pg.Client(postgresPoolOptions(this.relationDatabase.pool));
     lease.on('error', error => { this.#leaseError ??= error; });
     lease.on('end', () => { if (!this.#closing) this.#leaseError ??= new Error('The SQL link lease connection ended.'); });
     try {
@@ -482,21 +479,38 @@ export class PostgresLinkedChildrenStore {
   }
   async pinState(handle, { session, scopeId, slotId }) {
     this.check(handle);
-    await this.#using(session?.inTransaction ? null : session, async db => {
-    const previous=(await db.client.query(`SELECT set_id FROM ${this.pins} WHERE scope_id=$1 AND slot_id=$2`,[scopeId,encode(slotId)])).rows[0]?.set_id;
-    await db.client.query(`INSERT INTO ${this.pins}(scope_id,slot_id,set_id,revision)
-      VALUES ($1,$2,$3,$4) ON CONFLICT(scope_id,slot_id) DO UPDATE SET set_id=EXCLUDED.set_id,revision=EXCLUDED.revision`,
-    [scopeId, encode(slotId), handle.entry.id, handle.revision]);
-    if(previous&&previous!==handle.entry.id&&!this.#entries.get(previous)?.references)await db.client.query(`DELETE FROM ${this.sets} source WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM ${this.pins} pins WHERE pins.set_id=source.id)`,[previous]);
-    });
-    return Object.freeze({ runtimeId: this.runtimeId, scopeId, slotId, setId: handle.entry.id, revision: handle.revision.toString() });
+    const snapshot = this.retain(handle);
+    const setId = snapshot.entry.id, revision = snapshot.revision;
+    return withCleanup(async () => {
+      await this.#using(session?.inTransaction ? null : session, async db => {
+        const previous = (await db.client.query(`SELECT set_id FROM ${this.pins} WHERE scope_id=$1 AND slot_id=$2`,
+          [scopeId, encode(slotId)])).rows[0]?.set_id;
+        await db.client.query(`INSERT INTO ${this.pins}(scope_id,slot_id,set_id,revision)
+          VALUES ($1,$2,$3,$4) ON CONFLICT(scope_id,slot_id) DO UPDATE SET set_id=EXCLUDED.set_id,revision=EXCLUDED.revision`,
+        [scopeId, encode(slotId), setId, revision]);
+        if (previous && previous !== setId && !this.#entries.get(previous)?.references) {
+          await db.client.query(`DELETE FROM ${this.sets} source WHERE id=$1
+            AND NOT EXISTS(SELECT 1 FROM ${this.pins} pins WHERE pins.set_id=source.id)`, [previous]);
+        }
+      });
+      return Object.freeze({ runtimeId: this.runtimeId, scopeId, slotId, setId, revision: revision.toString() });
+    }, [() => this.release(snapshot, { session })], 'Linked state pin cleanup failed.');
   }
   async restoreState(token, { session } = {}) {
     if (token?.runtimeId !== this.runtimeId || !/^\d+$/u.test(token.revision)) throw new TypeError('State links belong to their active capturing runtime.');
-    const present = await this.#using(session?.inTransaction ? null : session, async db => (await db.client.query(`SELECT EXISTS(SELECT 1 FROM ${this.pins}
-      WHERE scope_id=$1 AND slot_id=$2 AND set_id=$3 AND revision=$4) AS present`, [token.scopeId, encode(token.slotId), token.setId, BigInt(token.revision)])).rows[0].present);
-    if (!present) throw new Error('The link state scope has been released.');
-    return this.#handle(token.setId, BigInt(token.revision));
+    this.#active(true);
+    const restored = this.#handle(token.setId, BigInt(token.revision));
+    try {
+      const present = await this.#using(session?.inTransaction ? null : session, async db => (await db.client.query(`SELECT EXISTS(SELECT 1 FROM ${this.pins}
+        WHERE scope_id=$1 AND slot_id=$2 AND set_id=$3 AND revision=$4) AS present`,
+        [token.scopeId, encode(token.slotId), token.setId, restored.revision])).rows[0].present);
+      if (!present) throw new Error('The link state scope has been released.');
+      return restored;
+    } catch (error) {
+      try { await this.release(restored, { session }); }
+      catch (cleanup) { throw linkOperationFailure([error, cleanup], 'Linked state restoration and cleanup failed.'); }
+      throw error;
+    }
   }
   async #collect(entry, session) {
     if (entry.references !== 0 || this.#entries.get(entry.id)?.references) return;
@@ -700,6 +714,11 @@ export class PostgresLinkedChildrenStore {
     try{
     const sql = nativeTextSql(session.schemaName), items = `${q(session.schemaName)}.${q('BaseItems')}`;
     const links = `${q(session.schemaName)}.${q('LinkedChildren')}`, order = `${q(session.controlSchema)}.item_order`;
+    const requestedParent = encode(item.Id);
+    const parent = (await session.client.query(`SELECT candidate."Id" FROM ${items} candidate
+      WHERE ${sql.guidKey('candidate."Id"')} = ${sql.guidKey('$1::bytea')}
+      ORDER BY (candidate."Id" = $1::bytea) DESC, candidate."Id" LIMIT 1`, [requestedParent])).rows[0];
+    const parentId = parent?.Id ?? requestedParent;
     // A relation published after this caller's REPEATABLE READ began is not
     // visible through that transaction. Read its pinned revision on the live
     // relation pool and copy bounded raw pages into the caller's SQL work set.
@@ -709,7 +728,7 @@ export class PostgresLinkedChildrenStore {
     // An actual empty raw revision has no path or resolution work. Its
     // replacement still belongs to the caller transaction and can roll back.
     if (!rows.length) {
-      await session.client.query(`DELETE FROM ${links} WHERE ${sql.guidKey('"ParentId"')}=${sql.guidKey('$1::bytea')}`, [encode(item.Id)]);
+      await session.client.query(`DELETE FROM ${links} WHERE "ParentId" = $1`, [parentId]);
       return;
     }
     const temporary = q('mm_link_save_' + randomUUID().replaceAll('-', ''));
@@ -749,7 +768,7 @@ export class PostgresLinkedChildrenStore {
     const resolvedGroups = `WITH resolved AS MATERIALIZED (
       SELECT source.*, COALESCE(cached."Id",by_path."Id",source."LibraryItemId",source."ItemId") AS child_id FROM ${temporary} source
       LEFT JOIN LATERAL (SELECT candidate."Id" FROM ${items} candidate WHERE ${sql.guidKey('candidate."Id"')}=${sql.guidKey('source."ItemId"')}
-        AND ${sql.guidKey('source."ItemId"')}<>'${zero}' LIMIT 1) cached ON TRUE
+        AND ${sql.guidKey('source."ItemId"')}<>'${zero}' ORDER BY (candidate."Id"=source."ItemId") DESC, candidate."Id" LIMIT 1) cached ON TRUE
       LEFT JOIN LATERAL (SELECT candidate."Id" FROM ${items} candidate JOIN ${order} native_order ON native_order.item_id=candidate."Id"
         WHERE candidate."Path"=source."Path" AND octet_length(source."Path")>0 ORDER BY native_order.position LIMIT 1) by_path ON cached."Id" IS NULL
     ), groups AS MATERIALIZED (${item.Type === 'Playlist' ? `SELECT "Ordinal" AS first_ordinal,"Type",child_id,"OriginalPath" FROM resolved WHERE child_id IS NOT NULL AND ${sql.guidKey('child_id')}<>'${zero}'`
@@ -758,10 +777,12 @@ export class PostgresLinkedChildrenStore {
         row_number() OVER(PARTITION BY ${sql.guidKey('child_id')} ORDER BY "Ordinal" DESC) AS last_position
         FROM resolved WHERE child_id IS NOT NULL AND ${sql.guidKey('child_id')}<>'${zero}') ranked WHERE last_position=1`})`;
     const selected = `${resolvedGroups} SELECT $1::bytea AS "ParentId",(row_number() OVER(ORDER BY first_ordinal)-1)::integer AS "SortOrder",
-      child_id AS "ChildId","Type" AS "ChildType" FROM groups WHERE EXISTS(SELECT 1 FROM ${items} candidate
-      WHERE ${sql.guidKey('candidate."Id"')}=${sql.guidKey('groups.child_id')})`;
-    await session.client.query(`DELETE FROM ${links} WHERE ${sql.guidKey('"ParentId"')}=${sql.guidKey('$1::bytea')}`, [encode(item.Id)]);
-    await session.client.query({ text: `INSERT INTO ${links}("ParentId","SortOrder","ChildId","ChildType") ${selected}`, values: [encode(item.Id)] });
+      child."Id" AS "ChildId","Type" AS "ChildType" FROM groups
+      CROSS JOIN LATERAL (SELECT candidate."Id" FROM ${items} candidate
+        WHERE ${sql.guidKey('candidate."Id"')}=${sql.guidKey('groups.child_id')}
+        ORDER BY (candidate."Id"=groups.child_id) DESC, candidate."Id" LIMIT 1) child`;
+    await session.client.query(`DELETE FROM ${links} WHERE "ParentId" = $1`, [parentId]);
+    await session.client.query({ text: `INSERT INTO ${links}("ParentId","SortOrder","ChildId","ChildType") ${selected}`, values: [parentId] });
     // Missing links are skipped by SQL. Keep warning projections paged rather
     // than reconstructing the entire failed member sequence in Node.
     if (logger?.warn) {

@@ -5,6 +5,7 @@ import { serializeLibraryOptions } from '../../library/library-options-store.js'
 import { decodeConfigurationXml } from '../../core/configuration-xml.js';
 import { escapeXml, escapeXmlAttribute } from '../../core/xml.js';
 import { XmlTokenCursor } from '../../core/xml-stream.js';
+import { ordinalIgnoreCaseKey } from '../../storage/ordinal-comparer.js';
 import { assetInventory, directory as ordinaryDirectory, exists, inventory } from './files.js';
 import { editObjectFields, itemTypes, jsonProperty, same } from './format.js';
 
@@ -21,6 +22,7 @@ const keys = [
   'SaveSubtitlesWithMedia',
 ];
 export function commonLibraryOptions(value = {}) {
+  value ??= {};
   return Object.fromEntries(keys.filter((k) => Object.hasOwn(value, k)).map((k) => [k, value[k]]));
 }
 export const libraryLocations = (options) => (options.PathInfos ?? [])
@@ -179,8 +181,11 @@ export async function reconcileJellyfinLibraryRemovals(changes, instance, {
     if (!libraries.has(name)) libraries.set(name, []);
     libraries.get(name).push(key);
   }
-  const replacements = new Set(changes.filter(({ key, value }) => key.startsWith('item/') && value?.type === itemTypes[4])
-    .map(({ value }) => libraryDirectoryName(value)));
+  const retainedDirectories = new Set(changes.filter(({ key, value }) => key.startsWith('item/') && value?.type === itemTypes[4])
+    .map(({ value }) => ordinalIgnoreCaseKey(libraryDirectoryName(value))));
+  for (const [name, keys] of libraries) {
+    if (keys.some(key => !deletions.has(key))) retainedDirectories.add(ordinalIgnoreCaseKey(name));
+  }
   const baseline = assetInventory(previousTargetAssets);
   const excludedDirectories = new Set(), conflicts = new Set(), removals = new Map();
   for (const [name, keys] of libraries) {
@@ -188,7 +193,7 @@ export async function reconcileJellyfinLibraryRemovals(changes, instance, {
     // Stale source-side files cannot recreate a deleted library or remove
     // configuration from a library retained by the row reconciler.
     excludedDirectories.add(name);
-    if (replacements.has(name) || keys.some(key => !deletions.has(key))) continue;
+    if (retainedDirectories.has(ordinalIgnoreCaseKey(name))) continue;
     const directory = path.join(libraryConfigRoot(instance), name);
     if (!await exists(directory)) continue;
     const prefix = name + '/';

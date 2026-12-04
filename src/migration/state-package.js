@@ -1552,6 +1552,7 @@ async function verifyStatePackageDetailed(directory, expectedMapOrder) {
     const pathProjector = createSqliteExportPathProjector({
       sourceContract: manifest.database.portableMountContract,
       targetContract: manifest.database.portableMountContract,
+      instanceStatePaths: { programData: instanceState.paths.programData, metadata: instanceState.paths.metadata },
     });
     if (JSON.stringify(await databaseDigest(database, { rowTransform: pathProjector.projectRow }))
       !== JSON.stringify(manifest.database.tables)) throw new Error('Database content digest mismatch');

@@ -9,6 +9,8 @@ import { buildPostgresArtistBatchLookupQuery } from './postgres-artist-maintenan
 import { captureNativeItemState, restoreNativeItemState, acquireNativeItemLinkOwner } from './native-item-entity.js';
 import { cloneNativeItemValue } from './native-item-value.js';
 import { dateTicks, idKey, mapRecord } from './records.js';
+import { dropPostgresTemporaryTables } from '../database/postgres-temporary-tables.js';
+import { withCleanup } from '../core/operation-failure.js';
 
 const cancellation = error => error?.name === 'AbortError' || error?.code === 'cancelled';
 const artistType = 'MediaBrowser.Controller.Entities.Audio.MusicArtist';
@@ -35,8 +37,8 @@ export class ArtistsPostScanTask {
       const initialPlan = buildPostgresItemPageQuery(db, { includeitemtypes: ['MusicArtist'] }, { groupByPresentationKey: false });
       const matchedPlan = buildPostgresArtistBatchLookupQuery(db, { text: `SELECT "Ordinal", "Name" FROM ${names}`, values: [] });
       const columns = tableDefinition('BaseItems').columns;
-      let completed = 0, refreshed = 0, unresolved = 0, ordinal = 0n, failed = false;
-      try {
+      let completed = 0, refreshed = 0, unresolved = 0, ordinal = 0n;
+      return withCleanup(async () => {
         await db.client.query(`/* artist-maintenance-names */ CREATE TEMP TABLE ${names} AS
           SELECT row_number() OVER (ORDER BY selected."CleanValue" NULLS FIRST) AS "Ordinal", selected."Name"
           FROM (SELECT DISTINCT ON (value."CleanValue") value."CleanValue", value."Value" AS "Name"
@@ -60,31 +62,31 @@ export class ArtistsPostScanTask {
             const matchedId = row.Id == null ? null : idKey(decodeNativeTextBytes(row.Id, 'runtime'));
             const name = row.__name == null ? null : decodeNativeTextBytes(row.__name, 'runtime');
             let item, itemOwner;
-            try {
-              if (matchedId) {
-                const saved = (await db.client.query({ text: `SELECT "Payload" FROM ${state} WHERE "Id" = $1`, values: [matchedId] })).rows[0];
-                if (saved) item = await restoreNativeItemState(deserialize(saved.Payload), this.library.options, { linkedChildren: this.linkedChildren, session: db });
-                else {
-                  item = mapRecord(Object.fromEntries(columns.map(column => [column.name, decodeValue(column, row[column.name], 'postgres')])));
-                  item.Path = this.library.options?.expandPath?.(item.Path) ?? item.Path;
-                }
-              } else item = await this.library.getArtist(name);
-              if (item) {
-                itemOwner = acquireNativeItemLinkOwner(item);
-                await db.client.query({ text: `INSERT INTO ${live} VALUES ($1) ON CONFLICT DO NOTHING`, values: [idKey(item.Id)] });
-                const present = (await db.client.query({ text: `SELECT EXISTS (
-                  SELECT 1 FROM ${initial} WHERE "Id" = $1) AS "Present"`, values: [idKey(item.Id)] })).rows[0].Present;
-                if (!present || dateTicks(item.DateLastRefreshed) === 0n) {
-                  await this.metadataScanner.refreshLiveItem(item, { signal });
-                  refreshed++;
-                }
-              }
-            } catch (error) {
-              if (signal?.aborted || cancellation(error)) throw error;
-              unresolved++;
-              this.logger.error?.(error, `Error refreshing ${name}`);
-            } finally {
+            await withCleanup(async () => {
               try {
+                if (matchedId) {
+                  const saved = (await db.client.query({ text: `SELECT "Payload" FROM ${state} WHERE "Id" = $1`, values: [matchedId] })).rows[0];
+                  if (saved) item = await restoreNativeItemState(deserialize(saved.Payload), this.library.options, { linkedChildren: this.linkedChildren, session: db });
+                  else {
+                    item = mapRecord(Object.fromEntries(columns.map(column => [column.name, decodeValue(column, row[column.name], 'postgres')])));
+                    item.Path = this.library.options?.expandPath?.(item.Path) ?? item.Path;
+                  }
+                } else item = await this.library.getArtist(name);
+                if (item) {
+                  itemOwner = acquireNativeItemLinkOwner(item);
+                  await db.client.query({ text: `INSERT INTO ${live} VALUES ($1) ON CONFLICT DO NOTHING`, values: [idKey(item.Id)] });
+                  const present = (await db.client.query({ text: `SELECT EXISTS (
+                    SELECT 1 FROM ${initial} WHERE "Id" = $1) AS "Present"`, values: [idKey(item.Id)] })).rows[0].Present;
+                  if (!present || dateTicks(item.DateLastRefreshed) === 0n) {
+                    await this.metadataScanner.refreshLiveItem(item, { signal });
+                    refreshed++;
+                  }
+                }
+              } catch (error) {
+                if (signal?.aborted || cancellation(error)) throw error;
+                unresolved++;
+                this.logger.error?.(error, `Error refreshing ${name}`);
+              }
               if (matchedId && item) {
                 const captured = await captureNativeItemState(item, { linkedChildren: this.linkedChildren, session: db, scopeId, slotId: matchedId });
                 // SQL ownership can observe nested mutable values through Proxies.
@@ -93,11 +95,7 @@ export class ArtistsPostScanTask {
                   ON CONFLICT ("Id") DO UPDATE SET "Payload" = EXCLUDED."Payload"`,
                   values: [matchedId, serialize(cloneNativeItemValue(captured))] });
               }
-              } finally {
-                itemOwner?.release();
-                await this.linkedChildren.flushReleases({ session: db });
-              }
-            }
+            }, [() => itemOwner?.release(), () => this.linkedChildren.flushReleases({ session: db })], 'Artist state cleanup failed.');
             reportProgress(++completed / count * 100);
           }
           if (page.length < 128) break;
@@ -116,14 +114,9 @@ export class ArtistsPostScanTask {
           });
         }
         reportProgress(100);
-      } catch (error) { failed = true; throw error; }
-      finally {
-        try {
-          await this.linkedChildren.releaseStateScope(scopeId, { session: db });
-          await this.linkedChildren.flushReleases({ session: db });
-          await db.client.query(`DROP TABLE IF EXISTS ${live}, ${state}, ${matched}, ${initial}, ${names}`);
-        } catch (cleanupError) { if (!failed) throw cleanupError; }
-      }
+      }, [() => this.linkedChildren.releaseStateScope(scopeId, { session: db }),
+        () => this.linkedChildren.flushReleases({ session: db }),
+        () => dropPostgresTemporaryTables(db, [live, state, matched, initial, names])], 'Artist post-scan cleanup failed.');
     });
   }
 }

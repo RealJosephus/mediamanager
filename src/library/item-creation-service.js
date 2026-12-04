@@ -11,6 +11,7 @@ import { loadPostgresNavigationRows,
 import { BoundedItemCache } from './bounded-item-cache.js';
 
 const trailerTypes = [null, 'ComingSoonToTheaters', 'ComingSoonToDvd', 'ComingSoonToStreaming', 'Archive', 'LocalTrailer'];
+const onItemResolved = Symbol('resolved native item owner');
 
 function itemScopeFailure(errors) {
   if (errors.length === 1) return errors[0];
@@ -56,9 +57,10 @@ export class ItemCreationService {
   retainItem(item) { return acquireNativeItemLinkOwner(item); }
 
   async withItem(id, operation, options) {
-    const item = await this.getItemById(id, options);
+    let owner;
+    const item = await this.getItemById(id, { ...options, [onItemResolved]: item => { owner = this.retainItem(item); } });
     if (!item) return operation(null);
-    const owner = this.retainItem(item);
+    owner ??= this.retainItem(item);
     let value, primary, failed = false;
     try { value = await operation(item); }
     catch (error) { primary = error; failed = true; }
@@ -88,10 +90,10 @@ export class ItemCreationService {
 
   unregisterItem(id) { this.#registered.delete(idKey(id)); }
 
-  async getItemById(id, { expandPath = this.library.options.expandPath ?? (value => value) } = {}) {
+  async getItemById(id, { expandPath = this.library.options.expandPath ?? (value => value), [onItemResolved]: resolved } = {}) {
     const key = idKey(id);
     const cached = this.#registered.get(key);
-    if (cached) return cached;
+    if (cached) { resolved?.(cached); return cached; }
     const item = await this.store.run(async db => {
       const rows = await loadPostgresRowsByIds(db, [id]);
       if (!rows.length) return null;
@@ -116,6 +118,7 @@ export class ItemCreationService {
     if (!item) return null;
     this.recordRepositorySnapshot(item, item.NativeRepositoryColumns);
     this.#cacheItem(item);
+    resolved?.(item);
     return item;
   }
 

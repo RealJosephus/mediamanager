@@ -2,6 +2,8 @@ import { decodeNativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { randomUUID } from 'node:crypto';
 import { quoteIdentifier as q } from '../database/model.js';
+import { dropPostgresTemporaryTables } from '../database/postgres-temporary-tables.js';
+import { withCleanup } from '../core/operation-failure.js';
 
 const moviePageSize = 1000;
 const nodePageSize = 128;
@@ -26,8 +28,8 @@ export class CollectionPostScanTask {
     let admission;
     try { admission = this.collections.admitPostScanOperation(); }
     catch (error) { return Promise.reject(error); }
-    return Promise.resolve().then(() => this.store.run(db => this.#run(db, admission, reportProgress)))
-      .finally(() => admission.release());
+    return withCleanup(() => this.store.run(db => this.#run(db, admission, reportProgress)),
+      [() => admission.release()], 'Collection admission cleanup failed.');
   }
 
   async #run(db, admission, reportProgress) {
@@ -35,8 +37,7 @@ export class CollectionPostScanTask {
     const prefix = 'mm_collection_' + randomUUID().replaceAll('-', '');
     const roots = q(prefix + '_roots'), page = q(prefix + '_page'), members = q(prefix + '_members');
     const groups = q(prefix + '_groups'), initial = q(prefix + '_initial');
-    let failed = false;
-    try {
+    return withCleanup(async () => {
       const root = await this.source.getRootFolder();
       const rootQuery = await this.source.rootQuery(db, root);
       await db.client.query({ text: `/* collection-maintenance-roots */ CREATE TEMP TABLE ${roots} AS ${rootQuery.text}`,
@@ -117,10 +118,6 @@ export class CollectionPostScanTask {
         if (groupPage.length < nodePageSize) break;
       }
       reportProgress(100);
-    } catch (error) { failed = true; throw error; }
-    finally {
-      try { await db.client.query(`DROP TABLE IF EXISTS ${initial}, ${groups}, ${page}, ${members}, ${roots}`); }
-      catch (cleanupError) { if (!failed) throw cleanupError; }
-    }
+    }, [() => dropPostgresTemporaryTables(db, [initial, groups, page, members, roots])], 'Collection post-scan cleanup failed.');
   }
 }

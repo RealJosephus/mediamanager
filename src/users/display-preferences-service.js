@@ -3,6 +3,8 @@ import { domainError, nativeGuid, enumName } from './native.js';
 import { tryParseClrInt32Enum } from '../metadata/clr-enum.js';
 import { clrTrim, clrWhitespace } from '../metadata/whitespace.js';
 import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
+import { quoteIdentifier as q } from '../database/model.js';
+import { nativeTextBytes } from '../database/native-text.js';
 
 export const displayPreferenceEnums = Object.freeze({
   ScrollDirection: ['Horizontal', 'Vertical'], SortOrder: ['Ascending', 'Descending'],
@@ -13,6 +15,8 @@ export const displayPreferenceEnums = Object.freeze({
     'Folders', 'Mixed', 'Photos', 'PhotoAlbums', 'SeriesTimers', 'Studios', 'Videos']
 });
 const sectionDefaults = [1, 4, 5, 9, 8, 7, 6, 0];
+const maxPreferenceEntries = 10000;
+const preferenceBatchSize = 128;
 const booleanWhitespace = new RegExp(`^[${clrWhitespace}\\u0000]+|[${clrWhitespace}\\u0000]+$`, 'gu');
 const parseEnum = (value, type) => tryParseClrInt32Enum(value, displayPreferenceEnums[type], { ignoreCase: true });
 const enumNumber = (value, type) => typeof value === 'number' ? value : displayPreferenceEnums[type].indexOf(value);
@@ -22,9 +26,9 @@ const present = value => value != null && value !== '';
 function parseInteger(value) {
   const text = value.replace(/\0+$/u, '');
   if (!/^[\x09-\x0d\x20]*[+-]?[0-9]+[\x09-\x0d\x20]*$/u.test(text)) throw new TypeError('Invalid display preference integer.');
-  const number = BigInt(text);
-  if (number < -2147483648n || number > 2147483647n) throw new RangeError('Display preference integer is out of range.');
-  return Number(number);
+  const number = Number(text);
+  if (number < -2147483648 || number > 2147483647) throw new RangeError('Display preference integer is out of range.');
+  return number === 0 ? 0 : number;
 }
 
 function itemIdentity(value) {
@@ -52,6 +56,26 @@ async function* pages(database, table, where) {
     if (rows.length < 128) return;
     after = { Id: rows.at(-1).Id };
   }
+}
+
+async function writeUserSettingsBatch(database, where, rows, partial) {
+  if (!partial) return database.insertBatch('CustomItemDisplayPreferences', rows);
+  const table = `${q(database.schemaName)}."CustomItemDisplayPreferences"`;
+  // Preserve the row identity and sequence value of an existing setting.
+  // Only previously unseen keys reach the INSERT in each bounded batch.
+  await database.client.query(`WITH incoming AS (
+      SELECT * FROM unnest($4::bytea[], $5::bytea[]) WITH ORDINALITY AS entry("Key", "Value", "Order")
+    ), updated AS (
+      UPDATE ${table} stored SET "Value" = incoming."Value"
+      FROM incoming WHERE stored."UserId" = $1 AND stored."ItemId" = $2 AND stored."Client" = $3
+        AND stored."Key" = incoming."Key"
+      RETURNING stored."Key"
+    )
+    INSERT INTO ${table} ("UserId", "ItemId", "Client", "Key", "Value")
+    SELECT $1, $2, $3, incoming."Key", incoming."Value" FROM incoming
+    WHERE NOT EXISTS (SELECT 1 FROM updated WHERE updated."Key" = incoming."Key")
+    ORDER BY incoming."Order"`, [nativeTextBytes(where.UserId), nativeTextBytes(where.ItemId), nativeTextBytes(where.Client),
+    rows.map(row => nativeTextBytes(row.Key)), rows.map(row => row.Value == null ? null : nativeTextBytes(row.Value))]);
 }
 
 export class DisplayPreferencesService {
@@ -149,15 +173,19 @@ export class DisplayPreferencesService {
 
   updateUserSettings(userId, settings, { partial = false } = {}) {
     const where = userSettingsIdentity(userId);
+    if (settings.size > maxPreferenceEntries) return Promise.reject(domainError(400, 'Too many user settings.'));
     return this.#run(() => this.store.transaction(async database => {
       await requireSettingsUser(database, where.UserId);
       if (!partial) await database.deleteWhere('CustomItemDisplayPreferences', where);
+      let batch = [];
       for (const [Key, Value] of settings) {
-        const key = { ...where, Key };
-        const current = partial && (await database.rows('CustomItemDisplayPreferences', { where: key, columns: ['Id'], limit: 1 }))[0];
-        if (current) await database.update('CustomItemDisplayPreferences', { Id: current.Id }, { Value });
-        else await database.insert('CustomItemDisplayPreferences', { ...key, Value });
+        batch.push({ ...where, Key, Value });
+        if (batch.length === preferenceBatchSize) {
+          await writeUserSettingsBatch(database, where, batch, partial);
+          batch = [];
+        }
       }
+      if (batch.length) await writeUserSettingsBatch(database, where, batch, partial);
     }));
   }
 
@@ -207,7 +235,7 @@ export class DisplayPreferencesService {
           this.onError(new Error(`Invalid ViewType: ${value}`)); custom.delete(key);
         }
       }
-      if (custom.size > 10000) throw domainError(400, 'Too many custom display preferences.');
+      if (custom.size + sections.length > maxPreferenceEntries) throw domainError(400, 'Too many custom display preferences.');
       const item = await this.#item(database, where);
       Object.assign(item, { SortBy: input.SortBy ?? 'SortName', SortOrder: enumNumber(input.SortOrder, 'SortOrder'),
         RememberIndexing: input.RememberIndexing, RememberSorting: input.RememberSorting, ItemId: where.ItemId });
@@ -228,7 +256,9 @@ export class DisplayPreferencesService {
       await this.store.transaction(async database => {
         await database.update('DisplayPreferences', { Id: display.Id }, display);
         // Detached native HomeSections are appended; previous rows remain persisted.
-        for (const section of sections) await database.insert('HomeSection', section);
+        for (let offset = 0; offset < sections.length; offset += preferenceBatchSize) {
+          await database.insertBatch('HomeSection', sections.slice(offset, offset + preferenceBatchSize));
+        }
       });
     });
   }

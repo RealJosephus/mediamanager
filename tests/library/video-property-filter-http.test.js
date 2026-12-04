@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { queryPostgresItemPage } from '../../src/database/postgres-item-query.js';
+import { createPostgresTestDatabase, postgresTestRow } from '../database/postgres-fixture.js';
 import { recordItemFilterCandidate } from './item-filter-http-scenario.js';
 
 const input = JSON.parse(await readFile(new URL('./fixtures/video-property-filters/input.json', import.meta.url), 'utf8'));
@@ -67,3 +69,25 @@ for (const dialect of ['postgres']) {
     });
   });
 }
+
+test('container filters can match markers in raw descendant data imported from SQLite', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
+}, async t => {
+  const database = await createPostgresTestDatabase(t, 'video_filter_bytes');
+  const folderId = '11111111-1111-1111-1111-111111111111', videoId = '22222222-2222-2222-2222-222222222222';
+  const data = Buffer.concat([
+    Buffer.from('{"Overview":"'), Buffer.from([0xff]), Buffer.from('","Video3DFormat":"HalfSideBySide","IsPlaceHolder":true}'),
+  ]);
+  await database.transaction(async db => {
+    await db.insert('BaseItems', postgresTestRow('BaseItems', { Id: folderId, Type: 'MediaBrowser.Controller.Entities.Folder',
+      Name: 'Folder', IsFolder: true, Data: '{}' }));
+    await db.insert('BaseItems', postgresTestRow('BaseItems', { Id: videoId, ParentId: folderId,
+      Type: 'MediaBrowser.Controller.Entities.Video', Name: 'Video', Data: '{}' }));
+    // Load the preserved bytes without asking the runtime to hydrate the imported row.
+    await db.client.query('UPDATE "BaseItems" SET "Data" = $1 WHERE "Id" = $2', [data, Buffer.from(videoId)]);
+    await db.insert('AncestorIds', postgresTestRow('AncestorIds', { ItemId: videoId, ParentItemId: folderId }));
+  });
+  const page = await queryPostgresItemPage(database, { ids: [folderId], is3d: true, isplaceholder: true });
+  assert.deepEqual(page.rows.map(row => row.Id), [folderId]);
+  assert.equal(page.total, 1);
+});

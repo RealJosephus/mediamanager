@@ -173,6 +173,7 @@ test('Lyrics GET matches actual Native parsing/stream selection through Local an
     for (const reason of [false, Object.assign(new Error('Consumer rejected the actual lyric bytes.'), { code: 'lyric-consumer', status: 409, statusCode: 409 })]) {
       const cleanup = new Error('Injected close failure after the real Local handle closed.');
       const vfs = { openRead: async (...args) => {
+        assert.equal(await runtime.store.run(session => session.inTransaction), false);
         const handle = await runtime.storage.vfs.openRead(...args);
         return { ...handle, stream: (async function* () {
           const iterator = handle.stream[Symbol.asyncIterator]();
@@ -191,7 +192,7 @@ test('Lyrics GET matches actual Native parsing/stream selection through Local an
     }
     let inject = true, backend, sqlError;
     database.queryHook = async function (...args) {
-      if (inject && args[0] === 'FETCH FORWARD 128 FROM lyric_stream_entries') {
+      if (inject && args[0]?.text?.startsWith('/* lyric-read-path-page */')) {
         inject = false; backend = Number((await this.query('SELECT pg_backend_pid() AS pid')).rows[0].pid);
         try { return await this.query('SELECT * FROM pg_catalog.mediamanager_missing_lyric_relation'); }
         catch (error) { sqlError = error; throw error; }
@@ -200,8 +201,9 @@ test('Lyrics GET matches actual Native parsing/stream selection through Local an
     };
     const failedRead = await request(input.cases[0]); database.queryHook = undefined;
     assert.equal(failedRead.status, 500); assert.equal(sqlError.code, '42P01');
-    const active = await database.client.query('SELECT pid FROM pg_catalog.pg_stat_activity WHERE pid=$1', [backend]); assert.deepEqual(active.rows, []);
-    report.faults.push({ scope: 'Node-only actual PostgreSQL read failure and aborted-transaction CLOSE', error: errorValue(sqlError), backendGone: active.rows.length === 0 });
+    const active = await database.client.query("SELECT pid FROM pg_catalog.pg_stat_activity WHERE pid=$1 AND state='idle in transaction (aborted)'", [backend]);
+    assert.deepEqual(active.rows, []);
+    report.faults.push({ scope: 'Node-only actual PostgreSQL page read failure', error: errorValue(sqlError), openAbortedTransaction: active.rows.length > 0 });
     assert.deepEqual(wire(await request(input.cases[0])), baseline);
     for (const file of input.files) assert.equal(hash(await readFile(file.filename)), hash(Buffer.from(file.base64, 'base64')));
     assert.equal(stringifyNativeJson(await readRows()), before);

@@ -2,6 +2,7 @@ import { nativeTextBytes, decodeNativeTextBytes } from '../database/native-text.
 import { randomUUID } from 'node:crypto';
 import { quoteIdentifier as q } from '../database/model.js';
 import { cleanValue } from './records.js';
+import { nativeTextSql } from '../database/native-text-sql.js';
 
 function postgresTable(database, name) {
   if (database?.dialect !== 'postgres'
@@ -36,15 +37,20 @@ export async function replacePostgresItemProviderIds(database, itemId, entries) 
 export async function replacePostgresItemAncestors(database, itemId, ancestorIds) {
   const ancestors = postgresTable(database, 'AncestorIds');
   const items = postgresTable(database, 'BaseItems');
+  const sql = nativeTextSql(database.schemaName);
   const result = await database.client.query(`
     WITH input("ParentItemId", "InputOrder") AS (
       SELECT source."ParentItemId", source.ordinality
       FROM unnest($2::bytea[]) WITH ORDINALITY AS source("ParentItemId", ordinality)
     ),
     desired AS (
-      SELECT input."ParentItemId", input."InputOrder"
+      SELECT resolved."Id" AS "ParentItemId", input."InputOrder"
       FROM input
-      JOIN ${items} parent ON parent."Id" = input."ParentItemId"
+      CROSS JOIN LATERAL (
+        SELECT parent."Id" FROM ${items} parent
+        WHERE ${sql.guidKey('parent."Id"')} = ${sql.guidKey('input."ParentItemId"')}
+        ORDER BY (parent."Id" = input."ParentItemId") DESC, parent."Id" LIMIT 1
+      ) resolved
     ),
     upserted AS (
       INSERT INTO ${ancestors} ("ItemId", "ParentItemId")
@@ -84,12 +90,20 @@ export async function replacePostgresItemValues(database, itemId, desiredValues)
     WITH desired("Type", "Value", "CleanValue", "NewId") AS (
       SELECT * FROM unnest($2::integer[], $3::bytea[], $4::bytea[], $5::bytea[])
     ),
-    resolved AS (
+    existing AS MATERIALIZED (
+      SELECT stored."ItemValueId", stored."Type", stored."Value" FROM ${values} stored
+      JOIN desired ON desired."Type" = stored."Type" AND desired."Value" = stored."Value"
+    ),
+    inserted AS (
       INSERT INTO ${values} AS stored ("ItemValueId", "CleanValue", "Type", "Value")
       SELECT desired."NewId", desired."CleanValue", desired."Type", desired."Value"
       FROM desired
+      WHERE NOT EXISTS (SELECT 1 FROM existing WHERE existing."Type" = desired."Type" AND existing."Value" = desired."Value")
       ON CONFLICT ("Type", "Value") DO UPDATE SET "Value" = stored."Value"
       RETURNING "ItemValueId", "Type", "Value"
+    ),
+    resolved AS (
+      SELECT * FROM existing UNION ALL SELECT * FROM inserted
     ),
     added AS (
       INSERT INTO ${maps} ("ItemValueId", "ItemId")

@@ -449,7 +449,7 @@ test('PostgreSQL explicit bulk initialization refreshes expression statistics an
   }
 });
 
-test('PostgreSQL preflight reads concurrent runtime initialization from one catalog snapshot', {
+test('PostgreSQL preflight on an already borrowed connection reads one catalog snapshot', {
   skip: !process.env.MEDIAMANAGER_TEST_POSTGRES
 }, async t => {
   const connectionString = process.env.MEDIAMANAGER_TEST_POSTGRES;
@@ -493,7 +493,7 @@ test('PostgreSQL preflight reads concurrent runtime initialization from one cata
     return result;
   };
 
-  const preflight = observer.preflight();
+  const preflight = observer.withConnection(database => database.preflight());
   await catalogReadPromise;
   try {
     await initializer.initializeRuntimeSchema();

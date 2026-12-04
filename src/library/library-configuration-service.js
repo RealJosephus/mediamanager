@@ -25,6 +25,8 @@ const linkFailure = error => Object.assign(libraryError(501, 'Library configurat
 const validLibrarySegment = name => typeof name === 'string' && clrTrim(name) !== ''
   && !name.includes('\0') && path.basename(name) === name && name !== '.' && name !== '..'
   && (path.sep !== '\\' || !/[. ]$/u.test(name));
+const validNewLibraryName = name => validLibrarySegment(name)
+  && !/[<>:"/\\|?*\x00-\x1f]/u.test(name) && !/[. ]$/u.test(name);
 
 /** Native library configuration files are instance state; media existence is
  * observed exclusively through the configured state/VFS asset source. */
@@ -136,7 +138,7 @@ export class LibraryConfigurationService {
     catch (error) { if (absent(error)) return false; throw error; }
   }
   async #virtualDirectory(name) {
-    if (!validLibrarySegment(name)) {
+    if (!validNewLibraryName(name)) {
       throw libraryError(404, 'The media collection does not exist.');
     }
     if (process.platform !== 'win32' && /[\\:]/u.test(name)) {
@@ -221,7 +223,8 @@ export class LibraryConfigurationService {
     await this.configurationStore.updateContentTypes(entries => entries.filter(entry => !matches(entry)));
   }
   async #shortcut(directory, info) {
-    let basename = nativeFileNameWithoutExtension(info.Path).replace(/["<>|\x00-\x1f:*?\\/]/gu, ''), filename = path.join(directory, basename + '.mblink');
+    let basename = nativeFileNameWithoutExtension(info.Path).replace(/["<>|\x00-\x1f:*?\\/]/gu, '').trim() || 'Media';
+    let filename = path.join(directory, basename + '.mblink');
     while (await this.#fileExists(filename)) { basename += '1'; filename = path.join(directory, basename + '.mblink'); }
     const target = this.optionsStore.reversePath(info.Path);
     // Exclusive creation also prevents a link introduced after #statePath
@@ -363,7 +366,7 @@ export class LibraryConfigurationService {
       if (typeof name !== 'string' || clrTrim(name) === '' || typeof newName !== 'string' || clrTrim(newName) === '') {
         throw libraryError(400, 'The current and new library names are required.');
       }
-      if (!validLibrarySegment(newName)) return { status: 400, body: 'The new name is not a valid library name.' };
+      if (!validNewLibraryName(newName)) return { status: 400, body: 'The new name is not a valid library name.' };
       const newPath = await this.#statePath(path.join(this.root, newName));
       if (!validLibrarySegment(name)) return { status: 404, body: 'The media collection does not exist.' };
       const currentPath = await this.#statePath(path.join(this.root, name));
