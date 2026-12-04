@@ -32,20 +32,29 @@ export function probeFrameRate(value) {
   return denominator === 0 ? null : Math.fround(Math.fround(Number(parts[0])) / denominator);
 }
 
+const MAX_INT32 = 2147483647;
+const clampBitrate = value => (Number.isFinite(value) && value > 0 ? Math.min(Math.trunc(value), MAX_INT32) : null);
+
 export function estimatedAudioBitrate(codec, profile, channels) {
-  if (!channels || channels < 1 || !codec) return null;
+  if (!Number.isFinite(channels) || channels < 1 || !codec) return null;
   const multichannel = channels > 2;
   switch (codec.toLowerCase()) {
     case 'aac': case 'mp3': case 'mp2': return multichannel ? 320000 : 192000;
     case 'ac3': case 'eac3': return multichannel ? 640000 : 192000;
-    case 'dts': case 'dca': return profile?.toLowerCase().includes('hd ma') ? channels * 700000 : multichannel ? 1509000 : 768000;
+    case 'dts': case 'dca': return profile?.toLowerCase().includes('hd ma') ? clampBitrate(channels * 700000) : multichannel ? 1509000 : 768000;
     case 'opus': return multichannel ? 256000 : 128000;
     case 'vorbis': return multichannel ? 320000 : 160000;
     case 'wmav1': case 'wmav2': case 'wmapro': return multichannel ? 384000 : 192000;
-    case 'flac': case 'alac': return channels * 480000;
-    case 'truehd': case 'mlp': return channels * 700000;
+    case 'flac': case 'alac': return clampBitrate(channels * 480000);
+    case 'truehd': case 'mlp': return clampBitrate(channels * 700000);
     default: return null;
   }
+}
+
+function parsedRatio(value) {
+  if (typeof value !== 'string') return null;
+  const parts = value.split(':').map(int32);
+  return parts.length === 2 && parts.every(part => part > 0) ? parts[0] / parts[1] : null;
 }
 
 function aspectRatio(stream) {
@@ -118,9 +127,10 @@ function normalizeStream(raw, format, frames, isAudio) {
     if (isAudio || ['bmp', 'gif', 'png', 'webp'].some(codec => same(raw.codec_name, codec)) || same(raw.codec_name, 'mjpeg') && !text(stream.CodecTag)) stream.Type = 'EmbeddedImage';
     stream.AspectRatio = aspectRatio(raw);
     stream.BitDepth ??= ({ yuv420p: 8, yuv444p: 8, yuv420p10le: 10, yuv444p10le: 10, yuv420p12le: 12, yuv444p12le: 12 })[raw.pix_fmt?.toLowerCase()] ?? null;
-    const sar = raw.sample_aspect_ratio?.split(':').map(Number), dar = raw.display_aspect_ratio;
-    const nearSquare = sar?.length === 2 && sar[1] > 0 && Math.abs(sar[0] / sar[1] - 1) <= .01;
-    stream.IsAnamorphic = !raw.sample_aspect_ratio && !dar || nearSquare ? false : raw.sample_aspect_ratio !== '0:1' ? true : dar === '0:1' ? false : dar !== aspectRatio({ ...raw, display_aspect_ratio: null });
+    const sar = parsedRatio(raw.sample_aspect_ratio), dar = parsedRatio(raw.display_aspect_ratio);
+    const frameRatio = raw.width > 0 && raw.height > 0 ? raw.width / raw.height : null;
+    const pixelRatio = sar ?? (dar !== null && frameRatio !== null ? dar / frameRatio : 1);
+    stream.IsAnamorphic = Math.abs(pixelRatio - 1) > .01;
     stream.RefFrames = raw.refs > 0 ? raw.refs : null;
     for (const [source, target] of Object.entries({ color_range: 'ColorRange', color_space: 'ColorSpace', color_transfer: 'ColorTransfer', color_primaries: 'ColorPrimaries' })) stream[target] = raw[source] || null;
     for (const side of raw.side_data_list ?? []) {
@@ -163,7 +173,7 @@ export function normalizeProbe(raw, { path = null, protocol = 'Http', videoType 
     }
     if (bitrate == null) {
       const sum = streams.reduce((total, stream) => total + (stream.BitRate ?? 0), 0);
-      if (sum > 0) bitrate = sum;
+      if (sum > 0) bitrate = clampBitrate(sum);
     }
   }
   const audio = (raw.streams ?? []).find(stream => stream.codec_type === 'audio');

@@ -21,10 +21,10 @@ export async function measureLoudness(mediaEncoder, urls, { album = false, signa
       args.push('-f', 'concat', '-safe', '0', '-i', manifest);
     } else args.push('-i', urls[0]);
     args.push('-af', 'ebur128=framelog=verbose', '-f', 'null', '-');
-    const { stderr } = await captureMediaProcess(mediaEncoder.encoderPath, args, {
-      environment: mediaEncoder.environment, signal, timeoutMs: loudnessTimeoutMs, maxOutputBytes: 1024 * 1024,
+    const { stderr, exitCode } = await captureMediaProcess(mediaEncoder.encoderPath, args, {
+      environment: mediaEncoder.environment, signal, timeoutMs: loudnessTimeoutMs, maxOutputBytes: 1024 * 1024, retainStderrTail: true,
     });
-    const measured = integratedLoudness.exec(stderr.toString('utf8'));
+    const measured = exitCode === 0 && integratedLoudness.exec(stderr.toString('utf8'));
     result = measured ? Math.fround(Number(measured[1])) : null;
   } catch (error) { failure = error; }
   if (directory) {

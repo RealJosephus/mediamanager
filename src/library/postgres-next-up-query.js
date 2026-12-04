@@ -321,7 +321,7 @@ export function buildPostgresNextUpPageQuery(database, {
           ORDER BY ${rewatchDate} DESC NULLS LAST, episode.__source_order ASC,
             version."Id" ASC, rewatch_data."CustomDataKey" ASC) AS __rank
       FROM regular episode
-      JOIN ${baseItems} version ON ${postgresAliasedVersionFamilyKey(database.schemaName, 'version')} = replace(${nativeTextSql(database.schemaName).guidLower("episode.\"Id\"")}, '-', '')
+      JOIN ${baseItems} version ON ${postgresAliasedVersionFamilyKey(database.schemaName, 'version')} = ${postgresAliasedVersionFamilyKey(database.schemaName, 'episode')}
       JOIN ${userData} rewatch_data ON ${nativeTextSql(database.schemaName).guidLower("rewatch_data.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("version.\"Id\"")}
       WHERE ${includeRewatch} AND replace(${nativeTextSql(database.schemaName).guidLower("rewatch_data.\"UserId\"")}, '-', '') = ${user} AND rewatch_data."Played" IS TRUE
     ), rewatch_last AS (
@@ -504,8 +504,8 @@ function nextUpEntries(rows) {
   }));
 }
 
-async function hydrateNextUpEntries(database, entries) {
-  const preferredIds = await queryPostgresPreferredNextUpIds(database, entries);
+async function hydrateNextUpEntries(database, entries, input) {
+  const preferredIds = await queryPostgresPreferredNextUpIds(database, entries, input);
   const rows = preferredIds.length ? await database.rows('BaseItems', { whereIn: { Id: preferredIds } }) : [];
   const byId = new Map(rows.map(row => [idKey(row.Id), row]));
   return preferredIds.map(id => byId.get(idKey(id))).filter(Boolean);
@@ -522,7 +522,7 @@ export async function queryPostgresNextUpPage(database, input = {}) {
   const total = enableTotalRecordCount && result.rows.length
     ? safeNonnegativeInteger(result.rows[0].TotalRecordCount, 'Next Up count') : 0;
   return {
-    rows: await hydrateNextUpEntries(database, entries), entries,
+    rows: await hydrateNextUpEntries(database, entries, input), entries,
     total,
     startIndex, plan: plan.eligiblePlan,
   };
@@ -569,7 +569,7 @@ export async function withPostgresNextUpPages(database, input, consume) {
         if (!active) throw new Error('The Next Up source consumer has completed.');
         const raw = (await database.client.query(`/* next-up-page */ SELECT * FROM ${source} WHERE "Ordinal">$1 ORDER BY "Ordinal" LIMIT 128`, [after])).rows;
         if (!raw.length) return;
-        const entries = nextUpEntries(raw), rows = await hydrateNextUpEntries(database, entries);
+        const entries = nextUpEntries(raw), rows = await hydrateNextUpEntries(database, entries, input);
         after = entries.at(-1).ordinal;
         yield { rows, entries };
       }
@@ -598,7 +598,7 @@ export async function withPostgresNextUpPages(database, input, consume) {
   }
 }
 
-async function queryPostgresPreferredNextUpIds(database, entries) {
+async function queryPostgresPreferredNextUpIds(database, entries, { userId, visibility, versionVisibility = visibility }) {
   if (!entries.length) return [];
   const baseItems = qualified(database, 'BaseItems');
   const links = qualified(database, 'LinkedChildren');
@@ -611,6 +611,16 @@ async function queryPostgresPreferredNextUpIds(database, entries) {
   const textValue = value => value == null ? null : nativeTextBytes(value);
   const values = [entries.map(entry => entry.ordinal), entries.map(entry => textValue(entry.nextId)),
     entries.map(entry => textValue(entry.lastId)), entries.map(entry => textValue(entry.playedVersionId)), ecmaWhitespaceCharacters];
+  let visibleVersions = '';
+  if (versionVisibility) {
+    const plan = buildPostgresItemPageQuery(database, { enabletotalrecordcount: false }, {
+      userId, visibility: versionVisibility, includeAlternateVersions: true, includeOwnedItems: true, includePlaceholderRows: true,
+      itemIdsPlan: { text: 'SELECT DISTINCT __source_id AS "Id" FROM source_ids', values: [] },
+    });
+    const offset = values.length;
+    visibleVersions = `, visible_versions AS (${plan.text.replace(/\$(\d+)/gu, (_, index) => `$${Number(index) + offset}`)})`;
+    values.push(...plan.values);
+  }
   const ecmaTrimCharacters = '$5';
   const sourceSuffix = `regexp_replace(array_to_string(source.__stem_tokens[prefix.__prefix_length + 1:], ''), '^[ _.-]+', '')`;
   const sourceLabel = `concat_ws('/', CASE WHEN source.__stem IS NULL THEN source.__source_name
@@ -664,7 +674,7 @@ async function queryPostgresPreferredNextUpIds(database, entries) {
       FROM group_sources grouped
       JOIN ${links} relation ON ${nativeTextSql(database.schemaName).guidLower("relation.\"ParentId\"")} = ${nativeTextSql(database.schemaName).guidLower("grouped.__source_id")} AND relation."ChildType" = 2
       JOIN ${baseItems} child ON ${nativeTextSql(database.schemaName).guidLower("child.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("relation.\"ChildId\"")}
-    ), source_unique AS (
+    )${visibleVersions}, source_unique AS (
       SELECT * FROM (SELECT source_ids.*, ${nativeTextSql(database.schemaName).projection('source_item."Name"')} AS __source_name,
           ${nativeTextSql(database.schemaName).projection('source_item."Path"')} AS __source_path,
           ${qualified(database, postgresSafeNativeItemDataFunctionName)}(source_item."Type", source_item."Data") AS __source_data,
@@ -741,6 +751,7 @@ async function queryPostgresPreferredNextUpIds(database, entries) {
       FROM source_labels candidate JOIN played_labels played
         ON played.__ordinal = candidate.__ordinal AND played.__label = candidate.__label
       WHERE candidate.__role = 'next'
+        ${visibleVersions ? 'AND EXISTS (SELECT 1 FROM visible_versions visible WHERE visible."Id" = candidate.__source_id)' : ''}
     ), matching AS (
       SELECT candidate.__ordinal, candidate.__source_id,
         row_number() OVER (PARTITION BY candidate.__ordinal ORDER BY

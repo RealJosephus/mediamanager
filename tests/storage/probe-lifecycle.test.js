@@ -138,6 +138,20 @@ async function fixture(t, backend = 'postgres', probe, configuration, { max = 10
   return { database, store, adapter, vfs, service, registry, host, loadContext, library };
 }
 
+test('a cold audio refresh honors stored UTC offsets and the native timestamp tolerance', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
+}, async t => {
+  const { database, adapter, service } = await fixture(t);
+  const admitted = new Error('Probe admitted for the changed source.');
+  service.probe = async () => { throw admitted; };
+  await database.update('BaseItems', { Id: id }, { RunTimeTicks: 1_000_000n, DateModified: '2026-09-26 00:00:00+00:00' });
+  await adapter.write('/sample.wav', wave(), { modified: '2026-09-26T00:00:01.000000000+00:00' });
+  assert.equal((await service.refresh(id)).reason, 'native-fields-present');
+
+  await adapter.write('/sample.wav', wave(), { modified: '2026-09-26T00:00:01.000000100+00:00' });
+  await assert.rejects(service.refresh(id), error => error === admitted);
+});
+
 test('DVD directory probe persists first-file media information, summed duration and disc-local external streams', {
   skip: !process.env.MEDIAMANAGER_TEST_POSTGRES
 }, async t => {

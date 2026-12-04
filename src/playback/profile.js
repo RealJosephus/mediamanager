@@ -392,7 +392,9 @@ function selectTranscode(source, item, profile, options, audio, video, subtitle,
     }
     if (isVideo && video && !videoCodecs.some(codec => equal(codec, video.Codec))) mask |= reasons.VideoCodecNotSupported;
     if (!isVideo && !audioDirect && options.CanEncodeAudio && !options.CanEncodeAudio(get(entry, 'AudioCodec', container))) continue;
-    const maxChannels = get(entry, 'MaxAudioChannels') == null ? undefined : Number(get(entry, 'MaxAudioChannels'));
+    const configuredChannels = get(entry, 'MaxAudioChannels');
+    const maxChannels = configuredChannels == null || typeof configuredChannels === 'string' && !configuredChannels.trim()
+      ? undefined : Number(configuredChannels);
     const matching = candidates.find(stream => audioCodecs.some(codec => equal(codec, stream.Codec)));
     const audioFailures = matching && isVideo ? compatibility(target, matching, profile, 'VideoAudio') : 0;
     const exceedsChannels = isVideo && matching && matching.Channels > maxChannels;
@@ -440,7 +442,9 @@ function selectTranscode(source, item, profile, options, audio, video, subtitle,
     requested.VideoBitRate = projected.VideoBitrate; requested.AudioBitRate = projected.AudioBitrate;
     if (!(protocol === 'hls' ? options.CanHls?.(source, requested) : options.CanRemux?.(source, requested))) continue;
     const query = [];
-    const append = (name, value) => { if (value != null && value !== '') query.push(`${name}=${value}`); };
+    const append = (name, value) => {
+      if (value != null && value !== '') query.push(`${encodeURIComponent(name)}=${encodeURIComponent(String(value)).replaceAll('%2C', ',')}`);
+    };
     append('DeviceProfileId', get(profile, 'Id')?.replaceAll('-', '').toLowerCase());
     append('DeviceId', options.DeviceId);
     append('MediaSourceId', source.Id);

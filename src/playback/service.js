@@ -306,7 +306,6 @@ export class PlaybackService {
       this.#publishedLivePath(result.MediaSource, request);
       if (profile) {
         if (!itemId) throw httpError(400, "Guid can't be empty. (Parameter 'id')");
-        if (!item) throw httpError(404, 'Item not found.');
         if (!user) throw httpError(404, 'User not found.');
         const limit = user.RemoteClientBitrateLimit > 0 ? user.RemoteClientBitrateLimit : this.configuration.RemoteClientBitrateLimit;
         const max = limit > 0 && this.isLocalNetwork && !this.isLocalNetwork(remoteEndPoint)
@@ -336,7 +335,7 @@ export class PlaybackService {
     catch (error) { if (error.status === 404) return notFound(); throw error; }
   }
 
-  async file(itemId, { user, mediaSourceId, filename = false, playback = false, streamOptions } = {}) {
+  async file(itemId, { user, authenticated = Boolean(user), mediaSourceId, filename = false, playback = false, streamOptions } = {}) {
     let item = await this.library.getItemRecord(itemId, { user });
     if (playback && user && !user.Policy.EnableMediaPlayback) throw httpError(403, 'Media playback is not allowed.');
     if (mediaSourceId && mediaSourceId.toLowerCase() !== item.Id.replaceAll('-', '').toLowerCase()) {
@@ -353,7 +352,8 @@ export class PlaybackService {
         { headers: source.RequiredHttpHeaders, serverVersion: this.serverVersion });
       if (source && source.Protocol !== 'File') throw httpError(400, `Input protocol ${source.Protocol} cannot be streamed statically`);
       if (streamOptions?.MediaType === 'Video' && ['Dvd', 'BluRay'].includes(source?.VideoType)) {
-        return this.remuxStream(item.Id, { ...streamOptions, user, MediaSourceId: source.Id, Container: streamOptions.Container || 'ts' });
+        if (!authenticated && !user) throw httpError(401, 'Authentication is required for disc remuxing.');
+        return this.remuxStream(item.Id, { ...streamOptions, user, authenticated, MediaSourceId: source.Id, Container: streamOptions.Container || 'ts' });
       }
     }
     return vfsStreamResult(this.vfs, this.accessPath(item), { contentType: getMimeType(item.Path), filename: filename ? path.win32.basename(item.Path).replaceAll('"', '') : undefined });
@@ -380,13 +380,17 @@ export class PlaybackService {
       : vfsStreamResult(this.vfs, accessPath, options);
   }
 
-  async remuxStream(itemId, { user, ...options } = {}) {
+  async remuxStream(itemId, { user, authenticated = true, signal, ...options } = {}) {
     const item = await this.library.getItemRecord(itemId, { user });
+    signal?.throwIfAborted();
     if (user && (!user.Policy.EnableMediaPlayback || !user.Policy.EnablePlaybackRemuxing
       && !user.Policy.EnableAudioPlaybackTranscoding && !user.Policy.EnableVideoPlaybackTranscoding)) throw httpError(403, 'Media remuxing is not allowed.');
-    options.PermitAudioEncoding = user?.Policy.EnableAudioPlaybackTranscoding;
-    options.PermitVideoEncoding = user?.Policy.EnableVideoPlaybackTranscoding;
+    options.PermitAudioEncoding = user ? user.Policy.EnableAudioPlaybackTranscoding : Boolean(authenticated);
+    options.PermitVideoEncoding = user ? user.Policy.EnableVideoPlaybackTranscoding : Boolean(authenticated);
     const liveId = options.LiveStreamId?.trim();
+    if ((liveId || item.Type === 'LiveTvChannel') && user && !user.Policy.IsAdministrator && user.Policy.EnableLiveTvAccess === false) {
+      throw httpError(403, 'Live TV access is not allowed.');
+    }
     const liveStreams = liveId ? this.getLiveStreams?.() : undefined;
     let source;
     if (liveId) {
@@ -397,7 +401,7 @@ export class PlaybackService {
         options.VideoBitRate = Math.min(options.VideoBitRate, source.FallbackMaxStreamingBitrate);
       }
     } else {
-      const sources = await this.sources(item, user);
+      const sources = await this.sources(item, user, { signal });
       source = options.MediaSourceId ? sources.find(value => value.Id.toLowerCase() === options.MediaSourceId.toLowerCase()) : sources[0];
     }
     if (!source) throw httpError(404, 'Media source not found.');
@@ -409,6 +413,7 @@ export class PlaybackService {
   #remuxSource(source, options, userId, openRead) {
     const accessPath = openRead ? undefined : this.accessPath({ Id: source.Id, Path: source.Path });
     return new BinaryResult(async (request, response) => {
+      if (request.aborted || response.destroyed) { response.destroy(); return; }
       const controller = new AbortController();
       const abort = () => controller.abort();
       request.once('aborted', abort); response.once('close', abort);
@@ -423,12 +428,18 @@ export class PlaybackService {
   }
 
   async hlsStream(itemId, kind, { user, remoteEndPoint, ...options } = {}) {
-    // StreamingHelpers resolves the source without a user visibility filter.
-    // The HLS controller requires authentication; PlaybackInfo applies policy.
-    const item = await this.library.getItemRecord(itemId);
+    options.PlaybackUserId = user?.Id;
+    const item = await this.library.getItemRecord(itemId, { user });
+    if (user && (!user.Policy.EnableMediaPlayback || !user.Policy.EnablePlaybackRemuxing
+      && !user.Policy.EnableAudioPlaybackTranscoding && !user.Policy.EnableVideoPlaybackTranscoding)) {
+      throw httpError(403, 'Media playback is not allowed.');
+    }
     const liveStreams = this.getLiveStreams?.();
     const liveId = options.LiveStreamId?.trim();
-    const sources = liveId ? [liveStreams?.getLiveStream(liveId)].filter(Boolean) : await this.sources(item, null);
+    if (liveId && user && user.Policy.EnableLiveTvAccess === false) {
+      throw httpError(403, 'Live TV access is not allowed.');
+    }
+    const sources = liveId ? [liveStreams?.getLiveStream(liveId, item.Id)].filter(Boolean) : await this.sources(item, user);
     const source = !liveId && options.MediaSourceId ? sources.find(value => value.Id.toLowerCase() === options.MediaSourceId.toLowerCase()) : sources[0];
     if (!source) throw httpError(404, 'Media source not found.');
     if (!this.hls) throw httpError(503, 'HLS has not been configured.');
@@ -436,6 +447,12 @@ export class PlaybackService {
     options.PermitVideoEncoding = user?.Policy.EnableVideoPlaybackTranscoding;
     options.CanDeliverHlsSubtitle = stream => this.canDeliverHlsSubtitle(source, stream);
     options.LiveInput = Boolean(liveId);
+    if (liveId && item.MediaType === 'Audio') {
+      // The audio master and the native EVENT handler live under sibling
+      // routes. Keep the public proxy prefix and the radio's audio-only plan.
+      if (kind === 'master' && options.MediaType === 'Audio') options.LivePlaylistPath = `../../Videos/${guid(item.Id)}/live.m3u8`;
+      if (kind === 'event') options.MediaType = 'Audio';
+    }
     if (options.EnableAdaptiveBitrateStreaming && remoteEndPoint != null) {
       options.RemoteClient = this.isLocalNetwork?.(remoteEndPoint) === false;
     }
@@ -513,7 +530,7 @@ export class PlaybackService {
       if (error?.status === 404) return new HttpResult(404, 'Item not found.', { text: true });
       throw error;
     }
-    const source = (await this.library.getMediaSources(item.Id)).find(candidate => candidate.Id === mediaSourceId);
+    const source = (await this.library.getMediaSources(item.Id, { user })).find(candidate => candidate.Id === mediaSourceId);
     if (!source) return new HttpResult(404, 'Media source not found.', { text: true });
     const stream = source.MediaStreams.find(candidate => candidate.Type === 'Audio' && candidate.Index === index);
     if (!stream) return new HttpResult(404, 'Audio stream not found.', { text: true });
@@ -612,7 +629,7 @@ export class PlaybackService {
         }
         if (format === 'vtt' && options.addVttTimeMap) {
           const offset = options.vttTimestampMapMpegts ?? defaultVttTimestampMapMpegts;
-          bytes = Buffer.from(bytes.toString('utf8').replaceAll('WEBVTT', `WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:${offset},LOCAL:00:00:00.000`));
+          bytes = Buffer.from(bytes.toString('utf8').replace(/^\uFEFF?WEBVTT/u, `WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:${offset},LOCAL:00:00:00.000`));
         }
         checkAbort(controller.signal);
         await BinaryResult.bytes(bytes, getMimeType(`subtitle.${format}`), { knownLength: format !== 'json' }).send(request, response);
@@ -668,7 +685,21 @@ export class PlaybackService {
       try {
         const result = await this.extraction.attachment(source, attachment, accessPath, { signal: controller.signal });
         checkAbort(controller.signal);
-        await BinaryResult.bytes(result.bytes, attachment.MimeType?.trim() ? attachment.MimeType : 'application/octet-stream').send(request, response);
+        const rawMime = attachment.MimeType?.trim() || 'application/octet-stream';
+        const baseMime = rawMime.split(';')[0].trim().toLowerCase();
+        const safeInline = baseMime === 'application/octet-stream'
+          || baseMime.startsWith('font/')
+          || baseMime === 'application/x-truetype-font'
+          || baseMime === 'application/vnd.ms-opentype'
+          || baseMime.startsWith('application/font-')
+          || baseMime.startsWith('application/x-font-')
+          || ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(baseMime);
+        const activeWebMime = ['text/html', 'application/xhtml+xml', 'image/svg+xml', 'text/javascript',
+          'application/javascript', 'application/x-javascript', 'text/ecmascript', 'application/ecmascript'].includes(baseMime);
+        const contentType = activeWebMime ? 'application/octet-stream' : rawMime;
+        const headers = { 'X-Content-Type-Options': 'nosniff' };
+        if (!safeInline) headers['Content-Disposition'] = 'attachment';
+        await BinaryResult.bytes(result.bytes, contentType, { headers }).send(request, response);
       } catch (error) { this.extractionError(error, controller.signal); }
       finally { request.removeListener('aborted', abort); response.removeListener('close', abort); }
     });

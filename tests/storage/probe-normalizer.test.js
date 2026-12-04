@@ -20,6 +20,16 @@ test('normalization rejects malformed durations and oversized native integers', 
   assert.throws(() => normalizeProbe({ format: { size: '9223372036854775808' } }), { code: 'invalid-response' });
 });
 
+test('unset sample aspect ratio infers pixel shape from display and frame dimensions', () => {
+  for (const sample of ['', '0:1', 'N/A', undefined]) {
+    const input = { index: 0, codec_type: 'video', codec_name: 'h264', width: 1920, height: 1080,
+      sample_aspect_ratio: sample, display_aspect_ratio: '16:9' };
+    assert.equal(normalizeProbe({ streams: [input] }).MediaStreams[0].IsAnamorphic, false);
+    input.width = 1440;
+    assert.equal(normalizeProbe({ streams: [input] }).MediaStreams[0].IsAnamorphic, true);
+  }
+});
+
 test('ffprobe codec tags survive stream and attachment projection', () => {
   const info = normalizeProbe({ streams: [
     { index: 0, codec_type: 'video', codec_name: 'mpeg2video', codec_tag_string: '[2][0][0][0]' },

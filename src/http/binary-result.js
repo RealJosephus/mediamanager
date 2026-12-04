@@ -4,8 +4,9 @@ export { singleRange } from '../storage/range.js';
 
 export class BinaryResult {
   constructor(send) { this.send = send; }
-  static bytes(bytes, contentType, { knownLength = true } = {}) {
+  static bytes(bytes, contentType, { knownLength = true, headers } = {}) {
     return new BinaryResult(async (request, response) => {
+      if (headers) for (const [name, value] of Object.entries(headers)) if (value !== undefined) response.setHeader(name, value);
       response.setHeader('Content-Type', contentType);
       if (knownLength) response.setHeader('Content-Length', bytes.length);
       if (request.method !== 'HEAD') response.write(bytes);

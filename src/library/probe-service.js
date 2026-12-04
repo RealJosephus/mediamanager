@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { tableDefinition } from '../database/model.js';
 import { parseLosslessJson } from '../core/json.js';
+import { NativeLruCache } from '../core/native-lru.js';
 import { nativeGuid } from '../users/native.js';
 import { nativeDate } from '../sessions/user-data.js';
 import { ProbeReadBridge } from '../storage/probe-bridge.js';
@@ -26,6 +27,7 @@ import { MetadataUpdateHost } from '../metadata/update-host.js';
 import { MetadataImages } from '../metadata/images.js';
 import { itemRequiresJson } from './item-data.js';
 import { cloneNativeItemEntity } from './native-item-entity.js';
+import { loadPostgresRowsByIds } from './postgres-library-query.js';
 
 const streamTypes = ['Audio', 'Video', 'Subtitle', 'EmbeddedImage', 'Data', 'Lyric'];
 const values = (table, source) => Object.fromEntries(tableDefinition(table).columns.map(column => [column.name, source[column.name] ?? (column.nullable ? null : column.clrType === 'bool' ? false : 0)]));
@@ -60,8 +62,10 @@ async function transportTimestamp(vfs, path, { signal, version } = {}) {
   finally { await handle?.close(); }
 }
 
+const maxShortcutFileBytes = 1024 * 1024;
+
 export class ProbeService {
-  #cache = new Map();
+  #cache = new NativeLruCache(4096);
   #active = new Map();
   #reads = new Set();
   #lifetime = new AbortController();
@@ -158,12 +162,22 @@ export class ProbeService {
         style: /^[A-Za-z]:[\\/]|^\\\\/u.test(item.Path) ? 'windows' : 'posix' });
       before ??= await this.vfs.stat(virtualPath, { signal });
       if (before.kind !== 'file') throw new StorageError('is-directory', 'Shortcut source must be a file.');
+      if (before.size != null && before.size > BigInt(maxShortcutFileBytes)) {
+        throw new StorageError('too-large', 'Shortcut file exceeds maximum size.');
+      }
       const version = this.vfs.capabilities(virtualPath).reliableVersion === true ? before.version : undefined;
       const handle = await this.vfs.openRead(virtualPath, { signal, ifMatch: version ?? undefined });
       let text;
       try {
         const chunks = [];
-        for await (const chunk of handle.stream) { checkAbort(signal); chunks.push(Buffer.from(chunk)); }
+        let total = 0;
+        for await (const chunk of handle.stream) {
+          checkAbort(signal);
+          const bytes = Buffer.from(chunk);
+          total += bytes.length;
+          if (total > maxShortcutFileBytes) throw new StorageError('too-large', 'Shortcut file exceeds maximum size.');
+          chunks.push(bytes);
+        }
         text = decodeNativeText(Buffer.concat(chunks));
       } finally { await handle.close(); }
       if (version != null && (await this.vfs.stat(virtualPath, { signal })).version !== version) {
@@ -225,8 +239,10 @@ export class ProbeService {
   async #refresh(itemId, { force = false, signal, virtualPath, replaceAllMetadata = false, metadataRefreshMode = 'Default', notify = true, onCommitted, externalDataInvalidated = false,
     enableRemoteContentProbe = false, onShortcutRead } = {}) {
     checkAbort(signal);
-    const item = await this.store.run(async database => (await database.rows('BaseItems', { where: { Id: itemId } }))[0]);
+    const candidatesById = await this.store.run(database => loadPostgresRowsByIds(database, [itemId], { signal }), { signal });
+    const item = candidatesById.find(candidate => candidate.Id === itemId) ?? candidatesById[0];
     if (!item) throw new StorageError('not-found', 'The media item does not exist.');
+    itemId = item.Id;
     const data = dataOf(item);
     const loaded = this.loadContext ? await this.loadContext(itemId) : null;
     let operationFailed = false, operationError;
@@ -275,8 +291,10 @@ export class ProbeService {
     const cached = this.#cache.get(itemId);
     if (!force && cacheKey && cached?.key === cacheKey) return { changed: false, reason: 'unchanged-version', mediaInfo: structuredClone(cached.info), sourceConsistency: 'versioned' };
     const missing = item.RunTimeTicks == null && item.TotalBitrate == null;
-    const modified = before.modified != null && item.DateModified != null && new Date(before.modified).getTime() !== new Date(item.DateModified.replace(' ', 'T') + (item.DateModified.endsWith('Z') ? '' : 'Z')).getTime();
-    if (!shortcut && !force && !cached && !missing && !modified && item.MediaType !== 'Video') return { changed: false, reason: 'native-fields-present' };
+    if (!shortcut && !force && !cached && !missing && item.MediaType !== 'Video'
+      && (item.DateModified == null || !probeFileChanged(item, before.modified))) {
+      return { changed: false, reason: 'native-fields-present' };
+    }
     const probeOptions = { ...this.probeOptions, extractChapters: item.MediaType === 'Video' || item.Type.endsWith('.AudioBook'), signal };
     let info, dvdFiles, blurayPlan;
     if (bluray) {
@@ -333,7 +351,7 @@ export class ProbeService {
         } else info.RunTimeTicks = info.RunTimeTicks == null || current.RunTimeTicks == null ? null : info.RunTimeTicks + current.RunTimeTicks;
       }
     } else {
-      const result = shortcut && !enableRemoteContentProbe ? null
+      const result = shortcut && (!enableRemoteContentProbe || !shortcutPath) ? null
         : shortcut ? await this.probeRemote(shortcutPath, probeOptions) : await this.probe(this.bridge, virtualPath, probeOptions);
       info = result ? normalizeProbe(result.raw, { path: identityPath, isAudio: item.MediaType === 'Audio' }) : null;
     }
@@ -385,7 +403,7 @@ export class ProbeService {
       }));
       await database.insertBatch('AttachmentStreamInfos', attachmentRows);
       const chapters = item.MediaType === 'Video' ? normalizeProbeChapters(info?.Chapters ?? [], { runtime: info ? info.RunTimeTicks : item.RunTimeTicks, dummyChapterDuration: loaded?.globalOptions?.DummyChapterDuration,
-        hasVideo: rows.some(row => row.StreamType === 1), localization: this.localization, mode: metadataRefreshMode }) : item.Type.endsWith('.AudioBook') && info.Chapters.length ? info.Chapters : null;
+        hasVideo: rows.some(row => row.StreamType === 1), localization: this.localization, mode: metadataRefreshMode }) : item.Type.endsWith('.AudioBook') && info?.Chapters?.length ? info.Chapters : null;
       if (chapters) {
         const oldChapters = await database.rows('Chapters', { where: { ItemId: itemId } });
         await database.deleteWhere('Chapters', { ItemId: itemId });
@@ -412,7 +430,7 @@ export class ProbeService {
       checkAbort(signal);
       const updated = (await database.rows('BaseItems', { where: { Id: itemId } }))[0];
       const parent = nonemptyId(updated?.ParentId)
-        ? (await database.rows('BaseItems', { where: { Id: updated.ParentId }, limit: 1 }))[0]
+        ? (await loadPostgresRowsByIds(database, [updated.ParentId], { signal }))[0]
         : null;
       return { Item: updated && mapRecord(updated), Parent: parent && mapRecord(parent) };
     });

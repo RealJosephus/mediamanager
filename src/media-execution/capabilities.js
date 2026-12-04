@@ -62,7 +62,7 @@ export async function discoverDeviceCapabilities(executable, capabilities, confi
   const bitstreams = discoverOptions(check, bitstreamOptions, capabilities.bsfs, 'bsf', 'Bit stream filter ');
   let vaapiDriver, vaapiVulkanInterop = false, vaapiVulkanModifier = false, videotoolboxAv1 = false;
   if (process.platform === 'linux' && configuration.HardwareAccelerationType === 'vaapi'
-    && capabilities.hwaccels.includes('vaapi') && configuration.VaapiDevice) {
+    && capabilities.hwaccels.includes('vaapi') && configuration.VaapiDevice && !/[,=:\0]/u.test(configuration.VaapiDevice)) {
     const path = configuration.VaapiDevice;
     const [vaapi, vulkan] = await Promise.all([
       check(['-v', 'verbose', '-hide_banner', '-init_hw_device', 'vaapi=va:' + path], true),

@@ -2,7 +2,7 @@ import { startMediaProcess } from '../media-execution/process.js';
 import { streamInputIndex as subtitleInputIndex } from '../media-execution/input.js';
 import { leaseDiscInput, resolveDiscInput } from '../media-execution/disc-input.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ProbeReadBridge } from '../storage/probe-bridge.js';
@@ -16,8 +16,10 @@ const checkAbort = signal => { if (signal?.aborted) throw failure('cancelled', '
 const combinedFailure = (errors, message) => Object.assign(new AggregateError(errors, message, { cause: errors[0] }),
   Object.fromEntries(['code', 'status', 'statusCode'].filter(key => errors[0]?.[key] !== undefined).map(key => [key, errors[0][key]])));
 function subtitleTimeoutMilliseconds(options) {
-  const milliseconds = options.SubtitleExtractionTimeoutMinutes * 60000;
-  if (!Number.isFinite(milliseconds) || milliseconds < -1 || milliseconds > 4294967294) {
+  const minutes = options.SubtitleExtractionTimeoutMinutes;
+  if (minutes === -1) return -1;
+  const milliseconds = minutes * 60000;
+  if (!Number.isFinite(milliseconds) || milliseconds < 0 || milliseconds > 4294967294) {
     throw Object.assign(new RangeError('The subtitle extraction delay exceeds the supported timeout range.'), { code: 'invalid-subtitle-timeout' });
   }
   return milliseconds;
@@ -208,14 +210,21 @@ export class ExtractionService {
         execution = await this.#run(buildExtractionArguments(lease.url, { kind: 'text-subtitle', muxer: 'srt', index: subtitleInputIndex(source, stream), encoding,
           directory, output }), { signal, redacted: lease.url, subtitle: true });
       } catch (error) { errors.push(error); remove = ['cancelled', 'subtitle-timeout'].includes(error?.code); }
-      try { bytes = await readFile(output); exists = true; }
-      catch (error) { if (error?.code !== 'ENOENT') errors.push(error); }
+      try {
+        const outputInfo = await stat(output);
+        if (outputInfo.size > this.maxOutputBytes) {
+          errors.push(failure('limit-exceeded', 'Converted subtitle output exceeded the maximum allowed byte size.'));
+        } else {
+          bytes = await readFile(output);
+          exists = true;
+        }
+      } catch (error) { if (error?.code !== 'ENOENT') errors.push(error); }
     } catch (error) { errors.push(error); }
     finally {
       try { await lease?.release(); } catch (error) { errors.push(error); cleanupFailed = true; }
       try {
         if (path.dirname(directory) !== temporaryRoot || !path.basename(directory).startsWith('mediamanager-subtitle-')) throw new Error('The subtitle temporary directory is not owned.');
-        await rm(directory, { recursive: true });
+        await rm(directory, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
       } catch (error) { errors.push(error); cleanupFailed = true; }
     }
     const failed = errors.length > 0, error = errors.length === 1 ? errors[0] : failed ? combinedFailure(errors, errors[0]?.message ?? 'Subtitle conversion failed.') : undefined;

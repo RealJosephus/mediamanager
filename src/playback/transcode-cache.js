@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { operationFailure } from '../core/operation-failure.js';
 
 const owners = new Set();
+const ORPHAN_FALLBACK_AGE_MS = 24 * 60 * 60 * 1000;
 
 function processExists(pid) {
   try { process.kill(pid, 0); return true; }
@@ -31,7 +32,16 @@ export class TranscodeCache {
         if (owner.pid === process.pid ? owners.has(owner.id) : processExists(owner.pid)) continue;
         await this.remove(root, directory);
       } catch (error) {
-        if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) this.onError(error);
+        if (error.code === 'ENOENT' || error instanceof SyntaxError) {
+          try {
+            const info = await stat(directory);
+            if (Date.now() - info.mtimeMs >= ORPHAN_FALLBACK_AGE_MS) await this.remove(root, directory);
+          } catch (sweepError) {
+            if (sweepError?.code !== 'ENOENT') this.onError(sweepError);
+          }
+        } else {
+          this.onError(error);
+        }
       }
     }
   }

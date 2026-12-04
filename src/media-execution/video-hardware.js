@@ -233,7 +233,7 @@ export function videoHardware(video, videoType, outputCodec, request, options, c
   if (type === 'qsv') {
     if (!(linux || windows) || !available('qsv') || !retained && !encoding) return empty;
     if (linux) {
-      const input = options.QsvDevice && device(options.QsvDevice) ? options.QsvDevice
+      const input = options.QsvDevice && !/[,=:\0]/u.test(options.QsvDevice) && device(options.QsvDevice) ? options.QsvDevice
         : encoderVersionAtLeast(host.version ?? caps.version ?? null, 7, 0, 1) ? ',vendor_id=0x8086' : ',kernel_driver=i915';
       args.push(...deviceArg('vaapi=va:' + input + ',driver=iHD'), ...deviceArg('qsv=qs@va'));
     } else {
@@ -250,7 +250,8 @@ export function videoHardware(video, videoType, outputCodec, request, options, c
   }
   if (type === 'vaapi') {
     if (!linux || !available('vaapi') || !retained && !encoding) return empty;
-    const input = options.VaapiDevice && device(options.VaapiDevice) ? options.VaapiDevice : '';
+    const safeDevice = options.VaapiDevice && !/[,=:\0]/u.test(options.VaapiDevice) && device(options.VaapiDevice) ? options.VaapiDevice : '';
+    const input = safeDevice;
     const opencl = openclAvailable(caps) && hardwareTonemapAvailable(video, options, decoder, host.version ?? caps.version);
     if (['iHD', 'i965'].includes(caps.vaapiDriver)) {
       args.push(...deviceArg('vaapi=va:' + input + ',driver=' + caps.vaapiDriver));
@@ -262,14 +263,18 @@ export function videoHardware(video, videoType, outputCodec, request, options, c
         && allOptions(caps, 'OverlayVulkanFrameSync') && caps.vaapiVulkanInterop
         && encoderVersionAtLeast(host.osRelease ?? release(), 5, 15);
       if (vulkan) {
-        args.push(...deviceArg('drm=dr:' + (options.VaapiDevice ?? '/dev/dri/renderD128')),
+        args.push(...deviceArg('drm=dr:' + (safeDevice || '/dev/dri/renderD128')),
           ...deviceArg('vaapi=va@dr'), ...deviceArg('vulkan=vk@dr'), '-filter_hw_device', 'vk');
       } else {
         args.push(...deviceArg('vaapi=va' + (input ? ':' + input : '')));
         if (opencl) args.push(...deviceArg('opencl=ocl:.0,device_vendor=Advanced Micro Devices'));
         args.push('-filter_hw_device', opencl ? 'ocl' : 'va');
       }
-    } else if (opencl) args.push(...deviceArg('opencl=ocl:0.0'), '-filter_hw_device', 'ocl');
+    } else {
+      args.push(...deviceArg('vaapi=va' + (input ? ':' + input : '')));
+      if (opencl) args.push(...deviceArg('opencl=ocl:0.0'), '-filter_hw_device', 'ocl');
+      else args.push('-filter_hw_device', 'va');
+    }
   }
   if (type === 'rkmpp') {
     if (!linux || !available('rkmpp') || !retained && !encoding) return empty;

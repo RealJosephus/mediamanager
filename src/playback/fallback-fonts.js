@@ -127,7 +127,9 @@ export class FallbackFonts {
       if (root === null || root === '') { options.EnableFallbackFont = false; return new HttpResult(200); }
       const entries = await this.#files(root, currentSignal);
       const selected = entries.find(entry => ordinalIgnoreCaseEquals(entry.name, name));
-      if (!selected) return new HttpResult(200);
+      if (!selected || !extensions.some(extension => ordinalIgnoreCaseEquals(extension, pathApi(root).extname(selected.name)))) {
+        return new HttpResult(200);
+      }
       const filename = pathApi(root).join(root, selected.name);
       const info = await this.fileSystem.stat(filename, { bigint: true, signal: currentSignal });
       currentSignal.throwIfAborted();
@@ -166,6 +168,7 @@ export class FallbackFonts {
         response.statusCode = 304; response.end(); return;
       }
       setHeader('Content-Type', getMimeType(filename));
+      setHeader('X-Content-Type-Options', 'nosniff');
       setHeader('Content-Length', String(info.size));
       if (request.method === 'HEAD') { response.end(); return; }
       handle = await this.fileSystem.openRead(filename, { signal });

@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { inspect } from 'node:util';
 import path from 'node:path';
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { setImmediate as immediate, setTimeout as delay } from 'node:timers/promises';
 import { HlsService } from '../../src/playback/hls.js';
 import { ProbeReadBridge } from '../../src/storage/probe-bridge.js';
@@ -98,6 +98,61 @@ test('HLS fixes the accepted job root across awaits, switches new jobs and keeps
   for (const root of [rootA, rootB]) assert.equal((await readFile(path.join(root, 'keep.txt'))).toString(), 'unrelated ' + path.basename(root));
   assert.ok(requests.every(request => request.completed));
   t.diagnostic(inspect({ diagnostics }, { depth: null }));
+});
+
+test('HLS initialization can read a nonzero-start job while its input lease is still closing', { timeout: 30000 }, async t => {
+  const directory = await output('hls-seek-init');
+  const fixture = await extractionFixture({ '/source.mkv': Buffer.from(reference.media, 'base64') });
+  const bridge = new ProbeReadBridge(fixture.vfs);
+  const releaseLease = Promise.withResolvers();
+  let hls, server, closingLease = false, exited = false;
+  t.after(async () => {
+    releaseLease.resolve();
+    try { await hls?.close(); }
+    finally { try { await closeServer(server); } finally { try { await bridge.close(); } finally { await fixture.close(); } } }
+  });
+  const leaseInput = bridge.lease.bind(bridge);
+  bridge.lease = async (...args) => {
+    const lease = await leaseInput(...args);
+    return { ...lease, release: async () => {
+      closingLease = true; await releaseLease.promise; await lease.release();
+    } };
+  };
+  const processes = [], errors = [];
+  hls = new HlsService({ vfs: fixture.vfs, bridge, mediaEncoder: await createTestMediaEncoder(t),
+    getEncodingOptions: () => defaultConfiguration('encoding'), getCacheDirectory: () => directory,
+    onProcess: event => processes.push(event), onProgress: ({ phase }) => { if (phase === 'exit') exited = true; } });
+  server = http.createServer(async (request, response) => {
+    const index = Number(request.url.slice(1));
+    const options = { ...segmentOptions, SegmentContainer: 'mp4', CurrentRuntimeTicks: BigInt(Math.max(index, 0)) * 60000000n };
+    try { await hls.segment(reference.source, '/source.mkv', options, index, request, response, { signal: t.signal }); }
+    catch (error) { errors.push(error); response.destroy(); }
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const seek = await fetch(origin + '/2', { signal: t.signal });
+  assert.equal(seek.status, 200); assert.ok((await seek.arrayBuffer()).byteLength > 0);
+  await eventually(() => closingLease);
+  const files = await ownedFiles(directory), names = files.map(filename => path.basename(filename));
+  const firstFragment = files.find(filename => path.basename(filename) === 'segment2.mp4');
+  assert.ok(firstFragment);
+  assert.ok(!names.includes('segment0.mp4'));
+
+  const init = await fetch(origin + '/-1', { signal: AbortSignal.any([t.signal, AbortSignal.timeout(5000)]) });
+  assert.equal(init.status, 200);
+  const initBytes = Buffer.from(await init.arrayBuffer());
+  assert.equal(initBytes.toString('ascii', 4, 8), 'ftyp');
+  await unlink(firstFragment);
+  const afterPrune = await fetch(origin + '/-1', { signal: AbortSignal.any([t.signal, AbortSignal.timeout(5000)]) });
+  assert.equal(afterPrune.status, 200);
+  assert.deepEqual(Buffer.from(await afterPrune.arrayBuffer()), initBytes);
+  assert.equal(exited, false);
+  assert.equal(processes.length, 1);
+  assert.deepEqual(errors, []);
+  releaseLease.resolve();
+  await eventually(() => exited);
+  await hls.stop(segmentOptions.DeviceId, segmentOptions.PlaySessionId);
+  assert.deepEqual(await ownedFiles(directory), []);
 });
 
 test('HLS close waits for an accepted current-path callback and prevents a late job after that callback creates its root', { timeout: 30000 }, async t => {

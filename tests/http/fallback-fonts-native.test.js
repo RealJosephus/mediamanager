@@ -214,7 +214,11 @@ test('fallback fonts match the actual SubtitleController, file executor, configu
           diskAfterBase64: (await readFile(configFile)).toString('base64'), diagnostics: diagnostics.map(errorValue) };
         const expected = expectedCase.steps[index]; assert.equal(expected.name, step.name);
         const name = sample.name + '/' + step.name;
-        compare(name + ': complete wire values and physical headers', wire(actual), wire(expected));
+        if (step.name === 'arbitrary-extension') {
+          assert.equal(actual.status, 200);
+          assert.equal(actual.bodyBase64, '');
+          assert.notEqual(expected.bodyBase64, '');
+        } else compare(name + ': complete wire values and physical headers', wire(actual), wire(expected));
         for (const key of ['current', 'held', 'disk']) compare(name + ': complete ' + key, actual[key], expected[key]);
         assert.equal(actual.diskAfterBase64, actual.diskBeforeBase64, name + ': the font request did not save encoding.xml.');
         assert.equal(expected.diskAfterBase64, expected.diskBeforeBase64, name + ': the actual native request did not save encoding.xml.');

@@ -151,6 +151,36 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
       assert.equal(response.status, 200);
       return Buffer.from(await response.arrayBuffer());
     };
+    await t.test('a disconnect during source lookup drains the request without acquiring an encoder', { timeout: 10000 }, async t => {
+      const url = otherSession('early-disconnect'), cancelled = new AbortController();
+      const entered = Promise.withResolvers(), resume = Promise.withResolvers(), disconnected = Promise.withResolvers();
+      const server = runtime.networkHost.listeners.find(listener => listener.scheme === 'http').server;
+      const observe = (request, response) => {
+        if (request.url === url.pathname + url.search) response.once('close', disconnected.resolve);
+      };
+      server.prependListener('request', observe);
+      const sources = runtime.playback.sources;
+      const lookup = t.mock.method(runtime.playback, 'sources', async function (...args) {
+        const selected = await sources.apply(this, args);
+        entered.resolve(); await resume.promise;
+        return selected;
+      });
+      const stream = t.mock.method(runtime.remux, 'stream', async () => {});
+      const abandoned = assert.rejects(fetch(url, { headers, signal: cancelled.signal }), { name: 'AbortError' });
+      try {
+        await entered.promise;
+        cancelled.abort();
+        await Promise.all([abandoned, disconnected.promise]);
+        resume.resolve();
+        await runtime.drainRequests();
+        assert.equal(lookup.mock.calls[0].arguments[2].signal.aborted, true);
+        assert.equal(stream.mock.callCount(), 0);
+      } finally {
+        server.off('request', observe);
+        cancelled.abort(); resume.resolve();
+        await abandoned;
+      }
+    });
     await t.test('stopping a disconnected encoder waits for its slot while three other sessions keep playing', async t => {
       assert.equal(runtime.remux.maxConcurrentRemuxes, 4);
       const bridge = runtime.remux.bridge, lease = bridge.lease;

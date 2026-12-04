@@ -28,16 +28,16 @@ test('audio selection and profile conditions match additional StreamBuilder DLL 
 });
 
 test('track selection retains native preference flags without exposing them in JSON', () => {
-  const streams = [{ Type: 'Video', Index: 0 }, { Type: 'Audio', Index: 1, Codec: 'aac', Language: 'eng' },
-    { Type: 'Audio', Index: 2, Codec: 'aac', Language: 'jpn', IsDefault: true, IsOriginal: true }];
+  const streams = [{ Type: 'Video', Index: 0 }, { Type: 'Audio', Index: 4, Codec: 'aac', Language: 'eng' },
+    { Type: 'Audio', Index: 8, Codec: 'aac', Language: 'jpn', IsDefault: true, IsOriginal: true }];
   const cases = [
-    [{}, {}, 2, 0],
-    [{ PlayDefaultAudioTrack: true }, {}, 2, 1],
-    [{ AudioLanguagePreference: 'English' }, {}, 1, 2],
-    [{ AudioLanguagePreference: 'English', PlayDefaultAudioTrack: true }, {}, 2, 3],
-    [{ RememberAudioSelections: true, AudioLanguagePreference: 'English', PlayDefaultAudioTrack: true }, { AudioStreamIndex: 1 }, 1, 4],
-    [{ AudioLanguagePreference: 'OriginalLanguage' }, {}, 2, 0],
-    [{ AudioLanguagePreference: 'OriginalLanguage', PlayDefaultAudioTrack: true }, {}, 2, 0],
+    [{}, {}, 8, 0],
+    [{ PlayDefaultAudioTrack: true }, {}, 8, 1],
+    [{ AudioLanguagePreference: 'English' }, {}, 4, 2],
+    [{ AudioLanguagePreference: 'English', PlayDefaultAudioTrack: true }, {}, 8, 3],
+    [{ RememberAudioSelections: true, AudioLanguagePreference: 'English', PlayDefaultAudioTrack: true }, { AudioStreamIndex: 4 }, 4, 4],
+    [{ AudioLanguagePreference: 'OriginalLanguage' }, {}, 8, 0],
+    [{ AudioLanguagePreference: 'OriginalLanguage', PlayDefaultAudioTrack: true }, {}, 8, 0],
   ];
   for (const [configuration, data, index, flags] of cases) {
     const source = { MediaStreams: structuredClone(streams) };

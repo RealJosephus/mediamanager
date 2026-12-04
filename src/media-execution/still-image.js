@@ -11,7 +11,7 @@ const formats = { jpeg: { codec: 'mjpeg', magic: [0xff, 0xd8] }, png: { codec: '
   webp: { codec: 'libwebp', magic: [0x52, 0x49, 0x46, 0x46] } };
 const stereoCrop = String.raw`setdar=dar=a,crop=min(iw\,ih*dar):min(ih\,iw/dar):(iw-min(iw\,iw*sar))/2:(ih - min (ih\,ih/sar))/2,setsar=sar=1`;
 const stereoScalers = { HalfSideBySide: 'crop=iw/2:ih:0:0,scale=(iw*2):ih,' + stereoCrop,
-  FullSideBySide: 'crop=iw/2:ih:0:0,' + stereoCrop, HalfTopAndBottom: 'crop=iw:ih/2:0:0,scale=(iw*2):ih,' + stereoCrop,
+  FullSideBySide: 'crop=iw/2:ih:0:0,' + stereoCrop, HalfTopAndBottom: 'crop=iw:ih/2:0:0,scale=iw:(ih*2),' + stereoCrop,
   FullTopAndBottom: 'crop=iw:ih/2:0:0,' + stereoCrop };
 
 export async function extractStillImage(mediaEncoder, url, { container, stream, imageIndex, stereo, offset,

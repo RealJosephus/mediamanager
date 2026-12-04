@@ -12,6 +12,7 @@ import { LiveStreamBuffer } from './live-stream-buffer.js';
 const providerId = md5Guid('Jellyfin.LiveTv.LiveTvMediaSourceProvider');
 const serviceId = md5Guid('Jellyfin.LiveTv.DefaultLiveTvService');
 const key = ordinalIgnoreCaseKey;
+const defaultIdleLeaseTimeoutMs = 120_000;
 
 /** Public MediaSourceManager registry. Public opens own tuner leases; byte
  * readers only retain those inputs, and do not change the public close count. */
@@ -23,10 +24,13 @@ export class LiveStreamsService {
   #work = new Set();
   #tail = Promise.resolve();
   #closing;
-  constructor({ tuners, library, probe, getLocalApiUrl, getRetainedDirectory, onError = () => {} } = {}) {
+  constructor({ tuners, library, probe, getLocalApiUrl, getRetainedDirectory, idleLeaseTimeoutMs = defaultIdleLeaseTimeoutMs, maxBufferBytes, onError = () => {} } = {}) {
     if (typeof tuners?.getChannelStream !== 'function' || typeof library?.itemCreation?.getItemById !== 'function'
       || typeof probe?.addMediaInfo !== 'function' || typeof getLocalApiUrl !== 'function') throw new TypeError('Public live streams require typed library, original tuners and probing.');
-    Object.assign(this, { tuners, library, probe, getLocalApiUrl, getRetainedDirectory, onError });
+    if (idleLeaseTimeoutMs !== Infinity && idleLeaseTimeoutMs !== 0 && (!Number.isSafeInteger(idleLeaseTimeoutMs) || idleLeaseTimeoutMs < 1)) {
+      throw new TypeError('Idle lease timeout must be a positive integer, 0, or Infinity.');
+    }
+    Object.assign(this, { tuners, library, probe, getLocalApiUrl, getRetainedDirectory, idleLeaseTimeoutMs, maxBufferBytes, onError });
   }
   #track(work) { this.#work.add(work); const done = () => this.#work.delete(work); work.then(done, done); return work; }
   #serial(operation) { const pending = this.#tail.then(operation); this.#tail = pending.catch(() => {}); return pending; }
@@ -35,12 +39,45 @@ export class LiveStreamsService {
     return this.#track(Promise.resolve().then(operation));
   }
   #report(error) { try { void Promise.resolve(this.onError(error)).catch(() => {}); } catch { /* Diagnostics preserve native fallback. */ } }
+  #clearIdleTimer(entry) {
+    if (!entry?.idleTimer) return;
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = undefined;
+  }
+  #scheduleIdleReap(entry) {
+    this.#clearIdleTimer(entry);
+    if (!entry || this.#lifetime.signal.aborted || entry.lifetime.signal.aborted) return;
+    if (!Number.isFinite(this.idleLeaseTimeoutMs) || this.idleLeaseTimeoutMs <= 0) return;
+    if (entry.readers.size > 0 || entry.probes.size > 0) return;
+    if (!entry.owners.some(owner => !owner.privateOwner)) return;
+    entry.idleTimer = setTimeout(() => {
+      entry.idleTimer = undefined;
+      void this.#reapIdle(entry);
+    }, this.idleLeaseTimeoutMs);
+    entry.idleTimer.unref?.();
+  }
+  async #reapIdle(entry) {
+    if (this.#lifetime.signal.aborted || entry.lifetime.signal.aborted) return;
+    try {
+      await this.#track(this.#serial(async () => {
+        if (this.#lifetime.signal.aborted || entry.lifetime.signal.aborted) return;
+        if (entry.readers.size > 0 || entry.probes.size > 0) return;
+        const publicOwners = entry.owners.filter(owner => !owner.privateOwner);
+        for (const owner of publicOwners) {
+          try { await this.#release(entry, owner); }
+          catch (error) { this.#report(error); }
+        }
+      }));
+    } catch (error) { this.#report(error); }
+  }
   snapshot() { return [...this.#entries.values()].map(entry => ({ LiveStreamId: entry.source.LiveStreamId, UniqueId: entry.uniqueId,
     ConsumerCount: entry.owners.length, TunerHostId: entry.owners.at(-1)?.lease.tunerHostId ?? null, ReaderCount: entry.readers.size })); }
   getLiveStream(id, itemId) {
     if (typeof id !== 'string' || !id) throw libraryError(400, 'Live stream id cannot be empty.');
     const entry = this.#entries.get(key(id));
-    return entry && (itemId === undefined || entry.itemId === idKey(itemId)) ? cloneNativeValue(entry.source) : null;
+    if (!entry || itemId !== undefined && entry.itemId !== idKey(itemId)) return null;
+    this.#scheduleIdleReap(entry);
+    return cloneNativeValue(entry.source);
   }
   hasByteReader(id) { return Boolean(id && this.#entries.get(key(id))?.owners.at(-1)?.lease.stream); }
   openRead(id, options) {
@@ -111,7 +148,9 @@ export class LiveStreamsService {
           const opened = { lease, lifetime, privateOwner }; current.owners.push(opened);
           const directory = lease.stream && this.getRetainedDirectory?.();
           if (directory && !current.buffer) current.buffer = new LiveStreamBuffer(directory,
-            options => lease.forkRead(options), error => this.#report(error));
+            options => lease.forkRead(options), error => this.#report(error),
+            this.maxBufferBytes !== undefined ? { maxBufferBytes: this.maxBufferBytes } : undefined);
+          this.#clearIdleTimer(current);
           registered = true; signal?.removeEventListener('abort', cancel);
           return { entry: current, owner: opened };
         }));
@@ -121,7 +160,7 @@ export class LiveStreamsService {
         ready = true;
         const probing = Promise.resolve().then(() => this.probe.addMediaInfo(entry.source, { cacheKey: request.OpenToken, signal: combinedProbe,
           ...(owner.lease.stream ? { openRead: options => this.#read(entry, options) } : {}) }));
-        entry.probes.add(probing); const finished = () => entry.probes.delete(probing); probing.then(finished, finished);
+        entry.probes.add(probing); const finished = () => { entry.probes.delete(probing); this.#scheduleIdleReap(entry); }; probing.then(finished, finished);
         try { await probing; }
         catch (error) {
           if (ownedLifetime.aborted || privateOwner && signal?.aborted) throw error;
@@ -134,6 +173,7 @@ export class LiveStreamsService {
             ...(owner.lease.stream ? { openRead: options => this.#read(entry, options, owner) } : {}),
             release: () => this.#serial(() => this.#release(entry, owner)) });
         }
+        this.#scheduleIdleReap(entry);
         return { MediaSource: cloneNativeValue(entry.source) };
       } catch (error) {
         // MediaSourceManager registers before probing/cloning. A later native
@@ -142,6 +182,8 @@ export class LiveStreamsService {
         if (privateOwner || !ready || combined.aborted || entry?.lifetime.signal.aborted) {
           if (entry && owner) await this.#serial(() => this.#release(entry, owner));
           else lifetime.abort();
+        } else if (entry) {
+          this.#scheduleIdleReap(entry);
         }
         throw error;
       } finally { signal?.removeEventListener('abort', cancel); }
@@ -158,9 +200,9 @@ export class LiveStreamsService {
       if (combined.aborted) { await lease.close(); combined.throwIfAborted(); }
       const state = { close: null }; let closing;
       const close = () => closing ??= this.#track(Promise.resolve().then(async () => {
-        try { await lease.close(); } finally { entry.readers.delete(state); }
+        try { await lease.close(); } finally { entry.readers.delete(state); this.#scheduleIdleReap(entry); }
       }));
-      state.close = close; entry.readers.add(state);
+      state.close = close; entry.readers.add(state); this.#clearIdleTimer(entry);
       return Object.freeze({ ...(lease.stream ? { stream: lease.stream } : {}), close });
     });
   }
@@ -170,8 +212,11 @@ export class LiveStreamsService {
     entry.owners.splice(index, 1);
     const last = entry.owners.length === 0;
     if (last) {
+      this.#clearIdleTimer(entry);
       if (this.#entries.get(entry.identity) === entry) this.#entries.delete(entry.identity);
       this.#unique.delete(key(entry.uniqueId)); this.#retired.delete(entry); entry.lifetime.abort();
+    } else {
+      this.#scheduleIdleReap(entry);
     }
     const tasks = [owner.lease.close(), ...(last ? [entry.buffer?.close(), ...[...entry.readers].map(reader => reader.close())] : [])];
     const results = await Promise.allSettled(tasks);

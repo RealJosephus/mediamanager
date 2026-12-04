@@ -417,4 +417,10 @@ test('real PostgreSQL Next Up preserves native non-ASCII version prefix, label a
   assert.doesNotMatch(preferredSql, /source\.__source_path !~\*/u);
   assert.doesNotMatch(preferredSql, /translate\(concat_ws/iu);
   assert.doesNotMatch(preferredSql, /lower\(candidate\."__source_path"\)/u);
+
+  const allowedLibrary = identifier('7c', 2), nextRoot = identifier('7c', 4), alternate = identifier('7c', 6);
+  await db.update('BaseItems', { Id: alternate }, { TopParentId: identifier('7c', 99) });
+  const scoped = await queryPostgresNextUpPage(db, { seriesKeys: ['unicode-prefix'], userId: versionUserId,
+    enableResumable: true, versionVisibility: { topParentIds: [allowedLibrary] } });
+  assert.deepEqual(scoped.rows.map(row => row.Id), [nextRoot]);
 });

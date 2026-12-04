@@ -1,4 +1,5 @@
 import { captureMediaProcess } from './process.js';
+import { StorageError } from '../storage/errors.js';
 
 function secondsToTicks(seconds) {
   if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/u.test(seconds)) return;
@@ -31,11 +32,12 @@ export async function probeKeyframes(mediaEncoder, bridge, virtualPath, source, 
   const lease = await bridge.lease(virtualPath, { signal, version: source.version, expiresInMs: timeoutMs + 1000 });
   let result, primary;
   try {
-    const { stdout } = await captureMediaProcess(mediaEncoder.probePath, [
+    const { stdout, exitCode } = await captureMediaProcess(mediaEncoder.probePath, [
       '-protocol_whitelist', 'http,tcp', '-fflags', '+genpts', '-v', 'error', '-skip_frame', 'nokey',
       '-show_entries', 'format=duration', '-show_entries', 'stream=duration',
       '-show_entries', 'packet=pts_time,flags', '-select_streams', 'v', '-of', 'csv', lease.url,
     ], { signal, environment: mediaEncoder.environment, timeoutMs, maxOutputBytes: 64 * 1024 * 1024 });
+    if (exitCode !== 0) throw new StorageError('io', 'FFprobe did not complete keyframe extraction.');
     result = { ...parseKeyframeProbe(stdout.toString('utf8')), source };
   } catch (error) { primary = error; }
   try { await lease.release(); }

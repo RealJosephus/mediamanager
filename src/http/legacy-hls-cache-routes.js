@@ -7,7 +7,7 @@ import { binaryStreamResult } from './binary-result.js';
 import { getMimeType } from './mime-types.js';
 
 const leaf = /^[a-z0-9_-][a-z0-9._-]*$/iu;
-const videoExtensions = new Set(['.ts', '.mp4']);
+const segmentExtensions = new Set(['.ts', '.mp4']);
 const invalidSegment = () => new HttpResult(400, 'Invalid segment.');
 const missingSegment = () => new HttpResult(404, 'Hls segment not found.');
 
@@ -39,7 +39,7 @@ export function registerLegacyHlsCacheRoutes(add, { encodingPaths, playback }) {
     const { playlistId, segmentId, segmentContainer } = params;
     if (!leaf.test(playlistId) || !leaf.test(segmentId)) return invalidSegment();
     const fileExtension = '.' + segmentContainer;
-    if (!videoExtensions.has(fileExtension.toLowerCase())) return missingSegment();
+    if (!segmentExtensions.has(fileExtension.toLowerCase())) return missingSegment();
     const live = playback?.eventHlsArtifact?.(playlistId, segmentId + fileExtension);
     if (live) return live;
     const directory = await cacheDirectory();

@@ -121,6 +121,11 @@ export function registerSubtitleManagementRoutes(add, services) {
   }) });
   add('GET', '/Providers/Subtitles/Subtitles/{subtitleId}', async context => {
     const result = await readRemoteSubtitle(providers(), context.queryInput, context.signal);
-    return BinaryResult.bytes(result.bytes, getMimeType('file.' + result.format));
+    const format = typeof result.format === 'string' && /^[a-z0-9]+$/iu.test(result.format) ? result.format.toLowerCase() : '';
+    const contentType = ['ass', 'ssa', 'srt', 'sub', 'smi', 'sami', 'ttml', 'vtt', 'idx', 'sup'].includes(format)
+      ? getMimeType('file.' + format) : 'application/octet-stream';
+    return BinaryResult.bytes(result.bytes, contentType, {
+      headers: { 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': 'attachment' },
+    });
   }, { policy, bindQuery: (_query, params) => requiredRouteValue(params.subtitleId, 'subtitleId') });
 }

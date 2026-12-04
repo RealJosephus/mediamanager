@@ -25,6 +25,28 @@ const timeoutFailure = () => failure('timeout', 'Remuxing timed out.');
 const maxRetainedBytes = 256 * 1024 * 1024;
 const idleTimeoutMs = 10_000;
 
+// Every progressive response needs the container preamble. A later viewer starts
+// another encoder once the original preamble is outside this bounded window.
+class LiveRemuxOutput {
+  constructor(capacity) { this.buffer = Buffer.allocUnsafe(capacity); this.size = 0; }
+  get start() { return Math.max(0, this.size - this.buffer.length); }
+  append(bytes) {
+    this.size += bytes.length;
+    const retained = bytes.subarray(Math.max(0, bytes.length - this.buffer.length));
+    const offset = (this.size - retained.length) % this.buffer.length;
+    const first = Math.min(retained.length, this.buffer.length - offset);
+    retained.copy(this.buffer, offset, 0, first);
+    retained.copy(this.buffer, 0, first);
+  }
+  read(position) {
+    if (position < this.start) throw failure('range-not-satisfiable', 'Playback fell behind the retained live output.');
+    const offset = position % this.buffer.length;
+    const length = Math.min(this.size - position, this.buffer.length - offset, 65536);
+    // The socket may still own this chunk when the encoder wraps the ring.
+    return Buffer.from(this.buffer.subarray(offset, offset + length));
+  }
+}
+
 function vobSubPair(stream) {
   const identity = stream?.Path;
   if (stream?.IsTextSubtitleStream || !/\.(idx|sub)$/iu.test(identity ?? '') || !/(?:dvd_?sub|vobsub)/iu.test(stream.Codec ?? '')) return;
@@ -33,7 +55,7 @@ function vobSubPair(stream) {
 
 export class RemuxService {
   #closing;
-  #jobs = new Map();
+  #jobs = new Set();
   #lifetime = new AbortController();
   #preparing = new Set();
   #cache;
@@ -41,12 +63,13 @@ export class RemuxService {
   #liveBridge;
   #cleanupErrors = [];
   constructor({ vfs, bridge, identityMap, mediaEncoder, subtitleBurn, getCacheDirectory = tmpdir,
-    jobs = new TranscodeJobs(), timeoutMs = 21600000, maxConcurrentRemuxes = 4, onError = () => {}, onProcess = () => {} }) {
+    jobs = new TranscodeJobs(), timeoutMs = 21600000, maxConcurrentRemuxes = 4, maxLiveBufferBytes = 16 * 1024 * 1024, onError = () => {}, onProcess = () => {} }) {
     if (!vfs) throw new TypeError('Remuxing requires VFS.');
     if (!mediaEncoder) throw new TypeError('Remuxing requires its startup media encoder.');
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || !Number.isSafeInteger(maxConcurrentRemuxes) || maxConcurrentRemuxes < 1) throw new TypeError('Positive remux limits are required.');
+    if (!Number.isSafeInteger(maxLiveBufferBytes) || maxLiveBufferBytes < 1) throw new TypeError('A positive live output buffer size is required.');
     Object.assign(this, { vfs, bridge: bridge ?? new ProbeReadBridge(vfs), ownsBridge: !bridge, identityMap, mediaEncoder, subtitleBurn,
-      jobs, timeoutMs, maxConcurrentRemuxes, getCacheDirectory, onError, onProcess });
+      jobs, timeoutMs, maxConcurrentRemuxes, maxLiveBufferBytes, getCacheDirectory, onError, onProcess });
     this.#cache = new TranscodeCache('progressive', onError);
   }
   get available() { return this.mediaEncoder.ready; }
@@ -147,11 +170,12 @@ export class RemuxService {
     const key = JSON.stringify([directory, source.LiveStreamId, source.Path, virtualPath, disc?.version ?? before?.version,
       request.headers['user-agent'], options.DeviceId, options.PlaySessionId, plan.container, userId,
       options.PermitAudioEncoding, options.PermitVideoEncoding, [...sidecars].map(([identity, input]) => [identity, input.path, input.version])]);
-    let job = this.#jobs.get(key);
+    const reusable = () => [...this.#jobs].find(job => job.key === key && !job.liveOutput?.start);
+    let job = reusable();
     while (job?.error || job?.controller.signal.aborted) {
       await this.#remove(job);
       signal.throwIfAborted();
-      job = this.#jobs.get(key);
+      job = reusable();
     }
     if (!job) {
       const remaining = plan.live ? this.timeoutMs : Math.ceil(deadline - performance.now());
@@ -175,8 +199,9 @@ export class RemuxService {
     const active = [...this.#jobs.values()].filter(job => !job.finished || job.readers.size > 0).length;
     if (active >= this.maxConcurrentRemuxes) throw failure('busy', 'The remux concurrency limit has been reached.');
     const controller = new AbortController();
-    const job = { key, directory, controller, options, cacheable: input.cacheable, size: 0, readers: new Set() };
-    this.#jobs.set(key, job);
+    const job = { key, directory, controller, options, cacheable: input.cacheable, size: 0, readers: new Set(),
+      liveOutput: plan.live ? new LiveRemuxOutput(this.maxLiveBufferBytes) : undefined };
+    this.#jobs.add(job);
     this.jobs.register(job, {
       describe: () => transcodingInfo(plan, options, undefined, this.mediaEncoder.getEncodingOptions().HardwareAccelerationType,
         (plan.inputVideo?.BitRate ?? 0) + (plan.audioOutput?.bitrate ?? 0)),
@@ -219,12 +244,17 @@ export class RemuxService {
         signal.throwIfAborted();
         const available = job.size - position;
         if (available > 0) {
-          const buffer = Buffer.allocUnsafe(Math.min(available, 65536));
-          const { bytesRead } = await job.file.read(buffer, 0, buffer.length, position);
+          let buffer;
+          if (job.liveOutput) buffer = job.liveOutput.read(position);
+          else {
+            buffer = Buffer.allocUnsafe(Math.min(available, 65536));
+            const { bytesRead } = await job.file.read(buffer, 0, buffer.length, position);
+            buffer = buffer.subarray(0, bytesRead);
+          }
           signal.throwIfAborted();
-          if (!bytesRead) throw failure('invalid-response', 'The progressive output ended unexpectedly.');
-          position += bytesRead;
-          if (!response.write(buffer.subarray(0, bytesRead))) await once(response, 'drain', { signal });
+          if (!buffer.length) throw failure('invalid-response', 'The progressive output ended unexpectedly.');
+          position += buffer.length;
+          if (!response.write(buffer)) await once(response, 'drain', { signal });
         } else if (job.finished) {
           if (job.error) throw job.error;
           response.end(); return;
@@ -238,8 +268,10 @@ export class RemuxService {
 
   async #produce(source, virtualPath, plan, threads, job, { disc, before, sidecars, openRead }, timeoutMs) {
     const { signal } = job.controller;
-    job.workspace = await this.#cache.create(job.directory);
-    job.file = await open(path.join(job.workspace, 'output'), 'wx+', 0o600);
+    if (!job.liveOutput) {
+      job.workspace = await this.#cache.create(job.directory);
+      job.file = await open(path.join(job.workspace, 'output'), 'wx+', 0o600);
+    }
     signal.throwIfAborted();
     const lifetime = { signal, expiresInMs: plan.live ? null : timeoutMs };
     if (source.LiveStreamId && source.BufferMs > 0) await delay(source.BufferMs, undefined, { signal });
@@ -296,13 +328,18 @@ export class RemuxService {
         this.onProcess({ pid: child.pid, args: args.map(value => inputUrls.has(value) ? '[private source]' : value) });
         for await (const bytes of child.stdout) {
           signal.throwIfAborted();
+          if (job.liveOutput) {
+            job.liveOutput.append(bytes);
+            job.size = job.liveOutput.size;
+            job.watchdog.refresh();
+            continue;
+          }
           for (let offset = 0; offset < bytes.length;) {
             const { bytesWritten } = await job.file.write(bytes, offset, bytes.length - offset, job.size);
             if (!bytesWritten) throw failure('invalid-response', 'The progressive output could not be written.');
             offset += bytesWritten;
             job.size += bytesWritten;
           }
-          if (plan.live && !signal.aborted) job.watchdog.refresh();
         }
         await done;
         if (failed) throw failed;
@@ -338,7 +375,7 @@ export class RemuxService {
     // A concurrent DELETE for this session must join the same cleanup as the disconnected reader.
     job.removing = withCleanup(async () => { await job.done; await Promise.allSettled([...job.readers]); },
       [() => job.file?.close(), () => job.workspace && this.#cache.remove(job.directory, job.workspace),
-        () => { this.#jobs.delete(job.key); this.jobs.unregister(job); }], 'Remux output cleanup failed.');
+        () => { this.#jobs.delete(job); this.jobs.unregister(job); }], 'Remux output cleanup failed.');
     job.removing.catch(error => this.#cleanupErrors.push(error));
     return job.removing;
   }

@@ -76,7 +76,7 @@ test('live transcodes keep producing past the execution deadline and release sta
     const input = liveInput(result.stdout), errors = [], stopped = [], launches = [];
     const hls = new HlsService({ vfs: {}, mediaEncoder, getCacheDirectory: () => directory,
       getEncodingOptions: () => encoding, timeoutMs, idleTimeoutMs: 1200, onError: error => errors.push(error),
-      onProcess: () => launches.push(performance.now()), onEventStop: (id, session) => stopped.push([id, session]) });
+      onProcess: entry => launches.push(entry), onEventStop: (id, session) => stopped.push([id, session]) });
     t.after(async () => { await hls.close(); await rm(directory, { recursive: true, force: true }); });
     const read = await serve(t, async (request, response) => {
       const url = new URL(request.url, 'http://127.0.0.1');
@@ -123,14 +123,25 @@ test('live transcodes keep producing past the execution deadline and release sta
     await eventually(t, async () => stopped.length === 2 && (await readdir(directory)).length === 0);
     assert.deepEqual(stopped, [['owned', 'live'], ['owned', 'idle']]);
     assert.equal(input.closed, 2);
+
+    const failed = await playlist('/?session=failed');
+    const retry = setInterval(() => hls.ping('failed', false), 40);
+    try {
+      process.kill(launches.at(-1).pid, 'SIGKILL');
+      await eventually(t, async () => stopped.length === 3 && (await readdir(directory)).length === 0);
+      assert.deepEqual(stopped.at(-1), ['owned', 'failed']);
+      assert.equal((await read('/' + failed.at(-1))).status, 404);
+      assert.equal(input.closed, 3);
+    } finally { clearInterval(retry); }
     assert.deepEqual(errors, []);
   });
 
   await t.test('progressive remux keeps sending bytes, then handles a stall, cancellation and close', async t => {
     const directory = await mkdtemp(path.join(tmpdir(), 'mediamanager-live-remux-timeout-'));
     const input = liveInput(result.stdout), errors = [], launches = [];
+    const maxLiveBufferBytes = 256 * 1024;
     const remux = new RemuxService({ vfs: {}, mediaEncoder, getCacheDirectory: () => directory,
-      timeoutMs, onError: error => errors.push(error), onProcess: () => launches.push(performance.now()) });
+      timeoutMs, maxLiveBufferBytes, onError: error => errors.push(error), onProcess: () => launches.push(performance.now()) });
     t.after(async () => { await remux.close(); await rm(directory, { recursive: true, force: true }); });
     const read = await serve(t, (request, response, signal) => remux.stream(source, undefined,
       { ...playback, PlaySessionId: 'live' }, request, response, { signal, openRead: input.openRead }), errors);
@@ -145,8 +156,14 @@ test('live transcodes keep producing past the execution deadline and release sta
       return value.byteLength;
     };
     const reader = await openBody();
-    assert.ok(await next(reader) > 0);
-    while (performance.now() < launches[0] + timeoutMs + 250) assert.ok(await next(reader) > 0);
+    const chunks = []; let size = 0;
+    while (size < maxLiveBufferBytes * 2 || performance.now() < launches[0] + timeoutMs + 250) {
+      const { done, value } = await reader.read(); assert.equal(done, false);
+      chunks.push(Buffer.from(value)); size += value.byteLength;
+    }
+    const transport = Buffer.concat(chunks);
+    for (let offset = 0; offset < transport.length; offset += 188) assert.equal(transport[offset], 0x47);
+    assert.deepEqual(await readdir(directory), [], 'The active live remux never spools its consumed output to disk.');
     assert.equal(remux.jobs.hasJob('live'), true);
     assert.ok(await next(reader) > 0);
     assert.equal(launches.length, 1);

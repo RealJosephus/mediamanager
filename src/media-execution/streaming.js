@@ -2,12 +2,12 @@ import path from 'node:path';
 import { StorageError } from '../storage/errors.js';
 import { encoderVersionAtLeast } from '../playback/media-encoder.js';
 import { audioArguments, audioStreamPlan } from './audio.js';
-import { videoArguments, videoStreamPlan } from './video.js';
+import { finalVideoSurface, videoArguments, videoStreamPlan } from './video.js';
 import { httpMediaProtocols, httpMediaUrl, isHlsManifest, liveHttpHlsUrl, mediaSeekTime, nativeInputFormat, streamInputIndex } from './input.js';
 import { mediaHttpHeaderArguments } from './process.js';
 
 const failure = (code, message) => new StorageError(code, message);
-const hlsAudioTime = ticks => `${ticks / 10000000n}.${String(ticks % 10000000n / 10n).padStart(6, '0')}`;
+const ffmpegSeconds = ticks => `${ticks / 10000000n}.${String(ticks % 10000000n / 10n).padStart(6, '0')}`;
 
 const containers = {
   mp4: { muxer: 'mp4', mime: 'video/mp4', video: ['h264', 'hevc', 'av1', 'vp9', 'mpeg4'], audio: ['aac', 'ac3', 'eac3', 'mp3', 'alac'], subtitle: ['mov_text'] },
@@ -29,8 +29,29 @@ const privateSubtitleUrl = /^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{64}(?:\.[a-z]+|
 const subtitleCodec = codec => ({ hdmv_pgs_subtitle: 'pgssub', dvd_subtitle: 'dvdsub', vobsub: 'dvdsub',
   dvb_subtitle: 'dvbsub', vtt: 'webvtt' })[codec] ?? codec;
 
+function videoInitialSurface(video) {
+  return video?.hardware?.inputArgs?.includes('-hwaccel_output_format') ? video.hardware.decoder?.surface ?? null : null;
+}
+
+function cpuSubtitleSplitIndex(video) {
+  const filters = video?.filters ?? [];
+  const initialSurface = videoInitialSurface(video);
+  const encoder = video?.encoder ?? '';
+  let tail = filters.length - 1;
+  while (tail > 0 && /^fps=/u.test(filters[tail])) tail--;
+  if (tail >= 0 && vaapiUpload.test(filters[tail])) {
+    if (finalVideoSurface(initialSurface, filters.slice(0, tail), encoder) === null) return tail;
+    return -1;
+  }
+  return finalVideoSurface(initialSurface, filters, encoder) === null ? filters.length : -1;
+}
+
 function hardwareSubtitles(video, bitmap, capabilities) {
-  const surface = video.hardware.decoder.surface;
+  const surface = video.outputSurface !== undefined
+    ? video.outputSurface
+    : finalVideoSurface(videoInitialSurface(video), video.filters, video.encoder);
+  if (!surface) return;
+  if (!video.hardware.decoder.surface && cpuSubtitleSplitIndex(video) >= 0) return;
   const plans = {
     cuda: { encoder: 'nvenc', filter: 'overlay_cuda', format: 'yuva420p', upload: 'hwupload=derive_device=cuda', alpha: 'OverlayCudaAlphaFormat' },
     d3d11: { encoder: 'amf', filter: 'overlay_opencl', format: 'yuva420p', upload: 'hwupload=derive_device=opencl', alpha: 'OverlayOpenclAlphaFormat' },
@@ -47,7 +68,9 @@ function hardwareSubtitles(video, bitmap, capabilities) {
 }
 
 function insertTextSubtitle(filters, text) {
-  if (vaapiUpload.test(filters.at(-1))) filters.splice(filters.length - 1, 0, text);
+  let tail = filters.length - 1;
+  while (tail > 0 && /^fps=/u.test(filters[tail])) tail--;
+  if (tail >= 0 && vaapiUpload.test(filters[tail])) filters.splice(tail, 0, text);
   else filters.push(text);
 }
 
@@ -90,7 +113,8 @@ function subtitleOverlay(plan, subtitles, ticks, shift) {
   if (!bitmap && !hardware) return null;
   const { Width: width, Height: height, Codec } = plan.burnSubtitle;
   const mainFilters = plan.videoOutput.filters;
-  const finish = hardware?.finish >= 0 ? hardware.finish : !hardware && vaapiUpload.test(mainFilters.at(-1)) ? mainFilters.length - 1 : -1;
+  const cpuSplit = !hardware ? cpuSubtitleSplitIndex(plan.videoOutput) : -1;
+  const finish = hardware?.finish >= 0 ? hardware.finish : !hardware && cpuSplit >= 0 && cpuSplit < mainFilters.length ? cpuSplit : -1;
   const filters = finish >= 0 ? mainFilters.slice(0, finish) : mainFilters;
   const { width: videoWidth, height: videoHeight } = hardware ? plan.videoOutput.hardwareSize : plan.videoOutput;
   const targetHeight = hardware?.scaledOverlay ? Math.min(videoHeight, 1080) : videoHeight;
@@ -115,8 +139,8 @@ function subtitleOverlay(plan, subtitles, ticks, shift) {
     if (!bitmap) {
       if (!subtitles) throw new TypeError('A hardware overlay requires the staged text subtitle.');
       const frameRate = /^(?:ass|ssa)$/iu.test(Codec ?? '') ? Math.min(plan.inputVideo.RealFrameRate ?? 25, 60) : 10;
-      const start = ticks > 0n ? mediaSeekTime(ticks).replace(/[:.]/gu, value => '\\\\\\' + value) : '0';
-      subFilters.push(`alphasrc=s=${targetWidth}x${targetHeight}:r=${frameRate}:start='${start}'`, 'format=' + hardware.format,
+      const start = ticks > 0n ? ffmpegSeconds(ticks) : '0';
+      subFilters.push(`alphasrc=s=${targetWidth}x${targetHeight}:r=${frameRate}:start=${start}`, 'format=' + hardware.format,
         subtitles.filter + ':alpha=1:sub2video=1');
       if (shift !== null) subFilters.push(`setpts=PTS-${shift}/TB`);
       if (hardware.premultiplied) outputOptions += ':alpha_format=premultiplied';
@@ -169,13 +193,18 @@ export function remuxPlan(source, options = {}, { capabilities, configuration, v
   const bitmapIndex = burnSubtitle && !burnSubtitle.IsTextSubtitleStream ? streamInputIndex(source, burnSubtitle) : undefined;
   const hasFilter = name => capabilities?.filters?.includes(name);
   const subtitleHardware = burnSubtitle && videoOutput ? hardwareSubtitles(videoOutput, bitmapIndex != null, capabilities) : undefined;
-  if (burnSubtitle && !subtitleHardware && videoOutput?.encoder.endsWith('_vaapi')
-    && videoOutput.hardware.decoder.surface === 'vaapi' && !vaapiUpload.test(videoOutput.filters.at(-1))) {
-    videoOutput.filters.push('hwdownload', 'format=nv12', 'hwupload_vaapi');
+  if (burnSubtitle && !subtitleHardware && videoOutput?.encoder.endsWith('_vaapi')) {
+    const surface = videoOutput.outputSurface !== undefined
+      ? videoOutput.outputSurface
+      : finalVideoSurface(videoInitialSurface(videoOutput), videoOutput.filters, videoOutput.encoder);
+    if (surface === 'vaapi' && cpuSubtitleSplitIndex(videoOutput) < 0) {
+      videoOutput.filters.push('hwdownload', 'format=nv12', 'hwupload_vaapi');
+      videoOutput.outputSurface = 'vaapi';
+    }
   }
   if (burnSubtitle && (!videoOutput || (bitmapIndex == null ? !hasFilter('subtitles') : !subtitleHardware && !hasFilter('overlay'))
     || (bitmapIndex != null || subtitleHardware) && video.Index < 0 || !subtitleBurn?.supports(source, burnSubtitle)
-    || !subtitleHardware && videoOutput.hardware.decoder.surface && !videoOutput.filters.some(filter => videoReadback.test(filter)))) {
+    || !subtitleHardware && cpuSubtitleSplitIndex(videoOutput) < 0)) {
     throw failure('not-supported', 'The selected subtitle requires an unavailable video filter.');
   }
   const subtitle = !burnSubtitle && options.SubtitleMethod === 'Embed' ? selectedSubtitle : undefined;
@@ -233,15 +262,16 @@ function copiedVideoBitstream(plan) {
 export function remuxArguments(url, plan, threads, version, subtitles, audioUrl, subtitleUrl) {
   if (!privateUrl.test(url)) throw new TypeError('Remuxing requires a private VFS input.');
   const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'http,tcp'];
-  const seek = plan.seek ? ['-ss', mediaSeekTime(plan.start)] : [];
+  const seekTicks = plan.seek ? plan.start - plan.start % 10000n : 0n;
+  const seek = plan.seek ? ['-ss', mediaSeekTime(seekTicks)] : [];
   if (plan.live) args.push(...probeInput(plan));
   args.push(...seek);
   if (plan.live) args.push(...inputPacing(plan, version), ...inputFlags(plan));
   else if (plan.videoOutput?.encoder === 'copy') args.push('-fflags', '+genpts');
   if (plan.discInput) args.push('-f', 'concat', '-safe', '0');
   else if (plan.inputFormat) args.push('-f', plan.inputFormat);
-  const shift = subtitles?.filter && !plan.copyTimestamps ? Math.round(Number(plan.start) / 10000000) : null;
-  const overlay = subtitleOverlay(plan, subtitles, plan.start, shift);
+  const subtitleOffset = subtitles?.filter && !plan.copyTimestamps && seekTicks > 0n ? ffmpegSeconds(seekTicks) : null;
+  const overlay = subtitleOverlay(plan, subtitles, seekTicks, subtitleOffset);
   args.push(...(plan.videoOutput?.hardware?.inputArgs ?? []), ...(overlay?.canvas ?? []), '-i', url,
     ...bitmapInputArguments(subtitles, overlay, seek));
   if (plan.externalSubtitle) {
@@ -258,15 +288,15 @@ export function remuxArguments(url, plan, threads, version, subtitles, audioUrl,
   args.push('-map_metadata', '-1', '-map_chapters', '-1', '-c', 'copy');
   if (plan.videoOutput && plan.videoOutput.encoder !== 'copy') {
     const filters = overlay ? [] : [...plan.videoOutput.filters];
-    if (!overlay && subtitles?.filter) insertTextSubtitle(filters, subtitles.filter);
-    if (!overlay && shift !== null) insertTextSubtitle(filters, `setpts=PTS-${shift}/TB`);
+    if (!overlay && subtitles?.filter) {
+      // Input seek rebases decoded packets. Render text on the source timeline, then restore output PTS.
+      const filter = subtitleOffset === null ? subtitles.filter
+        : `setpts=PTS+${subtitleOffset}/TB,${subtitles.filter},setpts=PTS-${subtitleOffset}/TB`;
+      insertTextSubtitle(filters, filter);
+    }
     args.push(...videoArguments({ ...plan.videoOutput, filters }, { version }));
   }
-  if (plan.audioOutput && plan.audioOutput.encoder !== 'copy') {
-    const filters = [...plan.audioOutput.filters];
-    if (shift !== null) filters.push(`asetpts=PTS-${shift}/TB`);
-    args.push(...audioArguments({ ...plan.audioOutput, filters }));
-  }
+  if (plan.audioOutput && plan.audioOutput.encoder !== 'copy') args.push(...audioArguments(plan.audioOutput));
   if (plan.subtitleEncoder) args.push('-codec:s:0', plan.subtitleEncoder, '-disposition:s:0', 'default');
   const audioCodec = plan.audioOutput?.codec;
   if (['opus', 'dts', 'truehd'].includes(audioCodec) || audioCodec === 'flac' && !encoderVersionAtLeast(version, 6)) args.push('-strict', '-2');
@@ -298,7 +328,7 @@ export function hlsArguments(url, plan, directory, startNumber = 0, runtimeTicks
     // Seek before the cut so demuxers that land on an earlier packet still
     // supply every packet in the requested output window.
     const preroll = 10000000n;
-    if (runtimeTicks > preroll) seek.push('-ss', hlsAudioTime(runtimeTicks - preroll));
+    if (runtimeTicks > preroll) seek.push('-ss', ffmpegSeconds(runtimeTicks - preroll));
     args.push(...seek);
   } else if (runtimeTicks > 0n) {
     const maximum = plan.runtime > 50000000n ? plan.runtime - 50000000n : 0n;
@@ -314,8 +344,8 @@ export function hlsArguments(url, plan, directory, startNumber = 0, runtimeTicks
     ...(plan.liveHttpHls ? mediaHttpHeaderArguments(requestHeaders ?? undefined) : []), '-i', url,
     ...bitmapInputArguments(subtitles, overlay, seek, probe), ...externalAudioArguments(plan, audioUrl, seek));
   if (plan.audioClipDuration) {
-    const time = hlsAudioTime(runtimeTicks);
-    args.push('-ss', time, '-t', hlsAudioTime(plan.audioClipDuration), '-output_ts_offset', time);
+    const time = ffmpegSeconds(runtimeTicks);
+    args.push('-ss', time, '-t', ffmpegSeconds(plan.audioClipDuration), '-output_ts_offset', time);
   }
   if (plan.videoOutput?.hardware?.decoder.args.length) args.push('-noautoscale');
   args.push('-map_metadata', '-1', '-map_chapters', '-1', '-threads', String(threads));

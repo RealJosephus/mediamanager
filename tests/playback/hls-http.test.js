@@ -27,6 +27,29 @@ const id = '22222222222222222222222222222222';
 const headersOf = response => ({ status: response.status, headers: Object.fromEntries(['content-type', 'content-length', 'accept-ranges', 'expires', 'cache-control', 'etag', 'last-modified'].map(key => [key, response.headers.get(key)])) });
 const projection = probe => ({ streams: probe.streams?.map(value => Object.fromEntries(['codec_name', 'profile', 'width', 'height', 'pix_fmt', 'sample_rate', 'channels'].filter(key => value[key] != null).map(key => [key, value[key]]))),
   packets: probe.packets?.map(value => Object.fromEntries(['stream_index', 'pts_time', 'dts_time', 'duration_time', 'size', 'data_hash', 'flags'].filter(key => value[key] != null).map(key => [key, value[key]]))) });
+
+function holdLastResponseByte(response, nextRequest, sendTail) {
+  const write = response.write.bind(response), end = response.end.bind(response);
+  let remaining, tail;
+  response.write = (chunk, ...args) => {
+    if (response.statusCode === 206 && Buffer.isBuffer(chunk) && chunk.length) {
+      remaining ??= Number(response.getHeader('Content-Length'));
+      remaining -= chunk.length;
+      if (remaining === 0) { tail = chunk.subarray(-1); chunk = chunk.subarray(0, -1); }
+    }
+    return write(chunk, ...args);
+  };
+  response.end = (...args) => {
+    if (!tail) return end(...args);
+    // Keep an actual advertised byte off the wire. Delaying finish alone would
+    // also let a reader that consumes each whole segment sequentially pass.
+    void nextRequest.then(() => {
+      if (!response.destroyed) { sendTail(); write(tail); end(...args); }
+    }).catch(error => response.destroy(error));
+    return response;
+  };
+}
+
 async function seed(database) {
   for (const [table, rows] of Object.entries(reference.tables)) {
     const columns = tableDefinition(table).columns, pending = [...rows], inserted = new Set();
@@ -108,10 +131,23 @@ test('native HLS manifest semantics, reader delivery, copy packets, seek and tas
       }
       assert.equal(runtime.hls.hasJob(playSessionId), true);
       if (expected === reference.records[0]) {
-        let output;
+        // FFprobe opens the next unencrypted HTTP segment before it consumes
+        // the current one. A loopback socket can buffer this whole fixture.
+        const [firstPath, nextPath] = expected.segments.slice(0, 2).map(segment => new URL(segment.url, mainUrl).pathname);
+        const prefetch = Promise.withResolvers();
+        let output, firstRequest, nextRequest, order = 0;
         const requests = [], observeRequest = (request, response) => {
-          const entry = { url: request.url, method: request.method, userAgent: request.headers['user-agent'], range: request.headers.range, receivedAt: Date.now() }; requests.push(entry);
-          response.once('finish', () => Object.assign(entry, { status: response.statusCode, length: response.getHeader('Content-Length'), finishedAt: Date.now() }));
+          const entry = { url: request.url, method: request.method, userAgent: request.headers['user-agent'], range: request.headers.range, receivedAt: Date.now(), receivedOrder: ++order };
+          requests.push(entry);
+          const pathname = new URL(request.url, origin).pathname;
+          if (request.method === 'GET' && !firstRequest && pathname === firstPath) {
+            firstRequest = entry;
+            holdLastResponseByte(response, prefetch.promise, () => { entry.tailOrder = ++order; });
+          } else if (request.method === 'GET' && firstRequest && !nextRequest && pathname === nextPath) {
+            nextRequest = entry;
+            prefetch.resolve();
+          }
+          response.once('finish', () => Object.assign(entry, { status: response.statusCode, length: response.getHeader('Content-Length'), finishedAt: Date.now(), finishedOrder: ++order }));
         };
         for (const { server } of runtime.networkHost.listeners) server.prependListener('request', observeRequest);
         if (process.env.MEDIAMANAGER_HLS_LAYOUT_EVIDENCE) {
@@ -123,11 +159,17 @@ test('native HLS manifest semantics, reader delivery, copy packets, seek and tas
             onObservation: async observed => {
               if (output) await writeFile(path.join(output, 'reader-delivery.json'), JSON.stringify({ ...observed, runtimeRequests: requests }, null, 2), { flag: 'wx' });
             } });
-        } finally { for (const { server } of runtime.networkHost.listeners) server.removeListener('request', observeRequest); }
+        } finally {
+          prefetch.resolve();
+          for (const { server } of runtime.networkHost.listeners) server.removeListener('request', observeRequest);
+          if (!nextRequest || firstRequest?.tailOrder == null) t.diagnostic(JSON.stringify({ segmentRequests: requests
+            .filter(entry => entry.url.includes('/hls1/')).map(({ url, receivedOrder, finishedOrder, status }) => ({
+              path: new URL(url, origin).pathname, receivedOrder, finishedOrder, status })) }));
+        }
         assert.equal(proof.serverStopped, true);
         const segmentRequests = requests.filter(entry => entry.url.includes('/hls1/'));
-        assert.ok(segmentRequests.some((entry, index) => segmentRequests.slice(index + 1)
-          .some(other => other.receivedAt < entry.finishedAt)), 'The actual reader overlaps segment requests.');
+        assert.ok(firstRequest?.receivedOrder < nextRequest?.receivedOrder && nextRequest?.receivedOrder < firstRequest?.tailOrder
+          && firstRequest.tailOrder < firstRequest.finishedOrder, 'The actual reader overlaps segment requests before receiving the previous segment in full.');
         assert.ok(segmentRequests.every(entry => entry.status === 206 && entry.finishedAt != null && Number(entry.length) > 0));
         assert.equal(runtime.hls.hasJob(playSessionId), true);
         for (const result of proof.results) {
@@ -189,9 +231,9 @@ test('native HLS manifest semantics, reader delivery, copy packets, seek and tas
     const shared = await fetch(otherUrl, { headers: otherHeaders }); assert.equal(shared.status, 200); await shared.arrayBuffer();
     assert.equal(processes.length, processCount, 'Native HLS cache identity is shared between authorized users.');
     await runtime.users.updatePolicy(other.Id, { ...policy, IsAdministrator: false, EnableMediaPlayback: false, EnablePlaybackRemuxing: false });
-    const disabled = await fetch(otherUrl, { headers: otherHeaders }); assert.equal(disabled.status, 200); await disabled.arrayBuffer();
-    await runtime.users.updatePolicy(other.Id, { ...policy, IsAdministrator: false, EnableAllFolders: false, EnabledFolders: [] });
-    const hidden = await fetch(otherUrl, { headers: otherHeaders }); assert.equal(hidden.status, 200); await hidden.arrayBuffer();
+    const disabled = await fetch(otherUrl, { headers: otherHeaders }); assert.equal(disabled.status, 403); await disabled.arrayBuffer();
+    await runtime.users.updatePolicy(other.Id, { ...policy, IsAdministrator: false, BlockUnratedItems: ['Movie'] });
+    const hidden = await fetch(otherUrl, { headers: otherHeaders }); assert.equal(hidden.status, 404); await hidden.arrayBuffer();
     assert.equal((await fetch(origin + '/Videos/ActiveEncodings?deviceId=wrong&playSessionId=' + sessionId, { method: 'DELETE', headers: otherHeaders })).status, 204);
     assert.equal(runtime.hls.hasJob(sessionId), false);
     await (await fetch(segmentUrl, { headers })).arrayBuffer();

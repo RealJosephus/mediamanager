@@ -105,22 +105,40 @@ function assTimestamp(ticks, round) {
 function webVttAssText(text, styles = []) {
   const colors = { white: 'FFFFFF', lime: '00FF00', cyan: 'FFFF00', red: '0000FF', yellow: '00FFFF', magenta: 'FF00FF', blue: 'FF0000', black: '000000' };
   for (const name of ['i', 'b', 'u']) text = text.replaceAll(`<${name}>`, `{\\${name}1}`).replaceAll(`</${name}>`, `{\\${name}0}`);
+  const styleMap = styles.length ? new Map() : null;
+  if (styleMap) for (const rule of styles) if (!styleMap.has(rule.selector)) styleMap.set(rule.selector, rule);
+  const plainChunks = [], tags = [];
+  let cursor = 0, plainLen = 0;
+  for (const match of text.matchAll(/<\/?c[a-z_.A-Z#\d-]*>/gu)) {
+    if (match.index > cursor) {
+      const span = text.slice(cursor, match.index);
+      plainChunks.push(span);
+      plainLen += span.length;
+    }
+    tags.push({ tag: match[0], origIndex: match.index, plainIndex: plainLen });
+    cursor = match.index + match[0].length;
+  }
+  if (cursor < text.length) plainChunks.push(text.slice(cursor));
+  const plain = plainChunks.join('');
   const classes = [], output = [];
-  let copied = 0;
-  for (let match = /<\/?c[a-z_.A-Z#\d-]*>/u.exec(text); match; match = /<\/?c[a-z_.A-Z#\d-]*>/u.exec(text)) {
-    if (match[0] === '</c>' && match.index > copied) {
+  let copied = 0, removed = 0;
+  for (const { tag, origIndex, plainIndex } of tags) {
+    if (tag === '</c>' && plainIndex > copied) {
       // Class boundaries are removed from the input while the text cursor keeps
       // the preceding boundary. Preserve the resulting visible ASS cue text.
-      output.push(text.slice(copied, copied + Math.min(text.length - copied, match.index)));
-      copied = match.index;
+      const virtualLen = text.length - removed;
+      const sliceEnd = copied + Math.min(virtualLen - copied, plainIndex);
+      if (sliceEnd <= plainIndex) output.push(plain.slice(copied, sliceEnd));
+      else output.push(plain.slice(copied, plainIndex), text.slice(origIndex, origIndex + (sliceEnd - plainIndex)));
+      copied = plainIndex;
       classes.pop();
-    } else if (match[0].startsWith('<c.')) {
-      classes.push(match[0].slice(3, -1).split('.'));
+    } else if (tag.startsWith('<c.')) {
+      classes.push(tag.slice(3, -1).split('.'));
       const active = classes.flat(), color = active.findLast(name => colors[name]);
-      if (styles.length) {
+      if (styleMap) {
         const values = {};
         for (const name of active) {
-          const rule = styles.find(rule => rule.selector === '.' + name);
+          const rule = styleMap.get('.' + name);
           if (rule) Object.assign(values, Object.fromEntries(Object.entries(rule.commands).filter(([command]) => command !== 's')));
           else if (['i', 'b', 'u'].includes(name)) values[name] = 1;
           else if (colors[name]) values.c = [4, 2, 0].map(index => Number.parseInt(colors[name].slice(index, index + 2), 16)).concat(255);
@@ -131,9 +149,9 @@ function webVttAssText(text, styles = []) {
         if (commands) output.push('{' + commands + '}');
       }
     }
-    text = text.slice(0, match.index) + text.slice(match.index + match[0].length);
+    removed += tag.length;
   }
-  if (text.length > copied) output.push(text.slice(copied));
+  if (plain.length > copied) output.push(plain.slice(copied));
   return output.join('').trim();
 }
 

@@ -31,7 +31,7 @@ export async function hasLegacyHlsPlaylist(directory, playlistId, extension, sig
 }
 
 function readWindow(rangeHeader, ifRange, modified, size) {
-  if (ifRange != null && !(Date.parse(ifRange) >= Math.floor(modified.valueOf() / 1000) * 1000)) return {};
+  if (ifRange != null && Date.parse(ifRange) !== Math.floor(modified.valueOf() / 1000) * 1000) return {};
   let range;
   try { range = singleRange(rangeHeader); }
   catch (error) {

@@ -4,14 +4,14 @@ import { spawn } from 'node:child_process';
 import { validationExecutable } from '../../tools/validation/paths.js';
 
 /** Own the actual child until close, including cancellation and bounded failures. */
-export async function runMediaTool(tool, args, commands, signal) {
+export async function runMediaTool(tool, args, commands, signal, { cwd } = {}) {
   signal?.throwIfAborted();
   assert.ok(tool === 'ffmpeg' || tool === 'ffprobe');
   const executable = tool === 'ffmpeg' ? validationExecutable('ffmpeg') : validationExecutable('ffprobe');
   const record = { executable, args, startedAt: new Date().toISOString(), pid: null,
     exitCode: null, signal: null, timedOut: false, closed: false };
   commands.push(record);
-  const options = { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] };
+  const options = { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] };
   const child = tool === 'ffmpeg'
     ? spawn(validationExecutable('ffmpeg'), args, options)
     : spawn(validationExecutable('ffprobe'), args, options);

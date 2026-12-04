@@ -1,7 +1,7 @@
 import { withNativeFloats } from '../core/json.js';
 import { readFileSync } from 'node:fs';
 
-const cultures = readFileSync(new URL('./resources/iso6392.txt', import.meta.url), 'utf8').split(/\r?\n/).filter(Boolean).map(line => {
+const cultures = readFileSync(new URL('../core/resources/iso6392.txt', import.meta.url), 'utf8').split(/\r?\n/).filter(Boolean).map(line => {
   const [term, bibliographic, short, display] = line.split('|');
   return { term, bibliographic, short, display, name: short.includes('-') ? short : display, codes: bibliographic ? [term, bibliographic] : [term] };
 });
@@ -162,11 +162,10 @@ export function selectDefaultTracks(source, item, user, data = {}, originalLangu
     source.DefaultAudioIndexSource = 4;
   }
   else {
-    // The native OriginalLanguage branch calls IReadOnlyList.FindIndex directly;
-    // unlike LINQ's Where/Any, its null list fails with NullReferenceException.
-    const originalIndex = original && !config.PlayDefaultAudioTrack ? streams.findIndex(stream => stream.Type === 'Audio' && stream.IsOriginal) : -1;
+    // The original-language branch requires the stream list to be present.
+    const originalTrack = original && !config.PlayDefaultAudioTrack ? streams.find(stream => stream.Type === 'Audio' && stream.IsOriginal) : undefined;
     if (original && config.PlayDefaultAudioTrack) source.DefaultAudioStreamIndex = defaultAudio(linqStreams(), normalizeLanguage(originalLanguage), true);
-    else if (original && originalIndex >= 0 && (!originalLanguage?.trim() || normalizeLanguage(streams[originalIndex].Language).includes(normalizeLanguage(originalLanguage)[0]))) source.DefaultAudioStreamIndex = originalIndex;
+    else if (originalTrack && (!originalLanguage?.trim() || normalizeLanguage(originalTrack.Language).includes(normalizeLanguage(originalLanguage)[0]))) source.DefaultAudioStreamIndex = originalTrack.Index;
     else {
       source.DefaultAudioStreamIndex = defaultAudio(linqStreams(), audioPreferred, config.PlayDefaultAudioTrack);
       if (config.PlayDefaultAudioTrack) source.DefaultAudioIndexSource |= 1;

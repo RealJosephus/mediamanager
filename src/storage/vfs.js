@@ -154,6 +154,14 @@ export class VirtualFileSystem {
       deletionSafe };
   }
 
+  async openReadSnapshot(path, options = {}) {
+    checkAbort(options.signal);
+    path = normalizePath(path);
+    if (this.#overlays(path).size) throw new StorageError('is-directory', 'The virtual path is a directory.');
+    const resolved = this.resolve(path);
+    if (resolved.capabilities.randomRead === true) return resolved.adapter.openReadSnapshot?.(resolved.path, options);
+  }
+
   async openRead(path, options = {}) {
     checkAbort(options.signal);
     path = normalizePath(path);

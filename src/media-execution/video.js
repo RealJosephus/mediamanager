@@ -504,28 +504,86 @@ function videoFilters(video, request, options, caps, selected, requestedRate, ne
     } else filters.push('format=' + format);
     if (encoder.endsWith('_vaapi')) filters.push('hwupload=derive_device=vaapi');
   }
-  if (requestedRate && needsDeinterlace) filters.push('fps=' + requestedRate);
-  return filters.filter(Boolean);
+  const clean = filters.filter(Boolean);
+  if (requestedRate && needsDeinterlace) {
+    if (/^(?:hwupload_vaapi|hwupload=derive_device=vaapi)$/u.test(clean.at(-1) ?? '')) {
+      clean.splice(clean.length - 1, 0, 'fps=' + requestedRate);
+    } else {
+      clean.push('fps=' + requestedRate);
+    }
+  }
+  return clean;
+}
+
+const deviceToSurface = {
+  cuda: 'cuda',
+  d3d11va: 'd3d11',
+  d3d11: 'd3d11',
+  vaapi: 'vaapi',
+  vulkan: 'vulkan',
+  opencl: 'opencl',
+  qsv: 'qsv',
+  drm: 'drm_prime',
+  rkmpp: 'drm_prime',
+  videotoolbox: 'videotoolbox_vld',
+};
+
+export function finalVideoSurface(initialSurface, filters = [], encoder = '') {
+  let surface = initialSurface ?? null;
+  for (const entry of filters) {
+    if (typeof entry !== 'string' || !entry) continue;
+    for (const part of entry.split(',')) {
+      const stage = part.trim();
+      if (!stage) continue;
+      if (/^hwdownload\b/u.test(stage) || /^hwmap=mode=read\b/u.test(stage) || stage === 'hwmap') {
+        surface = null;
+      } else if (/^hwupload_vaapi\b/u.test(stage)) {
+        surface = 'vaapi';
+      } else if (/^hwupload_cuda\b/u.test(stage)) {
+        surface = 'cuda';
+      } else {
+        const derived = /^(?:hwupload|hwmap)=[^,]*derive_device=([^:,]+)/u.exec(stage);
+        if (derived) {
+          surface = deviceToSurface[derived[1].toLowerCase()] ?? derived[1].toLowerCase();
+        } else if (/^hwupload(?::|=|$)/u.test(stage)) {
+          if (encoder.endsWith('_videotoolbox')) surface = 'videotoolbox_vld';
+          else if (encoder.endsWith('_vaapi')) surface = 'vaapi';
+          else if (encoder.endsWith('_nvenc')) surface = 'cuda';
+          else if (encoder.endsWith('_qsv')) surface = 'qsv';
+          else if (encoder.endsWith('_amf')) surface = 'd3d11';
+          else if (encoder.endsWith('_rkmpp')) surface = 'drm_prime';
+          else surface = surface ?? 'hardware';
+        } else {
+          const formatted = /^format=(cuda|d3d11|vaapi|qsv|vulkan|drm_prime|opencl|videotoolbox_vld)$/u.exec(stage);
+          if (formatted) surface = formatted[1];
+        }
+      }
+    }
+  }
+  return surface;
 }
 
 export function videoStreamPlan(video, source, request, allowed, { configuration = {}, capabilities = {}, version } = {}) {
   const inputCodec = normalizeCodec(video.Codec);
   const codecs = list(request.VideoCodec).map(normalizeCodec);
-  const bitrate = outputVideoBitrate(video, request, codecs[0]);
+  const copyBitrate = outputVideoBitrate(video, request, codecs[0]);
   const [colorRange, range] = videoColorRange(video);
   const rangeType = lower(video.VideoRangeType ?? range);
   const ranges = lower(request.VideoRangeType || option(request, inputCodec, 'rangetype')).split(/[|,]/u).filter(Boolean);
   const hdr = copyHdrMetadata(video, inputCodec, colorRange, rangeType, ranges, capabilities);
   if (hdr?.supported !== false && allowed.includes(inputCodec) && (codecs[0] === 'copy' || canCopy(video, source, request, codecs, rangeType, ranges))) {
-    return { codec: inputCodec, encoder: 'copy', width: video.Width, height: video.Height, frameRate: frameRate(video), bitrate,
+    return { codec: inputCodec, encoder: 'copy', width: video.Width, height: video.Height, frameRate: frameRate(video), bitrate: copyBitrate,
       profile: video.Profile, level: video.Level, hdr };
   }
   const codec = codecs.find(name => allowed.includes(name) && ['h264', 'hevc', 'av1', 'vp8', 'vp9', 'mpeg4', 'mpeg2video'].includes(name));
   if (!codec || request.PermitVideoEncoding === false || video.IsExternal || video.Path) return;
+  const bitrate = outputVideoBitrate(video, request, codec);
   if ([request.Width, request.Height, request.MaxWidth, request.MaxHeight].some(value => value != null
     && (!Number.isInteger(value) || value < 2))) return;
   const rate = frameRate(video);
-  const requestedRate = request.Framerate ?? (rate > request.MaxFramerate ? request.MaxFramerate : undefined);
+  const validRate = value => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+  const explicitRate = validRate(request.Framerate), maxRate = validRate(request.MaxFramerate);
+  const requestedRate = explicitRate ?? (maxRate != null && rate > maxRate ? maxRate : undefined);
   const resized = videoResolution(video, request, requestedRate ?? rate, codec, bitrate);
   const selected = videoHardware(video, source.VideoType ?? 'VideoFile', codec, resized, configuration, capabilities, { version });
   const encoder = ({ vp8: 'libvpx', vp9: 'libvpx-vp9' })[selected.encoder] ?? selected.encoder;
@@ -540,10 +598,12 @@ export function videoStreamPlan(video, source, request, allowed, { configuration
   const level = normalizeTranscodingLevel(codec, requestedLevel);
   const deinterlace = Boolean(video.IsInterlaced && (request.DeInterlace || lower(option(request, codec, 'deinterlace')) === 'true'));
   const filters = videoFilters(video, resized, configuration, capabilities, selected, requestedRate, deinterlace, version);
+  const initialSurface = selected.inputArgs.includes('-hwaccel_output_format') ? selected.decoder.surface ?? null : null;
+  const outputSurface = finalVideoSurface(initialSurface, filters, encoder);
   const crf = codec === 'hevc' ? configuration.H265Crf : configuration.H264Crf;
   return { codec, encoder, ...dimensions(video, resized), frameRate: requestedRate ?? rate, requestedRate, bitrate, profile,
-    level, requestedLevel, filters, hardware: selected,
-    hardwareSize: selected.decoder.surface ? fixedHardwareSize(video, resized) : undefined,
+    level, requestedLevel, filters, hardware: selected, outputSurface,
+    hardwareSize: (selected.decoder.surface || outputSurface) ? fixedHardwareSize(video, resized) : undefined,
     preset: configuration.EncoderPreset, crf, crfDefault: codec === 'hevc' ? 28 : 23, realFrameRate: video.RealFrameRate,
     vaapiDriver: capabilities.vaapiDriver };
 }

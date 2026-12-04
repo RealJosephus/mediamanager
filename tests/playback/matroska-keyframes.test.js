@@ -3,12 +3,16 @@ import assert from 'node:assert/strict';
 import { defaultConfiguration } from '../../src/core/configuration-xml.js';
 import http from 'node:http';
 import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { LocalAdapter } from '../../plugins/local/adapter.js';
 import { DomainStore } from '../../src/database/domain-store.js';
 import { tableDefinition } from '../../src/database/model.js';
 import { PlaybackService } from '../../src/playback/service.js';
 import { hlsPlan } from '../../src/playback/hls.js';
 import { extractMatroskaKeyframes, MatroskaKeyframeService } from '../../src/playback/matroska-keyframes.js';
-import { IdentityAccessMap } from '../../src/storage/index.js';
+import { IdentityAccessMap, StorageRegistry, VirtualFileSystem } from '../../src/storage/index.js';
 import { extractionFixture } from './extraction-fixture.js';
 import { createPostgresTestDatabase } from '../database/postgres-fixture.js';
 import reference from './fixtures/hls-reference.json' with { type: 'json' };
@@ -127,6 +131,25 @@ async function responseText(result) {
   assert.equal(response.status, 200);
   return response.text;
 }
+
+test('local MKV cues are extracted on demand through one open file', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'mediamanager-keyframes-'));
+  const registry = new StorageRegistry(), vfs = new VirtualFileSystem(registry);
+  t.after(async () => { await registry.close(); await rm(root, { recursive: true, force: true }); });
+  await writeFile(path.join(root, 'sample.mkv'), Buffer.from(reference.media, 'base64'));
+  registry.registerType('local', options => LocalAdapter.open(options));
+  await registry.createInstance('disk', 'local', { root });
+  vfs.mount({ path: '/', instanceId: 'disk', capabilities: {} });
+  assert.equal(vfs.capabilities('/sample.mkv').reliableVersion, false);
+  const reads = t.mock.method(vfs, 'openReadSnapshot');
+  const actual = await extractMatroskaKeyframes(vfs, '/sample.mkv');
+  assert.equal(reads.mock.callCount(), 1);
+  assert.equal(actual.TotalDuration, 300210000n);
+  assert.deepEqual(actual.KeyframeTicks.slice(0, 3), [0n, 16680000n, 25030000n]);
+  const stat = vfs.stat.bind(vfs);
+  t.mock.method(vfs, 'stat', async (...args) => ({ ...await stat(...args), version: 'changed' }));
+  await assert.rejects(extractMatroskaKeyframes(vfs, '/sample.mkv'), { code: 'version-changed' });
+});
 
 test('bounded version-bound VFS ranges match the frozen native Matroska sample', async () => {
   const fixture = await extractionFixture({ '/source.mkv': Buffer.from(reference.media, 'base64') });
@@ -252,7 +275,7 @@ test('failed KeyframeData replacement rolls back the old native row', { skip: !p
   } finally { database.withConnection = withConnection; await fixture.close(); await store.close(); }
 });
 
-test('a source change at the transactional persistence recheck falls back without storing a row', { skip: !process.env.MEDIAMANAGER_TEST_POSTGRES }, async t => {
+test('a source change at the final persistence recheck falls back without storing a row', { skip: !process.env.MEDIAMANAGER_TEST_POSTGRES }, async t => {
   const database = await createPostgresTestDatabase(t, 'mkv_keyframe_change');
   await seed(database);
   const store = new DomainStore(database);
@@ -269,6 +292,37 @@ test('a source change at the transactional persistence recheck falls back withou
     assert.equal(await service.get(itemId, '/source.mkv'), undefined);
     assert.deepEqual(await database.rows('KeyframeData', { where: { ItemId: itemId } }), []);
   } finally { await fixture.close(); await store.close(); }
+});
+
+test('the final keyframe stat leaves the writer available and a changed database snapshot blocks persistence', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES, timeout: 30000,
+}, async t => {
+  const database = await createPostgresTestDatabase(t, 'mkv_keyframe_write_admission');
+  await seed(database);
+  const store = new DomainStore(database);
+  const fixture = await extractionFixture({ '/source.mkv': matroska() });
+  const service = new MatroskaKeyframeService({ store, vfs: fixture.vfs });
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const stat = fixture.adapter.stat.bind(fixture.adapter);
+  let calls = 0;
+  fixture.adapter.stat = async (...args) => {
+    if (++calls === 3) { entered.resolve(); await release.promise; }
+    return stat(...args);
+  };
+  const pending = service.get(itemId, '/source.mkv');
+  try {
+    await Promise.race([entered.promise, pending.then(() => assert.fail('The final stat was never reached.'))]);
+    await store.transaction(session => session.update('BaseItems', { Id: itemId }, { Data: '{"VideoType":"VideoFile","Updated":true}' }),
+      { lockTimeoutMs: 2000 });
+    release.resolve();
+    assert.equal(await pending, undefined);
+    assert.deepEqual(await database.rows('KeyframeData', { where: { ItemId: itemId } }), []);
+  } finally {
+    release.resolve();
+    await pending.catch(() => {});
+    await fixture.close();
+    await store.close();
+  }
 });
 
 test('a native AbortError from the initial stat cancels the owner without poisoning a waiter', { skip: !process.env.MEDIAMANAGER_TEST_POSTGRES }, async t => {

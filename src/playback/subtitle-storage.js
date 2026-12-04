@@ -26,7 +26,7 @@ export async function saveSubtitle({ library, mediaFiles, metadataFiles, library
   if (!folder) throw libraryError(400, 'The subtitle destination is invalid.');
   const api = imagePathApi(folder);
   const language = lowerInvariant(subtitle.Language);
-  if (language.includes('/') || language.includes('\0') || api.sep === '\\' && language.includes('\\')) {
+  if (!language || language === '.' || language === '..' || /[\\/\0]/u.test(language)) {
     throw libraryError(400, 'Language contains invalid characters.');
   }
   const base = nativeFileNameWithoutExtension(item.Path, { windows: imagePathApi(item.Path).sep === '\\' }) + '.' + language

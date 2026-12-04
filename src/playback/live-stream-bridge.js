@@ -7,37 +7,82 @@ import { singleRange } from '../storage/range.js';
 
 const playlistLimit = 4 * 1024 * 1024;
 
+function* playlistReferences(line) {
+  if (!line.startsWith('#')) { yield line; return; }
+  const colon = line.indexOf(':');
+  if (colon < 0 || !line.startsWith('#EXT-X-')) return;
+  const attributes = line.slice(colon + 1);
+  if (!/^[ \t]*[A-Z0-9-]+[ \t]*=/iu.test(attributes)) return;
+  const field = /[ \t]*([A-Z0-9-]+)[ \t]*=[ \t]*/iy;
+  const invalid = () => new StorageError('invalid-response', 'A mapped HLS playlist contains an invalid attribute list.');
+  let offset = 0;
+  while (offset < attributes.length) {
+    field.lastIndex = offset;
+    const match = field.exec(attributes);
+    if (!match) throw invalid();
+    const start = field.lastIndex;
+    let value;
+    if (attributes[start] === '"') {
+      const end = attributes.indexOf('"', start + 1);
+      if (end < 0) throw invalid();
+      value = attributes.slice(start + 1, end);
+      offset = end + 1;
+      while (offset < attributes.length && /[ \t]/u.test(attributes[offset])) offset++;
+      if (offset < attributes.length && attributes[offset] !== ',') throw invalid();
+    } else {
+      const comma = attributes.indexOf(',', start);
+      offset = comma < 0 ? attributes.length : comma;
+      value = attributes.slice(start, offset).trim();
+      if (!value || value.includes('"')) throw invalid();
+    }
+    offset++;
+    const name = match[1].toUpperCase();
+    if (name === 'URI' || name.endsWith('-URI')) yield value;
+  }
+}
+
 function checkMappedPlaylist(text, url, root) {
-  for (const raw of text.split('\n')) {
+  for (const raw of text.split(/\r\n|\n|\r/u)) {
     const line = raw.trim();
     if (!line) continue;
-    const references = line.startsWith('#') ? [...line.slice(line.indexOf(':') + 1)
-      .matchAll(/(?:^|,)\s*([A-Z0-9-]+)\s*=\s*(?:"([^"]*)"|([^,]*))/gu)]
-      .filter(([, name]) => name === 'URI' || name.endsWith('-URI')).map(([, , quoted, unquoted]) => quoted ?? unquoted) : [line];
-    for (const reference of references) {
+    for (const reference of playlistReferences(line)) {
       const target = URL.parse(reference, url);
-      if (!target || target.origin !== url.origin || !target.pathname.startsWith(root)
-        || /^[\/\\]|^[A-Za-z][A-Za-z0-9+.-]*:|[\\\u0000-\u001f]|\{\$/u.test(reference.trim())) {
+      if (!reference || reference !== reference.trim() || !target || target.origin !== url.origin || !target.pathname.startsWith(root)
+        || /^[\/\\]|^[A-Za-z][A-Za-z0-9+.-]*:|[\\\u0000-\u001f\u007f]|\{\$/u.test(reference)) {
         throw new StorageError('permission-denied', 'A mapped HLS reference must stay inside its storage mount.');
       }
     }
   }
 }
 
+function looksLikeHlsPlaylist(buffer) {
+  const prefix = buffer.toString('utf8').replace(/^\ufeff/u, '').replace(/^[\t\n\r ]+/u, '');
+  return prefix.startsWith('#EXTM3U');
+}
+
 async function* mappedHlsBody(stream, url, root) {
   const parts = [];
   let size = 0, playlist;
+  const sniffLimit = 4096;
   for await (const bytes of stream) {
     if (playlist === false) { yield bytes; continue; }
     parts.push(bytes);
     size += bytes.byteLength;
-    if (playlist === undefined && size >= 10) {
-      // FFmpeg requires the EXTM3U magic in every playlist, including children
-      // with extensionless names. Media bytes remain streaming.
-      playlist = Buffer.concat(parts, 10).toString('utf8').replace(/^\ufeff/u, '').startsWith('#EXTM3U');
-      if (!playlist) { yield* parts; parts.length = 0; }
+    if (playlist === undefined) {
+      const prefix = Buffer.concat(parts, Math.min(size, sniffLimit)).toString('utf8').replace(/^\ufeff/u, '').replace(/^[\t\n\r ]+/u, '');
+      if (prefix.length >= 7) {
+        playlist = prefix.startsWith('#EXTM3U');
+        if (!playlist) { yield* parts; parts.length = 0; }
+      } else if (size >= sniffLimit) {
+        playlist = false;
+        yield* parts; parts.length = 0;
+      }
     }
     if (playlist && size > playlistLimit) throw new StorageError('invalid-response', 'The mapped HLS playlist is too large.');
+  }
+  if (playlist === undefined && parts.length) {
+    const prefix = Buffer.concat(parts, size).toString('utf8').replace(/^\ufeff/u, '').replace(/^[\t\n\r ]+/u, '');
+    playlist = prefix.startsWith('#EXTM3U');
   }
   if (playlist) checkMappedPlaylist(Buffer.concat(parts, size).toString('utf8'), url, root);
   yield* parts;
@@ -57,15 +102,23 @@ export class LiveStreamReadBridge {
 
   async #start() {
     if (this.#closed) throw new Error('The live stream probe bridge is closed.');
-    return this.#starting ??= (async () => {
-      this.#server = http.createServer((request, response) => {
-        const pending = this.#serve(request, response); this.#requests.add(pending);
-        void pending.finally(() => this.#requests.delete(pending)).catch(() => {});
-      });
-      this.#server.requestTimeout = 0; this.#server.headersTimeout = 10000;
-      this.#server.listen(0, '127.0.0.1'); await once(this.#server, 'listening');
-      this.#origin = `http://127.0.0.1:${this.#server.address().port}`;
-    })();
+    if (!this.#starting) {
+      const pending = (async () => {
+        const server = http.createServer((request, response) => {
+          const handled = this.#serve(request, response); this.#requests.add(handled);
+          void handled.finally(() => this.#requests.delete(handled)).catch(() => {});
+        });
+        server.requestTimeout = 0; server.headersTimeout = 10000;
+        server.listen(0, '127.0.0.1');
+        try { await once(server, 'listening'); }
+        catch (error) { server.close(); throw error; }
+        this.#server = server;
+        this.#origin = `http://127.0.0.1:${server.address().port}`;
+      })();
+      this.#starting = pending;
+      void pending.catch(() => { if (this.#starting === pending) this.#starting = undefined; });
+    }
+    return this.#starting;
   }
 
   async lease(openRead, { signal } = {}) {
@@ -119,7 +172,25 @@ export class LiveStreamReadBridge {
     try {
       response.setHeader('Content-Type', 'application/octet-stream'); response.setHeader('Cache-Control', 'no-store');
       if (!relative && request.method === 'HEAD') { response.writeHead(200); response.end(); return; }
-      handle = await (relative ? state.openMapped(relative, { signal, range: singleRange(request.headers.range) }) : state.openRead({ signal }));
+      const requestedRange = relative ? singleRange(request.headers.range) : undefined;
+      if (relative && requestedRange && (requestedRange.start > 0n || requestedRange.end != null || requestedRange.suffix != null)) {
+        const probeHandle = await state.openMapped(relative, { signal, range: { start: 0n, end: 4095n } });
+        try {
+          const chunks = [];
+          let total = 0;
+          for await (const bytes of probeHandle.stream) {
+            chunks.push(bytes);
+            total += bytes.byteLength;
+            if (total >= 4096) break;
+          }
+          if (looksLikeHlsPlaylist(Buffer.concat(chunks, Math.min(total, 4096)))) {
+            throw new StorageError('permission-denied', 'Partial range requests are not allowed on mapped HLS playlists.');
+          }
+        } finally {
+          await probeHandle?.close();
+        }
+      }
+      handle = await (relative ? state.openMapped(relative, { signal, range: requestedRange }) : state.openRead({ signal }));
       signal.throwIfAborted();
       if (!handle?.stream?.[Symbol.asyncIterator]) throw new TypeError('The original input has no byte reader.');
       let stream = handle.stream;

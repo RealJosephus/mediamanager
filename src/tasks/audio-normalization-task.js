@@ -77,7 +77,7 @@ async function runAudioNormalization(playback, probe, onError, { signal, reportP
     const pending = [];
     let nextSave = Date.now() + 300000;
     const save = async () => {
-      if (pending.length < 2) return;
+      if (!pending.length) return;
       await store.transaction(async database => {
         for (const { item, lufs } of pending) {
           if (lufs == null) continue;
@@ -109,11 +109,9 @@ async function runAudioNormalization(playback, probe, onError, { signal, reportP
           }
           pending.push({ item, lufs });
         }
-        if (Date.now() > nextSave) { await save(); nextSave = Date.now() + 300000; }
+        if (pending.length >= 128 || Date.now() > nextSave) { await save(); nextSave = Date.now() + 300000; }
         reportProgress(100 * (completed + (album ? 0 : 0.5) + Math.min(1, ++scanned / Math.max(total, 1)) / 2) / libraries.length);
       }
-      // Native carries a single pending album into its track phase and only
-      // saves a phase batch when it has more than one item.
       await save();
       nextSave = Date.now() + 300000;
     }

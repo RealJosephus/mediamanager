@@ -88,7 +88,7 @@ export function audioStreamPlan(stream, request, allowed, { encoders } = {}, { v
   }
   return { codec, encoder, channels: outputChannels, sampleRate, bitrate,
     vbr: configuration.EnableAudioVbr === true && request.EnableAudioVbrEncoding !== false,
-    omitChannelArgument: Boolean(mix && (!hls || outputChannels === 2)), filters,
+    omitChannelArgument: Boolean(downmix && mix), filters,
     copyRefusedByCodec: !compatibleCodec };
 }
 

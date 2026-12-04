@@ -1,5 +1,7 @@
 import { startMediaProcess } from '../media-execution/process.js';
+import { canThrottleHls, HlsThrottle } from '../media-execution/hls-throttle.js';
 import { createHash, randomUUID } from 'node:crypto';
+import { addAbortListener } from 'node:events';
 import { createReadStream } from 'node:fs';
 import { readdir, readFile, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
@@ -7,6 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as delay } from 'node:timers/promises';
 import { StorageError, checkAbort } from '../storage/errors.js';
+import { conditionalReadVersion } from '../storage/read-version.js';
 import { BinaryResult, singleRange } from '../http/binary-result.js';
 import { videoColorRange } from '../library/media-streams.js';
 import { remuxPlan, RemuxService } from './remux.js';
@@ -22,6 +25,15 @@ import { LiveStreamReadBridge } from './live-stream-bridge.js';
 export { hlsArguments };
 
 const failure = (code, message) => new StorageError(code, message);
+async function waitForTurn(previous, signal) {
+  checkAbort(signal);
+  if (!signal) return previous;
+  const canceled = Promise.withResolvers();
+  const listener = addAbortListener(signal, () => canceled.reject(signal.reason));
+  try { await Promise.race([previous, canceled.promise]); }
+  finally { listener[Symbol.dispose](); }
+  checkAbort(signal);
+}
 const lower = value => String(value ?? '').toLowerCase();
 const liveInitUri = /#EXT-X-MAP:URI="[^"\r\n]+"/u;
 const round = value => { const floor = Math.floor(value); return value - floor === 0.5 ? floor + floor % 2 : Math.round(value); };
@@ -399,7 +411,8 @@ export function masterPlaylist(source, options = {}, query = '', tools) {
     if (audioKey) audioKey[1] = codec; else parameters.push(['AudioCodec', codec]);
   }
   if (options.SegmentContainer && !parameters.some(([key]) => lower(key) === 'segmentcontainer')) parameters.push(['SegmentContainer', options.SegmentContainer]);
-  const variantUrl = entries => (plan.live ? 'live.m3u8?' : 'main.m3u8?')
+  const playlist = plan.live ? options.LivePlaylistPath ?? 'live.m3u8' : 'main.m3u8';
+  const variantUrl = entries => playlist + '?'
     + entries.map(([key, value]) => `${encode(key)}=${encodeQueryValue(value, Boolean(video))}`).join('&');
   const profile = videoCopied && videoOutput.profile ? videoOutput.profile : requestedPlaylistProfile(videoOutput?.codec, options);
   const level = (videoCopied ? videoOutput.level : undefined) ?? transcodedPlaylistLevel(videoOutput?.codec, options);
@@ -425,13 +438,16 @@ export function masterPlaylist(source, options = {}, query = '', tools) {
     const supplementalField = supplemental ? `,SUPPLEMENTAL-CODECS="${supplemental}"` : '';
     return `#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth},AVERAGE-BANDWIDTH=${bandwidth}${rangeField}${codecsField}${supplementalField}${attributes}`;
   };
+  const escapeM3u8Attribute = value => String(value ?? '').replace(/[\r\n"]/gu, ' ');
   const lines = ['#EXTM3U'];
   const token = options.AccessToken ?? parameters.find(([key]) => lower(key) === 'apikey')?.[1] ?? '';
-  const mediaSourceId = options.MediaSourceId ?? source.Id;
+  const encodedToken = encodeURIComponent(String(token));
+  const mediaSourceId = plan.live ? source.Id : (options.MediaSourceId ?? source.Id);
+  const encodedMediaSourceId = encodeURIComponent(String(mediaSourceId ?? ''));
   if (subtitleGroup && options.SubtitleMethod !== 'Drop') {
     const selectedIndex = options.SubtitleMethod === 'Hls' ? selected?.Index : undefined;
     const timestampMap = lower(options.SegmentContainer) === 'mp4' ? 0n : defaultVttTimestampMapMpegts;
-    for (const stream of subtitles) lines.push(`#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="${stream.DisplayTitle ?? ''}",DEFAULT=${stream.Index === selectedIndex ? 'YES' : 'NO'},FORCED=${stream.IsForced ? 'YES' : 'NO'},AUTOSELECT=YES,URI="${mediaSourceId}/Subtitles/${stream.Index}/subtitles.m3u8?SegmentLength=30&ApiKey=${token}&VttTimestampMapMpegts=${timestampMap}",LANGUAGE="${stream.Language ?? 'Unknown'}"`);
+    for (const stream of subtitles) lines.push(`#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="${escapeM3u8Attribute(stream.DisplayTitle)}",DEFAULT=${stream.Index === selectedIndex ? 'YES' : 'NO'},FORCED=${stream.IsForced ? 'YES' : 'NO'},AUTOSELECT=YES,URI="${encodedMediaSourceId}/Subtitles/${stream.Index}/subtitles.m3u8?SegmentLength=30&ApiKey=${encodedToken}&VttTimestampMapMpegts=${timestampMap}",LANGUAGE="${escapeM3u8Attribute(stream.Language ?? 'Unknown')}"`);
   }
   const hdr = videoOutput?.hdr;
   if (hdr?.standaloneDoviCodec) lines.push(streamInfo(bitrate, 'PQ', hdr.standaloneDoviCodec), variantUrl(parameters));
@@ -472,7 +488,7 @@ export function masterPlaylist(source, options = {}, query = '', tools) {
   }
   for (const resolution of options.TrickplayResolutions ?? []) {
     const { Width, Height, Bandwidth } = resolution;
-    const uri = `Trickplay/${Width}/tiles.m3u8?MediaSourceId=${mediaSourceId}&ApiKey=${token}`;
+    const uri = `Trickplay/${Width}/tiles.m3u8?MediaSourceId=${encodedMediaSourceId}&ApiKey=${encodedToken}`;
     lines.push(`#EXT-X-IMAGE-STREAM-INF:BANDWIDTH=${Bandwidth},RESOLUTION=${Width}x${Height},CODECS="jpeg",URI="${uri}"`);
   }
   lines.push('');
@@ -485,12 +501,13 @@ export function subtitlePlaylist(source, segmentLength, accessToken = '', vttTim
   if (!Number.isSafeInteger(segmentLength) || segmentLength <= 0 || segmentLength > 86400) throw failure('invalid-request', 'The subtitle segment length must be positive.');
   const segmentTicks = BigInt(segmentLength) * 10000000n;
   if ((runtime + segmentTicks - 1n) / segmentTicks > 100000n) throw failure('invalid-request', 'The HLS subtitle playlist exceeds the supported segment count.');
+  const encodedToken = encodeURIComponent(String(accessToken));
   const lines = ['#EXTM3U', `#EXT-X-TARGETDURATION:${segmentLength}`, '#EXT-X-VERSION:3', '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-PLAYLIST-TYPE:VOD'];
   for (let position = 0n; position < runtime; position += segmentTicks) {
     const length = runtime - position < segmentTicks ? runtime - position : segmentTicks;
     const seconds = Number(length) / 10000000;
     const end = runtime < position + segmentTicks ? runtime : position + segmentTicks;
-    lines.push(`#EXTINF:${seconds},`, `stream.vtt?CopyTimestamps=true&AddVttTimeMap=true&StartPositionTicks=${position}&EndPositionTicks=${end}&ApiKey=${accessToken}&VttTimestampMapMpegts=${vttTimestampMapMpegts}`);
+    lines.push(`#EXTINF:${seconds},`, `stream.vtt?CopyTimestamps=true&AddVttTimeMap=true&StartPositionTicks=${position}&EndPositionTicks=${end}&ApiKey=${encodedToken}&VttTimestampMapMpegts=${vttTimestampMapMpegts}`);
   }
   lines.push('#EXT-X-ENDLIST', '');
   return lines.join('\r\n');
@@ -525,9 +542,11 @@ const operationFailure = errors => errors.length === 1 ? errors[0]
 
 export class HlsService {
   #jobs = new Map();
+  #liveJobs = new Set();
   #events = new Map();
   #liveBridge;
   #activity = new Map();
+  #inputAdapters = new WeakMap();
   #closed = false;
   #closing;
   #lifetime = new AbortController();
@@ -537,12 +556,15 @@ export class HlsService {
   #initializations = new Set();
   #cache;
   #cleanup = new Set();
-  constructor({ vfs, bridge, remux, mediaEncoder, getCacheDirectory, getEncodingOptions, maxConcurrentJobs = 4, idleTimeoutMs = 60000, timeoutMs = 21600000, onError = () => {}, onProcess = () => {}, onProgress = () => {}, onEventStop }) {
+  constructor({ vfs, bridge, remux, mediaEncoder, getCacheDirectory, getEncodingOptions, maxConcurrentJobs = 4, maxCompletedCacheJobs = 64, idleTimeoutMs = 60000,
+    completedCacheTtlMs = 24 * 60 * 60 * 1000, activityTimeoutMs = 5 * 60 * 1000, timeoutMs = 21600000,
+    onError = () => {}, onProcess = () => {}, onProgress = () => {}, onEventStop }) {
     if (!vfs) throw new TypeError('HLS requires VFS.');
     if (!mediaEncoder) throw new TypeError('HLS requires its startup media encoder.');
     if (typeof getCacheDirectory !== 'function' || typeof getEncodingOptions !== 'function') throw new TypeError('HLS requires current encoding and transcode directory callbacks.');
-    for (const value of [maxConcurrentJobs, idleTimeoutMs, timeoutMs]) if (!Number.isSafeInteger(value) || value < 1) throw new TypeError('Positive HLS limits are required.');
-    Object.assign(this, { vfs, mediaEncoder, remux: remux ?? new RemuxService({ vfs, bridge, mediaEncoder }), ownsRemux: !remux, getCacheDirectory, getEncodingOptions, maxConcurrentJobs, idleTimeoutMs, timeoutMs, onError, onProcess, onProgress, onEventStop });
+    for (const value of [maxConcurrentJobs, maxCompletedCacheJobs, idleTimeoutMs, completedCacheTtlMs, activityTimeoutMs, timeoutMs]) if (!Number.isSafeInteger(value) || value < 1) throw new TypeError('Positive HLS limits are required.');
+    Object.assign(this, { vfs, mediaEncoder, remux: remux ?? new RemuxService({ vfs, bridge, mediaEncoder }), ownsRemux: !remux,
+      getCacheDirectory, getEncodingOptions, maxConcurrentJobs, maxCompletedCacheJobs, idleTimeoutMs, completedCacheTtlMs, activityTimeoutMs, timeoutMs, onError, onProcess, onProgress, onEventStop });
     this.#cache = new TranscodeCache('hls', onError);
   }
   #track(operation) {
@@ -598,22 +620,42 @@ export class HlsService {
   ping(playSessionId, isPaused) { this.jobs.ping(playSessionId, isPaused); }
   #touch(job) {
     clearTimeout(job.idle);
-    if (job.exited && !job.eventId || job.eventId && job.readers || !job.active || job.controller.signal.aborted) return;
-    job.idle = setTimeout(() => { this.#remove(job).catch(error => this.onError(error)); }, this.idleTimeoutMs); job.idle.unref();
+    const now = Date.now();
+    if (job.eventId && job.exited && job.error) job.failedExpiry ??= now + this.idleTimeoutMs;
+    if ((job.eventId || job.sessionBound) && job.readers || job.controller.signal.aborted || job.removing) return;
+    job.lastTouchedAt = now;
+    let delayMs = this.idleTimeoutMs;
+    if (!job.active || job.exited && !job.eventId) {
+      if (job.readers) return;
+      if (!job.eventId && !job.sessionBound && !(job.error && job.active)) delayMs = this.completedCacheTtlMs;
+    }
+    if (job.failedExpiry !== undefined) delayMs = Math.max(0, job.failedExpiry - now);
+    job.idle = setTimeout(() => { this.#remove(job).catch(error => this.onError(error)); }, delayMs); job.idle.unref();
   }
   #activityKey(options) {
     if (options.PlaySessionId?.trim()) return `session:${lower(options.PlaySessionId)}`;
     if (options.DeviceId?.trim()) return `device:${lower(options.DeviceId)}`;
   }
+  #versionOwner(path, version) {
+    if (version == null) return;
+    const binding = this.vfs.resolve?.(path);
+    if (!binding) return;
+    if (!this.#inputAdapters.has(binding.adapter)) this.#inputAdapters.set(binding.adapter, randomUUID());
+    return [this.#inputAdapters.get(binding.adapter), binding.path];
+  }
   #retainActivity(job) {
     const key = this.#activityKey(job.options); if (!key) return;
     if (this.#activity.has(key)) this.#forgetActivity(key);
     const activity = { active: true, plan: job.plan, options: job.options, sequence: job.sequence };
+    activity.expiry = setTimeout(() => this.#forgetActivity(key), this.activityTimeoutMs).unref();
     this.#activity.set(key, activity);
-    this.jobs.register(activity, { describe: () => this.#describe(activity), stop: () => this.#forgetActivity(key) });
+    this.jobs.register(activity, { describe: () => this.#describe(activity), stop: () => this.#forgetActivity(key), ping: () => activity.expiry.refresh() });
   }
   #forgetActivity(key) {
-    this.jobs.unregister(this.#activity.get(key));
+    const activity = this.#activity.get(key);
+    if (!activity) return;
+    clearTimeout(activity.expiry);
+    this.jobs.unregister(activity);
     this.#activity.delete(key);
   }
   #dropActivity(deviceId, playSessionId) {
@@ -621,8 +663,10 @@ export class HlsService {
   }
   async #remove(job) {
     if (job.removing) return job.removing;
-    job.controller.abort(); clearTimeout(job.idle); clearInterval(job.cleaner); this.#jobs.delete(job.key); this.jobs.unregister(job);
-    if (job.eventId) this.#events.delete(job.eventId);
+    job.controller.abort(); clearTimeout(job.idle); clearInterval(job.cleaner);
+    if (this.#jobs.get(job.key) === job) this.#jobs.delete(job.key);
+    this.jobs.unregister(job);
+    if (job.eventId && this.#events.get(job.eventId) === job) this.#events.delete(job.eventId);
     const cleanup = {};
     job.removing = (async () => {
       await job.tail; await Promise.all([...job.pendingReaders]);
@@ -636,6 +680,7 @@ export class HlsService {
       if (directory !== undefined) try {
         await this.#cache.remove(job.cacheDirectory, directory);
       } catch (error) { errors.push(error); }
+      this.#liveJobs.delete(job);
       if (errors.length) throw operationFailure(errors);
     })();
     cleanup.promise = job.removing; this.#cleanup.add(cleanup);
@@ -643,13 +688,25 @@ export class HlsService {
     return job.removing;
   }
   async stop(deviceId, playSessionId) { await this.jobs.stop(deviceId, playSessionId); }
+  #evictCompletedCacheOverflow() {
+    const completed = [...this.#jobs.values()]
+      .filter(value => value.exited && !value.readers && !value.removing && !value.eventId);
+    if (completed.length < this.maxCompletedCacheJobs) return;
+    completed.sort((a, b) => (a.lastTouchedAt ?? 0) - (b.lastTouchedAt ?? 0));
+    const overflow = completed.length - this.maxCompletedCacheJobs + 1;
+    for (const victim of completed.slice(0, overflow)) {
+      void this.#remove(victim).catch(error => this.onError(error));
+    }
+  }
   #createJob({ key, plan, options, source, virtualPath, version, cacheDirectory, openRead, eventId, disc, audioTimeline }) {
     if (this.#closed) throw failure('closed', 'HLS is closed.');
+    this.#evictCompletedCacheOverflow();
     if ([...this.#jobs.values()].filter(value => !value.exited && !matchesJob(value, options.DeviceId, options.PlaySessionId)).length >= this.maxConcurrentJobs) throw failure('busy', 'The HLS concurrency limit has been reached.');
     const job = { key, plan, options, source, virtualPath, version, cacheDirectory, openRead, eventId, disc, audioTimeline,
-      controller: new AbortController(), readers: 0, pendingReaders: new Set(), tail: Promise.resolve() };
+      controller: new AbortController(), readers: 0, activeSegments: new Map(), pendingReaders: new Set(), tail: Promise.resolve(), lastTouchedAt: Date.now() };
     job.directory = this.#cache.create(cacheDirectory);
     job.directory.catch(() => {});
+    this.#liveJobs.add(job);
     this.#jobs.set(key, job);
     if (eventId) this.#events.set(eventId, job);
     this.jobs.register(job, {
@@ -660,6 +717,10 @@ export class HlsService {
   }
 
   async #withEventReader(job, request, response, operation) {
+    if (job.failedExpiry !== undefined && Date.now() >= job.failedExpiry) {
+      if (!job.readers) await this.#remove(job);
+      throw failure('not-found', 'The HLS event has expired.');
+    }
     const reader = new AbortController();
     const cancel = () => { if (!response.writableFinished) reader.abort(); };
     request.once('aborted', cancel); response.once('close', cancel);
@@ -692,21 +753,31 @@ export class HlsService {
         if (disc) version = disc.version;
         else {
           const info = await this.vfs.stat(virtualPath, { signal: this.#lifetime.signal });
-          if (this.vfs.capabilities(virtualPath).reliableVersion) version = info.version;
+          version = conditionalReadVersion(this.vfs, virtualPath, info);
         }
       }
       const key = createHash('sha256').update(json(['event', cacheDirectory, source.LiveStreamId ? [source.LiveStreamId, source.Path] : virtualPath,
-        version, request.headers['user-agent'], options.DeviceId, options.PlaySessionId, cachePlan(plan)])).digest('hex');
+        version, disc ? undefined : this.#versionOwner(virtualPath, version), request.headers['user-agent'], options.DeviceId, options.PlaySessionId, cachePlan(plan)])).digest('hex');
       const current = this.#jobs.get(key);
       const job = current ?? this.#createJob({ key, plan, options, source, virtualPath, version, cacheDirectory, openRead, disc,
         eventId: randomUUID().replaceAll('-', '') });
       await this.#withEventReader(job, request, response, async signal => {
         const directory = await job.directory, playlist = path.join(directory, 'main.m3u8');
         if (!job.eventStart) {
-          job.eventStart = this.#start(job, plan, options, 0, 0n, undefined, signal);
-          job.eventStart.catch(() => {});
+          const startSignal = AbortSignal.any([job.controller.signal, this.#lifetime.signal]);
+          const pending = this.#start(job, plan, options, 0, 0n, undefined, startSignal);
+          job.eventStart = pending;
+          void pending.catch(() => { if (job.eventStart === pending) job.eventStart = undefined; });
         }
-        await job.eventStart;
+        await new Promise((resolve, reject) => {
+          if (signal.aborted) { reject(failure('cancelled', 'Storage operation was cancelled.', signal.reason)); return; }
+          const onAbort = () => reject(failure('cancelled', 'Storage operation was cancelled.', signal.reason));
+          signal.addEventListener('abort', onAbort, { once: true });
+          job.eventStart.then(
+            value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+            error => { signal.removeEventListener('abort', onAbort); reject(error); },
+          );
+        });
         const minSegments = current ? 0 : options.MinSegments ?? (plan.segmentLength >= 10 ? 2 : 3);
         let text;
         while (true) {
@@ -772,9 +843,11 @@ export class HlsService {
     const { directory: cacheDirectory, available } = await this.#initialize();
     if (!available) throw failure('unavailable', 'The HLS process is unavailable.');
     const disc = plan.discInput ? await resolveDiscInput(this.vfs, source.VideoType, virtualPath, signal) : undefined;
-    const before = disc ? undefined : await this.vfs.stat(virtualPath, { signal }); checkAbort(signal);
     const capabilities = disc ? undefined : this.vfs.capabilities(virtualPath);
-    const inputVersion = disc ? disc.version : capabilities.reliableVersion === true ? before.version : null;
+    const privateAudio = options.PlaySessionId?.trim() && !plan.video && plan.container === 'mp4'
+      && (plan.externalAudio || plan.audioOutput?.encoder !== 'copy') && (plan.externalAudio || capabilities?.reliableVersion !== true);
+    const before = disc || privateAudio ? undefined : await this.vfs.stat(virtualPath, { signal }); checkAbort(signal);
+    const inputVersion = disc ? disc.version : before ? conditionalReadVersion(this.vfs, virtualPath, before) : null;
     const version = plan.burnSubtitle?.Path || plan.externalAudio ? null : inputVersion;
     // The native cache identity uses the source, user agent, device and play session.
     // Pin the VFS version and byte-producing plan so a changed object, selected stream,
@@ -784,49 +857,89 @@ export class HlsService {
     const timelineOffset = runtimeTicks - canonicalStart;
     const weakAudioTimeline = version == null && !plan.video && plan.container === 'mp4' && timelineOffset === 0n && canonicalStart < plan.runtime;
     const independentCopy = weakAudioTimeline && !plan.externalAudio && plan.audioOutput?.encoder === 'copy';
-    const timelineKey = createHash('sha256').update(json([cacheDirectory, virtualPath, version, request.headers['user-agent'], options.DeviceId, options.PlaySessionId, cachePlan(plan), timelineOffset])).digest('hex');
+    const sessionAudio = Boolean(weakAudioTimeline && !independentCopy && options.PlaySessionId?.trim());
+    const throttleSession = Boolean(configuration.EnableThrottling && options.PlaySessionId?.trim() && canThrottleHls(source, plan));
+    const snapshotUser = version == null && (sessionAudio || throttleSession) ? options.PlaybackUserId : undefined;
+    const timelineKey = createHash('sha256').update(json([cacheDirectory, virtualPath, version ?? (throttleSession ? before?.version : null), disc ? undefined : this.#versionOwner(virtualPath, version), request.headers['user-agent'], options.DeviceId, options.PlaySessionId, snapshotUser, cachePlan(plan), timelineOffset])).digest('hex');
     if (independentCopy) plan.normalizeAudioTimeline = true;
     if (independentCopy && index > 0 && await this.#audioInputCanSeek(virtualPath, capabilities?.randomRead, signal)) {
       const remaining = plan.runtime - canonicalStart;
       plan.audioClipDuration = remaining < plan.playlistSegmentTicks ? remaining : plan.playlistSegmentTicks;
     }
     const key = plan.audioClipDuration ? `${timelineKey}:${index}` : timelineKey;
-    const job = this.#jobs.get(key) ?? this.#createJob({ key, plan, options, source, virtualPath, version, cacheDirectory, disc,
+    let job = this.#jobs.get(key);
+    if (job && (job.removing || job.controller.signal.aborted)) job = undefined;
+    if (job && job.exited && !job.readers) {
+      const candidate = job;
+      const existingDirectory = await candidate.directory.catch(() => null);
+      if (!existingDirectory || !await exists(existingDirectory)) {
+        if (this.#jobs.get(key) === candidate && candidate.exited && !candidate.readers && !candidate.removing) {
+          await this.#remove(candidate).catch(error => this.onError(error));
+        }
+        job = this.#jobs.get(key);
+        if (job && (job.removing || job.controller.signal.aborted)) job = undefined;
+      } else if (this.#jobs.get(key) !== candidate || candidate.removing || candidate.controller.signal.aborted) {
+        job = this.#jobs.get(key);
+        if (job && (job.removing || job.controller.signal.aborted)) job = undefined;
+      }
+    }
+    job ??= this.#createJob({ key, plan, options, source, virtualPath, version, cacheDirectory, disc,
       audioTimeline: independentCopy ? timelineKey : undefined });
-    job.readers++; if (!job.options.PlaySessionId?.trim()) clearTimeout(job.idle);
+    if (sessionAudio) job.sessionAudio = true;
+    if (sessionAudio || throttleSession) job.sessionBound = true;
+    job.readers++;
+    job.activeSegments.set(index, (job.activeSegments.get(index) ?? 0) + 1);
+    if (job.sessionBound || !job.options.PlaySessionId?.trim()) clearTimeout(job.idle);
     let finishReader;
     const finished = new Promise(resolve => { finishReader = resolve; }); job.pendingReaders.add(finished);
-    const previous = job.tail; let unlock; job.tail = new Promise(resolve => { unlock = resolve; });
+    const previous = job.tail, { promise: turn, resolve: unlock } = Promise.withResolvers();
+    job.tail = previous.then(() => turn);
     const combined = AbortSignal.any([job.controller.signal, ...(signal ? [signal] : [])]);
     // Keep one clock for inputs without byte seeks and for encoders that need
     // their priming samples at the start of the presentation.
     const audioFromOrigin = weakAudioTimeline && !plan.audioClipDuration;
     const copyStartNumber = audioFromOrigin ? 0 : Math.max(index, 0);
     const copyRuntimeTicks = audioFromOrigin ? 0n : runtimeTicks;
+    const rawActualTicks = options.ActualSegmentLengthTicks != null ? BigInt(options.ActualSegmentLengthTicks) : null;
+    const maxAllowedActualTicks = plan.playlistSegmentTicks > 0n ? plan.playlistSegmentTicks * 4n : 600_000_000n;
+    const boundedActualTicks = rawActualTicks != null && rawActualTicks >= 0n && rawActualTicks <= maxAllowedActualTicks
+      ? rawActualTicks : plan.playlistSegmentTicks;
     try {
-      await previous; checkAbort(combined);
+      await waitForTurn(previous, combined);
+      const requestedEnd = runtimeTicks + boundedActualTicks;
+      job.throttle?.requested(requestedEnd);
+      job.requestedEnd = requestedEnd;
       const directory = await job.directory, file = path.join(directory, `segment${index}.${plan.container}`);
+      const initialization = index === -1;
       let started = false;
-      if (!await exists(file)) {
+      if (!await exists(file) && (!initialization || !job.done || job.exited)) {
         const numbers = (await readdir(directory)).map(name => new RegExp(`^segment(\\d+)\\.${plan.container}$`).exec(name)?.[1]).filter(value => value != null).map(Number);
         const current = job.exited ? undefined : numbers.length ? Math.max(...numbers) : job.plan.container === plan.container ? job.startNumber : undefined;
         const requestedIndex = Math.max(index, 0);
-        if (current == null || requestedIndex < current || requestedIndex - current > 24 / plan.segmentLength || job.exited) {
+        if ((!job.sessionAudio || !job.done) && (current == null || requestedIndex < current || requestedIndex - current > 24 / plan.segmentLength || job.exited)) {
           await this.#start(job, plan, options, copyStartNumber, copyRuntimeTicks, current, combined);
           started = true;
         }
       }
-      const next = path.join(directory, `segment${index + 1}.${plan.container}`);
+      // After a seek there may be no segment zero. Opening the first fragment
+      // of the current run is enough to confirm the muxer has written its init.
+      const next = () => path.join(directory, `segment${initialization ? job.startNumber : index + 1}.${plan.container}`);
       while (true) {
         checkAbort(combined);
         if (job.error && job.active) throw job.error;
         const generated = await exists(file);
-        if (generated?.size > 0 && (job.exited || await exists(next))) break;
+        if (generated?.size > 0 && (job.exited || initialization && job.initializationReady || await exists(next()))) {
+          // A complete fragment proves init was written even after the
+          // segment retention pass removes the first fragment of this run.
+          if (plan.container === 'mp4') job.initializationReady = true;
+          break;
+        }
         if (job.exited) {
           if ((await exists(file))?.size > 0) break;
+          if (job.active === false) throw failure('cancelled', 'HLS playback was superseded.');
           // A process can finish between selection and waiting. Reevaluate the
           // missing segment once using this request's selected copy origin.
-          if (!started) { await this.#start(job, plan, options, copyStartNumber, copyRuntimeTicks, undefined, combined); started = true; continue; }
+          if (!started && !job.sessionAudio) { await this.#start(job, plan, options, copyStartNumber, copyRuntimeTicks, undefined, combined); started = true; continue; }
           throw new StorageError('not-found', 'The HLS segment was not produced.', { startNumber: job.startNumber, segment: index, files: await readdir(directory) });
         }
         await delay(25, undefined, { signal: combined });
@@ -836,13 +949,15 @@ export class HlsService {
       // this one. Keep the reader lease until its HTTP pipeline has settled.
       unlock();
       await this.#send(file, plan.mime, request, response, combined); job.served = true;
-      const downloaded = runtimeTicks + BigInt(options.ActualSegmentLengthTicks ?? 0);
+      const downloaded = runtimeTicks + (rawActualTicks != null ? boundedActualTicks : 0n);
       if (downloaded > (job.downloadPositionTicks ?? 0n)) job.downloadPositionTicks = downloaded;
     } finally {
       unlock(); job.readers--; job.pendingReaders.delete(finished); finishReader();
-      // Without a reliable object version, cached output is valid only for the
-      // overlapping request group that observed the same running job.
-      if (!job.readers && (job.version == null || !job.done)) {
+      const remaining = (job.activeSegments.get(index) ?? 1) - 1;
+      if (remaining <= 0) job.activeSegments.delete(index); else job.activeSegments.set(index, remaining);
+      // Session-bound audio reads one encoding from its original input lease.
+      // Other unversioned output is shared only between overlapping readers.
+      if (!job.readers && (job.version == null && (!job.sessionBound || job.error && !(job.sessionAudio && job.served)) || !job.done)) {
         if (job.version == null && job.served && !job.controller.signal.aborted && !this.#closed) this.#retainActivity(job);
         await this.#remove(job);
       }
@@ -850,19 +965,25 @@ export class HlsService {
     }
   }
   async #start(job, plan, options, startNumber, runtimeTicks, current, signal) {
-    const previous = this.#launchTail; let unlock; this.#launchTail = new Promise(resolve => { unlock = resolve; });
+    const previous = this.#launchTail, { promise: turn, resolve: unlock } = Promise.withResolvers();
+    this.#launchTail = previous.then(() => turn);
     try {
-      await previous; checkAbort(signal);
+      await waitForTurn(previous, signal);
       this.#dropActivity(job.options.DeviceId, job.options.PlaySessionId);
-      for (const other of this.#jobs.values()) if (other !== job && matchesJob(other, job.options.DeviceId, job.options.PlaySessionId)) {
+      for (const other of [...this.#jobs.values()]) if (other !== job && matchesJob(other, job.options.DeviceId, job.options.PlaySessionId)) {
+        if (job.sessionBound && other.sessionBound && job.options.PlaybackUserId !== other.options.PlaybackUserId) continue;
         if (job.audioTimeline && job.audioTimeline === other.audioTimeline && other.readers) continue;
-        other.active = false; clearTimeout(other.idle); other.processController?.abort(); await other.done;
+        other.active = false; clearTimeout(other.idle); other.processController?.abort();
+        if ((other.version == null || other.eventId) && !other.readers) await this.#remove(other);
+        else if (!other.readers) this.#touch(other);
       }
       if ([...this.#jobs.values()].filter(value => value !== job && value.active && !value.exited).length >= this.maxConcurrentJobs) throw failure('busy', 'The HLS concurrency limit has been reached.');
       job.processController?.abort(); await job.done;
       if (current != null) await unlink(path.join(await job.directory, `segment${current}.${plan.container}`)).catch(error => { if (error.code !== 'ENOENT') throw error; });
       checkAbort(signal);
+      if (runtimeTicks < (job.downloadPositionTicks ?? 0n)) job.downloadPositionTicks = runtimeTicks;
       job.error = undefined; job.exited = false; job.active = true; job.plan = plan; job.options = options; job.startNumber = startNumber;
+      job.initializationReady = false;
       this.jobs.activate(job);
       this.#reportProgress(job, undefined, 'start');
       job.done = this.#run(job, startNumber, runtimeTicks);
@@ -881,8 +1002,16 @@ export class HlsService {
     const live = job.plan.live;
     const timer = setTimeout(() => controller.abort(failure('timeout', 'HLS processing timed out.')), this.timeoutMs).unref();
     const lifetime = { signal, expiresInMs: live ? null : this.timeoutMs };
+    const throttle = !job.eventId && canThrottleHls(job.source, job.plan)
+      ? new HlsThrottle(() => this.getEncodingOptions(), this.mediaEncoder.version) : null;
+    job.throttle = throttle;
+    if (throttle) {
+      throttle.requested(job.requestedEnd ?? runtimeTicks);
+      lifetime.beforeRead = signal => throttle.beforeRead(signal);
+    }
     let lease, child, subtitles, externalAudio;
     try {
+      if (job.sessionAudio) lifetime.snapshotDirectory = await job.directory;
       if (job.plan.live && job.source.BufferMs > 0) await delay(job.source.BufferMs, undefined, { signal });
       if (!job.plan.liveHttpHls) {
         if (job.openRead) {
@@ -898,10 +1027,13 @@ export class HlsService {
       const args = hlsArguments(inputUrl, job.plan, await job.directory, startNumber, runtimeTicks,
         { ...job.plan.execution, requestHeaders: job.source.RequiredHttpHeaders }, subtitles, job.eventId, externalAudio?.url);
       if (live) args.unshift('-progress', 'pipe:1');
+      if (throttle?.interactive) args[args.indexOf('-nostdin')] = '-stdin';
       checkAbort(signal);
       const overrides = job.plan.videoOutput?.hardware?.environment;
       const environment = overrides ? { ...(this.mediaEncoder.environment ?? process.env), ...overrides } : this.mediaEncoder.environment;
-      child = startMediaProcess(this.mediaEncoder.encoderPath, args, { environment, cwd: subtitles?.cwd, output: live ? 'pipe' : 'ignore' });
+      child = startMediaProcess(this.mediaEncoder.encoderPath, args, { environment, cwd: subtitles?.cwd,
+        input: throttle?.interactive ? 'pipe' : 'ignore', output: live ? 'pipe' : 'ignore' });
+      throttle?.attach(child);
       if (live) watchLiveOutput(child.stdout, timer, signal);
       if (job.plan.video && job.plan.runtime >= 3000000000n) {
         job.cleaner = setInterval(() => {
@@ -913,6 +1045,7 @@ export class HlsService {
       let killTimer;
       const abort = () => {
         if (killTimer || child.exitCode !== null || child.signalCode !== null) return;
+        throttle?.close();
         child.kill();
         killTimer = setTimeout(() => {
           if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
@@ -920,9 +1053,14 @@ export class HlsService {
       };
       signal.addEventListener('abort', abort, { once: true });
       let diagnostics = ''; const decoder = new StringDecoder('utf8');
-      const progressParser = createHlsProgressParser(job.plan.runtime, runtimeTicks, progress => this.#reportProgress(job, progress, 'progress'));
+      const progressParser = createHlsProgressParser(job.plan.runtime, runtimeTicks, progress => {
+        throttle?.encoded(progress.TranscodingPositionTicks);
+        this.#reportProgress(job, progress, 'progress');
+      });
       const consume = text => {
-        diagnostics = (diagnostics + text).slice(-8192); progressParser.write(text);
+        diagnostics = (diagnostics + text).slice(-8192);
+        throttle?.inspectKeys(diagnostics);
+        progressParser.write(text);
       };
       child.stderr.on('data', bytes => consume(decoder.write(bytes)));
       try {
@@ -944,6 +1082,7 @@ export class HlsService {
       }
     } catch (error) { job.error = signal.aborted ? signal.reason ?? failure('cancelled', 'HLS was cancelled.') : error; }
     finally {
+      throttle?.close(); job.throttle = null;
       clearTimeout(timer); clearTimeout(job.idle); clearInterval(job.cleaner);
       const errors = [];
       try { await job.cleaning; } catch (error) { errors.push(error); }
@@ -951,12 +1090,10 @@ export class HlsService {
       try { await externalAudio?.release(); } catch (error) { errors.push(error); }
       try { await lease?.release(); } catch (error) { errors.push(error); }
       job.exited = true;
-      if (job.eventId) this.#touch(job);
       try { this.#reportProgress(job, undefined, 'exit'); } catch (error) { errors.push(error); }
-      if (errors.length) {
-        job.error = operationFailure(job.error ? [job.error, ...errors] : errors);
-        throw job.error;
-      }
+      if (errors.length) job.error = operationFailure(job.error ? [job.error, ...errors] : errors);
+      if (job.eventId || !job.readers) this.#touch(job);
+      if (errors.length) throw job.error;
     }
   }
   async #cleanSegments(job, signal) {
@@ -967,9 +1104,13 @@ export class HlsService {
     if (maximum <= 0) return;
     await delay(1500, undefined, { signal });
     const directory = await job.directory;
+    const minActive = job.activeSegments?.size ? Math.min(...job.activeSegments.keys()) : Infinity;
     for (const name of await readdir(directory)) {
       const match = /^segment(\d+)\.(?:ts|mp4)$/.exec(name);
-      if (match && Number(match[1]) <= maximum) await unlink(path.join(directory, name)).catch(error => { if (error.code !== 'ENOENT') this.onError(error); });
+      const seg = match ? Number(match[1]) : -1;
+      if (match && seg <= maximum && seg < minActive && !job.activeSegments?.has(seg)) {
+        await unlink(path.join(directory, name)).catch(error => { if (error.code !== 'ENOENT') this.onError(error); });
+      }
     }
   }
   async #send(file, mime, request, response, signal) {
@@ -980,10 +1121,16 @@ export class HlsService {
     if (since <= Date.now() && modified.getTime() <= since) { response.statusCode = 304; response.end(); return; }
     response.setHeader('Content-Type', mime); response.setHeader('Accept-Ranges', 'bytes');
     let range;
-    try { if (!request.headers['if-range'] || Date.parse(request.headers['if-range']) >= modified.getTime()) range = singleRange(request.headers.range); }
+    try { if (!request.headers['if-range'] || Date.parse(request.headers['if-range']) === modified.getTime()) range = singleRange(request.headers.range); }
     catch (error) {
       if (/^bytes\s*=\s*-0\s*$/i.test(request.headers.range ?? '')) { response.statusCode = 416; response.setHeader('Content-Range', `bytes */${info.size}`); response.setHeader('Content-Length', '0'); response.end(); return; }
       if (error.code !== 'not-supported' && error.code !== 'range-not-satisfiable') throw error;
+    }
+    if (info.size === 0) {
+      if (range) { response.statusCode = 416; response.setHeader('Content-Range', 'bytes */0'); response.setHeader('Content-Length', '0'); response.end(); return; }
+      response.setHeader('Content-Length', '0');
+      response.end();
+      return;
     }
     let start = 0n, end = BigInt(info.size) - 1n;
     if (range) { start = range.suffix != null ? (range.suffix > BigInt(info.size) ? 0n : BigInt(info.size) - range.suffix) : range.start; end = range.end == null || range.end > end ? end : range.end;
@@ -1001,7 +1148,7 @@ export class HlsService {
     this.#closed = true; this.#lifetime.abort(failure('cancelled', 'Storage operation was cancelled.'));
     for (const key of this.#activity.keys()) this.#forgetActivity(key);
     void (async () => {
-      const errors = [], removing = [...this.#jobs.values()].map(job => this.#remove(job));
+      const errors = [], removing = [...new Set([...this.#jobs.values(), ...this.#liveJobs])].map(job => this.#remove(job));
       await Promise.allSettled(removing);
       // Initializers can still be awaiting the path callback, and accepted
       // readers can be between initialization and taking their job lease.

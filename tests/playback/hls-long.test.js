@@ -12,14 +12,53 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { HlsService } from '../../src/playback/hls.js';
+import { canThrottleHls, HlsThrottle } from '../../src/media-execution/hls-throttle.js';
 import { extractionFixture } from './extraction-fixture.js';
 import media from './fixtures/hls-reference.json' with { type: 'json' };
 import reference from './fixtures/hls-long-reference.json' with { type: 'json' };
 import switches from './fixtures/hls-switch-reference.json' with { type: 'json' };
 
+test('long HLS encodings stop ahead of client demand and resume on requests and shutdown', async () => {
+  const second = 10000000n;
+  assert.ok(canThrottleHls({ Protocol: 'File' }, { video: {}, runtime: 300n * second }));
+  assert.equal(Boolean(canThrottleHls({ Protocol: 'Http' }, { video: {}, runtime: 300n * second })), false);
+  assert.equal(Boolean(canThrottleHls({ Protocol: 'File' }, { video: {}, runtime: 299n * second })), false);
+  for (const [platform, version, help, pause, resume] of [
+    ['linux', '8.0', '', 'SIGSTOP', 'SIGCONT'], ['win32', '6.0', '', 'c', '\n'],
+    ['win32', '7.1', 'p      pause transcoding', 'p', 'u'], ['win32', '8.0', '', null, null],
+  ]) {
+    const actions = [], options = { EnableThrottling: false, ThrottleDelaySeconds: 30 };
+    const child = { exitCode: null, signalCode: null, kill(value) { actions.push(value); return true; },
+      stdin: { on() {}, write(value) { if (value !== '?') actions.push(value); } } };
+    const throttle = new HlsThrottle(() => options, version, platform);
+    try {
+      throttle.attach(child); throttle.requested(6n * second); throttle.encoded(66n * second);
+      assert.deepEqual(actions, []);
+      options.EnableThrottling = true;
+      throttle.encoded(65n * second); throttle.inspectKeys(help);
+      assert.deepEqual(actions, []);
+      throttle.encoded(66n * second); throttle.encoded(70n * second);
+      assert.deepEqual(actions, pause ? [pause] : []);
+      if (!pause) {
+        const signal = AbortSignal.abort();
+        await assert.rejects(throttle.beforeRead(signal), { name: 'AbortError' });
+      }
+      throttle.requested(18n * second);
+      await throttle.beforeRead();
+      assert.deepEqual(actions, pause ? [pause, resume] : []);
+      throttle.encoded(90n * second);
+      options.EnableThrottling = false; throttle.encoded(91n * second);
+      assert.deepEqual(actions, pause ? [pause, resume, pause, resume] : []);
+      options.EnableThrottling = true; throttle.encoded(92n * second);
+    } finally { throttle.close(); }
+    assert.deepEqual(actions, pause ? [pause, resume, pause, resume, pause, resume] : []);
+  }
+});
+
 test('native long HLS segment cleanup, copy seek and regeneration through a slow VFS input', async t => {
   const directory = await mkdtemp(path.join(tmpdir(), 'mediamanager-hls-long-')), cache = path.join(directory, 'cache');
-  let fixture, hls, server; const errors = [], processes = [];
+  let fixture, hls, server, observeProgress; const errors = [], processes = [];
+  let source = reference.source;
   let encoding = { ...defaultConfiguration('encoding'), EnableSegmentDeletion: false, SegmentKeepSeconds: 20 };
   try {
     await writeFile(path.join(directory, 'source.mkv'), Buffer.from(media.media, 'base64'));
@@ -27,11 +66,12 @@ test('native long HLS segment cleanup, copy seek and regeneration through a slow
     assert.equal(creation.status, 0, creation.stderr);
     fixture = await extractionFixture({ '/long.mkv': await readFile(path.join(directory, 'long.mkv')) }, { chunkBytes: 32768, chunkDelayMs: 50 });
     hls = new HlsService({ vfs: fixture.vfs, mediaEncoder: await createTestMediaEncoder(t), getCacheDirectory: async () => cache,
-      getEncodingOptions: () => encoding, onError: error => errors.push(error), onProcess: value => processes.push(value) });
+      getEncodingOptions: () => encoding, onError: error => errors.push(error), onProcess: value => processes.push(value),
+      onProgress: event => { if (event.TranscodingPositionTicks != null) observeProgress?.(event.TranscodingPositionTicks); } });
     server = http.createServer(async (request, response) => {
       const url = new URL(request.url, 'http://localhost'), index = Number(url.pathname.slice(1)), controller = new AbortController(), abort = () => { if (!response.writableFinished) controller.abort(); };
       request.once('aborted', abort); response.once('close', abort);
-      try { await hls.segment(reference.source, '/long.mkv', { DeviceId: 'long-hls', PlaySessionId: 'long-session', VideoCodec: 'copy', AudioCodec: 'copy', SegmentContainer: url.searchParams.get('container') ?? 'ts', SegmentLength: 6, CurrentRuntimeTicks: BigInt(Math.max(index, 0)) * 60000000n, ActualSegmentLengthTicks: 60000000n }, index, request, response, { signal: controller.signal }); }
+      try { await hls.segment(source, '/long.mkv', { DeviceId: 'long-hls', PlaySessionId: 'long-session', VideoCodec: 'copy', AudioCodec: 'copy', SegmentContainer: url.searchParams.get('container') ?? 'ts', SegmentLength: 6, CurrentRuntimeTicks: BigInt(Math.max(index, 0)) * 60000000n, ActualSegmentLengthTicks: 60000000n }, index, request, response, { signal: controller.signal }); }
       catch (error) { errors.push(error); if (!response.headersSent) { response.statusCode = 503; response.end(); } else response.destroy(); }
       finally { request.removeListener('aborted', abort); response.removeListener('close', abort); }
     });
@@ -73,6 +113,29 @@ test('native long HLS segment cleanup, copy seek and regeneration through a slow
     assert.equal(createHash('sha256').update(JSON.stringify(projection)).digest('hex'), native.packetHash);
     assert.equal(processes.length, 5, 'A different container starts immediately instead of waiting for the old process.');
     await hls.stop('long-hls', 'long-session'); assert.deepEqual(await readdir(cache), []); assert.deepEqual(errors, []);
+    if (process.platform !== 'win32') {
+      source = { ...reference.source, Protocol: 'File', Path: '/long.mkv' };
+      encoding = { ...encoding, EnableThrottling: true, ThrottleDelaySeconds: 60 };
+      const progressAfter = position => {
+        const reached = Promise.withResolvers();
+        observeProgress = value => { if (value >= position) reached.resolve(value); };
+        return Promise.race([reached.promise, delay(25000, undefined, { ref: false }).then(() => { throw new Error('FFmpeg progress timed out.'); })]);
+      };
+      const paused = progressAfter(660000000n);
+      await get(reference.first);
+      const position = await paused;
+      const [job] = await readdir(cache), count = async () => (await readdir(path.join(cache, job))).length;
+      await delay(150);
+      const retained = await count();
+      await delay(1000);
+      assert.equal(await count(), retained, 'The paused FFmpeg process must stop producing new segments.');
+      const resumed = progressAfter(position + 60000000n);
+      const later = await fetch(origin + '/' + Math.max(1, Number(position / 60000000n) - 2));
+      assert.equal(later.status, 200); await later.arrayBuffer();
+      await resumed;
+      assert.equal(processes.length, 6, 'The same FFmpeg process resumes as the player advances.');
+      await hls.stop('long-hls', 'long-session');
+    }
   } finally {
     await hls?.close(); if (server) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); } await fixture?.close();
     assert.equal(path.dirname(directory), tmpdir()); await rm(directory, { recursive: true, force: true });

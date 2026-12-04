@@ -37,13 +37,6 @@ function exactNonnegative(value, label) {
   throw invalid(`${label} is not an exact nonnegative integer.`);
 }
 
-function versionCapabilities(vfs, virtualPath) {
-  const capabilities = vfs.capabilities(virtualPath);
-  if (capabilities.randomRead !== true || capabilities.reliableLength !== true || capabilities.reliableVersion !== true) {
-    throw unsupported('the VFS cannot prove random ranges, length, and source version.');
-  }
-}
-
 function sameVersion(actual, expected, size) {
   if (actual?.kind !== 'file' || actual.version == null || actual.version !== expected) return false;
   try { return exactNonnegative(actual.size, 'source size') === size; }
@@ -54,8 +47,8 @@ class RangeReader {
   #pages = new Map();
   #readBytes = 0n;
 
-  constructor(vfs, virtualPath, size, version, signal) {
-    Object.assign(this, { vfs, virtualPath, size, version, signal });
+  constructor(vfs, virtualPath, size, version, signal, snapshot) {
+    Object.assign(this, { vfs, virtualPath, size, version, signal, snapshot });
   }
 
   async #page(start) {
@@ -65,6 +58,15 @@ class RangeReader {
     const end = start + pageBytes - 1n < this.size ? start + pageBytes - 1n : this.size - 1n;
     const length = end - start + 1n;
     if (this.#readBytes + length > maximumReadBytes) throw unsupported('the bounded metadata read budget was exceeded.');
+    const bytes = this.snapshot ? Buffer.allocUnsafe(Number(length)) : await this.#readRange(start, end, length);
+    if (this.snapshot) await this.snapshot.readAt(start, bytes);
+    this.#readBytes += length;
+    if (this.#pages.size >= 8) this.#pages.delete(this.#pages.keys().next().value);
+    this.#pages.set(key, bytes);
+    return bytes;
+  }
+
+  async #readRange(start, end, length) {
     let handle;
     try {
       handle = await this.vfs.openRead(this.virtualPath, { range: { start, end }, ifMatch: this.version, signal: this.signal });
@@ -83,13 +85,7 @@ class RangeReader {
         chunks.push(bytes);
       }
       if (received !== length) throw invalid('a source range ended before its declared length.');
-      const bytes = Buffer.concat(chunks);
-      this.#readBytes += length;
-      // Keep only a few pages. Sparse SeekHead targets must not retain an
-      // attacker-controlled amount of source data in memory.
-      if (this.#pages.size >= 8) this.#pages.delete(this.#pages.keys().next().value);
-      this.#pages.set(key, bytes);
-      return bytes;
+      return Buffer.concat(chunks);
     } catch (error) {
       checkAbort(this.signal);
       throw error;
@@ -182,7 +178,8 @@ async function findChild(reader, container, identifier, start = container.dataSt
 }
 
 async function unsignedValue(reader, element, label) {
-  if (element.size == null || element.size < 1n || element.size > 8n) throw invalid(`${label} must contain one to eight bytes.`);
+  if (element.size == null || element.size > 8n) throw invalid(`${label} must contain zero to eight bytes.`);
+  if (element.size === 0n) return 0n;
   const bytes = await reader.read(element.dataStart, element.size);
   let value = 0n;
   for (const byte of bytes) value = value << 8n | BigInt(byte);
@@ -259,7 +256,7 @@ async function readSeekHead(reader, segment, seekHead) {
     if (child.id !== ids.seek) return;
     if (child.end == null || child.end - child.dataStart > 1024n * 1024n) throw unsupported('a Seek entry exceeds the bounded parser limit.');
     const seekId = await elementHeader(reader, child.dataStart, child.end);
-    if (seekId.id !== ids.seekId || seekId.size !== 4n || seekId.end == null) throw invalid('a Seek entry does not start with a four-byte SeekID.');
+    if (seekId.id !== ids.seekId || seekId.size == null || seekId.size < 1n || seekId.size > 4n || seekId.end == null) throw invalid('a Seek entry does not start with a valid SeekID.');
     const target = await binaryIdentifier(reader, seekId);
     if ([ids.info, ids.tracks, ids.cues].includes(target)) {
       if (seekId.end >= child.end) throw invalid('a required Seek entry has no SeekPosition.');
@@ -339,10 +336,22 @@ async function readCues(reader, cues, segment, videoTrack, timestampScale) {
     const timeElement = await findChild(reader, child, ids.cueTime, child.dataStart, 1024n * 1024n);
     if (!timeElement) throw invalid('a CuePoint has no CueTime.');
     const cueTime = await unsignedValue(reader, timeElement, 'CueTime');
-    const positionElement = await findChild(reader, child, ids.cueTrackPositions, timeElement.end, 1024n * 1024n);
-    if (!positionElement) throw invalid('a CuePoint has no CueTrackPositions after CueTime.');
-    const firstPosition = await readCuePosition(reader, positionElement, segment);
-    if (firstPosition.track === videoTrack) keyframes.push(scaledCueTime(cueTime, timestampScale));
+    let offset = timeElement.end;
+    let foundPosition = false;
+    let matchedVideo = false;
+    for (let count = 0; offset < child.end; count++) {
+      if (count >= maximumElements) throw unsupported('a CuePoint has too many elements.');
+      const next = await elementHeader(reader, offset, child.end);
+      if (next.end == null) throw invalid('an unknown-size child metadata element is unsupported.');
+      if (next.id === ids.cueTrackPositions) {
+        foundPosition = true;
+        const position = await readCuePosition(reader, next, segment);
+        if (position.track === videoTrack) { matchedVideo = true; break; }
+      }
+      offset = next.end;
+    }
+    if (!foundPosition) throw invalid('a CuePoint has no CueTrackPositions after CueTime.');
+    if (matchedVideo) keyframes.push(scaledCueTime(cueTime, timestampScale));
   });
   return keyframes;
 }
@@ -353,14 +362,20 @@ async function readCues(reader, cues, segment, videoTrack, timestampScale) {
  * failure is eligible for the native equal-segment fallback.
  */
 export async function extractMatroskaKeyframes(vfs, virtualPath, { signal } = {}) {
+  let snapshot;
   try {
     checkAbort(signal);
-    versionCapabilities(vfs, virtualPath);
-    const before = await vfs.stat(virtualPath, { signal });
+    const capabilities = vfs.capabilities(virtualPath);
+    if (capabilities.randomRead !== true || capabilities.reliableLength !== true) throw unsupported('the VFS cannot prove random ranges and length.');
+    if (capabilities.reliableVersion !== true) {
+      snapshot = await vfs.openReadSnapshot?.(virtualPath, { signal });
+      if (!snapshot) throw unsupported('the VFS cannot pin the source for metadata reads.');
+    }
+    const before = snapshot ?? await vfs.stat(virtualPath, { signal });
     if (before.kind !== 'file') throw new StorageError('is-directory', 'The Matroska source is not a file.');
     const size = exactNonnegative(before.size, 'source size');
     if (size < 1n || before.version == null) throw unsupported('the VFS did not supply a reliable source length and version.');
-    const reader = new RangeReader(vfs, virtualPath, size, before.version, signal);
+    const reader = new RangeReader(vfs, virtualPath, size, before.version, signal, snapshot);
     const segment = await findSegment(reader);
     const seekHead = await findSeekHead(reader, segment);
     const sought = await readSeekHead(reader, segment, seekHead);
@@ -378,7 +393,7 @@ export async function extractMatroskaKeyframes(vfs, virtualPath, { signal } = {}
     // the owner rejects while independent waiters can retry the shared work.
     checkAbort(signal);
     throw error;
-  }
+  } finally { await snapshot?.close(); }
 }
 
 function rowIdentity(row) {
@@ -459,16 +474,18 @@ export class MatroskaKeyframeService {
     if (!data?.KeyframeTicks.length) return undefined;
     checkAbort(signal);
     try {
+      // The remote stat can wait independently of the writer. Compare the
+      // repository snapshot again when the transaction is admitted.
+      const source = await this.vfs.stat(virtualPath, { signal });
+      if (!sameVersion(source, data.source.version, data.source.size)) throw new StorageError('version-changed', 'The media source changed before keyframe persistence.');
       await this.store.transaction(async database => {
         const current = (await database.rows('BaseItems', { where: { Id: itemId }, limit: 1 }))[0];
         if (rowIdentity(current) !== rowIdentity(initial)) throw new StorageError('version-changed', 'The media item changed during keyframe extraction.');
-        const source = await this.vfs.stat(virtualPath, { signal });
-        if (!sameVersion(source, data.source.version, data.source.size)) throw new StorageError('version-changed', 'The media source changed before keyframe persistence.');
         await database.delete('KeyframeData', { ItemId: itemId });
         await database.insert('KeyframeData', { ItemId: itemId, TotalDuration: data.TotalDuration,
           KeyframeTicks: `[${data.KeyframeTicks.map(String).join(',')}]` });
         checkAbort(signal);
-      });
+      }, { signal });
     } catch (error) {
       if (error instanceof StorageError && error.code === 'version-changed') { this.onError(error); return undefined; }
       throw error;

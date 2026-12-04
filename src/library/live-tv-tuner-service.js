@@ -261,12 +261,16 @@ export class LiveTvTunerService {
           throw cause;
         }
         if (combined.aborted || this.#lifetime.signal.aborted) return this.#rejectLease(lease, combined.reason ?? libraryError(503, 'Live TV tuners are closing.'));
-        const group = { originalStreamId, tunerHostId: lease.tunerHostId, input: lease.sharing, source: structuredClone(lease.mediaSource),
-          leases: new Set(), readers: new Set(), readLifetime: new AbortController() };
-        const consumer = this;
-        if (group.input) group.sharing = Object.freeze({ get enabled() { return !consumer.#lifetime.signal.aborted && consumer.#hasActiveLease(group) && group.input.enabled; },
-          retain: options => this.#run(options?.signal, request => this.#streamOperation(() => this.#retain(group, request))) });
-        this.#streams.push(group); return this.#ownLease(lease, group, combined);
+        try {
+          const group = { originalStreamId, tunerHostId: lease.tunerHostId, input: lease.sharing, source: structuredClone(lease.mediaSource),
+            leases: new Set(), readers: new Set(), readLifetime: new AbortController() };
+          const consumer = this;
+          if (group.input) group.sharing = Object.freeze({ get enabled() { return !consumer.#lifetime.signal.aborted && consumer.#hasActiveLease(group) && group.input.enabled; },
+            retain: options => this.#run(options?.signal, request => this.#streamOperation(() => this.#retain(group, request))) });
+          const owned = this.#ownLease(lease, group, combined);
+          this.#streams.push(group);
+          return owned;
+        } catch (error) { return this.#rejectLease(lease, error); }
       }
       throw libraryError(404, 'Tuner not found.');
     }));

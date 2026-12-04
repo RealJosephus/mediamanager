@@ -12,6 +12,9 @@ const combine = errors => errors.length === 1 ? errors[0] : Object.assign(new Ag
   Object.fromEntries(['code', 'status', 'statusCode'].filter(key => errors[0]?.[key] !== undefined).map(key => [key, errors[0][key]])));
 const abort = signal => { if (signal?.aborted) throw Object.assign(new StorageError('cancelled', 'Subtitle conversion was cancelled.'), { cause: signal.reason }); };
 const failed = message => Object.assign(new Error(message), { status: 500 });
+const missingOutput = result => Object.assign(failed('ffmpeg subtitle conversion did not produce a readable subtitle.'), {
+  code: 'subtitle-conversion-failure', exitCode: result.execution?.exitCode, diagnostics: result.execution?.diagnostics,
+});
 
 export function subtitleSourceFingerprint(info) {
   if (!info || info.kind !== 'file') return null;
@@ -99,6 +102,18 @@ export class SubtitleCache {
     const operation = previous.catch(() => {}).then(async () => {
       abort(signal);
       const binding = this.sourceBinding?.(virtualPath);
+      const before = await this.#source(statSource);
+      if (before && (before.size == null || before.modified == null)) {
+        const result = await produce(null, before);
+        if (result.failed) throw result.error;
+        if (!result.exists || !result.bytes.length) throw missingOutput(result);
+        const after = await this.#source(statSource);
+        if (binding !== this.sourceBinding?.(virtualPath) || !after
+          || ['version', 'size', 'modified'].some(field => before[field] != null && before[field] !== after[field])) {
+          throw new StorageError('version-changed', 'The subtitle source changed during conversion.');
+        }
+        return { bytes: result.bytes, format: 'srt', consistency: 'uncached' };
+      }
       const marker = paths.metadata + '.storage';
       let previousBinding;
       if (binding) {
@@ -108,7 +123,6 @@ export class SubtitleCache {
       const sameStorage = previousBinding === undefined && binding && this.initialSourceBinding
         ? this.initialSourceBinding(stream.Path || source.Path) === binding
         : previousBinding === undefined || previousBinding === binding;
-      const before = await this.#source(statSource);
       const revision = () => subtitleCacheMetadata(source, stream, before);
       const cached = sameStorage ? await this.#load(paths, revision) : null;
       if (cached !== null) {
@@ -151,9 +165,7 @@ export class SubtitleCache {
       }
       if (errors.length) throw combine(errors);
       if (!result.exists || result.bytes.length === 0) {
-        const primary = Object.assign(failed('ffmpeg subtitle conversion did not produce a readable subtitle.'), {
-          code: 'subtitle-conversion-failure', exitCode: result.execution?.exitCode, diagnostics: result.execution?.diagnostics,
-        });
+        const primary = missingOutput(result);
         try { await this.#remove(paths.filename); } catch (error) { throw combine([primary, error]); }
         throw primary;
       }

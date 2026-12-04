@@ -11,11 +11,20 @@ function plainText(text) {
   let start = text.indexOf('{\\');
   const karaoke = text.indexOf('{Kara Effector');
   if (karaoke >= 0 && (start < 0 || karaoke < start)) start = karaoke;
-  while (start >= 0) {
-    const end = text.indexOf('}', start + 1);
-    if (end < 0) break;
-    text = text.slice(0, start) + text.slice(end + 1);
-    start = text.indexOf('{', start);
+  if (start >= 0) {
+    const parts = [];
+    let cursor = 0;
+    while (start >= 0) {
+      const end = text.indexOf('}', start + 1);
+      if (end < 0) break;
+      if (start > cursor) parts.push(text.slice(cursor, start));
+      cursor = end + 1;
+      start = text.indexOf('{', cursor);
+    }
+    if (cursor > 0) {
+      if (cursor < text.length) parts.push(text.slice(cursor));
+      text = parts.join('');
+    }
   }
   return text.replace(/\\[Nn]/gu, '\r\n').replaceAll('\\h', ' ').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/gu, '');
 }

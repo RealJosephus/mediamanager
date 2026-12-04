@@ -185,6 +185,40 @@ export class LocalAdapter {
       return { entries, complete: true, nextCursor: null, snapshot: version(after), consistency: 'snapshot', deletionSafe: !skipped };
     });
   }
+  openReadSnapshot(value, options = {}) {
+    return this.#operation(options, async signal => {
+      const file = await this.#file(value, 'r', { signal });
+      try {
+        const info = await file.stat({ bigint: true });
+        if (!info.isFile()) throw new StorageError('is-directory', 'Local object is not a file.');
+        let lastChange = info.ctimeNs;
+        const verify = async () => {
+          const current = await file.stat({ bigint: true });
+          if (current.size !== info.size || current.mtimeNs !== info.mtimeNs) throw new StorageError('version-changed', 'The open media file was modified.');
+          if (current.ctimeNs === lastChange) return;
+          // A rename/unlink can change ctime without changing this descriptor's
+          // bytes. A metadata change on the still-published inode is ambiguous.
+          let published;
+          try { published = await fs.lstat(await this.#target(value, { missing: true }), { bigint: true }); }
+          catch (error) { if (error.code !== 'ENOENT') throw error; }
+          if (published?.dev === info.dev && published.ino === info.ino) throw new StorageError('version-changed', 'The open media file was modified.');
+          lastChange = current.ctimeNs;
+        };
+        return { kind: 'file', size: info.size, version: version(info), verify, close: () => file.close(),
+          async readAt(position, bytes) {
+            await verify();
+            let offset = 0;
+            while (offset < bytes.length) {
+              checkAbort(signal);
+              const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, position + BigInt(offset));
+              if (!bytesRead) throw new StorageError('version-changed', 'The open file ended before its metadata range.');
+              offset += bytesRead;
+            }
+            await verify();
+          } };
+      } catch (error) { await file.close(); throw error; }
+    });
+  }
   openRead(value, options = {}) {
     return this.#operation(options, async signal => {
       const file = await this.#file(value, 'r', { signal });

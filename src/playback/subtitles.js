@@ -147,12 +147,26 @@ function assDocument(text, format) {
   return { cues, format, header: header.join('\r\n'), footer: footer.join('\r\n').trim() };
 }
 
+const webVttSimpleTag = /<(?:i|b|u|c|v)>/iy;
+const webVttOpenTag = /<(?:\/|ruby|font|v[. ]|c[. ]|lang[. ])/iy;
+const webVttEntity = /&(?:lrm|amp|lt|gt|\p{L}{2,3});/iuy;
+
 function webVttText(text) {
-  for (let start = text.indexOf('{\\'); start >= 0;) {
-    const end = text.indexOf('}', start + 1);
-    if (end < 0) break;
-    text = text.slice(0, start) + text.slice(end + 1);
-    start = text.indexOf('{', start);
+  let start = text.indexOf('{\\');
+  if (start >= 0) {
+    const stripped = [];
+    let cursor = 0;
+    while (start >= 0) {
+      const end = text.indexOf('}', start + 1);
+      if (end < 0) break;
+      if (start > cursor) stripped.push(text.slice(cursor, start));
+      cursor = end + 1;
+      start = text.indexOf('{', cursor);
+    }
+    if (cursor > 0) {
+      if (cursor < text.length) stripped.push(text.slice(cursor));
+      text = stripped.join('');
+    }
   }
   text = text.replace(/(?:\r\n){3,}/g, '\r\n\r\n').replace(/\\[Nn]/gu, '\r\n').replaceAll('\\h', ' ')
     .replaceAll('</font>', '</c>').replace(/<font color="?([a-z]*)"?>/g, '<c.$1>')
@@ -163,19 +177,30 @@ function webVttText(text) {
       const nearest = rgb.length === 6 && Object.entries(colors).find(([, color]) => color.every((channel, index) => Math.abs(channel - Number.parseInt(rgb.slice(index * 2, index * 2 + 2), 16)) <= 25))?.[0];
       return `<c.${nearest || 'color' + value}>`;
     });
-  let result = '', inTag = false;
+  const result = [];
+  let inTag = false, spanStart = 0;
   for (let index = 0; index < text.length; index++) {
-    const char = text[index], remaining = text.slice(index);
+    const char = text[index];
+    if (char !== '<' && char !== '>' && char !== '&') continue;
+    if (index > spanStart) result.push(text.slice(spanStart, index));
     if (char === '<') {
-      const simple = /^<(?:i|b|u|c|v)>/i.exec(remaining);
-      if (simple) { result += simple[0]; index += simple[0].length - 1; }
-      else if (/^<\//.test(remaining) || /^<(?:ruby|font|v[. ]|c[. ]|lang[. ])/i.test(remaining)) { result += char; inTag = true; }
-      else result += '&lt;';
-    } else if (char === '>') { result += inTag ? char : '&gt;'; inTag = false; }
-    else if (char === '&') result += /^&(?:lrm|amp|lt|gt|\p{L}{2,3});/iu.test(remaining) ? '&' : '&amp;';
-    else result += char;
+      webVttSimpleTag.lastIndex = index;
+      const simple = webVttSimpleTag.exec(text);
+      if (simple) { result.push(simple[0]); index += simple[0].length - 1; }
+      else {
+        webVttOpenTag.lastIndex = index;
+        if (webVttOpenTag.test(text)) { result.push(char); inTag = true; }
+        else result.push('&lt;');
+      }
+    } else if (char === '>') { result.push(inTag ? char : '&gt;'); inTag = false; }
+    else {
+      webVttEntity.lastIndex = index;
+      result.push(webVttEntity.test(text) ? '&' : '&amp;');
+    }
+    spanStart = index + 1;
   }
-  return result;
+  if (spanStart < text.length) result.push(text.slice(spanStart));
+  return result.join('');
 }
 
 function webVttPosition(text) {

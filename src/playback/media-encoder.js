@@ -94,12 +94,20 @@ export class MediaEncoder {
   supportsEncoder(name) { return this.#capabilities.encoders?.includes(name?.toLowerCase()) ?? false; }
   canEncodeAudio(codec) {
     const name = codec?.toLowerCase();
-    return this.supportsEncoder(({ opus: 'libopus', mp3: 'libmp3lame' })[name] ?? name);
+    if (!name) return false;
+    const encoders = this.#capabilities.encoders;
+    if (name === 'aac') return ['aac_at', 'libfdk_aac', 'aac'].some(candidate => this.supportsEncoder(candidate));
+    return this.supportsEncoder(({ mp3: 'libmp3lame', vorbis: 'libvorbis', opus: 'libopus', dts: 'dca' })[name] ?? name);
   }
 
   initialize() {
     if (this.#closed) return Promise.reject(closed());
-    return this.#initialization ??= this.#initialize();
+    if (!this.#initialization) {
+      const pending = this.#initialize();
+      this.#initialization = pending;
+      void pending.catch(() => { if (this.#initialization === pending) this.#initialization = undefined; });
+    }
+    return this.#initialization;
   }
   async #initialize() {
     if (this.skipValidation) { this.#ready = true; return true; }

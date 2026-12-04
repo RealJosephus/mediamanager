@@ -168,7 +168,7 @@ export function registerPlaybackRoutes(add, { playback, users }) {
     const id = itemId(context), options = context.queryInput;
     return playback.universalAudio(id, { ...options, auth: context.auth, user: await user(context, options.UserId),
       remoteEndPoint: context.remoteEndPoint, signal: context.signal });
-  }, { bindQuery: bindUniversalAudioQuery });
+  }, { bindQuery: bindUniversalAudioQuery, abortOnDisconnect: true });
   add('POST', '/LiveStreams/Open', async context => {
     const options = openLiveStreamOptions(context);
     return playback.openLiveStream(options, { user: await user(context, options.UserId), auth: context.auth,
@@ -188,14 +188,15 @@ export function registerPlaybackRoutes(add, { playback, users }) {
   for (const kind of ['Videos', 'Audio']) for (const method of ['GET', 'HEAD']) {
     add(method, [`/${kind}/{itemId}/stream`, `/${kind}/{itemId}/stream.{container}`], async context => {
       const selected = await user(context);
-      const options = { ...bindStreaming(context, kind), user: selected };
+      const authenticated = Boolean(context.auth?.IsAuthenticated);
+      const options = { ...bindStreaming(context, kind), user: selected, authenticated, signal: context.signal };
       // VideosController branches on its action argument. AudioHelper uses
       // the request's Static flag after positional parameters are applied.
       if (kind === 'Audio' ? options.Static : booleanValue(query(context, 'static'), 'static', false)) {
-        return playback.file(itemId(context), { user: selected, mediaSourceId: options.MediaSourceId, playback: true, streamOptions: options });
+        return playback.file(itemId(context), { user: selected, authenticated, mediaSourceId: options.MediaSourceId, playback: true, streamOptions: options });
       }
       return playback.remuxStream(itemId(context), options);
-    }, { public: context => booleanValue(query(context, 'static'), 'static', false) && (kind !== 'Audio' || bindStreaming(context, kind).Static) });
+    }, { public: context => kind === 'Audio' ? bindStreaming(context, kind).Static : booleanValue(query(context, 'static'), 'static', false), abortOnDisconnect: true });
   }
   add('DELETE', '/Videos/ActiveEncodings', async context => {
     const deviceId = query(context, 'deviceId'), playSessionId = query(context, 'playSessionId');

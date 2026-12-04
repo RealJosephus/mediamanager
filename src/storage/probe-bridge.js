@@ -4,6 +4,8 @@ import { once } from 'node:events';
 import { StorageError } from './errors.js';
 import { normalizePath, baseName, parentPath } from './paths.js';
 import { conditionalReadVersion } from './read-version.js';
+import { stageReadSnapshot } from './read-snapshot.js';
+import { withCleanup } from '../core/operation-failure.js';
 
 const checkAbort = signal => { if (signal?.aborted) throw Object.assign(new StorageError('cancelled', 'Probe transport was cancelled.'), { cause: signal.reason }); };
 function checkLifetime(signal, expiresInMs) {
@@ -75,7 +77,7 @@ export class ProbeReadBridge {
     return this.#starting;
   }
 
-  async lease(path, { signal, expiresInMs = 60000, version, relatedPaths = [], extensionHint = '' } = {}) {
+  async lease(path, { signal, expiresInMs = 60000, version, relatedPaths = [], extensionHint = '', beforeRead, snapshotDirectory } = {}) {
     checkLifetime(signal, expiresInMs);
     path = normalizePath(path);
     if (!['', '.smi', '.sami', '.srt', '.subrip', '.ass', '.ssa', '.vtt', '.webvtt'].includes(extensionHint)) {
@@ -86,7 +88,7 @@ export class ProbeReadBridge {
     this.#acquiring.set(controller, completion.promise);
     try {
       const acquisitionSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-      return await this.#openLease(path, { signal, acquisitionSignal, expiresInMs, version, relatedPaths, extensionHint });
+      return await this.#openLease(path, { signal, acquisitionSignal, expiresInMs, version, relatedPaths, extensionHint, beforeRead, snapshotDirectory });
     } finally {
       this.#acquiring.delete(controller);
       completion.resolve();
@@ -106,7 +108,7 @@ export class ProbeReadBridge {
     if (this.#closed) throw new StorageError('closed', 'The probe bridge is closed.');
   }
 
-  async #openLease(path, { signal, acquisitionSignal, expiresInMs, version, relatedPaths, extensionHint }) {
+  async #openLease(path, { signal, acquisitionSignal, expiresInMs, version, relatedPaths, extensionHint, beforeRead, snapshotDirectory }) {
     await this.start();
     this.#checkAcquisition(signal);
     const info = await this.#vfs.stat(path, { signal: acquisitionSignal });
@@ -126,13 +128,25 @@ export class ProbeReadBridge {
         path: relatedPath, version: relatedInfo.version, ifMatch: conditionalReadVersion(this.#vfs, relatedPath, relatedInfo),
       });
     }
-    return this.#registerLease(objects, { signal, expiresInMs, extensionHint, filename });
+    if (snapshotDirectory) {
+      try {
+        for (const object of objects.values()) {
+          object.snapshot = await stageReadSnapshot(this.#vfs, object.path, object, snapshotDirectory, acquisitionSignal);
+          object.version = object.snapshot.version;
+        }
+        this.#checkAcquisition(signal);
+        return await this.#registerLease(objects, { signal, expiresInMs, extensionHint, filename, beforeRead });
+      } catch (error) {
+        return withCleanup(() => { throw error; }, [...objects.values()].map(object => () => object.snapshot?.close()), 'Playback snapshot lease failed.');
+      }
+    }
+    return this.#registerLease(objects, { signal, expiresInMs, extensionHint, filename, beforeRead });
   }
 
-  async #registerLease(objects, { signal, expiresInMs, extensionHint = '', filename = '' }) {
+  async #registerLease(objects, { signal, expiresInMs, extensionHint = '', filename = '', beforeRead }) {
     const token = randomBytes(32).toString('hex');
     const expiresAt = expiresInMs === null ? null : Date.now() + expiresInMs;
-    const lease = { objects, expiresAt, extensionHint, reads: new Set(), operations: new Set(), cleanupErrors: [], release: null };
+    const lease = { objects, expiresAt, extensionHint, beforeRead, reads: new Set(), operations: new Set(), cleanupErrors: [], release: null };
     let timer, releasing;
     const release = () => {
       if (releasing) return releasing;
@@ -142,6 +156,9 @@ export class ProbeReadBridge {
         this.#leases.delete(token);
         for (const controller of lease.reads) controller.abort(signal?.reason);
         await Promise.allSettled([...lease.operations]);
+        for (const object of objects.values()) {
+          try { await object.snapshot?.close(); } catch (error) { lease.cleanupErrors.push(error); }
+        }
         if (lease.cleanupErrors.length === 1) throw lease.cleanupErrors[0];
         if (lease.cleanupErrors.length) throw new AggregateError(lease.cleanupErrors, 'Probe lease read cleanup failed.', { cause: lease.cleanupErrors[0] });
       })();
@@ -156,7 +173,7 @@ export class ProbeReadBridge {
     if (expiresInMs !== null) { timer = setTimeout(onAbort, expiresInMs); timer.unref(); }
     if (signal?.aborted) { await release(); checkAbort(signal); }
     return { url: `${this.#origin}/${token}${extensionHint}${filename ? '/' + filename : ''}`, expiresAt, release,
-      consistency: objects.get(filename).ifMatch ? 'version-precondition' : 'unversioned' };
+      consistency: objects.get(filename).snapshot ? 'snapshot' : objects.get(filename).ifMatch ? 'version-precondition' : 'unversioned' };
   }
 
   async #serve(request, response) {
@@ -189,15 +206,18 @@ export class ProbeReadBridge {
         return;
       }
       if (request.method === 'HEAD') {
-        const info = await this.#vfs.stat(object.path, { signal: controller.signal });
+        const info = object.snapshot ?? await this.#vfs.stat(object.path, { signal: controller.signal });
         if (object.version && object.version !== info.version) throw new StorageError('version-changed', 'The leased object changed.');
         if (info.size != null) response.setHeader('Content-Length', String(info.size));
         if (info.version) response.setHeader('ETag', info.version);
-        response.setHeader('Accept-Ranges', this.#vfs.capabilities(object.path).randomRead === true ? 'bytes' : 'none');
+        response.setHeader('Accept-Ranges', object.snapshot || this.#vfs.capabilities(object.path).randomRead === true ? 'bytes' : 'none');
         response.writeHead(200); response.end(); return;
       }
-      handle = await this.#vfs.openRead(object.path, { signal: controller.signal, range: parseRange(request.headers.range),
-        ifMatch: object.ifMatch ?? undefined, ifRange: request.headers['if-range'] });
+      const requested = parseRange(request.headers.range);
+      handle = object.snapshot
+        ? await object.snapshot.openRead(request.headers['if-range'] && request.headers['if-range'] !== object.version ? null : requested, controller.signal)
+        : await this.#vfs.openRead(object.path, { signal: controller.signal, range: requested,
+          ifMatch: object.ifMatch ?? undefined, ifRange: request.headers['if-range'] });
       if ((object.ifMatch || handle.version != null && object.version) && handle.version !== object.version) {
         throw new StorageError('version-changed', 'The leased object changed during its read.');
       }
@@ -211,6 +231,7 @@ export class ProbeReadBridge {
       response.writeHead(handle.rangeHonored ? 206 : 200);
       for await (const chunk of handle.stream) {
         checkAbort(controller.signal);
+        if (lease.beforeRead) await lease.beforeRead(controller.signal);
         if (!response.write(chunk)) await once(response, 'drain', { signal: controller.signal });
       }
       response.end();

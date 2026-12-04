@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, realpath, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rename, stat, utimes, writeFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -14,6 +14,7 @@ import { tableDefinition } from '../../src/database/model.js';
 import { createTestRuntime } from '../helpers/runtime.js';
 import { IdentityAccessMap, StorageRegistry, VirtualFileSystem } from '../../src/storage/index.js';
 import { sourceUriPath } from '../../src/storage/uri.js';
+import { ProbeReadBridge } from '../../src/storage/probe-bridge.js';
 import { LocalAdapter } from '../../plugins/local/adapter.js';
 import { HttpAdapter } from '../../plugins/http/adapter.js';
 import { HlsService } from '../../src/playback/hls.js';
@@ -33,6 +34,76 @@ const headersOf = response => ({ status: response.status, headers: Object.fromEn
 const projection = probe => ({ streams: probe.streams?.map(value => Object.fromEntries(['codec_name', 'profile', 'width', 'height', 'pix_fmt', 'sample_rate', 'channels'].filter(key => value[key] != null).map(key => [key, value[key]]))),
   packets: probe.packets?.map(value => Object.fromEntries(['stream_index', 'pts_time', 'dts_time', 'duration_time', 'size', 'data_hash', 'flags'].filter(key => value[key] != null).map(key => [key, value[key]]))) });
 
+test('playback snapshot ranges stay on the original local descriptor across a replacement', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'mediamanager-audio-descriptor-'));
+  const registry = new StorageRegistry(), vfs = new VirtualFileSystem(registry), bridge = new ProbeReadBridge(vfs);
+  t.after(async () => { await bridge.close(); await registry.close(); await rm(root, { recursive: true, force: true }); });
+  registry.registerType('local', options => LocalAdapter.open(options));
+  await registry.createInstance('disk', 'local', { root }); vfs.mount({ path: '/', instanceId: 'disk', capabilities: {} });
+  const current = path.join(root, 'track'), original = path.join(root, 'old');
+  await writeFile(current, 'abcdef');
+  const lease = await bridge.lease('/track', { snapshotDirectory: root });
+  const ranges = range => fetch(lease.url, { headers: { Range: range } });
+  assert.equal(await (await ranges('bytes=0-1')).text(), 'ab');
+  await rename(current, original); await writeFile(current, '123456');
+  assert.equal(await (await ranges('bytes=2-3')).text(), 'cd');
+  await writeFile(original, 'fedcba'); await utimes(original, 1, 1);
+  assert.equal((await ranges('bytes=4-5')).status, 412);
+  await lease.release();
+  assert.deepEqual((await readdir(root)).sort(), ['old', 'track']);
+});
+
+test('unversioned playback can read the start while a single upstream response is still arriving', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'mediamanager-audio-spool-'));
+  const tail = Promise.withResolvers(); let opens = 0, closes = 0;
+  const bridge = new ProbeReadBridge({
+    stat: async () => ({ kind: 'file', version: null }), capabilities: () => ({ reliableVersion: false }),
+    async openRead() {
+      opens++;
+      return { stream: (async function* () {
+        yield Buffer.from('abc'); await tail.promise; yield Buffer.from('def');
+      })(), close() { closes++; } };
+    },
+  });
+  t.after(async () => { tail.resolve(); await bridge.close(); await rm(root, { recursive: true, force: true }); });
+  const lease = await bridge.lease('/track', { snapshotDirectory: root });
+  const first = await fetch(lease.url, { headers: { Range: 'bytes=0-' }, signal: AbortSignal.timeout(10000) });
+  const reader = first.body.getReader();
+  assert.equal(Buffer.from((await reader.read()).value).toString(), 'abc');
+  const prefix = await fetch(lease.url, { headers: { Range: 'bytes=1-2' }, signal: AbortSignal.timeout(10000) });
+  assert.equal(prefix.status, 206); assert.equal(await prefix.text(), 'bc');
+  tail.resolve();
+  assert.equal(Buffer.from((await reader.read()).value).toString(), 'def');
+  assert.equal((await reader.read()).done, true);
+  const range = await fetch(lease.url, { headers: { Range: 'bytes=2-4' } });
+  assert.equal(range.status, 206); assert.equal(await range.text(), 'cde');
+  assert.equal(opens, 1); assert.equal(closes, 1);
+  await lease.release();
+  assert.deepEqual(await readdir(root), []);
+});
+
+test('playback snapshot rejects an inconsistent upstream length before writing and reports the failure on release', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'mediamanager-audio-length-'));
+  const closed = Promise.withResolvers();
+  let closes = 0;
+  const bridge = new ProbeReadBridge({
+    stat: async () => ({ kind: 'file', version: null }), capabilities: () => ({ reliableVersion: false }),
+    async openRead() {
+      return { contentLength: 2n, stream: (async function* () { yield Buffer.from('abc'); })(),
+        close() { closes++; closed.resolve(); } };
+    },
+  });
+  t.after(async () => { await bridge.close(); await rm(root, { recursive: true, force: true }); });
+
+  const lease = await bridge.lease('/track', { snapshotDirectory: root });
+  await closed.promise;
+  const [spool] = await readdir(root);
+  assert.equal((await stat(path.join(root, spool))).size, 0);
+  await assert.rejects(lease.release(), { code: 'invalid-response', message: /Content-Length/u });
+  assert.equal(closes, 1);
+  assert.deepEqual(await readdir(root), []);
+});
+
 test('sequential audio fMP4 requests preserve copied packets and seek when the source supports it', { timeout: 60000 }, async t => {
   const temporaryRoot = await realpath(tmpdir()), root = await mkdtemp(path.join(temporaryRoot, 'mediamanager-audio-clips-'));
   const input = path.join(root, 'source.mka'), cache = path.join(root, 'cache');
@@ -44,10 +115,13 @@ test('sequential audio fMP4 requests preserve copied packets and seek when the s
   const inputBytes = Buffer.from(reference.media, 'base64');
   let pending, origin;
   const server = createServer((request, response) => {
-    const [segment, backend] = request.url.slice(1).split('/'), index = Number(segment);
+    const url = new URL(request.url, 'http://localhost');
+    const [segment, backend] = url.pathname.slice(1).split('/'), index = Number(segment);
+    const encodingSession = url.searchParams.get('encode');
     const inputPath = backend ? '/http' + sourceUriPath(`${origin.origin}/${backend}`) : '/source.mka';
-    pending = hls.segment(reference.source, inputPath, { MediaType: 'Audio', AudioCodec: 'copy', SegmentContainer: 'mp4',
-      SegmentLength: 3, PlaySessionId: backend ?? 'audio-clips', DeviceId: 'audio-clips',
+    pending = hls.segment(reference.source, inputPath, { MediaType: 'Audio', AudioCodec: encodingSession ? 'aac' : 'copy',
+      AllowAudioStreamCopy: !encodingSession, SegmentContainer: 'mp4',
+      SegmentLength: 3, PlaySessionId: encodingSession ?? backend ?? 'audio-clips', DeviceId: 'audio-clips',
       CurrentRuntimeTicks: BigInt(Math.max(index, 0)) * 30000000n },
     index, request, response).catch(error => {
       errors.push(error);
@@ -73,9 +147,9 @@ test('sequential audio fMP4 requests preserve copied packets and seek when the s
   assert.equal(vfs.capabilities('/source.mka').reliableVersion, false);
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
 
-  const request = async (index, backend) => {
+  const request = async (index, backend, encodingSession) => {
     const resource = backend ? `${index}/${backend}` : index;
-    const response = await fetch(`http://127.0.0.1:${server.address().port}/${resource}`);
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/${resource}${encodingSession ? '?encode=' + encodingSession : ''}`);
     const bytes = Buffer.from(await response.arrayBuffer()); await pending;
     assert.equal(response.status, 200, errors.map(error => error.message).join('\n'));
     return bytes;
@@ -130,6 +204,15 @@ test('sequential audio fMP4 requests preserve copied packets and seek when the s
     assert.equal(args.includes('-ss'), seekable);
     assert.ok(origin.events.some(entry => entry.target === '/' + backend && entry.headers.range === 'bytes=1-'));
   }
+  const priorProcesses = processes.length;
+  await request(-1, null, 'encoding-one');
+  await request(0, null, 'encoding-one');
+  const firstFragment = await request(1, null, 'encoding-one');
+  assert.equal(processes.length, priorProcesses + 1);
+  await writeFile(input, inputBytes);
+  assert.deepEqual(await request(1, null, 'encoding-one'), firstFragment);
+  assert.notDeepEqual(await request(1, null, 'encoding-two'), firstFragment);
+  assert.equal(processes.length, priorProcesses + 2);
   assert.deepEqual(errors, []);
 });
 

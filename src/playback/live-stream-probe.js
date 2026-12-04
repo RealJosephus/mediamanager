@@ -1,8 +1,10 @@
 import path from 'node:path';
 import * as fileSystem from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { md5Guid } from '../core/identity.js';
 import { stringifyNativeJson } from '../core/json.js';
+import { withCleanup } from '../core/operation-failure.js';
 import { normalizeProbe } from '../storage/probe-normalizer.js';
 import { localizeMediaStream } from '../library/media-streams.js';
 import { probeLiveRaw } from '../storage/ffprobe.js';
@@ -91,8 +93,11 @@ export class LiveStreamProbe {
     if (requiredStreams(source.MediaStreams).some(stream => { if (stream == null) throw nullReference(); return stream.Index !== -1; }) || source.SupportsProbing === false) return addLiveMediaInfo(source);
     const filename = cacheKey ? path.join(this.cachePath, 'mediainfo', md5Guid(cacheKey) + '.json') : null;
     let information;
-    if (filename) try { information = readLiveMediaInfoCache(await this.files.readFile(filename)); }
-    catch (error) { if (!['ENOENT', 'ENOTDIR'].includes(error.code)) this.#report(error); }
+    if (filename) try { information = readLiveMediaInfoCache(await this.files.readFile(filename, { signal })); }
+    catch (error) {
+      signal.throwIfAborted();
+      if (!['ENOENT', 'ENOTDIR'].includes(error?.code)) this.#report(error);
+    }
     if (information == null) {
       if (addProbeDelay) await delay(Math.max(3000, source.AnalyzeDurationMs ?? 0), undefined, { signal });
       source.AnalyzeDurationMs = 3000;
@@ -114,23 +119,30 @@ export class LiveStreamProbe {
         information = { ...liveMediaInfoDefaults(), ...normalized,
           MediaStreams: normalized.MediaStreams == null ? normalized.MediaStreams : normalized.MediaStreams.map(stream => stream && liveMediaStream(stream)) };
       }
-      if (filename) {
-        await this.files.mkdir(path.dirname(filename), { recursive: true });
-        let file;
-        try {
-          try { file = await this.files.open(filename, 'r+'); }
-          catch (error) {
-            if (error.code !== 'ENOENT') throw error;
-            try { file = await this.files.open(filename, 'wx+'); }
-            catch (created) { if (created.code !== 'EEXIST') throw created; file = await this.files.open(filename, 'r+'); }
-          }
-          // AsyncFile.OpenWrite uses OpenOrCreate, intentionally without truncation.
-          const bytes = Buffer.from(stringifyNativeJson(information)); let offset = 0;
-          while (offset < bytes.length) offset += (await file.write(bytes, offset, bytes.length - offset, offset)).bytesWritten;
-        } finally { await file?.close(); }
-      }
+      if (filename) await this.#replaceCache(filename, information, signal);
     }
     signal.throwIfAborted(); return applyLiveProbeInfo(source, information, { cacheKey });
+  }
+  async #replaceCache(filename, information, signal) {
+    const directory = path.dirname(filename);
+    const temporary = path.join(directory, '.mediainfo-' + randomUUID() + '.tmp');
+    const bytes = Buffer.from(stringifyNativeJson(information));
+    await this.files.mkdir(directory, { recursive: true });
+    signal.throwIfAborted();
+    let created = false;
+    await withCleanup(async () => {
+      const file = await this.files.open(temporary, 'wx');
+      created = true;
+      await withCleanup(async () => {
+        for (let offset = 0; offset < bytes.length;) {
+          const { bytesWritten } = await file.write(bytes, offset, bytes.length - offset, offset);
+          if (!bytesWritten) throw new Error('Writing the live probe cache made no progress.');
+          offset += bytesWritten;
+        }
+      }, [() => file.close()], 'Live probe cache file failed to close.');
+      await this.files.rename(temporary, filename);
+      created = false;
+    }, [async () => { if (created) await this.files.unlink(temporary); }], 'Live probe cache publication failed.');
   }
   #normalize(raw, source) {
     const information = normalizeProbe(raw, { path: source.Path, protocol: source.Protocol, videoType: source.VideoType ?? null, isAudio: false });

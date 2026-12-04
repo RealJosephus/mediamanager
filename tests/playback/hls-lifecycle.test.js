@@ -126,7 +126,7 @@ test('weak-version HLS output is shared only by overlapping readers and discarde
   const encoding = defaultConfiguration('encoding'), mediaEncoder = await createTestMediaEncoder(t, { configuration: encoding });
   const bytes = Buffer.from(reference.media, 'base64'), fixture = await extractionFixture({ '/source.mkv': bytes }, { reliableVersion: false, advisoryVersion: true, delayMs: 200 });
   const directory = await mkdtemp(path.join(tmpdir(), 'mediamanager-hls-unversioned-')), processes = [];
-  const hls = new HlsService({ vfs: fixture.vfs, mediaEncoder, getCacheDirectory: async () => directory, getEncodingOptions: () => encoding, idleTimeoutMs: 80, onProcess: ({ args }) => processes.push(args) });
+  const hls = new HlsService({ vfs: fixture.vfs, mediaEncoder, getCacheDirectory: async () => directory, getEncodingOptions: () => encoding, idleTimeoutMs: 80, activityTimeoutMs: 1200, onProcess: ({ args }) => processes.push(args) });
   const server = http.createServer(async (request, response) => {
     const controller = new AbortController(), abort = () => { if (!response.writableFinished) controller.abort(); };
     request.once('aborted', abort); response.once('close', abort);
@@ -152,6 +152,16 @@ test('weak-version HLS output is shared only by overlapping readers and discarde
     await delay(120);
     assert.equal(hls.hasJob('unversioned-session'), true, 'Completed playback activity survives the active-process idle window.');
     assert.equal(hls.getTranscodingInfo('unversioned-device').Container, 'ts');
+    await eventually(() => !hls.hasJob('unversioned-session'));
+    assert.equal(hls.getTranscodingInfo('unversioned-device'), undefined, 'An abandoned weak-version session expires.');
+    const stat = fixture.adapter.stat.bind(fixture.adapter);
+    fixture.adapter.stat = async (...args) => ({ ...await stat(...args), versionReliability: 'strong' });
+    const launches = processes.length;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await fetch(origin); assert.equal(response.status, 200); await response.arrayBuffer();
+    }
+    assert.equal(processes.length, launches + 1, 'A strong per-file ETag reuses the process on a mixed-version backend.');
+    assert.ok(fixture.requests.some(request => request.method === 'GET' && request.ifMatch));
     await hls.stop('wrong-device', 'unversioned-session'); assert.equal(hls.hasJob('unversioned-session'), false);
   } finally {
     await hls.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await fixture.close();

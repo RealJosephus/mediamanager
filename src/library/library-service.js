@@ -2313,8 +2313,9 @@ export class LibraryService extends EventEmitter {
 
     const topParentIds = seriesKey ? [] : [...await nextUpTopParentIds(parents, navigation,
       folder => resolvedPhysicalFolderIds(folder, navigation), user, this)];
+    const versionVisibility = await this.#postgresVisibility(navigation, user);
     const { topParentIds: _topParentIds, libraryTopParentIds: _libraryTopParentIds,
-      ...visibility } = await this.#postgresVisibility(navigation, user) ?? {};
+      ...visibility } = versionVisibility ?? {};
     const page = await queryPostgresNextUpPage(db, {
       ...(seriesKey ? { seriesKeys: [seriesKey] } : { seriesDiscovery: {
         topParentIds,
@@ -2325,7 +2326,7 @@ export class LibraryService extends EventEmitter {
       // Key discovery already applies the parent/library scope. Native's
       // episode batch deliberately permits another copy of that series key in
       // a different library, while retaining tag/rating visibility checks.
-      visibility,
+      visibility, versionVisibility,
       displaySpecialsWithinSeasons: this.options.configuration.DisplaySpecialsWithinSeasons === true,
       enableRewatching: input.enableRewatching === true,
       enableResumable: input.enableResumable !== false,
@@ -3172,12 +3173,13 @@ export class LibraryService extends EventEmitter {
       : parent ? [parent] : [];
     const topParentIds = [...await nextUpTopParentIds(parents, navigation,
       folder => resolvedPhysicalFolderIds(folder, navigation), user, this)];
+    const versionVisibility = await this.#postgresVisibility(navigation, user);
     const { topParentIds: _topParentIds, libraryTopParentIds: _libraryTopParentIds,
-      ...visibility } = await this.#postgresVisibility(navigation, user) ?? {};
+      ...visibility } = versionVisibility ?? {};
     const page = await queryPostgresNextUpPage(db, {
       seriesDiscovery: { topParentIds, nextUpDateCutoff: MIN_DATE },
       userId: user.Id,
-      visibility,
+      visibility, versionVisibility,
       displaySpecialsWithinSeasons: this.options.configuration.DisplaySpecialsWithinSeasons === true,
       enableUserData: query.enableuserdata !== false,
       startIndex: query.startindex ?? 0,
