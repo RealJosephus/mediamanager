@@ -1,5 +1,4 @@
 import { nativeTextSql } from '../database/native-text-sql.js';
-import { decodeNativeTextBytes } from '../database/native-text.js';
 import { quoteIdentifier as q } from '../database/model.js';
 import { postgresCleanValueFunctionName } from '../database/postgres-runtime-schema.js';
 

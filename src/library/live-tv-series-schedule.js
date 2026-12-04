@@ -12,6 +12,7 @@ export const seriesTimerSettings = ['ChannelId', 'Days', 'StartDate', 'EndDate',
   'RecordNewOnly', 'SkipEpisodesInLibrary', 'KeepUpTo', ...timerSettings];
 export const selectTimerFields = (record, fields) => Object.fromEntries(fields.map(field => [field, record[field]]));
 const day = 864000000000n;
+const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const closeTime = (a, b) => {
   let difference = dateTicks(a) % day - dateTicks(b) % day;
   if (difference > day / 2n) difference -= day;
@@ -49,6 +50,7 @@ function removeFirstProgramIndex(indices) {
 /** Materialize guide occurrences while retaining manual timer identities and fields. */
 export async function planSeriesEpisodes(series, entries, visitCandidates, { adopt = false, updateSettings = false, deleteInvalid = false, isActive, now }) {
   const changes = new Map(), append = [], events = [], selected = new Set(), enabled = new Map();
+  const allowedDays = new Set((series.Days ?? []).map(value => typeof value === 'number' ? weekdays[value] : value));
   const byId = new Map(), byProgram = new Map(), indexedPrograms = [];
   const indexProgram = (index, key) => {
     if (indexedPrograms[index] === key) return;
@@ -93,7 +95,8 @@ export async function planSeriesEpisodes(series, entries, visitCandidates, { ado
     if (match === undefined && existing && typeof existing.Id === 'string') selected.add(ordinalIgnoreCaseKey(existing.Id));
     if (existing && (existing.Status === 'Completed' || isActive(Id) || isActive(existing.Id))) return;
     const cancel = !existing?.IsManual && (
-      !series.RecordAnyTime && !closeTime(series.StartDate, program.StartDate)
+      allowedDays.size > 0 && !allowedDays.has(weekdays[new Date(program.StartDate).getUTCDay()])
+      || !series.RecordAnyTime && !closeTime(series.StartDate, program.StartDate)
       || series.RecordNewOnly && program.IsRepeat
       || !series.RecordAnyChannel && !ordinalIgnoreCaseEquals(series.ChannelId, program.ChannelId)
       || series.SkipEpisodesInLibrary && inLibrary

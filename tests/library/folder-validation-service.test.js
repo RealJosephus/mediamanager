@@ -401,6 +401,60 @@ test('Folder validation rejects a withheld partial sibling batch before any pers
   assert.equal(context.childrenCleared(), true);
 });
 
+test('Folder validation preserves an unreadable child subtree and still reconciles readable siblings', async t => {
+  const context = await subject(t);
+  const { fixture, parent, validation } = context;
+  const owner = await createFolderOwner(context);
+  const child = { Id: randomUUID(), ParentId: owner.Id, Name: 'Child', Path: path.join(parent.Path, 'Film', 'Child') };
+  await fixture.adapter.mkdir('/discovery/Film/Child');
+  await fixture.database.insert('BaseItems', { ...owner, ...child });
+  await fixture.database.insert('AncestorIds', { ItemId: child.Id, ParentItemId: owner.Id });
+  const before = await Promise.all([fixture.database.rows('BaseItems', { whereIn: { Id: [owner.Id, child.Id] } }),
+    fixture.database.rows('AncestorIds', { where: { ItemId: child.Id } })]);
+
+  const list = fixture.vfs.list.bind(fixture.vfs);
+  let unreadable = true, failures = 0;
+  t.mock.method(fixture.vfs, 'list', async (accessPath, ...args) => {
+    if (unreadable && accessPath === '/discovery-write/discovery/Film') {
+      failures++;
+      throw Object.assign(new Error('Temporary directory read failure.'), { code: 'io' });
+    }
+    return list(accessPath, ...args);
+  });
+  await fixture.adapter.mkdir('/discovery/Readable');
+  const partial = await validation.validateChildren(parent, { collectionType: sample.collectionType });
+  assert.equal(failures, 1);
+  assert.deepEqual(partial.created.map(item => item.Name), ['Readable']);
+  assert.deepEqual(await Promise.all([fixture.database.rows('BaseItems', { whereIn: { Id: [owner.Id, child.Id] } }),
+    fixture.database.rows('AncestorIds', { where: { ItemId: child.Id } })]), before);
+
+  unreadable = false;
+  const recovered = await validation.validateChildren(parent, { collectionType: sample.collectionType });
+  assert.deepEqual(recovered.created, []);
+  assert.ok(recovered.resolved.some(claim => idKey(claim.Id) === idKey(owner.Id)));
+  assert.deepEqual(await fixture.database.rows('AncestorIds', { where: { ItemId: child.Id } }), before[1]);
+  assert.equal((await fixture.database.rows('BaseItems', { where: { Id: child.Id } })).length, 1);
+});
+
+test('Folder validation keeps existing rows when one child exceeds its ignore-file budget', async t => {
+  const context = await subject(t);
+  const { fixture, validation, parent, errors } = context;
+  const owner = await createFolderOwner(context);
+  const ignoreFile = path.join(owner.Path, '.ignore');
+  const fileAccess = fixture.ignoreRule.fileAccess, info = fileAccess.info.bind(fileAccess);
+  fixture.ignoreRule.clearDirectoryCache();
+  t.mock.method(fileAccess, 'info', (identity, ...args) => identity === ignoreFile
+    ? { mapped: true, entry: { kind: 'file', size: 5n * 1024n * 1024n, modified: '2026-01-01T00:00:00Z' } }
+    : info(identity, ...args));
+  await fixture.adapter.mkdir('/discovery/Readable');
+  const before = await fixture.database.rows('BaseItems', { where: { Id: owner.Id } });
+
+  const partial = await validation.validateChildren(parent, { collectionType: sample.collectionType });
+  assert.deepEqual(partial.created.map(item => item.Name), ['Readable']);
+  assert.deepEqual(await fixture.database.rows('BaseItems', { where: { Id: owner.Id } }), before);
+  assert.equal(errors.filter(error => error.code === 'ignore-rule-limit').length, 1);
+});
+
 for (const [field, value] of [
   ['IsInMixedFolder', true],
   ['AdditionalParts', ['unpersisted-part.mkv']],

@@ -29,12 +29,16 @@ export async function createPostgresFolderLinksQuery({ session, library, item, u
   let scope, operation, resolution, cohort, projection, sourceTable, winnerTable = false, prepared, closing;
   const close = (primary, { failed = primary !== undefined } = {}) => closing ??= (async () => {
     const failures = [];
-    for (const release of [() => sourceTable && session.client.query(`DROP TABLE ${sourceTable}`),
-      () => winnerTable && session.client.query(`DROP TABLE ${winners}`), () => projection?.close(),
+    let dropFailure;
+    for (const release of [
+      () => sourceTable && session.client.query(`DROP TABLE ${sourceTable}`).catch(error => { if (error instanceof Error) dropFailure ??= error; throw error; }),
+      () => winnerTable && session.client.query(`DROP TABLE ${winners}`).catch(error => { if (error instanceof Error) dropFailure ??= error; throw error; }),
+      () => projection?.close(),
       () => resolution?.dispose(primary), () => cohort?.release(), ...[...childSources.values()].map(source => () => source.release()), () => operation?.release(),
       () => owner.release(), () => linkedChildren.flushReleases({ session }), () => scope?.release()]) {
       try { await release(); } catch (error) { failures.push(error); }
     }
+    if (dropFailure) session.discardConnection?.(dropFailure);
     liveSources.clear(); childSources.clear();
     if (!failures.length) return;
     const reasons = failed ? [primary, ...failures] : failures;
@@ -104,18 +108,14 @@ export async function createPostgresFolderLinksQuery({ session, library, item, u
     }
     if (user && operation.handle !== EMPTY_NATIVE_LINKS) {
       resolution = await createPostgresLinkedResolutionWorkspace(session,
-        { linksPlan: linkedChildren.plan(operation.handle) });
+        { linkedChildren, handle: operation.handle });
       await resolvePostgresLinkedChildren({ session, library, item, links: operation.handle, linkedChildren,
         itemCreation, resolution, cohort, ordinalOffset: ordinal,
         findByPath: identity => findPostgresLinkedChildByPath({ library, store: library.store, itemCreation }, identity) });
     }
     projection = await createPostgresNativeItemQueryProjection(session);
-    await cohort.flush();
-    const captured = cohort.orderedPlan();
     for (let after = 0n;;) {
-      const offset = captured.values.length;
-      const rows = (await session.client.query({ text: `SELECT source."Ordinal",source."SlotKey" FROM (${captured.text}) source
-        WHERE source."Ordinal">$${offset + 1} ORDER BY source."Ordinal" LIMIT 128`, values: [...captured.values, after] })).rows;
+      const rows = await cohort.slotPage({ after });
       if (!rows.length) break;
       for (const row of rows) await cohort.withSlot(row.SlotKey,
         child => projection.append(child, row.SlotKey, BigInt(row.Ordinal)));

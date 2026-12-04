@@ -2,7 +2,7 @@ import { quoteIdentifier as q } from '../database/model.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.js';
 import { buildPostgresItemPageQuery, queryPostgresItemPage } from '../database/postgres-item-query.js';
-import { cleanValue, idKey } from './records.js';
+import { cleanValue, idKey, NAME_TYPES, repositoryCleanName } from './records.js';
 
 const valueTypes = Object.freeze({ Studio: [3], Genre: [2], MusicGenre: [2], MusicArtist: [0, 1] });
 const countedTypes = Object.freeze({ Movie: 'MovieCount', Series: 'SeriesCount', Episode: 'EpisodeCount',
@@ -27,18 +27,46 @@ function context(database, kind) {
   return { sql, table, values, ctes, bind, append, same };
 }
 
+/** Load only the related identities needed for standalone name visibility. */
+export async function* postgresNamedItemSourcePages(database, item) {
+  const types = valueTypes[item.Type], name = repositoryCleanName(item);
+  if (!types || name == null) return;
+  const { sql, table, same } = context(database, item.Type);
+  let after = null;
+  for (;;) {
+    const { rows } = await database.client.query({
+      text: `SELECT DISTINCT media."Id"
+        FROM ${table('ItemValues')} value
+        JOIN ${table('ItemValuesMap')} relation ON ${same('relation."ItemValueId"', 'value."ItemValueId"')}
+        JOIN ${table('BaseItems')} media ON ${same('media."Id"', 'relation."ItemId"')}
+        WHERE value."Type" = ANY($1::integer[]) AND value."CleanValue" = $2
+          AND ${sql.projection('media."Type"')} <> 'PLACEHOLDER'
+          AND ${leaf(sql, 'media')} <> ALL($3::text[])
+          AND ($4::bytea IS NULL OR media."Id" > $4)
+        ORDER BY media."Id" LIMIT 128`,
+      values: [types, nativeTextBytes(name), [...NAME_TYPES], after],
+    });
+    if (!rows.length) return;
+    yield rows.map(row => decodeNativeTextBytes(row.Id));
+    if (rows.length < 128) return;
+    after = rows.at(-1).Id;
+  }
+}
+
 /** Resolve source relations, filter the named entities, collapse and page in SQL. */
 export function buildPostgresNamedItemPlan(database, {
   kind, mediaQuery = {}, nameQuery = {}, scope = {}, userId, visibility,
-  topParentIds = [], startIndex = 0, limit, mediaItemIdsPlan, applyNameTagFilters = true,
+  topParentIds = [], startIndex = 0, limit, mediaItemIdsPlan,
   itemValueTypes = valueTypes[kind],
 } = {}) {
   const { sql, table, values, ctes, bind, append, same } = context(database, kind);
   append('media_ids', buildPostgresItemPageQuery(database, mediaQuery, { scope, userId, visibility, itemIdsPlan: mediaItemIdsPlan,
     nameAccessTypes: ['Person', 'Genre', 'MusicGenre', 'Studio', 'Year', 'MusicArtist']
       .filter(type => mediaQuery.includeitemtypes?.includes(type)) }));
+  // Match Jellyfin BaseItemRepository.ByName.cs: media_ids keeps full AllowedTags/BlockedTags,
+  // while name_ids clears AllowedTags and always preserves BlockedTags.
   append('name_ids', buildPostgresItemPageQuery(database, { ...nameQuery, includeitemtypes: [kind] }, {
-    userId, visibility: applyNameTagFilters || !visibility ? visibility : { ...visibility, allowedTags: [], blockedTags: [] }, includeOrdinal: true, repositoryFolderPlayback: true,
+    userId, visibility: !visibility ? visibility : { ...visibility, allowedTags: [] }, includeOrdinal: true, repositoryFolderPlayback: true,
   }));
   const types = bind(itemValueTypes);
   const preferred = kind === 'MusicArtist'

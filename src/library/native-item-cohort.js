@@ -89,10 +89,13 @@ async function writeStates(entry,session,rows) {
   }
   for (const row of rows) cacheState(entry, row[1], row[2]);
 }
+const cohortSubscriptions = new FinalizationRegistry(({ owner, token }) => owner.deref()?.observers.delete(token));
+
 function observe(entry,item,slot) {
   const reference=new WeakRef(entry);
-  observeNativeItemState(item,(_item,field,value,deleted)=>{
-    const current=reference.deref();if(!current||current.references===0)return;
+  const subscription = observeNativeItemState(item,(_item,field,value,deleted)=>{
+    const current=reference.deref();
+    if(!current||current.references===0){subscription.release();return;}
     current.revision++;
     // The source owner observes this live graph; serializing its SQL resource
     // branches would re-enter the database driver through a nested Folder.
@@ -122,6 +125,11 @@ function observe(entry,item,slot) {
       } finally { if(link)await current.links.release(link,{session}); }
     }).catch(()=>{});
   });
+  // Keep the release handle alive while this listener is installed on a live
+  // entity. Cohorts must not keep rehydrated entities or their handles alive.
+  const token = new WeakRef(subscription);
+  entry.observers.add(token);
+  cohortSubscriptions.register(subscription, { owner: reference, token }, token);
 }
 class NativeItemCohort {
   constructor(entry,id=entry.id) {this.entry=entry;this.id=id;this.released=false;entry.references++;}
@@ -134,6 +142,20 @@ class NativeItemCohort {
   orderedPlan(){active(this);return Object.freeze({text:`SELECT cohort."Ordinal",cohort.slot_id AS "SlotKey",state."Id"
     FROM ${this.entry.rows} cohort JOIN ${this.entry.states} state ON state.scope_id=cohort.scope_id AND state.slot_id=cohort.slot_id
     WHERE cohort.view_id=$1`,values:Object.freeze([this.id])});}
+  async slotPage({ after = 0n, limit = 128 } = {}) {
+    active(this);
+    if (typeof after !== 'bigint' || after < 0n || !Number.isInteger(limit) || limit < 1 || limit > 128) {
+      throw new TypeError('Typed pages require a bigint cursor and a limit from 1 to 128.');
+    }
+    await this.flush();
+    // The request snapshot may predate the independently published cohort.
+    const plan = this.orderedPlan(), offset = plan.values.length;
+    return this.entry.scope.run(async session => (await session.client.query({
+      text: `SELECT source."Ordinal",source."SlotKey" FROM (${plan.text}) source
+        WHERE source."Ordinal">$${offset + 1} ORDER BY source."Ordinal" LIMIT $${offset + 2}`,
+      values: [...plan.values, after, limit],
+    })).rows);
+  }
   /** Directory consumers select the first exact cached occurrence in SQL. */
   pathPlan(){active(this);return Object.freeze({text:`SELECT cohort."Ordinal",cohort.slot_id AS "SlotKey",state."Id",state."Path",state."NativeType",state."PhysicalLocations",state."PreferredCountry",state."Tags",state."FileSystemPathKey"
     FROM ${this.entry.rows} cohort JOIN ${this.entry.states} state ON state.scope_id=cohort.scope_id AND state.slot_id=cohort.slot_id
@@ -386,6 +408,11 @@ class NativeItemCohort {
   async release(){
     if(this.released)return;this.released=true;
     const entry=this.entry;if(--entry.references)return;
+    for (const token of entry.observers) {
+      token.deref()?.release();
+      cohortSubscriptions.unregister(token);
+    }
+    entry.observers.clear();
     const failures=[];
     try{await entry.tail;}catch(error){failures.push(error);}
     try{await entry.scope.run(async session=>{
@@ -409,7 +436,7 @@ export async function createNativeItemCohort({linkedChildren,resolveLiveItem,res
   // Reuse only the SQL definition on each physical connection. The runtime
   // table identity prevents collisions across repositories; write arity keeps
   // every bounded VALUES shape distinct. All executions bind their live values.
-  const entry={id:randomUUID(),links:linkedChildren,resolveLiveItem,resolveSourceSlot,onRelease,onMaterialize,scope:linkedChildren.admitScope(),slots:new WeakMap(),stateCache:new Map(),tail:Promise.resolve(),references:0,error:null,errorPresent:false,revision:0,
+  const entry={id:randomUUID(),links:linkedChildren,resolveLiveItem,resolveSourceSlot,onRelease,onMaterialize,scope:linkedChildren.admitScope(),slots:new WeakMap(),stateCache:new Map(),observers:new Set(),tail:Promise.resolve(),references:0,error:null,errorPresent:false,revision:0,
     statementPrefix:'mm_cohort_'+linkedChildren.schemaName,
     states:`${q(linkedChildren.schemaName)}.item_states`,rows:`${q(linkedChildren.schemaName)}.item_cohorts`};
   return new NativeItemCohort(entry);

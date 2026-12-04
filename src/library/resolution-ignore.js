@@ -39,12 +39,18 @@ const audioFileExtensions = Object.freeze([
   '.ult', '.uni', '.vox', '.wav', '.wma', '.wv', '.xm', '.xsp', '.ymf'
 ]);
 
-export async function filterResolutionCandidates(candidates, { ignoreRule, signal, ...coreOptions }) {
+export async function filterResolutionCandidates(candidates, { ignoreRule, signal, useCoreRules = true, onUnavailable, ...coreOptions }) {
   const result = [];
   for (const candidate of candidates) {
     checkAbort(signal);
-    if (shouldIgnoreResolutionCandidate(candidate, coreOptions)) continue;
-    const ignored = await ignoreRule.shouldIgnore(candidate.identityPath, { isDirectory: candidate.entry.kind === 'directory', signal });
+    if (useCoreRules && shouldIgnoreResolutionCandidate(candidate, coreOptions)) continue;
+    let ignored;
+    try { ignored = await ignoreRule.shouldIgnore(candidate.identityPath, { isDirectory: candidate.entry.kind === 'directory', signal }); }
+    catch (error) {
+      if (error?.code !== 'ignore-rule-limit' || !onUnavailable) throw error;
+      onUnavailable(candidate, error);
+      continue;
+    }
     checkAbort(signal);
     if (ignored) continue;
     result.push(candidate);

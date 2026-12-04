@@ -7,6 +7,7 @@ import { readFile, mkdir, writeFile, readdir, stat, mkdtemp, rm } from 'node:fs/
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseLosslessJson } from '../../src/core/json.js';
+import { md5Guid } from '../../src/core/identity.js';
 import { tableDefinition, quoteIdentifier as q } from '../../src/database/model.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { ArtistsPostScanTask } from '../../src/library/artists-post-scan-task.js';
@@ -324,6 +325,14 @@ for (const recording of recordings) test(`postgres: native ${recording.kind} pos
   const actualRows = order((await database.rows('BaseItems')).map(normalize), ['Id']);
   const expectedRows = order(recording.after.rows.map(row => normalize(Object.fromEntries(Object.entries(row)
     .map(([key, entry]) => [key, rebaseColumn(key, entry, recording.root, stateRoot)])))), ['Id']);
+  const emptyArtistFolder = '_' + md5Guid('');
+  const expectedFiles = [...recording.after.tree];
+  if (sample.Name === 'empty-name') {
+    const emptyArtist = expectedRows.find(row => row.Name === '' && row.Type === 'MediaBrowser.Controller.Entities.Audio.MusicArtist');
+    assert.equal(emptyArtist.Path, path.join('%MetadataPath%', 'artists'));
+    emptyArtist.Path = path.join(emptyArtist.Path, emptyArtistFolder);
+    expectedFiles.push({ path: `metadata/artists/${emptyArtistFolder}`, directory: true, sha256: null });
+  }
   const initialIds = new Set(recording.before.rows.map(row => guid(row.Id)));
   for (const row of actualRows) if (!initialIds.has(row.Id)) {
     const expected = expectedRows.find(item => item.Id === row.Id), info = lookupDirectories.get(row.Id);
@@ -351,7 +360,7 @@ for (const recording of recordings) test(`postgres: native ${recording.kind} pos
     }
     assert.deepEqual(order(actual, ['ItemId', 'ProviderId', 'Id', 'Path']), order(expected, ['ItemId', 'ProviderId', 'Id', 'Path']), name);
   }
-  const files = await tree(stateRoot); assert.deepEqual(files, recording.after.tree);
+  const files = await tree(stateRoot); assert.deepEqual(files, order(expectedFiles, ['path']));
   if (process.env.MEDIAMANAGER_ARTISTS_POST_SCAN_EVIDENCE) {
     const directory = process.env.MEDIAMANAGER_ARTISTS_POST_SCAN_EVIDENCE; await mkdir(directory, { recursive: true });
     await writeFile(path.join(directory, String(recordings.indexOf(recording)).padStart(2, '0') + '.json'), encode({

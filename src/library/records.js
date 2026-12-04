@@ -11,6 +11,7 @@ import { imageTypes } from '../metadata/image-paths.js';
 import { quoteIdentifier as q } from '../database/model.js';
 import { nativeTextBytes,decodeNativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
+import { loadPostgresScopedUserData } from '../database/postgres-persistence-query.js';
 
 export const EMPTY_ID = '00000000-0000-0000-0000-000000000000';
 export const VIDEO_TYPES = new Set(['Movie', 'Video', 'Episode', 'MusicVideo', 'Trailer']);
@@ -154,6 +155,8 @@ export async function loadLibrary(db, { expandPath = value => value, userRoot, p
   includeManualLinks = false,
   includeFolderLinks = false,
   includeLinkGraph = true,
+  includeUserData = true,
+  userId,
 } = {}) {
   const mappingOptions = {
     onJsonError: ({ data, error }) => logger.error?.(error, 'Error deserializing item with JSON', data),
@@ -179,7 +182,8 @@ export async function loadLibrary(db, { expandPath = value => value, userRoot, p
   // One scoped observation avoids separate empty relation reads. Nonempty
   // relations still use their complete typed readers and native row order.
   const relationTables = ['BaseItemProviders', 'AncestorIds', 'BaseItemMetadataFields', 'BaseItemTrailerTypes',
-    'UserData', 'BaseItemImageInfos', 'ItemValuesMap', 'PeopleBaseItemMap'];
+    'BaseItemImageInfos', 'ItemValuesMap', 'PeopleBaseItemMap'];
+  if (includeUserData) relationTables.push('UserData');
   const relationPresence = scopedIds.length ? (await db.client.query({
     text: `SELECT ${relationTables.map(name => `EXISTS (SELECT 1 FROM ${q(db.schemaName)}.${q(name)}
       WHERE "ItemId"=ANY($1::bytea[])) AS ${q(name)}`).join(',')}`,
@@ -207,7 +211,7 @@ export async function loadLibrary(db, { expandPath = value => value, userRoot, p
   // and cancellation boundaries remain deterministic.
   const lockedFields = await scopedRows('BaseItemMetadataFields');
   const trailerTypes = relationPresence.BaseItemTrailerTypes ? await readNativeTrailerRows(db, scopedIds) : [];
-  const userData = await scopedRows('UserData');
+  const userData = relationPresence.UserData ? await loadPostgresScopedUserData(db, scopedIds, userId) : [];
   const images = relationPresence.BaseItemImageInfos ? await readNativeImageRows(db, scopedIds) : [];
   const rowsByItem = rows => {
     const grouped = new Map(items.map(item => [idKey(item.Id), []]));
@@ -252,6 +256,7 @@ export async function loadLibrary(db, { expandPath = value => value, userRoot, p
   }
   const state = { items, byId, parents, links, hasStoredLinks, db, transientUserRoot, userRootId: userRoot?.Id,
     relationPresence, repositoryUserDataRows: userData,
+    loadAllRepositoryUserData: () => loadPostgresScopedUserData(db, scopedIds),
     adoptItem(item) {
       if (disposed) throw new Error('The library state has been disposed.');
       linkOwners.push(acquireNativeItemLinkOwner(item));

@@ -101,7 +101,7 @@ export function buildPostgresMovieSimilarPlan(database, {
   if (!Number.isInteger(limit) || limit < 0 || limit > 2_147_483_647) {
     throw new TypeError('Movie similar-items limit must be a non-negative Int32.');
   }
-  const sources = uniqueIds(sourceIds);
+  const sources = uniqueIds(sourceIds).map(idKey);
   // LINQ Take receives the unchecked native Int32 multiplication.
   const candidateLimit = Math.max(0, Math.imul(limit, 3));
   if (!sources.length || !candidateLimit) return null;
@@ -111,13 +111,15 @@ export function buildPostgresMovieSimilarPlan(database, {
   const people = table(database, 'Peoples');
   const peopleMaps = table(database, 'PeopleBaseItemMap');
   const valueOrder = `${q(database.controlSchema)}.${q('item_value_order')}`;
+  const { guidKey, projection } = nativeTextSql(database.schemaName);
   const accessPlan = buildPostgresItemPageQuery(database, {
     includeitemtypes: enableExternalContent ? ['Movie', 'Trailer', 'LiveTvProgram'] : ['Movie'],
     excludeitemids: uniqueIds(excludeItemIds),
     ismovie: true,
     isplayed: false,
   }, {
-    itemIdsPlan: { text: 'SELECT "Id" FROM similar_shortlist', values: [] },
+    itemIdsPlan: { text: `SELECT candidate."Id" FROM ${baseItems} candidate
+      WHERE ${guidKey('candidate."Id"')} IN (SELECT "Id" FROM similar_shortlist)`, values: [] },
     userId,
     visibility,
     // The provider applies TranslateQuery, not the repository's usual grouping.
@@ -127,9 +129,9 @@ export function buildPostgresMovieSimilarPlan(database, {
   const accessText = accessPlan.text.replace(/\$(\d+)/gu,
     (_match, ordinal) => `$${Number(ordinal) + offset}`);
   const hiddenVersion = `NOT EXISTS (SELECT 1 FROM ${baseItems} alternate
-    JOIN ${baseItems} primary_item ON ${nativeTextSql(database.schemaName).guidLower("primary_item.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("alternate.\"PrimaryVersionId\"")}
-      AND ${nativeTextSql(database.schemaName).guidLower("primary_item.\"TopParentId\"")} IS NOT DISTINCT FROM ${nativeTextSql(database.schemaName).guidLower("alternate.\"TopParentId\"")}
-    WHERE ${nativeTextSql(database.schemaName).guidLower("alternate.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("candidate_map.\"ItemId\"")}
+    JOIN ${baseItems} primary_item ON ${guidKey('primary_item."Id"')} = ${guidKey('alternate."PrimaryVersionId"')}
+      AND ${guidKey('primary_item."TopParentId"')} IS NOT DISTINCT FROM ${guidKey('alternate."TopParentId"')}
+    WHERE ${guidKey('alternate."Id"')} = ${guidKey('candidate_map."ItemId"')}
       AND alternate."PrimaryVersionId" IS NOT NULL)`;
   // The pinned native access lookup uses IX_BaseItems_Type_TopParentId_Id
   // for a parent-constrained query and the Id key otherwise. Its subsequent
@@ -143,47 +145,47 @@ export function buildPostgresMovieSimilarPlan(database, {
         SELECT DISTINCT ON (source."SourceId", value."Type", value."CleanValue")
           source."SourceId", value."Type", value."CleanValue", value."Value" AS "KeyOrder"
         FROM ${maps} source_map
-        JOIN ${itemValues} value ON ${nativeTextSql(database.schemaName).guidLower("value.\"ItemValueId\"")} = ${nativeTextSql(database.schemaName).guidLower("source_map.\"ItemValueId\"")}
-        JOIN sources source ON ${nativeTextSql(database.schemaName).guidLower("source_map.\"ItemId\"")} = source."SourceId"
+        JOIN ${itemValues} value ON ${guidKey('value."ItemValueId"')} = ${guidKey('source_map."ItemValueId"')}
+        JOIN sources source ON ${guidKey('source_map."ItemId"')} = source."SourceId"
         WHERE value."Type" IN (2, 4, 3)
         ORDER BY source."SourceId", value."Type", value."CleanValue", value."Value" ASC NULLS LAST
       ), ordered_values AS (
         SELECT source_values.*, row_number() OVER (PARTITION BY "SourceId", "Type" ORDER BY "KeyOrder") AS "KeyPosition"
         FROM source_values
       ), source_people AS (
-        SELECT DISTINCT source."SourceId", ${nativeTextSql(database.schemaName).guidLower("source_map.\"PeopleId\"")} AS "PeopleId",
-          CASE ${nativeTextSql(database.schemaName).projection('person."PersonType"')} WHEN 'Director' THEN 50 ELSE 15 END AS "Weight"
+        SELECT DISTINCT source."SourceId", ${guidKey('source_map."PeopleId"')} AS "PeopleId",
+          CASE ${projection('person."PersonType"')} WHEN 'Director' THEN 50 ELSE 15 END AS "Weight"
         FROM ${peopleMaps} source_map
-        JOIN ${people} person ON ${nativeTextSql(database.schemaName).guidLower("person.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("source_map.\"PeopleId\"")}
-        JOIN sources source ON ${nativeTextSql(database.schemaName).guidLower("source_map.\"ItemId\"")} = source."SourceId"
-        WHERE ${nativeTextSql(database.schemaName).projection('person."PersonType"')} COLLATE "C" IN ('Director', 'Actor', 'GuestStar')
+        JOIN ${people} person ON ${guidKey('person."Id"')} = ${guidKey('source_map."PeopleId"')}
+        JOIN sources source ON ${guidKey('source_map."ItemId"')} = source."SourceId"
+        WHERE ${projection('person."PersonType"')} COLLATE "C" IN ('Director', 'Actor', 'GuestStar')
       ), ordered_people AS (
         SELECT source_people.*, min("PeopleId" COLLATE "C") OVER (PARTITION BY "SourceId", "Weight") AS "WeightOrder"
         FROM source_people
       ), dimension_matches AS (
-        SELECT source_value."SourceId", ${nativeTextSql(database.schemaName).guidLower("candidate_map.\"ItemId\"")} AS "Id",
+        SELECT source_value."SourceId", ${guidKey('candidate_map."ItemId"')} AS "Id",
           CASE source_value."Type" WHEN 2 THEN 10 ELSE 5 END AS "Weight",
           (CASE source_value."Type" WHEN 2 THEN '0/' WHEN 4 THEN '1/' ELSE '2/' END
             || lpad(source_value."KeyPosition"::text, 20, '0') || '/'
-            || lpad(value_sequence.position::text, 20, '0') || '/' || ${nativeTextSql(database.schemaName).guidLower("candidate_map.\"ItemId\"")}) AS "EntryOrder"
+            || lpad(value_sequence.position::text, 20, '0') || '/' || ${guidKey('candidate_map."ItemId"')}) AS "EntryOrder"
         FROM ordered_values source_value
         JOIN ${itemValues} value ON value."Type" = source_value."Type"
           AND value."CleanValue" = source_value."CleanValue"
         JOIN ${valueOrder} value_sequence ON value_sequence.value_id = value."ItemValueId"
-        JOIN ${maps} candidate_map ON ${nativeTextSql(database.schemaName).guidLower("candidate_map.\"ItemValueId\"")} = ${nativeTextSql(database.schemaName).guidLower("value.\"ItemValueId\"")}
-        WHERE ${nativeTextSql(database.schemaName).guidLower("candidate_map.\"ItemId\"")} <> source_value."SourceId" AND ${hiddenVersion}
+        JOIN ${maps} candidate_map ON ${guidKey('candidate_map."ItemValueId"')} = ${guidKey('value."ItemValueId"')}
+        WHERE ${guidKey('candidate_map."ItemId"')} <> source_value."SourceId" AND ${hiddenVersion}
         UNION ALL
-        SELECT source_person."SourceId", ${nativeTextSql(database.schemaName).guidLower("candidate_map.\"ItemId\"")}, source_person."Weight",
-          '3/' || source_person."WeightOrder" || '/' || source_person."PeopleId" || '/' || ${nativeTextSql(database.schemaName).guidLower("candidate_map.\"ItemId\"")}
+        SELECT source_person."SourceId", ${guidKey('candidate_map."ItemId"')}, source_person."Weight",
+          '3/' || source_person."WeightOrder" || '/' || source_person."PeopleId" || '/' || ${guidKey('candidate_map."ItemId"')}
         FROM ordered_people source_person
-        JOIN ${peopleMaps} candidate_map ON ${nativeTextSql(database.schemaName).guidLower("candidate_map.\"PeopleId\"")} = source_person."PeopleId"
-        WHERE ${nativeTextSql(database.schemaName).guidLower("candidate_map.\"ItemId\"")} <> source_person."SourceId" AND ${hiddenVersion}
+        JOIN ${peopleMaps} candidate_map ON ${guidKey('candidate_map."PeopleId"')} = source_person."PeopleId"
+        WHERE ${guidKey('candidate_map."ItemId"')} <> source_person."SourceId" AND ${hiddenVersion}
       ), similar_scores AS (
         SELECT "SourceId", "Id", sum("Weight") AS "Score", min("EntryOrder" COLLATE "C") AS "FirstEntry"
         FROM dimension_matches GROUP BY "SourceId", "Id"
       ), similar_shortlist AS MATERIALIZED (
-        SELECT DISTINCT "Id" FROM (
-          SELECT "Id", row_number() OVER (PARTITION BY "SourceId"
+        SELECT "Id", "SourceId", "Score" FROM (
+          SELECT "Id", "SourceId", "Score", row_number() OVER (PARTITION BY "SourceId"
             ORDER BY "Score" DESC, "FirstEntry" COLLATE "C") AS "Rank" FROM similar_scores
         ) ranked_sources WHERE "Rank" <= $2
       )`;
@@ -204,8 +206,8 @@ export function buildPostgresMovieSimilarPlan(database, {
           row_number() OVER (PARTITION BY scores."SourceId", item."PresentationUniqueKey"
             ORDER BY scores."Score" DESC, item."PrimaryVersionId" IS NOT NULL, ${accessTieOrder}) AS "KeyRank"
         FROM accessible
-        JOIN ${baseItems} item ON ${nativeTextSql(database.schemaName).guidLower("item.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("accessible.\"Id\"")}
-        JOIN similar_scores scores ON scores."Id" = ${nativeTextSql(database.schemaName).guidLower("item.\"Id\"")}
+        JOIN ${baseItems} item ON item."Id" = accessible."Id"
+        JOIN similar_shortlist scores ON scores."Id" = ${guidKey('item."Id"')}
       ), picked AS (
         SELECT "Id", "SourceId", row_number() OVER (PARTITION BY "SourceId"
           ORDER BY "Score" DESC, "Alternate", "AccessOrdinal") AS "ItemOrder"

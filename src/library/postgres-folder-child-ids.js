@@ -21,6 +21,8 @@ export async function capturePostgresFolderChildIds({ linkedChildren, item, plan
   const source = Object.freeze({
     plan: () => Object.freeze({ text: `SELECT "Ordinal","Id" FROM ${table} WHERE scope_id=$1`, values: Object.freeze([id]) }),
     empty: () => scope.run(async session => !(await session.client.query(`SELECT EXISTS(SELECT 1 FROM ${table} WHERE scope_id=$1) AS present`, [id])).rows[0].present),
+    page: after => scope.run(async session => (await session.client.query(`SELECT "Ordinal","Id" FROM ${table}
+      WHERE scope_id=$1 AND "Ordinal">$2 ORDER BY "Ordinal" LIMIT 128`, [id, after])).rows),
     retain() {
       if (released) throw new Error('The Folder child ID cache has been released.');
       references++;

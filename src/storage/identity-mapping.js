@@ -29,6 +29,15 @@ export class IdentityAccessMap {
     this.#bindings.set(bindingKey(itemId), normalizePath(virtualPath));
   }
 
+  boundPath(itemId) { return this.#bindings.get(bindingKey(itemId)); }
+
+  projectAccessPath(virtualPath, targetMap) {
+    let identity;
+    try { identity = this.identityFor(virtualPath); }
+    catch (error) { if (error.code === 'not-found') return virtualPath; throw error; }
+    return targetMap.resolve(identity);
+  }
+
   addPrefix({ identityRoot, accessRoot, style = 'posix', caseSensitive = true, returnAccess }) {
     if (!['posix', 'windows', 'uri'].includes(style)) throw new TypeError('An explicit supported path style is required.');
     if (typeof caseSensitive !== 'boolean') throw new TypeError('Identity caseSensitive must be a boolean.');

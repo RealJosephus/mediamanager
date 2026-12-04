@@ -4,9 +4,11 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { tableDefinition } from '../../src/database/model.js';
+import { queryPostgresItemPage } from '../../src/database/postgres-item-query.js';
 import { postgresOrdinalIgnoreCaseKeyFunctionName, postgresSafeInt32FunctionName,
   postgresSafeNativeItemDataFunctionName } from '../../src/database/postgres-runtime-schema.js';
 import { clrWhitespaceCharacters } from '../../src/metadata/whitespace.js';
+import { createPostgresTestDatabase, postgresTestConnectionString } from '../database/postgres-fixture.js';
 import {
   buildPostgresSeriesEpisodePageQuery,
   queryPostgresSeriesEpisodePage,
@@ -130,6 +132,51 @@ test('PostgreSQL series Episodes rejects invalid modes and paging before queryin
     /startIndex must be an integer/u);
 });
 
+test('real PostgreSQL orders a large regular season without accumulating recursive states', {
+  skip: !postgresTestConnectionString, timeout: 60000,
+}, async t => {
+  const database = await createPostgresTestDatabase(t, 'episode_sort');
+  const id = value => `12300000-0000-0000-0000-${String(value).padStart(12, '0')}`;
+  const seriesKey = 'sort-series', seriesId = id(1), regular = id(2), mixed = id(3);
+  const season = (seasonId, index) => item(seasonId, 'Season', { IsFolder: true, ParentId: seriesId, SeriesId: seriesId,
+    IndexNumber: index, PresentationUniqueKey: `sort-season-${index}`, SeriesPresentationUniqueKey: seriesKey });
+  const episode = (value, seasonId, seasonNumber, episodeNumber, SortName, PremiereDate = null) => item(value, 'Episode', {
+    ParentId: seasonId, SeasonId: seasonId, SeriesId: seriesId, ParentIndexNumber: seasonNumber, IndexNumber: episodeNumber,
+    SortName, PremiereDate, SeriesPresentationUniqueKey: seriesKey, Path: `/shows/${value}.mkv`,
+  });
+  const episodes = Array.from({ length: 1024 }, (_, index) =>
+    episode(id(100 + index), regular, 1, index + 1, String(1024 - index).padStart(4, '0')));
+  const ties = [episode(id(4), mixed, 2, 1, 'a'), episode(id(5), mixed, 2, 1, 'b', '2026-03-03 00:00:00'),
+    episode(id(6), mixed, 2, 1, 'c', '2026-02-02 00:00:00')];
+  await database.insertBatch('BaseItems', [item(seriesId, 'Series', { IsFolder: true, PresentationUniqueKey: seriesKey }),
+    season(regular, 1), season(mixed, 2), ...episodes, ...ties]);
+  await database.insertBatch('AncestorIds', [...episodes, ...ties].map(row => ({ ItemId: row.Id, ParentItemId: row.SeasonId })));
+  const options = { mode: 'season', seriesKey, includeSpecials: false, includeMissing: true };
+  const page = await queryPostgresSeriesEpisodePage(database, { ...options, seasonId: regular, startIndex: 970, limit: 5 });
+  assert.equal(page.total, episodes.length);
+  assert.deepEqual(page.rows.map(row => row.Id), episodes.slice(970, 975).map(row => row.Id));
+
+  const nodes = node => [node, ...(node.Plans ?? []).flatMap(nodes)];
+  const checkPlan = async ({ plan: { text, values }, total }, recursiveCte) => {
+    const [explain] = (await database.client.query({ text: `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${text}`, values })).rows[0]['QUERY PLAN'];
+    const recursiveSort = nodes(explain.Plan).find(node => node['Subplan Name'] === `CTE ${recursiveCte}`);
+    assert.equal(recursiveSort?.['Actual Rows'] ?? 0, 0);
+    t.diagnostic(`${recursiveCte}: ${total} episodes, 0 recursive sort states, ${explain['Execution Time']} ms on this runner.`);
+  };
+  await checkPlan(page, 'episode_sort');
+
+  const folderItems = (seasonId, query) => queryPostgresItemPage(database, { sortby: ['AiredEpisodeOrder'], ...query },
+    { scope: { parentId: seasonId }, resumableMode: 'memory' });
+  const descending = await folderItems(regular, { sortorder: ['Descending'], startindex: 970, limit: 5 });
+  assert.equal(descending.total, episodes.length);
+  assert.deepEqual(descending.rows.map(row => row.Id), episodes.toReversed().slice(970, 975).map(row => row.Id));
+  await checkPlan(descending, 'memory_sort_state');
+
+  const stable = await queryPostgresSeriesEpisodePage(database, { ...options, seasonId: mixed });
+  assert.deepEqual(stable.rows.map(row => row.Id), [id(4), id(6), id(5)]);
+  assert.deepEqual((await folderItems(mixed, {})).rows.map(row => row.Id), stable.rows.map(row => row.Id));
+});
+
 test('real PostgreSQL missing episode filtering derives SourceType from ChannelId, not Data', {
   skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
 }, async t => {
@@ -183,6 +230,23 @@ test('real PostgreSQL missing episode filtering derives SourceType from ChannelI
   });
   assert.deepEqual(present.rows.map(row => row.Id), [channelIdSourceId],
     'a nonempty ChannelId makes a pathless episode non-virtual');
+
+  const otherSeries = '12000000-0000-0000-0000-000000000001';
+  const otherSeason = '12000000-0000-0000-0000-000000000002';
+  await database.insert('BaseItems', item(otherSeries, 'Series', { PresentationUniqueKey: 'other-series', IsFolder: true }));
+  await database.insert('BaseItems', item(otherSeason, 'Season', {
+    ParentId: otherSeries, SeriesId: otherSeries, IndexNumber: 1, IsFolder: true,
+    PresentationUniqueKey: 'source-season', SeriesPresentationUniqueKey: 'other-series',
+  }));
+  await database.insert('BaseItems', item('12000000-0000-0000-0000-000000000003', 'Episode', {
+    ParentId: otherSeason, SeasonId: otherSeason, SeriesId: otherSeries, ParentIndexNumber: 1, IndexNumber: 1,
+    PresentationUniqueKey: 'source-ignored-data', SeriesPresentationUniqueKey: 'other-series',
+  }));
+  for (const mode of ['series', 'number', 'season']) {
+    const scoped = await queryPostgresSeriesEpisodePage(database, { mode, seasonId, seasonNumber: 1,
+      seriesKey: 'source-series', includeMissing: true, includeSpecials: true, groupByPresentationKey: true });
+    assert.deepEqual(scoped.rows.map(row => row.Id), [ignoredDataSourceId, channelIdSourceId], mode);
+  }
 });
 
 test('real PostgreSQL keeps specials out of physical-season mode without hydrating candidates', {

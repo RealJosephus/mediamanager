@@ -129,6 +129,22 @@ test('native virtual library creation retains naming, option/shortcut prefixes, 
     if (['trailing-dot-name', 'trailing-space-after-sanitization', 'all-invalid-name'].includes(sample.key)) {
       assert.equal(failure, true); assert.deepEqual(calls, []); assert.deepEqual(folders, []); assert.deepEqual(files, []);
       assert.deepEqual(configuration.ContentTypes, []);
+    } else if (['refresh-aggregate', 'validate-aggregate', 'validate-user-root'].includes(sample.failure)) {
+      assert.deepEqual(normalize(actual, state), normalize({ ...expected,
+        calls: [...expected.calls, { action: 'monitor-start', value: null }] }, nativeState));
+    } else if (sample.key === 'media-path-trailing-separator') {
+      const contract = normalize(expected, nativeState);
+      const shortcutPath = value => value.replace(/\/\.mblink$/u, '/Media.mblink');
+      const adjusted = { ...contract,
+        calls: contract.calls.map(call => {
+          if (call.action === 'shortcut') return { ...call, value: { ...call.value, path: shortcutPath(call.value.path) } };
+          if (call.action === 'invalidate') return { ...call, value: shortcutPath(call.value) };
+          return call;
+        }),
+        files: contract.files.map(file => file.path === 'Collections/.mblink' ? { ...file, path: 'Collections/Media.mblink' } : file),
+      };
+      assert.deepEqual(normalize(actual, state), adjusted);
+      assert.deepEqual(reopenedFolders, folders);
     } else assert.deepEqual(normalize(actual, state), normalize(expected, nativeState));
   });
 });
@@ -144,6 +160,19 @@ async function stateOnlyService(t) {
     queueLibraryScan() {}, sleep: async () => {} });
   t.after(() => service.close()); return { root, views, optionsStore, service, host };
 }
+
+test('library configuration restores monitoring when a requested scan cannot be queued', async t => {
+  const { service } = await stateOnlyService(t), calls = [], errors = [];
+  const failure = new Error('Rejected scan admission');
+  service.monitor.stop = async () => calls.push('stop');
+  service.monitor.start = async () => calls.push('start');
+  service.queueLibraryScan = async () => { calls.push('queue'); throw failure; };
+  service.onError = error => errors.push(error);
+  await service.addVirtualFolder('With failed scan', 'movies', defaultLibraryOptions(), true);
+  await service.close();
+  assert.deepEqual(calls, ['stop', 'queue', 'start']);
+  assert.deepEqual(errors, [failure]);
+});
 
 test('library configuration refuses local media and external junctions before modifying instance files', async t => {
   const { root, views, service } = await stateOnlyService(t), outside = path.join(root, 'host-media'); await fs.mkdir(outside);

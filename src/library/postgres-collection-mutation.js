@@ -73,8 +73,10 @@ async function addOwnedCollectionMembers(parent, collection, { query, ids, fireE
   refreshOptions }) {
   requireLinks(collection);
   return parent.store.run(async session => {
-    let membership, cohort;
+    let membership, cohort, linkOp;
     return withMemberCleanup(async () => {
+      linkOp = typeof parent.linkedChildren.admitHandleOperation === 'function'
+        ? parent.linkedChildren.admitHandleOperation(collection.LinkedChildren) : null;
       cohort = await createNativeItemCohort({ linkedChildren: parent.linkedChildren });
       membership = await createPostgresCollectionMembership(session, { collectionId: collection.Id,
         linksPlan: parent.linkedChildren.plan(collection.LinkedChildren, { session }) });
@@ -97,7 +99,7 @@ async function addOwnedCollectionMembers(parent, collection, { query, ids, fireE
       await parent.updateRepository(collection);
       parent.queueCollection(collection, { ...refreshOptions, ForceSave: true });
       if (fireEvent) await event(parent, session, collection, membership, cohort, count, 'ItemsAddedToCollection');
-    }, [primary => membership?.dispose(primary), () => cohort?.release()]);
+    }, [() => linkOp?.release(), primary => membership?.dispose(primary), () => cohort?.release()]);
   });
 }
 

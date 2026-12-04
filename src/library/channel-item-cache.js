@@ -1,12 +1,13 @@
 import { MetadataImageAssets, imagePathApi } from '../metadata/image-assets.js';
 import { md5Guid } from '../core/identity.js';
+import { BindingError } from '../http/binding.js';
 import { utcTicks } from '../syncplay/time.js';
 import { dateTicks, dtoId, libraryError } from './records.js';
 import { readChannelItemResult, writeChannelItemResult, channelItemProviderResult } from './channel-item-data.js';
 
 const cacheLength = 108000000000n;
 const ioError = error => ['not-found', 'ENOENT', 'not-directory', 'ENOTDIR', 'is-directory', 'EISDIR', 'EIO', 'io', 'io-error',
-  'EMFILE', 'ENFILE', 'EBUSY', 'ENOSPC', 'EDQUOT', 'EPIPE', 'ECONNRESET', 'ENAMETOOLONG'].includes(error.code);
+  'EMFILE', 'ENFILE', 'EBUSY', 'ENOSPC', 'EDQUOT', 'EPIPE', 'ECONNRESET', 'ENAMETOOLONG'].includes(error?.code);
 async function waitForLock(previous, signal) {
   if (!signal) return previous;
   signal.throwIfAborted();
@@ -48,7 +49,10 @@ export class ChannelItemCache {
       if (dateTicks(info.modified) + cacheLength <= this.now()) return false;
       const bytes = await assets.read(filename, { signal });
       return readChannelItemResult(bytes) !== null;
-    } catch (error) { if (ioError(error)) return false; throw error; }
+    } catch (error) {
+      if (ioError(error) || error instanceof BindingError || error instanceof SyntaxError) return false;
+      throw error;
+    }
   }
   async #get(provider, user, externalFolderId, signal) {
     const cachePath = this.cachePath, assets = new MetadataImageAssets({ fileSystem: this.fileSystem, stateRoots: [cachePath] });
@@ -65,7 +69,7 @@ export class ChannelItemCache {
       const result = channelItemProviderResult(await provider.getChannelItems({ UserId: userId ?? '0'.repeat(32), FolderId: externalFolderId,
         StartIndex: null, Limit: null, SortBy: null, SortDescending: false }, { signal }));
       if (result == null) throw libraryError(500, 'Channel returned a null result from GetChannelItems');
-      try { await assets.write(filename, writeChannelItemResult(result)); }
+      try { await assets.write(filename, writeChannelItemResult(result), { atomic: true }); }
       catch (error) { try { void Promise.resolve(this.onError(error, 'Error writing to channel cache file: ' + filename)).catch(() => {}); } catch { /* Native logging does not replace the provider result. */ } }
       return result;
     } finally { completion.resolve(); }

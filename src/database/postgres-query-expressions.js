@@ -20,6 +20,14 @@ export function postgresSignedPaddedInteger(expression, width) {
   return `(CASE WHEN ${expression} < 0 THEN '-' ELSE '' END || lpad(${digits}, greatest(${width}, length(${digits})), '0'))`;
 }
 
+export function postgresWrappedInt32(expression) {
+  return `(mod(mod((${expression})::bigint + 2147483648, 4294967296) + 4294967296, 4294967296) - 2147483648)`;
+}
+
+export function postgresRegularEpisodeOrder(alias) {
+  return postgresWrappedInt32(`COALESCE(${alias}."ParentIndexNumber", -1)::bigint * 1000 + COALESCE(${alias}."IndexNumber", -1)::bigint`);
+}
+
 export function postgresVersionFamilyKey(schema, idExpression, primaryVersionIdExpression) {
   if (typeof idExpression !== 'string' || !idExpression
     || typeof primaryVersionIdExpression !== 'string' || !primaryVersionIdExpression) {

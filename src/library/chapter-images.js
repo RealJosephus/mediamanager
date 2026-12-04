@@ -31,7 +31,7 @@ export class ChapterImages {
   async #refresh(item, id, { signal, extract, libraryOptions } = {}) {
     signal?.throwIfAborted();
     const { library } = this.playback, { store } = library;
-    const readChapters = database => database.rows('Chapters', { where: { ItemId: id } });
+    const readChapters = database => database.rows('Chapters', { where: { ItemId: id }, orderBy: [{ column: 'ChapterIndex', direction: 'ASC' }] });
     const chapters = await store.run(readChapters, { signal });
     if (!chapters.length || !this.assets.metadataPath) return true;
     const runtime = BigInt(item.RunTimeTicks ?? 0n);
@@ -41,7 +41,8 @@ export class ChapterImages {
     const canExtract = chapters.length === 1 || (chapters.at(-1).StartPositionTicks - chapters[0].StartPositionTicks) >= second * BigInt(chapters.length);
     const folders = libraryOptions ? [] : await library.getCollectionFolders(item);
     const folder = folders.find(entry => entry.Type === 'CollectionFolder');
-    const options = libraryOptions ?? (folder && library.options.libraryOptions?.get?.(idKey(folder.Id)));
+    const configured = library.options.libraryOptions;
+    const options = libraryOptions ?? (folder && (configured instanceof Map ? configured.get(idKey(folder.Id)) ?? configured.get(folder.Id) : configured?.[idKey(folder.Id)] ?? configured?.[folder.Id]));
     const enabled = options?.EnableChapterImageExtraction === true;
     if (extract == null) extract = options?.ExtractChapterImagesDuringLibraryScan === true;
     let video, source, virtualPath;
@@ -76,15 +77,16 @@ export class ChapterImages {
         }
       }
       const original = chapter.ImagePath;
-      if (saved && ordinalIgnoreCaseKey(original ?? '') !== ordinalIgnoreCaseKey(filename)) {
+      if (enabled && saved && ordinalIgnoreCaseKey(original ?? '') !== ordinalIgnoreCaseKey(filename)) {
         updates.push({ chapter, ImagePath: filename, ImageDateModified: saved.modified.replace('T', ' ').replace(/(?:\.0+)?Z$/u, '') });
       } else if (original && (!saved || !enabled)) updates.push({ chapter, ImagePath: null, ImageDateModified: chapter.ImageDateModified });
     }
     const retained = new Set(chapters.map(chapter => ordinalIgnoreCaseKey(chapter.ImagePath ?? '')));
+    const expand = library.options.expandPath ?? (value => value);
     if (updates.length) {
       const committed = await store.transaction(async database => {
         const [row] = await database.rows('BaseItems', { where: { Id: id }, columns: ['Path', 'DateModified'] });
-        if (!row || row.Path !== item.Path || dateTicks(row.DateModified) !== timestamp) return false;
+        if (!row || expand(row.Path) !== expand(item.Path) || dateTicks(row.DateModified) !== timestamp) return false;
         const current = await readChapters(database);
         if (current.length !== chapters.length || current.some((entry, index) => entry.StartPositionTicks !== chapters[index].StartPositionTicks
           || entry.ImagePath !== chapters[index].ImagePath)) return false;

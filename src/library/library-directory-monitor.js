@@ -1,10 +1,11 @@
 import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
+import { identityPathStyle } from '../storage/uri.js';
 import { nativeContainsSubPath, nativeDirectoryName, nativeSubpathParent } from './native-path.js';
 import { matchesCoreResolutionIgnorePattern } from './resolution-ignore.js';
 
 const typeOf = item => String(item?.NativeType ?? item?.Type ?? '').split('.').at(-1);
 const defaultTimers = { setTimeout: (callback, delay) => setTimeout(callback, delay), clearTimeout: timer => clearTimeout(timer) };
-const identityWindows = (path, configured) => configured ?? (/^[A-Za-z]:[\\/]|^\\\\/u.test(path) ? true
+const identityWindows = (path, configured) => configured ?? (identityPathStyle(path) === 'windows' ? true
   : path.startsWith('/') ? false : process.platform === 'win32');
 const requiredPath = value => {
   if (typeof value !== 'string' || value.length === 0) throw new TypeError('A nonempty library path is required.');
@@ -39,18 +40,17 @@ function samePath(left, right, windows) {
   return windows ? ordinalIgnoreCaseKey(left) === ordinalIgnoreCaseKey(right) : left === right;
 }
 
-// LibraryMonitor's initial root selection intentionally has different casing
-// and separator rules from ManagedFileSystem's event coalescing comparisons.
+function watchPathKey(value, windows) {
+  const spelling = windows ? value.replaceAll('/', '\\') : value;
+  const parent = nativeSubpathParent(spelling, { windows });
+  return windows ? ordinalIgnoreCaseKey(parent) : parent;
+}
+
 function containsWatchParent(paths, value, windows) {
-  const separator = windows ? '\\' : '/';
-  const trim = path => {
-    while (path.endsWith(separator)) path = path.slice(0, -1);
-    return ordinalIgnoreCaseKey(path);
-  };
-  const path = trim(requiredPath(value));
+  const path = watchPathKey(requiredPath(value), windows);
   return paths.some(value => {
-    const parent = trim(value);
-    return path === parent || path.startsWith(parent) && path[parent.length] === separator;
+    const parent = watchPathKey(value, windows);
+    return path === parent || nativeContainsSubPath(path, parent, { windows });
   });
 }
 
@@ -204,14 +204,16 @@ export class LibraryDirectoryMonitor {
     const paths = [];
     for await (const path of await this.host.getWatchPaths()) {
       if (this.#disposed || generation !== this.#generation) return;
+      if (typeof path !== 'string' || !path) continue;
       if (!containsWatchParent(paths, path, identityWindows(path, this.windows))) paths.push(path);
     }
     for (const path of paths) this.#startPath(path, generation);
   }
 
   #startPath(path, generation) {
-    const key = ordinalIgnoreCaseKey(requiredPath(path));
-    if (this.#watchers.has(key) || this.#pending.get(key)?.generation === generation) return;
+    const key = watchPathKey(requiredPath(path), identityWindows(path, this.windows));
+    const pending = this.#pending.get(key);
+    if (this.#watchers.has(key) || pending?.active && pending.generation === generation) return;
     const record = { path, generation, watcher: null, active: true };
     this.#pending.set(key, record);
     this.#background(async () => {
@@ -245,7 +247,7 @@ export class LibraryDirectoryMonitor {
 
   async #stopPath(path, expected) {
     if (typeof path !== 'string' || !path) return;
-    const key = ordinalIgnoreCaseKey(path);
+    const key = watchPathKey(path, identityWindows(path, this.windows));
     if (expected && this.#watchers.get(key) !== expected) return;
     const pending = this.#pending.get(key);
     if (pending) pending.active = false;
@@ -259,7 +261,7 @@ export class LibraryDirectoryMonitor {
   reportFileSystemChangeBeginning(path) {
     requiredPath(path);
     if (this.#disposed) return;
-    this.#ignored.set(ordinalIgnoreCaseKey(path), path);
+    this.#ignored.set(watchPathKey(path, identityWindows(path, this.windows)), path);
   }
 
   reportFileSystemChangeComplete(path, refreshPath) {
@@ -269,7 +271,7 @@ export class LibraryDirectoryMonitor {
     // for a save to return, and a later Begin does not renew this expiry.
     const timer = this.timers.setTimeout(() => {
       this.#completionTimers.delete(timer);
-      this.#ignored.delete(ordinalIgnoreCaseKey(path));
+      this.#ignored.delete(watchPathKey(path, identityWindows(path, this.windows)));
       if (refreshPath && !this.#disposed) this.#background(() => this.reportFileSystemChanged(path), `Error in directory change for ${path}.`);
     }, 45_000);
     timer?.unref?.();
@@ -321,6 +323,9 @@ export class LibraryDirectoryMonitor {
     this.#lifetime = new AbortController();
     this.host.events?.off('ItemAdded', this.onItemAdded);
     this.host.events?.off('ItemRemoved', this.onItemRemoved);
+    for (const timer of this.#completionTimers) this.timers.clearTimeout(timer);
+    this.#completionTimers.clear();
+    this.#ignored.clear();
     for (const record of this.#pending.values()) record.active = false;
     for (const refresher of this.#refreshers) refresher.dispose();
     this.#refreshers.clear();

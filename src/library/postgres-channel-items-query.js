@@ -96,6 +96,9 @@ async function capture(database, query, liveIds, { userId, visibility, scope = {
 
 export function createPostgresChannelItemsQuery(database, query, options) { return capture(database, query, undefined, options); }
 export function createPostgresStaleChannelItemQuery(database, query, liveIds, options) {
+  if (!Array.isArray(query?.ChannelIds) || !query.ChannelIds.some(nonemptyId)) {
+    throw new TypeError('Stale channel selection requires an explicit channel owner.');
+  }
   // LibraryManager.GetItemIds keeps the supplied direct ParentId. Only the
   // later GetItemsResult call expands Recursive into an ancestor scope.
   return capture(database, { ...query, Recursive: false }, liveIds, options);

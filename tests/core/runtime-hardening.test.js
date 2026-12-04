@@ -36,6 +36,19 @@ test('compileNativeIgnoreRegex preserves \\k<N> followed by digits and bounds ba
   assert.ok(performance.now() - started < 2000, 'Backtracking step budget must bound worst-case matching');
 });
 
+test('ignore lookarounds share capture numbering and preserve the cursor', () => {
+  for (const [pattern, matching, different] of [
+    [String.raw`^(?=(thumb))\1-(poster)\2$`, 'thumb-posterposter', 'thumb-posterthumb'],
+    [String.raw`^([a-z]+)-(?=\1\.nfo$)`, 'cover-cover.nfo', 'cover-background.nfo'],
+    [String.raw`(?<=\1(art))\.\1$`, 'artart.art', 'art.art'],
+    [String.raw`^(?!(movie))(poster)\2\.jpg$`, 'posterposter.jpg', 'poster.jpg'],
+  ]) {
+    const rule = compileNativeIgnoreRegex(pattern);
+    assert.equal(rule.test(foldNativeIgnoreCase(matching)), true, pattern);
+    assert.equal(rule.test(foldNativeIgnoreCase(different)), false, pattern);
+  }
+});
+
 test('ServerConfigurationPaths probes POSIX and URI metadata paths with matching path style', async () => {
   const seen = [];
   const metadataFileSystem = {

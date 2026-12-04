@@ -35,7 +35,7 @@ export class ArtistsPostScanTask {
       const initialPlan = buildPostgresItemPageQuery(db, { includeitemtypes: ['MusicArtist'] }, { groupByPresentationKey: false });
       const matchedPlan = buildPostgresArtistBatchLookupQuery(db, { text: `SELECT "Ordinal", "Name" FROM ${names}`, values: [] });
       const columns = tableDefinition('BaseItems').columns;
-      let completed = 0, refreshed = 0, unresolved = 0, ordinal = 0n;
+      let completed = 0, refreshed = 0, unresolved = 0, ordinal = 0n, failed = false;
       try {
         await db.client.query(`/* artist-maintenance-names */ CREATE TEMP TABLE ${names} AS
           SELECT row_number() OVER (ORDER BY selected."CleanValue" NULLS FIRST) AS "Ordinal", selected."Name"
@@ -116,10 +116,13 @@ export class ArtistsPostScanTask {
           });
         }
         reportProgress(100);
-      } finally {
-        await this.linkedChildren.releaseStateScope(scopeId, { session: db });
-        await this.linkedChildren.flushReleases({ session: db });
-        await db.client.query(`DROP TABLE IF EXISTS ${live}, ${state}, ${matched}, ${initial}, ${names}`);
+      } catch (error) { failed = true; throw error; }
+      finally {
+        try {
+          await this.linkedChildren.releaseStateScope(scopeId, { session: db });
+          await this.linkedChildren.flushReleases({ session: db });
+          await db.client.query(`DROP TABLE IF EXISTS ${live}, ${state}, ${matched}, ${initial}, ${names}`);
+        } catch (cleanupError) { if (!failed) throw cleanupError; }
       }
     });
   }

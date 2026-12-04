@@ -152,7 +152,7 @@ export class LibraryTaskScheduler {
     record.sequentialRunning = true;
     try {
       await this.#prepare(record);
-      while (!this.#closed && !record.noMore) {
+      while (!this.#closed && !record.noMore && !record.signal?.aborted) {
         const next = await this.#next(record);
         if (!next) break;
         record.dispatched++;
@@ -176,8 +176,20 @@ export class LibraryTaskScheduler {
     while (!this.#closed && this.#pending.length && this.#active < this.#limit()) {
       const record = this.#pending[0];
       try {
+        if (record.signal?.aborted) {
+          record.noMore = true;
+          this.#pending.shift();
+          await this.#finish(record);
+          continue;
+        }
         await this.#prepare(record);
         if (this.#closed) break;
+        if (record.signal?.aborted) {
+          record.noMore = true;
+          this.#pending.shift();
+          await this.#finish(record);
+          continue;
+        }
         const next = await this.#next(record);
         if (!next) {
           if (!record.noMore) return;
@@ -186,6 +198,12 @@ export class LibraryTaskScheduler {
           continue;
         }
         if (this.#closed) break;
+        if (record.signal?.aborted) {
+          record.noMore = true;
+          this.#pending.shift();
+          await this.#finish(record);
+          continue;
+        }
         record.dispatched++;
         record.active++;
         this.#active++;
@@ -227,6 +245,9 @@ export class LibraryTaskScheduler {
     finally {
       record.page = [];
       this.#records.delete(record);
+      if (!record.failurePresent && record.signal?.aborted && record.total > 0 && record.completed < record.total) {
+        this.#observe(record.reportProgress, 100);
+      }
       if (record.failurePresent) record.reject(record.failure); else record.resolve();
     }
   }

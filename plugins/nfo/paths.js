@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { identityPathStyle } from '@mediamanager/plugin-sdk/storage/uri';
 
 export function nfoPaths(item, { accessPath = item.Path, containingFolderPath, seriesPath, seriesSeason = false } = {}) {
   if (!accessPath?.startsWith('/')) throw new TypeError('An absolute VFS access path is required for NFO access.');
@@ -21,7 +22,7 @@ export function nfoPaths(item, { accessPath = item.Path, containingFolderPath, s
 export function nfoMonitorPath(item, context = {}) {
   const accessPath = context.accessPath ?? item.Path;
   const relative = path.posix.relative(accessPath, nfoPaths(item, context)[0]);
-  const api = /^[A-Za-z]:[\\/]|^\\\\/u.test(item.Path) ? path.win32 : path.posix;
+  const api = identityPathStyle(item.Path) === 'windows' ? path.win32 : path.posix;
   return api.resolve(item.Path, ...relative.split('/'));
 }
 

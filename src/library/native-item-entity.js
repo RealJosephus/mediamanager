@@ -530,6 +530,7 @@ function copyInternal(target, source, seen) {
     targetFolder.linkedChildren = cloneValue(sourceFolder.linkedChildren, seen);
     if (isLinkedChildrenHandle(previous)) previous.store.queueRelease(previous);
     targetFolder.linkedChildrenLoaded = sourceFolder.linkedChildrenLoaded;
+    targetFolder.linksEvicted = false;
     observeFolderRevision(target,targetFolder);
   }
   const sourceAggregate = aggregateStates.get(source), targetAggregate = aggregateStates.get(target);

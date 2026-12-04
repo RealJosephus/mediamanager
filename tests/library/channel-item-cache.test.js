@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
-import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { ChannelItemCache, channelDataCachePath } from '../../src/library/channel-item-cache.js';
 import { ChannelService } from '../../src/library/channel-service.js';
 import { getNewItemId } from '../../src/core/identity.js';
@@ -51,6 +51,35 @@ test('Channel provider binding preserves explicit null source collections until 
   assert.equal(result.Items[0].MediaSources, null); assert.deepEqual(result.Items[1].MediaSources, []); assert.deepEqual(result.Items[2].MediaSources, [null]);
 });
 
+test('a damaged channel cache is replaced without modifying an open reader', async () => {
+  const cachePath = await mkdtemp(path.join(os.tmpdir(), 'channel-cache-replace-'));
+  const channelId = 'ce100000000000000000000000000003', dataVersion = 'one';
+  const writeFailures = [];
+  const cache = new ChannelItemCache({ cachePath, fileSystem: testFileSystem, getChannelId: () => channelId,
+    onError: error => writeFailures.push(error) });
+  const filename = channelDataCachePath({ cachePath, channelId, dataVersion });
+  let reader;
+  try {
+    await mkdir(path.dirname(filename), { recursive: true });
+    await writeFile(filename, '{');
+    reader = await open(filename, 'r');
+    const provider = { name: 'Controlled', dataVersion, async getChannelItems() { return { Items: [] }; } };
+    assert.deepEqual((await cache.get(provider, null, null)).Items, []);
+    assert.equal(await reader.readFile('utf8'), '{');
+    if (writeFailures.length) {
+      assert.equal(process.platform, 'win32');
+      assert.deepEqual(writeFailures.map(error => error.code), ['permission-denied']);
+      assert.equal(await readFile(filename, 'utf8'), '{');
+      await reader.close();
+      reader = undefined;
+      assert.deepEqual((await cache.get(provider, null, null)).Items, []);
+      assert.equal(writeFailures.length, 1);
+    }
+    assert.deepEqual(JSON.parse(await readFile(filename, 'utf8')), { Items: [] });
+    assert.equal(await cache.get(provider, null, null), null);
+  } finally { await reader?.close(); await cache.close(); await remove(cachePath); }
+});
+
 test('ChannelService and its cache use the active root for later fetches while retaining the original JSON', { timeout: 30000 }, async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'channel-cache-path-'));
   const first = path.join(root, 'first'), second = path.join(root, 'second');
@@ -82,5 +111,65 @@ test('ChannelService and its cache use the active root for later fetches while r
     assert.deepEqual(await service.getChannelItems({ ChannelIds: [channelId] }), result);
     await within(service.close());
     await assert.rejects(service.getChannelItems({ ChannelIds: [channelId] }), { status: 503 });
+  } finally { await service?.close(); await remove(root); }
+});
+
+test('ChannelService rejects non-channel parents, cross-channel folders, and unauthorized users before refresh or stale deletion', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'channel-isolation-'));
+  let service;
+  let providerCalls = 0, staleCalls = 0, queryCalls = 0;
+  const provider = {
+    name: 'Alpha', dataVersion: 'v1',
+    isEnabledFor: userId => userId !== 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+    async getChannelItems() { providerCalls++; return { Items: [] }; },
+  };
+  const channelId = getNewItemId('Channel ' + provider.name, 'MediaBrowser.Controller.Channels.Channel', { programDataPath: root });
+  const otherChannelId = 'ce100000-0000-0000-0000-000000000099';
+  const libraryFolderId = 'ce100000-0000-0000-0000-000000000077';
+  const otherChannelFolderId = 'ce100000-0000-0000-0000-000000000088';
+  const ownedFolderId = 'ce100000-0000-0000-0000-000000000055';
+  const entities = new Map([
+    [channelId.toLowerCase(), { Id: channelId, ChannelId: channelId, Type: 'Channel', Name: provider.name, SourceType: 'Channel' }],
+    [libraryFolderId, { Id: libraryFolderId, ChannelId: null, Type: 'Folder', Name: 'Movies', SourceType: 'Library' }],
+    [otherChannelFolderId, { Id: otherChannelFolderId, ChannelId: otherChannelId, Type: 'Folder', Name: 'Other', SourceType: 'Channel' }],
+    [ownedFolderId, { Id: ownedFolderId, ChannelId: channelId, Type: 'Folder', Name: 'Owned', ExternalId: 'ext-1', SourceType: 'Channel' }],
+  ]);
+  const receivedStale = [], receivedQuery = [];
+  const library = {
+    options: { programDataPath: root, configuration: {}, fileSystem: testFileSystem },
+    withChannelItemOperation: (_access, operation) => operation(),
+    withChannelEntity: async (id, operation) => operation(entities.get(id.toLowerCase()) ?? null),
+    orderChannelProviders: async providers => providers,
+    isChannelParentVisible: async (_parent, user) => user?.Id !== 'cccccccc-cccc-cccc-cccc-cccccccccccc',
+    async deleteStaleChannelItems(query, ids, options) { staleCalls++; receivedStale.push({ query: { ...query }, ids, channelId: options.channelId }); },
+    async queryChannelItems(query) { queryCalls++; receivedQuery.push({ ...query }); return { Items: [], TotalRecordCount: 0, StartIndex: 0 }; },
+  };
+  const allowedUser = { Id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', Policy: { EnableAllChannels: true, BlockedChannels: [] } };
+  const blockedUser = { Id: 'dddddddd-dddd-dddd-dddd-dddddddddddd', Policy: { EnableAllChannels: false, EnabledChannels: [], BlockedChannels: [] } };
+  const providerDeniedUser = { Id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', Policy: { EnableAllChannels: true, BlockedChannels: [] } };
+  const parentDeniedUser = { Id: 'cccccccc-cccc-cccc-cccc-cccccccccccc', Policy: { EnableAllChannels: true, BlockedChannels: [] } };
+  try {
+    service = new ChannelService({
+      library,
+      users: { async getUser() { return null; } },
+      plugins: { entries: () => [provider] },
+      cachePath: path.join(root, 'cache'),
+    });
+    await assert.rejects(service.getChannelItems({ ChannelIds: [channelId], ParentId: libraryFolderId, User: allowedUser }), { status: 404 });
+    await assert.rejects(service.getChannelItems({ ChannelIds: [channelId], ParentId: otherChannelFolderId, User: allowedUser }), { status: 404 });
+    await assert.rejects(service.getChannelItems({ ChannelIds: [channelId], User: blockedUser }), { status: 403 });
+    await assert.rejects(service.getChannelItems({ ChannelIds: [channelId], User: providerDeniedUser }), { status: 403 });
+    await assert.rejects(service.getChannelItems({ ChannelIds: [channelId], ParentId: ownedFolderId, User: parentDeniedUser }), { status: 403 });
+    assert.equal(providerCalls, 0);
+    assert.equal(staleCalls, 0);
+    assert.equal(queryCalls, 0);
+
+    await service.getChannelItems({ ChannelIds: [channelId], ParentId: ownedFolderId, User: allowedUser });
+    assert.equal(providerCalls, 1);
+    assert.equal(staleCalls, 1);
+    assert.equal(queryCalls, 1);
+    assert.deepEqual(receivedStale[0].query.ChannelIds, [channelId]);
+    assert.equal(receivedStale[0].channelId, channelId);
+    assert.deepEqual(receivedQuery[0].ChannelIds, [channelId]);
   } finally { await service?.close(); await remove(root); }
 });

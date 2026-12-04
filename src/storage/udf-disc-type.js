@@ -66,8 +66,9 @@ async function imageReader(vfs, path, { signal, version }) {
       if (!count) return Buffer.alloc(0);
       if (count > maximumEntrySize) throw unsupported('The descriptor exceeds the bounded metadata read size.');
       const result = Buffer.alloc(count);
+      const strongVersion = typeof expectedVersion === 'string' && !/^W\//u.test(expectedVersion) ? expectedVersion : undefined;
       const handle = await vfs.openRead(path, { signal, range: { start: offset, end: offset + BigInt(count) - 1n },
-        ifMatch: expectedVersion ?? undefined });
+        ifMatch: strongVersion });
       let failure;
       try {
         abort(signal);
@@ -116,9 +117,15 @@ async function imageReader(vfs, path, { signal, version }) {
 }
 
 async function classify(image, signal) {
-  let recognized = false;
-  for (let position = 0x8000n; position + 2048n <= image.size; position += 2048n) {
-    const bytes = await image.read(position, 2048), identifier = bytes.toString('latin1', 1, 6);
+  const maxReads = 256;
+  let reads = 0;
+  const readImage = (position, count) => {
+    if (++reads > maxReads) throw invalid('The UDF image exceeded the maximum metadata read budget.');
+    return image.read(position, count);
+  };
+  let recognized = false, vrsSectors = 0;
+  for (let position = 0x8000n; position + 2048n <= image.size && vrsSectors < 64; position += 2048n, vrsSectors++) {
+    const bytes = await readImage(position, 2048), identifier = bytes.toString('latin1', 1, 6);
     if (identifier === 'NSR02' || identifier === 'NSR03') { recognized = true; break; }
     else if (!['BEA01', 'BOOT2', 'CD001', 'CDW02', 'TEA01'].includes(identifier)) break;
   }
@@ -126,17 +133,18 @@ async function classify(image, signal) {
   let sectorSize;
   for (const candidate of [2048, 512, 4096, 1024]) {
     if (image.size < 257n * BigInt(candidate)) continue;
-    const tag = await image.read(256n * BigInt(candidate), 512);
+    const tag = await readImage(256n * BigInt(candidate), 512);
     if (validTag(tag) && tag.readUInt16LE(0) === 2 && tag.readUInt32LE(12) === 256) { sectorSize = candidate; break; }
   }
   if (!sectorSize) throw invalid('The physical sector size could not be detected.');
-  const sector = BigInt(sectorSize), anchor = await image.read(256n * sector, 512);
+  const sector = BigInt(sectorSize), anchor = await readImage(256n * sector, 512);
   const sequenceLength = anchor.readUInt32LE(16), sequenceStart = BigInt(anchor.readUInt32LE(20)) * sector;
+  if (sequenceLength > maximumEntrySize) throw unsupported('The UDF volume descriptor sequence exceeds the bounded read size.');
   bounds(sequenceStart, sequenceLength, image.size);
   const physical = new Map();
   let volume;
   for (let offset = 0; offset + sectorSize <= sequenceLength; offset += sectorSize) {
-    const bytes = await image.read(sequenceStart + BigInt(offset), sectorSize);
+    const bytes = await readImage(sequenceStart + BigInt(offset), sectorSize);
     if (!validTag(bytes)) break;
     const tag = bytes.readUInt16LE(0);
     if (tag === 8) break;
@@ -145,7 +153,7 @@ async function classify(image, signal) {
       if (physical.has(number)) throw invalid('The physical partition number is duplicated.');
       const start = BigInt(bytes.readUInt32LE(188)) * sector, size = BigInt(bytes.readUInt32LE(192)) * sector;
       if (start + size > image.size) throw invalid('The physical partition exceeds the image.');
-      physical.set(number, { size, read: (offset, count) => { bounds(offset, count, size); return image.read(start + offset, count); } });
+      physical.set(number, { size, read: (offset, count) => { bounds(offset, count, size); return readImage(start + offset, count); } });
     } else if (tag === 6) volume = bytes;
   }
   if (!volume) throw invalid('The logical volume descriptor is missing.');
@@ -178,10 +186,12 @@ async function classify(image, signal) {
     if (!value) throw invalid('An extent refers to a missing logical partition.');
     return value;
   };
+  const maxExtentsPerEntry = 1024, maxPartitionIndirection = 1;
   const readPartition = async (partition, offset, count, active = new Set()) => {
     abort(signal);
     if (active.has(partition)) throw invalid('The metadata partition allocation contains a cycle.');
     if (!partition.file) return partition.read(offset, count);
+    if (active.size >= maxPartitionIndirection) throw invalid('The UDF metadata partition indirection depth is not supported.');
     const next = new Set(active); next.add(partition);
     return readContent(partition.file, offset, count, next);
   };
@@ -229,6 +239,7 @@ async function classify(image, signal) {
         const rawLength = allocations.readUInt32LE(i), extentLength = rawLength & 0x3fffffff;
         if (!extentLength) break;
         if (rawLength >>> 30) throw unsupported('The file extent is not recorded and allocated.');
+        if (file.extents.length >= maxExtentsPerEntry) throw invalid('The file entry exceeded the maximum extent count.');
         file.extents.push({ length: extentLength, block: allocations.readUInt32LE(i + 4),
           ...(width === 16 ? { partition: allocations.readUInt16LE(i + 8) } : {}) });
       }
@@ -256,9 +267,11 @@ async function classify(image, signal) {
     }
     return cache.subarray(Number(offset - cacheOffset), Number(offset - cacheOffset) + count);
   };
-  let dvd = false, bluray = false;
+  if (root.size > BigInt(maximumEntrySize)) throw unsupported('The UDF root directory exceeds the bounded read size.');
+  let dvd = false, bluray = false, rootEntries = 0;
   for (let offset = 0n; offset < root.size;) {
     abort(signal);
+    if (++rootEntries > 65536) throw unsupported('The UDF root directory exceeds the maximum entry count.');
     const header = await rootRead(offset, 38);
     requireTag(header, 257);
     const flags = header[18], nameLength = header[19], implementationLength = header.readUInt16LE(36);

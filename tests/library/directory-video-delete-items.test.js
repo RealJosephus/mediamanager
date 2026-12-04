@@ -32,6 +32,7 @@ const sourceHashes = Object.fromEntries(provenance.sourceFiles.map(file => [file
 const runtimeHashes = Object.fromEntries(Object.entries(provenance.runtime.assemblies)
   .map(([name, value]) => [name, value.sha256]));
 const safetyDivergence = input.filter(sample => sample.safetyDivergence);
+const sharedDiscFolders = new Set(['delete-multidisc-dvd-source-directory', 'delete-multidisc-bluray-source-directory']);
 
 test('live video source protocols depend on the actual path without a repository LocationType projection', async () => {
   const item = newNativeItemEntity('MediaBrowser.Controller.Entities.Movies.Movie');
@@ -366,7 +367,17 @@ for (const dialect of ['postgres']) for (const sample of input.filter(value => !
     actual.createdLookup.push({ id: guid(id), item: item && projectDirectoryItem(item, fixture, sample) });
   }
   if (sample.wrongType || sample.existingType || sample.dropExisting) actual.oldLookupName = (await creator.getItemById(value.oldId))?.Name ?? null;
-  const expected = native.results.find(result => result.name === sample.name);
+  const expected = structuredClone(native.results.find(result => result.name === sample.name));
+  if (sharedDiscFolders.has(sample.name)) {
+    // The pinned implementation deletes the enclosing folder. MediaManager
+    // deletes the declared discs and retains the independent document.
+    expected.files.push({ path: '$STATE\\media\\Film\\notes.txt', sha256: '20d135778ff4bce6a02da7101c78d3c81af427a9134fe9a68cb2e83983069438' });
+    expected.files.sort((left, right) => ordinal(left.path, right.path));
+    for (const call of expected.calls) if (call.state) {
+      call.state.sourceExists = true;
+      if (call.action === 'external-files') call.state.externalExists = true;
+    }
+  }
   assert.deepEqual(projectDiscoveryOutcome(actual), projectDiscoveryOutcome(expected));
   assert.deepEqual([...registered.keys()], [...new Set([idKey(loaded.parent.Id), ...expected.calls.filter(call => call.action === 'save').flatMap(call => call.items.map(item => idKey(item.id)))])]);
 });

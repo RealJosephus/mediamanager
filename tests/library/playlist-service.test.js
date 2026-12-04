@@ -282,9 +282,14 @@ for (const dialect of ['postgres']) test(`${dialect}: managed playlists preserve
 
     const xmlPath = path.join(row.Path, 'playlist.xml');
     const originalXml = await readFile(xmlPath);
+    const originalMembers = (await playlists.get(first.Id, { user: owner })).ItemIds;
     await rm(xmlPath);
     await mkdir(xmlPath);
     await assert.rejects(playlists.update(first.Id, { user: owner, name: 'Must Roll Back' }), error => error.status === 409);
+    await assert.rejects(playlists.add(first.Id, [ids.first], { user: owner }), { status: 409 });
+    await assert.rejects(playlists.move(first.Id, idKey(ids.second), 1, { user: owner }), { status: 409 });
+    await assert.rejects(playlists.remove(first.Id, [idKey(ids.second)], { user: owner }), { status: 409 });
+    assert.deepEqual((await playlists.get(first.Id, { user: owner })).ItemIds, originalMembers);
     edited = (await database.rows('BaseItems', { where: { Id: firstNativeId }, limit: 1 }))[0];
     assert.equal(edited.Name, 'Edited Mix', 'A sidecar failure rolls the repository edit back.');
     await rm(xmlPath, { recursive: true });

@@ -53,6 +53,7 @@ export async function* postgresFolderMixGenres(database, item, {
   const values = [...cached.values, ...visible.values];
   const roots = values.push(JSON.stringify(rootDefinitions));
   const requested = values.push(idKey(item.Id));
+  let failed = false, primaryError;
   try {
     await database.client.query({ text: `/* folder-mix-source-edges */
       CREATE TEMP TABLE ${edges} AS
@@ -64,29 +65,29 @@ export async function* postgresFolderMixGenres(database, item, {
           child."Id" AS "ChildId", child."IsFolder", child."Type", child."Genres",
           0 AS "Group", 0::bigint AS "RootOrdinal", child."SortName", 0::bigint AS "LinkOrder"
         FROM ${base} child
-        JOIN cached ON cached."Id" = child."Id"
+        JOIN cached ON ${normalizedId(database, 'cached."Id"')} = ${normalizedId(database, 'child."Id"')}
         UNION ALL
         SELECT root.parent, child."Id", child."IsFolder", child."Type", child."Genres",
           0, root.ordinal, child."SortName", 0::bigint
         FROM collection_roots root JOIN ${base} child ON root.physical = ${normalizedId(database, 'child."ParentId"')}
-        JOIN cached ON cached."Id" = child."Id"
+        JOIN cached ON ${normalizedId(database, 'cached."Id"')} = ${normalizedId(database, 'child."Id"')}
         UNION ALL
         SELECT ${normalizedId(database, 'link."ParentId"')}, child."Id", child."IsFolder", child."Type", child."Genres",
           1, 0, NULL, link."SortOrder"::bigint
-        FROM ${links} link JOIN ${base} child ON child."Id" = link."ChildId"
+        FROM ${links} link JOIN ${base} child ON ${normalizedId(database, 'child."Id"')} = ${normalizedId(database, 'link."ChildId"')}
       ), reach("Id") AS (
         SELECT $${requested}::text COLLATE "C"
         UNION
         SELECT ${normalizedId(database, 'edge."ChildId"')} COLLATE "C"
         FROM reach parent JOIN raw_edges edge ON edge."ParentId" = parent."Id"
-        JOIN visible ON visible."Id" = edge."ChildId"
+        JOIN visible ON ${normalizedId(database, 'visible."Id"')} = ${normalizedId(database, 'edge."ChildId"')}
         WHERE edge."IsFolder"
       )
       SELECT edge.*, row_number() OVER (PARTITION BY edge."ParentId"
         ORDER BY edge."Group", edge."RootOrdinal", edge."SortName" ASC NULLS FIRST,
           edge."LinkOrder", edge."ChildId") AS "Ordinal"
       FROM raw_edges edge JOIN reach parent ON parent."Id" = edge."ParentId"
-      JOIN visible ON visible."Id" = edge."ChildId"`, values });
+      JOIN visible ON ${normalizedId(database, 'visible."Id"')} = ${normalizedId(database, 'edge."ChildId"')}`, values });
     await database.client.query(`CREATE INDEX ON ${edges} ("ParentId", "Ordinal");
       CREATE TEMP TABLE ${queue} ("Id" text, "Path" bigint[]);
       CREATE INDEX ON ${queue} ("Path", "Id");
@@ -128,7 +129,19 @@ export async function* postgresFolderMixGenres(database, item, {
       }
       if (result.rows.length < 128) break;
     }
-  } finally {
-    await database.client.query(`DROP TABLE IF EXISTS ${sources}, ${visited}, ${queue}, ${edges}`);
+  } catch (error) { failed = true; primaryError = error; throw error; }
+  finally {
+    try { await database.client.query(`DROP TABLE IF EXISTS ${sources}, ${visited}, ${queue}, ${edges}`); }
+    catch (cleanupError) {
+      database.discardConnection?.();
+      if (failed) {
+        const wrapped = new AggregateError([primaryError, cleanupError], primaryError?.message ?? 'Folder mix cleanup failed.', { cause: primaryError });
+        for (const key of ['code', 'status', 'statusCode']) {
+          if (primaryError != null && Object.hasOwn(primaryError, key)) wrapped[key] = primaryError[key];
+        }
+        throw wrapped;
+      }
+      throw cleanupError;
+    }
   }
 }

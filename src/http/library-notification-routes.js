@@ -40,7 +40,7 @@ export function registerLibraryNotificationRoutes(add, { store, library, library
     return noContent();
   });
   add('POST', '/Library/Media/Updated', async ({ body }) => {
-    for (const item of body.Updates) await report(item.Path);
+    for (const item of body.Updates) await report(item?.Path);
     return noContent();
   }, { body: true, bodyType: root.clrType, bodyParameter: 'dto', bindBody: (value, source) => {
     if (value === null) throw new BindingError('', 'A non-empty request body is required.');

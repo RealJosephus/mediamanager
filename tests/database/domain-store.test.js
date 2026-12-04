@@ -37,6 +37,29 @@ async function postgresStoreFixture(t, prefix, options) {
   return { database, store };
 }
 
+test('a failed writer lock reply discards the connection that may hold the lock', { skip: !postgresTestConnectionString }, async t => {
+  const { database, store } = await postgresStoreFixture(t, 'domain_lock_reply', { max: 1 });
+  const failure = new Error('Controlled writer lock reply failure.');
+  let failedPid;
+  t.mock.method(database, 'withConnection', operation => database.withChildConnection(async session => {
+    const query = session.client.query.bind(session.client);
+    session.client.query = async (statement, ...args) => {
+      const result = await query(statement, ...args);
+      if (!failedPid && statement.startsWith?.('SELECT pg_try_advisory_lock(')) {
+        assert.equal(result.rows[0].locked, true);
+        failedPid = (await query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+        throw failure;
+      }
+      return result;
+    };
+    return operation(session);
+  }));
+  await assert.rejects(store.serializeWrites(() => assert.fail('The writer must wait for acquisition.')), failure);
+  const nextPid = await store.transaction(async session => (await session.client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid,
+    { lockTimeoutMs: 2000 });
+  assert.notEqual(nextPid, failedPid);
+});
+
 test('domain transactions serialize asynchronous writes and roll back without affecting the next request', {
   skip: !postgresTestConnectionString,
 }, async (t) => {

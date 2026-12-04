@@ -104,6 +104,20 @@ test('postgres: library structure HTTP preserves options, shortcuts, deferred re
   assert.match(await fs.readFile(path.join(state.configurationDirectoryPath, 'system.xml'), 'utf8'), /preserved/);
 });
 
+test('postgres: top-level scan removes a library whose configuration directory became a regular file', enabled, async t => {
+  const state = await setup(t);
+  assert.equal((await state.create('Movies')).status, 204);
+  const id = (await state.list())[0].ItemId;
+  assert.ok(id);
+  const directory = path.join(state.programDataPath, 'root', 'default', 'Movies');
+  await fs.rename(directory, path.join(state.root, 'saved-library'));
+  await fs.writeFile(directory, 'replacement file');
+  await state.runtime.libraryScanLifecycle.validateTopLibraryFolders({ removeRoot: true });
+  assert.deepEqual(await state.database.rows('BaseItems', { where: { Type: collectionType } }), []);
+  assert.equal(await fs.readFile(directory, 'utf8'), 'replacement file');
+  assert.equal((await state.adapter.stat('/Movies/Present.txt')).kind, 'file');
+});
+
 test('postgres: library rename rewrites per-user view and folder preferences across a rescan and restart', enabled, async t => {
   const state = await setup(t);
   const viewer = await state.runtime.users.createUser({ Name: 'Viewer' });

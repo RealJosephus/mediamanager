@@ -148,6 +148,8 @@ for (const dialect of ['postgres']) {
     const publicItem = await playlists.create({ name: 'Public', user: owner, isPublic: true });
     const foreign = await playlists.create({ name: 'Foreign', user: other, isPublic: false,
       users: [{ UserId: owner.Id, CanEdit: true }, { UserId: id(95), CanEdit: false }] });
+    const unrelatedPublicShared = await playlists.create({ name: 'PublicSharedOther', user: other, isPublic: true,
+      users: [{ UserId: id(95), CanEdit: true }] });
     const hidden = await playlists.create({ name: 'Hidden', user: other, isPublic: false });
     const privatePath = (await database.rows('BaseItems', { where: { Id: nativeGuid(privateItem.Id) } }))[0].Path;
     await playlists.removeForDeletedUser(owner);
@@ -161,10 +163,24 @@ for (const dialect of ['postgres']) {
     assert.match(await readFile(path.join(privatePath, 'playlist.xml'), 'utf8'), /<Item>/u,
       'Native user cleanup passes DeleteFileLocation=false and preserves the source XML.');
     assert.equal(idKey(JSON.parse((await database.rows('BaseItems', { where: { Id: nativeGuid(publicItem.Id) } }))[0].Data).OwnerUserId), idKey(owner.Id));
-    assert.equal(idKey(JSON.parse((await database.rows('BaseItems', { where: { Id: nativeGuid(foreign.Id) } }))[0].Data).OwnerUserId), idKey(owner.Id),
-      'The native visible set includes a shared playlist owned by another user.');
+    const foreignAfter = JSON.parse((await database.rows('BaseItems', { where: { Id: nativeGuid(foreign.Id) } }))[0].Data);
+    assert.equal(idKey(foreignAfter.OwnerUserId), idKey(other.Id),
+      'Deleting a shared user must keep the existing playlist owner.');
+    assert.deepEqual(normalizedShares(foreignAfter.Shares), [{ UserId: idKey(id(95)), CanEdit: false }],
+      'Deleting a shared user removes only that user from Shares.');
+    const unrelatedAfter = JSON.parse((await database.rows('BaseItems', { where: { Id: nativeGuid(unrelatedPublicShared.Id) } }))[0].Data);
+    assert.equal(idKey(unrelatedAfter.OwnerUserId), idKey(other.Id),
+      'Deleting an unrelated user must not reassign ownership of another user\'s public shared playlist.');
+    assert.deepEqual(normalizedShares(unrelatedAfter.Shares), [{ UserId: idKey(id(95)), CanEdit: true }]);
     assert.equal(idKey(JSON.parse((await database.rows('BaseItems', { where: { Id: nativeGuid(hidden.Id) } }))[0].Data).OwnerUserId), idKey(other.Id));
     assert.equal((await database.rows('BaseItems', { where: { Id: id(1) } })).length, 1);
+
+    await database.insert('BaseItems', row(2, 'Audio.Audio'));
+    const entryTest = await playlists.create({ name: 'EntryFormat', user: other, isPublic: false, ids: [id(1), id(2)] });
+    await playlists.move(entryTest.Id, id(2).toUpperCase(), 0, { user: other });
+    assert.deepEqual((await playlists.get(entryTest.Id, { user: other })).ItemIds.map(idKey), [idKey(id(2)), idKey(id(1))]);
+    await playlists.remove(entryTest.Id, [idKey(id(2))], { user: other });
+    assert.deepEqual((await playlists.get(entryTest.Id, { user: other })).ItemIds.map(idKey), [idKey(id(1))]);
   }));
 
   test(`${dialect}: user-deletion owner transfer compensates XML when the database commit fails`, options, async () => fixture(dialect, async ({ database, playlists }) => {

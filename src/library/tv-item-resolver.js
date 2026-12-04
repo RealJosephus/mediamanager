@@ -18,7 +18,13 @@ const recognizedVideo = candidate => candidate?.entry?.kind === 'file'
   && (isNativeVideoFileName(candidate.entry.name) || episodeNamingOptions.StubFileExtensions
     .some(extension => candidate.entry.name.toLowerCase().endsWith(extension.toLowerCase())));
 
-async function containsSeasonVideo(candidate, peekDirectory) {
+async function containsSeasonVideo(candidate, peekDirectory, depth = 0, seen = new Set()) {
+  if (depth > 64) return false;
+  const key = candidate?.accessPath ?? candidate?.identityPath;
+  if (key != null) {
+    if (seen.has(key)) return false;
+    seen.add(key);
+  }
   // SeasonResolver checks the raw subtree, before normal item ignore rules.
   const snapshot = await peekDirectory?.(candidate, { forExtras: true });
   if (snapshot?.listing?.deletionSafe !== true || !Array.isArray(snapshot.candidates)) return null;
@@ -29,7 +35,7 @@ async function containsSeasonVideo(candidate, peekDirectory) {
     if (dot >= 0 && episodeNamingOptions.VideoFileExtensions.includes(name.slice(dot))) return true;
   }
   for (const child of snapshot.candidates) if (child.entry.kind === 'directory') {
-    const found = await containsSeasonVideo(child, peekDirectory);
+    const found = await containsSeasonVideo(child, peekDirectory, depth + 1, seen);
     if (found !== false) return found;
   }
   return false;

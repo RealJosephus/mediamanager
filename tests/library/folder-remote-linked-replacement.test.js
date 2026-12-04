@@ -224,36 +224,34 @@ for (const dialect of ['postgres']) {
       && sourceCleanupAt < createAt, JSON.stringify(value.trace));
   });
 
-  candidate('three-version replacement deletes the HTTP alternate before the native FK failure', async (t, dialect) => {
+  candidate('three-version replacement preserves the HTTP alternate and cleans up the old primary', async (t, dialect) => {
     const value = await fixture(t, dialect, 3);
     await value.adapter.delete('/Film - 2160p.mkv');
-    await assert.rejects(value.validation.validateChildren(value.reference, ownedRefreshOptions),
-      error => dbFailure(error, dialect));
-    assert.equal((await value.database.rows('BaseItems', { where: { Id: remoteId } })).length, 0);
-    assert.equal((await value.database.rows('BaseItems', { where: { Id: value.source.Id } })).length, 1);
+    await value.validation.validateChildren(value.reference, ownedRefreshOptions);
+    const [remote] = await value.database.rows('BaseItems', { where: { Id: remoteId } });
+    assert.ok(remote);
+    assert.equal((await value.database.rows('BaseItems', { where: { Id: value.source.Id } })).length, 0);
     const target = await movie(value, `${rootPath}\\Film - 1080p.mkv`);
     const remaining = await movie(value, `${rootPath}\\Film - 720p.mkv`);
+    assert.equal(idKey(remote.PrimaryVersionId), idKey(target.Id));
+    assert.equal(idKey(remaining.PrimaryVersionId), idKey(target.Id));
+    assert.equal(idKey(remaining.OwnerId), idKey(target.Id));
     const links = await value.database.rows('LinkedChildren');
     assert.ok(linkTo(links, value.manualId, target.Id, 0));
+    assert.ok(linkTo(links, target.Id, remoteId, 3));
     const createAt = position(value.trace,
       entry => entry.phase === 'create:start' && entry.ids.includes(idKey(target.Id)));
     const remainingSaveAt = position(value.trace,
       entry => entry.phase === 'save:start' && entry.id === idKey(remaining.Id));
     const remoteSaveAt = position(value.trace,
       entry => entry.phase === 'save:start' && entry.id === idKey(remoteId));
-    const remoteCleanupAt = position(value.trace,
-      entry => entry.phase === 'cleanup:external' && entry.id === idKey(remoteId));
-    const targetSaveAt = position(value.trace,
-      entry => entry.phase === 'save:start' && entry.id === idKey(target.Id));
-    assert.ok(createAt >= 0 && createAt < remainingSaveAt && remainingSaveAt < remoteSaveAt
-      && remoteSaveAt < remoteCleanupAt && remoteCleanupAt < targetSaveAt,
-    `native failed prefix is target create -> local transfer -> remote save/delete -> target FK save: ${JSON.stringify(value.trace)}`);
-    assert.equal(position(value.trace,
-      entry => entry.phase === 'cleanup:external' && entry.id === idKey(value.source.Id)), -1,
-    'the real target-save FK failure precedes old-primary cleanup');
+    const sourceCleanupAt = position(value.trace,
+      entry => entry.phase === 'cleanup:external' && entry.id === idKey(value.source.Id));
+    assert.ok(createAt >= 0 && createAt < remainingSaveAt && remainingSaveAt < remoteSaveAt && remoteSaveAt < sourceCleanupAt,
+      `three-version replacement transfers local and remote alternates before old-primary cleanup: ${JSON.stringify(value.trace)}`);
   });
 
-  candidate('exact-primary demotion loses the remote link and its later removal keeps the native failed prefix', async (t, dialect) => {
+  candidate('exact-primary demotion loses the remote link and its later removal completes cleanly', async (t, dialect) => {
     const value = await fixture(t, dialect, 2);
     await value.adapter.write('/Film.mkv', Buffer.from('exact'));
     await value.validation.validateChildren(value.reference, ownedRefreshOptions);
@@ -264,8 +262,8 @@ for (const dialect of ['postgres']) {
     assert.equal(links.some(link => Number(link.ChildType) === 3), false);
     assert.ok(linkTo(links, value.manualId, exact.Id, 0));
     await value.adapter.delete('/Film.mkv');
-    await assert.rejects(value.validation.validateChildren(value.reference, ownedRefreshOptions),
-      error => dbFailure(error, dialect));
+    await value.validation.validateChildren(value.reference, ownedRefreshOptions);
+    assert.equal((await value.database.rows('BaseItems', { where: { Id: exact.Id } })).length, 0);
     [remote] = await value.database.rows('BaseItems', { where: { Id: remoteId } });
     links = await value.database.rows('LinkedChildren');
     assert.equal(idKey(remote.PrimaryVersionId), idKey(exact.Id));

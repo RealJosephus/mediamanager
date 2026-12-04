@@ -52,7 +52,7 @@ export async function orderPostgresRecordingFolders(database, folders, { culture
 }
 
 /** Existing recordings retain repository filtering, offset, count and paging. */
-export async function createPostgresRecordingQuery(database, input, { folderIds, userId, visibility, activeRecordingPaths = [] } = {}) {
+export async function createPostgresRecordingQuery(database, input, { folderIds, userId, visibility, activeRecordingPaths = [], pathExpansion } = {}) {
   if (!Array.isArray(folderIds) || folderIds.some(id => typeof id !== 'string')) {
     throw new TypeError('Recording queries require folder identifiers.');
   }
@@ -86,9 +86,18 @@ export async function createPostgresRecordingQuery(database, input, { folderIds,
       ? activeRecordingPaths.filter(value => typeof value === 'string' && value.length > 0) : [];
     let dvrActive = '';
     if (activePaths.length) {
+      const storedPath = 'item."Path"';
+      let expanded = sql.projection(storedPath);
+      const roots = [['%AppDataPath%', pathExpansion?.appDataPath], ['%MetadataPath%', pathExpansion?.metadataPath]]
+        .filter(([token, root]) => root && root !== token);
+      for (const [token, root] of roots) {
+        // regexp_replace treats backslash as an escape in replacement text.
+        values.push(nativeTextBytes(root.replaceAll('\\', '\\\\')));
+        expanded = `regexp_replace(${expanded}, '${token}', ${sql.projection(`$${values.length}::bytea`)}, 'gi')`;
+      }
       values.push(activePaths.map(identity => nativeTextBytes(identity)));
-      dvrActive = ` OR (item."Path" IS NOT NULL AND ${sql.ordinalIgnoreCaseKey('item."Path"')} = ANY(
-        SELECT ${sql.ordinalIgnoreCaseKey('active.value')} FROM unnest($${values.length}::bytea[]) AS active(value)))`;
+      dvrActive = ` OR (${storedPath} IS NOT NULL AND ${sql.pathKey(roots.length ? expanded : storedPath)} = ANY(
+        SELECT ${sql.pathKey('active.value')} FROM unnest($${values.length}::bytea[]) AS active(value)))`;
     }
     incomplete = `WHERE ${videoTypes} AND (${externalLivestream}${dvrActive})`;
   }

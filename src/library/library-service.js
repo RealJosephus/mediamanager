@@ -15,7 +15,7 @@ import { parseQuery, resolveOfficialRatingRanges, binaryCompare } from './query.
 import { dtoOptions, prefetchPostgresDtoRelations, projectItem, projectUserData, projectSearchHints, mediaSources } from './dto.js';
 import { sortMediaSources } from './media-versions.js';
 import { selectDefaultTracks } from './media-streams.js';
-import { nativeContainsSubPath, nativePathWithin, sameNativePath } from './native-path.js';
+import { nativePathWithin, sameNativePath } from './native-path.js';
 import { nativeArtistIdentity, nativeGenreIdentity, nativeMusicGenreIdentity, nativePersonIdentity, nativeStudioIdentity, nativeUserSubviewIdentity } from './identity.js';
 import { nativeYearIdentity } from './year-identity.js';
 import { nativeDateFromUnixNanoseconds, nativeGuid } from '../users/native.js';
@@ -66,7 +66,7 @@ import { visitPostgresRecommendedPrograms, visitPostgresPrograms, queryPostgresC
 import { queryPostgresProgramRecordingInfo, queryPostgresSeriesTimerProgramFilter } from './postgres-live-tv-state-query.js';
 import { queryPostgresRecordingFolderSources, orderPostgresRecordingFolders, createPostgresRecordingQuery } from './postgres-live-tv-recordings-query.js';
 import { recordingSourceVisibleWithoutUser, recordingFoldersMissingUser } from './live-tv-recording-folders-access.js';
-import { queryPostgresNamedItemPage, queryPostgresNamedItemCounts, queryPostgresNamedSlug } from './postgres-named-items-query.js';
+import { postgresNamedItemSourcePages, queryPostgresNamedItemPage, queryPostgresNamedItemCounts, queryPostgresNamedSlug } from './postgres-named-items-query.js';
 import { visitPostgresPeople } from './postgres-people-query.js';
 import { visitPostgresMovieRecommendations } from './postgres-movie-recommendations.js';
 import { dtoItemCountKinds, queryPostgresDtoItemCounts, queryPostgresLibraryCounts } from './postgres-dto-item-counts-query.js';
@@ -89,7 +89,7 @@ import { filterPostgresSimilarAccessRows, hasPostgresVisibleArtistRelation, loca
   queryPostgresMovieSimilarRows,
   resolvePostgresRemoteSimilarRows } from './postgres-similar-items-query.js';
 import { queryPostgresUserViewMenuPage, nativeUserViewFilterQuery } from './postgres-user-view-menu-query.js';
-import { buildPostgresPlaylistVisibility, queryPostgresPlaylistAccess,
+import { buildPostgresPlaylistVisibility, isManagedPlaylistPath, queryPostgresPlaylistAccess,
   queryPostgresPlaylistAccessBatch } from './postgres-playlist-query.js';
 
 const resumeQueryKeys = new Set(['userid', 'startindex', 'limit', 'searchterm', 'parentid', 'fields', 'mediatypes',
@@ -404,7 +404,10 @@ export class LibraryService extends EventEmitter {
       // ResolverHelper uses the initialization time for this transient root.
       this.options.userRoot = { Id: guid(id).toUpperCase(), Type: nativeType, Name: rootPaths.basename(rootPath), Path: rootPath, ParentId: EMPTY_ID, IsFolder: true, IsRoot: true, IsLocked: /\[dontfetchmeta\]/i.test(rootPath), SourceType: 'Library', MediaType: 'Unknown', DateCreated: this.clock().toISOString(), DateModified: MIN_DATE, DateLastSaved: MIN_DATE, Data: '{}' };
     }
-    const state = await loadLibrary(db, { ...this.options, expandPath }, { baseRows, includeManualLinks, includeFolderLinks, includeLinkGraph });
+    const loadUserData = Boolean(user && includeUserData);
+    const state = await loadLibrary(db, { ...this.options, expandPath }, {
+      baseRows, includeManualLinks, includeFolderLinks, includeLinkGraph, includeUserData: loadUserData, userId: user?.Id,
+    });
     state.library = this;
     const storedRoot = userRootItem(state);
     const hostedRoot = this.rootHost?.userRootFolder;
@@ -508,8 +511,7 @@ export class LibraryService extends EventEmitter {
       return [...ids].map(id => state.byId.get(id)).filter(Boolean);
     };
     state.userData = new Map();
-    const loadUserData = Boolean(user && includeUserData);
-    state.userDataRows = loadUserData ? state.repositoryUserDataRows.filter(row => sameId(row.UserId, user.Id)) : [];
+    state.userDataRows = state.repositoryUserDataRows;
     const userDataRowsByItem = new Map();
     for (const row of state.userDataRows) {
       const key = idKey(row.ItemId);
@@ -663,7 +665,7 @@ export class LibraryService extends EventEmitter {
     let allUserDataLoad = null;
     state.ensureAllUserDataForOrdering = () => {
       if (user) return Promise.resolve();
-      allUserDataLoad ??= Promise.resolve(state.repositoryUserDataRows).then(rows => {
+      allUserDataLoad ??= state.loadAllRepositoryUserData().then(rows => {
         addOrderRows(rows);
         rebuildOrderUserData();
         seriesPlayedDates = null;
@@ -687,7 +689,8 @@ export class LibraryService extends EventEmitter {
     const loaded = await loadPostgresItemGraph(db, ids);
     const requestedIds = new Set(ids.map(idKey));
     const hasRequestedFolder = loaded.some(row => requestedIds.has(idKey(row.Id)) && row.IsFolder === true);
-    if (user && includeUserData && includeFolderStats && hasRequestedFolder && !navigationRows.length && user.Policy?.EnableAllFolders !== true) {
+    const restrictFolders = user?.Policy?.EnableAllFolders !== true || Boolean(user?.Policy?.BlockedMediaFolders?.length);
+    if (user && includeUserData && includeFolderStats && hasRequestedFolder && !navigationRows.length && restrictFolders) {
       navigationRows = await loadPostgresNavigationRows(db);
     }
     const graphRows = [...new Map([...navigationRows, ...loaded].map(row => [idKey(row.Id), row])).values()];
@@ -1020,10 +1023,18 @@ export class LibraryService extends EventEmitter {
     const max = user.MaxParentalRatingScore ?? policy.MaxParentalRatingScore ?? policy.MaxParentalRating;
     if (!skipRelatedNameCheck && item.Type !== 'Person' && NAME_TYPES.has(item.Type)
       && (policy.EnableAllFolders !== true || max != null || policy.BlockUnratedItems?.length
-        || policy.BlockedTags?.length || policy.AllowedTags?.length)) {
-      if (!state.relatedItems) unsupported('Restricted by-name item visibility requires related item records.');
-      for (const related of state.relatedItems(item)) if (!NAME_TYPES.has(related.Type)
-        && await this.#postgresStandaloneVisible(db, related, user, state, { resolveCollectionFolders })) return true;
+        || policy.BlockedMediaFolders?.length || policy.BlockedTags?.length || policy.AllowedTags?.length)) {
+      for await (const ids of postgresNamedItemSourcePages(db, item)) {
+        const relatedState = await this.#loadPostgresItemState(db, ids, user, { includeUserData: false });
+        const visible = await withCleanup(async () => {
+          for (const id of ids) {
+            const related = relatedState.byId.get(idKey(id));
+            if (await this.#postgresStandaloneVisible(db, related, user, relatedState)) return true;
+          }
+          return false;
+        }, [() => relatedState.dispose({ session: db })], 'Named item visibility cleanup failed.');
+        if (visible) return true;
+      }
       return false;
     }
     return true;
@@ -1037,15 +1048,11 @@ export class LibraryService extends EventEmitter {
     if (!item) return false;
     if (!user) return true;
     if (item.Type === 'Playlist' && !playlistVisibilityChecked) {
-      const dataPath = this.options.dataPath
-        ?? (this.options.programDataPath && path.join(this.options.programDataPath, 'data'));
-      const managed = item.Path && dataPath && nativeContainsSubPath(item.Path, dataPath);
+      const managed = isManagedPlaylistPath(item.Path, this.#playlistSharingOption(user));
       if (!managed && !await this.#baseItemVisible(db, item, user, state,
         { checkStandaloneParents, skipRelatedNameCheck, skipAllowedTags, resolveCollectionFolders })) return false;
       return queryPostgresPlaylistAccess(db, item, {
-        user,
-        dataPath,
-        programDataPath: this.options.programDataPath,
+        ...this.#playlistSharingOption(user), user,
         visibility: buildPostgresPlaylistVisibility(state.items, user, this.options.libraryOptions),
       });
     }
@@ -1235,9 +1242,7 @@ export class LibraryService extends EventEmitter {
       && visible.has(idKey(item.Id)));
     if (visiblePlaylists.length) {
       const playlistAccess = await queryPostgresPlaylistAccessBatch(db, visiblePlaylists, {
-        user,
-        dataPath: this.options.dataPath,
-        programDataPath: this.options.programDataPath,
+        ...this.#playlistSharingOption(user), user,
         visibility: playlistVisibility,
       });
       for (const item of visiblePlaylists) {
@@ -1314,11 +1319,10 @@ export class LibraryService extends EventEmitter {
         } else if (item.Type === 'Playlist') {
           if (!playlistAccess.has(index)) {
             const positions = groupPositions(index, next => page[next].Type === 'Playlist'), allowed = [];
-            const dataPath = this.options.dataPath
-              ?? (this.options.programDataPath && path.join(this.options.programDataPath, 'data'));
+            const paths = this.#playlistSharingOption(user);
             for (const position of positions) {
               const playlist = page[position];
-              const managed = playlist.Path && dataPath && nativeContainsSubPath(playlist.Path, dataPath);
+              const managed = isManagedPlaylistPath(playlist.Path, paths);
               try {
                 const visible = managed || await this.#baseItemVisible(db, playlist, user, state, { resolveCollectionFolders });
                 playlistAccess.set(position, { visible: false });
@@ -1328,7 +1332,7 @@ export class LibraryService extends EventEmitter {
               }
             }
             if (allowed.length) {
-              const options = { user, dataPath, programDataPath: this.options.programDataPath,
+              const options = { ...paths, user,
                 visibility: buildPostgresPlaylistVisibility(state.items, user, this.options.libraryOptions) };
               const outcomes = await readBatch(allowed, async () => {
                 const access = await queryPostgresPlaylistAccessBatch(db, allowed.map(position => page[position]), options);
@@ -1552,18 +1556,18 @@ export class LibraryService extends EventEmitter {
       let program = hasText(ProgramId) ? await load(guideProgramId(ProgramId), 'LiveTvProgram') : null;
       if (series) return { ChannelId, ProgramId, ...(program && { SeriesId: program.ExternalSeriesId ?? null }) };
       const start = Date.parse(dto.StartDate);
-      if (!program && Number.isFinite(start)) {
+      if (!program && hasText(ChannelId) && Number.isFinite(start)) {
         const date = value => new Date(value).toISOString();
         const { rows } = await queryPostgresItemPage(database, {
           includeitemtypes: ['LiveTvProgram'], sortby: ['StartDate'], limit: 1, enabletotalrecordcount: false,
           minstartdate: date(Math.max(start - 180000, Date.parse(MIN_DATE))), maxstartdate: date(start + 180000),
-          ...(hasText(ChannelId) && { channelids: [guideChannelId('Emby', ChannelId)] }),
+          channelids: [guideChannelId('Emby', ChannelId)],
         }, { configuration: this.options.configuration });
         program = rows.length ? await load(rows[0].Id, 'LiveTvProgram') : null;
       }
       if (!program) return { ChannelId, ProgramId };
       const channel = await load(program.ChannelId, 'LiveTvChannel');
-      return this.#recordingMetadata(program, channel, ProgramId, ChannelId);
+      return this.#recordingMetadata(program, channel, program.ExternalId || ProgramId, ChannelId);
     });
   }
 
@@ -1653,8 +1657,12 @@ export class LibraryService extends EventEmitter {
       for (const field of ['candelete', 'candownload', 'displaypreferencesid', 'etag']) options.fields.delete(field);
       if (input.isinprogress === true) options.fields.add('tags');
       const Items = [];
-      const activeRecordingPaths = input.isinprogress === true ? (this.options.activeRecordingPaths?.() ?? []) : [];
-      const query = await createPostgresRecordingQuery(db, input, { folderIds, userId: user.Id, visibility, activeRecordingPaths });
+      const active = input.isinprogress === true ? (this.options.activeRecordingPaths?.() ?? []) : [];
+      const expand = this.options.expandPath ?? (value => value);
+      const query = await createPostgresRecordingQuery(db, input, { folderIds, userId: user.Id, visibility,
+        activeRecordingPaths: active.map(identity => expand(identity)), pathExpansion: active.length ? {
+          appDataPath: expand('%AppDataPath%'), metadataPath: expand('%MetadataPath%'),
+        } : undefined });
       let failure;
       try {
         for (let offset = 0; ; offset += 128) {
@@ -1814,7 +1822,8 @@ export class LibraryService extends EventEmitter {
     if (!user) return null;
     return {
       userId: user.Id,
-      dataPath: this.options.dataPath ?? (this.options.programDataPath && path.join(this.options.programDataPath, 'data')),
+      programDataPath: this.options.programDataPath,
+      dataPath: this.options.dataPath,
       metadataPath: this.options.metadataPath,
     };
   }
@@ -2188,6 +2197,10 @@ export class LibraryService extends EventEmitter {
       const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationGraph });
       const parent = navigation.byId.get(idKey(input.parentId));
       const selectPage = async () => {
+        if (parent?.IsFolder && parent.Type !== 'Channel' && !await this.#postgresStandaloneVisible(db, parent, user, navigation,
+          { skipAllowedTags: parent.Type !== 'Playlist' })) {
+          return { rows: [], childCounts: [] };
+        }
         if (parent?.Type === 'Channel') {
           const access = this.channelViewsAccess;
           if (!access) return { rows: [], childCounts: [] };
@@ -2251,9 +2264,9 @@ export class LibraryService extends EventEmitter {
         } else scope = { ancestorIds: ancestorIds() };
         const parentType = parents.filter(item => isCollection(item) || item.Type === 'UserView')
           .map(item => collectionType(item) || null).find(type => type != null) ?? null;
-        const { topParentIds: _topParentIds, libraryTopParentIds: _libraryTopParentIds,
-          ...visibility } = await this.#postgresVisibility(navigation, user);
-        return queryPostgresLatestItems(db, { query, scope, userId: user.Id, visibility,
+        const containerVisibility = await this.#postgresVisibility(navigation, user);
+        const { topParentIds: _topParentIds, libraryTopParentIds: _libraryTopParentIds, ...visibility } = containerVisibility;
+        return queryPostgresLatestItems(db, { query, scope, userId: user.Id, visibility, containerVisibility,
           collectionType: parentType, groupItems: input.groupItems !== false, limit: input.limit ?? 20 });
       };
       const page = await selectPage();
@@ -2261,9 +2274,9 @@ export class LibraryService extends EventEmitter {
       const graphRows = await loadPostgresPageGraph(db, page.rows, parent?.Type === 'Channel'
         ? await loadPostgresNavigationRows(db, input.parentId) : navigationGraph);
       const state = await this.load(db, user, { baseRows: graphRows });
-      state.folderStats = await this.#folderStats(db,
-        page.rows.filter(row => row.IsFolder).map(row => row.Id), user, state);
       const options = dtoOptions(input);
+      if (options.enableUserData) state.folderStats = await this.#folderStats(db,
+        page.rows.filter(row => row.IsFolder).map(row => row.Id), user, state);
       if (user.Policy.AllowedTags?.length) options.fields.add('tags');
       const selections = page.rows.map((row, index) => ({
         item: state.byId.get(idKey(row.Id)), childCount: page.childCounts[index],
@@ -3448,6 +3461,9 @@ export class LibraryService extends EventEmitter {
     const navigationRows = await loadPostgresNavigationRows(db, hasParent ? query.parentid : undefined);
     const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows });
     const explicitParent = hasParent ? navigation.byId.get(idKey(query.parentid)) : null;
+    if (explicitParent?.Type === 'Playlist' && !await this.#postgresStandaloneVisible(db, explicitParent, user, navigation)) {
+      return { Items: [], TotalRecordCount: 0, StartIndex: query.startindex ?? 0 };
+    }
     const rootFolders = await this.navigationChildren(navigation, user);
     let scope = {};
     if (explicitParent?.Type === 'CollectionFolder') {
@@ -3691,6 +3707,23 @@ export class LibraryService extends EventEmitter {
         CollectionFolders: collectionFolders
       };
     });
+  }
+
+  async filterPlaybackItems(database, items, user) {
+    if (!user || !items.length) return items;
+    const navigationRows = await loadPostgresNavigationRows(database), allowed = new Set();
+    const ids = [...new Set(items.map(item => idKey(item.Id)))];
+    for (let offset = 0; offset < ids.length; offset += 128) {
+      const page = ids.slice(offset, offset + 128);
+      const state = await this.#loadPostgresItemState(database, page, user,
+        { navigationRows, includeUserData: false, includeFolderStats: false });
+      await withCleanup(async () => {
+        const candidates = page.map(id => state.byId.get(id)).filter(Boolean);
+        const visible = await this.#filterPostgresStandaloneBatch(database, candidates, user, state);
+        for (const item of visible) allowed.add(idKey(item.Id));
+      }, [() => state.dispose({ session: database })], 'Playback visibility cleanup failed.');
+    }
+    return items.filter(item => allowed.has(idKey(item.Id)));
   }
 
   async getItemRecord(id, { user = null } = {}) {

@@ -387,18 +387,22 @@ function organizeEpisodeGroups(groups) {
 }
 
 function resolveVideoGroups(parent, candidates, parseName, supportMultiVersion, episodeVersions = false) {
+  const parsedNames = new Map();
   const videos = candidates.filter(candidate => {
     if (!recognizedVideo(candidate)) return false;
     const { stem, extension } = fileParts(candidate.entry.name);
-    return !extraVideo(stem, extension) && matchedExtraRule(candidate.identityPath, parent?.Path) == null;
+    if (extraVideo(stem, extension) || matchedExtraRule(candidate.identityPath, parent?.Path) != null) return false;
+    const parsed = parseName ? parseMetadataName(stem) : { Name: stem, Year: null };
+    if (!clrTrim(parsed.Name)) return false;
+    parsedNames.set(candidate, parsed);
+    return true;
   });
   const stacks = resolveFileStacks(videos);
   const stacked = new Set(stacks.flatMap(stack => stack.files));
   const groups = stacks.map(stack => {
-    const primary = stack.files[0], stem = fileParts(primary.entry.name).stem;
-    const parsed = parseName ? parseMetadataName(stem) : { Name: stem, Year: null };
+    const primary = stack.files[0], parsed = parsedNames.get(primary);
     return {
-      name: parseName ? stack.name : parsed.Name,
+      name: parseName && clrTrim(stack.name) ? stack.name : parsed.Name,
       year: parsed.Year ?? null,
       primary,
       parts: stack.files.slice(1),
@@ -407,8 +411,7 @@ function resolveVideoGroups(parent, candidates, parseName, supportMultiVersion, 
   });
   for (const primary of videos) {
     if (stacked.has(primary)) continue;
-    const { stem } = fileParts(primary.entry.name);
-    const parsed = parseName ? parseMetadataName(stem) : { Name: stem, Year: null };
+    const parsed = parsedNames.get(primary);
     groups.push({ name: parsed.Name, year: parsed.Year ?? null, primary, parts: [], alternates: [] });
   }
   return !supportMultiVersion ? groups : episodeVersions ? organizeEpisodeGroups(groups) : organizeMovieGroups(parent, groups);
@@ -441,10 +444,11 @@ const hasTvMarker = candidates => candidates.some(candidate => ['tvshow.nfo', 's
 function draft(candidate, parseName, isInMixedFolder, nameOverride) {
   const { stem } = fileParts(candidate.entry.name);
   const parsed = parseName ? parseMetadataName(stem) : { Name: stem, Year: null };
+  const Name = nameOverride ?? parsed.Name;
+  if (!clrTrim(Name)) return null;
   const Video3DFormat = video3DFormatFromPath(candidate.identityPath);
-  if (!parsed.Name && !nameOverride) return null;
   return {
-    Name: nameOverride ?? parsed.Name,
+    Name,
     IsFolder: false,
     MediaType: 'Video',
     SourceType: 'Library',
@@ -602,17 +606,21 @@ function extraOwner(extra, versions) {
   return selected;
 }
 
+export function numberedExtraName(extraTypeValue, seen, localization) {
+  const culture = localization?.serverCulture;
+  const key = extraTypeResourceKeys[extraTypeValue];
+  const typeName = localization?.text?.(key, { culture }) ?? englishExtraNames[extraTypeValue];
+  return seen === 0 ? typeName
+    : localization?.format?.('NameExtraNumbered', [typeName, seen + 1], { culture }) ?? `${typeName} ${seen + 1}`;
+}
+
 function localizedExtraName(extra, ownerName, counters, localization) {
   const namedAfterOwner = extra.ruleType === 'Filename'
     || extra.ruleType === 'Suffix' && ordinalIgnoreCase(extra.resolvedName, ownerName);
   if (!namedAfterOwner) return extra.resolvedName;
   const seen = counters.get(extra.extraTypeValue) ?? 0;
   counters.set(extra.extraTypeValue, seen + 1);
-  const culture = localization?.serverCulture;
-  const key = extraTypeResourceKeys[extra.extraTypeValue];
-  const typeName = localization?.text?.(key, { culture }) ?? englishExtraNames[extra.extraTypeValue];
-  return seen === 0 ? typeName
-    : localization?.format?.('NameExtraNumbered', [typeName, seen + 1], { culture }) ?? `${typeName} ${seen + 1}`;
+  return numberedExtraName(extra.extraTypeValue, seen, localization);
 }
 
 function extraDraft(candidate, classification, name, isInMixedFolder) {
@@ -737,6 +745,7 @@ function claim(group, nativeType, parseName, isInMixedFolder, {
 
 function collapsedVideoDirectoryClaim(directory, group, policy, { ownedExtras, ownedExtraScopes } = {}) {
   const resolved = claim(group, policy.nativeType, policy.parseName, false, { ownedExtras, ownedExtraScopes });
+  if (!resolved) return null;
   return {
     ...resolved,
     // The sibling directory is the scan/replacement anchor. The item itself

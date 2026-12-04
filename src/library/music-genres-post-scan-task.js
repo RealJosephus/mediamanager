@@ -28,6 +28,7 @@ export class MusicGenresPostScanTask {
       const sql = nativeTextSql(db.schemaName);
       const table = name => `${q(db.schemaName)}.${q(name)}`;
       const plan = buildPostgresItemPageQuery(db, { includeitemtypes: ['MusicGenre'] }, { groupByPresentationKey: false });
+      let failed = false;
       try {
         await db.client.query({ text: `/* music-genre-maintenance-names */
           CREATE TEMP TABLE ${names} AS
@@ -64,7 +65,11 @@ export class MusicGenresPostScanTask {
           if (page.rows.length < 128) break;
         }
         reportProgress(100);
-      } finally { await db.client.query(`DROP TABLE IF EXISTS ${initial}, ${names}`); }
+      } catch (error) { failed = true; throw error; }
+      finally {
+        try { await db.client.query(`DROP TABLE IF EXISTS ${initial}, ${names}`); }
+        catch (cleanupError) { if (!failed) throw cleanupError; }
+      }
     });
   }
 }

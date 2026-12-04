@@ -216,14 +216,15 @@ async function loadPostgresDiscoveryRowsByIds(database, ids, { signal } = {}) {
 export async function queryPostgresLinkTypes(database, parentIds) {
   const ids = [...new Set(parentIds.filter(nonemptyId).map(idKey))];
   if (!ids.length) return new Map();
+  const keyExpr = `replace(${nativeTextSql(database.schemaName).guidLower('"ParentId"')}, '-', '')`;
   const result = await database.client.query({
-    text: `SELECT "ParentId", array_agg(DISTINCT "ChildType" ORDER BY "ChildType") AS "ChildTypes"
+    text: `SELECT ${keyExpr} AS "Key", array_agg(DISTINCT "ChildType" ORDER BY "ChildType") AS "ChildTypes"
       FROM ${qualified(database, 'LinkedChildren')}
-      WHERE replace(${nativeTextSql(database.schemaName).guidLower("\"ParentId\"")}, '-', '') = ANY($1::text[])
-      GROUP BY "ParentId"`,
+      WHERE ${keyExpr} = ANY($1::text[])
+      GROUP BY ${keyExpr}`,
     values: [ids],
   });
-  return new Map(result.rows.map(row => [idKey(decodeNativeTextBytes(row.ParentId)), new Set(row.ChildTypes.map(Number))]));
+  return new Map(result.rows.map(row => [row.Key, new Set(row.ChildTypes.map(Number))]));
 }
 
 /** The caller freezes this complete selection in SQL and hydrates bounded pages. */
@@ -299,14 +300,18 @@ export async function queryPostgresArtistSelectorIds(database, names, { matchCle
         WHERE substring(${nativeTextSql(database.schemaName).projection("artist.\"Type\"")} from '[^.]+$') = 'MusicArtist'
           AND (requested."Name" IS NULL OR ${selectorName} = requested."Name")
           AND (artist."OwnerId" IS NULL OR artist."ExtraType" IS NOT NULL)
-          AND (artist."PrimaryVersionId" IS NULL OR NOT EXISTS (
-            SELECT 1 FROM ${baseItems} primary_artist
-            WHERE replace(${nativeTextSql(database.schemaName).guidLower("primary_artist.\"Id\"")}, '-', '')
-                = replace(${nativeTextSql(database.schemaName).guidLower("artist.\"PrimaryVersionId\"")}, '-', '')
-              AND replace(${nativeTextSql(database.schemaName).guidLower("primary_artist.\"TopParentId\"")}, '-', '')
-                IS NOT DISTINCT FROM replace(${nativeTextSql(database.schemaName).guidLower("artist.\"TopParentId\"")}, '-', '')
-          ))
-        ORDER BY (artist."ParentId" IS NULL), artist."SortName" ASC NULLS FIRST,
+          AND (artist."PrimaryVersionId" IS NULL
+            OR replace(${nativeTextSql(database.schemaName).guidLower("artist.\"PrimaryVersionId\"")}, '-', '') = '00000000000000000000000000000000'
+            OR NOT EXISTS (
+              SELECT 1 FROM ${baseItems} primary_artist
+              WHERE replace(${nativeTextSql(database.schemaName).guidLower("primary_artist.\"Id\"")}, '-', '')
+                  = replace(${nativeTextSql(database.schemaName).guidLower("artist.\"PrimaryVersionId\"")}, '-', '')
+                AND replace(${nativeTextSql(database.schemaName).guidLower("primary_artist.\"TopParentId\"")}, '-', '')
+                  IS NOT DISTINCT FROM replace(${nativeTextSql(database.schemaName).guidLower("artist.\"TopParentId\"")}, '-', '')
+            ))
+        ORDER BY (artist."ParentId" IS NULL
+            OR replace(${nativeTextSql(database.schemaName).guidLower("artist.\"ParentId\"")}, '-', '') = '00000000000000000000000000000000'),
+          artist."SortName" ASC NULLS FIRST,
           artist."Id" ASC
         LIMIT 1
       ) selected ON TRUE
@@ -560,10 +565,13 @@ export async function loadPostgresMetadataRows(database, referenceId, {
   const ancestors = qualified(database, 'AncestorIds');
   const itemValues = qualified(database, 'ItemValues');
   const itemValuesMap = qualified(database, 'ItemValuesMap');
+  const rawSeriesKey = targetType === 'Series' ? target?.PresentationUniqueKey : null;
   const seriesKey = targetType === 'Series'
-    ? target?.PresentationUniqueKey ?? (target && createPresentationUniqueKey(target)) : null;
+    ? (typeof rawSeriesKey === 'string' && clrTrim(rawSeriesKey) ? rawSeriesKey : (target && createPresentationUniqueKey(target)))
+    : null;
+  const hasSeriesKey = typeof seriesKey === 'string' && clrTrim(seriesKey).length > 0;
   const values = [idKey(referenceId), targetType ?? '', nativeTextBytes(cleanValue(targetName ?? '')), includeDescendants === true,
-    !nonemptyId(target?.ParentId), seriesKey == null ? null : nativeTextBytes(seriesKey), Boolean(clrTrim(seriesKey ?? '')), includeChildren];
+    !nonemptyId(target?.ParentId), hasSeriesKey ? nativeTextBytes(seriesKey) : null, hasSeriesKey, includeChildren];
   const discoversRelated = includeChildren || targetType === 'Series' || (targetType === 'MusicArtist' && !nonemptyId(target?.ParentId));
   const result = discoversRelated ? await queryPostgresLibraryStatement(database, {
     text: `SELECT item."Id"
@@ -604,7 +612,16 @@ export async function loadPostgresMetadataRows(database, referenceId, {
       SELECT member."Id"
       FROM ${baseItems} member
       WHERE $2 = 'Series' AND substring(${nativeTextSql(database.schemaName).projection("member.\"Type\"")} from '[^.]+$') IN ('Season', 'Episode')
-        AND (NOT $7::boolean OR member."SeriesPresentationUniqueKey" = $6)`,
+        AND (($7::boolean AND member."SeriesPresentationUniqueKey" = $6)
+          OR (NOT $7::boolean AND (
+            replace(${nativeTextSql(database.schemaName).guidLower("member.\"SeriesId\"")}, '-', '') = $1
+            OR replace(${nativeTextSql(database.schemaName).guidLower("member.\"ParentId\"")}, '-', '') = $1
+            OR EXISTS (
+              SELECT 1 FROM ${ancestors} member_ancestor
+              WHERE ${nativeTextSql(database.schemaName).guidLower("member_ancestor.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("member.\"Id\"")}
+                AND replace(${nativeTextSql(database.schemaName).guidLower("member_ancestor.\"ParentItemId\"")}, '-', '') = $1
+            )
+          )))`,
     values,
   }) : { rows: [] };
   const relatedRows = await loadPostgresRowsByIds(database,
@@ -616,9 +633,12 @@ export async function loadPostgresMetadataRows(database, referenceId, {
     const byId = new Map(graphRows.map(row => [idKey(row.Id), mapRecord(row)]));
     const series = resolveSeries(target, byId);
     if (series && series.SourceType !== 'Channel' && series.SourceType !== 1) {
+      const seasonSeriesKey = typeof series.PresentationUniqueKey === 'string' && clrTrim(series.PresentationUniqueKey)
+        ? series.PresentationUniqueKey : createPresentationUniqueKey(series);
       const page = await queryPostgresSeriesEpisodePage(database, {
         mode: 'season', seasonId: target.Id,
-        seriesKey: series.PresentationUniqueKey ?? createPresentationUniqueKey(series),
+        seriesKey: seasonSeriesKey,
+        seriesId: series.Id,
         includeMissing: true,
         includeSpecials: configuration.DisplaySpecialsWithinSeasons ?? true,
       });
@@ -666,75 +686,132 @@ export async function loadPostgresMetadataRows(database, referenceId, {
  * folded before ownership/version filtering, matching DTO aggregation without
  * materialising every descendant in the application process.
  */
-export async function queryPostgresFolderStats(database, folderIds, userId, { signal } = {}) {
+export async function queryPostgresFolderStats(database, folderIds, userId, { visibility, signal } = {}) {
   const ids = [...new Set(folderIds.filter(nonemptyId).map(idKey))];
   if (!ids.length || !nonemptyId(userId)) return new Map();
   const baseItems = qualified(database, 'BaseItems');
   const ancestors = qualified(database, 'AncestorIds');
   const links = qualified(database, 'LinkedChildren');
   const userData = qualified(database, 'UserData');
+  const itemValues = qualified(database, 'ItemValues');
+  const itemValuesMap = qualified(database, 'ItemValuesMap');
+  const sql = nativeTextSql(database.schemaName);
   const family = alias => postgresAliasedVersionFamilyKey(database.schemaName, alias);
+  const values = [ids, idKey(userId)];
+  const bind = value => { values.push(value); return `$${values.length}`; };
+  const topParentFilter = alias => {
+    if (!visibility?.libraryTopParentIds?.length) return null;
+    const libraries = `${bind(visibility.libraryTopParentIds.map(idKey))}::text[]`;
+    const allowed = `${bind((visibility.topParentIds ?? []).map(idKey))}::text[]`;
+    const key = sql.guidKey(`${alias}."TopParentId"`);
+    return `(${alias}."TopParentId" IS NULL OR NOT (${key} = ANY(${libraries})) OR ${key} = ANY(${allowed}))`;
+  };
+  const accessPredicates = alias => {
+    if (!visibility) return [];
+    const predicates = [];
+    const scope = topParentFilter(alias);
+    if (scope) predicates.push(scope);
+    const inheritedTagExists = names => {
+      const parameter = `${bind(names.map(value => nativeTextBytes(cleanValue(value))))}::bytea[]`;
+      return `EXISTS (
+        SELECT 1 FROM ${itemValuesMap} permission_map
+        JOIN ${itemValues} permission_value ON ${sql.guidKey('permission_value."ItemValueId"')} = ${sql.guidKey('permission_map."ItemValueId"')}
+        WHERE permission_value."Type" = 4
+          AND permission_value."CleanValue" = ANY(${parameter})
+          AND (${sql.guidKey('permission_map."ItemId"')} = ${sql.guidKey(`${alias}."Id"`)}
+            OR ${sql.guidKey('permission_map."ItemId"')} = ${sql.guidKey(`${alias}."TopParentId"`)}
+            OR ${sql.guidKey('permission_map."ItemId"')} = ${sql.guidKey(`${alias}."SeriesId"`)}
+            OR ${sql.guidKey('permission_map."ItemId"')} IN (
+              SELECT ${sql.guidKey('permission_ancestor."ParentItemId"')}
+              FROM ${ancestors} permission_ancestor
+              WHERE ${sql.guidKey('permission_ancestor."ItemId"')} = ${sql.guidKey(`${alias}."Id"`)}
+            ))
+      )`;
+    };
+    if (visibility.blockedTags?.length) predicates.push(`NOT ${inheritedTagExists(visibility.blockedTags)}`);
+    if (visibility.allowedTags?.length) predicates.push(inheritedTagExists(visibility.allowedTags));
+    if (visibility.maxRating != null) {
+      const maxRating = bind(visibility.maxRating);
+      const maxSub = bind(visibility.maxSubRating ?? 0);
+      predicates.push(`(${alias}."InheritedParentalRatingValue" IS NULL
+        OR ${alias}."InheritedParentalRatingValue" < ${maxRating}
+        OR (${alias}."InheritedParentalRatingValue" = ${maxRating}
+          AND COALESCE(${alias}."InheritedParentalRatingSubValue", 0) <= ${maxSub}))`);
+    }
+    if (visibility.blockUnratedTypes?.length) {
+      const blockedTypes = `${bind(visibility.blockUnratedTypes.map(nativeTextBytes))}::bytea[]`;
+      predicates.push(`(${alias}."InheritedParentalRatingValue" IS NULL
+        AND ${alias}."UnratedType" = ANY(${blockedTypes})) IS NOT TRUE`);
+    }
+    return predicates;
+  };
+  const memberScope = topParentFilter('member');
+  const leafAccess = accessPredicates('leaf');
+  const versionAccess = accessPredicates('version_item');
   const result = await withPostgresNativeQueryJitOff(database, session => session.client.query({
     text: `WITH RECURSIVE requested AS (
       SELECT folder."Id", folder."PresentationUniqueKey"
       FROM ${baseItems} folder
-      WHERE replace(${nativeTextSql(database.schemaName).guidLower("folder.\"Id\"")}, '-', '') = ANY($1::text[])
+      WHERE ${sql.guidKey('folder."Id"')} = ANY($1::text[])
     ), members AS (
       SELECT requested."Id" AS "FolderId", member."Id" AS "MemberId"
       FROM requested
-      JOIN ${baseItems} member ON ${nativeTextSql(database.schemaName).guidLower("member.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("requested.\"Id\"")}
+      JOIN ${baseItems} member ON ${sql.guidKey('member."Id"')} = ${sql.guidKey('requested."Id"')}
         OR (requested."PresentationUniqueKey" IS NOT NULL
           AND member."IsFolder" IS TRUE
           AND member."PresentationUniqueKey" = requested."PresentationUniqueKey"
-          AND NOT EXISTS (SELECT 1 FROM ${links} own_link WHERE ${nativeTextSql(database.schemaName).guidLower("own_link.\"ParentId\"")} = ${nativeTextSql(database.schemaName).guidLower("requested.\"Id\"")}))
+          ${memberScope ? `AND ${memberScope}` : ''}
+          AND NOT EXISTS (SELECT 1 FROM ${links} own_link WHERE ${sql.guidKey('own_link."ParentId"')} = ${sql.guidKey('requested."Id"')}))
     ), parent_tree("FolderId", "ItemId") AS (
       SELECT members."FolderId", child."Id"
       FROM members
-      JOIN ${baseItems} child ON ${nativeTextSql(database.schemaName).guidLower("child.\"ParentId\"")} = ${nativeTextSql(database.schemaName).guidLower("members.\"MemberId\"")}
+      JOIN ${baseItems} child ON ${sql.guidKey('child."ParentId"')} = ${sql.guidKey('members."MemberId"')}
       UNION
       SELECT parent_tree."FolderId", child."Id"
       FROM parent_tree
-      JOIN ${baseItems} child ON ${nativeTextSql(database.schemaName).guidLower("child.\"ParentId\"")} = ${nativeTextSql(database.schemaName).guidLower("parent_tree.\"ItemId\"")}
+      JOIN ${baseItems} child ON ${sql.guidKey('child."ParentId"')} = ${sql.guidKey('parent_tree."ItemId"')}
     ), candidate_ids AS (
       SELECT parent_tree."FolderId", parent_tree."ItemId"
       FROM parent_tree
       UNION
       SELECT members."FolderId", relation."ItemId"
-      FROM members JOIN ${ancestors} relation ON ${nativeTextSql(database.schemaName).guidLower("relation.\"ParentItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("members.\"MemberId\"")}
+      FROM members JOIN ${ancestors} relation ON ${sql.guidKey('relation."ParentItemId"')} = ${sql.guidKey('members."MemberId"')}
       UNION
       SELECT members."FolderId", relation."ChildId"
-      FROM members JOIN ${links} relation ON ${nativeTextSql(database.schemaName).guidLower("relation.\"ParentId\"")} = ${nativeTextSql(database.schemaName).guidLower("members.\"MemberId\"")}
+      FROM members JOIN ${links} relation ON ${sql.guidKey('relation."ParentId"')} = ${sql.guidKey('members."MemberId"')}
       UNION
       SELECT members."FolderId", descendant."ItemId"
       FROM members
-      JOIN ${links} relation ON ${nativeTextSql(database.schemaName).guidLower("relation.\"ParentId\"")} = ${nativeTextSql(database.schemaName).guidLower("members.\"MemberId\"")}
-      JOIN ${ancestors} descendant ON ${nativeTextSql(database.schemaName).guidLower("descendant.\"ParentItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("relation.\"ChildId\"")}
+      JOIN ${links} relation ON ${sql.guidKey('relation."ParentId"')} = ${sql.guidKey('members."MemberId"')}
+      JOIN ${ancestors} descendant ON ${sql.guidKey('descendant."ParentItemId"')} = ${sql.guidKey('relation."ChildId"')}
     ), leaves AS (
       SELECT DISTINCT candidate_ids."FolderId", leaf.*
-      FROM candidate_ids JOIN ${baseItems} leaf ON ${nativeTextSql(database.schemaName).guidLower("leaf.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("candidate_ids.\"ItemId\"")}
+      FROM candidate_ids JOIN ${baseItems} leaf ON ${sql.guidKey('leaf."Id"')} = ${sql.guidKey('candidate_ids."ItemId"')}
       WHERE leaf."IsFolder" IS FALSE AND leaf."IsVirtualItem" IS FALSE
         AND (leaf."OwnerId" IS NULL OR leaf."ExtraType" IS NOT NULL)
         AND (leaf."PrimaryVersionId" IS NULL OR NOT EXISTS (
           SELECT 1 FROM ${baseItems} primary_item
-          WHERE replace(${nativeTextSql(database.schemaName).guidLower("primary_item.\"Id\"")}, '-', '') = replace(${nativeTextSql(database.schemaName).guidLower("leaf.\"PrimaryVersionId\"")}, '-', '')
-            AND ${nativeTextSql(database.schemaName).guidLower("primary_item.\"TopParentId\"")} IS NOT DISTINCT FROM ${nativeTextSql(database.schemaName).guidLower("leaf.\"TopParentId\"")}
+          WHERE ${sql.guidKey('primary_item."Id"')} = ${sql.guidKey('leaf."PrimaryVersionId"')}
+            AND ${sql.guidKey('primary_item."TopParentId"')} IS NOT DISTINCT FROM ${sql.guidKey('leaf."TopParentId"')}
         ))
+        ${leafAccess.length ? `AND ${leafAccess.join('\n        AND ')}` : ''}
     ), leaf_state AS (
       SELECT leaves."FolderId", leaves."Id",
         EXISTS (
           SELECT 1 FROM ${baseItems} version_item
-          JOIN ${userData} played_data ON ${nativeTextSql(database.schemaName).guidLower("played_data.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("version_item.\"Id\"")}
+          JOIN ${userData} played_data ON ${sql.guidKey('played_data."ItemId"')} = ${sql.guidKey('version_item."Id"')}
           WHERE ${family('version_item')} = ${family('leaves')}
-            AND replace(${nativeTextSql(database.schemaName).guidLower("played_data.\"UserId\"")}, '-', '') = $2
+            ${versionAccess.length ? `AND ${versionAccess.join('\n            AND ')}` : ''}
+            AND ${sql.guidKey('played_data."UserId"')} = $2
             AND played_data."Played" IS TRUE
         ) AS "Played"
       FROM leaves
     )
     SELECT requested."Id", count(leaf_state."Id")::bigint AS "RecursiveItemCount",
       count(leaf_state."Id") FILTER (WHERE leaf_state."Played")::bigint AS "PlayedItemCount"
-    FROM requested LEFT JOIN leaf_state ON ${nativeTextSql(database.schemaName).guidLower("leaf_state.\"FolderId\"")} = ${nativeTextSql(database.schemaName).guidLower("requested.\"Id\"")}
+    FROM requested LEFT JOIN leaf_state ON leaf_state."FolderId" = requested."Id"
     GROUP BY requested."Id"`,
-    values: [ids, idKey(userId)], ...(signal && { signal }),
+    values, ...(signal && { signal }),
   }));
   return new Map(result.rows.map(row => {
     const total = safeNonnegativeInteger(row.RecursiveItemCount, 'folder recursive-item count');

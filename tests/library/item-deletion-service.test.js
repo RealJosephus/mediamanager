@@ -118,6 +118,16 @@ const discSourceScenes = [
   ['delete-multidisc-bluray-source-directory', true, 'BluRay']
 ];
 
+async function assertStackedDiscsRemoved(fixture, item) {
+  for (const identityPath of [item.Path, ...item.AdditionalParts]) {
+    const disc = fixture.identityMap.resolve({ identityPath });
+    await assert.rejects(fixture.vfs.stat(disc), { code: 'not-found' });
+  }
+  const document = await fixture.vfs.openRead('/discovery-write/discovery/Film/notes.txt');
+  try { assert.equal(Buffer.concat(await Array.fromAsync(document.stream)).toString(), '\uFEFFmedia control'); }
+  finally { await document.close(); }
+}
+
 const discAuthorizationFields = [
   ['IsInMixedFolder', 'mixed-folder', true],
   ['OwnerId', 'owner', ({ loaded }) => loaded.parent.Id],
@@ -302,7 +312,7 @@ for (const dialect of ['postgres']) {
     assert.deepEqual(events, [['removed', idKey(item.Id)]]);
   });
 
-  for (const [name, stacked, videoType] of discSourceScenes) databaseTest(`deletes the isolated ${stacked ? 'multi-disc' : 'direct'} ${videoType} outer source directory`, async t => {
+  for (const [name, stacked, videoType] of discSourceScenes) databaseTest(`deletes the owned ${stacked ? 'multi-disc' : 'direct'} ${videoType} sources`, async t => {
     const { fixture, item, loaded, creator, events, assets, marker } = await setup(t, dialect, name);
     assert.equal(item.VideoType, videoType);
     assert.equal(item.AdditionalParts.length > 0, stacked);
@@ -313,7 +323,8 @@ for (const dialect of ['postgres']) {
     assert.equal(deleted, undefined);
     assert.equal(await creator.getItemById(item.Id), null);
     assert.deepEqual(await fixture.database.rows('BaseItems', { where: { Id: item.Id } }), []);
-    await assert.rejects(fixture.vfs.stat('/discovery-write/discovery/Film'), { code: 'not-found' });
+    if (stacked) await assertStackedDiscsRemoved(fixture, item);
+    else await assert.rejects(fixture.vfs.stat('/discovery-write/discovery/Film'), { code: 'not-found' });
     assert.equal((await fixture.vfs.stat('/discovery-write/discovery/Keep/sentinel.txt')).kind, 'file');
     await assert.rejects(assets.stat(marker), { code: 'not-found' });
     assert.deepEqual(events, [['removed', idKey(item.Id)]]);
@@ -627,7 +638,7 @@ for (const dialect of ['postgres']) {
     await assertRemainingChildren(fixture, loaded.parent, [item.Id, ownedId]);
     assert.deepEqual(events, [['removed', idKey(item.Id)]]);
     await assert.rejects(assets.stat(marker), { code: 'not-found' });
-    await assert.rejects(fixture.vfs.stat('/discovery-write/discovery/Film'), { code: 'not-found' });
+    await assertStackedDiscsRemoved(fixture, item);
     assert.equal((await fixture.vfs.stat('/discovery-write/discovery/Keep/sentinel.txt')).kind, 'file');
   });
 
@@ -780,6 +791,32 @@ for (const dialect of ['postgres']) {
     assert.equal(await creator.getItemById(item.Id), null);
   });
 
+  databaseTest('an ID-bound movie retains the original-name movie and unbound copies of its parts', async t => {
+    const { fixture, item, creator } = await setup(t, dialect);
+    const filename = path.basename(item.Path), stem = path.basename(item.Path, path.extname(item.Path));
+    const registeredPart = path.join(path.dirname(item.Path), 'Disc 2.mkv');
+    const [row] = await fixture.database.rows('BaseItems', { where: { Id: item.Id } });
+    item.AdditionalParts = [registeredPart];
+    await fixture.database.update('BaseItems', { Id: item.Id }, {
+      Data: JSON.stringify({ ...JSON.parse(row.Data), AdditionalParts: [registeredPart] }),
+    });
+    const bound = '/bound', access = '/discovery-write' + bound;
+    await fixture.adapter.mkdir(bound);
+    for (const name of ['Actual.mkv', 'Actual.en.srt', filename, stem + '.srt', 'Disc 2.mkv', 'Disc 2.srt']) {
+      await fixture.adapter.write(bound + '/' + name, Buffer.from(name));
+    }
+    await fixture.adapter.write('/discovery/Film/Disc 2.mkv', Buffer.from('registered part in a different directory'));
+    fixture.identityMap.bind(item.Id, access + '/Actual.mkv');
+    await fixture.library.deleteItem(item, { DeleteFileLocation: true });
+
+    for (const name of [filename, stem + '.srt', 'Disc 2.mkv', 'Disc 2.srt']) {
+      assert.equal((await fixture.vfs.stat(access + '/' + name)).kind, 'file', name);
+    }
+    for (const name of ['Actual.mkv', 'Actual.en.srt']) await assert.rejects(fixture.vfs.stat(access + '/' + name), { code: 'not-found' }, name);
+    for (const name of [filename, 'Disc 2.mkv']) assert.equal((await fixture.vfs.stat('/discovery-write/discovery/Film/' + name)).kind, 'file', name);
+    assert.equal(await creator.getItemById(item.Id), null);
+  });
+
   for (const mode of ['mixed source', 'disc source']) {
     databaseTest(`rejects ${mode} before files, saves, cache invalidation or deletion`, async t => {
       const value = await setup(t, dialect), { fixture, item } = value;
@@ -879,6 +916,27 @@ for (const dialect of ['postgres']) {
     const savedRemaining = await creator.getItemById(remaining.Id);
     assert.equal(idKey(savedRemaining.PrimaryVersionId), idKey(promoted.Id));
     assert.equal(updated.includes(idKey(loaded.parent.Id)), false);
+  });
+
+  databaseTest('rerouting to an existing version keeps one SQL row and both live saver slots', async t => {
+    const value = await setup(t, dialect, 'delete-primary-promotes-alternate');
+    const { fixture, item, loaded } = value;
+    const [version] = await fixture.database.rows('LinkedChildren', { where: { ParentId: item.Id, ChildType: 2 } });
+    await fixture.database.insert('LinkedChildren', { ParentId: loaded.parent.Id, ChildId: version.ChildId, ChildType: 0, SortOrder: 23 });
+    await addManualReference(value, item);
+    const target = idKey(version.ChildId), saved = [];
+    installLinkedReferences(value, { save: async parent => {
+      const links = await fixture.linkedChildren.page(parent.LinkedChildren, { limit: 128 });
+      saved.push(links.map(link => idKey(link.ItemId)));
+    } });
+
+    await fixture.library.deleteItem(item, { DeleteFileLocation: false }, loaded.parent);
+
+    const links = await fixture.database.rows('LinkedChildren', { where: { ParentId: loaded.parent.Id, ChildType: 0 } });
+    assert.deepEqual(links.map(link => [idKey(link.ChildId), link.SortOrder]), [[target, 23]]);
+    assert.deepEqual((await fixture.linkedChildren.page(loaded.parent.LinkedChildren, { limit: 128 }))
+      .map(link => idKey(link.ItemId)), [target, target]);
+    assert.deepEqual(saved, [[target, target]]);
   });
 
   databaseTest('linked preflight failure leaves references untouched but does not compensate primary promotion', async t => {

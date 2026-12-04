@@ -35,6 +35,7 @@ export class CollectionPostScanTask {
     const prefix = 'mm_collection_' + randomUUID().replaceAll('-', '');
     const roots = q(prefix + '_roots'), page = q(prefix + '_page'), members = q(prefix + '_members');
     const groups = q(prefix + '_groups'), initial = q(prefix + '_initial');
+    let failed = false;
     try {
       const root = await this.source.getRootFolder();
       const rootQuery = await this.source.rootQuery(db, root);
@@ -116,6 +117,10 @@ export class CollectionPostScanTask {
         if (groupPage.length < nodePageSize) break;
       }
       reportProgress(100);
-    } finally { await db.client.query(`DROP TABLE IF EXISTS ${initial}, ${groups}, ${page}, ${members}, ${roots}`); }
+    } catch (error) { failed = true; throw error; }
+    finally {
+      try { await db.client.query(`DROP TABLE IF EXISTS ${initial}, ${groups}, ${page}, ${members}, ${roots}`); }
+      catch (cleanupError) { if (!failed) throw cleanupError; }
+    }
   }
 }

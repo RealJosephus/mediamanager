@@ -66,7 +66,7 @@ test('actual network probe metadata, external streams, locks and native SQLite r
   loadContext.withContext=async(reference,options,operation)=>{const loaded=await loadContext(reference,options);try{return await operation(loaded);}finally{await loaded.dispose();}};
   itemCreation=attachMetadataItemCreation({store,library,linkedChildren,loadContext});
   service=new ProbeService({store,vfs,identityMap,loadContext,library,mediaEncoder:await createTestMediaEncoder(t)});
-  const result=await service.refresh(id,{force:true,replaceAllMetadata:true});
+  const result=await service.refresh(id.replaceAll('-','').toLowerCase(),{force:true,replaceAllMetadata:true});
   assert.deepEqual(result.externalStreamFailures,[]);
   const loaded=await loadContext(id), streams=await db.rows('MediaStreamInfos',{where:{ItemId:id},orderBy:[{column:'StreamIndex',direction:'ASC'}]});
   assert.equal(loaded.item.Name,'Embedded title');assert.equal(loaded.item.Overview,'Locked overview');assert.equal(loaded.item.ProductionYear,2024);

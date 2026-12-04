@@ -70,6 +70,15 @@ function visibleBoxSet(item, user, state, options) {
   return true;
 }
 
+export function hasManagedPlaylistAccess(item, user) {
+  if (item.OpenAccess) return true;
+  if (!nonemptyId(user.Id)) return false;
+  if (sameId(user.Id, item.OwnerUserId)) return true;
+  const shares = item.Shares ?? [];
+  if (!Array.isArray(shares)) throw new TypeError('Invalid Playlist.Shares.');
+  return shares.some(share => sameId(share?.UserId, user.Id));
+}
+
 function visiblePlaylist(item, user, state, options) {
   const allowedChild = () => {
     const max = user.MaxParentalRatingScore ?? user.Policy.MaxParentalRatingScore ?? user.Policy.MaxParentalRating;
@@ -81,10 +90,7 @@ function visiblePlaylist(item, user, state, options) {
   const dataPath = options.dataPath ?? (options.programDataPath && path.join(options.programDataPath, 'data'));
   const shared = item.Path && dataPath && nativeContainsSubPath(item.Path, dataPath);
   if (!shared) return visibleItem(item, user, state, { ...options, playlistVisibilityChecked: true }) && allowedChild();
-  if (item.OpenAccess || sameId(user.Id, item.OwnerUserId)) return allowedChild();
-  const shares = item.Shares === undefined ? [] : item.Shares;
-  if (!Array.isArray(shares)) throw new TypeError('Invalid Playlist.Shares.');
-  return shares.some(share => sameId(share.UserId, user.Id)) && allowedChild();
+  return hasManagedPlaylistAccess(item, user) && allowedChild();
 }
 
 export function visibleItem(item, user, state, { libraryOptions, configuration, programDataPath, dataPath, skipAllowedTags = false, query = true,
@@ -181,7 +187,9 @@ export function visibleItem(item, user, state, { libraryOptions, configuration, 
   }
   if (!skipRelatedNameCheck && NAME_TYPES.has(item.Type) && (policy.EnableAllFolders !== true || max != null || unrated.length || policy.BlockedTags?.length || policy.AllowedTags?.length)) {
     if (!state.relatedItems) unsupported('Restricted by-name item visibility requires related item records.');
-    return state.relatedItems(item).some(related => !NAME_TYPES.has(related.Type) && visibleItem(related, user, state, { libraryOptions, configuration, query }));
+    return state.relatedItems(item).some(related => !NAME_TYPES.has(related.Type) && visibleItem(related, user, state, {
+      libraryOptions, configuration, programDataPath, dataPath, query, checkStandaloneParents, scopeLibraryFolders,
+    }));
   }
   return true;
 }

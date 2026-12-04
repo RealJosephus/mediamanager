@@ -23,7 +23,7 @@ import { StorageError } from '../../src/storage/errors.js';
 import { StorageRegistry, VirtualFileSystem, IdentityAccessMap } from '../../src/storage/index.js';
 import { MemoryStorageAdapter } from '../../src/storage/testing/memory-adapter.js';
 import { setupChildrenFixture } from '../metadata/children-fixture.js';
-import { expandStatePath } from './fixture-state-path.js';
+import { emptyNamedMetadataLeaf, expandStatePath } from './fixture-state-path.js';
 
 const fixtureRoot = new URL('./fixtures/by-name-post-scan/', import.meta.url);
 const [inputBytes, nativeBytes, provenanceBytes] = await Promise.all(['input.json', 'native.json', 'provenance.json']
@@ -273,6 +273,12 @@ for (const recording of native.results) test(`postgres: native ${recording.kind}
     .map(([key, entry]) => [key, key === 'Path'
       ? rebaseRecordedPath(entry, recording.root, stateRoot) : entry])))), ['Id']);
   const initialIds = new Set(recording.before.rows.map(row => guid(row.Id)));
+  const expectedTree = [...recording.after.tree];
+  for (const row of expectedRows) {
+    if (initialIds.has(row.Id) || row.Name !== '' || row.Path !== `%MetadataPath%${path.sep}${recording.kind}`) continue;
+    row.Path += path.sep + emptyNamedMetadataLeaf;
+    expectedTree.push({ path: `metadata/${recording.kind}/${emptyNamedMetadataLeaf}`, directory: true, sha256: null });
+  }
   for (const row of actualRows) if (!initialIds.has(row.Id)) {
     const expected = expectedRows.find(item => item.Id === row.Id), info = lookupDirectories.get(row.Id);
     const nativeInfo = recording.lookupDirectories.find(item => guid(item.Id) === row.Id);
@@ -286,7 +292,7 @@ for (const recording of native.results) test(`postgres: native ${recording.kind}
   const maps = order((await database.rows('ItemValuesMap')).map(row => ({ ItemId: guid(row.ItemId), ItemValueId: guid(row.ItemValueId) })), ['ItemId', 'ItemValueId']);
   assert.deepEqual(values, order([...recording.after.values], ['ItemValueId']));
   assert.deepEqual(maps, order([...recording.after.maps], ['ItemId', 'ItemValueId']));
-  const files = await tree(stateRoot); assert.deepEqual(files, recording.after.tree);
+  const files = await tree(stateRoot); assert.deepEqual(files, order(expectedTree, ['path']));
   if (process.env.MEDIAMANAGER_BY_NAME_POST_SCAN_EVIDENCE) {
     const directory = process.env.MEDIAMANAGER_BY_NAME_POST_SCAN_EVIDENCE; await mkdir(directory, { recursive: true });
     await writeFile(path.join(directory, String(native.results.indexOf(recording)).padStart(2, '0') + '.json'), encode({

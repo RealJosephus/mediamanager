@@ -31,6 +31,7 @@ class ByNamePostScanTask {
       const sql = nativeTextSql(db.schemaName);
       const nameKey = value => sql.ordinalIgnoreCaseKey(value);
       const plan = buildPostgresItemPageQuery(db, { includeitemtypes: [this.kind] }, { includeOrdinal: true });
+      let failed = false, primaryError;
       try {
         await db.client.query({ text: `/* by-name-maintenance-names */ CREATE TEMP TABLE ${names} AS
           SELECT row_number() OVER (ORDER BY selected."CleanValue" NULLS FIRST) AS "Ordinal", selected."Name"
@@ -39,13 +40,12 @@ class ByNamePostScanTask {
               SELECT 1 FROM ${table('ItemValuesMap')} map JOIN ${table('BaseItems')} item ON item."Id" = map."ItemId"
               WHERE map."ItemValueId" = value."ItemValueId" AND ($2::boolean OR NOT (item."Type" = ANY($3::bytea[])))
             ) ORDER BY value."CleanValue", value."Value") selected`, values: [this.descriptor.valueType, this.kind === 'Studio', musicTypes.map(nativeTextBytes)] });
-        await db.client.query({ text: `CREATE TEMP TABLE ${initial} AS
-          SELECT ${sql.guidKey('selected."Id"')} AS "Id" FROM (${plan.text}) selected
-          WHERE selected."Id" IS NOT NULL`, values: plan.values });
         await db.client.query({ text: `CREATE TEMP TABLE ${spellings} AS
           SELECT ${sql.guidKey('item."Id"')} AS "Id", item."Name",
             ${nameKey('item."Name"')} AS "NameKey", selected."__ordinal" AS "Ordinal"
           FROM (${plan.text}) selected JOIN ${table('BaseItems')} item ON item."Id" = selected."Id"`, values: plan.values });
+        await db.client.query(`CREATE TEMP TABLE ${initial} AS
+          SELECT DISTINCT "Id" FROM ${spellings} WHERE "Id" IS NOT NULL`);
         if ((await db.client.query(`SELECT EXISTS (SELECT 1 FROM ${spellings} WHERE "Name" IS NULL) AS "Present"`)).rows[0].Present) {
           throw new TypeError('An existing by-name item requires a name.');
         }
@@ -61,12 +61,19 @@ class ByNamePostScanTask {
             ordinal = BigInt(row.Ordinal);
             try {
               if (row.Name == null) throw new TypeError('A by-name lookup requires a name.');
+              const decodedName = decodeNativeTextBytes(row.Name);
               const existing = (await db.client.query({ text: `SELECT "Id" FROM ${spellings}
                 WHERE "NameKey" = ${nameKey('$1::bytea')} ORDER BY "Ordinal" LIMIT 1`, values: [row.Name] })).rows[0];
-              const item = existing ?? await this.library[this.descriptor.lookup](decodeNativeTextBytes(row.Name));
-              const present = (await db.client.query({ text: `SELECT EXISTS (SELECT 1 FROM ${initial} WHERE "Id" = $1) AS "Present"`,
-                values: [idKey(item.Id)] })).rows[0].Present;
-              if (!present) await this.metadataScanner.refreshLiveItem(item, { signal });
+              const present = existing
+                ? (await db.client.query({ text: `SELECT EXISTS (SELECT 1 FROM ${initial} WHERE "Id" = $1) AS "Present"`,
+                  values: [idKey(existing.Id)] })).rows[0].Present
+                : false;
+              if (!present) {
+                const item = await this.library[this.descriptor.lookup](decodedName);
+                const alreadyPresent = (await db.client.query({ text: `SELECT EXISTS (SELECT 1 FROM ${initial} WHERE "Id" = $1) AS "Present"`,
+                  values: [idKey(item.Id)] })).rows[0].Present;
+                if (!alreadyPresent) await this.metadataScanner.refreshLiveItem(item, { signal });
+              }
             } catch (error) {
               if (signal?.aborted || cancellation(error)) throw error;
               this.logger.error?.(error, `Error refreshing ${row.Name == null ? row.Name : decodeNativeTextBytes(row.Name)}`);
@@ -78,7 +85,15 @@ class ByNamePostScanTask {
         await this.library.deleteQueryItemsUnsafeFast({ includeitemtypes: this.descriptor.cleanupTypes,
           [this.descriptor.predicate]: true, islocked: false }, { deleteSourceFiles: true });
         reportProgress(100);
-      } finally { await db.client.query(`DROP TABLE IF EXISTS ${spellings}, ${initial}, ${names}`); }
+      } catch (error) { failed = true; primaryError = error; throw error; }
+      finally {
+        try { await db.client.query(`DROP TABLE IF EXISTS ${spellings}, ${initial}, ${names}`); }
+        catch (cleanupError) {
+          db.discardConnection?.();
+          if (failed) throw new AggregateError([primaryError, cleanupError], primaryError?.message ?? 'By-name post-scan cleanup failed.', { cause: primaryError });
+          throw cleanupError;
+        }
+      }
     });
   }
 }

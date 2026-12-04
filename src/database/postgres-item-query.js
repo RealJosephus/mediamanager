@@ -4,7 +4,7 @@ import { quoteIdentifier as q } from './model.js';
 import { randomUUID } from 'node:crypto';
 import { operationFailure } from '../core/operation-failure.js';
 import { postgresAliasedVersionFamilyKey, postgresExcludeAlternateVersions, postgresExcludeOwnedItems,
-  postgresSignedPaddedInteger } from './postgres-query-expressions.js';
+  postgresRegularEpisodeOrder, postgresSignedPaddedInteger, postgresWrappedInt32 as int32 } from './postgres-query-expressions.js';
 import { withPostgresNativeQueryJitOff } from './postgres-native-query-jit.js';
 import {
   postgresCleanValueFunctionName,
@@ -331,6 +331,7 @@ export function buildPostgresItemPageQuery(database, query, {
   const bindIdArray = (value, name) => bindTextArray(validateStringArray(value, name).map(idKey), name);
   const predicates = [includePlaceholderRows ? 'TRUE' : `i."Type" <> 'PLACEHOLDER'`];
   const postCollapsePredicates = [];
+  let collapseParentVisibility = [];
   const relationalCtes = [];
   let boundedBoxMembership;
   const baseItems = table(database, 'BaseItems');
@@ -655,7 +656,8 @@ export function buildPostgresItemPageQuery(database, query, {
       SELECT COALESCE(jsonb_agg(rating_tag."Value"),'[]'::jsonb) AS "Values" FROM (
         SELECT ${itemTags} AS "Tags" FROM rating_tag_chain rating_item
         UNION ALL SELECT "Tags" FROM rating_tag_matched_folders
-      ) inherited CROSS JOIN LATERAL jsonb_array_elements_text(inherited."Tags") rating_tag("Value")
+      ) inherited CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(inherited."Tags") = 'array'
+        THEN inherited."Tags" ELSE '[]'::jsonb END) rating_tag("Value")
     )
     SELECT CASE WHEN jsonb_array_length(snapshot."Values")>=0 THEN EXISTS(
       SELECT 1 FROM jsonb_array_elements_text(snapshot."Values") rating_tag("Value")
@@ -1199,7 +1201,8 @@ export function buildPostgresItemPageQuery(database, query, {
       const versionsHd = versions('resolution_version."Width" IS NOT NULL AND resolution_version."Width" >= 1200');
       const versions4k = versions('(resolution_version."Width" IS NOT NULL AND resolution_version."Width" >= 3800 OR resolution_version."Height" IS NOT NULL AND resolution_version."Height" >= 2100)');
       const buckets = [];
-      if (query.ishd === false) buckets.push(`((${ownSd} OR ${versionsSd}) AND NOT ${versionsHd} AND NOT ${versions4k})`);
+      // The primary qualifies as SD by width even if its height also qualifies it as 4K.
+      if (query.ishd === false) buckets.push(`((${ownSd} OR ${versionsSd}) AND NOT (${ownHd} OR ${versionsHd}) AND NOT ${versions4k})`);
       if (query.ishd === true) buckets.push(`((${ownHd} OR ${versionsHd}) AND NOT ${own4k} AND NOT ${versions4k})`);
       if (query.is4k === true) buckets.push(`(${own4k} OR ${versions4k})`);
       return buckets.length ? `(${buckets.join(' OR ')})` : 'FALSE';
@@ -1499,7 +1502,7 @@ export function buildPostgresItemPageQuery(database, query, {
           // graph only when an explicit identifier scope bounds every candidate.
           // Other scopes retain their correlated lazy reads. Parental access
           // must finish before a candidate can consume its membership graph.
-          if (nativeItemsPlan === null && candidateIds?.length && candidateIds.length <= 128
+          if (collapseTypes === null && nativeItemsPlan === null && candidateIds?.length && candidateIds.length <= 128
             && candidateIds.every(id => projectedIds.has(idKey(id)))) {
             boundedBoxMembership = {
               ctes: scopedPredicates => [
@@ -1871,6 +1874,7 @@ export function buildPostgresItemPageQuery(database, query, {
         THEN (${afterParentalGate.join(' AND ')}) ELSE FALSE END`);
       if (boundedBoxMembership) boundedBoxMembership.visibilityPredicateIndex = predicates.length - 1;
     }
+    if (collapseTypes !== null) collapseParentVisibility = predicates.slice(visibilityPredicateStart);
   }
 
   if (!includeOwnedItems) predicates.push(postgresExcludeOwnedItems('i'));
@@ -1988,8 +1992,6 @@ export function buildPostgresItemPageQuery(database, query, {
   };
   const extractedInteger = (alias, property) => nativeItemsPlan ? `${alias}.${q('__' + property)}`
     : safeInt32(`(${safeNativeItemData(alias)} ->> '${property}')`);
-  const int32 = expression => `(mod(mod((${expression})::bigint + 2147483648, 4294967296)
-    + 4294967296, 4294967296) - 2147483648)`;
   const scalarComparison = (left, right) => `CASE WHEN ${left} IS NULL THEN CASE WHEN ${right} IS NULL THEN 0 ELSE -1 END
     WHEN ${right} IS NULL THEN 1 WHEN ${left} < ${right} THEN -1 WHEN ${left} > ${right} THEN 1 ELSE 0 END`;
   const memoryAiredEpisodeComparison = (left, right) => {
@@ -2003,8 +2005,7 @@ export function buildPostgresItemPageQuery(database, query, {
       + CASE WHEN ${after(alias)} IS NULL THEN 0 ELSE 1000000 END
       + ${int32(`COALESCE(${beforeEpisode(alias)}, 0)::bigint * 1000`)}
       + COALESCE(${alias}."IndexNumber", 0)::bigint)`;
-    const regularValue = alias => int32(`${int32(`COALESCE(${alias}."ParentIndexNumber", -1)::bigint * 1000`)}
-      + COALESCE(${alias}."IndexNumber", -1)::bigint`);
+    const regularValue = postgresRegularEpisodeOrder;
     const regularToSpecial = (regular, special) => `CASE
       WHEN COALESCE(${regular}."ParentIndexNumber", -1) < COALESCE(${after(special)}, ${beforeSeason(special)}, -1) THEN -1
       WHEN COALESCE(${regular}."ParentIndexNumber", -1) > COALESCE(${after(special)}, ${beforeSeason(special)}, -1) THEN 1
@@ -2237,25 +2238,49 @@ export function buildPostgresItemPageQuery(database, query, {
       collapseParentScope = ` AND EXISTS (SELECT 1 FROM ${baseItems} collapse_root JOIN ${baseItems} collapse_aggregate ON ${nativeTextSql(database.schemaName).guidLower("collapse_aggregate.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("collapse_root.\"ParentId\"")} AND ${leafType('collapse_aggregate')} = 'AggregateFolder' WHERE ${nativeTextSql(database.schemaName).guidLower("collapse_root.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("collapse_parent.\"ParentId\"")} AND ${collectionWithinRoot})`;
     }
     const childType = collapseMode === 'repository' ? ' AND collapse_link."ChildType" = 0' : '';
-    const containing = `EXISTS (SELECT 1 FROM ${links} collapse_link JOIN ${baseItems} collapse_parent ON ${nativeTextSql(database.schemaName).guidLower("collapse_parent.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("collapse_link.\"ParentId\"")} WHERE ${nativeTextSql(database.schemaName).guidLower("collapse_link.\"ChildId\"")} = ${nativeTextSql(database.schemaName).guidLower("candidate.\"Id\"")}${childType} AND ${leafType('collapse_parent')} = 'BoxSet'${collapseParentScope})`;
-    ctes.push(`collapsed_ids AS (\n  SELECT candidate."Id"\n  FROM precollapsed candidate\n  WHERE NOT (${eligible}) OR (${eligible} AND ${leafType('candidate')} <> 'BoxSet' AND NOT ${containing})\n  UNION\n  SELECT collapse_parent."Id"\n  FROM precollapsed candidate\n  JOIN ${links} collapse_link ON ${nativeTextSql(database.schemaName).guidLower("collapse_link.\"ChildId\"")} = ${nativeTextSql(database.schemaName).guidLower("candidate.\"Id\"")}${childType}\n  JOIN ${baseItems} collapse_parent ON ${nativeTextSql(database.schemaName).guidLower("collapse_parent.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("collapse_link.\"ParentId\"")} AND ${leafType('collapse_parent')} = 'BoxSet'${collapseParentScope}\n  WHERE ${eligible}\n)`);
+    ctes.push(`collapse_edges AS MATERIALIZED (
+      SELECT candidate."Id" AS "ChildId", collapse_parent."Id" AS "ParentId"
+      FROM precollapsed candidate
+      JOIN ${links} collapse_link ON ${normalizedId('collapse_link."ChildId"')} = ${normalizedId('candidate."Id"')}${childType}
+      JOIN ${baseItems} collapse_parent ON ${normalizedId('collapse_parent."Id"')} = ${normalizedId('collapse_link."ParentId"')}
+        AND ${leafType('collapse_parent')} = 'BoxSet'${collapseParentScope}
+      WHERE ${eligible}
+    )`);
+    if (collapseParentVisibility.length) {
+      const parentRows = nativeItemsPlan ? 'native_query_repository_items' : baseItems;
+      ctes.push(`collapse_visible_parents AS MATERIALIZED (
+        SELECT i."Id" FROM ${parentRows} i
+        JOIN (SELECT DISTINCT "ParentId" FROM collapse_edges) parents ON parents."ParentId" = i."Id"
+        WHERE ${collapseParentVisibility.join(' AND ')}
+      )`);
+    }
+    ctes.push(`collapse_memberships AS MATERIALIZED (
+      SELECT edge.* FROM collapse_edges edge
+      ${collapseParentVisibility.length ? 'JOIN collapse_visible_parents parent ON parent."Id" = edge."ParentId"' : ''}
+    )`);
+    const containing = `EXISTS (SELECT 1 FROM collapse_memberships relation WHERE relation."ChildId" = candidate."Id")`;
+    ctes.push(`collapsed_ids AS (
+      SELECT candidate."Id" FROM precollapsed candidate
+      WHERE NOT (${eligible}) OR (${eligible} AND ${leafType('candidate')} <> 'BoxSet' AND NOT ${containing})
+      UNION SELECT "ParentId" FROM collapse_memberships
+    )`);
     if (nativeItemsPlan) {
       const sql = nativeTextSql(database.schemaName);
       ctes.push(`collapsed_source AS (
-        SELECT item.* FROM precollapsed item JOIN collapsed_ids ON ${sql.guidKey('collapsed_ids."Id"')}=${sql.guidKey('item."Id"')}
-        UNION ALL SELECT item.* FROM native_query_repository_items item JOIN collapsed_ids ON ${sql.guidKey('collapsed_ids."Id"')}=${sql.guidKey('item."Id"')}
-        WHERE NOT EXISTS(SELECT 1 FROM precollapsed captured WHERE ${sql.guidKey('captured."Id"')}=${sql.guidKey('item."Id"')})
+        SELECT item.* FROM precollapsed item JOIN collapsed_ids ON collapsed_ids."Id" = item."Id"
+        UNION ALL SELECT item.* FROM native_query_repository_items item JOIN collapsed_ids ON collapsed_ids."Id" = item."Id"
+        WHERE NOT EXISTS(SELECT 1 FROM precollapsed captured WHERE captured."Id" = item."Id")
       )`);
       const contributes = `(${sql.guidKey('candidate."Id"')}=${sql.guidKey('item."Id"')}
-        OR (${eligible}) AND ${leafType('candidate')} IN ('Movie','Series') AND EXISTS (
-          SELECT 1 FROM ${links} relation WHERE ${sql.guidKey('relation."ChildId"')}=${sql.guidKey('candidate."Id"')}
-          AND ${sql.guidKey('relation."ParentId"')}=${sql.guidKey('item."Id"')}))`;
+        OR ${leafType('candidate')} IN ('Movie','Series') AND EXISTS (
+          SELECT 1 FROM collapse_memberships relation WHERE relation."ChildId" = candidate."Id"
+          AND relation."ParentId" = item."Id"))`;
       const category = collapseTypes.length === 1 ? `CASE WHEN EXISTS(SELECT 1 FROM precollapsed candidate
         WHERE (${eligible}) AND ${contributes}) THEN 0 ELSE 1 END,` : '';
       ctes.push(`collapsed AS (SELECT item.*, row_number() OVER(ORDER BY ${category}
         (SELECT min(candidate."__SourceOrdinal") FROM precollapsed candidate WHERE ${contributes}),
         item."SortName" ASC NULLS FIRST,item."Id") AS "__collapse_ordinal" FROM collapsed_source item)`);
-    } else ctes.push(`collapsed AS (\n  SELECT item.*\n  FROM ${baseItems} item\n  JOIN collapsed_ids ON ${nativeTextSql(database.schemaName).guidLower("collapsed_ids.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("item.\"Id\"")}\n)`);
+    } else ctes.push(`collapsed AS (SELECT item.* FROM ${baseItems} item JOIN collapsed_ids ON collapsed_ids."Id" = item."Id")`);
   } else ctes.push('collapsed AS (SELECT * FROM precollapsed)');
   // Repository Count does not consume its ordering. Keep the live-item sort
   // and adjacency paths intact: they can contribute comparison failures or
@@ -2271,15 +2296,37 @@ export function buildPostgresItemPageQuery(database, query, {
 SELECT "Type", count(*)::integer AS "Count" FROM selected GROUP BY "Type"`, values: Object.freeze(values) });
   }
   if (useMemoryInsertion) {
+    const simpleAiredOrder = memoryRegisteredSorts.length === 1;
     ctes.push(`memory_sort_input AS (
-      SELECT memory_source.*, row_number() OVER (ORDER BY ${memoryInsertionSourceOrder.join(', ')}) AS "__input_ordinal",
-        count(*) OVER () AS "__input_count"
+      SELECT memory_source.*, row_number() OVER (ORDER BY ${memoryInsertionSourceOrder.join(', ')}) AS "__input_ordinal"
+        ${simpleAiredOrder ? `, (${leafType('memory_source')} = 'Episode') AS "__aired_episode",
+          ${postgresRegularEpisodeOrder('memory_source')} AS "__aired_key"` : ''}
       FROM selected memory_source
     )`);
+    let windowOrder = '';
+    if (simpleAiredOrder) {
+      // The comparer can disagree with scalar date ordering only when the
+      // same episode number has both dated and undated occurrences.
+      ctes.push(`memory_sort_mode AS (
+        SELECT count(*) AS "InputCount",
+          NOT EXISTS (SELECT 1 FROM memory_sort_input WHERE "__aired_episode" IS NULL OR ("__aired_episode" AND "ParentIndexNumber" = 0))
+          AND NOT EXISTS (SELECT 1 FROM memory_sort_input WHERE "__aired_episode" GROUP BY "__aired_key"
+            HAVING count("PremiereDate") > 0 AND count("PremiereDate") < count(*)) AS "WindowSort"
+        FROM memory_sort_input
+      )`);
+      const direction = memoryDirection(query, memoryRegisteredSorts[0].index);
+      const episodeDirection = direction === 'ASC' ? 'DESC' : 'ASC';
+      windowOrder = `UNION ALL SELECT input."__input_ordinal", row_number() OVER (ORDER BY input."__aired_episode" ${episodeDirection},
+        CASE WHEN input."__aired_episode" THEN input."__aired_key" END ${direction},
+        CASE WHEN input."__aired_episode" THEN ${storedDateOrder('input."PremiereDate"')} END COLLATE "C" ${direction},
+        input."__input_ordinal") AS "__memory_ordinal"
+      FROM memory_sort_input input CROSS JOIN memory_sort_mode mode WHERE mode."WindowSort"`;
+    }
     // Stable sorting tracks occurrences. Same-ID objects can carry different
     // live fields and must never join one another through their shared Guid.
     ctes.push(`memory_sort_state("Step", "Keys", "InputCount") AS (
-      SELECT 0::bigint, ARRAY[]::bigint[], count(*)::bigint FROM memory_sort_input
+      SELECT 0::bigint, ARRAY[]::bigint[], ${simpleAiredOrder
+        ? '"InputCount" FROM memory_sort_mode WHERE NOT "WindowSort"' : 'count(*)::bigint FROM memory_sort_input'}
       UNION ALL
       SELECT memory_state."Step" + 1,
         CASE WHEN memory_insertion."Ordinal" IS NULL THEN memory_state."Keys" || incoming."__input_ordinal"
@@ -2303,6 +2350,7 @@ SELECT "Type", count(*)::integer AS "Count" FROM selected GROUP BY "Type"`, valu
       FROM memory_sort_state memory_state
       CROSS JOIN LATERAL unnest(memory_state."Keys") WITH ORDINALITY memory_position("Key", "Ordinal")
       WHERE memory_state."Step" = memory_state."InputCount"
+      ${windowOrder}
     )`);
     const finalOrder = [...order, 'memory_ordered."__memory_ordinal" ASC', 'i."Id" ASC'];
     ctes.push(`ordered_base AS (\n  SELECT i."Id"${nativeItemsPlan ? ', i."__SlotKey"' : ''}, row_number() OVER (ORDER BY ${finalOrder.join(', ')}) AS __ordinal\n  FROM memory_sort_input i\n  JOIN memory_ordered ON memory_ordered."Key"=i."__input_ordinal"\n)`);

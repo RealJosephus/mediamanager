@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { StorageError } from '../storage/errors.js';
 import { joinPath } from '../storage/paths.js';
-import { EMPTY_ID, VIDEO_TYPES, idKey, nonemptyId, repositoryTopParentId } from './records.js';
+import { EMPTY_ID, VIDEO_TYPES, idKey, nonemptyId, repositoryTopParentId, sameId } from './records.js';
 import { nativeFileName, nativeFileNameWithoutExtension, nativePathKey, sameNativePath } from './native-path.js';
 import { filterResolutionCandidates } from './resolution-ignore.js';
 import { createResolvedItemEntity } from './resolved-item-entity.js';
@@ -148,7 +148,7 @@ export class FolderValidationService {
     return { candidates, observedPaths: paths };
   }
 
-  async #filterCandidates(snapshot, parent, root, signal) {
+  async #filterCandidates(snapshot, parent, root, onUnavailable) {
     return {
       ...snapshot,
       candidates: await filterResolutionCandidates(snapshot.candidates, {
@@ -156,23 +156,15 @@ export class FolderValidationService {
         parent,
         root,
         applicationRootPath: this.applicationRootPath,
-        signal
+        onUnavailable,
       })
     };
   }
 
-  async #filterExtraCandidates(snapshot, signal) {
-    const candidates = [];
-    for (const candidate of snapshot.candidates) {
-      throwIfAborted(signal);
-      const ignored = await this.ignoreRule.shouldIgnore(candidate.identityPath, {
-        isDirectory: candidate.entry.kind === 'directory',
-        signal
-      });
-      throwIfAborted(signal);
-      if (!ignored) candidates.push(candidate);
-    }
-    return { ...snapshot, candidates };
+  async #filterExtraCandidates(snapshot, onUnavailable) {
+    return { ...snapshot, candidates: await filterResolutionCandidates(snapshot.candidates, {
+      ignoreRule: this.ignoreRule, useCoreRules: false, onUnavailable,
+    }) };
   }
 
   async #collectionContext(parent, collectionType) {
@@ -209,7 +201,12 @@ export class FolderValidationService {
     if (root && idKey(root.Id) === idKey(parent.Id) && itemType(parent) !== 'BoxSet'
       && nativeFileNameWithoutExtension(parent.Path)?.toLowerCase() !== 'collections' && listing.entries.length === 0) return null;
     const raw = { listing, ...this.#classifyEntries(accessPath, listing.entries) };
-    const filtered = await this.#filterCandidates(raw, parent, root);
+    const unavailable = new Set();
+    const onUnavailable = (candidate, error) => {
+      if (!unavailable.has(candidate)) this.#report(error);
+      unavailable.add(candidate);
+    };
+    const filtered = await this.#filterCandidates(raw, parent, root, onUnavailable);
     const confirmed = new WeakSet();
     const confirmWeakEntry = !listing.deletionSafe && listing.complete === true && listing.consistency === 'weak'
       ? async candidate => {
@@ -239,7 +236,9 @@ export class FolderValidationService {
     };
     let rootExtraSnapshot;
     const getExtraCandidates = candidate => {
-      if (candidate == null) return rootExtraSnapshot ??= this.#filterExtraCandidates(raw);
+      if (candidate == null) return rootExtraSnapshot ??= this.#filterExtraCandidates({ ...raw,
+        candidates: raw.candidates.filter(candidate => !unavailable.has(candidate)),
+      }, onUnavailable);
       const snapshot = peekDirectory(candidate, { forExtras: true });
       const snapshots = directorySnapshots.get(nativePathKey(candidate.identityPath));
       return snapshots.extras ??= snapshot.then(value => this.#filterExtraCandidates(value));
@@ -268,6 +267,9 @@ export class FolderValidationService {
       if (claims.length || collectionContext?.collectionType === 'tvshows') return Object.freeze({ ...resolution, claims: Object.freeze(claims),
         deletionSafe: false, additionsOnly: true });
     }
+    // Rules that could not be evaluated leave existing paths and relationships
+    // intact while the readable siblings still enter the scan.
+    if (unavailable.size) return Object.freeze({ ...resolution, deletionSafe: false, additionsOnly: true });
     return Object.freeze({ ...resolution, deletionSafe: listing.deletionSafe === true });
   }
 
@@ -298,7 +300,8 @@ export class FolderValidationService {
       draft: { Name: item.Name, IsFolder: true, MediaType: item.MediaType, SourceType: item.SourceType },
       resolvedEntity: item
     }));
-    return Object.freeze({ claims: Object.freeze(claims), withheldPaths: Object.freeze([]), deletionSafe: true });
+    const complete = resolution.complete !== false;
+    return Object.freeze({ claims: Object.freeze(claims), withheldPaths: Object.freeze([]), deletionSafe: complete, additionsOnly: !complete });
   }
 
   async #resolveInstanceFolder(parent, root, collectionContext, onEnumerationReady) {
@@ -401,8 +404,8 @@ export class FolderValidationService {
     return this.resolvedItemLifecycle.updateRepository(item, { itemCreation: this.itemCreation, signal });
   }
 
-  async #promoteVersion(item, signal) {
-    if (item.PrimaryVersionId == null && !nonemptyId(item.OwnerId)) return;
+  async #promoteVersion(item, signal, { force = false } = {}) {
+    if (!force && item.PrimaryVersionId == null && !nonemptyId(item.OwnerId)) return;
     setPrimaryVersion(item, null); item.OwnerId = EMPTY_ID;
     await this.#updateVersion(item, signal);
   }
@@ -468,7 +471,7 @@ export class FolderValidationService {
             continue;
           }
           if (await scope.withPath(claim.identityPath, includeExisting)) continue;
-          const entity = this.#retain(createResolvedItemEntity(claim, {
+          const entity = this.#retain(claim.resolvedEntity ?? createResolvedItemEntity(claim, {
             parent, parents: loaded.parents, metadataConfiguration: this.metadataConfiguration, clock: this.clock,
           }));
           created.push(entity);
@@ -526,6 +529,7 @@ export class FolderValidationService {
         metadataConfiguration: this.metadataConfiguration,
         clock: this.clock
       }))]));
+      await scope.excludeUnobservedPaths(resolution.unreadablePaths ?? []);
       await scope.checkClaims(resolution.claims, resolution.deletionSafe, entities);
       const additions = new Map();
       let processedChildren = 0;
@@ -570,8 +574,15 @@ export class FolderValidationService {
       }
       progress(8);
       await scope.captureAlternatePaths();
+      let currentRoots;
       await scope.eachRemoval(async item => {
         if (item.CanDelete === false || item.IsRoot) return;
+        if (parent.Type === 'AggregateFolder') {
+          // A configuration change can publish a physical root after discovery
+          // and before the repository captures its current children.
+          currentRoots ??= await loaded.rootFolderResolveArgs(false);
+          if (currentRoots.complete === false || currentRoots.files.some(file => file.IsDirectory && sameNativePath(file.Path, item.Path))) return;
+        }
         if (VIDEO_TYPES.has(item.Type)) {
           if (item.Path && await scope.hasAlternate(item.Path)) return;
           if (item.PrimaryVersionId == null && !nonemptyId(item.OwnerId)) {
@@ -590,12 +601,28 @@ export class FolderValidationService {
       });
       const created = await this.#createDiscoveredChildren(additions, parent, scope, signal);
       await scope.eachDeferred(async (oldPrimary, newPrimary) => {
-        await this.#promoteVersion(newPrimary, signal);
+        const carriedLinked = (oldPrimary.LinkedAlternateVersions ?? [])
+          .filter(link => nonemptyId(link?.ItemId) && !sameId(link.ItemId, newPrimary.Id));
+        let linkedAdded = false;
+        if (carriedLinked.length) {
+          const existingLinked = new Set((newPrimary.LinkedAlternateVersions ?? []).map(link => idKey(link.ItemId)));
+          const merged = [...(newPrimary.LinkedAlternateVersions ?? [])];
+          for (const link of carriedLinked) {
+            if (!existingLinked.has(idKey(link.ItemId))) {
+              existingLinked.add(idKey(link.ItemId));
+              merged.push(link);
+              linkedAdded = true;
+            }
+          }
+          if (linkedAdded) newPrimary.LinkedAlternateVersions = merged;
+        }
+        await this.#promoteVersion(newPrimary, signal, { force: linkedAdded });
         await this.linkedChildReferences.reroute(oldPrimary.Id, newPrimary.Id);
         await this.#transferVersions(oldPrimary, newPrimary, signal);
         oldPrimary.LocalAlternateVersions = []; oldPrimary.LinkedAlternateVersions = [];
-        // DeleteItem consults persisted links even after these live arrays are
-        // cleared. Its independent promotion/save may therefore fail here.
+        // Persist cleared version links after surviving alternates are transferred
+        // so DeleteItem does not re-promote or trigger FK violations against oldPrimary.
+        await this.#updateVersion(oldPrimary, signal);
         await this.library.deleteItem(oldPrimary, { DeleteFileLocation: false }, parent, false);
       });
       await scope.eachDemotion(async oldPrimary => {

@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 export const fixturePathStyle = process.platform === 'win32' ? 'windows' : 'posix';
+export const emptyNamedMetadataLeaf = '_d98c1dd4008f04b2e9800998ecf8427e';
 const stateSeparator = root => /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(root) ? '\\' : path.sep;
 
 // These recordings relocate their isolated state root. Preserve the recorded

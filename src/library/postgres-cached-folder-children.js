@@ -122,10 +122,8 @@ async function build({ session, library, item, children }, entry) {
       if (ids && item.Type === 'AggregateFolder' && await ids.empty()) ids = null;
       if (ids) {
         if (typeof library.itemCreation?.withItem !== 'function') throw new TypeError('Folder child ID replay requires the formal item manager.');
-        const source = ids.plan(), offset = source.values.length;
         for (let after = 0n;;) {
-          const rows = (await session.client.query({ text: `SELECT source."Ordinal",source."Id" FROM (${source.text}) source
-            WHERE source."Ordinal">$${offset + 1} ORDER BY source."Ordinal" LIMIT 128`, values: [...source.values, after] })).rows;
+          const rows = await ids.page(after);
           if (!rows.length) break;
           const page = [], pageOwners = [];
           let pageFailure;
@@ -213,12 +211,8 @@ async function build({ session, library, item, children }, entry) {
         retainItem(slot, child); return operation(child);
       }),
       withPage: async (view, current, { after = 0n, limit = 128, retainItems = false } = {}, operation) => {
-        if (typeof after !== 'bigint' || after < 0n || !Number.isInteger(limit) || limit < 1 || limit > 128
-          || typeof operation !== 'function') throw new TypeError('Cached Folder pages require an ordinal, bounded limit and callback.');
-        await view.flush();
-        const plan = view.orderedPlan(), offset = plan.values.length;
-        const rows = (await current.client.query({ text: `SELECT source."Ordinal",source."SlotKey" FROM (${plan.text}) source
-          WHERE source."Ordinal">$${offset + 1} ORDER BY source."Ordinal" LIMIT $${offset + 2}`, values: [...plan.values, after, limit] })).rows;
+        if (typeof operation !== 'function') throw new TypeError('Cached Folder pages require a callback.');
+        const rows = await view.slotPage({ after, limit });
         return withSlots(view, current, rows.map(row => row.SlotKey), retainItems, items => {
           const entries = rows.map((row, index) => Object.freeze({ ordinal: BigInt(row.Ordinal), slot: row.SlotKey, item: items[index] }));
           return operation(Object.freeze({ entries: Object.freeze(entries), after: entries.at(-1)?.ordinal ?? after }));

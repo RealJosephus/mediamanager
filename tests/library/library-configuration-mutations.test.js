@@ -56,6 +56,42 @@ function assertFailure(actual, expected) {
   assert.ok(actual); assert.deepEqual(failureFields(actual), failureFields(expected)); return true;
 }
 
+test('a case-only rename preserves the library on insensitive volumes and rejects a separate target on sensitive volumes', async t => {
+  const state = await setup(t, { files: { 'first.mblink': mediaA } });
+  const target = path.join(state.views, 'library');
+  try { await fs.mkdir(target); }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    assert.equal((await state.service.renameVirtualFolder('Library', 'library')).status, 204);
+    assert.deepEqual(await fs.readdir(state.views), ['library']);
+    assert.equal(await fs.readFile(path.join(target, 'first.mblink'), 'utf8'), mediaA);
+    return;
+  }
+  await fs.writeFile(path.join(target, 'second.mblink'), mediaB);
+  assert.equal((await state.service.renameVirtualFolder('Library', 'library')).status, 409);
+  assert.deepEqual(await fs.readFile(path.join(state.directory, 'first.mblink'), 'utf8'), mediaA);
+  assert.deepEqual(await fs.readFile(path.join(target, 'second.mblink'), 'utf8'), mediaB);
+  assert.deepEqual((await fs.readdir(state.views)).sort(), ['Library', 'library']);
+  assert.deepEqual(actions(state), []);
+});
+
+test('a failed case-only rename restores the original library directory and leaves the operation retryable', async t => {
+  const state = await setup(t, { files: { 'first.mblink': mediaA } });
+  const target = path.join(state.views, 'library'), failure = new Error('Second rename failed');
+  const rename = testFileSystem.rename.bind(testFileSystem);
+  const mock = t.mock.method(testFileSystem, 'rename', (source, destination) => {
+    if (destination === target) throw failure;
+    return rename(source, destination);
+  });
+  await assert.rejects(state.service.renameVirtualFolder('Library', 'library'), error => error === failure);
+  assert.deepEqual(await fs.readdir(state.views), ['Library']);
+  assert.equal(await fs.readFile(path.join(state.directory, 'first.mblink'), 'utf8'), mediaA);
+  mock.mock.restore();
+  await state.service.renameVirtualFolder('Library', 'library');
+  assert.deepEqual(await fs.readdir(state.views), ['library']);
+  assert.equal(await fs.readFile(path.join(target, 'first.mblink'), 'utf8'), mediaA);
+});
+
 test('media-path addition writes colliding shortcuts before appending options and preserves duplicate paths', async t => {
   const state = await setup(t, { infos: [{ Path: mediaA }], files: { 'A.mblink': mediaA },
     configuration: { ContentTypes: [{ Name: mediaA, Value: 'movies' }, { Name: path.join(mediaA, 'Child'), Value: 'books' }, { Name: mediaRoot, Value: 'music' }] } });
@@ -303,8 +339,8 @@ test('virtual-folder stop failure skips finally and validation failure replaces 
   const second = await setup(t), validationFailure = new Error('Controlled root-validation failure.');
   second.service.fileSystem = { ...fs, rm: async () => { throw new Error('Controlled deletion failure.'); } };
   second.lifecycle.validateTopLibraryFolders = async () => { second.calls.push({ action: 'validate' }); throw validationFailure; };
-  await assert.rejects(second.service.removeVirtualFolder('Library', true), error => assertFailure(error, validationFailure));
-  assert.deepEqual(actions(second), ['monitor-stop', 'options-clear', 'validate']);
+  await assert.rejects(second.service.removeVirtualFolder('Library', true), error => error === validationFailure);
+  assert.deepEqual(actions(second), ['monitor-stop', 'options-clear', 'validate', 'delay', 'monitor-start']);
 });
 
 test('virtual-folder removal rejects missing and unsafe names without stopping the monitor', async t => {

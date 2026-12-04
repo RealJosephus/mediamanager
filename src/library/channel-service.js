@@ -203,20 +203,48 @@ export class ChannelService {
     return this.#items({ ...query, ChannelIds: [...(query.ChannelIds ?? [])] }, await this.#user(query), metadata, channelAccess,
       { project: consume ?? true });
   }
+  #isChannelAllowedForUser(channel, user) {
+    if (!user?.Policy) return true;
+    const policy = user.Policy;
+    const blocked = policy.BlockedChannels ?? [];
+    if (blocked.length) return !blocked.some(id => sameId(id, channel.Id));
+    return policy.EnableAllChannels === true || (policy.EnabledChannels ?? []).some(id => sameId(id, channel.Id));
+  }
   async #items(query, user, metadata, channelAccess, { project = true } = {}) {
     return this.library.withChannelEntity(query.ChannelIds[0], async channel => {
       const provider = await this.#provider(channel?.Type === 'Channel' ? channel : null);
+      if (user) {
+        if (!this.#isChannelAllowedForUser(channel, user)) {
+          throw libraryError(403, 'User is not permitted to access this channel.');
+        }
+        if (typeof provider.isEnabledFor === 'function') {
+          let enabled = false;
+          try { enabled = Boolean(await provider.isEnabledFor(dtoId(user.Id))); } catch { enabled = false; }
+          if (!enabled) throw libraryError(403, 'User is not permitted to access this channel.');
+        }
+      }
       const consume = async parent => {
         if (parent == null) throw libraryError(500, 'Object reference not set to an instance of an object.');
+        if (!sameId(parent.Id, channel.Id) && (!sameId(parent.ChannelId, channel.Id)
+          || parent.SourceType != null && parent.SourceType !== 'Channel')) {
+          throw libraryError(404, 'Channel folder not found.');
+        }
+        if (user && !sameId(parent.Id, channel.Id) && typeof this.library.isChannelParentVisible === 'function') {
+          if (!await this.library.isChannelParentVisible(parent, user)) {
+            throw libraryError(403, 'User is not permitted to access this channel folder.');
+          }
+        }
         const result = await this.#cache().get(provider, user, parent.Type === 'Channel' ? null : parent.ExternalId);
         if (!nonemptyId(query.ParentId)) query.ParentId = channel.Id;
-        query.ChannelIds = []; query.GroupByPresentationUniqueKey = false;
+        // Keep the channel ownership boundary on both stale cleanup and item
+        // queries so non-channel library records can never enter the selection.
+        query.ChannelIds = [channel.Id]; query.GroupByPresentationUniqueKey = false;
         if (result !== null) {
           if (result.Items == null) throw libraryError(500, 'Object reference not set to an instance of an object.');
           const ids = [];
           for (const info of result.Items) ids.push((await materializeChannelItem(info, { provider, channel, parent,
             library: this.library, metadata, onError: this.onError })).Id);
-          await this.library.deleteStaleChannelItems(query, ids, { user, parent, channelAccess });
+          await this.library.deleteStaleChannelItems(query, ids, { user, parent, channelId: channel.Id, channelAccess });
         }
         return this.library.queryChannelItems(query, { user, channelAccess, project });
       };

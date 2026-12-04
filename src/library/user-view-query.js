@@ -24,6 +24,21 @@ export function groupedMediaFolders(folders, user) {
   return folders.filter(folder => eligibleForGrouping(folder) && grouped.some(id => sameId(id, folder.Id)));
 }
 
+const userViewItemTypes = new Map([
+  ['books', ['Book', 'AudioBook']],
+  ['moviemovies', ['Movie']],
+  ['moviefavorites', ['Movie']],
+  ['movielatest', ['Movie']],
+  ['movieresume', ['Movie']],
+  ['moviegenre', ['Movie']],
+  ['tvshowseries', ['Series']],
+  ['tvfavoriteseries', ['Series']],
+  ['tvfavoriteepisodes', ['Episode']],
+  ['tvlatest', ['Episode']],
+  ['tvresume', ['Episode']],
+  ['tvgenre', ['Series']],
+]);
+
 export function userViewQueryPlan(query, view, state, user) {
   const type = collectionType(view);
   // A nonempty, unresolved DisplayParentId does not fall back to ParentId.
@@ -48,11 +63,7 @@ export function userViewQueryPlan(query, view, state, user) {
     delete query.parentid;
     return { parent: state.items.find(item => item.Type === 'UserRootFolder'), directRepository: true };
   }
-  const types = {
-    books: ['Book', 'AudioBook'], moviemovies: ['Movie'], moviefavorites: ['Movie'], movielatest: ['Movie'],
-    movieresume: ['Movie'], moviegenre: ['Movie'], tvshowseries: ['Series'], tvfavoriteseries: ['Series'],
-    tvfavoriteepisodes: ['Episode'], tvlatest: ['Episode'], tvresume: ['Episode'], tvgenre: ['Series'],
-  }[type];
+  const types = userViewItemTypes.get(type);
   if (types) {
     // These builders call InternalItemsQuery.SetUser even when the caller is
     // an API key without a user, which dereferences null in the frozen server.

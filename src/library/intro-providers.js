@@ -31,12 +31,10 @@ export class IntroProviderManager {
     } else if (info.Path) {
       try {
         const resolved = await this.resolvePath(info.Path);
-        video = VIDEO_TYPES.has(resolved?.Type) ? resolved : null;
-        if (!video) this.logger.error?.(`Intro resolver returned null for ${info.Path}.`);
+        if (!VIDEO_TYPES.has(resolved?.Type)) this.logger.error?.(`Intro resolver returned null for ${info.Path}.`);
         else {
-          const saved = await this.getItem(video.Id);
-          if (!VIDEO_TYPES.has(saved?.Type)) return null;
-          video = saved;
+          const saved = await this.getItem(resolved.Id);
+          if (VIDEO_TYPES.has(saved?.Type)) video = saved;
         }
       } catch (error) { this.logger.error?.(error, `Error resolving path ${info.Path}.`); }
     } else this.logger.error?.('IntroProvider returned an IntroInfo with null Path and ItemId.');

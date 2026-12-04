@@ -3,12 +3,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { decodeNativeText } from '../core/native-text.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { getNewItemId } from '../core/identity.js';
+import { withCleanup } from '../core/operation-failure.js';
 import { collectionType } from './user-view-query.js';
 import { idKey, libraryError } from './records.js';
 import { nativeContainsSubPath, nativeFileNameWithoutExtension } from './native-path.js';
 import { nativeFileSystemPathsEqual } from './root-folder-file-data.js';
 import { imagePathApi } from '../metadata/image-assets.js';
 import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
+import { StorageError } from '../storage/errors.js';
 import { randomUUID } from 'node:crypto';
 import { parseCollectionTypeOption } from './collection-type-options.js';
 
@@ -31,6 +33,7 @@ export class LibraryConfigurationService {
   #closed = false;
   #background = new Set();
   #operations = new Map();
+  #monitorGeneration = 0;
   #closing;
   constructor(options = {}) {
     const { programDataPath, optionsStore, configurationStore, mediaAssets,
@@ -70,6 +73,7 @@ export class LibraryConfigurationService {
       return metadataAdmission.run(() => this.#append(operation)).finally(() => { entry.pending--; finish(); });
     };
     const admission = Object.freeze({
+      initialize: () => run(() => this.#initialize()),
       addVirtualFolder: (name, collectionType, options, refreshLibrary = false) => run(() => this.#addVirtualFolder(name, collectionType, options, refreshLibrary)),
       removeVirtualFolder: (name, refreshLibrary = false) => run(() => this.#removeVirtualFolder(name, refreshLibrary)),
       removeMediaPath: (name, mediaPath) => run(() => this.#removeMediaPath(name, mediaPath)),
@@ -113,10 +117,11 @@ export class LibraryConfigurationService {
       }
     }
   }
-  initialize() { return this.#enqueue(async () => {
+  async #initialize() {
     await this.fileSystem.mkdir(await this.#statePath(this.root), { recursive: true });
     await this.#statePath(this.root);
-  }); }
+  }
+  initialize() { return this.#enqueue(() => this.#initialize()); }
   async #directoryExists(filename) {
     try { return (await this.fileSystem.stat(filename)).isDirectory(); }
     catch (error) { if (absent(error)) return false; throw error; }
@@ -133,6 +138,9 @@ export class LibraryConfigurationService {
   async #virtualDirectory(name) {
     if (!validLibrarySegment(name)) {
       throw libraryError(404, 'The media collection does not exist.');
+    }
+    if (process.platform !== 'win32' && /[\\:]/u.test(name)) {
+      throw new StorageError('invalid-path', 'The library name contains a reserved path character.');
     }
     return this.#statePath(path.join(this.root, name));
   }
@@ -213,7 +221,7 @@ export class LibraryConfigurationService {
     await this.configurationStore.updateContentTypes(entries => entries.filter(entry => !matches(entry)));
   }
   async #shortcut(directory, info) {
-    let basename = nativeFileNameWithoutExtension(info.Path), filename = path.join(directory, basename + '.mblink');
+    let basename = nativeFileNameWithoutExtension(info.Path).replace(/["<>|\x00-\x1f:*?\\/]/gu, ''), filename = path.join(directory, basename + '.mblink');
     while (await this.#fileExists(filename)) { basename += '1'; filename = path.join(directory, basename + '.mblink'); }
     const target = this.optionsStore.reversePath(info.Path);
     // Exclusive creation also prevents a link introduced after #statePath
@@ -222,21 +230,42 @@ export class LibraryConfigurationService {
     await this.invalidateDirectory(filename);
     await this.#removeContentTypeOverrides(info.Path);
   }
-  #startScanInBackground() {
-    if (this.lifecycle.isScanRunning) return;
-    this.#runInBackground(() => this.queueLibraryScan());
-  }
   #runInBackground(operation) {
     const task = Promise.resolve().then(() => this.runBackground(operation)).catch(error => {
       try { this.onError(error); } catch { /* Background reporting cannot undo the configured library. */ }
     }).finally(() => this.#background.delete(task));
     this.#background.add(task);
   }
-  #finishPathChange(refreshLibrary) {
+  async #stopMonitor() {
+    const generation = ++this.#monitorGeneration;
+    await this.monitor.stop();
+    return generation;
+  }
+  async #restartMonitor(generation) {
+    if (generation !== this.#monitorGeneration || this.lifecycle.isScanRunning) return;
+    await this.monitor.start();
+  }
+  async #queueScanOrRestart(generation) {
+    let queued = false;
+    await withCleanup(async () => { await this.queueLibraryScan(); queued = true; },
+      [() => !queued && this.#restartMonitor(generation)], 'Library scan queueing and monitor recovery failed.');
+  }
+  #finishPathChange(refreshLibrary, generation) {
     this.#runInBackground(async () => {
-      if (refreshLibrary) await this.queueLibraryScan();
-      else { await this.sleep(1000); await this.monitor.start(); }
+      if (refreshLibrary) await this.#queueScanOrRestart(generation);
+      else { await this.sleep(1000); await this.#restartMonitor(generation); }
     });
+  }
+  async #finishFolderChange(generation, refreshLibrary, validate) {
+    let validated = false;
+    await withCleanup(async () => { await validate(); validated = true; }, [async () => {
+      if (validated && refreshLibrary) {
+        if (!this.lifecycle.isScanRunning) this.#runInBackground(() => this.#queueScanOrRestart(generation));
+      } else {
+        await this.sleep(1000);
+        await this.#restartMonitor(generation);
+      }
+    }], 'Library configuration validation and monitor recovery failed.');
   }
   addVirtualFolder(name, collectionType, options, refreshLibrary = false) {
     return this.#enqueue(() => this.#addVirtualFolder(name, collectionType, options, refreshLibrary));
@@ -255,8 +284,8 @@ export class LibraryConfigurationService {
       if (!await this.#mediaDirectoryExists(info.Path)) throw libraryError(400, 'The specified media path does not exist.');
     }
     await this.#statePath(directory);
-    await this.monitor.stop();
-    try {
+    const generation = await this.#stopMonitor();
+    await withCleanup(async () => {
       await this.fileSystem.mkdir(await this.#statePath(directory), { recursive: true });
       if (collectionType != null) await this.fileSystem.writeFile(await this.#statePath(path.join(directory,
         String(collectionType).toLowerCase() + '.collection')), '', { flag: 'wx' });
@@ -267,11 +296,8 @@ export class LibraryConfigurationService {
         await this.#shortcut(directory, info);
       }
       await this.invalidateDirectory(directory);
-    } finally {
-      await this.lifecycle.validateTopLibraryFolders();
-      if (refreshLibrary) this.#startScanInBackground();
-      else { await this.sleep(1000); await this.monitor.start(); }
-    }
+    }, [() => this.#finishFolderChange(generation, refreshLibrary, () => this.lifecycle.validateTopLibraryFolders())],
+    'Library creation and monitor recovery failed.');
   }
   addMediaPath(name, info) {
     return this.#enqueue(() => this.#addMediaPath(name, info));
@@ -288,12 +314,12 @@ export class LibraryConfigurationService {
   }
   addMediaPathFromRequest(request, refreshLibrary = false) {
     return this.#enqueue(async () => {
-      await this.monitor.stop();
+      const generation = await this.#stopMonitor();
       try {
         const info = request.PathInfo ?? (request.Path != null ? { Path: request.Path } : null);
         if (info == null) throw libraryError(400, "PathInfo and Path can't both be null.");
         await this.#addMediaPath(request.Name, info);
-      } finally { this.#finishPathChange(refreshLibrary); }
+      } finally { this.#finishPathChange(refreshLibrary, generation); }
     });
   }
   updateMediaPath(name, info) {
@@ -327,9 +353,9 @@ export class LibraryConfigurationService {
       if (typeof name !== 'string' || clrTrim(name) === '' || typeof mediaPath !== 'string' || clrTrim(mediaPath) === '') {
         throw libraryError(400, 'The library name and media path are required.');
       }
-      await this.monitor.stop();
+      const generation = await this.#stopMonitor();
       try { await this.#removeMediaPath(name, mediaPath); }
-      finally { this.#finishPathChange(refreshLibrary); }
+      finally { this.#finishPathChange(refreshLibrary, generation); }
     });
   }
   renameVirtualFolder(name, newName, refreshLibrary = false) {
@@ -340,10 +366,17 @@ export class LibraryConfigurationService {
       if (!validLibrarySegment(newName)) return { status: 400, body: 'The new name is not a valid library name.' };
       const newPath = await this.#statePath(path.join(this.root, newName));
       if (!validLibrarySegment(name)) return { status: 404, body: 'The media collection does not exist.' };
-      let currentPath = await this.#statePath(path.join(this.root, name));
+      const currentPath = await this.#statePath(path.join(this.root, name));
       if (!await this.#directoryExists(currentPath)) return { status: 404, body: 'The media collection does not exist.' };
-      const samePath = ordinalIgnoreCaseKey(currentPath) === ordinalIgnoreCaseKey(newPath);
-      if (!samePath && await this.#directoryExists(newPath)) return { status: 409, body: `The media library already exists at ${newPath}.` };
+      const sameNameIgnoringCase = ordinalIgnoreCaseKey(currentPath) === ordinalIgnoreCaseKey(newPath);
+      if (currentPath !== newPath && await this.#directoryExists(newPath)) {
+        // A case-insensitive volume lists one entry for both spellings. A
+        // case-sensitive volume can contain two independent libraries.
+        const names = sameNameIgnoringCase && await this.fileSystem.readdir(await this.#statePath(this.root));
+        if (!sameNameIgnoringCase || names.includes(name) && names.includes(newName)) {
+          return { status: 409, body: `The media library already exists at ${newPath}.` };
+        }
+      }
       const root = await this.host.getUserRootFolder();
       const type = 'MediaBrowser.Controller.Entities.CollectionFolder';
       const old = await this.host.withCachedChildren(root, children => children.firstByPath(currentPath, type));
@@ -351,28 +384,41 @@ export class LibraryConfigurationService {
         enableCaseSensitiveItemIds: this.configuration.EnableCaseSensitiveItemIds });
       const previous = { Name: old?.Name ?? path.basename(currentPath), Id: old?.Id ?? folderId(currentPath) };
       const next = { Name: path.basename(newPath), Id: folderId(newPath) };
-      await this.monitor.stop();
+      const generation = await this.#stopMonitor();
       try {
-        if (samePath) {
+        if (sameNameIgnoringCase) {
           const temporary = await this.#statePath(path.join(this.root, randomUUID().replaceAll('-', '')));
           await this.fileSystem.rename(await this.#statePath(currentPath), temporary);
-          currentPath = temporary;
+          try { await this.fileSystem.rename(temporary, await this.#statePath(newPath)); }
+          catch (error) {
+            try { await this.fileSystem.rename(temporary, await this.#statePath(currentPath)); }
+            catch (rollback) { throw new AggregateError([error, rollback], 'The library rename and its rollback failed.'); }
+            throw error;
+          }
+        } else {
+          await this.fileSystem.rename(await this.#statePath(currentPath), await this.#statePath(newPath));
         }
-        await this.fileSystem.rename(await this.#statePath(currentPath), await this.#statePath(newPath));
         await this.options.users?.replaceLibraryPreferences(previous, next, collectionType(old), this.options);
       } finally {
-        await this.optionsStore.clear();
-        if (refreshLibrary) this.#runInBackground(async () => {
-          await this.lifecycle.validateTopLibraryFolders({ removeRoot: true });
-          const root = await this.host.getUserRootFolder();
-          const folder = await this.host.withCachedChildren(root, children => children.firstByPath(newPath));
-          await this.host.clearIgnoreRuleCache();
-          if (String(folder?.NativeType ?? folder?.Type ?? '').split('.').at(-1) === 'CollectionFolder') {
-            await this.host.refreshPhysicalFolders(folder);
-          } else await this.queueLibraryScan();
-          await this.host.clearIgnoreRuleCache();
-        });
-        else this.#finishPathChange(false);
+        try { await this.optionsStore.clear(); }
+        finally {
+          if (refreshLibrary) this.#runInBackground(async () => {
+            let queuedScan = false;
+            try {
+              await this.lifecycle.validateTopLibraryFolders({ removeRoot: true });
+              const root = await this.host.getUserRootFolder();
+              const folder = await this.host.withCachedChildren(root, children => children.firstByPath(newPath));
+              await this.host.clearIgnoreRuleCache();
+              if (String(folder?.NativeType ?? folder?.Type ?? '').split('.').at(-1) === 'CollectionFolder') {
+                await this.host.refreshPhysicalFolders(folder);
+              } else { await this.queueLibraryScan(); queuedScan = true; }
+              await this.host.clearIgnoreRuleCache();
+            } finally {
+              if (!queuedScan) await this.#restartMonitor(generation);
+            }
+          });
+          else this.#finishPathChange(false, generation);
+        }
       }
       return { status: 204 };
     });
@@ -398,16 +444,15 @@ export class LibraryConfigurationService {
     if (typeof name !== 'string' || clrTrim(name) === '') throw libraryError(400, 'The library name is required.');
     const directory = await this.#virtualDirectory(name);
     if (!await this.#directoryExists(directory)) throw libraryError(404, 'The media folder does not exist.');
-    await this.monitor.stop();
+    const generation = await this.#stopMonitor();
     try {
       await this.fileSystem.rm(await this.#statePath(directory), { recursive: true });
       await this.invalidateDirectory(directory);
     } finally {
-      await this.optionsStore.clear();
-      if (refreshLibrary) {
-        await this.lifecycle.validateTopLibraryFolders({ removeRoot: true });
-        this.#startScanInBackground();
-      } else { await this.sleep(1000); await this.monitor.start(); }
+      await this.#finishFolderChange(generation, refreshLibrary, async () => {
+        await this.optionsStore.clear();
+        if (refreshLibrary) await this.lifecycle.validateTopLibraryFolders({ removeRoot: true });
+      });
     }
   }
   getVirtualFolders(includeRefreshState = false) {

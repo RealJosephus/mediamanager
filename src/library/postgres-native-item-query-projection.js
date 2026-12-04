@@ -90,6 +90,7 @@ export async function createPostgresNativeItemQueryProjection(session) {
     return appendPage([{ item, slot, ordinal }]);
   }, appendPage, async close() {
     if (closed) return; closed = true;
-    await session.client.query(`DROP TABLE ${table}`);
+    try { await session.client.query(`DROP TABLE ${table}`); }
+    catch (error) { if (error instanceof Error) session.discardConnection?.(error); throw error; }
   } });
 }

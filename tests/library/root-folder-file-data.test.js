@@ -7,7 +7,7 @@ import { IdentityAccessMap, StorageRegistry, VirtualFileSystem } from '../../src
 import { MemoryStorageAdapter } from '../../src/storage/testing/memory-adapter.js';
 
 for (const identity of [
-  { root: 'Z:\\LibraryRefresh', style: 'windows', separator: '\\' },
+  { root: 'Z:\\LibraryRefresh', style: 'windows', separator: '\\', shortcutName: '.mblink' },
   { root: '\\\\media-server\\share\\LibraryRefresh', style: 'windows', separator: '\\' },
   { root: '/LibraryRefresh', style: 'posix', separator: '/' },
 ]) test(`root shortcut reaches mapped ${identity.style} media identity ${identity.root} on any host`, async t => {
@@ -17,7 +17,7 @@ for (const identity of [
   const adapter = await registry.createInstance('media', 'memory', {});
   for (const directory of ['/views', '/media', '/media/Album']) await adapter.mkdir(directory);
   const album = identity.root + identity.separator + 'Album';
-  await adapter.write('/views/source.mblink', Buffer.from(album + identity.separator), { overwrite: true });
+  await adapter.write('/views/' + (identity.shortcutName ?? 'source.mblink'), Buffer.from(album + identity.separator), { overwrite: true });
   const vfs = new VirtualFileSystem(registry);
   vfs.mount({ path: '/mapped', instanceId: 'media', capabilities: {} });
   const identityMap = new IdentityAccessMap();
@@ -31,6 +31,14 @@ for (const identity of [
   assert.deepEqual((await source.normalizeRootPaths([
     { Path: album, IsDirectory: true }, { Path: identity.root, IsDirectory: true },
   ])).map(entry => entry.Path), [identity.root], 'descendants are removed using the identity namespace separators');
+  assert.equal(args.complete, true);
+  const listPage = adapter.listPage.bind(adapter);
+  t.mock.method(adapter, 'listPage', async (...args) => ({
+    ...await listPage(...args), snapshot: null, consistency: 'weak', deletionSafe: false,
+  }));
+  const partial = await source.resolveArgs({ Type: 'Folder', Path: '/instance/views' });
+  assert.deepEqual(partial.files, args.files);
+  assert.equal(partial.complete, false);
 });
 
 test('root identity normalization preserves explicit styles, host-relative resolution and invalid-path errors', () => {

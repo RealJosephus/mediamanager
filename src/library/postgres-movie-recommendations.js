@@ -52,8 +52,8 @@ function buildPersonRecommendationsPlan(database, { watchedIds, itemTypes, itemL
       FROM names JOIN ${people} person ON person."Name" = names.name
         AND (names.kind = 3 OR ${role} COLLATE "C" = 'Director')
       JOIN ${credits} credit ON ${same('credit."PeopleId"', 'person."Id"')}
-      JOIN accessible ON accessible."Id" = credit."ItemId"
-      JOIN ${items} item ON item."Id" = accessible."Id"
+      JOIN accessible ON ${same('accessible."Id"', 'credit."ItemId"')}
+      JOIN ${items} item ON ${same('item."Id"', 'accessible."Id"')}
     ), representatives AS (
       SELECT DISTINCT ON (kind,name,"PresentationUniqueKey") *
       FROM matches ORDER BY kind,name,"PresentationUniqueKey",alternate,"Id"

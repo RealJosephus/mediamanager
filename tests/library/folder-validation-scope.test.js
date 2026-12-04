@@ -98,6 +98,20 @@ test('postgres: folder path replacement keeps the first original case-insensitiv
   await f.released();
 });
 
+test('postgres: unreadable directory prefixes cover collapsed paths and respect segment boundaries', pg, async t => {
+  const f = await fixture(t);
+  await f.seed(2, { Path: '/library/film' });
+  await f.seed(3, { Path: '/library/film/collapsed.mkv' });
+  await f.seed(4, { Path: '/library/film-extra/other.mkv' });
+  await f.run(async scope => {
+    await scope.excludeUnobservedPaths(['/library/film']);
+    const seen = [];
+    await scope.eachRemoval(item => { seen.push(idKey(item.Id)); });
+    assert.deepEqual(seen, [idKey(id(4))]);
+  });
+  await f.released();
+});
+
 test('postgres: accessible folder children outlive the request scope with resolver order and observed live changes', pg, async t => {
   const f = await fixture(t);
   const first = Object.assign(newNativeItemEntity(movieType), { Id: id(10), Name: 'First', Path: '/library/first.mkv' });

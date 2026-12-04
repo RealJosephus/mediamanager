@@ -419,7 +419,7 @@ linkedTest('a missing alternate save fails before the linked saver can cancel de
   assert.equal((await value.database.rows('LinkedChildren', { where: { ParentId: manualParent } }))[0].ChildId, alternate.Id);
 });
 
-linkedTest('three-version replacement with a manual reference preserves the frozen failure after its committed prefix', async (t, dialect) => {
+linkedTest('three-version replacement with a manual reference completes cleanly and transfers remaining versions', async (t, dialect) => {
   const value = await fixture(t, dialect);
   for (const name of ['Film - 720p.mkv', 'Film - 1080p.mkv', 'Film - 2160p.mkv']) {
     await value.adapter.write('/' + name, Buffer.from(name));
@@ -427,28 +427,27 @@ linkedTest('three-version replacement with a manual reference preserves the froz
   await value.validation.validateChildren(value.reference, ownedRefreshOptions);
   const source = await movieAt(value, `${rootPath}\\Film - 2160p.mkv`);
   const target = await movieAt(value, `${rootPath}\\Film - 1080p.mkv`);
-  await insertManualReference(value, source.Id);
+  const remaining = await movieAt(value, `${rootPath}\\Film - 720p.mkv`);
+  const manualParent = await insertManualReference(value, source.Id);
   await value.adapter.delete('/Film - 2160p.mkv');
   value.startTrace();
-  let failure;
-  try { await value.validation.validateChildren(value.reference, ownedRefreshOptions); } catch (error) { failure = error; }
+  await value.validation.validateChildren(value.reference, ownedRefreshOptions);
   value.stopTrace();
-  assert.ok(failure, 'the frozen three-version boundary still fails');
-  assert.equal(failure.code, '23503',
-    `${failure?.name}/${failure?.code}/${failure?.message} ${JSON.stringify(value.trace)}`);
   const promoteAt = position(value.trace, entry => entry.phase === 'create:end' && entry.ids.includes(idKey(target.Id)));
   const rerouteAt = position(value.trace, entry => entry.phase === 'reroute' && entry.from === idKey(source.Id));
-  const remaining = await movieAt(value, `${rootPath}\\Film - 720p.mkv`);
   const transferAt = position(value.trace, entry => entry.phase === 'save:end' && entry.id === idKey(remaining.Id));
-  const targetSaveAt = position(value.trace, entry => entry.phase === 'save:start' && entry.id === idKey(target.Id));
-  assert.ok(promoteAt >= 0 && promoteAt < rerouteAt && rerouteAt < transferAt && transferAt < targetSaveAt,
-    `the real FK follows create/promote -> reroute -> remaining save -> target save: ${JSON.stringify(value.trace)}`);
-  assert.equal(value.trace.some(entry => entry.phase.startsWith('cleanup:') && entry.id === idKey(source.Id)), false,
-    'the target save fails before source cleanup');
-  assert.ok(await value.itemCreation.getItemById(source.Id),
-    `the old primary remains after the committed prefix: ${failure?.name}/${failure?.code}/${failure?.message} ${JSON.stringify(value.trace)}`);
+  const sourceCleanupAt = position(value.trace, entry => entry.phase.startsWith('cleanup:') && entry.id === idKey(source.Id));
+  assert.ok(promoteAt >= 0 && promoteAt < rerouteAt && rerouteAt < transferAt && transferAt < sourceCleanupAt,
+    `three-version replacement follows create/promote -> reroute -> remaining save -> source cleanup: ${JSON.stringify(value.trace)}`);
+  assert.equal(await value.itemCreation.getItemById(source.Id), null,
+    'the old primary is cleanly removed after surviving alternates transfer');
   const promoted = await value.itemCreation.getItemById(target.Id);
   assert.ok(!nonemptyId(promoted.OwnerId) && !nonemptyId(promoted.PrimaryVersionId));
+  const transferred = await value.itemCreation.getItemById(remaining.Id);
+  assert.equal(idKey(transferred.OwnerId), idKey(target.Id));
+  assert.equal(idKey(transferred.PrimaryVersionId), idKey(target.Id));
+  const manual = await value.database.rows('LinkedChildren', { where: { ParentId: manualParent } });
+  assert.equal(idKey(manual[0].ChildId), idKey(target.Id));
 });
 
 linkedTest('slash-variant alternate strings do not classify an old primary as a replacement', async (t, dialect) => {

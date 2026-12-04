@@ -2,6 +2,8 @@ import { BindingError, HttpResult, commaGuidValues, commaStringValues, guidValue
 import { bindJsonModel, validateJsonModel } from './json-model-binding.js';
 import { enumName, mediaTypes } from '../sessions/binding.js';
 import { clrTrim } from '../metadata/whitespace.js';
+import { itemImageTypes } from '../library/dto.js';
+import { controllerItemFields } from './item-fields.js';
 
 const zeroGuid = '00000000000000000000000000000000';
 
@@ -175,8 +177,32 @@ export function registerPlaylistRoutes(add, { playlists, users }) {
     const user = await effectiveUser(context, guidValue(queryValue(context.query, 'userId'), 'userId'));
     const startIndex = integerValue(queryValue(context.query, 'startIndex'), 'startIndex');
     const limit = integerValue(queryValue(context.query, 'limit'), 'limit');
-    const projectionNames = new Set(['fields', 'enableimages', 'enableuserdata', 'imagetypelimit', 'enableimagetypes']);
-    const dtoOptions = Object.fromEntries([...context.query].filter(([name]) => projectionNames.has(name.toLowerCase())));
+    const dtoOptions = {};
+    const scalarNames = new Set(['enableimages', 'enableuserdata', 'imagetypelimit']);
+    const enumLists = { fields: controllerItemFields, enableimagetypes: itemImageTypes };
+    const collected = new Map();
+    const firstKey = new Map();
+    for (const [name, value] of context.query) {
+      const lower = name.toLowerCase();
+      if (scalarNames.has(lower)) {
+        if (!firstKey.has(lower)) { firstKey.set(lower, name); dtoOptions[name] = value; }
+      } else if (Object.hasOwn(enumLists, lower)) {
+        if (!firstKey.has(lower)) firstKey.set(lower, name);
+        const list = collected.get(lower) ?? [];
+        list.push(value);
+        collected.set(lower, list);
+      }
+    }
+    for (const [lower, rawValues] of collected) {
+      const parts = rawValues.length > 1 ? rawValues : rawValues[0]?.split(',').filter(Boolean) ?? [];
+      const filtered = parts.flatMap(entry => {
+        try {
+          const matched = enumName(entry.trim(), enumLists[lower]);
+          return typeof matched === 'string' ? [matched] : [];
+        } catch { return []; }
+      });
+      if (filtered.length) dtoOptions[firstKey.get(lower)] = filtered.join(',');
+    }
     return service().getItems(guidValue(context.params.playlistId, 'playlistId'), {
       user, startIndex, limit, dtoOptions
     });

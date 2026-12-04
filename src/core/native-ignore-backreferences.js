@@ -1,8 +1,17 @@
 // CLR backreferences fail when their capture has not participated. ECMAScript
 // accepts an unmatched reference as empty, so reference patterns need a matcher.
-export function compileNativeBackreferences(source) {
+const DEFAULT_MAX_STEPS = 200_000;
+const DEFAULT_MAX_DEPTH = 256;
+
+export class IgnoreRuleLimitError extends RangeError {
+  code = 'ignore-rule-limit';
+}
+
+export function compileNativeBackreferences(source, { maxSteps = DEFAULT_MAX_STEPS, maxDepth = DEFAULT_MAX_DEPTH } = {}) {
   let index = 0, capture = 0;
-  const atomic = text => ({ kind: 'atom', expression: new RegExp(text, 'y') });
+  const atomic = (text, group = false) => ({ kind: 'atom', expression: new RegExp(text, 'y'),
+    zeroWidth: ['^', '$', '\\b', '\\B'].includes(text),
+    reverse: group ? new RegExp(`(?<=(${text}))`, 'y') : undefined });
   const groupEnd = start => {
     let depth = 0, inClass = false;
     for (let end = start; end < source.length; end++) {
@@ -16,17 +25,31 @@ export function compileNativeBackreferences(source) {
     }
     throw new SyntaxError('Unterminated native reference group.');
   };
-  const expression = () => {
+  const expression = (parseDepth = 0) => {
+    if (parseDepth > maxDepth) throw new IgnoreRuleLimitError('Native reference expression exceeds maximum nesting depth.');
     const branches = [];
     do {
       const children = [];
       while (index < source.length && ![')', '|'].includes(source[index])) {
         let node;
         const start = index, char = source[index++];
-        if (char === '(' && source[index] === '?') {
-          index = groupEnd(start); node = atomic(source.slice(start, index));
+        if (char === '(' && source[index] === '?' && source[index + 1] === ':') {
+          index += 2;
+          node = expression(parseDepth + 1);
+          if (source[index++] !== ')') throw new SyntaxError('Unterminated native non-capturing group.');
+        } else if (char === '(' && source[index] === '?') {
+          const assertion = /^\?(<?)([=!])/u.exec(source.slice(index, index + 3));
+          if (assertion) {
+            index += assertion[0].length;
+            const child = expression(parseDepth + 1);
+            if (source[index++] !== ')') throw new SyntaxError('Unterminated native lookaround.');
+            node = { kind: 'assertion', child, direction: assertion[1] ? -1 : 1, negative: assertion[2] === '!' };
+          } else {
+            index = groupEnd(start);
+            node = atomic(source.slice(start, index), true);
+          }
         } else if (char === '(') {
-          const id = ++capture, child = expression();
+          const id = ++capture, child = expression(parseDepth + 1);
           if (source[index++] !== ')') throw new SyntaxError('Unterminated native capture.');
           node = { kind: 'capture', id, child };
         } else if (char === '[') {
@@ -70,58 +93,133 @@ export function compileNativeBackreferences(source) {
     } while (true);
     return branches.length === 1 ? branches[0] : { kind: 'alternative', branches };
   };
-  const tree = expression();
+  const tree = expression(0);
   if (index !== source.length) throw new SyntaxError('Invalid native reference expression.');
   // Validate the complete expression, including quantifier limits and anchors.
   new RegExp(source);
-  function* match(node, state, value) {
+  const stepBudget = budget => {
+    if (budget.exceeded) return false;
+    if (++budget.steps > budget.maxSteps || budget.signal?.aborted) {
+      budget.exceeded = true;
+      return false;
+    }
+    return true;
+  };
+  function* match(node, state, value, budget, direction = 1) {
+    if (!stepBudget(budget)) return;
     switch (node.kind) {
       case 'atom': {
-        node.expression.lastIndex = state.position;
-        const found = node.expression.exec(value);
-        if (found) yield { ...state, position: node.expression.lastIndex };
+        const reverse = direction < 0 && node.reverse;
+        const expression = reverse || node.expression;
+        const start = direction < 0 && !reverse && !node.zeroWidth ? state.position - 1 : state.position;
+        if (start < 0) return;
+        expression.lastIndex = start;
+        const found = expression.exec(value);
+        if (found) yield { ...state, position: reverse ? start - found[1].length : direction < 0 ? start : expression.lastIndex };
         return;
       }
       case 'reference': {
         const text = state.captures[node.id];
-        if (text !== undefined && value.startsWith(text, state.position)) yield { ...state, position: state.position + text.length };
+        if (text === undefined) return;
+        const start = direction < 0 ? state.position - text.length : state.position;
+        if (start >= 0 && value.startsWith(text, start)) yield { ...state, position: state.position + direction * text.length };
         return;
       }
       case 'capture': {
-        for (const found of match(node.child, state, value)) {
-          const captures = found.captures.slice(); captures[node.id] = value.slice(state.position, found.position);
+        for (const found of match(node.child, state, value, budget, direction)) {
+          if (budget.exceeded) return;
+          const captures = found.captures.slice();
+          const start = Math.min(state.position, found.position), end = Math.max(state.position, found.position);
+          captures[node.id] = value.slice(start, end);
           yield { ...found, captures };
         }
         return;
       }
+      case 'assertion': {
+        // An assertion commits its first successful match without moving the outer cursor.
+        let found;
+        for (const candidate of match(node.child, state, value, budget, node.direction)) { found = candidate; break; }
+        if (budget.exceeded) return;
+        if (node.negative && !found) yield state;
+        else if (!node.negative && found) yield { ...state, captures: found.captures };
+        return;
+      }
       case 'alternative': {
-        for (const branch of node.branches) yield* match(branch, state, value);
+        for (const branch of node.branches) {
+          if (budget.exceeded) return;
+          yield* match(branch, state, value, budget, direction);
+        }
         return;
       }
       case 'sequence': {
-        function* next(offset, current) {
-          if (offset === node.children.length) { yield current; return; }
-          for (const found of match(node.children[offset], current, value)) yield* next(offset + 1, found);
+        if (!node.children.length) { yield state; return; }
+        const stack = [{ offset: 0, state, iterator: null }];
+        while (stack.length) {
+          if (!stepBudget(budget)) return;
+          const frame = stack[stack.length - 1];
+          if (frame.offset === node.children.length) {
+            stack.pop();
+            yield frame.state;
+            continue;
+          }
+          const index = direction < 0 ? node.children.length - 1 - frame.offset : frame.offset;
+          frame.iterator ??= match(node.children[index], frame.state, value, budget, direction);
+          const next = frame.iterator.next();
+          if (budget.exceeded) return;
+          if (!next.done) {
+            stack.push({ offset: frame.offset + 1, state: next.value, iterator: null });
+          } else {
+            stack.pop();
+          }
         }
-        yield* next(0, state); return;
+        return;
       }
       case 'repeat': {
-        function* repeat(count, current) {
-          if (node.lazy && count >= node.min) yield current;
-          if (count < node.max) for (const found of match(node.child, current, value)) {
-            if (found.position !== current.position || count + 1 < node.min) yield* repeat(count + 1, found);
-            else if (count + 1 >= node.min) yield found;
+        const stack = [{ count: 0, state, iterator: null, phase: 0 }];
+        while (stack.length) {
+          if (!stepBudget(budget)) return;
+          const frame = stack[stack.length - 1];
+          if (frame.phase === 0) {
+            frame.phase = 1;
+            if (node.lazy && frame.count >= node.min) {
+              yield frame.state;
+              continue;
+            }
           }
-          if (!node.lazy && count >= node.min) yield current;
+          if (frame.phase === 1) {
+            if (frame.count < node.max) {
+              frame.iterator ??= match(node.child, frame.state, value, budget, direction);
+              const next = frame.iterator.next();
+              if (budget.exceeded) return;
+              if (!next.done) {
+                const found = next.value;
+                if (found.position !== frame.state.position || frame.count + 1 < node.min) {
+                  stack.push({ count: frame.count + 1, state: found, iterator: null, phase: 0 });
+                } else if (frame.count + 1 >= node.min) {
+                  yield found;
+                }
+                continue;
+              }
+            }
+            frame.phase = 2;
+          }
+          stack.pop();
+          if (!node.lazy && frame.count >= node.min) yield frame.state;
         }
-        yield* repeat(0, state); return;
+        return;
       }
       default: throw new Error('Unknown native reference node.');
     }
   }
-  return { test(value) {
+  return { test(value, { signal, throwOnLimit = false } = {}) {
+    const budget = { steps: 0, maxSteps, exceeded: false, signal };
     for (let position = 0; position <= value.length; position++) {
-      for (const found of match(tree, { position, captures: [] }, value)) { void found; return true; }
+      if (budget.exceeded || signal?.aborted) break;
+      for (const found of match(tree, { position, captures: [] }, value, budget)) { void found; return true; }
+    }
+    if (throwOnLimit) {
+      signal?.throwIfAborted();
+      if (budget.exceeded) throw new IgnoreRuleLimitError('Native ignore matching exceeded its step budget.');
     }
     return false;
   } };

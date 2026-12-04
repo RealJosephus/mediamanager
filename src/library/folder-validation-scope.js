@@ -124,7 +124,7 @@ class FolderValidationScope {
       throw new StorageError('not-supported', 'Changing an existing folder child requires structural reconciliation.');
     }
     if (!deletionSafe && (await this.query(`SELECT EXISTS(SELECT 1 FROM ${t.current} current
-      WHERE "Deletable" AND NOT EXISTS(SELECT 1 FROM ${t.claims} claim WHERE claim."Key"=current."Key")) AS unsafe`)).rows[0].unsafe) {
+      WHERE "Active" AND "Deletable" AND NOT EXISTS(SELECT 1 FROM ${t.claims} claim WHERE claim."Key"=current."Key")) AS unsafe`)).rows[0].unsafe) {
       throw new StorageError('not-supported', 'Removing folder children requires a strong complete directory snapshot.');
     }
     if (!deletionSafe) for (const claim of claims) {
@@ -139,6 +139,22 @@ class FolderValidationScope {
           }
         }
       });
+    }
+  }
+
+  async excludeUnobservedPaths(paths) {
+    for (let offset = 0; offset < paths.length; offset += 128) {
+      const keys = paths.slice(offset, offset + 128).map(nativePathKey);
+      const prefixes = keys.map(key => {
+        const separator = key.startsWith('windows\0') ? '\\' : '/';
+        return key.endsWith(separator) ? key : key + separator;
+      });
+      // Collapsed items can be repository siblings even when their source
+      // paths are nested inside the unreadable directory.
+      await this.query(`UPDATE ${this.tables.current} current SET "Active"=FALSE WHERE EXISTS (
+        SELECT 1 FROM unnest($1::bytea[], $2::bytea[]) AS skipped(path, prefix)
+        WHERE current."IdentityPathKey"=skipped.path OR position(skipped.prefix IN current."IdentityPathKey")=1)`,
+      [keys.map(encode), prefixes.map(encode)]);
     }
   }
 

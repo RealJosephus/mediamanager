@@ -80,6 +80,7 @@ export function makeInput() {
       latest('blocked persisted series tags block its episodes', { IncludeItemTypes: ['Episode'] }),
       { kind: 'policy', blockedTags: [], allowedTags: ['AllowedLeaf'] },
       latest('persisted grouped series skips a second visibility pass', { IncludeItemTypes: ['Episode'] }),
+      latest('persisted allowed tags retain two ungrouped episodes', { IncludeItemTypes: ['Episode'], GroupItems: false }),
       { kind: 'played', externalIds: ['typed-episode-two'] },
       latest('persisted unplayed episode remains a leaf', { IsPlayed: false, IncludeItemTypes: ['Episode'] }),
       latest('persisted played episode remains a leaf', { IsPlayed: true, IncludeItemTypes: ['Episode'] }),

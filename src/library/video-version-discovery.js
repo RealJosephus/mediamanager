@@ -144,6 +144,12 @@ export class VideoVersionDiscovery {
     const sourceFields = raw.VideoType === 'Iso' && raw.IsoType == null
       ? await resolveVideoSourceFields(candidate, { classifyIso: this.classifyIso, logger: this.logger }) : null;
     const resolved = applyNativeItemValues(newNativeItemEntity(raw.NativeType), sourceFields ? { ...raw, IsoType: sourceFields.IsoType } : raw);
+    // Match MovieResolver single-file resolution before extracting path ProviderIds,
+    // while keeping GenericVideoResolver fixtures (null collectionType, non-mixed owner) intact.
+    if (!tvEpisode && raw.IsInMixedFolder === undefined
+      && (['movies', 'musicvideos'].includes(collectionType) || loaded.item?.IsInMixedFolder === true)) {
+      resolved.IsInMixedFolder = true;
+    }
     if (loaded.parent?.IsFolder) {
       resolved.ParentId = loaded.parent.Id;
       const parentTopParentId = repositoryTopParentId(loaded.parent);

@@ -2,17 +2,19 @@ import path from 'node:path';
 import { availableParallelism } from 'node:os';
 import { NativeLruCache } from '../core/native-lru.js';
 import { decodeNativeText } from '../core/native-text.js';
+import { IgnoreRuleLimitError } from '../core/native-ignore-backreferences.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { NativeIgnoreRules } from './ignore-rules.js';
 import { nativePathKey, nativePathWithin } from './native-path.js';
 
 const pathApi = value => /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/u.test(value) ? path.win32 : path.posix;
+const maxIgnoreFileBytes = 4 * 1024 * 1024;
 
 export class DotIgnoreRule {
   #defaultFileAccess;
   #libraryRoots;
   #recordingRoots = new Set();
-  constructor({ vfs, identityMap, fileAccess, getLibraryRoots = () => [], processorCount = availableParallelism(), normalizePath = process.platform === 'win32' }) {
+  constructor({ vfs, identityMap, fileAccess, getLibraryRoots = () => [], processorCount = availableParallelism(), normalizePath }) {
     if (!fileAccess && (!vfs || !identityMap)) throw new TypeError('Ignore rules require an explicit file reader.');
     Object.assign(this, { vfs, identityMap, getLibraryRoots, processorCount, normalizePath });
     this.#defaultFileAccess = !fileAccess;
@@ -118,19 +120,44 @@ export class DotIgnoreRule {
     const { entry } = info;
     const cached = this.rulesCache.get(ignoreFile);
     if (cached && entry.modified != null && entry.size != null
-      && cached.modified === entry.modified && cached.size === entry.size) return { rules: cached.rules, complete: true };
+      && cached.modified === entry.modified && cached.size === entry.size) {
+      if (cached.failure) throw cached.failure;
+      return { rules: cached.rules, complete: true };
+    }
     if (cached) this.rulesCache.delete(ignoreFile);
-    let rules;
-    if (entry.size === 0n) rules = new NativeIgnoreRules([]);
-    else {
+    const observation = { modified: entry.modified, size: entry.size };
+    try {
+      const rules = await this.#readRules(ignoreFile, info, signal);
+      this.rulesCache.set(ignoreFile, { ...observation, rules });
+      return { rules, complete: true };
+    } catch (error) {
+      if (error instanceof IgnoreRuleLimitError) this.rulesCache.set(ignoreFile, { ...observation, failure: error });
+      throw error;
+    }
+  }
+
+  async #readRules(ignoreFile, info, signal) {
+    const { entry } = info;
+    if (entry.size !== 0n) {
+      const sizeError = () => new IgnoreRuleLimitError(`Ignore file ${ignoreFile} exceeds maximum size of ${maxIgnoreFileBytes} bytes.`);
+      if (entry.size != null && entry.size > BigInt(maxIgnoreFileBytes)) {
+        throw sizeError();
+      }
       const handle = await this.fileAccess.openRead(info, { signal }), parts = [];
-      try { for await (const bytes of handle.stream) parts.push(Buffer.from(bytes)); }
+      let total = 0;
+      try {
+        for await (const bytes of handle.stream) {
+          const chunk = Buffer.from(bytes);
+          total += chunk.length;
+          if (total > maxIgnoreFileBytes) throw sizeError();
+          parts.push(chunk);
+        }
+      }
       finally { await handle.close(); }
       const text = decodeNativeText(Buffer.concat(parts));
-      rules = new NativeIgnoreRules(clrTrim(text) ? text.split('\n').map(clrTrim).filter(Boolean) : []);
+      return new NativeIgnoreRules(clrTrim(text) ? text.split('\n').map(clrTrim).filter(Boolean) : []);
     }
-    this.rulesCache.set(ignoreFile, { modified: entry.modified, size: entry.size, rules });
-    return { rules, complete: true };
+    return new NativeIgnoreRules([]);
   }
 
   async check(identityPath, { isDirectory = false, signal } = {}) {
@@ -144,7 +171,8 @@ export class DotIgnoreRule {
       this.directoryCache.delete(directory);
       return { ignored: false, complete: found.complete && parsed.complete };
     }
-    return { ignored: parsed.rules.isIgnored(identityPath, { isDirectory, normalizePath: this.normalizePath }),
+    const normalizePath = this.normalizePath ?? (api === path.win32);
+    return { ignored: parsed.rules.isIgnored(identityPath, { isDirectory, normalizePath, signal }),
       complete: found.complete && parsed.complete };
   }
 

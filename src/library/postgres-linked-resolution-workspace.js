@@ -30,8 +30,9 @@ function cursor({ after = 0n, limit = pageSize } = {}) {
 
 /** Own only the SQL raw relation and complete positive-ID lookup batch. Parent
  * existence and collection mutations belong to their business consumer. */
-export async function createPostgresLinkedResolutionWorkspace(session, { linksPlan }) {
-  assertPostgresLinkedResolutionInput(session, linksPlan);
+export async function createPostgresLinkedResolutionWorkspace(session, { linksPlan, linkedChildren, handle }) {
+  const source = linkedChildren ? linkedChildren.plan(handle) : linksPlan;
+  assertPostgresLinkedResolutionInput(session, source);
   const key = nativeTextSql(session.schemaName), suffix = randomUUID().replaceAll('-', '');
   const raw = q('mm_link_resolution_raw_' + suffix), batch = q('mm_link_resolution_batch_' + suffix);
   const items = `${q(session.schemaName)}.${q('BaseItems')}`;
@@ -55,9 +56,19 @@ export async function createPostgresLinkedResolutionWorkspace(session, { linksPl
     await session.client.query(`CREATE TEMP TABLE ${raw} (
       "Ordinal" bigint PRIMARY KEY CHECK ("Ordinal" > 0), "ItemId" bytea, "Type" integer NOT NULL,
       "Path" bytea, "LibraryItemId" bytea, "ResolvedId" bytea, "SlotKey" uuid)`);
-    await session.client.query({ text: `INSERT INTO ${raw} ("Ordinal", "ItemId", "Type", "Path", "LibraryItemId")
+    const insert = `INSERT INTO ${raw} ("Ordinal", "ItemId", "Type", "Path", "LibraryItemId")`;
+    if (linkedChildren && session.inTransaction) {
+      // Copy the pinned live revision in bounded pages into the request's TEMP table.
+      for await (const rows of linkedChildren.pages(handle)) {
+        await session.client.query(`${insert}
+          SELECT * FROM unnest($1::bigint[], $2::bytea[], $3::integer[], $4::bytea[], $5::bytea[])`, [
+          rows.map(row => row.Ordinal), rows.map(row => encode(row.ItemId)), rows.map(row => row.Type),
+          rows.map(row => encode(row.Path)), rows.map(row => encode(row.LibraryItemId)),
+        ]);
+      }
+    } else await session.client.query({ text: `${insert}
       SELECT "Ordinal", "ItemId", "Type", "Path", "LibraryItemId"
-      FROM (${linksPlan.text}) source ORDER BY "Ordinal"`, values: linksPlan.values });
+      FROM (${source.text}) source ORDER BY "Ordinal"`, values: source.values });
     await session.client.query(`CREATE INDEX ON ${raw} ((${key.guidKey('"ResolvedId"')}))`);
   } catch (error) {
     try { await dispose(error); } catch (cleanup) { throw operationFailure([error, cleanup], 'Linked resolution workspace creation failed.'); }

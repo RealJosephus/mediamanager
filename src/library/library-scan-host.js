@@ -325,8 +325,10 @@ export class LibraryScanHost {
 
   async collectionDirectoryExists(item) {
     try {
-      return await this.topLevelValidation.loadContext.withContext(item.Id, {},
-        async loaded => (await loaded.fileSystemMetadata())?.exists === true);
+      return await this.topLevelValidation.loadContext.withContext(item.Id, {}, async loaded => {
+        const metadata = await loaded.fileSystemMetadata();
+        return metadata?.exists === true && metadata.kind === 'directory';
+      });
     } catch (error) {
       if (['not-found', 'unmapped-path', 'permission-denied', 'authentication-required'].includes(error?.code)
         || error?.status === 404) return false;

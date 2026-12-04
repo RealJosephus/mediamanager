@@ -12,7 +12,7 @@ import { createMetadataContextLoader } from '../../src/library/metadata-context.
 import { dateText, guid } from '../../src/library/records.js';
 import { nativeDateFromUnixNanoseconds, nativeGuid } from '../../src/users/native.js';
 import { setupChildrenFixture } from '../metadata/children-fixture.js';
-import { expandStatePath, projectStatePath, projectStateMacroPath } from './fixture-state-path.js';
+import { emptyNamedMetadataLeaf, expandStatePath, projectStatePath, projectStateMacroPath } from './fixture-state-path.js';
 
 const identities = { MusicArtist: nativeArtistIdentity };
 const getters = { MusicArtist: 'getArtist' };
@@ -63,7 +63,10 @@ for (const observation of native.observations) test('postgres: native ' + observ
   configuration.EnableNormalizedItemByNameIds = sample.Normalized;
   const identity = identities[observation.kind](sample.Name, library.options);
   assert.equal(guid(identity.Id), observation.artistId);
-  assert.equal(projectStatePath(identity.Path, stateRoot), projectStatePath(observation.artistPath, observation.root));
+  const nativePath = projectStatePath(observation.artistPath, observation.root);
+  const isolated = nativePath === '$STATE\\metadata\\artists';
+  const expectedPath = isolated ? `${nativePath}\\${emptyNamedMetadataLeaf}` : nativePath;
+  assert.equal(projectStatePath(identity.Path, stateRoot), expectedPath);
   // The recording includes its pre-action constructor rows as independent inputs.
   // Candidate creation runs against those inputs, never against result rows.
   for (const row of observation.initialRows) await database.insert('BaseItems', Object.fromEntries(columns.map(column => {
@@ -108,6 +111,11 @@ for (const observation of native.observations) test('postgres: native ' + observ
     if (actualReturn) actualReturn.Path = projectStatePath(actualReturn.Path, stateRoot);
     const rows = order((await database.rows('BaseItems')).map(row => normalize(row, stateRoot)));
     const expectedRows = order(reference.rows.map(row => normalize(row, observation.root)));
+    if (isolated) {
+      if (expectedReturn?.Path === nativePath) expectedReturn.Path = expectedPath;
+      const emptyArtist = expectedRows.find(row => row.Id === observation.artistId && row.Path === '%MetadataPath%\\artists');
+      if (emptyArtist) emptyArtist.Path += `\\${emptyNamedMetadataLeaf}`;
+    }
     if (directoryExists) {
       const created = dateText(nativeDateFromUnixNanoseconds(info.birthtimeNs)), modified = dateText(nativeDateFromUnixNanoseconds(info.mtimeNs));
       if (actualReturn && sample.Existing !== 'Same') {

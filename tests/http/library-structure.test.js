@@ -12,7 +12,7 @@ import { decodeNativeText } from '../../src/core/native-text.js';
 import { parseCollectionTypeOption } from '../../src/library/collection-type-options.js';
 import { testFileSystem } from '../storage/plugin-files.js';
 import { archiveStructureFiles, currentLibraryStructure, structureInput } from './library-structure-current.js';
-import { projectStructureObservation } from './fixtures/library-structure-current/observations.js';
+import { projectStructureObservation, structureNormalizer } from './fixtures/library-structure-current/observations.js';
 
 export const requiredValidationServices = ['dotnet', 'jellyfinDll'];
 after(archiveStructureFiles);
@@ -42,6 +42,15 @@ async function snapshot(views) {
     files.push(file);
   }
   return files.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+}
+
+function renameSteps(row, sample) {
+  const normalize = structureNormalizer(row, sample);
+  return row.moveAttempts.map(move => ({
+    from: normalize(move.from), to: normalize(move.to), succeeded: move.succeeded,
+    error: move.error?.message ?? move.error?.Message ?? null,
+    files: projectStructureObservation({ ...row, files: move.files }, sample).files,
+  }));
 }
 
 async function coldOptions(root, directory) {
@@ -136,8 +145,27 @@ for (const sample of structureInput.cases) test('LibraryStructure current Native
     allow: response.headers.get('allow') ?? '', body, hasJson, jsonBody, calls, events, savedOptions, optionsRead,
     injectedFailure, moveAttempts, files: await snapshot(views) };
   await captured.recordCandidate(actual);
-  const expected = captured.projections[structureInput.cases.indexOf(sample)];
-  assert.deepEqual(projectStructureObservation(actual, sample), expected);
+  const index = structureInput.cases.indexOf(sample);
+  const expected = captured.projections[index], projected = projectStructureObservation(actual, sample);
+  if (sample.name === 'rename-same') {
+    const nativeSteps = renameSteps(captured.native.results[index], sample);
+    assert.equal(nativeSteps.length, 2);
+    assert.deepEqual(renameSteps(actual, sample), nativeSteps);
+  }
+  if (sample.name === 'rename-case-second-move-failure') {
+    const native = captured.native.results[index];
+    const nativeSteps = renameSteps(native, sample), nodeSteps = renameSteps(actual, sample);
+    assert.deepEqual(nativeSteps.map(move => move.succeeded), [true, false]);
+    assert.equal(nativeSteps[1].error, 'Controlled move-second failure.');
+    assert.equal(native.moveAttempts[1].error.type, 'IOException');
+    assert.equal(actual.moveAttempts[1].error.name, 'Error');
+    assert.deepEqual(nodeSteps.slice(0, 2), nativeSteps);
+    assert.deepEqual(expected.files, nativeSteps[1].files);
+    assert.deepEqual(nodeSteps.slice(2), [{ from: nativeSteps[0].to, to: nativeSteps[0].from,
+      succeeded: true, error: null, files: expected.beforeFiles }]);
+    assert.deepEqual(actual.files, actual.beforeFiles);
+    assert.deepEqual(projected, { ...expected, files: expected.beforeFiles });
+  } else assert.deepEqual(projected, expected);
 });
 
 test('library options XML is read by current Native and Node, continued by Native and reopened by Node', async () => {

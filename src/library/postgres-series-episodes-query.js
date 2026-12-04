@@ -1,7 +1,8 @@
 import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { quoteIdentifier as q } from '../database/model.js';
-import { postgresSignedPaddedInteger as signedPadded } from '../database/postgres-query-expressions.js';
+import { postgresRegularEpisodeOrder, postgresSignedPaddedInteger as signedPadded,
+  postgresWrappedInt32 as int32 } from '../database/postgres-query-expressions.js';
 import { postgresOrdinalIgnoreCaseKeyFunctionName, postgresSafeInt32FunctionName,
   postgresSafeNativeItemDataFunctionName } from '../database/postgres-runtime-schema.js';
 import { clrTrim, clrWhitespaceCharacters } from '../metadata/whitespace.js';
@@ -38,10 +39,6 @@ function extractedInteger(database, alias, property) {
   return `${nativeTextSql(database.schemaName).safeInt32(nativeTextSql(database.schemaName).fromProjection(`${document} ->> '${property}'`))}`;
 }
 
-function int32(expression) {
-  return `(mod(mod((${expression})::bigint + 2147483648, 4294967296) + 4294967296, 4294967296) - 2147483648)`;
-}
-
 function comparison(left, right) {
   return `CASE WHEN ${left} < ${right} THEN -1 WHEN ${left} > ${right} THEN 1 ELSE 0 END`;
 }
@@ -57,14 +54,21 @@ function episodeSortName(database, alias, trimCharacters) {
     ELSE btrim(${project(`${alias}."ForcedSortName"`)}, ${trimCharacters}) END`;
 }
 
-function airedEpisodeComparison(left, right) {
+function normalizedDateOrder(database, expression) {
+  const projected = nativeTextSql(database.schemaName).projection(expression);
+  return `CASE WHEN ${projected} IS NULL THEN NULL ELSE
+    (substring(${projected} from 1 for 10) || 'T' || substring(${projected} from 12 for 8) || '.' ||
+    rpad(COALESCE(substring(${projected} from '\\.([0-9]{1,7})'), ''), 7, '0') || 'Z') COLLATE "C" END`;
+}
+
+function airedEpisodeComparison(database, left, right) {
   const leftSpecial = `COALESCE(${left}."ParentIndexNumber", -1) = 0`;
   const rightSpecial = `COALESCE(${right}."ParentIndexNumber", -1) = 0`;
   const specialValue = alias => `(COALESCE(${alias}."AirsAfterSeasonNumber", ${alias}."AirsBeforeSeasonNumber", 0)::bigint * 1000000000
     + CASE WHEN ${alias}."AirsAfterSeasonNumber" IS NULL THEN 0 ELSE 1000000 END
     + ${int32(`COALESCE(${alias}."AirsBeforeEpisodeNumber", 0)::bigint * 1000`)}
     + COALESCE(${alias}."IndexNumber", 0)::bigint)`;
-  const regularValue = alias => int32(`${int32(`COALESCE(${alias}."ParentIndexNumber", -1)::bigint * 1000`)} + COALESCE(${alias}."IndexNumber", -1)::bigint`);
+  const regularValue = alias => `${alias}."__regular_order"`;
   const regularToSpecial = (regular, special) => `CASE
     WHEN COALESCE(${regular}."ParentIndexNumber", -1) < COALESCE(${special}."AirsAfterSeasonNumber", ${special}."AirsBeforeSeasonNumber", -1) THEN -1
     WHEN COALESCE(${regular}."ParentIndexNumber", -1) > COALESCE(${special}."AirsAfterSeasonNumber", ${special}."AirsBeforeSeasonNumber", -1) THEN 1
@@ -76,7 +80,7 @@ function airedEpisodeComparison(left, right) {
   const regularCompare = `CASE
     WHEN ${regularValue(left)} <> ${regularValue(right)} THEN ${comparison(regularValue(left), regularValue(right))}
     WHEN ${left}."PremiereDate" IS NOT NULL AND ${right}."PremiereDate" IS NOT NULL
-      THEN ${comparison(`${left}."PremiereDate"`, `${right}."PremiereDate"`)}
+      THEN ${comparison(normalizedDateOrder(database, `${left}."PremiereDate"`), normalizedDateOrder(database, `${right}."PremiereDate"`))}
     ELSE 0 END`;
   return `CASE
     WHEN ${leftSpecial} AND ${rightSpecial} THEN ${comparison(specialValue(left), specialValue(right))}
@@ -85,33 +89,24 @@ function airedEpisodeComparison(left, right) {
     ELSE ${regularToSpecial(left, right)} END`;
 }
 
-function memoryEpisodeComparison(database, left, right, season, trimCharacters) {
-  const sql = nativeTextSql(database.schemaName);
-  const leftName = ordinalKey(database, sql.fromProjection(episodeSortName(database, left, trimCharacters)));
-  const rightName = ordinalKey(database, sql.fromProjection(episodeSortName(database, right, trimCharacters)));
-  return `CASE WHEN ${season}."IndexNumber" = 0
-    THEN ${comparison(leftName, rightName)}
-    ELSE ${airedEpisodeComparison(left, right)} END`;
-}
-
 function validateVisibility(visibility) {
   if (visibility == null) return;
   if (!visibility || typeof visibility !== 'object' || Array.isArray(visibility)) {
     throw new TypeError('visibility must be an object.');
   }
   const allowed = new Set(['blockedTags', 'allowedTags', 'maxRating', 'maxSubRating', 'blockUnratedTypes',
-    'libraryTopParentIds', 'ratingContext']);
+    'topParentIds', 'libraryTopParentIds']);
   const unknown = Object.keys(visibility).filter(key => !allowed.has(key));
   if (unknown.length) throw new TypeError(`Unknown episode visibility option: ${unknown.join(', ')}`);
 }
 
 /**
- * Build the relational equivalent of TvShowsController.GetEpisodes. The
- * repository filter/group stage deliberately precedes series scoping, while
- * the metadata-child stage can assign a special to more than one season.
+ * Build the relational equivalent of TvShowsController.GetEpisodes. Scope
+ * series searches before selecting grouped representatives. The metadata-child
+ * stage can assign a special to more than one season.
  */
 export function buildPostgresSeriesEpisodePageQuery(database, {
-  mode = 'series', seriesKey = null, seasonId, seasonNumber,
+  mode = 'series', seriesKey = null, seriesId = null, seasonId, seasonNumber,
   includeMissing = false, includeSpecials = true, groupByPresentationKey = false,
   isMissing, startItemId, adjacentTo, random = false, startIndex, limit, visibility,
 } = {}) {
@@ -185,16 +180,40 @@ export function buildPostgresSeriesEpisodePageQuery(database, {
               AND COALESCE(rating_child."InheritedParentalRatingSubValue", 0) <= ${childSub}))
       ))`);
     }
+    if (visibility.libraryTopParentIds?.length) {
+      const libraries = bindTexts(visibility.libraryTopParentIds.map(idKey));
+      const allowed = bindTexts((visibility.topParentIds ?? []).map(idKey));
+      const topKey = normalizedId(database, 'i."TopParentId"');
+      predicates.push(`(i."TopParentId" IS NULL OR NOT (${topKey} = ANY(${libraries})) OR ${topKey} = ANY(${allowed}))`);
+    } else if (Array.isArray(visibility.topParentIds)) {
+      const allowed = bindTexts(visibility.topParentIds.map(idKey));
+      const topKey = normalizedId(database, 'i."TopParentId"');
+      predicates.push(`(i."TopParentId" IS NULL OR ${topKey} = ANY(${allowed}))`);
+    }
     if (visibility.blockUnratedTypes?.length) {
       predicates.push(`(i."InheritedParentalRatingValue" IS NULL
         AND i."UnratedType" = ANY(${bindNativeTexts(visibility.blockUnratedTypes)})) IS NOT TRUE`);
     }
   }
 
-  const seriesKeyParameter = `${bindNative(seriesKey)}::bytea`;
-  const hasSeriesKey = clrTrim(String(seriesKey ?? '')).length > 0;
-  const seriesScope = alias => hasSeriesKey
-    ? `${alias}."SeriesPresentationUniqueKey" IS NOT DISTINCT FROM ${seriesKeyParameter}` : 'TRUE';
+  const hasSeriesKey = typeof seriesKey === 'string' && clrTrim(seriesKey).length > 0;
+  const hasSeriesId = nonemptyId(seriesId);
+  const seriesKeyParameter = `${bindNative(hasSeriesKey ? seriesKey : null)}::bytea`;
+  let seriesIdParameter;
+  const seriesScope = alias => {
+    if (hasSeriesKey) return `${alias}."SeriesPresentationUniqueKey" IS NOT DISTINCT FROM ${seriesKeyParameter}`;
+    if (hasSeriesId) {
+      seriesIdParameter ??= bind(idKey(seriesId));
+      return `(${normalizedId(database, `${alias}."SeriesId"`)} = ${seriesIdParameter}
+        OR ${normalizedId(database, `${alias}."ParentId"`)} = ${seriesIdParameter}
+        OR EXISTS (
+          SELECT 1 FROM ${ancestors} series_ancestor
+          WHERE ${normalizedId(database, 'series_ancestor."ItemId"')} = ${normalizedId(database, `${alias}."Id"`)}
+            AND ${normalizedId(database, 'series_ancestor."ParentItemId"')} = ${seriesIdParameter}
+        ))`;
+    }
+    return visibility ? 'FALSE' : 'TRUE';
+  };
   const groupingRank = source => groupByPresentationKey
     ? `SELECT ${source}.*, row_number() OVER (
         PARTITION BY ${source}."PresentationUniqueKey"
@@ -207,11 +226,12 @@ export function buildPostgresSeriesEpisodePageQuery(database, {
       SELECT i.* FROM ${baseItems} i
       WHERE ${predicates.join('\n        AND ')}
     )`,
-    `joint_ranked AS (${groupingRank('joint_item')})`,
+    `joint_ranked AS (${groupingRank('joint_item')} WHERE ${seriesScope('joint_item')})`,
     `joint_selected AS (SELECT * FROM joint_ranked WHERE "__group_rank" = 1)`,
-    `season_ranked AS (${groupingRank('season_item')} WHERE ${leafType(database, 'season_item')} = 'Season')`,
+    `season_ranked AS (${groupingRank('season_item')} WHERE ${leafType(database, 'season_item')} = 'Season' AND ${seriesScope('season_item')})`,
     `season_selected AS (SELECT * FROM season_ranked WHERE "__group_rank" = 1)`,
-    `episode_ranked AS (${groupingRank('episode_item')} WHERE ${leafType(database, 'episode_item')} = 'Episode')`,
+    `episode_ranked AS (${groupingRank('episode_item')} WHERE ${leafType(database, 'episode_item')} = 'Episode'
+      ${includeSpecials ? `AND ${seriesScope('episode_item')}` : ''})`,
     `episode_selected AS (SELECT * FROM episode_ranked WHERE "__group_rank" = 1)`,
   ];
 
@@ -226,23 +246,33 @@ export function buildPostgresSeriesEpisodePageQuery(database, {
       SELECT candidate.*, row_number() OVER (ORDER BY candidate."SortName" ASC NULLS FIRST,
         candidate."Name" ASC NULLS FIRST, candidate."Id" ASC) AS "__season_ordinal"
       FROM season_selected candidate
-      WHERE ${seriesScope('candidate')} AND candidate."IndexNumber" = ${bind(seasonNumber)}
+      WHERE candidate."IndexNumber" = ${bind(seasonNumber)}
     )`);
     ctes.push('chosen_seasons AS (SELECT * FROM season_choices WHERE "__season_ordinal" = 1)');
   } else {
     ctes.push(`chosen_seasons AS (
       SELECT candidate.*, row_number() OVER (ORDER BY ${repositoryOrder('candidate')}) AS "__season_ordinal"
       FROM joint_selected candidate
-      WHERE ${leafType(database, 'candidate')} = 'Season' AND ${seriesScope('candidate')}
+      WHERE ${leafType(database, 'candidate')} = 'Season'
     )`);
   }
 
   const episodeSource = mode === 'series' ? 'joint_selected' : 'episode_selected';
   const episodePredicates = [`${leafType(database, 'episode')} = 'Episode'`];
-  if (mode === 'series' || includeSpecials) episodePredicates.push(seriesScope('episode'));
   if (mode !== 'series' && !includeSpecials) {
     const key = seasonKey(database, 'chosen', seriesKeyParameter);
-    episodePredicates.push(`(btrim(${nativeTextSql(database.schemaName).projection(key)}, ${clrWhitespaceParameter}) = '' OR EXISTS (
+    const emptySeasonBranch = (hasSeriesId || visibility)
+      ? `(btrim(${nativeTextSql(database.schemaName).projection(key)}, ${clrWhitespaceParameter}) = '' AND (
+      ${normalizedId(database, 'episode."ParentId"')} = ${normalizedId(database, 'chosen."Id"')}
+      OR ${normalizedId(database, 'episode."SeasonId"')} = ${normalizedId(database, 'chosen."Id"')}
+      OR EXISTS (
+        SELECT 1 FROM ${ancestors} direct_season_ancestor
+        WHERE ${nativeTextSql(database.schemaName).guidLower("direct_season_ancestor.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("episode.\"Id\"")}
+          AND ${nativeTextSql(database.schemaName).guidLower("direct_season_ancestor.\"ParentItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("chosen.\"Id\"")}
+      )
+    ))`
+      : `btrim(${nativeTextSql(database.schemaName).projection(key)}, ${clrWhitespaceParameter}) = ''`;
+    episodePredicates.push(`(${emptySeasonBranch} OR EXISTS (
       SELECT 1 FROM ${ancestors} candidate_ancestor
       WHERE ${nativeTextSql(database.schemaName).guidLower("candidate_ancestor.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("episode.\"Id\"")}
         AND ${nativeTextSql(database.schemaName).guidLower("candidate_ancestor.\"ParentItemId\"")} IN (
@@ -254,7 +284,8 @@ export function buildPostgresSeriesEpisodePageQuery(database, {
             SELECT selected_episode."Id", selected_episode."PresentationUniqueKey"
               FROM episode_selected selected_episode
           ) state_item
-          WHERE state_item."PresentationUniqueKey" = ${key}
+          WHERE btrim(${nativeTextSql(database.schemaName).projection(key)}, ${clrWhitespaceParameter}) <> ''
+            AND state_item."PresentationUniqueKey" = ${key}
         )
     ))`);
   }
@@ -376,21 +407,36 @@ export function buildPostgresSeriesEpisodePageQuery(database, {
           = ${ordinalKey(database, 'membership."SeasonKey"')})
   )`);
 
-  // PostgreSQL recursive insertion keeps the repository order for comparer
-  // ties. This mirrors the stable observable result of the frozen in-memory
-  // episode comparer without hydrating every episode in Node.
   ctes.push(`season_input AS (
-    SELECT matched.*, row_number() OVER (
+    SELECT matched."__selected_season_id", matched."SeasonIndexNumber", matched."Id", matched."ParentIndexNumber",
+      matched."IndexNumber", matched."AirsAfterSeasonNumber", matched."AirsBeforeSeasonNumber", matched."AirsBeforeEpisodeNumber",
+      matched."PremiereDate", matched."Name", matched."ForcedSortName", ${postgresRegularEpisodeOrder('matched')} AS "__regular_order",
+      row_number() OVER (
       PARTITION BY matched."__selected_season_id" ORDER BY matched."__repository_ordinal"
-    ) AS "__input_ordinal",
-      count(*) OVER (PARTITION BY matched."__selected_season_id") AS "__input_count"
+    ) AS "__input_ordinal"
     FROM matched
   )`);
+  // The native comparer only uses premiere dates when both regular episodes
+  // have one. Mixed presence on the same numeric key can change tie stability.
+  ctes.push(`ambiguous_regular_ties AS (
+    SELECT "__selected_season_id"
+    FROM season_input
+    WHERE "SeasonIndexNumber" IS DISTINCT FROM 0 AND "ParentIndexNumber" IS DISTINCT FROM 0
+    GROUP BY "__selected_season_id", "__regular_order"
+    HAVING count("PremiereDate") > 0 AND count("PremiereDate") < count(*)
+  )`);
+  ctes.push(`season_sort_mode AS (
+    SELECT input."__selected_season_id" AS "SeasonId", count(*) AS "InputCount",
+      CASE WHEN max(input."SeasonIndexNumber") = 0 THEN 'name'
+        WHEN bool_and(input."ParentIndexNumber" IS DISTINCT FROM 0) AND NOT EXISTS (
+          SELECT 1 FROM ambiguous_regular_ties ties WHERE ties."__selected_season_id" = input."__selected_season_id"
+        ) THEN 'regular' END AS "SortMode"
+    FROM season_input input
+    GROUP BY input."__selected_season_id"
+  )`);
   ctes.push(`episode_sort("SeasonId", "Step", "Ids", "InputCount") AS (
-    SELECT chosen."Id", 0::bigint, (ARRAY[]::bytea[]), COALESCE(max(input."__input_count"), 0)::bigint
-    FROM chosen_seasons chosen
-    LEFT JOIN season_input input ON ${nativeTextSql(database.schemaName).guidLower('input."__selected_season_id"')} = ${nativeTextSql(database.schemaName).guidLower("chosen.\"Id\"")}
-    GROUP BY chosen."Id"
+    SELECT mode."SeasonId", 0::bigint, ARRAY[]::bytea[], mode."InputCount"
+    FROM season_sort_mode mode WHERE mode."SortMode" IS NULL
     UNION ALL
     SELECT state."SeasonId", state."Step" + 1,
       CASE WHEN insertion."Ordinal" IS NULL THEN state."Ids" || incoming."Id"
@@ -399,27 +445,36 @@ export function buildPostgresSeriesEpisodePageQuery(database, {
           || state."Ids"[insertion."Ordinal":cardinality(state."Ids")] END,
       state."InputCount"
     FROM episode_sort state
-    JOIN season_input incoming ON ${nativeTextSql(database.schemaName).guidLower('incoming."__selected_season_id"')} = ${nativeTextSql(database.schemaName).guidLower("state.\"SeasonId\"")}
+    JOIN season_input incoming ON incoming."__selected_season_id" = state."SeasonId"
       AND incoming."__input_ordinal" = state."Step" + 1
-    JOIN chosen_seasons chosen ON ${nativeTextSql(database.schemaName).guidLower("chosen.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("state.\"SeasonId\"")}
     LEFT JOIN LATERAL (
       SELECT existing_position."Ordinal"
       FROM unnest(state."Ids") WITH ORDINALITY existing_position("Id", "Ordinal")
-      JOIN season_input existing ON ${nativeTextSql(database.schemaName).guidLower('existing."__selected_season_id"')} = ${nativeTextSql(database.schemaName).guidLower("state.\"SeasonId\"")}
-        AND ${nativeTextSql(database.schemaName).guidLower("existing.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("existing_position.\"Id\"")}
-      WHERE ${memoryEpisodeComparison(database, 'incoming', 'existing', 'chosen', clrWhitespaceParameter)} < 0
+      JOIN season_input existing ON existing."__selected_season_id" = state."SeasonId" AND existing."Id" = existing_position."Id"
+      WHERE ${airedEpisodeComparison(database, 'incoming', 'existing')} < 0
       ORDER BY existing_position."Ordinal"
       LIMIT 1
     ) insertion ON TRUE
     WHERE state."Step" < state."InputCount"
   )`);
+  const sortName = ordinalKey(database, nativeTextSql(database.schemaName).fromProjection(episodeSortName(database, 'input', clrWhitespaceParameter)));
+  ctes.push(`season_ordered AS (
+    SELECT mode."SeasonId", input."Id", row_number() OVER (PARTITION BY mode."SeasonId" ORDER BY
+      CASE WHEN mode."SortMode" = 'name' THEN ${sortName} END,
+      CASE WHEN mode."SortMode" = 'regular' THEN input."__regular_order" END,
+      CASE WHEN mode."SortMode" = 'regular' THEN ${normalizedDateOrder(database, 'input."PremiereDate"')} END COLLATE "C",
+      input."__input_ordinal") AS "Ordinal"
+    FROM season_sort_mode mode JOIN season_input input ON input."__selected_season_id" = mode."SeasonId"
+    WHERE mode."SortMode" IS NOT NULL
+    UNION ALL
+    SELECT state."SeasonId", ordered."Id", ordered."Ordinal"
+    FROM episode_sort state CROSS JOIN LATERAL unnest(state."Ids") WITH ORDINALITY ordered("Id", "Ordinal")
+    WHERE state."Step" = state."InputCount"
+  )`);
   ctes.push(`occurrences AS (
     SELECT chosen."__season_ordinal", ordered."Ordinal" AS "__episode_ordinal", ordered."Id",
       row_number() OVER (ORDER BY chosen."__season_ordinal", ordered."Ordinal") AS "__occurrence_ordinal"
-    FROM episode_sort state
-    JOIN chosen_seasons chosen ON ${nativeTextSql(database.schemaName).guidLower("chosen.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("state.\"SeasonId\"")}
-    CROSS JOIN LATERAL unnest(state."Ids") WITH ORDINALITY ordered("Id", "Ordinal")
-    WHERE state."Step" = state."InputCount"
+    FROM season_ordered ordered JOIN chosen_seasons chosen ON chosen."Id" = ordered."SeasonId"
   )`);
   ctes.push(`last_occurrence AS (
     SELECT occurrences.*, row_number() OVER (

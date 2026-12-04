@@ -78,6 +78,8 @@ export function overridesFor(configuration) {
   }));
 }
 
+const windowsIdentityPath = value => typeof value === 'string' && /^(?:[A-Za-z]:|\\|\/\/[^/]+\/[^/]+)/u.test(value);
+
 export function configuredTypeForPath(overrides, identityPath, inherit = false) {
   for (const entry of requireNativeList(overrides, 'source')) {
     if (entry == null) {
@@ -86,7 +88,11 @@ export function configuredTypeForPath(overrides, identityPath, inherit = false) 
       });
     }
     if (nativeFileSystemPathsEqual(entry.path, identityPath)
-      || inherit && entry.path != null && entry.path !== '' && nativeContainsSubPath(identityPath, entry.path)) return entry.collectionType;
+      || inherit && typeof identityPath === 'string' && identityPath.length > 0
+      && entry.path != null && entry.path !== ''
+      && nativeContainsSubPath(identityPath, entry.path, {
+        windows: windowsIdentityPath(identityPath) || windowsIdentityPath(entry.path)
+      })) return entry.collectionType;
   }
   return null;
 }

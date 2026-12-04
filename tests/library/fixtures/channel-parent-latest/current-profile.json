@@ -5,8 +5,8 @@
     {
       "role": "scenarioProducer",
       "filename": "input.js",
-      "bytes": 8078,
-      "sha256": "2a4ea484b419fc91c25398f714789a08779f941cca9b35e9b6522b27b04915c2"
+      "bytes": 8202,
+      "sha256": "be2eeb43b73a2fcc57065aaaa0e802820ea343cde942f1e7fe6731e5d97531b4"
     },
     {
       "role": "oracleSource",

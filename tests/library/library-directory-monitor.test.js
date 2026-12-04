@@ -129,6 +129,28 @@ test('monitor selects parent watch paths and maintains one event subscription ac
   } finally { await f.monitor.close(); }
 });
 
+test('watch identity distinguishes POSIX case and accepts both separators for Windows paths', async t => {
+  const event = Path => ({ Item: { Path }, Parent: { Type: 'AggregateFolder' } });
+  await t.test('POSIX', async () => {
+    const f = fixture({ getWatchPaths: () => ['/library/film', '/library/Film'] }, { windows: false });
+    try {
+      await f.monitor.start(); await settle();
+      assert.deepEqual([...f.watches.keys()], ['/library/film', '/library/Film']);
+      f.events.emit('ItemRemoved', event('/library/film')); await settle();
+      assert.deepEqual([...f.watches.keys()], ['/library/Film']);
+    } finally { await f.monitor.close(); }
+  });
+  await t.test('Windows', async () => {
+    const f = fixture({ getWatchPaths: () => ['//files/library/Film', '\\\\FILES\\library\\Film\\'] });
+    try {
+      await f.monitor.start(); await settle();
+      assert.deepEqual([...f.watches.keys()], ['//files/library/Film']);
+      f.events.emit('ItemRemoved', event('\\\\files\\library\\film')); await settle();
+      assert.deepEqual([...f.watches.keys()], []);
+    } finally { await f.monitor.close(); }
+  });
+});
+
 test('late watcher creation after stop closes its handle and cannot report changes', async () => {
   const opening = Promise.withResolvers(), opened = Promise.withResolvers();
   let handlers, closed = 0;
@@ -154,6 +176,27 @@ test('a stopped generation cannot remove the replacement watcher after late crea
   await f.monitor.start(); await settle(); first.resolve(); await settle();
   assert.deepEqual(closed, [1]);
   await f.monitor.close(); assert.deepEqual(closed, [1, 2]);
+});
+
+test('removing and adding one directory replaces its pending watch in the same generation', async () => {
+  const first = Promise.withResolvers(), entered = Promise.withResolvers();
+  const closed = [];
+  let count = 0;
+  const f = fixture({ watchPath: async () => {
+    const number = ++count;
+    if (number === 1) { entered.resolve(); await first.promise; }
+    return { close: () => closed.push(number) };
+  } });
+  const event = { Item: { Path: 'C:\\media' }, Parent: { Type: 'AggregateFolder' } };
+  try {
+    await f.monitor.start(); await entered.promise;
+    f.events.emit('ItemRemoved', event); await settle();
+    f.events.emit('ItemAdded', event); await settle();
+    first.resolve(); await settle();
+    assert.equal(count, 2);
+    assert.deepEqual(closed, [1]);
+  } finally { first.resolve(); await f.monitor.close(); }
+  assert.deepEqual(closed, [1, 2]);
 });
 
 test('aggregate item events start and stop paths while ordinary parents do not', async () => {

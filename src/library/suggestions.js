@@ -31,7 +31,7 @@ export async function querySuggestions(library, database, input, {
         state = await library.load(database, user, { baseRows: await loadPostgresPageGraph(database, rows, navigationRows, { signal }) });
         const items = ids.map(id => state.byId.get(idKey(id))).filter(Boolean);
         const accessible = await filterItems(items, state);
-        state.folderStats = await queryPostgresFolderStats(database, accessible.filter(item => item.IsFolder).map(item => item.Id), user?.Id, { signal });
+        state.folderStats = await queryPostgresFolderStats(database, accessible.filter(item => item.IsFolder).map(item => item.Id), user?.Id, { visibility, signal });
         await prefetchDtos(accessible, state, options);
         for (const item of accessible) {
           signal?.throwIfAborted();

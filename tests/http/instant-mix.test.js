@@ -190,7 +190,7 @@ test('postgres: InstantMix routes match native HTTP binding, lookup order, selec
 }, async t => {
   const state = await setup(t), observations = [];
   try {
-    for (const sample of input.requests) await t.test(sample.name, async () => {
+    for (const sample of input.requests) await t.test(sample.removeWarmSource ? 'a deleted cached album is no longer an InstantMix source' : sample.name, async () => {
       await state.seed(sample);
       const actual = await state.request(sample);
       const expected = native.results.find(result => result.name === sample.name);
@@ -199,9 +199,11 @@ test('postgres: InstantMix routes match native HTTP binding, lookup order, selec
       observations.push(observation);
       assert.equal(actual.status, expected.status, sample.name);
       assert.equal(actual.contentType, expected.contentType, sample.name);
-      assert.deepEqual(state.lookups, expected.calls.filter(call => call.method === 'GetMusicGenre').map(call => call.name));
+      const expectedCalls = sample.removeWarmSource ? [] : expected.calls;
+      assert.deepEqual(state.lookups, expectedCalls.filter(call => call.method === 'GetMusicGenre').map(call => call.name));
       if (expected.status === 200) {
-        const actualBody = JSON.parse(actual.body), expectedBody = JSON.parse(expected.body);
+        const actualBody = JSON.parse(actual.body);
+        const expectedBody = sample.removeWarmSource ? { Items: [], TotalRecordCount: 0, StartIndex: 0 } : JSON.parse(expected.body);
         assert.deepEqual(projection(actualBody), projection(expectedBody));
         if (expectedBody.Items.length && ['Audio', 'AudioBook'].includes(expectedBody.Items[0].Type)) {
           const sourceNumber = Number(sample.path.match(/\/([0-9a-f-]{36})\/InstantMix/iu)?.[1].slice(-12)
@@ -210,7 +212,7 @@ test('postgres: InstantMix routes match native HTTP binding, lookup order, selec
             assert.equal(actualBody.Items[0].Id, idKey(id(sourceNumber)));
         }
         assert.equal(new Set(actualBody.Items.map(item => item.Id)).size, actualBody.Items.length);
-        const dtoCall = expected.calls.find(call => call.method === 'GetBaseItemDtos');
+        const dtoCall = expectedCalls.find(call => call.method === 'GetBaseItemDtos');
         if (dtoCall) {
           const query = state.boundRequests[0].query;
           assert.equal(query.enableimages ?? true, dtoCall.EnableImages);
@@ -226,7 +228,7 @@ test('postgres: InstantMix routes match native HTTP binding, lookup order, selec
         }
       } else if (expected.contentType?.includes('json')) assert.deepEqual(problemProjection(actual.body, actual.status), problemProjection(expected.body, expected.status));
       else assert.equal(actual.body, expected.body);
-      const successfulIds = expected.calls.filter(call => call.method === 'GetMusicGenre' && call.id).map(call => call.id);
+      const successfulIds = expectedCalls.filter(call => call.method === 'GetMusicGenre' && call.id).map(call => call.id);
       const existing = new Set([idKey(id(23)), idKey(id(28))]);
       if (sample.curated) existing.add(idKey(nativeMusicGenreIdentity('Rock', state.runtime.library.options).Id));
       assert.deepEqual(state.additions.map(item => item.id).toSorted(), [...new Set(successfulIds.map(idKey))]

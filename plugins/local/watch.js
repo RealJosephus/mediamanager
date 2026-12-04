@@ -5,6 +5,8 @@ import { StorageError, checkAbort } from '@mediamanager/plugin-sdk/storage/error
 import { isWithin, joinPath, validateName } from '@mediamanager/plugin-sdk/storage/paths';
 
 const directoryIdentity = info => `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+const maxWatchDepth = 256;
+const maxWatchers = 16384;
 
 // Use one non-recursive OS watcher per directory so recursive watching never
 // follows a symlink or junction. Events are invalidations, not a file snapshot.
@@ -69,7 +71,7 @@ export async function watchDirectory(root, { signal, onChange, onError, resolve,
     catch (error) { report(error, false); }
   };
   const rejectSubtree = (filename, error) => {
-    if (filename === root || !denied(error)) return false;
+    if (filename === root || (!denied(error) && error?.code !== 'invalid-path')) return false;
     remove(filename);
     report(error, false);
     return true;
@@ -81,24 +83,24 @@ export async function watchDirectory(root, { signal, onChange, onError, resolve,
       await operation();
     }).catch(error => { if (!closed) { stop(); report(error, true); } });
   };
-  const inspect = async (filename, initial = false) => {
-    try { await inspectDirectory(filename, initial); return true; }
+  const inspect = async (filename, depth, initial = false) => {
+    try { await inspectDirectory(filename, initial, depth); return true; }
     catch (error) { if (rejectSubtree(filename, error)) return false; throw error; }
   };
-  const checkWatchedDirectory = async (filename, identity) => {
+  const checkWatchedDirectory = async (filename, identity, depth) => {
     await assertRootIdentity();
     if (filename === root || await hasDirectoryIdentity(filename, identity)) return true;
     // The parent still owns the path. Reconcile the replacement namespace,
     // but never attribute a descendant event on the old handle to it.
     if (watchers.get(filename)?.identity === identity) {
       remove(filename);
-      if (!await inspect(filename)) return false;
+      if (!await inspect(filename, depth)) return false;
     }
     await assertRootIdentity();
     changed({ path: filename, type: 'rename' });
     return false;
   };
-  const inspectDirectory = async (filename, initial) => {
+  const inspectDirectory = async (filename, initial, depth) => {
     checkAbort(signal);
     if (closed) return;
     let target, info;
@@ -122,20 +124,26 @@ export async function watchDirectory(root, { signal, onChange, onError, resolve,
       if (initial || filename === root) throw new StorageError('not-directory', 'A storage watch requires a directory.');
       return;
     }
+    if (depth > maxWatchDepth) {
+      throw new StorageError('permission-denied', 'Local storage watch exceeded maximum directory depth.');
+    }
     const identity = directoryIdentity(info);
     if (initial) rootIdentity = identity;
     else if (filename === root && rootIdentity !== identity) throw rootDeleted();
     if (watchers.has(filename) && watchers.get(filename).identity !== identity) remove(filename);
     if (!watchers.has(filename)) {
+      if (watchers.size >= maxWatchers) {
+        throw new StorageError('unavailable', 'Local storage watch exceeded maximum watched directory count.');
+      }
       let watcher;
       try { watcher = nativeWatch(target, { persistent: false, recursive: false }, (type, name) => enqueue(async () => {
         // Closed handles can already have events queued when their path is
         // replaced. They must not remove or reconcile the replacement owner.
         if (watchers.get(filename)?.watcher !== watcher) return;
         try {
-          if (!await checkWatchedDirectory(filename, identity)) return;
+          if (!await checkWatchedDirectory(filename, identity, depth)) return;
           if (name == null || name.length === 0) {
-            if (await inspect(filename) && await checkWatchedDirectory(filename, identity)) changed({ path: filename, type });
+            if (await inspect(filename, depth) && await checkWatchedDirectory(filename, identity, depth)) changed({ path: filename, type });
             return;
           }
           const value = String(name);
@@ -152,15 +160,15 @@ export async function watchDirectory(root, { signal, onChange, onError, resolve,
             report(callbackFailure(error, filename, name), false);
             // Unknown native names are invalidations of the held directory,
             // never paths to normalize, follow, or resolve outside that owner.
-            if (await inspect(filename) && await checkWatchedDirectory(filename, identity)) changed({ path: filename, type });
+            if (await inspect(filename, depth) && await checkWatchedDirectory(filename, identity, depth)) changed({ path: filename, type });
             return;
           }
           const child = joinPath(filename, parts.join('/'));
           // A descendant notification can arrive before an intermediate
           // directory's own event. Install that subtree before exposing it.
-          if (parts.length > 1 && !await inspect(joinPath(filename, parts[0]))) return;
+          if (parts.length > 1 && !await inspect(joinPath(filename, parts[0]), depth + 1)) return;
           // A change can restore access to a previously rejected directory.
-          if (await inspect(child) && await checkWatchedDirectory(filename, identity)) changed({ path: child, type });
+          if (await inspect(child, depth + parts.length) && await checkWatchedDirectory(filename, identity, depth)) changed({ path: child, type });
         } catch (error) { throw callbackFailure(error, filename, name); }
       })); }
       catch (error) {
@@ -169,7 +177,7 @@ export async function watchDirectory(root, { signal, onChange, onError, resolve,
       }
       watcher.on('error', error => enqueue(async () => {
         if (watchers.get(filename)?.watcher !== watcher) return;
-        if (!await checkWatchedDirectory(filename, identity)) return;
+        if (!await checkWatchedDirectory(filename, identity, depth)) return;
         if (rejectSubtree(filename, error)) return;
         throw error;
       }));
@@ -184,19 +192,32 @@ export async function watchDirectory(root, { signal, onChange, onError, resolve,
       remove(filename); return;
     }
     if (closed || signal?.aborted) { await directory.close(); checkAbort(signal); return; }
-    for await (const entry of directory) {
+    const subdirectories = [];
+    try {
+      for await (const entry of directory) {
+        checkAbort(signal);
+        if (closed) return;
+        if (entry.isSymbolicLink()) {
+          rejectSubtree(joinPath(filename, entry.name),
+            new StorageError('permission-denied', 'Local storage does not watch symbolic links or junctions.', { reason: 'link' }));
+          continue;
+        }
+        if (entry.isDirectory()) subdirectories.push(joinPath(filename, entry.name));
+      }
+    } finally {
+      try { await directory.close(); } catch { /* Already closed by async iterator completion. */ }
+    }
+    for (const subdir of subdirectories) {
       checkAbort(signal);
       if (closed) return;
-      if (entry.isSymbolicLink()) {
-        rejectSubtree(joinPath(filename, entry.name),
-          new StorageError('permission-denied', 'Local storage does not watch symbolic links or junctions.', { reason: 'link' }));
-        continue;
-      }
-      if (entry.isDirectory()) await inspect(joinPath(filename, entry.name));
+      await inspect(subdir, depth + 1);
     }
-    // A directory can disappear without an event on its own watcher.
+    // A directory can disappear or become a non-directory without an event on its own watcher.
     for (const name of [...watchers.keys()]) if (name !== filename && path.posix.dirname(name) === filename) {
-      try { await fs.lstat(await resolve(name)); }
+      try {
+        const childInfo = await fs.lstat(await resolve(name));
+        if (!childInfo.isDirectory()) remove(name);
+      }
       catch (error) { if (missing(error)) remove(name); else if (!rejectSubtree(name, error)) throw error; }
     }
   };
@@ -204,7 +225,7 @@ export async function watchDirectory(root, { signal, onChange, onError, resolve,
   try {
     checkAbort(signal);
     // Reserve the serial tail before OS events can enqueue reconciliation.
-    tail = inspect(root, true).then(assertRootIdentity);
+    tail = inspect(root, 0, true).then(assertRootIdentity);
     await tail;
     checkAbort(signal);
     return Object.freeze({ close });

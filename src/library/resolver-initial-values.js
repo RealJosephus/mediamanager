@@ -73,8 +73,8 @@ export function setResolverProviderIdsFromPath(item) {
   const name = item.IsInMixedFolder ? fileName : nativeFileName(nativeContainingFolderPath(item));
   item.ProviderIds ??= {};
   for (const [provider, attribute] of [['Tmdb', 'tmdbid'], ['Tvdb', 'tvdbid']]) {
-    const value = providerAttributeValue(name, attribute)
-      ?? (item.IsInMixedFolder ? null : providerAttributeValue(fileName, attribute));
+    const value = (name ? providerAttributeValue(name, attribute) : null)
+      ?? (item.IsInMixedFolder || !fileName ? null : providerAttributeValue(fileName, attribute));
     if (value) item.ProviderIds[provider] = value;
   }
   const imdb = item.Path && providerAttributeValue(item.Path, 'imdbid');

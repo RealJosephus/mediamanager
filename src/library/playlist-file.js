@@ -5,12 +5,13 @@ import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { StorageError, requireCapability } from '../storage/errors.js';
 import { ownStorageDirectory } from '../storage/ownership.js';
+import { identityPathStyle } from '../storage/uri.js';
 import { operationFailure } from '../core/operation-failure.js';
 
 const extensions = new Set(['.m3u', '.m3u8', '.pls', '.wpl', '.zpl']);
 const albumArtistTypes = new Set(['Audio', 'AudioBook', 'MusicAlbum']);
 const artistTypes = new Set([...albumArtistTypes, 'MusicVideo']);
-const windowsPath = value => process.platform === 'win32' || /^[A-Za-z]:|^\\\\/u.test(value ?? '');
+const windowsPath = value => identityPathStyle(value) === 'windows';
 const typeOf = item => String(item.Type ?? item.NativeType ?? '').split('.').at(-1);
 const notEmpty = value => value != null && value !== '';
 
@@ -58,7 +59,7 @@ function unescapeUri(value) {
 
 function absoluteUri(value, windows) {
   try {
-    const slashes = value.replaceAll('\\', '/');
+    const slashes = windows || windowsPath(value) ? value.replaceAll('\\', '/') : value;
     if (/^[A-Za-z]:\//u.test(slashes) || slashes.startsWith('//') || !windows && slashes.startsWith('/')) {
       // Implicit file paths preserve escapes for reserved ASCII characters.
       // Explicit file: URIs interpret those same escapes as URI syntax/data.
@@ -66,7 +67,7 @@ function absoluteUri(value, windows) {
         const byte = Number.parseInt(code, 16);
         return byte < 128 && byte !== 32 && !/^[A-Za-z\d._~-]$/u.test(String.fromCharCode(byte))
           ? `%25${code}` : escape;
-      }).replaceAll('#', '%23').replaceAll('?', '%3F');
+      }).replaceAll('\\', '%5C').replaceAll('#', '%23').replaceAll('?', '%3F');
       const uri = new URL(slashes.startsWith('//') ? `file:${escaped}` : `file:///${escaped.replace(/^\//u, '')}`);
       return { uri, implicitFile: true };
     }
@@ -92,6 +93,7 @@ export function normalizePlaylistItemPath(playlistPath, itemPath, { windows = wi
   const sourceDrive = source.pathname.match(/^\/([A-Za-z]):\//u)?.[1];
   const targetDrive = target.pathname.match(/^\/([A-Za-z]):\//u)?.[1];
   if (source.host !== target.host || source.port !== target.port) relative = target.href;
+  else if (file && !windows && !sourceDrive && targetDrive) return itemPath;
   else if (file && sourceDrive && targetDrive && sourceDrive.toUpperCase() !== targetDrive.toUpperCase()) {
     relative = target.pathname.slice(1) + target.search + target.hash;
   } else {
@@ -195,7 +197,7 @@ export class PlaylistFileWriter {
 
   async prepare(item) {
     if (!this.vfs || !this.identityMap) throw new StorageError('not-supported', 'External playlist access requires network storage.');
-    const style = /^(?:[A-Za-z]:|\\\\)/u.test(item.Path ?? '') ? 'windows' : 'posix';
+    const style = identityPathStyle(item.Path);
     const accessPath = this.identityMap.resolve({ itemId: item.Id, identityPath: item.Path, style });
     const resolved = this.vfs.resolve(accessPath);
     const info = await this.vfs.stat(accessPath).catch(error => {

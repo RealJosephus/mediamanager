@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { identityPathStyle } from '../storage/uri.js';
 import { randomUUID } from 'node:crypto';
 import { quoteIdentifier as q, tableDefinition } from '../database/model.js';
 import { decodeValue } from '../database/values.js';
@@ -19,6 +20,7 @@ const pluginFolder = item => ['BasePluginFolder', 'PlaylistsFolder'].includes(it
 const optionsForChange = () => ({ MetadataRefreshMode: 'Default', ImageRefreshMode: 'Default', IsAutomated: true,
   ReplaceAllMetadata: false, ReplaceAllImages: false, ForceSave: false, RemoveOldMetadata: false, RefreshPaths: [] });
 const missing = error => ['ENOENT', 'ENOTDIR', 'not-found', 'not-directory'].includes(error?.code);
+const uncPath = (identity, style = identityPathStyle(identity)) => style === 'windows' && (identity.startsWith('\\\\') || identity.startsWith('//'));
 const watchFailure = errors => errors.length === 1 ? errors[0]
   : Object.assign(new AggregateError(errors, errors[0]?.message ?? 'Watch path enumeration and cleanup failed.', { cause: errors[0] }),
     Object.fromEntries(['code', 'status', 'statusCode'].filter(key => errors[0]?.[key] !== undefined).map(key => [key, errors[0][key]])));
@@ -53,7 +55,7 @@ export class LibraryMonitorHost {
 
   async *getWatchPaths() {
     const first = Promise.withResolvers();
-    let closed = false, cursor = first, workerFailed = false, workerFailure;
+    let closed = false, cursor = first, activeAck = null, workerFailed = false, workerFailure;
     const worker = this.store.run(async db => {
       const name = q('mm_monitor_paths_' + randomUUID().replaceAll('-', ''));
       let collation, failure, failed = false;
@@ -62,24 +64,33 @@ export class LibraryMonitorHost {
         const root = await this.scanHost.getAggregateFolder();
         await this.scanHost.withChildSnapshot(root, async children => {
           for await (const page of children.pages()) for (const item of page) {
+            if (closed) return;
             if (!await this.#enabled(item) || !folder(item)) continue;
             const locations = item.PhysicalLocations ?? (/^[a-z][a-z0-9+.-]*:\/\//iu.test(item.Path ?? '') ? [] : [item.Path]);
-            for (const identity of locations) await db.client.query(`INSERT INTO ${name}(path) VALUES($1) ON CONFLICT(path) DO NOTHING`,
-              [identity == null ? null : nativeTextBytes(identity)]);
+            for (const identity of locations) {
+              if (typeof identity !== 'string' || !identity) continue;
+              await db.client.query(`INSERT INTO ${name}(path) VALUES($1) ON CONFLICT(path) DO NOTHING`,
+                [nativeTextBytes(identity)]);
+            }
           }
         });
-        collation = await resolvePostgresSearchCollation(db, this.library.options.configuration?.UICulture || 'en-US');
-        const sql = nativeTextSql(db.schemaName);
-        for (let after = 0n; !closed;) {
-          const page = (await db.client.query(`/* monitor-watch-path-page */ SELECT * FROM (
-            SELECT path,row_number() OVER(ORDER BY ${sql.projection('path')} COLLATE ${q(collation.schema)}.${q(collation.name)} NULLS FIRST,ordinal) AS position
-            FROM ${name}) paths WHERE position>$1 ORDER BY position LIMIT 128`, [after])).rows;
-          if (!page.length) break;
-          const next = Promise.withResolvers(), acknowledged = Promise.withResolvers();
-          cursor.resolve({ values: page.map(row => row.path == null ? null : decodeNativeTextBytes(row.path)), next: next.promise, acknowledged });
-          await acknowledged.promise;
-          cursor = next;
-          after = BigInt(page.at(-1).position);
+        if (!closed) {
+          collation = await resolvePostgresSearchCollation(db, this.library.options.configuration?.UICulture || 'en-US');
+          const sql = nativeTextSql(db.schemaName);
+          for (let after = 0n; !closed;) {
+            const page = (await db.client.query(`/* monitor-watch-path-page */ SELECT * FROM (
+              SELECT path,row_number() OVER(ORDER BY ${sql.projection('path')} COLLATE ${q(collation.schema)}.${q(collation.name)} NULLS FIRST,ordinal) AS position
+              FROM ${name}) paths WHERE position>$1 ORDER BY position LIMIT 128`, [after])).rows;
+            if (!page.length || closed) break;
+            const next = Promise.withResolvers(), acknowledged = Promise.withResolvers();
+            activeAck = acknowledged;
+            cursor.resolve({ values: page.map(row => row.path == null ? null : decodeNativeTextBytes(row.path)), next: next.promise, acknowledged });
+            if (closed) acknowledged.resolve();
+            await acknowledged.promise;
+            if (activeAck === acknowledged) activeAck = null;
+            cursor = next;
+            after = BigInt(page.at(-1).position);
+          }
         }
       } catch (error) { failed = true; failure = error; }
       finally {
@@ -110,14 +121,15 @@ export class LibraryMonitorHost {
       }
     } catch (error) { failed = true; failure = error; throw error; }
     finally {
-      // Returning from a yielded page must unblock and drain the same owner.
-      closed = true; chunk?.acknowledged?.resolve(); await worker;
+      // Returning from a yielded page or breaking before awaiting the next
+      // chunk must unblock any pending page acknowledgment and drain the owner.
+      closed = true; activeAck?.resolve(); chunk?.acknowledged?.resolve(); await worker;
       if (workerFailed && !observedFailure) throw watchFailure(failed ? [failure, workerFailure] : [workerFailure]);
     }
   }
 
   async watchPath(identity, { signal, onChange, onError } = {}) {
-    const style = /^[A-Za-z]:[\\/]|^\\\\/u.test(identity) ? 'windows' : 'posix';
+    const style = identityPathStyle(identity);
     const access = this.identityMap.resolve({ identityPath: identity, style });
     const api = style === 'windows' ? path.win32 : path.posix;
     return this.vfs.watch(access, { signal, onError, onChange: event => {
@@ -125,7 +137,14 @@ export class LibraryMonitorHost {
       if (relative === '..' || relative.startsWith('../') || path.posix.isAbsolute(relative)) {
         onError?.(new Error('A storage watch event escaped its watched root.'), Object.freeze({ terminal: false })); return;
       }
-      onChange?.({ ...event, path: relative ? api.join(identity, ...relative.split('/')) : identity });
+      let changed = identity;
+      if (relative) {
+        if (uncPath(identity, style)) {
+          const separator = identity.includes('\\') ? '\\' : '/';
+          changed = identity.replace(/[\\/]+$/u, '') + separator + relative.replaceAll('/', separator);
+        } else changed = api.join(identity, relative);
+      }
+      onChange?.({ ...event, path: changed });
     } });
   }
 
@@ -133,8 +152,7 @@ export class LibraryMonitorHost {
     try {
       if (typeof this.identityMap.resolve === 'function') {
         let access;
-        try { access = this.identityMap.resolve({ identityPath: identity,
-          style: /^[A-Za-z]:[\\/]|^\\\\/u.test(identity) ? 'windows' : 'posix' }); }
+        try { access = this.identityMap.resolve({ identityPath: identity }); }
         catch (error) {
           const stateRoots = ['programDataPath', 'dataPath', 'metadataPath'].map(name => this.library.options[name]).filter(Boolean);
           if (!['not-found', 'unmapped-path'].includes(error.code)
@@ -155,12 +173,34 @@ export class LibraryMonitorHost {
   invalidate() {}
 
   async #findByPath(identity) {
-    const stored = this.library.options.reversePath?.(identity) ?? identity;
+    const storedPath = value => this.library.options.reversePath?.(value) ?? value;
+    const stored = storedPath(identity);
     const id = await this.store.run(async db => {
-      const result = await queryPostgresItemPage(db, { sortby: ['DateCreated'], sortorder: ['Descending'], limit: 1,
-        enabletotalrecordcount: false }, { groupByPresentationKey: false,
-        itemIdsPlan: { text: `SELECT "Id" FROM ${q(db.schemaName)}."BaseItems" WHERE "Path"=$1`, values: [nativeTextBytes(stored)] } });
-      return result.rows[0]?.Id;
+      const byPath = async (predicate, values) => {
+        const result = await queryPostgresItemPage(db, { sortby: ['DateCreated'], sortorder: ['Descending'], limit: 1,
+          enabletotalrecordcount: false }, { groupByPresentationKey: false,
+          itemIdsPlan: { text: `SELECT "Id" FROM ${q(db.schemaName)}."BaseItems" WHERE "Path" ${predicate}`, values } });
+        return result.rows[0]?.Id;
+      };
+      const exact = await byPath('= $1', [nativeTextBytes(stored)]);
+      if (exact) return exact;
+      if (uncPath(identity)) {
+        // Imports can retain either spelling. A mapped scan also retains the
+        // original prefix verbatim, even when dirname normalized a watch event.
+        const aliases = new Set([storedPath(identity.replaceAll('\\', '/')), storedPath(identity.replaceAll('/', '\\'))]);
+        if (this.identityMap.identityFor) {
+          try {
+            const access = this.identityMap.resolve({ identityPath: identity, style: 'windows' });
+            aliases.add(storedPath(this.identityMap.identityFor(access).identityPath));
+          } catch (error) { if (!missing(error)) throw error; }
+        }
+        aliases.delete(stored);
+        if (aliases.size) {
+          const uncMatch = await byPath('= ANY($1::bytea[])', [[...aliases].map(nativeTextBytes)]);
+          if (uncMatch) return uncMatch;
+        }
+      }
+      return undefined;
     }, { readOnly: true });
     return id ? this.itemCreation.getItemById(id) : null;
   }
@@ -247,6 +287,7 @@ export class LibraryMonitorHost {
         const selected = q(prefix + '_albums'), seen = q(prefix + '_seen');
         const plan = buildPostgresItemPageQuery(db, { includeitemtypes: ['MusicAlbum'], artistids: [item.Id] },
           { includeOrdinal: true, groupByPresentationKey: false });
+        let failed = false;
         try {
           await db.client.query({ text: `CREATE TEMP TABLE ${selected} AS WITH selected AS MATERIALIZED (${plan.text})
             SELECT item.*,selected."__ordinal" FROM selected JOIN ${q(db.schemaName)}."BaseItems" item ON item."Id"=selected."Id"`, values: plan.values });
@@ -269,14 +310,23 @@ export class LibraryMonitorHost {
               if (!page.entries.length) break;
               for (const entry of page.entries) {
                 const artist = await this.#albumArtist(entry.item);
-                if (artist && (await db.client.query(`INSERT INTO ${seen} VALUES($1) ON CONFLICT DO NOTHING`, [idKey(artist.Id)])).rowCount) {
+                if (artist?.IsFolder === true && (await db.client.query(`INSERT INTO ${seen} VALUES($1) ON CONFLICT DO NOTHING`, [idKey(artist.Id)])).rowCount) {
                   await artists.capture(artist, { ordinal: ++ordinal });
                 }
               }
               after = page.entries.at(-1).Ordinal;
             } finally { await page.release(); }
           }
-        } finally { await db.client.query(`DROP TABLE IF EXISTS ${seen},${selected}`); }
+        } catch (error) { failed = true; throw error; }
+        finally {
+          if (!db.connectionReleaseError) {
+            try { await db.client.query(`DROP TABLE IF EXISTS ${seen},${selected}`); }
+            catch (cleanupError) {
+              db.discardConnection?.(cleanupError);
+              if (!failed) throw cleanupError;
+            }
+          }
+        }
       });
       const sequence = metadataChildSequence(artists.retain(), linkedChildren, this.store);
       const failures = [];

@@ -4,14 +4,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { tableDefinition, quoteIdentifier as q } from '../../src/database/model.js';
-import { localGenreTagSimilarQuery, queryPostgresLocalSimilarRows, queryPostgresMovieSimilarRows } from '../../src/library/postgres-similar-items-query.js';
+import { buildPostgresMovieSimilarPlan, localGenreTagSimilarQuery, queryPostgresLocalSimilarRows, queryPostgresMovieSimilarRows } from '../../src/library/postgres-similar-items-query.js';
 import { queryPostgresItemPage } from '../../src/database/postgres-item-query.js';
 import { createTmdbMovieSimilarProvider } from '../../plugins/tmdb/similar.js';
 import { TmdbClient } from '../../plugins/tmdb/client.js';
 import { SqliteDatabase } from '../../src/database/sqlite.js';
 import { databaseDigest, exportCurrentSqlite, transferDatabase } from '../../src/migration/database-transfer.js';
 import { mapRecord } from '../../src/library/records.js';
-import { nativeTextBytes } from '../../src/database/native-text.js';
+import { decodeNativeTextBytes, nativeTextBytes } from '../../src/database/native-text.js';
 import { createPostgresTestDatabase } from '../database/postgres-fixture.js';
 import { blank, currentMovieSimilar, id, input, recordCandidate, seedCandidate, typeNames } from './movie-similar-current-fixture.js';
 
@@ -114,6 +114,37 @@ test('Movie/Trailer weighted Similar matches actual native provider on real Post
   await recordCandidate('large-catalogue', { candidates: 20000, selected: selected.map(row => ({ id: row.Id,
     name: row.Name, sortName: mapRecord(row).SortName })), hydrated: hydration.at(-1), plan });
   t.diagnostic(`20,000-candidate weighted query: ${plan['Execution Time']} ms, 3 SQL result rows and 3 hydrated rows.`);
+});
+
+test('each weighted movie shortlist retains its own candidates and recognizes mixed stored version IDs', async t => {
+  const db = await createPostgresTestDatabase(t, 'movie_shortlist');
+  const allowed = id(90), blocked = id(91), sources = [id(10), id(11)];
+  const hidden = [id(20), id(21), id(22)];
+  const shared = 'A4000000000000000000000000000012', alternate = id(13);
+  const userId = id(80);
+  await db.insert('Users', { ...blank('Users'), Id: userId, Username: 'viewer', NormalizedUsername: 'VIEWER' });
+  const movie = (Id, TopParentId, extra = {}) => ({ ...blank('BaseItems'), Id, TopParentId, Name: Id,
+    Type: typeNames.Movie, MediaType: 'Video', PresentationUniqueKey: Id, Data: '{}', ...extra });
+  for (const row of [
+    ...sources.map(source => movie(source, allowed)),
+    ...hidden.map(candidate => movie(candidate, blocked)),
+    movie(shared, allowed),
+    movie(alternate, allowed.replaceAll('-', ''), { PrimaryVersionId: 'a4000000-0000-0000-0000-000000000012' }),
+  ]) await db.insert('BaseItems', row);
+  for (const [ItemValueId, Type, Value, items] of [
+    [id(901), 2, 'Private category', [sources[0], ...hidden]],
+    [id(902), 4, 'Shared category', [...sources, shared, alternate]],
+  ]) {
+    await db.insert('ItemValues', { ItemValueId, Type, Value, CleanValue: Value.toLowerCase() });
+    for (const ItemId of items) await db.insert('ItemValuesMap', { ItemValueId, ItemId });
+  }
+  const options = { excludeItemIds: sources, userId, enableExternalContent: false };
+  const plan = buildPostgresMovieSimilarPlan(db, { ...options, sourceIds: sources, limit: 1,
+    visibility: { topParentIds: [allowed] } });
+  const { rows } = await db.client.query(plan);
+  assert.deepEqual(rows.map(row => [Number(row.SourceOrder), decodeNativeTextBytes(row.Id)]), [[2, shared]]);
+  const accessible = await queryPostgresMovieSimilarRows(db, { ...options, sourceId: sources[1], limit: 4 });
+  assert.deepEqual(accessible.map(row => row.Id), [shared]);
 });
 
 test('TMDb Movie Similar retains Int32 gating, pagination, cancellation and empty-page stop', async () => {

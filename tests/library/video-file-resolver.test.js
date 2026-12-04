@@ -2,6 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { DirectoryItemResolverPipeline, folderNativeType } from '../../src/library/directory-item-resolver.js';
+import { createIntroPathResolver } from '../../src/library/intro-path-resolver.js';
+import { IntroProviderManager } from '../../src/library/intro-providers.js';
+import { IdentityAccessMap } from '../../src/storage/identity-mapping.js';
+import { getNewItemId } from '../../src/core/identity.js';
+import { idKey } from '../../src/library/records.js';
 import {
   createVideoFileResolver,
   isNativeVideoFileName,
@@ -12,7 +17,7 @@ import {
   trailerNativeType,
   videoNativeType
 } from '../../src/library/video-file-resolver.js';
-import { audioNativeType } from '../../src/library/audio-item-resolver.js';
+import { audioNativeType, createAudioItemResolver } from '../../src/library/audio-item-resolver.js';
 import { StorageError } from '../../src/storage/errors.js';
 import { createTvItemResolver, episodeNativeType, seasonNativeType, seriesNativeType } from '../../src/library/tv-item-resolver.js';
 
@@ -84,6 +89,44 @@ test('explicit movies parse metadata names and preserve production year as a cre
     data: { VideoType: 'VideoFile', LocalAlternateVersions: [] }
   });
   assert.deepEqual(result.unclaimedPaths, []);
+});
+
+test('a movie with an empty parsed name leaves its siblings and containing folder resolvable', async () => {
+  const unnamed = candidate('  1080p.mkv'), named = candidate('The Film.mkv');
+  const movies = collectionContext('movies');
+  const result = await resolve([unnamed, named], { context: movies });
+  assert.deepEqual(result.claims.map(claim => claim.identityPath), [named.identityPath]);
+  assert.deepEqual(result.unclaimedPaths, [unnamed.identityPath]);
+
+  const folder = candidate('Unsorted', { kind: 'directory' });
+  const directory = await resolve([folder], { context: movies,
+    peekDirectory: () => directorySnapshot([candidate(unnamed.entry.name, { directory: folder.identityPath })]) });
+  assert.deepEqual(directory.claims.map(claim => claim.nativeType), [folderNativeType]);
+});
+
+test('path intros resolve through the built-in video and audio resolvers and require a saved video', async () => {
+  const identityMap = new IdentityAccessMap();
+  identityMap.addPrefix({ identityRoot: rootPath, accessRoot: '/media', style: 'windows', returnAccess: rootPath });
+  const files = new Set(['/media/Opening.mp4', '/media/Unused.mp4', '/media/Score.mp3', '/media/Lookup error.mp4']);
+  const resolverPipeline = new DirectoryItemResolverPipeline({ programDataPath,
+    resolvers: [createAudioItemResolver(), createVideoFileResolver()] });
+  const resolvePath = createIntroPathResolver({ identityMap, resolverPipeline, ignoreRule: { shouldIgnore: async () => false },
+    vfs: { async stat(accessPath) {
+      if (!files.has(accessPath)) throw new StorageError('not-found', 'Intro file is absent.');
+      return { kind: 'file', size: 100n };
+    } } });
+  const videoId = name => idKey(getNewItemId(`${rootPath}\\${name}`, videoNativeType, { programDataPath }));
+  const saved = { Id: videoId('Opening.mp4'), Type: 'Video', Name: 'Saved opening' };
+  const errors = [];
+  const manager = new IntroProviderManager({ resolvePath, logger: { error: (...args) => errors.push(args) },
+    extensions: () => [{ getIntros: () => ['Opening.mp4', 'Unused.mp4', 'Score.mp3', 'Missing.mp4', 'Lookup error.mp4']
+      .map(name => ({ Path: `${rootPath}\\${name}` })) }],
+    async getItem(id) {
+      if (idKey(id) === videoId('Lookup error.mp4')) throw new Error('Temporary item read failure.');
+      return idKey(id) === saved.Id ? saved : null;
+    } });
+  assert.deepEqual(await manager.getIntros({}, {}), [saved]);
+  assert.equal(errors.length, 3);
 });
 
 test('explicit home videos retain the raw filename stem and derive mixed-folder state from their parent', async t => {

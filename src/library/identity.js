@@ -2,8 +2,30 @@ import path from 'node:path';
 import { getNewItemId, md5Guid } from '../core/identity.js';
 import { nativeGuid } from '../users/native.js';
 import { clrTrim, clrTrimEnd } from '../metadata/whitespace.js';
+import { nativePathWithin, sameNativePath } from './native-path.js';
 
-export function nativeItemByNameFolderName(name) {
+const byNameMetadataFolders = new Map([
+  ['Person', 'People'], ['Genre', 'Genre'], ['MusicGenre', 'MusicGenre'],
+  ['Studio', 'Studio'], ['Year', 'Year'], ['MusicArtist', 'artists'],
+]);
+
+export const byNameMetadataCategory = type => byNameMetadataFolders.get(type);
+
+export function isOwnedByNameMetadataPath(type, metadataPath, target) {
+  const category = byNameMetadataCategory(type);
+  if (!category || !metadataPath || typeof target !== 'string' || !target) return false;
+  const api = /^(?:[A-Za-z]:[\\/]|[\\/]{2})/u.test(metadataPath) ? path.win32 : path.posix;
+  if (!api.isAbsolute(target)) return false;
+  const root = api.resolve(metadataPath, category);
+  if (!nativePathWithin(target, root) || sameNativePath(target, root)) return false;
+  if (type !== 'Person') return true;
+  // People groups its named directories by first letter or digit. The group
+  // itself is shared across entities even though it sits below the category.
+  const relative = api.relative(root, target);
+  return !/^[\p{L}\p{Nd}]$/u.test(relative);
+}
+
+function nativeFolderName(name) {
   let folder = clrTrim(name.replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')).replace(/\.+$/, '');
   if (Buffer.byteLength(folder, 'utf8') > 128) {
     const suffix = '-' + md5Guid(folder); const budget = 128 - suffix.length;
@@ -15,78 +37,53 @@ export function nativeItemByNameFolderName(name) {
   return folder;
 }
 
-export function nativePersonIdentity(name, { programDataPath: root, metadataPath, configuration = {} }) {
-  if (!root) throw Object.assign(new Error('Person metadata requires the native program data path.'), { code: 'metadata-context-required' });
-  const folder = nativeItemByNameFolderName(name);
-  const pathApi = /^[A-Za-z]:[\\/]|^\\\\/.test(root) ? path.win32 : path.posix;
-  const prefix = folder.split('').find(character => /^[\p{L}\p{Nd}]$/u.test(character));
-  const personPath = pathApi.join(metadataPath ?? pathApi.join(root, 'metadata'), 'People', ...(prefix ? [prefix] : []), folder);
-  return { Id: nativeGuid(getNewItemId(personPath, 'MediaBrowser.Controller.Entities.Person', { programDataPath: root,
-    enableCaseSensitiveItemIds: configuration.EnableCaseSensitiveItemIds, forceCaseInsensitive: configuration.EnableNormalizedItemByNameIds ?? true })), Path: personPath };
+export function nativeItemByNameFolderName(name) {
+  const folder = nativeFolderName(name);
+  return clrTrim(folder) ? folder : '_' + md5Guid(name);
 }
 
-export function nativeStudioIdentity(name, { programDataPath: root, metadataPath, configuration = {} }) {
-  if (!root) throw Object.assign(new Error('Studio metadata requires the native program data path.'), { code: 'metadata-context-required' });
+function namedItemIdentity(name, { programDataPath: root, metadataPath, configuration = {} }, type, category, description) {
+  if (!root) throw Object.assign(new Error(`${description} metadata requires the native program data path.`), { code: 'metadata-context-required' });
   const pathApi = /^[A-Za-z]:[\\/]|^\\\\/.test(root) ? path.win32 : path.posix;
-  const relative = pathApi.join('Studio', nativeItemByNameFolderName(name));
-  const studioPath = pathApi.join(metadataPath ?? pathApi.join(root, 'metadata'), relative);
+  const base = metadataPath ?? pathApi.join(root, 'metadata');
+  const itemPath = folder => {
+    const prefix = category === 'People' ? folder.split('').find(character => /^[\p{L}\p{Nd}]$/u.test(character)) : null;
+    return pathApi.join(category, ...(prefix ? [prefix] : []), folder);
+  };
+  // Keep the repository identity of an existing named item when its native
+  // spelling maps to a shared directory. New writes get a private leaf.
+  const relative = itemPath(nativeItemByNameFolderName(name));
+  const original = pathApi.join(base, itemPath(nativeFolderName(name)));
   return {
-    Id: nativeGuid(getNewItemId(studioPath, 'MediaBrowser.Controller.Entities.Studio', {
+    Id: nativeGuid(getNewItemId(original, type, {
       programDataPath: root,
       enableCaseSensitiveItemIds: configuration.EnableCaseSensitiveItemIds,
       forceCaseInsensitive: configuration.EnableNormalizedItemByNameIds ?? true,
     })),
-    Path: studioPath,
+    Path: pathApi.join(base, relative),
     StoredPath: `%MetadataPath%${pathApi.sep}${relative}`,
   };
 }
 
-export function nativeArtistIdentity(name, { programDataPath: root, metadataPath, configuration = {} }) {
-  if (!root) throw Object.assign(new Error('Artist metadata requires the native program data path.'), { code: 'metadata-context-required' });
-  const pathApi = /^[A-Za-z]:[\\/]|^\\\\/.test(root) ? path.win32 : path.posix;
-  const relative = pathApi.join('artists', nativeItemByNameFolderName(name));
-  const artistPath = pathApi.join(metadataPath ?? pathApi.join(root, 'metadata'), relative);
-  return {
-    Id: nativeGuid(getNewItemId(artistPath, 'MediaBrowser.Controller.Entities.Audio.MusicArtist', {
-      programDataPath: root,
-      enableCaseSensitiveItemIds: configuration.EnableCaseSensitiveItemIds,
-      forceCaseInsensitive: configuration.EnableNormalizedItemByNameIds ?? true,
-    })),
-    Path: artistPath,
-    StoredPath: `%MetadataPath%${pathApi.sep}${relative}`,
-  };
+export function nativePersonIdentity(name, options) {
+  const { Id, Path } = namedItemIdentity(name, options, 'MediaBrowser.Controller.Entities.Person', 'People', 'Person');
+  return { Id, Path };
 }
 
-export function nativeGenreIdentity(name, { programDataPath: root, metadataPath, configuration = {} }) {
-  if (!root) throw Object.assign(new Error('Genre metadata requires the native program data path.'), { code: 'metadata-context-required' });
-  const pathApi = /^[A-Za-z]:[\\/]|^\\\\/.test(root) ? path.win32 : path.posix;
-  const relative = pathApi.join('Genre', nativeItemByNameFolderName(name));
-  const genrePath = pathApi.join(metadataPath ?? pathApi.join(root, 'metadata'), relative);
-  return {
-    Id: nativeGuid(getNewItemId(genrePath, 'MediaBrowser.Controller.Entities.Genre', {
-      programDataPath: root,
-      enableCaseSensitiveItemIds: configuration.EnableCaseSensitiveItemIds,
-      forceCaseInsensitive: configuration.EnableNormalizedItemByNameIds ?? true,
-    })),
-    Path: genrePath,
-    StoredPath: `%MetadataPath%${pathApi.sep}${relative}`,
-  };
+export function nativeStudioIdentity(name, options) {
+  return namedItemIdentity(name, options, 'MediaBrowser.Controller.Entities.Studio', 'Studio', 'Studio');
 }
 
-export function nativeMusicGenreIdentity(name, { programDataPath: root, metadataPath, configuration = {} }) {
-  if (!root) throw Object.assign(new Error('Music genre metadata requires the native program data path.'), { code: 'metadata-context-required' });
-  const pathApi = /^[A-Za-z]:[\\/]|^\\\\/.test(root) ? path.win32 : path.posix;
-  const relative = pathApi.join('MusicGenre', nativeItemByNameFolderName(name));
-  const genrePath = pathApi.join(metadataPath ?? pathApi.join(root, 'metadata'), relative);
-  return {
-    Id: nativeGuid(getNewItemId(genrePath, 'MediaBrowser.Controller.Entities.Audio.MusicGenre', {
-      programDataPath: root,
-      enableCaseSensitiveItemIds: configuration.EnableCaseSensitiveItemIds,
-      forceCaseInsensitive: configuration.EnableNormalizedItemByNameIds ?? true,
-    })),
-    Path: genrePath,
-    StoredPath: `%MetadataPath%${pathApi.sep}${relative}`,
-  };
+export function nativeArtistIdentity(name, options) {
+  return namedItemIdentity(name, options, 'MediaBrowser.Controller.Entities.Audio.MusicArtist', 'artists', 'Artist');
+}
+
+export function nativeGenreIdentity(name, options) {
+  return namedItemIdentity(name, options, 'MediaBrowser.Controller.Entities.Genre', 'Genre', 'Genre');
+}
+
+export function nativeMusicGenreIdentity(name, options) {
+  return namedItemIdentity(name, options, 'MediaBrowser.Controller.Entities.Audio.MusicGenre', 'MusicGenre', 'Music genre');
 }
 
 function userViewIdentity(key, { programDataPath: root, metadataPath, configuration = {} }) {
@@ -127,7 +124,9 @@ export function nativeRootUserViewIdentity(viewType, options) {
   const root = options.programDataPath;
   const pathApi = /^[A-Za-z]:[\\/]|^\\\\/.test(root) ? path.win32 : path.posix;
   const relative = pathApi.join('views', nativeItemByNameFolderName(viewType));
-  const viewPath = pathApi.join(options.metadataPath ?? pathApi.join(root, 'metadata'), relative);
-  const identity = userViewIdentity(`${viewPath}_namedview_${viewType}`, options);
+  const base = options.metadataPath ?? pathApi.join(root, 'metadata');
+  const viewPath = pathApi.join(base, relative);
+  const original = pathApi.join(base, 'views', nativeFolderName(viewType));
+  const identity = userViewIdentity(`${original}_namedview_${viewType}`, options);
   return { ...identity, Path: viewPath, StoredPath: `%MetadataPath%${pathApi.sep}${relative}` };
 }

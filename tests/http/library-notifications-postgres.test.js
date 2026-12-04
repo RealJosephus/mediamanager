@@ -76,6 +76,7 @@ test('library notifications report ordered provider matches and explicit paths t
   assert.deepEqual(reported.splice(0), ['/explicit/first', '/explicit/second', '/explicit/first']);
   assert.equal(await post('/Media/Updated', { Updates: [{ Path: '/prefix-committed' }, {}] }), 400);
   assert.deepEqual(reported.splice(0), ['/prefix-committed']);
+  assert.equal(await post('/Media/Updated', { Updates: [null, { Path: '/withheld' }] }), 400);
   assert.equal(await post('/Media/Updated', { Updates: null }), 400);
   assert.equal(await post('/Media/Updated', { Updates: [{ Path: '/denied' }] }, 'anonymous'), 401);
   assert.deepEqual(reported, []);

@@ -40,13 +40,16 @@ export class NativeIgnoreRules {
     }
   }
   get isEmpty() { return this.#rules.length === 0; }
-  isIgnored(identityPath, { isDirectory = false, normalizePath = process.platform === 'win32' } = {}) {
+  isIgnored(identityPath, { isDirectory = false, normalizePath = process.platform === 'win32', signal } = {}) {
     if (this.isEmpty) return true;
     let path = normalizePath ? identityPath.replaceAll('\\', '/') : identityPath;
     if (isDirectory) path = path.replace(/\/+$/, '') + '/';
     path = foldNativeIgnoreCase(path);
     let ignored = false;
-    for (const rule of this.#rules) if (rule.expression?.test(path)) ignored = !rule.negate;
+    for (const rule of this.#rules) {
+      signal?.throwIfAborted();
+      if (rule.expression?.test(path, { signal, throwOnLimit: true })) ignored = !rule.negate;
+    }
     return ignored;
   }
 }

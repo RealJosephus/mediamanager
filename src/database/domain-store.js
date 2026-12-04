@@ -8,7 +8,10 @@ const backgroundSessionAdmission = Symbol('postgres-background-session-admission
 const writeLockContext = new AsyncLocalStorage();
 
 async function withPostgresWriteLock(database, scope, operation, options = {}) {
-  if (writeLockContext.getStore() === scope) return operation();
+  if (writeLockContext.getStore() === scope) {
+    options.signal?.throwIfAborted();
+    return operation();
+  }
   const wait = scope.writeLockTail;
   let releaseTurn;
   scope.writeLockTail = new Promise(resolve => { releaseTurn = resolve; });
@@ -37,6 +40,7 @@ async function withPostgresWriteLock(database, scope, operation, options = {}) {
 export class DomainStore {
   #postgresBackgroundTail = Promise.resolve();
   #context = new AsyncLocalStorage();
+  #userAdministration = new AsyncLocalStorage();
   #activePostgres = new Set();
   #closing = false;
   #closePromise;
@@ -58,12 +62,14 @@ export class DomainStore {
   } = {}) {
     const inherited = this.#context.getStore();
     if (inherited?.active) {
+      // Reentrant work must see the surrounding transaction and its session.
+      // A caller that owns an idle session can start a new phase with transaction().
       return Promise.resolve().then(() => {
         signal?.throwIfAborted();
         return operation(inherited.database);
       });
     }
-    if (this.#closing && !admitted) return Promise.reject(new Error('Database store is closing'));
+    if (this.#closing && !admitted && !this.#userAdministration.getStore()?.active) return Promise.reject(new Error('Database store is closing'));
     let withConnection = this.database.withConnection;
     if (admitted === childAdmission) withConnection = this.database.withChildConnection;
     if (backgroundJob) withConnection = operation => this.database.withBackgroundConnection(operation, backgroundJob);
@@ -103,14 +109,17 @@ export class DomainStore {
     return this.run(async (database) => {
       const scope = this.#context.getStore();
       if (scope.transaction) throw new Error('Nested domain transactions are not supported.');
-      scope.transaction = true;
-      try {
-        if (options.readOnly === true) {
-          return await database.transaction(operation, options);
-        }
-        return await withPostgresWriteLock(database, scope,
-          () => database.transaction(operation, options), options);
-      } finally { scope.transaction = false; }
+      if (options.readOnly === true) {
+        scope.transaction = true;
+        try { return await database.transaction(operation, options); }
+        finally { scope.transaction = false; }
+      }
+      return await withPostgresWriteLock(database, scope, async () => {
+        if (scope.transaction) throw new Error('Nested domain transactions are not supported.');
+        scope.transaction = true;
+        try { return await database.transaction(operation, options); }
+        finally { scope.transaction = false; }
+      }, options);
     }, { signal: options.signal });
   }
 
@@ -141,7 +150,7 @@ export class DomainStore {
   // request's reentrant scope and run concurrently with that request.
   enqueue(operation, options = {}) {
     const inherited = this.#context.getStore();
-    return this.#context.exit(() => {
+    return this.runDetached(() => {
       if (this.#closing && !inherited?.active) return Promise.reject(new Error('Database store is closing'));
       const predecessor = this.#postgresBackgroundTail;
       const originFinished = inherited?.active && inherited.finished ? inherited.finished : Promise.resolve();
@@ -161,7 +170,7 @@ export class DomainStore {
   // without reserving a database connection or blocking later requests.
   // Its individual SQL operations acquire their own ordinary store scopes.
   runDetached(operation) {
-    return this.#context.exit(() => this.database.runDetached(operation));
+    return this.#userAdministration.exit(() => this.#context.exit(() => this.database.runDetached(operation)));
   }
 
   // Jobs that own temporary tables need one session through external I/O.
@@ -169,6 +178,25 @@ export class DomainStore {
   runBackgroundSession(job, operation, { signal } = {}) {
     if (this.#closing) return Promise.reject(new Error('Database store is closing'));
     return this.runDetached(() => this.run(operation, { signal, [postgresOperationAdmission]: true, [backgroundSessionAdmission]: job }));
+  }
+
+  // User deletion spans token revocation, session shutdown and playlist writes.
+  // Serialize eligibility changes across runtimes without holding the writer
+  // lock or an ordinary connection needed by any of those operations.
+  serializeUserAdministration(operation) {
+    if (this.#userAdministration.getStore()?.active) return Promise.resolve().then(operation);
+    const caller = this.#context.getStore();
+    if (caller?.active && (caller.transaction || caller.writeLockDepth > 0 || writeLockContext.getStore() === caller)) {
+      return Promise.reject(new Error('User administration must be acquired before a database writer or transaction.'));
+    }
+    const runInCallerScope = AsyncLocalStorage.snapshot();
+    return this.runBackgroundSession('user-administration', database => database.transaction(async () => {
+      await database.client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+        [`mediamanager:user-administration:${database.schemaName}`]);
+      const owner = { active: true };
+      try { return await runInCallerScope(() => this.#userAdministration.run(owner, operation)); }
+      finally { owner.active = false; }
+    }, { isolation: 'read-committed' }));
   }
 
   // An awaited child must not join a background queue that can itself be

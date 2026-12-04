@@ -13,22 +13,24 @@ const namedTypes = [
   ['includeStudios', ['Studio']], ['includeArtists', ['MusicArtist']],
 ];
 
-export function buildSearchHintsPlan(db, input, { userId, visibility }) {
+export function buildSearchHintsPlan(db, input, { userId, visibility, playlistSharing = null }) {
   const include = new Set(input.includeItemTypes), exclude = new Set([...input.excludeItemTypes, 'Year', 'Folder', 'CollectionFolder']);
+  const inferTypes = input.includeMedia === false && include.size === 0;
   for (const [option, types] of namedTypes) {
     if (input[option] === false) for (const type of types) exclude.add(type);
-    else if (input.includeMedia === false && (include.size === 0 || include.has(types[0]))) {
+    else if (input.includeMedia === false && (inferTypes || include.has(types[0]))) {
       for (const type of types) include.add(type);
     }
   }
   const providerTypes = [...include].filter(type => !exclude.has(type));
+  if (inferTypes && !providerTypes.length) return null;
   const hasParent = nonemptyId(input.parentId), artistOnly = include.size === 1 && include.has('MusicArtist');
   const nameAccessTypes = hasParent ? [] : [...NAME_TYPES].filter(type =>
     !exclude.has(type) && (!providerTypes.length || providerTypes.includes(type)));
   const limit = input.limit ?? (artistOnly ? undefined : 100), startIndex = Math.max(0, input.startIndex ?? 0);
   const candidates = buildPostgresSearchProviderPlan(db, {
     searchterm: input.searchTerm, includeitemtypes: providerTypes, excludeitemtypes: [...exclude], mediatypes: input.mediaTypes,
-  }, { userId, visibility, nameAccessTypes, parentId: input.parentId, limit: input.limit ?? 100 });
+  }, { userId, visibility, playlistSharing, nameAccessTypes, parentId: input.parentId, limit: input.limit ?? 100 });
   if (!candidates) return null;
 
   const query = { includeitemtypes: artistOnly ? [] : [...include], excludeitemtypes: [...exclude], mediatypes: input.mediaTypes };
@@ -47,7 +49,7 @@ export function buildSearchHintsPlan(db, input, { userId, visibility }) {
     kind: 'MusicArtist', mediaQuery: query, mediaItemIdsPlan: itemIdsPlan,
     scope: hasParent ? { ancestorId: input.parentId } : {}, ...access,
   }) : buildPostgresItemPageQuery(db, query, {
-    ...access, itemIdsPlan,
+    ...access, itemIdsPlan, playlistSharing,
     groupByPresentationKey: Boolean(userId && (!include.size || [...include].some(type => presentationTypes.has(type)))),
   });
   const offset = candidates.values.length;
@@ -59,8 +61,8 @@ export function buildSearchHintsPlan(db, input, { userId, visibility }) {
     eligible AS MATERIALIZED (
       SELECT selected."Id", COALESCE(candidate."Score", 0) AS "Score", item."SortName"
       FROM selected
-      LEFT JOIN hint_candidates candidate ON candidate."Id" = selected."Id"
-      JOIN ${items} item ON item."Id" = selected."Id"
+      LEFT JOIN hint_candidates candidate ON ${sql.guidLower('candidate."Id"')} = ${sql.guidLower('selected."Id"')}
+      JOIN ${items} item ON ${sql.guidLower('item."Id"')} = ${sql.guidLower('selected."Id"')}
       WHERE item."Type" = ANY($${values.length - 2}::bytea[])
     ), hint_page AS (
       SELECT "Id", "Score", "SortName" FROM eligible

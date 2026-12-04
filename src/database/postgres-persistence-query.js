@@ -1,4 +1,5 @@
 import { nativeTextSql, postgresColumnType } from './native-text-sql.js';
+import { nativeTextBytes } from './native-text.js';
 import { lowerInvariant } from '../core/identity.js';
 import { operationFailure } from '../core/operation-failure.js';
 import { randomUUID } from 'node:crypto';
@@ -23,6 +24,16 @@ function decodeRows(name, rows) {
 }
 
 const normalizedGuid = (database, expression) => nativeTextSql(database.schemaName).guidKey(expression);
+
+export async function loadPostgresScopedUserData(database, itemIds, userId) {
+  if (!itemIds.length) return [];
+  if (userId === undefined) return database.rows('UserData', { whereIn: { ItemId: itemIds } });
+  const { rows } = await database.client.query(`SELECT * FROM ${postgresTable(database, 'UserData')}
+    WHERE "ItemId"=ANY($1::bytea[]) AND ${normalizedGuid(database, '"UserId"')}=$2
+    ORDER BY "ItemId", "UserId", "CustomDataKey"`,
+  [itemIds.map(nativeTextBytes), String(userId).replaceAll('-', '').toLowerCase()]);
+  return decodeRows('UserData', rows);
+}
 
 export async function collectPostgresItemDeletionKeys(database, ids) {
   const requested = [...new Set(ids.map(id => String(id).replaceAll('-', '').toLowerCase()))];
@@ -341,9 +352,9 @@ export async function reattachPostgresUserDataRows(database, itemId, customDataK
     let conflict = false;
     if (useSavepoint) {
       await database.client.query(`SAVEPOINT ${savepoint}`);
-      signal?.throwIfAborted();
     }
     try {
+      signal?.throwIfAborted();
       await database.client.query(`
         UPDATE ${userData} data
         SET "ItemId" = $1::${itemType},
@@ -353,12 +364,16 @@ export async function reattachPostgresUserDataRows(database, itemId, customDataK
         [encodedItem, placeholderKey, encodedKeys]);
       if (useSavepoint) await database.client.query(`RELEASE SAVEPOINT ${savepoint}`);
     } catch (error) {
+      if (useSavepoint) {
+        try {
+          await database.client.query(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+          await database.client.query(`RELEASE SAVEPOINT ${savepoint}`);
+        } catch (rollbackError) {
+          throw new AggregateError([error, rollbackError], 'Savepoint rollback failed after reattach error.', { cause: error });
+        }
+      }
       if (error?.code !== '23505') throw error;
       conflict = true;
-      if (useSavepoint) {
-        await database.client.query(`ROLLBACK TO SAVEPOINT ${savepoint}`);
-        await database.client.query(`RELEASE SAVEPOINT ${savepoint}`);
-      }
     }
     if (conflict) {
       signal?.throwIfAborted();
@@ -409,14 +424,19 @@ export async function reattachPostgresUserDataRows(database, itemId, customDataK
           signal?.throwIfAborted();
         }
         if (reconciled.length) {
-          const values = [];
-          const tuples = reconciled.map(row => `(${table.columns.map(column => {
-            values.push(encodeValue(column, row[column.name], 'postgres'));
-            return `$${values.length}`;
-          }).join(', ')})`);
-          await database.client.query(`
-            INSERT INTO ${userData} (${columnsSql})
-            VALUES ${tuples.join(', ')}`, values);
+          const chunkSize = 500;
+          for (let offset = 0; offset < reconciled.length; offset += chunkSize) {
+            signal?.throwIfAborted();
+            const batch = reconciled.slice(offset, offset + chunkSize);
+            const values = [];
+            const tuples = batch.map(row => `(${table.columns.map(column => {
+              values.push(encodeValue(column, row[column.name], 'postgres'));
+              return `$${values.length}`;
+            }).join(', ')})`);
+            await database.client.query(`
+              INSERT INTO ${userData} (${columnsSql})
+              VALUES ${tuples.join(', ')}`, values);
+          }
         }
       }
     }

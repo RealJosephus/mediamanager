@@ -72,3 +72,12 @@ test('external playlist path normalization matches pinned Uri.MakeRelativeUri', 
     assertProjectedEqual(t, sample.name, { error, result }, { error: expected.error, result: expected.result }, functional);
   });
 });
+
+test('external playlist paths and line endings follow the playlist identity across hosts', () => {
+  const song = { Type: 'Audio', Name: 'One', Path: '/library/audio/One.mp3' };
+  assert.equal(serializePlaylistFile('/library/lists/mix.m3u', [song]).toString(), '#EXTM3U\n#EXTINF:0,One\n../audio/One.mp3');
+  song.Path = '//files/library/audio/One.mp3';
+  assert.equal(serializePlaylistFile('//files/library/lists/mix.m3u', [song]).toString(), '#EXTM3U\r\n#EXTINF:0,One\r\n..\\audio\\One.mp3');
+  assert.equal(normalizePlaylistItemPath('/library/lists/mix.m3u', 'D:\\Music\\One.mp3'), 'D:\\Music\\One.mp3');
+  assert.equal(normalizePlaylistItemPath('/library/lists/mix.m3u', '/library/audio/One\\Two.mp3'), '../audio/One\\Two.mp3');
+});

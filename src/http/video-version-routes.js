@@ -84,7 +84,11 @@ export function registerVideoVersionRoutes(add, { store, library, itemCreation, 
 
   add('POST', '/Videos/MergeVersions', context => write(context, async (queries, load) => {
     const items = [];
+    const seen = new Set();
     for (const id of context.queryInput) {
+      const key = idKey(id);
+      if (seen.has(key)) continue;
+      seen.add(key);
       const item = await load(id, true);
       if (item) items.push(item);
     }

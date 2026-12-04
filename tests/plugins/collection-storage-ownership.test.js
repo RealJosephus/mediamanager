@@ -14,6 +14,8 @@ import { createTestRuntime } from '../helpers/runtime.js';
 import { createPostgresTestDatabase } from '../database/postgres-fixture.js';
 import { validationOutputRoot } from '../../tools/validation/paths.js';
 import { errorObservation } from '../helpers/error-observation.js';
+import { MetadataImageAssets } from '../../src/metadata/image-assets.js';
+import { RootFolderFileData } from '../../src/library/root-folder-file-data.js';
 
 export const requiredValidationServices = ['postgres'];
 const flatten = error => error instanceof AggregateError ? error.errors.flatMap(flatten) : [error];
@@ -382,4 +384,70 @@ test('discovery yields to a committed collection while an independent member cha
   assert.equal((await next.work).error, undefined);
   assert.deepEqual((await db.rows('LinkedChildren', { where: { ParentId: edited.Id } })).map(row => row.ChildId), [item.Id]);
   assert.ok((await db.rows('BaseItems', { where: { Id: edited.Id } }))[0].DateLastRefreshed);
+});
+
+test('aggregate discovery preserves a configured collection root while a collection is being created', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES, timeout: 90000,
+}, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'collection-root-discovery-'));
+  const database = await createPostgresTestDatabase(t, 'collection_root');
+  const runtime = await createTestRuntime({ database, programDataPath: root, serverId: 'collection-root-discovery',
+    configuration: { UICulture: 'en-US', IsStartupWizardCompleted: true } });
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers(), work = new AsyncLocalStorage();
+  let creating;
+  t.after(async () => {
+    resume.resolve(); await Promise.allSettled([creating]);
+    try { await runtime.close(); } finally { await fs.rm(root, { recursive: true, force: true }); }
+  });
+  const initialScan = waitForLibraryScan(runtime.tasks, { signal: t.signal });
+  const parent = await runtime.collections.getCollectionsFolder(true);
+  assert.equal((await initialScan)[0].Result.Status, 'Completed');
+  await runtime.metadata.drain();
+  const aggregate = await runtime.collections.host.getAggregateFolder();
+  const create = runtime.itemCreation.createItems;
+  t.mock.method(runtime.itemCreation, 'createItems', async function (items, ...args) {
+    if (items.some(item => item.Name === 'During root scan')) { entered.resolve(); await resume.promise; }
+    return create.call(this, items, ...args);
+  });
+  creating = runtime.collections.create({ Name: 'During root scan' });
+  await Promise.race([entered.promise, creating.then(() => assert.fail('Collection persistence did not reach its parent.'))]);
+  const scan = () => runtime.folderValidation.validateChildren(aggregate, { recursive: false, refreshChildMetadata: false, signal: t.signal });
+  const read = MetadataImageAssets.prototype.openRead;
+  let missed = 0;
+  t.mock.method(MetadataImageAssets.prototype, 'openRead', function (identity, ...args) {
+    if (work.getStore() === 'unavailable' && identity.endsWith('.mblink')) {
+      missed++;
+      throw Object.assign(new Error('The configured shortcut is temporarily unavailable.'), { code: 'unavailable' });
+    }
+    return read.call(this, identity, ...args);
+  });
+  await work.run('unavailable', scan);
+  assert.ok(missed > 0);
+  const rows = () => database.rows('BaseItems', { where: { Id: parent.Id } });
+  const surviving = await rows();
+  if (!surviving.length) {
+    t.diagnostic('Aggregate discovery removed the collections parent before child persistence.');
+    resume.resolve();
+    await creating;
+  }
+  assert.equal(surviving.length, 1);
+
+  const resolve = RootFolderFileData.prototype.resolveArgs;
+  const hidden = path.join(root, 'recovering.mblink');
+  const shortcuts = path.join(root, 'root', 'default', 'Collections');
+  const filename = path.join(shortcuts, (await fs.readdir(shortcuts)).find(name => name.endsWith('.mblink')));
+  let restored = false;
+  await fs.rename(filename, hidden);
+  t.mock.method(RootFolderFileData.prototype, 'resolveArgs', async function (item, ...args) {
+    const snapshot = await resolve.call(this, item, ...args);
+    if (work.getStore() === 'restoring' && item.Type === 'AggregateFolder' && !restored) {
+      await fs.rename(hidden, filename); restored = true;
+    }
+    return snapshot;
+  });
+  await work.run('restoring', scan);
+  assert.equal(restored, true); assert.equal((await rows()).length, 1);
+  resume.resolve();
+  const created = await creating;
+  assert.equal((await database.rows('BaseItems', { where: { Id: created.Id } }))[0].ParentId, parent.Id);
 });

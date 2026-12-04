@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { PostgresDatabase } from '../../src/database/postgres.js';
+import { createPostgresTestDatabase } from '../database/postgres-fixture.js';
 import { DomainStore } from '../../src/database/domain-store.js';
 import { tableDefinition, quoteIdentifier } from '../../src/database/model.js';
 import { decodeNativeTextBytes } from '../../src/database/native-text.js';
@@ -111,6 +112,32 @@ test('PostgreSQL library state loaders fail closed without an explicit SQL scope
   await assert.rejects(loadLibrary(db), /requires SQL-scoped baseRows/u);
   const library = new LibraryService({fileSystem: testFileSystem,  store: {}, serverId: 'scope-guard' });
   await assert.rejects(library.load(db, null), /requires SQL-scoped baseRows/u);
+});
+
+test('library hydration skips user data for navigation and reads only the selected account', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
+}, async t => {
+  const db = await createPostgresTestDatabase(t, 'dto_selected_userdata');
+  const itemId = await insertItem(db, { Type: 'Movie', Name: 'Scoped playback data' });
+  const selected = '9a52a4fc-aabc-4cb0-a223-14a7c794c974';
+  for (const [index, Id] of [selected, syntheticId(42)].entries()) {
+    await db.insert('Users', { ...empty('Users'), Id, InternalId: index + 1, Username: `Viewer ${index}`, NormalizedUsername: `VIEWER ${index}` });
+    await db.insert('UserData', { ...empty('UserData'), ItemId: itemId, UserId: Id, CustomDataKey: `playback-${index}` });
+  }
+  const baseRows = await db.rows('BaseItems'), statements = [];
+  db.queryHook = function (query, ...args) {
+    statements.push(typeof query === 'string' ? query : query.text);
+    return this.query(query, ...args);
+  };
+  try {
+    const navigation = await loadLibrary(db, {}, { baseRows, includeUserData: false });
+    await navigation.dispose();
+    assert.equal(statements.some(text => text.includes('"UserData"')), false);
+
+    const scoped = await loadLibrary(db, {}, { baseRows, userId: selected.toUpperCase() });
+    await scoped.dispose();
+    assert.deepEqual(scoped.repositoryUserDataRows.map(row => row.UserId), [selected]);
+  } finally { db.queryHook = null; }
 });
 
 test(`${input.cases.length} actual DLL detail cases match on real PostgreSQL`, { skip: !process.env.MEDIAMANAGER_TEST_POSTGRES }, async () => {

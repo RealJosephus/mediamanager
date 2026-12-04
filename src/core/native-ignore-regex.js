@@ -1,6 +1,6 @@
 // UTF-16 regex semantics used by the frozen Ignore 0.2.1 rules.
 // Character facts come from the bound .NET runtime; see the sealed ignore fixture.
-import { compileNativeBackreferences } from './native-ignore-backreferences.js';
+import { compileNativeBackreferences, IgnoreRuleLimitError } from './native-ignore-backreferences.js';
 import native from './resources/native-ignore-regex.json' with { type: 'json' };
 const caseMap = native.caseEquivalences;
 const canonicalCodes = Uint16Array.from({ length: 65536 }, (_, code) => code);
@@ -87,7 +87,7 @@ export function compileNativeIgnoreRegex(source) {
   const append = part => {
     result += part;
     if (result.length > maxCompiledRegexLength) {
-      throw new RangeError('Compiled CLR ignore regex exceeds maximum length.');
+      throw new IgnoreRuleLimitError('Compiled CLR ignore regex exceeds maximum length.');
     }
   };
   const captureCount = countCaptures(source);
@@ -147,7 +147,7 @@ export function compileNativeIgnoreRegex(source) {
     return { code: escaped.charCodeAt(0) };
   };
   const characterClass = (depth = 0) => {
-    if (depth > maxSubtractionDepth) throw new RangeError('CLR character class subtraction exceeds maximum nesting depth.');
+    if (depth > maxSubtractionDepth) throw new IgnoreRuleLimitError('CLR character class subtraction exceeds maximum nesting depth.');
     index++; let negate = false;
     if (source[index] === '^') { negate = true; index++; }
     const set = bitmap(); let count = 0, subtract;

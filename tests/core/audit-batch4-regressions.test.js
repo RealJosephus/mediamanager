@@ -78,6 +78,12 @@ test('OPF reader preserves explicit utf-32be encoding and handles comments, CDAT
   assert.equal(meta.Item.Name, 'Title &  Raw');
 });
 
+test('OPF reader uses UTF-8 when only a body attribute mentions another encoding', () => {
+  const xml = '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+    + '<metadata><dc:title encoding="iso-8859-1">Résumé</dc:title></metadata></package>';
+  assert.equal(readOpfMetadata(parseOpfDocument(Buffer.from(xml))).Item.Name, 'Résumé');
+});
+
 test('HTTP lyrics use the declared UTF-16BE charset and consume only its first BOM', () => {
   const lyrics = '[00:01.00]First line';
   const encode = text => Buffer.from(text, 'utf16le').swap16();

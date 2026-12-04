@@ -5,11 +5,11 @@ import { nativeTextSql } from '../database/native-text-sql.js';
 import path from 'node:path';
 import { quoteIdentifier as q } from '../database/model.js';
 import { postgresCleanValueFunctionName, postgresNativeJsonGuidKeyFunctionName,
-  postgresSafeNativeItemDataFunctionName, postgresOrdinalIgnoreCaseKeyFunctionName } from '../database/postgres-runtime-schema.js';
+  postgresSafeNativeItemDataFunctionName } from '../database/postgres-runtime-schema.js';
 import { cleanValue, guid, idKey, mapRecord, nonemptyId, sameId } from './records.js';
 import { loadPostgresNavigationRows, loadPostgresPageGraph, loadPostgresRowsByIds } from './postgres-library-query.js';
-import { visibleLibrary } from './permissions.js';
-import { nativeContainsSubPath, nativeSubpathParent, sameNativePath } from './native-path.js';
+import { hasManagedPlaylistAccess, visibleLibrary } from './permissions.js';
+import { nativePathWithin, sameNativePath } from './native-path.js';
 
 function table(database, name) {
   if (database?.dialect !== 'postgres') throw new TypeError('PostgreSQL playlist queries require PostgreSQL.');
@@ -27,36 +27,44 @@ function idVariants(id) {
 const leafType = (database, alias) => `substring(${nativeTextSql(database.schemaName).projection(`${alias}."Type"`)} from '[^.]+$')`;
 
 /** Native managed-playlist sharing gate, embedded before SQL count and paging. */
-export function postgresPlaylistSharingPredicate(database, { userId, dataPath, metadataPath }, bind, alias = 'i') {
-  if (!userId || !dataPath) return 'TRUE';
-  const windows = process.platform === 'win32';
-  const parent = nativeSubpathParent(dataPath, { windows });
-  const prefix = bind(nativeTextProjection(parent));
-  // Expand only the native state variables, preserving the literal path's
-  // separator/case spelling for ManagedFileSystem.ContainsSubPath semantics.
-  let expandedPath = `COALESCE(${nativeTextSql(database.schemaName).projection(`${alias}."Path"`)}, '')`;
-  for (const [token, root] of [['AppDataPath', dataPath], ['MetadataPath', metadataPath]]) {
-    if (root) expandedPath = `array_to_string(regexp_split_to_array(${expandedPath}, '(?i)%${token}%'), ${bind(nativeTextProjection(root))}::text)`;
+export function postgresPlaylistSharingPredicate(database, options, bind, alias = 'i') {
+  const { roots, tokens, legacyRoots } = playlistPathRoots(options);
+  if (!options.userId || !roots.length) return 'TRUE';
+  const sql = nativeTextSql(database.schemaName);
+  const rawPath = sql.projection(`${alias}."Path"`);
+  const slash = tokens.length || legacyRoots.length ? bind('\\') : null;
+  const branches = tokens.map(([token, root]) => {
+    const suffix = `substring(${rawPath} from ${token.length + 1})`;
+    return `WHEN lower(left(${rawPath}, ${token.length})) = ${bind(token)}::text
+      AND (char_length(${rawPath}) = ${token.length} OR left(${suffix}, 1) IN ('/', ${slash}::text))
+      THEN ${bind(nativeTextProjection(root))}::text || replace(${suffix}, ${slash}::text, '/')`;
+  });
+  for (const root of legacyRoots) {
+    const prefix = bind(nativeTextProjection(root));
+    const length = `char_length(${prefix}::text)`;
+    const suffix = `substring(${rawPath} from ${length} + 1)`;
+    branches.push(`WHEN left(${rawPath}, ${length}) = ${prefix}::text AND left(${suffix}, 1) = ${slash}::text
+      THEN ${prefix}::text || replace(${suffix}, ${slash}::text, '/')`);
   }
-  const key = expression => windows
-    ? `${q(database.schemaName)}.${q(postgresOrdinalIgnoreCaseKeyFunctionName)}(${expression})`
-    : expression;
-  const separator = character => character === '/' || windows && character === '\\';
-  const boundary = separator(parent.at(-1)) ? 'TRUE'
-    : `substring(playlist_path.value from char_length(${prefix}::text) + 1 for 1) = ANY(${bind(windows ? ['/', '\\'] : ['/'])}::text[])`;
-  const managed = `char_length(playlist_path.value) > char_length(${prefix}::text)
-    AND ${key(`left(playlist_path.value, char_length(${prefix}::text))`)} = ${key(`${prefix}::text`)}
-    AND ${boundary}`;
-  const user = bind(idKey(userId));
+  const expandedPath = branches.length ? `CASE ${branches.join('\n')} ELSE ${rawPath} END` : rawPath;
+  const bytes = 'playlist_path.value';
+  const managed = roots.map(root => {
+    const parent = `${bind(nativeTextBytes(root))}::bytea`;
+    return `(${sql.pathWithin(bytes, parent)} AND ${sql.pathKey(bytes)} <> ${sql.pathKey(parent)})`;
+  }).join(' OR ');
+  const user = bind(idKey(options.userId));
   const guidKey = expression => `${q(database.schemaName)}.${q(postgresNativeJsonGuidKeyFunctionName)}(${expression})`;
   return `(${leafType(database, alias)} <> 'Playlist' OR EXISTS (
-    SELECT 1 FROM (SELECT ${expandedPath} AS value) playlist_path
+    SELECT 1 FROM (SELECT ${sql.fromProjection(expandedPath)} AS value) playlist_path
     CROSS JOIN LATERAL (SELECT ${q(database.schemaName)}.${q(postgresSafeNativeItemDataFunctionName)}(
       ${alias}."Type", ${alias}."Data") AS data) playlist_document
-    WHERE NOT (${managed}) OR CASE
+    WHERE NOT COALESCE((${managed}), FALSE) OR CASE
       WHEN playlist_document.data ->> 'OpenAccess' = 'true' THEN TRUE
       WHEN ${guidKey("playlist_document.data -> 'OwnerUserId'")} = ${user} THEN TRUE
-      ELSE EXISTS (SELECT 1 FROM json_array_elements(COALESCE(playlist_document.data -> 'Shares', '[]'::json)) share
+      ELSE EXISTS (SELECT 1 FROM json_array_elements(
+          CASE WHEN json_typeof(playlist_document.data -> 'Shares') = 'array'
+            THEN playlist_document.data -> 'Shares' ELSE '[]'::json END
+        ) share
         WHERE ${guidKey("share -> 'UserId'")} = ${user})
     END
   ))`;
@@ -103,6 +111,8 @@ export function buildPostgresPlaylistVisibility(navigationRows, user, libraryOpt
   const policy = user.Policy;
   return Object.freeze({
     userId: user.Id,
+    blockedChannelIds: (policy.BlockedChannels ?? []).filter(nonemptyId).map(idKey),
+    enabledChannelIds: policy.EnableAllChannels === true ? null : (policy.EnabledChannels ?? []).filter(nonemptyId).map(idKey),
     allTopParentIds: searchIds(allTopParentIds),
     allowedTopParentIds: searchIds(allowedTopParentIds),
     collectionBlockedTopParentIds: searchIds(collectionBlockedTopParentIds),
@@ -164,6 +174,15 @@ function playlistVisibilityPredicate(database, visibility, bind, alias = 'select
   const itemValues = table(database, 'ItemValues');
   const itemValuesMap = table(database, 'ItemValuesMap');
   const predicates = [];
+  if (visibility.blockedChannelIds?.length || visibility.enabledChannelIds != null) {
+    const sql = nativeTextSql(database.schemaName);
+    const channel = `(CASE WHEN ${leafType(database, alias)} = 'Channel' THEN ${sql.guidKey(`${alias}."Id"`)}
+      ELSE NULLIF(NULLIF(${sql.guidKey(`${alias}."ChannelId"`)}, ''), '00000000000000000000000000000000') END)`;
+    const allowed = visibility.blockedChannelIds?.length
+      ? `${channel} <> ALL(${bind(visibility.blockedChannelIds)}::text[])`
+      : `${channel} = ANY(${bind(visibility.enabledChannelIds)}::text[])`;
+    predicates.push(`(${channel} IS NULL OR ${allowed})`);
+  }
   const relatedOccurrence = ancestryAlias => `${ancestryAlias}."__SortOrder" = ${alias}."__SortOrder"${partitionByPlaylist
     ? ` AND ${ancestryAlias}."__PlaylistKey" = ${alias}."__PlaylistKey"` : ''}`;
   const scopeId = `COALESCE(${nativeTextSql(database.schemaName).guidLower(`${alias}."TopParentId"`)}, ${nativeTextSql(database.schemaName).guidLower(`${alias}."Id"`)})`;
@@ -187,7 +206,7 @@ function playlistVisibilityPredicate(database, visibility, bind, alias = 'select
       SELECT 1 FROM ancestry tag_ancestor
       WHERE ${relatedOccurrence('tag_ancestor')} AND (
         EXISTS (SELECT 1 FROM regexp_split_to_table(COALESCE(${nativeTextSql(database.schemaName).projection('tag_ancestor."Tags"')}, ''), '[|]') raw_tag
-          WHERE ${normalized} = ANY(${parameter}))
+          WHERE raw_tag <> '' AND ${normalized} = ANY(${parameter}))
         OR EXISTS (
           SELECT 1 FROM ${itemValuesMap} tag_map
           JOIN ${itemValues} tag_value ON ${nativeTextSql(database.schemaName).guidLower("tag_value.\"ItemValueId\"")} = ${nativeTextSql(database.schemaName).guidLower("tag_map.\"ItemValueId\"")}
@@ -308,6 +327,36 @@ export async function queryPostgresPlaylistPage(database, playlistId, {
   };
 }
 
+function playlistPathRoots({ dataPath, alternateDataPaths = [], programDataPath, metadataPath } = {}) {
+  const effectiveDataPath = dataPath ?? (programDataPath && path.join(programDataPath, 'data'));
+  const effectiveMetadataPath = metadataPath ?? (programDataPath && path.join(programDataPath, 'metadata'));
+  const roots = [...new Set([effectiveDataPath, ...alternateDataPaths].filter(Boolean))];
+  const tokens = [['%appdatapath%', effectiveDataPath], ['%metadatapath%', effectiveMetadataPath]]
+    .filter(([, root]) => root);
+  const legacyRoots = roots.filter(root => root.startsWith('/') && !root.startsWith('//'))
+    .map(root => root.replace(/\/+$/u, '')).filter(Boolean);
+  return { roots, tokens, legacyRoots };
+}
+
+export function isManagedPlaylistPath(playlistPath, options) {
+  if (typeof playlistPath !== 'string' || !playlistPath) return false;
+  const { roots, tokens, legacyRoots } = playlistPathRoots(options);
+  let expanded = playlistPath;
+  const lowered = playlistPath.toLowerCase();
+  for (const [token, root] of tokens) {
+    if (!lowered.startsWith(token)) continue;
+    const suffix = playlistPath.slice(token.length);
+    if (!suffix || /^[\\/]/u.test(suffix)) expanded = root + suffix.replaceAll('\\', '/');
+    break;
+  }
+  for (const root of legacyRoots) {
+    if (!expanded.startsWith(root + '\\')) continue;
+    expanded = root + expanded.slice(root.length).replaceAll('\\', '/');
+    break;
+  }
+  return roots.some(root => nativePathWithin(expanded, root) && !sameNativePath(expanded, root));
+}
+
 /**
  * Evaluate the native managed-playlist visibility gate without hydrating its
  * members. A rating-limited user may see a playlist only when it is empty or
@@ -316,20 +365,16 @@ export async function queryPostgresPlaylistPage(database, playlistId, {
 export async function queryPostgresPlaylistAccess(database, playlistRow, {
   user,
   dataPath,
+  alternateDataPaths = [],
   programDataPath,
+  metadataPath,
   visibility,
 } = {}) {
   const playlist = playlistRow?.NativeType ? playlistRow : mapRecord(playlistRow);
   if (!playlist || playlist.Type !== 'Playlist') return false;
   if (!user) return true;
-  const effectiveDataPath = dataPath ?? (programDataPath && path.join(programDataPath, 'data'));
-  const shared = playlist.Path && effectiveDataPath && nativeContainsSubPath(playlist.Path, effectiveDataPath);
-  if (shared) {
-    const shares = playlist.Shares === undefined ? [] : playlist.Shares;
-    if (!Array.isArray(shares)) throw new TypeError('Invalid Playlist.Shares.');
-    if (!(playlist.OpenAccess || sameId(user.Id, playlist.OwnerUserId)
-      || shares.some(share => sameId(share.UserId, user.Id)))) return false;
-  }
+  const shared = isManagedPlaylistPath(playlist.Path, { dataPath, alternateDataPaths, programDataPath, metadataPath });
+  if (shared && !hasManagedPlaylistAccess(playlist, user)) return false;
   // Non-managed playlists use the ordinary standalone-item policy. The SQL
   // selector below applies that policy to their members; the playlist shell is
   // still bounded and its normal ancestor checks are handled by the caller.
@@ -365,13 +410,14 @@ export async function queryPostgresPlaylistAccess(database, playlistRow, {
 export async function queryPostgresPlaylistAccessBatch(database, playlistRows, {
   user,
   dataPath,
+  alternateDataPaths = [],
   programDataPath,
+  metadataPath,
   visibility,
 } = {}) {
   if (!Array.isArray(playlistRows)) throw new TypeError('Playlist rows must be an array.');
   const access = new Map();
   const pending = new Map();
-  const effectiveDataPath = dataPath ?? (programDataPath && path.join(programDataPath, 'data'));
   for (const row of playlistRows) {
     const playlist = row?.NativeType ? row : mapRecord(row);
     const key = idKey(playlist?.Id);
@@ -383,16 +429,10 @@ export async function queryPostgresPlaylistAccessBatch(database, playlistRows, {
       access.set(key, true);
       continue;
     }
-    const shared = playlist.Path && effectiveDataPath
-      && nativeContainsSubPath(playlist.Path, effectiveDataPath);
-    if (shared) {
-      const shares = playlist.Shares === undefined ? [] : playlist.Shares;
-      if (!Array.isArray(shares)) throw new TypeError('Invalid Playlist.Shares.');
-      if (!(playlist.OpenAccess || sameId(user.Id, playlist.OwnerUserId)
-        || shares.some(share => sameId(share.UserId, user.Id)))) {
-        access.set(key, false);
-        continue;
-      }
+    const shared = isManagedPlaylistPath(playlist.Path, { dataPath, alternateDataPaths, programDataPath, metadataPath });
+    if (shared && !hasManagedPlaylistAccess(playlist, user)) {
+      access.set(key, false);
+      continue;
     }
     if (visibility?.maxRating == null) {
       access.set(key, true);
@@ -472,6 +512,8 @@ export async function queryPostgresDeletedUserPlaylistBatch(database, {
   const guidKey = expression => `${table(database, postgresNativeJsonGuidKeyFunctionName)}(${expression})`;
   const result = await database.client.query({
     text: `SELECT playlist."Id",
+        CASE WHEN json_typeof(document.data -> 'OwnerUserId') = 'string'
+          THEN document.data ->> 'OwnerUserId' ELSE NULL END AS "OwnerUserId",
         CASE WHEN json_typeof(document.data -> 'OpenAccess') = 'boolean'
           THEN (document.data ->> 'OpenAccess')::boolean ELSE FALSE END AS "OpenAccess",
         CASE WHEN json_typeof(document.data -> 'Shares') = 'array'
@@ -483,9 +525,7 @@ export async function queryPostgresDeletedUserPlaylistBatch(database, {
         AND ${nativeTextSql(database.schemaName).guidLower("playlist.\"ParentId\"")} = ANY($1::text[])
         AND replace(${nativeTextSql(database.schemaName).guidLower("playlist.\"Id\"")}, '-', '') > $2
         AND (
-          CASE WHEN json_typeof(document.data -> 'OpenAccess') = 'boolean'
-            THEN (document.data ->> 'OpenAccess')::boolean ELSE FALSE END
-          OR ${guidKey("document.data -> 'OwnerUserId'")} = $3
+          ${guidKey("document.data -> 'OwnerUserId'")} = $3
           OR EXISTS (
             SELECT 1
             FROM json_array_elements(CASE WHEN json_typeof(document.data -> 'Shares') = 'array'
@@ -499,6 +539,7 @@ export async function queryPostgresDeletedUserPlaylistBatch(database, {
   });
   return result.rows.filter(row => row.Id != null).map(row => ({
     Id: decodeNativeTextBytes(row.Id),
+    OwnerUserId: row.OwnerUserId ?? null,
     OpenAccess: row.OpenAccess === true,
     Shares: row.Shares,
   }));

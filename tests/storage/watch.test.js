@@ -235,6 +235,36 @@ async function controlledWatch(t, { windows = true } = {}) {
   return { root, handles, resolved, recorded, subscription };
 }
 
+test('new directories respect the depth limit relative to the watch root', { timeout: 15000 }, async t => {
+  const { root } = await local(t);
+  const segments = Array(256).fill('a');
+  const boundary = path.join(root, ...segments), boundaryPath = '/' + segments.join('/');
+  await fs.mkdir(boundary, { recursive: true });
+  const recorded = recorder(), callbacks = new Map(), rejected = Promise.withResolvers();
+  const subscription = await watchDirectory('/', { ...recorded, signal: t.signal, failure: error => error,
+    resolve: filename => path.join(root, ...filename.split('/')),
+    watch(target, options, callback) {
+      callbacks.set(target, callback);
+      return Object.assign(new EventEmitter(), { close() { callbacks.delete(target); } });
+    },
+    onError(error, state) { recorded.onError(error, state); rejected.resolve({ error, state }); }
+  });
+  t.after(() => subscription.close());
+
+  const filename = path.join(boundary, 'track.flac'), child = path.join(boundary, 'album');
+  await fs.mkdir(child);
+  callbacks.get(boundary)('rename', 'album');
+  const diagnostic = await rejected.promise;
+  assert.equal(diagnostic.error.code, 'permission-denied');
+  assert.deepEqual(diagnostic.state, { terminal: false });
+  assert.equal(callbacks.has(child), false);
+
+  const seen = recorded.next(event => event.path === boundaryPath + '/track.flac');
+  await fs.writeFile(filename, 'track');
+  callbacks.get(boundary)('rename', 'track.flac');
+  await seen;
+});
+
 test('a queued root notification cannot retarget a watch after immediate replacement', { timeout: 10000 }, async t => {
   const f = await controlledWatch(t, { windows: false });
   const sameName = path.basename(f.root);

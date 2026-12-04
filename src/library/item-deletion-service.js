@@ -12,8 +12,9 @@ import { invalidateVideoParent } from './video-version-discovery.js';
 import { loadLiveItemContext, updateLiveItemRepository, setPrimaryVersion as setPrimary } from './live-item-repository.js';
 import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
 import { ItemUpdateType } from '../metadata/save-manager.js';
-import { prepareItemSourceDeletion } from './item-source-deletion.js';
+import { prepareItemSourceDeletion, siblingMediaParts } from './item-source-deletion.js';
 import { resolveVideoVersionLinks } from './video-version-relations.js';
+import { byNameMetadataCategory, isOwnedByNameMetadataPath } from './identity.js';
 
 const conflict = () => Object.assign(new Error('The item changed before deletion.'), { code: 'metadata-conflict', status: 409 });
 const genericFileLeafTypes = new Set(['Audio', 'AudioBook', 'Book']);
@@ -21,11 +22,8 @@ const generalMediaItemTypes = new Set([
   'Series', 'Season', 'BoxSet', 'Playlist', 'LiveTvProgram', 'LiveTvChannel', 'Channel', 'MusicAlbum', 'Photo', 'PhotoAlbum'
 ]);
 const exactFileSourceTypes = new Set([...genericFileLeafTypes, 'LiveTvProgram', 'Photo']);
-const internalByNameFolders = new Map([
-  ['Person', 'People'], ['Genre', 'Genre'], ['MusicGenre', 'MusicGenre'],
-  ['Studio', 'Studio'], ['Year', 'Year'], ['MusicArtist', 'artists']
-]);
-const generalItemTypes = new Set([...generalMediaItemTypes, ...internalByNameFolders.keys()]);
+const generalItemType = type => generalMediaItemTypes.has(type) || Boolean(byNameMetadataCategory(type));
+const structuralFolderTypes = new Set(['CollectionFolder', 'AggregateFolder', 'UserRootFolder', 'UserView', 'PlaylistsFolder']);
 
 function pathApi(value) {
   return /^[A-Za-z]:[\\/]|^\\\\/.test(value) ? path.win32 : path.posix;
@@ -55,11 +53,9 @@ function directoryDiscLayout(item) {
     || item.IsFileProtocol !== true || item.IsInMixedFolder === true
     || nonemptyId(item.OwnerId) || nonemptyId(item.ChannelId)) return null;
   if (item.AdditionalParts.length === 0) return { stacked: false };
-  const api = pathApi(item.Path), container = api.dirname(item.Path);
-  if (!container || container === item.Path) return null;
+  if (siblingMediaParts(item).length !== item.AdditionalParts.length) return null;
   const seen = [item.Path];
   for (const part of item.AdditionalParts) {
-    if (typeof part !== 'string' || part === '' || !ordinalIgnoreCaseEquals(api.dirname(part), container)) return null;
     if (seen.some(value => ordinalIgnoreCaseEquals(value, part))) return null;
     seen.push(part);
   }
@@ -71,18 +67,20 @@ function directoryDiscLayout(item) {
  * persistence service independently expands its ParentId/OwnerId closure. */
 export class ItemDeletionService {
   constructor({ store, library, loadContext, itemCreation, updates, externalData, linkedChildReferences,
-    vfs, metadataVfs = vfs, withStorageGeneration = operation => operation(), channelManager, logger = {}, now = () => new Date().toISOString() }) {
+    vfs, metadataVfs = vfs, identityMap, withStorageGeneration = operation => operation(), channelManager, logger = {}, now = () => new Date().toISOString() }) {
     if (!store || !library || !itemCreation || !updates || !externalData || typeof loadContext !== 'function'
       || !linkedChildReferences || typeof linkedChildReferences.reroute !== 'function') {
       throw new TypeError('Item deletion requires mapped persistence, metadata and live entities.');
     }
     Object.assign(this, { store, library, loadContext, itemCreation, updates, externalData,
-      linkedChildReferences, vfs, metadataVfs, withStorageGeneration, channelManager, logger, now });
+      linkedChildReferences, vfs, metadataVfs, identityMap, withStorageGeneration, channelManager, logger, now });
   }
 
   async #context(item, { allowDirectoryDisc = false, cleanupOnly = false, relatedVersion = false,
     parent, deleteFileLocation } = {}) {
-    if (!['Folder', ...VIDEO_TYPES, ...genericFileLeafTypes, ...generalItemTypes].includes(item.Type)) {
+    const dbOnly = deleteFileLocation === false;
+    if (!['Folder', ...VIDEO_TYPES, ...genericFileLeafTypes].includes(item.Type) && !generalItemType(item.Type)
+      && !((dbOnly || cleanupOnly) && structuralFolderTypes.has(item.Type))) {
       throw libraryError(501, 'Deletion of this native item type is not implemented.');
     }
     const loaded = await loadLiveItemContext(item, this, { allowRetainedItem: true, includeChildren: false });
@@ -96,7 +94,7 @@ export class ItemDeletionService {
       && parent?.IsFolder === true && sameId(snapshot.ParentId, parent.Id) && deleteFileLocation === false;
     let stored;
     try { stored = JSON.parse(snapshot?.Data ?? '{}'); } catch { stored = null; }
-    if (generalItemTypes.has(item.Type)) {
+    if (generalItemType(item.Type)) {
       if ((snapshot?.IsFolder !== item.IsFolder && !removedPhysicalArtist)
         || snapshot?.IsInMixedFolder !== item.IsInMixedFolder
         || snapshot?.IsVirtualItem !== item.IsVirtualItem
@@ -106,7 +104,7 @@ export class ItemDeletionService {
         throw libraryError(501, 'Deletion of this native item with a changed source shape is not implemented.');
       }
     }
-    if (internalByNameFolders.has(item.Type)) {
+    if (byNameMetadataCategory(item.Type)) {
       const accessedByName = item.Type !== 'MusicArtist' || (!nonemptyId(item.ParentId) && !removedPhysicalArtist);
       if (item.IsInMixedFolder || item.IsVirtualItem || (accessedByName && nonemptyId(item.OwnerId))
         || nonemptyId(item.PrimaryVersionId) || nonemptyId(item.ChannelId)) {
@@ -116,19 +114,16 @@ export class ItemDeletionService {
         if (typeof loaded.metadataPath !== 'string' || loaded.metadataPath === '') {
           throw libraryError(501, 'Deletion of a by-name item requires the isolated metadata root.');
         }
-        const api = pathApi(loaded.metadataPath), root = api.resolve(loaded.metadataPath, internalByNameFolders.get(item.Type));
-        const target = typeof item.Path === 'string' && item.Path !== '' && item.IsFileProtocol && api.isAbsolute(item.Path)
-          ? api.resolve(item.Path) : null;
-        const relative = target && api.relative(root, target);
-        if (!target || !relative || relative === '..' || relative.startsWith(`..${api.sep}`) || api.isAbsolute(relative)) {
+        const api = pathApi(loaded.metadataPath);
+        if (!item.IsFileProtocol || !isOwnedByNameMetadataPath(item.Type, loaded.metadataPath, item.Path)) {
           throw libraryError(501, 'Deletion of this by-name item requires its isolated instance metadata directory.');
         }
         const location = await loaded.imageAssets.resolve(item.Path);
-        if (!location.localPath || api.resolve(location.localPath) !== target) {
+        if (!location.localPath || api.resolve(location.localPath) !== api.resolve(item.Path)) {
           throw libraryError(501, 'Deletion of this by-name item requires isolated instance state.');
         }
         loaded.internalSourcePath = item.Path;
-      } else if ((!item.IsFolder && !removedPhysicalArtist) || !loaded.context.accessPath) {
+      } else if ((!item.IsFolder && !removedPhysicalArtist) || (!dbOnly && !cleanupOnly && !loaded.context.accessPath)) {
         throw libraryError(501, 'Deletion of this physical music artist requires mapped folder storage.');
       }
     }
@@ -187,12 +182,15 @@ export class ItemDeletionService {
         const discLayout = allowDirectoryDisc && ['Movie', 'MusicVideo', 'Video'].includes(item.Type)
           && !item.IsShortcut && !item.IsPlaceHolder
           ? directoryDiscLayout(item) : null;
-        if (!discLayout) throw libraryError(501, 'Deletion of this native disc source requires its isolated directory lifecycle.');
+        if (!discLayout) {
+          if (dbOnly) return loaded;
+          throw libraryError(501, 'Deletion of this native disc source requires its isolated directory lifecycle.');
+        }
         return { ...loaded, discLayout };
       }
       // STRM, ISO and placeholder files use the ordinary local Path deletion rules.
       // ShortcutPath is a playback target and never a source deletion path.
-      if (!['VideoFile', 'Iso'].includes(item.VideoType)
+      if (!dbOnly && !cleanupOnly && !['VideoFile', 'Iso'].includes(item.VideoType)
         && !(item.IsPlaceHolder && ['Dvd', 'BluRay'].includes(item.VideoType))) {
         throw libraryError(501, 'Deletion of this native video source requires its resolver lifecycle.');
       }
@@ -211,7 +209,7 @@ export class ItemDeletionService {
 
   deleteItems(idsPlan, scope, publishDeletedPage) { return scope.persistPlan(idsPlan, { now: this.now, publishDeletedPage }); }
 
-  async #sourceDeletion(item, loaded) {
+  async #sourceDeletion(item, loaded, { hasSameDirectoryPeerVersion = false } = {}) {
     if (['BoxSet', 'Playlist'].includes(item.Type) && loaded.context.localPath) {
       const localRoot = loaded.context.localRoot;
       if (typeof localRoot !== 'string' || localRoot === '') {
@@ -235,7 +233,7 @@ export class ItemDeletionService {
       }
       return this.#stateSourceDeletion(loaded, item.Path);
     }
-    const mixed = !item.IsFolder && item.IsInMixedFolder;
+    const mixed = !item.IsFolder && (item.IsInMixedFolder || hasSameDirectoryPeerVersion);
     // Episode.GetDeletePaths always names its own Path, including non-mixed
     // episodes. Other Video types name the containing directory when non-mixed.
     // Playlist inherits IsFolder=true even when its Path is a file. Native
@@ -246,10 +244,27 @@ export class ItemDeletionService {
       catch (error) { if (error.code !== 'not-found') throw error; }
     }
     const fileLeaf = exactFileSourceTypes.has(item.Type) || mixed || item.Type === 'Episode' || playlistFile;
-    const accessPath = loaded.context.accessPath && (fileLeaf || item.IsFolder || loaded.discLayout && !loaded.discLayout.stacked
-      ? loaded.context.accessPath : path.posix.dirname(loaded.context.accessPath));
-    return prepareItemSourceDeletion({ item, accessPath, vfs: this.vfs, metadataVfs: this.metadataVfs,
-      fileLeaf, mixed, actualSourceKind: genericFileLeafTypes.has(item.Type) });
+    const itemAccessPath = loaded.context.accessPath;
+    const targetsContainingDirectory = Boolean(itemAccessPath) && !fileLeaf && !item.IsFolder
+      && !(loaded.discLayout && !loaded.discLayout.stacked);
+    const accessPath = targetsContainingDirectory ? path.posix.dirname(itemAccessPath) : itemAccessPath;
+    const ownedPartAccessPaths = [];
+    if (itemAccessPath && (fileLeaf || targetsContainingDirectory) && this.identityMap) {
+      // An item-ID binding moves only its own source. A part's native path
+      // must independently map into that same physical directory.
+      for (const identityPath of siblingMediaParts(item)) {
+        try { ownedPartAccessPaths.push(this.identityMap.resolve({ identityPath })); }
+        catch (error) { if (error.code !== 'not-found') throw error; }
+      }
+    }
+    return prepareItemSourceDeletion({
+      item, accessPath, vfs: this.vfs, metadataVfs: this.metadataVfs,
+      fileLeaf, mixed, actualSourceKind: genericFileLeafTypes.has(item.Type),
+      containingDirectory: targetsContainingDirectory
+        ? { itemAccessPath, stackedDisc: Boolean(loaded.discLayout?.stacked) }
+        : null,
+      ownedPartAccessPaths,
+    });
   }
 
   async #stateSourceDeletion(loaded, sourcePath) {
@@ -281,6 +296,7 @@ export class ItemDeletionService {
       let children,cohort,scope,failure; const logical=q('mm_delete_logical_'+randomUUID().replaceAll('-',''));
       owners.push(acquireNativeItemLinkOwner(item));
       try{
+      options = { ...options };
       if (item.SourceType === 'Channel') {
         if (options.DeleteFromExternalProvider !== false) {
           if (!channelAccess?.deleteItem) throw libraryError(501, 'Channel provider deletion requires an admitted channel operation.');
@@ -328,7 +344,11 @@ export class ItemDeletionService {
       // Disc extras use the same SQL OwnerId closure as ordinary videos.
       // They are not logical Folder children and receive no separate deletion events.
         const existingPrimary = nonemptyId(item.PrimaryVersionId) ? await this.itemCreation.getItemById(item.PrimaryVersionId) : null;
-        if (existingPrimary && VIDEO_TYPES.has(existingPrimary.Type)){owners.push(acquireNativeItemLinkOwner(existingPrimary));keep(await this.#context(existingPrimary,{relatedVersion:true}));}
+        let existingPrimaryLoaded = null;
+        if (existingPrimary && VIDEO_TYPES.has(existingPrimary.Type)) {
+          owners.push(acquireNativeItemLinkOwner(existingPrimary));
+          existingPrimaryLoaded = keep(await this.#context(existingPrimary, { relatedVersion: true }));
+        }
         const links = VIDEO_TYPES.has(item.Type) ? await database.rows('LinkedChildren', { where: { ParentId: item.Id }, whereIn:{ChildType:[2,3]},
           orderBy: [{ column: 'SortOrder', direction: 'ASC' }] }) : [];
         const alternateIds = new Map(links.filter(link => link.ChildType === 2).map(link => [idKey(link.ChildId), link.ChildId]));
@@ -340,11 +360,9 @@ export class ItemDeletionService {
           if (alternate && VIDEO_TYPES.has(alternate.Type)){owners.push(acquireNativeItemLinkOwner(alternate));alternates.push({item:alternate,loaded:keep(await this.#context(alternate,{relatedVersion:true}))});}
         }
         if (!isDeepStrictEqual((await database.rows('BaseItems', { where: { Id: item.Id } }))[0], loaded.snapshot)) throw conflict();
-        const deleteSource = loaded.internalSourcePath ? await this.#stateSourceDeletion(loaded, loaded.internalSourcePath)
-          : options.DeleteFileLocation && item.IsFileProtocol && !nonemptyId(item.ChannelId)
-            ? await this.#sourceDeletion(item, loaded) : null;
-        if (VIDEO_TYPES.has(item.Type) && !nonemptyId(item.PrimaryVersionId) && !nonemptyId(item.OwnerId)) {
-          const surviving = [], missing = [];
+        const isPrimaryVideo = VIDEO_TYPES.has(item.Type) && !nonemptyId(item.PrimaryVersionId) && !nonemptyId(item.OwnerId);
+        const surviving = [], missing = [];
+        if (isPrimaryVideo) {
           for (const alternate of alternates) {
             // ManagedFileSystem.FileExists returns false for non-file protocols
             // such as HTTP. Do not feed those identity paths into the VFS: they
@@ -352,8 +370,28 @@ export class ItemDeletionService {
             const exists = alternate.item.Path && alternate.item.IsFileProtocol && alternate.loaded.context.accessPath
               ? await alternate.loaded.exists(alternate.loaded.context.accessPath) : false;
             if (alternate.item.Path && !exists) missing.push(alternate);
-            else surviving.push(alternate.item);
+            else surviving.push(alternate);
           }
+        }
+        const itemAccessDir = loaded.context.accessPath ? path.posix.dirname(loaded.context.accessPath) : null;
+        const sameContainingDir = (peerItem, peerLoaded) => {
+          if (itemAccessDir && peerLoaded?.context?.accessPath) {
+            return path.posix.dirname(peerLoaded.context.accessPath) === itemAccessDir;
+          }
+          if (typeof item.Path === 'string' && typeof peerItem?.Path === 'string') {
+            const api = pathApi(item.Path);
+            return ordinalIgnoreCaseEquals(api.dirname(item.Path), api.dirname(peerItem.Path));
+          }
+          return false;
+        };
+        const hasSameDirectoryPeerVersion = VIDEO_TYPES.has(item.Type) && (
+          surviving.some(entry => sameContainingDir(entry.item, entry.loaded))
+          || Boolean(existingPrimary && sameContainingDir(existingPrimary, existingPrimaryLoaded))
+        );
+        const deleteSource = loaded.internalSourcePath ? await this.#stateSourceDeletion(loaded, loaded.internalSourcePath)
+          : options.DeleteFileLocation && item.IsFileProtocol && !nonemptyId(item.ChannelId)
+            ? await this.#sourceDeletion(item, loaded, { hasSameDirectoryPeerVersion }) : null;
+        if (isPrimaryVideo) {
           for (const {item:alternate,loaded:alternateContext} of missing) {
             setPrimary(alternate, null); alternate.OwnerId = EMPTY_ID;
             alternate.LocalAlternateVersions = []; alternate.LinkedAlternateVersions = [];
@@ -365,12 +403,12 @@ export class ItemDeletionService {
             await this.#deleteItem(alternate, { DeleteFileLocation: false }, undefined, false, false, discContext, channelAccess);
           }
           if (surviving.length) {
-            const primary = surviving[0]; setPrimary(primary, null); primary.OwnerId = EMPTY_ID;
+            const primary = surviving[0].item; setPrimary(primary, null); primary.OwnerId = EMPTY_ID;
             primary.LocalAlternateVersions = item.LocalAlternateVersions.filter(value => !ordinalIgnoreCaseEquals(value, primary.Path));
             primary.LinkedAlternateVersions = item.LinkedAlternateVersions.filter(link => !sameId(link.ItemId, primary.Id));
             await this.#update(primary);
             await this.linkedChildReferences.reroute(item.Id, primary.Id);
-            for (const alternate of surviving.slice(1)) {
+            for (const { item: alternate } of surviving.slice(1)) {
               setPrimary(alternate, primary.Id); alternate.OwnerId = localIds.has(idKey(alternate.Id)) ? primary.Id : EMPTY_ID;
               await this.#update(alternate);
             }

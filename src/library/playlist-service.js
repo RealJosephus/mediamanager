@@ -10,14 +10,12 @@ import { serializeLocalXml } from '../metadata/local-xml.js';
 import { buildPostgresPlaylistVisibility, queryPostgresDeletedUserPlaylistBatch,
   queryPostgresPlaylistAccess, queryPostgresPlaylistAccessBatch,
   queryPostgresPlaylistPage, queryPostgresPlaylistShellBatch,
-  postgresPlaylistItemExists } from './postgres-playlist-query.js';
+  isManagedPlaylistPath, postgresPlaylistItemExists } from './postgres-playlist-query.js';
 import { loadPostgresNavigationRows, loadPostgresPageGraph, loadPostgresRowsByIds } from './postgres-library-query.js';
 import { replacePostgresItemAncestors } from './postgres-item-relation-mutation.js';
-import { nativeContainsSubPath } from './native-path.js';
 import { PlaylistFileWriter } from './playlist-file.js';
 import {createNativeItemCohort} from './native-item-cohort.js';
-import {cloneNativeItemEntity,publishNativeItemLinks,acquireNativeItemLinkOwner} from './native-item-entity.js';
-import {EMPTY_NATIVE_LINKS} from './postgres-linked-children.js';
+import {publishNativeItemLinks,acquireNativeItemLinkOwner} from './native-item-entity.js';
 import {playlistStoredLinksPlan,insertPlaylistLinks,emptyPlaylistLinks,movePlaylistLink} from './postgres-playlist-membership.js';
 import {quoteIdentifier as q} from '../database/model.js';
 import {nativeTextBytes,decodeNativeTextBytes} from '../database/native-text.js';
@@ -68,7 +66,7 @@ function normalizeMediaType(value) {
 
 function directChild(root, candidate) {
   const relative = path.relative(root, candidate);
-  return relative !== '' && !path.isAbsolute(relative) && !relative.startsWith(`..${path.sep}`)
+  return relative !== '' && relative !== '..' && !path.isAbsolute(relative) && !relative.startsWith(`..${path.sep}`)
     && !relative.includes(path.sep);
 }
 
@@ -84,7 +82,6 @@ function transactionOptions(signal) {
 export class PlaylistService {
   #closed = false;
   #tail = Promise.resolve();
-  #refreshTail = Promise.resolve();
   #resources = new AsyncLocalStorage();
   #fileSystem;
 
@@ -241,11 +238,38 @@ export class PlaylistService {
     return item;
   }
 
+  async #resolvedRoot(targetPath) {
+    const resolved = path.resolve(targetPath);
+    try { return await this.fileSystem.realpath(resolved); }
+    catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    const pending = [];
+    let current = resolved;
+    while (true) {
+      const parent = path.dirname(current);
+      if (parent === current) return resolved;
+      pending.push(path.basename(current));
+      current = parent;
+      try {
+        const ancestor = await this.fileSystem.realpath(current);
+        return path.join(ancestor, ...pending.toReversed());
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error;
+      }
+    }
+  }
+
   async #postgresPlaylistRead(db, id, user) {
     const shell = await this.#postgresPlaylistShell(db, id);
     const navigationRows = await loadPostgresNavigationRows(db);
     const visibility = buildPostgresPlaylistVisibility(navigationRows, user, this.library.options.libraryOptions);
-    if (!nativeContainsSubPath(shell.playlist.Path, this.dataPath)) {
+    const resolvedDataPath = await this.#resolvedRoot(this.dataPath);
+    const alternateDataPaths = resolvedDataPath !== this.dataPath ? [resolvedDataPath] : [];
+    const paths = { dataPath: this.dataPath, alternateDataPaths, programDataPath: this.programDataPath,
+      metadataPath: this.library.options.metadataPath };
+    const inManagedData = isManagedPlaylistPath(shell.playlist.Path, paths);
+    if (!inManagedData) {
       const graph = await loadPostgresPageGraph(db, await loadPostgresRowsByIds(db, [id]), navigationRows);
       const state = await this.library.load(db, user, { baseRows: graph });
       try{if (!await this.library.isItemVisible(shell.playlist, user, state, {
@@ -253,16 +277,15 @@ export class PlaylistService {
       })) throw libraryError(404, 'Playlist not found');}finally{await state.dispose();}
     }
     if (!await queryPostgresPlaylistAccess(db, shell.playlist, {
-      user,
-      dataPath: this.dataPath,
-      programDataPath: this.programDataPath,
-      visibility,
+      ...paths, user, visibility,
     })) throw libraryError(404, 'Playlist not found');
     return { ...shell, navigationRows, visibility };
   }
 
   async #writeTarget(playlist) {
-    if (typeof playlist.Path === 'string' && directChild(this.playlistsPath, path.resolve(playlist.Path))) {
+    const resolvedPlaylistsPath = await this.#resolvedRoot(this.playlistsPath);
+    const candidatePath = typeof playlist.Path === 'string' ? path.resolve(playlist.Path) : null;
+    if (candidatePath && (directChild(this.playlistsPath, candidatePath) || directChild(resolvedPlaylistsPath, candidatePath))) {
       await this.#managedDirectory(playlist.Path);
       return { kind: 'managed' };
     }
@@ -288,7 +311,7 @@ export class PlaylistService {
         const task = this.queueExternalRefresh(committed.playlist);
         Promise.resolve(task).catch(error => { try { this.onError(error); } catch { /* Observer only. */ } });
       }
-    } else if (refresh) this.#queueXml(committed.playlist);
+    }
   }
 
   async #managedDirectory(value) {
@@ -446,16 +469,15 @@ export class PlaylistService {
     throw error;
   }
 
-  #queueXml(playlist) {
-    const captured=cloneNativeItemEntity(playlist),owner=acquireNativeItemLinkOwner(captured);
-    // The queued saver owns its SQL reads. It must not borrow an active add
-    // connection while that request is releasing its writer boundary.
-    this.#refreshTail = this.store.runDetached(() => this.#refreshTail
-      .then(()=>this.#using(()=>this.#writeXml(captured)))
-      .finally(async()=>{owner.release();await this.linkedChildren.flushReleases();})
-      .catch(error => {
-        try { this.onError(error); } catch { /* Metadata refresh reporting cannot break committed writes. */ }
-      }));
+  async #editMembership(operation, signal) {
+    let restore;
+    try {
+      return await this.store.transaction(async db => {
+        const change = await operation(db);
+        if (change?.target.kind === 'managed') restore = await this.#writeXml(change.playlist);
+        return change;
+      }, transactionOptions(signal));
+    } catch (error) { return this.#restore(restore, error); }
   }
 
   async create({ name, ids = [], user, mediaType, users = [], isPublic = true, signal } = {}) {
@@ -499,7 +521,9 @@ export class PlaylistService {
             const selectedState=await this.library.load(db,user,{includeUserData:false,includeLinkGraph:false,baseRows:await loadPostgresPageGraph(db,await loadPostgresRowsByIds(db,[id]),await loadPostgresNavigationRows(db),{includeManualLinks:false})});
             try {
               const item = selectedState.byId.get(idKey(id));
-              if (!item) throw libraryError(400, 'No item exists with the supplied Id');
+              if (!item || user && !await this.library.isItemVisible(item, user, selectedState)) {
+                throw libraryError(400, 'No item exists with the supplied Id');
+              }
               if (item.MediaType && item.MediaType !== 'Unknown') mediaType = item.MediaType;
               else if (['MusicArtist', 'MusicAlbum', 'MusicGenre'].includes(item.Type)) mediaType = 'Audio';
               else if (item.Type === 'Genre') mediaType = 'Video';
@@ -556,18 +580,14 @@ export class PlaylistService {
             playlist = this.#record((await db.rows('BaseItems', { where: { Id }, limit: 1 }))[0]);
             publishNativeItemLinks(playlist,this.linkedChildren.retain(playable.links));this.#own(acquireNativeItemLinkOwner(playlist),owner=>owner.release());
           }
-          // Native creation performs its synchronous ForceSave before AddToPlaylist;
-          // the populated sidecar is produced by the queued post-add refresh.
-          const initial=cloneNativeItemEntity(playlist);publishNativeItemLinks(initial,EMPTY_NATIVE_LINKS);this.#own(acquireNativeItemLinkOwner(initial),owner=>owner.release());
-          const restoreXml = await this.#writeXml(initial);
+          const restoreXml = await this.#writeXml(playlist);
           const removeDirectory = restore;
           restore = async () => { await restoreXml(); await removeDirectory(); };
-          return { playlist, parent, children: playable.children,count:playable.count,id: wireGuid(Id) };
+          return { playlist, parent, id: wireGuid(Id) };
         }, transactionOptions(signal));
       } catch (error) { return this.#restore(restore, error); }
       restore = null;
       this.library.reportItemAdded(committed.playlist, committed.parent);
-      if (committed.count) this.#queueXml(committed.playlist);
       return { Id: committed.id };
     });
   }
@@ -593,12 +613,15 @@ export class PlaylistService {
     const requestedIds = ids == null ? null : ids.map(nativeGuid);
     const shares = users == null ? undefined : normalizeShares(users);
     return this.#enqueue(async () => {
-      await this.#refreshTail;
-      const target = await this.store.run(async db => {
+      const playlist = await this.store.transaction(async db => {
         const { playlist } = await this.#playlist(db, nativeGuid(id), user);
         if (!this.#canEdit(playlist, user)) throw libraryError(403, 'Forbidden');
-        return this.#writeTarget(playlist);
-      }, { signal, readOnly: true, lockTimeoutMs: 250 });
+        if ((shares !== undefined || isPublic != null) && !sameId(playlist.OwnerUserId, user.Id) && !user.Policy?.IsAdministrator) {
+          throw libraryError(403, 'Forbidden');
+        }
+        return playlist;
+      }, { signal, readOnly: true, isolation: 'read-committed', lockTimeoutMs: 250 });
+      const target = await this.#writeTarget(playlist);
       const metadata = { name: name == null ? undefined : name, shares,
         openAccess: isPublic == null ? undefined : isPublic };
       if (target.kind === 'external') {
@@ -649,7 +672,6 @@ export class PlaylistService {
     if (canEdit != null && typeof canEdit !== 'boolean') throw libraryError(400, 'CanEdit must be a boolean.');
     const targetUser = nativeGuid(userId);
     return this.#enqueue(async () => {
-      await this.#refreshTail;
       await this.#edit(id, user, playlist => {
         const shares = [...playlist.Shares];
         const existing = shares.findIndex(entry => sameId(entry.UserId, targetUser));
@@ -663,7 +685,6 @@ export class PlaylistService {
   async removeUser(id, userId, { user, signal } = {}) {
     const targetUser = nativeGuid(userId);
     return this.#enqueue(async () => {
-      await this.#refreshTail;
       await this.#edit(id, user, playlist => {
         const shares = [...playlist.Shares];
         const existing = shares.findIndex(entry => sameId(entry.UserId, targetUser));
@@ -686,14 +707,18 @@ export class PlaylistService {
       for(;;){const page=await queryPostgresPlaylistPage(db,playlist.Id,{visibility,startIndex:offset,limit:Math.min(128,remaining)});total=page.total;
       const pageRows = await loadPostgresRowsByIds(db, page.links.map(link => link.ChildId));
       const graphRows = await loadPostgresPageGraph(db, pageRows, navigationRows,{includeManualLinks:false});
-      const state = await this.library.load(db, user, { includeUserData: true, baseRows: graphRows,includeLinkGraph:false, channelAccess });
-      try{for (const link of page.links) {
-        const item = state.byId.get(idKey(link.ChildId));
-        if (!item) continue;
-        const dto = await projectItem(item, state, user, selected, this.library.options);
-        dto.PlaylistItemId = wireGuid(link.ChildId);
-        Items.push(dto);
-      }}finally{await state.dispose();}
+      const state = await this.library.load(db, user, { includeUserData: true, baseRows: graphRows,includeLinkGraph:true, channelAccess });
+      try{
+        const pageItems = page.links.map(link => state.byId.get(idKey(link.ChildId))).filter(Boolean);
+        await this.library.prefetchPostgresDtos?.(pageItems, state, user, selected);
+        for (const link of page.links) {
+          const item = state.byId.get(idKey(link.ChildId));
+          if (!item) continue;
+          const dto = await projectItem(item, state, user, selected, this.library.options);
+          dto.PlaylistItemId = wireGuid(link.ChildId);
+          Items.push(dto);
+        }
+      }finally{await state.dispose();}
       remaining-=page.links.length;if(page.links.length<128||remaining<=0)break;offset+=page.links.length;}
       return { Items, TotalRecordCount: total, StartIndex:Math.max(0,startIndex??0) };
     }, { signal, readOnly: true, lockTimeoutMs: 250 });
@@ -713,7 +738,7 @@ export class PlaylistService {
       return { playlist, state, additions };
     });
     if (!additions.count) return;
-    const committed = await this.store.transaction(async db => {
+    const committed = await this.#editMembership(async db => {
       if (target && playlist.Path !== target.plan.identityPath) throw libraryError(409, 'The playlist path changed before saving.');
       const destination = target ?? await this.#writeTarget(playlist);
       const currentLinks=await this.#currentLinks(db,playlist.Id);
@@ -723,7 +748,7 @@ export class PlaylistService {
       const updated = externalChanges ? playlist : await this.#replaceLinks(db, playlist, links, { mediaAdded: true });
       const children=await this.#childrenSnapshot(db,links,{manualOnly:destination.kind!=='external'});
       return { playlist: updated, parent: state.byId.get(idKey(updated.ParentId)), children, externalChanges, target: destination };
-    }, transactionOptions(signal));
+    }, signal);
     if (committed) await this.#finishUpdate(committed, 2, true);
   }
 
@@ -731,7 +756,7 @@ export class PlaylistService {
     return this.#enqueue(async () => {
       let committed;
       try {
-        committed = await this.store.transaction(async db => {
+        committed = await this.#editMembership(async db => {
           const playlistId = nativeGuid(id);
           const result = isApiKey ? await this.#playlist(db, playlistId, null, { visible: false })
             : await this.#playlist(db, playlistId, user);
@@ -743,7 +768,7 @@ export class PlaylistService {
           const updated = externalChanges ? playlist : await this.#replaceLinks(db, playlist, links);
           const children=await this.#childrenSnapshot(db,links,{manualOnly:destination.kind!=='external'});
           return { playlist: updated, parent: state.byId.get(idKey(updated.ParentId)), children, externalChanges, target: destination };
-        }, transactionOptions(signal));
+        }, signal);
       } catch (error) { throw error; }
       await this.#finishUpdate(committed, 2, true);
     });
@@ -754,11 +779,11 @@ export class PlaylistService {
       if (!Number.isInteger(newIndex) || newIndex < 0) throw libraryError(400, 'newIndex must be a non-negative integer.');
       let committed;
       try {
-        committed = await this.store.transaction(async db => {
+        committed = await this.#editMembership(async db => {
           const { playlist, state } = await this.#playlist(db, nativeGuid(id), user);
           if (!this.#canEdit(playlist, user)) throw libraryError(403, 'Forbidden');
           const currentLinks=await this.#currentLinks(db,playlist.Id);
-          const target = String(entryId).toLowerCase();
+          const target = idKey(entryId);
           const visibility=buildPostgresPlaylistVisibility(await loadPostgresNavigationRows(db),user,this.library.options.libraryOptions);
           const writer=await this.linkedChildren.createWriter({session:db,parentId:playlist.Id});let accessible,finishing=false;
           try{for(let startIndex=0;;){const page=await queryPostgresPlaylistPage(db,playlist.Id,{visibility,startIndex,limit:128});
@@ -787,7 +812,7 @@ export class PlaylistService {
           const updated = externalChanges ? playlist : await this.#replaceLinks(db, playlist, links);
           const children=await this.#childrenSnapshot(db,links);
           return { playlist: updated, parent: state.byId.get(idKey(updated.ParentId)), children, externalChanges, target: destination };
-        }, transactionOptions(signal));
+        }, signal);
       } catch (error) { throw error; }
       if (committed) await this.#finishUpdate(committed, 2);
     });
@@ -799,7 +824,6 @@ export class PlaylistService {
 
   async #delete(id, { user, isApiKey = false, deleteFileLocation = true, deleteFromExternalProvider = true,
     physicalParent = false, notifyParentItem = true, channelAccess } = {}) {
-    await this.#refreshTail;
     if (!user && !isApiKey) throw libraryError(404, 'User not found.');
     const playlistId = nativeGuid(id);
     const { playlist } = await this.store.run(db => isApiKey
@@ -824,7 +848,6 @@ export class PlaylistService {
 
   async removeForDeletedUser(user, { signal } = {}) {
     return this.#enqueue(async () => {
-      await this.#refreshTail;
       const processPlaylist = async id => this.#using(async()=>{
         signal?.throwIfAborted();
         let restore;
@@ -832,7 +855,17 @@ export class PlaylistService {
         try {
           committed = await this.store.transaction(async db => {
             const { playlist, state } = await this.#playlist(db, id, user);
-            const ranked = playlist.Shares.map((share, index) => ({ share, index }))
+            const isOwner = sameId(playlist.OwnerUserId, user.Id);
+            const remainingShares = playlist.Shares.filter(share => !sameId(share.UserId, user.Id));
+            if (!isOwner) {
+              if (remainingShares.length === playlist.Shares.length) return {};
+              const result = await this.#metadataUpdate(db, playlist, state, {
+                ownerUserId: playlist.OwnerUserId, shares: remainingShares
+              });
+              restore = result.restore;
+              return { playlist: result.playlist, parent: state.byId.get(idKey(result.playlist.ParentId)) };
+            }
+            const ranked = remainingShares.map((share, index) => ({ share, index }))
               .sort((left, right) => Number(right.share.CanEdit) - Number(left.share.CanEdit) || left.index - right.index)
               .map(entry => entry.share);
             if (!ranked.length) return { remove: playlist.OpenAccess !== true };
@@ -854,7 +887,7 @@ export class PlaylistService {
       }));
       let afterId = '';
       while (true) {
-        const { candidates, visibleIds } = await this.store.run(async db => {
+        const { candidates, visibleIds } = await this.store.transaction(async db => {
           const candidates = await queryPostgresDeletedUserPlaylistBatch(db, {
             userId: user.Id,
             playlistFolderId,
@@ -880,15 +913,17 @@ export class PlaylistService {
             visibleIds: new Set(playlists.filter(playlist => access.get(idKey(playlist.Id)) === true)
               .map(playlist => idKey(playlist.Id))),
           };
-        }, { signal, readOnly: true, lockTimeoutMs: 250 });
+        }, { signal, readOnly: true, isolation: 'read-committed', lockTimeoutMs: 250 });
         if (!candidates.length) break;
         for (const candidate of candidates) {
           if (!visibleIds.has(idKey(candidate.Id))) continue;
+          const isOwner = sameId(candidate.OwnerUserId, user.Id);
           if (!candidate.Shares.length) {
-            if (!candidate.OpenAccess) await this.#delete(candidate.Id, { isApiKey: true, deleteFileLocation: false, deleteFromExternalProvider: false,
+            if (isOwner && !candidate.OpenAccess) await this.#delete(candidate.Id, { isApiKey: true, deleteFileLocation: false, deleteFromExternalProvider: false,
               physicalParent: true, notifyParentItem: false });
             continue;
           }
+          if (!isOwner && !candidate.Shares.some(share => sameId(share.UserId, user.Id))) continue;
           await processPlaylist(candidate.Id);
         }
         afterId = candidates.at(-1).Id;
@@ -899,6 +934,5 @@ export class PlaylistService {
   async close() {
     this.#closed = true;
     await this.#tail;
-    await this.#refreshTail;
   }
 }

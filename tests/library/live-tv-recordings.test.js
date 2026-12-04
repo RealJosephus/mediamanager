@@ -23,6 +23,7 @@ import { nativeItemJsonContract, serializeNativeItemData } from '../../src/libra
 import { canDeleteItem } from '../../src/library/delete-permission.js';
 import { nativeTextBytes } from '../../src/database/native-text.js';
 import { nativeTextSql } from '../../src/database/native-text-sql.js';
+import { createVirtualPathExpander } from '../../src/library/options.js';
 import { testFileSystem } from '../storage/plugin-files.js';
 import { nativeGuid } from '../../src/users/native.js';
 import { attachLibraryNavigation, closeLibraryNavigation } from './navigation-fixture.js';
@@ -378,6 +379,18 @@ test('existing recordings match actual native manager and EF queries through Pos
       const remaining = await db.client.query("SELECT count(*)::integer AS n FROM pg_catalog.pg_class WHERE relnamespace = pg_catalog.pg_my_temp_schema() AND relname LIKE 'mm_recordings_%'");
       assert.equal(remaining.rows[0].n, 0);
     });
+    // Imported recordings may use either state token when metadata is nested under data.
+    library.options.expandPath = createVirtualPathExpander({ dataPath: 'D:\\RecordingData', metadataPath: 'D:\\RecordingData\\meta' });
+    library.options.activeRecordingPaths = () => ['d:/recordingdata/meta/live/feature.mkv', 'd:\\RecordingData\\meta\\Live\\episode.mkv'];
+    for (const [index, Path] of [[10, '%metadatapath%\\Live\\Feature.mkv'],
+      [11, '%AppDataPath%/meta/live/Episode.mkv'], [12, '%MetadataPath%/Live/Feature-other.mkv']]) {
+      const target = nativeRows.BaseItems.find(row => idKey(row.Id) === idKey(id(index)));
+      await database.update('BaseItems', { Id: target.Id }, { Path });
+    }
+    const activeRecordings = await library.queryLiveTvRecordings({ isinprogress: true, enableimages: false }, { user, folderIds: folders.folderIds });
+    assert.deepEqual(activeRecordings.Items.map(item => idKey(item.Id)).sort(), [idKey(id(10)), idKey(id(11))]);
+    assert.equal(activeRecordings.TotalRecordCount, 2);
+    report.activePaths = projection(activeRecordings);
   } catch (error) { failure = error; }
   finally {
     const errors = [];

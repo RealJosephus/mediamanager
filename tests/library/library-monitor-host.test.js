@@ -51,6 +51,20 @@ function controlledHost(overrides = {}) {
   return { host: new LibraryMonitorHost(dependencies), dependencies, items, calls, library, itemCreation };
 }
 
+test('forward slash UNC roots map file lookups and watch events onto the same Windows share', async () => {
+  const identityMap = new IdentityAccessMap(), changes = [];
+  identityMap.addPrefix({ identityRoot: '//NAS/Share', accessRoot: '/network', style: 'windows', caseSensitive: false, returnAccess: 'NAS share' });
+  const { host } = controlledHost({ identityMap, vfs: {
+    async watch(access, { onChange }) { assert.equal(access, '/network/Films'); onChange({ path: access + '/movie.mkv' }); return { close() {} }; },
+    async stat(access) { assert.equal(access, '/network/Films/movie.mkv'); return { kind: 'file' }; }
+  } });
+  const watcher = await host.watchPath('//nas/share/Films', { onChange: event => changes.push(event.path) });
+  try {
+    assert.deepEqual(changes, ['//nas/share/Films/movie.mkv']);
+    assert.deepEqual(await host.getFileInfo('//nas/share/Films/movie.mkv'), { exists: true, isDirectory: false });
+  } finally { await watcher.close(); }
+});
+
 test('monitor events project storage paths back to their watched identity root and reject escapes', async t => {
   const identityMap = new IdentityAccessMap();
   identityMap.addPrefix({ identityRoot: 'Z:\\Media', accessRoot: '/media', style: 'windows', returnAccess: 'Monitor test' });
@@ -225,6 +239,44 @@ test('postgres: affected lookup chooses the newest exact path, ascends deleted o
   const fallback = await f.host.resolveAffectedItem(recent.Path);
   assert.deepEqual(cloneNativeItemValue(fallback.item), cloneNativeItemValue(parent)); await fallback.dispose();
   assert.equal(await f.host.resolveAffectedItem('Z:\\Unmapped\\Nothing'), null);
+  await f.released();
+});
+
+test('postgres: UNC watch events resolve stored files and the nearest stored directory for new files', pg, async t => {
+  const f = await postgresFixture(t), identityMap = new IdentityAccessMap();
+  identityMap.addPrefix({ identityRoot: '//NAS/Share', accessRoot: '/network', style: 'windows',
+    caseSensitive: false, returnAccess: 'NAS metadata' });
+  const root = '/network/Films', moviePath = root + '/Movie.mkv';
+  const scanned = access => identityMap.identityFor(access).identityPath;
+  const folder = await f.seed(1, 'Folder', { Path: scanned(root) });
+  const movie = await f.seed(2, 'Movie', { Path: scanned(moviePath), ParentId: folder.Id });
+  const imported = await f.seed(3, 'Movie', { Path: path.win32.normalize(movie.Path), ParentId: folder.Id,
+    DateCreated: '2026-10-17 01:00:00.0000000' });
+  let sendChange, changed;
+  f.host.identityMap = identityMap;
+  f.host.vfs = {
+    async watch(access, { onChange }) { assert.equal(access, root); sendChange = onChange; return { close() {} }; },
+    async stat(access) {
+      if (access === root) return { kind: 'directory' };
+      if (access === moviePath) return { kind: 'file' };
+      throw Object.assign(new Error('Missing media'), { code: 'not-found' });
+    }
+  };
+  const check = async (identity, expected) => {
+    const owner = await f.host.resolveAffectedItem(identity);
+    try { assert.equal(owner?.item.Id, expected.Id, identity); } finally { await owner?.dispose(); }
+  };
+  const watcher = await f.host.watchPath(folder.Path, { onChange: event => { changed = event.path; } });
+  try {
+    sendChange({ path: moviePath, type: 'change' });
+    assert.equal(changed, movie.Path);
+    await check(changed, movie); // A newer row uses the other spelling.
+    await check(imported.Path, imported);
+    sendChange({ path: root + '/New/unscanned.mkv', type: 'rename' });
+    await check(changed, folder);
+    await check('\\\\nas\\share\\Films\\Movie.mkv', movie); // The configured share spelling is retained by scans.
+    await check('\\\\NAS\\Share\\Films\\movie.mkv', folder); // Filename case is still exact.
+  } finally { await watcher.close(); }
   await f.released();
 });
 

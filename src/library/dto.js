@@ -358,15 +358,24 @@ async function projectPeople(item, state, user, options) {
   return result;
 }
 
+function knownRemoteProtocol(value) {
+  if (typeof value !== 'string') return null;
+  if (/^https?:/iu.test(value)) return 'Http';
+  if (/^rtsp:/iu.test(value)) return 'Rtsp';
+  if (/^rtmp:/iu.test(value)) return 'Rtmp';
+  if (/^rtp:/iu.test(value)) return 'Rtp';
+  if (/^ftp:/iu.test(value)) return 'Ftp';
+  if (/^udp:/iu.test(value)) return 'Udp';
+  return null;
+}
+
 async function mediaSource(item, queriedItem, type, prefix, state, user, options, enablePathSubstitution) {
-  const protocol = isFileSource(item) ? 'File' : /^https?:/i.test(item.Path ?? '') ? 'Http' : null;
+  const protocol = isFileSource(item) ? 'File' : knownRemoteProtocol(item.Path);
   if (!protocol) unsupported('This media source protocol is not implemented.');
   let shortcutProtocol;
   if (VIDEO_TYPES.has(item.Type) && item.IsShortcut && item.ShortcutPath) {
-    if (/^https?:/i.test(item.ShortcutPath)) shortcutProtocol = 'Http';
-    else if (/^rtsp:/i.test(item.ShortcutPath)) shortcutProtocol = 'Rtsp';
-    else if (/^rtp:/i.test(item.ShortcutPath)) shortcutProtocol = 'Rtp';
-    else if (!isFileSource({ Path: item.ShortcutPath })) unsupported('This shortcut media source protocol is not implemented.');
+    shortcutProtocol = knownRemoteProtocol(item.ShortcutPath) ?? undefined;
+    if (!shortcutProtocol && !isFileSource({ Path: item.ShortcutPath })) unsupported('This shortcut media source protocol is not implemented.');
   }
   const remoteShortcut = shortcutProtocol != null;
   const sourceProtocol = shortcutProtocol ?? protocol;

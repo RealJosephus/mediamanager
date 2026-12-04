@@ -1254,6 +1254,7 @@ for (const multiWinner of [false, true]) test(`a directory read failure skips on
     [...(multiWinner ? [primary.identityPath] : []), first.identityPath, last.identityPath]);
   assert.deepEqual(laterCalls, [first, last]);
   assert.deepEqual(result.unclaimedPaths, [current.identityPath]);
+  assert.deepEqual(result.unreadablePaths, [current.identityPath]);
   for (const [error, context] of reported) {
     assert.deepEqual({ code: error.code, message: error.message }, { code: failure.code, message: failure.message });
     assert.deepEqual(context, { resolverId: 'path-resolution', method: 'resolvePath' });

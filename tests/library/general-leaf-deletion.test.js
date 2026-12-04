@@ -306,8 +306,23 @@ for (const dialect of ['postgres']) for (const sample of input.filter(sample => 
   // Fault injection is specific to DeleteItem's enumeration; the final state
   // projection reads the actual adapter again after that invocation finishes.
   if (sample.enumerationFailure || sample.partialEnumerationFailure) value.fixture.adapter.listPage = value.originalListPage;
-  assert.deepEqual((await mediaFiles('/leaf-write/media')).sort(), expected.files.filter(file => file.startsWith('$STATE\\media\\'))
-    .map(file => file.slice('$STATE\\media\\'.length)).sort());
+  // Intentional non-video mixed-directory safety hardening (C2) over native
+  // BaseItem.GetLocalMetadataFilesToDelete: preserve empty-stem siblings,
+  // non-delimited prefix collisions, and independent photos.
+  const retainedBySafetyHardening = {
+    'audio-mixed-extensions': ['trackless.nfo'],
+    'audio-mixed-unicode': ['Σ2.srt'],
+    'audio-mixed-empty-stem': ['.nfo', 'other.xml', 'track-cover.jpg', 'track.nfo'],
+    'photo-mixed-source': ['PHOTO-cover.JPG'],
+    'movie-directory-source': ['sibling.keep'],
+    'musicvideo-directory-source': ['sibling.keep'],
+    'video-directory-source': ['sibling.keep'],
+    'trailer-directory-source': ['sibling.keep'],
+  }[sample.name] ?? [];
+  assert.deepEqual((await mediaFiles('/leaf-write/media')).sort(), [
+    ...expected.files.filter(file => file.startsWith('$STATE\\media\\')).map(file => file.slice('$STATE\\media\\'.length)),
+    ...retainedBySafetyHardening,
+  ].sort());
   assert.equal(final.internalExists, expected.files.some(file => file.includes('\\metadata\\')
     && file.includes('a1100000000000000000000000000001') && file.endsWith('marker.txt')));
   assert.equal(final.externalExists, expected.files.some(file => file.startsWith('$STATE\\external\\a1100000-0000-0000-0000-000000000001')));
@@ -377,7 +392,8 @@ for (const dialect of ['postgres']) {
   for (const scene of [
     { name: 'movie-mixed-source', removed: ['/media/track.strm', '/media/track.nfo', '/media/track-cover.jpg'],
       remaining: ['sibling.keep'] },
-    { name: 'movie-directory-source', removed: ['/media'], remaining: null },
+    { name: 'movie-directory-source', removed: ['/media/track.strm', '/media/track.nfo', '/media/track-cover.jpg'],
+      remaining: ['sibling.keep'] },
     { name: 'episode-file-source', removed: ['/media/track.strm'],
       remaining: ['sibling.keep', 'track-cover.jpg', 'track.nfo'] }
   ]) test(`${dialect}: ${scene.name} deletes local STRM sources without following their remote target`, options, async t => {
@@ -412,11 +428,12 @@ for (const dialect of ['postgres']) {
   });
   for (const scene of [
     { name: 'movie-mixed-source', sourceName: 'track.disc', videoType: 'VideoFile', remaining: ['sibling.keep'] },
-    { name: 'movie-directory-source', sourceName: 'track.dvd.disc', videoType: 'Dvd', remaining: null },
+    { name: 'movie-directory-source', sourceName: 'track.dvd.disc', videoType: 'Dvd', remaining: ['sibling.keep', 'track-cover.jpg', 'track.nfo'] },
     { name: 'episode-file-source', sourceName: 'track.bluray.disc', videoType: 'BluRay',
       remaining: ['sibling.keep', 'track-cover.jpg', 'track.nfo'] },
     { name: 'movie-mixed-source', sourceName: 'track.iso', videoType: 'Iso', placeholder: false, remaining: ['sibling.keep'] },
-    { name: 'movie-directory-source', sourceName: 'track.dvd.iso', videoType: 'Iso', placeholder: false, remaining: null },
+    { name: 'movie-directory-source', sourceName: 'track.dvd.iso', videoType: 'Iso', placeholder: false,
+      remaining: ['sibling.keep', 'track-cover.jpg', 'track.nfo'] },
     { name: 'episode-file-source', sourceName: 'track.bluray.img', videoType: 'Iso', placeholder: false,
       remaining: ['sibling.keep', 'track-cover.jpg', 'track.nfo'] }
   ]) test(`${dialect}: ${scene.sourceName} uses ${scene.name} deletion paths`, options, async t => {
@@ -540,13 +557,14 @@ for (const dialect of ['postgres']) {
     assert.deepEqual(value.calls, []);
   });
 
-  test(`${dialect}: explicit mixed deletion accepts a complete weak listing`, options, async t => {
+  test(`${dialect}: explicit mixed deletion retains sidecars on a weak listing`, options, async t => {
     const value = await setup(t, dialect, input.find(sample => sample.name === 'audio-mixed-source'));
     const list = value.originalListPage;
     value.fixture.adapter.listPage = async (...args) => ({ ...await list(...args), consistency: 'weak', snapshot: null, deletionSafe: false });
     await value.operation();
     assert.equal((await value.state()).databaseExists, false);
-    assert.deepEqual((await value.fixture.vfs.list('/leaf-write/media')).entries.map(entry => entry.name), ['sibling.keep']);
+    assert.deepEqual((await value.fixture.vfs.list('/leaf-write/media')).entries.map(entry => entry.name).sort(),
+      ['sibling.keep', 'track-cover.jpg', 'track.nfo']);
   });
 
   for (const code of ['permission-denied', 'invalid-response']) test(`${dialect}: optional mixed sidecar ${code} preserves its failure boundary`, options, async t => {

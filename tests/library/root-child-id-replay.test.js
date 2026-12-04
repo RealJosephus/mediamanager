@@ -5,11 +5,14 @@ import { LibraryService } from '../../src/library/library-service.js';
 import { ItemCreationService } from '../../src/library/item-creation-service.js';
 import { PostgresLinkedChildrenStore } from '../../src/library/postgres-linked-children.js';
 import { withPostgresCachedFolderChildren } from '../../src/library/postgres-cached-folder-children.js';
+import { createPostgresFolderLinksQuery } from '../../src/library/postgres-folder-links-query.js';
+import { createPostgresFolderCollectionCollapse } from '../../src/library/postgres-folder-collection-collapse.js';
 import { cachedFolderChildrenSnapshot, clearFolderChildIds, releaseCachedFolderChildren, setFolderChildren } from '../../src/library/folder-cache.js';
 import { newNativeItemEntity } from '../../src/library/native-item-entity.js';
 import { createMetadataChildren } from '../../src/library/metadata-children.js';
 import { physicalCollectionFolders } from '../../src/library/collection-physical-folders.js';
 import { idKey } from '../../src/library/records.js';
+import { decodeNativeTextBytes } from '../../src/database/native-text.js';
 import { assignTestLinks, readTestLinks } from './collection-test-consumers.js';
 import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestConnectionString, postgresTestRow } from '../database/postgres-fixture.js';
 
@@ -243,6 +246,64 @@ test('postgres: complete root ID capture and manager replay cross the SQL bounda
   await assert.rejects(f.library.getCollectionFolders(target), {
     status: 500, message: "Value cannot be null. (Parameter 'source')",
   }, 'a null location list beyond the first page still rejects the complete directory lookup');
+});
+
+test('postgres: repeatable-read Folder pages see a new cohort and replay its captured child IDs', {
+  skip: !postgresTestConnectionString, timeout: 60000,
+}, async t => {
+  const f = await setup(t), rootId = id(2);
+  const rows = Array.from({ length: 129 }, (_, index) => row(id(100 + index), 'Folder', rootId,
+    { SortName: String(index).padStart(4, '0') }));
+  await f.database.insertBatch('BaseItems', [row(rootId, 'UserRootFolder', null), ...rows]);
+  const root = await f.root(rootId), expected = rows.map(row => idKey(row.Id));
+  await f.library.store.run(async session => {
+    await session.client.query('SELECT pg_current_snapshot()');
+    const read = () => withPostgresCachedFolderChildren({ session, library: f.library, item: root }, async source => {
+      const first = await source.withPage({}, page => ({ ids: page.entries.map(entry => idKey(entry.item.Id)), after: page.after }));
+      const next = await source.withPage({ after: first.after }, page => page.entries.map(entry => idKey(entry.item.Id)));
+      assert.equal(first.after, 128n);
+      assert.deepEqual([...first.ids, ...next], expected);
+    });
+    await read();
+    releaseCachedFolderChildren(root);
+    await read();
+  }, { readOnly: true, isolation: 'repeatable-read' });
+});
+
+test('postgres: Folder links and collection matching see live revisions after a repeatable-read snapshot', {
+  skip: !postgresTestConnectionString, timeout: 60000,
+}, async t => {
+  const f = await setup(t), { library } = f;
+  const root = id(1), catalogue = id(3), folder = id(4), collection = id(5);
+  const included = id(10), other = id(11), linkedOnly = id(12), unrelated = id(13);
+  const movie = (value, parent) => row(value, 'Movies.Movie', parent, { IsFolder: false, MediaType: 'Video' });
+  await f.database.insertBatch('BaseItems', [row(root, 'AggregateFolder', null), row(catalogue, 'Folder', root, { Path: '/collections' }),
+    row(folder, 'Folder', root), row(collection, 'Movies.BoxSet', catalogue, { Path: '/collections/collection' }),
+    movie(included, folder), movie(other, folder), movie(linkedOnly, root), movie(unrelated, root)]);
+  const aggregate = await f.root(root), collectionFolder = await f.root(catalogue), box = await f.root(collection), mediaFolder = await f.root(folder);
+  setFolderChildren(aggregate, [collectionFolder]);
+  setFolderChildren(collectionFolder, [box]);
+  library.rootHost = { getAggregateFolder: async () => aggregate };
+  const user = { Id: id(99), Policy: { EnableAllFolders: true } };
+  const options = { resumableMode: 'memory', collapseMode: 'memory', collapseTypes: ['Movie'], collapseCollectionPath: '/collections' };
+  await library.store.transaction(async session => {
+    await session.client.query('SELECT pg_current_snapshot()');
+    await assignTestLinks(f, mediaFolder, [{ ItemId: linkedOnly, Type: 0 }]);
+    await assignTestLinks(f, box, [{ LibraryItemId: unrelated, Type: 0 }, { LibraryItemId: included, Type: 0 }]);
+    const source = await createPostgresFolderLinksQuery({ session, library, item: mediaFolder, user });
+    let collapsed;
+    try {
+      const query = {};
+      const sourcePlan = await source.prepare(query, options);
+      const ids = async plan => (await session.client.query(plan)).rows.map(item => idKey(decodeNativeTextBytes(item.Id))).sort();
+      assert.deepEqual(await ids(sourcePlan), [included, other, linkedOnly].map(idKey).sort());
+      collapsed = await createPostgresFolderCollectionCollapse({ session, library, source, sourcePlan, query, options, user });
+      assert.deepEqual(await ids(collapsed.plan), [collection, other, linkedOnly].map(idKey).sort());
+      assert.deepEqual((await readTestLinks(box)).map(link => idKey(link.ItemId)), [unrelated, included].map(idKey));
+    } finally {
+      try { await collapsed?.close(); } finally { await source.close(); }
+    }
+  }, { isolation: 'repeatable-read' });
 });
 
 test('postgres: root navigation visibility cannot replace replayed manager occurrences with a request directory cache', {

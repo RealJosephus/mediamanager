@@ -49,6 +49,7 @@ function canInspectMarkers(snapshot, collectionContext, confirmWeakDirectory) {
 }
 
 function pathApi(value) {
+  if (typeof value === 'string' && value.startsWith('/') && !value.startsWith('//')) return path.posix;
   return process.platform === 'win32' || /^[A-Za-z]:|\\/u.test(value) ? path.win32 : path.posix;
 }
 

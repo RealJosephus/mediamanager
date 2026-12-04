@@ -15,6 +15,13 @@ const roundEven = value => { const floor = Math.floor(value); return value - flo
 const eligible = (item, interval) => Number.isSafeInteger(interval) && BigInt(item.RunTimeTicks ?? 0) >= BigInt(interval) * 10000n
   && item.Path && !item.Path.includes('://') && !item.IsPlaceHolder && !item.IsShortcut && (!item.VideoType || item.VideoType === 'VideoFile');
 
+function abortReason(signal) {
+  if (signal?.reason !== undefined) return signal.reason;
+  const error = new Error('The operation was aborted.');
+  error.name = 'AbortError';
+  return error;
+}
+
 export class TrickplayGeneration {
   #active = new Map();
   #lifetime = new AbortController();
@@ -26,13 +33,57 @@ export class TrickplayGeneration {
 
   refresh(item, { replace = false, libraryOptions, signal } = {}) {
     if (!VIDEO_TYPES.has(item.Type)) return Promise.resolve();
+    if (signal?.aborted) return Promise.reject(abortReason(signal));
+    if (this.#lifetime.signal.aborted) return Promise.reject(abortReason(this.#lifetime.signal));
     const id = nativeGuid(item.Id);
-    if (!replace && this.#active.has(id)) return this.#active.get(id);
-    const operation = this.#serialize(active => this.#refresh(item, id, { replace, libraryOptions, signal: active }), signal);
-    this.#active.set(id, operation);
-    const finish = () => { if (this.#active.get(id) === operation) this.#active.delete(id); };
-    operation.then(finish, finish);
-    return operation;
+    let entry = !replace ? this.#active.get(id) : null;
+    if (!entry) {
+      const controller = new AbortController();
+      const promise = this.#serialize(
+        active => this.#refresh(item, id, { replace, libraryOptions, signal: active }),
+        controller.signal
+      );
+      entry = { controller, promise, waiters: 0, settled: false };
+      this.#active.set(id, entry);
+      const finish = () => {
+        entry.settled = true;
+        if (this.#active.get(id) === entry) this.#active.delete(id);
+      };
+      promise.then(finish, finish);
+    }
+    entry.waiters++;
+    if (!signal) {
+      return entry.promise.finally(() => { entry.waiters = Math.max(0, entry.waiters - 1); });
+    }
+    return new Promise((resolve, reject) => {
+      let detached = false;
+      const detach = () => {
+        if (detached) return;
+        detached = true;
+        signal.removeEventListener('abort', onAbort);
+        entry.waiters = Math.max(0, entry.waiters - 1);
+      };
+      const onAbort = () => {
+        if (detached) return;
+        detach();
+        const reason = abortReason(signal);
+        if (!entry.settled && entry.waiters === 0) entry.controller.abort(reason);
+        reject(reason);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      entry.promise.then(
+        value => {
+          if (detached) return;
+          detach();
+          resolve(value);
+        },
+        error => {
+          if (detached) return;
+          detach();
+          reject(error);
+        }
+      );
+    });
   }
 
   move(item, { signal } = {}) {
@@ -42,9 +93,31 @@ export class TrickplayGeneration {
 
   #serialize(operation, signal) {
     const combined = signal ? AbortSignal.any([signal, this.#lifetime.signal]) : this.#lifetime.signal;
-    const work = this.#tail.then(() => this.playback.library.store.runDetached(() => operation(combined)));
+    if (combined.aborted) return Promise.reject(abortReason(combined));
+    const previous = this.#tail;
+    let started = false;
+    let settleCaller;
+    const callerPromise = new Promise((resolve, reject) => { settleCaller = { resolve, reject }; });
+    const onAbort = () => {
+      if (!started) settleCaller.reject(abortReason(combined));
+    };
+    combined.addEventListener('abort', onAbort, { once: true });
+    const work = previous.then(() => {
+      combined.removeEventListener('abort', onAbort);
+      if (combined.aborted) {
+        settleCaller.reject(abortReason(combined));
+        return;
+      }
+      started = true;
+      return Promise.resolve()
+        .then(() => this.playback.library.store.runDetached(() => operation(combined)))
+        .then(
+          value => { settleCaller.resolve(value); return value; },
+          error => { settleCaller.reject(error); }
+        );
+    });
     this.#tail = work.catch(() => {});
-    return work;
+    return callerPromise;
   }
 
   close() { this.#lifetime.abort(); return this.#tail; }
@@ -112,6 +185,7 @@ export class TrickplayGeneration {
     let extracted, staging;
     return withCleanup(async () => {
       extracted = await extractTrickplayFrames(this.probe.mediaEncoder, lease.url, source, video, width, options, { signal });
+      if (!extracted.frameCount) return;
       const capacity = info.TileWidth * info.TileHeight;
       info.ThumbnailCount = extracted.frameCount;
       await this.fileSystem.mkdir(directory, { recursive: true, signal });
@@ -137,9 +211,10 @@ export class TrickplayGeneration {
         info.Bandwidth = Math.max(info.Bandwidth, bandwidth(bytes.length, info));
       }
       const target = api.join(directory, layoutName(info));
+      const expand = this.playback.library.options.expandPath ?? (value => value);
       return store.serializeWrites(async database => {
         const [row] = await database.rows('BaseItems', { where: { Id: id }, columns: ['DateModified', 'Path'] });
-        if (!row || row.Path !== item.Path || dateTicks(row.DateModified) !== dateTicks(item.DateModified)) return;
+        if (!row || expand(row.Path) !== expand(item.Path) || dateTicks(row.DateModified) !== dateTicks(item.DateModified)) return;
         signal.throwIfAborted();
         const previous = api.join(directory, 'trickplay-previous-' + randomUUID());
         let backedUp = false;

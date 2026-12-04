@@ -55,7 +55,7 @@ export async function resolvePostgresSearchCollation(database, culture, { signal
   const name = 'mm_search_' + randomUUID().replaceAll('-', '');
   const quote = value => "'" + String(value).replaceAll("'", "''") + "'";
   const schema = 'pg_temp', createdInTransaction = database.inTransaction === true;
-  const locale = numeric ? Intl.getCanonicalLocales(`${row.Locale}-u-kn-true`)[0] : row.Locale;
+  const locale = numeric ? new Intl.Locale(row.Locale, { numeric: true }).toString() : row.Locale;
   const ddl = 'CREATE COLLATION ' + quoteIdentifier(schema) + '.' + quoteIdentifier(name)
     + ' (provider = icu, locale = ' + quote(locale) + ', deterministic = false'
     + (row.Rules ? ', rules = ' + quote(row.Rules) : '') + ')';
@@ -132,7 +132,7 @@ export async function queryPostgresBuiltInSearch(database, query, {
 }
 
 export function buildPostgresSearchProviderPlan(database, query, {
-  userId, parentId, visibility, nameAccessTypes = [], limit = 100,
+  userId, parentId, visibility, playlistSharing = null, nameAccessTypes = [], limit = 100,
 } = {}) {
   if (database?.dialect !== 'postgres') {
     throw new TypeError('PostgreSQL search-provider queries require a PostgreSQL database.');
@@ -160,6 +160,7 @@ export function buildPostgresSearchProviderPlan(database, query, {
     groupByPresentationKey: false,
     nameAccessTypes,
     resumableMode: 'repository',
+    playlistSharing,
     visibility,
   });
 

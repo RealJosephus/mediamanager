@@ -66,10 +66,12 @@ export class LibraryScanLifecycle {
 
   async run({ signal, reportProgress = () => {} } = {}) {
     this.isScanRunning = true;
-    await this.host.clearIgnoreRuleCache();
-    // Stop is outside the native try/finally; a Stop failure leaves scan state set.
-    await this.monitor.stop();
+    let failure;
+    let monitorStopped = false;
     try {
+      await this.host.clearIgnoreRuleCache();
+      await this.monitor.stop();
+      monitorStopped = true;
       await this.validateTopLibraryFolders({ signal });
       const aggregate = await this.host.getAggregateFolder();
       await this.host.invalidateChildren(aggregate);
@@ -80,10 +82,22 @@ export class LibraryScanLifecycle {
       reportProgress(96);
       await this.runPostScanTasks({ signal, reportProgress: value => reportProgress(96 + value * 0.04) });
       reportProgress(100);
+    } catch (error) {
+      failure = error;
+      throw error;
     } finally {
-      await this.host.clearIgnoreRuleCache();
-      await this.monitor.start();
+      const cleanupErrors = [];
+      if (monitorStopped) {
+        try { await this.host.clearIgnoreRuleCache(); } catch (error) { cleanupErrors.push(error); }
+        try { await this.monitor.start(); } catch (error) { cleanupErrors.push(error); }
+      }
       this.isScanRunning = false;
+      if (cleanupErrors.length) {
+        if (failure) {
+          throw new AggregateError([failure, ...cleanupErrors], failure.message, { cause: failure });
+        }
+        throw cleanupErrors[0];
+      }
     }
   }
 }

@@ -430,6 +430,17 @@ for (const dialect of ['postgres']) test(`${dialect}: owned-extra rescans preser
   await database.delete('BaseItemMetadataFields', { ItemId: trailer.Id, Id: 5 });
   library.itemCreation.unregisterItem(trailer.Id);
   await validation.validateChildren(rootReference, ownedRefreshOptions);
+  assert.equal(extraAt(await state(database), 'Film-trailer.mkv', trailerNativeType).Name, 'Pinned trailer title',
+    'an unlocked custom extra name must survive rescans (IsGeneratedExtraName)');
+
+  // A generated file-derived name is renewed when unlocked.
+  await database.update('BaseItems', { Id: trailer.Id }, {
+    Name: 'Film',
+    CleanName: 'film',
+    SortName: 'film'
+  });
+  library.itemCreation.unregisterItem(trailer.Id);
+  await validation.validateChildren(rootReference, ownedRefreshOptions);
   assert.equal(extraAt(await state(database), 'Film-trailer.mkv', trailerNativeType).Name, 'Trailer');
 });
 

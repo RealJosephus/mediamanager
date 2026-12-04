@@ -66,11 +66,14 @@ export class ItemDeletionScope {
     await this.store.transaction(db => deletePostgresItemRowsFromPlan(db, {
       text: `SELECT "Key" FROM ${this.final}`, values: [],
     }, { retainedItemId: retainedUserDataItemId, retentionDate: now() }));
+    const hasInitial = this.count !== undefined;
+    const wasCacheable = hasInitial ? 'initial."WasCacheable" IS TRUE' : 'false';
+    const initialJoin = hasInitial ? `LEFT JOIN ${this.initial} initial ON initial."Key" = deleted."Key"` : '';
     let previous = '';
     while (true) {
       const page = (await this.database.client.query({ text: `/* item-deletion-committed-page */
-        SELECT deleted."Key", initial."WasCacheable" IS TRUE AS "WasCacheable"
-        FROM ${this.final} deleted LEFT JOIN ${this.initial} initial ON initial."Key" = deleted."Key"
+        SELECT deleted."Key", ${wasCacheable} AS "WasCacheable"
+        FROM ${this.final} deleted ${initialJoin}
         WHERE deleted."Key" COLLATE "C" > $1 COLLATE "C" ORDER BY deleted."Key" COLLATE "C" LIMIT 128`, values: [previous] })).rows;
       if (!page.length) return;
       await publishDeletedPage(page);

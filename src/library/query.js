@@ -9,11 +9,11 @@ import { imageTypes as imageTypeNames } from '../metadata/image-paths.js';
 import { sortMemoryItems } from './memory-sort.js';
 import { randomBytes } from 'node:crypto';
 
-const arrays = {
+const arrays = Object.assign(Object.create(null), {
   includeitemtypes: ',', excludeitemtypes: ',', ids: ',', excludeitemids: ',', mediatypes: ',', fields: ',', filters: ',',
   years: ',', locationtypes: ',', excludelocationtypes: ',',
   enableimagetypes: ',',
-};
+});
 const bools = new Set(['recursive', 'collapseboxsetitems', 'enabletotalrecordcount', 'enableimages', 'enableuserdata', 'isfavorite', 'isplayed', 'ismissing', 'isunaired', 'islocked', 'isplaceholder', 'ismovie', 'isseries', 'issports', 'isnews', 'iskids', 'is3d', 'ishd', 'is4k', 'hassubtitles', 'hasoverview', 'hasofficialrating', 'hasparentalrating', 'hasimdbid', 'hastmdbid', 'hastvdbid', 'hasthemesong', 'hasthemevideo', 'hasspecialfeature', 'hastrailer']);
 const integers = new Set(['startindex', 'limit', 'indexnumber', 'parentindexnumber', 'imagetypelimit', 'minwidth', 'minheight', 'maxwidth', 'maxheight']);
 const doubles = new Set(['mincommunityrating', 'mincriticrating']);
@@ -24,7 +24,7 @@ const transport = new Set(['api_key', 'apikey', 'x-emby-token', 'x-mediabrowser-
   'x-emby-client', 'x-emby-device-name', 'x-emby-device-id', 'x-emby-client-version', 'x-emby-language', 'reqformat',
   'enableresumable', 'enablerewatching', 'nextupdatecutoff', 'minindexnumber']);
 const sorts = new Map(Object.entries({ Default: 'SortName', AiredEpisodeOrder: 'SortName', AlbumArtist: 'repository:AlbumArtist', Artist: 'repository:Artist', Random: 'Random', Studio: 'repository:Studio', SeriesDatePlayed: 'repository:SeriesDatePlayed', SortName: 'SortName', Name: 'CleanName', Album: 'Album', DateCreated: 'DateCreated', OfficialRating: 'InheritedParentalRatingValue', PremiereDate: 'PremiereDate', StartDate: 'StartDate', Runtime: 'RunTimeTicks', CommunityRating: 'CommunityRating', ProductionYear: 'ProductionYear', CriticRating: 'CriticRating', IsFolder: 'IsFolder', SeriesSortName: 'SeriesName', VideoBitRate: 'TotalBitrate', AirTime: 'SortName', DateLastContentAdded: 'DateLastMediaAdded', ParentIndexNumber: 'ParentIndexNumber', IndexNumber: 'IndexNumber', DatePlayed: '@LastPlayedDate', PlayCount: '@PlayCount', IsPlayed: '@Played', IsUnplayed: '@Unplayed', IsFavoriteOrLiked: '@IsFavorite' }).map(([key, value]) => [key.toLowerCase(), value]));
-const scalarNames = {
+const scalarNames = Object.assign(Object.create(null), {
   recursive: 'recursive', enabletotalrecordcount: 'enableTotalRecordCount', enableimages: 'enableImages', enableuserdata: 'enableUserData',
   collapseboxsetitems: 'collapseBoxSetItems',
   isfavorite: 'isFavorite', isplayed: 'isPlayed', ismissing: 'isMissing', isunaired: 'isUnaired', islocked: 'isLocked', isplaceholder: 'isPlaceHolder',
@@ -41,7 +41,7 @@ const scalarNames = {
   mindatelastsavedforuser: 'minDateLastSavedForUser',
   minofficialrating: 'minOfficialRating', maxofficialrating: 'maxOfficialRating',
   person: 'person',
-};
+});
 const videoTypes = new Map(['VideoFile', 'Iso', 'Dvd', 'BluRay'].map(value => [value.toLowerCase(), value]));
 const seriesStatuses = new Map(['Continuing', 'Ended', 'Unreleased'].map(value => [value.toLowerCase(), value]));
 const imageTypes = new Map(imageTypeNames.map((value, index) => [value.toLowerCase(), { name: value, number: index }]));
@@ -281,7 +281,7 @@ export function parseQuery(input = {}, { allowNegativePaging = false, embyClient
   const bindingErrors = {};
   const invalid = key => {
     const attempted = (scalarValues.get(key) ?? []).map(value => String(value ?? '')).join(',');
-    bindingErrors[scalarNames[key] ?? key] = [`The value '${attempted}' is not valid.`];
+    bindingErrors[Object.hasOwn(scalarNames, key) ? scalarNames[key] : key] = [`The value '${attempted}' is not valid.`];
   };
   const seenScalars = new Set();
   for (const [name, raw] of entries) {
@@ -290,9 +290,15 @@ export function parseQuery(input = {}, { allowNegativePaging = false, embyClient
     if (['sortby', 'sortorder', 'videotypes', 'seriesstatus', 'imagetypes', 'audiolanguages', 'subtitlelanguages', 'albums', 'albumids', 'artists', 'artistids', 'albumartistids',
       'contributingartistids', 'excludeartistids', 'genreids', 'studioids', 'personids', 'persontypes',
       'genres', 'studios', 'tags', 'officialratings'].includes(key)) continue;
-    if (key in arrays) {
+    if (Object.hasOwn(arrays, key)) {
       if (raw == null || raw === '') continue;
-      query[key] = [...query[key] ?? [], ...(Array.isArray(raw) ? raw : String(raw).split(arrays[key]))].filter(value => value !== '');
+      const items = (Array.isArray(raw) ? raw : String(raw).split(arrays[key])).filter(value => value !== '');
+      if (key === 'years') {
+        const parsedYears = items.map(int32Value).filter(value => value !== undefined);
+        if (parsedYears.length) query.years = [...query.years ?? [], ...parsedYears];
+      } else {
+        query[key] = [...query[key] ?? [], ...items];
+      }
     } else if (boolNames.has(key)) {
       if (seenScalars.has(key)) continue;
       seenScalars.add(key);

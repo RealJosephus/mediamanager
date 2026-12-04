@@ -63,7 +63,7 @@ export class BoundedItemCache {
     if (!entry) return false;
     this.#items.delete(key);
     this.onRemove(entry.value);
-    entry.removed = true; entry.accessed = false;
+    entry.value = undefined; entry.removed = true; entry.accessed = false;
     return true;
   }
   clear() {

@@ -36,7 +36,10 @@ export class ItemCreationService {
     if (!store || !library || typeof loadContext !== 'function') throw new TypeError('Item creation requires a native store, library and context loader.');
     if (!linkedChildren) throw new TypeError('Item creation requires the runtime SQL link repository.');
     Object.assign(this, { store, library, loadContext, linkedChildren, onRegister: registerItem });
-    this.#registered = new BoundedItemCache(library.options?.configuration?.CacheSize ?? availableParallelism() * 100,
+    const requestedSize = library.options?.configuration?.CacheSize;
+    const cacheSize = Number.isInteger(requestedSize) && requestedSize >= 3
+      ? Math.min(requestedSize, 2147483647) : Math.max(3, availableParallelism() * 100);
+    this.#registered = new BoundedItemCache(cacheSize,
       { onRemove: item => { this.#cacheLinks.get(item)?.release(); this.#cacheLinks.delete(item); } });
   }
 

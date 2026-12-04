@@ -19,11 +19,20 @@ export async function acquirePostgresWriteLock(database, {
   const deadline = lockTimeoutMs === undefined ? undefined : Date.now() + lockTimeoutMs;
   for (;;) {
     signal?.throwIfAborted();
-    const result = await database.client.query(
-      'SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked',
-      [`${postgresWriteLockPrefix}${database.schemaName}`]
-    );
-    if (result.rows[0]?.locked === true) return;
+    let locked;
+    try {
+      const result = await database.client.query(
+        'SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked',
+        [`${postgresWriteLockPrefix}${database.schemaName}`]
+      );
+      locked = result.rows[0]?.locked;
+      if (typeof locked !== 'boolean') throw new Error('PostgreSQL returned an invalid writer lock result');
+    } catch (error) {
+      // The server might have acquired the session lock before the reply failed.
+      database.discardConnection(error);
+      throw error;
+    }
+    if (locked) return;
     if (deadline !== undefined && Date.now() >= deadline) {
       const error = new Error('PostgreSQL domain write lock timeout');
       error.code = '55P03';

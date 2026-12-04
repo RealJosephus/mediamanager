@@ -12,11 +12,13 @@ const folders = nativeItemTypes.filter(value => nativeItemDescriptor(value).fami
 
 export async function physicalPlan(session, parent, recursive, { linkedChildren, library }) {
   const sql = nativeTextSql(session.schemaName), items = `${q(session.schemaName)}."BaseItems"`;
-  const dataPath=library.options.dataPath??(library.options.programDataPath&&path.join(library.options.programDataPath,'data'));
+  const rawDataPath = library.options.dataPath ?? (library.options.programDataPath && path.join(library.options.programDataPath, 'data'));
+  const dataPath = rawDataPath ? rawDataPath.replace(/[\\/]+$/u, '') || rawDataPath : rawDataPath;
   const empty=()=>plan('SELECT NULL::bytea AS "Id", 0::bigint AS "Ordinal" WHERE FALSE');
   if(parent.Type==='Playlist')return empty();
   if(parent.Type==='BoxSet'&&(!parent.Path||await linkedChildren.count(parent.LinkedChildren)>0n||dataPath&&nativeContainsSubPath(parent.Path,dataPath)))return empty();
-  const values = [encoded(parent.Id), folders, encoded(dataPath), encoded('MediaBrowser.Controller.Entities.Movies.BoxSet'), encoded('MediaBrowser.Controller.Playlists.Playlist')];
+  const appDataToken = encoded('%AppDataPath%');
+  const values = [encoded(parent.Id), folders, encoded(dataPath), encoded('MediaBrowser.Controller.Entities.Movies.BoxSet'), encoded('MediaBrowser.Controller.Playlists.Playlist'), appDataToken];
   const present = expression => `${expression} IS NOT NULL AND octet_length(${expression})>0 AND ${sql.guidKey(expression)}<>'00000000000000000000000000000000'`;
   const visible = alias => `(NOT (${present(`${alias}."OwnerId"`)}) OR ${alias}."ExtraType" IS NOT NULL)
     AND (NOT (${present(`${alias}."PrimaryVersionId"`)}) OR NOT EXISTS(SELECT 1 FROM ${items} primary_item
@@ -38,9 +40,13 @@ export async function physicalPlan(session, parent, recursive, { linkedChildren,
       AND (walk."Type"<>$4::bytea OR EXISTS(SELECT 1 FROM ordered container WHERE container."Id"=walk."Id"
         AND container."Path" IS NOT NULL AND octet_length(container."Path")>0
         AND NOT EXISTS(SELECT 1 FROM ${q(session.schemaName)}."LinkedChildren" link WHERE ${sql.guidKey('link."ParentId"')}=${sql.guidKey('container."Id"')})
-        AND ($3::bytea IS NULL OR NOT (octet_length(${sql.ordinalIgnoreCaseKey('container."Path"')})>octet_length(${sql.ordinalIgnoreCaseKey('$3::bytea')})
-          AND substring(${sql.ordinalIgnoreCaseKey('container."Path"')} from 1 for octet_length(${sql.ordinalIgnoreCaseKey('$3::bytea')}))=${sql.ordinalIgnoreCaseKey('$3::bytea')}
-          AND substring(${sql.ordinalIgnoreCaseKey('container."Path"')} from octet_length(${sql.ordinalIgnoreCaseKey('$3::bytea')})+1 for 2)=ANY(ARRAY[decode('002f','hex'),decode('005c','hex')])))))
+        AND ($3::bytea IS NULL OR NOT (
+          (octet_length(${sql.ordinalIgnoreCaseKey('container."Path"')})>octet_length(${sql.ordinalIgnoreCaseKey('$3::bytea')})
+            AND substring(${sql.ordinalIgnoreCaseKey('container."Path"')} from 1 for octet_length(${sql.ordinalIgnoreCaseKey('$3::bytea')}))=${sql.ordinalIgnoreCaseKey('$3::bytea')}
+            AND substring(${sql.ordinalIgnoreCaseKey('container."Path"')} from octet_length(${sql.ordinalIgnoreCaseKey('$3::bytea')})+1 for 2)=ANY(ARRAY[decode('002f','hex'),decode('005c','hex')]))
+          OR (octet_length(${sql.ordinalIgnoreCaseKey('container."Path"')})>octet_length(${sql.ordinalIgnoreCaseKey('$6::bytea')})
+            AND substring(${sql.ordinalIgnoreCaseKey('container."Path"')} from 1 for octet_length(${sql.ordinalIgnoreCaseKey('$6::bytea')}))=${sql.ordinalIgnoreCaseKey('$6::bytea')}
+            AND substring(${sql.ordinalIgnoreCaseKey('container."Path"')} from octet_length(${sql.ordinalIgnoreCaseKey('$6::bytea')})+1 for 2)=ANY(ARRAY[decode('002f','hex'),decode('005c','hex')]))))))
   ) SELECT "Id",row_number() OVER(ORDER BY path) AS "Ordinal",cycle FROM walk ORDER BY path`, values);
 }
 

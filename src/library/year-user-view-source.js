@@ -14,6 +14,7 @@ import { nativeUserSubviewIdentity } from './identity.js';
 import { collectionType, groupedMediaFolders, userViewQueryPlan } from './user-view-query.js';
 import { resolveSeries } from './series-reference.js';
 import { createPresentationUniqueKey } from './presentation-key.js';
+import { clrTrim } from '../metadata/whitespace.js';
 import { nativeItemDescriptor } from './native-item-entity.js';
 import { boxSetCollapsePlan } from './boxset-collapse.js';
 import { boxSetDisplayOrder } from './boxset-state.js';
@@ -175,11 +176,15 @@ export function createYearSpecialChildren({ library, database, state, user, navi
     if (parent.Type === 'Season') {
       const series = resolveSeries(parent, state.byId);
       if (!series || series.SourceType === 'Channel') return;
+      const rawSeriesKey = series.PresentationUniqueKey;
+      const seriesKey = typeof rawSeriesKey === 'string' && clrTrim(rawSeriesKey)
+        ? rawSeriesKey
+        : createPresentationUniqueKey(series, { libraryOptions: library.options.libraryOptions });
       const plan = buildPostgresSeriesEpisodePageQuery(database, { mode: 'season', seasonId: parent.Id,
-        seriesKey: series.PresentationUniqueKey ?? createPresentationUniqueKey(series, { libraryOptions: library.options.libraryOptions }),
+        seriesKey, seriesId: series.Id,
         includeMissing: true, includeSpecials: library.options.configuration.DisplaySpecialsWithinSeasons ?? true,
         groupByPresentationKey: Boolean(user), visibility: visibility && Object.fromEntries(
-          ['blockedTags', 'allowedTags', 'maxRating', 'maxSubRating', 'blockUnratedTypes', 'libraryTopParentIds', 'ratingContext']
+          ['topParentIds', 'libraryTopParentIds', 'blockedTags', 'allowedTags', 'maxRating', 'maxSubRating', 'blockUnratedTypes']
             .map(key => [key, visibility[key]])) });
       return consumePlan(plan.relation, append, 'Ordinal');
     }

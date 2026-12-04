@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { quoteIdentifier as q } from '../database/model.js';
 import { nativeTextBytes, decodeNativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
+import { withCleanup } from '../core/operation-failure.js';
 import { buildPostgresItemPageQuery } from '../database/postgres-item-query.js';
 import { withPostgresNativeQueryJitOff } from '../database/postgres-native-query-jit.js';
 import { nativeGuid } from '../users/native.js';
 import { makeNativeAbsolutePath } from '../metadata/playlist-items.js';
 import { acquireNativeItemLinkOwner, publishNativeItemLinks } from './native-item-entity.js';
-import { EMPTY_ID, libraryError } from './records.js';
+import { EMPTY_ID, idKey, libraryError } from './records.js';
 import { nativeItemQueryColumns } from './postgres-native-item-query-projection.js';
 import { createPostgresFolderLinksQuery } from './postgres-folder-links-query.js';
 import { findPostgresLinkedChildByPath } from './postgres-linked-child-resolution.js';
@@ -27,11 +28,12 @@ export async function createPostgresFolderCollectionCollapse({ session, library,
   const prefix = 'mm_folder_collapse_' + randomUUID().replaceAll('-', '');
   const input = q(prefix + '_input'), result = q(prefix + '_result'), matches = q(prefix + '_matches');
   const tables = [], groupedTypes = options.collapseTypes.map(type => type === 'Movie' ? movie : series);
-  let root, catalogue, cataloguePlan, closing;
+  let root, catalogue, cataloguePlan, relationScope, closing;
   const close = (primary, { failed = primary !== undefined } = {}) => closing ??= (async () => {
     const failures = [];
     for (const release of [() => catalogue?.close(primary, { failed: false }), () => root?.close(primary, { failed: false }),
-      ...tables.toReversed().map(table => () => session.client.query(`DROP TABLE ${table}`))]) {
+      () => relationScope?.release(),
+      ...tables.toReversed().map(table => () => session.client.query(`DROP TABLE ${table}`).catch(error => { if (error instanceof Error) session.discardConnection?.(error); throw error; }))]) {
       try { await release(); } catch (error) { failures.push(error); }
     }
     if (!failures.length) return;
@@ -45,7 +47,16 @@ export async function createPostgresFolderCollectionCollapse({ session, library,
     }
     throw failure;
   })();
+  const queryLinks = (handle, build) => {
+    const revision = handle === null ? null : linkedChildren.retain(handle);
+    return withCleanup(() => {
+      const raw = linkedChildren.plan(revision);
+      const query = db => db.client.query(build(raw, raw.values.length));
+      return relationScope ? relationScope.run(query) : query(session);
+    }, [() => revision && linkedChildren.release(revision, { session })], 'Collection link read failed to close.');
+  };
   try {
+    if (session.inTransaction) relationScope = linkedChildren.admitScope();
     const beforeCollapse = { ...query, sortby: [], startindex: 0 };
     delete beforeCollapse.limit; delete beforeCollapse.adjacentto;
     const filter = buildPostgresItemPageQuery(session, beforeCollapse, { ...options,
@@ -81,6 +92,9 @@ export async function createPostgresFolderCollectionCollapse({ session, library,
     // positive cached ID never loads its target; only an earlier null-ID link
     // can trigger lookup and publish a cache prefix before a later failure.
     async function visitCollection(candidate, collection) {
+      const candidateKey = idKey(decodeNativeTextBytes(candidate.Id));
+      const match = () => session.client.query(`INSERT INTO ${matches}("Ordinal","SlotKey","Id") VALUES ($1,$2,$3)`,
+        [collection.__SourceOrdinal, collection.__SlotKey, collection.Id]);
       await catalogue.withSlot(collection.__SlotKey, async item => {
         const owner = acquireNativeItemLinkOwner(item);
         let operation;
@@ -89,26 +103,22 @@ export async function createPostgresFolderCollectionCollapse({ session, library,
           operation = linkedChildren.admitHandleOperation(item.LinkedChildren);
           let after = 0n;
           for (;;) {
-            const raw = linkedChildren.plan(operation.handle), offset = raw.values.length;
-            const next = (await session.client.query({ text: `SELECT link.* FROM (${raw.text}) link
+            const next = (await queryLinks(operation.handle, (raw, offset) => ({ text: `SELECT link.* FROM (${raw.text}) link
               WHERE link."Ordinal">$${offset + 2} AND (link."ItemId" IS NULL
                 OR ${sql.guidKey('link."ItemId"')}=${sql.guidKey(`$${offset + 1}::bytea`)})
-              ORDER BY link."Ordinal" LIMIT 1`, values: [...raw.values, candidate.Id, after] })).rows[0];
+              ORDER BY link."Ordinal" LIMIT 1`, values: [...raw.values, candidate.Id, after] }))).rows[0];
             if (!next) return;
-            if (next.ItemId !== null) {
-              await session.client.query(`INSERT INTO ${matches}("Ordinal","SlotKey","Id") VALUES ($1,$2,$3)`,
-                [collection.__SourceOrdinal, collection.__SlotKey, collection.Id]);
-              return;
-            }
+            if (next.ItemId !== null) return match();
+            after = BigInt(next.Ordinal);
             const path = next.Path == null ? null : decodeNativeTextBytes(next.Path);
             const libraryId = next.LibraryItemId == null ? null : decodeNativeTextBytes(next.LibraryItemId);
             const publish = async child => {
-              await linkedChildren.recordResolution(operation.handle, BigInt(next.Ordinal), child?.Id ?? EMPTY_ID, { session });
-              // A null lookup is false for this invocation, even if a later
-              // call can compare its newly cached Guid.Empty directly.
-              if (!child) after = BigInt(next.Ordinal);
+              const resolvedId = child?.Id;
+              await linkedChildren.recordResolution(operation.handle, after, resolvedId ?? EMPTY_ID, { session });
+              return resolvedId != null && idKey(resolvedId) === candidateKey;
             };
-            if (path) await publish(await findPostgresLinkedChildByPath({ library, store: library.store, itemCreation },
+            let matched;
+            if (path) matched = await publish(await findPostgresLinkedChildByPath({ library, store: library.store, itemCreation },
               makeNativeAbsolutePath(item.Path, path)));
             else if (libraryId) {
               let id;
@@ -117,8 +127,9 @@ export async function createPostgresFolderCollectionCollapse({ session, library,
                 if (error?.status !== 400) throw error;
                 throw Object.assign(libraryError(500, 'Unrecognized Guid format.'), { cause: error });
               }
-              await itemCreation.withItem(id, publish);
-            } else await publish(null);
+              matched = await itemCreation.withItem(id, publish);
+            } else matched = await publish(null);
+            if (matched) return match();
           }
         } finally {
           try { await operation?.release(); }
@@ -127,24 +138,92 @@ export async function createPostgresFolderCollectionCollapse({ session, library,
       });
     }
 
+    const resolvedMatchesByCandidate = async (batchCandidates, batchCollections) => {
+      const candidateKeys = batchCandidates.filter(c => c.SupportsGrouping)
+        .map(c => decodeNativeTextBytes(c.Id).replaceAll('-', '').toLowerCase());
+      if (!candidateKeys.length || !batchCollections.length) return { matchesByKey: new Map(), needsPerCandidate: false };
+      const matchesByKey = new Map();
+      let needsPerCandidate = false;
+      for (const collection of batchCollections) {
+        let hasNull = false;
+        await catalogue.withSlot(collection.__SlotKey, async item => {
+          const owner = acquireNativeItemLinkOwner(item);
+          let operation;
+          try {
+            if (!item.LinkedChildrenLoaded) publishNativeItemLinks(item, await linkedChildren.load(session, item.Id));
+            operation = linkedChildren.admitHandleOperation(item.LinkedChildren);
+            const summary = (await queryLinks(operation.handle, (raw, offset) => ({
+              text: `WITH links AS (${raw.text})
+                SELECT EXISTS(SELECT 1 FROM links WHERE "ItemId" IS NULL) AS has_null,
+                  ARRAY(SELECT DISTINCT ${sql.guidKey('"ItemId"')} FROM links
+                    WHERE "ItemId" IS NOT NULL AND ${sql.guidKey('"ItemId"')}=ANY($${offset + 1}::text[])) AS matched`,
+              values: [...raw.values, candidateKeys],
+            }))).rows[0];
+            hasNull = summary.has_null === true;
+            if (!hasNull) {
+              for (const key of summary.matched ?? []) {
+                let list = matchesByKey.get(key);
+                if (!list) matchesByKey.set(key, list = []);
+                list.push(collection);
+              }
+            }
+          } finally {
+            try { await operation?.release(); }
+            finally { owner.release(); await linkedChildren.flushReleases({ session }); }
+          }
+        });
+        if (hasNull) { needsPerCandidate = true; break; }
+      }
+      return { matchesByKey, needsPerCandidate };
+    };
+
     for (let after = 0n;;) {
       const candidates = (await session.client.query(`SELECT "Id","__SlotKey","__SourceOrdinal",
           "Type"=ANY($4::bytea[]) AS "SupportsGrouping","Type"=$5::bytea AS "Video"
         FROM ${input} WHERE "__SourceOrdinal">$1 AND ($2 OR "Type"=ANY($3::bytea[]))
         ORDER BY "__SourceOrdinal" LIMIT 128`, [after, allTypes, groupedTypes, [movie, series], movie])).rows;
       if (!candidates.length) break;
+      const anyGrouped = cataloguePlan && candidates.some(candidate => candidate.SupportsGrouping);
+      let fastMatches = null;
+      if (anyGrouped) {
+        const allCollections = [];
+        for (let collectionAfter = 0n;;) {
+          const offset = cataloguePlan.values.length;
+          const collections = (await session.client.query({ text: `SELECT "Id","__SlotKey","__SourceOrdinal"
+            FROM (${cataloguePlan.text}) item WHERE "Type"=$${offset + 1}::bytea
+              AND "__SourceOrdinal">$${offset + 2} ORDER BY "__SourceOrdinal" LIMIT 128`,
+          values: [...cataloguePlan.values, boxSet, collectionAfter] })).rows;
+          if (!collections.length) break;
+          allCollections.push(...collections);
+          collectionAfter = BigInt(collections.at(-1).__SourceOrdinal);
+        }
+        const batched = await resolvedMatchesByCandidate(candidates, allCollections);
+        if (!batched.needsPerCandidate) fastMatches = batched.matchesByKey;
+      }
       for (const candidate of candidates) {
         await session.client.query(`TRUNCATE ${matches}`);
         if (candidate.SupportsGrouping && cataloguePlan) {
-          for (let collectionAfter = 0n;;) {
-            const offset = cataloguePlan.values.length;
-            const collections = (await session.client.query({ text: `SELECT "Id","__SlotKey","__SourceOrdinal"
-              FROM (${cataloguePlan.text}) item WHERE "Type"=$${offset + 1}::bytea
-                AND "__SourceOrdinal">$${offset + 2} ORDER BY "__SourceOrdinal" LIMIT 128`,
-            values: [...cataloguePlan.values, boxSet, collectionAfter] })).rows;
-            if (!collections.length) break;
-            for (const collection of collections) await visitCollection(candidate, collection);
-            collectionAfter = BigInt(collections.at(-1).__SourceOrdinal);
+          if (fastMatches) {
+            const key = decodeNativeTextBytes(candidate.Id).replaceAll('-', '').toLowerCase();
+            const hits = fastMatches.get(key) ?? [];
+            if (hits.length) {
+              await session.client.query(
+                `INSERT INTO ${matches}("Ordinal","SlotKey","Id")
+                 SELECT * FROM unnest($1::bigint[], $2::uuid[], $3::bytea[])`,
+                [hits.map(c => c.__SourceOrdinal), hits.map(c => c.__SlotKey), hits.map(c => c.Id)]
+              );
+            }
+          } else {
+            for (let collectionAfter = 0n;;) {
+              const offset = cataloguePlan.values.length;
+              const collections = (await session.client.query({ text: `SELECT "Id","__SlotKey","__SourceOrdinal"
+                FROM (${cataloguePlan.text}) item WHERE "Type"=$${offset + 1}::bytea
+                  AND "__SourceOrdinal">$${offset + 2} ORDER BY "__SourceOrdinal" LIMIT 128`,
+              values: [...cataloguePlan.values, boxSet, collectionAfter] })).rows;
+              if (!collections.length) break;
+              for (const collection of collections) await visitCollection(candidate, collection);
+              collectionAfter = BigInt(collections.at(-1).__SourceOrdinal);
+            }
           }
         }
         await session.client.query(`INSERT INTO ${result}("Key","SlotKey","Collection")

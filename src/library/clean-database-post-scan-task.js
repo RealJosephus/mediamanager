@@ -55,6 +55,7 @@ export class CleanDatabasePostScanTask {
         if (!Number.isSafeInteger(value)) throw new Error('PostgreSQL returned an invalid maintenance item count.');
         return value;
       };
+      let failed = false;
       try {
         const deadPlan = selected({ hasdeadparentid: true });
         await db.client.query({ text: `/* database-maintenance-dead */ CREATE TEMP TABLE ${dead} AS
@@ -119,7 +120,16 @@ export class CleanDatabasePostScanTask {
           reportProgress(80 + (++completed / playlistCount * 100) * 0.2);
         }
         reportProgress(100);
-      } finally { await db.client.query(`DROP TABLE IF EXISTS ${playlists}, ${dead}`); }
+      } catch (error) { failed = true; throw error; }
+      finally {
+        if (!db.connectionReleaseError) {
+          try { await db.client.query(`DROP TABLE IF EXISTS ${playlists}, ${dead}`); }
+          catch (cleanupError) {
+            db.discardConnection?.(cleanupError);
+            if (!failed) throw cleanupError;
+          }
+        }
+      }
     });
   }
 }

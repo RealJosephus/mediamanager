@@ -257,7 +257,7 @@ export class MetadataImageAssets {
       if (location.localPath) {
         await this.fileSystem.mkdir(path.dirname(location.localPath), { recursive: true });
         await this.#resolve(identity, undefined, roots);
-        await this.fileSystem.writeFile(location.localPath, bytes, { signal: options.signal, modified: options.modified,
+        await this.fileSystem.writeFile(location.localPath, bytes, { signal: options.signal, modified: options.modified, atomic: options.atomic,
           ...(options.overwrite === false ? { flag: 'wx' } : {}) });
       }
       else {

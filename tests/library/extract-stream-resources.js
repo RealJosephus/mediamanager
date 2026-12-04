@@ -11,8 +11,7 @@ async function readSource(relative) {
   return data;
 }
 const root = 'Emby.Server.Implementations/Localization';
-const languages = await readSource(`${root}/iso6392.txt`);
-await writeFile(path.join(destination, 'iso6392.txt'), languages);
+await readSource(`${root}/iso6392.txt`);
 const phrases = {};
 for (const filename of (await readdir(path.join(source, root, 'Core'))).filter(name => name.endsWith('.json')).sort()) {
   const values = JSON.parse((await readSource(`${root}/Core/${filename}`)).toString('utf8').replace(/^\uFEFF/, ''));

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile, mkdir, writeFile, stat, symlink } from 'node:fs/promises';
 import path from 'node:path';
+import { md5Guid } from '../../src/core/identity.js';
 import { parseLosslessJson } from '../../src/core/json.js';
 import { tableDefinition } from '../../src/database/model.js';
 import { nativeGenreIdentity, nativeStudioIdentity } from '../../src/library/identity.js';
@@ -62,7 +63,11 @@ for (const observation of native.observations) test('postgres: native ' + observ
   configuration.EnableNormalizedItemByNameIds = sample.Normalized;
   const identity = identities[observation.kind](sample.Name, library.options);
   assert.equal(guid(identity.Id), observation.genreId);
-  assert.equal(projectStatePath(identity.Path, stateRoot), projectStatePath(observation.genrePath, observation.root));
+  const nativePath = projectStatePath(observation.genrePath, observation.root);
+  const nativeStoredPath = `%MetadataPath%\\${observation.kind}`;
+  const safeLeaf = sample.Name === '' ? '\\_' + md5Guid('') : '';
+  if (safeLeaf) assert.equal(nativePath, projectStatePath(observation.metadata, observation.root) + '\\' + observation.kind);
+  assert.equal(projectStatePath(identity.Path, stateRoot), nativePath + safeLeaf);
   // The recording includes its pre-action constructor rows as independent inputs.
   // Candidate creation runs against those inputs, never against result rows.
   for (const row of observation.initialRows) await database.insert('BaseItems', Object.fromEntries(columns.map(column => {
@@ -102,11 +107,16 @@ for (const observation of native.observations) test('postgres: native ' + observ
     const directoryExists = Boolean(info?.isDirectory()), fileExists = Boolean(info?.isFile());
     assert.equal(directoryExists, reference.directoryExists); assert.equal(fileExists, reference.fileExists);
     const actualReturn = returnProjection(item), expectedReturn = reference.returned && { ...reference.returned,
-      Path: projectStatePath(reference.returned.Path, observation.root),
+      Path: projectStatePath(reference.returned.Path, observation.root) + safeLeaf,
       DateCreated: dateText(reference.returned.DateCreated), DateModified: dateText(reference.returned.DateModified) };
     if (actualReturn) actualReturn.Path = projectStatePath(actualReturn.Path, stateRoot);
     const rows = order((await database.rows('BaseItems')).map(row => normalize(row, stateRoot)));
     const expectedRows = order(reference.rows.map(row => normalize(row, observation.root)));
+    if (safeLeaf) {
+      const expected = expectedRows.find(row => row.Id === observation.genreId);
+      assert.equal(expected.Path, nativeStoredPath);
+      expected.Path += safeLeaf;
+    }
     if (directoryExists) {
       const created = dateText(nativeDateFromUnixNanoseconds(info.birthtimeNs)), modified = dateText(nativeDateFromUnixNanoseconds(info.mtimeNs));
       if (actualReturn && sample.Existing !== 'Same') {

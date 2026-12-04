@@ -282,7 +282,7 @@ export class DirectoryItemResolverPipeline {
       if (local.has(key) || state.consumedPaths.has(key)) {
         throw invalid(`Directory item resolver ${resolver.id} returned an overlapping sibling claim.`);
       }
-      if (state.withheldPaths.has(key)) {
+      if (state.withheldPaths.has(key) || state.unreadablePaths.has(key)) {
         throw invalid(`Directory item resolver ${resolver.id} attempted to claim a withheld sibling path.`);
       }
       local.add(key);
@@ -609,11 +609,11 @@ export class DirectoryItemResolverPipeline {
     checkAbort(signal);
     const byPath = indexCandidates(candidates);
     const ordered = [...candidates];
-    const state = { byPath, claims: [], consumedPaths: new Map(), withheldPaths: new Set(), itemIds: new Set(),
+    const state = { byPath, claims: [], consumedPaths: new Map(), withheldPaths: new Set(), unreadablePaths: new Set(), itemIds: new Set(),
       peekedCandidates: new WeakMap(), primaryPeekedCandidates: new WeakMap(), peekedDirectories: new WeakMap(),
       extraByPath: new Map(), extraDeletionSafe: deletionSafe, deletionSafe };
     const unavailable = candidate => state.consumedPaths.has(keyFor(candidate.identityPath))
-      || state.withheldPaths.has(keyFor(candidate.identityPath));
+      || state.withheldPaths.has(keyFor(candidate.identityPath)) || state.unreadablePaths.has(keyFor(candidate.identityPath));
     const available = () => ordered.filter(candidate => !unavailable(candidate));
     const recordPeek = (candidate, snapshot, { primary = false } = {}) => {
       if (candidate && typeof candidate === 'object') state.peekedDirectories.set(candidate, {
@@ -765,10 +765,9 @@ export class DirectoryItemResolverPipeline {
         draft: { Name: candidate.entry.name, IsFolder: true, MediaType: 'Unknown', SourceType: 'Library' }
       }, folderResolver, state, candidate, singleKeys);
     };
-    const failedSingles = new WeakSet();
     const resolveSingle = async (candidate, limit = this.#resolvers.length) => {
       checkAbort(signal);
-      if (unavailable(candidate) || failedSingles.has(candidate)) return;
+      if (unavailable(candidate)) return;
       if (candidate.entry.kind === 'directory' && resolverPeekDirectory) {
         try {
           // ResolvePath gathers the candidate's children before invoking any
@@ -780,8 +779,8 @@ export class DirectoryItemResolverPipeline {
           // ResolveFileList skips this path while retaining sibling results.
           // Reads made later inside a resolver use its own recovery boundary.
           this.#report(error, { id: 'path-resolution' }, 'resolvePath');
-          if (parent?.IsPhysicalRoot !== true) {
-            failedSingles.add(candidate);
+          if (error?.code === 'ignore-rule-limit' || parent?.IsPhysicalRoot !== true) {
+            state.unreadablePaths.add(keyFor(candidate.identityPath));
             return;
           }
           // ResolvePath treats an unreadable child of the physical root as
@@ -805,6 +804,8 @@ export class DirectoryItemResolverPipeline {
       claims: Object.freeze(state.claims),
       consumedPaths: state.consumedPaths,
       withheldPaths: Object.freeze(ordered.filter(candidate => state.withheldPaths.has(keyFor(candidate.identityPath)))
+        .map(candidate => candidate.identityPath)),
+      unreadablePaths: Object.freeze(ordered.filter(candidate => state.unreadablePaths.has(keyFor(candidate.identityPath)))
         .map(candidate => candidate.identityPath)),
       passedToSingle: Object.freeze(passedToSingle),
       unclaimedPaths: Object.freeze(unclaimedPaths)

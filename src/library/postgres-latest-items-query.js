@@ -10,7 +10,8 @@ import { buildPostgresChannelItemsQuery } from './postgres-channel-items-query.j
  * grouping stop all stay relational; only the final bounded page is decoded.
  */
 export async function queryPostgresLatestItems(database, {
-  query = {}, scope, userId, visibility, collectionType, groupItems = true, limit = 20, channelQuery,
+  query = {}, scope, userId, visibility, containerVisibility = visibility,
+  collectionType, groupItems = true, limit = 20, channelQuery,
 } = {}) {
   const sql = nativeTextSql(database.schemaName);
   const items = `${q(database.schemaName)}.${q('BaseItems')}`;
@@ -36,21 +37,21 @@ export async function queryPostgresLatestItems(database, {
   const outputLimit = limit < 0 ? (!channelQuery && emptyNegative ? 0 : 1) : limit;
   const cap = bind(outputLimit);
   const ctes = [`source_page AS (${base.text})`, `source AS (
-    SELECT item.*, source_page."__ordinal" AS __source_order
-    FROM source_page JOIN ${items} item ON ${same('item."Id"', 'source_page."Id"')}
+    SELECT item."Id", item."DateCreated", item."PresentationUniqueKey", item."SeriesName", item."SeasonId", item."SeriesId",
+      source_page."__ordinal" AS __source_order
+    FROM source_page JOIN ${items} item ON item."Id" = source_page."Id"
   )`];
 
+  if (groupItems) {
+    // The returned entity may be a container with independent access rules.
+    const access = buildPostgresItemPageQuery(database, { includeitemtypes: ['MusicAlbum', 'PhotoAlbum', 'Season', 'Series'] }, {
+      userId, visibility: containerVisibility, includeOwnedItems: true, includeAlternateVersions: true,
+    });
+    const rebased = access.text.replace(/\$(\d+)/gu, (_, ordinal) => `$${Number(ordinal) + values.length}`);
+    values.push(...access.values);
+    ctes.push(`accessible AS (${rebased})`);
+  }
   if (repository) {
-    // Native's returned album/container must satisfy parental restrictions on
-    // its own. The caller's library scope and leaf filters do not constrain it.
-    if (collectionType !== 'movies') {
-      const access = buildPostgresItemPageQuery(database, {}, {
-        userId, visibility, includeOwnedItems: true, includeAlternateVersions: true,
-      });
-      const rebased = access.text.replace(/\$(\d+)/gu, (_, ordinal) => `$${Number(ordinal) + values.length}`);
-      values.push(...access.values);
-      ctes.push(`accessible AS (${rebased})`);
-    }
     if (collectionType === 'music') {
       const albumScope = scope.topParentIds?.length
         ? `${sql.guidKey('album."TopParentId"')} = ANY(${bind(scope.topParentIds.map(id => id.replaceAll('-', '').toLowerCase()))}::text[])
@@ -60,7 +61,7 @@ export async function queryPostgresLatestItems(database, {
             WHERE ${same('relation."ParentItemId"', 'album."Id"')})`;
       ctes.push(`latest AS (
         SELECT album."Id", row_number() OVER (ORDER BY ${order('album')}) AS __latest_order
-        FROM ${items} album JOIN accessible access ON ${same('access."Id"', 'album."Id"')}
+        FROM ${items} album JOIN accessible access ON access."Id" = album."Id"
         WHERE ${type('album')} = 'MusicAlbum' AND ${albumScope}
         ORDER BY ${order('album')} LIMIT ${cap}
       )`);
@@ -86,14 +87,17 @@ export async function queryPostgresLatestItems(database, {
           SELECT episode.*, row_number() OVER (PARTITION BY episode."SeriesName"
             ORDER BY ${order('episode')}) AS __recent_order, recent.__max_date
           FROM source episode JOIN recent_series recent ON episode."SeriesName" = recent."SeriesName"
-          WHERE ${date('episode."DateCreated"')} >=
-            (to_char(substring(recent.__max_date from 1 for 19)::timestamp - interval '24 hours',
-              'YYYY-MM-DD HH24:MI:SS') || substring(recent.__max_date from 20)) COLLATE "C"
+          WHERE recent.__max_date IS NULL OR ${date('episode."DateCreated"')} >= (
+            CASE WHEN substring(recent.__max_date from 1 for 19)::timestamp < timestamp '0001-01-02 00:00:00'
+              THEN '0001-01-01 00:00:00'
+              ELSE to_char(substring(recent.__max_date from 1 for 19)::timestamp - interval '24 hours',
+                'YYYY-MM-DD HH24:MI:SS') || substring(recent.__max_date from 20)
+            END) COLLATE "C"
         )`, `series_analysis AS (
-          SELECT "SeriesName", max(__max_date) AS __latest_date, count(*) AS __recent_count,
-            count(DISTINCT "SeasonId") AS __season_count,
-            (array_agg("SeasonId" ORDER BY __recent_order) FILTER (WHERE "SeasonId" IS NOT NULL))[1] AS __season_id,
-            (array_agg("SeriesId" ORDER BY __recent_order) FILTER (WHERE "SeriesId" IS NOT NULL))[1] AS __series_id,
+          SELECT "SeriesName", max(__max_date) AS __latest_date, count(*) FILTER (WHERE __max_date IS NOT NULL) AS __recent_count,
+            count(DISTINCT ${sql.guidKey('"SeasonId"')}) FILTER (WHERE __max_date IS NOT NULL) AS __season_count,
+            (array_agg("SeasonId" ORDER BY __recent_order) FILTER (WHERE "SeasonId" IS NOT NULL AND __max_date IS NOT NULL))[1] AS __season_id,
+            (array_agg("SeriesId" ORDER BY __recent_order) FILTER (WHERE "SeriesId" IS NOT NULL AND __max_date IS NOT NULL))[1] AS __series_id,
             (array_agg("Id" ORDER BY __recent_order))[1] AS __episode_id
           FROM recent_episodes GROUP BY "SeriesName"
         )`, `series_choice AS (
@@ -107,10 +111,11 @@ export async function queryPostgresLatestItems(database, {
             WHEN __season_count > 1 THEN __series_id ELSE NULL END AS __container_id
           FROM series_analysis analysis
         )`, `latest_shows AS (
-          SELECT CASE WHEN EXISTS (SELECT 1 FROM accessible access
-            WHERE ${same('access."Id"', 'choice.__container_id')})
-            THEN choice.__container_id ELSE choice.__episode_id END AS "Id", __latest_date
-          FROM series_choice choice
+          SELECT COALESCE(container."Id", choice.__episode_id) AS "Id", __latest_date
+          FROM series_choice choice LEFT JOIN LATERAL (
+            SELECT access."Id" FROM accessible access WHERE ${same('access."Id"', 'choice.__container_id')}
+            ORDER BY (access."Id" = choice.__container_id) DESC, access."Id" LIMIT 1
+          ) container ON TRUE
         )`);
       }
       const union = collectionType === 'movies' ? 'SELECT * FROM latest_movies'
@@ -122,7 +127,7 @@ export async function queryPostgresLatestItems(database, {
       ctes.push(`latest AS (
         SELECT result."Id", row_number() OVER (ORDER BY ${resultDate} DESC NULLS LAST,
           ${sql.guidKey('result."Id"')} COLLATE "C" DESC) AS __latest_order
-        FROM (${union}) result ${collectionType == null ? `JOIN ${items} latest_entity ON ${same('latest_entity."Id"', 'result."Id"')}` : ''}
+        FROM (${union}) result ${collectionType == null ? `JOIN ${items} latest_entity ON latest_entity."Id" = result."Id"` : ''}
         ORDER BY ${resultDate} DESC NULLS LAST,
           ${sql.guidKey('result."Id"')} COLLATE "C" DESC LIMIT ${cap}
       )`);
@@ -143,7 +148,7 @@ export async function queryPostgresLatestItems(database, {
     ctes.push(`parent_walk AS (
       SELECT item."Id" AS __item_id, parent."Id", parent."ParentId", parent."Type", 1 AS __depth,
         ARRAY[${sql.guidKey('item."Id"')}, ${sql.guidKey('parent."Id"')}] AS __seen
-      FROM latest JOIN ${items} item ON ${same('item."Id"', 'latest."Id"')}
+      FROM latest JOIN ${items} item ON item."Id" = latest."Id"
       JOIN ${items} parent ON ${same('parent."Id"', 'item."ParentId"')}
       WHERE item."IsFolder" IS FALSE AND ${type('item')} IN ('Audio', 'Photo', 'Episode')
       UNION ALL SELECT walk.__item_id, parent."Id", parent."ParentId", parent."Type", walk.__depth + 1,
@@ -154,9 +159,9 @@ export async function queryPostgresLatestItems(database, {
       SELECT latest.*, container."Id" AS __container_id, container."Type" AS __container_type,
         CASE WHEN container."Id" IS NULL THEN 'item:' ELSE 'container:' END ||
           ${sql.guidKey('COALESCE(container."Id", item."Id")')} AS __group_key
-      FROM latest JOIN ${items} item ON ${same('item."Id"', 'latest."Id"')}
+      FROM latest JOIN ${items} item ON item."Id" = latest."Id"
       LEFT JOIN LATERAL (
-        SELECT parent."Id", parent."Type" FROM ${items} parent
+        SELECT parent."Id", parent."Type" FROM ${items} parent JOIN accessible access ON access."Id" = parent."Id"
         WHERE item."IsFolder" IS FALSE AND (
           (${type('item')} = 'Episode' AND ${type('parent')} = 'Series'
             AND ${same('parent."Id"', 'item."SeriesId"')})
@@ -192,9 +197,9 @@ export async function queryPostgresLatestItems(database, {
   const result = await database.client.query({ text, values });
   const selected = result.rows.map(row => ({ id: decodeNativeTextBytes(row.Id), childCount: Number(row.ChildCount) }));
   const rows = selected.length ? await database.rows('BaseItems', { whereIn: { Id: selected.map(row => row.id) } }) : [];
-  const byId = new Map(rows.map(row => [row.Id.toLowerCase(), row]));
+  const byId = new Map(rows.map(row => [row.Id, row]));
   const entries = selected.flatMap(entry => {
-    const row = byId.get(entry.id.toLowerCase());
+    const row = byId.get(entry.id);
     return row ? [{ row, childCount: entry.childCount }] : [];
   });
   return { rows: entries.map(entry => entry.row), childCounts: entries.map(entry => entry.childCount) };

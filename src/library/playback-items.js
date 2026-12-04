@@ -435,7 +435,8 @@ async function selectInstantMix(database, library, user, planning, selectors) {
     userId: user?.Id, groupByPresentationKey: false, visibility: await planning.visibility,
     ...(selectors.genreIdsPlan ? { genreIdsPlan: selectors.genreIdsPlan } : {}),
   });
-  return page.rows.map(row => mapRecord(row)).filter(Boolean);
+  const items = page.rows.map(row => mapRecord(row)).filter(Boolean);
+  return user ? library.filterPlaybackItems(database, items, user) : items;
 }
 
 export async function queryPostgresInstantMixGenres(database, library, genres, user = null, planning = {}) {
@@ -445,6 +446,7 @@ export async function queryPostgresInstantMixGenres(database, library, genres, u
 
 export async function queryPostgresInstantMix(database, library, item, user = null, planning = {}) {
   return withPlaybackPlanning(database, planning, async () => {
+  if (user && !(await library.filterPlaybackItems(database, [item], user)).length) return [];
   if (item.Type === 'MusicGenre') return selectInstantMix(database, library, user, planning, { genreIds: [item.Id] });
   if (!['Playlist', 'MusicAlbum', 'MusicArtist', 'Audio', 'AudioBook'].includes(item.Type) && !item.IsFolder) return [];
   const mixed = await withMusicGenreSelector(database, library, mixGenreLists(database, library, item, user, planning),
@@ -505,18 +507,18 @@ async function resolveSeriesId(database, episode) {
       SELECT parent."Id", parent."ParentId", parent."Type", 1,
         ARRAY[${normalizedId(database, 'parent."Id"')}]
       FROM ${baseItems} parent
-      WHERE ${nativeTextSql(database.schemaName).guidLower("parent.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("$1")}
+      WHERE ${normalizedId(database, 'parent."Id"')} = $1::text
       UNION ALL
       SELECT parent."Id", parent."ParentId", parent."Type", child."Depth" + 1,
         child."Seen" || ${normalizedId(database, 'parent."Id"')}
       FROM parents child
-      JOIN ${baseItems} parent ON ${nativeTextSql(database.schemaName).guidLower("parent.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("child.\"ParentId\"")}
+      JOIN ${baseItems} parent ON ${normalizedId(database, 'parent."Id"')} = ${normalizedId(database, 'child."ParentId"')}
       WHERE NOT (${normalizedId(database, 'parent."Id"')} = ANY(child."Seen"))
     )
     SELECT "Id" FROM parents
     WHERE substring(${nativeTextSql(database.schemaName).projection('"Type"')} from '[^.]+$') = 'Series'
     ORDER BY "Depth" LIMIT 1`,
-    values: [nativeTextBytes(episode.ParentId)],
+    values: [idKey(episode.ParentId)],
   });
   return result.rows[0]?.Id == null ? null : decodeNativeTextBytes(result.rows[0].Id);
 }
@@ -546,7 +548,8 @@ export async function expandPostgresPlayItems(database, library, itemIds, {
   mixing = false,
   enableNextEpisodeAutoPlay = false,
 } = {}) {
-  const rows = mixing ? [] : await mappedRows(database, itemIds);
+  let rows = mixing ? [] : await mappedRows(database, itemIds);
+  if (user && rows.length) rows = await library.filterPlaybackItems(database, rows, user);
   const byId = new Map(rows.map(item => [idKey(item.Id), item]));
   const result = [];
   const planning = {};
@@ -579,8 +582,9 @@ export async function expandPostgresPlayItems(database, library, itemIds, {
     else result.push(item);
   }
   if (enableNextEpisodeAutoPlay && result.length === 1 && result[0].Type === 'Episode') {
-    return await remainingSeriesEpisodes(database, library, result[0], user) ?? result;
+    const remaining = await remainingSeriesEpisodes(database, library, result[0], user);
+    if (remaining) return user ? library.filterPlaybackItems(database, remaining, user) : remaining;
   }
-  return result;
+  return user && !mixing ? library.filterPlaybackItems(database, result, user) : result;
   });
 }

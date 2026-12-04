@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { emptyNamedMetadataLeaf } from './fixture-state-path.js';
 import { recordItemFilterCandidate } from './item-filter-http-scenario.js';
 
 const input = JSON.parse(await readFile(new URL('./fixtures/studio-filters/input.json', import.meta.url), 'utf8'));
@@ -39,20 +40,22 @@ for (const dialect of dialects) {
     const before = actual.beforeReads, after = actual.afterReads;
     const originalIds = new Set(before.BaseItems.map(item => idKey(item.Id)));
     const added = after.BaseItems.filter(item => !originalIds.has(idKey(item.Id)));
+    const emptyStudioPath = `Studio/${emptyNamedMetadataLeaf}`;
     assert.equal(after.BaseItems.length, before.BaseItems.length + expected.mutations.baseItemsAdded.length);
     assert.deepEqual(added.map(item => ({
       name: item.Name,
       cleanName: item.CleanName,
       pathSuffix: item.Path.replaceAll('\\', '/').split('/').slice(1).join('/'),
     })).sort((a, b) => a.name.localeCompare(b.name, 'en')),
-    [...expected.mutations.baseItemsAdded].sort((a, b) => a.name.localeCompare(b.name, 'en')));
+    expected.mutations.baseItemsAdded.map(item => item.name === '' && item.pathSuffix === 'Studio'
+      ? { ...item, pathSuffix: emptyStudioPath } : item).sort((a, b) => a.name.localeCompare(b.name, 'en')));
     assert.ok(added.every(item => item.Type === 'MediaBrowser.Controller.Entities.Studio'));
     for (const table of Object.keys(before).filter(name => name !== 'BaseItems')) {
       assert.deepEqual(after[table], before[table], `${dialect}:${table}`);
     }
     assert.deepEqual(actual.filesystemBeforeReads, []);
     assert.deepEqual(actual.filesystemAfterReads.map(entry => entry.path).sort(),
-      [...expected.mutations.directoriesAdded].sort());
+      [...expected.mutations.directoriesAdded, emptyStudioPath].sort());
     assert.ok(actual.filesystemAfterReads.every(entry => entry.type === 'directory'));
     assert.deepEqual(actual.filesystemAfterShutdown, actual.filesystemAfterReads);
     assert.deepEqual(actual.cleanup, {

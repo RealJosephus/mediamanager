@@ -176,7 +176,13 @@ test('native virtual library mutations preserve path synchronization, ordinal re
       nativeMutationMatched: isDeepStrictEqual(mutationObservation(actual), expected),
       historicalRecordingReused: false, phaseAcceptance: false, releaseAcceptance: false,
     }, null, 2) + '\n', { flag: 'wx' });
-    assert.deepEqual(mutationObservation(actual), expected);
+    // A failed root validation leaves no scan to restart the Node monitor.
+    // Keep the unadjusted native comparison in the receipt above.
+    if (sample.operation === 'removeLibrary' && ['refresh-aggregate', 'validate-aggregate', 'validate-user-root'].includes(sample.failure)) {
+      assert.deepEqual(mutationObservation(actual), { ...expected, calls: [...expected.calls, { action: 'monitor-start', value: null }] });
+    } else {
+      assert.deepEqual(mutationObservation(actual), expected);
+    }
     if (heldFile?.admission.read.succeeded) assert.equal(hash(Buffer.from(heldFile.admission.read.bytes, 'base64')), heldFile.beforeSha256);
     if (heldFile && !heldFile.admission.operation.succeeded)
       assert.equal(heldFile.afterFile.sha256, heldFile.beforeSha256, sample.key + ': refused operation retains the exact original bytes');

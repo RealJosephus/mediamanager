@@ -337,11 +337,6 @@ export async function assertDirectoryValidation(t, dialect, sample, expected, {
       assert.match(error.message, /Controlled saved version update failure/u);
       assert.ok(databaseFault(error));
     }
-    else if (sample.name.endsWith('-replace-primary') && !sample.failUpdate && !sample.failDelete) {
-      assert.match(error.message, /FOREIGN KEY constraint failed|violates foreign key constraint/u);
-      assert.equal(error.code, '23503');
-      assert.equal(calls.at(-1)?.action, 'save', 'The frozen FK failure occurs at SaveItems.');
-    }
     else if (sample.failDelete || sample.failCreateAfterDelete) {
       assert.match(error.message, /Controlled child reconciliation failure/u);
       assert.ok(databaseFault(error));
@@ -398,7 +393,43 @@ export async function assertDirectoryValidation(t, dialect, sample, expected, {
   }
   t.diagnostic(JSON.stringify({ name: sample.name, signalAborted: controller.signal.aborted, exception,
     resolverErrors: resolverErrors.map(discoveryFailureDetails) }));
-  compare(projectDiscoveryOutcome(actual), projectDiscoveryOutcome(expected));
+  const fixedPrimaryReplace = reconciliation && sample.name.endsWith('-replace-primary') && !sample.failUpdate && !sample.failDelete;
+  const fixedPrimaryReplaceDeleteFailure = reconciliation && sample.name.endsWith('-replace-primary-delete-failure');
+  if (fixedPrimaryReplace || fixedPrimaryReplaceDeleteFailure) {
+    // D08-02 intentional fix over frozen Jellyfin Folder.cs#L667-L704 FK 23503 crash:
+    // persist cleared oldPrimary version links after alternate transfer before DeleteItem.
+    const oldPrimaryId = guid(mutationItem.Id);
+    const parentId = guid(loaded.parent.Id);
+    const newPrimaryExpected = expected.rows.find(row => row.id !== parentId && row.id !== oldPrimaryId && row.primaryVersionId === null);
+    const thirdExpected = expected.rows.find(row => row.primaryVersionId === newPrimaryExpected.id);
+    assert.deepEqual(actual.beforeItem, expected.beforeItem);
+    assert.deepEqual(actual.calls.slice(0, 7), expected.calls.slice(0, 7));
+    assert.deepEqual(actual.links, [{ parentId: newPrimaryExpected.id, childId: thirdExpected.id, childType: 2, sortOrder: 0 }]);
+    const newPrimaryRow = actual.rows.find(row => row.id === newPrimaryExpected.id);
+    const thirdRow = actual.rows.find(row => row.id === thirdExpected.id);
+    assert.ok(newPrimaryRow && thirdRow);
+    assert.equal(newPrimaryRow.primaryVersionId, null);
+    assert.equal(newPrimaryRow.ownerId, null);
+    assert.equal(newPrimaryRow.parentId, parentId);
+    assert.equal(thirdRow.primaryVersionId, newPrimaryExpected.id);
+    assert.equal(thirdRow.ownerId, newPrimaryExpected.id);
+    assert.equal(thirdRow.parentId, null);
+    if (fixedPrimaryReplace) {
+      assert.equal(actual.exception, null);
+      assert.equal(actual.mutationLookup, null);
+      assert.equal(actual.rows.some(row => row.id === oldPrimaryId), false);
+      assert.ok(actual.calls.some(call => call.action === 'delete' && call.ids.includes(oldPrimaryId)));
+      assert.ok(actual.calls.some(call => call.action === 'event' && call.kind === 'removed' && call.id === oldPrimaryId));
+      assert.equal(actual.calls.filter(call => call.action === 'save' && call.items.some(item => item.id === newPrimaryExpected.id)).length, 1);
+    } else {
+      assert.ok(actual.exception);
+      const oldPrimaryRow = actual.rows.find(row => row.id === oldPrimaryId);
+      assert.ok(oldPrimaryRow);
+      assert.deepEqual(oldPrimaryRow.data.LocalAlternateVersions ?? [], []);
+    }
+  } else {
+    compare(projectDiscoveryOutcome(actual), projectDiscoveryOutcome(expected));
+  }
   for (const error of resolverErrors) {
     if (sample.resolverFailure) assert.equal(error.code, sample.resolverFailure);
     else if (sample.recursive && sample.failDirectory) assert.equal(error.code, 'io');

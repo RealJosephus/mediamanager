@@ -119,7 +119,14 @@ for (const sample of input.filter(sample => sample.mode !== 'inheritance')) test
     { exception: expected.exception, diagnostics: expected.calls.filter(call => call.action === 'logged-error') });
   const actual = { name: sample.name, exception, calls: fixture.calls, progress: fixture.progress,
     scanRunning: fixture.lifecycle.isScanRunning, cacheEmpty: fixture.cacheEmpty() };
-  comparison({ actual, expected, t });
+  if (['failure-monitor-stop', 'failure-monitor-start'].includes(sample.name)) {
+    // D07A-08 intentional fix over Jellyfin LibraryManager.cs#L1419-L1435:
+    // monitor stop/start failures must never leave isScanRunning stuck at true.
+    assert.equal(actual.scanRunning, false);
+    comparison({ actual: { ...actual, scanRunning: expected.scanRunning }, expected, t });
+  } else {
+    comparison({ actual, expected, t });
+  }
 });
 
 test('post-scan caller cancellation with an arbitrary reason stops later tasks and inherited cleanup', async t => {

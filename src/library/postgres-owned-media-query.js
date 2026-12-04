@@ -111,8 +111,8 @@ export function visitPostgresOwnedExtras(database, ownerId, { userId, visibility
   // selected and grouped all of the owner's extras.
   return visitPostgresItemPlanPages(database, {
     ...plan, values: [...plan.values, displayExtraTypes],
-    text: `SELECT selected."Id", selected."TotalRecordCount"
-      FROM (${plan.text}) selected JOIN ${table(database)} extra ON extra."Id" = selected."Id"
+    text: `SELECT selected."Id", count(*) OVER ()::bigint AS "TotalRecordCount"
+      FROM (${plan.text}) selected JOIN ${table(database)} extra ON ${sql.guidKey('extra."Id"')} = ${sql.guidKey('selected."Id"')}
       WHERE extra."ExtraType" = ANY($${plan.values.length + 1}::int[]) ORDER BY selected."__ordinal"`,
   }, options, visit);
 }

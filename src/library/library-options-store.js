@@ -139,7 +139,7 @@ export class LibraryOptionsStore extends EventEmitter {
     let options;
     try { options = parseLibraryOptions(decodeNativeText(await this.fileSystem.readFile(filename)), { expandPath: this.expandPath }); }
     catch (error) {
-      if (!['ENOENT', 'EISDIR', 'EACCES', 'EPERM', 'ENOTDIR'].includes(error.code)) this.#report(error);
+      if (!['ENOENT', 'not-found', 'EISDIR', 'EACCES', 'EPERM', 'ENOTDIR'].includes(error.code)) this.#report(error);
       options = defaultLibraryOptions();
     }
     this.#publish(directory, options); return options;
@@ -158,7 +158,7 @@ export class LibraryOptionsStore extends EventEmitter {
     let options;
     try { options = parseLibraryOptions(decodeNativeText(await this.fileSystem.readFile(filename)), { expandPath: this.expandPath }); }
     catch (error) {
-      if (!['ENOENT', 'EISDIR', 'EACCES', 'EPERM', 'ENOTDIR'].includes(error.code)) this.#report(error);
+      if (!['ENOENT', 'not-found', 'EISDIR', 'EACCES', 'EPERM', 'ENOTDIR'].includes(error.code)) this.#report(error);
       options = defaultLibraryOptions();
     }
     this.#publish(directory, options); return options;
@@ -172,15 +172,23 @@ export class LibraryOptionsStore extends EventEmitter {
   }
   save(directory, options) {
     return this.#enqueue(async () => {
+      const filename = await this.#filename(directory);
       this.#publish(directory, options);
       const clone = cloneOptions(options);
       for (const info of clone.PathInfos) if (info.Path != null && info.Path !== '') info.Path = this.reversePath(info.Path);
-      const filename = await this.#filename(directory), handle = await this.fileSystem.open(filename, 'w');
+      const handle = await this.fileSystem.open(filename, 'w');
+      let failed = false;
       try {
         const { bytes, failure } = serializeLibraryOptions(clone);
         await handle.writeFile(bytes);
         if (failure) throw failure;
-      } finally { await handle.close(); }
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally {
+        if (failed && typeof handle.abort === 'function') await handle.abort();
+        else await handle.close();
+      }
       this.emit('updated', { LibraryPath: directory, LibraryOptions: options });
     });
   }

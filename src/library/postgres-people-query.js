@@ -43,10 +43,13 @@ export function visitPostgresPeople(database, input, { userId, visibility, cultu
   } else {
     predicates.push(`EXISTS (SELECT 1 FROM ${table('BaseItems')} named WHERE ${namedPerson})`);
   }
+  const accessibleJoin = visibility ? `JOIN accessible ON ${same('accessible."Id"', 'relation."ItemId"')}` : '';
   if (input.parentId !== undefined) predicates.push(`EXISTS (SELECT 1 FROM ${related}
+    ${accessibleJoin}
     JOIN ${table('AncestorIds')} ancestor ON ${same('ancestor."ItemId"', 'relation."ItemId"')}
     WHERE ${credit} AND ${sql.guidKey('ancestor."ParentItemId"')} = ${bind(idKey(input.parentId))})`);
   if (nonemptyId(input.appearsInItemId)) predicates.push(`EXISTS (SELECT 1 FROM ${related}
+    ${accessibleJoin}
     WHERE ${credit} AND ${sql.guidKey('relation."ItemId"')} = ${bind(idKey(input.appearsInItemId))})`);
   const includedTypes = input.personTypes.filter(validType).map(nativeTextBytes);
   const excludedTypes = input.excludePersonTypes.filter(validType).map(nativeTextBytes);
@@ -57,13 +60,13 @@ export function visitPostgresPeople(database, input, { userId, visibility, cultu
       'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')`);
     predicates.push(`position(${bind(nativeTextBytes(upper(input.searchTerm, culture)))}::bytea in ${upperName}) > 0`);
   }
+  const key = sql.sqliteAsciiLowerKey('person."Name"');
   if (clrTrim(input.nameStartsWith ?? '')) {
     const prefix = lowerInvariant(input.nameStartsWith).replace(/[\\%_]/gu, '\\$&');
     predicates.push(sql.sqliteLike('person."Name"', bind(nativeTextBytes(prefix + '%')), `E'\\\\'`));
   }
-  if (clrTrim(input.nameLessThan ?? '')) predicates.push(`person."Name" < ${bind(nativeTextBytes(lowerInvariant(input.nameLessThan)))}`);
-  if (clrTrim(input.nameStartsWithOrGreater ?? '')) predicates.push(`person."Name" >= ${bind(nativeTextBytes(lowerInvariant(input.nameStartsWithOrGreater)))}`);
-  const key = sql.sqliteAsciiLowerKey('person."Name"');
+  if (clrTrim(input.nameLessThan ?? '')) predicates.push(`${key} < ${bind(nativeTextBytes(lowerInvariant(input.nameLessThan)))}`);
+  if (clrTrim(input.nameStartsWithOrGreater ?? '')) predicates.push(`${key} >= ${bind(nativeTextBytes(lowerInvariant(input.nameStartsWithOrGreater)))}`);
   const startIndex = input.startIndex ?? 0;
   const limit = input.limit > 0 ? input.limit : undefined;
   ctes.push(`names AS (SELECT DISTINCT ON (${key}) person."Name", ${key} AS "OrderName"

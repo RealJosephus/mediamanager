@@ -204,11 +204,11 @@ for (const dialect of ['postgres']) test(`${dialect}: local movie versions persi
   'native transfers the row but clears the old primary arrays without recreating ChildType=3');
 
   await adapter.delete('/Film.mkv');
-  await assert.rejects(validation.validateChildren(reference, ownedRefreshOptions), error => dbFailure(error, dialect));
+  await validation.validateChildren(reference, ownedRefreshOptions);
   state = await versionState(database);
   const promoted = assertFamily(state, 'Film - 2160p.mkv', ['Film - 1080p.mkv']);
-  assert.ok(state.items.some(item => item.Path === `${rootPath}\\Film.mkv`),
-    'the source deletion fails after the replacement prefix commits');
+  assert.equal(state.items.some(item => item.Path === `${rootPath}\\Film.mkv`), false,
+    'the old primary is cleanly deleted after version transfer');
   assert.ok(state.links.some(link => idKey(link.ParentId) === idKey(manualParentId)
     && idKey(link.ChildId) === idKey(promoted.Id) && Number(link.ChildType) === 0));
   assert.equal(idKey(state.items.find(item => idKey(item.Id) === idKey(linkedAlternateId)).PrimaryVersionId), idKey(exactPrimary.Id));

@@ -91,26 +91,34 @@ function processArguments(line) {
   return args;
 }
 
-export async function postProcessRecording(configuration, filename, { signal } = {}) {
+const postProcessorEnvironmentKeys = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR',
+  'HOME', 'USERPROFILE', 'LANG', 'LANGUAGE', 'LC_ALL', 'LC_CTYPE', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR']);
+
+export async function postProcessRecording(configuration, filename, { signal, timeoutMs = 3600000 } = {}) {
   const executable = configuration.RecordingPostProcessor;
   if (!executable?.trim() || signal?.aborted) return;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647) throw new RangeError('Invalid recording post-processor timeout.');
   const template = configuration.RecordingPostProcessorArguments ?? '"{path}"';
   const args = processArguments(template).map(argument => argument.replace(/\{path\}/giu, () => filename));
-  const child = startMediaProcess(executable, args, { output: 'ignore' });
-  let startupError, killTimer;
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => postProcessorEnvironmentKeys.has(key.toUpperCase())));
+  const child = startMediaProcess(executable, args, { environment, output: 'ignore' });
+  let startupError, killTimer, timedOut = false;
   child.on('error', error => { startupError ??= error; });
   child.stderr.resume();
   const stop = () => {
-    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.stderr.destroy();
+    if (killTimer || child.exitCode !== null || child.signalCode !== null) return;
     child.kill();
     killTimer = setTimeout(() => child.kill('SIGKILL'), 1000).unref();
   };
   const done = new Promise(resolve => child.once('close', (exitCode, terminationSignal) => resolve({ exitCode, terminationSignal })));
+  const timeout = setTimeout(() => { timedOut = true; stop(); }, timeoutMs).unref();
   signal?.addEventListener('abort', stop, { once: true });
   if (signal?.aborted) stop();
   try {
     const result = await done;
     if (startupError && !signal?.aborted) throw startupError;
+    if (timedOut) throw new StorageError('timeout', 'The recording post-processor timed out.');
     return result;
-  } finally { signal?.removeEventListener('abort', stop); clearTimeout(killTimer); }
+  } finally { signal?.removeEventListener('abort', stop); clearTimeout(timeout); clearTimeout(killTimer); }
 }

@@ -18,6 +18,7 @@ import {
   isResolverNativeItemType,
   nativeItemDescriptor,
   newNativeItemEntity,
+  restoreEvictedNativeItemLinks,
   restoreNativeItemState,
   setNativeItemJsonDateState,
   nativeItemJsonDateState,
@@ -61,6 +62,19 @@ const types = [
 const byName = Object.fromEntries(types.map(([nativeType, type]) => [type, nativeType]));
 const fixedUnrated = new Set(['Movie', 'Episode', 'Series', 'Season', 'BoxSet', 'AudioBook',
   'MusicVideo', 'Trailer', 'LiveTvProgram', 'LiveTvChannel', 'MusicAlbum', 'MusicArtist', 'Book']);
+
+test('copying folder state invalidates restoration of its evicted links', async () => {
+  const target = newNativeItemEntity(byName.Folder);
+  const source = newNativeItemEntity(byName.Folder);
+  source.LinkedChildren = null;
+  const obsolete = await captureNativeItemState(target);
+  releaseNativeItemLinks(target);
+
+  copyNativeItemState(target, source);
+  await restoreEvictedNativeItemLinks(target, obsolete, {});
+  assert.equal(target.LinkedChildren, null);
+  assert.equal(target.LinkedChildrenLoaded, true);
+});
 
 test('constructing a channel leaves its lazy media display getter unobserved until explicitly selected', () => {
   const item = newNativeItemEntity('MediaBrowser.Controller.Channels.Channel');

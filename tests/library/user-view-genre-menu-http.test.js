@@ -6,6 +6,7 @@ import test from 'node:test';
 import { getNewItemId } from '../../src/core/identity.js';
 import { tableDefinition } from '../../src/database/model.js';
 import { dateText, dateTicks, idKey } from '../../src/library/records.js';
+import { emptyNamedMetadataLeaf } from './fixture-state-path.js';
 import { recordItemFilterCandidate } from './item-filter-http-scenario.js';
 import { validationOutputRoot } from '../../tools/validation/paths.js';
 import { writeHttpEndpointEvidence } from './http-endpoint-evidence.js';
@@ -195,9 +196,12 @@ for (const dialect of dialects) {
         check(name, `${key} unchanged`, () => assert.deepEqual(candidate.database[key], actual.beforeReads[key]));
       }
       check(name, 'UserData unchanged', () => assert.deepEqual(candidate.userData, actual.userDataBeforeReads));
+      const expectedRows = stable(nativeNewRows(native.database.baseItems))
+        .map(row => rowContract(row, fixture.userId, mappedIds, final)).sort((a, b) => a.Id.localeCompare(b.Id, 'en'));
+      const emptyGenre = expectedRows.find(row => row.Name === '' && row.Path === '%MetadataPath%/Genre');
+      if (emptyGenre) emptyGenre.Path += '/' + emptyNamedMetadataLeaf;
       check(name, 'complete new view rows', () => assert.deepEqual(stable(newRows(candidate.database.BaseItems))
-        .map(row => rowContract(row, actual.userId, new Map(), final)), stable(nativeNewRows(native.database.baseItems))
-        .map(row => rowContract(row, fixture.userId, mappedIds, final)).sort((a, b) => a.Id.localeCompare(b.Id, 'en'))));
+        .map(row => rowContract(row, actual.userId, new Map(), final)), expectedRows));
       for (const row of newRows(candidate.database.BaseItems)) check(name, `pending/derived refresh fields ${row.Id}`, () => {
         assert.ok(row.DateCreated);
         dateTicks(row.DateCreated);
@@ -212,8 +216,9 @@ for (const dialect of dialects) {
         check(name, `${domain} unchanged`, () => assert.deepEqual(candidate.filesystemDomains[domain], actual.filesystemDomainsBeforeReads[domain]));
       }
       const normalizedFilesystem = native.filesystem.metadata.entries.map(entry => ({ ...entry,
-        path: entry.path.replace(/views\/([a-f0-9]{32})$/iu, (_match, id) => 'views/' + (mappedIds.get(idKey(id)) ?? idKey(id))) }))
-        .sort((a, b) => a.path.localeCompare(b.path, 'en'));
+        path: entry.path.replace(/views\/([a-f0-9]{32})$/iu, (_match, id) => 'views/' + (mappedIds.get(idKey(id)) ?? idKey(id))) }));
+      if (emptyGenre) normalizedFilesystem.push({ path: `Genre/${emptyNamedMetadataLeaf}`, type: 'directory' });
+      normalizedFilesystem.sort((a, b) => a.path.localeCompare(b.path, 'en'));
       check(name, 'complete metadata directory tree', () => assert.deepEqual(candidate.filesystem, normalizedFilesystem));
       if (final) for (const row of newRows(candidate.database.BaseItems)) check(name, `actual creation/refresh/save dates ${row.Id}`, () => {
         if (row.Type.endsWith('.Genre')) {

@@ -117,8 +117,8 @@ export class PostgresLinkedChildrenStore {
     for (const resolve of this.#drainWaiters) resolve();
     this.#drainWaiters.clear();
   }
-  #lease() {
-    this.#active();
+  #lease(owned = false) {
+    this.#active(owned);
     let release;
     const pending = new Promise(resolve => { release = resolve; });
     this.#operations.add(pending);
@@ -215,9 +215,12 @@ export class PostgresLinkedChildrenStore {
   /** Keep the exact mutable branch alive across awaits. Retain is deliberately
    * different: it creates an immutable revision which may later fork. */
   admitHandleOperation(handle) {
-    this.#active();
+    return this.#admitHandleOperation(handle, false);
+  }
+  #admitHandleOperation(handle, owned) {
+    this.#active(owned);
     if (handle !== EMPTY_NATIVE_LINKS && handle !== null) this.check(handle);
-    const releaseOwner = this.#lease();
+    const releaseOwner = this.#lease(owned);
     let state;
     const token = {};
     if (isLinkedChildrenHandle(handle)) {
@@ -428,8 +431,10 @@ export class PostgresLinkedChildrenStore {
    * if another live branch has already advanced the observed set revision. */
   recordResolution(handle, ordinal, itemId, options = {}) {
     this.check(handle);
+    const operation = this.#admitHandleOperation(handle, true);
     const preceding = this.#mutationTails.get(handle) ?? Promise.resolve();
-    const pending = this.#run(() => preceding.then(() => this.#recordResolution(handle, ordinal, itemId, options)));
+    const pending = this.#run(() => preceding.then(() => this.#recordResolution(handle, ordinal, itemId, options)))
+      .finally(() => operation.release());
     this.#mutationTails.set(handle, pending.catch(() => {}));
     return pending;
   }
@@ -458,6 +463,13 @@ export class PostgresLinkedChildrenStore {
         return { id, revision: next };
       });
     });
+    if (handle.released) {
+      if (changed.id !== old.id) {
+        const orphan = { id: changed.id, references: 0 };
+        await this.#collect(orphan, session);
+      }
+      return;
+    }
     // Never publish an uncommitted branch. A clone retained during await keeps
     // the old immutable revision and continues to resolve independently.
     if (changed.id !== old.id) {
@@ -713,15 +725,24 @@ export class PostgresLinkedChildrenStore {
     for (let after = 0n; ; ) {
       const rows = (await session.client.query(`SELECT "Ordinal","Path","LibraryItemId" FROM ${temporary} WHERE "Ordinal">$1 ORDER BY "Ordinal" LIMIT 128`, [after])).rows;
       if (!rows.length) break;
+      const ordinals = [], reversedPaths = [], normalizedLibraryIds = [];
       for (const row of rows) {
         let libraryId = null;
         if (row.LibraryItemId != null) {
           const raw = decode(row.LibraryItemId);
           try { libraryId = nativeGuid(raw); } catch { libraryId = null; }
         }
-        await session.client.query(`UPDATE ${temporary} SET "Path"=$2,"LibraryItemId"=$3 WHERE "Ordinal"=$1`,
-          [row.Ordinal, encode(row.Path == null ? null : reversePath(decode(row.Path))), encode(libraryId)]);
+        ordinals.push(row.Ordinal);
+        reversedPaths.push(encode(row.Path == null ? null : reversePath(decode(row.Path))));
+        normalizedLibraryIds.push(encode(libraryId));
       }
+      await session.client.query(
+        `UPDATE ${temporary} AS target
+         SET "Path" = batch.path, "LibraryItemId" = batch.library_id
+         FROM (SELECT * FROM unnest($1::bigint[], $2::bytea[], $3::bytea[]) AS t(ordinal, path, library_id)) AS batch
+         WHERE target."Ordinal" = batch.ordinal`,
+        [ordinals, reversedPaths, normalizedLibraryIds]
+      );
       after = BigInt(rows.at(-1).Ordinal);
     }
     const zero = '00000000000000000000000000000000';

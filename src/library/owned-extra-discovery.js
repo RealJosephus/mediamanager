@@ -2,7 +2,7 @@ import path from 'node:path';
 import { MIN_DATE, VIDEO_TYPES, dateText, idKey, sameId } from './records.js';
 import { nativeGuid } from '../users/native.js';
 import { nativeContainingFolderPath, sameNativePath } from './native-path.js';
-import { collectOwnedExtras, resolveVideoSourceFields } from './video-file-resolver.js';
+import { collectOwnedExtras, numberedExtraName, resolveVideoSourceFields } from './video-file-resolver.js';
 import { detectUdfDiscType } from '../storage/udf-disc-type.js';
 import { audioNativeType } from './audio-item-resolver.js';
 import { applyNativeItemValues, cloneNativeItemEntity, newNativeItemEntity } from './native-item-entity.js';
@@ -80,43 +80,75 @@ export class OwnedExtraDiscovery {
           return Boolean(item);
         }
       });
-    const extras = [],contexts=[];try {
-    for (const claim of claims) {
-      const resolved = resolvedFiles.get(claim.primary.identityPath);
-      if (!resolved) continue;
-      const id = nativeGuid(loaded.getNewItemId(claim.primary.identityPath, claim.nativeType));
-      if (sameId(id, owner.Id)) throw conflict('An extra cannot resolve to its owner identity.');
-      const cached = loaded.versionItemCache.get(idKey(id)) ?? state.byId.get(idKey(id));
-      const item = cached ? preview ? cloneNativeItemEntity(cached) : cached : resolved;
-      if (cached && (item.NativeType !== claim.nativeType || !sameNativePath(item.Path, claim.primary.identityPath))) {
-        throw conflict('The resolved extra identity belongs to a different media item.');
+    const localization = loaded.libraryRuntimeOptions?.localization;
+    const generatedMatchers = new Map();
+    const isGeneratedExtraName = (currentName, claim, resolved) => {
+      if (currentName === resolved.Name) return true;
+      let matcher = generatedMatchers.get(claim.extraType);
+      if (!matcher) {
+        const baseName = numberedExtraName(claim.extraType, 0, localization);
+        const culture = localization?.serverCulture;
+        const placeholder = '\u0000';
+        const template = localization?.format?.('NameExtraNumbered', [baseName, placeholder], { culture }) ?? `${baseName} ${placeholder}`;
+        const escaped = template.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&').replace(placeholder, '[1-9]\\d*');
+        const numbered = new RegExp(`^${escaped}$`, 'u');
+        matcher = value => value === baseName || numbered.test(value);
+        generatedMatchers.set(claim.extraType, matcher);
       }
-      if (!cached) {
-        const entry = await this.files.stat(claim.primary);
-        if (entry.kind !== 'file') throw conflict('The resolved extra is no longer a file.');
-        // Transport timestamps use the same 100 ns/offset boundary as probing.
-        item.Id = id; item.Size = entry.size ?? null; item.DateModified = normalizeProbeFileDate(entry.modified ?? MIN_DATE);
-        if (loaded.metadataConfiguration.UseFileCreationTimeForDateAdded) {
-          const created = entry.created ? normalizeProbeFileDate(entry.created) : MIN_DATE;
-          item.DateCreated = created === MIN_DATE ? dateText(new Date().toISOString()) : created;
+      return matcher(currentName);
+    };
+    const extras = [], contexts = [];
+    try {
+      for (const claim of claims) {
+        const resolved = resolvedFiles.get(claim.primary.identityPath);
+        if (!resolved) continue;
+        const id = nativeGuid(loaded.getNewItemId(claim.primary.identityPath, claim.nativeType));
+        if (sameId(id, owner.Id)) throw conflict('An extra cannot resolve to its owner identity.');
+        const cached = loaded.versionItemCache.get(idKey(id)) ?? state.byId.get(idKey(id));
+        const item = cached ? preview ? cloneNativeItemEntity(cached) : cached : resolved;
+        if (cached && (item.NativeType !== claim.nativeType || !sameNativePath(item.Path, claim.primary.identityPath))) {
+          throw conflict('The resolved extra identity belongs to a different media item.');
         }
-        item.IsLocked = /\[dontfetchmeta\]/iu.test(item.Path);
+        if (!cached) {
+          const entry = await this.files.stat(claim.primary);
+          if (entry.kind !== 'file') throw conflict('The resolved extra is no longer a file.');
+          // Transport timestamps use the same 100 ns/offset boundary as probing.
+          item.Id = id; item.Size = entry.size ?? null; item.DateModified = normalizeProbeFileDate(entry.modified ?? MIN_DATE);
+          if (loaded.metadataConfiguration.UseFileCreationTimeForDateAdded) {
+            const created = entry.created ? normalizeProbeFileDate(entry.created) : MIN_DATE;
+            item.DateCreated = created === MIN_DATE ? dateText(new Date().toISOString()) : created;
+          }
+          item.IsLocked = /\[dontfetchmeta\]/iu.test(item.Path);
+        }
+        // Hydrate locks and nullable storage dates before correcting a cached
+        // entity. The database snapshot remains the persisted, uncorrected row.
+        const context = await loaded.loadDraftContext(item);
+        contexts.push(context);
+        if (claim.draft.Name && !item.LockedFields.includes('Name')
+          && (!cached || isGeneratedExtraName(item.Name, claim, resolved))) {
+          item.Name = claim.draft.Name;
+        }
+        const type = extraTypes[claim.extraType];
+        if (item.ExtraType == null || item.ExtraType === 'Unknown' || type !== 'Unknown') item.ExtraType = type;
+        item.IsInMixedFolder = claim.draft.columns.IsInMixedFolder;
+        const ownerId = claim.owner.itemId;
+        if (!ownerId) throw conflict('The resolved extra owner version disappeared.');
+        extras.push({ item, context, ownerId, created: !cached });
+        // FindExtras does not register a newly resolved entity. A cancelled or
+        // failed first save must still make GetItemById report it as absent.
+        if (!preview && cached) loaded.versionItemCache.set(idKey(item.Id), item);
       }
-      // Hydrate locks and nullable storage dates before correcting a cached
-      // entity. The database snapshot remains the persisted, uncorrected row.
-      const context = await loaded.loadDraftContext(item);contexts.push(context);
-      if (claim.draft.Name && !item.LockedFields.includes('Name')) item.Name = claim.draft.Name;
-      const type = extraTypes[claim.extraType];
-      if (item.ExtraType == null || item.ExtraType === 'Unknown' || type !== 'Unknown') item.ExtraType = type;
-      item.IsInMixedFolder = claim.draft.columns.IsInMixedFolder;
-      const ownerId = claim.owner.itemId;
-      if (!ownerId) throw conflict('The resolved extra owner version disappeared.');
-      extras.push({ item, context, ownerId, created: !cached });
-      // FindExtras does not register a newly resolved entity. A cancelled or
-      // failed first save must still make GetItemById report it as absent.
-      if (!preview && cached) loaded.versionItemCache.set(idKey(item.Id), item);
+      return { extras, deletionSafe: snapshots.every(snapshot => snapshot.deletionSafe) };
+    } catch (error) {
+      const disposeErrors = [];
+      for (const context of contexts) {
+        try { await context.dispose(); }
+        catch (disposeError) { disposeErrors.push(disposeError); }
+      }
+      if (disposeErrors.length) {
+        throw new AggregateError([error, ...disposeErrors], error.message, { cause: error });
+      }
+      throw error;
     }
-    return { extras, deletionSafe: snapshots.every(snapshot => snapshot.deletionSafe) };
-    }catch(error){for(const context of contexts)await context.dispose();throw error;}
   }
 }
