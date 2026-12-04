@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { renameExclusive } from '../../packages/plugin-sdk/storage/rename-exclusive.js';
 import { nativeGuid } from '../users/native.js';
 import { decodeNativeText } from './native-text.js';
 
@@ -26,7 +27,14 @@ export class ServerIdentity {
     if (!path.isAbsolute(dataPath)) throw new TypeError('Server identity requires an absolute instance data path.');
     this.filename = path.join(dataPath, 'device.txt'); this.fileSystem = fileSystem; this.onError = onError;
   }
-  getValue() { return this.#value ??= this.#load(); }
+  getValue() {
+    if (!this.#value) {
+      const pending = this.#load();
+      this.#value = pending;
+      void pending.catch(() => { if (this.#value === pending) this.#value = undefined; });
+    }
+    return this.#value;
+  }
   async #load() {
     const { fileSystem, filename } = this;
     let bytes;
@@ -42,10 +50,23 @@ export class ServerIdentity {
       catch (error) { this.onError(error); }
     }
     const value = randomUUID().replaceAll('-', '');
+    const payload = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(value)]);
     try {
       await fileSystem.mkdir(path.dirname(filename), { recursive: true });
-      await fileSystem.writeFile(filename, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(value)]),
-        { flag: bytes === undefined ? 'wx' : 'w' });
+      const newLocalFile = bytes === undefined && fileSystem === fs;
+      if (newLocalFile || bytes !== undefined && typeof fileSystem.rename === 'function') {
+        const temporary = path.join(path.dirname(filename), `.device-${randomUUID()}.tmp`);
+        try {
+          await fileSystem.writeFile(temporary, payload, { flag: 'wx' });
+          if (newLocalFile) await renameExclusive(temporary, filename);
+          else await fileSystem.rename(temporary, filename);
+        } catch (writeError) {
+          try { await fileSystem.rm?.(temporary, { force: true }); } catch {}
+          throw writeError;
+        }
+      } else {
+        await fileSystem.writeFile(filename, payload, bytes === undefined ? { flag: 'wx', atomic: true } : { flag: 'w' });
+      }
     } catch (error) {
       if (bytes === undefined && error.code === 'EEXIST') return readServerIdentity(path.dirname(filename), { fileSystem });
       this.onError(error);

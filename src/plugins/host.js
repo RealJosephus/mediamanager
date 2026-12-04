@@ -2,7 +2,9 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { withCleanup } from '../core/operation-failure.js';
 import { validateMetadataExtension } from '../metadata/registry.js';
 import { acquireOperationLease } from '../migration/operation-lease.js';
 import { liveTvSignalPositions, validateLiveTvExtension, validateLiveTvResult, validateLiveTvStreamRequest,
@@ -38,15 +40,26 @@ async function closeAfterFailure(primary,close,message) {
 }
 
 async function atomicJson(filename,value) {
-  const temporary=filename+'.'+randomUUID()+'.tmp';
-  const file=await fs.open(temporary,'wx');
-  try {
-    try { await file.writeFile(JSON.stringify(value,null,2)+'\n'); await file.sync(); } finally { await file.close(); }
-    await fs.rename(temporary,filename);
-  } finally { await fs.rm(temporary,{force:true}); }
+  const temporary = filename + '.' + randomUUID() + '.tmp';
+  const file = await fs.open(temporary, 'wx', 0o600);
+  let published = false;
+  return withCleanup(async () => {
+    await withCleanup(async () => {
+      await file.writeFile(JSON.stringify(value, null, 2) + '\n');
+      await file.sync();
+    }, [() => file.close()], 'Plugin state writing and closing failed.');
+    for (let attempt = 0; ; attempt++) {
+      try { await fs.rename(temporary, filename); published = true; return; }
+      catch (error) {
+        if (process.platform !== 'win32' || attempt >= 4 || !['EACCES', 'EBUSY', 'EPERM'].includes(error.code)) throw error;
+        await delay(25 * (attempt + 1));
+      }
+    }
+  }, [() => published ? undefined : fs.rm(temporary, { force: true })], 'Plugin state publication and cleanup failed.');
 }
 
 class PluginScope {
+  #admission = Promise.withResolvers();
   controller = new AbortController();
   pending = new Set();
   disposers = [];
@@ -55,6 +68,16 @@ class PluginScope {
   liveSharing = new WeakMap();
   active = true;
   admitted = false;
+  admission = Object.freeze({ isAdmitted: () => this.admitted, whenAdmitted: () => this.#admission.promise });
+  admit() {
+    this.admitted = true;
+    this.#admission.resolve(true);
+  }
+  beginClose() {
+    this.active = false;
+    this.controller.abort();
+    this.#admission.resolve(false);
+  }
   own(dispose) {
     if(this.active)this.disposers.push(dispose);
     else this.track(Promise.resolve().then(dispose).catch(cause=>this.closeFailures.push(cause)));
@@ -118,7 +141,10 @@ class PluginScope {
         ]);
         const failures=results.filter(value=>value.status==='rejected').map(value=>value.reason);
         if(failures.length)throw resourceFailure(failures,'The live stream lease failed to close.');
-      })().catch(cause=>{scope.closeFailures.push(cause);throw cause;}));
+      })().catch(cause=>{
+        if(!scope.active)scope.closeFailures.push(cause);
+        throw cause;
+      }));
       return closing;
     };
     // Own even an invalid response before validation. Already admitted work
@@ -157,7 +183,7 @@ class PluginScope {
       const target=value;
       if(kind==='adapter'&&key===storageOwnership)return ()=>{
         if(!scope.active||!scope.admitted)throw error(503,'The plugin is unavailable.');
-        const owner=new PluginScope();owner.admitted=true;
+        const owner=new PluginScope();owner.admit();
         let closing;
         const close=()=>closing??=owner.close().finally(()=>scope.resources.delete(close));
         scope.resources.add(close);
@@ -233,7 +259,7 @@ class PluginScope {
       }});
   }
   async close() {
-    this.active=false;this.controller.abort();
+    this.beginClose();
     const results=[];
     while(this.resources.size||this.disposers.length||this.pending.size){
       results.push(...await Promise.allSettled([...this.resources,...this.disposers.splice(0).reverse()].map(dispose=>Promise.resolve().then(dispose))));
@@ -257,6 +283,7 @@ export class PluginHost {
   #sinks=new Map();
   #listeners=new Set();
   #images=new WeakMap();
+  #imageReads=new Map();
   #lease;
   static async open(options={}) {const host=new PluginHost(options);try{await host.#open(options.snapshotOf);return host;}catch(e){await host.close().catch(()=>{});throw e;}}
   constructor(paths={}) {
@@ -313,9 +340,10 @@ export class PluginHost {
       }
     }
     for (const [id, record] of Object.entries(this.#state.plugins)) {
-      const needsImageCheck = record.package?.manifest.mediamanager.imagePath != null && record.package.hasImage === undefined
-        && (!snapshotOf || record.enabled);
-      if (record.package && (record.package.digestVersion === undefined || needsImageCheck)) {
+      // The isolated snapshot only stages releases for enabled plugins.
+      if (!record.package || snapshotOf && !record.enabled) continue;
+      const needsImageCheck = record.package.manifest.mediamanager.imagePath != null && record.package.hasImage === undefined;
+      if (record.package.digestVersion === undefined || needsImageCheck) {
         try { record.package = await upgradePackageDigest(this.directory, record.package); }
         catch (e) { this.#failures.set(id,e.message); this.onError(e); }
       }
@@ -349,7 +377,9 @@ export class PluginHost {
   async bind(kind,install) {
     if(this.#sinks.has(kind))throw new Error('Extension consumer is already bound.');
     this.#sinks.set(kind,install);
-    for(const active of this.#active.values())for(const entry of active.entries.filter(entry=>entry.kind===kind))entry.dispose=await install(entry.value,active.id);
+    for (const active of this.#active.values()) for (const entry of active.entries.filter(entry => entry.kind === kind)) {
+      entry.dispose = await install(entry.value, active.id, active.scope.admission);
+    }
   }
   async connect(services) {
     this.#services=services;
@@ -379,7 +409,7 @@ export class PluginHost {
         if(liveTvSignalPositions[kind])validateLiveTvExtension(kind,value);
         const wrapped=scope.wrap(value,kind),entry={kind,value:wrapped};
         active.entries.push(entry);
-        const install=this.#sinks.get(kind);if(install)entry.dispose=await install(wrapped,id);
+        const install=this.#sinks.get(kind);if(install)entry.dispose=await install(wrapped,id,scope.admission);
         return wrapped;
       }};
     this.#active.set(id,active);
@@ -390,18 +420,18 @@ export class PluginHost {
       active.module=await module.activate(Object.freeze(context))??{};
       if(active.module.close)scope.own(()=>active.module.close());
       if(this.#services)await active.module.connect?.(this.#services);
-      scope.admitted=admit;this.#failures.delete(id);
+      if (admit) { scope.admit(); this.#failures.delete(id); }
     }catch(e){await this.#stop(id).catch(cleanup=>this.onError(cleanup));throw e;}
   }
   async #stop(id) {
     const active=this.#active.get(id);if(!active)return;
-    this.#active.delete(id);active.scope.active=false;active.scope.controller.abort();
+    this.#active.delete(id);active.scope.beginClose();
     const results=await Promise.allSettled(active.entries.map(entry=>Promise.resolve().then(()=>entry.dispose?.())));
     try{await active.scope.close();}catch(e){results.push({status:'rejected',reason:e});}
     const failures=results.filter(r=>r.status==='rejected').map(r=>r.reason);if(failures.length)throw new AggregateError(failures,'Plugin shutdown failed.');
   }
   #status(id,record) {
-    if (this.#active.has(id)) return 'active';
+    if (this.#active.get(id)?.scope.admitted) return 'active';
     if (this.#failures.has(id)) return 'failed';
     if (!record.package) return 'uninstalled';
     return record.enabled ? 'unavailable' : 'disabled';
@@ -409,7 +439,7 @@ export class PluginHost {
   #describe(id,record) {
     let binding=null, bindingError=null;
     try{binding=this.#binding(id,record);}catch(e){bindingError=e.message;}
-    const active=this.#active.get(id);
+    const candidate=this.#active.get(id), active=candidate?.scope.admitted?candidate:undefined;
     const current=binding?clone(binding.getCurrent()):null;
     const effective=active?.module.configuration!==undefined?clone(active.module.configuration):current;
     const fields=active?.module.fields!==undefined?clone(active.module.fields):binding?clone(binding.fields):{};
@@ -440,17 +470,31 @@ export class PluginHost {
     this.#required(id, version);
     return id;
   }
-  image(id, version) { return this.#enqueue(async () => {
-    const record = this.#required(id, version), image = record.package.manifest.mediamanager.imagePath;
+  image(id, version) { return this.#enqueue(() => {
+    const installed = this.#required(id, version).package, image = installed.manifest.mediamanager.imagePath;
     const contentType = imageType(image);
-    if (!record.package.hasImage || !contentType) throw error(404, 'Plugin image not found.');
-    let bytes = this.#images.get(record.package);
-    if (!bytes) {
-      bytes = await installedImage(this.directory, record.package, image);
-      if (bytes && bytes.length <= 512 * 1024) this.#images.set(record.package, bytes);
+    if (!installed.hasImage || !contentType) throw error(404, 'Plugin image not found.');
+    const cached = this.#images.get(installed);
+    if (cached) return { bytes: cached, contentType };
+    let pending = this.#imageReads.get(installed);
+    if (!pending) {
+      pending = installedImage(this.directory, installed, image).then(bytes => {
+        if (bytes && bytes.length <= 512 * 1024) this.#images.set(installed, bytes);
+        return bytes;
+      });
+      this.#imageReads.set(installed, pending);
+      void pending.finally(() => {
+        this.#imageReads.delete(installed);
+        if (!this.#closed && !Object.values(this.#state.plugins).some(record => record.package?.release === installed.release)) {
+          return this.#enqueue(() => this.#collectPackages());
+        }
+      }).catch(() => {});
     }
-    if (!bytes) throw error(404, 'Plugin image not found.');
-    return { bytes: Buffer.from(bytes), contentType };
+    return { bytes: pending, contentType };
+  }).then(async ({ bytes, contentType }) => {
+    const image = await bytes;
+    if (!image) throw error(404, 'Plugin image not found.');
+    return { bytes: Buffer.from(image), contentType };
   }); }
   get(id) {if(!Object.hasOwn(this.#state.plugins,id))throw error(404,'Plugin not found.');return this.#describe(id,this.#state.plugins[id]);}
   subscribe(listener) {this.#listeners.add(listener);return()=>this.#listeners.delete(listener);}
@@ -474,7 +518,7 @@ export class PluginHost {
       signal?.throwIfAborted();
       const state={generation:randomUUID(),plugins:{...this.#state.plugins,[id]:next}};
       await atomicJson(path.join(this.directory,'state.json'),state);this.#state=state;
-      const active=this.#active.get(id);if(active)active.scope.admitted=true;
+      this.#active.get(id)?.scope.admit();
       this.#failures.delete(id);
     }catch(e){
       await this.#stop(id).catch(cleanup=>this.onError(cleanup));
@@ -542,6 +586,7 @@ export class PluginHost {
   }
   async #collectPackages() {
     const retained=new Set(Object.values(this.#state.plugins).filter(r=>r.package).map(r=>r.package.release));
+    for (const installed of this.#imageReads.keys()) retained.add(installed.release);
     // Cleanup and its diagnostics cannot change a committed result or replace
     // the original failure. Retained releases are never candidates for removal.
     const report=cause=>{try{this.onError(cause);}catch{}};
@@ -552,7 +597,11 @@ export class PluginHost {
       try{await fs.rm(path.join(root,entry.name),{recursive:true,force:true});}catch(cause){report(cause);}
     }
   }
-  beginClose() {this.#closed=true;return Promise.all([this.#tail,this.catalog.close()]);}
+  beginClose() {
+    this.#closed = true;
+    const images = this.#tail.then(async () => { await Promise.allSettled(this.#imageReads.values()); });
+    return Promise.all([images, this.catalog.close()]);
+  }
   close() {
     if(this.#closing)return this.#closing;const drained=this.beginClose();
     return this.#closing=(async()=>{await drained;const results=await Promise.allSettled([...this.#active.keys()].map(id=>this.#stop(id)));

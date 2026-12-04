@@ -105,6 +105,33 @@ test('a failed task plugin registration leaves listing and the same task identit
   assert.deepEqual(await manager.list(), before);
 });
 
+test('a registered plugin task remains unavailable until its activation commits', { timeout: 5000 }, async t => {
+  const manager = new ScheduledTaskManager({ scanner: scanner(async () => {}) });
+  t.after(() => manager.close());
+  await manager.initialize();
+  const gate = Promise.withResolvers(), completed = Promise.withResolvers();
+  let admitted = false, fire, runs = 0;
+  const definition = { id: 'pending-plugin-task', key: 'PendingPluginTask', name: 'Pending plugin task',
+    defaultTriggers: [{ Type: 'StartupTrigger' }] };
+  const extension = { create: options => new ScheduledTaskWorker({ ...options, definition, run: () => { runs++; },
+    timers: { set: callback => { fire = callback; return callback; }, clear: () => {} } }) };
+  const dispose = await manager.register(extension, { isAdmitted: () => admitted, whenAdmitted: () => gate.promise });
+  manager.once('completed', completed.resolve);
+  try {
+    fire();
+    assert.equal(await manager.get(definition.id), null);
+    assert.equal((await manager.list()).some(task => task.Id === definition.id), false);
+    assert.throws(() => manager.execute(definition.id), { code: 'task-not-found' });
+    await assert.rejects(manager.register(extension), /Duplicate or invalid plugin task/);
+    assert.equal(runs, 0);
+    admitted = true;
+    gate.resolve(true);
+    await completed.promise;
+    assert.equal(runs, 1);
+    assert.equal((await manager.get(definition.id)).Name, definition.name);
+  } finally { gate.resolve(false); await dispose(); }
+});
+
 test('queue starts an idle task and returns that execution completion', async () => {
   let calls = 0;
   const manager = new ScheduledTaskManager({

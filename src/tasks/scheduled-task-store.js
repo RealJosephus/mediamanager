@@ -37,14 +37,14 @@ async function existingAncestor(filename) {
   }
 }
 
-async function physicalDirectory(directory) {
+async function physicalDirectory(directory, expected) {
   const resolved = path.resolve(directory);
   const metadata = await lstat(resolved);
   if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
     throw unsafePath(`Scheduled task directory is not a physical directory: ${directory}`);
   }
   const physical = await realpath(resolved);
-  if (!samePath(resolved, physical)) {
+  if (expected && !samePath(expected, physical)) {
     throw unsafePath(`Scheduled task directory traverses a link or junction: ${directory}`);
   }
   return physical;
@@ -52,41 +52,41 @@ async function physicalDirectory(directory) {
 
 async function taskDirectory(root, directory, { create = false } = {}) {
   const resolvedRoot = path.resolve(root);
+  if (!contained(resolvedRoot, directory)) throw unsafePath(`Scheduled task directory escapes its instance root: ${directory}`);
   let rootPhysical;
   try { rootPhysical = await physicalDirectory(resolvedRoot); }
   catch (error) {
     if (error?.code !== 'ENOENT') throw error;
     const ancestor = await existingAncestor(resolvedRoot);
-    await physicalDirectory(ancestor);
+    const physicalAncestor = await realpath(ancestor);
+    await physicalDirectory(physicalAncestor, physicalAncestor);
     if (!create) return null;
-    await mkdir(resolvedRoot, { recursive: true });
-    rootPhysical = await physicalDirectory(resolvedRoot);
+    const expectedRoot = path.resolve(physicalAncestor, path.relative(ancestor, resolvedRoot));
+    await mkdir(expectedRoot, { recursive: true });
+    rootPhysical = await physicalDirectory(resolvedRoot, expectedRoot);
   }
-  if (create) await mkdir(directory, { recursive: true });
-  let directoryPhysical;
-  try { directoryPhysical = await physicalDirectory(directory); }
+  const expected = path.resolve(rootPhysical, path.relative(resolvedRoot, directory));
+  if (create) await mkdir(expected, { recursive: true });
+  try { return await physicalDirectory(expected, expected); }
   catch (error) { if (!create && error?.code === 'ENOENT') return null; throw error; }
-  if (!contained(rootPhysical, directoryPhysical)) {
-    throw unsafePath(`Scheduled task directory escapes its instance root: ${directory}`);
-  }
-  return directoryPhysical;
 }
 
 async function validateFile(filename, root, { missing = false } = {}) {
   const directory = path.dirname(filename);
   const directoryPhysical = await taskDirectory(root, directory);
-  if (directoryPhysical == null) return false;
+  if (directoryPhysical == null) return null;
+  const destination = path.join(directoryPhysical, path.basename(filename));
   let metadata;
-  try { metadata = await lstat(filename); }
-  catch (error) { if (missing && error?.code === 'ENOENT') return false; throw error; }
+  try { metadata = await lstat(destination); }
+  catch (error) { if (missing && error?.code === 'ENOENT') return null; throw error; }
   if (metadata.isSymbolicLink() || !metadata.isFile()) {
     throw unsafePath(`Scheduled task document is not a physical regular file: ${filename}`);
   }
-  const physical = await realpath(filename);
+  const physical = await realpath(destination);
   if (!contained(directoryPhysical, physical)) {
     throw unsafePath(`Scheduled task document escapes its instance root: ${filename}`);
   }
-  return true;
+  return destination;
 }
 
 function guidFilename(id) {
@@ -98,9 +98,10 @@ function guidFilename(id) {
 }
 
 async function readJson(filename, root, { emptyIsNull = false, bind } = {}) {
-  if (!await validateFile(filename, root, { missing: true })) return null;
+  const destination = await validateFile(filename, root, { missing: true });
+  if (!destination) return null;
   let bytes;
-  try { bytes = await readFile(filename); }
+  try { bytes = await readFile(destination); }
   catch (error) {
     if (error?.code === 'ENOENT') return null;
     throw error;
@@ -127,7 +128,8 @@ async function atomicJson(filename, root, value) {
   const directory = path.dirname(filename);
   const directoryPhysical = await taskDirectory(root, directory, { create: true });
   await validateFile(filename, root, { missing: true });
-  const temporary = path.join(directory, `.${path.basename(filename)}.${randomUUID()}.tmp`);
+  const basename = path.basename(filename);
+  const temporary = path.join(directoryPhysical, `.${basename}.${randomUUID()}.tmp`);
   let handle;
   try {
     handle = await open(temporary, 'wx', 0o600);
@@ -139,11 +141,12 @@ async function atomicJson(filename, root, value) {
     await handle.sync();
     await handle.close();
     handle = null;
-    if (!samePath(directoryPhysical, await physicalDirectory(directory))) {
+    const current = await taskDirectory(root, directory);
+    if (!current || !samePath(directoryPhysical, current)) {
       throw unsafePath(`Scheduled task directory changed during persistence: ${directory}`);
     }
     await validateFile(filename, root, { missing: true });
-    await rename(temporary, filename);
+    await rename(temporary, path.join(directoryPhysical, basename));
   } finally {
     await handle?.close().catch(() => {});
     await rm(temporary, { force: true }).catch(() => {});

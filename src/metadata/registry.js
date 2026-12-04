@@ -16,16 +16,19 @@ export class MetadataRegistry {
 
   constructor({ extensions = () => [] } = {}) { this.extensions = extensions; }
 
-  register(plugin) {
+  register(plugin, isAdmitted) {
     validateMetadataExtension(plugin);
     if (this.#plugins.has(plugin.id)) throw new Error(`Metadata plugin already registered: ${plugin.id}`);
-    this.#plugins.set(plugin.id, plugin);
+    this.#plugins.set(plugin.id, { plugin, isAdmitted });
     return plugin;
   }
 
   unregister(id) { this.#plugins.delete(id); }
 
-  plugins() { return [...this.#plugins.values(), ...this.extensions()]; }
+  plugins() {
+    const registered = [...this.#plugins.values()].filter(entry => entry.isAdmitted?.() !== false);
+    return [...registered.map(entry => entry.plugin), ...this.extensions()];
+  }
 
   discover({ item, kind, providerType = item.Type, libraryOptions = {}, globalOptions = {}, includeDisabled = false, forceEnableInternetMetadata = false,
     imageRefreshMode = 'Default', isMetadataFetcherEnabled, isImageFetcherEnabled, onSupportError } = {}) {

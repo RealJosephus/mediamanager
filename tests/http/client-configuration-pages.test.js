@@ -12,7 +12,7 @@ test('actual route plugins publish configuration pages with client permissions a
 }, async t => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'mediamanager-client-pages-')));
   let database, runtime;
-  const errors = [];
+  const errors = [], pluginOptions = {};
   t.after(async () => {
     const failures = [];
     for (const action of [() => runtime?.close(), () => dropPostgresTestDatabase(database), async () => {
@@ -26,7 +26,8 @@ test('actual route plugins publish configuration pages with client permissions a
   runtime = await createTestRuntime({ database, programDataPath: path.join(root, 'data'),
     configurationDirectoryPath: path.join(root, 'config'),
     serverId: randomUUID().replaceAll('-', ''),
-    configuration: { IsStartupWizardCompleted: true }, onError: error => errors.push(error.message) });
+    configuration: { IsStartupWizardCompleted: true }, pluginOptions: { options: { 'client-pages': pluginOptions } },
+    onError: error => errors.push(error.message) });
   const origin = `http://127.0.0.1:${runtime.networkHost.listeners.find(listener => listener.scheme === 'http').port}`;
   const adminToken = (await runtime.apiKeys.create('Configuration pages')).AccessToken;
   const user = await runtime.users.createUser({ Name: 'Page reader' });
@@ -61,6 +62,8 @@ test('actual route plugins publish configuration pages with client permissions a
         await context.register('route', { method: 'GET', path: '/PagePlugin/${id}/' + index,
           handle: () => ({ active: true }), configurationPage });
       }
+      await context.register('metadata', { id: context.id, name: 'Controlled metadata', providers: [] });
+      await context.options.afterRegister?.();
       ${fail ? 'throw new Error("Controlled page activation failure.");' : ''}
     }`);
     return directory;
@@ -105,7 +108,20 @@ test('actual route plugins publish configuration pages with client permissions a
   await runtime.plugins.setEnabled('client-pages', false);
   assert.deepEqual((await request('/web/ConfigurationPages', admin)).body, []);
   assert.equal((await request('/web/ConfigurationPage?name=ReaderPage')).status, 404);
-  await runtime.plugins.setEnabled('client-pages', true);
+  const entered = Promise.withResolvers(), proceed = Promise.withResolvers();
+  pluginOptions.afterRegister = async () => { entered.resolve(); await proceed.promise; };
+  const enabling = runtime.plugins.setEnabled('client-pages', true);
+  const pluginRoute = '/PagePlugin/client-pages/0';
+  try {
+    await Promise.race([entered.promise, enabling]);
+    assert.equal((await request(pluginRoute, admin)).status, 404);
+    assert.equal(runtime.implementedRoutes.includes('GET ' + pluginRoute), false);
+    assert.equal(runtime.metadata.registry.plugins().some(plugin => plugin.id === 'client-pages'), false);
+    assert.equal((await request('/web/ConfigurationPage?name=ReaderPage')).status, 404);
+  } finally { proceed.resolve(); await enabling; delete pluginOptions.afterRegister; }
+  assert.equal((await request(pluginRoute, admin)).status, 200);
+  assert.equal(runtime.implementedRoutes.includes('GET ' + pluginRoute), true);
+  assert.equal(runtime.metadata.registry.plugins().some(plugin => plugin.id === 'client-pages'), true);
   assert.equal((await request('/web/ConfigurationPage?name=ReaderPage')).text, publicPage.content);
   await assert.rejects(runtime.plugins.install(await packageDirectory('duplicate-pages', [{ ...publicPage, name: 'readerpage' }])),
     /conflicting plugin configuration page/);

@@ -44,7 +44,7 @@ test('storage shutdown and type removal drain a factory and close its late adapt
 });
 
 test('third-party storage uses the same instance lifecycle and rolls back an unusable update',async t=>{
- const fixture=await pluginFixture(t);let storage;
+ const options = {}, fixture=await pluginFixture(t,{options:{'storage-fixture':options}});let storage;
  t.after(()=>storage?.close());
  const source=path.join(fixture.root,'storage-package');await fs.mkdir(source);
  await fs.writeFile(path.join(source,'package.json'),JSON.stringify({name:'@test/storage',version:'0.1.0',type:'module',mediamanager:{id:'storage-fixture',name:'Controlled storage',entry:'index.js'}}));
@@ -56,7 +56,7 @@ test('third-party storage uses the same instance lifecycle and rolls back an unu
  async stat(){return {kind:'file',size:4n,modified:'2026-01-01T00:00:00Z',version:null};},
  async listPage(){return {entries:[],complete:true,nextCursor:null,snapshot:'fixture',consistency:'snapshot',deletionSafe:true};},
  async openRead(){return {stream:[Buffer.from('test')],size:4n,close:async()=>{}};},async health(){return {available:true};},close:log};
- }});}`;
+ }});await context.options.afterRegister?.();}`;
  await fs.writeFile(path.join(source,'index.js'),packageCode(false));await fixture.host.install(source);
  storage=await createConfiguredStorage(undefined,{plugins:fixture.host});
  await storage.configure({instances:[{id:'external',type:'controlled',config:{}}],mounts:[{path:'/external',instanceId:'external',capabilities:{}}],prefixes:[]});
@@ -80,7 +80,19 @@ test('third-party storage uses the same instance lifecycle and rolls back an unu
  candidate.mounts[0].capabilities.create=false;
  await assert.rejects(inspect(),/read-only mount.*unavailable/iu);
  assert.equal(storage.configuration().instances.length,1);
- await fixture.host.setEnabled('storage-fixture',true);assert.equal(storage.status()[0].available,true);
+ const entered = Promise.withResolvers(), proceed = Promise.withResolvers();
+ options.afterRegister = async () => { entered.resolve(); await proceed.promise; };
+ const enabling = fixture.host.setEnabled('storage-fixture',true);
+ try {
+   await Promise.race([entered.promise, enabling]);
+   assert.equal(fixture.host.get('storage-fixture').status, 'disabled');
+   assert.deepEqual(fixture.host.get('storage-fixture').extensions, []);
+   assert.deepEqual(storage.types(), []);
+   assert.equal(storage.status()[0].available, false);
+   await assert.rejects(storage.vfs.stat('/external/file'), { code: 'not-supported' });
+ } finally { proceed.resolve(); await enabling; delete options.afterRegister; }
+ assert.deepEqual(storage.types(), ['controlled']);
+ assert.equal(storage.status()[0].available,true);
  await inspect();
  await fixture.host.uninstall('storage-fixture');assert.match(await fs.readFile(path.join(fixture.host.directory,'data','storage-fixture','closed'),'utf8'),/closed/);
  assert.equal(storage.configuration().instances.length,1);

@@ -59,6 +59,12 @@ test('HTTP keeps native culture data with fixed English messages and MediaManage
     assert.equal(ping.headers.get('content-type'), 'application/json; charset=utf-8');
     assert.equal(await ping.text(), '"MediaManager"');
   }
+  const validCultures = await fetch(base + '/Localization/Cultures');
+  assert.equal(validCultures.status, 200);
+  application.localization.serverCulture = 'invalid--locale';
+  const recoveredCultures = await fetch(base + '/Localization/Cultures');
+  assert.equal(recoveredCultures.status, 200);
+  assert.deepEqual(await recoveredCultures.json(), await validCultures.json());
 });
 
 test('real authentication protects routes and missing routes never fabricate a result', {

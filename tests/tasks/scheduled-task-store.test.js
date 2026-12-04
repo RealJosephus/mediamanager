@@ -130,6 +130,25 @@ test('scheduled task persistence rejects a linked configuration directory before
   }
 });
 
+test('scheduled task configuration and history resolve a trusted ancestor alias', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'mediamanager-scheduled-task-alias-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const physical = path.join(root, 'physical'), alias = path.join(root, 'alias');
+  await mkdir(physical);
+  await symlink(physical, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const store = new ScheduledTaskFileStore({ taskId: refreshLibraryTaskId, programDataPath: path.join(alias, 'program') });
+  try {
+    const triggers = [{ Type: 'StartupTrigger' }], history = { Status: 'Completed' };
+    await store.saveTriggers(triggers);
+    await store.saveHistory(history);
+    assert.deepEqual(await store.loadTriggers(), triggers);
+    assert.deepEqual(await store.loadHistory(), history);
+    const filename = scheduledTaskFilename(refreshLibraryTaskId);
+    assert.deepEqual(parseLosslessJson(await readFile(path.join(physical, 'config', 'ScheduledTasks', filename), 'utf8')), triggers);
+    assert.deepEqual(parseLosslessJson(await readFile(path.join(physical, 'program', 'data', 'ScheduledTasks', filename), 'utf8')), history);
+  } finally { await store.close(); }
+});
+
 test('store close is idempotent, drains accepted writes and rejects every later operation', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'mediamanager-scheduled-task-close-'));
   const store = new ScheduledTaskFileStore({ taskId: refreshLibraryTaskId, programDataPath: path.join(root, 'data') });

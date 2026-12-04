@@ -169,7 +169,12 @@ async function createLocalizationData() {
     cultures(culture = 'en-US') {
       const unique = new Map();
       for (const item of cultures) if (!unique.has(item.DisplayName.toLowerCase())) unique.set(item.DisplayName.toLowerCase(), item);
-      const collator = new Intl.Collator(culture);
+      let collator;
+      try { collator = new Intl.Collator(culture); }
+      catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        collator = new Intl.Collator('en-US');
+      }
       return [...unique.values()].sort((a,b)=>collator.compare(a.DisplayName,b.DisplayName));
     },
     options: [{Name:'English',Value:'en-US'}],

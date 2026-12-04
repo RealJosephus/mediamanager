@@ -11,6 +11,41 @@ import { createPostgresTestDatabase, postgresTestConnectionString } from '../dat
 
 export const requiredValidationServices = ['postgres'];
 
+test('concurrent instance setup sees one complete identity', { timeout: 10000 }, async t => {
+  const dataPath = await fs.mkdtemp(path.join(os.tmpdir(), 'mm-concurrent-identity-'));
+  t.after(() => fs.rm(dataPath, { recursive: true, force: true }));
+  const filename = path.join(dataPath, 'device.txt');
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const writeFile = fs.writeFile;
+  let firstWrite = true;
+  const writeMock = t.mock.method(fs, 'writeFile', async (file, bytes, options) => {
+    if (!firstWrite || path.dirname(file) !== dataPath) return writeFile(file, bytes, options);
+    firstWrite = false;
+    const handle = await fs.open(file, options.flag);
+    try {
+      await handle.write(bytes.subarray(0, 6));
+      entered.resolve();
+      await release.promise;
+      await handle.write(bytes.subarray(6));
+    } finally { await handle.close(); }
+  });
+  syncBuiltinESMExports();
+  const first = new ServerIdentity({ dataPath }).getValue();
+  let second;
+  try {
+    await Promise.race([entered.promise, first.then(() => assert.fail('The first write was never held.'))]);
+    await assert.rejects(fs.stat(filename), { code: 'ENOENT' });
+    second = await new ServerIdentity({ dataPath }).getValue();
+  } finally {
+    release.resolve();
+    try { await first; }
+    finally { writeMock.mock.restore(); syncBuiltinESMExports(); }
+  }
+  assert.equal(await first, second);
+  assert.deepEqual(await fs.readFile(filename), Buffer.from('\ufeff' + second));
+  assert.deepEqual(await fs.readdir(dataPath), ['device.txt']);
+});
+
 test('a transient read failure preserves the identity bound to the production database', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mm-bound-identity-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));

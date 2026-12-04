@@ -59,7 +59,7 @@ export async function createApplication(services = {}) {
   const localization = services.localization ?? await createCoreLocalization({ serverCulture: services.configuration.UICulture || 'en-US' });
   const data = await loadLocalizationData();
   const routes = [];
-  function add(method, paths, run, { policy = 'Default', public: isPublic = false, body = false, allowForm = false, optionalBody = false, bindBody, bindQuery, bodyParameter, bodyType, bodyDocument = false, constraints = {}, abortOnDisconnect = false } = {}) {
+  function add(method, paths, run, { policy = 'Default', public: isPublic = false, body = false, allowForm = false, optionalBody = false, bindBody, bindQuery, bodyParameter, bodyType, bodyDocument = false, constraints = {}, abortOnDisconnect = false, isAdmitted } = {}) {
     for (const path of Array.isArray(paths) ? paths : [paths]) {
       const names = [];
       const expression = path.split(/(\{\w+\})/).map(part => {
@@ -73,7 +73,7 @@ export async function createApplication(services = {}) {
         const parameter = /^\{(\w+)\}$/.exec(segment);
         return parameter && !constraints[parameter[1]] ? '2' : '1';
       }).join('');
-      routes.push({ method, path, precedence, pattern: new RegExp(`^${expression}/?$`, 'i'), names, run, policy, isPublic, body, allowForm, optionalBody, bindBody, bindQuery, bodyParameter, bodyType, bodyDocument, constraints, abortOnDisconnect });
+      routes.push({ method, path, precedence, pattern: new RegExp(`^${expression}/?$`, 'i'), names, run, policy, isPublic, body, allowForm, optionalBody, bindBody, bindQuery, bodyParameter, bodyType, bodyDocument, constraints, abortOnDisconnect, isAdmitted });
     }
   }
   for (const method of ['GET', 'POST']) add(method, '/System/Ping', () => 'MediaManager', { public: true });
@@ -148,7 +148,7 @@ export async function createApplication(services = {}) {
   registerLibraryStructureRoutes(add, services);
   registerItemDeletionRoutes(add, services);
   registerMetadataEditorRoutes(add, services);
-  if (services.plugins) await services.plugins.bind('route', extension => {
+  if (services.plugins) await services.plugins.bind('route', (extension, _id, admission) => {
     if (!['GET','POST','PUT','DELETE'].includes(extension.method) || typeof extension.path !== 'string'
       || !extension.path.startsWith('/') || typeof extension.handle !== 'function'
       || routes.some(route => route.method === extension.method && route.path.toLowerCase().replace(/\{[^}]+\}/g,'{}') === extension.path.toLowerCase().replace(/\{[^}]+\}/g,'{}'))) {
@@ -156,7 +156,9 @@ export async function createApplication(services = {}) {
     }
     const removePage = configurationPages.install(extension);
     const first = routes.length;
-    add(extension.method, extension.path, context => extension.handle(context), { policy: extension.policy ?? 'Default', body: extension.body === true });
+    add(extension.method, extension.path, context => extension.handle(context), {
+      policy: extension.policy ?? 'Default', body: extension.body === true, isAdmitted: admission?.isAdmitted,
+    });
     const registered = routes.slice(first);
     return () => {
       removePage();
@@ -270,6 +272,7 @@ export async function createApplication(services = {}) {
           response.appendHeader('Vary', 'Authorization, X-Emby-Authorization, X-Emby-Client, X-Emby-Token, X-MediaBrowser-Token');
         }
         const matching = routes.filter(route => {
+          if (route.isAdmitted?.() === false) return false;
           const match = route.pattern.exec(path);
           return match && route.names.every((name, index) => !route.constraints[name] || route.constraints[name](match[index + 1]));
         });
@@ -394,5 +397,5 @@ export async function createApplication(services = {}) {
   };
   const webSockets = services.sessions ? createWebSocketServer({ ...services, get configuration() { return services.configuration; }, localization }) : undefined;
   return { handler, localization, webSockets, beginClose, drainRequests,
-    get implementedRoutes() { return routes.map(route => `${route.method} ${route.path}`); } };
+    get implementedRoutes() { return routes.filter(route => route.isAdmitted?.() !== false).map(route => `${route.method} ${route.path}`); } };
 }

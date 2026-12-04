@@ -138,7 +138,7 @@ export class LibraryConfigurationService {
     catch (error) { if (absent(error)) return false; throw error; }
   }
   async #virtualDirectory(name) {
-    if (!validNewLibraryName(name)) {
+    if (!validLibrarySegment(name)) {
       throw libraryError(404, 'The media collection does not exist.');
     }
     if (process.platform !== 'win32' && /[\\:]/u.test(name)) {

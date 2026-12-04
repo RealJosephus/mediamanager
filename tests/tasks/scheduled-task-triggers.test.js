@@ -323,3 +323,40 @@ test('timer clear failures are reported while every runtime is still invalidated
   for (const handle of handles) handle.callback();
   assert.equal(handles.length, 2, 'stale callbacks cannot create restart timers after close');
 });
+
+test('temporarily disabled triggers reschedule instead of dying and await async canTrigger checks', async () => {
+  const timers = timerHarness();
+  let enabled = false, triggered = 0;
+  const scheduler = new ScheduledTaskTriggerScheduler({
+    clock: () => new Date(2026, 9, 4, 0, 0, 0, 0),
+    timers: timers.api,
+    canTrigger: () => enabled,
+    onTrigger: () => { triggered += 1; }
+  });
+  scheduler.replace([{ Type: 'DailyTrigger', TimeOfDayTicks: 10_000_000n }]);
+  assert.equal(timers.scheduled.length, 1);
+  timers.scheduled[0].callback();
+  assert.equal(triggered, 0);
+  assert.equal(timers.scheduled.length, 2, 'disabled trigger still arms the restart timer');
+  timers.scheduled[1].callback();
+  assert.equal(timers.scheduled.length, 3);
+  enabled = true;
+  timers.scheduled[2].callback();
+  assert.equal(triggered, 1);
+  scheduler.close();
+
+  const asyncTimers = timerHarness();
+  let asyncTriggered = 0;
+  const asyncScheduler = new ScheduledTaskTriggerScheduler({
+    clock: () => new Date(2026, 9, 4, 0, 0, 0, 0),
+    timers: asyncTimers.api,
+    canTrigger: async () => false,
+    onTrigger: () => { asyncTriggered += 1; }
+  });
+  asyncScheduler.replace([{ Type: 'DailyTrigger', TimeOfDayTicks: 10_000_000n }]);
+  asyncTimers.scheduled[0].callback();
+  await Promise.resolve();
+  assert.equal(asyncTriggered, 0);
+  assert.equal(asyncTimers.scheduled.length, 2);
+  asyncScheduler.close();
+});

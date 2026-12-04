@@ -44,7 +44,7 @@ test('PostgreSQL provider, ancestor and value replacement stays in set-shaped SQ
   assert.equal(calls.length, 3);
   assert.match(calls[0].text, /unnest\(\$2::bytea\[\], \$3::bytea\[\]\)[\s\S]*ON CONFLICT[\s\S]*NOT EXISTS/u);
   assert.deepEqual(decodeBindings(calls[0].values), [itemId, ['Imdb', 'Tmdb'], ['tt-1', '2']]);
-  assert.match(calls[1].text, /JOIN .*"BaseItems"[\s\S]*ON CONFLICT[\s\S]*DELETE FROM .*"AncestorIds"/u);
+  assert.match(calls[1].text, /JOIN LATERAL\s*\([\s\S]*FROM .*"BaseItems"[\s\S]*mm_native_guid_lower[\s\S]*ON CONFLICT[\s\S]*DELETE FROM .*"AncestorIds"/u);
   assert.deepEqual(decodeBindings(calls[1].values), [itemId, [parentId]]);
   assert.match(calls[2].text, /INSERT INTO .*"ItemValues"[\s\S]*ON CONFLICT \("Type", "Value"\)[\s\S]*INSERT INTO .*"ItemValuesMap"[\s\S]*DELETE FROM .*"ItemValuesMap"/u);
   assert.deepEqual(decodeBindings(calls[2].values[1]), [2, 4, 6, 6]);

@@ -18,6 +18,9 @@ export async function writeClientLog({ directory, clientName, clientVersion, sou
   const timestamp = new Date().toISOString().replace(/\D/gu, '').slice(0, 14);
   const filename = `upload_${client}_${version}_${timestamp}_${randomUUID().replaceAll('-', '')}.log`;
   if (filename.includes('\0')) throw statusError(400, 'The client log filename contains a null character.');
+  if (process.platform === 'win32' && /[<>:"|?*\x01-\x1f]/u.test(filename)) {
+    throw statusError(400, 'The client log filename contains an invalid character.');
+  }
   const destination = path.join(directory, filename), relative = path.relative(directory, destination);
   if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
     throw statusError(400, 'The client log filename is outside its log directory.');

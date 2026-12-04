@@ -5,6 +5,19 @@ import requestCultures from './resources/request-cultures.json' with { type: 'js
 
 const canonical = locale => String(locale ?? '').replaceAll('_', '-').toLowerCase();
 const nonempty = value => value !== null && value !== undefined && value !== '';
+const tokenSticky = /[!#$%&'*+\-.^_`|~A-Za-z0-9]+/y;
+const qualitySticky = /[01](?:\.[0-9]*)?/y;
+function requestSearchParams(url) {
+  if (typeof url !== 'string') return new URLSearchParams();
+  if (url.startsWith('/')) {
+    const hash = url.indexOf('#');
+    const clean = hash < 0 ? url : url.slice(0, hash);
+    const query = clean.indexOf('?');
+    return new URLSearchParams(query < 0 ? '' : clean.slice(query + 1));
+  }
+  try { return new URL(url, 'http://localhost').searchParams; }
+  catch { return new URLSearchParams(); }
+}
 
 export class Localization {
   #resources = new Map();
@@ -38,7 +51,7 @@ export class Localization {
   format(key,values,options) { return formatComposite(this.text(key,options),values); }
 
   negotiate({ url = '/', headers = {} } = {}) {
-    const query = new URL(url, 'http://localhost').searchParams;
+    const query = requestSearchParams(url);
     const header = new Headers(headers);
     const supported = new Map(this.supportedCultures.map(value => [canonical(value), value]));
     const match = values => {
@@ -107,30 +120,33 @@ export class Localization {
     const parseLanguage = index => {
       let current = skipSeparators(index).index;
       if (current === acceptLanguage.length) return { next: current };
-      const language = /^[!#$%&'*+\-.^_`|~A-Za-z0-9]+/.exec(acceptLanguage.slice(current))?.[0];
-      if (!language) return null;
-      current = whitespace(current + language.length);
+      tokenSticky.lastIndex = current;
+      const language = tokenSticky.exec(acceptLanguage)?.[0];
+      if (!language) return { failed: true, next: current + 1 };
+      const tokenEnd = current + language.length;
+      current = whitespace(tokenEnd);
       let quality = 1;
       if (acceptLanguage[current] === ';') {
         current = whitespace(current + 1);
-        if (!['q', 'Q'].includes(acceptLanguage[current])) return null;
+        if (!['q', 'Q'].includes(acceptLanguage[current])) return { failed: true, next: tokenEnd };
         current = whitespace(current + 1);
-        if (acceptLanguage[current] !== '=') return null;
+        if (acceptLanguage[current] !== '=') return { failed: true, next: tokenEnd };
         current = whitespace(current + 1);
-        const number = /^[01](?:\.[0-9]*)?/.exec(acceptLanguage.slice(current))?.[0];
-        if (!number || number.length > 10 || /[0-9]/.test(acceptLanguage[current + number.length] ?? '')) return null;
+        qualitySticky.lastIndex = current;
+        const number = qualitySticky.exec(acceptLanguage)?.[0];
+        if (!number || number.length > 10 || /[0-9]/.test(acceptLanguage[current + number.length] ?? '')) return { failed: true, next: tokenEnd };
         quality = Number(number);
-        if (quality > 1) return null;
+        if (quality > 1) return { failed: true, next: tokenEnd };
         current = whitespace(current + number.length);
       }
       const next = skipSeparators(current);
-      if (!next.separator && next.index < acceptLanguage.length) return null;
+      if (!next.separator && next.index < acceptLanguage.length) return { failed: true, next: tokenEnd };
       return { next: next.index, language, quality };
     };
     const parsedLanguages = [];
     for (let index = 0; index < acceptLanguage.length && parsedLanguages.length < 3;) {
       const parsed = parseLanguage(index);
-      if (!parsed) { index++; continue; }
+      if (parsed.failed) { index = Math.max(index + 1, parsed.next); continue; }
       index = parsed.next;
       if (parsed.language) parsedLanguages.push(parsed);
     }

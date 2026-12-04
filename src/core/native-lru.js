@@ -52,7 +52,7 @@ export class NativeLruCache {
   delete(key) {
     const item = this.#items.get(key);
     if (!item) return false;
-    this.#items.delete(key); item.accessed = false; item.removed = true;
+    this.#items.delete(key); item.value = undefined; item.accessed = false; item.removed = true;
     // Removed nodes remain in their queue until a later cycle.
     return true;
   }

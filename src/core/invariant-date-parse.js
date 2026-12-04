@@ -128,7 +128,7 @@ function fallback(raw, { now, offsetMinutes }) {
       if (/^\s*(?:AM|PM)/i.test(raw)) return null;
       const hours = [...text.matchAll(/\d+/g)];
       if (!hours.length) return null;
-      const match = meridiems[0] && /^\s*(?:AM|PM)/i.test(raw) ? hours[0] : hours.at(-1);
+      const match = hours.at(-1);
       hour = Number(match[0]); text = normalizedSpace(text.slice(0, match.index) + ' ' + text.slice(match.index + match[0].length));
     }
     if (meridiem === 'AM' && hour > 12) return null;

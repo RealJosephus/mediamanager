@@ -308,6 +308,20 @@ test('caller cancellation closes a late or already returned lease without disabl
   activeRequest.abort(); await owner.close(); assert.equal(closed, 2); assert.equal(fixture.host.get('live-tv').status, 'active');
 });
 
+test('a live lease reports its close failure without affecting a later plugin disable', { timeout: 30000 }, async t => {
+  const chosen = source(); let closes = 0;
+  const fixture = await pluginFixture(t, { options: { 'live-tv': { invoke: () => ({
+    ...chosen, tunerHostId: 'controlled-host', close() { closes++; throw new Error('Controlled close failure.'); },
+  }) } } });
+  await fixture.host.install(await packageSource(fixture, providers));
+  const tuner = fixture.host.entries('tuner')[0];
+  const owner = await tuner.getChannelStream('channel', chosen.mediaSource.Id, [], { source: chosen });
+  await assert.rejects(owner.close(), /Controlled close failure/);
+  const disabled = await fixture.host.setEnabled('live-tv', false);
+  assert.equal(disabled.status, 'disabled');
+  assert.equal(closes, 1);
+});
+
 test('invalid opened sources are closed before rejection and a close failure still drains other owners', { timeout: 30000 }, async t => {
   const chosen = source(); let invalid = true, closed = 0, moduleClosed = 0, first = true;
   const fixture = await pluginFixture(t, { options: { 'live-tv': { closed: () => { moduleClosed++; }, invoke: () => ({

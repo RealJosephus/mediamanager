@@ -1,13 +1,17 @@
 import { md5Guid } from '../core/identity.js';
+import { quoteIdentifier as q } from '../database/model.js';
+import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.js';
+import { nativeTextSql } from '../database/native-text-sql.js';
 import { itemLibraryOptions } from '../library/options.js';
 import { normalizeLanguage } from '../library/media-streams.js';
-import { sameId } from '../library/records.js';
+import { idKey, sameId } from '../library/records.js';
 import { movieNativeType } from '../library/video-file-resolver.js';
 import { searchRemoteSubtitles } from '../playback/remote-subtitles.js';
 import { downloadSubtitle, subtitleDestinations } from '../playback/subtitle-storage.js';
 import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
 import { probeCompleteMedia } from '../storage/probe-lifecycle.js';
 import { nativeGuid } from '../users/native.js';
+import { lyricRefreshOptions } from '../lyrics/mutations.js';
 import { ScheduledTaskWorker } from './refresh-library-task.js';
 
 const tasks = {
@@ -21,18 +25,21 @@ const tasks = {
 
 async function downloadLyrics(services, item, options, signal) {
   const existing = await services.store.run(db => db.rows('MediaStreamInfos', {
-    columns: ['StreamIndex'], where: { ItemId: nativeGuid(item.Id), StreamType: 5 }, limit: 1,
+    columns: ['StreamIndex'], where: { ItemId: item.Id, StreamType: 5 }, limit: 1,
   }), { signal });
   if (existing.length) return;
   const [result] = await services.lyrics.search(item, { signal, isAutomated: true, libraryOptions: options });
   signal.throwIfAborted();
-  if (result) await services.lyrics.download(item, result.Id, { signal });
+  if (result && await services.lyrics.download(item, result.Id, { signal })) {
+    await services.metadata.refreshLiveItem(item, { ...lyricRefreshOptions(), signal });
+  }
 }
 
 async function downloadSubtitles(services, item, options, providers, signal, onError) {
   const languages = options.SubtitleDownloadLanguages;
   if (!languages?.length || item.VideoType && item.VideoType !== 'VideoFile' || !probeCompleteMedia(item)) return;
-  const sources = await services.library.getMediaSources(item.Id);
+  const sources = await services.library.getMediaSources(item.Id, { signal });
+  signal.throwIfAborted();
   const streams = sources.find(source => sameId(source.Id, item.Id))?.MediaStreams ?? [];
   const all = sources.flatMap(source => source.MediaStreams ?? []);
   const matches = (codes, stream) => codes.some(code => ordinalIgnoreCaseEquals(code, stream.Language ?? ''));
@@ -66,34 +73,50 @@ async function downloadSubtitles(services, item, options, providers, signal, onE
   if (downloaded) await services.metadata.refreshLiveItem(item, { MetadataRefreshMode: 'Default', ImageRefreshMode: 'Default', IsAutomated: true, signal });
 }
 
+async function downloadCandidateIds(database, definition, rootId, after) {
+  const sql = nativeTextSql(database.schemaName);
+  const { rows } = await database.client.query({
+    text: `SELECT "Id" FROM ${q(database.schemaName)}."BaseItems"
+      WHERE "MediaType" = $1 AND "IsVirtualItem" IS FALSE
+        AND ${sql.guidKey('"TopParentId"')} = $2 AND "PrimaryVersionId" IS NULL
+        AND "Type" = ANY($3::bytea[])
+        AND ("ChannelId" IS NULL OR ${sql.guidKey('"ChannelId"')} = '00000000000000000000000000000000')
+        ${definition.provider === 'lyric' ? 'AND "OwnerId" IS NULL' : ''}
+        AND ($4::bytea IS NULL OR "Id" > $4)
+      ORDER BY "Id" LIMIT 100`,
+    values: [nativeTextBytes(definition.mediaType), rootId, definition.itemTypes.map(type => nativeTextBytes(type)),
+      after === undefined ? null : nativeTextBytes(after)],
+  });
+  return rows.map(({ Id }) => decodeNativeTextBytes(Id, 'runtime'));
+}
+
 async function downloadMissing(services, definition, { signal, reportProgress }, onError) {
   const providers = services.plugins.entries(definition.provider);
   if (!providers.length) { reportProgress(100); return; }
   const roots = await services.library.getPhysicalScanRoots({ signal });
   for (const [index, root] of roots.entries()) {
+    signal.throwIfAborted();
     const options = await itemLibraryOptions(services.library, root);
+    signal.throwIfAborted();
     const lyrics = definition.provider === 'lyric';
     const disabled = (lyrics ? options.DisabledLyricFetchers : options.DisabledSubtitleFetchers) ?? [];
     if (providers.every(provider => disabled.some(name => ordinalIgnoreCaseEquals(name, provider.name)))
       || !lyrics && !options.SubtitleDownloadLanguages?.length) continue;
+    const rootId = idKey(nativeGuid(root.Id));
     let after;
     for (;;) {
       signal.throwIfAborted();
-      const rows = await services.store.run(db => db.rows('BaseItems', {
-        columns: ['Id'], where: { MediaType: definition.mediaType, IsVirtualItem: false,
-          TopParentId: nativeGuid(root.Id), PrimaryVersionId: null, ...(lyrics && { OwnerId: null }) },
-        whereIn: { Type: definition.itemTypes, ChannelId: [null, '00000000-0000-0000-0000-000000000000'] }, after, limit: 100,
-      }), { signal });
-      if (!rows.length) break;
-      for (const { Id } of rows) {
+      const ids = await services.store.run(db => downloadCandidateIds(db, definition, rootId, after), { signal });
+      if (!ids.length) break;
+      for (const Id of ids) {
         signal.throwIfAborted();
         try {
-          await services.library.withItemRecord(Id, {}, item => lyrics
+          await services.library.withItemRecord(Id, { signal }, item => lyrics
             ? downloadLyrics(services, item, options, signal)
             : downloadSubtitles(services, item, options, providers, signal, onError));
         } catch (error) { signal.throwIfAborted(); onError(error); }
       }
-      after = { Id: rows.at(-1).Id };
+      after = ids.at(-1);
     }
     reportProgress(100 * (index + 1) / roots.length);
   }

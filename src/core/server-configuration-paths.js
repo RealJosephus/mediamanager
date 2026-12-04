@@ -2,8 +2,15 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { clrTrim } from '../metadata/whitespace.js';
+import { identityPathStyle } from '../storage/uri.js';
 
 const nonempty = value => value != null && clrTrim(value) !== '';
+function joinIdentityChild(directory, name) {
+  const style = identityPathStyle(directory);
+  if (style === 'windows') return path.win32.join(directory, name);
+  if (style === 'uri') return directory.replace(/\/+$/u, '') + '/' + name;
+  return path.posix.join(directory, name);
+}
 const absentCodes = new Set(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EINVAL', 'ENAMETOOLONG', 'EIO']);
 const cacheTag = 'Signature: 8a477f597d28d172789f06886806bc55\n'
   + '# This file is a cache directory tag created by Jellyfin.\n'
@@ -36,7 +43,7 @@ export class ServerConfigurationPaths {
     if (!nonempty(nextPath) || (currentPath ?? '') === nextPath) return;
     const directory = await exists(fileSystem, nextPath, true);
     if (!directory.exists) throw Object.assign(new Error(`${nextPath} does not exist.`, directory.error ? { cause: directory.error } : undefined), { code: 'ENOENT', status: 404 });
-    const probe = path.join(nextPath, randomUUID());
+    const probe = joinIdentityChild(nextPath, randomUUID());
     await fileSystem.writeFile(probe, '');
     await fileSystem.unlink(probe);
   }

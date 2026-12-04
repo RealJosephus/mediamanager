@@ -8,6 +8,7 @@ import { ScheduledTaskWorker } from './refresh-library-task.js';
 
 const dayMilliseconds = 86_400_000;
 const maintenance = { categoryKey: 'TasksMaintenanceCategory', category: 'Maintenance', configurable: true };
+const directoryMarkers = new Set(['.jellyfin-cache', '.jellyfin-transcode', 'cachedir.tag']);
 
 export class CleanActivityLogTaskWorker extends ScheduledTaskWorker {
   constructor({ activities, getConfiguration, clock = () => new Date(), ...options }) {
@@ -37,7 +38,8 @@ export class CleanupUserDataTaskWorker extends ScheduledTaskWorker {
         categoryKey: 'TasksMaintenanceCategory', category: 'Maintenance', defaultTriggers: [] },
       run: async ({ signal, reportProgress }) => {
         const cutoff = new Date(clock().valueOf() - 90 * dayMilliseconds).toISOString().replace('T', ' ').replace('Z', '0000');
-        await databaseStore.run(db => {
+        const execute = typeof databaseStore.transaction === 'function' ? databaseStore.transaction : databaseStore.run;
+        await execute.call(databaseStore, db => {
           const sql = nativeTextSql(db.schemaName);
           return db.client.query('DELETE FROM ' + quoteIdentifier(db.schemaName) + '."UserData" WHERE '
             + sql.guidKey('"ItemId"') + ' = $1 AND ' + sql.utcDateTimeKey('"RetentionDate"') + ' < $2',
@@ -112,8 +114,14 @@ export class CleanLogFilesTaskWorker extends ScheduledTaskWorker {
         descriptionArguments: () => [retention()],
         defaultTriggers: [{ Type: 'IntervalTrigger', IntervalTicks: 864_000_000_000n }],
       },
-      run: operation => cleanDirectory(fs, applicationPaths.logDirectoryPath, clock().valueOf() - retention() * dayMilliseconds,
-        { ...operation, includeFile: name => !name.startsWith('log_'), removeEmpty: false }),
+      run: operation => {
+        const days = retention();
+        if (days == null || !Number.isFinite(days) || days < 0) {
+          throw new Error(`Log File Retention days must be at least 0. Currently: ${days ?? ''}`);
+        }
+        return cleanDirectory(fs, applicationPaths.logDirectoryPath, clock().valueOf() - days * dayMilliseconds,
+          { ...operation, includeFile: name => !name.startsWith('log_'), removeEmpty: false });
+      },
     });
   }
 }
@@ -130,7 +138,7 @@ export class DeleteTranscodeFilesTaskWorker extends ScheduledTaskWorker {
       run: async operation => {
         operation.reportProgress(50);
         await cleanDirectory(fs, await encodingPaths.getTranscodePath(), clock().valueOf() - dayMilliseconds,
-          { ...operation, onError: options.onError ?? (() => {}) });
+          { ...operation, includeFile: name => !directoryMarkers.has(name.toLowerCase()), onError: options.onError ?? (() => {}) });
       },
     });
   }
@@ -147,7 +155,8 @@ export class DeleteCacheFilesTaskWorker extends ScheduledTaskWorker {
       },
       run: async operation => {
         const { cachePath, tempPath } = applicationPaths;
-        const now = clock().valueOf(), cleanup = { ...operation, onError: options.onError ?? (() => {}) };
+        const now = clock().valueOf(), cleanup = { ...operation, includeFile: name => !directoryMarkers.has(name.toLowerCase()),
+          onError: options.onError ?? (() => {}) };
         if (cachePath && !(tempPath && withinDirectory(tempPath, cachePath))) await withStorageGeneration(async () => {
           // A metadata prefix can have no directory entry on its parent's backend.
           const roots = new Set([cachePath]);

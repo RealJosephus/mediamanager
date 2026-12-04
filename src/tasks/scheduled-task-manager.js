@@ -19,6 +19,7 @@ function nullableBoolean(value, name) {
 export class ScheduledTaskManager extends EventEmitter {
   #closePromise;
   #workers = [];
+  #admissions = new WeakMap();
   #reads = new Set();
   #shutdownRequested = false;
 
@@ -35,9 +36,9 @@ export class ScheduledTaskManager extends EventEmitter {
     }
   }
 
-  async register(extension) {
+  async register(extension, admission) {
     if (this.#closePromise || this.#shutdownRequested) throw taskError(503, 'task-unavailable', 'Scheduled tasks are closing.');
-    const worker = extension.create(this.options);
+    const worker = extension.create(admission ? { ...this.options, pluginAdmission: admission } : this.options);
     const listeners = [];
     let disposing, forwarding = false;
     const dispose = () => disposing ??= (async () => {
@@ -54,16 +55,17 @@ export class ScheduledTaskManager extends EventEmitter {
     })();
     if (this.#workers.includes(worker)) throw new TypeError('Duplicate or invalid plugin task.');
     try {
-      if (typeof worker?.id !== 'string' || !worker.id || this.#find(worker.id)
+      if (typeof worker?.id !== 'string' || !worker.id || this.#find(worker.id, true)
         || !workerMethods.every(name => typeof worker[name] === 'function')
         || worker.configurable && (typeof worker.isHidden !== 'function' || typeof worker.isEnabled !== 'function')) {
         throw new TypeError('Duplicate or invalid plugin task.');
       }
       for (const name of taskEvents) {
-        const listener = event => { if (forwarding) this.emit(name, event); };
+        const listener = event => { if (forwarding && this.#isAdmitted(worker)) this.emit(name, event); };
         listeners.push([name, listener]);
         worker.on(name, listener);
       }
+      if (admission) this.#admissions.set(worker, admission);
       this.#workers.push(worker);
       forwarding = true;
       if (this.initialized) await worker.initialize();
@@ -88,7 +90,7 @@ export class ScheduledTaskManager extends EventEmitter {
     nullableBoolean(isEnabled, 'isEnabled');
     const owners = [];
     try {
-      for (const worker of this.#workers) owners.push({ worker, owner: worker.admitInfo() });
+      for (const worker of this.#workers) if (this.#isAdmitted(worker)) owners.push({ worker, owner: worker.admitInfo() });
       const ordered = owners.map(entry => ({ ...entry, name: entry.worker.name })).sort((left, right) => left.name.localeCompare(right.name));
       const result = [];
       for (const { worker, owner } of ordered) {
@@ -104,10 +106,12 @@ export class ScheduledTaskManager extends EventEmitter {
     } finally { for (const { owner } of owners) owner.release(); }
   }); }
 
-  #find(id) {
+  #isAdmitted(worker) { return this.#admissions.get(worker)?.isAdmitted() !== false; }
+
+  #find(id, includePending = false) {
     if (typeof id !== 'string') return undefined;
     const key = id.toLowerCase();
-    return this.#workers.find(worker => worker.id.toLowerCase() === key);
+    return this.#workers.find(worker => worker.id.toLowerCase() === key && (includePending || this.#isAdmitted(worker)));
   }
 
   has(id) { return this.#find(id) !== undefined; }

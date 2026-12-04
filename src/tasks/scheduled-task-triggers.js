@@ -169,19 +169,7 @@ export class ScheduledTaskTriggerScheduler {
     runtime.timer = handle;
   }
 
-  #fire(runtime) {
-    if (this.#closed || !runtime.active) return;
-    runtime.timer = null;
-    if (runtime.info.Type === 'IntervalTrigger') {
-      try { runtime.lastStart = this.#now(); }
-      catch (error) { this.#report(error); }
-    }
-    if (this.#closed || !runtime.active) return;
-    try { if (!this.canTrigger()) return; }
-    catch (error) { this.#report(error); return; }
-    if (this.#closed || !runtime.active) return;
-    try { void Promise.resolve(this.onTrigger({ ...runtime.info })).catch(error => this.#report(error)); }
-    catch (error) { this.#report(error); }
+  #reschedule(runtime) {
     if (this.#closed || !runtime.active) return;
     try {
       const handle = this.timers.set(() => {
@@ -197,6 +185,36 @@ export class ScheduledTaskTriggerScheduler {
       }
       runtime.restart = handle;
     } catch (error) { this.#report(error); }
+  }
+
+  #finishFire(runtime, allowed) {
+    if (this.#closed || !runtime.active) return;
+    if (allowed) {
+      try { void Promise.resolve(this.onTrigger({ ...runtime.info })).catch(error => this.#report(error)); }
+      catch (error) { this.#report(error); }
+    }
+    this.#reschedule(runtime);
+  }
+
+  #fire(runtime) {
+    if (this.#closed || !runtime.active) return;
+    runtime.timer = null;
+    if (runtime.info.Type === 'IntervalTrigger') {
+      try { runtime.lastStart = this.#now(); }
+      catch (error) { this.#report(error); }
+    }
+    if (this.#closed || !runtime.active) return;
+    let allowed;
+    try { allowed = this.canTrigger(); }
+    catch (error) { this.#report(error); this.#reschedule(runtime); return; }
+    if (typeof allowed?.then === 'function') {
+      void allowed.then(
+        value => this.#finishFire(runtime, Boolean(value)),
+        error => { this.#report(error); this.#reschedule(runtime); }
+      );
+      return;
+    }
+    this.#finishFire(runtime, Boolean(allowed));
   }
 
   #report(error) {

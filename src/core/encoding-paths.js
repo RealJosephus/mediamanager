@@ -5,6 +5,10 @@ const absentCodes = new Set(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EINVAL', '
 
 async function* markerFiles(root, fileSystem, followDirectoryLinks) {
   const directories = [root];
+  const visited = new Set();
+  if (followDirectoryLinks && typeof fileSystem.realpath === 'function') {
+    try { visited.add(await fileSystem.realpath(root)); } catch { /* ignore root realpath error */ }
+  }
   for (let index = 0; index < directories.length; index++) {
     const directory = directories[index];
     for await (const entry of await fileSystem.opendir(directory)) {
@@ -14,7 +18,17 @@ async function* markerFiles(root, fileSystem, followDirectoryLinks) {
         try { isDirectory = (await fileSystem.stat(filename)).isDirectory(); }
         catch (error) { if (!absentCodes.has(error.code)) throw error; }
       }
-      if (isDirectory) { directories.push(filename); continue; }
+      if (isDirectory) {
+        if (followDirectoryLinks && typeof fileSystem.realpath === 'function') {
+          let resolved;
+          try { resolved = await fileSystem.realpath(filename); }
+          catch (error) { if (absentCodes.has(error.code)) continue; throw error; }
+          if (visited.has(resolved)) continue;
+          visited.add(resolved);
+        }
+        directories.push(filename);
+        continue;
+      }
       const name = process.platform === 'win32' ? entry.name.toLowerCase() : entry.name;
       if (name.startsWith('.jellyfin-')) yield filename;
     }
@@ -35,8 +49,8 @@ export class EncodingPaths {
     const { cachePath } = this.applicationPaths;
     const directory = options.TranscodingTempPath == null || options.TranscodingTempPath === ''
       ? cachePath && path.join(cachePath, 'transcodes') : options.TranscodingTempPath;
-    if (create) await this.fileSystem.mkdir(directory, { recursive: true });
     if (!directory) return null;
+    if (create) await this.fileSystem.mkdir(directory, { recursive: true });
     let otherMarker;
     try {
       for await (const filename of markerFiles(directory, this.fileSystem, create)) {

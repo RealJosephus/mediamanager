@@ -171,6 +171,12 @@ test('scheduled cache cleanup removes an expired image written on its configured
     await utimes(physical, expired, expired);
     const fresh = path.join(path.dirname(physical), 'fresh.png');
     await writeFile(fresh, bytes);
+    const markers = ['.jellyfin-cache', 'CACHEDIR.TAG', '.jellyfin-transcode'];
+    for (const marker of markers) {
+      const location = path.join(backend, marker);
+      await writeFile(location, marker);
+      await utimes(location, expired, expired);
+    }
     // This name is hidden by the metadata mount and belongs to a different backend.
     await mkdir(path.dirname(result.path), { recursive: true });
     await writeFile(result.path, 'shadowed');
@@ -189,6 +195,7 @@ test('scheduled cache cleanup removes an expired image written on its configured
     assert.equal((await runtime.tasks.get(task.Id)).LastExecutionResult.Status, 'Completed');
     await assert.rejects(stat(physical), { code: 'ENOENT' });
     assert.deepEqual(await readFile(fresh), bytes);
+    for (const marker of markers) assert.equal(await readFile(path.join(backend, marker), 'utf8'), marker);
     assert.equal(await readFile(result.path, 'utf8'), 'shadowed');
     await assert.rejects(stat(temp), { code: 'ENOENT' });
     assert.equal(await readFile(excluded, 'utf8'), 'excluded');

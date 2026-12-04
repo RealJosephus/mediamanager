@@ -44,17 +44,20 @@ test('daily workers select missing media streams, honor provider and language se
   skip: !postgresTestConnectionString,
 }, async t => {
   const db = await createPostgresTestDatabase(t, 'sidecars'), store = { run: fn => fn(db) };
-  const root = id(50), collection = id(51), media = path.resolve('task-fixture-media'), items = new Map();
-  await db.insert('BaseItems', postgresTestRow('BaseItems', { Id: root, Type: 'MediaBrowser.Controller.Entities.Folder' }));
-  async function put(number, name, kind) {
+  const root = 'A0B0C0D0-0000-0000-0000-000000000050', collection = id(51), otherRoot = id(56);
+  const media = path.resolve('task-fixture-media'), items = new Map();
+  for (const Id of [root, otherRoot]) await db.insert('BaseItems', postgresTestRow('BaseItems', { Id, Type: 'MediaBrowser.Controller.Entities.Folder' }));
+  async function put(number, name, kind, storage = {}) {
     const Id = id(number), audio = kind === 'Audio', item = { Id, Type: kind, MediaType: audio ? 'Audio' : 'Video',
       Name: name, Path: path.join(media, name + (audio ? '.mp3' : '.mkv')) };
     await db.insert('BaseItems', postgresTestRow('BaseItems', { ...item, IsVirtualItem: false, ParentId: root, TopParentId: root,
-      Type: 'MediaBrowser.Controller.Entities.' + (audio ? 'Audio.Audio' : 'Movies.Movie') }));
+      Type: 'MediaBrowser.Controller.Entities.' + (audio ? 'Audio.Audio' : 'Movies.Movie'), ...storage }));
     items.set(Id, item); return item;
   }
-  await put(52, 'song', 'Audio');
-  const existing = await put(53, 'existing', 'Audio'), movie = await put(54, 'movie', 'Movie');
+  const song = await put(52, 'song', 'Audio', { TopParentId: root.replaceAll('-', '').replaceAll('B', 'b') });
+  const existing = await put(53, 'existing', 'Audio');
+  const movie = await put(54, 'movie', 'Movie', { ChannelId: '00000000000000000000000000000000' });
+  await put(55, 'outside', 'Audio', { ParentId: otherRoot, TopParentId: otherRoot });
   const stream = (item, index, type, language) => db.insert('MediaStreamInfos', postgresTestRow('MediaStreamInfos', {
     ItemId: item.Id, StreamIndex: index, StreamType: type, Language: language, IsDefault: true, Codec: type === 2 ? 'subrip' : 'aac',
   }));
@@ -81,16 +84,22 @@ test('daily workers select missing media streams, honor provider and language se
   }, getSubtitles: async () => ({ format: 'srt', bytes: Buffer.from('Subtitle text'), language: 'eng', forced: false, hearingImpaired: false }) });
   const services = { store, library, plugins: { entries: kind => kind === 'lyric' ? ['Bad', 'Other', 'Preferred'].map(lyric) : ['Bad', 'Subtitle'].map(subtitle) },
     storage: { vfs, identityMap }, fileSystem, runBackground: fn => fn(), onError: error => errors.push(error),
-    metadata: { refreshLiveItem: async item => refresh.push([item.Id, await fileSystem.readFile(path.join(media, 'movie.eng.srt'), 'utf8')]) } };
+    metadata: { refreshLiveItem: async item => {
+      const isSong = item.Id === song.Id;
+      const filename = path.join(media, isSong ? 'song.txt' : 'movie.eng.srt');
+      refresh.push([item.Id, await fileSystem.readFile(filename, 'utf8')]);
+      if (isSong) await stream(item, 0, 5, 'eng');
+    } } };
   services.lyrics = createLyricService(services);
   for (const key of ['DownloadLyrics', 'DownloadSubtitles']) {
     const worker = new DownloadMediaTaskWorker({ key, services, onError: services.onError });
     t.after(() => worker.close());
     assert.deepEqual(worker.definition.defaultTriggers, [{ Type: 'IntervalTrigger', IntervalTicks: 864000000000n }]);
     assert.equal((await worker.execute()).Status, 'Completed');
+    if (key === 'DownloadLyrics') assert.equal((await worker.execute()).Status, 'Completed');
   }
   assert.deepEqual(errors, []);
   assert.deepEqual(calls, [['Preferred', 'song', true], ['Other', 'song', true], ['Subtitle', 'eng', true, true]]);
   assert.equal(await fileSystem.readFile(path.join(media, 'song.txt'), 'utf8'), 'Preferred');
-  assert.deepEqual(refresh, [[movie.Id, 'Subtitle text']]);
+  assert.deepEqual(refresh, [[song.Id, 'Preferred'], [movie.Id, 'Subtitle text']]);
 });

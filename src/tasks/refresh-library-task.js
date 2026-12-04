@@ -135,7 +135,7 @@ export class ScheduledTaskWorker extends EventEmitter {
   #infoOwners = new Set();
 
   constructor({ definition, run, ensureAvailable = () => {}, localization, clock = () => new Date(), onError = () => {}, store,
-    programDataPath, configurationDirectoryPath, dataPath, timers } = {}) {
+    programDataPath, configurationDirectoryPath, dataPath, timers, pluginAdmission } = {}) {
     super({ captureRejections: true });
     if (!definition || typeof definition.id !== 'string' || typeof definition.key !== 'string'
       || !Array.isArray(definition.defaultTriggers) || typeof run !== 'function'
@@ -155,11 +155,14 @@ export class ScheduledTaskWorker extends EventEmitter {
       configurationDirectoryPath,
       dataPath
     }) : null);
+    const canTrigger = () => !this.configurable || this.isEnabled();
     this.#triggerScheduler = new ScheduledTaskTriggerScheduler({
       clock,
       timers: this.timers,
       getLastResult: () => this.#lastExecutionResult,
-      canTrigger: () => !this.configurable || this.isEnabled(),
+      canTrigger: () => pluginAdmission && !pluginAdmission.isAdmitted()
+        ? pluginAdmission.whenAdmitted().then(admitted => admitted && canTrigger())
+        : canTrigger(),
       onTrigger: trigger => this.#enqueue({ maxRuntimeTicks: trigger.MaxRuntimeTicks }, false),
       onError: error => this.#report(error)
     });

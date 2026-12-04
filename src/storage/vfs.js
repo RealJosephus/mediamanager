@@ -28,10 +28,14 @@ function syntheticEntry(path) {
 
 export class VirtualFileSystem {
   #registry;
+  #isInstanceAdmitted;
   #mounts = new Map();
   #mountRevision = 0;
 
-  constructor(registry) { this.#registry = registry; }
+  constructor(registry, { isInstanceAdmitted } = {}) {
+    this.#registry = registry;
+    this.#isInstanceAdmitted = isInstanceAdmitted;
+  }
 
   mountDefinitions() { return [...this.#mounts.values()]; }
 
@@ -61,7 +65,9 @@ export class VirtualFileSystem {
 
   resolve(path) {
     const resolved = this.resolveMount(path);
-    const adapter = this.#registry.getInstance(resolved.mount.instanceId);
+    const { instanceId } = resolved.mount;
+    if (this.#isInstanceAdmitted?.(instanceId) === false) throw new StorageError('not-supported', 'The storage plugin is unavailable.');
+    const adapter = this.#registry.getInstance(instanceId);
     return { ...resolved, adapter, capabilities: mountCapabilities(resolved.mount.capabilities, adapter) };
   }
 

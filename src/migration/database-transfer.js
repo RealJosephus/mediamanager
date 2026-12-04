@@ -713,6 +713,13 @@ async function exportMountContracts(source, options) {
   return { sourceContract, targetContract };
 }
 
+async function assertStandaloneSqlite(filename, label) {
+  for (const suffix of ['-wal', '-journal']) {
+    const sidecar = await optionalRegularFile(filename + suffix, `${label} ${suffix} sidecar`);
+    if (sidecar && sidecar.size > 0n) throw new Error(`${label} has a nonempty ${suffix} sidecar`);
+  }
+}
+
 async function readStableSqliteFile(filename, options, expectedGeneration, lease, label) {
   lease.assertHeld();
   const generation = expectedGeneration
@@ -722,6 +729,7 @@ async function readStableSqliteFile(filename, options, expectedGeneration, lease
   let target;
   let transaction = false;
   try {
+    await assertStandaloneSqlite(filename, label);
     target = new SqliteDatabase(filename, { readOnly: true });
     await assertNamedFileGeneration(filename, generation, label);
     target.database.exec('BEGIN');
@@ -734,6 +742,7 @@ async function readStableSqliteFile(filename, options, expectedGeneration, lease
     transaction = false;
     target.close();
     target = undefined;
+    await assertStandaloneSqlite(filename, label);
     lease.assertHeld();
     await assertNamedFileGeneration(filename, generation, label);
     return { envelope, tables, mapOrder, generation };

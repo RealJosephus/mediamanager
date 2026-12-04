@@ -8,8 +8,15 @@ export class XmlError extends Error {
   constructor(message) { super(message); this.name = 'XmlError'; }
 }
 
+function hasMarkupDoctype(xml) {
+  // Single-pass alternation prevents interleaved comments and CDATA sections
+  // from hiding a real DOCTYPE declaration across separate replacement passes.
+  const withoutCommentsAndCdata = xml.replace(/<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>/gu, ' ');
+  return /<!DOCTYPE\b/iu.test(withoutCommentsAndCdata);
+}
+
 export function readXml(xml) {
-  if (/<!DOCTYPE\b/i.test(xml)) throw new XmlError('DTD declarations are prohibited.');
+  if (hasMarkupDoctype(xml)) throw new XmlError('DTD declarations are prohibited.');
   const validation = XMLValidator.validate(xml);
   if (validation !== true) throw new XmlError(validation.err.msg);
   const convert = (entry, inheritedNamespaces = {}) => {

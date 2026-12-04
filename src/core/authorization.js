@@ -23,9 +23,21 @@ export function parseAuthorizationParts(value) {
   return result;
 }
 
+function requestSearchParams(url) {
+  if (typeof url !== 'string') return new URLSearchParams();
+  if (url.startsWith('/')) {
+    const hash = url.indexOf('#');
+    const clean = hash < 0 ? url : url.slice(0, hash);
+    const query = clean.indexOf('?');
+    return new URLSearchParams(query < 0 ? '' : clean.slice(query + 1));
+  }
+  try { return new URL(url, 'http://localhost').searchParams; }
+  catch { return new URLSearchParams(); }
+}
+
 export function readAuthorization(request, { enableLegacyAuthorization = false } = {}) {
   const headers = new Headers(request.headers);
-  const query = request.query instanceof URLSearchParams ? request.query : new URL(request.url, 'http://localhost').searchParams;
+  const query = request.query instanceof URLSearchParams ? request.query : requestSearchParams(request.url);
   const queryValue = name => [...query].filter(([key]) => key.toLowerCase() === name.toLowerCase())
     .map(([, value]) => value).join(',');
   let raw = headers.get('Authorization');

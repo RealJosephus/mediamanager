@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import * as fs from 'node:fs/promises';
+import filePromises, * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
 import { text } from 'node:stream/consumers';
+import { setTimeout as delay } from 'node:timers/promises';
 import { inspect, isDeepStrictEqual } from 'node:util';
 import { PluginHost } from '../../src/plugins/host.js';
 import { verifyRelease } from '../../src/plugins/package.js';
@@ -48,6 +50,64 @@ async function diagnosticFixture(t,{onError,...options}={}) {
   t.after(async()=>{await fixture.host.close();diagnostics.verify();});
   return Object.assign(fixture,{diagnostics});
 }
+
+test('plugin state is private and tolerates a transient Windows replacement failure', async t => {
+  const fixture = await pluginFixture(t), source = await fixturePackage(fixture.root);
+  const filename = path.join(fixture.host.directory, 'state.json'), rename = fs.rename;
+  const windows = process.platform === 'win32';
+  let attempts = 0;
+  const hook = t.mock.method(filePromises, 'rename', async (temporary, target) => {
+    if (target === filename && ++attempts === 1 && windows)
+      throw Object.assign(new Error('Controlled file sharing failure.'), { code: 'EBUSY' });
+    await rename(temporary, target);
+  });
+  syncBuiltinESMExports();
+  try { await fixture.host.install(source); }
+  finally { hook.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(attempts, windows ? 2 : 1);
+  if (!windows) assert.equal((await fs.stat(filename)).mode & 0o077, 0);
+  assert.equal(JSON.parse(await fs.readFile(filename, 'utf8')).plugins.fixture.enabled, true);
+});
+
+test('a verified plugin image keeps its admitted release while uninstall proceeds', async t => {
+  const fixture = await pluginFixture(t), source = await fixturePackage(fixture.root), icon = 'icon.png';
+  const manifestFile = path.join(source, 'package.json'), manifest = JSON.parse(await fs.readFile(manifestFile));
+  manifest.mediamanager.imagePath = icon;
+  await fs.writeFile(manifestFile, JSON.stringify(manifest));
+  const bytes = Buffer.from('Controlled plugin icon bytes.');
+  await fs.writeFile(path.join(source, icon), bytes);
+  await fixture.host.install(source);
+  const state = JSON.parse(await fs.readFile(path.join(fixture.host.directory, 'state.json')));
+  const installed = path.join(fixture.host.directory, 'packages', state.plugins.fixture.package.release, icon);
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  const readFile = filePromises.readFile;
+  let reads = 0;
+  const hook = t.mock.method(filePromises, 'readFile', async (filename, ...args) => {
+    if (filename === installed) { reads++; entered.resolve(); await resume.promise; }
+    return readFile(filename, ...args);
+  });
+  syncBuiltinESMExports();
+  const deadline = new AbortController();
+  const expiry = delay(5000, undefined, { signal: deadline.signal }).then(() => assert.fail('The image held the plugin state queue.'));
+  const images = Promise.all([fixture.host.image('fixture'), fixture.host.image('fixture')]);
+  let removal;
+  try {
+    await Promise.race([entered.promise, expiry, images.then(() => assert.fail('The image read did not enter the fixture.'))]);
+    removal = fixture.host.uninstall('fixture');
+    await Promise.race([removal, expiry]);
+    await fs.stat(installed);
+    resume.resolve();
+    const results = await images;
+    assert.deepEqual(results, Array.from({ length: 2 }, () => ({ bytes, contentType: 'image/png' })));
+    assert.equal(reads, 1);
+    await fixture.host.beginClose();
+    await assert.rejects(fs.stat(installed), { code: 'ENOENT' });
+  } finally {
+    deadline.abort(); resume.resolve();
+    await Promise.allSettled([images, removal, expiry]);
+    hook.mock.restore(); syncBuiltinESMExports();
+  }
+});
 
 async function dependencyPackage(root,{id='fixture',label='initial',failure,allSdk=false}={}) {
   const source=await fixturePackage(root,{id,label,failure});
@@ -586,6 +646,17 @@ test('multilingual package digests survive locale changes and migrate only verif
   const descriptor = legacy.plugins.fixture.package;
   delete descriptor.digestVersion; descriptor.digest = hash.digest('hex');
   assert.notEqual(descriptor.digest, installed.digest);
+  const disabledLegacy = structuredClone(legacy);
+  disabledLegacy.plugins.fixture.enabled = false;
+  await fs.writeFile(stateFile, JSON.stringify(disabledLegacy));
+  const snapshotErrors = [];
+  const snapshot = await PluginHost.open({ snapshotOf: directory, preinstalled: false, onError: error => snapshotErrors.push(error) });
+  try {
+    assert.equal(snapshot.get('fixture').status, 'disabled');
+    assert.equal(snapshot.get('fixture').error, null);
+    assert.deepEqual(snapshotErrors, []);
+    assert.deepEqual(JSON.parse(await fs.readFile(stateFile)), disabledLegacy);
+  } finally { await snapshot.close(); }
   await fs.writeFile(stateFile, JSON.stringify(legacy));
   const migrated = await open('sv_SE.UTF-8'), reopened = await open('en_US.UTF-8');
   for (const result of [migrated, reopened]) { assert.equal(result.status, 'active'); assert.equal(result.digest, installed.digest); }

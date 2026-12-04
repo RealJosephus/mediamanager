@@ -35,8 +35,8 @@ function validate(configuration) {
     if (mount.caseSensitive !== undefined && typeof mount.caseSensitive !== 'boolean') throw new TypeError('Mount caseSensitive must be a boolean.');
   }
 }
-function storageNamespace(definition, registry, portableMountContract) {
-  const vfs = new VirtualFileSystem(registry);
+function storageNamespace(definition, registry, portableMountContract, isInstanceAdmitted) {
+  const vfs = new VirtualFileSystem(registry, { isInstanceAdmitted });
   const mediaPrefixes=definition.prefixes.filter(prefix=>prefix.purpose!=='metadata');
   const metadataPrefixes=definition.prefixes.filter(prefix=>prefix.purpose==='metadata');
   // Preserve declared identity/access namespaces while making nested roots
@@ -146,7 +146,7 @@ function lookupEnvironmentVariable(environment, reference) {
   return undefined;
 }
 
-async function buildStorage(definition, { extensions, environment, portableMountContract, tolerateUnavailable, strictType,
+async function buildStorage(definition, { extensions, extensionAdmissions, environment, portableMountContract, tolerateUnavailable, strictType,
   spoolRoot, adapterOptions = {}, openPinnedRead }) {
   const credential = reference => {
     if (typeof reference !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(reference)) throw new TypeError('Storage credentialRef must name an environment variable.');
@@ -156,6 +156,8 @@ async function buildStorage(definition, { extensions, environment, portableMount
   };
   validate(definition);
   const registry = new StorageRegistry(), unavailable = [];
+  const instanceAdmissions = new Map(definition.instances.map(instance => [instance.id, extensionAdmissions?.get(instance.type)]));
+  const isInstanceAdmitted = id => instanceAdmissions.get(id)?.isAdmitted() !== false;
   try {
     for (const extension of extensions.values()) registry.registerType(extension.type,
       (config, options) => extension.create(config,{...options,resolveCredential:credential}));
@@ -170,8 +172,8 @@ async function buildStorage(definition, { extensions, environment, portableMount
       }
     }
     const { vfs, identityMap, metadataIdentityMap, ignoreIdentityMap, contract } =
-      storageNamespace(definition, registry, portableMountContract);
-    const owner = { registry, vfs, identityMap, metadataIdentityMap, ignoreIdentityMap, unavailable,
+      storageNamespace(definition, registry, portableMountContract, isInstanceAdmitted);
+    const owner = { registry, vfs, identityMap, metadataIdentityMap, ignoreIdentityMap, unavailable, isInstanceAdmitted,
       portableMountContract: contract, definition, configurationHash: createHash('sha256').update(JSON.stringify(definition)).digest('hex'),
       users: new Set(), reads: new Set() };
     const openReader = openPinnedRead && ((filename, options) => openPinnedRead(owner, 'openRead', filename, options));
@@ -262,7 +264,8 @@ export async function createConfiguredStorage(filename, { environment = process.
   let configuration, current, closing, closed = false, initializing = true, tail = Promise.resolve();
   const operations = new AsyncLocalStorage();
   const activeOwner = () => operations.getStore()?.owner ?? current;
-  const extensions = new Map(), listeners = new Set(), beforeListeners = new Set(), admissionListeners = new Set(), retiring = new Set();
+  const extensions = new Map(), extensionAdmissions = new Map();
+  const listeners = new Set(), beforeListeners = new Set(), admissionListeners = new Set(), retiring = new Set();
   const readerShutdown = new AbortController(), readers = new Set();
   const notify = async context => { for (const listener of listeners) await listener(context); };
   const report = async error => { try { await plugins.onError(error); } catch { /* Diagnostics cannot interrupt storage ownership transfer. */ } };
@@ -335,7 +338,7 @@ export async function createConfiguredStorage(filename, { environment = process.
     catch (error) { await close(); throw error; }
   };
   const change = async (definition, save = true, strictType, recover = true, { propagateRetireError = false, admissions } = {}) => {
-    const candidate = await buildStorage(definition, { extensions, environment, portableMountContract,
+    const candidate = await buildStorage(definition, { extensions, extensionAdmissions, environment, portableMountContract,
       tolerateUnavailable: initializing || !save || !recover, strictType, spoolRoot: current?.fileSystem.spoolRoot, openPinnedRead });
     try {
       if (save && !initializing) await prepareConfiguration?.(candidate.fileSystem);
@@ -399,13 +402,15 @@ export async function createConfiguredStorage(filename, { environment = process.
       configuration.prefixes.push({identityRoot:definition.identityRoot,accessRoot,style:definition.style,
         caseSensitive:definition.caseSensitive ?? definition.style !== 'windows',returnAccess:definition.returnAccess ?? 'Application storage identity is retained.',purpose:'application'});
     }
-    await plugins.bind('storage', async extension => {
+    await plugins.bind('storage', async (extension, _id, admission) => {
       if (typeof extension.type !== 'string' || typeof extension.create !== 'function' || extensions.has(extension.type)) throw new TypeError('Storage extension type must be unique and provide create().');
       extensions.set(extension.type,extension);
+      if (admission) extensionAdmissions.set(extension.type, admission);
+      const unregister = () => { extensions.delete(extension.type); extensionAdmissions.delete(extension.type); };
       try { if (!initializing) await enqueue(()=>change(configuration,false,extension.type)); }
-      catch (error) { extensions.delete(extension.type); throw error; }
+      catch (error) { unregister(); throw error; }
       return async () => {
-        extensions.delete(extension.type);
+        unregister();
         if (!initializing && !closed) await enqueue(() => change(configuration, false, undefined, true, { propagateRetireError: true }));
       };
     });
@@ -444,9 +449,11 @@ export async function createConfiguredStorage(filename, { environment = process.
       },
       get configurationHash() { return activeOwner().configurationHash; },
       get portableMountContract() { return current.portableMountContract; },
-      configuration:()=>clone(configuration), types:()=>[...extensions.keys()],
-      status:()=>configuration.instances.map(instance=>({id:instance.id,type:instance.type,
-        available:current.registry.hasInstance(instance.id),error:current.unavailable.find(entry=>entry.id===instance.id)?.error??null})),
+       configuration:()=>clone(configuration),
+       types:()=>[...extensions.keys()].filter(type => extensionAdmissions.get(type)?.isAdmitted() !== false),
+       status:()=>configuration.instances.map(({ id, type }) => current.isInstanceAdmitted(id)
+         ? { id, type, available: current.registry.hasInstance(id), error: current.unavailable.find(entry => entry.id === id)?.error ?? null }
+         : { id, type, available: false, error: 'Storage plugin is unavailable.' }),
       subscribe:listener=>{listeners.add(listener);return()=>listeners.delete(listener);},
       subscribeBeforeChange:listener=>{beforeListeners.add(listener);return()=>beforeListeners.delete(listener);},
       subscribeAdmission:listener=>{admissionListeners.add(listener);return()=>admissionListeners.delete(listener);},
