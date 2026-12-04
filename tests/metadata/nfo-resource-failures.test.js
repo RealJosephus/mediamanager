@@ -4,6 +4,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createNfoPlugin } from '../../plugins/nfo/plugin.js';
+import { createLocalXmlPlugin } from '../../src/metadata/local-xml.js';
 import { LocalAdapter } from '../../plugins/local/adapter.js';
 import { StorageRegistry } from '../../src/storage/registry.js';
 import { VirtualFileSystem } from '../../src/storage/vfs.js';
@@ -41,6 +42,20 @@ function failingRead(handle, primary, cleanup, report) {
       throw cleanup;
     } };
 }
+
+test('NFO refuses an oversized sidecar before reading it and closes the opened handle', async () => {
+  let closed = false;
+  const plugin = createNfoPlugin({ vfs: {
+    async stat() { return { kind: 'file' }; },
+    async openRead() {
+      return { totalSize: 64n * 1024n * 1024n + 1n,
+        stream: (async function* () { assert.fail('Read an NFO beyond the supported size.'); })(),
+        async close() { closed = true; } };
+    },
+  } });
+  await assert.rejects(plugin.getMetadata(item), { code: 'invalid-response' });
+  assert.equal(closed, true);
+});
 
 async function fixture(t) {
   const output = path.resolve(validationOutputRoot()); await fs.mkdir(output, { recursive: true });
@@ -107,6 +122,55 @@ async function fixture(t) {
   return state;
 }
 
+test('create-only metadata mounts admit a new NFO and preserve the first published file', async t => {
+  const state = await fixture(t);
+  state.failSpoolCleanup = false;
+  state.vfs.mount({ path: '/first', instanceId: 'local', root: '/', capabilities: { create: true } });
+  const plugin = state.plugin(), saver = plugin.providers.find(provider => provider.id === 'MovieNfoSaver');
+  const movie = { ...item, Path: '/first/new.mkv' };
+  await saver.validateSave(movie);
+  const racing = await saver.prepareSave(movie);
+  assert.equal((await saver.save(movie)).changed, true);
+  const filename = path.join(path.dirname(state.filename), 'new.nfo');
+  const first = await fs.readFile(filename);
+  await assert.rejects(racing.apply(), { code: 'version-changed' });
+  await assert.rejects(saver.validateSave(movie), { code: 'not-supported' });
+  await assert.rejects(saver.save({ ...movie, Name: 'Later edit' }), { code: 'not-supported' });
+  assert.deepEqual(await fs.readFile(filename), first);
+});
+
+test('NFO and local XML preserve their filenames and honor Windows hidden attributes across saves', async t => {
+  const state = await fixture(t);
+  state.failSpoolCleanup = false;
+  const attributes = process.platform === 'win32'
+    ? (await import('koffi')).default.load('kernel32.dll').func('uint32_t __stdcall GetFileAttributesW(const char16_t *)') : null;
+  const verify = async (filename, title, hidden) => {
+    assert.ok((await fs.readFile(filename, 'utf8')).includes(title));
+    if (attributes) {
+      const value = attributes(path.toNamespacedPath(filename));
+      assert.notEqual(value, 0xffffffff); assert.equal((value & 2) === 2, hidden);
+    }
+  };
+  const filename = path.join(path.dirname(state.filename), 'new.nfo');
+  const movie = { ...item, Path: '/media/new.mkv' }, nfo = state.plugin();
+  await nfo.save(movie, { saveMetadataHidden: true });
+  await verify(filename, movie.Name, true);
+  if (attributes) await fs.chmod(filename, 0o444);
+  await nfo.save({ ...movie, Name: 'Edited title' }, { saveMetadataHidden: false });
+  await verify(filename, 'Edited title', false);
+
+  const folder = path.join(state.root, 'set'), xml = path.join(folder, 'collection.xml');
+  await fs.mkdir(folder);
+  const saver = createLocalXmlPlugin({ fileSystem: testFileSystem }).providers.find(value => value.id === 'BoxSetXmlSaver');
+  const collection = { Type: 'BoxSet', Path: folder, Name: 'Collection', DateCreated: item.DateCreated };
+  const context = { localRoot: state.root, localPath: folder, getPeople: async () => [],
+    prepareLinkedXmlItems: async () => ({ manualCount: 0n, async *pages() {}, async close() {} }) };
+  await saver.save(collection, { ...context, saveMetadataHidden: true });
+  await verify(xml, collection.Name, true);
+  await saver.save({ ...collection, Name: 'Edited collection' }, { ...context, saveMetadataHidden: false });
+  await verify(xml, 'Edited collection', false);
+});
+
 function assertCombined(error, primary, cleanup, message) {
   assert.deepEqual(failurePayload(error), {
     message, cause: failurePayload(primary), errors: [failurePayload(primary), failurePayload(cleanup)],
@@ -162,6 +226,27 @@ test('NFO cancellation after preparation preserves its full reason when real spo
   }));
   assertCombined(error, primary, spoolFailure(state.cleanupError), 'NFO preparation and resource cleanup failed.');
   await state.assertOriginal();
+});
+
+test('a local NFO replacement preserves the previous document when the spool fails after its first bytes', async t => {
+  const state = await fixture(t);
+  state.failSpoolCleanup = false;
+  state.vfs.mount({ path: '/atomic', instanceId: 'local', root: '/', capabilities: { create: true, replace: true, atomicReplace: true } });
+  let interrupted = false;
+  const vfs = bindMethods(state.vfs, { write(target, stream, options) {
+    async function* partial() {
+      for await (const chunk of stream) {
+        yield chunk.subarray(0, 1);
+        interrupted = true;
+        throw new Error('Interrupted spool read');
+      }
+    }
+    return state.vfs.write(target, partial(), options);
+  } });
+  await assert.rejects(state.plugin({ vfs }).save({ ...item, Path: '/atomic/item.mkv' }));
+  assert.equal(interrupted, true);
+  await state.assertOriginal();
+  assert.deepEqual(await fs.readdir(path.dirname(state.filename)), ['item.nfo']);
 });
 
 test('NFO admitted upload failure keeps its complete payload before real spool cleanup failure', { timeout: 30000 }, async t => {

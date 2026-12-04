@@ -11,6 +11,8 @@ import { StorageError, requireCapability } from '@mediamanager/plugin-sdk/storag
 import { clrTrim } from '@mediamanager/plugin-sdk/metadata/whitespace';
 
 const types = { Movie: 'Movie', Video: 'Video', MusicVideo: 'MusicVideo', Series: 'Series', Season: 'Season', Episode: 'Episode', MusicAlbum: 'Album', MusicArtist: 'Artist' };
+const maxNfoBytes = 64 * 1024 * 1024;
+const nfoTooLarge = () => new StorageError('invalid-response', 'The NFO file exceeds the supported size.');
 
 const cleanupFailure = (primary, cleanup, message) => Object.assign(
   new AggregateError([primary, cleanup], message, { cause: primary }),
@@ -20,7 +22,19 @@ const cleanupFailure = (primary, cleanup, message) => Object.assign(
 async function readSnapshot(vfs, path, signal) {
   const handle = await vfs.openRead(path, { signal });
   let failure;
-  try { const chunks = []; for await (const chunk of handle.stream) { signal?.throwIfAborted(); chunks.push(Buffer.from(chunk)); } return { bytes: Buffer.concat(chunks), version: handle.version }; }
+  try {
+    if (handle.totalSize != null && handle.totalSize > maxNfoBytes) throw nfoTooLarge();
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of handle.stream) {
+      signal?.throwIfAborted();
+      size += chunk.byteLength;
+      if (size > maxNfoBytes) throw nfoTooLarge();
+      chunks.push(Buffer.from(chunk));
+    }
+    signal?.throwIfAborted();
+    return { bytes: Buffer.concat(chunks, size), version: handle.version };
+  }
   catch (error) { failure = { error }; throw error; }
   finally {
     try { await handle.close(); }
@@ -28,6 +42,11 @@ async function readSnapshot(vfs, path, signal) {
   }
 }
 const read = async (vfs, path, signal) => (await readSnapshot(vfs, path, signal)).bytes;
+
+function requireNfoWrite(capabilities, previous) {
+  if (!previous || !previous.version || !capabilities.conditionalWrite) requireCapability({ capabilities }, 'create');
+  if (previous) requireCapability({ capabilities }, 'replace');
+}
 
 export function createNfoPlugin({ vfs, getConfiguration = defaultNfoConfiguration, store, userData, spoolRoot, fileSystem, logger = { error() {} } }) {
   const locate = async (item, context) => {
@@ -53,7 +72,11 @@ export function createNfoPlugin({ vfs, getConfiguration = defaultNfoConfiguratio
           const literalIdentity = /^file:/iu.test(value);
           try { return await context.imageAssets.stat(value, { literalIdentity }); }
           catch (error) {
-            if (['not-found', 'ENOENT', 'ENOTDIR'].includes(error.code) || literalIdentity && error.code === 'unmapped-path') return null;
+            if (['not-found', 'ENOENT', 'ENOTDIR'].includes(error.code)) return null;
+            if (['unmapped-path', 'invalid-path'].includes(error.code)) {
+              if (!literalIdentity) logger.warn?.(`Skipping unmapped or invalid local NFO image path: ${value}`);
+              return null;
+            }
             throw error;
           }
         }
@@ -67,7 +90,7 @@ export function createNfoPlugin({ vfs, getConfiguration = defaultNfoConfiguratio
       return result;
     }
     catch (error) {
-      if (!(error instanceof AggregateError) && ['io', 'not-found', 'unavailable', 'ENOENT', 'EIO'].includes(error.code)) return { HasMetadata: false };
+      if (!(error instanceof AggregateError) && ['io', 'not-found', 'unavailable', 'ENOENT', 'EIO'].includes(error?.code)) return { HasMetadata: false };
       throw error;
     }
   };
@@ -75,7 +98,7 @@ export function createNfoPlugin({ vfs, getConfiguration = defaultNfoConfiguratio
     const path = nfoPaths(item, context)[0];
     const snapshot = async () => {
       try { return await readSnapshot(vfs, path, context.signal); }
-      catch (error) { if (error instanceof AggregateError || error.code !== 'not-found') throw error; return null; }
+      catch (error) { if (error instanceof AggregateError || error?.code !== 'not-found') throw error; return null; }
     };
     const before = await snapshot();
     const original = before?.bytes;
@@ -104,10 +127,7 @@ export function createNfoPlugin({ vfs, getConfiguration = defaultNfoConfiguratio
     if(same){let offset=0;for await(const bytes of prepared.stream()){if(!bytes.equals(original.subarray(offset,offset+bytes.length))){same=false;break;}offset+=bytes.length;}}
     const changed = !same;
     const capabilities = changed ? vfs.capabilities(path) : null;
-    if (capabilities) {
-      requireCapability({ capabilities }, 'create');
-      requireCapability({ capabilities }, 'replace');
-    }
+    if (capabilities) requireNfoWrite(capabilities, before);
     if(!changed)await prepared.close();
     return { path, changed, close:()=>prepared.close(),
       async apply() {
@@ -118,7 +138,9 @@ export function createNfoPlugin({ vfs, getConfiguration = defaultNfoConfiguratio
         if (Boolean(current) !== Boolean(before) || current && !current.bytes.equals(original)) {
           throw new StorageError('version-changed', 'The NFO file changed before saving.');
         }
-        await vfs.write(path, prepared.stream(), { signal: context.signal, overwrite: !before ? false : true, size: prepared.size,
+        await vfs.write(path, prepared.stream(), { signal: context.signal, overwrite: Boolean(before), size: prepared.size,
+          ...(capabilities.atomicReplace && { atomic: true }),
+          metadataHidden: context.saveMetadataHidden === true,
           ...(before?.version && capabilities.conditionalWrite ? { ifMatch: before.version } : {}) });
         return { path, changed: true };
        } catch (error) { failure = { error }; throw error; }
@@ -135,10 +157,13 @@ export function createNfoPlugin({ vfs, getConfiguration = defaultNfoConfiguratio
     }
   };
   const save = async (item, context = {}) => (await prepareSave(item, context)).apply();
-  const validateSave = (item, context = {}) => {
-    const capabilities = vfs.capabilities(nfoPaths(item, context)[0]);
-    requireCapability({ capabilities }, 'create');
-    requireCapability({ capabilities }, 'replace');
+  const validateSave = async (item, context = {}) => {
+    const path = nfoPaths(item, context)[0], capabilities = vfs.capabilities(path);
+    if (capabilities.create && capabilities.replace) return;
+    let previous;
+    try { previous = await vfs.stat(path, { signal: context.signal }); }
+    catch (error) { if (error.code !== 'not-found') throw error; }
+    requireNfoWrite(capabilities, previous);
   };
   const plugin = { id: 'nfo', name: 'Nfo', configurationKey: 'xbmcmetadata', get configuration() { return getConfiguration(); }, locate, getMetadata, save, providers: [] };
   for (const [type, name] of Object.entries(types)) plugin.providers.push({ id: `${name}NfoProvider`, name: 'Nfo', kind: 'local', itemTypes: [type], getMetadata });

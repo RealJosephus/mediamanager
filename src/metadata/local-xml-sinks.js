@@ -11,8 +11,8 @@ const fileSink = handle => ({ async write(bytes) {
   }
 } });
 
-export async function directFileXmlSink(target, fileSystem) {
-  const handle = await fileSystem.open(target, 'w');
+export async function directFileXmlSink(target, fileSystem, metadataHidden) {
+  const handle = fileSystem.vfs ? await fileSystem.open(target, 'w', { metadataHidden }) : await fileSystem.open(target, 'w');
   return { sink: fileSink(handle), close: () => handle.close() };
 }
 

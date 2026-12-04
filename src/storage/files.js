@@ -66,7 +66,7 @@ export class StorageFileSystem {
   constructor({ vfs, identityMap }) { Object.assign(this, { vfs, identityMap }); }
   accessPath(identity) {
     return this.identityMap.resolve({ identityPath: identity,
-      style: identityPathApi(identity) === path.win32 ? 'windows' : 'posix' });
+      style: identityPathStyle(identity) });
   }
   resolve(identity) { return this.vfs.resolve(this.accessPath(identity)); }
   retainDirectory(identity, options) { return this.retainDirectories([identity], options); }
@@ -185,9 +185,15 @@ export class StorageFileSystem {
       try { const info = await this.vfs.stat(access, options); if (info.kind === 'directory') return;
         throw new StorageError('already-exists', 'The requested directory is a file.');
       } catch (error) { if (!missingWithoutCleanup(error)) throw error; }
-      await this.mkdir(identityPathApi(identity).dirname(identity), options);
+      const parent = identityPathApi(identity).dirname(identity);
+      if (parent !== identity) await this.mkdir(parent, options);
     }
-    await this.vfs.mkdir(access, options);
+    try { await this.vfs.mkdir(access, options); }
+    catch (error) {
+      if (!options.recursive || error?.code !== 'already-exists' || error instanceof AggregateError || error?.errors !== undefined) throw error;
+      const info = await this.vfs.stat(access, options);
+      if (info.kind !== 'directory') throw error;
+    }
   }); }
   async mkdtemp(prefix) { const name = prefix + randomUUID(); await this.mkdir(name); return name; }
   unlink(identity) { return this.#run(async () => {
@@ -223,15 +229,15 @@ export class StorageFileSystem {
       await this.vfs.write(targetPath, handle.stream, { overwrite: true, size: readSize(handle) });
     }, [() => handle.close()]);
   }); }
-  open(identity, flags = 'r') {
+  open(identity, flags = 'r', options = {}) {
     if (this.#closed) return Promise.reject(new StorageError('closed', 'Storage files are closed.'));
     const opening = this.#run(async () => {
       const resolved = this.vfs.resolveFileHandle(this.accessPath(identity), flags);
-      if (resolved.adapter.openFile) return resolved.adapter.openFile(resolved.path, flags);
+      if (resolved.adapter.openFile) return resolved.adapter.openFile(resolved.path, flags, options);
       // Sequential metadata files can use the ordinary storage write contract.
       // Random access and synchronous spool handles are explicitly optional.
       if (!['w', 'wx'].includes(flags) || !this.spoolRoot) throw new StorageError('not-supported', 'This storage does not expose random file handles.');
-      const temporary = path.join(this.spoolRoot, `file-${randomUUID()}.tmp`);
+      const temporary = identityPathApi(this.spoolRoot).join(this.spoolRoot, `file-${randomUUID()}.tmp`);
       const temporaryPath = this.accessPath(temporary), vfs = this.vfs;
       const spool = vfs.resolveFileHandle(temporaryPath, 'wx');
       if (!spool.adapter.openFile) throw new StorageError('not-supported', 'The configured spool storage must expose file handles.');
@@ -244,26 +250,56 @@ export class StorageFileSystem {
       } catch (error) {
         return withCleanup(() => { throw error; }, [() => spoolOwner?.close(), () => targetOwner.close()]);
       }
-      const owner = this; let closing;
+      const owner = this;
+      const cleanupSpool = [
+        () => owner.#run(async () => {
+          try { await spoolOwner.adapter.delete(spool.path); }
+          catch (error) { if (error?.code !== 'not-found') throw error; }
+        }),
+        () => spoolOwner.close(),
+        () => targetOwner.close(),
+      ];
+      if (this.#closed) {
+        return withCleanup(() => { throw new StorageError('closed', 'Storage files are closed.'); }, [
+          () => file.close(),
+          ...cleanupSpool,
+        ]);
+      }
+      let closing, aborting;
       const write = (method, args) => {
-        if (closing || owner.#closed) throw new StorageError('closed', 'The storage file is closed.');
+        if (closing || aborting || owner.#closed) throw new StorageError('closed', 'The storage file is closed.');
         return file[method](...args);
       };
-      const result = { write: (...args) => write('write', args), writeFile: (...args) => write('writeFile', args),
-        writeSync: (...args) => write('writeSync', args), close() {
-          if (closing) return closing;
-          let handle;
-          closing = withCleanup(async () => {
-            await file.close(); handle = await spoolOwner.adapter.openRead(spool.path);
-            await targetOwner.adapter.write(resolved.path, handle.stream, { overwrite: flags !== 'wx', size: readSize(handle) });
-          }, [() => handle?.close(), () => owner.#run(async () => {
-            try { await spoolOwner.adapter.delete(spool.path); }
-            catch (error) { if (error?.code !== 'not-found') throw error; }
-          }), () => spoolOwner.close(), () => targetOwner.close()]);
-          void closing.then(() => owner.#handles.delete(result), () => owner.#handles.delete(result));
-          return closing;
-        } };
-      this.#handles.add(result);
+      const abort = () => {
+        if (closing) return closing;
+        if (aborting) return aborting;
+        aborting = withCleanup(() => file.close(), cleanupSpool);
+        void aborting.then(() => owner.#handles.delete(entry), () => owner.#handles.delete(entry));
+        return aborting;
+      };
+      const close = () => {
+        if (closing) return closing;
+        if (aborting) {
+          return aborting.then(() => { throw new StorageError('closed', 'The storage file was aborted before commit.'); });
+        }
+        let handle;
+        closing = withCleanup(async () => {
+          await file.close(); handle = await spoolOwner.adapter.openRead(spool.path);
+          await targetOwner.adapter.write(resolved.path, handle.stream, { metadataHidden: options?.metadataHidden,
+            overwrite: flags !== 'wx', size: readSize(handle) });
+        }, [() => handle?.close(), ...cleanupSpool]);
+        void closing.then(() => owner.#handles.delete(entry), () => owner.#handles.delete(entry));
+        return closing;
+      };
+      const result = {
+        write: (...args) => write('write', args),
+        writeFile: (...args) => write('writeFile', args),
+        writeSync: (...args) => write('writeSync', args),
+        abort,
+        close,
+      };
+      const entry = { close: () => (closing ?? abort()) };
+      this.#handles.add(entry);
       return result;
     });
     this.#opening.add(opening);

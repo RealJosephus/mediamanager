@@ -116,4 +116,28 @@ test('item lookup follows the public identify contract through runtime TMDB, met
   assert.equal((await runtime.library.getItemRecord(id)).ProductionYear, 2021);
   assert.ok(upstream.requests.some(entry => entry.path === '/3/search/movie' && entry.query.language === 'fr'));
   assert.ok(upstream.requests.some(entry => entry.path === '/3/movie/' + identifiedTmdbId));
+
+  const scopedProvider = 'Context-bound fixture';
+  runtime.metadata.registry.register({ id: 'item-lookup-context', name: scopedProvider, providers: [{
+    id: 'item-lookup-context-movie', name: scopedProvider, kind: 'remote', itemTypes: ['Movie'],
+    supports: item => idKey(item.Id) === id,
+    search: async () => [{ Name: 'Scoped movie result' }],
+  }] });
+  const scopedBody = { ...body, SearchProviderName: scopedProvider };
+  const scopedSearch = (name, token, itemId = id) => probe(name, '/Items/RemoteSearch/Movie',
+    { method: 'POST', body: { ...scopedBody, ItemId: itemId }, token });
+  const visible = await scopedSearch('remote lookup with visible context', reader);
+  assert.equal(visible.status, 200);
+  assert.equal(visible.body[0].Name, 'Scoped movie result');
+  const readerRecord = await runtime.users.getUser((await request('/Users/Me', { token: reader })).body.Id);
+  await database.update('BaseItems', { Id: metadataMovieId }, { Tags: 'Fixture restricted tag' });
+  await runtime.users.updatePolicy(readerRecord.Id, { ...readerRecord.Policy, BlockedTags: ['Fixture restricted tag'] });
+  assert.equal((await request('/Items/' + id, { token: reader })).status, 404);
+  const hidden = await scopedSearch('remote lookup with restricted context', reader);
+  const missing = await scopedSearch('remote lookup with missing context', reader, '60810000000000000000000000000009');
+  assert.equal(hidden.status, 200);
+  assert.equal(missing.status, 200);
+  assert.deepEqual(hidden.body, []);
+  assert.deepEqual(hidden.body, missing.body);
+  assert.deepEqual((await scopedSearch('admin remote lookup with full context')).body, visible.body);
 });

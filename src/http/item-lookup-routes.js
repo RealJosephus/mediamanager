@@ -13,7 +13,7 @@ function bindApplyQuery(query, params) {
 export function registerItemLookupRoutes(add, services) {
   const { library, metadata, metadataEditor } = services;
   if (!library) return;
-  const policy = 'RequiresElevation';
+  const policy = ['Default', 'RequiresElevation'];
   const withItem = async (id, context, action) => {
     if (!nonemptyId(id)) throw httpError(400, "Guid can't be empty");
     let item;
@@ -26,8 +26,8 @@ export function registerItemLookupRoutes(add, services) {
     return metadataEditor.externalIdInfos(item).map(({ Name, Key, Type }) => ({ Name, Key, Type: Type ?? undefined }));
   }), { policy });
   for (const type of remoteSearchTypes) {
-    add('POST', '/Items/RemoteSearch/' + type, ({ body, signal }) => remoteMetadataSearch(type, body,
-      { library, metadata, configuration: services.configuration, signal }),
+    add('POST', '/Items/RemoteSearch/' + type, ({ body, signal, auth }) => remoteMetadataSearch(type, body,
+      { library, metadata, configuration: services.configuration, user: auth.User, signal }),
     { ...(type === 'Person' ? { policy } : {}), body: true, bodyParameter: 'query', abortOnDisconnect: true, ...remoteSearchBinding(type) });
   }
   add('POST', '/Items/RemoteSearch/Apply/{itemId}', context => {

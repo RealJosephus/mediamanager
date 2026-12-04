@@ -27,7 +27,7 @@ test('PostgreSQL remote image GET matches native retry, failure cleanup and imme
   const vfs = new VirtualFileSystem(registry); vfs.mount({ path: '/images', instanceId: 'images', capabilities: { create: true, replace: true, delete: true } });
   const identityMap = new IdentityAccessMap(); identityMap.addPrefix({ identityRoot: path.win32.join(input.reference, 'media'), accessRoot: '/images', style: 'windows', returnAccess: 'isolated remote-image fixture' });
   const runtime = await createTestRuntime({ database, vfs, identityMap, metadataPath, onError: error => observations.onError(error),
-    configuration: { UICulture: 'en-US', IsStartupWizardCompleted: true }, serverId: 'remote-images', imageOptions: { cachePath: directory } });
+    configuration: { UICulture: 'en-US', IsStartupWizardCompleted: true }, serverId: 'remote-images', imageOptions: { cachePath: directory, allowPrivateAddresses: true } });
   const requested = [], originalBytes = await readFile(new URL('poster.png', fixture));
   const upstream = createServer((req, res) => {
     requested.push(req.url);

@@ -21,6 +21,7 @@ function createTmdbSimilarProvider(itemType, { client, logger = {} } = {}) {
         let response;
         try { response = await client.recommendations(itemType, tmdbId, page, 'null,en', { signal }); }
         catch (error) {
+          if (signal?.aborted || error?.name === 'AbortError') throw error;
           const label = itemType === 'Movie' ? 'movies' : 'TV shows';
           logger.warn?.(error, `Failed to get recommended ${label} from TMDb for ${tmdbId} page ${page}`); return;
         }

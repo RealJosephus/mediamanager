@@ -179,6 +179,7 @@ export class MetadataEditorService {
       assertKnownItem(item);
       if (!this.configurationStore) throw capabilityError('Server configuration persistence is unavailable.');
       const folder = containingFolderPath(item);
+      if (typeof folder !== 'string' || !clrTrim(folder)) return;
       await this.configurationStore.updateContentTypes(types => editedContentTypes(types, folder, contentType));
       } finally { await state.dispose({ session: database }); }
     });

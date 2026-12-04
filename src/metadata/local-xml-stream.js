@@ -37,7 +37,7 @@ export class StreamCursor {
     if (start >= text.length) return this.ended;
     if (text[start] !== '<') return text.indexOf('<',start) >= 0 || this.ended;
     const rest = text.slice(start);
-    if (rest.length < 9 && ['<!--','<![CDATA[','<?','<!DOCTYPE'].some(prefix => prefix.startsWith(rest))) return this.ended;
+    if (rest.length < 9 && ['<!--','<![CDATA[','<?','<!DOCTYPE'].some(prefix => prefix.toLowerCase().startsWith(rest.toLowerCase()))) return this.ended;
     if (rest.startsWith('<!--')) return rest.includes('-->') || this.ended;
     if (rest.startsWith('<![CDATA[')) return rest.includes(']]>') || this.ended;
     if (rest.startsWith('<?')) return rest.includes('?>') || this.ended;
@@ -72,17 +72,29 @@ export class StreamCursor {
       this.cursor.position+=end;return{type:'doctype'};
     }
     if(this.entities.size&&!this.cursor.xml.startsWith('<!--',this.cursor.position)&&!this.cursor.xml.startsWith('<![CDATA[',this.cursor.position)){
-      let value=this.cursor.xml.slice(this.cursor.position),changed=true;
-      const expanded=new Set();
+      const start=this.cursor.position,text=this.cursor.xml;
+      let tokenEnd=text.length;
+      if(text[start]!=='<'){const nextTag=text.indexOf('<',start);if(nextTag>=0)tokenEnd=nextTag;}
+      else{
+        let quote=null;
+        for(let idx=start+1;idx<text.length;idx++){
+          const ch=text[idx];
+          if(quote){if(ch===quote)quote=null;}
+          else if(ch==='"'||ch==="'")quote=ch;
+          else if(ch==='>'){tokenEnd=idx+1;break;}
+        }
+      }
+      const maxRounds=Math.max(32,this.entities.size+2);
+      let value=text.slice(start,tokenEnd),changed=true;
       for(let round=0;changed;round++){
+        if(round>maxRounds)error('The XML entity contains a recursive reference.');
         changed=false;
         value=value.replace(/&([\w.-]+);/gu,(all,name)=>{
           if(!this.entities.has(name))return all;changed=true;const replacement=this.entities.get(name);this.entityCharacters+=replacement.length;
           if(this.entityCharacters>10000000)error('The XML entity expansion limit was exceeded.');return replacement;
         });
-        if(changed&&expanded.has(value))error('The XML entity contains a recursive reference.');expanded.add(value);
       }
-      this.cursor.xml=this.cursor.xml.slice(0,this.cursor.position)+value;
+      this.cursor.xml=text.slice(0,start)+value+text.slice(tokenEnd);
     }
     return this.cursor.readToken();
   }

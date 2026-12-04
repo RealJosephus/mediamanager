@@ -389,11 +389,13 @@ test('image management matches designated Native HTTP and leaves the same ordere
         returnAccess: 'isolated image writer media', purpose: 'library' }],
     }));
     report.nodeErrors = [];
-    runtime = await createTestRuntime({ ...node.settings, database, storageConfiguration, onError: error => {
-      if (report.nodeErrors.length === 16) return;
-      const sanitized = output.publicError(error);
-      report.nodeErrors.push({ name: sanitized.name, code: sanitized.code, message: sanitized.message, stack: sanitized.stack });
-    } });
+    runtime = await createTestRuntime({ ...node.settings, database, storageConfiguration,
+      imageOptions: { allowPrivateAddresses: true },
+      onError: error => {
+        if (report.nodeErrors.length === 16) return;
+        const sanitized = output.publicError(error);
+        report.nodeErrors.push({ name: sanitized.name, code: sanitized.code, message: sanitized.message, stack: sanitized.stack });
+      } });
     const nodeOrigin = `http://127.0.0.1:${runtime.networkHost.listeners.find(entry => entry.scheme === 'http').port}`;
     report.nodePartial = [];
     report.node = await scenario(nodeOrigin, current.accessToken, t.signal, output, remoteArtwork.url, report.nodePartial);

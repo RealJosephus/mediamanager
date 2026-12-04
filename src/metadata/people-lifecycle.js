@@ -39,14 +39,23 @@ export class PeopleMetadataLifecycleHost {
       SortName: this.loaded.sortName(item), DateCreated: item.DateCreated, DateModified: item.DateModified,
       PresentationUniqueKey: item.PresentationUniqueKey, ChannelId: EMPTY_ID, MediaType: 'Unknown', UnratedType: 'Other',
       Genres: '', Studios: '', Tags: '', ProductionLocations: '', Width: 0, Height: 0 };
-    await this.store.transaction(async db => {
+    let inserted = false;
+    const write = () => this.store.transaction(async db => {
       const current = (await db.rows('BaseItems', { where: { Id: item.Id } }))[0];
-      if (current) await db.update('BaseItems', { Id: item.Id }, row);
-      else await db.insert('BaseItems', row);
+      if (current) {
+        if (current.Type !== nativeType) {
+          throw Object.assign(new Error('The person identity collides with an existing non-person item.'), { code: 'metadata-conflict', status: 409 });
+        }
+        return;
+      }
+      await db.insert('BaseItems', row);
+      inserted = true;
     });
-    this.updates.reportItemAdded(item);
+    if (typeof this.store.serializeWrites === 'function') await this.store.serializeWrites(write);
+    else await write();
+    if (inserted) this.updates.reportItemAdded(item);
     const loaded = await this.loaded.reloadMetadataContext(item.Id, { paths });
-    loaded.providerIdsIgnoreCase = true;
+    if (inserted) loaded.providerIdsIgnoreCase = true;
     return loaded;
   }
 

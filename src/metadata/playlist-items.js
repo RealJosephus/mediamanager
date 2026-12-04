@@ -104,11 +104,18 @@ function readPlaylistXml(value) {
   });
   if (remainder.trim() || /\b(?:SYSTEM|PUBLIC)\b/iu.test(declaration[0])) throw new Error('Unsupported XML document type declaration.');
   let expanded = value.slice(0, declaration.index) + value.slice(declaration.index + declaration[0].length);
-  for (let pass = 0; pass <= entities.size; pass++) {
+  let expandedChars = expanded.length;
+  const maxPasses = Math.min(entities.size + 1, 32);
+  for (let pass = 0; pass <= maxPasses; pass++) {
     let changed = false;
     expanded = expanded.replace(/&([A-Za-z_][\w.:-]*);/gu, (match, name) => {
       if (!entities.has(name)) return match;
-      changed = true; return entities.get(name);
+      if (pass === maxPasses) throw new Error('The XML entity contains a recursive reference.');
+      changed = true;
+      const replacement = entities.get(name);
+      expandedChars += replacement.length;
+      if (expandedChars > 10_000_000) throw new Error('The XML entity expansion limit was exceeded.');
+      return replacement;
     });
     if (!changed) break;
     if (expanded.length > 10_000_000) throw new Error('The XML entity expansion limit was exceeded.');

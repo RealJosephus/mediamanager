@@ -5,7 +5,12 @@ import { parseSeriesStatus } from '@mediamanager/plugin-sdk/metadata/television'
 
 const year = (value) => value ? Number(value.slice(0, 4)) : null;
 // TMDbLib dates are unspecified DateTimes. The providers explicitly convert selected dates from local time.
-const date = (value, local = false) => value ? local ? new Date(value + 'T00:00:00').toISOString() : value + 'T00:00:00' : null;
+const date = (value, local = false) => {
+  if (!value) return null;
+  if (!local) return value + 'T00:00:00';
+  const parsed = new Date(value + 'T00:00:00');
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+};
 const putIds = (item, source = {}) => {
   for (const [key, value] of [['Imdb', source.imdb_id], ['Tvdb', source.tvdb_id], ['TvRage', source.tvrage_id]]) {
     if (value != null) trySetProviderId(item, key, String(value));
@@ -52,20 +57,22 @@ export function createTelevisionProviders({ client, parseName }) {
       if (details) { putIds(result, { imdb_id: remote.external_ids?.imdb_id, tvdb_id: remote.external_ids?.tvdb_id }); }
       return result;
     };
-    const id = parseTmdbId(info.ProviderIds?.Tmdb);
+    const id = parseTmdbId(providerId(info.ProviderIds, 'Tmdb'));
     if (id) { const remote = await client.series(id, language, language, country, options); if (remote) return [map(remote, true)]; }
     for (const [key, source] of [['Imdb', 'imdb_id'], ['Tvdb', 'tvdb_id']]) {
-      if (!info.ProviderIds?.[key]) continue;
-      const results = (await client.find(info.ProviderIds[key], source, language, country, options))?.tv_results;
-      if (results != null) return results.map((remote) => { const result = map(remote); trySetProviderId(result, key, info.ProviderIds[key]); return result; });
+      const externalId = providerId(info.ProviderIds, key);
+      if (!externalId) continue;
+      const results = (await client.find(externalId, source, language, country, options))?.tv_results;
+      if (results != null) return results.map((remote) => { const result = map(remote); trySetProviderId(result, key, externalId); return result; });
     }
     return (await client.search('Series', info.Name, 0, language, country, options) ?? []).map((remote) => map(remote));
   };
   const seriesMetadata = async (info, options = {}) => {
     const language = info.MetadataLanguage; const country = info.MetadataCountryCode;
-    let id = info.ProviderIds?.Tmdb; let queriedById = true;
+    let id = providerId(info.ProviderIds, 'Tmdb'); let queriedById = true;
     for (const [key, source] of [['Imdb', 'imdb_id'], ['Tvdb', 'tvdb_id']]) {
-      if (!id && info.ProviderIds?.[key]) id = (await client.find(info.ProviderIds[key], source, language, country, options))?.tv_results?.[0]?.id?.toString();
+      const externalId = providerId(info.ProviderIds, key);
+      if (!id && externalId) id = (await client.find(externalId, source, language, country, options))?.tv_results?.[0]?.id?.toString();
     }
     if (!id) {
       queriedById = false;
@@ -82,12 +89,12 @@ export function createTelevisionProviders({ client, parseName }) {
       CommunityRating: Math.fround(remote.vote_average ?? 0), Overview: remote.overview,
       Studios: unique([...(remote.networks ?? []), ...(remote.production_companies ?? [])].map((entry) => entry.name)),
       Genres: (remote.genres ?? []).map((entry) => entry.name), Tags: unique((remote.keywords?.results ?? []).map((entry) => entry.name)),
-      HomePageUrl: remote.homepage, RunTimeTicks: remote.episode_run_time == null ? null : BigInt(remote.episode_run_time[0] ?? 0) * 600000000n,
+      HomePageUrl: remote.homepage, RunTimeTicks: remote.episode_run_time == null ? null : BigInt(Number.isFinite(remote.episode_run_time[0]) ? Math.round(remote.episode_run_time[0]) : 0) * 600000000n,
       EndDate: date(remote.last_air_date), PremiereDate: date(remote.first_air_date), ProductionYear: year(remote.first_air_date) };
     const status = parseSeriesStatus(remote.status); if (status != null) item.Status = status;
     putIds(item, remote.external_ids);
     const ratings = remote.content_ratings?.results ?? [];
-    const regional = ratings.find((entry) => entry.iso_3166_1?.toLowerCase() === country?.toLowerCase());
+    const regional = country ? ratings.find((entry) => entry.iso_3166_1?.toLowerCase() === country.toLowerCase()) : null;
     const us = ratings.find((entry) => entry.iso_3166_1?.toLowerCase() === 'us');
     if (regional?.rating != null) item.OfficialRating = parentalRating(country, regional.rating);
     else if (us?.rating != null) item.OfficialRating = us.rating;
@@ -114,14 +121,15 @@ export function createTelevisionProviders({ client, parseName }) {
     let remote;
     if (info.IndexNumberEnd != null) {
       const results = [];
-      for (let index = number; index <= info.IndexNumberEnd; index++) { options.signal?.throwIfAborted(); const value = await fetch(index); if (value) results.push(value); }
+      const maxIndex = Math.min(info.IndexNumberEnd, number + 50);
+      for (let index = number; index <= maxIndex; index++) { options.signal?.throwIfAborted(); const value = await fetch(index); if (value) results.push(value); }
       if (results.length) remote = results.length === 1 ? { ...results[0] }
         : { ...results[0], name: results.map((entry) => entry.name ?? '').join(' / '), overview: results.map((entry) => entry.overview ?? '').join(' / ') };
     } else remote = await fetch(number);
     if (!remote) return { HasMetadata: false };
     const item = { Type: 'Episode', IndexNumber: number, ParentIndexNumber: season, IndexNumberEnd: info.IndexNumberEnd ?? null,
       Name: remote.name, PremiereDate: date(remote.air_date, true), ProductionYear: year(remote.air_date), Overview: remote.overview,
-      CommunityRating: Math.fround(remote.vote_average ?? 0), ProviderIds: {} };
+      CommunityRating: Math.fround(remote.vote_average ?? 0), ProviderIds: remote.id > 0 ? { Tmdb: String(remote.id) } : {} };
     putIds(item, remote.external_ids);
     if (remote.videos?.results) item.RemoteTrailers = unique(remote.videos.results.filter(isTrailer).map((video) => 'https://www.youtube.com/watch?v=' + video.key)).map((Url) => ({ Url }));
     const people = episodePeople(remote, client);

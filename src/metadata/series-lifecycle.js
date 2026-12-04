@@ -1,7 +1,9 @@
 import {randomUUID} from 'node:crypto';
+import {withCleanup} from '../core/operation-failure.js';
 import {quoteIdentifier as q} from '../database/model.js';
 import {nativeTextBytes,decodeNativeTextBytes} from '../database/native-text.js';
 import {nativeTextSql} from '../database/native-text-sql.js';
+import {dropPostgresTemporaryTables} from '../database/postgres-temporary-tables.js';
 import {beforeMetadataRefresh} from './before-refresh.js';
 import {fillMissingEpisodeNumbersFromPath} from './episode-naming.js';
 import {ItemUpdateType} from './save-manager.js';
@@ -11,18 +13,25 @@ const type=(sql,value)=>sql.fromProjection(`'${value}'`);
 const consume=async(sequence,operation)=>{for await(const page of sequence.pages())for(const item of page)await operation(item);};
 async function selected(sequence,predicate,operation){
  return sequence.aggregationSession(async(database,{plan})=>{const table=q('mm_tv_selected_'+randomUUID().replaceAll('-','')),sql=nativeTextSql(database.schemaName);
-  try{await database.client.query({text:`CREATE TEMP TABLE ${table} AS WITH rows AS (${plan.text}) SELECT item."Ordinal" FROM rows item WHERE ${predicate(sql)}`,values:plan.values});
+  return withCleanup(async()=>{
+   await database.client.query({text:`CREATE TEMP TABLE ${table} AS WITH rows AS (${plan.text}) SELECT item."Ordinal" FROM rows item WHERE ${predicate(sql)}`,values:plan.values});
    let ordinal=0n;for await(const page of sequence.pages()){const start=ordinal+1n,end=ordinal+BigInt(page.length),rows=(await database.client.query(`SELECT "Ordinal" FROM ${table} WHERE "Ordinal">=$1 AND "Ordinal"<=$2`,[start,end])).rows,selectedOrdinals=new Set(rows.map(row=>BigInt(row.Ordinal)));
     for(const item of page){if(selectedOrdinals.has(++ordinal))await operation(item);}
    }
-  }finally{await database.client.query(`DROP TABLE IF EXISTS ${table}`);}
+  },[()=>dropPostgresTemporaryTables(database,[table])],'Series selection cleanup failed.');
  });
 }
 
-export async function beforeSeriesMetadataRefresh(series,options,lifecycle){const state=await lifecycle.load(series);try{const recursive=await state.recursive();await consume(recursive,async season=>{if(season.Type==='Season'&&beforeMetadataRefresh(season,await state.contextFor(season)))await lifecycle.update(season,ItemUpdateType.MetadataEdit,options.signal);});}finally{await state.close();}}
+export async function beforeSeriesMetadataRefresh(series,options,lifecycle){
+ const state=await lifecycle.load(series);
+ return withCleanup(async()=>{
+  const recursive=await state.recursive();
+  await consume(recursive,async season=>{if(season.Type==='Season'&&beforeMetadataRefresh(season,await state.contextFor(season)))await lifecycle.update(season,ItemUpdateType.MetadataEdit,options.signal);});
+ },[()=>state.close()],'Series before-refresh cleanup failed.');
+}
 
 export async function afterSeriesMetadataRefresh(series,options,lifecycle){let state=await lifecycle.load(series);const reload=async()=>{await state.close();state=await lifecycle.load(series);};
- try{
+ return withCleanup(async()=>{
   if(state.libraryOptions.EnableAutomaticSeriesGrouping){const children=await state.recursive();await consume(children,async child=>{
    if(!['Season','Episode'].includes(child.Type))return;let update=ItemUpdateType.None;
    if((child.SeriesPresentationUniqueKey??null)!==state.presentationUniqueKey){child.SeriesPresentationUniqueKey=state.presentationUniqueKey;update|=ItemUpdateType.MetadataImport;}
@@ -37,7 +46,7 @@ export async function afterSeriesMetadataRefresh(series,options,lifecycle){let s
   await reload();const recursive=await state.recursive();await consume(recursive,async episode=>{if(episode.Type==='Episode'&&episode.ParentIndexNumber==null)try{fillMissingEpisodeNumbersFromPath(episode,await state.contextFor(episode),false);}catch(error){lifecycle.logger?.error(error,`Error resolving season number from path for ${episode.Path}`);}});
   await recursive.aggregationSession(async(database,{plan})=>{
    const sql=nativeTextSql(database.schemaName),seasons=q('mm_tv_seasons_'+randomUUID().replaceAll('-','')),required=q('mm_tv_required_'+randomUUID().replaceAll('-',''));
-   try{
+   return withCleanup(async()=>{
     await database.client.query({text:`CREATE TEMP TABLE ${seasons} AS SELECT * FROM (${plan.text}) rows WHERE "ItemType"=$1`,values:[nativeTextBytes('Season')]});
     await database.client.query(`CREATE TEMP TABLE ${required}("Ordinal" bigint PRIMARY KEY,"Number" integer)`);
     let ordinal=0n;for await(const page of recursive.pages())for(const episode of page){++ordinal;if(episode.Type!=='Episode')continue;let include=episode.ParentIndexNumber!=null;
@@ -51,7 +60,7 @@ export async function afterSeriesMetadataRefresh(series,options,lifecycle){let s
      }after=BigInt(numbers.at(-1).first);
     }
     await consume(recursive,async episode=>{if(episode.Type!=='Episode')return;const season=(await database.client.query(`SELECT "Id","Name" FROM ${seasons} WHERE "IndexNumber" IS NOT DISTINCT FROM $1 ORDER BY "Ordinal" LIMIT 1`,[episode.ParentIndexNumber??null])).rows[0];if(!season)return;const seasonId=decodeNativeTextBytes(season.Id,'runtime');if(sameId(episode.SeasonId??EMPTY_ID,seasonId))return;episode.SeasonId=seasonId;episode.SeasonName=season.Name==null?null:decodeNativeTextBytes(season.Name,'runtime');await lifecycle.update(episode,ItemUpdateType.MetadataImport,options.signal);});
-   }finally{await database.client.query(`DROP TABLE IF EXISTS ${required},${seasons}`);}
+   },[()=>dropPostgresTemporaryTables(database,[required,seasons])],'Season workspace cleanup failed.');
   });
- }finally{await state.close();}
+ },[()=>state.close()],'Series after-refresh cleanup failed.');
 }

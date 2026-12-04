@@ -520,12 +520,15 @@ test('NFO provider uses its loaded image-assets scope while retaining literal fi
   ]);
   assert.deepEqual(result.LocalImageCandidates, [{ Url: windowsPath, Type: 'Primary' }]);
   const error = Object.assign(new Error('unmapped native path'), { code: 'unmapped-path' });
-  const unmappedXml = `<movie><thumb>D:\\unmapped\\poster.jpg</thumb></movie>`;
+  const unmappedXml = `<movie><title>Preserved Title</title><thumb>D:\\unmapped\\poster.jpg</thumb></movie>`;
   const unmappedVfs = { ...vfs,
     openRead: async () => ({ version: null, stream: (async function* () { yield Buffer.from(unmappedXml); })(), close: async () => {} }) };
-  await assert.rejects(createNfoPlugin({fileSystem: testFileSystem,  vfs: unmappedVfs }).getMetadata({ Type: 'Movie', Path: '/media/movie.mkv' }, {
+  const skipped = await createNfoPlugin({fileSystem: testFileSystem,  vfs: unmappedVfs }).getMetadata({ Type: 'Movie', Path: '/media/movie.mkv' }, {
     accessPath: '/media/movie.mkv', containingFolderPath: '/media', imageAssets: { stat: async () => { throw error; } },
-  }), caught => caught.code === error.code && caught.message === error.message);
+  });
+  assert.equal(skipped.HasMetadata, true);
+  assert.equal(skipped.Item.Name, 'Preserved Title');
+  assert.deepEqual(skipped.LocalImageCandidates, []);
 });
 
 test('mapped NFO runtime isolates literal file URIs from native identity mappings', async t => {
@@ -550,10 +553,11 @@ test('mapped NFO runtime isolates literal file URIs from native identity mapping
   const literal = await load('file:C:/missing.jpg');
   assert.equal(literal.HasMetadata, true);
   assert.deepEqual(literal.LocalImageCandidates, []);
-  for (const value of ['E:\\unmapped\\poster.jpg', '\\\\server\\other\\poster.jpg']) {
-    await assert.rejects(load(value), error => error.code === 'unmapped-path');
+  for (const value of ['E:\\unmapped\\poster.jpg', '\\\\server\\other\\poster.jpg', 'D:\\library\\..\\escape.jpg']) {
+    const ignored = await load(value);
+    assert.equal(ignored.HasMetadata, true);
+    assert.deepEqual(ignored.LocalImageCandidates, []);
   }
-  await assert.rejects(load('D:\\library\\..\\escape.jpg'), error => error.code === 'invalid-path');
 });
 
 test('forward UNC uses the Windows identity map and replacement refreshes do not seed the provider result', async t => {

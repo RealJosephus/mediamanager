@@ -31,10 +31,11 @@ const categoryCache = new Map();
 function category(name) {
   if (categoryCache.has(name)) return categoryCache.get(name);
   const set = bitmap();
-  const blocks = native.unicodeBlocks[name];
+  const blocks = Object.hasOwn(native.unicodeBlocks, name) ? native.unicodeBlocks[name] : null;
   if (blocks) for (let i = 0; i < blocks.length; i += 2) range(set, blocks[i], (blocks[i + 1] ?? 65536) - 1);
   else {
-    const values = categoryAliases[name]; if (!values) throw new SyntaxError('Unknown CLR Unicode category');
+    if (!Object.hasOwn(categoryAliases, name)) throw new SyntaxError('Unknown CLR Unicode category');
+    const values = categoryAliases[name];
     for (const value of values) {
       const source = native.categories[value];
       for (const match of source.matchAll(/\\u([0-9a-f]{4})(?:-\\u([0-9a-f]{4}))?/g)) range(set, parseInt(match[1], 16), parseInt(match[2] ?? match[1], 16));
@@ -79,8 +80,16 @@ function countCaptures(source) {
   }
   return result;
 }
+const maxSubtractionDepth = 16;
+const maxCompiledRegexLength = 256 * 1024;
 export function compileNativeIgnoreRegex(source) {
   let index = 0, result = '', hasBackreferences = false;
+  const append = part => {
+    result += part;
+    if (result.length > maxCompiledRegexLength) {
+      throw new RangeError('Compiled CLR ignore regex exceeds maximum length.');
+    }
+  };
   const captureCount = countCaptures(source);
   const octal = first => {
     if (!/[0-7]/.test(first)) throw new SyntaxError('Unknown CLR numeric escape');
@@ -126,7 +135,7 @@ export function compileNativeIgnoreRegex(source) {
       const number = source.slice(index, end);
       if (end < 0 || !/^\d+$/.test(number) || Number(number) > captureCount) throw new SyntaxError('Invalid CLR named reference');
       index = end + 1; hasBackreferences = true;
-      return { expression: '\\' + Number(number) };
+      return { expression: '(?:\\' + Number(number) + ')' };
     }
     if (escaped === 'c') {
       const letter = source[index++]; let code = letter?.charCodeAt(0);
@@ -137,7 +146,8 @@ export function compileNativeIgnoreRegex(source) {
     if (/[A-Za-z0-9]/.test(escaped)) throw new SyntaxError('Unknown CLR escape');
     return { code: escaped.charCodeAt(0) };
   };
-  const characterClass = () => {
+  const characterClass = (depth = 0) => {
+    if (depth > maxSubtractionDepth) throw new RangeError('CLR character class subtraction exceeds maximum nesting depth.');
     index++; let negate = false;
     if (source[index] === '^') { negate = true; index++; }
     const set = bitmap(); let count = 0, subtract;
@@ -148,13 +158,13 @@ export function compileNativeIgnoreRegex(source) {
         return set;
       }
       if (source[index] === '-' && source[index + 1] === '[' && count > 0) {
-        index++; subtract = characterClass();
+        index++; subtract = characterClass(depth + 1);
         if (source[index] !== ']') throw new SyntaxError('CLR subtraction must end its class');
         continue;
       }
       const first = token(true); count++;
       if (first.set) union(set, first.set);
-      else if (source[index] === '-' && ![']', '['].includes(source[index + 1])) {
+      else if (source[index] === '-' && index + 1 < source.length && ![']', '['].includes(source[index + 1])) {
         index++; const last = token(true); if (last.code == null) throw new SyntaxError('Invalid CLR range endpoint');
         range(set, first.code, last.code);
       } else set[first.code] = 1;
@@ -163,15 +173,15 @@ export function compileNativeIgnoreRegex(source) {
   };
   while (index < source.length) {
     const c = source[index];
-    if (c === '[') result += encodedClass(characterClass());
+    if (c === '[') append(encodedClass(characterClass(0)));
     else if (c === '\\') {
       const value = token(false);
-      result += value.set ? encodedClass(value.set) : value.expression ?? escapeLiteral(foldNativeIgnoreCase(String.fromCharCode(value.code)));
+      append(value.set ? encodedClass(value.set) : value.expression ?? escapeLiteral(foldNativeIgnoreCase(String.fromCharCode(value.code))));
     } else {
       index++;
-      if (c === '.') result += '[^\\n]';
-      else if (c === '$') result += '(?=\\n?(?![^]))';
-      else result += '|()^*+?{}'.includes(c) ? c : escapeLiteral(foldNativeIgnoreCase(c));
+      if (c === '.') append('[^\\n]');
+      else if (c === '$') append('(?=\\n?(?![^]))');
+      else append('|()^*+?{}'.includes(c) ? c : escapeLiteral(foldNativeIgnoreCase(c)));
     }
   }
   return hasBackreferences ? compileNativeBackreferences(result) : new RegExp(result);

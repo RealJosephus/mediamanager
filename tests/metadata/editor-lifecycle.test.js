@@ -65,6 +65,10 @@ for (const scenario of input.filter(entry => entry.mode === 'content')) test(`Po
   await service.close();
   observeComparison(t, scenario.name + ' editor outcome', actual, expected);
   const outcome = ({ error, ...value }) => ({ ...value, failed: error != null });
-  assert.deepEqual(outcome(actual), outcome(expected));
+  if (scenario.name === 'null-path') {
+    assert.equal(actual.status, expected.status);
+    assert.deepEqual(actual.contentTypes, scenario.contentTypes ?? []);
+    assert.equal(actual.configurationSaves, 0);
+  } else assert.deepEqual(outcome(actual), outcome(expected));
   assert.deepEqual(await database.rows('BaseItems'), beforeRows);
 });

@@ -2,6 +2,7 @@
 import { createCanvas, ImageData } from '@napi-rs/canvas';
 import { nextSplashscreenImage } from './splashscreen.js';
 import { blendBlackForeground, renderPixels, stripCanvasColorProfile } from './renderer.js';
+import { assertImageDimensions } from './options.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { collageTextRuns } from './collage-fonts.js';
 import { resolveCollageSystemFonts, loadCollageSystemFace } from './system-fonts/index.js';
@@ -11,17 +12,22 @@ const width = 960, height = 540;
 const rtl = /[\u0600-\u06ff\u0530-\u058f\u0590-\u05ff\u0700-\u074f\u0780-\u07bf]/u;
 let fonts;
 function titleFonts() {
-  return fonts ??= (async () => {
-    const selected = await resolveCollageSystemFonts(), loaded = new Map();
-    const load = async descriptor => {
-      if (!descriptor) return null;
-      if (!loaded.has(descriptor)) loaded.set(descriptor, loadCollageSystemFace(descriptor).then(face => ({ ...face, descriptor })));
-      return loaded.get(descriptor);
-    };
-    const defaultFace = await load(selected.defaultFace);
-    if (!defaultFace) throw new Error('The system has no default collage font.');
-    return { defaultFace, fallbackFaces: await Promise.all(selected.fallbackFaces.map(load)) };
-  })();
+  if (!fonts) {
+    const pending = (async () => {
+      const selected = await resolveCollageSystemFonts(), loaded = new Map();
+      const load = async descriptor => {
+        if (!descriptor) return null;
+        if (!loaded.has(descriptor)) loaded.set(descriptor, loadCollageSystemFace(descriptor).then(face => ({ ...face, descriptor })));
+        return loaded.get(descriptor);
+      };
+      const defaultFace = await load(selected.defaultFace);
+      if (!defaultFace) throw new Error('The system has no default collage font.');
+      return { defaultFace, fallbackFaces: await Promise.all(selected.fallbackFaces.map(load)) };
+    })();
+    fonts = pending;
+    void pending.catch(() => { if (fonts === pending) fonts = undefined; });
+  }
+  return fonts;
 }
 
 export async function drawUserViewTitle(context, name) {
@@ -76,7 +82,8 @@ export async function composeUserViewCollage(paths, name, { assets }) {
     if (image) break;
   }
   if (!image) return stripCanvasColorProfile(await canvas.encode('png'), 'Png');
-  const backdropHeight = Math.abs(Math.trunc(width * image.height / image.width));
+  const backdropHeight = Math.max(1, Math.abs(Math.trunc(width * image.height / image.width)));
+  assertImageDimensions(width, backdropHeight);
   const pixels = image.getContext('2d').getImageData(0, 0, image.width, image.height).data;
   const backdrop = renderPixels({ data: pixels, info: { width: image.width, height: image.height } },
     { Width: width, Height: backdropHeight }, {});

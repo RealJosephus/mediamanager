@@ -9,6 +9,7 @@ import { epochTicks, formatUtcTicks } from '../syncplay/time.js';
 const namespaces = { rdf: 'http://www.w3.org/1999/02/22-rdf-syntax-ns#', dc: 'http://purl.org/dc/elements/1.1/',
   xmp: 'http://ns.adobe.com/xap/1.0/', tiff: 'http://ns.adobe.com/tiff/1.0/', exif: 'http://ns.adobe.com/exif/1.0/' };
 const fail = message => { throw Object.assign(new Error(message), { code: 'invalid-photo-tags' }); };
+const maxPhotoTextBytes = 16 * 1024 * 1024;
 const terminated = value => value.split('\0', 1)[0];
 const uint = value => {
   if (value == null || !/^[+-]?\d+$/u.test(clrTrim(value))) return null;
@@ -124,7 +125,7 @@ function tiffTags(bytes, cr2 = false) {
   if (u16(2) !== 42) fail('Invalid TIFF header.');
   if (cr2 && (bytes.length < 16 || !bytes.subarray(8, 12).equals(Buffer.from([67, 82, 2, 0])))) fail('Invalid CR2 header.');
   const sizes = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8], visited = new Set();
-  function directory(offset) {
+  function directory(offset, wanted) {
     const entries = new Map(); if (!offset) return entries;
     if (visited.has(offset)) fail('Cyclic TIFF directories.'); visited.add(offset);
     const count = u16(offset); check(offset + 2, count * 12 + 4);
@@ -136,44 +137,55 @@ function tiffTags(bytes, cr2 = false) {
       // other fields in the same directory remain readable.
       if (start > bytes.length) continue;
       check(start, length);
-      const data = bytes.subarray(start, start + length);
-      let value;
-      if (type === 2) value = terminated(data.toString('utf8'));
-      else if ([5, 10].includes(type)) value = Array.from({ length: count }, (_, index) => {
-        const numerator = type === 10 ? i32(start + index * 8) : u32(start + index * 8);
-        const denominator = type === 10 ? i32(start + index * 8 + 4) : u32(start + index * 8 + 4);
-        return denominator === 0 ? 0 : numerator / denominator;
-      });
-      else if (type === 3) value = Array.from({ length: count }, (_, index) => u16(start + index * 2));
-      else if (type === 4) value = Array.from({ length: count }, (_, index) => u32(start + index * 4));
-      else value = data;
-      entries.set(tag, { type, count, value, data });
+      if (wanted.has(tag)) entries.set(tag, { type, count, start, data: bytes.subarray(start, start + length) });
     }
     return entries;
   }
-  const first = directory(u32(4));
-  const number = (entries, tag) => { const entry = entries.get(tag); return entry?.count === 1 && [3, 4].includes(entry.type) ? entry.value[0] : null; };
-  const exif = directory(number(first, 0x8769) ?? 0), gps = directory(number(first, 0x8825) ?? 0);
-  const string = (entries, tag) => entries.get(tag)?.type === 2 ? entries.get(tag).value : null;
-  const rational = (entries, tag, unsigned = false) => { const entry = entries.get(tag); return entry?.count === 1 && (unsigned ? entry.type === 5 : [5, 10].includes(entry.type)) ? entry.value[0] : null; };
+  const first = directory(u32(4), new Set([0x100, 0x101, 0x10e, 0x10f, 0x110, 0x112, 0x131, 700, 0x8769, 0x8825]));
+  const number = (entries, tag) => {
+    const entry = entries.get(tag);
+    if (entry?.count !== 1) return null;
+    return entry.type === 3 ? u16(entry.start) : entry.type === 4 ? u32(entry.start) : null;
+  };
+  const exif = directory(number(first, 0x8769) ?? 0, new Set([0xa002, 0xa003, 0x829a, 0x8827, 0x9003, 0x9201, 0x9202, 0x920a, 0x9286]));
+  const gps = directory(number(first, 0x8825) ?? 0, new Set([1, 2, 3, 4, 5, 6]));
+  let textBudget = maxPhotoTextBytes;
+  const readText = (data, encoding = 'utf8') => {
+    textBudget -= data.length;
+    if (textBudget < 0) fail('TIFF text exceeds the metadata size limit.');
+    return data.toString(encoding);
+  };
+  const string = (entries, tag) => {
+    const entry = entries.get(tag);
+    return entry?.type === 2 ? terminated(readText(entry.data)) : null;
+  };
+  const fraction = (entry, index = 0) => {
+    const read = entry.type === 10 ? i32 : u32, start = entry.start + index * 8;
+    const denominator = read(start + 4);
+    return denominator === 0 ? 0 : read(start) / denominator;
+  };
+  const rational = (entries, tag, unsigned = false) => {
+    const entry = entries.get(tag);
+    return entry?.count === 1 && (entry.type === 5 || !unsigned && entry.type === 10) ? fraction(entry) : null;
+  };
   const coordinate = (tag, reference, maximum, negative) => {
     const entry = gps.get(tag), direction = string(gps, reference);
     if (entry?.type !== 5 || entry.count !== 3 || direction == null) return null;
-    const value = (entry.value[0] + entry.value[1] / 60 + entry.value[2] / 3600) * (direction === negative ? -1 : 1);
+    const value = (fraction(entry) + fraction(entry, 1) / 60 + fraction(entry, 2) / 3600) * (direction === negative ? -1 : 1);
     return Math.max(-maximum, Math.min(value, maximum));
   };
   let comment = string(first, 0x10e);
   const user = exif.get(0x9286);
   if (user && user.count > 4 && user.type !== 2 && ![3, 4, 5, 10].includes(user.type)) {
     const data = user.data, prefix = data.subarray(0, 8).toString('latin1');
-    if (prefix === 'ASCII\0\0\0') comment = terminated(data.subarray(8).toString('latin1'));
-    else if (prefix === 'UNICODE\0' || prefix === 'Unicode\0') comment = terminated(data.subarray(8).toString('utf8'));
-    else if (data[0] === 0 && data.length >= 8) comment = terminated(data.subarray(8).toString('latin1'));
-    else comment = terminated(data.toString('utf8'));
+    if (prefix === 'ASCII\0\0\0') comment = terminated(readText(data.subarray(8), 'latin1'));
+    else if (prefix === 'UNICODE\0' || prefix === 'Unicode\0') comment = terminated(readText(data.subarray(8)));
+    else if (data[0] === 0 && data.length >= 8) comment = terminated(readText(data.subarray(8), 'latin1'));
+    else comment = terminated(readText(data));
   }
   const altitude = rational(gps, 6), altitudeRef = gps.get(5);
   return { Width: number(cr2 ? exif : first, cr2 ? 0xa002 : 0x100) ?? 0, Height: number(cr2 ? exif : first, cr2 ? 0xa003 : 0x101) ?? 0,
-    xmp: first.get(700)?.data.toString('utf8'), Aperture: rational(exif, 0x9202, true), ShutterSpeed: rational(exif, 0x9201, true),
+    xmp: first.has(700) ? readText(first.get(700).data) : undefined, Aperture: rational(exif, 0x9202, true), ShutterSpeed: rational(exif, 0x9201, true),
     tags: { Make: string(first, 0x10f), Model: string(first, 0x110), Software: string(first, 0x131), Comment: comment,
       Orientation: number(first, 0x112), DateTime: captureDate(string(exif, 0x9003), true), ExposureTime: rational(exif, 0x829a),
       FocalLength: rational(exif, 0x920a), ISOSpeedRatings: number(exif, 0x8827), Latitude: coordinate(2, 1, 90, 'S'),
@@ -214,7 +226,12 @@ function jpegTags(bytes) {
 function crc(bytes) { let value = 0xffffffff; for (const byte of bytes) { value ^= byte; for (let index = 0; index < 8; index++) value = value & 1 ? 0xedb88320 ^ value >>> 1 : value >>> 1; } return (value ^ 0xffffffff) >>> 0; }
 function pngTags(bytes) {
   if (!bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) fail('Invalid PNG header.');
-  let Width = 0, Height = 0, xmp, ended = false; const texts = new Map();
+  let Width = 0, Height = 0, xmp, ended = false, textBudget = maxPhotoTextBytes;
+  const texts = new Map();
+  const inflate = value => {
+    try { return inflateSync(value, { maxOutputLength: Math.max(1, textBudget) }); }
+    catch { fail('Invalid compressed PNG metadata.'); }
+  };
   for (let offset = 8; offset + 12 <= bytes.length;) {
     const length = bytes.readUInt32BE(offset), type = bytes.toString('ascii', offset + 4, offset + 8);
     if (offset + 12 + length > bytes.length) fail('Truncated PNG chunk.');
@@ -227,19 +244,32 @@ function pngTags(bytes) {
     else if (['tEXt', 'zTXt', 'iTXt'].includes(type)) {
       const separator = data.indexOf(0); if (separator < 1 || separator > 79) fail('Invalid PNG keyword.');
       const keyword = data.toString('utf8', 0, separator); let value = data.subarray(separator + 1);
-      if (type === 'iTXt' && data.subarray(0, 22).equals(Buffer.from('XML:com.adobe.xmp\0\0\0\0\0'))) { xmp = xmpTags(data.subarray(22).toString('utf8')); continue; }
       if (type === 'zTXt') {
         if (!value.length) fail('Missing PNG compression method.'); if (value[0] !== 0) continue;
-        try { value = inflateSync(value.subarray(1), { maxOutputLength: 64 * 1024 * 1024 }); } catch { fail('Invalid compressed PNG metadata.'); }
+        value = inflate(value.subarray(1));
+      } else if (type === 'iTXt') {
+        if (value.length < 2) fail('Missing PNG compression bytes.');
+        const [compressed, method] = value;
+        if (compressed > 1 || method !== 0) continue;
+        const languageEnd = value.indexOf(0, 2);
+        const translatedEnd = languageEnd < 0 ? -1 : value.indexOf(0, languageEnd + 1);
+        if (translatedEnd < 0) fail('Incomplete PNG international text header.');
+        value = value.subarray(translatedEnd + 1);
+        if (compressed) value = inflate(value);
+      }
+      textBudget -= value.length;
+      if (textBudget < 0) fail('PNG text exceeds the metadata size limit.');
+      if (type === 'iTXt' && keyword === 'XML:com.adobe.xmp') {
+        xmp = xmpTags(value.toString('utf8'));
+        continue;
+      }
+      if (type === 'zTXt') {
         if (keyword === 'xmp') fail('An unprofiled PNG xmp text chunk cannot be read by the native tag reader.');
         if (keyword.startsWith('Raw profile type')) {
           const parts = value.toString('utf8').split('\n');
           if (parts.length < 4) fail('Invalid PNG raw profile.');
           if (parts[1].toLowerCase() === 'xmp') { xmp = xmpTags(parts.slice(3).map(line => Buffer.from(line, 'hex').toString('utf8').replace(/^\0+|\0+$/gu, '')).join('')); continue; }
         }
-      } else if (type === 'iTXt') {
-        if (value.length < 2) fail('Missing PNG compression bytes.');
-        if (value[0] !== 0) { if (value[1] !== 0) continue; try { value = inflateSync(value, { maxOutputLength: 64 * 1024 * 1024 }); } catch { fail('Invalid compressed PNG metadata.'); } }
       }
       if (!texts.has(keyword)) texts.set(keyword, value.toString('utf8'));
     }

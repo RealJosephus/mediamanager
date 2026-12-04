@@ -1,7 +1,10 @@
 import { lowerInvariant } from '@mediamanager/plugin-sdk/core/identity';
 import { ordinalIgnoreCaseEquals } from '@mediamanager/plugin-sdk/storage/ordinal-comparer';
 
-export const providerId = (ids, name) => Object.entries(ids ?? {}).find(([key]) => ordinalIgnoreCaseEquals(key, name))?.[1];
+export function providerId(ids, name) {
+  const entries = ids instanceof Map ? ids : Object.entries(ids ?? {});
+  for (const [key, value] of entries) if (ordinalIgnoreCaseEquals(key, name)) return value;
+}
 export const TMDB_ID = 'b8715ed1-6c47-4528-9ad3-f72deb539cd4';
 export const PROVIDER_NAME = 'TheMovieDb';
 
@@ -11,7 +14,7 @@ export function parseTmdbId(value) {
   return id > 0 && id <= 2147483647 ? id : null;
 }
 
-export const cleanName = (name) => name.replace(/[^\p{L}\p{N}\p{M}·]+/gu, ' ').trim();
+export const cleanName = (name) => String(name ?? '').replace(/[^\p{L}\p{N}\p{M}·]+/gu, ' ').trim();
 export const normalizeTitle = (title) => lowerInvariant((title ?? '').replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ').trim());
 
 export function findBestMatch(results, name, year, kind = 'Movie') {
@@ -55,7 +58,7 @@ export function adjustImageLanguage(imageLanguage, requestLanguage) {
 }
 
 export const isOriginalImageSize = (size) => !size || size.toLowerCase() === 'original';
-export const parentalRating = (country, value) => ((country.toLowerCase() === 'us' ? '' : country + '-') + value).replace(/DE-/gi, 'FSK-');
+export const parentalRating = (country, value) => !country ? value : ((country.toLowerCase() === 'us' ? '' : country + '-') + value).replace(/DE-/gi, 'FSK-');
 export const isTrailer = (video) => video.site?.toLowerCase() === 'youtube' && ['trailer', 'teaser'].includes(video.type?.toLowerCase());
 
 export function crewType(crew) {

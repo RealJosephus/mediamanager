@@ -45,11 +45,14 @@ export function decodeBookXml(input) {
     const probeBytes = bytes.subarray(offset, offset + Math.floor((bytes.length - offset) / unit) * unit);
     const probe = unit === 1 ? probeBytes.toString('latin1') : encoding.startsWith('utf-32') ? decode(probeBytes, encoding)
       : new TextDecoder(encoding, { ignoreBOM: true }).decode(probeBytes);
-    const declaration = /^<\?xml\s+[\s\S]*?\bencoding\s*=\s*(['"])([^'"]+)\1/u.exec(probe);
+    const declarationEnd = probe.startsWith('<?xml') ? probe.indexOf('?>') : -1;
+    const declaration = declarationEnd < 0 ? null
+      : /^<\?xml[ \t\r\n]+[^?]*?\bencoding[ \t\r\n]*=[ \t\r\n]*(['"])([^'"]+)\1/u.exec(probe.slice(0, declarationEnd));
     if (declaration) {
       const name = declaration[2].toLowerCase();
       if (name === 'utf-16' || name === 'utf-32') {
         if (!encoding.startsWith(name)) throw xmlError('XML encoding requires a Unicode signature.');
+        // The designated Native book reader applies the declaration's UTF-32LE interpretation.
         if (name === 'utf-32') encoding = 'utf-32le';
       } else encoding = name;
     }
@@ -80,6 +83,9 @@ function readDocumentType(xml, consumeEntityCharacters) {
   }
   if (index === xml.length) throw xmlError('Unclosed XML document type.');
   const entities = new Map(), parameters = new Map(), defaults = new Map();
+  const paramEntityRe = /%([A-Za-z_:][\w.:-]*);/uy;
+  const entityDeclRe = /<!ENTITY\s+(%\s+)?([A-Za-z_:][\w.:-]*)\s+(?:(['"])([\s\S]*?)\3|(?:SYSTEM\s+(['"])[\s\S]*?\5|PUBLIC\s+(['"])[\s\S]*?\6\s+(['"])[\s\S]*?\7)(?:\s+NDATA\s+[\w.:-]+)?)\s*>/uy;
+  const otherDeclRe = /<!(?:ELEMENT|ATTLIST|NOTATION)\s+/uy;
   const parseSubset = input => {
     const frames = [{ input, cursor: 0 }], active = new Set();
     while (frames.length) {
@@ -88,7 +94,8 @@ function readDocumentType(xml, consumeEntityCharacters) {
       if (cursor >= input.length) { frames.pop(); active.delete(frame.name); continue; }
       if (/\s/u.test(input[cursor])) { frame.cursor++; continue; }
       if (input.startsWith('<!--', cursor)) { const end = input.indexOf('-->', cursor + 4); if (end < 0) throw xmlError('Unclosed XML comment.'); frame.cursor = end + 3; continue; }
-      const parameter = /^%([A-Za-z_:][\w.:-]*);/u.exec(input.slice(cursor));
+      paramEntityRe.lastIndex = cursor;
+      const parameter = paramEntityRe.exec(input);
       if (parameter) {
         const name = parameter[1];
         if (!parameters.has(name) || active.has(name)) throw xmlError('Undeclared or recursive XML parameter entity.');
@@ -96,13 +103,15 @@ function readDocumentType(xml, consumeEntityCharacters) {
         const replacement = parameters.get(name); consumeEntityCharacters(replacement.length);
         active.add(name); frames.push({ input: replacement, cursor: 0, name }); continue;
       }
-      const entity = /^<!ENTITY\s+(%\s+)?([A-Za-z_:][\w.:-]*)\s+(?:(['"])([\s\S]*?)\3|(?:SYSTEM\s+(['"])[\s\S]*?\5|PUBLIC\s+(['"])[\s\S]*?\6\s+(['"])[\s\S]*?\7)(?:\s+NDATA\s+[\w.:-]+)?)\s*>/u.exec(input.slice(cursor));
+      entityDeclRe.lastIndex = cursor;
+      const entity = entityDeclRe.exec(input);
       if (entity) {
         const table = entity[1] ? parameters : entities;
         if (!table.has(entity[2])) table.set(entity[2], entity[1] ? entity[4] ?? '' : { value: entity[4] ?? '', external: entity[4] == null });
         frame.cursor = cursor + entity[0].length; continue;
       }
-      const declaration = /^<!(?:ELEMENT|ATTLIST|NOTATION)\s+/u.exec(input.slice(cursor));
+      otherDeclRe.lastIndex = cursor;
+      const declaration = otherDeclRe.exec(input);
       if (!declaration) throw xmlError('Invalid XML document type.');
       let end = cursor + declaration[0].length, quoted = null;
       for (; end < input.length; end++) {
@@ -132,21 +141,25 @@ function readDocumentType(xml, consumeEntityCharacters) {
 }
 
 function expandDocumentEntities(xml, entities, consumeEntityCharacters, attributeOnly = false) {
+  const entityRefRe = /&([A-Za-z_:][\w.:-]*);/uy;
   const output = [], frames = [{ input: xml, index: 0, attributeOnly, markup: false, quote: null }], active = new Set();
   while (frames.length) {
     const frame = frames.at(-1), input = frame.input;
     if (frame.index >= input.length) { frames.pop(); active.delete(frame.name); continue; }
     const index = frame.index;
     if (!frame.attributeOnly && !frame.markup && !frame.quote) {
-      const terminator = input.startsWith('<![CDATA[', index) ? ']]>' : input.startsWith('<!--', index) ? '-->' : input.startsWith('<?', index) ? '?>' : null;
-      if (terminator) {
-        const end = input.indexOf(terminator, index + 2); if (end < 0) throw xmlError('Unclosed XML node.');
-        output.push(input.slice(index, end + terminator.length)); frame.index = end + terminator.length; continue;
+      const node = input.startsWith('<![CDATA[', index) ? { term: ']]>', offset: 9 }
+        : input.startsWith('<!--', index) ? { term: '-->', offset: 4 }
+        : input.startsWith('<?', index) ? { term: '?>', offset: 2 } : null;
+      if (node) {
+        const end = input.indexOf(node.term, index + node.offset); if (end < 0) throw xmlError('Unclosed XML node.');
+        output.push(input.slice(index, end + node.term.length)); frame.index = end + node.term.length; continue;
       }
     }
     const value = input[index];
     if (value === '&') {
-      const reference = /^&([A-Za-z_:][\w.:-]*);/u.exec(input.slice(index));
+      entityRefRe.lastIndex = index;
+      const reference = entityRefRe.exec(input);
       if (reference) {
         const name = reference[1]; frame.index += reference[0].length;
         if (['amp', 'lt', 'gt', 'quot', 'apos'].includes(name)) { output.push(reference[0]); continue; }
@@ -192,29 +205,35 @@ export function parseOpfDocument(input) {
   xml = expandDocumentEntities(documentType.xml, documentType.entities, consumeEntityCharacters);
   const validation = XMLValidator.validate(xml);
   if (validation !== true) throw xmlError(validation.err.msg);
-  let marker = 0xe000;
-  const used = new Set(xml);
-  while (used.has(String.fromCodePoint(marker))) marker++;
-  const carriageReturn = String.fromCodePoint(marker);
   const containsCarriageReturns = xml.includes('\r');
-  let protectedXml = containsCarriageReturns ? '' : xml, markup = false, quote = null, subset = 0;
+  let carriageReturn = null;
+  if (containsCarriageReturns) {
+    let marker = 0xe000;
+    const used = new Set(xml);
+    while (marker <= 0x10ffff && (used.has(String.fromCodePoint(marker)) || (marker >= 0xd800 && marker <= 0xdfff))) marker++;
+    if (marker > 0x10ffff) throw xmlError('Unable to allocate carriage-return preservation marker.');
+    carriageReturn = String.fromCodePoint(marker);
+  }
+  const protectedChunks = [];
+  let markup = false, quote = null, subset = 0;
   for (let index = 0; containsCarriageReturns && index < xml.length; index++) {
     if (!markup && (xml.startsWith('<![CDATA[', index) || xml.startsWith('<!--', index))) {
-      const cdata = xml.startsWith('<![CDATA[', index), end = xml.indexOf(cdata ? ']]>' : '-->', index + 4) + 3;
+      const cdata = xml.startsWith('<![CDATA[', index), end = xml.indexOf(cdata ? ']]>' : '-->', index + (cdata ? 9 : 4)) + 3;
       const value = xml.slice(index, end);
-      protectedXml += cdata ? value.replaceAll('\r', carriageReturn) : value; index = end - 1; continue;
+      protectedChunks.push(cdata ? value.replaceAll('\r', carriageReturn) : value); index = end - 1; continue;
     }
     const value = xml[index];
-    if (quote) { protectedXml += value === '\r' ? carriageReturn : value; if (value === quote) quote = null; }
+    if (quote) { protectedChunks.push(value === '\r' ? carriageReturn : value); if (value === quote) quote = null; }
     else if (markup) {
-      protectedXml += value;
+      protectedChunks.push(value);
       if (value === '"' || value === "'") quote = value;
       else if (value === '[') subset++;
       else if (value === ']') subset--;
       else if (value === '>' && subset === 0) markup = false;
-    } else { protectedXml += value === '\r' ? carriageReturn : value; if (value === '<') markup = true; }
+    } else { protectedChunks.push(value === '\r' ? carriageReturn : value); if (value === '<') markup = true; }
   }
-  const restore = value => value.replaceAll(carriageReturn, '\r');
+  const protectedXml = containsCarriageReturns ? protectedChunks.join('') : xml;
+  const restore = value => containsCarriageReturns ? value.replaceAll(carriageReturn, '\r') : value;
   let entities;
   const entityDecoder = {
     reset() { entities = new Map(Object.entries({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" })); },
@@ -224,25 +243,26 @@ export function parseOpfDocument(input) {
       const expand = (input, active = new Set()) => input.replace(/&(#x[0-9a-fA-F]+|#\d+|[A-Za-z_:][\w.:-]*);/gu, (_reference, name) => {
         if (name.startsWith('#')) {
           const point = Number.parseInt(name.slice(name[1] === 'x' ? 2 : 1), name[1] === 'x' ? 16 : 10);
+          if (!Number.isSafeInteger(point) || point < 0) return '\uFFFD';
           if (point <= 0xffff) return String.fromCharCode(point);
-          const pair = point - 0x10000;
-          return String.fromCharCode((pair >> 10) + 0xd800, (pair & 0x3ff) + 0xdc00);
+          if (point > 0x10ffff) return '\uFFFD\uFFFD';
+          return String.fromCodePoint(point);
         }
         if (!entities.has(name) || active.has(name)) throw xmlError('Undeclared or recursive XML entity.');
         if (['amp', 'lt', 'gt', 'quot', 'apos'].includes(name)) return entities.get(name);
         return expand(entities.get(name), new Set([...active, name]));
       });
-      return expand(value);
+      return expand(value).toWellFormed();
     }
   };
   let nodes;
   try { nodes = new XMLParser({ preserveOrder: true, ignoreAttributes: false, attributeNamePrefix: '', parseTagValue: false,
     parseAttributeValue: false, trimValues: false, ignoreDeclaration: true, ignorePiTags: true, processEntities: true,
-    cdataPropName: '#cdata', maxNestedTags: Infinity, entityDecoder }).parse(protectedXml); }
+    cdataPropName: '#cdata', maxNestedTags: 512, entityDecoder }).parse(protectedXml); }
   catch (error) { throw xmlError(error.message); }
   const build = (entry, inherited = { xml: 'http://www.w3.org/XML/1998/namespace' }, inheritedSpace = false) => {
     const name = Object.keys(entry).find(key => ![':@', '#text', '#comment'].includes(key));
-    const attributes = Object.fromEntries(Object.entries(entry[':@'] ?? {}).map(([name, value]) => [name, restore(value)])), namespaces = { ...inherited };
+    const attributes = Object.fromEntries(Object.entries(entry[':@'] ?? {}).map(([name, value]) => [name, restore(value).toWellFormed()])), namespaces = { ...inherited };
     for (const [key, value] of documentType.defaults.get(name) ?? []) if (!Object.hasOwn(attributes, key)) {
       attributes[key] = entityDecoder.decode(value);
     }
@@ -263,8 +283,8 @@ export function parseOpfDocument(input) {
     const preserveSpace = attributes['xml:space'] == null ? inheritedSpace : attributes['xml:space'] === 'preserve';
     const content = entry[name].filter(value => !Object.hasOwn(value, '#comment')
       && (!Object.hasOwn(value, '#text') || preserveSpace || !/^[ \t\r\n]*$/u.test(String(value['#text']))))
-      .map(value => Object.hasOwn(value, '#text') ? restore(String(value['#text'])) : Object.hasOwn(value, '#cdata')
-        ? restore(value['#cdata'].map(part => String(part['#text'] ?? '')).join('')) : build(value, namespaces, preserveSpace));
+      .map(value => Object.hasOwn(value, '#text') ? restore(String(value['#text'])).toWellFormed() : Object.hasOwn(value, '#cdata')
+        ? restore(value['#cdata'].map(part => String(part['#text'] ?? '')).join('')).toWellFormed() : build(value, namespaces, preserveSpace));
     return { localName, namespace: namespaces[prefix] ?? '', attributes, namespaces, content };
   };
   const roots = nodes.filter(entry => !Object.hasOwn(entry, '#text') && !Object.hasOwn(entry, '#comment'));
@@ -272,8 +292,27 @@ export function parseOpfDocument(input) {
   return build(roots[0]);
 }
 
-const text = node => node?.content.map(value => typeof value === 'string' ? value : text(value)).join('') ?? '';
-const all = node => [node, ...node.content.filter(value => typeof value !== 'string').flatMap(all)];
+function text(node) {
+  if (!node) return '';
+  const parts = [], stack = [node];
+  while (stack.length) {
+    const current = stack.pop();
+    if (typeof current === 'string') { parts.push(current); continue; }
+    for (let i = current.content.length - 1; i >= 0; i--) stack.push(current.content[i]);
+  }
+  return parts.join('');
+}
+function all(node) {
+  const result = [], stack = [node];
+  while (stack.length) {
+    const current = stack.pop();
+    result.push(current);
+    for (let i = current.content.length - 1; i >= 0; i--) {
+      if (typeof current.content[i] !== 'string') stack.push(current.content[i]);
+    }
+  }
+  return result;
+}
 const select = (document, namespace, name, predicate = () => true) => all(document).filter(node => node.namespace === namespace && node.localName === name && predicate(node));
 const first = (...args) => select(...args)[0];
 const nonblank = value => clrTrim(value) !== '';
@@ -339,7 +378,8 @@ export function readOpfMetadata(document, { signal, logger = { error() {} } } = 
     const comma = name.indexOf(','), parts = comma < 0 ? [] : [name.slice(0, comma), name.slice(comma + 1)].map(value => clrTrim(value.replace(/^,+/u, ''))).filter(Boolean);
     if (parts.length === 2) name = parts[1] + ' ' + parts[0];
     name = name.replace(/\./gu, (period, offset, source) => offset > 0 && /^\p{L}$/u.test(source[offset - 1]) && offset + 1 < source.length && !initialsWhitespace.test(source[offset + 1]) ? '. ' : period);
-    addPerson(people ??= [], { Name: name, Type: roles[creator.attributes['opf:role']] ?? 'Author' });
+    const role = creator.attributes['opf:role'];
+    addPerson(people ??= [], { Name: name, Type: Object.hasOwn(roles, role) ? roles[role] : 'Author' });
   }
   let language = null; scalar('language', value => { language = value; });
   return { HasMetadata: true, Item: item, People: people, ResultLanguage: language };

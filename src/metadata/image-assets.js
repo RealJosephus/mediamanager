@@ -131,10 +131,12 @@ export class MetadataImageAssets {
     if (literalIdentity) throw Object.assign(new Error('A literal image identity has no VFS mapping.'), { code: 'unmapped-path', path: identity });
     identity = imageIdentityPath(identity);
     if (this.source?.identity === identity) return { identity, accessPath: this.source.accessPath };
-    const stateOwned = roots.some(root => root && contained(root, path.resolve(identity)));
-    try { if (!stateOwned && this.identityMap) return { accessPath: this.identityMap.resolve({ identityPath: identity, style: imagePathApi(identity) === path.win32 ? 'windows' : 'posix' }), identity }; }
+    const target = path.isAbsolute(identity) && (process.platform !== 'win32' || path.parse(identity).root.length > 1)
+      ? path.resolve(identity) : null;
+    const stateRoot = target && roots.find(root => root && contained(root, target));
+    try { if (!stateRoot && this.identityMap) return { accessPath: this.identityMap.resolve({ identityPath: identity, style: imagePathApi(identity) === path.win32 ? 'windows' : 'posix' }), identity }; }
     catch (error) { if (error?.code !== 'not-found') throw error; }
-    if (!stateOwned && this.scope && imagePathApi(identity) === this.scope.api
+    if (!stateRoot && this.scope && imagePathApi(identity) === this.scope.api
       && this.scope.api.isAbsolute(identity) === this.scope.api.isAbsolute(this.scope.identity)) {
       const relative = this.scope.api.relative(this.scope.identity, identity);
       if (relative === '' || relative !== '..' && !relative.startsWith(`..${this.scope.api.sep}`) && !this.scope.api.isAbsolute(relative)) {
@@ -150,13 +152,22 @@ export class MetadataImageAssets {
         return { identity, accessPath };
       }
     }
-    const target = path.resolve(identity);
-    const stateRoot = roots.find(root => root && contained(root, target));
     if (!stateRoot) throw Object.assign(new Error('Image asset has no VFS mapping or instance metadata location.'), { code: 'unmapped-path', path: identity });
     // Existing links must not turn the state-root permission into arbitrary host-file access.
     let ancestor = target;
     while (true) {
-      try { const actual = await this.fileSystem.realpath(ancestor); if (!contained(stateRoot, actual)) throw Object.assign(new Error('Metadata image path escapes its state root.'), { code: 'permission-denied' }); break; }
+      try {
+        const actual = await this.fileSystem.realpath(ancestor);
+        if (!contained(stateRoot, actual)) {
+          // A configured root can sit below a system directory alias. Its
+          // physical boundary still applies to every descendant.
+          const rootInfo = await this.fileSystem.lstat(stateRoot);
+          if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink() || !contained(await this.fileSystem.realpath(stateRoot), actual)) {
+            throw Object.assign(new Error('Metadata image path escapes its state root.'), { code: 'permission-denied' });
+          }
+        }
+        break;
+      }
       catch (error) {
         if (error?.code !== 'ENOENT') throw error;
         // A dangling link exists even though realpath cannot resolve it. Do
@@ -246,7 +257,8 @@ export class MetadataImageAssets {
       if (location.localPath) {
         await this.fileSystem.mkdir(path.dirname(location.localPath), { recursive: true });
         await this.#resolve(identity, undefined, roots);
-        await this.fileSystem.writeFile(location.localPath, bytes, { signal: options.signal, modified: options.modified });
+        await this.fileSystem.writeFile(location.localPath, bytes, { signal: options.signal, modified: options.modified,
+          ...(options.overwrite === false ? { flag: 'wx' } : {}) });
       }
       else {
         const parent = path.posix.dirname(location.accessPath);
@@ -265,7 +277,7 @@ export class MetadataImageAssets {
           }
         };
         await createParent(parent);
-        await this.vfs.write(location.accessPath, bytes, { ...options, overwrite: true, size: BigInt(bytes.length) });
+        await this.vfs.write(location.accessPath, bytes, { ...options, overwrite: options.overwrite ?? true, size: BigInt(bytes.length) });
       }
       return this.#stat(identity, options, roots);
     } catch (error) { throw errorCode(error); }
@@ -363,9 +375,12 @@ export class MetadataImageAssets {
   }
   async list(identity, options = {}) {
     try { const roots = this.#roots(), location = await this.#resolve(identity, undefined, roots); options.signal?.throwIfAborted();
-      const entries = location.localPath ? await Promise.all((await this.fileSystem.readdir(location.localPath)).map(name => this.#stat(path.join(identity, name), options, roots)))
+      const entries = location.localPath ? await Promise.all((await this.fileSystem.readdir(location.localPath)).map(async name => {
+        try { return await this.#stat(path.join(identity, name), options, roots); }
+        catch (error) { if (error?.code === 'not-found') return null; throw error; }
+      }))
         : (await this.vfs.list(location.accessPath, options)).entries;
-      return entries.map(entry => ({ ...entry, Path: imagePathApi(identity).join(identity, entry.name) }));
+      return entries.filter(Boolean).map(entry => ({ ...entry, Path: imagePathApi(identity).join(identity, entry.name) }));
     } catch (error) { throw errorCode(error); }
   }
 }

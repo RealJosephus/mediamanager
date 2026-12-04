@@ -10,9 +10,11 @@ import { ImageProcessor } from '../images/processor.js';
 import { normalizeProbeFileDate } from '../storage/probe-lifecycle.js';
 import { dateTicks, MIN_DATE, nonemptyId } from '../library/records.js';
 import { roundEven } from '../images/options.js';
+import { nativePathWithin, sameNativePath } from '../library/native-path.js';
 
 const same = (a, b) => ordinalIgnoreCaseKey(a) === ordinalIgnoreCaseKey(b);
 const remote = image => /^http/i.test(image.Path);
+const belongsToFolder = (filename, folder) => nativePathWithin(filename, folder) && !sameNativePath(filename, folder);
 const conversionFailureCodes = new Set(['version-link-conflict', 'invalid-nfo-text', 'http-error', 'io',
   'not-found', 'not-directory', 'is-directory', 'permission-denied',
   'ENOENT', 'EACCES', 'EPERM', 'ENOTDIR', 'EISDIR', 'EIO', 'ENOSPC', 'EDQUOT', 'EBUSY', 'EROFS',
@@ -310,11 +312,13 @@ export class MetadataImages {
   }
   async removeForRefresh(loaded, images, signal) {
     let changed = false;
-    const metadataKey = loaded.metadataPath && ordinalIgnoreCaseKey(internalImagePath(loaded.item, loaded.metadataPath));
+    const metadata = loaded.metadataPath && internalImagePath(loaded.item, loaded.metadataPath);
+    const media = loaded.saveLocalMetadataEnabled && loaded.item?.Path && containingImageFolder(loaded.item);
     for (const image of [...images]) {
       if (![...singular, 'Backdrop'].includes(image.Type)) continue;
       const local = !remote(image);
-      const removable = loaded.saveLocalMetadataEnabled || metadataKey && ordinalIgnoreCaseKey(image.Path).startsWith(metadataKey);
+      const removable = local ? belongsToFolder(image.Path, metadata) || belongsToFolder(image.Path, media)
+        : loaded.saveLocalMetadataEnabled;
       if (!removable) continue;
       if (local) try { await loaded.imageAssets.delete(image.Path, { signal }); }
       catch (error) { if (!['not-found', 'invalid-path', 'unmapped-path', 'permission-denied'].includes(error?.code)) throw error; }
@@ -444,7 +448,7 @@ export class MetadataImages {
   async merge(images, candidates, loaded, signal, options) {
     let changed = await this.validate(images, loaded.imageAssets, signal);
     const folder = loaded.item?.Path && containingImageFolder(loaded.item);
-    const storedWithMedia = candidate => folder && ordinalIgnoreCaseKey(folder).includes(ordinalIgnoreCaseKey(imagePathApi(candidate.Path).dirname(candidate.Path)));
+    const storedWithMedia = candidate => belongsToFolder(candidate.Path, folder);
     const updateFileDate = (old, file) => {
       const current = modified(file);
       if (old.DateModified !== current && (old.Width > 0 || old.Height > 0) && !sameImageModification(old.DateModified, file.modified)) {
@@ -616,11 +620,9 @@ export class MetadataImages {
       saved.push(file);
     }
     if (old) Object.assign(old, { Path: saved[0].Path, DateModified: modified(saved[0]), Width: 0, Height: 0 }); else images.push(row(saved[0], image.Type));
-    let removeOld = oldIsLocal && !saved.some(file => same(file.Path, oldPath));
-    if (removeOld && !saveLocally) {
-      const currentMetadataPath = loaded.capturePathScope().metadataPath;
-      removeOld = currentMetadataPath && ordinalIgnoreCaseKey(oldPath).includes(ordinalIgnoreCaseKey(currentMetadataPath));
-    }
+    const storedInternally = oldIsLocal && metadataPath && belongsToFolder(oldPath, internalImagePath(item, metadataPath));
+    const storedWithMedia = oldIsLocal && saveLocally && item.Path && belongsToFolder(oldPath, containingImageFolder(item));
+    const removeOld = (storedInternally || storedWithMedia) && !saved.some(file => sameNativePath(file.Path, oldPath));
     if (removeOld) {
       this.monitor?.reportFileSystemChangeBeginning(oldPath);
       try { await assets.delete(oldPath, { signal }); } catch (error) { if (error?.code !== 'not-found') throw error; }

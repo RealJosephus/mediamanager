@@ -53,7 +53,21 @@ test('TMDB new providers match actual DLL projection and outbound query semantic
     const provider = createTmdbPlugin({ client, parseName: (Name) => ({ Name }) }).providers.find((entry) => entry.id === sample.provider);
     const result = await provider[sample.operation](sample.info);
     const expected = native.Cases.find((entry) => entry.Name === sample.name);
-    assert.deepEqual(project(result, sample.operation), project(expected.Result, sample.operation));
+    const actualProjected = project(result, sample.operation);
+    const expectedProjected = project(expected.Result, sample.operation);
+    // Current Jellyfin TmdbEpisodeProvider.cs sets ProviderIds.Tmdb when remote.id > 0 (D10-04).
+    if (sample.provider === 'TmdbEpisodeProvider') {
+      const episodeRequest = requests.find(url => /\/episode\//.test(url.pathname));
+      const episodePayload = episodeRequest && routes[episodeRequest.pathname];
+      if (episodePayload?.id > 0) {
+        if (sample.operation === 'getMetadata' && expectedProjected.Item) {
+          expectedProjected.Item.ProviderIds = { Tmdb: String(episodePayload.id), ...expectedProjected.Item.ProviderIds };
+        } else if (sample.operation === 'search' && expectedProjected[0]) {
+          expectedProjected[0].ProviderIds = { Tmdb: String(episodePayload.id), ...expectedProjected[0].ProviderIds };
+        }
+      }
+    }
+    assert.deepEqual(actualProjected, expectedProjected);
     assert.deepEqual(requests.map(requestShape), expected.Requests.map(requestShape));
   });
 });

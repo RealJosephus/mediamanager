@@ -3,7 +3,7 @@
 import {decodeNativeTextEncoding} from '../core/native-text.js';
 export async function* decodeNativeTextStream(source,{encoding='utf-8',hasShiftControls=true}={}) {
   const iterator = (source[Symbol.asyncIterator] ?? source[Symbol.iterator]).call(source);
-  let pending = Buffer.alloc(0), decoder, utf32, carry = Buffer.alloc(0),custom,shifted=false,designated=false;
+  let pending = Buffer.alloc(0), decoder, utf32, carry = Buffer.alloc(0),custom,shiftDecoder,shifted=false,designated=false;
   const select = bytes => {
     let skip = 0;
     if (bytes.length >= 4 && bytes[0]===0xff && bytes[1]===0xfe && bytes[2]===0 && bytes[3]===0) { utf32='LE';skip=4; }
@@ -16,13 +16,16 @@ export async function* decodeNativeTextStream(source,{encoding='utf-8',hasShiftC
     if(!utf32){
       if(['ibm850','ibm852','ibm855','x-mac-ce','hz-gb-2312','iso-2022-kr'].includes(name)||name==='x-cp50227'&&hasShiftControls)custom=name;
       else decoder = new TextDecoder(name==='x-cp50227'?'gb18030':encoding,{ignoreBOM:true});
+      if (['hz-gb-2312', 'iso-2022-kr', 'x-cp50227'].includes(custom)) {
+        shiftDecoder = new TextDecoder(custom === 'iso-2022-kr' ? 'euc-kr' : 'gb18030');
+      }
     }
     return bytes.subarray(skip);
   };
   const decode = (bytes,final=false) => {
     if (decoder) return decoder.decode(bytes,{stream:!final});
     if(custom){
-      if(['ibm850','ibm852','ibm855','x-mac-ce'].includes(custom))return decodeNativeTextEncoding(Buffer.concat([Buffer.from([0]),bytes]),custom).slice(1);
+      if(['ibm850','ibm852','ibm855','x-mac-ce'].includes(custom))return decodeNativeTextEncoding(bytes,custom,{detectBom:false});
       const input=Buffer.concat([carry,bytes]);let index=0,text='';
       const designation=custom==='iso-2022-kr'?[0x24,0x29,0x43]:[0x24,0x29,0x41];
       while(index<input.length){
@@ -41,7 +44,7 @@ export async function* decodeNativeTextStream(source,{encoding='utf-8',hasShiftC
         if(!shifted){text+=byte<128?String.fromCharCode(byte):'\uFFFD';continue;}
         if(index===input.length&&!final){index=start;break;}const next=input[index++];
         if(custom!=='hz-gb-2312'&&!designated||next===undefined||byte<0x21||byte>0x7e||next<0x21||next>0x7e){text+='\uFFFD';continue;}
-        text+=new TextDecoder(custom==='iso-2022-kr'?'euc-kr':'gb18030').decode(Uint8Array.of(byte|0x80,next|0x80));
+        text+=shiftDecoder.decode(Uint8Array.of(byte|0x80,next|0x80));
       }
       carry=input.subarray(index);return text;
     }

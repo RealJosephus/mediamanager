@@ -35,7 +35,8 @@ export class ExternalDataManager {
     if (trickplayPath) paths.push(imagePathApi(trickplayPath).join(trickplayPath, id.slice(0, 2), id));
     if (item.Path) {
       const api = imagePathApi(item.Path), name = nativeFileName(item.Path);
-      paths.push(api.join(nativeContainingFolderPath(item) ?? '', name ? nativeFileNameWithoutExtension(name) + '.trickplay' : ''));
+      const folder = nativeContainingFolderPath(item);
+      if (name && folder) paths.push(api.join(folder, nativeFileNameWithoutExtension(name) + '.trickplay'));
     }
     if (metadataPath) paths.push(imagePathApi(metadataPath).join(internalImagePath(item, metadataPath), 'chapters'));
     return paths;

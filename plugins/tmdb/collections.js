@@ -1,8 +1,8 @@
-import { PROVIDER_NAME, parseTmdbId, imageLanguages, cleanName } from './utils.js';
+import { PROVIDER_NAME, parseTmdbId, providerId, imageLanguages, cleanName } from './utils.js';
 
 export function createCollectionProvider({ client, parseName }) {
   const search = async (info, options = {}) => {
-    const id = parseTmdbId(info.ProviderIds?.Tmdb);
+    const id = parseTmdbId(providerId(info.ProviderIds, 'Tmdb'));
     const map = (remote) => ({ Name: remote.name, SearchProviderName: PROVIDER_NAME,
       ImageUrl: client.imageUrl(remote.poster_path, client.configuration.PosterSize), ProviderIds: { Tmdb: String(remote.id) } });
     if (id) {
@@ -14,7 +14,7 @@ export function createCollectionProvider({ client, parseName }) {
     return (await client.search('BoxSet', info.Name, null, info.MetadataLanguage, info.MetadataCountryCode, options) ?? []).map(map);
   };
   const getMetadata = async (info, options = {}) => {
-    let id = parseTmdbId(info.ProviderIds?.Tmdb);
+    let id = parseTmdbId(providerId(info.ProviderIds, 'Tmdb'));
     if (!id) {
       if (!parseName) throw new Error('Collection name identification requires the host baseline ParseName implementation.');
       id = (await client.search('BoxSet', cleanName(parseName(info.Name).Name), null, info.MetadataLanguage, info.MetadataCountryCode, options))?.[0]?.id;

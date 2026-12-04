@@ -53,15 +53,47 @@ export class BrandingService {
       if (!extension) return new HttpResult(400, 'Incorrect ContentType.');
       if (!this.dataPath) throw Object.assign(new Error('Native instance data storage is unavailable.'), { status: 501 });
       const filename = path.join(this.dataPath, 'splashscreen-upload' + extension);
-      await this.configurationStore.save({ SplashscreenLocation: filename });
-      let file;
-      try {
+      const maxUploadBytes = 30 * 1024 * 1024;
+      const maxRawUploadBytes = 42 * 1024 * 1024;
+      const tooLarge = () => Object.assign(new Error('Splashscreen upload too large.'), { status: 413 });
+      const contentLength = Number(request.headers['content-length']);
+      if (Number.isFinite(contentLength) && contentLength > maxRawUploadBytes) throw tooLarge();
+      const signal = this.#lifetime.signal;
+      async function* bounded(stream) {
+        let rawBytes = 0;
+        for await (const chunk of stream) {
+          rawBytes += chunk.length;
+          if (rawBytes > maxRawUploadBytes) throw tooLarge();
+          yield chunk;
+        }
+      }
+      async function* decoded() {
+        let totalBytes = 0;
+        for await (const bytes of decodeBase64Stream(bounded(request.iterator({ destroyOnReturn: false })), { signal })) {
+          totalBytes += bytes.length;
+          if (totalBytes > maxUploadBytes) throw tooLarge();
+          yield bytes;
+        }
+      }
+      const publishAsset = async () => {
+        const { fileSystem } = this.assets;
         await this.assets.resolve(filename);
-        file = await this.assets.fileSystem.open(filename, 'w');
-        for await (const bytes of decodeBase64Stream(request, { signal: this.#lifetime.signal })) await file.writeFile(bytes);
+        const previous = await fileSystem.stat(filename).catch(error => {
+          if (!['ENOENT', 'not-found'].includes(error?.code)) throw error;
+        });
+        if (previous && (!previous.isFile() || (previous.mode & 0o222) === 0)) {
+          throw Object.assign(new Error('The custom splashscreen is not writable.'), { code: 'EACCES' });
+        }
+        await fileSystem.writeFile(filename, decoded(), { atomic: true, signal });
+      };
+      try {
+        if (this.configurationStore.options.SplashscreenLocation === filename) await publishAsset();
+        else await this.configurationStore.save({ SplashscreenLocation: filename }, { publishAsset });
         return noContent();
-      } catch (error) { if (error.code === 'ENOENT') error.status = 404; throw error; }
-      finally { await file?.close(); }
+      } catch (error) {
+        if (['ENOENT', 'not-found'].includes(error.code)) error.status = 404;
+        throw error;
+      }
     }).finally(() => this.#requests.delete(request));
   }
   deleteSplashscreen() {
@@ -71,7 +103,12 @@ export class BrandingService {
         const location = await this.assets.resolve(filename);
         if (location.localPath) {
           // libuv clears Windows read-only attributes when unlinking a file.
-          if (process.platform === 'win32' && ((await this.assets.fileSystem.stat(location.localPath)).mode & 0o222) === 0) throw Object.assign(new Error('The custom splashscreen is read-only.'), { code: 'EPERM' });
+          if (process.platform === 'win32') {
+            const info = await this.assets.fileSystem.stat(location.localPath);
+            if (typeof info.mode === 'number' && (info.mode & 0o222) === 0) {
+              throw Object.assign(new Error('The custom splashscreen is read-only.'), { code: 'EPERM' });
+            }
+          }
           await this.assets.fileSystem.unlink(location.localPath);
         } else await this.assets.delete(filename);
         await this.configurationStore.save({ SplashscreenLocation: null });

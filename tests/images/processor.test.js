@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { createCanvas, ImageData } from '@napi-rs/canvas';
 import { ImageProcessor } from '../../src/images/processor.js';
+import { encodeImagePixels } from '../../src/images/render-worker.js';
 import { resizeLinearMipmaps, sharpenPixels } from '../../src/images/renderer.js';
 import { MetadataImageAssets } from '../../src/metadata/image-assets.js';
 import { MetadataImages } from '../../src/metadata/images.js';
@@ -152,6 +153,40 @@ test('processor shutdown aborts an active asset read and rejects queued work', a
   const results = Promise.allSettled([first, second]);
   await new Promise(resolve => setImmediate(resolve)); await processor.close();
   assert.deepEqual((await results).map(result => result.status), ['rejected', 'rejected']);
+});
+
+test('canceling an active Sharp buffer decode releases the slot after native work settles', async t => {
+  const processor = new ImageProcessor({ fileSystem: testFileSystem });
+  t.after(() => processor.close());
+  const controller = new AbortController();
+  const reason = new DOMException('Cancel image request.', 'AbortError');
+  const abort = () => controller.abort(reason);
+  sharp.queue.once('change', abort);
+  t.after(() => sharp.queue.off('change', abort));
+  const options = { image: { Path: path.join(root, 'grid.png'), Width: 20, Height: 12 },
+    assets, Width: 10, SupportedOutputFormats: ['Png'] };
+  const canceled = processor.process({ ...options, signal: controller.signal });
+  const queued = processor.process(options);
+  await assert.rejects(canceled, error => error === reason);
+  assert.equal((await queued).original, false);
+});
+
+test('large renders retain their output dimensions and can cancel the render worker', async t => {
+  const width = 1200, height = 900;
+  const controller = new AbortController(), reason = new Error('Cancel render.');
+  const pending = encodeImagePixels({ data: Buffer.alloc(width * height * 4), info: { width, height } },
+    { Width: 600, Height: 450 }, {}, 'Png', 90, controller.signal);
+  controller.abort(reason);
+  await assert.rejects(pending, error => error === reason);
+
+  const processor = new ImageProcessor({ fileSystem: testFileSystem, logger: { error(error) { throw error; } } });
+  t.after(() => processor.close());
+  const input = await sharp({ create: { width, height, channels: 4, background: '#2a7f40' } }).png().toBuffer();
+  const result = await processor.process({ image: { Path: 'poster.png', Width: width, Height: height },
+    assets: { stat: async () => ({}), read: async () => input }, Width: 600, SupportedOutputFormats: ['Png'] });
+  assert.equal(result.original, false);
+  const output = await sharp(result.bytes).metadata();
+  assert.deepEqual([output.width, output.height], [600, 450]);
 });
 
 for (const reliability of ['weak', undefined]) test('a backend with ' + reliability + ' version reliability reuses a thumbnail only for matching bytes', async t => {

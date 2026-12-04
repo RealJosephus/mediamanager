@@ -101,7 +101,8 @@ export async function createMetadataHttpFixture(t, { onTmdbConfiguration, system
   runtime = await createTestRuntime({ database, programDataPath, configurationDirectoryPath: config, storageConfiguration, systemLifecycle, serverId: 'metadata-http',
     configuration: { UICulture: 'en-US', IsStartupWizardCompleted: true, PreferredMetadataLanguage: 'fr', MetadataCountryCode: 'FR',
       MetadataOptions: [{ ItemType: 'Movie', DisabledImageFetchers: ['TheMovieDb'], MetadataFetcherOrder: ['TheMovieDb'] }] },
-    pluginOptions: { options: { tmdb: { apiKey: credential, baseUrl: upstream.origin + '/3/' } } },
+    imageOptions: { allowPrivateAddresses: true },
+    pluginOptions: { options: { tmdb: { apiKey: credential, baseUrl: upstream.origin + '/3/', allowPrivateAddresses: true } } },
     onError: error => errors.push(error) });
   const providerIds = runtime.metadata.registry.plugins().flatMap(plugin => plugin.providers.map(provider => provider.id));
   assert.ok(providerIds.includes('TmdbMovieProvider') && providerIds.includes('TmdbMovieImageProvider'), 'The configured TMDB plugin must actually be registered.');

@@ -15,6 +15,9 @@ const ids = {
   source: guid('688e1a58-5094-47c8-adc8-fbcea60ae92b')
 };
 
+const dwritePrototypes = new Map();
+const sourcePrototypes = new Map();
+
 export function resolveWindowsFonts(koffi, probes) {
   const library = koffi.load('dwrite.dll'), kernel = koffi.load('kernel32.dll');
   const createFactory = library.func('int32_t __stdcall DWriteCreateFactory(int type, const void *iid, _Out_ void **factory)');
@@ -33,17 +36,17 @@ export function resolveWindowsFonts(koffi, probes) {
     if (!length || length >= 32768) throw new Error('Could not read a loaded Windows font-query module path.');
     libraryFiles.push(bytes.toString('utf16le', 0, length * 2));
   }
-  const pointerSize = koffi.sizeof('void *'), prototypes = new Map();
+  const pointerSize = koffi.sizeof('void *');
   function method(object, slot, returns, parameters, ...args) {
     if (!object) throw new Error('A required DirectWrite interface is null.');
     const signature = `${returns}(${parameters.join(',')})`;
-    if (!prototypes.has(signature)) {
+    if (!dwritePrototypes.has(signature)) {
       const types = parameters.map(type => type.startsWith('_Out_ ') ? koffi.out(type.slice(6))
         : type.startsWith('_Inout_ ') ? koffi.inout(type.slice(8)) : type);
-      prototypes.set(signature, koffi.proto('__stdcall', `MM_DWrite_${prototypes.size}`, returns, ['void *', ...types]));
+      dwritePrototypes.set(signature, koffi.proto('__stdcall', `MM_DWrite_${dwritePrototypes.size}`, returns, ['void *', ...types]));
     }
     const vtable = koffi.decode(object, 'void *'), address = koffi.decode(vtable, slot * pointerSize, 'void *');
-    return koffi.call(address, prototypes.get(signature), object, ...args);
+    return koffi.call(address, dwritePrototypes.get(signature), object, ...args);
   }
   const check = (result, operation) => { if (result < 0) throw new Error(`DirectWrite ${operation} failed: 0x${(result >>> 0).toString(16)}.`); };
   const release = object => { if (object) method(object, 2, 'uint32_t', []); };
@@ -109,7 +112,12 @@ export function resolveWindowsFonts(koffi, probes) {
         const text = String.fromCodePoint(codepoint), textPointer = persistentString(text), localePointer = persistentString(locale);
         const object = allocate('void *'), vtable = allocate('void *', 8);
         const register = (slot, returns, parameters, implementation) => {
-          const proto = koffi.proto('__stdcall', `MM_Source_${codepoint}_${slot}_${baseFamily === null ? 0 : 1}`, returns, ['void *', ...parameters]);
+          const key = `${slot}:${returns}(${parameters.join(',')})`;
+          let proto = sourcePrototypes.get(key);
+          if (!proto) {
+            proto = koffi.proto('__stdcall', `MM_Source_${slot}_${sourcePrototypes.size}`, returns, ['void *', ...parameters]);
+            sourcePrototypes.set(key, proto);
+          }
           const callback = koffi.register((...args) => {
             try { return implementation(...args); }
             catch (cause) { error ??= cause; return returns === 'int32_t' ? failure : 0; }
@@ -128,7 +136,7 @@ export function resolveWindowsFonts(koffi, probes) {
           encode(length, 'uint32_t', Math.max(0, text.length - position)); return 0;
         });
         register(4, 'int32_t', ['uint32_t', 'void *', 'void *'], (_self, position, string, length) => {
-          const present = position > 0 && position < text.length;
+          const present = position > 0 && position <= text.length;
           encode(string, 'void *', present ? textPointer : null); encode(length, 'uint32_t', present ? position : 0); return 0;
         });
         register(5, 'int', [], () => 0);
@@ -151,8 +159,12 @@ export function resolveWindowsFonts(koffi, probes) {
         return identity(font);
       } finally {
         release(font);
-        for (const callback of callbacks.reverse()) koffi.unregister(callback);
-        for (const pointer of allocations.reverse()) koffi.free(pointer);
+        // Only free callbacks and buffers when DirectWrite released every
+        // reference to our temporary COM source, preventing a native UAF.
+        if (references === 1) {
+          for (const callback of callbacks.reverse()) koffi.unregister(callback);
+          for (const pointer of allocations.reverse()) koffi.free(pointer);
+        }
       }
     }
     const index = [0], exists = [0];

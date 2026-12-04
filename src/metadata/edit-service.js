@@ -8,11 +8,14 @@ import { assertKnownItem } from './editor-service.js';
 import { clrTrim } from './whitespace.js';
 import { onMetadataChanged } from './metadata-changed.js';
 import { cloneNativeItemEntity, acquireNativeItemLinkOwner } from '../library/native-item-entity.js';
-import { loadPostgresRowsByIds, loadPostgresPageGraph } from '../library/postgres-library-query.js';
+import { loadPostgresNavigationRows, loadPostgresRowsByIds, loadPostgresPageGraph } from '../library/postgres-library-query.js';
 import { createNativeItemCohort } from '../library/native-item-cohort.js';
 import { quoteIdentifier as q } from '../database/model.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { captureMetadataEditSelection } from './edit-selection.js';
+import { assertMetadataBaseline } from './metadata-baseline.js';
+import { dropPostgresTemporaryTables } from '../database/postgres-temporary-tables.js';
+import { withCleanup } from '../core/operation-failure.js';
 
 export class MetadataEditService {
   #closed = false;
@@ -23,23 +26,49 @@ export class MetadataEditService {
 
   update(itemId, request, { user = null } = {}) {
     if (this.#closed) return Promise.reject(libraryError(503, 'Metadata editing is closing.'));
-    const operation = this.library.store.serializeWrites(async database => {
+    let prepared;
+    const operation = withCleanup(async () => {
+      // Credits keep their early write in the same writer boundary. Other
+      // edits release the lookup connection before waiting on saver validation.
+      if (request.People == null) {
+        const target = await this.library.store.run(database => this.#target(database, itemId, user));
+        prepared = await this.loadContext(target.Id, { includeChildren: false });
+        await validateMetadataSaves(prepared, ItemUpdateType.MetadataEdit, this.updates.registry);
+      }
+      return this.#saveEdit(itemId, request, user, prepared);
+    }, [() => prepared?.dispose()], 'Metadata edit preparation cleanup failed.');
+    this.#pending.add(operation);
+    void operation.then(() => this.#pending.delete(operation), () => this.#pending.delete(operation));
+    return operation;
+  }
+
+  async #target(database, itemId, user) {
+    const state = await this.library.load(database, user, { includeUserData: false, includeLinkGraph: false,
+      baseRows: await loadPostgresPageGraph(database, await loadPostgresRowsByIds(database, [itemId]),
+        await loadPostgresNavigationRows(database, itemId), { includeManualLinks: false }) });
+    return withCleanup(async () => {
+      const target = state.byId.get(idKey(itemId));
+      if (!target || user && !await this.library.isItemVisible(target, user, state)) throw libraryError(404, 'Item not found.');
+      assertKnownItem(target);
+      if (!this.loadContext || !this.updates || target.NativeType.startsWith('Plugin.')) {
+        throw libraryError(501, `Metadata editing is not implemented for '${target.NativeType}'.`);
+      }
+      return { Id: target.Id, Type: target.Type, IsLocked: target.IsLocked, DisplayOrder: target.DisplayOrder };
+    }, [() => state.dispose({ session: database })], 'Metadata edit target cleanup failed.');
+  }
+
+  #saveEdit(itemId, request, user, prepared) {
+    return this.library.store.serializeWrites(async database => {
       const linkedChildren = this.library.options.linkedChildren;
       const cohort = await createNativeItemCohort({ linkedChildren });
       const relation = q('mm_edit_' + randomUUID().replaceAll('-', ''));
-      let rootContext, rootOwner, state, failure;
-      try {
-        state = await this.library.load(database, user, { includeUserData: false, includeLinkGraph: false,
-          baseRows: await loadPostgresPageGraph(database, await loadPostgresRowsByIds(database, [itemId]), [], { includeManualLinks: false }) });
-        const target = state.byId.get(idKey(itemId));
-        if (!target || user && !await this.library.isItemVisible(target, user, state)) throw libraryError(404, 'Item not found.');
-        assertKnownItem(target);
-        if (!this.loadContext || !this.updates || target.NativeType.startsWith('Plugin.')) {
-          throw libraryError(501, `Metadata editing is not implemented for '${target.NativeType}'.`);
-        }
+      let ownedContext, rootOwner;
+      return withCleanup(async () => {
+        const target = await this.#target(database, itemId, user);
         const flags = metadataEditFlags(target, request), sql = nativeTextSql(database.schemaName);
-        rootContext = await this.loadContext(target.Id, { includeChildren: false });
-        await validateMetadataSaves(rootContext, ItemUpdateType.MetadataEdit, this.updates.registry);
+        const rootContext = prepared ?? (ownedContext = await this.loadContext(target.Id, { includeChildren: false }));
+        if (prepared) await assertMetadataBaseline(database, prepared);
+        else await validateMetadataSaves(rootContext, ItemUpdateType.MetadataEdit, this.updates.registry);
         const item = cloneNativeItemEntity(rootContext.item);
         rootOwner = acquireNativeItemLinkOwner(item);
         await captureMetadataEditSelection({ database, library: this.library, loadContext: this.loadContext,
@@ -105,20 +134,10 @@ export class MetadataEditService {
         if (flags.displayOrderChanged) void this.refreshes?.queue(item.Id, {
           MetadataRefreshMode: 'FullRefresh', ImageRefreshMode: 'FullRefresh', ReplaceAllMetadata: true
         }, 0).catch(error => this.updates.logger.error(error, 'Error refreshing edited series display order'));
-      } catch (error) { failure = error; throw error; }
-      finally {
-        const errors = [];
-        for (const cleanup of [() => rootOwner?.release(), () => rootContext?.dispose(), () => state?.dispose(),
-          () => cohort.release(), () => database.client.query(`DROP TABLE IF EXISTS ${relation}`), () => linkedChildren.flushReleases()]) {
-          try { await cleanup(); } catch (error) { errors.push(error); }
-        }
-        if (errors.length) throw new AggregateError(failure ? [failure, ...errors] : errors,
-          failure?.message ?? 'Metadata edit ownership cleanup failed.', failure ? { cause: failure } : undefined);
-      }
+      }, [() => rootOwner?.release(), () => ownedContext?.dispose({ session: database }),
+        () => cohort.release(), () => dropPostgresTemporaryTables(database, [relation]),
+        () => linkedChildren.flushReleases()], 'Metadata edit ownership cleanup failed.');
     });
-    this.#pending.add(operation);
-    void operation.then(() => this.#pending.delete(operation), () => this.#pending.delete(operation));
-    return operation;
   }
 
   async close() { this.#closed = true; await Promise.allSettled([...this.#pending]); }

@@ -108,7 +108,7 @@ export class XmlTokenCursor {
       if (invalidLiteral.test(value)) xmlError('The document contains an invalid XML character.');
       return { type: 'text', value, cdata: true };
     }
-    if (/^<!DOCTYPE\b/i.test(this.xml.slice(this.position))) xmlError('DTD declarations are prohibited.');
+    if (this.xml.startsWith('<!', this.position) && /^<!DOCTYPE\b/i.test(this.xml.slice(this.position, this.position + 10))) xmlError('DTD declarations are prohibited.');
     if (this.xml.startsWith('<?', this.position)) {
       const declaration = this.position === 0 && this.xml.startsWith('<?xml', this.position);
       this.position += 2;
@@ -127,7 +127,7 @@ export class XmlTokenCursor {
     if (this.xml.startsWith('<!', this.position)) xmlError('Unsupported XML declaration.');
     this.position++;
     const name = this.readName();
-    const attributes = {};
+    const attributes = Object.create(null);
     while (true) {
       this.skipWhitespace();
       if (this.position >= this.xml.length) xmlError(`The start tag '${name}' was not closed.`);
@@ -154,7 +154,7 @@ export class XmlTokenCursor {
   }
 
   namespacesFor(start, inheritedNamespaces = {}) {
-    const namespaces = { ...inheritedNamespaces };
+    const namespaces = Object.assign(Object.create(null), inheritedNamespaces);
     for (const [name, value] of Object.entries(start.attributes)) {
       if (name === 'xmlns') {
         if (value === xmlnsNamespace) xmlError(`The namespace '${xmlnsNamespace}' is reserved.`);
@@ -192,7 +192,8 @@ export class XmlTokenCursor {
     return token;
   }
 
-  readNode(start, inheritedNamespaces = {}, { allowChildren = true } = {}) {
+  readNode(start, inheritedNamespaces = {}, { allowChildren = true, depth = 0 } = {}) {
+    if (depth > 256) xmlError('XML nesting depth exceeds maximum limit.');
     const namespaces = this.namespacesFor(start, inheritedNamespaces);
     const content = [];
     if (!start.empty) while (true) {
@@ -204,7 +205,7 @@ export class XmlTokenCursor {
       }
       if (token.type === 'start') {
         if (!allowChildren) xmlError(`The '${start.name}' element cannot contain child elements.`);
-        content.push(this.readNode(token, namespaces));
+        content.push(this.readNode(token, namespaces, { depth: depth + 1 }));
       } else if (token.type === 'text') content.push(token.value);
       // Comments and processing instructions do not contribute to element text.
     }
@@ -338,7 +339,8 @@ function readFieldsNode(cursor, start, inheritedNamespaces, scalarChildren) {
 const personFields = new Set(['name', 'Name', 'role', 'Role', 'type', 'Type', 'order', 'sortorder', 'SortOrder', 'thumb']);
 const readActorNode = (cursor, start, namespaces) => readFieldsNode(cursor, start, namespaces, personFields);
 
-function* readFanartContainer(cursor, start, inheritedNamespaces, state) {
+function* readFanartContainer(cursor, start, inheritedNamespaces, state, depth = 0) {
+  if (depth > 256) xmlError('XML nesting depth exceeds maximum limit.');
   const namespaces = cursor.namespacesFor(start, inheritedNamespaces);
   if (start.empty) return;
   while (true) {
@@ -351,13 +353,13 @@ function* readFanartContainer(cursor, start, inheritedNamespaces, state) {
     if (token.type !== 'start') continue;
     if (!state.found && token.name === 'thumb') {
       state.found = true;
-      const node = cursor.readNode(token, namespaces, { allowChildren: false });
+      const node = cursor.readNode(token, namespaces, { allowChildren: false, depth: depth + 1 });
       cursor.validateLookahead(cursor.peekToken(), namespaces, start.name);
       yield { type: 'fanart-thumb', node };
     } else if (!state.found) {
-      yield* readFanartContainer(cursor, token, namespaces, state);
+      yield* readFanartContainer(cursor, token, namespaces, state, depth + 1);
     } else {
-      cursor.readNode(token, namespaces);
+      cursor.readNode(token, namespaces, { depth: depth + 1 });
     }
   }
 }
@@ -366,7 +368,8 @@ function* readFanartSteps(cursor, start, inheritedNamespaces) {
   yield* readFanartContainer(cursor, start, inheritedNamespaces, { found: false });
 }
 
-function readDetailedNode(cursor, start, inheritedNamespaces) {
+function readDetailedNode(cursor, start, inheritedNamespaces, depth = 0) {
+  if (depth > 256) xmlError('XML nesting depth exceeds maximum limit.');
   const namespaces = cursor.namespacesFor(start, inheritedNamespaces);
   const content = [];
   if (!start.empty) while (true) {
@@ -376,7 +379,7 @@ function readDetailedNode(cursor, start, inheritedNamespaces) {
       if (token.name !== start.name) xmlError(`The '${start.name}' start tag does not match the '${token.name}' end tag.`);
       break;
     }
-    if (token.type === 'start') content.push({ type: 'node', node: readDetailedNode(cursor, token, namespaces) });
+    if (token.type === 'start') content.push({ type: 'node', node: readDetailedNode(cursor, token, namespaces, depth + 1) });
     else if (token.type === 'text') content.push({ type: 'text', value: token.value, cdata: token.cdata === true });
   }
   return { name: start.name, attributes: start.attributes, namespaces, content,
@@ -423,7 +426,6 @@ export function* readXmlSteps(xml, {
   scalarNames = new Set(), streamActor = true, streamRatings = true, streamFileInfo = true, streamVideoFields = true,
   streamFanart = true, streamMovieSet = false, streamTraversal = false,
 } = {}) {
-  if (/<!DOCTYPE\b/i.test(xml)) xmlError('DTD declarations are prohibited.');
   const cursor = new Cursor(xml);
   const root = nextContentToken(cursor);
   if (root.type !== 'start') xmlError('An NFO document must have exactly one root element.');

@@ -1,4 +1,4 @@
-import { TMDB_ID, PROVIDER_NAME, parseTmdbId, imageLanguages, cleanName, findBestMatch, parentalRating, crewType, isTrailer } from './utils.js';
+import { TMDB_ID, PROVIDER_NAME, parseTmdbId, providerId, imageLanguages, cleanName, findBestMatch, parentalRating, crewType, isTrailer } from './utils.js';
 import { addPerson } from '@mediamanager/plugin-sdk/metadata/people';
 import { createTelevisionProviders } from './television.js';
 import { createCollectionProvider } from './collections.js';
@@ -28,18 +28,19 @@ export function createTmdbPlugin({ client, lifecycle, parseName = parseMetadataN
   const movieSearch = async (info, options = {}) => {
     const language = info.MetadataLanguage; const country = info.MetadataCountryCode; const imageLanguage = imageLanguages(language, country);
     const map = (movie) => ({ Name: movie.title ?? movie.original_title, SearchProviderName: PROVIDER_NAME, ImageUrl: client.imageUrl(movie.poster_path, client.configuration.PosterSize), Overview: movie.overview, PremiereDate: date(movie.release_date), ProductionYear: year(movie.release_date), ProviderIds: ids(movie.id) });
-    const id = parseTmdbId(info.ProviderIds?.Tmdb);
+    const id = parseTmdbId(providerId(info.ProviderIds, 'Tmdb'));
     if (id) { const movie = await client.movie(id, language, imageLanguage, country, options); if (movie) return [{ ...map(movie), ProviderIds: ids(movie.id, movie.imdb_id) }]; }
     let movies;
     // The source search entry point passes its image-language list to Find, unlike GetMetadata.
-    if (info.ProviderIds?.Imdb) movies = (await client.find(info.ProviderIds.Imdb, 'imdb_id', imageLanguage, country, options))?.movie_results;
-    if (movies == null && info.ProviderIds?.Tvdb) movies = (await client.find(info.ProviderIds.Tvdb, 'tvdb_id', imageLanguage, country, options))?.movie_results;
+    const imdb = providerId(info.ProviderIds, 'Imdb'), tvdb = providerId(info.ProviderIds, 'Tvdb');
+    if (imdb) movies = (await client.find(imdb, 'imdb_id', imageLanguage, country, options))?.movie_results;
+    if (movies == null && tvdb) movies = (await client.find(tvdb, 'tvdb_id', imageLanguage, country, options))?.movie_results;
     if (movies == null) movies = await client.search('Movie', info.Name, info.Year ?? 0, language, country, options);
     return (movies ?? []).map(map);
   };
   const movieMetadata = async (info, options = {}) => {
-    const language = info.MetadataLanguage; const country = info.MetadataCountryCode; let id = parseTmdbId(info.ProviderIds?.Tmdb);
-    const imdb = info.ProviderIds?.Imdb;
+    const language = info.MetadataLanguage; const country = info.MetadataCountryCode; let id = parseTmdbId(providerId(info.ProviderIds, 'Tmdb'));
+    const imdb = providerId(info.ProviderIds, 'Imdb');
     if (!id && !imdb) {
       if (!parseName) throw new Error('Movie name identification requires the host baseline ParseName implementation.');
       const parsed = parseName(info.Name); const searchYear = info.Year ?? parsed.Year ?? 0;
@@ -58,7 +59,7 @@ export function createTmdbPlugin({ client, lifecycle, parseName = parseMetadataN
       item.TmdbCollectionName = remote.belongs_to_collection.name;
     }
     const releases = (remote.releases?.countries ?? []).filter((entry) => entry.certification?.trim());
-    const regional = releases.find((entry) => entry.iso_3166_1?.toLowerCase() === country?.toLowerCase());
+    const regional = country ? releases.find((entry) => entry.iso_3166_1?.toLowerCase() === country.toLowerCase()) : null;
     const us = releases.find((entry) => entry.iso_3166_1?.toLowerCase() === 'us');
     if (regional) item.OfficialRating = parentalRating(country, regional.certification); else if (us) item.OfficialRating = us.certification;
     if (remote.videos?.results) item.RemoteTrailers = [...remote.videos.results].sort((a, b) => Number(b.type?.toLowerCase() === 'trailer') - Number(a.type?.toLowerCase() === 'trailer')).filter(isTrailer).map((video) => ({ Url: 'https://www.youtube.com/watch?v=' + video.key, Name: video.name }));
@@ -66,7 +67,7 @@ export function createTmdbPlugin({ client, lifecycle, parseName = parseMetadataN
     return { HasMetadata: true, ResultLanguage: language, Item: item, People: credits(remote.credits ?? {}, client) };
   };
   const personMetadata = async (info, options = {}) => {
-    let id = parseTmdbId(info.ProviderIds?.Tmdb);
+    let id = parseTmdbId(providerId(info.ProviderIds, 'Tmdb'));
     if (!id) id = (await client.search('Person', info.Name, null, null, null, options))?.[0]?.id;
     const result = { HasMetadata: false, ResultLanguage: info.MetadataLanguage };
     if (!id) return result;
@@ -74,7 +75,7 @@ export function createTmdbPlugin({ client, lifecycle, parseName = parseMetadataN
     return { ...result, HasMetadata: true, Item: { Type: 'Person', Name: info.Name, HomePageUrl: person.homepage, Overview: person.biography, PremiereDate: date(person.birthday), EndDate: date(person.deathday), ...(person.place_of_birth?.trim() ? { ProductionLocations: [person.place_of_birth] } : {}), ProviderIds: ids(person.id, person.imdb_id) } };
   };
   const personSearch = async (info, options = {}) => {
-    const id = parseTmdbId(info.ProviderIds?.Tmdb);
+    const id = parseTmdbId(providerId(info.ProviderIds, 'Tmdb'));
     if (id) {
       const person = await client.person(id, info.MetadataLanguage, info.MetadataCountryCode, options);
       if (person) return [{ Name: person.name, SearchProviderName: PROVIDER_NAME, Overview: person.biography, ImageUrl: client.imageUrl(person.images?.profiles?.[0]?.file_path, client.configuration.ProfileSize), ProviderIds: ids(person.id, person.external_ids?.imdb_id) }];
@@ -82,7 +83,7 @@ export function createTmdbPlugin({ client, lifecycle, parseName = parseMetadataN
     return ((await client.search('Person', info.Name, null, null, null, options)) ?? []).map((person) => ({ Name: person.name, SearchProviderName: PROVIDER_NAME, ImageUrl: client.imageUrl(person.profile_path, client.configuration.ProfileSize), ProviderIds: ids(person.id) }));
   };
   const seasonMetadata = async (info, options = {}) => {
-    const result = { HasMetadata: false, ResultLanguage: info.MetadataLanguage }; const id = parseTmdbId(info.SeriesProviderIds?.Tmdb);
+    const result = { HasMetadata: false, ResultLanguage: info.MetadataLanguage }; const id = parseTmdbId(providerId(info.SeriesProviderIds, 'Tmdb'));
     if (id == null || info.IndexNumber == null) return result;
     const remote = await client.season(id, info.IndexNumber, info.MetadataLanguage, imageLanguages(info.MetadataLanguage, info.MetadataCountryCode), info.MetadataCountryCode, options);
     if (!remote) return result;
@@ -102,6 +103,6 @@ export function createTmdbPlugin({ client, lifecycle, parseName = parseMetadataN
       createCollectionProvider({ client, parseName }),
       ...createImageProviders(client),
       ...createExternalProviders(),
-    ].map((provider) => provider.kind === 'remote' ? { ...provider, getImageResponse: (url, options = {}) => client.fetch(url, { signal: options.signal }) } : provider),
+    ].map((provider) => provider.kind === 'remote' ? { ...provider, getImageResponse: (url, options = {}) => client.imageResponse(url, { signal: options.signal }) } : provider),
   };
 }

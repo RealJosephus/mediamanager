@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -20,9 +21,11 @@ const compare = (actual, expected) => assert.deepEqual(actual, expected);
 const recent = '2026-10-05T02:00:00.0000000Z', initial = '2026-10-04T12:00:00.0000000Z';
 const id = '97810000-0000-0000-0000-000000000001';
 const typeName = type => type === 'PlaylistsFolder' ? 'Emby.Server.Implementations.Playlists.PlaylistsFolder' : 'MediaBrowser.Controller.Entities.' + type;
-async function fixtureFor(name, count, flag) {
+function fixtureFor(name, count, flag) {
   const root = new URL('./fixtures/' + name + '/', import.meta.url);
-  const [input, native, provenance] = await Promise.all(['input.json', 'native.json', 'provenance.json'].map(async file => parseLosslessJson(await readFile(new URL(file, root), 'utf8'))));
+  // Register every case before the test runner can run the shared VFS after hook.
+  const [input, native, provenance] = ['input.json', 'native.json', 'provenance.json'].map(file =>
+    parseLosslessJson(readFileSync(new URL(file, root), 'utf8')));
   test(name + ' seals actual native entry points and declared projection controls', async () => {
     for (const file of Object.values(provenance.files)) assert.equal(hash(await readFile(new URL('../../' + file.path, import.meta.url))), file.sha256, file.path);
     assert.equal(native.inputSha256, provenance.files.input.sha256); assert.equal(native.sourceFilesSha256, provenance.sourceFilesSha256);
@@ -110,10 +113,10 @@ async function seedSample(fixture, sample) {
   return fixture.loadContext(id);
 }
 
-const direct = await fixtureFor('internal-folder-refresh', 37, 'actualFrozenInternalFolderRefresh');
-const resolved = await fixtureFor('internal-folder-resolve', 48, 'actualFrozenInternalFolderResolve');
-const cache = await fixtureFor('internal-folder-cache', 14, 'actualFrozenInternalFolderCache');
-const edges = await fixtureFor('internal-folder-resolve-edges', 48, 'actualFrozenInternalFolderResolveEdges');
+const direct = fixtureFor('internal-folder-refresh', 37, 'actualFrozenInternalFolderRefresh');
+const resolved = fixtureFor('internal-folder-resolve', 48, 'actualFrozenInternalFolderResolve');
+const cache = fixtureFor('internal-folder-cache', 14, 'actualFrozenInternalFolderCache');
+const edges = fixtureFor('internal-folder-resolve-edges', 48, 'actualFrozenInternalFolderResolveEdges');
 test('internal hook comparison detects lost default name, stale refresh flag and ID cache', () => {
   const expected = direct.native.results.find(value => value.name === 'UserRootFolder-before-default-none').result;
   for (const change of [value => { value.state.Name = 'default'; }, value => { value.state.cacheCleared = false; }]) {

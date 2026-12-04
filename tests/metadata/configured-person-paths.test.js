@@ -83,6 +83,7 @@ async function setup(t) {
   const errors = [], logger = { error: (error, message) => errors.push({ error, message }) };
   t.after(() => t.diagnostic(inspect({ background: errors }, { depth: null })));
   fixture.host.logger = fixture.host.updates.logger = fixture.host.images.logger = logger;
+  fixture.host.images.allowPrivateAddresses = true;
   const changeRoot = async (root, values = {}) => {
     await configurationStore.replaceConfiguration({ ...configurationStore.configuration, ...values, MetadataPath: root });
     assert.equal(readConfigurationDocument(await readFile(configurationStore.filename), 'server').value.MetadataPath, root);

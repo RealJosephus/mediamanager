@@ -30,6 +30,7 @@ import { EMPTY_ID, VIDEO_TYPES, nonemptyId, sameId } from '../library/records.js
 import { ownedTitleFields, prepareOwnedItemRefresh } from './owned-item-refresh.js';
 import { OwnedItemMetadataLifecycleHost } from './owned-item-lifecycle.js';
 import { persistImageMetadata } from './persistence.js';
+import { assertMetadataBaseline } from './metadata-baseline.js';
 import { supportsOwnedItems } from '../library/owned-items.js';
 import { refreshCollectionFolderLocations } from '../library/top-level-folder-validation.js';
 import { validateCollectionLocations } from './internal-folder-refresh.js';
@@ -119,6 +120,7 @@ function applyLiveSeriesParent(loaded, series) {
 
 export class MetadataRefreshHost {
   #active = new Map();
+  #ownedWaits = new Map();
   #queue = [];
   #processing;
   #lifetime = new AbortController();
@@ -272,10 +274,36 @@ export class MetadataRefreshHost {
       throw Object.assign(new Error('An owned metadata refresh cannot revisit an active ancestor.'), { code: 'metadata-conflict', status: 409 });
     }
     options[ownedRefreshAncestors] = [...ancestors, key];
+    const releaseWait = this.#trackOwnedWait(ancestors.at(-1), key);
     const previous = this.#active.get(key);
     const task = Promise.resolve(previous).catch(() => {}).then(() => this.#refresh(reference, options));
     this.#active.set(key, task);
-    try { return await task; } finally { if (this.#active.get(key) === task) this.#active.delete(key); }
+    try { return await task; } finally {
+      releaseWait?.();
+      if (this.#active.get(key) === task) this.#active.delete(key);
+    }
+  }
+  #trackOwnedWait(owner, child) {
+    if (owner === undefined) return null;
+    const pending = [child], visited = new Set();
+    while (pending.length) {
+      const key = pending.pop();
+      if (key === owner) {
+        throw Object.assign(new Error('Owned metadata refreshes cannot wait on each other.'), { code: 'metadata-conflict', status: 409 });
+      }
+      if (visited.has(key)) continue;
+      visited.add(key);
+      for (const dependency of this.#ownedWaits.get(key)?.keys() ?? []) pending.push(dependency);
+    }
+    const waits = this.#ownedWaits.get(owner) ?? new Map();
+    waits.set(child, (waits.get(child) ?? 0) + 1);
+    this.#ownedWaits.set(owner, waits);
+    return () => {
+      const remaining = waits.get(child) - 1;
+      if (remaining) waits.set(child, remaining);
+      else waits.delete(child);
+      if (!waits.size) this.#ownedWaits.delete(owner);
+    };
   }
   async refreshOwnedItem(ownerReference, reference, options = {}, { copyTitleMetadata = true, extraContext, videoContext } = {}) {
     const ownerId = typeof ownerReference === 'string' ? ownerReference : ownerReference.Id;
@@ -403,6 +431,13 @@ export class MetadataRefreshHost {
     } else loaded = applyLiveSeriesParent(await loadContext(reference,
       { draft: options[liveMetadataItem], collectionRefresh: true }), options[liveSeriesParent]);
     this.validateRefresh(loaded.item, options);
+    const liveSeries = loaded.item.Type === 'Series' && loaded.item === reference && loaded.item === options[liveMetadataItem];
+    if (liveSeries) {
+      const observed = this.updates.library?.itemCreation?.retainedRepositorySnapshot?.(loaded.item) ?? loaded.item.NativeRepositoryColumns;
+      if (observed && !isDeepStrictEqual(loaded.snapshot, observed)) {
+        throw Object.assign(new Error('The live series changed before metadata refresh.'), { code: 'metadata-conflict', status: 409 });
+      }
+    }
     let collectionFolderRefresh = { updateType: ItemUpdateType.None, requiresSave: false };
     // D3: configured external writers must be available before image/probe or
     // first-refresh persistence can commit state that requires a sidecar save.
@@ -454,8 +489,14 @@ export class MetadataRefreshHost {
     signal?.throwIfAborted();
     if (loaded.item.Type === 'Series') {
       await beforeSeriesMetadataRefresh(loaded.item, options, this.seriesLifecycle);
-      loaded = applyLiveSeriesParent(await loadContext(reference), options[liveSeriesParent]);
-      if (options[identifiedSearch]) setIdentifiedProviderIds(loaded.item, options.SearchResult.ProviderIds);
+      if (liveSeries) {
+        // Child sequences read the completed season writes when opened. Keep
+        // the live receiver and check that its own baseline is still current.
+        await this.store.run(db => assertMetadataBaseline(db, loaded), { readOnly: true, signal });
+      } else {
+        loaded = applyLiveSeriesParent(await loadContext(reference), options[liveSeriesParent]);
+        if (options[identifiedSearch]) setIdentifiedProviderIds(loaded.item, options.SearchResult.ProviderIds);
+      }
     }
     const initialItem = loaded.item;
     const firstRefresh = dateTicks(initialItem.DateLastRefreshed) === 0n;
@@ -477,7 +518,7 @@ export class MetadataRefreshHost {
     const imageUpdate = imageChanged ? ItemUpdateType.ImageUpdate | ItemUpdateType.None : ItemUpdateType.None;
     if (loaded.metadataChildren && requiresMetadataChildren(initialItem, fullBeforeSave, imageUpdate)) {
       const children=await loaded.metadataChildren(initialItem);
-      try{beforeSaveUpdate=await updateMetadataFromChildren(initialItem,children,fullBeforeSave,imageUpdate,{defaultCountry:loaded.globalOptions.MetadataCountryCode});}
+      try{beforeSaveUpdate|=await updateMetadataFromChildren(initialItem,children,fullBeforeSave,imageUpdate,{defaultCountry:loaded.globalOptions.MetadataCountryCode});}
       finally{await children.close();}
     }
     const presentationUniqueKey = createPresentationUniqueKey(initialItem, loaded);
@@ -563,23 +604,24 @@ export class MetadataRefreshHost {
         if (result.changed) {
           const previousLoaded = loaded;
           loaded = applyLiveSeriesParent(await loadContext(reference), options[liveSeriesParent]);
+          if (options[ownerMetadataRefresh] && previousLoaded.ownedExtraOwner !== undefined) {
+            loaded.ownedExtraOwner = previousLoaded.ownedExtraOwner;
+          }
           loaded.context = { ...loaded.context, images: metadata.Images };
           item = metadata.Item = loaded.item;
+          if (options[identifiedSearch]) setIdentifiedProviderIds(item, options.SearchResult.ProviderIds);
           const previousSnapshot = snapshotFields(previousLoaded.snapshot), currentSnapshot = snapshotFields(loaded.snapshot);
           // Keep hook mutations when the probe did not write those columns.
           // Probe metadata that actually replaced a value takes precedence.
-          for (const field of ['Name', 'ProductionYear', 'IndexNumber', 'IndexNumberEnd', 'ParentIndexNumber', 'PremiereDate', 'SeriesName', 'DateCreated', 'PresentationUniqueKey']) {
+          for (const field of ['Name', 'ProductionYear', 'IndexNumber', 'IndexNumberEnd', 'ParentIndexNumber',
+            'PremiereDate', 'SeriesName', 'DateCreated', 'PresentationUniqueKey',
+            'InheritedParentalRatingValue', 'InheritedParentalRatingSubValue']) {
             const unchanged = ['DateCreated', 'PremiereDate'].includes(field)
               ? field === 'PremiereDate' && (currentSnapshot[field] == null || previousSnapshot[field] == null)
                 ? (currentSnapshot[field] ?? null) === (previousSnapshot[field] ?? null)
                 : dateTicks(currentSnapshot[field]) === dateTicks(previousSnapshot[field])
               : currentSnapshot[field] === previousSnapshot[field];
             if (unchanged && Object.hasOwn(initialItem, field)) item[field] = initialItem[field];
-          }
-          // Probe persistence reloads the entity. Retain the already calculated
-          // BeforeSave rating until the native post-provider gate runs again.
-          for (const field of ['InheritedParentalRatingValue', 'InheritedParentalRatingSubValue']) {
-            if (Object.hasOwn(initialItem, field)) item[field] = initialItem[field];
           }
           if (options[ownerMetadataRefresh]) for (const field of ownedTitleFields) {
             if (isDeepStrictEqual(currentSnapshot[field], previousSnapshot[field]) && Object.hasOwn(initialItem, field)) {

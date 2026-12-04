@@ -329,6 +329,7 @@ export function createMetadataContextLoader(options) {
         return store.run(async database => (await database.rows('Users', { where: { Id: id } })).length
           && !current.IsFolder ? readUserData(database, id, current) : null);
       },
+      get saveMetadataHidden() { return currentConfiguration().SaveMetadataHidden === true; },
       substituteImagePath: value => substituteNfoImagePath(value, currentConfiguration().PathSubstitutions),
       collectionFolderIds: collectionFolders.map(entry => entry.Id) };
     const refreshMetadataPathContext = async () => {

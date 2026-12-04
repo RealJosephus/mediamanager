@@ -27,8 +27,52 @@ async function setup(t, writeCache) {
     image: { Path: source, DateModified: '2024-01-01T00:00:00Z', Width: 20, Height: 12 },
     assets: { stat: (...args) => assets.stat(...args), read: name => { originalReads++; return readFile(name); } }, Width: 8, SupportedOutputFormats: ['Png']
   };
-  return { resize: () => processor.process(options), reads: () => originalReads };
+  return { resize: overrides => processor.process({ ...options, ...overrides }), reads: () => originalReads };
 }
+
+test('equivalent resize controls use one rendered cache entry', async t => {
+  const { resize, reads } = await setup(t, (...args) => testFileSystem.writeFile(...args));
+  const first = await resize({ Quality: 100 });
+  const duplicate = await resize({ Quality: 150, Height: 0, MaxHeight: 0, FillWidth: 0, Blur: 0 });
+  const equivalent = await resize({ Width: undefined, Height: 5 });
+  const clamped = await resize({ Width: undefined, MaxWidth: 8 });
+  assert.equal(first.original, false);
+  assert.equal(duplicate.path, first.path);
+  assert.deepEqual(duplicate.bytes, first.bytes);
+  assert.equal(equivalent.path, first.path);
+  assert.equal(clamped.path, first.path);
+  assert.equal(reads(), 1);
+
+  const progress = await resize({ PercentPlayed: 50 });
+  assert.notEqual(progress.path, first.path);
+  assert.equal((await resize({ PercentPlayed: 51 })).path, progress.path);
+  assert.notEqual((await resize({ PercentPlayed: 80 })).path, progress.path);
+  assert.equal(reads(), 3);
+});
+
+test('equivalent foreground controls add only one encoded file to disk', async t => {
+  const { resize, reads } = await setup(t, (...args) => testFileSystem.writeFile(...args));
+  const original = await resize();
+  const foreground = await resize({ ForegroundLayer: '0.4' });
+  assert.notDeepEqual(foreground.bytes, original.bytes);
+  const directory = path.dirname(path.dirname(original.path));
+  const totalCacheBytes = async () => {
+    const files = (await readdir(directory, { recursive: true, withFileTypes: true })).filter(entry => entry.isFile());
+    const sizes = await Promise.all(files.map(entry => stat(path.join(entry.parentPath, entry.name)).then(info => info.size)));
+    return { files: sizes.length, bytes: sizes.reduce((total, size) => total + size, 0) };
+  };
+  const initial = await totalCacheBytes();
+  assert.deepEqual(initial, { files: 2, bytes: original.bytes.length + foreground.bytes.length });
+  for (const opacity of ['0.40', '0.400', ' 0.4 ', '4e-1', '0.399']) {
+    const resized = await resize({ ForegroundLayer: opacity });
+    assert.equal(resized.path, foreground.path);
+    assert.deepEqual(resized.bytes, foreground.bytes);
+  }
+  assert.equal((await resize({ ForegroundLayer: ' ', BackgroundColor: ' ' })).path, original.path);
+  assert.equal(reads(), 2);
+  assert.deepEqual(await totalCacheBytes(), initial);
+  t.diagnostic(JSON.stringify(initial));
+});
 
 test('an interrupted cache writer cannot expose its prefix or remove a concurrent publication', async t => {
   const paused = Promise.withResolvers(), resume = Promise.withResolvers();
@@ -57,12 +101,36 @@ test('an interrupted cache writer cannot expose its prefix or remove a concurren
     winner = await resize();
     assert.equal(winner.original, false);
   } finally { resume.resolve(); }
-  assert.equal((await first).original, true);
+  const uncached = await first;
+  assert.equal(uncached.original, false);
+  assert.equal(uncached.path, undefined);
+  assert.deepEqual(uncached.bytes, winner.bytes);
   const next = await resize();
   assert.deepEqual(next.bytes, winner.bytes);
   assert.equal((await sharp(next.bytes).raw().toBuffer({ resolveWithObject: true })).info.width, 8);
   assert.equal(reads(), 2);
   assert.deepEqual(await readdir(path.dirname(next.path)), [path.basename(next.path)]);
+});
+
+test('a resize skips cache publication when the source changes while being read', async t => {
+  const { resize } = await setup(t, (...args) => testFileSystem.writeFile(...args));
+  const inputs = await Promise.all(['red', 'blue'].map(background =>
+    sharp({ create: { width: 20, height: 12, channels: 3, background } }).png().toBuffer()));
+  let observedVersion = 0, actualVersion = 1, reads = 0;
+  const assets = {
+    stat: async () => ({ version: String(observedVersion), versionReliability: 'strong' }),
+    read: async () => { reads++; observedVersion = actualVersion; return inputs[actualVersion]; },
+  };
+  const changed = await resize({ assets });
+  assert.equal(changed.original, false);
+  assert.equal(changed.path, undefined);
+
+  observedVersion = actualVersion = 0;
+  const stable = await resize({ assets });
+  assert.ok(stable.path);
+  assert.notDeepEqual(stable.bytes, changed.bytes);
+  assert.deepEqual((await resize({ assets })).bytes, stable.bytes);
+  assert.equal(reads, 2);
 });
 
 test('a failed final rename cleans staging and a legacy truncated cache entry is replaced on retry', async t => {

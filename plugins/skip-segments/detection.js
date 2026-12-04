@@ -106,7 +106,7 @@ export function matchingIntervals(left, right, maxSeconds) {
   return candidates.sort((a, b) => b.score - a.score);
 }
 
-export function recurringInterval(window, peers, type) {
+export function recurringInterval(window, peers, type, { expectedPeers = peers.length, runtime = null } = {}) {
   const matches = [];
   for (const peer of peers) {
     const candidates = matchingIntervals(window.hashes, peer.hashes, type === 5 ? 180 : 300);
@@ -122,13 +122,17 @@ export function recurringInterval(window, peers, type) {
   const agree = matches
     .map((m) => matches.filter((n) => Math.abs(m.start - n.start) < 24 && Math.abs(m.end - n.end) < 24))
     .sort((a, b) => b.length - a.length)[0];
-  if (peers.length > 1 && agree.length < 2) return null;
+  if (Math.max(peers.length, expectedPeers) > 1 && agree.length < 2) return null;
   const start = window.start + Math.max(...agree.map((m) => m.start)) * secondsPerHash;
   const end = window.start + Math.min(...agree.map((m) => m.end)) * secondsPerHash;
-  if (end <= start) return null;
+  let startTicks = BigInt(Math.round(start * Number(second)));
+  let endTicks = BigInt(Math.round(end * Number(second)));
+  if (startTicks < 0n) startTicks = 0n;
+  if (runtime != null && endTicks > runtime) endTicks = runtime;
+  if (endTicks <= startTicks) return null;
   return {
     Type: type,
-    StartTicks: BigInt(Math.round(start * Number(second))),
-    EndTicks: BigInt(Math.round(end * Number(second))),
+    StartTicks: startTicks,
+    EndTicks: endTicks,
   };
 }

@@ -1,7 +1,9 @@
 import { createCanvas, ImageData } from '@napi-rs/canvas';
-import { roundEven } from './options.js';
+import { assertImageDimensions, foregroundAlpha, roundEven } from './options.js';
 
 export function resizeNearestPixels(data, width, height, targetWidth, targetHeight) {
+  assertImageDimensions(width, height);
+  assertImageDimensions(targetWidth, targetHeight);
   const result = Buffer.alloc(targetWidth * targetHeight * 4);
   for (let y = 0; y < targetHeight; y++) for (let x = 0; x < targetWidth; x++) {
     // Sample the pixel center; an exact source-edge tie selects its lower pixel.
@@ -46,6 +48,8 @@ function sampleBilinear(level, x, y, channel) {
   return f(f(upper * f(1 - fractionY)) + f(lower * fractionY));
 }
 export function resizeLinearMipmaps(pixels, width, height, targetWidth, targetHeight) {
+  assertImageDimensions(width, height);
+  assertImageDimensions(targetWidth, targetHeight);
   // This follows Skia m119's CPU Linear/Linear sampling: integer mip generation,
   // bilinear sampling inside each selected level, then a fractional level blend.
   const f = Math.fround, scale = Math.min(f(targetWidth / width), f(targetHeight / height));
@@ -71,6 +75,7 @@ export function resizeLinearMipmaps(pixels, width, height, targetWidth, targetHe
   return output;
 }
 export function sharpenPixels(source, width, height) {
+  assertImageDimensions(width, height);
   const target = Buffer.alloc(source.length), f = Math.fround;
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) for (let channel = 0; channel < 4; channel++) {
     const offset = (y * width + x) * 4 + channel;
@@ -112,6 +117,8 @@ export function blendBitmap(destination, source) {
   return destination;
 }
 export function renderPixels(decoded, target, options) {
+  assertImageDimensions(decoded.info.width, decoded.info.height);
+  assertImageDimensions(target.Width, target.Height);
   let source = surface(decoded.data, decoded.info.width, decoded.info.height);
   if (source.width !== target.Width || source.height !== target.Height) {
     const downscale = source.width > target.Width || source.height > target.Height;
@@ -122,20 +129,18 @@ export function renderPixels(decoded, target, options) {
       context.imageSmoothingQuality = 'high'; context.drawImage(source, 0, 0, resized.width, resized.height); source = resized;
     }
   }
-  const hasBackground = Boolean(options.BackgroundColor?.trim()), hasForeground = Boolean(options.ForegroundLayer?.trim());
+  const hasBackground = Boolean(options.BackgroundColor?.trim()), alpha = foregroundAlpha(options.ForegroundLayer);
   const hasIndicator = options.UnplayedCount != null || (options.PercentPlayed ?? 0) !== 0;
-  if (!hasBackground && !hasForeground && !(options.Blur > 0) && !hasIndicator) return source;
+  if (!hasBackground && alpha === null && !(options.Blur > 0) && !hasIndicator) return source;
   let result = createCanvas(source.width, source.height), context = result.getContext('2d');
   if (hasBackground) { context.fillStyle = skiaColor(options.BackgroundColor); context.fillRect(0, 0, result.width, result.height); }
   if (hasBackground && !(options.Blur > 0)) {
     result = premultipliedSurface(blendBitmap(result.data(), source.data()), source.width, source.height); context = result.getContext('2d');
   } else {
-    if (options.Blur > 0) context.filter = `blur(${options.Blur}px)`;
+    if (options.Blur > 0) context.filter = `blur(${Math.min(options.Blur, 100)}px)`;
     context.drawImage(source, 0, 0); context.filter = 'none';
   }
-  if (hasForeground) {
-    const parsed = Number(options.ForegroundLayer), opacity = Number.isFinite(parsed) || /^\s*[+-]?nan\s*$/i.test(options.ForegroundLayer) ? parsed : 0.4;
-    const alpha = Math.trunc((1 - opacity) * 255) & 255;
+  if (alpha !== null) {
     result = foreground(result, alpha); context = result.getContext('2d');
   }
   if (options.UnplayedCount != null) {
@@ -152,6 +157,12 @@ export function renderPixels(decoded, target, options) {
   }
   return result;
 }
+export async function encodeRenderedImage(decoded, target, options, format, quality) {
+  const canvas = renderPixels(decoded, target, options);
+  const encoder = format === 'Jpg' ? 'jpeg' : format === 'Webp' ? 'webp' : 'png';
+  return stripCanvasColorProfile(await canvas.encode(encoder, quality), format);
+}
+
 export function stripCanvasColorProfile(bytes, format) {
   // Canvas adds an sRGB profile; the native bitmap encoder receives a null color space on this path.
   if (format === 'Png' || format === 'Svg') {

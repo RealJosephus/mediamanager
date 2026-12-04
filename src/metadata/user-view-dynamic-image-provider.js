@@ -13,8 +13,8 @@ const remote = image => /^http/iu.test(image.Path);
 /** The provider runs the actual view query, including its native null-user failure. */
 export function createUserViewDynamicImagePlugin({ library, users, images: metadataImages, compose = composeUserViewCollage }) {
   if (!library || !users) throw new TypeError('Dynamic UserView images require the library and users.');
-  const activeMetadataPath = context => context.metadataPath ?? library.options.metadataPath
-    ?? (library.options.programDataPath && imagePathApi(library.options.programDataPath).join(library.options.programDataPath, 'metadata'));
+  const activeMetadataPath = context => context.metadataPath || library.options.metadataPath
+    || (library.options.programDataPath && imagePathApi(library.options.programDataPath).join(library.options.programDataPath, 'metadata'));
   const fileSystem = library.options.fileSystem;
   const assets = metadataPath => new MetadataImageAssets({ fileSystem, vfs: fileSystem?.vfs, identityMap: fileSystem?.identityMap, metadataPath });
   const tempPath = library.options.programDataPath && imagePathApi(library.options.programDataPath).join(library.options.programDataPath, 'cache', 'temp');
@@ -31,7 +31,9 @@ export function createUserViewDynamicImagePlugin({ library, users, images: metad
     forced: true, order: 0, supports,
     async hasChanged(item, context = {}) {
       if (!supports(item)) return false;
-      const metadataPath = activeMetadataPath(context), { images = [], imageAssets = assets(metadataPath) } = context;
+      const metadataPath = activeMetadataPath(context);
+      if (!metadataPath) return false;
+      const { images = [], imageAssets = assets(metadataPath) } = context;
       const image = primaryImage(images);
       if (!image) return candidates(item, selected => selected.hasItems());
       if (protectedImage(item, image, metadataPath)) return false;
@@ -43,12 +45,14 @@ export function createUserViewDynamicImagePlugin({ library, users, images: metad
     },
     async fetch(item, context = {}) {
       if (!supports(item)) return ItemUpdateType.None;
-      const metadataPath = activeMetadataPath(context), sourceAssets = assets(metadataPath);
+      const metadataPath = activeMetadataPath(context);
+      if (!metadataPath) return ItemUpdateType.None;
+      const sourceAssets = assets(metadataPath);
       const { images = [], imageAssets = sourceAssets, signal } = context;
       if (protectedImage(item, primaryImage(images), metadataPath)) return ItemUpdateType.None;
       const temporaryAssets = new MetadataImageAssets({ fileSystem: library.options.fileSystem, metadataPath, stateRoots: [tempPath].filter(Boolean) });
       const output = await candidates(item, async selected => {
-        if (!metadataPath || !tempPath) throw Object.assign(new Error('UserView image storage requires mapped metadata and temporary paths.'),
+        if (!tempPath) throw Object.assign(new Error('UserView image storage requires mapped metadata and temporary paths.'),
           { code: 'metadata-context-required', status: 503 });
         await temporaryAssets.createDirectory(tempPath);
         const paths = selected.paths(), first = await paths.next();

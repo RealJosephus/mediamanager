@@ -34,6 +34,6 @@ export function createImageProviders(client) {
         : type === 'Season' ? [['posters', 'Poster']] : [['posters', 'Poster'], ['backdrops', 'Backdrop'], ...(type === 'BoxSet' ? [] : [['logos', 'Logo']])];
       return groups.flatMap(([key, kind]) => client.convertImages(remote.images[key] ?? [], kind, language));
     },
-    getImageResponse: (url, options = {}) => client.fetch(url, { signal: options.signal }),
+    getImageResponse: (url, options = {}) => client.imageResponse(url, { signal: options.signal }),
   }));
 }

@@ -28,6 +28,27 @@ test('state assets create absent directories and write within declared state roo
   assert.equal(created.isDirectory(), true);
 });
 
+test('state assets resolve an absolute root below a host alias and reject CWD-relative identities', async t => {
+  const directory = await temporary(t), physical = path.join(directory, 'physical'), alias = path.join(directory, 'alias');
+  await fs.mkdir(path.join(physical, 'state'), { recursive: true });
+  await fs.symlink(physical, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const state = path.join(alias, 'state'), assets = new MetadataImageAssets({ fileSystem: fs, metadataPath: state });
+  const filename = path.join(state, 'poster.png'), bytes = Buffer.from('poster');
+  await assets.write(filename, bytes);
+  assert.deepEqual(await fs.readFile(path.join(physical, 'state', 'poster.png')), bytes);
+  await assert.rejects(assets.deleteDirectory(state), { code: 'permission-denied' });
+  const cwdAssets = new MetadataImageAssets({ fileSystem: testFileSystem, stateRoots: [process.cwd()] });
+  await assert.rejects(cwdAssets.resolve('package.json'), { code: 'unmapped-path' });
+});
+
+test('state asset listing retains siblings when a listed file disappears', async t => {
+  const directory = await temporary(t), filename = path.join(directory, 'present.png');
+  await fs.writeFile(filename, 'present');
+  const fileSystem = { ...fs, readdir: async () => ['present.png', 'removed.png'] };
+  const assets = new MetadataImageAssets({ fileSystem, stateRoots: [directory] });
+  assert.deepEqual((await assets.list(directory)).map(entry => entry.Path), [filename]);
+});
+
 test('state asset range reads deliver only the selected bytes and reject out-of-bounds requests', async t => {
   const directory = await temporary(t), assets = new MetadataImageAssets({ fileSystem: testFileSystem, stateRoots: [directory] });
   const filename = path.join(directory, 'disc.img'), bytes = Buffer.from('0123456789abcdef');

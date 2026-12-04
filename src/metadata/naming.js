@@ -1,9 +1,43 @@
 import patterns from './naming-patterns.json' with { type: 'json' };
 import { clrWhitespace as whitespace, clrTrim, clrTrimEnd } from './whitespace.js';
 
-const compile = source => new RegExp(source.replaceAll('\\,', ',').replaceAll('[^\\s]', `[^${whitespace}]`).replaceAll('\\s', `[${whitespace}]`)
-  .replaceAll('\\w', '[\\p{L}\\p{Mn}\\p{Nd}\\p{Pc}]').replaceAll('\\W', '[^\\p{L}\\p{Mn}\\p{Nd}\\p{Pc}]'), 'iu');
-const dates = patterns.CleanDateTimes.map(compile), strings = patterns.CleanStrings.map(compile);
+const compile = (source, flags = 'iu') => new RegExp(source.replaceAll('\\,', ',').replaceAll('[^\\s]', `[^${whitespace}]`).replaceAll('\\s', `[${whitespace}]`)
+  .replaceAll('\\w', '[\\p{L}\\p{Mn}\\p{Nd}\\p{Pc}]').replaceAll('\\W', '[^\\p{L}\\p{Mn}\\p{Nd}\\p{Pc}]'), flags);
+const years = compile(String.raw`(?:19|20)[0-9]{2}(?![0-9]|\W[0-9]{2}\W[0-9]{2})`, 'giu');
+const punctuation = new Set('_,.()[]-');
+const singleSeparators = new Set('_.()[]-');
+const repeatedSeparators = new Set(' _.()[]-');
+const lineBreaks = new Set('\r\n\u2028\u2029');
+// Give the whitespace between bracket annotations one owner in the pattern.
+const strings = patterns.CleanStrings.map(source => compile(source.replace(
+  String.raw`((\s*\[[^\]]+\]\s*)+)`, String.raw`(\s*\[[^\]]+\](?:\s*\[[^\]]+\])*\s*)`)));
+
+function previousCodePoint(value, end) {
+  const last = value.charCodeAt(end - 1), preceding = value.charCodeAt(end - 2);
+  return last >= 0xdc00 && last <= 0xdfff && preceding >= 0xd800 && preceding <= 0xdbff ? end - 2 : end - 1;
+}
+
+function findYear(name, separators, repeated = false) {
+  let scanned = 0, start = 0, result;
+  for (const match of name.matchAll(years)) {
+    let end = match.index - 1;
+    if (!separators.has(name[end])) continue;
+    if (repeated) {
+      while (punctuation.has(name[end - 1]) && separators.has(name[end - 1])) end--;
+    }
+    if (end <= 0 || punctuation.has(name[end - 1])) continue;
+    const last = previousCodePoint(name, end);
+    while (scanned < last) {
+      if (lineBreaks.has(name[scanned])) start = scanned + 1;
+      scanned++;
+    }
+    if (last <= start) continue;
+    // The pinned rules choose the leftmost start and a greedy title prefix.
+    if (result && start !== result.start) break;
+    result = { start, end, year: Number(match[0]) };
+  }
+  return result;
+}
 
 export function cleanMetadataName(name) {
   if (!name) return name;
@@ -16,11 +50,9 @@ export function cleanMetadataName(name) {
 }
 
 export function parseMetadataName(name) {
-  let Name = name, Year = null;
-  if (!name) return { Name, Year };
-  for (const pattern of dates) {
-    const match = pattern.exec(name);
-    if (match?.length === 5 && match[1] != null && match[2] != null) { Name = clrTrimEnd(match[1]); Year = Number(match[2]); break; }
-  }
-  return { Name: cleanMetadataName(Name), Year };
+  if (!name) return { Name: name, Year: null };
+  const text = String(name);
+  const year = findYear(text, singleSeparators) ?? findYear(text, repeatedSeparators, true);
+  const title = year ? clrTrimEnd(text.slice(year.start, year.end)) : name;
+  return { Name: cleanMetadataName(title), Year: year?.year ?? null };
 }

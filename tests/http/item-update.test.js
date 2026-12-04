@@ -33,10 +33,10 @@ const read = async (vfs, pathname) => {
 };
 const body = text => bindItemUpdate(parseLosslessJson(text), text);
 
-async function setup(t, { writable = true, saveLocal = true } = {}) {
+async function setup(t, { writable = true, saveLocal = true, max } = {}) {
   const schema = `item_edit_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
   const connectionString = process.env.MEDIAMANAGER_TEST_POSTGRES;
-  const database = await PostgresDatabase.open({ connectionString, schema, create: true });
+  const database = await PostgresDatabase.open({ connectionString, schema, create: true, max });
   const instanceRoot = await mkdtemp(path.join(os.tmpdir(), 'item-edit-'));
   const programDataPath = path.join(instanceRoot, 'data'), configurationDirectoryPath = path.join(instanceRoot, 'config');
   await mkdir(path.join(programDataPath, 'data'), { recursive: true }); await mkdir(configurationDirectoryPath);
@@ -137,6 +137,39 @@ async function setup(t, { writable = true, saveLocal = true } = {}) {
     assert.equal(events.length, 1); assert.equal(events[0].UpdateReason, 16);
     assert.equal((await post(ids.hidden, '{"Name":"API key edit"}', key.AccessToken)).status, 204);
     assert.equal((await database.rows('BaseItems', { where: { Id: ids.hidden } }))[0].Name, 'API key edit');
+  });
+
+  test(`${dialect}: a held saver preflight leaves the sole request connection free and rejects a superseded edit`, options, async t => {
+    const { runtime, database, vfs, user } = await setup(t, { max: 1 });
+    const registry = runtime.metadataUpdates.registry;
+    const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+    registry.register({ id: 'controlled-edit-preflight', name: 'Controlled edit preflight', providers: [{
+      id: 'controlled-edit-saver', name: 'Nfo', kind: 'saver', itemTypes: ['Movie'],
+      isEnabledFor: () => true,
+      async validateSave() { entered.resolve(); await resume.promise; },
+      async save() {},
+    }] });
+    const edit = runtime.itemUpdates.update(ids.movie, body('{"Name":"Superseded title"}'), { user });
+    const rejected = assert.rejects(edit, { code: 'metadata-conflict', status: 409 });
+    void rejected.catch(() => {});
+    try {
+      await Promise.race([entered.promise, edit.then(() => assert.fail('The edit never entered saver validation.'))]);
+      await runtime.library.store.transaction(async session => {
+        assert.equal(await session.update('BaseItems', { Id: ids.hidden }, { Name: 'Independent writer' }), 1n);
+        assert.equal(await session.update('BaseItems', { Id: ids.movie }, { Overview: 'New repository value' }), 1n);
+      }, { lockTimeoutMs: 4000 });
+      resume.resolve();
+      await rejected;
+      const [movie] = await database.rows('BaseItems', { where: { Id: ids.movie } });
+      assert.equal(movie.Name, 'movie');
+      assert.equal(movie.Overview, 'New repository value');
+      assert.equal((await database.rows('BaseItems', { where: { Id: ids.hidden } }))[0].Name, 'Independent writer');
+      await assert.rejects(vfs.stat('/media/movie.nfo'), { code: 'not-found' });
+    } finally {
+      resume.resolve();
+      await Promise.allSettled([edit, rejected]);
+      registry.unregister('controlled-edit-preflight');
+    }
   });
 
   test(`${dialect}: read-only NFO rejects edits before database or event changes`, options, async t => {

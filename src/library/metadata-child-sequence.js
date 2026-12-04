@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { withCleanup } from '../core/operation-failure.js';
 import { quoteIdentifier as q } from '../database/model.js';
 import { nativeTextBytes } from '../database/native-text.js';
+import { dropPostgresTemporaryTables } from '../database/postgres-temporary-tables.js';
 
 const scalarColumns = Object.freeze({
   Id: 'bytea', Type: 'bytea', ItemType: 'bytea', ParentId: 'bytea', OwnerId: 'bytea', Path: 'bytea', Name: 'bytea', SortName: 'bytea', ForcedSortName: 'bytea',
@@ -50,8 +52,7 @@ export function metadataChildSequence(cohort, linkedChildren, store) {
       return store.run(async session => {
         const table = q('mm_metadata_projection_' + randomUUID().replaceAll('-', ''));
         const fields = Object.entries(scalarColumns);
-        let primaryError;
-        try {
+        return withCleanup(async () => {
           await session.client.query(`CREATE TEMP TABLE ${table}("Ordinal" bigint PRIMARY KEY,${fields.map(([field, type]) => `${q(field)} ${type}`).join(',')})`);
           let ordinal = 0n;
           for await (const page of pages()) {
@@ -68,25 +69,8 @@ export function metadataChildSequence(cohort, linkedChildren, store) {
             const values = rows.flat(), width = fields.length + 1;
             await session.client.query({ text: `INSERT INTO ${table} VALUES ${rows.map((_, row) => '(' + Array.from({ length: width }, (_, column) => '$' + (row * width + column + 1)).join(',') + ')').join(',')}`, values });
           }
-          return await operation(session, { plan: Object.freeze({ text: `SELECT * FROM ${table} ORDER BY "Ordinal"`, values: Object.freeze([]) }) });
-        } catch (error) { primaryError = error; throw error; }
-        finally {
-          // A discarded backend will delete every temporary object on release.
-          // Its facade rejects queries, so do not overwrite the callback error
-          // with another query to that same discarded connection.
-          if (!session.connectionReleaseError) {
-            try { await session.client.query(`DROP TABLE IF EXISTS ${table}`); }
-            catch (cleanupError) {
-              // Projection creation and the callback share the owning
-              // transaction; its rollback removes this temporary table.
-              if (!(primaryError && session.inTransaction && cleanupError.code === '25P02')) {
-                session.discardConnection(cleanupError);
-                if (primaryError) throw new AggregateError([primaryError, cleanupError], primaryError.message, { cause: primaryError });
-                throw cleanupError;
-              }
-            }
-          }
-        }
+          return operation(session, { plan: Object.freeze({ text: `SELECT * FROM ${table} ORDER BY "Ordinal"`, values: Object.freeze([]) }) });
+        }, [() => dropPostgresTemporaryTables(session, [table])], 'Metadata child projection cleanup failed.');
       });
     },
     async close() { if (closed) return; closed = true; await cohort.release(); }

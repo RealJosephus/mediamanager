@@ -49,7 +49,7 @@ export function registerLyricRoutes(add, services) {
   add('GET', '/Audio/{itemId}/Lyrics', async context => {
     const result = await lyrics.read(context.queryInput.itemId, { user: context.auth.User, signal: context.signal });
     return result ?? notFound();
-  }, { bindQuery: bindLyricQuery });
+  }, { bindQuery: bindLyricQuery, abortOnDisconnect: true });
   const policy = 'LyricManagement';
   add('POST', '/Audio/{itemId}/Lyrics', async context => {
     const result = await lyrics.withAudio(context.queryInput.itemId, { user: context.auth.User }, async item => {
@@ -57,18 +57,18 @@ export function registerLyricRoutes(add, services) {
       const filename = nativeFileName(context.queryInput.fileName, { windows: process.platform === 'win32' }), dot = filename.lastIndexOf('.'),
         format = dot < 0 ? '' : filename.slice(dot + 1);
       if (!format) return new HttpResult(400, 'Extension is required on filename', { text: true });
-      const uploaded = await lyrics.save(item, format, await uploadBytes(context));
+      const uploaded = await lyrics.save(item, format, await uploadBytes(context), { signal: context.signal });
       if (uploaded === null) return badRequest();
       lyrics.queueRefresh(item); return uploaded;
     });
     return result ?? notFound();
   }, { policy, bindQuery: (query, params) => bindLyricQuery(query, params, true) });
   add('DELETE', '/Audio/{itemId}/Lyrics', async context => (await lyrics.withAudio(context.queryInput.itemId,
-    { user: context.auth.User }, async item => { await lyrics.delete(item); return noContent(); })) ?? notFound(),
+    { user: context.auth.User }, async item => { await lyrics.delete(item, { signal: context.signal }); return noContent(); })) ?? notFound(),
   { policy, bindQuery: bindLyricQuery });
   add('GET', '/Audio/{itemId}/RemoteSearch/Lyrics', async context => (await lyrics.withAudio(context.queryInput.itemId,
     { user: context.auth.User }, item => lyrics.search(item, { signal: context.signal }))) ?? notFound(),
-  { policy, bindQuery: bindLyricQuery });
+  { policy, bindQuery: bindLyricQuery, abortOnDisconnect: true });
   add('POST', '/Audio/{itemId}/RemoteSearch/Lyrics/{lyricId}', async context => (await lyrics.withAudio(context.queryInput.itemId,
     { user: context.auth.User }, async item => {
       const result = await lyrics.download(item, context.queryInput.lyricId, { signal: context.signal });
@@ -77,5 +77,5 @@ export function registerLyricRoutes(add, services) {
     })) ?? notFound(), { policy, bindQuery: bindRemoteLyricQuery });
   add('GET', '/Providers/Lyrics/{lyricId}', async context =>
     (await lyrics.readRemote(context.queryInput.lyricId, { signal: context.signal })) ?? notFound(),
-  { policy, bindQuery: bindRemoteLyricQuery });
+  { policy, bindQuery: bindRemoteLyricQuery, abortOnDisconnect: true });
 }

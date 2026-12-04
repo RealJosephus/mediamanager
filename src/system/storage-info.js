@@ -20,7 +20,7 @@ export async function getSystemStorage({
   applicationPaths = {}, imageProcessor, encodingPaths, libraryConfiguration, fileSystem, mediaStorage,
 }, signal) {
   const { programDataPath, cachePath, metadataPath, logDirectoryPath } = applicationPaths;
-  const transcodePath = cachePath ? await encodingPaths?.getTranscodePath() : undefined;
+  const transcodePath = await encodingPaths?.getTranscodePath();
   const folders = await libraryConfiguration?.getVirtualFolders() ?? [];
   const mappedMetadata = fileSystem?.getSpace?.bind(fileSystem);
   const mappedMedia = mediaStorage && ((identityPath, options) => mediaStorage.vfs.getSpace(

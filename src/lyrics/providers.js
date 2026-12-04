@@ -11,6 +11,7 @@ const parse = response => response === null ? null : parseLyrics('lyric.' + resp
 const copiedNames = value => value == null ? value : [...value];
 
 export async function searchRemoteLyrics(service, item, { signal, isAutomated = false, libraryOptions = {} } = {}) {
+  signal?.throwIfAborted();
   const request = { mediaPath: item.Path, songName: item.Name, albumName: item.Album,
     albumArtistsNames: copiedNames(item.AlbumArtists), artistNames: copiedNames(item.Artists),
     duration: item.RunTimeTicks, isAutomated, providerIds: new Map() };
@@ -29,6 +30,7 @@ export async function searchRemoteLyrics(service, item, { signal, isAutomated = 
       }
       return parsed;
     } catch (error) {
+      if (signal?.aborted || error?.name === 'AbortError') throw error;
       try { void Promise.resolve(service.logger?.error?.(error, 'Error downloading lyrics from ' + provider.name)).catch(() => {}); } catch { }
       return [];
     }
@@ -38,21 +40,24 @@ export async function searchRemoteLyrics(service, item, { signal, isAutomated = 
 
 function selectedProvider(service, id) {
   const split = id.indexOf('_'), prefix = split < 0 ? id : id.slice(0, split);
-  return { provider: enabledProviders(service).find(provider => lyricProviderId(provider.name) === prefix),
+  const lowerPrefix = lowerInvariant(prefix);
+  return { provider: enabledProviders(service).find(provider => lowerInvariant(lyricProviderId(provider.name)) === lowerPrefix),
     id: split < 0 ? id : id.slice(split + 1) };
 }
 
 export async function readRemoteLyrics(service, lyricId, { signal } = {}) {
+  signal?.throwIfAborted();
   const { provider, id } = selectedProvider(service, lyricId);
   if (!provider) return null;
   return parse(await provider.getLyrics(id, { signal }));
 }
 
 export async function downloadRemoteLyrics(service, item, lyricId, { signal } = {}) {
+  signal?.throwIfAborted();
   const options = await itemLibraryOptions(service.library, item), { provider, id } = selectedProvider(service, lyricId);
   if (!provider) return null;
   const response = await provider.getLyrics(id, { signal }), parsed = parse(response);
   if (parsed === null) return null;
-  await writeLyricBytes(service, item, response.format, response.bytes, options);
+  await writeLyricBytes(service, item, response.format, response.bytes, options, { signal });
   return parsed;
 }

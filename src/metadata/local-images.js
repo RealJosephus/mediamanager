@@ -9,7 +9,7 @@ export async function scanLocalImages(loaded, { signal } = {}) {
   const list = async (folder, directories = true) => {
     if (!folder) return [];
     try { return (await assets.list(folder, { signal })).filter(file => directories && file.kind === 'directory' || extensions.some(extension => same(extension, api.extname(file.Path))))
-      .sort((a, b) => extensions.indexOf(api.extname(a.Path)) - extensions.indexOf(api.extname(b.Path))); }
+      .sort((a, b) => extensions.indexOf(api.extname(a.Path).toLowerCase()) - extensions.indexOf(api.extname(b.Path).toLowerCase())); }
     catch (error) { if (error.code === 'not-found') return []; throw error; }
   };
   const add = (files, name, Type) => {
@@ -18,7 +18,7 @@ export async function scanLocalImages(loaded, { signal } = {}) {
   };
   const populate = async (files, parentSeries) => {
     if (parentSeries && item.Type === 'Season' && item.IndexNumber != null && loaded.series?.Path) {
-      const seriesFiles = await list(loaded.series.Path, false), prefix = item.Name.replaceAll(' ', '').toLowerCase();
+      const seriesFiles = await list(loaded.series.Path, false), prefix = (item.Name ?? '').replaceAll(' ', '').toLowerCase();
       const marker = item.IndexNumber === 0 ? '-specials' : item.IndexNumber < 0 ? '-' + String(-item.IndexNumber).padStart(2, '0') : String(item.IndexNumber).padStart(2, '0');
       for (const name of [prefix, ...(!same(prefix, marker) ? ['season' + marker] : [])]) for (const [suffix, type] of [['poster', 'Primary'], ['fanart', 'Backdrop'], ['banner', 'Banner'], ['landscape', 'Thumb']]) add(seriesFiles, `${name}-${suffix}`, type);
     }
@@ -53,8 +53,11 @@ export async function scanLocalImages(loaded, { signal } = {}) {
     // Episode provider keeps directory enumeration order and permits zero-length files.
     let unsorted; try { unsorted = await assets.list(parent, { signal }); } catch (error) { if (error.code !== 'not-found') throw error; unsorted = []; }
     addEpisode(unsorted.filter(file => extensions.some(extension => same(extension, api.extname(file.Path)))));
-    const metadata = files.find(file => file.kind === 'directory' && file.name === 'metadata');
-    if (metadata) addEpisode((await assets.list(metadata.Path, { signal })).filter(file => extensions.some(extension => same(extension, api.extname(file.Path)))));
+    const metadata = files.find(file => file.kind === 'directory' && same(file.name, 'metadata'));
+    if (metadata) {
+      try { addEpisode((await assets.list(metadata.Path, { signal })).filter(file => extensions.some(extension => same(extension, api.extname(file.Path))))); }
+      catch (error) { if (error?.code !== 'not-found') throw error; }
+    }
   } else if (item.SupportsLocalMetadata && !['Audio', 'Photo'].includes(item.Type) || item.Type === 'Season' && item.LocationType === 'Virtual' && loaded.series?.Path) {
     await populate(item.IsFileProtocol ? await list(containingImageFolder(item)) : [], true);
   }

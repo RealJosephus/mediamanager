@@ -66,7 +66,7 @@ test('an image downloaded across full configuration replacement uses the current
   try {
     database = await createPostgresTestDatabase(null, 'config_image');
     runtime = await createTestRuntime({ database, programDataPath: path.join(root, 'data'), configurationDirectoryPath: path.join(root, 'config'),
-      serverId: 'current-configuration-image-save',
+      serverId: 'current-configuration-image-save', imageOptions: { allowPrivateAddresses: true },
       configuration: { ...defaultConfiguration('server'), IsStartupWizardCompleted: true, ImageSavingConvention: 'Legacy' },
       onError: error => report.onError.push(diagnostic(error)) });
     await runtime.apiKeys.create('Image configuration writer'); token = (await runtime.apiKeys.list()).Items[0].AccessToken;

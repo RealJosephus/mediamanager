@@ -4,12 +4,17 @@ export class MetadataSaveHost {
   #source;
   #pending = new Set();
   #eventTail = Promise.resolve();
+  #disposed = false;
 
-  constructor({ registry, loadContext, logger = { error() {} }, monitor, now }) {
+  constructor({ registry, loadContext, store, logger = { error() {} }, monitor, now }) {
     if (!registry || typeof loadContext !== 'function') throw new TypeError('MetadataSaveHost requires a registry and authoritative context loader.');
-    Object.assign(this, { registry, loadContext, logger, monitor, now });
+    Object.assign(this, { registry, loadContext, store, logger, monitor, now });
     this.onUserDataSaved = (event) => {
-      const operation = this.#eventTail.then(() => this.#dispatch(event)).catch((error) => logger.error(error, 'Error dispatching metadata user data event'));
+      if (this.#disposed) return;
+      const operation = this.#eventTail.then(() => this.#disposed ? undefined : this.#dispatch(event)).catch((error) => {
+        try { void Promise.resolve(logger.error(error, 'Error dispatching metadata user data event')).catch(() => {}); }
+        catch { /* Observer logging cannot break subsequent queued events. */ }
+      });
       this.#eventTail = operation;
       this.#pending.add(operation);
       void operation.then(() => this.#pending.delete(operation), () => this.#pending.delete(operation));
@@ -39,12 +44,15 @@ export class MetadataSaveHost {
     const value = typeof updateType === 'string' ? ItemUpdateType[updateType] : updateType;
     if (!Number.isInteger(value)) throw new TypeError('A native metadata update reason is required.');
     const providers = this.registry.plugins().filter((plugin) => plugin.enabled !== false).flatMap((plugin) => plugin.providers)
-      .filter((provider) => provider.kind === 'saver' && provider.itemTypes.includes(loaded.item.Type)
+      .filter((provider) => provider.kind === 'saver'
+        && (provider.itemTypes.includes('*') || provider.itemTypes.includes(loaded.item.Type))
+        && provider.supports?.(loaded.item) !== false
         && (saverNames == null || saverNames.some((name) => name.toLowerCase() === provider.name.toLowerCase())));
     return saveMetadata(loaded.item, value, providers, { ...loaded, logger: this.logger, monitor: this.monitor, now: this.now });
   }
 
   save(item, updateType, saverNames) {
+    if (this.#disposed) return Promise.reject(Object.assign(new Error('MetadataSaveHost is disposed.'), { status: 503 }));
     const operation = Promise.resolve().then(() => this.#withLoaded(item, loaded => this.#saveLoaded(loaded, updateType, saverNames)));
     this.#pending.add(operation);
     void operation.then(() => this.#pending.delete(operation), () => this.#pending.delete(operation));
@@ -78,5 +86,5 @@ export class MetadataSaveHost {
     while (this.#pending.size) await Promise.allSettled([...this.#pending]);
   }
 
-  async dispose() { this.stop(); await this.drain(); }
+  async dispose() { this.#disposed = true; this.stop(); await this.drain(); }
 }

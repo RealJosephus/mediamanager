@@ -6,7 +6,7 @@ import { BinaryResult } from '../http/binary-result.js';
 import { HttpResult, httpError } from '../http/binding.js';
 import { parseInvariantDate } from '../core/invariant-date-parse.js';
 import { dateTicks, dateText, MIN_DATE, nonemptyId, mapRecord } from '../library/records.js';
-import { MetadataImageAssets } from '../metadata/image-assets.js';
+import { MetadataImageAssets, imagePathApi, readImageMetadataBytes } from '../metadata/image-assets.js';
 import { MetadataImages } from '../metadata/images.js';
 import { MetadataUpdateHost } from '../metadata/update-host.js';
 import { persistImageMetadata, insertVideoVersions } from '../metadata/persistence.js';
@@ -14,6 +14,7 @@ import { persistVideoVersionRelations } from '../library/video-version-relations
 import { imageTypes, multipleImages } from '../metadata/image-paths.js';
 import { md5Guid } from '../core/identity.js';
 import { roundEven } from './options.js';
+import { validateImageUpload } from './processor.js';
 import { ItemUpdateType } from '../metadata/save-manager.js';
 import { nativeDate } from '../sessions/user-data.js';
 import { readItemImageRows } from '../library/image-order.js';
@@ -83,7 +84,7 @@ export class ImageService {
     });
     try {
       await wait; combined.throwIfAborted();
-      return await operation(signal ?? this.#lifetime.signal);
+      return await operation(combined);
     } finally {
       release();
       void tail.finally(() => { if (this.#itemUpdates.get(key) === tail) this.#itemUpdates.delete(key); });
@@ -120,7 +121,7 @@ export class ImageService {
         style: /^[A-Za-z]:[\\/]|^\\\\/.test(item.Path) ? 'windows' : 'posix' });
     } catch (error) { if (error?.code !== 'not-found') throw error; }
     const filename = (this.library.options.expandPath ?? (value => value))(image.Path);
-    const bytes = await this.assets.forItem(item, accessPath).read(filename, { signal: this.#lifetime.signal });
+    const { bytes } = await readImageMetadataBytes(this.assets.forItem(item, accessPath), filename, { signal: this.#lifetime.signal });
     const size = await this.processor.getImageSize(bytes, filename, { signal: this.#lifetime.signal });
     image.Width = size.Width; image.Height = size.Height;
     return size;
@@ -186,13 +187,15 @@ export class ImageService {
   }
   uploadItem({ itemId, type }, context, upload) {
     return this.#editItem(itemId, context, async signal => {
+      if (type === 'Chapter') throw httpError(400, 'Cannot set chapter images using SetImagePath.');
       const source = upload(signal);
-      return { mimeType: source.mimeType, bytes: await source.read(), Type: type };
+      const bytes = await source.read();
+      await validateImageUpload(bytes, source.extension, signal);
+      return { mimeType: source.mimeType, bytes, Type: type };
     }, async (loaded, metadata, signal, source) => {
       // Both upload controller aliases append backdrops and ignore the bound index.
       const index = multipleImages(type) ? loaded.images.filter(image => image.Type === type).length : 0;
       await this.metadataImages.saveImage(metadata, loaded.images, source, { signal, index });
-      if (type === 'Chapter') throw httpError(400, 'Cannot set chapter images using SetImagePath.');
       return true;
     });
   }
@@ -215,7 +218,7 @@ export class ImageService {
         throw httpError(400, 'The change index operation is only applicable to backdrops and screen shots');
       }
       const first = await this.#findImage(loaded, type, index), second = await this.#findImage(loaded, type, newIndex);
-      if (!first || !second || remote(first) || remote(second)) return false;
+      if (!first || !second || first.Path === second.Path || remote(first) || remote(second)) return false;
       let swapped;
       try { swapped = await metadata.imageAssets.swap(first.Path, second.Path, { signal }); }
       catch (error) {
@@ -243,6 +246,7 @@ export class ImageService {
   }
   downloadRemoteItem({ itemId, imageUrl, type }, context) {
     return this.#editItem(itemId, context, async signal => {
+      if (type === 'Chapter') throw httpError(400, 'Cannot set chapter images using SetImagePath.');
       if (!imageUrl || !clrTrim(imageUrl)) throw httpError(400, 'Image URL is required.');
       try { return await this.metadataImages.download(imageUrl, signal); }
       catch (error) {
@@ -252,7 +256,6 @@ export class ImageService {
     }, async (loaded, metadata, signal, source) => {
       const index = multipleImages(type) ? loaded.images.filter(image => image.Type === type).length : 0;
       await this.metadataImages.saveRemote(metadata, loaded.images, { Type: type, Url: imageUrl }, { signal, index, download: async () => source });
-      if (type === 'Chapter') throw httpError(400, 'Cannot set chapter images using SetImagePath.');
       return true;
     });
   }
@@ -272,6 +275,7 @@ export class ImageService {
         await selectUser();
         source = upload(activeSignal);
         bytes = await source.read();
+        await validateImageUpload(bytes, source.extension, activeSignal);
       }
       await this.store.serializeWrites(async () => {
         const user = await selectUser();
@@ -287,17 +291,59 @@ export class ImageService {
         }
         const root = this.userAssets.metadataPath;
         if (!root) throw new Error('Profile image storage requires the user configuration directory.');
-        const directory = path.resolve(root, user.Username), relative = path.relative(root, directory);
-        if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+        if (typeof user.Username !== 'string' || !user.Username || user.Username === '.' || user.Username === '..'
+          || /[\\/\0]/u.test(user.Username)) {
           throw new HttpResult(400, 'Invalid user.', { text: true });
         }
-        if (user.ProfileImage) await this.users.setProfileImage(user.Id, null);
-        const filename = path.join(directory, 'profile' + source.extension);
+        const api = imagePathApi(root);
+        const directory = api.resolve(root, user.Username), relative = api.relative(root, directory);
+        if (!relative || relative === '..' || relative.startsWith(`..${api.sep}`) || api.isAbsolute(relative)) {
+          throw new HttpResult(400, 'Invalid user.', { text: true });
+        }
+        const previousPath = user.ProfileImage?.Path ?? null;
+        const defaultPath = api.join(directory, 'profile' + source.extension);
+        const uniquePath = () => api.join(directory, `profile-${randomUUID()}${source.extension}`);
+        let filename = previousPath ? uniquePath() : defaultPath;
+        const writeImage = () => this.userAssets.write(filename, bytes, { signal: activeSignal, overwrite: false });
         const lastModified = this.users.now();
-        await this.userAssets.write(filename, bytes, { signal: activeSignal });
-        await this.users.setProfileImage(user.Id, { Path: filename, LastModified: nativeDate(lastModified) });
+        let written = false;
+        try {
+          try { await writeImage(); }
+          catch (error) {
+            if (previousPath || !['EEXIST', 'already-exists'].includes(error?.code)) throw error;
+            filename = uniquePath();
+            await writeImage();
+          }
+          written = true;
+          await this.users.setProfileImage(user.Id, { Path: filename, LastModified: nativeDate(lastModified) });
+        } catch (error) {
+          // A write can commit before reporting a connection error. Only
+          // delete the candidate after confirming it has no persisted reference.
+          if (written) {
+            try {
+              const current = await this.users.getUser(user.Id);
+              if (current && current.ProfileImage?.Path !== filename) await this.userAssets.delete(filename);
+            } catch (cleanup) {
+              if (cleanup?.code !== 'not-found') this.logger.error(cleanup, 'Error cleaning up a failed profile image replacement');
+            }
+          }
+          throw error;
+        }
+        if (previousPath && api.relative(previousPath, filename) !== '') {
+          try { await this.userAssets.delete(previousPath, { signal: activeSignal }); }
+          catch (error) { if (error?.code !== 'not-found') this.logger.error(error, 'Error deleting replaced user profile image'); }
+        }
       }, { signal: activeSignal });
     }));
+  }
+  async #withLoadedContext(itemId, fallback, operation) {
+    if (!this.loadContext) return operation(fallback);
+    if (typeof this.loadContext.withContext === 'function') {
+      return this.loadContext.withContext(itemId, { includeChildren: false }, operation);
+    }
+    const context = await this.loadContext(itemId);
+    try { return await operation(context); }
+    finally { await context?.dispose?.(); }
   }
   async localize(loaded, image, index, signal, { reload = false, user } = {}) {
     if (!remote(image)) return image;
@@ -309,20 +355,23 @@ export class ImageService {
         Object.defineProperties(loaded, Object.getOwnPropertyDescriptors(current)); image = selected;
         if (!remote(image)) return image;
       }
-      const context = this.loadContext ? await this.loadContext(loaded.item.Id) : loaded;
-      const update = () => this.imageUpdate(loaded, context, combined);
-      context.onImageRemoteChange = update;
-      let saved = false;
-      for (const url of image.Path.split('|')) {
-        try { await this.metadataImages.saveRemote(context, loaded.images, { Url: url, Type: image.Type }, { signal: combined, index }); saved = true; break; }
-        catch (error) { if (error?.code !== 'http-error' || ![403, 404].includes(error.status)) throw error; }
-      }
-      if (!saved) {
-        loaded.images.splice(loaded.images.indexOf(image), 1); await update();
-        throw new Error('No remote image could be saved.');
-      }
-      await update();
-      return loaded.images.filter(value => value.Type === image.Type)[index];
+      return this.#withLoadedContext(loaded.item.Id, loaded, async context => {
+        const update = () => this.imageUpdate(loaded, context, combined);
+        context.onImageRemoteChange = update;
+        let saved = false;
+        for (const url of image.Path.split('|')) {
+          try { await this.metadataImages.saveRemote(context, loaded.images, { Url: url, Type: image.Type }, { signal: combined, index }); saved = true; break; }
+          catch (error) { if (error?.code !== 'http-error' || ![403, 404].includes(error.status)) throw error; }
+        }
+        if (!saved) {
+          const pos = loaded.images.indexOf(image);
+          if (pos >= 0) loaded.images.splice(pos, 1);
+          await update();
+          throw new Error('No remote image could be saved.');
+        }
+        await update();
+        return loaded.images.filter(value => value.Type === image.Type)[index];
+      });
     });
   }
   item(options, context) { return this.#track(() => this.#item(options, context)); }
@@ -354,15 +403,16 @@ export class ImageService {
   }
   info(itemId, options = {}) { return this.#track(() => this.#info(itemId, options)); }
   async #info(itemId, { user } = {}) {
-    let loaded = await this.load(itemId, user), originalImages = [...loaded.images];
-    if (!originalImages.length) return [];
-    const collect = async signal => {
-      if (originalImages.some(remote)) { loaded = await this.load(itemId, user); originalImages = [...loaded.images]; }
+    return this.#updateItem(itemId, this.#lifetime.signal, async signal => {
+      const loaded = await this.load(itemId, user), originalImages = [...loaded.images];
       if (!originalImages.length) return [];
-      const context = originalImages.some(remote) && this.loadContext ? await this.loadContext(loaded.item.Id) : loaded;
-      context.onImageRemoteChange = () => this.imageUpdate(loaded, context, signal);
-      await this.metadataImages.updateImages(context, loaded.images, { signal,
-        persistImages: () => this.persistImages(loaded, context) });
+      const runUpdate = async context => {
+        context.onImageRemoteChange = () => this.imageUpdate(loaded, context, signal);
+        await this.metadataImages.updateImages(context, loaded.images, { signal,
+          persistImages: () => this.persistImages(loaded, context) });
+      };
+      if (originalImages.some(remote)) await this.#withLoadedContext(loaded.item.Id, loaded, runUpdate);
+      else await runUpdate(loaded);
       // The controller captures the original array before UpdateImagesAsync replaces it.
       const ordered = originalImages.filter(image => !multipleImages(image.Type)).map(image => ({ image }));
       for (const type of new Set(originalImages.filter(image => multipleImages(image.Type)).map(image => image.Type)))
@@ -376,8 +426,7 @@ export class ImageService {
         } catch (error) { this.logger.error(error); }
         return result;
       }));
-    };
-    return originalImages.some(remote) ? this.#updateItem(loaded.item.Id, this.#lifetime.signal, collect) : collect(this.#lifetime.signal);
+    });
   }
   result({ loaded, image, options, context, index, dlna = true }) {
     return new BinaryResult((request, response) => this.#track(async () => {
@@ -385,8 +434,11 @@ export class ImageService {
       const controller = new AbortController(), abort = () => controller.abort();
       this.#lifetime.signal.addEventListener('abort', abort, { once: true }); this.#responses.add(response);
       request.once('aborted', abort); response.once('close', abort);
-      const previousLength = response.getHeader('Content-Length');
+      const managedHeaders = ['Content-Type', 'transferMode.dlna.org', 'realTimeInfo.dlna.org', 'Age', 'Vary',
+        'Content-Disposition', 'Cache-Control', 'Pragma', 'Last-Modified', 'ETag', 'Content-Length'];
+      const previousHeaders = new Map(managedHeaders.map(name => [name, response.getHeader(name)]));
       let handle;
+      let publishNativeMissingHeaders = null;
       try {
         image = await this.localize(loaded, image, index, controller.signal, { reload: true, user: context.auth?.User });
         let percent = options.percentPlayed, count = options.unplayedCount;
@@ -394,44 +446,82 @@ export class ImageService {
         if (percent != null) count = undefined;
         if (count <= 0) count = undefined;
         const result = await this.processor.process({ item: loaded.item, image, assets: loaded.imageAssets, signal: controller.signal,
+          skipPassthroughRead: request.method === 'HEAD',
           Width: options.width, Height: options.height, MaxWidth: options.maxWidth, MaxHeight: options.maxHeight,
           FillWidth: options.fillWidth, FillHeight: options.fillHeight, Quality: options.quality ?? 100,
           Blur: options.blur, BackgroundColor: options.bg, ForegroundLayer: options.foreground,
           PercentPlayed: percent, UnplayedCount: count, SupportedOutputFormats: imageFormats({ headers: request.headers, query: context.query }, options.format) });
-        const date = asDate(result.dateModified), tag = options.tag;
+        const date = asDate(result.dateModified);
+        const tag = typeof options.tag === 'string' && options.tag && !/[^\x21\x23-\x7e\x80-\xff]/u.test(options.tag) ? options.tag : null;
         const rawCache = request.headersDistinct?.['cache-control'] ?? [request.headers['cache-control']];
         const disabled = rawCache.includes('no-cache');
-        response.setHeader('Content-Type', result.mimeType ?? 'text/plain');
-        if (dlna) { response.setHeader('transferMode.dlna.org', 'Interactive'); response.setHeader('realTimeInfo.dlna.org', 'DLNA.ORG_TLAG=*'); }
-        response.setHeader('Age', String(roundEven((Date.now() - date.getTime()) / 1000)));
-        response.appendHeader('Vary', 'Accept'); response.setHeader('Content-Disposition', 'attachment');
-        if (disabled) { response.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate'); response.setHeader('Pragma', 'no-cache, no-store, must-revalidate'); }
-        else {
-          response.setHeader('Cache-Control', tag ? 'public, max-age=31536000, immutable' : 'public'); response.setHeader('Last-Modified', date.toUTCString());
-          if (tag) response.setHeader('ETag', `"${tag}"`);
+        const applyHeaders = (lastModified, includeLastModified = true) => {
+          response.setHeader('Content-Type', result.mimeType ?? 'text/plain');
+          if (dlna) { response.setHeader('transferMode.dlna.org', 'Interactive'); response.setHeader('realTimeInfo.dlna.org', 'DLNA.ORG_TLAG=*'); }
+          response.setHeader('Age', String(roundEven((Date.now() - date.getTime()) / 1000)));
+          response.appendHeader('Vary', 'Accept'); response.setHeader('Content-Disposition', 'attachment');
+          if (disabled) { response.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate'); response.setHeader('Pragma', 'no-cache, no-store, must-revalidate'); }
+          else {
+            response.setHeader('Cache-Control', tag ? 'public, max-age=31536000, immutable' : 'public');
+            if (tag) response.setHeader('ETag', `"${tag}"`);
+          }
+          if (includeLastModified || !disabled) response.setHeader('Last-Modified', (lastModified ?? date).toUTCString());
+        };
+        if (!disabled) {
           const none = request.headers['if-none-match'], since = invariantLocalTicks(request.headers['if-modified-since']);
-          if (tag && (none === tag || none === `"${tag}"`) || since != null && dateTicks(result.dateModified) <= since) { response.statusCode = 304; response.end(); return; }
+          if (tag && (none === tag || none === `"${tag}"`) || since != null && dateTicks(result.dateModified) <= since) {
+            applyHeaders(date, false); response.statusCode = 304; response.end(); return;
+          }
         }
-        const file = result.original ? await loaded.imageAssets.stat(result.path, { signal: controller.signal }) : { size: result.bytes.length, modified: result.dateModified };
-        const modified = Math.floor(new Date(file.modified ?? date).getTime() / 1000) * 1000;
-        response.setHeader('Last-Modified', new Date(modified).toUTCString());
+        // Native ImageController.GetImageResult writes headers before PhysicalFile
+        // stats the file; preserve them for untagged missing-file 404s while never
+        // leaking immutable Cache-Control or ETag on tagged failures.
+        if (!tag) publishNativeMissingHeaders = () => applyHeaders(date, false);
+        let file = result.original ? await loaded.imageAssets.stat(result.path, { signal: controller.signal }) : { size: result.bytes.length, modified: result.dateModified };
         const since = httpDate(request.headers['if-modified-since']), unmodified = httpDate(request.headers['if-unmodified-since']);
-        const unchanged = Number.isFinite(since) && since <= Date.now() && modified <= since;
-        const changed = Number.isFinite(unmodified) && unmodified <= Date.now() && modified > unmodified;
-        if (changed || unchanged) { response.statusCode = changed ? 412 : 304; if (changed) response.setHeader('Content-Length', '0'); response.end(); return; }
-        if (file.size != null) response.setHeader('Content-Length', String(file.size));
-        if (request.method === 'HEAD') { response.end(); return; }
-        if (result.bytes) response.end(result.bytes);
-        else {
-          handle = await loaded.imageAssets.openRead(result.path, { signal: controller.signal }); let length = 0n;
+        const checkConditionals = targetModified => {
+          const unchanged = Number.isFinite(since) && since <= Date.now() && targetModified <= since;
+          const changed = Number.isFinite(unmodified) && unmodified <= Date.now() && targetModified > unmodified;
+          if (!changed && !unchanged) return false;
+          applyHeaders(new Date(targetModified));
+          response.statusCode = changed ? 412 : 304;
+          if (changed) response.setHeader('Content-Length', '0');
+          response.end();
+          return true;
+        };
+        let modified = Math.floor(new Date(file.modified ?? date).getTime() / 1000) * 1000;
+        if (checkConditionals(modified)) return;
+        if (request.method === 'HEAD') {
+          applyHeaders(new Date(modified));
+          if (file.size != null) response.setHeader('Content-Length', String(file.size));
+          response.end();
+          return;
+        }
+        if (result.bytes) {
+          applyHeaders(new Date(modified));
+          if (file.size != null) response.setHeader('Content-Length', String(file.size));
+          response.end(result.bytes);
+        } else {
+          handle = await loaded.imageAssets.openRead(result.path, { signal: controller.signal });
+          const sameVersion = file.version != null && file.version === handle.version;
+          file = { size: handle.contentLength ?? handle.size ?? handle.totalSize ?? (sameVersion ? file.size : null),
+            modified: handle.modified ?? (sameVersion ? file.modified : null) };
+          modified = Math.floor(new Date(file.modified ?? date).getTime() / 1000) * 1000;
+          if (checkConditionals(modified)) return;
+          applyHeaders(new Date(modified));
+          if (file.size != null) response.setHeader('Content-Length', String(file.size));
+          let length = 0n;
           for await (const chunk of handle.stream) { controller.signal.throwIfAborted(); length += BigInt(chunk.length); if (!response.write(chunk)) await once(response, 'drain', { signal: controller.signal }); }
           if (file.size != null && length !== BigInt(file.size)) throw new Error('The image stream length changed.');
           response.end();
         }
       } catch (error) {
         if (response.headersSent || controller.signal.aborted) { response.destroy(); return; }
-        // Restore the unpublished length before the application writes its error body.
-        if (previousLength === undefined) response.removeHeader('Content-Length'); else response.setHeader('Content-Length', previousLength);
+        // Restore every header published by this handler before the application writes its error body.
+        for (const [name, previous] of previousHeaders) {
+          if (previous === undefined) response.removeHeader(name); else response.setHeader(name, previous);
+        }
+        if (error?.code === 'not-found' && publishNativeMissingHeaders) publishNativeMissingHeaders();
         const status = ({ 'not-found': 404, 'permission-denied': 403, 'unmapped-path': 501, 'not-supported': 501, timeout: 504 })[error?.code];
         if (status != null && error?.status == null) error.status = status;
         throw error;

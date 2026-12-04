@@ -1,6 +1,7 @@
 import { decodeNativeText } from '../core/native-text.js';
 import { lowerInvariant } from '../core/identity.js';
 import { nativeContainingFolderPath, nativeFileNameWithoutExtension } from '../library/native-path.js';
+import { identityPathStyle, parseSourceUri } from '../storage/uri.js';
 import { internalImagePath } from '../metadata/image-paths.js';
 import { imagePathApi } from '../metadata/image-assets.js';
 import { itemLibraryOptions } from '../library/options.js';
@@ -16,48 +17,61 @@ function containedPath(root, filename) {
   if (root.includes('\0') || filename.includes('\0')) throw libraryError(400, 'Null character in path.');
   const api = imagePathApi(root), fullRoot = api.resolve(root), target = api.resolve(root, filename),
     prefix = fullRoot.endsWith(api.sep) ? fullRoot : fullRoot + api.sep;
-  return target === fullRoot || target.startsWith(prefix) ? target : null;
+  return target !== fullRoot && target.startsWith(prefix) ? target : null;
 }
 
 /** Parse a seekable byte value once, but save its original bytes verbatim. */
-export async function saveLyricBytes(service, item, format, bytes) {
+export async function saveLyricBytes(service, item, format, bytes, { signal } = {}) {
+  signal?.throwIfAborted();
   if (typeof format !== 'string' || !format.length) throw libraryError(400, "The value cannot be an empty string. (Parameter 'format')");
+  if (/[\\/\0]/u.test(format)) throw libraryError(400, "Invalid lyric format. (Parameter 'format')");
   const options = await itemLibraryOptions(service.library, item);
   const parsed = parseLyrics('lyric.' + format, decodeNativeText(bytes));
   if (parsed === null) return null;
-  await writeLyricBytes(service, item, format, bytes, options);
+  await writeLyricBytes(service, item, format, bytes, options, { signal });
   return parsed;
 }
 
-export async function writeLyricBytes(service, item, format, bytes, options) {
+export async function writeLyricBytes(service, item, format, bytes, options, { signal } = {}) {
+  if (typeof format !== 'string' || !format.length || /[\\/\0]/u.test(format)) {
+    throw libraryError(400, "Invalid lyric format. (Parameter 'format')");
+  }
+  const uri = identityPathStyle(item.Path) === 'uri';
+  const mediaPath = uri ? parseSourceUri(item.Path).pathname : item.Path;
   const metadataRoot = service.library.options.metadataPath,
     internal = internalImagePath(item, metadataRoot),
-    filename = (nativeFileNameWithoutExtension(item.Path) ?? '') + '.' + lowerInvariant(format.replace(/\r\n|[\r\n\f\u0085\u2028\u2029]/gu, ''));
+    filename = (nativeFileNameWithoutExtension(mediaPath) ?? '') + '.' + lowerInvariant(format.replace(/\r\n|[\r\n\f\u0085\u2028\u2029]/gu, ''));
   const paths = [];
-  if (options.SaveLyricsWithMedia) { const target = containedPath(nativeContainingFolderPath(item), filename); if (target !== null) paths.push(target); }
+  // An opaque source URI has no directory namespace for sidecars.
+  if (options.SaveLyricsWithMedia && !uri) { const target = containedPath(nativeContainingFolderPath(item), filename); if (target !== null) paths.push(target); }
   const internalTarget = containedPath(internal, filename);
   if (internalTarget !== null) paths.push(internalTarget);
   const errors = [];
   const fileSystem = service.fileSystem;
   for (const target of paths) {
+    signal?.throwIfAborted();
     service.monitor?.reportFileSystemChangeBeginning(target);
     let failed = false, primary;
     try {
       // A declared read-only mount cannot gain directories before its file
       // write is rejected. Runtime I/O failures retain the Native fallback.
       service.vfs.resolveFileHandle(fileSystem.accessPath(target), 'w');
-      await fileSystem.mkdir(imagePathApi(target).dirname(target), { recursive: true });
-      await fileSystem.writeFile(target, bytes);
+      await fileSystem.mkdir(imagePathApi(target).dirname(target), { recursive: true, signal });
+      await fileSystem.writeFile(target, bytes, { signal });
       await service.directoryService?.invalidate(target);
       return;
-    } catch (error) { failed = true; primary = error; errors.push(error); }
+    } catch (error) {
+      failed = true; primary = error;
+      if (signal?.aborted) throw error;
+      errors.push(error);
+    }
     finally {
       try { service.monitor?.reportFileSystemChangeComplete(target, false); }
       catch (error) { if (failed) throw lyricFailure([primary, error], 'Lyric save and monitor completion failed.'); throw error; }
     }
   }
   if (errors.length) throw lyricFailure(errors, 'Lyric files could not be saved.');
-  try { void Promise.resolve(service.logger?.error?.('An uploaded lyric could not be saved because the resulting paths were invalid.')).catch(() => {}); } catch { }
+  throw libraryError(500, 'An uploaded lyric could not be saved because the resulting paths were invalid.');
 }
 
 export function queueLyricRefresh(service, item) {
@@ -70,18 +84,21 @@ export function queueLyricRefresh(service, item) {
 
 /** File.Delete ignores absent files, rejects directories, and stops the stream
  * sequence at the first actual error; completed deletions are not rolled back. */
-export async function deleteLyricFiles(service, item) {
+export async function deleteLyricFiles(service, item, { signal } = {}) {
+  signal?.throwIfAborted();
   await service.withStorageGeneration(() => service.streamPaths(item.Id, async pages => {
     for await (const paths of pages) for (const identity of paths) {
+      signal?.throwIfAborted();
+      if (typeof identity !== 'string' || !identity) continue;
       service.monitor?.reportFileSystemChangeBeginning(identity);
       let failed = false, primary;
       try {
-        const access = service.identityMap.resolve({ identityPath: identity });
+        const access = service.identityMap.resolve({ identityPath: identity, style: identityPathStyle(identity) });
         let entry;
-        try { entry = await service.vfs.stat(access); }
+        try { entry = await service.vfs.stat(access, { signal }); }
         catch (error) { if (!['not-found', 'not-directory'].includes(error?.code)) throw error; }
         if (entry?.kind === 'directory') throw libraryError(500, 'A lyric stream path is a directory.');
-        if (entry) await service.vfs.delete(access);
+        if (entry) await service.vfs.delete(access, { signal });
       } catch (error) { failed = true; primary = error; throw error; }
       finally {
         try { service.monitor?.reportFileSystemChangeComplete(identity, false); }
@@ -89,7 +106,7 @@ export async function deleteLyricFiles(service, item) {
       }
       await service.directoryService?.invalidate(identity);
     }
-  }));
+  }, { signal }));
   if (!service.metadata) throw libraryError(501, 'Metadata refresh requires configured storage.');
   await service.metadata.refreshLiveItem(item, lyricRefreshOptions());
 }

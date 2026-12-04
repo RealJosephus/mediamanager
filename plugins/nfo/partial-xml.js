@@ -3,6 +3,7 @@ import { readXml, XmlError, escapeXml, escapeXmlAttribute } from '@mediamanager/
 const namePattern = /^[\p{L}_:][\p{L}\p{N}_.:\-\u00b7\p{M}]*$/u;
 const invalid = message => new XmlError(message);
 const xmlNamespace = 'http://www.w3.org/XML/1998/namespace', declarationNamespace = 'http://www.w3.org/2000/xmlns/';
+const maxDepth = 512;
 function textValue(text) {
   escapeXml(text);
   for (const match of text.matchAll(/&([^;\s<&]*);?/g)) {
@@ -67,11 +68,13 @@ export function readNfoSaveXml(input) {
       const tag = xml.slice(offset, end + 1), empty = /\/\s*>$/.test(tag);
       const name = /^<([^\s/>]+)/.exec(tag)?.[1];
       if (!name || !namePattern.test(name) || name.split(':').length > 2) throw invalid('Invalid XML name.');
-      const parent = stack.at(-1), namespaces = parent?.namespaces ?? {};
-      const declarations = Object.entries(namespaces).map(([key, value]) => ' ' + key + '="' + escapeXml(value) + '"').join('');
+      const parent = stack.at(-1), namespaces = parent?.namespaces ?? Object.create(null);
+      const declarations = Object.entries(namespaces).map(([key, value]) => ' ' + key + '="' + escapeXmlAttribute(value) + '"').join('');
       const parsed = readXml('<wrapper' + declarations + '>' + (empty ? tag : tag + '</' + name + '>') + '</wrapper>').children[0];
-      for (const match of tag.matchAll(/\s([^\s=/>]+)\s*=\s*(["'])(.*?)\2/gs)) parsed.attributes[match[1]] = textValue(match[3].replace(/[\n\t]/g, ' '));
-      parsed.namespaces = { ...namespaces, ...Object.fromEntries(Object.entries(parsed.attributes).filter(([key]) => key === 'xmlns' || key.startsWith('xmlns:'))) };
+      const safeAttributes = Object.assign(Object.create(null), parsed.attributes);
+      for (const match of tag.matchAll(/\s([^\s=/>]+)\s*=\s*(["'])(.*?)\2/gs)) safeAttributes[match[1]] = textValue(match[3].replace(/[\n\t]/g, ' '));
+      parsed.attributes = safeAttributes;
+      parsed.namespaces = Object.assign(Object.create(null), namespaces, Object.fromEntries(Object.entries(parsed.attributes).filter(([key]) => key === 'xmlns' || key.startsWith('xmlns:'))));
       for (const [key, value] of Object.entries(parsed.attributes).filter(([key]) => key === 'xmlns' || key.startsWith('xmlns:'))) {
         const prefix = key === 'xmlns' ? '' : key.slice(6);
         if (prefix === 'xmlns' || prefix === 'xml' && value !== xmlNamespace || prefix !== 'xml' && value === xmlNamespace
@@ -87,6 +90,7 @@ export function readNfoSaveXml(input) {
       for (const key of Object.keys(parsed.attributes).filter(key => key !== 'xmlns' && !key.startsWith('xmlns:'))) {
         const identity = checkName(key); if (expanded.has(identity)) throw invalid('Duplicate XML attribute.'); expanded.add(identity);
       }
+      if (!empty && stack.length >= maxDepth) throw invalid('XML element nesting exceeds maximum depth.');
       const node = { name, attributes: parsed.attributes, namespaces: parsed.namespaces, content: [], children: [], text: '' };
       if (parent) { parent.content.push(node); parent.children.push(node); }
       else { if (root) throw invalid('Multiple XML roots.'); root = node; phase = 'body'; }
@@ -95,11 +99,15 @@ export function readNfoSaveXml(input) {
     }
     if (!root || stack.length) throw invalid('Incomplete XML document.');
   } catch (failure) { error = failure; }
-  const finalize = node => {
-    node.text = node.content.filter(part => typeof part === 'string' || Object.hasOwn(part, 'cdata')).map(part => typeof part === 'string' ? part : part.cdata).join('');
-    node.children.forEach(finalize); return node;
-  };
-  return { root: root && finalize(root), error, phase };
+  if (root) {
+    const pending = [root];
+    while (pending.length) {
+      const node = pending.pop();
+      node.text = node.content.filter(part => typeof part === 'string' || Object.hasOwn(part, 'cdata')).map(part => typeof part === 'string' ? part : part.cdata).join('');
+      for (let i = node.children.length - 1; i >= 0; i--) pending.push(node.children[i]);
+    }
+  }
+  return { root, error, phase };
 }
 
 const escaped = (value, attribute = false) => {

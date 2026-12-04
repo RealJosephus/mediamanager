@@ -216,6 +216,46 @@ test('installed Node lyric providers match actual Native MVC/manager results and
     const afterShutdown = await request({ name: 'cold committed lyrics survive cancelled provider requests', path: '/Audio/' + input.itemId + '/Lyrics' });
     assert.deepEqual(wire(afterShutdown), wire(local));
     assert.equal(hash(await readFile(input.mediaPath)), inputSha256);
+
+    const scanParentId = nativeGuid('fa6e1000000000000000000000000010');
+    const scanRootId = nativeGuid('fa6e1000000000000000000000000011');
+    const scheduledId = nativeGuid('fa6e1000000000000000000000000012');
+    const scheduledDirectory = path.join(root, 'scheduled-audio'), scheduledAudio = path.join(scheduledDirectory, 'scheduled.flac');
+    const scheduledSidecar = path.join(input.metadataPath, 'library', idKey(scheduledId).slice(0, 2), idKey(scheduledId), 'scheduled.txt');
+    await mkdir(scheduledDirectory);
+    await copyFile(inputAsset, scheduledAudio);
+    for (const columns of [
+      { Id: scanParentId, Type: 'MediaBrowser.Controller.Entities.AggregateFolder', Name: 'Scheduled scan root', IsFolder: true },
+      { Id: scanRootId, Type: 'MediaBrowser.Controller.Entities.Folder', ParentId: scanParentId,
+        Name: 'Scheduled audio', IsFolder: true, Path: scheduledDirectory },
+      { Id: scheduledId, Type: 'MediaBrowser.Controller.Entities.Audio.Audio', ParentId: scanRootId,
+        TopParentId: idKey(scanRootId).toUpperCase(), Name: 'Scheduled track', MediaType: 'Audio', Path: scheduledAudio,
+        IsVirtualItem: false, Data: '{}', DateLastRefreshed: MIN_DATE },
+    ]) await database.insert('BaseItems', postgresTestRow('BaseItems', columns));
+
+    const task = (await runtime.tasks.list()).find(entry => entry.Key === 'DownloadLyrics');
+    assert.ok(task);
+    const lyricStreams = () => database.rows('MediaStreamInfos', { where: { ItemId: scheduledId, StreamType: 5 } });
+    const automatedSearches = async () => (await readFile(requestsFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+      .filter(entry => entry.mediaPath === scheduledAudio && entry.isAutomated);
+    assert.deepEqual(await lyricStreams(), []);
+    await runtime.tasks.execute(task.Id);
+    assert.equal((await runtime.tasks.get(task.Id)).LastExecutionResult.Status, 'Completed');
+    const firstSearches = await automatedSearches(), firstStreams = await lyricStreams();
+    assert.deepEqual(firstSearches.map(entry => entry.provider).sort(), input.providers.map(provider => provider.name).sort());
+    assert.equal(firstStreams.length, 1);
+    assert.equal(runtime.library.options.expandPath(firstStreams[0].Path), scheduledSidecar);
+    const [scheduledRow] = await database.rows('BaseItems', { where: { Id: scheduledId } });
+    assert.equal(idKey(scheduledRow.TopParentId), idKey(scanRootId));
+    assert.equal(parseLosslessJson(scheduledRow.Data).HasLyrics, true);
+    const sidecar = Buffer.from(input.providers[1].entries[0].bytes, 'base64');
+    assert.deepEqual(await readFile(scheduledSidecar), sidecar);
+    await runtime.tasks.execute(task.Id);
+    assert.equal((await runtime.tasks.get(task.Id)).LastExecutionResult.Status, 'Completed');
+    assert.deepEqual(await automatedSearches(), firstSearches);
+    assert.deepEqual(await lyricStreams(), firstStreams);
+    assert.deepEqual(await readFile(scheduledSidecar), sidecar);
+    report.lifecycle.push({ action: 'two scheduled lyric passes', firstSearches, streams: firstStreams, bytes: sidecar.length });
     report.passed = true;
   } catch (error) { failed = true; primary = error; report.failure = { name: error?.name, message: error?.message, stack: error?.stack }; }
   const cleanupErrors = [];

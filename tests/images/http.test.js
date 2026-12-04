@@ -139,6 +139,15 @@ test('PostgreSQL image HTTP reproduces native originals, conditions, binding, ch
   }
   alternateLayout = false;
   runtime.networkHost.listeners.find(entry => entry.scheme === 'http' && entry.bound).server.removeListener('request', rewriteHeaders);
+  const imageUrl = origin + `/Items/${input.id}/Images/Primary`;
+  const untagged = await rawHttp(imageUrl);
+  for (const tag of ['海报', 'multiple words', 'trailing newline\n']) {
+    const invalidTag = await rawHttp(`${imageUrl}?tag=${encodeURIComponent(tag)}`);
+    assert.equal(invalidTag.status, 200);
+    assert.equal(invalidTag.headers.etag, undefined);
+    assert.equal(invalidTag.headers['cache-control'], 'public');
+    assert.deepEqual(invalidTag.bytes, untagged.bytes);
+  }
   runtime.configuration.CorsHosts = ['https://app.emby.media', 'https://another-client.invalid'];
   const corsImage = await rawHttp(origin + `/Items/${input.id}/Images/Primary?tag=provided`, {
     headers: { Origin: 'https://app.emby.media' }

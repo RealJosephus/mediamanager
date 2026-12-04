@@ -31,15 +31,15 @@ function addSearchResult(resultList, candidate, providerName) {
   if (!existing.ImageUrl || !clrTrim(existing.ImageUrl)) existing.ImageUrl = candidate.ImageUrl;
 }
 
-export async function remoteMetadataSearch(type, query, { library, metadata, configuration, signal }) {
+export async function remoteMetadataSearch(type, query, { library, metadata, configuration, user = null, signal }) {
   if (query.SearchInfo == null) throw new Error('Remote metadata search requires its lookup info.');
   let reference;
   if (nonemptyId(query.ItemId)) {
-    try { reference = await library.getItemRecord(query.ItemId); }
+    try { reference = await library.getItemRecord(query.ItemId, { user }); }
     catch (error) { if (error?.status !== 404) throw error; }
   }
   const registry = metadata?.registry ?? library.options.externalUrlRegistry;
-  const lookup = query.SearchInfo;
+  const lookup = { ...query.SearchInfo };
   if (!lookup.MetadataLanguage || !clrTrim(lookup.MetadataLanguage)) lookup.MetadataLanguage = configuration.PreferredMetadataLanguage;
   if (!lookup.MetadataCountryCode || !clrTrim(lookup.MetadataCountryCode)) lookup.MetadataCountryCode = configuration.MetadataCountryCode;
   const search = async loaded => {

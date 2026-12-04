@@ -2,11 +2,14 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { md5Guid } from '../core/identity.js';
+import { NativeLruCache } from '../core/native-lru.js';
 import { dateTicks } from '../library/records.js';
 import { XmlTokenCursor } from '../core/xml-stream.js';
 import { encodeBlurhash, blurhashComponents } from './blurhash.js';
-import { hasDefaultImageOptions, imageMime, imageExtension, newImageSize, roundEven, assertImageDimensions, MAX_IMAGE_PIXELS } from './options.js';
-import { renderPixels, resizeNearestPixels, stripCanvasColorProfile } from './renderer.js';
+import { hasDefaultImageOptions, imageMime, imageExtension, newImageSize, roundEven, assertImageDimensions, foregroundAlpha,
+  MAX_IMAGE_PIXELS } from './options.js';
+import { resizeNearestPixels } from './renderer.js';
+import { encodeImagePixels } from './render-worker.js';
 import { decodeJpegScaled } from './jpeg-codec/index.js';
 
 const supported = new Set(['jpeg', 'jpg', 'png', 'dng', 'webp', 'gif', 'bmp', 'ico', 'astc', 'ktx', 'pkm', 'wbmp', 'cr2', 'nef', 'arw', 'svg']);
@@ -51,6 +54,7 @@ function firstXmlTagOffset(bytes) {
 function looksLikeSvg(bytes, filename) {
   if (extension(filename) === 'svg') return true;
   if (!bytes?.length) return false;
+  if (bytes.length >= 16 && bytes.toString('ascii', 4, 8) === 'ftyp') return false;
   if (isGzipBytes(bytes)) return true;
   if (firstXmlTagOffset(bytes) >= 0) return true;
   const prefix = bytes.subarray(0, 4).toString('hex');
@@ -62,11 +66,58 @@ const activeSvgElements = new Set(['script', 'foreignobject', 'iframe', 'object'
 const invalidSvg = cause => Object.assign(new Error('SVG external or nested resources are not supported.', { cause }),
   { code: 'unsafe-image', status: 400 });
 const fragment = /^#[^\s'"()<>]+$/u;
-function safeSvgCss(value) {
-  const css = value.replace(/\/\*[\s\S]*?\*\//gu, '');
-  return !/[\\\u0000-\u0008\u000B\u000C\u000E-\u001F]/u.test(css) && !/@import\b/iu.test(css)
-    && [...css.matchAll(/\burl\s*\(\s*([^)]*)\)/giu)]
-      .every(([, target]) => fragment.test(target.trim().replace(/^(['"])(.*)\1$/u, '$2')));
+const svgCssAttributes = new Set(['style', 'fill', 'stroke', 'filter', 'clip-path', 'mask', 'marker', 'marker-start',
+  'marker-mid', 'marker-end', 'cursor', 'color-profile']);
+const cssStringResources = new Set(['src', 'image', 'image-set', '-webkit-image-set', 'cross-fade']);
+
+function safeSvgCss(css) {
+  if (/[\\\u0000-\u0008\u000B\u000C\u000E-\u001F]/u.test(css)) return false;
+  const identifier = /[-_a-z0-9\u0080-\uffff]+/iy;
+  const readName = index => { identifier.lastIndex = index; return identifier.exec(css)?.[0] ?? ''; };
+  const space = start => {
+    let index = start;
+    while (index < css.length && /[ \t\r\n]/u.test(css[index])) index++;
+    return index;
+  };
+  const trivia = start => {
+    let index = space(start);
+    while (css.startsWith('/*', index)) {
+      const end = css.indexOf('*/', index + 2);
+      if (end < 0) return css.length;
+      index = space(end + 2);
+    }
+    return index;
+  };
+  const quotedEnd = start => {
+    const end = css.indexOf(css[start], start + 1);
+    return end >= 0 && !/[\r\n]/u.test(css.slice(start, end)) ? end : -1;
+  };
+  for (let index = trivia(0); index < css.length; index = trivia(index)) {
+    if (css[index] === '"' || css[index] === "'") {
+      const end = quotedEnd(index);
+      if (end < 0) return false;
+      index = end + 1;
+      continue;
+    }
+    const atRule = css[index] === '@';
+    if (atRule) index = trivia(index + 1);
+    const token = readName(index);
+    if (!token) { index++; continue; }
+    const name = token.toLowerCase();
+    index = trivia(index + token.length);
+    if (atRule && name === 'import') return false;
+    if (css[index] !== '(') continue;
+    if (cssStringResources.has(name)) return false;
+    if (name !== 'url') continue;
+    const start = space(index + 1), quoted = css[start] === '"' || css[start] === "'";
+    let end = quoted ? quotedEnd(start) : start;
+    if (!quoted) while (end < css.length && !/[ \t\r\n)]/u.test(css[end])) end++;
+    if (end < 0 || !fragment.test(css.slice(start + Number(quoted), end))) return false;
+    index = quoted ? trivia(end + 1) : space(end);
+    if (css[index] !== ')') return false;
+    index++;
+  }
+  return true;
 }
 
 export function checkSvg(bytes, filename) {
@@ -103,7 +154,8 @@ export function checkSvg(bytes, filename) {
       }
       for (const [name, value] of Object.entries(token.attributes)) {
         const attribute = name.split(':').at(-1).toLowerCase();
-        if (name.toLowerCase() === 'xml:base' || /^on[a-z]/u.test(attribute) || !safeSvgCss(value)) throw invalidSvg();
+        if (name.toLowerCase() === 'xml:base' || /^on[a-z]/u.test(attribute)
+          || svgCssAttributes.has(attribute) && !safeSvgCss(value)) throw invalidSvg();
         if (attribute !== 'href' && attribute !== 'src' || fragment.test(value.trim())) continue;
         const payload = /^data:image\/png;base64,([a-z0-9+/=\s]+)$/iu.exec(value.trim())?.[1];
         if (local !== 'image' || !payload) throw invalidSvg();
@@ -139,16 +191,17 @@ export async function validateImageUpload(bytes, suffix, signal) {
 }
 async function run(pipeline, signal) {
   signal?.throwIfAborted();
-  const abort = () => pipeline.destroy(signal.reason instanceof Error ? signal.reason : new DOMException('Image processing aborted.', 'AbortError'));
-  signal?.addEventListener('abort', abort, { once: true });
-  try { const result = await pipeline.toBuffer({ resolveWithObject: true }); signal?.throwIfAborted(); return result; }
-  finally { signal?.removeEventListener('abort', abort); }
+  // Sharp's buffer operation runs independently of its Duplex stream. Wait
+  // for the native callback so cancellation cannot release the slot early.
+  try { return await pipeline.toBuffer({ resolveWithObject: true }); }
+  finally { signal?.throwIfAborted(); }
 }
 export class ImageProcessor {
   #options;
   #pending = new Set();
   #waiting = new Set();
   #lifetime = new AbortController();
+  #sourceSizes = new NativeLruCache(512);
   constructor(options = {}) {
     const { fileSystem, logger = { error() {} }, parallelLimit = 1 } = options;
     this.#options = options;
@@ -236,22 +289,35 @@ export class ImageProcessor {
     const outputFormat = format === 'Svg' ? 'Png' : format;
     if (!supported.has(extension(image.Path))) return original;
     try {
+      if (format === 'Svg' && !isSvgPath) throw new Error('SVG output requires SVG input.');
       let bytes, version = source?.version;
-      if (cachePath && (!version || source.versionReliability !== 'strong')) {
+      const strongVersion = Boolean(version && source.versionReliability === 'strong');
+      if (cachePath && !strongVersion) {
         bytes = await assets.read(image.Path, { signal });
         version = 'sha256:' + createHash('sha256').update(bytes).digest('hex');
       }
-      let cache = cachePath && this.#cacheFile(cachePath, image, options, outputFormat, storageKey, version, autoOrient);
-      if (cache) try {
-        const bytes = await this.fileSystem.readFile(cache);
-        if (completeCacheEntry(bytes, outputFormat)) {
-          const info = await this.fileSystem.stat(cache);
-          return { bytes, path: cache, mimeType: imageMime(cache), dateModified: info.mtime.toISOString(), original: false };
+      let sourceKey = cachePath && JSON.stringify([image.Path, String(dateTicks(image.DateModified)), storageKey, version, autoOrient]);
+      const knownSize = sourceKey && this.#sourceSizes.get(sourceKey);
+      let cache;
+      if (knownSize) {
+        if (!autoOrient && hasDefaultImageOptions(options, image.Path, knownSize)) return original;
+        const target = newImageSize(options, knownSize);
+        assertImageDimensions(target.Width, target.Height);
+        cache = this.#cacheFile(cachePath, sourceKey, target, options, outputFormat);
+        const hit = await this.#readCache(cache, outputFormat, signal);
+        if (hit) return hit;
+      }
+      if (!bytes) {
+        bytes = await assets.read(image.Path, { signal });
+        if (sourceKey && strongVersion) {
+          const current = await assets.stat(image.Path, { signal }).catch(error => {
+            signal.throwIfAborted();
+            if (error?.code !== 'not-found') throw error;
+          });
+          if (current?.versionReliability !== 'strong' || current.version !== version) sourceKey = undefined;
         }
-      } catch (error) { if (error?.code !== 'ENOENT') throw error; }
-      bytes ??= await assets.read(image.Path, { signal });
+      }
       checkSvg(bytes, image.Path);
-      if (format === 'Svg' && extension(image.Path) !== 'svg') throw new Error('SVG output requires SVG input.');
       const metadata = await sharp(bytes, { failOn: 'warning', limitInputPixels: MAX_IMAGE_PIXELS }).metadata();
       signal.throwIfAborted();
       if (metadata.format === 'svg') checkSvg(bytes, 'image.svg');
@@ -264,21 +330,30 @@ export class ImageProcessor {
       let pipeline = sharp(bytes, { failOn: 'warning', limitInputPixels: MAX_IMAGE_PIXELS }); if (autoOrient) pipeline = pipeline.autoOrient();
       const decoded = await run(pipeline.ensureAlpha().raw(), signal);
       assertImageDimensions(decoded.info.width, decoded.info.height);
-      if (hasDefaultImageOptions(options, image.Path, { Width: decoded.info.width, Height: decoded.info.height }) && !autoOrient) return original;
-      const resolvedTarget = newImageSize(options, { Width: decoded.info.width, Height: decoded.info.height });
+      const decodedSize = { Width: decoded.info.width, Height: decoded.info.height };
+      if (sourceKey) this.#sourceSizes.set(sourceKey, decodedSize);
+      if (hasDefaultImageOptions(options, image.Path, decodedSize) && !autoOrient) return original;
+      const resolvedTarget = newImageSize(options, decodedSize);
       assertImageDimensions(resolvedTarget.Width, resolvedTarget.Height);
-      const canvas = renderPixels(decoded, resolvedTarget, options);
-      const quality = Math.max(0, Math.min(100, options.Quality ?? 100));
-      const output = stripCanvasColorProfile(await canvas.encode(outputFormat === 'Jpg' ? 'jpeg' : outputFormat === 'Webp' ? 'webp' : 'png', quality), outputFormat); signal.throwIfAborted();
+      const resolvedCache = sourceKey && this.#cacheFile(cachePath, sourceKey, resolvedTarget, options, outputFormat);
+      if (resolvedCache && resolvedCache !== cache) {
+        const hit = await this.#readCache(resolvedCache, outputFormat, signal);
+        if (hit) return hit;
+      }
+      cache = resolvedCache;
+      const quality = encoderQuality(options.Quality);
+      const output = await encodeImagePixels(decoded, resolvedTarget, options, outputFormat, quality, signal);
+      signal.throwIfAborted();
       let dateModified = new Date().toISOString();
       if (cache) {
-        await this.fileSystem.mkdir(path.dirname(cache), { recursive: true });
         try {
+          await this.fileSystem.mkdir(path.dirname(cache), { recursive: true, signal });
           await this.fileSystem.writeFile(cache, output, { signal, atomic: true });
           dateModified = (await this.fileSystem.stat(cache)).mtime.toISOString();
         } catch (error) {
-          if (error?.code !== 'ENOTSUP') throw error;
-          // A mount without atomic publication can still serve the resized bytes.
+          signal.throwIfAborted();
+          if (!['ENOTSUP', 'ENOSPC', 'EDQUOT'].includes(error?.details?.nativeCode ?? error?.code)) throw error;
+          // A cache mount can fail to store an otherwise complete response.
           cache = undefined;
         }
       }
@@ -289,27 +364,32 @@ export class ImageProcessor {
       return original;
     }
   }
-  #cacheFile(cachePath, image, options, format, storageKey, version, autoOrient = false) {
+  async #readCache(cache, format, signal) {
+    try {
+      const bytes = await this.fileSystem.readFile(cache, { signal });
+      if (!completeCacheEntry(bytes, format)) return;
+      const info = await this.fileSystem.stat(cache);
+      signal.throwIfAborted();
+      return { bytes, path: cache, mimeType: imageMime(cache), dateModified: info.mtime.toISOString(), original: false };
+    } catch (error) { if (error?.code !== 'ENOENT') throw error; }
+  }
+  #cacheFile(cachePath, sourceKey, target, options, format) {
     const keyParts = {
-      path: image.Path,
-      quality: options.Quality ?? 100,
-      dateModified: String(dateTicks(image.DateModified)),
+      quality: encoderQuality(options.Quality),
       format,
-      autoOrient: Boolean(autoOrient),
-      width: options.Width ?? null,
-      height: options.Height ?? null,
-      maxWidth: options.MaxWidth ?? null,
-      maxHeight: options.MaxHeight ?? null,
-      fillWidth: options.FillWidth ?? null,
-      fillHeight: options.FillHeight ?? null,
-      percentPlayed: options.PercentPlayed > 0 ? options.PercentPlayed : null,
+      width: target.Width,
+      height: target.Height,
+      progressPixels: options.PercentPlayed > 0 ? roundEven((target.Width - 1) * options.PercentPlayed / 100) : null,
+      inactiveProgressOverlay: !(options.PercentPlayed > 0) && (options.PercentPlayed ?? 0) !== 0,
       unplayedCount: options.UnplayedCount ?? null,
-      blur: options.Blur ?? null,
-      backgroundColor: options.BackgroundColor || null,
-      foregroundLayer: options.ForegroundLayer || null,
+      blur: options.Blur > 0 ? Math.min(options.Blur, 100) : null,
+      backgroundColor: options.BackgroundColor?.trim() ? options.BackgroundColor : null,
+      foregroundAlpha: foregroundAlpha(options.ForegroundLayer),
     };
-    const id = md5Guid(JSON.stringify([keyParts, storageKey, version, 6])), guid = `${id.slice(0, 8)}-${id.slice(8, 12)}-${id.slice(12, 16)}-${id.slice(16, 20)}-${id.slice(20)}`;
+    const id = md5Guid(JSON.stringify([9, sourceKey, keyParts])), guid = `${id.slice(0, 8)}-${id.slice(8, 12)}-${id.slice(12, 16)}-${id.slice(16, 20)}-${id.slice(20)}`;
     return path.join(cachePath, 'resized-images', guid[0], guid + imageExtension(format));
   }
-  async close() { this.#lifetime.abort(); await Promise.allSettled(this.#pending); }
+  async close() { this.#lifetime.abort(); await Promise.allSettled(this.#pending); this.#sourceSizes.clear(); }
 }
+
+const encoderQuality = quality => Math.max(0, Math.min(100, quality ?? 100));

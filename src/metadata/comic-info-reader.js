@@ -57,12 +57,15 @@ export function parseComicInfoXml(bytes, { allowDtd = false, preserveWhitespace 
   const valid = XMLValidator.validate(text);
   if (valid !== true) throw new SyntaxError(valid.err.msg);
   let entities;
+  const maxExpandedChars = 10_000_000;
+  const maxEntityDepth = 32;
+  let expandedChars = 0;
   const entityDecoder = {
-    reset() { entities = new Map(Object.entries({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" })); },
+    reset() { entities = new Map(Object.entries({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" })); expandedChars = 0; },
     setXmlVersion() {},
     addInputEntities(values) { for (const [name, value] of Object.entries(values)) if (!entities.has(name)) entities.set(name, value); },
     decode(value) {
-      const expand = (input, active = new Set()) => input.replace(/&(#x[0-9a-fA-F]+|#\d+|[A-Za-z_:][\w.:-]*);/gu, (_reference, name) => {
+      const expand = (input, active = new Set(), depth = 0) => input.replace(/&(#x[0-9a-fA-F]+|#\d+|[A-Za-z_:][\w.:-]*);/gu, (_reference, name) => {
         if (name.startsWith('#')) {
           const point = Number.parseInt(name.slice(name[1] === 'x' ? 2 : 1), name[1] === 'x' ? 16 : 10);
           if (!validCharacter(point)) throw new SyntaxError('Invalid XML character reference.');
@@ -70,7 +73,14 @@ export function parseComicInfoXml(bytes, { allowDtd = false, preserveWhitespace 
         }
         if (!entities.has(name) || active.has(name)) throw new SyntaxError('Undeclared or recursive XML entity.');
         if (['amp', 'lt', 'gt', 'quot', 'apos'].includes(name)) return entities.get(name);
-        return expand(entities.get(name), new Set([...active, name]));
+        if (depth >= maxEntityDepth) throw new SyntaxError('The XML entity expansion depth limit was exceeded.');
+        const raw = entities.get(name);
+        expandedChars += raw.length;
+        if (expandedChars > maxExpandedChars) throw new SyntaxError('The XML entity expansion limit was exceeded.');
+        const expanded = expand(raw, new Set([...active, name]), depth + 1);
+        expandedChars += expanded.length;
+        if (expandedChars > maxExpandedChars) throw new SyntaxError('The XML entity expansion limit was exceeded.');
+        return expanded;
       });
       return expand(value);
     }

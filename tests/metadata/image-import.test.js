@@ -63,7 +63,7 @@ test('internal original image storage reads bytes, replaces old assets and denie
   const oldPath = path.join(metadataPath, 'library', '22', id.replaceAll('-', ''), 'old.png');
   await assets.write(oldPath, Buffer.from('old image'));
   let requests = 0;
-  const bytes = Buffer.from('source bytes without decoding');
+  const bytes = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('source bytes without decoding')]);
   const service = new MetadataImages({ fetch: async () => { requests++; return new Response(bytes, { headers: { 'content-type': 'image/png' } }); } });
   const images = [{ Type: 'Primary', Path: oldPath, Width: 200, Height: 300, Blurhash: 'preserved' }];
   const loaded = { item: { Id: id, Type: 'Movie', Path: 'https://fixture/movie.mkv', IsFileProtocol: false, SupportsLocalMetadata: false }, imageAssets: assets, metadataPath, saveLocalMetadataEnabled: false, globalOptions: {}, nfoConfiguration: {},

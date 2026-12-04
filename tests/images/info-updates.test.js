@@ -31,7 +31,7 @@ test('PostgreSQL image info commits remote localization and removal through NFO,
   const vfs = new VirtualFileSystem(storage); vfs.mount({ path: '/fixture', instanceId: 'fixture', capabilities: { create: true, replace: true, delete: true } });
   const identityMap = new IdentityAccessMap(); identityMap.addPrefix({ identityRoot: 'Z:\\Fixture', accessRoot: '/fixture', style: 'windows', returnAccess: 'isolated image-info regression' });
   const errors = [];
-  const runtime = await createTestRuntime({ database, vfs, identityMap, metadataPath: path.join(directory, 'metadata'), onError: error => {
+  const runtime = await createTestRuntime({ database, vfs, identityMap, metadataPath: path.join(directory, 'metadata'), imageOptions: { allowPrivateAddresses: true }, onError: error => {
     observations.onError(error); errors.push(error.stack ?? error.message);
   },
     configuration: { UICulture: 'en-US', IsStartupWizardCompleted: true }, serverId: 'image-info-update',

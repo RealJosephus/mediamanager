@@ -2,6 +2,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { createCanvas, loadImage, ImageData } from '@napi-rs/canvas';
 import { imagePathApi } from '../metadata/image-assets.js';
+import { MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS, assertImageDimensions } from './options.js';
 import { resizeLinearMipmaps } from './renderer.js';
 
 const width = 1920, height = 1080, wallWidth = width * 3, wallHeight = height * 2;
@@ -46,17 +47,77 @@ export function transformSplashscreen(pixels, sourceWidth = wallWidth, sourceHei
   return result;
 }
 
+function startsWithXmlOrGzip(bytes) {
+  if (!bytes?.length) return true;
+  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) return true;
+  let index = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+  while (index < bytes.length && (bytes[index] === 0x20 || bytes[index] === 0x09 || bytes[index] === 0x0a || bytes[index] === 0x0d || bytes[index] === 0x0c)) index++;
+  return index >= bytes.length || bytes[index] === 0x3c;
+}
+function bitmapFallbackDimensions(bytes) {
+  if (bytes.length >= 26 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
+    const headerSize = bytes.readUInt32LE(14);
+    if (headerSize === 12) return { width: bytes.readUInt16LE(18), height: bytes.readUInt16LE(20) };
+    if (headerSize >= 40) return { width: Math.abs(bytes.readInt32LE(18)), height: Math.abs(bytes.readInt32LE(22)) };
+    return null;
+  }
+  if (bytes.length >= 22 && bytes[0] === 0x00 && bytes[1] === 0x00 && (bytes[2] === 0x01 || bytes[2] === 0x02) && bytes[3] === 0x00) {
+    const count = bytes.readUInt16LE(4);
+    if (!count || bytes.length < 6 + count * 16) return null;
+    let maxW = 0, maxH = 0;
+    for (let i = 0; i < count; i++) {
+      const entry = 6 + i * 16;
+      let w = bytes[entry] || 256, h = bytes[entry + 1] || 256;
+      const imageSize = bytes.readUInt32LE(entry + 8);
+      const imageOffset = bytes.readUInt32LE(entry + 12);
+      if (imageSize < 8 || imageOffset + imageSize > bytes.length) return null;
+      // Inspect embedded PNG IHDR or BMP DIB dimensions before passing the ICO to loadImage.
+      if (imageSize >= 24 && bytes[imageOffset] === 0x89 && bytes[imageOffset + 1] === 0x50
+        && bytes[imageOffset + 2] === 0x4e && bytes[imageOffset + 3] === 0x47
+        && bytes[imageOffset + 4] === 0x0d && bytes[imageOffset + 5] === 0x0a
+        && bytes[imageOffset + 6] === 0x1a && bytes[imageOffset + 7] === 0x0a
+        && bytes[imageOffset + 12] === 0x49 && bytes[imageOffset + 13] === 0x48
+        && bytes[imageOffset + 14] === 0x44 && bytes[imageOffset + 15] === 0x52) {
+        w = Math.max(w, bytes.readUInt32BE(imageOffset + 16));
+        h = Math.max(h, bytes.readUInt32BE(imageOffset + 20));
+      } else if (imageSize >= 40) {
+        const headerSize = bytes.readUInt32LE(imageOffset);
+        if (headerSize >= 40 && headerSize <= imageSize) {
+          w = Math.max(w, Math.abs(bytes.readInt32LE(imageOffset + 4)));
+          h = Math.max(h, Math.ceil(Math.abs(bytes.readInt32LE(imageOffset + 8)) / 2));
+        } else if (headerSize === 12) {
+          w = Math.max(w, bytes.readUInt16LE(imageOffset + 4));
+          h = Math.max(h, Math.ceil(bytes.readUInt16LE(imageOffset + 6) / 2));
+        } else return null;
+      } else return null;
+      if (w > maxW) maxW = w;
+      if (h > maxH) maxH = h;
+    }
+    return { width: maxW, height: maxH };
+  }
+  return null;
+}
+
 async function decodeImage(filename, { assets, signal }) {
   let info;
   try { info = await assets.stat(filename, { signal }); }
   catch (error) { if (error?.code === 'not-found') return null; throw error; }
   if (info.kind !== 'file') throw Object.assign(new Error('File not found'), { code: 'not-found', path: filename });
   const bytes = await assets.read(filename, { signal });
-  // The native bitmap decoder does not rasterize XML/SVG in this path.
-  if (/^\s*</u.test(bytes.subarray(0, 1024).toString('utf8').replace(/^\uFEFF/u, ''))) return null;
+  // The native bitmap decoder does not rasterize XML/SVG or compressed SVG in this path.
+  if (startsWithXmlOrGzip(bytes)) return null;
   let metadata;
-  try { metadata = await sharp(bytes).metadata(); } catch { /* The bitmap decoder also supports formats outside libvips. */ }
+  try { metadata = await sharp(bytes, { limitInputPixels: MAX_IMAGE_PIXELS }).metadata(); }
+  catch {
+    const fallback = bitmapFallbackDimensions(bytes);
+    if (!fallback || fallback.width <= 0 || fallback.height <= 0
+      || fallback.width > MAX_IMAGE_DIMENSION || fallback.height > MAX_IMAGE_DIMENSION
+      || fallback.width * fallback.height > MAX_IMAGE_PIXELS) return null;
+    metadata = fallback;
+  }
   if (metadata?.format === 'svg') return null;
+  if (!metadata?.width || !metadata?.height || metadata.width > MAX_IMAGE_DIMENSION || metadata.height > MAX_IMAGE_DIMENSION
+    || metadata.width * metadata.height > MAX_IMAGE_PIXELS) return null;
   const extension = imagePathApi(filename).extname(filename).toLowerCase();
   if (['.png', '.gif', '.webp'].includes(extension)
     && (/^GIF8[79]a$/u.test(bytes.subarray(0, 6).toString('ascii')) || (metadata?.pages ?? 1) > 1 || metadata?.loop != null)) {
@@ -65,6 +126,8 @@ async function decodeImage(filename, { assets, signal }) {
   signal?.throwIfAborted();
   let image;
   try { image = await loadImage(bytes); } catch { return null; }
+  if (!image.width || !image.height || image.width > MAX_IMAGE_DIMENSION || image.height > MAX_IMAGE_DIMENSION
+    || image.width * image.height > MAX_IMAGE_PIXELS) return null;
   const canvas = createCanvas(image.width, image.height);
   canvas.getContext('2d').drawImage(image, 0, 0);
   return canvas;
@@ -94,6 +157,7 @@ export async function composeSplashscreenWall(posters, backdrops, { assets, sign
         if (!next.image) throw new Error('Not enough valid pictures provided to create a splashscreen!');
         const imageWidth = Math.abs(Math.trunc(tileHeight * next.image.width / next.image.height));
         if (!imageWidth) throw new TypeError('Cannot draw an image with no width.');
+        assertImageDimensions(imageWidth, tileHeight);
         let resized;
         if (next.image.width > imageWidth || next.image.height > tileHeight) {
           resized = premultipliedSurface(resizeLinearMipmaps(next.image.data(), next.image.width, next.image.height, imageWidth, tileHeight), imageWidth, tileHeight);
@@ -140,8 +204,20 @@ export class SplashscreenImageGenerator {
     const wall = await composeSplashscreenWall(posters, backdrops, { ...this, signal: this.#lifetime.signal });
     const transformed = transformSplashscreen(wall);
     const output = await sharp(transformed, { raw: { width, height, channels: 4 } }).png({ adaptiveFiltering: true }).toBuffer();
-    try { await this.assets.fileSystem.writeFile(path.join(this.dataPath, 'splashscreen.png'), output, { signal: this.#lifetime.signal }); }
-    catch (error) {
+    const { fileSystem } = this.assets, { signal } = this.#lifetime;
+    const filename = path.join(this.dataPath, 'splashscreen.png');
+    try {
+      const current = await fileSystem.stat(filename, { signal }).catch(error => {
+        if (error?.code !== 'ENOENT') throw error;
+      });
+      // Replacing a directory entry can succeed even when its existing file is read-only.
+      if (current?.mode != null && (Number(current.mode) & 0o222) === 0) return;
+      try { await fileSystem.writeFile(filename, output, { signal, atomic: true }); }
+      catch (error) {
+        if (error?.code !== 'ENOTSUP') throw error;
+        await fileSystem.writeFile(filename, output, { signal });
+      }
+    } catch (error) {
       // SKFileWStream reports failed output writes as false; the builder ignores it.
       if (this.#lifetime.signal.aborted || !/^E[A-Z0-9]+$/u.test(error?.code ?? '')) throw error;
     }

@@ -16,7 +16,7 @@ function scalar(value, type) {
   if (type.kind === 'boolean') return value ? 'true' : 'false';
   if (type.kind === 'enum') {
     const member = type.members.find(member => member.name === value || member.value === value
-      || typeof value === 'bigint' && BigInt(member.value) === value);
+      || typeof value === 'bigint' && BigInt(member.value) === value) ?? type.members.find(member => member.xml === value);
     if (!member) throw Object.assign(new RangeError(`Invalid ${type.name} configuration value.`), { code: 'invalid-configuration-value' });
     return member.xml;
   }
@@ -145,7 +145,10 @@ export async function writeConfigurationFile(filename, root, value, { fileSystem
       }
     }
   } catch (error) { failures.push(error); }
-  try { await file.close(); } catch (error) { failures.push(error); }
+  try {
+    if (failures.length && typeof file.abort === 'function') await file.abort();
+    else await file.close();
+  } catch (error) { failures.push(error); }
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) throw Object.assign(new AggregateError(failures, failures[0]?.message ?? 'Configuration save failed.', { cause: failures[0] }),
     Object.fromEntries(['code', 'status', 'statusCode'].filter(name => failures[0]?.[name] !== undefined).map(name => [name, failures[0][name]])));
@@ -170,7 +173,7 @@ export async function loadConfigurationFile(filename, root, { fileSystem = fs, o
   if (!bytes || !canonical.equals(bytes)) {
     let info;
     try { info = await fileSystem.stat(filename); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
-    if (process.platform === 'win32' && info?.isFile() && !(info.mode & 0o222)) throw Object.assign(new Error('Native configuration is read-only.'), { code: 'EACCES' });
+    if (process.platform === 'win32' && info?.isFile() && typeof info.mode === 'number' && !(info.mode & 0o222)) throw Object.assign(new Error('Native configuration is read-only.'), { code: 'EACCES' });
     await fileSystem.mkdir(path.dirname(filename), { recursive: true });
     await fileSystem.writeFile(filename, serialize(root, value, { source }));
   }

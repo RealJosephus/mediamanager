@@ -7,24 +7,37 @@ import { loadCollageSystemFace, registerCollageSystemFace, measureCollageSystemG
 const shaping = new WeakMap(), canvasFaces = new WeakMap();
 let harfbuzz;
 async function shaper(face) {
-  if (!shaping.has(face)) shaping.set(face, (async () => {
-    // AAT is required for system emoji sequences and Arabic fonts on macOS.
-    const hb = await (harfbuzz ??= import('./harfbuzz/index.mjs'));
-    const loaded = await loadCollageSystemFace(face), blob = new hb.Blob(loaded.bytes), source = new hb.Face(blob, 0);
-    // hbjs 1.6.3's hb_font_create installs OpenType functions by default.
-    const font = new hb.Font(source), metrics = new hb.Font(source), buffer = new hb.Buffer();
-    font.setScale(512, 512); metrics.setScale(source.upem, source.upem);
-    // Native SKShaper does not propagate the OS drawing font's variations.
-    // Keep one reusable buffer per selected face; calls below are synchronous.
-    return { hb, blob, source, font, metrics, buffer, loaded };
-  })());
+  if (!shaping.has(face)) {
+    const pending = (async () => {
+      // AAT is required for system emoji sequences and Arabic fonts on macOS.
+      if (!harfbuzz) {
+        const hbPending = import('./harfbuzz/index.mjs');
+        harfbuzz = hbPending;
+        void hbPending.catch(() => { if (harfbuzz === hbPending) harfbuzz = undefined; });
+      }
+      const hb = await harfbuzz;
+      const loaded = await loadCollageSystemFace(face), blob = new hb.Blob(loaded.bytes), source = new hb.Face(blob, 0);
+      // hbjs 1.6.3's hb_font_create installs OpenType functions by default.
+      const font = new hb.Font(source), metrics = new hb.Font(source), buffer = new hb.Buffer();
+      font.setScale(512, 512); metrics.setScale(source.upem, source.upem);
+      // Native SKShaper does not propagate the OS drawing font's variations.
+      // Keep one reusable buffer per selected face; calls below are synchronous.
+      return { hb, blob, source, font, metrics, buffer, loaded };
+    })();
+    shaping.set(face, pending);
+    void pending.catch(() => { if (shaping.get(face) === pending) shaping.delete(face); });
+  }
   return shaping.get(face);
 }
 async function canvasFace(face) {
-  if (!canvasFaces.has(face)) canvasFaces.set(face, (async () => {
-    const registered = await registerCollageSystemFace(face);
-    return { registered, context: createCanvas(1, 1).getContext('2d') };
-  })());
+  if (!canvasFaces.has(face)) {
+    const pending = (async () => {
+      const registered = await registerCollageSystemFace(face);
+      return { registered, context: createCanvas(1, 1).getContext('2d') };
+    })();
+    canvasFaces.set(face, pending);
+    void pending.catch(() => { if (canvasFaces.get(face) === pending) canvasFaces.delete(face); });
+  }
   return canvasFaces.get(face);
 }
 const cssFont = (face, size, family) => `${face.slant === 1 ? 'italic ' : face.slant === 2 ? 'oblique ' : ''}${face.weight} ${size}px ${JSON.stringify(family)}`;

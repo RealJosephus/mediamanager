@@ -327,6 +327,7 @@ for (const postgres of [true]) test('native PostgreSQL metadata persists Person 
 
 for (const postgres of [true]) test('native PostgreSQL refresh imports original remote/local artwork and preserves the provider zero-ID user branch', { skip: !process.env.MEDIAMANAGER_TEST_POSTGRES }, async t => {
   const { adapter, vfs, refresh, loadContext, userData, db } = await setup(t, postgres);
+  refresh.images.allowPrivateAddresses = true;
   const original = Buffer.from('89504e470d0a1a0a0000000049454e44ae426082', 'hex');
   let requests = 0;
   const server = createServer((request, response) => { requests++; response.writeHead(200, { 'content-type': 'image/png' }); response.end(original); });

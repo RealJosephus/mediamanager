@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { MIMEType } from 'node:util';
+import { Readable } from 'node:stream';
 import { mkdtemp, mkdir, readFile, writeFile, readdir, rm, chmod, utimes } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -47,7 +48,7 @@ test('image Base64 streams retain complete-block rejection, discarded tails and 
   });
 });
 
-test('branding HTTP matches native actions, model binding, files and failure commit prefixes', async t => {
+test('branding HTTP matches native actions and retains existing files after failed uploads', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'branding-http-'));
   t.after(async () => { assert.equal(path.dirname(root), os.tmpdir()); assert.ok(path.basename(root).startsWith('branding-http-')); await rm(root, { recursive: true, force: true }); });
   for (const sample of input.cases) await t.test(sample.name, async () => {
@@ -95,7 +96,15 @@ test('branding HTTP matches native actions, model binding, files and failure com
     try {
       const actual = await rawHttp(`http://127.0.0.1:${application.server.address().port}${sample.path}`, {
         method: sample.method, body: sample.body, headers: { Accept: sample.accept ?? 'application/json', ...sample.headers, ...(sample.contentType && { 'Content-Type': sample.contentType }) } });
-      const expected = native.results.find(value => value.name === sample.name);
+      const expected = structuredClone(native.results.find(value => value.name === sample.name));
+      if (sample.method === 'POST' && sample.path === '/Branding/Splashscreen' && sample.identity === 'admin'
+        && expected.status >= 404) {
+        expected.live.SplashscreenLocation = sample.initial?.SplashscreenLocation ?? null;
+        if (expected.disk) expected.disk.SplashscreenLocation = expected.live.SplashscreenLocation;
+        expected.calls = [];
+        expected.files = sample.missingData ? [] : Object.entries(sample.files ?? {})
+          .map(([name, bytes]) => ({ name, bytes })).sort((left, right) => left.name < right.name ? -1 : 1);
+      }
       // The recorded process ran on Windows, independently of this test's host.
       const referenceDirectory = path.win32.join(proof.process.args[1], 'cases', sample.name);
       assert.equal(actual.status, expected.status);
@@ -121,4 +130,26 @@ test('branding HTTP matches native actions, model binding, files and failure com
         .catch(error => { if (error.code !== 'ENOENT') throw error; });
     }
   });
+});
+
+test('oversized splashscreen uploads retain the configured image and reference', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'branding-oversize-'));
+  const configPath = path.join(root, 'config'), old = path.join(root, 'splashscreen-upload.png');
+  const store = new BrandingConfigurationStore({ configurationDirectoryPath: configPath });
+  const branding = new BrandingService({ configurationStore: store, images: {}, dataPath: root, fileSystem: testFileSystem });
+  t.after(async () => { await branding.close(); await rm(root, { recursive: true, force: true }); });
+  await writeFile(old, 'previous image');
+  await store.save({ SplashscreenLocation: old });
+  function* streamedBody() {
+    const chunk = Buffer.alloc(1024 * 1024, 65);
+    for (let index = 0; index < 41; index++) yield chunk;
+  }
+  for (const [body, headers] of [[[], { 'content-length': String(43 * 1024 * 1024) }], [streamedBody(), {}]]) {
+    const upload = Object.assign(Readable.from(body), { headers: { 'content-type': 'image/png', ...headers } });
+    await assert.rejects(branding.upload(upload), { status: 413 });
+    assert.equal(store.options.SplashscreenLocation, old);
+    assert.equal(readBrandingOptions(await readFile(store.filename)).SplashscreenLocation, old);
+    assert.equal(await readFile(old, 'utf8'), 'previous image');
+    assert.deepEqual((await readdir(root)).sort(), ['config', 'splashscreen-upload.png']);
+  }
 });

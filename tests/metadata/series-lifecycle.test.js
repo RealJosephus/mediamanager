@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { setupChildrenFixture } from './children-fixture.js';
 import { MetadataRefreshHost } from '../../src/metadata/refresh-host.js';
 import { afterSeriesMetadataRefresh } from '../../src/metadata/series-lifecycle.js';
-import { EMPTY_ID, dateText, idKey } from '../../src/library/records.js';
+import { EMPTY_ID, dateText, idKey, sameId } from '../../src/library/records.js';
 import { ItemDeletionService } from '../../src/library/item-deletion-service.js';
 import { LinkedChildReferenceService } from '../../src/library/linked-child-reference-service.js';
 import { observeComparison } from '../comparison-observations.js';
@@ -184,4 +184,57 @@ for (const dialect of ['postgres']) test(`${dialect}: obsolete cleanup retains l
   assert.deepEqual(await db.rows('LinkedChildren'), []);
   // Deletion has no source-file write; unrelated technical relations remain.
   for (const table of ['BaseItemProviders', 'MediaStreamInfos', 'KeyframeData', 'MediaSegments', 'TrickplayInfos']) assert.deepEqual(await db.rows(table), []);
+});
+
+test('postgres: a failed series selection cleanup preserves the deletion error and discards its connection', async t => {
+  const sample = input.find(sample => sample.name === 'duplicate virtual episode is deleted');
+  const fixture = await fixtureFor(t, 'postgres', sample), db = fixture.database;
+  const deletion = Object.assign(new Error('Controlled episode deletion failure'), { code: 'io' });
+  const cleanup = new Error('Controlled selection cleanup failure');
+  fixture.host.seriesLifecycle.remove = async () => { throw deletion; };
+  let discarded;
+  db.queryHook = async (...args) => {
+    const sql = typeof args[0] === 'string' ? args[0] : args[0].text;
+    if (sql.startsWith('DROP TABLE IF EXISTS pg_temp."mm_tv_selected_')) {
+      discarded = db.operationContext.getStore();
+      throw cleanup;
+    }
+    return db.client.query(...args);
+  };
+  try {
+    await assert.rejects(fixture.host.refresh(fixture.target, { MetadataRefreshMode: 'None', ImageRefreshMode: 'None' }), error => {
+      assert.equal(error.cause, deletion);
+      assert.equal(error.code, deletion.code);
+      assert.deepEqual(error.errors, [deletion, cleanup]);
+      return true;
+    });
+  } finally { db.queryHook = null; }
+  assert.equal(discarded?.connectionReleaseError, cleanup);
+  assert.equal(discarded.connectionActive, false);
+  await db.preflight();
+});
+
+for (const concurrentEdit of [false, true]) test(`postgres: live series refresh ${concurrentEdit ? 'rejects a repository edit during season saves' : 'retains its draft through season saves'}`, async t => {
+  const sample = structuredClone(input.find(sample => sample.name === 'refresh unchanged physical hierarchy'));
+  const season = sample.items.find(item => item.key === 'season');
+  season.IndexNumber = null;
+  const fixture = await fixtureFor(t, 'postgres', sample), db = fixture.database;
+  const series = await fixture.library.itemCreation.getItemById(fixture.target);
+  series.Overview = 'Live series overview';
+  const options = { MetadataRefreshMode: 'None', ImageRefreshMode: 'None', ForceSave: true };
+  if (concurrentEdit) {
+    const update = fixture.host.seriesLifecycle.update.bind(fixture.host.seriesLifecycle);
+    fixture.host.seriesLifecycle.update = async (item, ...args) => {
+      await update(item, ...args);
+      if (sameId(item.Id, season.Id)) await db.update('BaseItems', { Id: series.Id }, { Overview: 'Concurrent series edit' });
+    };
+    await assert.rejects(fixture.host.refreshLiveItem(series, options), { code: 'metadata-conflict', status: 409 });
+  } else {
+    const result = await fixture.host.refreshLiveItem(series, options);
+    assert.equal(result.Item, series);
+  }
+  const [storedSeries] = await db.rows('BaseItems', { where: { Id: series.Id } });
+  const [storedSeason] = await db.rows('BaseItems', { where: { Id: season.Id } });
+  assert.equal(storedSeries.Overview, concurrentEdit ? 'Concurrent series edit' : 'Live series overview');
+  assert.equal(storedSeason.IndexNumber, 1);
 });

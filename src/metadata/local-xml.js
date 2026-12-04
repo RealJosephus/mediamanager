@@ -107,7 +107,7 @@ export function createLocalXmlPlugin({ vfs, fileSystem, externalIdInfos, spoolRo
   const save = async (item, context = {}) => {
     const destination = await validateDestination(item, context);
     const output = destination.kind === 'local'
-      ? await directFileXmlSink(destination.path, fileSystem)
+      ? await directFileXmlSink(destination.path, fileSystem, context.saveMetadataHidden === true)
       : await networkXmlSpool(destination.spoolRoot, fileSystem);
     const errors = [];
     let uploadFailed = false, uploadError;
@@ -121,7 +121,7 @@ export function createLocalXmlPlugin({ vfs, fileSystem, externalIdInfos, spoolRo
     }); } catch (error) { errors.push(error); }
     if (destination.kind === 'vfs') {
       // Native preparation failures still commit their bounded partial frame.
-      try { await output.upload(vfs, destination.path, { overwrite: true, ...destination.options }); }
+      try { await output.upload(vfs, destination.path, { overwrite: true, ...destination.options, metadataHidden: context.saveMetadataHidden === true }); }
       catch (error) { errors.push(error); uploadFailed = true; uploadError = error; }
     }
     try { if (output.dispose) await output.dispose(); else await output.close(); }

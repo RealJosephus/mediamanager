@@ -65,8 +65,8 @@ export class SeriesMetadataLifecycleHost {
       await persistItemRelations(db, season, { parents, collectionFolders });
     });
     this.updates.reportItemAdded(season, series);
-    await this.refresh(Id, { MetadataRefreshMode: 'Default', ImageRefreshMode: 'Default', IsAutomated: true, signal });
     this.itemCreation?.registerItem(season);
-    return this.itemCreation.getItemById(Id);
+    await this.refresh(Id, { MetadataRefreshMode: 'Default', ImageRefreshMode: 'Default', IsAutomated: true, signal });
+    return (await this.itemCreation?.getItemById(Id)) ?? season;
   }
 }

@@ -32,6 +32,21 @@ test('state owned recording seals actual initial state, provider controls and in
   }
 });
 
+const customPreservedCases = new Set(['playlist-rename-trailer', 'boxset-rename-trailer']);
+
+function projectCustomStateOwnedExpectation(sample, state) {
+  if (!customPreservedCases.has(sample.name)) return state;
+  // Current Jellyfin FindExtras (IsGeneratedExtraName) preserves custom
+  // provider/NFO titles on existing extras rather than renaming them to
+  // generated type defaults.
+  const ownerCall = state.calls.find(call => call.action === 'refresh' && call.item.id === state.liveOwner.id);
+  return {
+    ...state,
+    calls: [{ ...ownerCall, forceSave: false }],
+    oldLookupName: sample.oldName,
+  };
+}
+
 for (const sample of input) test('postgres: native state owned ' + sample.name, async t => {
   const expected = native.results.find(result => result.name === sample.name);
   const value = await setupStateOwned(t, sample, expected), { fixture, loaded, calls } = value;
@@ -66,7 +81,8 @@ for (const sample of input) test('postgres: native state owned ' + sample.name, 
     assert.equal(error.message, cancellationReason.message);
   }
   assert.equal(signal.aborted, sample.cancelled === true);
-  const { exception: nativeFailureDiagnostic, parentChildrenCleared, parentUserDataCleared, ...expectedState } = expected;
+  const { exception: nativeFailureDiagnostic, parentChildrenCleared, parentUserDataCleared, ...rawExpectedState } = expected;
+  const expectedState = projectCustomStateOwnedExpectation(sample, rawExpectedState);
   t.diagnostic(JSON.stringify({ nativeFailureDiagnostic, nativeParentCacheDiagnostic: { parentChildrenCleared, parentUserDataCleared }, ownedError, ownerError,
     cancellation: { aborted: signal.aborted, reason: signal.reason?.stack ?? null, code: signal.reason?.code ?? null } }));
   await assertOwnedParentConsumers(t, value, expectedState, item => projectStateItem(item, value));

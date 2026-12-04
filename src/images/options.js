@@ -25,6 +25,12 @@ export function assertImageDimensions(width, height, { maxDimension = MAX_IMAGE_
   }
 }
 export function roundEven(value) { const floor = Math.floor(value), remainder = value - floor; return remainder < 0.5 ? floor : remainder > 0.5 ? floor + 1 : floor % 2 ? floor + 1 : floor; }
+export function foregroundAlpha(value) {
+  if (!value?.trim()) return null;
+  const parsed = Number(value);
+  const opacity = Number.isFinite(parsed) || /^\s*[+-]?nan\s*$/i.test(value) ? parsed : 0.4;
+  return Math.trunc((1 - opacity) * 255) & 255;
+}
 export function newImageSize(options, size) {
   let Width = size.Width, Height = size.Height;
   if (options.Width > 0 && options.Height > 0) { Width = options.Width; Height = options.Height; }

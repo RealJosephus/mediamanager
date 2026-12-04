@@ -25,7 +25,11 @@ function compile(source) {
   // ranges avoid adding supplementary letters to native \w matches.
   return new RegExp(result, 'id');
 }
-const expressions = patterns.EpisodeExpressions.map(value => ({ ...value, regex: compile(value.Expression) }));
+// A named rule without an episode capture only recognizes a season and
+// cannot produce a successful result from the episode resolver.
+const expressions = patterns.EpisodeExpressions
+  .filter(value => value.IsByDate || !value.IsNamed || value.Expression.includes('(?<epnumber>'))
+  .map(value => ({ ...value, regex: compile(value.Expression) }));
 const additional = patterns.MultipleEpisodeExpressions.filter(value => value.IsNamed).map(value => ({ ...value, regex: compile(value.Expression) }));
 const int32 = value => {
   if (value == null || !/^[+-]?[0-9]+$/u.test(clrTrim(value))) return null;
@@ -92,7 +96,7 @@ export function resolveEpisodePath(path, { directory = false, named, optimistic,
   }
   const name = directory ? (path ?? '') + '.mp4' : path;
   let parsed;
-  for (const expression of expressions) {
+  for (const expression of /[0-9]/u.test(name) ? expressions : []) {
     if (absolute != null && expression.SupportsAbsoluteEpisodeNumbers !== absolute
       || named != null && expression.IsNamed !== named || optimistic != null && expression.IsOptimistic !== optimistic) continue;
     const result = parseExpression(name, expression);

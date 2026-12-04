@@ -32,6 +32,7 @@ test('PostgreSQL remote image update saves NFO through VFS and notifies after co
   await database.insert('BaseItems', { ...blank('BaseItems'), Id: itemId, Type: 'MediaBrowser.Controller.Entities.Movies.Movie', Name: 'Image update', Path: 'Z:\\Update\\movie.mkv', ParentId: folderId, TopParentId: folderId, IsInMixedFolder: true, MediaType: 'Video', Data: '{}', DateLastSaved: '2000-01-01 00:00:00' });
   const errors = [], events = [], persisted = [];
   const runtime = await createTestRuntime({ database, vfs, identityMap, metadataPath: path.join(directory, 'metadata'), configuration: { UICulture: 'en-US', IsStartupWizardCompleted: true }, serverId: 'image-update',
+    imageOptions: { allowPrivateAddresses: true },
     libraryOptions: new Map([[collectionId.replaceAll('-', '').toLowerCase(), { SaveLocalMetadata: true, MetadataSavers: ['Nfo'] }]]), onError: error => errors.push(error) });
   const context = await runtime.metadata.loadContext(itemId);
   try {

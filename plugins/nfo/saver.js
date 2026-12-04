@@ -39,7 +39,7 @@ export async function serializeNfo(item, {fileSystem, spoolRoot, getConfiguratio
   const stamp = (value) => String(value ?? '0001-01-01T00:00:00').replace('T', ' ').slice(0, 19);
   const isMusic = ['MusicArtist', 'MusicAlbum'].includes(item.Type);
   const isVideo = ['Movie', 'Video', 'MusicVideo', 'Episode'].includes(item.Type);
-  const overview = (item.Overview ?? '').replace(/<(.|\n)*?>/g, '').trim().replaceAll('&quot;', "'");
+  const overview = (item.Overview ?? '').replace(/<[\s\S]*?>/g, '').trim().replaceAll('&quot;', "'");
   element(item.Type === 'MusicArtist' ? 'biography' : item.Type === 'MusicAlbum' ? 'review' : 'plot', overview);
   if (!isVideo) element('outline', overview);
   optional('customrating', item.CustomRating); element('lockdata', item.IsLocked === true); if (item.LockedFields?.length) element('lockedfields', item.LockedFields.join('|'));

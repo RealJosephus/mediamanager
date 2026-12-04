@@ -49,7 +49,11 @@ export function createBookComicPlugin({ fileSystem, openArchive, logger = {}, cu
         if (!comicHasText(comment)) { log('debug', null, 'Missing ComicBookInfo in archive comment.'); return noMetadata(); }
         return readComicBookInfo(comment);
       }, [() => archive.close()], archiveCleanupMessage);
-    } catch (error) { log(error instanceof SyntaxError ? 'debug' : 'error', error, 'Could not read ComicBookInfo.'); return noMetadata(); }
+      } catch (error) {
+        if (context.signal?.aborted || error?.name === 'AbortError') throw error;
+        log(error instanceof SyntaxError ? 'debug' : 'error', error, 'Could not read ComicBookInfo.');
+        return noMetadata();
+      }
   };
   const externalMetadata = async (item, context) => {
     const file = await sidecar(item, context);
@@ -69,7 +73,11 @@ export function createBookComicPlugin({ fileSystem, openArchive, logger = {}, cu
       } else bytes = await fileSystem.readFile(file.path, { signal: context.signal });
       context.signal?.throwIfAborted();
       document = parseComicInfoXml(bytes);
-    } catch (error) { log('warn', error, 'Could not load external ComicInfo XML.'); log('debug', null, 'No external ComicInfo metadata found.'); return noMetadata(); }
+      } catch (error) {
+        if (context.signal?.aborted || error?.name === 'AbortError') throw error;
+        log('warn', error, 'Could not load external ComicInfo XML.'); log('debug', null, 'No external ComicInfo metadata found.');
+        return noMetadata();
+      }
     return readComicInfo(document);
   };
   const internalMetadata = async (item, context) => {
@@ -84,7 +92,11 @@ export function createBookComicPlugin({ fileSystem, openArchive, logger = {}, cu
         context.signal?.throwIfAborted();
         return parseComicInfoXml(bytes, { allowDtd: true, preserveWhitespace: false });
       }, [() => archive.close()], archiveCleanupMessage);
-    } catch (error) { log('error', error, 'Could not load internal ComicInfo XML.'); log('debug', null, 'No internal ComicInfo metadata found.'); return noMetadata(); }
+      } catch (error) {
+        if (context.signal?.aborted || error?.name === 'AbortError') throw error;
+        log('error', error, 'Could not load internal ComicInfo XML.'); log('debug', null, 'No internal ComicInfo metadata found.');
+        return noMetadata();
+      }
     if (document === null) return noMetadata();
     return readComicInfo(document);
   };
@@ -124,7 +136,11 @@ export function createBookComicPlugin({ fileSystem, openArchive, logger = {}, cu
           const bytes = await archive.read(cover, { signal });
           return { bytes, mimeType: mimeTypes[entryExtension(cover.key)] };
         }, [() => archive.close()], archiveCleanupMessage);
-      } catch (error) { log('error', error, 'Could not load comic cover.'); return null; }
+        } catch (error) {
+          if (signal?.aborted || error?.name === 'AbortError') throw error;
+          log('error', error, 'Could not load comic cover.');
+          return null;
+        }
     }
   };
   return { id: 'builtin-book-comic', name: 'Comic Books', providers: [metadataProvider, coverProvider] };

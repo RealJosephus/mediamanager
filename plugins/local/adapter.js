@@ -2,11 +2,12 @@ import * as fs from 'node:fs/promises';
 import { writeSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { StorageError, checkAbort, requireCapability } from '@mediamanager/plugin-sdk/storage/errors';
+import { StorageError, checkAbort, requireCapability, waitForStorageRead } from '@mediamanager/plugin-sdk/storage/errors';
 import { normalizePath } from '@mediamanager/plugin-sdk/storage/paths';
 import { resolveRange } from '@mediamanager/plugin-sdk/storage/range';
 import { hostFolderCapacity } from '@mediamanager/plugin-sdk/storage/host-capacity';
 import { setHostFileTimes } from '@mediamanager/plugin-sdk/storage/host-file-times';
+import { setWindowsMetadataAttributes } from '@mediamanager/plugin-sdk/storage/host-file-attributes';
 import { renameExclusive } from '@mediamanager/plugin-sdk/storage/rename-exclusive';
 import { watchDirectory } from './watch.js';
 
@@ -103,8 +104,8 @@ export class LocalAdapter {
   async #target(value, { missing = false, leafLink = false } = {}) {
     value = normalizePath(value);
     const parts = value.split('/').filter(Boolean);
-    if (parts.some(part => /[:\\\0]/u.test(part) || process.platform === 'win32'
-      && (/[. ]$/u.test(part) || /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/iu.test(part)))) {
+    if (parts.some(part => /\0/u.test(part) || process.platform === 'win32'
+      && (/[:\\]/u.test(part) || /[. ]$/u.test(part) || /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/iu.test(part)))) {
       throw new StorageError('invalid-path', 'The local file path contains a reserved component.');
     }
     const target = path.join(this.root, ...parts);
@@ -117,7 +118,7 @@ export class LocalAdapter {
         if (info.isSymbolicLink() && !(leafLink && index === all.length - 1)) {
           throw new StorageError('permission-denied', 'Local storage does not follow symbolic links or junctions.', { reason: 'link' });
         }
-        if (index < all.length - 1 && !info.isDirectory()) throw new StorageError('not-directory', 'A local path ancestor is not a directory.');
+        if ((parts.length === 0 || index < all.length - 1) && !info.isDirectory()) throw new StorageError('not-directory', 'The storage root and its path ancestors must be directories.');
       } catch (error) { if (missing && error.code === 'ENOENT') break; throw error; }
     }
     return target;
@@ -135,10 +136,15 @@ export class LocalAdapter {
     const write = /[wa+]/u.test(flags);
     if (write) requireCapability(this, flags.includes('x') ? 'create' : 'replace');
     const target = await this.#target(value, { missing: write });
+    const metadataFile = process.platform === 'win32' && flags === 'w' && typeof options.metadataHidden === 'boolean';
+    if (metadataFile) setWindowsMetadataAttributes(target, { hidden: false, writable: true, missingOk: true });
     const raw = await fs.open(target, flags), owner = this; let closing;
     const close = () => {
       if (closing) return closing;
-      closing = Promise.resolve().then(() => raw.close());
+      closing = Promise.resolve().then(async () => {
+        await raw.close();
+        if (metadataFile && options.metadataHidden) setWindowsMetadataAttributes(await this.#target(value), { hidden: true });
+      });
       void closing.then(() => owner.#handles.delete(handle), () => owner.#handles.delete(handle));
       return closing;
     };
@@ -153,7 +159,7 @@ export class LocalAdapter {
     } });
     this.#handles.add(handle); return handle;
   }
-  openFile(value, flags, options = {}) { return this.#operation(options, signal => this.#file(value, flags, { signal })); }
+  openFile(value, flags, options = {}) { return this.#operation(options, signal => this.#file(value, flags, { ...options, signal })); }
   fileStat(value, options = {}) { return this.#operation(options, async () => creationStat(await fs.lstat(await this.#target(value), options))); }
   stat(value, options = {}) { return this.#operation(options, async () => entry(path.posix.basename(value), await fs.lstat(await this.#target(value), { bigint: true }))); }
   getSpace(value, options = {}) {
@@ -211,31 +217,30 @@ export class LocalAdapter {
     return this.#operation(options, async signal => {
       requireCapability(this, options.overwrite === false ? 'create' : 'replace');
       if (options.ifMatch !== undefined) requireCapability(this, 'conditionalWrite');
+      value = normalizePath(value);
       if (value === '/') throw new StorageError('permission-denied', 'A storage root cannot be replaced.');
       const modified = options.modified === undefined ? undefined : modifiedNanoseconds(options.modified);
       const target = await this.#target(value, { missing: true });
       const temporary = options.atomic ? path.join(path.dirname(target), `.storage-${randomUUID()}.tmp`) : target;
+      const metadataFile = process.platform === 'win32' && typeof options.metadataHidden === 'boolean';
+      if (metadataFile && !options.atomic && options.overwrite !== false) {
+        setWindowsMetadataAttributes(target, { hidden: false, writable: true, missingOk: true });
+      }
       const handle = await fs.open(temporary, options.atomic || options.overwrite === false ? 'wx' : 'w');
       let count = 0n, result;
       const errors = [];
       try {
         const source = data instanceof Uint8Array ? [data] : data;
-        const aborted = Promise.withResolvers();
         const cancellation = () => Object.assign(new StorageError('cancelled', 'Storage operation was cancelled.'),
           publicFailure(signal.reason), { cause: signal.reason });
         const active = () => { if (signal.aborted) throw cancellation(); };
-        const cancel = () => aborted.reject(cancellation());
-        // The notification can reject while a synchronous next() throws before
-        // Promise.race subscribes. It owns no source cleanup or business result.
-        void aborted.promise.catch(() => {});
-        signal.addEventListener('abort', cancel, { once: true });
         let iterator, sourceNext;
         try {
           iterator = source[Symbol.asyncIterator]?.() ?? source[Symbol.iterator]();
           for (;;) {
             active();
             sourceNext = Promise.resolve().then(() => iterator.next());
-            const next = await Promise.race([sourceNext, aborted.promise]);
+            const next = await waitForStorageRead(sourceNext, signal, cancellation);
             if (next.done) break;
             const bytes = await next.value;
             active();
@@ -247,7 +252,6 @@ export class LocalAdapter {
           if (options.size !== undefined && count !== BigInt(options.size)) throw new StorageError('invalid-response', 'Upload does not match its declared length.');
         } catch (error) { errors.push(error); }
         finally {
-          signal.removeEventListener('abort', cancel);
           if (signal.aborted) try { await source?.destroy?.(signal.reason); } catch (error) { errors.push(error); }
           try { const returned = await iterator?.return?.(); await returned?.value; } catch (error) { errors.push(error); }
           // A custom iterator may finish return() while its previous next()
@@ -262,10 +266,14 @@ export class LocalAdapter {
           if (options.atomic) {
             active();
             await this.#target(value, { missing: true });
-            if (options.overwrite === false) { await fs.link(temporary, target); await fs.unlink(temporary); }
-            else await fs.rename(temporary, target);
+            if (options.overwrite === false) await renameExclusive(temporary, target);
+            else {
+              if (metadataFile) setWindowsMetadataAttributes(target, { hidden: false, writable: true, missingOk: true });
+              await fs.rename(temporary, target);
+            }
           }
-          result = { size: count, version: version(await fs.stat(target, { bigint: true })), atomic: options.atomic === true };
+          if (metadataFile && options.metadataHidden) setWindowsMetadataAttributes(await this.#target(value), { hidden: true });
+          result = { size: count, version: version(await fs.lstat(target, { bigint: true })), atomic: options.atomic === true };
         }
       } catch (error) { errors.push(error); }
       finally {
@@ -299,13 +307,22 @@ export class LocalAdapter {
   rename(value, destination, options = {}) { return this.#operation(options, async signal => {
     requireCapability(this, 'rename');
     if (options.ifMatch !== undefined) requireCapability(this, 'conditionalWrite');
-    if (normalizePath(value) === '/' || normalizePath(destination) === '/') throw new StorageError('permission-denied', 'Storage roots cannot be renamed.');
-    const target = await this.#target(destination, { missing: true }), source = await this.#target(value);
+    const normalizedSource = normalizePath(value), normalizedDestination = normalizePath(destination);
+    if (normalizedSource === '/' || normalizedDestination === '/') throw new StorageError('permission-denied', 'Storage roots cannot be renamed.');
+    const source = await this.#target(normalizedSource);
+    if (normalizedSource === normalizedDestination) return;
+    const target = await this.#target(normalizedDestination, { missing: true });
     checkAbort(signal);
     if (options.overwrite === true) await fs.rename(source, target);
     else await renameExclusive(source, target);
   }, true); }
-  health(options = {}) { return this.#operation(options, async () => { await this.#target('/'); return { available: true }; }); }
+  async health(options = {}) {
+    try { await this.#operation(options, async () => { await this.#target('/'); }); return { state: 'available' }; }
+    catch (error) {
+      if (!(error instanceof StorageError) || ['cancelled', 'closed'].includes(error.code)) throw error;
+      return { state: error.code, retryAfter: error.details?.retryAfter ?? null };
+    }
+  }
   watch(value, options = {}) {
     return this.#operation(options, async signal => {
       const watcher = await watchDirectory(normalizePath(value), {

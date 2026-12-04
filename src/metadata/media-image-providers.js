@@ -12,6 +12,14 @@ const imageFormat = value => ['png', 'bmp', 'gif', 'webp'].includes(value) ? val
 const matches = (names, value) => typeof value === 'string' && names.some(name => value.toLowerCase().includes(name));
 const missing = error => ['ENOENT', 'not-found', 'not-directory'].includes(error.code);
 const primary = ['Primary'];
+function isCompleteJpeg(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 4) return false;
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return false;
+  for (let i = bytes.length - 2; i >= Math.max(2, bytes.length - 64); i--) {
+    if (bytes[i] === 0xff && bytes[i + 1] === 0xd9) return true;
+  }
+  return false;
+}
 
 export function createMediaImageProviders({ playback, probe, fileSystem, getConfiguration, getCachePath }) {
   const { library } = playback;
@@ -33,15 +41,28 @@ export function createMediaImageProviders({ playback, probe, fileSystem, getConf
         const artist = item.AlbumArtists?.[0], shared = item.Type === 'Audio' && item.Album?.trim() && artist?.trim();
         const hash = shared ? md5Guid(item.Album + '-' + artist) : idKey(item.Id);
         const directory = path.join(getCachePath(), 'extracted-audio-images', hash[0]), filename = path.join(directory, hash + '.jpg');
-        try { return { bytes: await fileSystem.readFile(filename, { signal }), mimeType: 'image/jpeg' }; }
+        let corruptCache = false;
+        try {
+          const cached = await fileSystem.readFile(filename, { signal });
+          if (isCompleteJpeg(cached)) return { bytes: cached, mimeType: 'image/jpeg' };
+          corruptCache = true;
+        }
         catch (error) { if (!missing(error)) throw error; }
         const image = images.find(value => matches(['front'], value.Comment)) ?? images.find(value => matches(['cover'], value.Comment)) ?? images[0];
         const result = await extract(item, { imageIndex: image.Index, audio: true }, signal);
         await fileSystem.mkdir(directory, { recursive: true, signal });
-        try { await fileSystem.writeFile(filename, result.bytes, { flag: 'wx', signal }); }
+        const writeOptions = corruptCache ? { atomic: true, signal } : { flag: 'wx', atomic: true, signal };
+        try { await fileSystem.writeFile(filename, result.bytes, writeOptions); }
         catch (error) {
+          if (error?.code === 'ENOTSUP') return result;
           if (!['EEXIST', 'already-exists'].includes(error.code)) throw error;
-          return { bytes: await fileSystem.readFile(filename, { signal }), mimeType: result.mimeType };
+          try {
+            const existing = await fileSystem.readFile(filename, { signal });
+            if (!isCompleteJpeg(existing)) await fileSystem.writeFile(filename, result.bytes, { atomic: true, signal });
+          } catch (repairError) {
+            if (repairError?.code !== 'ENOTSUP' && !missing(repairError)) throw repairError;
+          }
+          return result;
         }
         return result;
       },

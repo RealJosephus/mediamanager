@@ -5,9 +5,6 @@ import { fillMissingEpisodeNumbersFromPath } from '@mediamanager/plugin-sdk/meta
 import { ordinalIgnoreCaseKey } from '@mediamanager/plugin-sdk/storage/ordinal-comparer';
 import { imageLanguages, PROVIDER_NAME } from './utils.js';
 import { calendarDateToUtc } from '@mediamanager/plugin-sdk/metadata/calendar-date';
-import { randomUUID } from 'node:crypto';
-import { quoteIdentifier as q } from '@mediamanager/plugin-sdk/database/model';
-import { nativeTextBytes, decodeNativeTextBytes } from '@mediamanager/plugin-sdk/database/native-text';
 import { createNativeItemCohort } from '@mediamanager/plugin-sdk/library/native-item-cohort';
 
 const tmdbKey = ordinalIgnoreCaseKey('Tmdb');
@@ -224,85 +221,126 @@ export function createTmdbMissingEpisodeProvider(client, lifecycleHost) {
 async function reconcileEpisodes({ state, lifecycle, item, seriesId, remoteSeries, client, configuration,
   language, imageLanguage, country, signal, importUnaired, importMissing, ensureStill }) {
   const children = await state.recursive();
-  return children.aggregationSession(async (database, { plan }) => {
-    const suffix = randomUUID().replaceAll('-', '');
-    const snapshot = q('mm_missing_snapshot_' + suffix), episodes = q('mm_missing_episodes_' + suffix),
-      seasons = q('mm_missing_seasons_' + suffix), updatable = q('mm_missing_updatable_' + suffix);
-    const created = await createNativeItemCohort({ linkedChildren: state.linkedChildren });
-    let createdOrdinal = 0n;
-    try {
-      await database.client.query({ text: `CREATE TEMP TABLE ${snapshot} AS ${plan.text}`, values: plan.values });
-      await database.client.query(`CREATE TEMP TABLE ${episodes}("Ordinal" bigint PRIMARY KEY,"Season" integer,"Episode" integer,"Owned" boolean,"Physical" boolean);
-        CREATE INDEX ON ${episodes}("Season","Episode")`);
-      await database.client.query(`CREATE TEMP TABLE ${seasons} AS SELECT DISTINCT ON("IndexNumber") "Ordinal","IndexNumber","ForcedSortName","IsVirtualItem",NULL::bigint AS "CreatedOrdinal"
-          FROM ${snapshot} WHERE "ItemType"=$1 AND "IndexNumber" IS NOT NULL ORDER BY "IndexNumber","Ordinal"`, [nativeTextBytes('Season')]);
-      const today = lifecycle.utcToday();
-      const gracePeriodDays = Math.max(0, Number(configuration?.UpcomingEpisodeGracePeriodDays) || 0);
-      const importSpecials = Boolean(configuration?.ImportSpecials);
-      let pruned = false;
-      let ordinal = 0n;
-      for await (const page of children.pages()) for (const episode of page) {
+  const created = await createNativeItemCohort({ linkedChildren: state.linkedChildren });
+  const slotKey = (season, episode) => `${season}:${episode}`;
+  const normalizeTmdb = value => value == null ? null : ordinalIgnoreCaseKey(String(value));
+  let createdOrdinal = 0n;
+  try {
+    const today = lifecycle.utcToday();
+    const gracePeriodDays = Math.max(0, Number(configuration?.UpcomingEpisodeGracePeriodDays) || 0);
+    const importSpecials = Boolean(configuration?.ImportSpecials);
+    const seasonsByNumber = new Map();
+    const seasonOrder = [];
+    const physicalSlots = new Set();
+    const physicalTmdbIds = new Set();
+    const allSlots = new Set();
+    const allTmdbIds = new Set();
+    const ownedRecords = [];
+    let pruned = false;
+    let ordinal = 0n;
+    for await (const page of children.pages()) {
+      for (const child of page) {
         ordinal++;
-        if (!episodeType(episode)) continue;
-        const context = await state.contextFor(episode);
-        if (episode.IsFileProtocol && (episode.ParentIndexNumber == null || episode.IndexNumber == null)) {
-          try { fillMissingEpisodeNumbersFromPath(episode, context, false); }
-          catch (error) { lifecycle.logger?.error?.(error, `Error resolving episode number from path for ${episode.Path}`); }
+        if (String(child?.Type ?? '').split('.').at(-1) === 'Season' && child.IndexNumber != null) {
+          if (!seasonsByNumber.has(child.IndexNumber)) {
+            const entry = {
+              ordinal,
+              indexNumber: child.IndexNumber,
+              forcedSortName: child.ForcedSortName ?? null,
+              isVirtualItem: Boolean(child.IsVirtualItem),
+              createdOrdinal: null,
+            };
+            seasonsByNumber.set(child.IndexNumber, entry);
+            seasonOrder.push(entry);
+          }
+          continue;
         }
-        const ours = ownsVirtualEpisode(episode);
-        if (shouldPruneTmdbEpisode(episode, today, { pruneAgedOut: !importMissing(), gracePeriodDays, importSpecials })) {
-          await lifecycle.remove(episode); pruned = true; continue;
+        if (!episodeType(child)) continue;
+        const context = await state.contextFor(child);
+        if (child.IsFileProtocol && (child.ParentIndexNumber == null || child.IndexNumber == null)) {
+          try { fillMissingEpisodeNumbersFromPath(child, context, false); }
+          catch (error) { lifecycle.logger?.error?.(error, `Error resolving episode number from path for ${child.Path}`); }
         }
-        if (episode.ParentIndexNumber == null || episode.IndexNumber == null) continue;
-        await database.client.query(`INSERT INTO ${episodes} VALUES($1,$2,$3,$4,$5)`,
-          [ordinal,episode.ParentIndexNumber,episode.IndexNumber,ours,!ours&&!episode.IsVirtualItem]);
+        const ours = ownsVirtualEpisode(child);
+        if (shouldPruneTmdbEpisode(child, today, { pruneAgedOut: !importMissing(), gracePeriodDays, importSpecials })) {
+          await lifecycle.remove(child); pruned = true; continue;
+        }
+        const episodeTmdb = normalizeTmdb(tmdbId(child));
+        const hasSlot = child.ParentIndexNumber != null && child.IndexNumber != null;
+        const physical = !ours && !child.IsVirtualItem;
+        if (physical) {
+          if (hasSlot) {
+            const key = slotKey(child.ParentIndexNumber, child.IndexNumber);
+            physicalSlots.add(key);
+            allSlots.add(key);
+          }
+          if (episodeTmdb != null) {
+            physicalTmdbIds.add(episodeTmdb);
+            allTmdbIds.add(episodeTmdb);
+          }
+          continue;
+        }
+        if (!hasSlot) continue;
+        const key = slotKey(child.ParentIndexNumber, child.IndexNumber);
+        allSlots.add(key);
+        if (episodeTmdb != null) allTmdbIds.add(episodeTmdb);
+        if (ours) ownedRecords.push({ ordinal, season: child.ParentIndexNumber, episode: child.IndexNumber, key, tmdb: episodeTmdb });
       }
-      for (let after = 0n; ;) {
-        const page = (await database.client.query(`SELECT own."Ordinal" FROM ${episodes} own WHERE own."Ordinal">$1 AND own."Owned"
-          AND EXISTS(SELECT 1 FROM ${episodes} physical WHERE physical."Physical" AND physical."Season"=own."Season" AND physical."Episode"=own."Episode")
-          ORDER BY own."Ordinal" LIMIT 128`,[after])).rows;
-        if (!page.length) break;
-        for (const row of page) await children.withItemAtOrdinal(BigInt(row.Ordinal), async episode => {
+    }
+
+    const updatableBySlot = new Map();
+    const updatableByTmdb = new Map();
+    for (const record of ownedRecords) {
+      const matchedPhysical = physicalSlots.has(record.key) || (record.tmdb != null && physicalTmdbIds.has(record.tmdb));
+      if (matchedPhysical) {
+        await children.withItemAtOrdinal(record.ordinal, async episode => {
           await lifecycle.remove(episode); pruned = true;
         });
-        after=BigInt(page.at(-1).Ordinal);
+      } else {
+        updatableBySlot.set(record.key, record.ordinal);
+        if (record.tmdb != null) updatableByTmdb.set(record.tmdb, record.ordinal);
       }
-      await database.client.query(`CREATE TEMP TABLE ${updatable} AS SELECT DISTINCT ON(own."Season",own."Episode") own."Season",own."Episode",own."Ordinal"
-        FROM ${episodes} own WHERE own."Owned" AND NOT EXISTS(SELECT 1 FROM ${episodes} physical
-          WHERE physical."Physical" AND physical."Season"=own."Season" AND physical."Episode"=own."Episode")
-        ORDER BY own."Season",own."Episode",own."Ordinal" DESC`);
-      const withSeason = async (number,name,operation) => {
-        let row = (await database.client.query(`SELECT * FROM ${seasons} WHERE "IndexNumber"=$1 LIMIT 1`,[number])).rows[0];
-        if (!row) {
-          const season = await lifecycle.createSeason(item,number,name,state,signal);
-          await lifecycle.withItem(season,async () => {
-            await created.capture(season,{ordinal:++createdOrdinal});
-            const position=BigInt((await database.client.query(`SELECT COALESCE(max("Ordinal"),0)+1 AS next FROM ${seasons}`)).rows[0].next);
-            await database.client.query(`INSERT INTO ${seasons} VALUES($1,$2,$3,$4,$5)`,[position,number,
-              season.ForcedSortName==null?null:nativeTextBytes(season.ForcedSortName),season.IsVirtualItem,createdOrdinal]);
-          });
-          row = {CreatedOrdinal:createdOrdinal};
-        }
-        if (row.CreatedOrdinal==null) return children.withItemAtOrdinal(BigInt(row.Ordinal),operation);
-        const page = await created.page({after:BigInt(row.CreatedOrdinal)-1n,limit:1});
-        try { return await operation(page.entries[0].item); } finally { await page.release(); }
-      };
+    }
 
-      let added = false, updated = false;
-      for (const seasonInfo of remoteSeries.seasons) {
-        signal?.throwIfAborted();
-        const seasonNumber = int32(seasonInfo.season_number, 'season number');
-        const remoteSeason = await client.season(seriesId, seasonNumber, language, imageLanguage, country, { signal });
-        if (remoteSeason?.episodes == null) continue;
-        for (const remoteEpisode of remoteSeason.episodes) {
-          const episodeNumber = uncheckedEpisodeNumber(remoteEpisode.episode_number);
-          const premiere = tmdbEpisodePremiereDate(remoteEpisode.air_date);
-          if (!shouldImportTmdbEpisode(premiere, today, {
-            importUnaired: importUnaired(), importMissing: importMissing(), isSpecial: seasonNumber === 0, importSpecials
-          })) continue;
-          const current = (await database.client.query(`SELECT "Ordinal" FROM ${updatable} WHERE "Season"=$1 AND "Episode"=$2`,[seasonNumber,episodeNumber])).rows[0];
-          if (current) {
-            await children.withItemAtOrdinal(BigInt(current.Ordinal), async current => withSeason(seasonNumber,remoteSeason.name,async season => {
+    const withSeason = async (number, name, operation) => {
+      let row = seasonsByNumber.get(number);
+      if (!row) {
+        const season = await lifecycle.createSeason(item, number, name, state, signal);
+        await lifecycle.withItem(season, async () => {
+          await created.capture(season, { ordinal: ++createdOrdinal });
+          row = {
+            ordinal: BigInt(seasonOrder.length + 1),
+            indexNumber: number,
+            forcedSortName: season.ForcedSortName ?? null,
+            isVirtualItem: Boolean(season.IsVirtualItem),
+            createdOrdinal,
+          };
+          seasonsByNumber.set(number, row);
+          seasonOrder.push(row);
+        });
+      }
+      if (row.createdOrdinal == null) return children.withItemAtOrdinal(row.ordinal, operation);
+      const page = await created.page({ after: row.createdOrdinal - 1n, limit: 1 });
+      try { return await operation(page.entries[0].item); } finally { await page.release(); }
+    };
+
+    let added = false, updated = false;
+    for (const seasonInfo of remoteSeries.seasons) {
+      signal?.throwIfAborted();
+      const seasonNumber = int32(seasonInfo.season_number, 'season number');
+      const remoteSeason = await client.season(seriesId, seasonNumber, language, imageLanguage, country, { signal });
+      if (remoteSeason?.episodes == null) continue;
+      for (const remoteEpisode of remoteSeason.episodes) {
+        const episodeNumber = uncheckedEpisodeNumber(remoteEpisode.episode_number);
+        const premiere = tmdbEpisodePremiereDate(remoteEpisode.air_date);
+        if (!shouldImportTmdbEpisode(premiere, today, {
+          importUnaired: importUnaired(), importMissing: importMissing(), isSpecial: seasonNumber === 0, importSpecials
+        })) continue;
+        const key = slotKey(seasonNumber, episodeNumber);
+        const remoteTmdb = remoteEpisode.id != null && Number(remoteEpisode.id) > 0 ? normalizeTmdb(remoteEpisode.id) : null;
+        const matchedOrdinal = updatableBySlot.get(key) ?? (remoteTmdb != null ? updatableByTmdb.get(remoteTmdb) : undefined);
+        if (matchedOrdinal !== undefined) {
+          await children.withItemAtOrdinal(matchedOrdinal, async current => withSeason(seasonNumber, remoteSeason.name, async season => {
             let changed = updateVirtualEpisode(current, remoteEpisode, premiere);
             if (!sameId(current.ParentId, season.Id)) {
               current.ParentId = season.Id; current.SeasonId = season.Id; current.SeasonName = season.Name; changed = true;
@@ -312,42 +350,43 @@ async function reconcileEpisodes({ state, lifecycle, item, seriesId, remoteSerie
             }
             if (changed) { await lifecycle.update(current, ItemUpdateType.MetadataImport, signal, state); updated = true; }
             if (await ensureStill(lifecycle, current, remoteEpisode, signal)) updated = true;
-            }));
-            continue;
-          }
-          if ((await database.client.query(`SELECT EXISTS(SELECT 1 FROM ${episodes} WHERE "Season"=$1 AND "Episode"=$2) AS present`,[seasonNumber,episodeNumber])).rows[0].present) continue;
-          await database.client.query(`INSERT INTO ${episodes} VALUES($1,$2,$3,FALSE,FALSE)`,[-(++ordinal),seasonNumber,episodeNumber]);
-          await withSeason(seasonNumber,remoteSeason.name,async season => {
-            const episode = await lifecycle.createEpisode(item,season,remoteEpisode,episodeNumber,premiere,state);
-            await lifecycle.withItem(episode,()=>ensureStill(lifecycle,episode,remoteEpisode,signal));
-          });
-          added = true;
+          }));
+          continue;
         }
-      }
-
-      const reference = (await database.client.query(`SELECT "ForcedSortName" FROM ${seasons} WHERE NOT "IsVirtualItem"
-        AND "ForcedSortName" IS NOT NULL AND octet_length("ForcedSortName")>0 ORDER BY "Ordinal" LIMIT 1`)).rows[0];
-      const template = reference ? buildTmdbSeasonSortNameTemplate([{ IsVirtualItem:false,IndexNumber:0,
-        ForcedSortName:decodeNativeTextBytes(reference.ForcedSortName,'runtime') }]) : null;
-      let aligned = false;
-      if (template) for (let after=0n;;) {
-        const page=(await database.client.query(`SELECT * FROM ${seasons} WHERE "Ordinal">$1 ORDER BY "Ordinal" LIMIT 128`,[after])).rows;
-        if(!page.length)break;
-        for(const row of page) await withSeason(row.IndexNumber,null,async season=>{
-          if(!season.IsVirtualItem)return;
-          const desired=template(season.IndexNumber);if(season.ForcedSortName===desired)return;
-          season.ForcedSortName=desired;await lifecycle.update(season,ItemUpdateType.MetadataEdit,signal,state);aligned=true;
+        if (allSlots.has(key) || (remoteTmdb != null && allTmdbIds.has(remoteTmdb))) continue;
+        allSlots.add(key);
+        if (remoteTmdb != null) allTmdbIds.add(remoteTmdb);
+        await withSeason(seasonNumber, remoteSeason.name, async season => {
+          const episode = await lifecycle.createEpisode(item, season, remoteEpisode, episodeNumber, premiere, state);
+          await lifecycle.withItem(episode, () => ensureStill(lifecycle, episode, remoteEpisode, signal));
         });
-        after=BigInt(page.at(-1).Ordinal);
+        added = true;
       }
-
-      if (added || pruned || updated || aligned) item.Children = null;
-      return { UpdateType: added || pruned || updated || aligned ? ItemUpdateType.MetadataImport : ItemUpdateType.None };
-    } finally {
-      try { await database.client.query(`DROP TABLE IF EXISTS ${updatable},${seasons},${episodes},${snapshot}`); }
-      finally { await created.release(); }
     }
-  });
+
+    const reference = seasonOrder.find(row => !row.isVirtualItem && row.forcedSortName != null && row.forcedSortName !== '');
+    const template = reference ? buildTmdbSeasonSortNameTemplate([{
+      IsVirtualItem: false, IndexNumber: 0, ForcedSortName: reference.forcedSortName,
+    }]) : null;
+    let aligned = false;
+    if (template) {
+      for (const row of seasonOrder) {
+        await withSeason(row.indexNumber, null, async season => {
+          if (!season.IsVirtualItem) return;
+          const desired = template(season.IndexNumber);
+          if (season.ForcedSortName === desired) return;
+          season.ForcedSortName = desired;
+          await lifecycle.update(season, ItemUpdateType.MetadataEdit, signal, state);
+          aligned = true;
+        });
+      }
+    }
+
+    if (added || pruned || updated || aligned) item.Children = null;
+    return { UpdateType: added || pruned || updated || aligned ? ItemUpdateType.MetadataImport : ItemUpdateType.None };
+  } finally {
+    await created.release();
+  }
 }
 
 // Direct maintenance callers use the same full lifecycle as provider Fetch.

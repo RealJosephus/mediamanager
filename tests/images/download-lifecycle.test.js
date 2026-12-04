@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MetadataImages } from '../../src/metadata/images.js';
 
-const response = () => new Response(Buffer.from([1, 2, 3]), { headers: { 'content-type': 'image/png' } });
+const pngBytes = (...tail) => Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...tail]);
+const response = () => new Response(pngBytes(1, 2, 3), { headers: { 'content-type': 'image/png' } });
 const abortable = signal => new Promise((resolve, reject) => {
   signal.throwIfAborted(); signal.addEventListener('abort', () => reject(signal.reason), { once: true });
 });
@@ -23,17 +24,17 @@ test('download cache reuses live bytes, refreshes expired URLs and rejects work 
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
   const requests = [];
   const service = new MetadataImages({ fetch: async url => {
-    requests.push(url); return new Response(Buffer.from([requests.length, 2, 3]), { headers: { 'content-type': 'image/png' } });
+    requests.push(url); return new Response(pngBytes(requests.length, 2, 3), { headers: { 'content-type': 'image/png' } });
   } });
   t.after(() => service.close());
   const one = await service.download('https://fixture/one.png'), two = await service.download('https://fixture/two.png');
-  assert.deepEqual(one.bytes, Buffer.from([1, 2, 3])); assert.deepEqual(two.bytes, Buffer.from([2, 2, 3]));
+  assert.deepEqual(one.bytes, pngBytes(1, 2, 3)); assert.deepEqual(two.bytes, pngBytes(2, 2, 3));
   t.mock.timers.tick(9999);
   assert.deepEqual((await service.download('https://fixture/one.png')).bytes, one.bytes);
   assert.deepEqual(requests, ['https://fixture/one.png', 'https://fixture/two.png']);
   t.mock.timers.tick(1);
-  assert.deepEqual((await service.download('https://fixture/one.png')).bytes, Buffer.from([3, 2, 3]));
-  assert.deepEqual((await service.download('https://fixture/two.png')).bytes, Buffer.from([4, 2, 3]));
+  assert.deepEqual((await service.download('https://fixture/one.png')).bytes, pngBytes(3, 2, 3));
+  assert.deepEqual((await service.download('https://fixture/two.png')).bytes, pngBytes(4, 2, 3));
   const completedRequests = [...requests];
   await service.close();
   await cancelled(service.download('https://fixture/one.png'));
@@ -50,7 +51,7 @@ test('a canceled URL owner releases the lock and an independent waiter downloads
   const owner = cancelled(service.download('https://fixture/poster.png', controller.signal), controller.signal);
   const waiter = service.download('https://fixture/poster.png');
   controller.abort(false); await owner;
-  assert.deepEqual((await waiter).bytes, Buffer.from([1, 2, 3])); assert.equal(requests, 2);
+  assert.deepEqual((await waiter).bytes, pngBytes(1, 2, 3)); assert.equal(requests, 2);
 });
 
 test('canceling a queued waiter returns promptly without canceling the URL owner', { timeout: 3000 }, async t => {

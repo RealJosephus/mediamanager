@@ -1,11 +1,17 @@
 import { accessSync, constants } from 'node:fs';
+const fcResultMatch = 0, fcResultNoMatch = 1, fcResultNoId = 3;
 // Fontconfig selection and style conversion follow SkFontMgr_fontconfig.cpp,
 // mono/skia@7dbfc07dd33181f84e0958afb7ee805c6c769f0b (BSD-3-Clause).
 // https://fontconfig.pages.freedesktop.org/fontconfig/fontconfig-devel/
 export function resolveLinuxFonts(koffi, probes) {
   const fc = koffi.load('libfontconfig.so.1');
   const addressInfo = koffi.struct({ filename: 'str', base: 'void *', symbol: 'str', address: 'void *' });
-  const locate = fc.func('dladdr', 'int', ['void *', koffi.out(koffi.pointer(addressInfo))]);
+  let locate;
+  for (const lib of [() => koffi.load(null), () => koffi.load('libdl.so.2'), () => fc]) {
+    try { locate = lib().func('dladdr', 'int', ['void *', koffi.out(koffi.pointer(addressInfo))]); break; }
+    catch { /* Try next dynamic loader library. */ }
+  }
+  if (!locate) throw new Error('Could not resolve dladdr for Fontconfig identification.');
   const loadedLibrary = {};
   if (!locate(fc.symbol('FcFontMatch'), loadedLibrary) || !loadedLibrary.filename) throw new Error('Could not identify the loaded Fontconfig library.');
   const init = fc.func('void *FcInitLoadConfigAndFonts()');
@@ -27,8 +33,9 @@ export function resolveLinuxFonts(koffi, probes) {
   const getInteger = fc.func('int FcPatternGetInteger(void *pattern, const char *name, int index, _Out_ int *value)');
   const getString = fc.func('int FcPatternGetString(void *pattern, const char *name, int index, _Out_ const char **value)');
   const valueType = koffi.struct({ type: 'int', value: koffi.union({ string: 'str', number: 'double' }) });
+  const outValueType = koffi.struct({ type: 'int', value: koffi.union({ pointer: 'void *', number: 'double' }) });
   const addWeak = fc.func('FcPatternAddWeak', 'int', ['void *', 'str', valueType, 'int']);
-  const getBinding = fc.func('FcPatternGetWithBinding', 'int', ['void *', 'str', 'int', koffi.out(koffi.pointer(valueType)), koffi.out(koffi.pointer('int'))]);
+  const getBinding = fc.func('FcPatternGetWithBinding', 'int', ['void *', 'str', 'int', koffi.out(koffi.pointer(outValueType)), koffi.out(koffi.pointer('int'))]);
   const compare = fc.func('int FcStrCmpIgnoreCase(const char *left, const char *right)');
   const substitute = fc.func('int FcConfigSubstitute(void *config, void *pattern, int kind)');
   const defaults = fc.func('void FcDefaultSubstitute(void *pattern)');
@@ -55,8 +62,8 @@ export function resolveLinuxFonts(koffi, probes) {
     const values = []; let lastStrong = -1;
     for (let index = 0; ; index++) {
       const value = {}, binding = [0], result = getBinding(requested, 'family', index, value, binding);
-      if (result === 3) break;
-      if (result !== 0) throw new Error('Could not read Fontconfig family binding.');
+      if (result === fcResultNoMatch || result === fcResultNoId) break;
+      if (result !== fcResultMatch) throw new Error('Could not read Fontconfig family binding.');
       values.push(string(requested, 'family', index));
       if (binding[0] !== 0) lastStrong = index;
     }
@@ -91,8 +98,8 @@ export function resolveLinuxFonts(koffi, probes) {
         let present = false;
         for (let index = 0; ; index++) {
           const set = [null], result = getCharset(font, 'charset', index, set);
-          if (result === 3) break;
-          if (result === 0 && hasChar(set[0], codepoint)) { present = true; break; }
+          if (result !== fcResultMatch || !set[0]) break;
+          if (hasChar(set[0], codepoint)) { present = true; break; }
         }
         if (!present) return null;
       } else if (!familyMatches(font, request, family !== null)) return null;

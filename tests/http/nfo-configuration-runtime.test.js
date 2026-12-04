@@ -69,6 +69,7 @@ test('postgres: canonical NFO HTTP and plugin management share live consumers, r
       configuration: { ...defaultConfiguration('server'), IsStartupWizardCompleted: true, ImageSavingConvention: 'Compatible' },
       networkConfiguration: { ...defaultConfiguration('network'), InternalHttpPort: 0, LocalNetworkAddresses: ['127.0.0.1'],
         AutoDiscovery: false, EnablePublishedServerUriByRequest: true },
+      imageOptions: { allowPrivateAddresses: true },
       vfs: storage.fileSystem.vfs, identityMap: storage.fileSystem.identityMap, onError });
     relationSchema = runtime.linkedChildren.schemaName;
     const relations = runtime.linkedChildren.relationDatabase;

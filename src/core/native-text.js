@@ -25,6 +25,7 @@ function singleByte(bytes, table) {
 }
 
 function hzGb2312(bytes) {
+  const gb18030 = new TextDecoder('gb18030');
   let result = '', shifted = false;
   for (let index = 0; index < bytes.length;) {
     const byte = bytes[index++];
@@ -43,12 +44,13 @@ function hzGb2312(bytes) {
     const next = bytes[index++];
     if (next === undefined) { result += '\ufffd'; break; }
     if (byte < 0x21 || byte > 0x7e || next < 0x21 || next > 0x7e) { result += '\ufffd'; continue; }
-    result += new TextDecoder('gb18030').decode(Uint8Array.of(byte | 0x80, next | 0x80));
+    result += gb18030.decode(Uint8Array.of(byte | 0x80, next | 0x80));
   }
   return result;
 }
 
 function iso2022(bytes, { designation, decoder }) {
+  const textDecoder = new TextDecoder(decoder);
   let result = '', shifted = false, designated = false;
   for (let index = 0; index < bytes.length;) {
     const byte = bytes[index++];
@@ -66,7 +68,7 @@ function iso2022(bytes, { designation, decoder }) {
     if (!designated || next === undefined || byte < 0x21 || byte > 0x7e || next < 0x21 || next > 0x7e) {
       result += '\ufffd'; continue;
     }
-    result += new TextDecoder(decoder).decode(Uint8Array.of(byte | 0x80, next | 0x80));
+    result += textDecoder.decode(Uint8Array.of(byte | 0x80, next | 0x80));
   }
   return result;
 }
@@ -80,9 +82,11 @@ function bom(bytes) {
   return null;
 }
 
-/** Decode with StreamReader's BOM override and the pinned .NET code-page set. */
-export function decodeNativeTextEncoding(bytes, encoding = 'utf-8') {
-  const value = Buffer.from(bytes), marker = bom(value);
+/** Decode the pinned .NET code pages, with StreamReader BOM detection by default. */
+export function decodeNativeTextEncoding(bytes, encoding = 'utf-8', { detectBom = true } = {}) {
+  const value = Buffer.isBuffer(bytes) ? bytes : bytes instanceof Uint8Array
+    ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength) : Buffer.from(bytes);
+  const marker = detectBom ? bom(value) : null;
   if (marker) {
     const [name, offset] = marker;
     if (name === 'utf-32le' || name === 'utf-32be') return utf32(value, name === 'utf-32le', offset);
@@ -107,7 +111,7 @@ export function decodeNativeTextEncoding(bytes, encoding = 'utf-8') {
   if (name === 'x-cp50227') return value.includes(0x1b) || value.includes(0x0e) || value.includes(0x0f)
     ? iso2022(value, { designation: Uint8Array.of(0x24, 0x29, 0x41), decoder: 'gb18030' })
     : new TextDecoder('gb18030').decode(value);
-  return new TextDecoder(encoding).decode(value);
+  return new TextDecoder(encoding, { ignoreBOM: !detectBom }).decode(value);
 }
 
 // StreamReader and File.ReadAllText default to UTF-8 while still allowing a

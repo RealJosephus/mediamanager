@@ -43,6 +43,7 @@ for (const sample of input) test('postgres: current metadata path boundary ' + s
     Object.defineProperty(fixture.library.options, 'metadataPath', { configurable: true, get: () => applicationPaths.metadataPath });
     fixture.library.options.expandPath = createVirtualPathExpander(fixture.library.options);
     const report = { name: sample.name, failures: [], cleanup: {} }, errors = [];
+    fixture.host.images.allowPrivateAddresses = true;
     fixture.host.logger = fixture.host.updates.logger = fixture.host.images.logger = { error: (error, message) => errors.push({ error, message }) };
     const entered = Promise.withResolvers(), release = Promise.withResolvers();
     let loaded, work, server, coldLibrary, targetOpened = false, openedBytes = null, workObserved = false;

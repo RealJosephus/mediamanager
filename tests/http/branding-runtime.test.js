@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
-import { once } from 'node:events';
-import { mkdtemp, mkdir, readFile, writeFile, rm, stat, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, writeFile, rm, stat, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -91,7 +90,9 @@ test('postgres: branding reads configured network images through VFS and rejects
 
 test('postgres: runtime close cancels an active image upload and every queued request without waiting for another body chunk', { skip: !postgresTestConnectionString }, async t => {
   const state = await setup(t), origin = state.getOrigin();
-  const uploaded = once(state.runtime.branding.configurationStore, 'updated', { signal: AbortSignal.timeout(5000) });
+  const png = path.join(state.dataPath, 'splashscreen-upload.png'), previous = await readFile(source);
+  await writeFile(png, previous);
+  await state.runtime.branding.configurationStore.save({ SplashscreenLocation: png });
   const requests = [];
   t.after(() => { for (const req of requests) req.destroy(); });
   const secondAdmitted = Promise.withResolvers(), original = state.runtime.branding.upload.bind(state.runtime.branding);
@@ -102,16 +103,23 @@ test('postgres: runtime close cancels an active image upload and every queued re
       response.on('error', () => {}); response.resume();
     }); req.on('error', () => {}); req.flushHeaders(); req.write('YWJj'); requests.push(req); return req;
   };
-  upload('image/png'); await uploaded;
-  const png = path.join(state.dataPath, 'splashscreen-upload.png'), deadline = performance.now() + 5000;
-  while (await stat(png).then(info => info.size, () => 0) !== 3) {
+  upload('image/png');
+  const deadline = performance.now() + 5000;
+  async function staged() {
+    for (const name of await readdir(state.dataPath)) if (name.startsWith('.storage-')) {
+      if (await stat(path.join(state.dataPath, name)).then(info => info.size, () => 0) === 3) return true;
+    }
+    return false;
+  }
+  while (!await staged()) {
     assert.ok(performance.now() < deadline, 'The admitted upload did not save its first decoded block.'); await new Promise(resolve => setTimeout(resolve, 10));
   }
   upload('image/jpeg');
   await Promise.race([secondAdmitted.promise, new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error('The second upload was not admitted.')), 3000); timer.unref(); })]);
   await Promise.race([state.runtime.close(), new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error('Runtime shutdown left a branding upload active.')), 5000); timer.unref(); })]);
   for (const req of requests) req.destroy();
-  assert.deepEqual(await readFile(png), Buffer.from('abc'));
+  assert.deepEqual(await readFile(png), previous);
+  assert.equal((await readdir(state.dataPath)).some(name => name.startsWith('.storage-')), false);
   await assert.rejects(readFile(path.join(state.dataPath, 'splashscreen-upload.jpg')), { code: 'ENOENT' });
   assert.equal(state.runtime.networkHost.listeners.some(listener => listener.server.listening), false);
 });

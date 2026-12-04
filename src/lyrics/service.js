@@ -1,4 +1,3 @@
-import path from 'node:path';
 import { MIMEType } from 'node:util';
 import { quoteIdentifier as q, tableDefinition } from '../database/model.js';
 import { decodeValue } from '../database/values.js';
@@ -6,6 +5,7 @@ import { nativeTextBytes } from '../database/native-text.js';
 import { nativeGuid } from '../users/native.js';
 import { decodeNativeText, decodeNativeTextEncoding } from '../core/native-text.js';
 import { identityPathStyle } from '../storage/uri.js';
+import { nativeFileName } from '../library/native-path.js';
 import { libraryError, nonemptyId } from '../library/records.js';
 import { StorageFileSystem } from '../storage/files.js';
 import { parseLyrics } from './parser.js';
@@ -15,10 +15,12 @@ import { searchRemoteLyrics, readRemoteLyrics, downloadRemoteLyrics } from './pr
 
 const pathColumn = tableDefinition('MediaStreamInfos').columns.find(column => column.name === 'Path');
 const prefix = (bytes, values) => values.every((value, index) => bytes[index] === value);
-const encodings = {
-  unicode: 'utf-16le', 'utf-16': 'utf-16le', unicodefffe: 'utf-16be',
-  'utf-32': 'utf-32le', utf8: 'utf-8',
-};
+const encodings = new Map([['unicode', 'utf-16le'], ['utf-16', 'utf-16le'], ['unicodefffe', 'utf-16be'],
+  ['utf-32', 'utf-32le'], ['utf8', 'utf-8']]);
+const preambles = new Map([
+  ['utf-8', [239, 187, 191]], ['utf-16le', [255, 254]], ['utf-16be', [254, 255]],
+  ['utf-32le', [255, 254, 0, 0]], ['utf-32be', [0, 0, 254, 255]],
+]);
 
 function failures(primary, cleanup, label) {
   return lyricFailure([primary, cleanup], label);
@@ -33,14 +35,10 @@ export function decodeHttpLyrics(bytes, contentType) {
     if (!prefix(bytes, [0, 0, 254, 255])) return decodeNativeText(bytes);
     charset = 'utf-8';
   }
-  const name = encodings[charset.toLowerCase()] ?? charset.toLowerCase();
-  const marker = { 'utf-8': [239, 187, 191], 'utf-16le': [255, 254], 'utf-16be': [254, 255],
-    'utf-32le': [255, 254, 0, 0], 'utf-32be': [0, 0, 254, 255] }[name];
+  const label = charset.toLowerCase(), name = encodings.get(label) ?? label;
+  const marker = preambles.get(name);
   if (marker && prefix(bytes, marker)) bytes = bytes.subarray(marker.length);
-  // Prevent the shared StreamReader decoder from overriding this explicit
-  // charset or swallowing a second BOM. One encoded NUL is removed afterwards.
-  const unit = name.startsWith('utf-32') ? 4 : name.startsWith('utf-16') ? 2 : 1;
-  return decodeNativeTextEncoding(Buffer.concat([Buffer.alloc(unit), bytes]), name).slice(1);
+  return decodeNativeTextEncoding(bytes, name, { detectBom: false });
 }
 
 /** Reads stored lyric stream descriptors only. Discovery/refresh and remote
@@ -60,8 +58,8 @@ export class LyricService {
     }); } catch (error) { if (!entered && error?.status === 404) return null; throw error; }
   }
 
-  save(item, format, bytes) { return saveLyricBytes(this, item, format, bytes); }
-  delete(item) { return deleteLyricFiles(this, item); }
+  save(item, format, bytes, options) { return saveLyricBytes(this, item, format, bytes, options); }
+  delete(item, options) { return deleteLyricFiles(this, item, options); }
   queueRefresh(item) { return queueLyricRefresh(this, item); }
   search(item, options) { return searchRemoteLyrics(this, item, options); }
   readRemote(id, options) { return readRemoteLyrics(this, id, options); }
@@ -69,18 +67,24 @@ export class LyricService {
 
   // WITH HOLD freezes the Native stream selection while file operations run
   // outside the read transaction. The later real metadata refresh can write.
-  streamPaths(itemId, consume) {
-    return this.store.run(() => this.store.runChild(async database => {
-      await database.transaction(() => database.client.query(`DECLARE lyric_mutation_paths NO SCROLL CURSOR WITH HOLD FOR
+  streamPaths(itemId, consume, { signal } = {}) {
+    return this.store.run(async database => {
+      await database.transaction(() => database.client.query({ text: `DECLARE lyric_mutation_paths NO SCROLL CURSOR WITH HOLD FOR
         SELECT "Path" FROM ${q(database.schemaName)}."MediaStreamInfos"
-        WHERE "ItemId"=$1::bytea AND "StreamType"=5 ORDER BY "StreamIndex"`, [nativeTextBytes(nativeGuid(itemId))]), { readOnly: true });
+        WHERE "ItemId"=$1::bytea AND "StreamType"=5 ORDER BY "StreamIndex"`,
+        values: [nativeTextBytes(nativeGuid(itemId))], signal,
+      }), { readOnly: true, signal });
       let failed = false, primary;
       const service = this;
       async function* pages() {
         for (;;) {
-          const rows = (await database.client.query('FETCH FORWARD 128 FROM lyric_mutation_paths')).rows;
+          const rows = (await database.client.query({ text: 'FETCH FORWARD 128 FROM lyric_mutation_paths', signal })).rows;
           if (!rows.length) return;
-          yield rows.map(row => { const value = decodeValue(pathColumn, row.Path, 'postgres'); return service.library.options.expandPath?.(value) ?? value; });
+          yield rows.map(row => {
+            if (row.Path == null) return null;
+            const value = decodeValue(pathColumn, row.Path, 'postgres');
+            return service.library.options.expandPath?.(value) ?? value;
+          }).filter(value => value != null);
         }
       }
       try { return await consume(pages()); }
@@ -89,63 +93,57 @@ export class LyricService {
         try { await database.client.query('CLOSE lyric_mutation_paths'); }
         catch (error) { database.discardConnection(error); if (failed) throw failures(primary, error, 'Lyric mutation and cursor cleanup failed.'); throw error; }
       }
-    }));
+    }, { signal });
   }
 
   async read(itemId, { user = null, signal } = {}) {
-    if (!nonemptyId(itemId)) throw libraryError(400, "Guid can't be empty. (Parameter 'id')");
-    return await this.store.run(async database => {
-      let selected;
-      try { selected = await this.library.withItemRecord(itemId, { user }, async item =>
-        ['Audio', 'AudioBook'].includes(item.Type) ? item.Id : null); }
-      catch (error) { if (error?.status === 404) return null; throw error; }
-      if (selected === null) return null;
-      let cursorCleanup, cursorCleanupFailed = false;
-      try { return await database.transaction(async () => {
-        await database.client.query(`DECLARE lyric_stream_entries NO SCROLL CURSOR FOR
-          SELECT "Path" FROM ${q(database.schemaName)}."MediaStreamInfos"
-          WHERE "ItemId"=$1::bytea AND "StreamType"=5 ORDER BY "StreamIndex"`, [nativeTextBytes(nativeGuid(selected))]);
-        let failed = false, primary;
-        try {
-          for (;;) {
-            signal?.throwIfAborted();
-            const rows = (await database.client.query('FETCH FORWARD 128 FROM lyric_stream_entries')).rows;
-            if (!rows.length) return null;
-            for (const row of rows) {
-              signal?.throwIfAborted();
-              const stored = decodeValue(pathColumn, row.Path, 'postgres'), identity = this.library.options.expandPath?.(stored) ?? stored;
-              if (identity === '') throw libraryError(400, "The value cannot be an empty string. (Parameter 'path')");
-              const access = this.identityMap.resolve({ identityPath: identity, style: identityPathStyle(identity) });
-              let handle, readFailed = false, readFailure;
-              try {
-                handle = await this.vfs.openRead(access, { signal });
-                const chunks = [];
-                for await (const chunk of handle.stream) { signal?.throwIfAborted(); chunks.push(Buffer.from(chunk)); }
-                // The designated Native manager sends File paths through its
-                // local HTTP proxy too. A Local handle without Content-Type
-                // therefore uses HttpContent's no-charset policy as well.
-                const bytes = Buffer.concat(chunks), content = decodeHttpLyrics(bytes, handle.contentType);
-                const parsed = parseLyrics(path.basename(identity), content);
-                if (parsed !== null) return parsed;
-              } catch (error) { readFailed = true; readFailure = error; throw error; }
-              finally {
-                try { await handle?.close(); }
-                catch (error) { if (readFailed) throw failures(readFailure, error, 'Lyric read and storage cleanup failed.'); throw error; }
-              }
-            }
-          }
-        } catch (error) { failed = true; primary = error; throw error; }
-        finally {
-          try { await database.client.query('CLOSE lyric_stream_entries'); }
-          catch (error) {
-            cursorCleanupFailed = true; cursorCleanup = error;
-            if (failed) throw failures(primary, error, 'Lyric read and cursor cleanup failed.');
-            throw error;
-          }
-        }
-      }, { readOnly: true, signal }); }
-      finally { if (cursorCleanupFailed) database.discardConnection(cursorCleanup); }
-    }, { signal });
+    signal?.throwIfAborted();
+    const selected = await this.withAudio(itemId, { user }, item => item.Id);
+    if (selected === null) return null;
+    const id = nativeTextBytes(nativeGuid(selected));
+    for (let after = null; ;) {
+      const { rows } = await this.store.run(database => database.client.query({
+        text: `/* lyric-read-path-page */ SELECT "Path", "StreamIndex" FROM ${q(database.schemaName)}."MediaStreamInfos"
+          WHERE "ItemId"=$1::bytea AND "StreamType"=5 AND ($2::integer IS NULL OR "StreamIndex">$2)
+          ORDER BY "StreamIndex" LIMIT 128`, values: [id, after], signal,
+      }), { signal });
+      // The database session has been released before opening a VFS stream.
+      for (const { Path } of rows) {
+        signal?.throwIfAborted();
+        const stored = decodeValue(pathColumn, Path, 'postgres');
+        const identity = this.library.options.expandPath?.(stored) ?? stored;
+        const lyrics = await this.#readFile(identity, signal);
+        if (lyrics !== null) return lyrics;
+      }
+      if (rows.length < 128) return null;
+      after = rows.at(-1).StreamIndex;
+    }
+  }
+
+  async #readFile(identity, signal) {
+    if (identity === '') throw libraryError(400, "The value cannot be an empty string. (Parameter 'path')");
+    const style = identityPathStyle(identity), access = this.identityMap.resolve({ identityPath: identity, style });
+    const handle = await this.vfs.openRead(access, { signal });
+    let readFailed = false, readFailure;
+    try {
+      const chunks = [];
+      let total = 0;
+      for await (const chunk of handle.stream) {
+        signal?.throwIfAborted();
+        const buffer = Buffer.from(chunk);
+        total += buffer.length;
+        if (total > 16 * 1024 * 1024) throw libraryError(413, 'The lyric file exceeds the maximum supported size.');
+        chunks.push(buffer);
+      }
+      // Native reads file paths through its HTTP proxy, which also defines
+      // the default character set when a Local handle has no Content-Type.
+      const content = decodeHttpLyrics(Buffer.concat(chunks, total), handle.contentType);
+      return parseLyrics(nativeFileName(identity, { windows: style === 'windows' }), content);
+    } catch (error) { readFailed = true; readFailure = error; throw error; }
+    finally {
+      try { await handle.close(); }
+      catch (error) { if (readFailed) throw failures(readFailure, error, 'Lyric read and storage cleanup failed.'); throw error; }
+    }
   }
 }
 

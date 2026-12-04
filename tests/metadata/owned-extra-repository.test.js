@@ -29,6 +29,30 @@ test('owned extra repository recording seals independent files, real first inser
   assert.equal(native.results.length, 15);
 });
 
+const customPreservedCases = new Set(['rename-existing-trailer', 'existing-update-failure', 'existing-saver-cancellation']);
+
+function projectCustomExtraRepositoryExpectation(sample, state) {
+  if (!customPreservedCases.has(sample.name)) return { expectedState: state, expectedFailed: null };
+  // Current Jellyfin FindExtras (IsGeneratedExtraName) preserves custom
+  // provider/NFO titles on existing extras, so no extra rename/save/saver
+  // runs for these pre-IsGeneratedExtraName sealed snapshots.
+  const ownerCall = state.calls.find(call => call.action === 'refresh' && call.item.id === state.liveOwner.id);
+  const rows = state.rows.map(row => row.type === 'MediaBrowser.Controller.Entities.Trailer'
+    ? { ...row, name: sample.oldName, dateLastSavedSet: false, data: { ...row.data, DateLastSaved: '0001-01-01T00:00:00.0000000Z' } }
+    : row);
+  const files = state.files.filter(file => !file.path.endsWith('.saved'));
+  return {
+    expectedState: {
+      ...state,
+      calls: [{ ...ownerCall, forceSave: false, cancellationRequested: false }],
+      rows,
+      files,
+      oldLookupName: sample.oldName,
+    },
+    expectedFailed: false,
+  };
+}
+
 for (const dialect of ['postgres']) for (const sample of input) test(`${dialect}: native extra repository ${sample.name}`, async t => {
   const value = await setup(t, dialect, sample, { recordInserts: false }), { fixture, loaded, calls } = value;
   const cancellation = new AbortController();
@@ -84,12 +108,15 @@ for (const dialect of ['postgres']) for (const sample of input) test(`${dialect}
     assert.equal(cancellation.signal.aborted, true); assert.equal(error.code, cancellationReason.code);
     assert.equal(error.message, cancellationReason.message);
   }
-  assert.equal(cancellation.signal.aborted, sample.cancelled === true || sample.cancelDuringSaver === true);
+  assert.equal(cancellation.signal.aborted,
+    sample.cancelled === true || (sample.cancelDuringSaver === true && !customPreservedCases.has(sample.name)));
   const { exception: nativeFailureDiagnostic, parentChildrenCleared, parentUserDataCleared,
-    ...expectedState } = native.results.find(result => result.name === sample.name);
+    ...rawExpectedState } = native.results.find(result => result.name === sample.name);
+  const { expectedState, expectedFailed } = projectCustomExtraRepositoryExpectation(sample, rawExpectedState);
   t.diagnostic(JSON.stringify({ nativeFailureDiagnostic, nativeParentCacheDiagnostic: { parentChildrenCleared, parentUserDataCleared }, ownedError, ownerError,
     cancellation: { aborted: cancellation.signal.aborted, reason: cancellation.signal.reason?.stack ?? null,
       code: cancellation.signal.reason?.code ?? null } }));
   await assertOwnedParentConsumers(t, value, expectedState);
-  assert.deepEqual(await project(value, sample, failed, { repository: true }), { ...expectedState, failed: nativeFailureDiagnostic != null });
+  assert.deepEqual(await project(value, sample, failed, { repository: true }),
+    { ...expectedState, failed: expectedFailed ?? (nativeFailureDiagnostic != null) });
 });

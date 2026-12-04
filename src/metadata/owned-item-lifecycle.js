@@ -250,7 +250,7 @@ export class OwnedItemMetadataLifecycleHost {
       assertOwnedVideo(current.item, owner, identityPath, nativeType, resolved.repairedOwner);
       if (!nonemptyId(current.item.PrimaryVersionId)) {
         // Native SetPrimaryVersionId also recalculates the presentation key.
-        await this.#update(loaded, alternate, { PrimaryVersionId: owner.Id, PresentationUniqueKey: idKey(owner.Id) },
+        await this.#update(loaded, current.item, { PrimaryVersionId: owner.Id, PresentationUniqueKey: idKey(owner.Id) },
           ItemUpdateType.MetadataEdit, options, { ...expected, missingPrimaryVersion: true });
       } else if (!sameId(current.item.PrimaryVersionId, owner.Id)) {
         throw conflict('A local alternate changed its primary during refresh.');

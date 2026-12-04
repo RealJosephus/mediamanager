@@ -28,6 +28,18 @@ const factories = {
   UserView: ({ library, images, users }) => createUserViewDynamicImagePlugin({ library, images, users }).providers[0],
 };
 
+test('UserView skips dynamic images when the instance has no metadata root', async () => {
+  const value = { ...item('UserView'), UserId: id(100) };
+  const library = { options: { fileSystem: testFileSystem } };
+  const users = { async getUser() { assert.fail('Image generation has no destination.'); } };
+  const provider = createUserViewDynamicImagePlugin({ library, users }).providers[0];
+  const custom = { Type: 'Primary', Path: path.join(os.tmpdir(), 'custom-view.png'), DateModified: MIN_DATE };
+  for (const images of [[], [custom]]) {
+    assert.equal(await provider.hasChanged(value, { images }), false);
+    assert.equal(await provider.fetch(value, { images }), ItemUpdateType.None);
+  }
+});
+
 for (const type of Object.keys(factories)) test(`${type} image change detection uses the active root and an explicit loaded context`, async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'configured-provider-check-'));
   t.after(() => rm(root, { recursive: true, force: true }));

@@ -116,13 +116,13 @@ export async function persistPeopleCredits(store, loaded, people) {
 
 export async function persistImageMetadata(store, loaded, images, { preserveIndexOrder = false } = {}) {
   const id = loaded.item.Id;
+  const imageRows = images.map(image => imageRow(id, image));
   return ensureSerializedWrites(store, async () => {
     // Native SaveImagesAsync executes its delete before SaveChanges' insert
     // transaction. A later insert failure keeps that earlier deletion.
     await store.run(db => db.deleteWhere('BaseItemImageInfos', { ItemId: id }));
     const rows = await store.transaction(async db => {
       if (!(await db.rows('BaseItems', { where: { Id: id } })).length) return [];
-      const imageRows = images.map(image => imageRow(id, image));
       // Image routes expose the live sequence as indexes across separate requests.
       if (preserveIndexOrder) await db.insertBatch('BaseItemImageInfos', imageRows);
       else await insertNativeImageBatch(db, imageRows);
@@ -133,10 +133,14 @@ export async function persistImageMetadata(store, loaded, images, { preserveInde
   });
 }
 
-const imageRow = (id, image) => ({
-  Id: image.Id ?? randomUUID().toUpperCase(), ItemId: id, ImageType: imageTypes.indexOf(image.Type), Path: image.Path,
-  DateModified: image.DateModified ?? '0001-01-01 00:00:00', Width: image.Width ?? 0, Height: image.Height ?? 0, Blurhash: image.Blurhash ?? null,
-});
+const imageRow = (id, image) => {
+  const imageType = imageTypes.indexOf(image.Type);
+  if (imageType < 0) throw new RangeError(`Unsupported image type '${image.Type}'.`);
+  return {
+    Id: image.Id ?? randomUUID().toUpperCase(), ItemId: id, ImageType: imageType, Path: image.Path,
+    DateModified: image.DateModified ?? '0001-01-01 00:00:00', Width: image.Width ?? 0, Height: image.Height ?? 0, Blurhash: image.Blurhash ?? null,
+  };
+};
 
 export async function persistMetadataInDatabase(db, loaded, result, { signal, saveVideoRelations = true, captureInsertedRow } = {}) {
     signal?.throwIfAborted();
@@ -224,9 +228,13 @@ export async function insertVideoVersions(db, loaded, versions, { signal } = {})
   signal?.throwIfAborted();
   for (const item of versions) {
     const context = await loaded.loadDraftContext(item);
-    if (context.snapshot) throw Object.assign(new Error('A newly resolved video version already exists.'), { code: 'metadata-conflict', status: 409 });
-    context.creationIntent = 'video-version';
-    await persistMetadataInDatabase(db, context, { Item: item }, { signal });
+    try {
+      if (context.snapshot) throw Object.assign(new Error('A newly resolved video version already exists.'), { code: 'metadata-conflict', status: 409 });
+      context.creationIntent = 'video-version';
+      await persistMetadataInDatabase(db, context, { Item: item }, { signal });
+    } finally {
+      await context?.dispose?.();
+    }
   }
 }
 

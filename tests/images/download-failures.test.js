@@ -92,7 +92,7 @@ async function fixture(t) {
       const value = Reflect.get(target, key, target); return typeof value === 'function' ? value.bind(target) : value;
     } });
   };
-  const processor = new ImageProcessor(), service = new MetadataImages({ fetch: transport, processor,
+  const processor = new ImageProcessor(), service = new MetadataImages({ fetch: transport, processor, allowPrivateAddresses: true,
     logger: { error: (reason, message) => report.diagnostics.push({ case: activeCase, reasonType: typeof reason, reason: observed(reason), message }) } });
   const record = (name, value) => report.cases.push({ name, ...observed(value) });
   const caseFor = async label => {

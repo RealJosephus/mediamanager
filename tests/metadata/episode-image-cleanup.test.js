@@ -45,9 +45,13 @@ test('episode image pruning removes only an empty legacy metadata directory for 
   await mkdir(vfs, 'Physical/metadata');
   const physicalImage = path.win32.join(root, 'Physical', 'metadata', 'episode-thumb.jpg');
   await assets.write(physicalImage, Buffer.from('old'));
-  const physicalImages = [image(physicalImage)];
+  await mkdir(vfs, 'Physical-Other/metadata');
+  const adjacentImage = path.win32.join(root, 'Physical-Other', 'metadata', 'episode-thumb.jpg');
+  await assets.write(adjacentImage, Buffer.from('other'));
+  const physicalImages = [image(physicalImage), image(adjacentImage)];
   assert.equal(await service.removeForRefresh({ item: physical, imageAssets: assets, saveLocalMetadataEnabled: true }, physicalImages, signal), true);
-  assert.deepEqual(physicalImages, []);
+  assert.deepEqual(physicalImages, [image(adjacentImage)]);
+  assert.deepEqual(await assets.read(adjacentImage), Buffer.from('other'));
   await assert.rejects(assets.stat(path.win32.join(root, 'Physical', 'metadata')), error => error.code === 'not-found');
 
   const virtual = episode('Virtual', { IsVirtualItem: true });
