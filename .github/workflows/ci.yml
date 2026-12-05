@@ -267,6 +267,8 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci --bin-links=false --ignore-scripts
+      - name: Build and type-check the server
+        run: npm run build
       - name: Plan required inputs for affected tests
         run: node tools/ci/provision.js
       - name: Free hosted Ubuntu disk for complete disc inputs
@@ -500,7 +502,7 @@ jobs:
         id: environment
         run: node tools/ci/environment.js capture
       - name: Check syntax
-        run: npm run check
+        run: node tools/check.js
       # GITHUB_EVENT_NAME/PATH supply the push base or PR merge parents. Manual
       # dispatch with an empty test_files input still requests all available tests.
       - name: Run affected or explicitly requested strict validation

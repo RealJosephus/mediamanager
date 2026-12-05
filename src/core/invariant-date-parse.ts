@@ -3,10 +3,19 @@ const maximumTicks = 3155378975999999999n;
 const dayTicks = 864000000000n;
 const months = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 const weekdays = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-const normalizedSpace = value => value.replace(/[\u0009-\u000d\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/g, ' ').replace(/^ +| +$/g, '');
-const yearValue = value => value.length < 3 && Number(value) < 100 ? Number(value) + (Number(value) < 50 ? 2000 : 1900) : Number(value);
+const normalizedSpace = (value: string) => value.replace(/[\u0009-\u000d\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/g, ' ').replace(/^ +| +$/g, '');
+const yearValue = (value: string) => value.length < 3 && Number(value) < 100 ? Number(value) + (Number(value) < 50 ? 2000 : 1900) : Number(value);
 
-function dateMilliseconds(year, month, day, hour = 0, minute = 0, second = 0) {
+type CalendarDate = [year: number, month: number, day: number];
+type DateTime = [...CalendarDate, hour: number, minute: number, second: number];
+type DateOffset = (...parts: DateTime) => number;
+
+interface InvariantDateOptions {
+  now?: Date;
+  offsetMinutes?: DateOffset;
+}
+
+function dateMilliseconds(year: number, month: number, day: number, hour = 0, minute = 0, second = 0) {
   if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return null;
   const value = new Date(0);
   value.setUTCFullYear(year, month - 1, day);
@@ -15,20 +24,20 @@ function dateMilliseconds(year, month, day, hour = 0, minute = 0, second = 0) {
   return value.valueOf();
 }
 
-function localOffset(year, month, day, hour, minute, second) {
+function localOffset(year: number, month: number, day: number, hour: number, minute: number, second: number) {
   const value = new Date(0);
   value.setFullYear(year, month - 1, day);
   value.setHours(hour, minute, second, 0);
   return value.getTimezoneOffset();
 }
 
-function formatTicks(ticks) {
+function formatTicks(ticks: bigint) {
   const milliseconds = (ticks / 10000000n) * 1000n - epochTicks / 10000n;
   const seconds = new Date(Number(milliseconds)).toISOString().slice(0, 19);
   return `${seconds}.${String(ticks % 10000000n).padStart(7, '0')}Z`;
 }
 
-function dateParts(value, now) {
+function dateParts(value: string, now: Date): CalendarDate | null {
   if (!value) return [now.getFullYear(), now.getMonth() + 1, now.getDate()];
   if (/[-/.]\s*[-/.]|[-/]\s*$|^\s*[-/.]/.test(value)) return null;
   const words = value.replaceAll(',', ' ').match(/[A-Za-z]+\.?|\d+/g) ?? [];
@@ -57,7 +66,7 @@ function dateParts(value, now) {
   return first.length >= 3 ? [yearValue(first), Number(second), Number(third)] : [yearValue(third), Number(first), Number(second)];
 }
 
-function fallback(raw, { now, offsetMinutes }) {
+function fallback(raw: string, { now, offsetMinutes }: InvariantDateOptions & { now: Date }) {
   if (raw.includes('\uFEFF')) return null;
   let text = normalizedSpace(raw.replace(/\0+$/, ''));
   let offset;
@@ -82,17 +91,22 @@ function fallback(raw, { now, offsetMinutes }) {
   let weekday;
   const dayNames = text.match(/\b(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sun|Mon|Tue|Wed|Thu|Fri|Sat)\b\.?/gi) ?? [];
   if (dayNames.length > 1) return null;
-  if (dayNames.length) {
-    weekday = weekdays.findIndex(day => day.startsWith(dayNames[0].replace('.', '').toLowerCase()));
-    text = normalizedSpace(text.replace(dayNames[0], ' ').replace(/^,|,$/g, ''));
+  const dayName = dayNames[0];
+  if (dayName !== undefined) {
+    weekday = weekdays.findIndex(day => day.startsWith(dayName.replace('.', '').toLowerCase()));
+    text = normalizedSpace(text.replace(dayName, ' ').replace(/^,|,$/g, ''));
   }
   const eras = text.match(/\b(?:AD|A\.D\.)/gi) ?? [];
   for (const era of eras) text = normalizedSpace(text.replace(era, ' '));
-  let hour = 0; let minute = 0; let second = 0; let fraction = ''; let date;
+  let hour = 0; let minute = 0; let second = 0; let fraction = ''; let date: CalendarDate | null;
   if (/[年月日時时分秒년월일시분초]/.test(text)) {
     const components = [...text.matchAll(/(\d+)\s*([年月日時时分秒년월일시분초])/g)];
-    const parts = {};
-    const names = { 年: 'year', 년: 'year', 月: 'month', 월: 'month', 日: 'day', 일: 'day', 時: 'hour', 时: 'hour', 시: 'hour', 分: 'minute', 분: 'minute', 秒: 'second', 초: 'second' };
+    type Component = 'year' | 'month' | 'day' | 'hour' | 'minute' | 'second';
+    const parts: Partial<Record<Component, number>> = {};
+    const names: Readonly<Record<string, Component>> = {
+      年: 'year', 년: 'year', 月: 'month', 월: 'month', 日: 'day', 일: 'day', 時: 'hour', 时: 'hour', 시: 'hour',
+      分: 'minute', 분: 'minute', 秒: 'second', 초: 'second'
+    };
     for (const component of components) {
       const name = names[component[2]];
       if (parts[name] != null) return null;
@@ -116,19 +130,20 @@ function fallback(raw, { now, offsetMinutes }) {
   } else {
     const meridiems = text.match(/\b(?:AM|PM)\b|(?<=\d)(?:AM|PM)\b/gi) ?? [];
     if (meridiems.length > 1) return null;
-    const meridiem = meridiems[0]?.toUpperCase();
-    if (meridiem) text = normalizedSpace(text.replace(meridiems[0], ' '));
+    const meridiemText = meridiems[0], meridiem = meridiemText?.toUpperCase();
+    if (meridiemText) text = normalizedSpace(text.replace(meridiemText, ' '));
     const clock = text.match(/(?<!\d)(\d{1,2})\s*:\s*(\d{1,2})(?:\s*:\s*(\d{1,2})(?:[.,](\d*))?)?/);
     if (clock) {
-      const iso = text[clock.index - 1]?.toLowerCase() === 't';
+      const start = clock.index ?? 0;
+      const iso = text[start - 1]?.toLowerCase() === 't';
       if (iso && (clock[1].length !== 2 || clock[2].length !== 2 || clock[3] != null && clock[3].length !== 2 || clock[4] === '')) return null;
       hour = Number(clock[1]); minute = Number(clock[2]); second = Number(clock[3] ?? 0); fraction = clock[4] ?? '';
-      text = normalizedSpace(text.slice(0, clock.index - (iso ? 1 : 0)) + ' ' + text.slice(clock.index + clock[0].length));
+      text = normalizedSpace(text.slice(0, start - (iso ? 1 : 0)) + ' ' + text.slice(start + clock[0].length));
     } else if (meridiem) {
       if (/^\s*(?:AM|PM)/i.test(raw)) return null;
       const hours = [...text.matchAll(/\d+/g)];
-      if (!hours.length) return null;
       const match = hours.at(-1);
+      if (!match) return null;
       hour = Number(match[0]); text = normalizedSpace(text.slice(0, match.index) + ' ' + text.slice(match.index + match[0].length));
     }
     if (meridiem === 'AM' && hour > 12) return null;
@@ -155,15 +170,15 @@ function fallback(raw, { now, offsetMinutes }) {
   return formatTicks(ticks);
 }
 
-export function parseInvariantDate(raw, { now = new Date(), offsetMinutes } = {}) {
+export function parseInvariantDate(raw: unknown, { now = new Date(), offsetMinutes }: InvariantDateOptions = {}) {
   if (typeof raw !== 'string') return null;
   return fallback(raw, { now, offsetMinutes });
 }
 
-export function parseLegacyPlayedDateValue(raw, { now = new Date(), offsetMinutes } = {}) {
+export function parseLegacyPlayedDateValue(raw: string, { now = new Date(), offsetMinutes }: InvariantDateOptions = {}) {
   if (normalizedSpace(raw) === '') return undefined;
   if (/^\d{14}$/.test(raw)) {
-    const parts = [Number(raw.slice(0, 4)), Number(raw.slice(4, 6)), Number(raw.slice(6, 8)), Number(raw.slice(8, 10)), Number(raw.slice(10, 12)), Number(raw.slice(12, 14))];
+    const parts: DateTime = [Number(raw.slice(0, 4)), Number(raw.slice(4, 6)), Number(raw.slice(6, 8)), Number(raw.slice(8, 10)), Number(raw.slice(10, 12)), Number(raw.slice(12, 14))];
     const milliseconds = dateMilliseconds(...parts);
     if (milliseconds != null) {
       const ticks = BigInt(milliseconds) * 10000n + epochTicks;

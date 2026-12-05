@@ -19,6 +19,7 @@ jobs:
           node-version: '24.16.0'
       - name: Install locked native dependencies
         run: npm ci --ignore-scripts
+      - run: npm run build
       - name: Preserve fixed candidate and actual source bytes
         shell: bash
         run: |

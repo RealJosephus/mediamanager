@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { copyRegular, createReleaseDirectory, deliverySkip, dependencyMaterials, dependencySkip, fileIdentity,
   gitCommand, inside, install, json, removeOwned, sourceMaterials, tree, writeJson } from './materials.js';
+import { buildRuntime } from '../build.js';
 
 export async function packageRelease(root, output) {
   root = await realpath(root); output = path.resolve(output);
@@ -19,6 +20,7 @@ export async function packageRelease(root, output) {
   let published = false, failed = false, primary;
   try {
     await copyRegular(root, output, sourceFiles);
+    await buildRuntime(root, { destination: output, tracked: sourceFiles });
     const cache = path.join(work, 'cache');
     const npmVersion = await install(output, cache, path.join(work, 'config'));
     const cacheOutput = path.join(output, 'dependency-cache');

@@ -29,6 +29,7 @@ jobs:
           node-version: '24.16.0'
       - name: Install locked dependencies
         run: npm ci --bin-links=false --ignore-scripts
+      - run: npm run build
       - name: Allocate the separate create-only evidence root
         shell: bash
         run: |

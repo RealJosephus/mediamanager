@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { withRuntimePaths } from '../runtime-paths.js';
 import { dependencyClosure } from '../validation/inventory.js';
 import { repositoryRoot, validationPath } from '../validation/paths.js';
 
@@ -13,7 +14,7 @@ const gitPath = value => typeof value === 'string' && value.length > 0 && !/[\\\
 const globalInput = filename => filename.startsWith('.github/') || filename.startsWith('tools/ci/')
   || filename.startsWith('tools/validation/') || filename.startsWith('scripts/') || filename === 'tools/check.js'
   || /(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|Directory\.Build\.(?:props|targets)|global\.json|\.npmrc)$/u.test(filename)
-  || ['.gitattributes', '.gitignore', '.gitmodules'].includes(filename);
+  || ['.gitattributes', '.gitignore', '.gitmodules', 'tsconfig.json', 'tools/build.js', 'tools/runtime-paths.js'].includes(filename);
 
 function git(args) {
   return spawnSync('git', args, { cwd: repositoryRoot, windowsHide: true, encoding: 'utf8',
@@ -192,7 +193,8 @@ export function unavailableChangedTests(classification, plan, dependencies) {
       dependents.get(input).push(entry.path);
     }
   }
-  const consumers = new Set(plan.changes.flatMap(change => [change.path, change.previousPath].filter(Boolean)));
+  const changedPaths = plan.changes.flatMap(change => [change.path, change.previousPath].filter(Boolean));
+  const consumers = new Set(withRuntimePaths(changedPaths));
   // Adding to the Set walks the reverse dependency graph without revisiting cycles.
   for (const input of consumers) for (const consumer of dependents.get(input) ?? []) consumers.add(consumer);
   return classification.records.filter(record => !record.selected && consumers.has(record.path))

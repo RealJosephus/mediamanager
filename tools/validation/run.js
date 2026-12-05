@@ -12,6 +12,7 @@ import { assertIsolatedOutput, repositoryRoot, validationExecutable, validationO
 import registrationReporter, { progressLineLimit, progressPrefix, progressRecord } from './tap-registration-reporter.js';
 import { launchSelectedTests } from './test-launcher.js';
 import { fullPartition, fullShardCount } from './full-partitions.js';
+import { withRuntimePaths } from '../runtime-paths.js';
 
 void registrationReporter;
 void launchSelectedTests;
@@ -301,7 +302,7 @@ async function candidateIdentity() {
   const files = git(['ls-files', '-c', '-o', '--exclude-standard', '-z']);
   const failed = [head, status, files].find(result => result.status !== 0);
   if (failed) throw new Error(`Cannot capture candidate Git identity (${failed.error?.code ?? failed.status}).`);
-  const sorted = [...new Set(files.stdout.split('\0').filter(Boolean))].sort();
+  const sorted = withRuntimePaths(files.stdout.split('\0').filter(Boolean)).sort();
   const entries = new Array(sorted.length);
   let cursor = 0;
   const workerCount = Math.min(16, Math.max(1, sorted.length));

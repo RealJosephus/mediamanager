@@ -1,7 +1,7 @@
 import { StorageError } from './errors.js';
 
 // Paths are already decoded at the caller boundary. Percent sequences are literal names.
-export function normalizePath(value) {
+export function normalizePath(value: unknown): string {
   if (typeof value !== 'string' || !value.startsWith('/') || /[\\\0]/u.test(value)) {
     throw new StorageError('invalid-path', 'A storage path must be absolute and use forward slashes.');
   }
@@ -12,26 +12,27 @@ export function normalizePath(value) {
   return `/${parts.join('/')}`;
 }
 
-export function validateName(name) {
+export function validateName(name: unknown): string {
   if (typeof name !== 'string' || !name || name === '.' || name === '..' || /[/\\\0]/u.test(name)) {
     throw new StorageError('invalid-path', 'A storage name must be one nonempty path segment.');
   }
   return name;
 }
 
-export function isWithin(path, root) {
+export function isWithin(path: string, root: string): boolean {
   return path === root || (root === '/' ? path.startsWith('/') : path.startsWith(`${root}/`));
 }
 
-export function joinPath(root, relative) {
+export function joinPath(root: string, relative: string): string {
   return normalizePath(`${root}/${relative}`);
 }
 
-export function parentPath(path) {
-  path = normalizePath(path);
-  return path.slice(0, path.lastIndexOf('/')) || '/';
+export function parentPath(path: unknown): string {
+  const normalized = normalizePath(path);
+  return normalized.slice(0, normalized.lastIndexOf('/')) || '/';
 }
 
-export function baseName(path) {
-  return normalizePath(path).split('/').at(-1);
+export function baseName(path: unknown): string {
+  const normalized = normalizePath(path);
+  return normalized.slice(normalized.lastIndexOf('/') + 1);
 }

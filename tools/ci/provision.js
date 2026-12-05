@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { dependencyClosure, inventory } from '../validation/inventory.js';
 import { repositoryRoot, validationOutputRoot } from '../validation/paths.js';
 import { changedFilesForEvent, selectAffected } from './affected.js';
+import { withRuntimePaths } from '../runtime-paths.js';
 
 const serviceFlags = {
   jellyfinDll: 'MEDIAMANAGER_CI_NATIVE_REFERENCE',
@@ -47,7 +48,8 @@ export async function main(environment = process.env) {
     const git = spawnSync('git', ['ls-files', '-z'], { cwd: repositoryRoot, windowsHide: true, encoding: 'utf8',
       timeout: 30000, maxBuffer: 32 * 1024 * 1024 });
     if (git.error || git.status !== 0) throw new Error('Cannot identify tracked inputs for provisioning.', { cause: git.error });
-    impact = selectAffected({ dependencies, tracked: new Set(git.stdout.split('\0').filter(Boolean)), comparison, environment });
+    const tracked = new Set(withRuntimePaths(git.stdout.split('\0').filter(Boolean)));
+    impact = selectAffected({ dependencies, tracked, comparison, environment });
   }
   const plan = planAffectedInputs({ dependencies, impact, environment });
   const output = path.join(validationOutputRoot(environment), 'provisioning', 'affected-inputs.json');

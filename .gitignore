@@ -5,3 +5,8 @@
 /.tools/
 /.test-output/
 /tests/**/obj/
+
+# Compiled TypeScript. Legacy JavaScript and vendored files remain tracked.
+/src/**/*.js
+/packages/plugin-sdk/**/*.js
+/plugins/**/*.js

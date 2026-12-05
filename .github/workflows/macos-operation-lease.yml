@@ -19,6 +19,7 @@ jobs:
           node-version: '24.16.0'
       - name: Install the locked native dependency without lifecycle scripts
         run: npm ci --ignore-scripts
+      - run: npm run build
       - name: Preserve the actual candidate and runner identity
         shell: bash
         run: |

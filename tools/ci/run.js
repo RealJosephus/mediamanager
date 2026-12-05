@@ -10,6 +10,7 @@ import { affectedUnavailable, applyAffectedSelection, changedFilesForEvent, sele
 import { partitionSelection } from './shards.js';
 import { ciSummary } from './summary.js';
 import { releasePairEnabled, runReleasePair, validateReleasePairEnvironment } from './release-pair.js';
+import { withRuntimePaths } from '../runtime-paths.js';
 
 const log = message => console.log(`[ci ${new Date().toISOString()}] ${message}`);
 const save = (filename, value) => writeFile(filename, JSON.stringify(value, null, 2) + '\n', { flag: 'wx' });
@@ -72,7 +73,7 @@ export async function main(argv = process.argv.slice(2)) {
   await save(path.join(output, 'inventory.json'), dependencies);
   const git = spawnSync('git', ['ls-files', '-z'], { cwd: repositoryRoot, windowsHide: true, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 60000 });
   if (git.status !== 0) throw new Error(`Cannot identify files shipped by the repository (${git.error?.code ?? git.status}).`);
-  const tracked = new Set(git.stdout.split('\0').filter(Boolean));
+  const tracked = new Set(withRuntimePaths(git.stdout.split('\0').filter(Boolean)));
   const classification = await preparing('Classifying available dependencies', () => classify({ dependencies, tracked, environment }));
   // Availability is diagnostic in full mode; it must never remove a test.
   if (full) for (const record of classification.records) record.selected = true;

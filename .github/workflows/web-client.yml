@@ -23,6 +23,7 @@ jobs:
           cache: npm
       - name: Install validation dependencies
         run: npm ci --bin-links=false --ignore-scripts
+      - run: npm run build
       - name: Build the designated Jellyfin Web checkout
         shell: pwsh
         run: ./tools/ci/build-jellyfin-web.ps1

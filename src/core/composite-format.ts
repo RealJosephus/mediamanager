@@ -1,5 +1,5 @@
 // Server messages use indexed placeholders without format specifiers.
-export function compositeFields(template) {
+export function compositeFields(template: string) {
   const fields=[];
   for (let index=0;index<template.length;) {
     const character=template[index++];
@@ -14,7 +14,7 @@ export function compositeFields(template) {
   return fields;
 }
 
-export function formatComposite(template,values) {
+export function formatComposite(template: string, values: readonly unknown[]) {
   compositeFields(template);
   let result='';
   for (let index=0;index<template.length;) {
@@ -22,6 +22,7 @@ export function formatComposite(template,values) {
     if (character!=='{' && character!=='}') { result+=character; continue; }
     if (template[index]===character) { result+=character; index++; continue; }
     const match=/^(\d+)(?:\s*,\s*(-?\d+))?\s*}/.exec(template.slice(index));
+    if (!match) throw new TypeError('Unsupported or invalid composite format.');
     const argument=Number(match[1]);
     if (argument>=values.length) throw new RangeError('Composite format argument is missing.');
     const value=values[argument];

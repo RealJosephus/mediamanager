@@ -6,7 +6,20 @@ export const DEFAULT_ITERATIONS = 210000;
 export const DEFAULT_HASH_METHOD = 'PBKDF2-SHA512';
 const unavailablePasswordSalt = Buffer.alloc(16);
 
-function passwordText(value) {
+export interface PasswordHash {
+  id: string;
+  parameters: ReadonlyMap<string, string>;
+  salt: Buffer;
+  hash: Buffer;
+}
+
+type PasswordHashInput = Pick<PasswordHash, 'id'> & Partial<Omit<PasswordHash, 'id'>>;
+
+interface PasswordUser {
+  Password?: string | null;
+}
+
+function passwordText(value: unknown) {
   if (value===null || value===undefined) return '';
   if (typeof value!=='string') throw new TypeError('A password must be a string.');
   // Rfc2898DeriveBytes uses strict UTF-8 encoding rather than replacement fallback.
@@ -14,18 +27,18 @@ function passwordText(value) {
   return value;
 }
 
-const hexBytes = value => {
+const hexBytes = (value: string) => {
   if (!/^(?:[0-9a-fA-F]{2})*$/.test(value)) throw new TypeError('Invalid hexadecimal password hash.');
   return Buffer.from(value,'hex');
 };
 
-export function parsePasswordHash(value) {
+export function parsePasswordHash(value: unknown): PasswordHash {
   if (typeof value !== 'string' || !value) throw new TypeError("String can't be empty");
   if (!value.startsWith('$')) throw new TypeError('Hash string must start with a $');
   const segments = value.slice(1).split('$');
   const id = segments.shift();
   if (!id) throw new TypeError('Hash string must contain a valid id');
-  const parameters = new Map();
+  const parameters = new Map<string, string>();
   if (segments[0]?.includes('=')) {
     let raw = segments.shift();
     while (raw) {
@@ -44,7 +57,7 @@ export function parsePasswordHash(value) {
   return {id,parameters,salt:segments.length===2?hexBytes(segments[0]):Buffer.alloc(0),hash:hexBytes(segments.at(-1)??'')};
 }
 
-export function serializePasswordHash({id,parameters=new Map(),salt=Buffer.alloc(0),hash=Buffer.alloc(0)}) {
+export function serializePasswordHash({id,parameters=new Map<string, string>(),salt=Buffer.alloc(0),hash=Buffer.alloc(0)}: PasswordHashInput) {
   if (!id) throw new TypeError('Password hash ID is required.');
   let result = `$${id}`;
   if (parameters.size) result+=`$${[...parameters].map(([key,value])=>`${key}=${value}`).join(',')}`;
@@ -53,7 +66,7 @@ export function serializePasswordHash({id,parameters=new Map(),salt=Buffer.alloc
   return result;
 }
 
-function iterationsOf(hash) {
+function iterationsOf(hash: PasswordHash) {
   const value=hash.parameters.get('iterations');
   if (value===undefined) throw new TypeError(`Password hash with id '${hash.id}' is missing required 'iterations' parameter.`);
   const match=/^[\x09-\x0d ]*([+-]?\d+)[\x09-\x0d ]*\0*$/.exec(value);
@@ -65,24 +78,24 @@ function iterationsOf(hash) {
   return iterations;
 }
 
-export async function verifyPasswordHash(hash,password) {
+export async function verifyPasswordHash(hash: PasswordHash, password: unknown) {
   if (![DEFAULT_HASH_METHOD,'PBKDF2'].includes(hash.id)) throw new TypeError(`Can't verify hash with id: ${hash.id}`);
   const iterations=iterationsOf(hash);
   const actual=await derive(passwordText(password),hash.salt,iterations,hash.id==='PBKDF2'?32:64,hash.id==='PBKDF2'?'sha1':'sha512');
   return hash.hash.length===actual.length && timingSafeEqual(hash.hash,actual);
 }
 
-export async function createPasswordHash(password) {
+export async function createPasswordHash(password: unknown) {
   const salt=randomBytes(16);
   return serializePasswordHash({id:DEFAULT_HASH_METHOD,parameters:new Map([['iterations',String(DEFAULT_ITERATIONS)]]),salt,
     hash:await derive(passwordText(password),salt,DEFAULT_ITERATIONS,64,'sha512')});
 }
 
-export async function deriveUnavailablePassword(password) {
+export async function deriveUnavailablePassword(password: unknown) {
   await derive(passwordText(password), unavailablePasswordSalt, DEFAULT_ITERATIONS, 64, 'sha512');
 }
 
-export async function authenticatePassword(username,password,user) {
+export async function authenticatePassword(username: string, password: unknown, user: PasswordUser | null | undefined) {
   if (!user) throw new Error('Invalid username or password');
   if (!user.Password && !password) return {Username:username};
   if (user.Password===null || user.Password===undefined) throw new Error('Invalid username or password');

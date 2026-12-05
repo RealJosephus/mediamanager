@@ -2,10 +2,12 @@
 // OrdinalIgnoreCase is distinct from invariant lower/upper casing.
 import mapping from './resources/ordinal-ignore-case.json' with { type: 'json' };
 
-export function ordinalIgnoreCaseKey(value) {
-  return [...value].map(character => mapping[character] ?? character).join('');
+const scalarMapping: Readonly<Record<string, string | undefined>> = mapping;
+
+export function ordinalIgnoreCaseKey(value: string): string {
+  return [...value].map(character => scalarMapping[character] ?? character).join('');
 }
 
-export function ordinalIgnoreCaseEquals(left, right) {
+export function ordinalIgnoreCaseEquals(left: unknown, right: unknown): boolean {
   return typeof left === 'string' && typeof right === 'string' && left.length === right.length && ordinalIgnoreCaseKey(left) === ordinalIgnoreCaseKey(right);
 }

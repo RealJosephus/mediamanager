@@ -7,10 +7,10 @@ on:
       - '.github/workflows/linux-native-storage.yml'
       - 'package-lock.json'
       - 'packages/plugin-sdk/package.json'
-      - 'packages/plugin-sdk/storage/host-file-times.js'
-      - 'packages/plugin-sdk/storage/linux-rename-worker.js'
-      - 'packages/plugin-sdk/storage/rename-exclusive.js'
-      - 'plugins/local/adapter.js'
+      - 'packages/plugin-sdk/storage/host-file-times.*'
+      - 'packages/plugin-sdk/storage/linux-rename-worker.*'
+      - 'packages/plugin-sdk/storage/rename-exclusive.*'
+      - 'plugins/local/adapter.*'
       - 'tests/storage/host-file-operations.test.js'
   workflow_dispatch:
 
@@ -34,6 +34,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24.16.0'
+      - run: npm ci --bin-links=false --ignore-scripts
+      - run: npm run build
       - name: Verify native storage on Alpine
         env:
           CONTAINER_PLATFORM: ${{ matrix.platform }}

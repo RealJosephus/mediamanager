@@ -3,7 +3,7 @@ const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 const monthShort = months.map(value => value.slice(0, 3));
 const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const dayShort = days.map(value => value.slice(0, 3));
-const standards = {
+const standards: Readonly<Record<string, string>> = {
   d: 'MM/dd/yyyy', D: 'dddd, dd MMMM yyyy', f: 'dddd, dd MMMM yyyy HH:mm', F: 'dddd, dd MMMM yyyy HH:mm:ss',
   g: 'MM/dd/yyyy HH:mm', G: 'MM/dd/yyyy HH:mm:ss', M: 'MMMM dd', m: 'MMMM dd',
   O: 'yyyy-MM-ddTHH:mm:ss.fffffffK', o: 'yyyy-MM-ddTHH:mm:ss.fffffffK',
@@ -11,16 +11,19 @@ const standards = {
   t: 'HH:mm', T: 'HH:mm:ss', u: "yyyy-MM-dd HH:mm:ss'Z'", U: 'dddd, dd MMMM yyyy HH:mm:ss', Y: 'yyyy MMMM', y: 'yyyy MMMM',
 };
 const fields = new Set('dMyhHmsfFtzKg'.split(''));
-const pad = (value, length) => String(value).padStart(length, '0');
-const escapeRegex = value => value.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
-const insensitiveRegex = value => [...value].map(char => {
+const pad = (value: number, length: number) => String(value).padStart(length, '0');
+const escapeRegex = (value: string) => value.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+const insensitiveRegex = (value: string) => [...value].map(char => {
   const lower = char.toLowerCase(), upper = char.toUpperCase();
   return lower !== upper && /^[A-Za-z]$/.test(char) ? `[${upper}${lower}]` : escapeRegex(char);
 }).join('');
-const namesRegex = values => values.map(insensitiveRegex).join('|');
-const formatError = message => new RangeError(message);
+const namesRegex = (values: readonly string[]) => values.map(insensitiveRegex).join('|');
+const formatError = (message: string) => new RangeError(message);
 
-function pattern(format, { parsing = false } = {}) {
+type DateToken = { literal: string } | { literal?: undefined; specifier: string; length: number };
+type DatePatternOptions = { parsing?: boolean };
+
+function pattern(format: string, { parsing = false }: DatePatternOptions = {}) {
   if (format === '') return parsing ? null : standards.G;
   if (format.length === 1) {
     if (parsing && format === '%') return null;
@@ -30,10 +33,13 @@ function pattern(format, { parsing = false } = {}) {
   return format;
 }
 
-function tokens(format, options) {
+function tokens(format: string): DateToken[];
+function tokens(format: string, options: { parsing: true }): DateToken[] | null;
+function tokens(format: string, options?: DatePatternOptions): DateToken[] | null {
   const parsing = options?.parsing === true;
-  format = pattern(format, options); if (format == null) return null;
-  const result = [];
+  const resolved = pattern(format, options); if (resolved == null) return null;
+  format = resolved;
+  const result: DateToken[] = [];
   for (let index = 0; index < format.length;) {
     const char = format[index];
     if (char === "'" || char === '"') {
@@ -80,11 +86,11 @@ function tokens(format, options) {
   return result;
 }
 
-function sourceParts(value, localTime) {
+function sourceParts(value: unknown, localTime: boolean) {
   const text = value instanceof Date ? value.toISOString() : String(value);
   const match = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,7}))?)?)?(Z|[+-]\d{2}:\d{2})?$/.exec(text);
   if (!match) throw new RangeError(`Invalid invariant date value: ${text}`);
-  let [, year, month, day, hour = '00', minute = '00', second = '00', fraction = '', zone = 'Z'] = match;
+  const [, year, month, day, hour = '00', minute = '00', second = '00', fraction = '', zone = 'Z'] = match;
   const local = { year: Number(year), month: Number(month), day: Number(day), hour: Number(hour), minute: Number(minute), second: Number(second), fraction: fraction.padEnd(7, '0'), zone };
   if (local.year < 1 || local.month < 1 || local.month > 12 || local.day < 1 || local.day > 31 || local.hour > 23 || local.minute > 59 || local.second > 59) throw new RangeError(`Invalid invariant date value: ${text}`);
   const date = new Date(0); date.setUTCFullYear(local.year, local.month - 1, local.day); date.setUTCHours(local.hour, local.minute, local.second, Number(local.fraction.slice(0, 3)));
@@ -103,9 +109,11 @@ function sourceParts(value, localTime) {
     minute: date.getUTCMinutes(), second: date.getUTCSeconds(), fraction: local.fraction, zone: localTime ? offsetText : 'Z' };
 }
 
-function dayIndex(parts) { const date = new Date(0); date.setUTCFullYear(parts.year, parts.month - 1, parts.day); return date.getUTCDay(); }
+function dayIndex(parts: Pick<ReturnType<typeof sourceParts>, 'year' | 'month' | 'day'>) {
+  const date = new Date(0); date.setUTCFullYear(parts.year, parts.month - 1, parts.day); return date.getUTCDay();
+}
 
-export function formatInvariantDate(value, format, { localTime = false } = {}) {
+export function formatInvariantDate(value: unknown, format: string, { localTime = false } = {}) {
   const parts = sourceParts(value, localTime && format !== 'U'), values = tokens(format), weekday = dayIndex(parts);
   let output = '';
   for (const token of values) {
@@ -132,16 +140,41 @@ export function formatInvariantDate(value, format, { localTime = false } = {}) {
   return output;
 }
 
-function addGroup(state, name, expression, apply) {
+interface DateFields {
+  year: number;
+  month: number;
+  day: number;
+  hour24: number;
+  minute: number;
+  second: number;
+  fraction: string;
+  weekday?: number;
+  hour12?: number;
+  meridiem?: string;
+  zoneOffset?: number;
+}
+
+interface ParseParts extends DateFields {
+  seen: Set<keyof DateFields>;
+  invalid: boolean;
+}
+
+type ApplyDateGroup = (parts: ParseParts, text: string) => void;
+interface DateParser {
+  regex: string;
+  groups: { key: string; apply: ApplyDateGroup }[];
+}
+
+function addGroup(state: DateParser, name: string, expression: string, apply: ApplyDateGroup) {
   const key = `${name}${state.groups.length}`; state.regex += `(?<${key}>${expression})`; state.groups.push({ key, apply });
 }
 
-function setPart(parts, key, value) {
+function setPart<K extends keyof DateFields>(parts: ParseParts, key: K, value: ParseParts[K]) {
   if (parts.seen.has(key) && parts[key] !== value) parts.invalid = true;
   else { parts[key] = value; parts.seen.add(key); }
 }
 
-function zoneOffset(text) {
+function zoneOffset(text: string) {
   if (!text || text === 'Z') return 0;
   const match = /^([+-])(\d{1,2})(?::?(\d{2}))?$/.exec(text);
   if (!match) return null;
@@ -150,9 +183,9 @@ function zoneOffset(text) {
   return (match[1] === '+' ? 1 : -1) * (hour * 60 + minute);
 }
 
-export function parseInvariantDateExact(value, format, { now = () => new Date() } = {}) {
+export function parseInvariantDateExact(value: unknown, format: string, { now = () => new Date() } = {}) {
   const values = tokens(format, { parsing: true }); if (values == null) return null;
-  const state = { regex: '^', groups: [] };
+  const state: DateParser = { regex: '^', groups: [] };
   for (const token of values) {
     if (token.literal != null) { state.regex += escapeRegex(token.literal); continue; }
     const { specifier, length } = token;
@@ -187,10 +220,11 @@ export function parseInvariantDateExact(value, format, { now = () => new Date() 
       const offset = zoneOffset(text); if (offset == null) parts.invalid = true; else setPart(parts, 'zoneOffset', offset);
     });
     else if (specifier === 'K') addGroup(state, 'zone', `Z{${length}}|(?:[+-]\\d{2}:\\d{2}){${length}}|`, (parts, text) => {
-      const chunks = text.startsWith('Z') ? Array(length).fill('Z') : text ? text.match(/.{6}/g) : [''];
+      const chunks = text.startsWith('Z') ? new Array<string>(length).fill('Z') : text ? text.match(/.{6}/g) ?? [] : [''];
       const offsets = chunks.map(zoneOffset);
-      if (offsets.some(offset => offset == null || offset !== offsets[0])) parts.invalid = true;
-      else setPart(parts, 'zoneOffset', offsets[0]);
+      const firstOffset = offsets[0];
+      if (firstOffset == null || offsets.some(offset => offset !== firstOffset)) parts.invalid = true;
+      else setPart(parts, 'zoneOffset', firstOffset);
     });
     else if (specifier === 'g') addGroup(state, 'era', `${insensitiveRegex('A.D.')}|${insensitiveRegex('AD')}`, () => {});
   }
@@ -199,9 +233,9 @@ export function parseInvariantDateExact(value, format, { now = () => new Date() 
   try { match = new RegExp(state.regex).exec(String(value)); } catch { throw formatError(`Invalid invariant date format: ${format}`); }
   if (!match) return null;
   const current = now(); const hasDate = state.groups.some(group => /^(?:year|month|monthName|day)/.test(group.key));
-  const parts = { year: hasDate ? 1 : current.getUTCFullYear(), month: hasDate ? 1 : current.getUTCMonth() + 1, day: hasDate ? 1 : current.getUTCDate(), hour24: 0, minute: 0, second: 0, fraction: '', seen: new Set(), invalid: false };
+  const parts: ParseParts = { year: hasDate ? 1 : current.getUTCFullYear(), month: hasDate ? 1 : current.getUTCMonth() + 1, day: hasDate ? 1 : current.getUTCDate(), hour24: 0, minute: 0, second: 0, fraction: '', seen: new Set(), invalid: false };
   if (hasDate && !state.groups.some(group => group.key.startsWith('year'))) parts.year = current.getUTCFullYear();
-  for (const group of state.groups) group.apply(parts, match.groups[group.key]);
+  for (const group of state.groups) group.apply(parts, match.groups?.[group.key] ?? '');
   if (parts.invalid || (parts.seen.has('hour12') && parts.seen.has('hour24'))) return null;
   if (parts.meridiem === 'P' && parts.hour12 == null) return null;
   let hour = parts.hour24;
@@ -215,7 +249,7 @@ export function parseInvariantDateExact(value, format, { now = () => new Date() 
   const local = new Date(0); local.setUTCFullYear(parts.year, parts.month - 1, parts.day); local.setUTCHours(hour, parts.minute, parts.second, Number((parts.fraction || '').padEnd(3, '0').slice(0, 3)));
   if (local.getUTCFullYear() !== parts.year || local.getUTCMonth() + 1 !== parts.month || local.getUTCDate() !== parts.day) return null;
   if (parts.weekday != null && local.getUTCDay() !== parts.weekday) return null;
-  if (parts.seen.has('zoneOffset')) {
+  if (parts.zoneOffset != null) {
     local.setTime(local.getTime() - parts.zoneOffset * 60000);
     const minimum = new Date(0); minimum.setUTCFullYear(1, 0, 1); minimum.setUTCHours(0, 0, 0, 0);
     const maximum = new Date(0); maximum.setUTCFullYear(9999, 11, 31); maximum.setUTCHours(23, 59, 59, 999);

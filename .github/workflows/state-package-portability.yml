@@ -26,6 +26,7 @@ jobs:
         with:
           node-version: '24.16.0'
       - run: npm ci --ignore-scripts --bin-links=false
+      - run: npm run build
       - name: Capture with complete TAP
         shell: pwsh
         run: |
@@ -73,6 +74,7 @@ jobs:
         with:
           node-version: '24.16.0'
       - run: npm ci --ignore-scripts --bin-links=false
+      - run: npm run build
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           pattern: state-package-source-*-${{ github.sha }}-*

@@ -2,18 +2,26 @@ import { StorageError } from './errors.js';
 import { normalizePath } from './paths.js';
 import { ordinalIgnoreCaseKey } from './ordinal-comparer.js';
 
+export type IdentityPathStyle = 'windows' | 'uri' | 'posix';
+export interface ParsedSourceUri {
+  scheme: string;
+  origin: string | null;
+  pathname: string;
+  canonical: string;
+}
+
 const scheme = /^[A-Za-z][A-Za-z0-9+.-]*:/u;
-const canonicalUriPath = value => value.replace(/%[0-9a-f]{2}/giu, token => {
+const canonicalUriPath = (value: string) => value.replace(/%[0-9a-f]{2}/giu, token => {
   const character = String.fromCharCode(Number.parseInt(token.slice(1), 16));
   return /^[A-Za-z0-9._~-]$/u.test(character) ? character : token.toUpperCase();
 });
 
-export function identityPathStyle(value) {
+export function identityPathStyle(value?: string | null): IdentityPathStyle {
   return /^(?:[A-Za-z]:|\\\\|\/\/[^\\/]+[\\/][^\\/]+)/u.test(value ?? '') ? 'windows'
     : scheme.test(value ?? '') ? 'uri' : 'posix';
 }
 
-export function parseSourceUri(value, { prefix = false } = {}) {
+export function parseSourceUri(value: unknown, { prefix = false }: { prefix?: boolean } = {}): ParsedSourceUri {
   if (typeof value !== 'string' || !scheme.test(value) || /[\\\u0000-\u001f\u007f]/u.test(value)) {
     throw new StorageError('invalid-path', 'The source URI must be absolute.');
   }
@@ -37,7 +45,7 @@ export function parseSourceUri(value, { prefix = false } = {}) {
   return { scheme: url.protocol, origin, pathname, canonical: origin + pathname };
 }
 
-export function sourceUriWithin(value, root, caseSensitive = true) {
+export function sourceUriWithin(value: unknown, root: unknown, caseSensitive = true): boolean {
   const uri = parseSourceUri(value), prefix = parseSourceUri(root, { prefix: true });
   if (uri.scheme !== prefix.scheme || prefix.origin !== null && uri.origin !== prefix.origin) return false;
   if (prefix.origin === null) return true;
@@ -48,13 +56,13 @@ export function sourceUriWithin(value, root, caseSensitive = true) {
 
 // A URI is one opaque VFS name. Query spelling and the stored identity survive
 // access mapping; VFS path normalization never interprets URI path segments.
-export function sourceUriPath(value) {
+export function sourceUriPath(value: string): string {
   parseSourceUri(value);
   try { return '/' + encodeURIComponent(value); }
   catch { throw new StorageError('invalid-path', 'The source URI contains invalid text.'); }
 }
 
-export function sourceUriFromPath(value) {
+export function sourceUriFromPath(value: unknown): string {
   const path = normalizePath(value);
   if (path === '/' || path.slice(1).includes('/')) throw new StorageError('invalid-path', 'A source URI requires one storage name.');
   let uri;

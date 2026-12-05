@@ -1,10 +1,32 @@
-function urlDecode(value) {
+interface AuthorizationRequest {
+  headers?: ConstructorParameters<typeof Headers>[0];
+  query?: URLSearchParams;
+  url?: string | null;
+}
+
+export interface AuthorizationInfo {
+  Client: string | null;
+  Device: string | null;
+  DeviceId: string | null;
+  Version: string | null;
+  Token: string | null;
+  IsAuthenticated: boolean;
+}
+
+type AuthorizationParts = Record<string, string | null | undefined>;
+
+const legacyQueryFields: ReadonlyArray<readonly [keyof Omit<AuthorizationInfo, 'IsAuthenticated'>, string]> = [
+  ['Client', 'X-Emby-Client'], ['Device', 'X-Emby-Device-Name'], ['DeviceId', 'X-Emby-Device-Id'],
+  ['Version', 'X-Emby-Client-Version'], ['Token', 'X-Emby-Token']
+];
+
+function urlDecode(value: string) {
   // URLSearchParams follows form-url-encoded '+' and invalid UTF-8 replacement rules.
   return new URLSearchParams(`value=${value.replaceAll('&', '%26').replaceAll('#', '%23')}`).get('value');
 }
 
-export function parseAuthorizationParts(value) {
-  const result = Object.create(null);
+export function parseAuthorizationParts(value: string): AuthorizationParts {
+  const result: AuthorizationParts = Object.create(null);
   let escaped = false;
   let start = 0;
   let key = '';
@@ -23,7 +45,7 @@ export function parseAuthorizationParts(value) {
   return result;
 }
 
-function requestSearchParams(url) {
+function requestSearchParams(url: AuthorizationRequest['url']) {
   if (typeof url !== 'string') return new URLSearchParams();
   if (url.startsWith('/')) {
     const hash = url.indexOf('#');
@@ -35,24 +57,23 @@ function requestSearchParams(url) {
   catch { return new URLSearchParams(); }
 }
 
-export function readAuthorization(request, { enableLegacyAuthorization = false } = {}) {
+export function readAuthorization(request: AuthorizationRequest, { enableLegacyAuthorization = false } = {}): AuthorizationInfo {
   const headers = new Headers(request.headers);
   const query = request.query instanceof URLSearchParams ? request.query : requestSearchParams(request.url);
-  const queryValue = name => [...query].filter(([key]) => key.toLowerCase() === name.toLowerCase())
+  const queryValue = (name: string) => [...query].filter(([key]) => key.toLowerCase() === name.toLowerCase())
     .map(([, value]) => value).join(',');
   let raw = headers.get('Authorization');
   if (enableLegacyAuthorization && !raw) raw = headers.get('X-Emby-Authorization');
-  let parts = Object.create(null);
+  let parts: AuthorizationParts = Object.create(null);
   const space = raw?.indexOf(' ') ?? -1;
-  if (space !== -1) {
+  if (raw !== null && space !== -1) {
     const scheme = raw.slice(0, space).toLowerCase();
     if (scheme === 'mediabrowser' || (enableLegacyAuthorization && scheme === 'emby')) parts = parseAuthorizationParts(raw.slice(space + 1));
   }
-  const info = { Client: parts.Client ?? null, Device: parts.Device ?? null,
+  const info: AuthorizationInfo = { Client: parts.Client ?? null, Device: parts.Device ?? null,
     DeviceId: parts.DeviceId ?? null, Version: parts.Version ?? null, Token: parts.Token ?? null, IsAuthenticated: false };
   if (enableLegacyAuthorization) {
-    for (const [field, key] of Object.entries({ Client: 'X-Emby-Client', Device: 'X-Emby-Device-Name',
-      DeviceId: 'X-Emby-Device-Id', Version: 'X-Emby-Client-Version', Token: 'X-Emby-Token' })) {
+    for (const [field, key] of legacyQueryFields) {
       if (!info[field]) info[field] = queryValue(key);
     }
     if (!info.Token) info.Token = headers.get('X-Emby-Token') ?? '';

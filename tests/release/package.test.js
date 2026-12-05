@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cp, lstat, mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readFile, rename, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -8,6 +8,8 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { buildLogMaterials, copyRegular, createReleaseDirectory, dependencyMaterials, fileIdentity, inside, nodeCommand, removeOwned, tree, verifyFiles } from '../../tools/release/materials.js';
 import { resolveDependencyLicenseTexts } from '../../tools/release/license-texts.js';
 import { nativeFullSourceMaterials } from '../../tools/release/native-full-sources.js';
+import { buildRuntime } from '../../tools/build.js';
+import { withRuntimePaths } from '../../tools/runtime-paths.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url)), temporaryParent = path.join(root, '.test-output');
 async function fixture(t) {
@@ -16,6 +18,50 @@ async function fixture(t) {
   t.after(() => removeOwned(temporaryParent, directory));
   return directory;
 }
+
+test('release TypeScript outputs use the JS layout and derive only from tracked source', async t => {
+  const checkout = await fixture(t), delivery = path.join(checkout, 'delivery');
+  await mkdir(path.join(checkout, 'src'));
+  await mkdir(path.join(delivery, 'src'), { recursive: true });
+  await writeFile(path.join(checkout, 'package.json'), '{"type":"module"}');
+  await writeFile(path.join(checkout, 'tsconfig.json'), JSON.stringify({
+    compilerOptions: { target: 'ESNext', module: 'NodeNext', strict: true, noEmit: true, allowJs: true, types: [] },
+    include: ['src/**/*.ts']
+  }));
+  await writeFile(path.join(checkout, 'src/seed.js'), 'export const seed = 41;\n');
+  await writeFile(path.join(checkout, 'src/answer.ts'), "import { seed } from './seed.js';\nexport const answer: number = seed + 1;\n");
+  await writeFile(path.join(checkout, 'src/marker.d.ts'), 'export type Marker = string;\n');
+  const tracked = ['src/answer.ts', 'src/marker.d.ts', 'src/seed.js'];
+  assert.deepEqual(withRuntimePaths(tracked), [...tracked, 'src/answer.js']);
+  await assert.rejects(buildRuntime(checkout, { destination: delivery, tracked: tracked.slice(1) }), /exclusive tracked TypeScript source/u);
+  assert.deepEqual(await buildRuntime(checkout, { destination: delivery, tracked }), ['src/answer.js']);
+  assert.match(await readFile(path.join(delivery, 'src/answer.js'), 'utf8'), /from '\.\/seed\.js';\nexport const answer = seed \+ 1;/u);
+  await assert.rejects(lstat(path.join(delivery, 'src/marker.d.js')), { code: 'ENOENT' });
+  await assert.rejects(lstat(path.join(delivery, 'src/seed.js')), { code: 'ENOENT' });
+});
+
+test('rebuilding after dependency reinstall removes orphaned outputs and keeps handwritten JS', async t => {
+  const checkout = await fixture(t), dependencies = path.join(checkout, 'node_modules');
+  const source = path.join(checkout, 'plugins/test');
+  await mkdir(dependencies);
+  await mkdir(source, { recursive: true });
+  await writeFile(path.join(checkout, 'package.json'), '{"type":"module"}');
+  await writeFile(path.join(checkout, 'tsconfig.json'), JSON.stringify({
+    compilerOptions: { target: 'ESNext', module: 'NodeNext', strict: true, types: [] },
+    include: ['plugins/**/*.ts']
+  }));
+  const handwritten = 'export const original = 1;\n';
+  await writeFile(path.join(source, 'original.js'), handwritten);
+  await writeFile(path.join(source, 'retired.ts'), 'export const generated = 2;\n');
+  assert.deepEqual(await buildRuntime(checkout), ['plugins/test/retired.js']);
+  await rename(path.join(source, 'retired.ts'), path.join(source, 'replacement.ts'));
+  await removeOwned(checkout, dependencies);
+  await mkdir(dependencies);
+
+  assert.deepEqual(await buildRuntime(checkout), ['plugins/test/replacement.js']);
+  await assert.rejects(lstat(path.join(source, 'retired.js')), { code: 'ENOENT' });
+  assert.equal(await readFile(path.join(source, 'original.js'), 'utf8'), handwritten);
+});
 
 test('delivery verification rejects altered bytes, missing files and injected files', async t => {
   const directory = await fixture(t);

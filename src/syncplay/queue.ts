@@ -3,12 +3,38 @@ import { utcTicks, formatUtcTicks } from './time.js';
 
 export const emptyGuid = '00000000000000000000000000000000';
 export const newGuid = () => randomUUID().replaceAll('-', '');
-export const guidKey = value => String(value).replaceAll('-', '').toLowerCase();
+export const guidKey = (value: unknown) => String(value).replaceAll('-', '').toLowerCase();
+
+export interface SyncPlayQueueEntry {
+  ItemId: string;
+  PlaylistItemId: string;
+}
+
+export type SyncPlayRepeatMode = 'RepeatNone' | 'RepeatOne' | 'RepeatAll' | number;
+export type SyncPlayShuffleMode = 'Sorted' | 'Shuffle';
+
+export interface SyncPlayQueueOptions {
+  clock?: () => bigint;
+  createId?: () => string;
+  choose?: (maximum: number) => number;
+}
 
 export class SyncPlayQueue {
-  constructor({ clock = utcTicks, createId = newGuid, choose = randomInt } = {}) {
-    Object.assign(this, { clock, createId, choose });
-    this.reset();
+  clock: () => bigint;
+  createId: () => string;
+  choose: (maximum: number) => number;
+  sorted: SyncPlayQueueEntry[] = [];
+  shuffled: SyncPlayQueueEntry[] = [];
+  index = -1;
+  shuffleMode: SyncPlayShuffleMode = 'Sorted';
+  repeatMode: SyncPlayRepeatMode = 'RepeatNone';
+  lastChange: string;
+
+  constructor({ clock = utcTicks, createId = newGuid, choose = randomInt }: SyncPlayQueueOptions = {}) {
+    this.clock = clock;
+    this.createId = createId;
+    this.choose = choose;
+    this.lastChange = formatUtcTicks(this.clock());
   }
   get playlist() { return this.shuffleMode === 'Shuffle' ? this.shuffled : this.sorted; }
   get current() { return this.playlist[this.index] ?? null; }
@@ -24,35 +50,38 @@ export class SyncPlayQueue {
     this.repeatMode = 'RepeatNone';
     this.changed();
   }
-  createItems(ids) { return ids.map(id => ({ ItemId: guidKey(id), PlaylistItemId: this.createId() })); }
-  shuffle(items) {
+  createItems(ids: readonly string[]): SyncPlayQueueEntry[] {
+    return ids.map(id => ({ ItemId: guidKey(id), PlaylistItemId: this.createId() }));
+  }
+  shuffle(items: SyncPlayQueueEntry[]) {
     for (let remaining = items.length; remaining > 1; remaining--) {
       const index = this.choose(remaining);
       [items[index], items[remaining - 1]] = [items[remaining - 1], items[index]];
     }
   }
-  setPlaylist(ids) {
+  setPlaylist(ids: readonly string[]) {
     this.sorted = this.createItems(ids);
     this.shuffled = [];
     if (this.shuffleMode === 'Shuffle') { this.shuffled = [...this.sorted]; this.shuffle(this.shuffled); }
     this.index = -1;
     this.changed();
   }
-  setIndex(index) {
+  setIndex(index: number) {
     this.index = index >= 0 && index < this.playlist.length ? index : -1;
     this.changed();
   }
-  setItem(id, field = 'PlaylistItemId') {
+  setItem(id: string, field: keyof SyncPlayQueueEntry = 'PlaylistItemId') {
     const key = guidKey(id), index = this.playlist.findIndex(item => item[field] === key);
     if (index === -1) return false;
     this.index = index;
     this.changed();
     return true;
   }
-  append(ids, next = false) {
+  append(ids: readonly string[], next = false) {
     const items = this.createItems(ids);
     if (next) {
-      const sortedIndex = this.shuffleMode === 'Shuffle' ? this.sorted.indexOf(this.current) : this.index;
+      const current = this.current;
+      const sortedIndex = this.shuffleMode === 'Shuffle' ? (current ? this.sorted.indexOf(current) : -1) : this.index;
       this.sorted = this.sorted.slice(0, sortedIndex + 1).concat(items, this.sorted.slice(sortedIndex + 1));
       if (this.shuffleMode === 'Shuffle') {
         this.shuffled = this.shuffled.slice(0, this.index + 1).concat(items, this.shuffled.slice(this.index + 1));
@@ -63,7 +92,7 @@ export class SyncPlayQueue {
     }
     this.changed();
   }
-  clear(clearPlayingItem) {
+  clear(clearPlayingItem: boolean) {
     const current = this.current;
     this.sorted = [];
     this.shuffled = [];
@@ -74,7 +103,7 @@ export class SyncPlayQueue {
     } else this.index = -1;
     this.changed();
   }
-  remove(ids) {
+  remove(ids: readonly string[]) {
     const keys = new Set(ids.map(guidKey));
     const current = this.current;
     const preceding = current ? this.playlist.slice(0, this.index).filter(item => keys.has(item.PlaylistItemId)).length : 0;
@@ -90,19 +119,19 @@ export class SyncPlayQueue {
     this.setItem(current.PlaylistItemId);
     return false;
   }
-  move(id, index) {
+  move(id: string, index: number) {
     const playlist = this.playlist;
     const oldIndex = playlist.findIndex(item => item.PlaylistItemId === guidKey(id));
     if (oldIndex < 0) return false;
     const current = this.current;
     const [item] = playlist.splice(oldIndex, 1);
     playlist.splice(Math.max(0, Math.min(index, playlist.length)), 0, item);
-    this.index = playlist.indexOf(current);
+    this.index = current ? playlist.indexOf(current) : -1;
     this.changed();
     return true;
   }
-  setRepeat(mode) { this.repeatMode = mode; this.changed(); }
-  setShuffle(mode) {
+  setRepeat(mode: SyncPlayRepeatMode) { this.repeatMode = mode; this.changed(); }
+  setShuffle(mode: SyncPlayShuffleMode | number) {
     if (mode === 'Shuffle') {
       const current = this.current;
       this.shuffled = this.isPlaying && this.shuffleMode === 'Shuffle' ? [...this.shuffled] : [...this.sorted];
@@ -117,7 +146,7 @@ export class SyncPlayQueue {
     }
     this.changed();
   }
-  advance(direction) {
+  advance(direction: number) {
     if (!this.playlist.length) return false;
     if (this.repeatMode === 'RepeatOne') { this.changed(); return true; }
     this.index += direction;

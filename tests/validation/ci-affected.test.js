@@ -416,11 +416,14 @@ test('fallback and manual modes preserve existing availability selection, while 
 test('fallback reports unavailable tests that consume a changed production module', () => {
   const source = 'src/library/item.js', helper = 'tests/helpers/item.js';
   const entries = [entry(source), entry(helper, { imports: [source] }), entry(first, { imports: [helper] }), entry(second, { imports: [source] }), entry(unrelated)];
-  const impact = plan(entries, [change(source)]);
   const reasons = [{ code: 'service-not-provisioned', service: 'jellyfinDll' }];
   const classification = { records: [{ path: first, selected: false, reasons }, { path: second, selected: true, reasons: [] },
     { path: unrelated, selected: false, reasons }] };
-  assert.equal(impact.mode, 'allavailable');
-  assert.deepEqual(unavailableChangedTests(classification, impact, { entries }), [{ path: first, reasons }]);
-  assert.deepEqual(affectedUnavailable(classification, impact), []);
+  for (const edited of [change(source), change('src/library/item.ts'),
+    { status: 'R100', path: 'src/library/renamed.ts', previousPath: 'src/library/item.ts' }]) {
+    const impact = plan(entries, [edited]);
+    assert.equal(impact.mode, 'allavailable');
+    assert.deepEqual(unavailableChangedTests(classification, impact, { entries }), [{ path: first, reasons }], edited.path);
+    assert.deepEqual(affectedUnavailable(classification, impact), []);
+  }
 });
