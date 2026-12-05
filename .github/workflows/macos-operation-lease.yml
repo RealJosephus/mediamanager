@@ -28,17 +28,22 @@ jobs:
           import { execFileSync } from 'node:child_process';
           import { createHash } from 'node:crypto';
           import { lstat, readFile, writeFile } from 'node:fs/promises';
+          import { runtimePath } from './tools/runtime-paths.js';
           const git = args => execFileSync('git', args);
           const head = git(['rev-parse', 'HEAD']).toString().trim();
           const tree = git(['rev-parse', 'HEAD^{tree}']).toString().trim();
           const pin = bytes => ({ bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
           const sources = [];
-          for (const path of ['src/migration/operation-lease.js', 'src/plugins/host.js',
+          for (const path of ['src/migration/operation-lease.ts', 'src/plugins/host.ts',
+            'tools/build.js', 'tools/runtime-paths.js', 'tsconfig.json', 'package.json', 'package-lock.json',
             'tests/migration/operation-lease.test.js', 'tests/helpers/operation-lease-owner.js',
             '.github/workflows/macos-operation-lease.yml']) {
             const bytes = await readFile(path), committed = git(['show', head + ':' + path]);
             if (!bytes.equals(committed)) throw new Error('The actual test source differs from its fixed candidate: ' + path);
-            sources.push({ path, ...pin(bytes) });
+            const source = { path, ...pin(bytes) };
+            const output = runtimePath(path);
+            if (output) source.runtime = { path: output, ...pin(await readFile(output)) };
+            sources.push(source);
           }
           const parents = [];
           for (const path of ['/', '/Users', '/Users/Shared']) {
