@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { registerMediaSegmentRoutes } from '../../src/http/media-segment-routes.js';
 import { DomainStore } from '../../src/database/domain-store.js';
 import { SqliteDatabase } from '../../src/database/sqlite.js';
 import { AuthenticationService } from '../../src/users/authentication-service.js';
@@ -72,6 +74,19 @@ async function application(database, capture, diagnostics) {
     await new Promise((resolve, reject) => app.server.close(error => error ? reject(error) : resolve())); await store.close();
   } };
 }
+
+test('default segment reader validates the ID and reports a missing item before looking up its collection', async () => {
+  let handler;
+  const library = { options: {}, withItemRecord() { throw Object.assign(new Error('Missing item'), { status: 404 }); } };
+  registerMediaSegmentRoutes((_method, _route, action) => { handler = action; }, { library, store: { run: operation => operation({}) } });
+  for (const [id, status] of [['0'.repeat(32), 400], [itemId, 404]]) {
+    const request = Object.assign(new PassThrough(), { headers: {} }), response = new PassThrough();
+    try {
+      const result = handler({ queryInput: { itemId: id }, auth: {}, signal: new AbortController().signal });
+      await assert.rejects(result.send(request, response), error => error.status === status);
+    } finally { request.destroy(); response.destroy(); }
+  }
+});
 
 test('MediaSegments uses actual MVC and Native EF rows with bounded PG HTTP delivery and insertion-order exchange', {
   skip: !enabled, timeout: 600000,

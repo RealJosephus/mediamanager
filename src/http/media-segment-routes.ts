@@ -70,7 +70,6 @@ interface MediaSegmentRouteServices {
 
 function hasSegmentLibrary(library: object | undefined): library is SegmentLibrary {
   return typeof failureProperty(library, 'withItemRecord') === 'function'
-    && typeof failureProperty(library, 'getCollectionFolders') === 'function'
     && failureProperty(library, 'options') != null;
 }
 

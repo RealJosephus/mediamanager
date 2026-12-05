@@ -59,7 +59,9 @@ function playable(item: SegmentItem): item is PlayableSegmentItem {
 }
 
 function readChapter(row: { readonly Name?: unknown; readonly StartPositionTicks?: unknown }): SegmentChapter {
-  const { Name, StartPositionTicks } = row;
+  const { Name } = row;
+  const ticks = row.StartPositionTicks;
+  const StartPositionTicks = typeof ticks === 'number' && Number.isSafeInteger(ticks) ? BigInt(ticks) : ticks;
   if ((Name != null && typeof Name !== 'string') || (StartPositionTicks != null && typeof StartPositionTicks !== 'bigint')) {
     throw new TypeError('The analysis chapter has invalid native metadata.');
   }

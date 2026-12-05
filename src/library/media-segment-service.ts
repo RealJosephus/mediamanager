@@ -20,7 +20,7 @@ type SegmentItem = Pick<NativeItemEntity, 'Id' | 'Type' | 'Path'> & { RunTimeTic
 type SegmentProvider = { name: string };
 export interface SegmentLibrary {
   options: { libraryOptions?: LibraryOptionsMap; expandPath?(path: string | null): string | null | undefined };
-  getCollectionFolders(item: SegmentItem): Work<readonly SegmentItem[]>;
+  getCollectionFolders?(item: SegmentItem): Work<readonly SegmentItem[]>;
   withItemRecord<Result>(id: unknown, options: { user?: DtoUser | null }, operation: (item: SegmentItem) => Work<Result>): Promise<Result>;
 }
 interface SegmentServiceOptions {
@@ -89,8 +89,12 @@ export class MediaSegmentService {
   }
 
   async disabledProviderNames(item: SegmentItem) {
-    const folders = item.Type === 'CollectionFolder' ? [item] : await this.library.getCollectionFolders(item);
-    const folder = folders.find(value => value.Type === 'CollectionFolder');
+    let folder: SegmentItem | undefined = item;
+    if (item.Type !== 'CollectionFolder') {
+      if (!this.library.getCollectionFolders) throw new TypeError('Reading segment provider settings requires a collection folder lookup.');
+      const folders = await this.library.getCollectionFolders(item);
+      folder = folders.find(value => value.Type === 'CollectionFolder');
+    }
     const options = this.library.options.libraryOptions;
     const libraryOptions = (options instanceof Map ? options.get(idKey(folder?.Id)) ?? (folder && options.get(folder.Id))
       : options?.[folder?.Id ?? 'undefined'] ?? options?.[idKey(folder?.Id)]) ?? defaultLibraryOptions();
