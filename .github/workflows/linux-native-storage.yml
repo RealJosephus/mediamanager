@@ -5,12 +5,15 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/linux-native-storage.yml'
+      - '.gitattributes'
+      - 'tools/build.js'
+      - 'tools/runtime-paths.js'
+      - 'tsconfig.json'
       - 'package-lock.json'
       - 'packages/plugin-sdk/package.json'
-      - 'packages/plugin-sdk/storage/host-file-times.*'
-      - 'packages/plugin-sdk/storage/linux-rename-worker.*'
-      - 'packages/plugin-sdk/storage/rename-exclusive.*'
-      - 'plugins/local/adapter.*'
+      - 'packages/plugin-sdk/storage/**'
+      - 'src/storage/**'
+      - 'plugins/local/**'
       - 'tests/storage/host-file-operations.test.js'
   workflow_dispatch:
 
