@@ -1,5 +1,6 @@
 import type { PostgresDatabase } from '../database/postgres.js';
 import type { PostgresRuntimeTables } from '../database/postgres-contracts.js';
+import type { PersistedPersonRow } from '../database/postgres-persistence-query.js';
 import type { ItemSortConfiguration } from '../database/postgres-item-query-contracts.js';
 import type { NativeImageRow } from '../database/native-relation-order.js';
 import type { ImageAssetFileSystem, MetadataImageAssets } from '../metadata/image-assets.js';
@@ -97,7 +98,7 @@ export interface DtoCacheEntries {
   trickplayRowsByItem: TrickplayInfoRow[];
   metadataFieldRowsByItem: PostgresRuntimeTables['BaseItemMetadataFields'][];
   peopleLinksByItem: PostgresRuntimeTables['PeopleBaseItemMap'][];
-  peopleById: PostgresRuntimeTables['Peoples'];
+  peopleById: PersistedPersonRow;
   dtoOwnedExtraCounts: ExtraCounts;
 }
 export type DtoRowCaches = { [Cache in keyof DtoCacheEntries]?: Map<string, DtoCacheEntries[Cache]> };

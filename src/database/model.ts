@@ -1,5 +1,6 @@
 import { postgresColumnType } from './native-text-sql.js';
 import model from './native-model.json' with { type: 'json' };
+import type NativeModel from './native-model.json';
 
 export type NativeDatabaseDialect = 'sqlite' | 'postgres';
 export interface NativeColumn {
@@ -38,7 +39,7 @@ export interface NativeTable {
   foreignKeys: readonly NativeForeignKey[];
 }
 
-export const nativeModel: Omit<typeof model, 'tables'> & { tables: readonly NativeTable[] } = model;
+export const nativeModel: Omit<typeof NativeModel, 'tables'> & { tables: readonly NativeTable[] } = model;
 export const postgresStorageModel = Object.freeze({
   ...nativeModel,
   tables: nativeModel.tables.map(table => ({
