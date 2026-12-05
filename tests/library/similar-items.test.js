@@ -44,6 +44,28 @@ function local(name, values, calls, failure) {
   } };
 }
 
+test('local providers accept ordered iterables and preserve valid neighbors of a malformed result', async () => {
+  const values = [item('first', 'first'), item(17, 'numeric'), item('', 'missing'), item('last', 'last')];
+  const manager = new SimilarItemsManager({ providers: [
+    { kind: 'local', itemTypes: {}, getItems() { assert.fail('unsupported item type'); } },
+    { kind: 'local', itemTypes: { some: check => check('Series') }, getItems: () => new Set(values) },
+    local('next', [item('next', 'next')], []),
+  ] });
+  assert.deepEqual((await invoke(manager)).map(result => result.Id), ['first', 17, 'next', 'last']);
+});
+
+test('local provider results are enumerated before the requested limit is applied', async () => {
+  const visited = [];
+  const values = [item('first', 'first'), item('second', 'second'), item('third', 'third')];
+  const manager = new SimilarItemsManager({ providers: [{ name: 'Local', kind: 'local', itemTypes: ['Series'], getItems: () => values }] });
+  const result = await invoke(manager, { limit: 1, presentationKey(value) {
+    visited.push(value.Id);
+    return value.PresentationUniqueKey;
+  } });
+  assert.deepEqual(result.map(value => value.Id), ['first']);
+  assert.deepEqual(visited, ['source', 'first', 'second', 'third']);
+});
+
 test('SimilarItemsManager matches pinned provider ordering, remaining limits, failures and cancellation', async () => {
   const values = [item('one', 'local-one'), item('two', 'local-two'), item('three', 'local-three')];
   const calls = [];

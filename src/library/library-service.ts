@@ -2953,8 +2953,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       ? this.options.libraryOptions.get(idKey(id)) ?? (id === undefined ? undefined : this.options.libraryOptions.get(id))
       : this.options.libraryOptions?.[String(id)] ?? this.options.libraryOptions?.[idKey(id)];
     const itemStates = new WeakMap<SimilarItemIdentity, LibraryQueryState>([[source, navigation]]);
-    const foldersFor = (item: SimilarItemIdentity) => item.Type === 'CollectionFolder' ? Promise.resolve([item])
-      : this.getCollectionFolders(item, itemStates.get(item) ?? navigation);
+    const foldersFor = (item: SimilarItemIdentity) => {
+      const reference = isNativeItemEntity(item) ? item : { ...item, Id: String(item.Id) };
+      return item.Type === 'CollectionFolder' ? Promise.resolve([reference])
+        : this.getCollectionFolders(reference, itemStates.get(item) ?? navigation);
+    };
     const libraryOptionsFor = async (item: SimilarItemIdentity) => optionsFor((await foldersFor(item))
       .find(folder => folder.Type === 'CollectionFolder')?.Id) ?? {};
     const libraryOptions = await libraryOptionsFor(source);
@@ -3009,7 +3012,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const providers = item.ProviderIds;
       const ProviderIds: Map<string, unknown> | Record<string, unknown> | undefined = providers instanceof Map
         ? providers : providers !== null && typeof providers === 'object' ? Object.fromEntries(Object.entries(providers)) : undefined;
-      return createPresentationUniqueKey({ ...item, ProviderIds }, { libraryOptions, collectionFolders });
+      return createPresentationUniqueKey({ ...item, Id: String(item.Id), ProviderIds }, { libraryOptions, collectionFolders });
     };
     const localProvider = {
       name: 'Local Genre/Tag', kind: 'local', itemTypes: [source.Type],
@@ -3088,10 +3091,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     });
 
     if (!allowed.length) return { Items: [], TotalRecordCount: 0, StartIndex: 0 };
-    const selectedRows = await loadPostgresRowsByIds(db, allowed.map(item => item.Id));
+    const selectedIds = allowed.map(item => String(item.Id));
+    const selectedRows = await loadPostgresRowsByIds(db, selectedIds);
     const graphRows = await loadPostgresPageGraph(db, selectedRows, navigationRows);
     const state = await this.load(db, user, { baseRows: graphRows });
-    state.folderStats = await this.#folderStats(db, allowed.map(item => item.Id), user, state);
+    state.folderStats = await this.#folderStats(db, selectedIds, user, state);
     const options = dtoOptions(projectionInput);
     if (user && readerPolicy(user).AllowedTags?.length) options.fields.add('tags');
     const projectionItems = allowed.map(selected => state.byId.get(idKey(selected.Id))).filter(hasItem);

@@ -26,7 +26,7 @@ type SimilarProvider = {
   cacheDuration?: unknown;
 };
 type SimilarTypeOptions = { SimilarItemProviders?: readonly (string | null)[] | null; SimilarItemProviderOrder?: readonly (string | null)[] | null };
-export type SimilarItemIdentity = { Id: string; Type?: string | null; ProviderIds?: unknown; PresentationUniqueKey?: unknown };
+export type SimilarItemIdentity = { Id: string | number; Type?: string | null; ProviderIds?: unknown; PresentationUniqueKey?: unknown };
 export type SimilarProviderQuery<User = unknown> = {
   user: User | null;
   limit: number;
@@ -87,7 +87,8 @@ function isSimilarProvider(provider: unknown): provider is SimilarProvider {
 }
 
 function isSimilarIdentity(item: unknown): item is SimilarItemIdentity {
-  return typeof failureProperty(item, 'Id') === 'string';
+  const id = failureProperty(item, 'Id');
+  return typeof id === 'string' ? id.trim().length > 0 : Number.isSafeInteger(id);
 }
 
 function isUnpagedResult(result: ResolvedReferences): result is readonly SimilarItemIdentity[] {
@@ -110,8 +111,8 @@ function providerOrder(order: readonly (string | null)[] | null | undefined, nam
 
 function providerSupports(provider: SimilarProvider, itemType: string) {
   if (!provider.itemTypes) return true;
-  if (!Array.isArray(provider.itemTypes)) throw new TypeError('Similar item provider types must be an array.');
-  return provider.itemTypes.some((value: unknown) => ordinalKey(value) === ordinalKey(itemType));
+  const some = failureProperty(provider.itemTypes, 'some');
+  return typeof some === 'function' && Boolean(some.call(provider.itemTypes, (value: unknown) => ordinalKey(value) === ordinalKey(itemType)));
 }
 
 function isRemoteEnabled(provider: SimilarProvider, configured?: readonly (string | null)[] | null) {
@@ -290,7 +291,13 @@ export class SimilarItemsManager {
 
   discoverProviders(itemType: string, additionalProviders: readonly unknown[] = []) {
     return [...additionalProviders, ...this.providers, ...this.extensions()]
-      .filter(isSimilarProvider).filter(provider => providerSupports(provider, itemType));
+      .filter(isSimilarProvider).filter(provider => {
+        try { return providerSupports(provider, itemType); }
+        catch (error) {
+          this.logger.warn?.(error, `Could not read item types for similar items provider ${provider.name}`);
+          return false;
+        }
+      });
   }
 
   matchingProviders(itemType: string, typeOptions?: SimilarTypeOptions | null, additionalProviders: readonly unknown[] = []) {
@@ -401,7 +408,7 @@ export class SimilarItemsManager {
       }
       const pageItems: readonly SimilarItemIdentity[] = items;
       for (const item of pageItems) {
-        if (excludeIds.has(context.idKey(item.Id))) continue;
+        if (excludeIds.has(context.idKey(String(item.Id)))) continue;
         const presentationKey = await context.presentationKey(item);
         if (excludeKeys.has(context.presentationKeyKey(presentationKey))) continue;
         for (const name of providerNames.values()) {
@@ -426,7 +433,7 @@ export class SimilarItemsManager {
       after = response.nextCursor;
     }
     for (const [key, value] of resolved) {
-      excludeIds.add(context.idKey(value.item.Id));
+      excludeIds.add(context.idKey(String(value.item.Id)));
       excludeKeys.add(key);
     }
     return [...resolved.values()];
@@ -439,7 +446,7 @@ export class SimilarItemsManager {
     const context = { idKey, presentationKey, presentationKeyKey, resolveRemote };
     const orderedProviders = this.matchingProviders(itemType, typeOptions, additionalProviders);
     const allResults: SimilarCandidate[] = [];
-    const excludeIds = new Set([idKey(item.Id)]);
+    const excludeIds = new Set([idKey(String(item.Id))]);
     const excludeKeys = new Set([presentationKeyKey(await presentationKey(item))]);
 
     for (const [providerOrderIndex, provider] of orderedProviders.entries()) {
@@ -450,11 +457,13 @@ export class SimilarItemsManager {
             excludeItemIds: [...excludeIds], excludeArtistIds };
           if (typeof provider.getItems !== 'function') throw new TypeError('A local similar items provider must supply items.');
           const items: unknown = await provider.getItems(item, query, signal);
-          if (!Array.isArray(items)) throw new TypeError('A local similar items provider must return an item array.');
-          const returned: readonly unknown[] = items;
-          for (const [position, result] of returned.entries()) {
-            if (!isSimilarIdentity(result)) throw new TypeError('A similar item requires an item identity.');
-            const id = idKey(result.Id), key = presentationKeyKey(await presentationKey(result));
+          if (typeof items === 'string' || !isReferenceBatch(items)) throw new TypeError('A local similar items provider must return iterable items.');
+          let position = -1;
+          for await (const result of items) {
+            position++;
+            if (signal?.aborted) break;
+            if (!isSimilarIdentity(result)) continue;
+            const id = idKey(String(result.Id)), key = presentationKeyKey(await presentationKey(result));
             const newId = !excludeIds.has(id), newKey = !excludeKeys.has(key);
             excludeIds.add(id); excludeKeys.add(key);
             if (newId && newKey) allResults.push({ item: result,
