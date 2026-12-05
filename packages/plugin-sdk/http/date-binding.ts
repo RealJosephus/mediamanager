@@ -1,1 +1,1 @@
-export * from '../../../src/http/date-binding.js';
+export * from '@mediamanager/server-runtime/http/date-binding.js';

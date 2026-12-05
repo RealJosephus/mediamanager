@@ -1,1 +1,1 @@
-export * from '../../../src/lyrics/contract.js';
+export * from '@mediamanager/server-runtime/lyrics/contract.js';

@@ -1,1 +1,1 @@
-export * from '../../../src/core/configuration-file.js';
+export * from '@mediamanager/server-runtime/core/configuration-file.js';

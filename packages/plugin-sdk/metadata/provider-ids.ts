@@ -1,1 +1,1 @@
-export * from '../../../src/metadata/provider-ids.js';
+export * from '@mediamanager/server-runtime/metadata/provider-ids.js';

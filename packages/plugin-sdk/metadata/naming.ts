@@ -1,1 +1,1 @@
-export * from '../../../src/metadata/naming.js';
+export * from '@mediamanager/server-runtime/metadata/naming.js';

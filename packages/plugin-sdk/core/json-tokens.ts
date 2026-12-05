@@ -1,1 +1,1 @@
-export { tokenizeJson } from '../../../src/core/json-tokens.js';
+export { tokenizeJson } from '@mediamanager/server-runtime/core/json-tokens.js';

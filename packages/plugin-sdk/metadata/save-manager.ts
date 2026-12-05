@@ -1,1 +1,1 @@
-export * from '../../../src/metadata/save-manager.js';
+export * from '@mediamanager/server-runtime/metadata/save-manager.js';

@@ -1,1 +1,1 @@
-export * from '../../../src/plugins/live-tv-contract.js';
+export * from '@mediamanager/server-runtime/plugins/live-tv-contract.js';

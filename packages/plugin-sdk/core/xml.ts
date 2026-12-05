@@ -1,1 +1,1 @@
-export * from '../../../src/core/xml.js';
+export * from '@mediamanager/server-runtime/core/xml.js';

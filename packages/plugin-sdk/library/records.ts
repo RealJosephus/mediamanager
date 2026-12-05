@@ -1,1 +1,1 @@
-export * from '../../../src/library/records.js';
+export * from '@mediamanager/server-runtime/library/records.js';

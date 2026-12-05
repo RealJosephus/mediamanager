@@ -1,1 +1,1 @@
-export * from '../../../src/library/native-item-cohort.js';
+export * from '@mediamanager/server-runtime/library/native-item-cohort.js';

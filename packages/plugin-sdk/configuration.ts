@@ -1,13 +1,13 @@
-import { createConfigurationReader } from '../../src/core/configuration-xml.js';
-import { createConfigurationWriter, loadConfigurationFile } from '../../src/core/configuration-file.js';
-import { wireGuid } from '../../src/users/native.js';
-import model from '../../src/core/resources/configuration-model.json' with { type: 'json' };
+import { createConfigurationReader } from '@mediamanager/server-runtime/core/configuration-xml.js';
+import { createConfigurationWriter, loadConfigurationFile } from '@mediamanager/server-runtime/core/configuration-file.js';
+import { wireGuid } from '@mediamanager/server-runtime/users/native.js';
+import model from '@mediamanager/server-runtime/core/resources/configuration-model.json' with { type: 'json' };
 import type {
   ConfigurationDefinition, ConfigurationEnumMember, ConfigurationModel, ConfigurationType, ConfigurationValues
-} from '../../src/core/configuration-contract.js';
+} from '@mediamanager/server-runtime/core/configuration-contract.js';
 import type * as fs from 'node:fs/promises';
 
-interface NativeConfigurationLoadOptions {
+export interface NativeConfigurationLoadOptions {
   fileSystem?: typeof fs;
   onError?: (error?: unknown) => void;
   processors?: number;

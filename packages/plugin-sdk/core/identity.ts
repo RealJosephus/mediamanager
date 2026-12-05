@@ -1,1 +1,1 @@
-export * from '../../../src/core/identity.js';
+export * from '@mediamanager/server-runtime/core/identity.js';

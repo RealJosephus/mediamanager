@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['tools/release/**', 'tests/release/**', 'tools/ci/release-health.mjs', 'tools/build.js', 'tools/runtime-paths.js', 'tsconfig.json', 'package.json', 'package-lock.json', '.github/workflows/release-package.yml']
+    paths: ['tools/release/**', 'tests/release/**', 'tools/ci/release-health.mjs', 'tools/ci/check-plugin-sdk.js', 'tools/pack-plugin-sdk.js', 'packages/plugin-sdk/**', 'src/package.json', '.gitattributes', 'tools/build.js', 'tools/runtime-paths.js', 'tsconfig.json', 'package.json', 'package-lock.json', '.github/workflows/release-package.yml']
   pull_request:
-    paths: ['tools/release/**', 'tests/release/**', 'tools/ci/release-health.mjs', 'tools/build.js', 'tools/runtime-paths.js', 'tsconfig.json', 'package.json', 'package-lock.json', '.github/workflows/release-package.yml']
+    paths: ['tools/release/**', 'tests/release/**', 'tools/ci/release-health.mjs', 'tools/ci/check-plugin-sdk.js', 'tools/pack-plugin-sdk.js', 'packages/plugin-sdk/**', 'src/package.json', '.gitattributes', 'tools/build.js', 'tools/runtime-paths.js', 'tsconfig.json', 'package.json', 'package-lock.json', '.github/workflows/release-package.yml']
 
 permissions:
   contents: read
@@ -40,6 +40,8 @@ jobs:
         run: npm ci --bin-links=false --ignore-scripts
       - name: Build TypeScript runtime
         run: npm run build
+      - name: Install and typecheck the packed plugin SDK outside the checkout
+        run: node tools/ci/check-plugin-sdk.js
       - name: Check delivery integrity behavior
         run: node --test tests/release/package.test.js tests/release/rsvg-cargo-sources.test.js tests/release/native-fallback-sources.test.js tests/release/source-archive-stream.test.js tests/release/skia-sources.test.js tests/release/skia-dependency-sources.test.js tests/release/canvas-cargo-sources.test.js tests/release/rsvg-windows-sources.test.js tests/release/rsvg-original-notices.test.js tests/release/canvas-current-graphs.test.js tests/release/native-aggregate-sources.test.js tests/release/rsvg-posix-sources.test.js tests/release/windows-native-build-inputs.test.js tests/release/windows-native-aggregate-sources.test.js tests/release/native-recombination-linux.test.js
       - name: Assemble this candidate with locked production distributions

@@ -1,1 +1,1 @@
-export * from '../../../src/library/metadata-children.js';
+export * from '@mediamanager/server-runtime/library/metadata-children.js';

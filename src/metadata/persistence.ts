@@ -63,7 +63,7 @@ interface PersistableImage {
   Height?: number | null;
   Blurhash?: Uint8Array | string | null;
 }
-interface PersistedMetadataItem extends NativeItemEntity {
+export interface PersistedMetadataItem extends NativeItemEntity {
   ImageInfos: readonly (NativeItemImage & PersistableImage & { BlurHash?: string | null })[] | null;
   LinkedChildrenLoaded?: boolean;
   LockedFields?: readonly (string | number)[] | null;

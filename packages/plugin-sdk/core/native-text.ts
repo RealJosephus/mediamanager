@@ -1,1 +1,1 @@
-export * from '../../../src/core/native-text.js';
+export * from '@mediamanager/server-runtime/core/native-text.js';

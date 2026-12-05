@@ -1,1 +1,1 @@
-export * from '../../../src/database/native-text-sql.js';
+export * from '@mediamanager/server-runtime/database/native-text-sql.js';

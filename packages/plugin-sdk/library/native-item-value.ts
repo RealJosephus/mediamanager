@@ -1,1 +1,1 @@
-export * from '../../../src/library/native-item-value.js';
+export * from '@mediamanager/server-runtime/library/native-item-value.js';

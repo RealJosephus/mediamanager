@@ -2,6 +2,8 @@
 
 [Live TV extensions](live-tv/README.md) · [Lyrics providers](lyrics/README.md) · [Storage adapters](storage/README.md)
 
+From the repository root, run `npm ci` and `npm pack --workspace @mediamanager/plugin-sdk` to build an installable SDK archive. Install that archive in a separate Node.js project to use the same subpaths and TypeScript declarations as a hosted plugin. The archive includes the matching server runtime.
+
 ## Publish a plugin
 
 Set `mediamanager.entry` in the package's top-level `package.json`. The entry module exports `activate(context)`.

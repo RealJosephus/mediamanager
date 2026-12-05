@@ -1,1 +1,1 @@
-export { quoteNativeJsonString } from '../../../src/core/json.js';
+export { quoteNativeJsonString } from '@mediamanager/server-runtime/core/json.js';

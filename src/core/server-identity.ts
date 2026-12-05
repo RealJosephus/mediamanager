@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { renameExclusive } from '../../packages/plugin-sdk/storage/rename-exclusive.js';
+import { renameExclusive } from '@mediamanager/plugin-sdk/storage/rename-exclusive';
 import { nativeGuid } from '../users/native.js';
 import { decodeNativeText } from './native-text.js';
 

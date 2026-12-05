@@ -1,4 +1,4 @@
-import { hostFolderCapacity } from '../../packages/plugin-sdk/storage/host-capacity.js';
+import { hostFolderCapacity } from '@mediamanager/plugin-sdk/storage/host-capacity';
 import { idKey } from '../library/records.js';
 import { identityPathStyle } from '../storage/uri.js';
 import type { EncodingPaths } from '../core/encoding-paths.js';

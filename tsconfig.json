@@ -2,6 +2,7 @@
   "compilerOptions": {
     "target": "ESNext",
     "module": "NodeNext",
+    "paths": { "@mediamanager/server-runtime/*": ["./src/*"] },
     "lib": ["ESNext"],
     "types": ["node"],
     "strict": true,
@@ -14,5 +15,6 @@
     "noUncheckedSideEffectImports": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["src", "packages/plugin-sdk", "plugins"]
+  "include": ["src", "packages/plugin-sdk", "plugins"],
+  "exclude": ["**/node_modules", "src/sdk-types"]
 }

@@ -1,1 +1,1 @@
-export * from '../../../src/library/series-reference.js';
+export * from '@mediamanager/server-runtime/library/series-reference.js';

@@ -1,1 +1,1 @@
-export * from '../../../src/tasks/refresh-library-task.js';
+export * from '@mediamanager/server-runtime/tasks/refresh-library-task.js';

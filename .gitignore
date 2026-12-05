@@ -13,6 +13,10 @@
 /packages/plugin-sdk/**/*.js
 /packages/plugin-sdk/**/*.mjs
 /packages/plugin-sdk/**/*.cjs
+/packages/plugin-sdk/**/*.d.ts
+/packages/plugin-sdk/node_modules/
+/packages/plugin-sdk/LICENSE
+/src/sdk-types/
 /plugins/**/*.js
 /plugins/**/*.mjs
 /plugins/**/*.cjs

@@ -1,1 +1,1 @@
-export * from '../../../src/library/postgres-search-provider.js';
+export * from '@mediamanager/server-runtime/library/postgres-search-provider.js';

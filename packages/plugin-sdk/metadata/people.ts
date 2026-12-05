@@ -1,1 +1,1 @@
-export * from '../../../src/metadata/people.js';
+export * from '@mediamanager/server-runtime/metadata/people.js';

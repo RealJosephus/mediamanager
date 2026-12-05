@@ -1,1 +1,1 @@
-export * from '../../../src/storage/ordinal-comparer.js';
+export * from '@mediamanager/server-runtime/storage/ordinal-comparer.js';

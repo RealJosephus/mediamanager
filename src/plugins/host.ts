@@ -11,7 +11,7 @@ import { isLiveTvExtensionKind, liveTvSignalPositions, validateLiveTvExtension, 
   validateOwnedLiveTvStream } from './live-tv-contract.js';
 import { inspectPackage, stagePackage, stageInstalledPackage, stageInspectedPackage, upgradePackageDigest, verifyRelease, installedImage, imageType, physicalDirectory, officialPackagesPath, validPluginId } from './package.js';
 import { PluginCatalog, pluginGuid, nativePluginVersion, pluginManifest } from './repository.js';
-import { createConfigurationBinding } from '../../packages/plugin-sdk/configuration.js';
+import { createConfigurationBinding } from '@mediamanager/plugin-sdk/configuration';
 import { lyricSignalPositions, validateLyricExtension, copyLyricProviderResult } from '../lyrics/contract.js';
 import { subtitleSignalPositions, validateSubtitleExtension, copySubtitleProviderResult } from '../playback/remote-subtitles.js';
 import { storageOwnership } from '../storage/ownership.js';

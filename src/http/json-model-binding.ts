@@ -16,7 +16,7 @@ export interface JsonModelReadContext {
   failure(message?: string, failureEnd?: number): never;
 }
 
-interface ModelRuleOptions {
+export interface ModelRuleOptions {
   nullable?: boolean;
   nullAsDefault?: unknown;
   allowString?: boolean;

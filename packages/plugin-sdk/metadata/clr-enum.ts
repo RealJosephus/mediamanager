@@ -1,1 +1,1 @@
-export * from '../../../src/metadata/clr-enum.js';
+export * from '@mediamanager/server-runtime/metadata/clr-enum.js';

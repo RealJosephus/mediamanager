@@ -4,7 +4,16 @@
   "type": "module",
   "license": "GPL-2.0-only",
   "dependencies": {
-    "koffi": "3.3.3"
+    "@mediamanager/server-runtime": "0.1.0",
+    "@napi-rs/canvas": "1.0.9",
+    "fast-xml-parser": "^5.11.1",
+    "koffi": "3.3.3",
+    "pg": "^8.23.0",
+    "sharp": "0.35.4",
+    "transliteration": "2.6.1",
+    "undici": "7.30.3",
+    "@types/node": "24.12.0",
+    "@types/pg": "8.23.1"
   },
   "exports": {
     "./storage/errors": "./storage/errors.js",
@@ -62,5 +71,17 @@
     "./core/json": "./core/json.js",
     "./lyrics/contract": "./lyrics/contract.js",
     "./subtitles/contract": "./subtitles/contract.js"
-  }
+  },
+  "scripts": {
+    "prepack": "node ../../tools/pack-plugin-sdk.js"
+  },
+  "bundleDependencies": [
+    "@mediamanager/server-runtime"
+  ],
+  "files": [
+    "**/*.js",
+    "**/*.d.ts",
+    "**/*.md",
+    "LICENSE"
+  ]
 }

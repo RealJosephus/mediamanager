@@ -11,6 +11,7 @@ on:
       - 'tsconfig.json'
       - 'package-lock.json'
       - 'packages/plugin-sdk/package.json'
+      - 'src/package.json'
       - 'packages/plugin-sdk/storage/**'
       - 'src/storage/**'
       - 'plugins/local/**'

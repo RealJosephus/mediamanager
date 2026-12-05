@@ -110,7 +110,7 @@ import { TrickplayGeneration } from './library/trickplay-generation.js';
 import { DisplayPreferencesService } from './users/display-preferences-service.js';
 import { StartupService } from './users/startup-service.js';
 import { clrTrim } from './metadata/whitespace.js';
-import { createConfigurationBinding, namedConfigurationCodec } from '../packages/plugin-sdk/configuration.js';
+import { createConfigurationBinding, namedConfigurationCodec } from '@mediamanager/plugin-sdk/configuration';
 import { networkConfigurationBaseUrl } from './core/network-configuration.js';
 import { identityPathStyle, parseSourceUri } from './storage/uri.js';
 import { NetworkService } from './network/network-service.js';

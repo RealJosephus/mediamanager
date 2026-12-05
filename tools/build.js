@@ -92,8 +92,10 @@ function verifyRelativeImports(ts, sourceRoot, outputs, tracked) {
   for (const [filename, { contents }] of outputs) {
     const parent = pathToFileURL(path.join(sourceRoot, filename));
     for (const { fileName: specifier } of ts.preProcessFile(contents, true, true).importedFiles) {
-      if (!/^\.{1,2}\//u.test(specifier)) continue;
-      const implementation = fileURLToPath(new URL(specifier, parent));
+      const runtimePrefix = '@mediamanager/server-runtime/';
+      if (!specifier.startsWith(runtimePrefix) && !/^\.{1,2}\//u.test(specifier)) continue;
+      const implementation = specifier.startsWith(runtimePrefix) ? path.join(sourceRoot, 'src', specifier.slice(runtimePrefix.length))
+        : fileURLToPath(new URL(specifier, parent));
       if (!javascript.test(implementation)) continue;
       const relative = path.relative(sourceRoot, implementation).split(path.sep).join('/');
       if (outputs.has(relative) || checked.has(relative)) continue;

@@ -1,1 +1,1 @@
-export * from '../../../src/users/native.js';
+export * from '@mediamanager/server-runtime/users/native.js';

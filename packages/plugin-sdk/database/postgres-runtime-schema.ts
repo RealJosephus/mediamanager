@@ -1,1 +1,1 @@
-export * from '../../../src/database/postgres-runtime-schema.js';
+export * from '@mediamanager/server-runtime/database/postgres-runtime-schema.js';

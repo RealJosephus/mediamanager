@@ -1,1 +1,1 @@
-export * from '../../../src/database/model.js';
+export * from '@mediamanager/server-runtime/database/model.js';

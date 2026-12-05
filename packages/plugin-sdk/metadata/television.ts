@@ -1,1 +1,1 @@
-export * from '../../../src/metadata/television.js';
+export * from '@mediamanager/server-runtime/metadata/television.js';

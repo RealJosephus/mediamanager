@@ -1,1 +1,1 @@
-export * from '../../../src/library/metadata-context.js';
+export * from '@mediamanager/server-runtime/library/metadata-context.js';

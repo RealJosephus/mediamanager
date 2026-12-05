@@ -1,1 +1,1 @@
-export * from '../../../src/metadata/calendar-date.js';
+export * from '@mediamanager/server-runtime/metadata/calendar-date.js';

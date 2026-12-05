@@ -1,1 +1,1 @@
-export * from '../../../src/core/invariant-date-format.js';
+export * from '@mediamanager/server-runtime/core/invariant-date-format.js';

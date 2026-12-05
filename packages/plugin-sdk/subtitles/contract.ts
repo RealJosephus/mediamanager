@@ -1,1 +1,1 @@
-export { validateSubtitleExtension } from '../../../src/playback/remote-subtitles.js';
+export { validateSubtitleExtension } from '@mediamanager/server-runtime/playback/remote-subtitles.js';

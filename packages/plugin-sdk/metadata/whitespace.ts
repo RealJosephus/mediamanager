@@ -1,1 +1,1 @@
-export * from '../../../src/metadata/whitespace.js';
+export * from '@mediamanager/server-runtime/metadata/whitespace.js';

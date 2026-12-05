@@ -1,1 +1,1 @@
-export * from '../../../src/storage/paths.js';
+export * from '@mediamanager/server-runtime/storage/paths.js';

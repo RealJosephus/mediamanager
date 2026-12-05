@@ -1,1 +1,1 @@
-export * from '../../../src/storage/range.js';
+export * from '@mediamanager/server-runtime/storage/range.js';

@@ -1,0 +1,15 @@
+{
+  "name": "@mediamanager/server-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "GPL-2.0-only",
+  "exports": {
+    "./*.js": {
+      "types": "./sdk-types/*.d.ts",
+      "default": "./*.js"
+    },
+    "./*": "./*"
+  },
+  "files": ["**/*"]
+}

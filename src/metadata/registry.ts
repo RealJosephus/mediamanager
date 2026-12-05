@@ -38,7 +38,7 @@ interface MetadataTypeOptions extends MetadataProviderOrders {
   MetadataFetchers?: ProviderNames;
   ImageFetchers?: ProviderNames;
 }
-interface GlobalProviderOptions extends MetadataProviderOrders {
+export interface GlobalProviderOptions extends MetadataProviderOrders {
   DisabledMetadataFetchers?: ProviderNames;
   DisabledImageFetchers?: ProviderNames;
 }

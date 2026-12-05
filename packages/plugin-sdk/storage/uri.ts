@@ -1,1 +1,1 @@
-export * from '../../../src/storage/uri.js';
+export * from '@mediamanager/server-runtime/storage/uri.js';

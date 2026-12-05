@@ -1,1 +1,1 @@
-export * from '../../../src/storage/errors.js';
+export * from '@mediamanager/server-runtime/storage/errors.js';
