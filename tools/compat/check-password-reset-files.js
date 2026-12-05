@@ -3,6 +3,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { recordOracle } from '../validation/oracle.js';
+import { withRuntimePaths } from '../runtime-paths.js';
 import { parseJsonDateTime } from '../../src/http/json-date-time.js';
 
 const [output, candidate] = process.argv.slice(2);
@@ -23,7 +24,8 @@ for (const name of names) {
   assert.match(JSON.parse(produced).Pin, /^[0-9A-F]{2}(?:-[0-9A-F]{2}){3}$/u);
   entries.push({ name, filename: file.name, bytesBase64: file.bytesBase64, source: sources.at(-1) });
 }
-const producerSources = await Promise.all(['src/users/password-reset-service.js', 'src/users/native.js', 'src/core/identity.js'].map(async filename => ({ filename, sha256: hash(await readFile(filename)) })));
+const producers = withRuntimePaths(['src/users/password-reset-service.ts', 'src/users/native.ts', 'src/core/identity.ts']);
+const producerSources = await Promise.all(producers.map(async filename => ({ filename, sha256: hash(await readFile(filename)) })));
 await mkdir(output);
 const manifest = path.join(output, 'manifest.json'), inputBytes = Buffer.from(JSON.stringify(entries, null, 2) + '\n');
 await writeFile(manifest, inputBytes, { flag: 'wx' });

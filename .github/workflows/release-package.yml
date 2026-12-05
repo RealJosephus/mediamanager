@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['tools/release/**', 'tests/release/**', 'tools/ci/release-health.mjs', 'tools/ci/check-plugin-sdk.js', 'tools/pack-plugin-sdk.js', 'packages/plugin-sdk/**', 'src/package.json', '.gitattributes', 'tools/build.js', 'tools/runtime-paths.js', 'tsconfig.json', 'package.json', 'package-lock.json', '.github/workflows/release-package.yml']
+    paths: ['tools/release/**', 'tests/release/**', 'tools/ci/release-health.mjs', 'tools/ci/check-plugin-sdk.js', 'tools/compat/record-provenance.js', 'tests/fixtures/jellyfin-reference/**', 'tools/pack-plugin-sdk.js', 'packages/plugin-sdk/**', 'src/package.json', '.gitattributes', 'tools/build.js', 'tools/runtime-paths.js', 'tsconfig.json', 'package.json', 'package-lock.json', '.github/workflows/release-package.yml']
   pull_request:
-    paths: ['tools/release/**', 'tests/release/**', 'tools/ci/release-health.mjs', 'tools/ci/check-plugin-sdk.js', 'tools/pack-plugin-sdk.js', 'packages/plugin-sdk/**', 'src/package.json', '.gitattributes', 'tools/build.js', 'tools/runtime-paths.js', 'tsconfig.json', 'package.json', 'package-lock.json', '.github/workflows/release-package.yml']
+    paths: ['tools/release/**', 'tests/release/**', 'tools/ci/release-health.mjs', 'tools/ci/check-plugin-sdk.js', 'tools/compat/record-provenance.js', 'tests/fixtures/jellyfin-reference/**', 'tools/pack-plugin-sdk.js', 'packages/plugin-sdk/**', 'src/package.json', '.gitattributes', 'tools/build.js', 'tools/runtime-paths.js', 'tsconfig.json', 'package.json', 'package-lock.json', '.github/workflows/release-package.yml']
 
 permissions:
   contents: read
@@ -38,6 +38,9 @@ jobs:
           node-version: '24.16.0'
       - name: Install build dependencies
         run: npm ci --bin-links=false --ignore-scripts
+      - name: Verify the core source mappings
+        if: runner.os == 'Linux'
+        run: node tools/compat/record-provenance.js
       - name: Build TypeScript runtime
         run: npm run build
       - name: Install and typecheck the packed plugin SDK outside the checkout
@@ -100,6 +103,7 @@ jobs:
             .test-output/release-package.receipt.json
             .test-output/release-package/release.json
             .test-output/delivery.json
+            .test-output/validation/core-provenance.json
             .test-output/relocated/release-package/.test-output/install-receipt.json
             .test-output/relocated/release-package/.test-output/health-receipt.json
           include-hidden-files: true
