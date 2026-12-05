@@ -124,7 +124,7 @@ export async function activate(context) {
 }
 `;
 
-async function fixture(t) {
+async function fixture(t, checkClose) {
   const output = path.resolve(validationOutputRoot()); await fs.mkdir(output, { recursive: true });
   const root = await fs.mkdtemp(path.join(output, 'plugin-resource-failures-'));
   const directory = path.join(root, 'source'); await fs.mkdir(directory);
@@ -138,7 +138,8 @@ async function fixture(t) {
     for (const state of states) { state.advance.resolve(); state.release.resolve(); }
     try {
       const result = await host.close().then(() => ({ failed: false }), reason => ({ failed: true, reason }));
-      if (!expectedHostFailures.length) {
+      if (checkClose) checkClose(result);
+      else if (!expectedHostFailures.length) {
         if (result.failed) throw result.reason;
       } else {
         assert.equal(result.failed, true, 'A live source cleanup failure remains visible when its plugin owner closes.');
@@ -275,6 +276,25 @@ test('loaded original live inputs preserve read and parallel resource cleanup fa
   assert.deepEqual(await lease.stream.next(), { done: false, value: originalBytes });
   const ending = lease.stream.next(); await waitForCleanup(recovered, ['lease', 'body'], ending);
   assert.deepEqual(await ending, { done: true }); await lease.close(); await verifyFilesClosed(recovered);
+});
+
+test('a long-lived plugin reports every live cleanup to its reader and bounds deferred owner diagnostics', async t => {
+  const causes = Array.from({ length: 67 }, (_, index) => 'cleanup ' + index);
+  const leaves = value => value instanceof AggregateError ? value.errors.flatMap(leaves) : [value];
+  const current = await fixture(t, result => {
+    assert.equal(result.failed, true);
+    const errors = leaves(result.reason);
+    assert.deepEqual(errors.slice(0, -1), causes.slice(0, 64));
+    assert.match(errors.at(-1).message, /^3 additional live stream cleanup failures/u);
+  });
+  for (const cause of causes) {
+    const state = current.state();
+    state.cleanup.lease = { failed: true, reason: cause };
+    state.advance.resolve(); state.release.resolve();
+    const lease = await current.open();
+    await lease.stream.next();
+    assert.deepEqual(leaves(await rejected(lease.stream.next())), [cause]);
+  }
 });
 
 test('plugin owner close waits for an explicitly closing prepared file and rejects stale work', { timeout: 30000 }, async t => {

@@ -114,6 +114,8 @@ async function atomicJson(filename: string, value: unknown) {
   }, [() => published ? undefined : fs.rm(temporary, { force: true })], 'Plugin state publication and cleanup failed.');
 }
 
+const retainedLiveFailureLimit = 64;
+
 class PluginScope {
   #admission = Promise.withResolvers<boolean>();
   controller = new AbortController();
@@ -121,6 +123,7 @@ class PluginScope {
   disposers: Disposer[] = [];
   closeFailures: unknown[] = [];
   liveCloseFailures: unknown[] = [];
+  omittedLiveFailures = 0;
   resources = new Set<Disposer>();
   liveSharing = new WeakMap<LiveSharing, { sourceId: string; tunerHostId: string | null; facade: LiveSharing }>();
   active = true;
@@ -210,7 +213,8 @@ class PluginScope {
         if(failures.length)throw resourceFailure(failures,'The live stream lease failed to close.');
       })().catch(cause=>{
         // Implicit byte-source cleanup can finish before the plugin owner shuts down.
-        if(retainFailure||!scope.active)scope.liveCloseFailures.push(cause);
+        if (!scope.active || retainFailure && scope.liveCloseFailures.length < retainedLiveFailureLimit) scope.liveCloseFailures.push(cause);
+        else if (retainFailure) scope.omittedLiveFailures++;
         throw cause;
       }));
       return closing;
@@ -369,6 +373,7 @@ class PluginScope {
     const failures=results.filter(r=>r.status==='rejected').map(r=>r.reason);
     const reported=new Set(failures);
     failures.push(...this.closeFailures,...this.liveCloseFailures.filter(cause=>!reported.has(cause)));
+    if (this.omittedLiveFailures) failures.push(new Error(`${this.omittedLiveFailures} additional live stream cleanup failures were returned to readers.`));
     if(failures.length)throw new AggregateError(failures,'Plugin resources failed to close.');
   }
 }
