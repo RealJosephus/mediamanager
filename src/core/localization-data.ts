@@ -11,7 +11,7 @@ export interface RatingScore {
   subScore: number | null;
 }
 
-interface ParentalRating {
+export interface ParentalRating {
   Name: string;
   RatingScore: RatingScore | null;
   Value: number | null;
@@ -27,7 +27,7 @@ interface RatingResource {
   ratings?: { ratingStrings: string[]; ratingScore: RatingScore }[];
 }
 
-interface CultureInfo {
+export interface CultureInfo {
   Name: string;
   DisplayName: string;
   TwoLetterISOLanguageName: string;

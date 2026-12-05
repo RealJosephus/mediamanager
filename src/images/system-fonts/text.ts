@@ -19,7 +19,7 @@ interface Shaper {
   buffer: ShapingBuffer;
   loaded: LoadedSystemFontFace;
 }
-interface ShapedCollageText {
+export interface ShapedCollageText {
   glyphs: readonly number[];
   clusters: readonly (number | undefined)[];
   positions: readonly GlyphPoint[];

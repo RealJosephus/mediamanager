@@ -59,7 +59,7 @@ import type { MetadataUpdateLibrary } from './update-host.js';
 type Awaitable<Value> = Value | PromiseLike<Value>;
 type RefreshReference = string | { Id: string };
 type SeriesParent = NonNullable<MetadataLoaded['series']>;
-interface RefreshItem extends NativeItemEntity {
+export interface RefreshItem extends NativeItemEntity {
   DateLastRefreshed?: string | null;
   IsLocked?: boolean;
   DateModified?: string | null;
@@ -90,7 +90,7 @@ interface RefreshProvider extends MetadataSaver, ImageRefreshProvider {
 }
 type MetadataRefreshRegistry = Pick<MetadataRegistry<RefreshProvider>, 'discover'>;
 type RefreshLoadBase = OwnedMetadataContext & LoadedSeriesMetadata;
-interface RefreshedTvContext {
+export interface RefreshedTvContext {
   series?: SeriesParent | null;
   season?: NativeItemEntity | null;
   lookup: MetadataLookup;

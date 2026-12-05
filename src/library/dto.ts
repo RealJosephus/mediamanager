@@ -642,7 +642,7 @@ async function primaryImageAspectRatio(item: DtoItem, primary: DtoImageRow | und
   if (primary?.Width != null && primary.Height != null && primary.Width > 0 && primary.Height > 0) return primary.Width / primary.Height;
 }
 
-interface SearchHint {
+export interface SearchHint {
   ItemId: string;
   Id: string;
   Name?: OptionalText;

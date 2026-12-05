@@ -7,7 +7,7 @@ import type { FontKoffi, FontPointer, FontResolution, FontVariation, GlyphDrawOp
 
 type NativeRelease = (value: bigint) => void;
 type NativeCopy = (value: bigint) => FontPointer;
-interface DarwinFontFace extends SystemFontFace {
+export interface DarwinFontFace extends SystemFontFace {
   collectionIndex: null;
   family: string;
   postscriptName: string;

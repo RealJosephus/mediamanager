@@ -8,7 +8,7 @@ import { encodeValue, decodeValue } from './values.js';
 import { acceptsJellyfinHistory, currentFingerprint, previousFingerprint, jellyfinIndexes } from './jellyfin-generations.js';
 
 type SqliteRow = Record<string, SQLOutputValue>;
-interface CatalogObject extends SqliteRow {
+export interface CatalogObject extends SqliteRow {
   type: string;
   name: string;
   tableName: string;

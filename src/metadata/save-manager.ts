@@ -11,7 +11,7 @@ import type { StorageTimestamp } from '../storage/contracts.js';
 export const ItemUpdateType = Object.freeze({ None: 1, MetadataImport: 2, ImageUpdate: 4, MetadataDownload: 8, MetadataEdit: 16 });
 type Awaitable<Value> = Value | PromiseLike<Value>;
 type DiscoveryOptions = NonNullable<Parameters<MetadataRegistry['discover']>[0]>;
-interface MetadataSaverItem extends MetadataDiscoveryItem {
+export interface MetadataSaverItem extends MetadataDiscoveryItem {
   DateLastSaved?: StorageTimestamp | null;
   SaveLocalMetadata?: boolean | null;
   IsFileProtocol?: boolean | null;

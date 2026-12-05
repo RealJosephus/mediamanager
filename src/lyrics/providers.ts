@@ -16,7 +16,7 @@ export interface LyricSearchOptions extends LyricSignalOptions {
   isAutomated?: boolean;
   libraryOptions?: { DisabledLyricFetchers?: readonly (string | null)[] | null; LyricFetcherOrder?: readonly (string | null)[] | null };
 }
-interface RemoteLyricResult { Id: string; ProviderName: string; Lyrics: ParsedLyrics }
+export interface RemoteLyricResult { Id: string; ProviderName: string; Lyrics: ParsedLyrics }
 
 export const lyricProviderId = (name: string) => md5Guid(lowerInvariant(name));
 const enabledProviders = (service: LyricProviderService) => service.providers().toSorted((a, b) => (a.order ?? 0) - (b.order ?? 0));

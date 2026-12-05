@@ -1,7 +1,7 @@
 import { ItemUpdateType } from './save-manager.js';
 
 interface RatedItem { InheritedParentalRatingValue?: number | null; InheritedParentalRatingSubValue?: number | null }
-interface ParentalRating { score?: number | null; subScore?: number | null }
+export interface ParentalRating { score?: number | null; subScore?: number | null }
 
 export function onMetadataChanged(item: RatedItem, rating?: ParentalRating | null) {
   let updateType = ItemUpdateType.None;

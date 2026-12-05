@@ -17,7 +17,7 @@ type MissingEpisodeClient = Pick<TmdbClient, 'series' | 'season' | 'imageUrl'> &
 type StillSaver = (lifecycle: TmdbActiveLifecycle, episode: TmdbNativeItem, remote: TmdbFields,
   signal?: AbortSignal) => Promise<boolean>;
 
-interface EpisodeFetchOptions {
+export interface EpisodeFetchOptions {
   collectionFolderIds?: readonly unknown[] | null;
   signal?: AbortSignal;
   lifecycle?: TmdbMissingLifecycle | null;

@@ -1,6 +1,6 @@
 import type { JsonModelDefinition, JsonModelObjectRule, JsonModelRule, JsonModelSchema } from './json-model-binding.js';
 
-interface JsonRuleResource {
+export interface JsonRuleResource {
   type: string;
   clrType: string;
   nullable: boolean;

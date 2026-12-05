@@ -137,7 +137,7 @@ interface ContextItem extends NativeItemEntity {
   PreferredMetadataCountryCode?: string | null;
   DisplayOrder?: string | null;
 }
-interface LibraryProviderContext {
+export interface LibraryProviderContext {
   fileSystem?: StorageFileSystem;
   linkedChildren?: PostgresLinkedChildrenStore;
   spoolRoot?: string | null;
@@ -191,7 +191,7 @@ export type LibraryMetadataContext = MetadataRefreshLoaded & Pick<SeriesNamingCo
   physicalFolders(enableCache?: boolean): Awaitable<readonly NativeItemEntity[]>;
   adoptVersionItem<Item extends NativeItemEntity>(item: Item): Item;
 };
-interface ContextLoaderProperties {
+export interface ContextLoaderProperties {
   library: ContextLibrary;
   linkedChildren?: PostgresLinkedChildrenStore;
   capturePathScope(options?: CaptureOptions<never>): CapturedPathScope;

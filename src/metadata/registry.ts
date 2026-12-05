@@ -28,12 +28,12 @@ export interface MetadataExtension<Provider extends MetadataProvider = MetadataP
   providers: readonly Provider[];
 }
 type ProviderNames = readonly (string | null)[] | null;
-interface MetadataProviderOrders {
+export interface MetadataProviderOrders {
   LocalMetadataReaderOrder?: ProviderNames;
   MetadataFetcherOrder?: ProviderNames;
   ImageFetcherOrder?: ProviderNames;
 }
-interface MetadataTypeOptions extends MetadataProviderOrders {
+export interface MetadataTypeOptions extends MetadataProviderOrders {
   Type?: string | null;
   MetadataFetchers?: ProviderNames;
   ImageFetchers?: ProviderNames;

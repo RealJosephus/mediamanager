@@ -57,7 +57,7 @@ export interface MetadataImageRow extends MetadataExistingImageRow {
 export interface MetadataImageFile { Path: string; Type: ImageKind; modified?: ImageDate }
 type ImageAssetAccess = Pick<MetadataImageAssets, 'stat' | 'read' | 'write' | 'delete' | 'deleteEmptyDirectory'>;
 export interface MetadataImageConfig { ImageSavingConvention?: string | number | null }
-interface MetadataImageLibraryOptions {
+export interface MetadataImageLibraryOptions {
   TypeOptions?: readonly ({ Type?: string | null; ImageOptions?: readonly (MetadataImageTypeOption | null)[] | null } | null)[] | null;
 }
 interface MetadataImageTypeOption { Type?: ImageKind | null; Limit?: number | null; MinWidth?: number | null }

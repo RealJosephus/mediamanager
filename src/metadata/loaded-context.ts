@@ -36,11 +36,11 @@ export interface MetadataPathScope {
   personIdentity(name: string): { Id: string; Path: string };
   imageAssets: MetadataImageAssets;
 }
-interface CaptureMetadataPaths {
+export interface CaptureMetadataPaths {
   (): MetadataPathScope;
   (overrides: { imageAssets: ImageWriteAssets }): ReturnType<MetadataImageContext['capturePathScope']>;
 }
-interface MetadataContext extends MetadataSaverContext {
+export interface MetadataContext extends MetadataSaverContext {
   accessPath?: string | null;
   getPeople(item: NativeItemEntity): Awaitable<MetadataPerson[]>;
   people?: MetadataPerson[] | null;

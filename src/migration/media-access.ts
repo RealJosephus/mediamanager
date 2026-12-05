@@ -69,7 +69,7 @@ type SidecarResult = ByteObservation & {
   regularFile?: true;
   resolvedWithinRoot?: true;
 };
-interface MediaItemResult {
+export interface MediaItemResult {
   itemId: string;
   identityPath: string;
   enumeration: DirectoryResult[];

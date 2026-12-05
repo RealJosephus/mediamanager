@@ -24,7 +24,7 @@ export interface LocalXmlPathContext {
   accessPath?: string | null;
   playlistFile?: boolean | null;
 }
-interface LocalXmlProviderContext extends LocalXmlPathContext {
+export interface LocalXmlProviderContext extends LocalXmlPathContext {
   signal?: AbortSignal;
   externalIdInfos?: readonly LocalXmlExternalId[] | null;
 }

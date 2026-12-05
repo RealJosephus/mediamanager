@@ -199,7 +199,7 @@ declare module '../database/postgres-contracts.js' {
   }
 }
 
-interface LibraryQueryState extends BaseLibraryState {
+export interface LibraryQueryState extends BaseLibraryState {
   library: LibraryService;
   dtoRelations: BaseLibraryState['dtoRelations'] & Omit<NonNullable<DtoState['dtoRelations']>, 'liveImageItems'> & {
     liveImageItems?: WeakSet<NativeItemEntity>;

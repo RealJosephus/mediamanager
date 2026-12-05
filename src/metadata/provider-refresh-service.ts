@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { idKey } from '../library/records.js';
 
-interface RefreshItem { Id: string }
+export interface RefreshItem { Id: string }
 type ProviderRefreshEvents<Item extends RefreshItem> = {
   RefreshStarted: [event: { Item: Item }];
   RefreshProgress: [event: { Item: Item; Progress: number }];

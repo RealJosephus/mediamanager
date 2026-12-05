@@ -236,7 +236,7 @@ export class PluginCatalog {
     }
     return results.filter(entry => compatible(entry.version.targetAbi, serverVersion));
   }
-  async list(repositories: PluginRepositories, signal = new AbortController().signal, serverVersion = '13.0.0') {
+  async list(repositories: PluginRepositories, signal: AbortSignal = new AbortController().signal, serverVersion = '13.0.0') {
     const packages = new Map<string, CatalogPackage>();
     for (const { id, info, version } of await this.#entries(repositories, signal, serverVersion)) {
       const pkg = packages.get(id) ?? info;
@@ -246,7 +246,7 @@ export class PluginCatalog {
     return [...packages.values()].map(pkg => ({ ...pkg, versions: pkg.versions.sort((a, b) => descending(a.version, b.version)) }));
   }
   async install(repositories: PluginRepositories, { name, guid, version, repositoryUrl, serverVersion = '13.0.0' }: PluginInstallSelection,
-    signal = new AbortController().signal) {
+    signal: AbortSignal = new AbortController().signal) {
     this.#lifetime.signal.throwIfAborted();
     const matches = (entry: CatalogEntry) => {
       if (guid) return entry.info.guid === guid;

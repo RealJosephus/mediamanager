@@ -16,14 +16,14 @@ import type { MetadataUpdateHost } from './update-host.js';
 
 type Awaitable<Value> = Value | PromiseLike<Value>;
 type OwnedLibraryState = Pick<LibraryState<PostgresDatabase>, 'byId' | 'links' | 'items' | 'dispose'>;
-interface OwnedItem extends NativeItemEntity {
+export interface OwnedItem extends NativeItemEntity {
   VideoType?: string | number | null;
   AdditionalParts?: readonly string[] | null;
 }
 interface OwnedExtra { item: OwnedItem; ownerId: string; context: MetadataLoaded }
-interface OwnedExtraDiscovery { extras: readonly OwnedExtra[]; deletionSafe: boolean }
+export interface OwnedExtraDiscovery { extras: readonly OwnedExtra[]; deletionSafe: boolean }
 type OwnedItemEvent = (item: NativeItemEntity, parent?: NativeItemEntity | null) => void;
-interface OwnedVideoDiscovery {
+export interface OwnedVideoDiscovery {
   lookup(loaded: OwnedMetadataContext, id: string): Awaitable<OwnedItem | null | undefined>;
   createOwnedVideo(loaded: OwnedMetadataContext, identityPath: string, nativeType: string, options: {
     alternate: boolean; reportAdded: OwnedItemEvent; reportRemoved: OwnedItemEvent; validate(item: OwnedItem): unknown;

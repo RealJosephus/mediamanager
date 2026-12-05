@@ -11,6 +11,7 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "allowJs": false,
+    "declaration": true,
     "noEmit": true,
     "noUncheckedSideEffectImports": true,
     "verbatimModuleSyntax": true

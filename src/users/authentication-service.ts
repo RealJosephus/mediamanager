@@ -42,7 +42,7 @@ interface PolicyOptions extends AuthorizationOptions {
 type AuthorizationField = 'Client' | 'DeviceId' | 'Device' | 'Version';
 type AuthorizationInput = Readonly<Partial<Record<AuthorizationField, unknown>>>;
 
-interface AuthenticationResult<Dto> {
+export interface AuthenticationResult<Dto> {
   User: Dto;
   SessionInfo: SessionInfo;
   AccessToken: string;

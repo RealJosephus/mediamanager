@@ -102,7 +102,7 @@ export class NetworkHost {
     this.#updated = () => this.#configurationUpdated();
   }
 
-  get signal() { return this.#controller.signal; }
+  get signal(): AbortSignal { return this.#controller.signal; }
   get httpPort() { return this.#httpPort; }
   get httpsPort() { return this.#httpsPort; }
   get baseUrl() { return this.#baseUrl; }
