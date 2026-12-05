@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { PlaybackService } from '../../src/playback/service.js';
+import { createTestPlaybackService } from '../helpers/playback-service.js';
 import { defaultConfiguration } from '../../src/core/configuration-xml.js';
 import { IdentityAccessMap } from '../../src/storage/index.js';
 import { createTestApplication } from '../helpers/application.js';
@@ -57,8 +57,8 @@ async function fixture(t, protocol, { readFailure, failRead = true, closeFailure
   const item = { Id: itemId, Path: 'Z:\\Captions\\unread.mkv', MediaType: 'Video' };
   const source = { Id: itemId, Path: item.Path, Protocol: 'File', MediaStreams: [{ Type: 'Subtitle', Index: 0, Codec: 'subrip',
     IsExternal: true, IsTextSubtitleStream: true, SupportsExternalStream: true, Path: identityPath }] };
-  playback = new PlaybackService({ library: { async getItemRecord() { return item; }, async getMediaSources() { return [source]; } },
-    vfs: storage.vfs, identityMap, getEncodingOptions: () => defaultConfiguration('encoding') });
+  playback = createTestPlaybackService({ library: { async getItemRecord() { return item; }, async getMediaSources() { return [source]; } },
+    vfs: storage.vfs, identityMap });
   application = await createTestApplication({ configuration: { ...defaultConfiguration('server'), IsStartupWizardCompleted: true }, playback,
     authentication: { async authenticate() { return { IsAuthenticated: true, IsApiKey: true, IsAdministrator: true }; }, authorize() {} },
     onError: (error, context) => diagnostics.push({ error, phase: context.phase }),

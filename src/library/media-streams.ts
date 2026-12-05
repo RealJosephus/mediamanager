@@ -1,4 +1,5 @@
 import { withNativeFloats } from '../core/json.js';
+import { hasStreamType } from '../media-execution/input.js';
 import { readFileSync } from 'node:fs';
 import phrasesResource from './resources/stream-phrases.json' with { type: 'json' };
 import type { PostgresDatabase } from '../database/postgres.js';
@@ -233,12 +234,8 @@ export async function loadStreams(db: Pick<PostgresDatabase, 'rows'>, item: { Id
 type PlaybackTrack = Partial<Pick<MediaStreamProjection, 'Language' | 'IsForced' | 'IsDefault' | 'IsOriginal' | 'SupportsExternalStream'
   | 'IsTextSubtitleStream' | 'IsExternal' | 'Score'>> & { Type?: string | number | null; Index?: number | null };
 type NullableTrack = PlaybackTrack | null;
-function trackType(stream: NullableTrack) {
-  if (stream == null) throw new TypeError(`Cannot read properties of ${stream} (reading 'Type')`);
-  return stream.Type;
-}
-const isAudioTrack = (stream: NullableTrack): stream is PlaybackTrack => trackType(stream) === 'Audio';
-const isSubtitleTrack = (stream: NullableTrack): stream is PlaybackTrack => trackType(stream) === 'Subtitle';
+const isAudioTrack = (stream: NullableTrack) => hasStreamType(stream, 'Audio');
+const isSubtitleTrack = (stream: NullableTrack) => hasStreamType(stream, 'Subtitle');
 type TrackSource = {
   MediaStreams?: readonly NullableTrack[] | null;
   DefaultAudioStreamIndex?: number | null;

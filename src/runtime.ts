@@ -129,7 +129,7 @@ import type { VirtualFileSystem } from './storage/vfs.js';
 import type { ProbeExecutionOptions } from './storage/ffprobe.js';
 import type { UserSnapshot } from './users/user-contracts.js';
 import type { RemuxSource } from './playback/remux.js';
-import type { RemuxStream } from './media-execution/streaming.js';
+import type { PlaybackStream } from './media-execution/streaming.js';
 import type { NativeItemEntity } from './library/native-item-entity.js';
 import type { LibraryRootInitialization } from './library/root-initialization.js';
 
@@ -532,7 +532,7 @@ export async function createRuntime(options: RuntimeOptions) {
     return mapping.resolve(binding);
   } };
   const subtitleBurn = extraction && sidecarIdentityMap
-    ? new SubtitleBurnSource<RemuxSource, RemuxStream>({ vfs, identityMap: sidecarIdentityMap, extraction }) : undefined;
+    ? new SubtitleBurnSource<RemuxSource, PlaybackStream>({ vfs, identityMap: sidecarIdentityMap, extraction }) : undefined;
   const remux = probe ? new RemuxService({ vfs, bridge:probe.bridge, identityMap: sidecarIdentityMap, onError,
     getCacheDirectory: () => applicationPaths.cachePath || getEncodingOptions().TranscodingTempPath
       ? getTranscodeDirectory() : tmpdir(),

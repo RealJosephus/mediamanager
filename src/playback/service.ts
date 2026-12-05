@@ -13,7 +13,7 @@ import { StorageError, checkAbort } from '../storage/errors.js';
 import { defaultVttTimestampMapMpegts, masterPlaylist, mainPlaylist, storedKeyframeData, subtitlePlaylist } from './hls.js';
 import { probeKeyframes } from '../media-execution/keyframes.js';
 import { audioCodecList } from '../media-execution/audio.js';
-import { isHlsManifest, liveHttpHlsUrl } from '../media-execution/input.js';
+import { hasStreamType, isHlsManifest, liveHttpHlsUrl, mediaStreams, requireSourceValue } from '../media-execution/input.js';
 import { MatroskaKeyframeService } from './matroska-keyframes.js';
 import { readTrickplayResolutions } from './trickplay.js';
 import { guid, nonemptyId } from '../library/records.js';
@@ -29,7 +29,7 @@ import type { PostgresDatabase } from '../database/postgres.js';
 import type { PostgresStore } from '../database/query-contracts.js';
 import type { RouteAuthentication } from '../http/route-contracts.js';
 import type { LiveTvDiscoveredSource, LiveTvMediaSources } from '../library/live-tv-media-sources.js';
-import type { PlaybackSource, PlaybackStream } from '../media-execution/streaming.js';
+import type { PlaybackStream } from '../media-execution/streaming.js';
 import type { SessionService } from '../sessions/service.js';
 import type { UserDataItem } from '../sessions/user-data-contracts.js';
 import type { StorageReadHandle } from '../storage/contracts.js';
@@ -41,7 +41,6 @@ import type { UserSnapshot } from '../users/user-contracts.js';
 import type { ExtractionService } from './extraction.js';
 import type { HlsOptions, HlsService } from './hls.js';
 import type { OpenLiveRead } from './live-stream-bridge.js';
-import type { NativeMediaAttachment } from './live-stream-info.js';
 import type { LiveStreamsService } from './live-streams.js';
 import type { MediaEncoder } from './media-encoder.js';
 import type { DeviceProfile, NegotiationSource } from './profile.js';
@@ -60,20 +59,7 @@ interface PlaybackItem extends UserDataItem {
   Name?: string | null;
 }
 
-type SourceStream = Omit<Partial<NegotiationSource['MediaStreams'][number]>, 'Type' | 'Index'> & {
-  Type?: string | number | null;
-  Index?: number | null;
-};
-type PlaybackSourcePayload = LiveTvDiscoveredSource & Omit<Partial<NegotiationSource>, 'MediaStreams' | 'MediaAttachments'> & {
-  Type?: string | number | null;
-  BufferMs?: number | null;
-  FallbackMaxStreamingBitrate?: number | null;
-  OpenToken?: string | null;
-  MediaStreams?: readonly (SourceStream | null)[] | null;
-  MediaAttachments?: readonly (NativeMediaAttachment | null)[] | null;
-};
-type PlaybackMediaSource = PlaybackSourcePayload & NegotiationSource & { Id: string };
-type IndexedPlaybackSource = PlaybackMediaSource & PlaybackSource;
+type PlaybackSourcePayload = LiveTvDiscoveredSource & NegotiationSource;
 
 type PlaybackStorage = Pick<VirtualFileSystem, 'resolve' | 'openRead' | 'openResponse' | 'stat' | 'capabilities' | 'openReadSnapshot'>;
 type PlaybackLibrary = {
@@ -177,35 +163,11 @@ function deviceProfile(value: unknown): DeviceProfile | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value : undefined;
 }
 
-function sourceId(source: Pick<PlaybackSourcePayload, 'Id'>): string {
-  if (typeof source.Id !== 'string') throw new TypeError('The selected media source has no identity.');
-  return source.Id;
+function lowerSourceId(source: Pick<PlaybackSourcePayload, 'Id'>) {
+  return requireSourceValue(source.Id, 'toLowerCase').toLowerCase();
 }
-
-function requireSourceValue<Value>(value: Value, property: string): NonNullable<Value> {
-  if (value == null) throw new TypeError(`Cannot read properties of ${value} (reading '${property}')`);
-  return value;
-}
-function requireStreamList(source: PlaybackSourcePayload, property: string):
-  asserts source is PlaybackSourcePayload & { MediaStreams: readonly (SourceStream | null)[] } {
-  requireSourceValue(source.MediaStreams, property);
-}
-function hasStreamIndex<Stream extends SourceStream>(stream: Stream): stream is Stream & { Index: number } {
+function hasStreamIndex<Stream extends PlaybackStream>(stream: Stream): stream is Stream & { Index: number } {
   return typeof stream.Index === 'number';
-}
-
-function completePlaybackSource(source: PlaybackSourcePayload): source is PlaybackMediaSource {
-  return typeof source.Id === 'string' && source.MediaStreams != null && source.MediaStreams.every(stream =>
-    stream != null && (typeof stream.Type === 'string' || typeof stream.Type === 'number'));
-}
-
-function hasIndexedStreams(source: PlaybackMediaSource): source is IndexedPlaybackSource {
-  return source.MediaStreams.every(hasStreamIndex);
-}
-
-function requirePlaybackSource(source: PlaybackSourcePayload): PlaybackMediaSource {
-  if (!completePlaybackSource(source)) throw httpError(500, 'The selected media source has incomplete stream information.');
-  return source;
 }
 
 function fault(error: unknown, fallback: string): { status?: number | null; code?: unknown } & object {
@@ -236,7 +198,7 @@ function universalAudioProfile(containers: readonly string[], options: Pick<Univ
 
 function negotiatedMediaSources<Source extends PlaybackSourcePayload>(sources: readonly Source[], itemId: string, bitrate?: number | null) {
   const preferred = itemId.replaceAll('-', '').toLowerCase();
-  const order = (source: PlaybackSourcePayload) => [sourceId(source).toLowerCase() === preferred ? 0 : 1,
+  const order = (source: PlaybackSourcePayload) => [lowerSourceId(source) === preferred ? 0 : 1,
     source.SupportsDirectPlay && source.Protocol === 'File' ? 0 : 1,
     source.SupportsDirectPlay || source.SupportsDirectStream ? 0 : 1, source.Protocol === 'File' ? 0 : 1,
     bitrate != null && source.Bitrate != null ? source.Bitrate <= bitrate ? 0 : 2 : 1];
@@ -323,7 +285,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     return this.sidecarIdentityMap.resolve({ identityPath, style: identityPathStyle(identityPath) });
   }
 
-  #canResolveSource(source: PlaybackMediaSource) {
+  #canResolveSource(source: PlaybackSourcePayload) {
     if (!this.vfs || !this.identityMap) return false;
     try {
       this.vfs.resolve(this.accessPath({ Id: source.Id, Path: source.Path }));
@@ -334,7 +296,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     }
   }
 
-  #canUseLiveInput(source: PlaybackMediaSource): boolean {
+  #canUseLiveInput(source: PlaybackSourcePayload): boolean {
     if (!source.LiveStreamId) return false;
     const readsBytes = this.getLiveStreams?.()?.hasByteReader?.(source.LiveStreamId);
     return isHlsManifest(source.Container) ? !readsBytes && Boolean(liveHttpHlsUrl(source)) : readsBytes || this.#canResolveSource(source);
@@ -346,7 +308,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const primary = sources[0];
     const shortcut = /\.strm$/iu.test(item.Path ?? '');
     if (primary && primary.Type !== 'Placeholder' && (shortcut || ['Audio', 'Video'].includes(item.MediaType ?? '')
-      && !requireSourceValue(primary.MediaStreams, 'some').some(stream => requireSourceValue(stream, 'Type').Type === item.MediaType))) {
+      && !mediaStreams(primary, 'some').some(stream => requireSourceValue(stream, 'Type').Type === item.MediaType))) {
       if (this.metadata) await this.metadata.refresh(item.Id, { MetadataRefreshMode: 'FullRefresh', ImageRefreshMode: 'Default', IsAutomated: true, EnableRemoteContentProbe: true, signal });
       else if (this.probe) await this.probe.refresh(item.Id, { force: true, signal, enableRemoteContentProbe: true, metadataRefreshMode: 'FullRefresh' });
       else throw httpError(503, 'Media probing has not been configured.');
@@ -362,7 +324,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const profile = universalAudioProfile(options.Containers ?? [], options);
     let sources = await this.sources(item, user, { signal });
     const requestedId = options.MediaSourceId?.trim() ? options.MediaSourceId : null;
-    if (requestedId) sources = sources.filter(source => sourceId(source).toLowerCase() === requestedId.toLowerCase());
+    if (requestedId) sources = sources.filter(source => lowerSourceId(source) === requestedId.toLowerCase());
     if (!sources.length) throw httpError(500, 'No audio source was selected.');
     if (!user) throw httpError(404, 'User not found.');
     if (!user.Policy.EnableMediaPlayback) throw httpError(403, 'Media playback is not allowed.');
@@ -374,19 +336,16 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const hls = options.TranscodingProtocol === 'hls';
     const requestedContainer = options.TranscodingContainer?.toLowerCase();
     const requestedSegmentContainer = requestedContainer === 'mp4' ? 'mp4' : 'ts';
-    const hlsCopyContainers = new Map<PlaybackMediaSource, string | null | undefined>();
-    const negotiated: PlaybackMediaSource[] = [];
-    for (const payload of sources) {
-      const source = requirePlaybackSource(payload);
+    const hlsCopyContainers = new Map<PlaybackSourcePayload, string | null | undefined>();
+    for (const source of sources) {
       const forced = remoteTranscodingOptions(source, user.Policy);
       if (!forced && hls && item.MediaType === 'Audio') {
         hlsCopyContainers.set(source, universalAudioHlsCopyContainer(source, profile, maxBitrate ?? 8000000, requestedSegmentContainer));
       }
       negotiateSource(source, item, profile, { MaxStreamingBitrate: maxBitrate, MaxAudioChannels: options.MaxAudioChannels,
         EnableTranscoding: false, ...forced });
-      negotiated.push(source);
     }
-    const source = negotiatedMediaSources(negotiated, item.Id, options.MaxStreamingBitrate)[0];
+    const source = negotiatedMediaSources(sources, item.Id, options.MaxStreamingBitrate)[0];
     if (source.SupportsDirectPlay && source.Protocol === 'Http' && source.IsRemote
       && options.EnableRedirection !== false && options.EnableRemoteMedia === true) {
       return new BinaryResult(async (_request, response) => {
@@ -418,12 +377,11 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       DeviceId: options.DeviceId ?? auth.DeviceId, PlaySessionId: randomUUID().replaceAll('-', ''),
     };
     if (hls) await this.hls?.initialize();
-    const indexedSource = hls && hasIndexedStreams(source) ? source : undefined;
-    const supported = hls ? indexedSource && this.hls?.supports(indexedSource, stream) : this.remux?.supports(source, stream);
+    const supported = hls ? this.hls?.supports(source, stream) : this.remux?.supports(source, stream);
     if (!supported || !this.#canResolveSource(source)) {
       throw httpError(400, 'No compatible audio stream is available.');
     }
-    if (!indexedSource) return this.#remuxSource(source, stream, user.Id);
+    if (!hls) return this.#remuxSource(source, stream, user.Id);
 
     const query = new URLSearchParams(Object.entries({
       MediaSourceId: source.Id, ApiKey: auth.Token, DeviceId: stream.DeviceId, PlaySessionId: stream.PlaySessionId,
@@ -432,7 +390,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       MaxAudioBitDepth: stream.MaxAudioBitDepth, EnableAudioVbrEncoding: stream.EnableAudioVbrEncoding,
       allowAudioStreamCopy: stream.AllowAudioStreamCopy, allowVideoStreamCopy: stream.AllowVideoStreamCopy,
     }).flatMap(([name, value]): [string, string][] => value == null ? [] : [[name, String(value)]]));
-    return this.#hlsPlaylist(indexedSource, 'master', { ...stream, QueryString: query.toString() });
+    return this.#hlsPlaylist(source, 'master', { ...stream, QueryString: query.toString() });
   }
 
   async info(itemId: ItemId, { user, auth, posted = false, remoteEndPoint, request, signal, ...options }: PlaybackInfoOptions) {
@@ -445,7 +403,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     } else {
       sources = await this.sources(item, user, { signal });
       const selectedId = options.MediaSourceId?.trim() ? options.MediaSourceId.toLowerCase() : undefined;
-      if (selectedId) sources = sources.filter(source => sourceId(source).toLowerCase() === selectedId);
+      if (selectedId) sources = sources.filter(source => lowerSourceId(source) === selectedId);
     }
     if (!sources.length) return { MediaSources: [], ErrorCode: 'NoCompatibleStream' };
     const result = { MediaSources: sources, PlaySessionId: randomUUID().replaceAll('-', '') };
@@ -457,9 +415,8 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       const limit = userLimit != null && userLimit > 0 ? userLimit : this.configuration.RemoteClientBitrateLimit;
       const requested = options.MaxStreamingBitrate ?? profile.MaxStreamingBitrate;
       const max = limit != null && limit > 0 && this.isLocalNetwork && !this.isLocalNetwork(remoteEndPoint) ? Math.min(requested ?? limit, limit) : requested;
-      for (const payload of sources) {
-        const source = requirePlaybackSource(payload);
-        const specific = options.MediaSourceId?.toLowerCase() === source.Id.toLowerCase();
+      for (const source of sources) {
+        const specific = options.MediaSourceId?.toLowerCase() === lowerSourceId(source);
         const policy = user.Policy;
         const mediaEncoder = this.hls?.mediaEncoder ?? this.remux?.mediaEncoder;
         negotiateSource(source, item, profile, { ...options, ...remoteTranscodingOptions(source, policy),
@@ -471,7 +428,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
           CanEncodeAudio: mediaEncoder?.canEncodeAudio?.bind(mediaEncoder),
           CanRemux: (source, requested) => (this.#canUseLiveInput(source) || !source.RequiresOpening && this.#canResolveSource(source))
             && this.remux?.supports(source, { ...requested, LiveInput: Boolean(source.LiveStreamId) }) === true,
-          CanHls: (source, requested) => hasIndexedStreams(source) && (this.#canUseLiveInput(source) || !source.RequiresOpening && this.#canResolveSource(source))
+          CanHls: (source, requested) => (this.#canUseLiveInput(source) || !source.RequiresOpening && this.#canResolveSource(source))
             && this.hls?.supports(source, { ...requested, LiveInput: Boolean(source.LiveStreamId),
               CanDeliverHlsSubtitle: stream => this.canDeliverHlsSubtitle(source, stream) }) === true,
           CanExtractSubtitle: (stream, format) => hasStreamIndex(stream) && this.extraction?.supportsSubtitle(source, stream, format) === true,
@@ -546,13 +503,12 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
           ? Math.min(options.MaxStreamingBitrate ?? limit, limit) : options.MaxStreamingBitrate;
         await this.hls?.initialize();
         const policy = user.Policy;
-        const playable = requirePlaybackSource(source);
-        negotiateSource(playable, item, profile, { ...options, ...remoteTranscodingOptions(source, policy), MaxStreamingBitrate: max, AccessToken: auth.Token,
-          DeviceId: auth.DeviceId, EnableRemuxing: this.#canUseLiveInput(playable) && policy.EnableMediaPlayback && (policy.EnablePlaybackRemuxing
+        negotiateSource(source, item, profile, { ...options, ...remoteTranscodingOptions(source, policy), MaxStreamingBitrate: max, AccessToken: auth.Token,
+          DeviceId: auth.DeviceId, EnableRemuxing: this.#canUseLiveInput(source) && policy.EnableMediaPlayback && (policy.EnablePlaybackRemuxing
             || policy.EnableAudioPlaybackTranscoding || policy.EnableVideoPlaybackTranscoding),
           PermitAudioEncoding: policy.EnableAudioPlaybackTranscoding === true, PermitVideoEncoding: policy.EnableVideoPlaybackTranscoding === true,
           CanRemux: (source, request) => this.#canUseLiveInput(source) && this.remux?.supports(source, { ...request, LiveInput: true }) === true,
-          CanHls: (source, request) => hasIndexedStreams(source) && this.#canUseLiveInput(source)
+          CanHls: (source, request) => this.#canUseLiveInput(source)
             && this.hls?.supports(source, { ...request, LiveInput: true }) === true, CanExtractSubtitle: () => false });
       }
       if (source.Container) source.Container = source.Container.split(',')[0];
@@ -574,15 +530,15 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     let item = await this.library.getItemRecord(itemId, { user });
     if (playback && user && !user.Policy.EnableMediaPlayback) throw httpError(403, 'Media playback is not allowed.');
     if (mediaSourceId && mediaSourceId.toLowerCase() !== item.Id.replaceAll('-', '').toLowerCase()) {
-      const source = (await this.library.getMediaSources(itemId, { user })).find(source => sourceId(source).toLowerCase() === mediaSourceId.toLowerCase());
+      const source = (await this.library.getMediaSources(itemId, { user })).find(source => lowerSourceId(source) === mediaSourceId.toLowerCase());
       if (!source) throw httpError(404, 'Media source not found.');
-      item = await this.library.getItemRecord(sourceId(source), { user });
+      item = await this.library.getItemRecord(source.Id ?? undefined, { user });
     }
     if (playback) {
       // Static playback resolves media sources without probing. Native Video
       // shortcuts use their URL; Audio and /Items/{id}/File retain the file.
       const source = (await this.library.getMediaSources(item.Id, { user }))
-        .find(value => sourceId(value).toLowerCase() === item.Id.replaceAll('-', '').toLowerCase());
+        .find(value => lowerSourceId(value) === item.Id.replaceAll('-', '').toLowerCase());
       if (source?.Protocol === 'Http') return remoteStaticStreamResult(this.#mediaStorage(), this.accessPath(item, source.Path, false),
         { headers: source.RequiredHttpHeaders, serverVersion: this.serverVersion });
       if (source && source.Protocol !== 'File') throw httpError(400, `Input protocol ${source.Protocol} cannot be streamed statically`);
@@ -639,7 +595,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     } else {
       const sources = await this.sources(item, user, { signal });
       const selectedId = options.MediaSourceId?.toLowerCase();
-      source = selectedId ? sources.find(value => sourceId(value).toLowerCase() === selectedId) : sources[0];
+      source = selectedId ? sources.find(value => lowerSourceId(value) === selectedId) : sources[0];
     }
     if (!source) throw httpError(404, 'Media source not found.');
     if (!this.remux) throw httpError(503, 'Media remuxing has not been configured.');
@@ -681,12 +637,10 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const liveSource = liveId ? liveStreams?.getLiveStream(liveId, item.Id) : null;
     const sources = liveId ? liveSource ? [liveSource] : [] : await this.sources(item, user);
     const selectedId = options.MediaSourceId?.toLowerCase();
-    const payload = !liveId && selectedId ? sources.find(value => sourceId(value).toLowerCase() === selectedId) : sources[0];
-    if (!payload) throw httpError(404, 'Media source not found.');
+    const source = !liveId && selectedId ? sources.find(value => lowerSourceId(value) === selectedId) : sources[0];
+    if (!source) throw httpError(404, 'Media source not found.');
     const hls = this.hls;
     if (!hls) throw httpError(503, 'HLS has not been configured.');
-    const source = requirePlaybackSource(payload);
-    if (!hasIndexedStreams(source)) throw httpError(500, 'The selected media source has incomplete stream indexes.');
     options.PermitAudioEncoding = user?.Policy.EnableAudioPlaybackTranscoding;
     options.PermitVideoEncoding = user?.Policy.EnableVideoPlaybackTranscoding;
     options.CanDeliverHlsSubtitle = stream => this.canDeliverHlsSubtitle(source, stream);
@@ -705,7 +659,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     }
     let keyframeRequest: { itemId: string; extract: boolean } | undefined;
     if ((kind === 'main' || kind === 'segment') && !liveId && options.MediaSourceId?.trim()
-      && source.MediaStreams.some(stream => requireSourceValue(stream, 'Type').Type === 'Video')) {
+      && mediaStreams<PlaybackStream | null>(source, 'some').some(stream => hasStreamType(stream, 'Video'))) {
       const encoding = hls.getEncodingOptions();
       const allowed = encoding?.AllowOnDemandMetadataBasedKeyframeExtractionForExtensions ?? ['mkv'];
       const extension = path.win32.extname(source.Path ?? '').slice(1).toLowerCase();
@@ -750,7 +704,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     });
   }
 
-  #hlsPlaylist(source: IndexedPlaybackSource, kind: 'master' | 'main', options: PlaybackStreamingOptions) {
+  #hlsPlaylist(source: PlaybackSourcePayload, kind: 'master' | 'main', options: PlaybackStreamingOptions) {
     const hls = this.hls;
     if (!hls) throw httpError(503, 'HLS has not been configured.');
     return new BinaryResult(async (request, response) => {
@@ -780,10 +734,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     }
     const source = (await this.library.getMediaSources(item.Id, { user })).find(candidate => candidate.Id === mediaSourceId);
     if (!source) return new HttpResult(404, 'Media source not found.', { text: true });
-    const stream = requireSourceValue(source.MediaStreams, 'find').find(entry => {
-      const candidate = requireSourceValue(entry, 'Type');
-      return candidate.Type === 'Audio' && candidate.Index === index;
-    });
+    const stream = mediaStreams(source, 'find').find(entry => hasStreamType(entry, 'Audio') && entry.Index === index);
     if (!stream) return new HttpResult(404, 'Audio stream not found.', { text: true });
     if (!stream.Path) return new HttpResult(404, 'Audio stream file not found.', { text: true });
 
@@ -802,7 +753,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     });
   }
 
-  canDeliverHlsSubtitle(source: PlaybackMediaSource, stream: PlaybackStream) {
+  canDeliverHlsSubtitle(source: PlaybackSourcePayload, stream: PlaybackStream) {
     if (!stream.IsTextSubtitleStream) return false;
     if (!stream.IsExternal || /\.mks$/i.test(stream.Path ?? '') || isExternalSubtitleFallback(stream)) return this.extraction?.supportsSubtitle(source, stream, 'vtt') === true;
     const format = subtitleInputFormat(stream);
@@ -813,7 +764,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     { user, accessToken, vttTimestampMapMpegts }: PlaybackAccess & { accessToken?: string | null; vttTimestampMapMpegts?: bigint } = {}) {
     const item = await this.library.getItemRecord(itemId, { user });
     if (item.MediaType !== 'Video') throw httpError(404, 'Video item not found.');
-    const source = (await this.library.getMediaSources(item.Id, { user })).find(source => sourceId(source).toLowerCase() === mediaSourceId.toLowerCase());
+    const source = (await this.library.getMediaSources(item.Id, { user })).find(source => lowerSourceId(source) === mediaSourceId.toLowerCase());
     if (!source) throw httpError(404, 'Media source not found.');
     let text: string;
     try { text = subtitlePlaylist(source, segmentLength, accessToken, vttTimestampMapMpegts); }
@@ -829,13 +780,9 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
   async subtitle(itemId: ItemId, mediaSourceId: string | undefined, index: number | undefined, requestedFormat: string | undefined,
     options: SubtitleRequestOptions = {}) {
     const item = await this.library.getItemRecord(itemId, { user: options.user });
-    const source = (await this.library.getMediaSources(item.Id, { user: options.user })).find(source => sourceId(source).toLowerCase() === mediaSourceId?.toLowerCase());
+    const source = (await this.library.getMediaSources(item.Id, { user: options.user })).find(source => lowerSourceId(source) === mediaSourceId?.toLowerCase());
     if (!source) throw httpError(404, 'Subtitle stream not found.');
-    requireStreamList(source, 'find');
-    const stream = source.MediaStreams.find(entry => {
-      const candidate = requireSourceValue(entry, 'Type');
-      return candidate.Type === 'Subtitle' && candidate.Index === index;
-    });
+    const stream = mediaStreams(source, 'find').find(entry => hasStreamType(entry, 'Subtitle') && entry.Index === index);
     if (!stream) throw httpError(404, 'Subtitle stream not found.');
     const sourceFormat = subtitleInputFormat(stream);
     const rawPgs = stream.IsExternal && isPgsFormat(stream.Codec) && isPgsFormat(sourceFormat) && isPgsFormat(requestedFormat);
@@ -851,7 +798,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const extraction = this.extraction;
     if ((embedded || textFallback) && !extraction) throw httpError(503, 'Media extraction has not been configured.');
     const identityPath = embedded ? stream.Path || source.Path : stream.Path;
-    const accessPath = embedded && !stream.Path ? this.accessPath({ Id: sourceId(source), Path: source.Path }) : this.#sidecarPath(identityPath);
+    const accessPath = embedded && !stream.Path ? this.accessPath(source) : this.#sidecarPath(identityPath);
     const requested = requestedFormat.toLowerCase() === 'js' ? 'json' : requestedFormat.toLowerCase();
     return new BinaryResult((request, response) => this.#prepareSubtitle(async () => {
       const controller = new AbortController();
@@ -932,14 +879,14 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       if (failureProperty(error, 'status') !== 404) throw error;
       return notFound();
     }
-    const source = (await this.library.getMediaSources(item.Id, { user })).find(source => sourceId(source).toLowerCase() === mediaSourceId.toLowerCase());
+    const source = (await this.library.getMediaSources(item.Id, { user })).find(source => lowerSourceId(source) === mediaSourceId.toLowerCase());
     if (!source) return new HttpResult(404, `MediaSource ${mediaSourceId} not found`);
     const attachment = requireSourceValue(source.MediaAttachments, 'find').find(value => requireSourceValue(value, 'Index').Index === index);
     if (!attachment) return new HttpResult(404, `MediaSource ${mediaSourceId} has no attachment with stream index ${index}`);
     if (attachment.Codec?.toLowerCase() === 'mjpeg') return new HttpResult(404, `Attachment with stream index ${index} can't be extracted for MediaSource ${mediaSourceId}`);
     const extraction = this.extraction;
     if (!extraction) throw httpError(503, 'Media extraction has not been configured.');
-    const accessPath = this.accessPath({ Id: sourceId(source), Path: source.Path });
+    const accessPath = this.accessPath(source);
     return new BinaryResult(async (request, response) => {
       const controller = new AbortController();
       const abort = () => controller.abort();

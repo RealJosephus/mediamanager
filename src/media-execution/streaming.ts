@@ -3,28 +3,23 @@ import { StorageError } from '../storage/errors.js';
 import { encoderVersionAtLeast } from '../playback/media-encoder.js';
 import { audioArguments, audioStreamPlan } from './audio.js';
 import { finalVideoSurface, videoArguments, videoStreamPlan } from './video.js';
-import { httpMediaProtocols, httpMediaUrl, isHlsManifest, liveHttpHlsUrl, mediaSeekTime, nativeInputFormat, streamInputIndex } from './input.js';
+import { hasStreamType, httpMediaProtocols, httpMediaUrl, isHlsManifest, liveHttpHlsUrl, mediaSeekTime, mediaStreams, nativeInputFormat, streamInputIndex } from './input.js';
 import { mediaHttpHeaderArguments } from './process.js';
 import type { ExactInteger } from '../storage/range.js';
 import type { AudioEncodingOptions, AudioStreamRequest } from './audio.js';
 import type { VideoEncodingOptions, VideoPlan, VideoStreamRequest } from './video.js';
 import type { VideoCapabilities, VideoStream } from './video-hardware.js';
 
-export interface PlaybackStream extends VideoStream {
-  Type: NonNullable<VideoStream['Type']>;
-  Index: number;
+export interface PlaybackStream extends Omit<VideoStream, 'Type' | 'Index'> {
+  Type?: VideoStream['Type'] | null;
+  Index?: number | null;
   IsAttachedPic?: boolean;
   IsTextSubtitleStream?: boolean;
   DisplayTitle?: string | null;
   ReferenceFrameRate?: number | null;
 }
 
-export interface RemuxStream extends Omit<PlaybackStream, 'Index' | 'Type'> {
-  Type?: PlaybackStream['Type'] | null;
-  Index?: number | null;
-}
-
-export interface RemuxPlaybackSource<Stream extends RemuxStream = RemuxStream> {
+export interface RemuxPlaybackSource<Stream extends PlaybackStream = PlaybackStream> {
   Protocol?: string | null;
   Path?: string | null;
   Container?: string | null;
@@ -42,10 +37,6 @@ export interface RemuxPlaybackSource<Stream extends RemuxStream = RemuxStream> {
   GenPtsInput?: boolean;
   DiscardCorruptFrames?: boolean;
   RunTimeTicks?: ExactInteger | null;
-}
-
-export interface PlaybackSource extends RemuxPlaybackSource<PlaybackStream> {
-  MediaStreams: readonly PlaybackStream[];
 }
 
 export interface RemuxRequest extends AudioStreamRequest, VideoStreamRequest {
@@ -69,7 +60,7 @@ interface RemuxPlanningOptions<Source extends RemuxPlaybackSource> {
   capabilities?: VideoCapabilities;
   configuration?: StreamingEncodingOptions;
   version?: string | null;
-  subtitleBurn?: { supports(source: Source, stream: RemuxStream): boolean };
+  subtitleBurn?: { supports(source: Source, stream: PlaybackStream): boolean };
   canOpenSidecar?: boolean;
 }
 
@@ -91,7 +82,7 @@ interface SubtitleOverlayPlan {
 }
 
 type Subtitles = { bitmap?: { filename: string; format: string }; filter?: string };
-type StreamMapping = { type: PlaybackStream['Type']; codec?: string | null; index: number | null | undefined };
+type StreamMapping = { type: 'Video' | 'Audio' | 'Subtitle'; codec?: string | null; index: number | null | undefined };
 type StreamSeek = readonly string[];
 
 const failure = (code: string, message: string) => new StorageError(code, message);
@@ -248,18 +239,7 @@ function subtitleOverlay(plan: StreamingPlan, subtitles: Subtitles | null | unde
   return { canvas, graph: prepared + base + `${base ? '[main]' : video}${subtitle}${overlay}=eof_action=pass:repeatlast=0${outputOptions}${output}[video]` };
 }
 
-function remuxStreams<Stream extends RemuxStream>(source: RemuxPlaybackSource<Stream>, method: 'find' | 'some') {
-  const streams = source.MediaStreams;
-  if (streams == null) throw new TypeError(`Cannot read properties of ${streams} (reading '${method}')`);
-  return streams;
-}
-
-function hasStreamType<Stream extends RemuxStream, Kind extends string>(stream: Stream | null, type: Kind): stream is Stream & { Type: Kind } {
-  if (stream == null) throw new TypeError(`Cannot read properties of ${stream} (reading 'Type')`);
-  return stream.Type === type;
-}
-
-export function remuxPlan<Stream extends RemuxStream, Source extends RemuxPlaybackSource<Stream>>(
+export function remuxPlan<Stream extends PlaybackStream, Source extends RemuxPlaybackSource<Stream>>(
   source: Source & RemuxPlaybackSource<Stream>, options: RemuxRequest = {},
   { capabilities, configuration, version, subtitleBurn, canOpenSidecar }: RemuxPlanningOptions<Source> = {}) {
   options = { ...options };
@@ -275,11 +255,12 @@ export function remuxPlan<Stream extends RemuxStream, Source extends RemuxPlayba
   const output = containers[container ?? ''];
   if (!container || !output) throw failure('not-supported', 'The requested container has no audited packet-copy muxer.');
   const select = <Kind extends 'Video' | 'Audio' | 'Subtitle'>(type: Kind, index?: number | null) => {
-    if (index != null) return remuxStreams<Stream>(source, 'find').find((stream): stream is Stream & { Type: Kind } =>
+    const streams = mediaStreams<Stream | null>(source, 'find');
+    if (index != null) return streams.find((stream): stream is Stream & { Type: Kind } =>
       hasStreamType(stream, type) && stream.Index === index);
-    return remuxStreams<Stream>(source, 'find').find((stream): stream is Stream & { Type: Kind } =>
+    return streams.find((stream): stream is Stream & { Type: Kind } =>
       hasStreamType(stream, type) && !stream.IsAttachedPic && (type !== 'Audio' || stream.Index === source.DefaultAudioStreamIndex))
-      ?? remuxStreams<Stream>(source, 'find').find((stream): stream is Stream & { Type: Kind } =>
+      ?? streams.find((stream): stream is Stream & { Type: Kind } =>
         hasStreamType(stream, type) && !stream.IsAttachedPic);
   };
   const video = options.MediaType === 'Audio' ? undefined : select('Video', options.VideoStreamIndex);
@@ -339,7 +320,7 @@ export function remuxPlan<Stream extends RemuxStream, Source extends RemuxPlayba
   if (audio) {
     const allowed = [...output.audio];
     if (container === 'mp4' && options.HlsManifest) allowed.push('flac', 'opus', 'dts', 'truehd');
-    if (container === 'mp4' && options.MediaType === 'Audio' && !remuxStreams<Stream>(source, 'some').some(stream => hasStreamType(stream, 'Video'))) allowed.push('flac');
+    if (container === 'mp4' && options.MediaType === 'Audio' && !mediaStreams(source, 'some').some(stream => hasStreamType(stream, 'Video'))) allowed.push('flac');
     if (audio.IsExternal && audio.Path && canOpenSidecar) externalAudio = { path: audio.Path, index: streamInputIndex(source, audio) };
     if (externalAudio || !audio.IsExternal && !audio.Path) {
       audioOutput = audioStreamPlan(audio, options, allowed, capabilities, { videoCopy: videoOutput && videoOutput.encoder === 'copy',

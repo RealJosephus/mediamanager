@@ -21,7 +21,7 @@ import { MetadataRefreshHost } from '../../src/metadata/refresh-host.js';
 import { MetadataRegistry } from '../../src/metadata/registry.js';
 import { ItemUpdateType } from '../../src/metadata/save-manager.js';
 import { hlsPlan } from '../../src/playback/hls.js';
-import { PlaybackService } from '../../src/playback/service.js';
+import { createTestPlaybackService } from '../helpers/playback-service.js';
 import { StorageRegistry, VirtualFileSystem, IdentityAccessMap } from '../../src/storage/index.js';
 import { MemoryStorageAdapter } from '../../src/storage/testing/memory-adapter.js';
 import hlsReference from '../playback/fixtures/hls-reference.json' with { type: 'json' };
@@ -256,7 +256,7 @@ test('confirmed video refresh invalidates stored keyframes on PostgreSQL', {
   source.Path = 'Z:\\media\\video.mkv';
   const encoding = { ...defaultConfiguration('encoding'), AllowOnDemandMetadataBasedKeyframeExtractionForExtensions: ['mkv'] };
   const mediaTools = () => ({ configuration: encoding });
-  const playback = new PlaybackService({
+  const playback = createTestPlaybackService({
     getEncodingOptions: () => encoding,
     library: {
       store: fixture.store,

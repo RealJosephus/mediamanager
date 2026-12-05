@@ -6,7 +6,7 @@ import path from 'node:path';
 import { defaultConfiguration } from '../../src/core/configuration-xml.js';
 import { NamedConfigurationStore } from '../../src/core/named-configuration-store.js';
 import { createTestApplication } from '../helpers/application.js';
-import { PlaybackService } from '../../src/playback/service.js';
+import { createTestPlaybackService } from '../helpers/playback-service.js';
 import { ExtractionService } from '../../src/playback/extraction.js';
 import { subtitleProfile } from '../../src/playback/profile.js';
 import { ProbeReadBridge } from '../../src/storage/probe-bridge.js';
@@ -80,7 +80,7 @@ async function nodeCase(sample, root, t) {
   const releaseOnAbort = () => inputReleased.resolve(); t.signal.addEventListener('abort', releaseOnAbort);
   try {
     if (sample.executableMissing) await rename(linkedBin, linkedBin + '-removed');
-    const playback = new PlaybackService({ library: { async getItemRecord() { return { Id: source.Id, Path: source.Path, MediaType: 'Video' }; },
+    const playback = createTestPlaybackService({ library: { async getItemRecord() { return { Id: source.Id, Path: source.Path, MediaType: 'Video' }; },
       async getMediaSources() { return [source]; } }, vfs: fixture.vfs, identityMap: fixture.identityMap, extraction: service, getEncodingOptions });
     application = await createTestApplication({ configuration: { ...defaultConfiguration('server'), IsStartupWizardCompleted: true }, playback,
       authentication: { async authenticate() { return { IsAuthenticated: true, IsApiKey: true, IsAdministrator: true }; }, authorize() {} },

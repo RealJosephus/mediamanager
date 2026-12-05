@@ -14,7 +14,7 @@ import { finalVideoSurface, outputVideoBitrate, videoStreamPlan } from '../../sr
 import { HlsService } from '../../src/playback/hls.js';
 import { LiveStreamBuffer } from '../../src/playback/live-stream-buffer.js';
 import { LiveStreamsService } from '../../src/playback/live-streams.js';
-import { PlaybackService } from '../../src/playback/service.js';
+import { createTestPlaybackService } from '../helpers/playback-service.js';
 import { trickplayPlaylist } from '../../src/playback/trickplay.js';
 import { md5Guid } from '../../src/core/identity.js';
 import { createTestMediaEncoder } from '../helpers/media-encoder.js';
@@ -295,8 +295,7 @@ test('D11-03: LiveStreamsService automatically reaps orphaned unconsumed public 
 test('D11-04 & D11-09: hlsStream enforces visibility/policy/liveId ownership and VTT time map strips UTF-8 BOM', async () => {
   const visibleItem = { Id: '22222222-2222-2222-2222-222222222222', Type: 'Movie', Path: '/media/movie.mkv' };
   const otherChannelId = '33333333-3333-3333-3333-333333333333';
-  const playback = new PlaybackService({
-    getEncodingOptions: () => defaultConfiguration('encoding'),
+  const playback = createTestPlaybackService({
     library: {
       getItemRecord: async (id, { user } = {}) => {
         if (user?.Id === 'hidden-user') throw Object.assign(new Error('Not found'), { status: 404 });
@@ -338,8 +337,7 @@ test('D11-04 & D11-09: hlsStream enforces visibility/policy/liveId ownership and
 
   // D11-09: UTF-8 BOM-prefixed external WebVTT receives X-TIMESTAMP-MAP.
   const bomVtt = Buffer.from('\uFEFFWEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello\n', 'utf8');
-  const subtitleService = new PlaybackService({
-    getEncodingOptions: () => defaultConfiguration('encoding'),
+  const subtitleService = createTestPlaybackService({
     library: {
       getItemRecord: async () => ({ Id: visibleItem.Id, Path: '/media/movie.mkv' }),
       getMediaSources: async () => [{

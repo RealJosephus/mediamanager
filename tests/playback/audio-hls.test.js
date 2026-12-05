@@ -1,10 +1,78 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { hlsPlan, hlsArguments } from '../../src/playback/hls.js';
 import { negotiateSource } from '../../src/playback/profile.js';
+import { createTestApplication } from '../helpers/application.js';
+import { createTestPlaybackService } from '../helpers/playback-service.js';
 import reference from './fixtures/audio-hls-reference.json' with { type: 'json' };
 import oracle from './fixtures/audio-hls-oracle.json' with { type: 'json' };
+
+test('playback negotiation and HLS only require the metadata each operation reads', async t => {
+  const source = structuredClone(reference.source);
+  const item = { Id: source.Id, MediaType: 'Audio' };
+  const library = { getItemRecord: async () => item, getMediaSources: async () => [structuredClone(source)] };
+  const user = { Id: '1'.repeat(32), Policy: { EnableMediaPlayback: true, EnablePlaybackRemuxing: true, EnableAudioPlaybackTranscoding: true } };
+  const options = { MediaType: 'Audio', AudioCodec: 'copy', SegmentContainer: 'mp4' };
+  const playback = createTestPlaybackService({ library,
+    identityMap: { resolve: binding => binding.identityPath }, vfs: { resolve: () => ({}) },
+    hls: { initialize: async () => true, mediaTools: () => undefined, supports: (input, request) => Boolean(hlsPlan(input, request)) }
+  });
+  const errors = [];
+  const app = await createTestApplication({ library, playback, users: { getUser: async () => user },
+    configuration: { IsStartupWizardCompleted: true }, onError: error => errors.push(error.message),
+    authentication: { authenticate: async () => ({ IsAuthenticated: true, UserId: user.Id, User: user, DeviceId: 'fixture', Token: 'fixture' }),
+      authorize: identity => assert.equal(identity.IsAuthenticated, true) }
+  });
+  app.server.listen(0, '127.0.0.1');
+  await once(app.server, 'listening');
+  t.after(async () => { app.beginClose(); await app.drainRequests(); await new Promise(resolve => app.server.close(resolve)); });
+  const origin = `http://127.0.0.1:${app.server.address().port}`;
+  const query = 'AudioCodec=copy&SegmentContainer=mp4';
+  const master = `${origin}/Audio/${item.Id}/master.m3u8?mediaSourceId=${item.Id}&${query}`;
+  const main = `${origin}/Audio/${item.Id}/main.m3u8?${query}`;
+  const profile = reference.profiles.find(entry => entry.name === 'mp4').profile;
+  const readPlaylist = async url => {
+    const response = await fetch(url);
+    const text = await response.text();
+    assert.equal(response.status, 200, text);
+    assert.match(text, /^#EXTM3U/u);
+    return text;
+  };
+  const expectedMaster = await readPlaylist(master), expectedMain = await readPlaylist(main);
+  for (const extra of [{ Type: 'Data', Codec: 'bin_data' }, { Codec: 'bin_data' }, { Type: null, Codec: 'bin_data' }]) {
+    source.MediaStreams = [extra, ...reference.source.MediaStreams];
+    assert.equal(await readPlaylist(master), expectedMaster);
+    const response = await fetch(`${origin}/Items/${item.Id}/PlaybackInfo`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ DeviceProfile: profile }) });
+    const body = await response.text();
+    assert.equal(response.status, 200, body);
+    const [negotiated] = JSON.parse(body).MediaSources;
+    assert.equal(negotiated.SupportsTranscoding, true);
+    assert.match(negotiated.TranscodingUrl, /\/master\.m3u8\?/u);
+    assert.deepEqual(negotiated.MediaStreams.map(stream => stream.Codec), source.MediaStreams.map(stream => stream.Codec));
+    assert.deepEqual(hlsPlan(source, options).streams.map(stream => stream.index), [0]);
+  }
+  source.MediaStreams = reference.source.MediaStreams;
+  delete source.Id;
+  assert.equal(await readPlaylist(main), expectedMain);
+  source.Id = null;
+  assert.equal(await readPlaylist(main), expectedMain);
+  assert.deepEqual(errors, []);
+
+  source.Id = item.Id;
+  source.MediaStreams = [...reference.source.MediaStreams, null];
+  const invalid = await fetch(master);
+  assert.equal(invalid.status, 502, await invalid.text());
+  assert.deepEqual(errors, ["Cannot read properties of null (reading 'Type')"]);
+});
+
+test('HLS refuses to map a selected audio track without a stream index', () => {
+  const audio = { ...reference.source.MediaStreams[0], Index: null };
+  assert.throws(() => hlsPlan({ ...reference.source, MediaStreams: [audio] }, { MediaType: 'Audio', AudioCodec: 'copy' }),
+    { code: 'not-supported' });
+});
 
 test('an independent audio fragment keeps its full seek and presentation offset past 24 hours', () => {
   const plan = { ...hlsPlan(reference.source, { MediaType: 'Audio', AudioCodec: 'copy', SegmentContainer: 'mp4' }),

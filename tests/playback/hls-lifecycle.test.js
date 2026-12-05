@@ -8,7 +8,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { HlsService, hlsPlan, hlsArguments, masterPlaylist } from '../../src/playback/hls.js';
 import { negotiateSource } from '../../src/playback/profile.js';
-import { PlaybackService } from '../../src/playback/service.js';
+import { createTestPlaybackService } from '../helpers/playback-service.js';
 import { defaultConfiguration } from '../../src/core/configuration-xml.js';
 import { createTestMediaEncoder } from '../helpers/media-encoder.js';
 import { extractionFixture } from './extraction-fixture.js';
@@ -41,7 +41,7 @@ test('an external SAMI stream negotiates a separate WebVTT HLS rendition', () =>
     IsExternal: true, IsTextSubtitleStream: true, SupportsExternalStream: true };
   source.MediaStreams.push(stream);
   const profile = { ...structuredClone(reference.profiles[0].profile), SubtitleProfiles: [{ Format: 'vtt', Method: 'Hls' }] };
-  const playback = new PlaybackService({ getEncodingOptions: () => defaultConfiguration('encoding') });
+  const playback = createTestPlaybackService();
   const deliverable = value => playback.canDeliverHlsSubtitle(source, value);
   negotiateSource(source, { Id: source.Id, MediaType: 'Video' }, profile, { SubtitleStreamIndex: stream.Index,
     CanHls: (value, options) => { try { hlsPlan(value, { ...options, CanDeliverHlsSubtitle: deliverable }); return true; } catch { return false; } } });

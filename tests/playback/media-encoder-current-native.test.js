@@ -19,7 +19,7 @@ import { normalizeProbe } from '../../src/storage/probe-normalizer.js';
 import { ExtractionService } from '../../src/playback/extraction.js';
 import { HlsService, hlsArguments, hlsPlan } from '../../src/playback/hls.js';
 import { RemuxService } from '../../src/playback/remux.js';
-import { PlaybackService } from '../../src/playback/service.js';
+import { createTestPlaybackService } from '../helpers/playback-service.js';
 import { createTestApplication } from '../helpers/application.js';
 import { bindStreaming } from '../../src/http/playback-routes.js';
 import { HttpResult } from '../../src/http/binding.js';
@@ -216,7 +216,7 @@ async function nodeCase(sample, index, captured, t) {
       }
       const library = { async getItemRecord(id) { const value = id === source.Id ? source : hlsSource; return { Id: value.Id, Path: value.Path, MediaType: 'Video' }; },
         async getMediaSources(id) { return [id === source.Id ? source : hlsSource]; } };
-      const playback = new PlaybackService({ library, vfs: fixture.vfs, identityMap: fixture.identityMap, extraction, remux, hls, getEncodingOptions });
+      const playback = createTestPlaybackService({ library, vfs: fixture.vfs, identityMap: fixture.identityMap, extraction, remux, hls, getEncodingOptions });
       app = await createTestApplication({ configuration: { ...defaultConfiguration('server'), IsStartupWizardCompleted: true }, playback,
         authentication: { async authenticate() { return { IsAuthenticated: true, IsApiKey: true, IsAdministrator: true }; }, authorize() {} },
         onError: error => httpDiagnostics.push({ route: activeRequest, error, snapshot: encoderFailure(error) }) });

@@ -10,7 +10,7 @@ import { defaultConfiguration } from '../../src/core/configuration-xml.js';
 import { cloneDirectory } from '../../src/migration/emby/files.js';
 import { sortMediaSources } from '../../src/library/media-versions.js';
 import { ImageProcessor } from '../../src/images/processor.js';
-import { PlaybackService } from '../../src/playback/service.js';
+import { createTestPlaybackService } from '../helpers/playback-service.js';
 import { createTestRuntime } from '../helpers/runtime.js';
 import { createPostgresTestDatabase, dropPostgresTestDatabase } from '../database/postgres-fixture.js';
 
@@ -119,7 +119,7 @@ test('PlaybackInfo orders sibling versions by negotiated direct play after the r
     Container: 'mp4', Path: '/media/' + id + '.mp4', Bitrate: 1200000, SupportsDirectPlay: true, SupportsDirectStream: true,
     MediaAttachments: [], MediaStreams: [{ Type: 'Video', Codec: codec, Width: width, Index: 0, IsDefault: true }] });
   const candidates = [makeSource(ids[0], 1920, 'h264'), makeSource(ids[1], 3840, 'hevc'), makeSource(ids[2], 1280, 'h264')];
-  const playback = new PlaybackService({ getEncodingOptions: () => ({}), library: {
+  const playback = createTestPlaybackService({ library: {
     getItemRecord: async () => item, getMediaSources: async () => sortMediaSources(structuredClone(candidates), item.Id, true) } });
   t.after(async () => { playback.beginClose(); await playback.drainSubtitlePreparations(); });
   const result = await playback.info(item.Id, { posted: true, auth: {}, user: { Policy: { EnableMediaPlayback: true } },
@@ -136,8 +136,8 @@ test('PlaybackInfo keeps the lower profile bitrate limit when it applies the rem
   const source = { Id: id, Type: 'Default', Protocol: 'File', VideoType: 'VideoFile', Container: 'mp4', Path: item.Path,
     Bitrate: 3000000, SupportsDirectPlay: true, SupportsDirectStream: true, SupportsTranscoding: true, MediaAttachments: [],
     MediaStreams: [{ Type: 'Video', Codec: 'h264', Index: 0, Width: 1920, IsDefault: true }] };
-  const playback = new PlaybackService({ configuration: { RemoteClientBitrateLimit: 8000000 }, isLocalNetwork: () => false,
-    getEncodingOptions: () => ({}), library: { getItemRecord: async () => item, getMediaSources: async () => [structuredClone(source)] } });
+  const playback = createTestPlaybackService({ configuration: { RemoteClientBitrateLimit: 8000000 }, isLocalNetwork: () => false,
+    library: { getItemRecord: async () => item, getMediaSources: async () => [structuredClone(source)] } });
   t.after(async () => { playback.beginClose(); await playback.drainSubtitlePreparations(); });
   const request = { posted: true, user: { Policy: { EnableMediaPlayback: true } }, auth: {},
     DeviceProfile: { DirectPlayProfiles: [{ Type: 'Video', Container: 'mp4', VideoCodec: 'h264' }], MaxStreamingBitrate: 1000000 } };

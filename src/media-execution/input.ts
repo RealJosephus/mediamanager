@@ -38,11 +38,25 @@ interface InputStream {
   Path?: string | null;
 }
 
-export function streamInputIndex(source: { MediaStreams?: readonly (InputStream | null)[] | null }, stream: InputStream) {
+export function requireSourceValue<Value>(value: Value, property: string): NonNullable<Value> {
+  if (value == null) throw new TypeError(`Cannot read properties of ${value} (reading '${property}')`);
+  return value;
+}
+
+export function mediaStreams<Stream>(source: { MediaStreams?: readonly Stream[] | null }, method?: 'filter' | 'find' | 'some' | 'length') {
   const streams = source.MediaStreams;
-  if (streams == null) throw new TypeError('source.MediaStreams is not iterable');
+  if (method) return requireSourceValue(streams, method);
+  if (streams != null) return streams;
+  throw new TypeError('source.MediaStreams is not iterable');
+}
+
+export function hasStreamType<Stream extends { Type?: string | number | null }, Kind extends string>(stream: Stream | null, type: Kind): stream is Stream & { Type: Kind } {
+  return requireSourceValue(stream, 'Type').Type === type;
+}
+
+export function streamInputIndex(source: { MediaStreams?: readonly (InputStream | null)[] | null }, stream: InputStream) {
   let index = 0;
-  for (const current of streams) {
+  for (const current of mediaStreams(source)) {
     if (current === stream) return index;
     if (current == null) throw new TypeError(`Cannot read properties of ${current} (reading 'Path')`);
     if ((current.Path ?? null) === (stream.Path ?? null)) index++;

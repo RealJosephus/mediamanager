@@ -11,7 +11,7 @@ import { MetadataImageAssets } from '../../src/metadata/image-assets.js';
 import { safeOutboundFetch } from '../../src/metadata/outbound-fetch.js';
 import { LiveTvCountriesClient, isSchedulesDirectUrl } from '../../src/core/live-tv-countries.js';
 import { validateUserBody } from '../../src/http/user-binding.js';
-import { PlaybackService } from '../../src/playback/service.js';
+import { createTestPlaybackService } from '../helpers/playback-service.js';
 import { SystemLifecycle } from '../../src/system/lifecycle.js';
 import { BookArchiveService } from '../../src/storage/archive-reader.js';
 import { IdentityAccessMap } from '../../src/storage/identity-mapping.js';
@@ -62,7 +62,7 @@ test('ImageProcessor rejects unsafe SVGs on transform and passthrough, handles e
 test('PlaybackService attachment hardens active web MIME types while preserving safe font MIME types', async () => {
   const sendAttachment = async (mimeType) => {
     const headers = {};
-    const service = new PlaybackService({
+    const service = createTestPlaybackService({
       library: {
         getItemRecord: async () => ({ Id: '11111111-1111-1111-1111-111111111111', Path: '/media/video.mkv' }),
         getMediaSources: async () => [{
@@ -74,7 +74,6 @@ test('PlaybackService attachment hardens active web MIME types while preserving 
       extraction: { attachment: async () => ({ bytes: Buffer.from('<script>alert(1)</script>') }) },
       vfs: { resolve: () => ({}) },
       identityMap: { resolve: () => '/media/video.mkv' },
-      getEncodingOptions: () => ({}),
     });
     const binary = await service.attachment('11111111-1111-1111-1111-111111111111', '11111111111111111111111111111111', 3);
     const request = { method: 'GET', once() {}, removeListener() {} };

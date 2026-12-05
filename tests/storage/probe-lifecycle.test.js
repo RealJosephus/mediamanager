@@ -4,7 +4,6 @@ import { validationExecutable } from '../../tools/validation/paths.js';
 import test from 'node:test';
 import { createTestMediaEncoder } from '../helpers/media-encoder.js';
 import assert from 'node:assert/strict';
-import { defaultConfiguration } from '../../src/core/configuration-xml.js';
 import path from 'node:path';
 import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -32,7 +31,7 @@ import { ItemUpdateType } from '../../src/metadata/save-manager.js';
 import { exportCurrentSqlite, transferDatabase } from '../../src/migration/database-transfer.js';
 import { probeRaw } from '../../src/storage/ffprobe.js';
 import { createTestApplication } from '../helpers/application.js';
-import { PlaybackService } from '../../src/playback/service.js';
+import { createTestPlaybackService } from '../helpers/playback-service.js';
 import { nativeDate } from '../../src/sessions/user-data.js';
 import { makeBlurayFiles } from './fixtures/bluray-disc-info/fixture.js';
 import { observeNativeItemLinkOwnership } from '../../src/library/native-item-entity.js';
@@ -620,7 +619,7 @@ test('Audio STRM refresh stores the target without probing and explicit playback
   assert.equal(row.RunTimeTicks, 1000000n);
   assert.deepEqual(await state.database.rows('MediaStreamInfos', { where: { ItemId: id } }), streams);
   assert.equal(requests, requestsBeforeDefault);
-  const playback = new PlaybackService({ library: state.library, probe: state.service, getEncodingOptions: () => defaultConfiguration('encoding') });
+  const playback = createTestPlaybackService({ library: state.library, probe: state.service });
   await playback.sources(await state.library.getItemRecord(id));
   assert.equal((await readItem()).RunTimeTicks, 2000000n,
     'playback probes a shortcut again even when a saved audio stream already exists');

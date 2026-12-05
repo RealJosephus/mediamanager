@@ -2,10 +2,12 @@ import { guid } from '../library/records.js';
 import { member } from '../http/binding.js';
 import { stringifyNativeJson, withNativeFloats } from '../core/json.js';
 import { videoColorRange } from '../library/media-streams.js';
+import { hasStreamType, mediaStreams, requireSourceValue } from '../media-execution/input.js';
 import { isExternalSubtitleFallback, isVobSubFormat, subtitleExtractionFormat, subtitleInputFormat } from './subtitle-source.js';
 import { supportsSubtitleTextConversion } from './subtitles.js';
 import type { PlaybackStream, RemuxPlaybackSource } from '../media-execution/streaming.js';
 import type { HlsOptions } from './hls.js';
+import type { NativeMediaAttachment } from './live-stream-info.js';
 import type { RemuxOptions } from './remux.js';
 
 type ProfileEnum = string | number;
@@ -67,8 +69,7 @@ export interface DeviceProfile {
   MusicStreamingTranscodingBitrate?: number | null;
 }
 
-export interface NegotiationStream extends Omit<PlaybackStream, 'Index'> {
-  Index?: number | null;
+export interface NegotiationStream extends PlaybackStream {
   VideoRangeType?: string | null;
   PacketLength?: number | null;
   Score?: number | null;
@@ -96,8 +97,7 @@ export interface NegotiationSource extends RemuxPlaybackSource<NegotiationStream
   DefaultAudioIndexSource?: number | null;
   DefaultSubtitleStreamIndex?: number | null;
   TranscodeReasons?: string[];
-  MediaStreams: readonly NegotiationStream[];
-  MediaAttachments?: readonly ({ Index: number; DeliveryUrl?: string | null } | null)[] | null;
+  MediaAttachments?: readonly (NativeMediaAttachment | null)[] | null;
 }
 
 interface SubtitleDeliveryOptions {
@@ -212,7 +212,7 @@ function videoTargetAudioBitrate(audio: NegotiationStream | undefined, codecs: r
 export function universalAudioHlsCopyContainer(source: NegotiationSource, profile: DeviceProfile & { DirectPlayProfiles: readonly DirectPlayProfile[] },
   maxBitrate: number, requestedContainer?: string | null) {
   if (!source.SupportsDirectStream || !source.IsRemote && (source.Bitrate ?? 40000000) > (maxBitrate > 0 ? maxBitrate : 2147483647)) return;
-  const streams = source.MediaStreams.filter(stream => stream.Type === 'Audio');
+  const streams = mediaStreams(source, 'filter').filter(stream => hasStreamType(stream, 'Audio'));
   const audio = streams.find(stream => stream.IsDefault) ?? streams[0];
   if (!audio?.Codec) return;
   const profiles = profile.DirectPlayProfiles;
@@ -275,12 +275,13 @@ export function conditionSatisfied(condition: ProfileCondition, value: unknown) 
 
 function properties(source: NegotiationSource, stream: NegotiationStream | undefined, type: CodecType): Readonly<Record<string, unknown>> {
   if (type !== 'Video') return { AudioChannels: stream?.Channels, AudioBitrate: stream?.BitRate, AudioSampleRate: stream?.SampleRate,
-    AudioBitDepth: stream?.BitDepth, ...(type === 'VideoAudio' ? { AudioProfile: stream?.Profile, IsSecondaryAudio: stream && !stream.IsExternal ? source.MediaStreams.find(s => s.Type === 'Audio' && !s.IsExternal)?.Index !== stream.Index : false } : {}) };
+    AudioBitDepth: stream?.BitDepth, ...(type === 'VideoAudio' ? { AudioProfile: stream?.Profile, IsSecondaryAudio: stream && !stream.IsExternal ? mediaStreams(source, 'find').find(s => hasStreamType(s, 'Audio') && !s.IsExternal)?.Index !== stream.Index : false } : {}) };
+  const streams = mediaStreams(source, 'length');
   return { Width: stream?.Width, Height: stream?.Height, VideoBitDepth: stream?.BitDepth, VideoBitrate: stream?.BitRate, VideoProfile: stream?.Profile,
     VideoRangeType: stream ? stream.VideoRangeType ?? videoColorRange(stream)[1] : undefined, VideoLevel: stream?.Level, VideoFramerate: (stream?.AverageFrameRate != null && stream.AverageFrameRate < 1000 ? stream.AverageFrameRate : stream?.RealFrameRate) ?? 0,
     PacketLength: stream?.PacketLength, VideoTimestamp: stream ? source.Timestamp : 'None', IsAnamorphic: stream?.IsAnamorphic, IsInterlaced: stream?.IsInterlaced,
-    IsAvc: stream?.IsAVC, RefFrames: stream?.RefFrames, NumStreams: source.MediaStreams.length, NumVideoStreams: source.MediaStreams.filter(s => s.Type === 'Video').length,
-    NumAudioStreams: source.MediaStreams.filter(s => s.Type === 'Audio').length, VideoCodecTag: stream?.CodecTag, VideoRotation: stream?.Rotation };
+    IsAvc: stream?.IsAVC, RefFrames: stream?.RefFrames, NumStreams: streams.length, NumVideoStreams: streams.filter(s => hasStreamType(s, 'Video')).length,
+    NumAudioStreams: streams.filter(s => hasStreamType(s, 'Audio')).length, VideoCodecTag: stream?.CodecTag, VideoRotation: stream?.Rotation };
 }
 function failures(conditions: readonly ProfileCondition[] | null | undefined, values: Readonly<Record<string, unknown>>, type: CodecType) {
   return (conditions ?? []).filter(condition => {
@@ -312,7 +313,7 @@ function audioCandidates(source: NegotiationSource, selected: NegotiationStream 
   let candidates = selected ? [selected] : [];
   const flags = source.DefaultAudioIndexSource ?? 0;
   if (!(flags & 4) && (requestedIndex == null || requestedIndex < 0)) {
-    const streams = source.MediaStreams.filter(stream => stream.Type === 'Audio');
+    const streams = mediaStreams(source, 'filter').filter(stream => hasStreamType(stream, 'Audio'));
     if (flags === 0 && selected) candidates = selected.IsDefault ? streams.filter(stream => stream.IsDefault) : streams;
     if (flags & 2) {
       candidates = streams.filter(stream => stream.Language === selected?.Language);
@@ -398,19 +399,21 @@ export function negotiateSource<Source extends NegotiationSource>(source: Source
   const profilesOf = (type: 'Audio' | 'Video') => directProfiles.filter(entry => equal(enumName(get(entry, 'Type', 'Audio'), profileTypes), type));
   const videoProfiles = profilesOf('Video');
   const profiles = video ? videoProfiles : profilesOf('Audio');
-  for (const stream of source.MediaStreams) {
+  const streams = mediaStreams<NegotiationStream | null>(source);
+  for (const entry of streams) {
+    const stream = requireSourceValue(entry, 'Type');
     const failures = directPlayStreamErrors(source, stream, profile, stream.Type === 'Video' ? videoProfiles : profiles, video, options);
     stream.DirectPlayErrors = reasonNames.filter(name => failures & reasons[name]);
     stream.SupportsDirectPlay = failures === 0;
   }
-  const audioStreams = source.MediaStreams.filter(stream => stream.Type === 'Audio');
+  const audioStreams = streams.filter(stream => hasStreamType(stream, 'Audio'));
   const audioIndex = options.AudioStreamIndex ?? source.DefaultAudioStreamIndex;
-  let audio = (video && audioIndex != null ? audioStreams.find(stream => stream.Index === audioIndex) : undefined)
+  let audio: NegotiationStream | undefined = (video && audioIndex != null ? audioStreams.find(stream => stream.Index === audioIndex) : undefined)
     ?? audioStreams.find(stream => stream.IsDefault) ?? audioStreams[0];
-  const videoStream = source.MediaStreams.find(stream => stream.Type === 'Video' && !stream.IsAttachedPic);
+  const videoStream = streams.find((stream): stream is NegotiationStream => hasStreamType(stream, 'Video') && !stream.IsAttachedPic);
   let subtitleIndex = options.SubtitleStreamIndex ?? source.DefaultSubtitleStreamIndex;
-  const subtitles = source.MediaStreams.filter((stream): stream is NegotiationStream & { Index: number } =>
-    stream.Type === 'Subtitle' && typeof stream.Index === 'number');
+  const subtitles = streams.filter((stream): stream is NegotiationStream & { Index: number } =>
+    hasStreamType(stream, 'Subtitle') && typeof stream.Index === 'number');
   if (options.SubtitleStreamIndex == null) {
     const scored = subtitles.filter(stream => stream.Score != null);
     const best = Math.max(-1, ...scored.map(stream => stream.Score ?? -1));
@@ -482,7 +485,11 @@ export function negotiateSource<Source extends NegotiationSource>(source: Source
       stream.IsExternalUrl = false;
     }
   }
-  for (const attachment of source.MediaAttachments!) attachment!.DeliveryUrl = `/Videos/${guid(item.Id).toLowerCase()}/${source.Id}/Attachments/${attachment!.Index}`;
+  if (source.MediaAttachments == null) throw new TypeError('source.MediaAttachments is not iterable');
+  for (const entry of source.MediaAttachments) {
+    const attachment = requireSourceValue(entry, 'Index');
+    attachment.DeliveryUrl = `/Videos/${guid(item.Id).toLowerCase()}/${source.Id}/Attachments/${attachment.Index}`;
+  }
   return source;
 }
 
@@ -511,7 +518,7 @@ function selectTranscode<Source extends NegotiationSource>(source: Source, item:
     get(profile, 'DirectPlayProfiles', []).filter(entry => equal(enumName(get(entry, 'Type', 'Audio'), profileTypes), 'Audio')), audio);
   const canDirectStreamAudio = !isVideo && source.SupportsDirectStream && options.EnableDirectStream !== false
     && !(sourceMask & reasons.ContainerBitrateExceedsLimit);
-  const flacAudioMp4 = equal(audio?.Codec, 'flac') && !source.MediaStreams.some(stream => stream.Type === 'Video')
+  const flacAudioMp4 = equal(audio?.Codec, 'flac') && !mediaStreams(source, 'some').some(stream => hasStreamType(stream, 'Video'))
     && audioDirectProfile && equal(get(audioDirectProfile, 'Container'), 'mp4') && equal(get(audioDirectProfile, 'AudioCodec'), 'flac');
   if (canDirectStreamAudio && flacAudioMp4) entries = [{ Container: get(audioDirectProfile, 'Container'), Protocol: source.TranscodingSubProtocol ?? 'http', AudioDirectStream: true }];
   else if (canDirectStreamAudio && get(profile, 'DirectPlayProfiles', []).some(entry => equal(enumName(get(entry, 'Type', 'Audio'), profileTypes), 'Audio')

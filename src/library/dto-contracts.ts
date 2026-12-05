@@ -189,6 +189,7 @@ export interface DtoMediaSource {
   MediaAttachments?: readonly (NativeMediaAttachment | null)[] | null;
   Bitrate?: number | null;
   BufferMs?: number | null;
+  FallbackMaxStreamingBitrate?: number | null;
   OpenToken?: string | null;
   LiveStreamId?: string | null;
   RequiresOpening?: boolean;

@@ -13,6 +13,7 @@ import type { NativeItemEntity } from './native-item-entity-contracts.js';
 export interface LiveTvMediaSource extends LiveProbeSource {
   Type?: string | null;
   BufferMs?: number | null;
+  FallbackMaxStreamingBitrate?: number | null;
   OpenToken?: string | null;
   LiveStreamId?: string | null;
   RequiresOpening?: boolean;

@@ -2,11 +2,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { encoderVersionAtLeast } from '../playback/media-encoder.js';
 import type { ChildProcess } from 'node:child_process';
 import type { ExactInteger } from '../storage/range.js';
-import type { PlaybackSource, PlaybackStream } from './streaming.js';
+import type { PlaybackStream, RemuxPlaybackSource } from './streaming.js';
 
 const ticksPerSecond = 10000000n;
 
-type HlsThrottleSource = Pick<PlaybackSource, 'Protocol' | 'VideoType'>;
+type HlsThrottleSource = Pick<RemuxPlaybackSource, 'Protocol' | 'VideoType'>;
 
 interface HlsThrottlePlan {
   live?: boolean;

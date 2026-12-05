@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { PlaybackService } from '../../src/playback/service.js';
+import { createTestPlaybackService } from '../helpers/playback-service.js';
 import { computeKeyframeSegments, formatHlsDurationTicks, hlsDurationUrlTicks, HlsService, hlsPlan, mainPlaylist, storedKeyframeData } from '../../src/playback/hls.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { tableDefinition } from '../../src/database/model.js';
@@ -97,7 +97,7 @@ test('PlaybackService reads native KeyframeData only for configured metadata ext
   };
   const hls = { getEncodingOptions: () => ({ AllowOnDemandMetadataBasedKeyframeExtractionForExtensions: ['..MKV'] }),
     initialize: async () => true, plan: hlsPlan, mediaTools: () => undefined };
-  const playback = new PlaybackService({ library, hls, getEncodingOptions: () => defaultConfiguration('encoding') });
+  const playback = createTestPlaybackService({ library, hls });
   const result = await playback.hlsStream(itemId, 'main', { ...options, QueryString: 'MediaSourceId=' + sourceId + '&SegmentContainer=ts' });
   const server = http.createServer((request, response) => result.send(request, response));
   server.listen(0, '127.0.0.1'); await once(server, 'listening');

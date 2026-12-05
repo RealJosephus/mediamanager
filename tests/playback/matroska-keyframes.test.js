@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultConfiguration } from '../../src/core/configuration-xml.js';
 import http from 'node:http';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -9,7 +8,7 @@ import path from 'node:path';
 import { LocalAdapter } from '../../plugins/local/adapter.js';
 import { DomainStore } from '../../src/database/domain-store.js';
 import { tableDefinition } from '../../src/database/model.js';
-import { PlaybackService } from '../../src/playback/service.js';
+import { createTestPlaybackService } from '../helpers/playback-service.js';
 import { hlsPlan } from '../../src/playback/hls.js';
 import { extractMatroskaKeyframes, MatroskaKeyframeService } from '../../src/playback/matroska-keyframes.js';
 import { IdentityAccessMap, StorageRegistry, VirtualFileSystem } from '../../src/storage/index.js';
@@ -398,7 +397,7 @@ test('a missing row is extracted once, atomically stored, and used by concurrent
       getMediaSources: async () => [structuredClone(reference.source)] };
     let encoding = { AllowOnDemandMetadataBasedKeyframeExtractionForExtensions: ['.mkv'] };
     const hls = { getEncodingOptions: () => encoding, initialize: async () => true, plan: hlsPlan, mediaTools: () => undefined };
-    const playback = new PlaybackService({ library, hls, vfs: fixture.vfs, identityMap, getEncodingOptions: () => defaultConfiguration('encoding') });
+    const playback = createTestPlaybackService({ library, hls, vfs: fixture.vfs, identityMap });
     const [first, second] = await Promise.all([
       responseText(await playback.hlsStream(itemId, 'main', hlsOptions)),
       responseText(await playback.hlsStream(itemId, 'main', hlsOptions))

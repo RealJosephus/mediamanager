@@ -40,7 +40,7 @@ const missingImage = new Set<unknown>(['not-found', 'not-directory', 'permission
 const readInfo = (store: TrickplayStore, itemId: string, width: number | undefined, signal?: AbortSignal) => store.run(async db =>
   (await db.rows('TrickplayInfos', { where: { ItemId: nativeGuid(itemId), Width: width }, limit: 1 }))[0], { signal });
 
-export function readTrickplayResolutions(store: TrickplayStore, itemId: string, { signal }: Pick<TrickplayRequest, 'signal'> = {}) {
+export function readTrickplayResolutions(store: TrickplayStore, itemId: string | null | undefined, { signal }: Pick<TrickplayRequest, 'signal'> = {}) {
   return store.run(db => db.rows('TrickplayInfos', { where: { ItemId: nativeGuid(itemId) }, columns: ['Width', 'Height', 'Bandwidth'] }), { signal });
 }
 

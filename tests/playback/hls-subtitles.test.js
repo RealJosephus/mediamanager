@@ -85,6 +85,15 @@ test('HLS subtitle delivery, master renditions and subtitle playlist match the c
   assert.throws(() => hlsPlan(unavailable, streamingOptions(initialUrl)), { code: 'not-supported' });
 });
 
+test('the master playlist advertises only subtitles with addressable stream indexes', () => {
+  const source = sourceFixture();
+  const options = streamingOptions(native.playbackInfo.source.TranscodingUrl);
+  const expected = masterPlaylist(source, options);
+  assert.match(expected, /#EXT-X-MEDIA:TYPE=SUBTITLES/u);
+  source.MediaStreams.unshift({ ...subtitleStreams[0], Index: null });
+  assert.equal(masterPlaylist(source, options), expected);
+});
+
 test('StreamBuilder negotiation selects the native Hls subtitle profile without mapping subtitles into AV output', () => {
   const source = sourceFixture();
   negotiateSource(source, { Id: id, MediaType: 'Video' }, profile, {

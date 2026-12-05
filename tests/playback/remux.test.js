@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { defaultConfiguration } from '../../src/core/configuration-xml.js';
 import { negotiateSource } from '../../src/playback/profile.js';
-import { PlaybackService } from '../../src/playback/service.js';
+import { createTestPlaybackService } from '../helpers/playback-service.js';
 import { RemuxService, remuxPlan, remuxArguments } from '../../src/playback/remux.js';
 import { readNativeMediaSourceInfoList } from '../../src/playback/live-stream-info.js';
 import { StorageError } from '../../src/storage/errors.js';
@@ -54,7 +53,7 @@ test('remux reads saved channel stream rows only as needed for selection', async
   const getEncodingOptions = () => ({});
   const remux = new RemuxService({ vfs, bridge: {}, mediaEncoder: { ready: true, getEncodingOptions } });
   t.after(() => remux.close());
-  const playback = new PlaybackService({ library, vfs, identityMap, remux, getEncodingOptions });
+  const playback = createTestPlaybackService({ library, vfs, identityMap, remux, getEncodingOptions });
   const head = async () => {
     const result = await playback.remuxStream(Id, { MediaType: 'Video', Container: 'mkv',
       VideoStreamIndex: 0, AudioStreamIndex: 1, VideoCodec: 'copy', AudioCodec: 'copy' });
@@ -88,7 +87,7 @@ test('PlaybackInfo advertises remux and HLS only for sources resolvable through 
     return { path: '/source.mkv' };
   } };
   const copyExecutor = { initialize: async () => {}, supports: () => true };
-  const service = new PlaybackService({ library, identityMap, vfs, remux: copyExecutor, hls: copyExecutor, sessions: {}, getEncodingOptions: () => defaultConfiguration('encoding') });
+  const service = createTestPlaybackService({ library, identityMap, vfs, remux: copyExecutor, hls: copyExecutor, sessions: {} });
   const user = { Policy: { EnablePlaybackRemuxing: true, EnableMediaPlayback: true, RemoteClientBitrateLimit: 0 } };
   const info = profile => service.info(item.Id, { user, auth: { Token: 'token', DeviceId: 'device' }, posted: true,
     DeviceProfile: profile, EnableDirectPlay: false });

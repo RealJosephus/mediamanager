@@ -12,7 +12,7 @@ import { LiveTvDvr } from '../../src/library/live-tv-dvr.js';
 import { saveRecordingAssets } from '../../src/library/live-tv-recording-assets.js';
 import { planSeriesEpisodes } from '../../src/library/live-tv-series-schedule.js';
 import { postProcessRecording } from '../../src/media-execution/recording.js';
-import { PlaybackService } from '../../src/playback/service.js';
+import { createTestPlaybackService } from '../helpers/playback-service.js';
 import { StorageFileSystem } from '../../src/storage/files.js';
 import { IdentityAccessMap, StorageError, StorageRegistry, VirtualFileSystem } from '../../src/storage/index.js';
 import { MemoryStorageAdapter } from '../../src/storage/testing/memory-adapter.js';
@@ -368,9 +368,8 @@ test('DVR writes a playable TS and a sidecar through independent configured bind
   await assert.rejects(readFile(path.join(media, sidecar)), { code: 'ENOENT' });
 
   const id = randomUUID();
-  const playback = new PlaybackService({ vfs: storage.vfs, identityMap: storage.identityMap,
-    library: { getItemRecord: async () => ({ Id: id, Path: identity }), getMediaSources: async () => [{ Id: id.replaceAll('-', ''), Protocol: 'File' }] },
-    getEncodingOptions: () => ({}) });
+  const playback = createTestPlaybackService({ vfs: storage.vfs, identityMap: storage.identityMap,
+    library: { getItemRecord: async () => ({ Id: id, Path: identity }), getMediaSources: async () => [{ Id: id.replaceAll('-', ''), Protocol: 'File' }] } });
   const result = await playback.file(id, { playback: true });
   const server = http.createServer((request, response) => {
     result.send(request, response).catch(error => response.writeHead(error.status ?? 500).end());

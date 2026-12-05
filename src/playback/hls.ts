@@ -19,7 +19,7 @@ import { getEncodingThreadCount } from './media-encoder.js';
 import { hlsArguments } from '../media-execution/streaming.js';
 import { stageSubtitleBurn } from '../media-execution/subtitle-burn.js';
 import { normalizeTranscodingLevel, outputVideoBitrate } from '../media-execution/video.js';
-import { requireVirtualMediaPath } from '../media-execution/input.js';
+import { hasStreamType, mediaStreams, requireVirtualMediaPath } from '../media-execution/input.js';
 import { matchesTranscodeJob as matchesJob, transcodingInfo } from './transcode-jobs.js';
 import { TranscodeCache } from './transcode-cache.js';
 import { LiveStreamReadBridge } from './live-stream-bridge.js';
@@ -41,7 +41,6 @@ export { hlsArguments };
 export interface HlsSource extends RemuxSource {
   Id?: string | null;
   RequiredHttpHeaders?: object | null;
-  MediaStreams: readonly PlaybackStream[];
 }
 
 interface KeyframeData {
@@ -340,10 +339,16 @@ function keyframeTimeline(keyframeData: KeyframeData | null | undefined, segment
   return { keyframeSegments, keyframeStarts };
 }
 
+function isHlsTextSubtitle(stream: PlaybackStream | null): stream is PlaybackStream & { Type: 'Subtitle'; Index: number } {
+  return hasStreamType(stream, 'Subtitle') && stream.IsTextSubtitleStream === true && typeof stream.Index === 'number';
+}
+
 export function hlsPlan(source: HlsSource, options: HlsOptions = {}, tools?: HlsTools): HlsDeliveryPlan {
   const container = lower(options.SegmentContainer ?? options.Container ?? 'ts');
   if (!['ts', 'mp4'].includes(container)) throw failure('not-supported', 'HLS requires MPEG-TS or fragmented MP4 segments.');
-  const audioStreams = source.MediaStreams.filter(stream => stream.Type === 'Audio').sort((a, b) => a.Index - b.Index);
+  const streams = mediaStreams(source, 'filter');
+  const audioStreams = streams.filter((stream): stream is PlaybackStream & { Index: number } =>
+    hasStreamType(stream, 'Audio') && typeof stream.Index === 'number').sort((a, b) => a.Index - b.Index);
   const audioOnly = options.MediaType === 'Audio';
   const live = options.LiveInput === true && source.IsInfiniteStream === true;
   const audioIndex = (audioOnly ? undefined : audioStreams.find(stream => stream.Index === options.AudioStreamIndex)?.Index)
@@ -352,9 +357,11 @@ export function hlsPlan(source: HlsSource, options: HlsOptions = {}, tools?: Hls
   const plan = remuxPlan<PlaybackStream, HlsSource>(source, { ...options, AudioCodec: audioCodec,
     AudioStreamIndex: live && audioIndex === -1 ? undefined : audioIndex, Container: container, StartTimeTicks: 0n, HlsManifest: true }, tools);
   const video = plan.inputVideo;
-  const audio = source.MediaStreams.find(stream => stream.Type === 'Audio' && stream.Index === plan.streams.find(stream => stream.type === 'Audio')?.index);
-  const textSubtitles = source.MediaStreams.filter(stream => stream.Type === 'Subtitle' && stream.IsTextSubtitleStream);
-  const selectedSubtitle = source.MediaStreams.find(stream => stream.Type === 'Subtitle' && stream.Index === options.SubtitleStreamIndex);
+  if (plan.streams.some(stream => typeof stream.index !== 'number')) throw failure('not-supported', 'The selected HLS track has no stream index.');
+  const selectedAudio = plan.streams.find(stream => stream.type === 'Audio');
+  const audio = audioStreams.find(stream => stream.Index === selectedAudio?.index);
+  const textSubtitles = streams.filter(isHlsTextSubtitle);
+  const selectedSubtitle = textSubtitles.find(stream => stream.Index === options.SubtitleStreamIndex);
   // The current master endpoint does not bind EnableSubtitlesInManifest from
   // its query DTO. A separate subtitle rendition is therefore active only
   // when the selected delivery method itself is Hls.
@@ -363,7 +370,7 @@ export function hlsPlan(source: HlsSource, options: HlsOptions = {}, tools?: Hls
   const deliverable = (stream: PlaybackStream) => options.CanDeliverHlsSubtitle?.(stream) ?? (stream.IsExternal && externalHlsFormat(stream));
   const videoOutput = plan.videoOutput;
   if (!audioOnly && (!video || !['h264', 'hevc', 'av1', 'vp9'].includes(videoOutput?.codec ?? '')) || plan.streams.some(stream => stream.type === 'Subtitle')
-    || options.SubtitleMethod === 'Hls' && (!selectedSubtitle?.IsTextSubtitleStream || !deliverable(selectedSubtitle))
+    || options.SubtitleMethod === 'Hls' && (!selectedSubtitle || !deliverable(selectedSubtitle))
     || subtitleGroup && textSubtitles.some(stream => !deliverable(stream))) throw failure('not-supported', 'This HLS stream requires an unavailable manifest or processing branch.');
   const rate = plan.videoOutput?.frameRate;
   const copy = plan.videoOutput?.encoder === 'copy';
@@ -491,8 +498,7 @@ export function masterPlaylist(source: HlsSource, options: HlsOptions = {}, quer
     ? audioBitrate(audio, video ? options : { ...options, AudioCodec: 'copy' }) : audioOutput?.bitrate ?? 0);
   const ranges: readonly string[] = video ? videoCopied ? videoColorRange(video) : ['SDR', 'SDR'] : ['Unknown', 'Unknown'];
   const [range, rangeType] = ranges;
-  const subtitles = source.MediaStreams.filter(stream => stream.Type === 'Subtitle' && stream.IsTextSubtitleStream);
-  const selected = source.MediaStreams.find(stream => stream.Type === 'Subtitle' && stream.Index === options.SubtitleStreamIndex);
+  const subtitles = mediaStreams(source, 'filter').filter(isHlsTextSubtitle);
   const subtitleGroup = subtitles.length > 0 && options.SubtitleMethod === 'Hls' ? 'subs' : null;
   const videoRange = range === 'HDR' ? rangeType.includes('HLG') || video?.ColorTransfer === 'arib-std-b67' ? 'HLG' : 'PQ' : range;
   let attributes = '';
@@ -514,7 +520,7 @@ export function masterPlaylist(source: HlsSource, options: HlsOptions = {}, quer
   const mediaSourceId = plan.live ? source.Id : (options.MediaSourceId ?? source.Id);
   const encodedMediaSourceId = encodeURIComponent(String(mediaSourceId ?? ''));
   if (subtitleGroup) {
-    const selectedIndex = options.SubtitleMethod === 'Hls' ? selected?.Index : undefined;
+    const selectedIndex = options.SubtitleStreamIndex;
     const timestampMap = lower(options.SegmentContainer) === 'mp4' ? 0n : defaultVttTimestampMapMpegts;
     for (const stream of subtitles) lines.push(`#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="${escapeM3u8Attribute(stream.DisplayTitle)}",DEFAULT=${stream.Index === selectedIndex ? 'YES' : 'NO'},FORCED=${stream.IsForced ? 'YES' : 'NO'},AUTOSELECT=YES,URI="${encodedMediaSourceId}/Subtitles/${stream.Index}/subtitles.m3u8?SegmentLength=30&ApiKey=${encodedToken}&VttTimestampMapMpegts=${timestampMap}",LANGUAGE="${escapeM3u8Attribute(stream.Language ?? 'Unknown')}"`);
   }

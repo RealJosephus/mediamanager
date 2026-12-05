@@ -6,7 +6,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { LocalAdapter } from '../../plugins/local/adapter.js';
-import { PlaybackService } from '../../src/playback/service.js';
+import { createTestPlaybackService } from '../helpers/playback-service.js';
 import { httpError } from '../../src/http/binding.js';
 import { createTestApplication } from '../helpers/application.js';
 import { openHttpStorage } from '../storage/http-fixture.js';
@@ -55,8 +55,8 @@ test('universal audio binds authenticated GET and HEAD, streams the selected sou
     User: user, UserId: user.Id, DeviceId: 'audio-test', Token: 'internal-audio-token' }; },
   authorize(identity) { if (!identity.IsAuthenticated) throw httpError(401, 'Unauthorized'); } };
   const logs = [];
-  const playback = new PlaybackService({ library, vfs: storage.vfs, identityMap: storage.identityMap,
-    getEncodingOptions: () => ({}), remux: { supports: () => false, stream: () => assert.fail('Encoding was attempted.') } });
+  const playback = createTestPlaybackService({ library, vfs: storage.vfs, identityMap: storage.identityMap,
+    remux: { supports: () => false, stream: () => assert.fail('Encoding was attempted.') } });
   const app = await createTestApplication({ authentication: auth, users: { getUser: async () => user }, library, playback,
     configuration: { IsStartupWizardCompleted: true }, onError: error => logs.push(error.message) });
   app.server.listen(0, '127.0.0.1');

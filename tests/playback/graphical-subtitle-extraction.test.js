@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import http from 'node:http';
 import { once } from 'node:events';
 import { ExtractionService } from '../../src/playback/extraction.js';
-import { PlaybackService } from '../../src/playback/service.js';
+import { createTestPlaybackService } from '../helpers/playback-service.js';
 import { negotiateSource } from '../../src/playback/profile.js';
 import { decodeSubtitle, convertSubtitle } from '../../src/playback/subtitles.js';
 import { extractionFixture } from './extraction-fixture.js';
@@ -100,8 +100,7 @@ test('VobSub codec links and explicit MKS serve the extracted Matroska subtitle 
   assert.match(delivery.DeliveryUrl, /\/Stream\.dvdsub\?ApiKey=isolated-test-token$/u);
   const fixture = await extractionFixture({ '/vobsub.mks': Buffer.from(entry.media, 'base64') });
   const extraction = new ExtractionService({ vfs: fixture.vfs, subtitleCache: fixture.createSubtitleCache(), mediaEncoder: await createTestMediaEncoder(t), getEncodingOptions: () => defaultConfiguration('encoding') });
-  const playback = new PlaybackService({
-    getEncodingOptions: () => defaultConfiguration('encoding'),
+  const playback = createTestPlaybackService({
     library: {
       async getItemRecord() { return { Id: source.Id, MediaType: 'Video', Path: source.Path }; },
       async getMediaSources() { return [source]; },

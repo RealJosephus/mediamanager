@@ -19,7 +19,7 @@ import { TranscodeCache } from './transcode-cache.js';
 import { LiveStreamReadBridge } from './live-stream-bridge.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { FileHandle } from 'node:fs/promises';
-import type { RemuxPlaybackSource, RemuxPlan, RemuxRequest, RemuxStream, StreamingEncodingOptions } from '../media-execution/streaming.js';
+import type { PlaybackStream, RemuxPlaybackSource, RemuxPlan, RemuxRequest, StreamingEncodingOptions } from '../media-execution/streaming.js';
 import type { IdentityAccessMap } from '../storage/identity-mapping.js';
 import type { ProbeLease, ProbeLeaseOptions } from '../storage/probe-bridge.js';
 import type { StorageStat } from '../storage/contracts.js';
@@ -47,7 +47,7 @@ type RemuxEncoder = Pick<MediaEncoder<RemuxEncoding>, 'ready' | 'encoderPath' | 
   & Partial<Pick<MediaEncoder, 'canEncodeAudio'>>;
 type RemuxStorage = Pick<VirtualFileSystem, 'openRead' | 'openReadSnapshot' | 'list' | 'stat' | 'capabilities'>;
 type RemuxBridge = Pick<ProbeReadBridge, 'lease' | 'leaseBuffer' | 'close'>;
-type SubtitleBurn = Pick<SubtitleBurnSource<RemuxSource, RemuxStream>, 'supports' | 'bitmapInput' | 'load' | 'fonts'>;
+type SubtitleBurn = Pick<SubtitleBurnSource<RemuxSource, PlaybackStream>, 'supports' | 'bitmapInput' | 'load' | 'fonts'>;
 
 interface RemuxServiceOptions {
   vfs: RemuxStorage;
@@ -122,7 +122,7 @@ class LiveRemuxOutput {
   }
 }
 
-function vobSubPair(stream?: RemuxStream | null) {
+function vobSubPair(stream?: PlaybackStream | null) {
   const identity = stream?.Path;
   if (!identity || stream?.IsTextSubtitleStream || !/\.(idx|sub)$/iu.test(identity) || !/(?:dvd_?sub|vobsub)/iu.test(stream?.Codec ?? '')) return;
   return { index: identity.replace(/\.sub$/iu, '.idx'), data: identity.replace(/\.idx$/iu, '.sub') };
@@ -176,7 +176,7 @@ export class RemuxService {
   leaseSidecar(identityPath: string, lifetime: ProbeLeaseOptions) {
     return this.bridge.lease(this.#sidecarPath(identityPath), lifetime);
   }
-  async #leaseEmbeddedSubtitle(stream: RemuxStream, lifetime: ProbeLeaseOptions, sidecars: ReadonlyMap<string, RemuxSidecar>) {
+  async #leaseEmbeddedSubtitle(stream: PlaybackStream, lifetime: ProbeLeaseOptions, sidecars: ReadonlyMap<string, RemuxSidecar>) {
     const identity = stream.Path;
     const pair = vobSubPair(stream);
     if (pair) {

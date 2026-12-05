@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultConfiguration } from '../../src/core/configuration-xml.js';
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 import { Writable } from 'node:stream';
@@ -14,7 +13,7 @@ import { createPrivateFilterOutput, filterEvidenceJson } from '../../tools/compa
 import { recordOracle } from '../../tools/validation/oracle.js';
 import { validationOutputRoot } from '../../tools/validation/paths.js';
 import { LiveStreamsService } from '../../src/playback/live-streams.js';
-import { PlaybackService } from '../../src/playback/service.js';
+import { createTestPlaybackService } from '../helpers/playback-service.js';
 import { createTestApplication } from '../helpers/application.js';
 import { md5Guid } from '../../src/core/identity.js';
 import { inspect } from 'node:util';
@@ -119,7 +118,7 @@ async function observe(sample, bytes, native) {
       publicLookups.push({ found, status, source: value });
     }
     assert.equal(streams.snapshot()[0].ConsumerCount, 1);
-    const playback = new PlaybackService({ getLiveStreams: () => streams, getEncodingOptions: () => defaultConfiguration('encoding') });
+    const playback = createTestPlaybackService({ getLiveStreams: () => streams });
     const selected = sample.missing ? 'missing' : sample.upperUnique ? unique.toUpperCase() : unique;
     const delivery = playback.liveStreamFile(selected, sample.container);
     if (typeof delivery.send === 'function') await delivery.send(request, response);

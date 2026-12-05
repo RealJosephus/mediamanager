@@ -130,7 +130,8 @@ function scaleBitrate(bitrate: number, input: unknown, output: unknown) {
   return roundBitrate(bitrate * scale);
 }
 
-export function outputVideoBitrate(video: VideoStream | null | undefined, request: VideoStreamRequest, codec?: string | null) {
+export function outputVideoBitrate(video: Pick<VideoStream, 'Width' | 'Height' | 'BitRate' | 'BitDepth' | 'Codec'> | null | undefined,
+  request: VideoStreamRequest, codec?: string | null) {
   if (!video || request.VideoBitRate == null) return 0;
   let bitrate = request.VideoBitRate;
   const upscale = Number(request.Width) > Number(video.Width) && Number(request.Height) > Number(video.Height);
