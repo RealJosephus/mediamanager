@@ -14,7 +14,8 @@ export interface RenderWorkerRequest {
 }
 
 export async function encodeImagePixels(decoded: DecodedImagePixels, target: ImageSize, options: ImageRenderOptions,
-  format: ImageOutputFormat, quality?: number, signal?: AbortSignal) {
+  format: ImageOutputFormat, quality?: number | null, signal?: AbortSignal) {
+  quality ??= undefined;
   const { width, height } = decoded.info;
   const { BackgroundColor, ForegroundLayer, UnplayedCount, PercentPlayed, Blur } = options;
   const settings = { BackgroundColor, ForegroundLayer, UnplayedCount, PercentPlayed, Blur };

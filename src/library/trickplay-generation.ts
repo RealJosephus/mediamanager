@@ -3,6 +3,7 @@ import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { failureProperty, withCleanup } from '../core/operation-failure.js';
 import { stripCanvasColorProfile } from '../images/renderer.js';
 import { extractTrickplayFrames } from '../media-execution/trickplay.js';
+import { streamInputIndex } from '../media-execution/input.js';
 import { imagePathApi } from '../metadata/image-assets.js';
 import { trickplayDirectory } from '../playback/trickplay.js';
 import { nativeGuid } from '../users/native.js';
@@ -82,9 +83,6 @@ const eligible = (item: TrickplayItem, interval: number | undefined): interval i
   Number.isSafeInteger(interval) && BigInt(item.RunTimeTicks ?? 0) >= BigInt(interval!) * 10000n
   && Boolean(item.Path && !item.Path.includes('://') && !item.IsPlaceHolder && !item.IsShortcut && (!item.VideoType || item.VideoType === 'VideoFile'));
 const isTrickplayVideo = (stream: TrickplayStream | null): stream is TrickplayVideo => stream!.Type === 'Video' && !stream!.IsAttachedPic;
-function hasVideoIndex(video: TrickplayVideo): video is TrickplayVideo & { Index: number } {
-  return typeof video.Index === 'number';
-}
 
 function abortReason(signal?: AbortSignal): unknown {
   if (signal?.reason !== undefined) return signal.reason;
@@ -264,8 +262,8 @@ export class TrickplayGeneration {
       TileHeight: options.TileHeight, ThumbnailCount: 0, Height: 0, Bandwidth: 0 };
     let extracted: Awaited<ReturnType<typeof extractTrickplayFrames>> | undefined, staging: boolean | undefined;
     return withCleanup(async () => {
-      if (!hasVideoIndex(video)) throw new TypeError('The selected video has no stream index.');
-      extracted = await extractTrickplayFrames(this.probe.mediaEncoder, lease.url, source, video, width, options, { signal });
+      const selected = { ...video, Index: video.Index ?? streamInputIndex(source, video) };
+      extracted = await extractTrickplayFrames(this.probe.mediaEncoder, lease.url, source, selected, width, options, { signal });
       if (!extracted.frameCount) return;
       const capacity = info.TileWidth * info.TileHeight;
       info.ThumbnailCount = extracted.frameCount;
