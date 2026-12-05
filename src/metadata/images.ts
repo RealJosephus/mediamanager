@@ -160,7 +160,6 @@ const unavailableDownload = (error: unknown) => {
   return status === 403 || status === 404;
 };
 const decodeBlurhash = (value: Uint8Array | string) => (typeof value === 'string' ? Buffer.from(value) : Buffer.from(value)).toString('utf8');
-const extensions = ['.png', '.jpg', '.jpeg', '.webp', '.tbn', '.gif', '.svg'];
 const singular = ['Primary', 'Art', 'Banner', 'Box', 'BoxRear', 'Disc', 'Logo', 'Menu', 'Thumb'];
 const allImageTypes = [...singular, 'Backdrop', 'Screenshot', 'Chapter', 'Profile'];
 export const defaultImageOptions: Readonly<Record<string, Readonly<Record<string, readonly [number, number]>> | undefined>> = {

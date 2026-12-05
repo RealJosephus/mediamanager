@@ -24,7 +24,7 @@ import type { IdentityAccessMap } from '../storage/identity-mapping.js';
 import type { VirtualFileSystem } from '../storage/vfs.js';
 import type { NativeItemEntity } from './native-item-entity.js';
 import type { CohortLinkStore } from './native-item-cohort.js';
-import type { AffectedItem, DirectoryMonitorHost, MonitorEventItem, MonitorItem } from './library-directory-monitor.js';
+import type { AffectedItem, DirectoryMonitorHost, MonitorEventItem } from './library-directory-monitor.js';
 import type { LibraryOptionsMap } from './options.js';
 
 interface MonitorEntity extends NativeItemEntity {

@@ -102,7 +102,6 @@ const containers: Readonly<Record<string, OutputContainer | undefined>> = {
 };
 const openclOutput = 'hwmap=derive_device=d3d11va:mode=write:reverse=1';
 const vaapiUpload = /^(?:hwupload_vaapi|hwupload=derive_device=vaapi)$/u;
-const videoReadback = /^(?:hwdownload|hwmap(?:=mode=read)?)$/u;
 const privateUrl = /^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{64}$/u;
 const privateSubtitleUrl = /^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{64}(?:\.[a-z]+|\/[^/?#\\]+)?$/u;
 const subtitleCodecs: Readonly<Record<string, string | undefined>> = { hdmv_pgs_subtitle: 'pgssub', dvd_subtitle: 'dvdsub', vobsub: 'dvdsub',

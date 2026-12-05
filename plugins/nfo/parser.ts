@@ -580,8 +580,8 @@ async function readEpisodeBlockAsync(text: string, target: NfoParseResult, conte
 
 function episodeBlocks(xml: string): string[] {
   const blocks = []; const closing = /<\/episodedetails>/gi;
-  let start = 0, match;
-  while ((match = closing.exec(xml))) { blocks.push(xml.slice(start, closing.lastIndex)); start = closing.lastIndex; }
+  let start = 0;
+  while (closing.test(xml)) { blocks.push(xml.slice(start, closing.lastIndex)); start = closing.lastIndex; }
   return blocks.length ? blocks : [xml];
 }
 

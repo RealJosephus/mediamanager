@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { quoteIdentifier as q } from '../database/model.js';
-import { nativeTextBytes, decodeNativeTextBytes } from '../database/native-text.js';
+import { decodeNativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { dateTicks, MIN_DATE } from '../library/records.js';
 import { getRatingScore } from '../core/localization-data.js';

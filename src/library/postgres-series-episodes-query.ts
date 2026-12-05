@@ -5,8 +5,7 @@ import type { PostgresDatabase } from '../database/postgres.js';
 import type { ItemQuerySql, ItemVisibility } from '../database/postgres-item-query-contracts.js';
 import { postgresRegularEpisodeOrder, postgresSignedPaddedInteger as signedPadded,
   postgresWrappedInt32 as int32 } from '../database/postgres-query-expressions.js';
-import { postgresOrdinalIgnoreCaseKeyFunctionName, postgresSafeInt32FunctionName,
-  postgresSafeNativeItemDataFunctionName } from '../database/postgres-runtime-schema.js';
+import { postgresSafeNativeItemDataFunctionName } from '../database/postgres-runtime-schema.js';
 import { clrTrim, clrWhitespaceCharacters } from '../metadata/whitespace.js';
 import { cleanValue, idKey, nonemptyId } from './records.js';
 

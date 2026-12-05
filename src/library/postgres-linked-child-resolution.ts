@@ -67,7 +67,7 @@ export async function resolvePostgresLinkedChildren({ session, item, links, link
     { enabletotalrecordcount: false }, { itemIdsPlan: resolution.initialIdsPlan(), includeOrdinal: true }), {
     capturePage: async (rows, publishSlot) => {
       const state = await library.load(session, null, { baseRows: rows.map(row => row.baseRow),
-        includeUserData: true, includeFolderLinks: true, includeManualLinks: false, includeLinkGraph: true });
+        includeUserData: true, includeFolderLinks: true, includeLinkGraph: true });
       const errors: unknown[] = [];
       try {
         for (const row of rows) {

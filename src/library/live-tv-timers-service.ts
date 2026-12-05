@@ -24,7 +24,6 @@ import { EMPTY_ID, MIN_DATE, dateText, dateTicks, dtoId, idKey, libraryError, ma
 import { clrTrim } from '../metadata/whitespace.js';
 import { jsonDateTimeUtcTicks } from '../http/json-date-time.js';
 import { formatUtcTicks } from '../syncplay/time.js';
-import { failureProperty } from '../core/operation-failure.js';
 import type { JsonToken } from '../core/json-tokens.js';
 import type { LiveTvConfigurationStore } from '../core/live-tv-configuration-store.js';
 import type { DomainStore } from '../database/domain-store.js';

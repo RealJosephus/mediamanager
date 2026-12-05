@@ -30,8 +30,6 @@ interface RuntimeIndexDefinition {
 
 type RuntimeCatalogSnapshot = Readonly<Record<'indices' | 'indexState' | 'relations' | 'functions', readonly PostgresRow[]>>;
 
-const ASCII_UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-const ASCII_LOWER = 'abcdefghijklmnopqrstuvwxyz';
 const WINDOWS_NATIVE_PATH_PATTERN = String.raw`^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)`;
 const WINDOWS_SEPARATOR_PATTERN = String.raw`\\+`;
 const sqlLiteral = (value: string) => `'${value.replaceAll("'", "''")}'`;

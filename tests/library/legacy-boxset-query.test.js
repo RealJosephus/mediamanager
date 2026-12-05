@@ -50,7 +50,7 @@ async function stateFor(t) {
     await database.insertBatch(table, records.map(row => postgresTestRow(table, row)));
   }
   const state = await loadLibrary(database, { programDataPath }, {
-    baseRows: await database.rows('BaseItems'), includeManualLinks: true,
+    baseRows: await database.rows('BaseItems'),
   });
   state.valuesFor = () => [];
   return state;

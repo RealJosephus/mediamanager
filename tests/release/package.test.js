@@ -8,7 +8,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { buildLogMaterials, copyRegular, createReleaseDirectory, dependencyMaterials, fileIdentity, inside, nodeCommand, removeOwned, tree, verifyFiles } from '../../tools/release/materials.js';
 import { resolveDependencyLicenseTexts } from '../../tools/release/license-texts.js';
 import { nativeFullSourceMaterials } from '../../tools/release/native-full-sources.js';
-import { buildRuntime } from '../../tools/build.js';
+import { buildRuntime, cleanStaleOutputs } from '../../tools/build.js';
 import { withRuntimePaths } from '../../tools/runtime-paths.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url)), temporaryParent = path.join(root, '.test-output');
@@ -61,6 +61,89 @@ test('rebuilding after dependency reinstall removes orphaned outputs and keeps h
   assert.deepEqual(await buildRuntime(checkout), ['plugins/test/replacement.js']);
   await assert.rejects(lstat(path.join(source, 'retired.js')), { code: 'ENOENT' });
   assert.equal(await readFile(path.join(source, 'original.js'), 'utf8'), handwritten);
+
+  const moved = path.join(checkout, 'plugins/moved');
+  await rename(source, moved);
+  assert.deepEqual(await buildRuntime(checkout), ['plugins/moved/replacement.js']);
+  assert.match(await readFile(path.join(moved, 'replacement.js'), 'utf8'), /^\/\/ Generated from plugins\/moved\/replacement\.ts /u);
+  assert.equal(await readFile(path.join(moved, 'original.js'), 'utf8'), handwritten);
+});
+
+test('a stale runtime module cannot satisfy a side-effect import in a build, typecheck or release', async t => {
+  const checkout = await fixture(t);
+  const src = path.join(checkout, 'src'), sdk = path.join(checkout, 'packages/plugin-sdk');
+  const scope = path.join(checkout, 'node_modules/@fixture'), delivery = path.join(checkout, 'delivery');
+  for (const dir of [src, sdk, scope, delivery]) await mkdir(dir, { recursive: true });
+  await symlink(sdk, path.join(scope, 'sdk'), process.platform === 'win32' ? 'junction' : 'dir');
+  await writeFile(path.join(checkout, 'package.json'), '{"type":"module"}');
+  await writeFile(path.join(sdk, 'package.json'), '{"name":"@fixture/sdk","type":"module","exports":"./init.js"}');
+  await writeFile(path.join(checkout, 'tsconfig.json'), JSON.stringify({
+    extends: path.join(root, 'tsconfig.json'), compilerOptions: { types: [] }, include: ['src/**/*.ts', 'packages/**/*.ts']
+  }));
+  await writeFile(path.join(src, 'app.ts'), "import './init.js';\nimport '@fixture/sdk';\n");
+  const inputs = [path.join(src, 'init.ts'), path.join(sdk, 'init.ts')];
+  const tsc = path.join(root, 'node_modules/typescript/bin/tsc');
+  const missingInputs = error => {
+    assert.match(error.message, /Cannot find module '\.\/init\.js'/u);
+    assert.match(error.message, /Cannot find module '@fixture\/sdk'/u);
+    return true;
+  };
+  for (const mode of ['build', 'typecheck', 'release']) {
+    for (const input of inputs) await writeFile(input, 'export {};\n');
+    await buildRuntime(checkout);
+    if (mode === 'release') {
+      await mkdir(path.join(delivery, 'src'));
+      await cp(path.join(src, 'init.js'), path.join(delivery, 'src/init.js'));
+    }
+    for (const input of inputs) await removeOwned(checkout, input);
+    if (mode === 'typecheck') {
+      await cleanStaleOutputs(checkout);
+      await assert.rejects(nodeCommand([tsc, '--project', 'tsconfig.json', '--pretty', 'false'], { cwd: checkout }), missingInputs);
+    } else {
+      const options = mode === 'release' ? { destination: delivery, tracked: ['src/app.ts'] } : {};
+      await assert.rejects(buildRuntime(checkout, options), missingInputs);
+    }
+    for (const dir of [src, sdk]) await assert.rejects(lstat(path.join(dir, 'init.js')), { code: 'ENOENT' });
+    if (mode === 'release') await assert.rejects(lstat(path.join(delivery, 'src/init.js')), { code: 'ENOENT' });
+  }
+});
+
+test('a release reports a handwritten JavaScript dependency absent from the candidate', async t => {
+  const checkout = await fixture(t), src = path.join(checkout, 'src'), delivery = path.join(checkout, 'delivery');
+  await mkdir(src);
+  await mkdir(path.join(delivery, 'src'), { recursive: true });
+  await writeFile(path.join(checkout, 'package.json'), '{"type":"module"}');
+  await writeFile(path.join(checkout, 'tsconfig.json'), JSON.stringify({
+    extends: path.join(root, 'tsconfig.json'), compilerOptions: { types: [] }, include: ['src/**/*']
+  }));
+  await writeFile(path.join(src, 'app.ts'), "import './native.js';\n");
+  await writeFile(path.join(src, 'native.js'), 'export {};\n');
+  await assert.rejects(buildRuntime(checkout, { destination: delivery, tracked: ['src/app.ts'] }), /Untracked JavaScript source in release build: src\/native\.js/u);
+  assert.equal(await readFile(path.join(src, 'native.js'), 'utf8'), 'export {};\n');
+  assert.deepEqual(await buildRuntime(checkout, { destination: delivery, tracked: ['src/app.ts', 'src/native.js'] }), ['src/app.js']);
+});
+
+test('the production build checks native declarations and accounts for every TypeScript source', async t => {
+  const checkout = await fixture(t), src = path.join(checkout, 'src');
+  await mkdir(src);
+  await writeFile(path.join(checkout, 'package.json'), '{"type":"module"}');
+  const config = JSON.parse(await readFile(path.join(root, 'tsconfig.json'), 'utf8'));
+  config.compilerOptions.types = [];
+  await writeFile(path.join(checkout, 'tsconfig.json'), JSON.stringify(config));
+  await writeFile(path.join(src, 'app.ts'), 'export const active = true;\n');
+  const declarations = ['src/codec.d.mts', 'packages/plugin-sdk/codec.d.mts', 'plugins/test/codec.d.mts'];
+  for (const [index, filename] of declarations.entries()) {
+    await mkdir(path.dirname(path.join(checkout, filename)), { recursive: true });
+    await writeFile(path.join(checkout, filename), `export declare const codec: MissingCodec${index};\n`);
+  }
+  await assert.rejects(buildRuntime(checkout), error => {
+    for (const index of declarations.keys()) assert.ok(error.message.includes(`Cannot find name 'MissingCodec${index}'`));
+    return true;
+  });
+  for (const filename of declarations) await writeFile(path.join(checkout, filename), 'export declare const codec: string;\n');
+  await writeFile(path.join(src, 'worker.ts'), 'export const job = 1;\n');
+  await writeFile(path.join(checkout, 'tsconfig.json'), JSON.stringify({ ...config, include: ['src/app.ts'] }));
+  await assert.rejects(buildRuntime(checkout), /Production TypeScript source was not compiled: src\/worker\.ts/u);
 });
 
 test('delivery verification rejects altered bytes, missing files and injected files', async t => {

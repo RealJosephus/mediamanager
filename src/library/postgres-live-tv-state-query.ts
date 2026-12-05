@@ -1,6 +1,6 @@
 import { quoteIdentifier as q } from '../database/model.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
-import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.js';
+import { decodeNativeTextBytes } from '../database/native-text.js';
 import { md5Guid, lowerInvariant } from '../core/identity.js';
 import { idKey, libraryError } from './records.js';
 import { liveTvStateKey } from './live-tv-state.js';

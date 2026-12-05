@@ -43,7 +43,7 @@ import type { LibraryOptions } from '../library/options.js';
 import type { PostgresLinkedChildrenStore } from '../library/postgres-linked-children.js';
 import type { StorageTimestamp } from '../storage/contracts.js';
 import type { VirtualFileSystem } from '../storage/vfs.js';
-import type { MetadataLogger, MetadataPerson } from './contracts.js';
+import type { MetadataLogger } from './contracts.js';
 import type { MetadataImageRow } from './images.js';
 import type { MetadataLoaded, MetadataLoadOptions } from './loaded-context.js';
 import type { MetadataMergeResult } from './merge.js';
@@ -53,7 +53,7 @@ import type { MetadataRefreshOptions, MetadataSearchSelection } from './refresh-
 import type { MetadataRegistry } from './registry.js';
 import type { MetadataSaveOutcome, MetadataSaver } from './save-manager.js';
 import type { LoadedSeriesMetadata, SeriesContextLoader } from './series-lifecycle-host.js';
-import type { SeriesItemSequence, SeriesLifecycleState } from './series-lifecycle.js';
+import type { SeriesItemSequence } from './series-lifecycle.js';
 import type { MetadataUpdateLibrary } from './update-host.js';
 
 type Awaitable<Value> = Value | PromiseLike<Value>;

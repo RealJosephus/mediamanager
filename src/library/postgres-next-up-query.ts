@@ -5,7 +5,6 @@ import { buildPostgresItemPageQuery } from '../database/postgres-item-query.js';
 import { withPostgresNativeQueryJitOff } from '../database/postgres-native-query-jit.js';
 import { postgresAliasedVersionFamilyKey, postgresSignedPaddedInteger } from '../database/postgres-query-expressions.js';
 import {
-  postgresInvariantCharUpperFunctionName,
   postgresNativeJsonEnumFunctionName,
   postgresOrdinalIgnoreCaseKeyFunctionName,
   postgresSafeInt32FunctionName,
@@ -13,7 +12,6 @@ import {
 } from '../database/postgres-runtime-schema.js';
 import { ecmaWhitespaceCharacters } from '../metadata/whitespace.js';
 import { dateText, guid, idKey, MIN_DATE, nonemptyId } from './records.js';
-import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { randomUUID } from 'node:crypto';
 import { failureProperty } from '../core/operation-failure.js';
 import type { PostgresDatabase } from '../database/postgres.js';

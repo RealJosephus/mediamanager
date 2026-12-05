@@ -19,7 +19,6 @@ import type { MetadataContextLoader } from './loaded-context.js';
 import type { MetadataStore } from './persistence.js';
 import type { MetadataUpdateHost } from './update-host.js';
 
-type Awaitable<Value> = Value | PromiseLike<Value>;
 export interface MetadataEditSelectionLibrary extends MetadataChildrenLibrary {
   store: Pick<MetadataStore, 'run' | 'serializeWrites'>;
   options: MetadataChildrenLibrary['options'] & { linkedChildren?: MetadataChildrenLinks;

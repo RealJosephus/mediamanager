@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import { getNewItemId, md5Guid } from '../core/identity.js';
 import { failureProperty, withCleanup } from '../core/operation-failure.js';
 import type { UserDataItem } from '../sessions/user-data-contracts.js';
-import { loadLibrary, mapRecord, dtoId, idKey, sameId, nonemptyId, guid, cleanValue, dateText, dateTicks, libraryError, unsupported, repositoryCleanName, repositoryTopParentId, repositoryValue, repositoryIdPresent, NAME_TYPES, VIDEO_TYPES, MIN_DATE, EMPTY_ID } from './records.js';
+import { loadLibrary, mapRecord, dtoId, idKey, sameId, nonemptyId, guid, dateText, dateTicks, libraryError, unsupported, repositoryCleanName, repositoryTopParentId, repositoryValue, repositoryIdPresent, NAME_TYPES, VIDEO_TYPES, MIN_DATE, EMPTY_ID } from './records.js';
 import { visibleItem, visibleLibrary } from './permissions.js';
 import { parentChainForItem, userRootItem } from './collection-membership.js';
 import { canDeleteItem, hasFileProtocol } from './delete-permission.js';
@@ -120,7 +120,7 @@ import type { UnsafeItemDeletionService } from './unsafe-item-deletion-service.j
 import type { IntroProviderManager } from './intro-providers.js';
 import type { PlaylistService } from './playlist-service.js';
 import type { CollectionService } from './collection-service.js';
-import type { DtoItem, DtoMediaSource, DtoOptions, DtoSelection, DtoState, DtoViewer, ItemDto } from './dto-contracts.js';
+import type { DtoItem, DtoOptions, DtoSelection, DtoState, DtoViewer, ItemDto } from './dto-contracts.js';
 import type { DtoQuery } from './dto.js';
 import type { LiveTvTimerBody } from '../http/live-tv-timer-binding.js';
 import type { RecordingEpisode, RecordingProgram, RecordingSeries } from './live-tv-series-schedule.js';
@@ -250,7 +250,6 @@ type LibraryStateDraft = BaseLibraryState & Partial<Omit<LibraryQueryState, keyo
 interface LibraryLoadOptions {
   baseRows?: readonly object[];
   includeUserData?: boolean;
-  includeManualLinks?: boolean;
   includeFolderLinks?: boolean;
   includeLinkGraph?: boolean;
   channelAccess?: ChannelAdmission;
@@ -735,7 +734,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }, { signal, readOnly: true, lockTimeoutMs: 250 });
   }
 
-  async load(db: PostgresDatabase, user: LibraryUser | null | undefined, { includeUserData = true, baseRows, includeManualLinks = false,
+  async load(db: PostgresDatabase, user: LibraryUser | null | undefined, { includeUserData = true, baseRows,
     includeFolderLinks = false, includeLinkGraph = true, channelAccess, expandPath = this.options.expandPath }: LibraryLoadOptions = {}): Promise<LibraryQueryState> {
     if (baseRows === undefined) throw new TypeError('LibraryService.load requires SQL-scoped baseRows.');
     if (!this.options.userRoot && this.options.programDataPath) {
@@ -749,7 +748,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }
     const loadUserData = Boolean(user && includeUserData);
     const state: LibraryStateDraft = await loadLibrary<PostgresDatabase>(db, { ...this.options, expandPath }, {
-      baseRows, includeManualLinks, includeFolderLinks, includeLinkGraph, includeUserData: loadUserData, userId: user?.Id,
+      baseRows, includeFolderLinks, includeLinkGraph, includeUserData: loadUserData, userId: user?.Id,
     });
     state.library = this;
     const storedRoot = userRootItem(state);
@@ -2778,7 +2777,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       enableTotalRecordCount: input.enableTotalRecordCount !== false,
     });
     const graphRows = await loadPostgresPageGraph(db, page.rows, navigationGraph);
-    const state = await this.load(db, user, { baseRows: graphRows, includeManualLinks: false });
+    const state = await this.load(db, user, { baseRows: graphRows });
     const options = dtoOptions(input);
     if (readerPolicy(user).AllowedTags?.length) options.fields.add('tags');
     const projectionItems = page.rows.map(row => state.byId.get(idKey(row.Id))).filter(hasItem);
@@ -3648,7 +3647,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       limit: query.limit,
     });
     const graphRows = await loadPostgresPageGraph(db, page.rows, navigationRows);
-    const state = await this.load(db, user, { baseRows: graphRows, includeManualLinks: false });
+    const state = await this.load(db, user, { baseRows: graphRows });
     const selectedItems = page.rows.map(row => state.byId.get(idKey(row.Id))).filter(hasItem);
     const result = { Items: selectedItems, TotalRecordCount: page.total, StartIndex: query.startindex ?? 0 };
     if (!project) return result;

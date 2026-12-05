@@ -5,10 +5,12 @@
     "lib": ["ESNext"],
     "types": ["node"],
     "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "allowJs": false,
     "noEmit": true,
-    "skipLibCheck": true,
+    "noUncheckedSideEffectImports": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["src/**/*.ts", "packages/plugin-sdk/**/*.ts", "plugins/**/*.ts"]
+  "include": ["src", "packages/plugin-sdk", "plugins"]
 }

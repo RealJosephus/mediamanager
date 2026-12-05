@@ -1,7 +1,7 @@
 import {cloneNativeItemValue} from './native-item-value.js';
 import {nativeTextBytes,decodeNativeTextBytes} from '../database/native-text.js';
 import {nativeTextSql} from '../database/native-text-sql.js';
-import { idKey, sameId, nonemptyId, libraryError, cleanValue, MIN_DATE, mapRecord,
+import { idKey, sameId, nonemptyId, libraryError, MIN_DATE, mapRecord,
   VIDEO_TYPES } from './records.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { defaultLibraryOptions, createVirtualPathExpander, createVirtualPathReverser } from './options.js';
@@ -22,7 +22,7 @@ import { nativeItemDescriptor, acquireNativeItemLinkOwner, copyNativeItemState }
 import { attachMetadataSortCache, metadataSortName } from '../metadata/sort-cache.js';
 import { probeFileChanged } from '../storage/probe-lifecycle.js';
 import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
-import { computeBoxSetLibraryFolderIds, parentChainForItem } from './collection-membership.js';
+import { parentChainForItem } from './collection-membership.js';
 import { getNewItemId } from '../core/identity.js';
 import { readNativeImageRows } from '../database/native-relation-order.js';
 import { itemSupportsAncestors } from './item-relations.js';
@@ -51,7 +51,7 @@ import type { NativeItemRow } from '../database/postgres-item-query-contracts.js
 import type { MetadataLogger, MetadataPerson } from '../metadata/contracts.js';
 import type { MetadataRelationships } from '../metadata/metadata-baseline.js';
 import type { ImageWriteAssets, MetadataImageRow } from '../metadata/images.js';
-import type { MetadataLoaded, MetadataLoadOptions, MetadataLibraryRuntimeOptions, MetadataPathScope } from '../metadata/loaded-context.js';
+import type { MetadataLoadOptions, MetadataLibraryRuntimeOptions, MetadataPathScope } from '../metadata/loaded-context.js';
 import type { MetadataLookup, MetadataRefreshLoaded, MetadataRefreshLoader } from '../metadata/refresh-host.js';
 import type { MetadataStore } from '../metadata/persistence.js';
 import type { IdentityAccessMap } from '../storage/identity-mapping.js';
@@ -75,7 +75,6 @@ export interface MetadataLibraryLoadOptions {
   baseRows: readonly object[];
   expandPath?: PathTransform;
   includeUserData?: boolean;
-  includeManualLinks?: boolean;
   includeFolderLinks?: boolean;
   includeLinkGraph?: boolean;
 }
@@ -332,7 +331,7 @@ export function createMetadataContextLoader(options: ContextLoaderOptions): Cont
     });
   };
 
-  const load = (reference: LoaderReference, { draft, forItemSave = false, includeChildren = false, collectionRefresh = false,
+  const load = (reference: LoaderReference, { draft, forItemSave = false, collectionRefresh = false,
     paths = capturePathScope() }: LibraryContextOptions = {}): Promise<LibraryMetadataContext> => {
     const owningScope = activeScope();
     return scopeWork(owningScope, () => store.run(async db => {
@@ -401,7 +400,7 @@ export function createMetadataContextLoader(options: ContextLoaderOptions): Cont
     // row. A later edit must be rejected, not adopted as the stale item's base.
     const loadMetadataRows = (database: PostgresDatabase) => loadPostgresMetadataRows(database, referenceId, { targetRows,
       targetType, targetName, configuration: currentConfiguration(), includeChildren:false });
-    const loadState = (baseRows: readonly object[]) => library.load(db, null, { baseRows, includeManualLinks:false,
+    const loadState = (baseRows: readonly object[]) => library.load(db, null, { baseRows,
       includeFolderLinks:false, includeLinkGraph:false, expandPath });
     // A newly resolved draft has no BaseItems row yet. Seed its bounded
     // relationship frame from the live references so persistence can still
@@ -752,7 +751,7 @@ export function createMetadataContextLoader(options: ContextLoaderOptions): Cont
         const navigation: readonly { Id: string }[] = rootOnly ? await loadMetadataRows(database)
           : itemState.items.map(value => value.NativeRepositoryColumns)
             .filter((row): row is Readonly<Record<string, unknown>> & { Id: string } => typeof row?.Id === 'string');
-        return library.load(database,null,{baseRows:await loadPostgresPageGraph(database,selected,navigation,{includeManualLinks:false}),includeManualLinks:false,includeLinkGraph:true,expandPath});
+        return library.load(database,null,{baseRows:await loadPostgresPageGraph(database,selected,navigation,{includeManualLinks:false}),includeLinkGraph:true,expandPath});
       }),
       getLocalAlternateVersionIds: prospectiveItem => store.run(async database => {
         const ids = (await database.rows('LinkedChildren', { where: { ParentId: item.Id, ChildType: 2 },

@@ -35,7 +35,6 @@ interface LocalXmlProviderOptions {
   fileSystem?: ImageAssetFileSystem;
   vfs?: LocalXmlReadVfs;
   savePath?(item: LocalXmlPathItem, options: LocalXmlPathOptions): string;
-  store?: unknown;
   linkedChildren?: LocalXmlMemberStore;
   externalIdInfos?: LocalXmlExternalIds;
 }
@@ -55,7 +54,7 @@ const ioError = (error: unknown) => classified(error, ['not-found', 'ENOENT', 'E
 /** Native GetXmlFile performs uncancelled lookup; only parser outer iterations
  * observe cancellation. Network paths never fall back to host media files. */
 export function createLocalXmlProviders({
-  fileSystem, vfs, savePath, store, linkedChildren, externalIdInfos = () => []
+  fileSystem, vfs, savePath, linkedChildren, externalIdInfos = () => []
 }: LocalXmlProviderOptions = {}) {
   const requireVfs = () => {
     if (!vfs) throw new TypeError('Network XML reading requires a VFS implementation.');

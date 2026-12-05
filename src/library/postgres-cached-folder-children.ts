@@ -212,7 +212,7 @@ async function build({ session, library, item, children, links }: CachedFolderOp
               const rows = (await current.client.query(`FETCH FORWARD 128 FROM ${cursor}`)).rows;
               if (!rows.length) break;
               const baseRows = rows.map(row => Object.fromEntries(columns.map(column => [column.name, decodeValue(column, row[column.name], 'postgres')])));
-              const state = await library.load(current, null, { baseRows, includeUserData: true, includeFolderLinks: true, includeManualLinks: false, includeLinkGraph: true });
+              const state = await library.load(current, null, { baseRows, includeUserData: true, includeFolderLinks: true, includeLinkGraph: true });
               let pageFailure: unknown;
               try {
                 function* pageItems() {

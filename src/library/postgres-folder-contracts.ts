@@ -10,7 +10,7 @@ export interface NativeItemBorrower {
 
 export interface FolderHydrationLibrary {
   load(session: PostgresDatabase, user: null, options: { baseRows: readonly object[]; includeUserData: true;
-    includeFolderLinks: true; includeManualLinks: false; includeLinkGraph: true }): FolderWork<{
+    includeFolderLinks: true; includeLinkGraph: true }): FolderWork<{
       byId: ReadonlyMap<string, NativeItemEntity>;
       dispose(options: { session: PostgresDatabase }): FolderWork<void>;
     }>;

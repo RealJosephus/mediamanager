@@ -378,7 +378,7 @@ export class ItemDeletionService {
   }
 
   deleteItem(item: NativeItemEntity | null | undefined, options: ItemDeletionOptions = {}, parent?: NativeItemEntity | null,
-    notifyParentItem = true, channelAccess?: DeletionAccess) {
+    _notifyParentItem = true, channelAccess?: DeletionAccess) {
     // A primary Video reads its alternate identities from SQL. Its live arrays
     // may already be empty, and a missing external alternate is recursively
     // deleted with fresh native options whose provider flag defaults to true.
@@ -386,13 +386,13 @@ export class ItemDeletionService {
     const ownChannels = !channelAccess && (item?.SourceType === 'Channel' && options.DeleteFromExternalProvider !== false || consumesVersions)
       ? this.channelManager?.admitOperation() : undefined;
     let task: Promise<void>;
-    try { task = this.withStorageGeneration(() => this.#deleteItem(item, options, parent, notifyParentItem, true, undefined, channelAccess ?? ownChannels)); }
+    try { task = this.withStorageGeneration(() => this.#deleteItem(item, options, parent, true, undefined, channelAccess ?? ownChannels)); }
     catch (error) { task = Promise.reject(error); }
     return Promise.resolve(task).finally(() => ownChannels?.release());
   }
 
   async #deleteItem(item: NativeItemEntity | null | undefined, options: ItemDeletionOptions,
-    parent: NativeItemEntity | null | undefined, notifyParentItem: boolean, allowDirectoryDisc = false,
+    parent: NativeItemEntity | null | undefined, allowDirectoryDisc = false,
     validatedVersionContext?: DeletionContext, channelAccess?: DeletionAccess) {
     if (item == null) throw new TypeError('DeleteItem requires a native item.');
     return this.store.serializeWrites(async database => {
@@ -522,7 +522,7 @@ export class ItemDeletionService {
             // granting source deletion or rejecting deliberate version changes.
             const discContext = !alternate.IsPlaceHolder && discTypes.has(alternate.VideoType)
               ? alternateContext : undefined;
-            await this.#deleteItem(alternate, { DeleteFileLocation: false }, undefined, false, false, discContext, channelAccess);
+            await this.#deleteItem(alternate, { DeleteFileLocation: false }, undefined, false, discContext, channelAccess);
           }
           if (surviving.length) {
             const primary = surviving[0].item; setPrimary(primary, null); primary.OwnerId = EMPTY_ID;

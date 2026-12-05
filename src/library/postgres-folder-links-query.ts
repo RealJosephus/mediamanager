@@ -14,7 +14,7 @@ import type { CohortLinkStore, NativeItemCohort } from './native-item-cohort.js'
 import { cachedFolderChildrenSnapshot } from './folder-cache.js';
 import { withPostgresCachedFolderChildren } from './postgres-cached-folder-children.js';
 import type { CachedFolderLibrary, CachedFolderView } from './postgres-cached-folder-children.js';
-import { idKey, libraryError, nonemptyId } from './records.js';
+import { libraryError, nonemptyId } from './records.js';
 import { createPostgresNativeItemQueryProjection } from './postgres-native-item-query-projection.js';
 import { createPostgresLinkedResolutionWorkspace } from './postgres-linked-resolution-workspace.js';
 import type { PostgresLinkedResolutionWorkspace } from './postgres-linked-resolution-workspace.js';

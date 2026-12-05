@@ -108,7 +108,7 @@ export class TmdbUpcomingEpisodesMaintenance {
       const total = result.rows.length ? Number(result.rows[0].__TotalRecordCount) : 0;
       if (!Number.isSafeInteger(total) || total < 0) throw new Error('PostgreSQL returned an invalid TMDB maintenance count.');
       return {
-        state: await this.library.load(db, null, { includeUserData: false, baseRows: graphRows, includeManualLinks: false, includeFolderLinks: false, includeLinkGraph: false }),
+        state: await this.library.load(db, null, { includeUserData: false, baseRows: graphRows, includeFolderLinks: false, includeLinkGraph: false }),
         candidateIds: result.rows.map(row => decodeNativeTextBytes(row.Id)),
         total,
       };
@@ -166,7 +166,7 @@ export class TmdbUpcomingEpisodesMaintenance {
       const total = result.rows.length ? Number(result.rows[0].__TotalRecordCount) : 0;
       if (!Number.isSafeInteger(total) || total < 0) throw new Error('PostgreSQL returned an invalid TMDB series count.');
       return {
-        state: await this.library.load(db, null, { includeUserData: false, baseRows: graphRows, includeManualLinks: false, includeFolderLinks: false, includeLinkGraph: false }),
+        state: await this.library.load(db, null, { includeUserData: false, baseRows: graphRows, includeFolderLinks: false, includeLinkGraph: false }),
         candidateIds: result.rows.map(row => decodeNativeTextBytes(row.Id)),
         total,
       };

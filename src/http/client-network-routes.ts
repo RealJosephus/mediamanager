@@ -35,7 +35,7 @@ export function registerClientNetworkRoutes(add: RouteRegistrar,
     // The reference returns the complete rented array, including its rounded
     // capacity. That capacity is observable in the HTTP body and Content-Length.
     while (length < context.queryInput) length *= 2;
-    return new BinaryResult(async (request, response) => {
+    return new BinaryResult(async (_request, response) => {
       response.setHeader('Content-Type', 'application/octet-stream');
       response.setHeader('Content-Length', length);
       // Bound each allocation and let pipeline own disconnect/backpressure.

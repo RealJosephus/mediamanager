@@ -9,7 +9,7 @@
   },
   "scripts": {
     "build": "node tools/build.js",
-    "typecheck": "node node_modules/typescript/bin/tsc --project tsconfig.json",
+    "typecheck": "node tools/build.js --clean-stale && node node_modules/typescript/bin/tsc --project tsconfig.json",
     "test": "node tools/validation/run.js --profile full",
     "test:core": "node --test tests/core/*.test.js tests/compat/*.test.js tests/users/*.test.js tests/library/*.test.js tests/playback/*.test.js tests/sessions/*.test.js tests/http/*.test.js tests/database/domain-store.test.js",
     "start": "node src/main.js",

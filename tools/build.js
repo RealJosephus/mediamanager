@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, readdir, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises';
+import { statSync } from 'node:fs';
+import { lstat, readdir, readFile, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runtimePath } from './runtime-paths.js';
@@ -18,13 +19,14 @@ async function replaceOutput(root, relative, contents) {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-  if (existing !== undefined && !existing.startsWith(header)) {
-    if (contents === undefined) return;
+  const origin = existing?.match(/^\/\/ Generated from ([^\r\n]+) by tools\/build\.js\.\r?\n/u)?.[1];
+  if (existing !== undefined && !(origin && runtimePath(origin))) {
+    if (contents === undefined) return false;
     throw new Error('Runtime output collides with a source file: ' + relative);
   }
   if (contents === undefined) {
-    if (existing !== undefined) await unlink(filename);
-    return;
+    if (existing !== undefined) await rm(filename, { force: true });
+    return true;
   }
   const updated = header + contents;
   if (existing === updated) return;
@@ -34,7 +36,7 @@ async function replaceOutput(root, relative, contents) {
   catch (error) { await unlink(temporary); throw error; }
 }
 
-async function pruneRuntimeOutputs(root, directory, outputs) {
+async function* runtimeFiles(root, directory) {
   const fullDirectory = path.join(root, directory);
   let entries;
   try {
@@ -47,18 +49,39 @@ async function pruneRuntimeOutputs(root, directory, outputs) {
   for (const entry of entries) {
     const relative = directory + '/' + entry.name;
     if (entry.isDirectory() && entry.name !== 'node_modules') {
-      await pruneRuntimeOutputs(root, relative, outputs);
-    } else if (entry.isFile() && entry.name.endsWith('.js') && !outputs.has(relative)
-      && runtimePath(relative.slice(0, -3) + '.ts') === relative) {
-      try { await replaceOutput(root, relative); }
-      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      yield* runtimeFiles(root, relative);
+    } else if (entry.isFile() || entry.isSymbolicLink() && entry.name.endsWith('.ts') &&
+      statSync(path.join(root, relative), { throwIfNoEntry: false })?.isFile()) {
+      yield relative;
     }
   }
+}
+
+export async function cleanStaleOutputs(root, { expected, tracked } = {}) {
+  const outputs = expected ?? new Set(), scripts = [];
+  for (const directory of ['src', 'packages/plugin-sdk', 'plugins']) {
+    for await (const filename of runtimeFiles(root, directory)) {
+      if (filename.endsWith('.js')) scripts.push(filename);
+      else if (!expected) {
+        const target = runtimePath(filename);
+        if (target) outputs.add(target);
+      }
+    }
+  }
+  for (const filename of scripts) {
+    if (outputs.has(filename)) continue;
+    if (await replaceOutput(root, filename)) continue;
+    if (tracked && !tracked.has(filename)) throw new Error('Untracked JavaScript source in release build: ' + filename);
+  }
+  return outputs;
 }
 
 export async function buildRuntime(sourceRoot, { destination = sourceRoot, tracked } = {}) {
   sourceRoot = await realpath(sourceRoot);
   destination = await realpath(destination);
+  const files = tracked && new Set(tracked);
+  const expected = await cleanStaleOutputs(sourceRoot, { tracked: files });
+  if (destination !== sourceRoot) await cleanStaleOutputs(destination, { expected, tracked: files });
   const { default: ts } = await import('typescript');
   const configPath = path.join(sourceRoot, 'tsconfig.json');
   const { config, error } = ts.readConfigFile(configPath, ts.sys.readFile);
@@ -79,7 +102,6 @@ export async function buildRuntime(sourceRoot, { destination = sourceRoot, track
   requireClean(ts.getPreEmitDiagnostics(program));
   const relative = filename => path.relative(sourceRoot, filename).split(path.sep).join('/');
   const outputs = new Map();
-  const files = tracked && new Set(tracked);
   const result = program.emit(undefined, (_output, contents, _bom, _onError, inputs) => {
     if (inputs?.length !== 1) return;
     const source = relative(inputs[0].fileName);
@@ -91,17 +113,17 @@ export async function buildRuntime(sourceRoot, { destination = sourceRoot, track
     outputs.set(target, contents);
   });
   requireClean(result.diagnostics);
-  for (const [filename, contents] of outputs) await replaceOutput(destination, filename, contents);
-  if (sourceRoot === destination) {
-    // Find orphaned outputs even after a dependency reinstall removes node_modules.
-    for (const directory of ['src', 'packages/plugin-sdk', 'plugins']) {
-      await pruneRuntimeOutputs(destination, directory, outputs);
-    }
+  for (const target of expected) {
+    if (!outputs.has(target)) throw new Error('Production TypeScript source was not compiled: ' + target.slice(0, -3) + '.ts');
   }
+  for (const [filename, contents] of outputs) await replaceOutput(destination, filename, contents);
   return [...outputs.keys()].sort();
 }
 
 if (import.meta.main) {
-  const modules = await buildRuntime(root);
-  console.log(`Built ${modules.length} TypeScript modules.`);
+  if (process.argv[2] === '--clean-stale') await cleanStaleOutputs(await realpath(root));
+  else {
+    const modules = await buildRuntime(root);
+    console.log(`Built ${modules.length} TypeScript modules.`);
+  }
 }

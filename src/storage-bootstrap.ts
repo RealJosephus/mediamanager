@@ -14,7 +14,6 @@ import type {
   StorageReadSnapshot, StorageRenameOptions, StorageRequest, StorageResponseHandle, StorageResponseOptions
 } from './storage/contracts.js';
 import type { IdentityPrefix } from './storage/identity-mapping.js';
-import type { PortableMountContract } from './storage/portable-mount-contract.js';
 import type { StorageMountDefinition } from './storage/vfs.js';
 
 type StoragePurpose = 'library' | 'metadata' | 'application';

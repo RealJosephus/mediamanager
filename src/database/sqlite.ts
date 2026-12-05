@@ -11,7 +11,7 @@ import { encodeValue, decodeValue, encodeValueSet } from './values.js';
 import type { NativeExchangeValue } from './values.js';
 import { scanNativeRelationRows } from './native-relation-order.js';
 import type { NativeRelationPage, NativeRelationScanOptions } from './native-relation-order.js';
-import { inspectSqliteSchema, preflightSqlite } from './sqlite-schema.js';
+import { preflightSqlite } from './sqlite-schema.js';
 import type { SqlitePreflightOptions } from './sqlite-schema.js';
 import type { PostgresRowsOptions, PostgresValueLists } from './postgres-contracts.js';
 

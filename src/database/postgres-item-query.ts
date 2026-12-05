@@ -101,8 +101,6 @@ const SORT_COLUMNS = new Map(Object.entries({
   indexnumber: 'i."IndexNumber"'
 }));
 
-const ASCII_UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-const ASCII_LOWER = 'abcdefghijklmnopqrstuvwxyz';
 
 
 const asciiLowerValue = (value: unknown) => String(value).replace(/[A-Z]/gu,
@@ -995,7 +993,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
     const expression = `EXISTS (SELECT 1 FROM ${itemValuesMap} vm JOIN ${itemValues} v ON ${nativeTextSql(database.schemaName).guidLower("v.\"ItemValueId\"")} = ${nativeTextSql(database.schemaName).guidLower("vm.\"ItemValueId\"")} WHERE ${nativeTextSql(database.schemaName).guidLower("vm.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND v."Type" = ${bind(type)} AND v."CleanValue" = ANY(${bindNativeArray(names, 'item value names')}))`;
     predicates.push(negate ? `NOT ${expression}` : expression);
   };
-  const memoryPipeValues = (column: string, names: readonly (string | null)[], label: string) => {
+  const memoryPipeValues = (column: string, names: readonly (string | null)[]) => {
     const requested = bindOrdinalArray(names);
     const populated = !nativeItemsPlan && column === 'Genres' ? ` AND ${clrTrim(`COALESCE(${project(`i.${q(column)}`)}, '')`)} <> ''` : '';
     predicates.push(`EXISTS (SELECT 1 FROM unnest(${memoryList('i', column)}) memory_value("Name") WHERE ${sql.ordinalIgnoreCaseKey('memory_value."Name"')} = ANY(${requested}))${populated}`);
@@ -1006,7 +1004,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
     predicates.push(`EXISTS (SELECT 1 FROM unnest(${memoryList('i', column)}) memory_value("Name") WHERE ${sql.ordinalIgnoreCaseKey('memory_value."Name"')} IN (SELECT ${ordinalKey('selector."Name"')} FROM ${baseItems} selector WHERE ${normalizedId('selector."Id"')} = ANY(${selectors}) AND selector."Name" IS NOT NULL))${populated}`);
   };
   if (query.genres?.length) {
-    if (resumableMode === 'memory') memoryPipeValues('Genres', query.genres, 'memory genres');
+    if (resumableMode === 'memory') memoryPipeValues('Genres', query.genres);
     else valueExists(2, query.genres.map(name => nativeCleanValue(name)));
   }
   if (genreIdsPlan !== null) {
@@ -1037,7 +1035,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
     else if (query[key] === false) excludedTags.push(tag);
   }
   if (includedTags.length) {
-    if (nativeItemsPlan) memoryPipeValues('Tags', includedTags, 'live tags');
+    if (nativeItemsPlan) memoryPipeValues('Tags', includedTags);
     else valueExists(4, includedTags.map(name => nativeCleanValue(name)));
   }
   if (excludedTags.length) valueExists(4, excludedTags.map(cleanValue), true);
@@ -1059,7 +1057,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
     else selectorValueExists(3, query.studioids);
   }
   if (resumableMode === 'memory' && query.studionames?.length) {
-    memoryPipeValues('Studios', query.studionames, 'memory studio names');
+    memoryPipeValues('Studios', query.studionames);
   } else if (query.studiocleannames?.length) valueExists(3, query.studiocleannames);
   if (query.artistids?.length) {
     const selector = `SELECT s."CleanName" FROM ${baseItems} s WHERE ${normalizedId('s."Id"')} = ANY(${bindIdArray(query.artistids, 'artistids')}) AND s."CleanName" IS NOT NULL`;

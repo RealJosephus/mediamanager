@@ -6,7 +6,6 @@ import { buildPostgresItemPageQuery } from '../database/postgres-item-query.js';
 import { MetadataImageAssets, imagePathApi } from '../metadata/image-assets.js';
 import {createNativeItemCohort} from './native-item-cohort.js';
 import {nativeTextSql} from '../database/native-text-sql.js';
-import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
 import { nativeContainingFolderPath, nativeFileName, nativeFileNameWithoutExtension } from './native-path.js';
 import { ItemDeletionScope } from './item-deletion-scope.js';
 import { idKey, mapRecord, nonemptyId, VIDEO_TYPES } from './records.js';

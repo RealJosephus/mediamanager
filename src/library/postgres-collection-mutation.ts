@@ -1,11 +1,10 @@
 import { resolvePostgresLinkedChildren } from './postgres-linked-child-resolution.js';
 import { nativeGuid } from '../users/native.js';
-import { idKey, nonemptyId, EMPTY_ID, libraryError } from './records.js';
+import { libraryError } from './records.js';
 import { EMPTY_NATIVE_LINKS, isLinkedChildrenHandle, emptyLinkedChildrenPlan } from './postgres-linked-children.js';
 import { publishNativeItemLinks } from './native-item-entity.js';
 import { createPostgresCollectionMembership } from './postgres-collection-membership.js';
 import { CollectionEventItems } from './collection-event-items.js';
-import { buildPostgresItemPageQuery } from '../database/postgres-item-query.js';
 import { createNativeItemCohort } from './native-item-cohort.js';
 import { operationFailure } from '../core/operation-failure.js';
 import type { PostgresDatabase } from '../database/postgres.js';

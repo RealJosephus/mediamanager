@@ -18,7 +18,7 @@ import {createNativeItemCohort} from './native-item-cohort.js';
 import {publishNativeItemLinks,acquireNativeItemLinkOwner} from './native-item-entity.js';
 import {playlistStoredLinksPlan,insertPlaylistLinks,emptyPlaylistLinks,movePlaylistLink} from './postgres-playlist-membership.js';
 import {quoteIdentifier as q} from '../database/model.js';
-import {nativeTextBytes,decodeNativeTextBytes} from '../database/native-text.js';
+import {decodeNativeTextBytes} from '../database/native-text.js';
 import {nativeTextSql} from '../database/native-text-sql.js';
 import { ownStorageDirectories } from '../storage/ownership.js';
 import { failureProperty, operationFailure } from '../core/operation-failure.js';
@@ -54,7 +54,6 @@ interface PlaylistLibrary<State extends PlaylistState<State>> {
   itemDeletion?: object;
   load(db: PostgresDatabase, user: PlaylistUser, options: {
     includeUserData?: boolean;
-    includeManualLinks?: boolean;
     includeLinkGraph?: boolean;
     baseRows: readonly object[];
     channelAccess?: ChannelReadAccess;
@@ -78,7 +77,7 @@ type PlaylistFilePlan = Awaited<ReturnType<PlaylistFileWriter['prepare']>>;
 type ExternalTarget = { kind: 'external'; plan: PlaylistFilePlan };
 type PlaylistTarget = { kind: 'managed' } | ExternalTarget;
 type UserOptions = { user?: PlaylistUser; signal?: AbortSignal };
-type PlaylistEditOptions = UserOptions & { ownerOnly?: boolean; target?: ExternalTarget; seedIds?: readonly unknown[] };
+type PlaylistEditOptions = UserOptions & { ownerOnly?: boolean; target?: ExternalTarget };
 type PlaylistDeleteOptions = UserOptions & { isApiKey?: boolean; channelAccess?: ChannelReadAccess;
   deleteFileLocation?: boolean; deleteFromExternalProvider?: boolean; physicalParent?: boolean; notifyParentItem?: boolean };
 export interface PlaylistChanges {
@@ -268,7 +267,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
   async #state(db: PostgresDatabase, user: PlaylistUser, { includeUserData = false, ids = [] }: { includeUserData?: boolean; ids?: readonly unknown[] } = {}) {
     const navigationRows=await loadPostgresNavigationRows(db),requested=await loadPostgresRowsByIds(db,ids);
     const baseRows=await loadPostgresPageGraph(db,requested,navigationRows,{includeManualLinks:false});
-    return this.#own(await this.library.load(db,user,{includeUserData,baseRows,includeManualLinks:false,includeLinkGraph:false}),value=>value.dispose());
+    return this.#own(await this.library.load(db,user,{includeUserData,baseRows,includeLinkGraph:false}),value=>value.dispose());
   }
 
   async #expand(itemIds: readonly string[], user: PlaylistUser, { deferRelatedNameAccess = false }: { deferRelatedNameAccess?: boolean } = {}) {
@@ -322,7 +321,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
   }
 
   async #playlist(db: PostgresDatabase, id: string, user: PlaylistUser,
-    { visible = true, includeUserData = false, seedIds = [] }: { visible?: boolean; includeUserData?: boolean; seedIds?: readonly unknown[] } = {}) {
+    { visible = true, includeUserData = false }: { visible?: boolean; includeUserData?: boolean } = {}) {
     const state = await this.#state(db, user, { includeUserData, ids: [id] });
     const playlist = state.byId.get(idKey(id));
     if (!playlist || playlist.Type !== 'Playlist' || visible && !await this.#visible(playlist, user, state)) {
@@ -554,12 +553,12 @@ export class PlaylistService<State extends PlaylistState<State>> {
   }
 
   async #edit(id: string, user: PlaylistUser, changes: PlaylistChanges | ((playlist: OwnedPlaylist, state: State) => Work<PlaylistChanges>),
-    { signal, ownerOnly = false, target, seedIds = [] }: PlaylistEditOptions = {}) {
+    { signal, ownerOnly = false, target }: PlaylistEditOptions = {}) {
     let restore: (() => Promise<void>) | undefined;
     let committed: PlaylistCommit;
     try {
       committed = await this.store.transaction(async db => {
-        const { playlist, state } = await this.#playlist(db, nativeGuid(id), user, { seedIds });
+        const { playlist, state } = await this.#playlist(db, nativeGuid(id), user);
         if (ownerOnly ? !sameId(playlist.OwnerUserId, user!.Id) : !this.#canEdit(playlist, user)) throw libraryError(403, 'Forbidden');
         if (target && playlist.Path !== target.plan.identityPath) throw libraryError(409, 'The playlist path changed before saving.');
         const destination = target ?? await this.#writeTarget(playlist);
@@ -755,7 +754,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
           : await this.#expand(requestedIds, user, { deferRelatedNameAccess: true });
         await this.#edit(id, user, expanded
           ? { ...metadata, links:expanded.links,mediaAdded:expanded.count>0n } : metadata,
-          { signal, seedIds: requestedIds ?? [] });
+          { signal });
       }
     });
   }
@@ -851,7 +850,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
   async #add(id: string, itemIds: readonly unknown[], { user, position, signal, target }: PlaylistEditOptions & { position?: number | null } = {}) {
     const nativeItemIds = itemIds.map(nativeGuid);
     const { playlist, state, additions } = await this.store.run(async db => {
-      const { playlist, state } = await this.#playlist(db, nativeGuid(id), user, { seedIds: nativeItemIds });
+      const { playlist, state } = await this.#playlist(db, nativeGuid(id), user);
       if (!this.#canEdit(playlist, user)) throw libraryError(403, 'Forbidden');
       const additions = await this.#expand(nativeItemIds, user, { deferRelatedNameAccess: true });
       return { playlist, state, additions };

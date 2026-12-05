@@ -119,7 +119,7 @@ function canonicalIndexSql(sql: string) {
       continue;
     }
     if (['"', '`'].includes(character) || character === '[') {
-      const quote = character, close = character === '[' ? ']' : character;
+      const close = character === '[' ? ']' : character;
       let value = '';
       index += 1;
       let closed = false;

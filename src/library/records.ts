@@ -54,7 +54,7 @@ type LibraryOptions<Database extends LibraryReadDatabase> = {
     flushReleases(options?: { session?: NativeLinkSession | null }): Promise<void>;
   };
 };
-type LibraryScope = { baseRows?: readonly object[]; includeManualLinks?: boolean; includeFolderLinks?: boolean;
+type LibraryScope = { baseRows?: readonly object[]; includeFolderLinks?: boolean;
   includeLinkGraph?: boolean; includeUserData?: boolean; userId?: string | null };
 export interface LibraryState<Database extends LibraryReadDatabase = LibraryReadDatabase> {
   items: NativeItemEntity[];
@@ -252,7 +252,6 @@ export function repositorySortKey(value: unknown): Buffer {
 export async function loadLibrary<Database extends LibraryReadDatabase>(db: Database,
   { expandPath = value => value, userRoot, programDataPath, configuration = {}, logger = {}, linkedChildren }: LibraryOptions<Database> = {}, {
   baseRows,
-  includeManualLinks = false,
   includeFolderLinks = false,
   includeLinkGraph = true,
   includeUserData = true,

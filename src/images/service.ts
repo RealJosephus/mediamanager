@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { once } from 'node:events';
-import path from 'node:path';
 import { BinaryResult } from '../http/binary-result.js';
 import { HttpResult, httpError } from '../http/binding.js';
 import { parseInvariantDate } from '../core/invariant-date-parse.js';
