@@ -107,6 +107,9 @@ function integerField(value: unknown): number {
   if (typeof value !== 'number') throw new TypeError('Expected a projected native integer field');
   return value;
 }
+function trackIndex(value: unknown) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= -2147483648 && value <= 2147483647 ? value : null;
+}
 
 export function jellyfinPlaybackState(row: NativeRow): ExchangeRow {
   return { ...fields(row, stateFields), LastPlayedDate: timeToSeconds(nativeText(row.LastPlayedDate)) };
@@ -174,11 +177,11 @@ function jsonUser(value: NativeCell) {
 
 function chapterFieldsFrom(row: NativeRow, imageDateModified: string | null): ExchangeChapter {
   const projected = fields(row, chapterFields);
-  return { ...projected, ChapterIndex: integerField(projected.ChapterIndex), ImageDateModified: imageDateModified };
+  return { ...projected, ChapterIndex: trackIndex(projected.ChapterIndex), ImageDateModified: imageDateModified };
 }
 function streamFieldsFrom(row: NativeRow): ExchangeStream {
   const projected = fields(row, streamFields);
-  return { ...projected, StreamIndex: integerField(projected.StreamIndex),
+  return { ...projected, StreamIndex: trackIndex(projected.StreamIndex),
     StreamType: projected.StreamType === null ? null : integerField(projected.StreamType) };
 }
 

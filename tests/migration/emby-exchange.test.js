@@ -125,6 +125,13 @@ test('an Emby-only playlist protects referenced items until its membership is re
   assert.deepEqual(retained, ['item/' + exchangeId(2)]);
   assert.ok(issues.some(([status,, id, field]) => status === 'conflict' && id === exchangeId(2) && field === 'deletion'));
   assert.equal(emby.prepare('SELECT ListItemId FROM ListItems').get().ListItemId, 2);
+  emby.exec('UPDATE ListItems SET ListId=NULL');
+  retained.length = 0;
+  issues.length = 0;
+  await write();
+  assert.deepEqual(retained, ['item/' + exchangeId(2)]);
+  assert.ok(issues.some(([status,, id, field]) => status === 'conflict' && id === exchangeId(2) && field === 'deletion'));
+  assert.deepEqual({ ...emby.prepare('SELECT ListId,ListItemId FROM ListItems').get() }, { ListId: null, ListItemId: 2 });
   emby.exec('DELETE FROM ListItems');
   await write();
   assert.deepEqual(emby.prepare('SELECT Id FROM MediaItems').all().map(row => row.Id), [1]);
@@ -973,11 +980,13 @@ test('a stopped Emby custom metadata base and foreign sidecar paths become porta
   });
   const row = {
     Images: [{ Path: path.join(external, 'metadata', 'poster.jpg') }],
-    Chapters: [],
+    Chapters: [{ ImagePath: new Uint8Array([0, 23, 45]) }],
     Streams: [{ Path: 'Z:\\Movies\\scene.en.srt', IsExternal: 1 }],
   };
   const result = await projectAssetRows(new Map([['item/id', row]]), assets, (...e) => issues.push(e));
   const value = result.rows.get('item/id');
+  assert.deepEqual(value.Chapters, row.Chapters);
+  assert.deepEqual(issues.splice(0), [['external', 'item', 'id', 'Chapters', 'retained a non-text file reference']]);
   assert.equal(value.Images[0].Path, '%MetadataPath%' + path.sep + 'poster.jpg');
   assert.equal(
     value.Streams[0].Path,

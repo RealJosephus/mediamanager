@@ -206,10 +206,10 @@ function validateEntries(value: unknown): asserts value is ExchangeEntry[] {
     if (!Array.isArray(entry) || entry.length !== 2) throw new Error('Invalid migration field baseline entry');
     const [key, row]: readonly unknown[] = entry;
     if (typeof key !== 'string' || !record(row)
-      || !optionalRows(row.Chapters, chapter => record(chapter) && typeof chapter.ChapterIndex === 'number')
+      || !optionalRows(row.Chapters, chapter => record(chapter) && (chapter.ChapterIndex === null || typeof chapter.ChapterIndex === 'number'))
       || !optionalRows(row.Providers, provider => Array.isArray(provider) && provider.length === 2
         && typeof provider[0] === 'string' && (provider[1] === null || typeof provider[1] === 'string'))
-      || !optionalRows(row.Streams, stream => record(stream) && typeof stream.StreamIndex === 'number'
+      || !optionalRows(row.Streams, stream => record(stream) && (stream.StreamIndex === null || typeof stream.StreamIndex === 'number')
         && (stream.StreamType === null || typeof stream.StreamType === 'number'))) {
       throw new Error('Invalid migration field baseline entry');
     }

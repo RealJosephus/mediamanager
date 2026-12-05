@@ -364,7 +364,11 @@ export async function projectAssetRows(rows: ExchangeRows, assets: AssetProjecti
           projected.push(sub);
           continue;
         }
-        if (typeof raw !== 'string') throw new TypeError('Expected a native asset path');
+        if (typeof raw !== 'string') {
+          report('external', 'item', key.slice(5), field, 'retained a non-text file reference');
+          projected.push(sub);
+          continue;
+        }
         let rel: string | null | undefined;
         const virtual = /^%MetadataPath%[\\/](.+)$/iu.exec(raw);
         if (virtual) rel = virtual[1].replaceAll('\\', '/');

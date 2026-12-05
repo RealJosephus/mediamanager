@@ -49,6 +49,23 @@ test('target-only movie additions and deletions return once under their mapped n
   assert.deepEqual([outbound, inbound, repeated, replay].map(result => result.conflicts), [0, 0, 0, 0]);
 });
 
+test('an unindexed native relation is preserved while other item edits cross the exchange', async t => {
+  const f = await exchangeFixture(t);
+  insertMovie(f.emby, 1, 'Original');
+  f.emby.exec("INSERT INTO Chapters3(ItemId, ChapterIndex, StartPositionTicks, Name) VALUES (1, 0, 0, 'Chapter zero')");
+  const before = f.readEmby();
+  await f.applyToJellyfin(before, f.readJellyfin());
+  const target = f.readJellyfin();
+  f.issues.length = 0;
+  f.emby.exec("INSERT INTO Chapters3(ItemId, ChapterIndex, Name) VALUES (1, NULL, 'Unindexed')");
+  f.emby.exec("INSERT INTO MediaStreams2(ItemId, StreamIndex) VALUES (1, NULL)");
+  f.emby.exec("UPDATE MediaItems SET Name='Renamed' WHERE Id=1");
+  await f.applyToJellyfin(f.readEmby(), target, before.rows, target.rows);
+  assert.equal(f.jellyfin.prepare('SELECT Name FROM BaseItems WHERE Id=?').get(exchangeId(1)).Name, 'Renamed');
+  assert.deepEqual(f.jellyfin.prepare('SELECT ChapterIndex,Name FROM Chapters').all().map(row => [row.ChapterIndex, row.Name]), [[0, 'Chapter zero']]);
+  assert.deepEqual(f.issues.filter(row => row[0] === 'conflict').map(row => row[3]).sort(), ['Chapters', 'Streams']);
+});
+
 test('one-sided row receipts cannot overwrite divergent values on an unpaired endpoint', () => {
   const id = exchangeId(100), key = 'item/' + id;
   const snapshot = Name => new Map([[key, { Name }]]);

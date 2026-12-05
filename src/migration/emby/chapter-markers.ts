@@ -127,8 +127,9 @@ function chapterIndex(value: SQLOutputValue) {
   return value;
 }
 export function reserveChapterIndexes(db: MarkerDatabase, item: number | bigint, chapters: readonly ExchangeChapter[]) {
-  const wanted = new Set(chapters.map(chapter => chapter.ChapterIndex));
-  const markers = db.prepare('SELECT ChapterIndex FROM Chapters3 WHERE ItemId=? AND MarkerType<>0 ORDER BY ChapterIndex').all(item);
+  const wanted = new Set(chapters.map(chapter => chapter.ChapterIndex).filter(index => index !== null));
+  const markers = db.prepare(`SELECT ChapterIndex FROM Chapters3 WHERE ItemId=? AND MarkerType<>0
+    AND typeof(ChapterIndex)='integer' AND ChapterIndex BETWEEN -2147483648 AND 2147483647 ORDER BY ChapterIndex`).all(item);
   const indexes = markers.map(row => chapterIndex(row.ChapterIndex));
   const used = new Set([...wanted, ...indexes]);
   for (const ChapterIndex of indexes) {
@@ -221,7 +222,8 @@ export function writeMarker(db: MarkerDatabase, type: ExchangeEndpoint, item: Na
     const ticks = exactInteger(kind === 2 ? value.EndTicks : value.StartTicks);
     const changed = db.prepare('UPDATE Chapters3 SET StartPositionTicks=? WHERE ItemId=? AND MarkerType=?').run(ticks, ...params);
     if (!changed.changes) {
-      const used = new Set(db.prepare('SELECT ChapterIndex FROM Chapters3 WHERE ItemId=?').all(item).map(r => chapterIndex(r.ChapterIndex)));
+      const used = new Set(db.prepare(`SELECT ChapterIndex FROM Chapters3 WHERE ItemId=?
+        AND typeof(ChapterIndex)='integer' AND ChapterIndex BETWEEN 0 AND 2147483647`).all(item).map(r => chapterIndex(r.ChapterIndex)));
       db.prepare('INSERT INTO Chapters3(ItemId,ChapterIndex,StartPositionTicks,MarkerType,Name) VALUES (?,?,?,?,?)')
         .run(item, freeIndex(used), ticks, kind, chapterNames[kind]);
     }

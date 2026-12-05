@@ -11,12 +11,12 @@ export type RetainRowBaseline = (key: string) => void;
 export type NativeRow = Record<string, SQLOutputValue>;
 
 export interface ExchangeStream extends Record<string, unknown> {
-  StreamIndex: number;
+  StreamIndex: number | null;
   StreamType: number | null;
 }
 
 export interface ExchangeChapter extends Record<string, unknown> {
-  ChapterIndex: number;
+  ChapterIndex: number | null;
 }
 
 export interface ExchangeRow extends Record<string, unknown> {

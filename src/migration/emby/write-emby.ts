@@ -153,8 +153,8 @@ function removableItems(db: EmbyWriterDatabase, changes: readonly ExchangeChange
   const dependents = new Map<EmbyInteger, Set<EmbyInteger>>(), retained: EmbyInteger[] = [];
   for (const integer of pending.keys()) {
     for (const row of owners.iterate({ $target: integer })) {
-      const owner = embyInteger(row.owner);
-      if (!pending.has(owner)) retained.push(integer);
+      const owner = row.owner == null ? null : embyInteger(row.owner);
+      if (owner === null || !pending.has(owner)) retained.push(integer);
       else {
         const targets = dependents.get(owner);
         if (targets) targets.add(integer);
