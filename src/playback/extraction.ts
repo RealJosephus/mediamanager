@@ -1,5 +1,5 @@
 import { startMediaProcess } from '../media-execution/process.js';
-import { streamInputIndex as subtitleInputIndex } from '../media-execution/input.js';
+import { subtitleInputIndex } from '../media-execution/input.js';
 import { leaseDiscInput, resolveDiscInput } from '../media-execution/disc-input.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';

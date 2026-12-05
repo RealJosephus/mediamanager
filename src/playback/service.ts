@@ -13,7 +13,7 @@ import { StorageError, checkAbort } from '../storage/errors.js';
 import { defaultVttTimestampMapMpegts, masterPlaylist, mainPlaylist, storedKeyframeData, subtitlePlaylist } from './hls.js';
 import { probeKeyframes } from '../media-execution/keyframes.js';
 import { audioCodecList } from '../media-execution/audio.js';
-import { hasStreamType, isHlsManifest, liveHttpHlsUrl, mediaStreams, requireSourceValue } from '../media-execution/input.js';
+import { applySubtitleIndexDefaults, hasStreamType, isHlsManifest, liveHttpHlsUrl, mediaStreams, requireSourceValue } from '../media-execution/input.js';
 import { MatroskaKeyframeService } from './matroska-keyframes.js';
 import { readTrickplayResolutions } from './trickplay.js';
 import { guid, nonemptyId } from '../library/records.js';
@@ -166,9 +166,6 @@ function deviceProfile(value: unknown): DeviceProfile | undefined {
 function lowerSourceId(source: Pick<PlaybackSourcePayload, 'Id'>) {
   return requireSourceValue(source.Id, 'toLowerCase').toLowerCase();
 }
-function hasStreamIndex<Stream extends PlaybackStream>(stream: Stream): stream is Stream & { Index: number } {
-  return typeof stream.Index === 'number';
-}
 
 function fault(error: unknown, fallback: string): { status?: number | null; code?: unknown } & object {
   if (error !== null && (typeof error === 'object' || typeof error === 'function')) return error;
@@ -314,6 +311,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       else throw httpError(503, 'Media probing has not been configured.');
       sources = await this.library.getMediaSources(item.Id, { user, dynamicSources });
     }
+    for (const source of sources) applySubtitleIndexDefaults(source.MediaStreams);
     return sources;
   }
 
@@ -399,6 +397,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     if (options.LiveStreamId?.trim()) {
       const source = this.getLiveStreams?.()?.getLiveStream(options.LiveStreamId);
       if (!source) throw httpError(500, 'The requested live stream is unavailable.');
+      applySubtitleIndexDefaults(source.MediaStreams);
       sources = [source];
     } else {
       sources = await this.sources(item, user, { signal });
@@ -431,7 +430,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
           CanHls: (source, requested) => (this.#canUseLiveInput(source) || !source.RequiresOpening && this.#canResolveSource(source))
             && this.hls?.supports(source, { ...requested, LiveInput: Boolean(source.LiveStreamId),
               CanDeliverHlsSubtitle: stream => this.canDeliverHlsSubtitle(source, stream) }) === true,
-          CanExtractSubtitle: (stream, format) => hasStreamIndex(stream) && this.extraction?.supportsSubtitle(source, stream, format) === true,
+          CanExtractSubtitle: (stream, format) => this.extraction?.supportsSubtitle(source, stream, format) === true,
           AudioStreamIndex: specific ? options.AudioStreamIndex : undefined,
           SubtitleStreamIndex: specific ? options.SubtitleStreamIndex : undefined });
         if (item.MediaType === 'Audio' && !user.Policy.EnableAudioPlaybackTranscoding) {
@@ -484,6 +483,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const opened = await liveStreams.open(options, { signal });
     const source = opened.MediaSource;
     if (!source) throw httpError(500, 'The requested live stream is unavailable.');
+    applySubtitleIndexDefaults(source.MediaStreams);
     {
       if (options.UserId && !/^0{32}$/u.test(options.UserId.replaceAll('-', '')) && !user) throw httpError(500, 'Object reference not set to an instance of an object.');
       const itemId = options.ItemId && !/^0{32}$/u.test(options.ItemId.replaceAll('-', '')) ? options.ItemId : null;
@@ -587,6 +587,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     let source: PlaybackSourcePayload | null | undefined;
     if (liveId) {
       source = liveStreams?.getLiveStream(liveId, item.Id);
+      applySubtitleIndexDefaults(source?.MediaStreams);
       options.LiveInput = true;
       options.Container ??= 'ts';
       if (source?.FallbackMaxStreamingBitrate != null && options.VideoBitRate != null) {
@@ -635,6 +636,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       throw httpError(403, 'Live TV access is not allowed.');
     }
     const liveSource = liveId ? liveStreams?.getLiveStream(liveId, item.Id) : null;
+    applySubtitleIndexDefaults(liveSource?.MediaStreams);
     const sources = liveId ? liveSource ? [liveSource] : [] : await this.sources(item, user);
     const selectedId = options.MediaSourceId?.toLowerCase();
     const source = !liveId && selectedId ? sources.find(value => lowerSourceId(value) === selectedId) : sources[0];
@@ -782,6 +784,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const item = await this.library.getItemRecord(itemId, { user: options.user });
     const source = (await this.library.getMediaSources(item.Id, { user: options.user })).find(source => lowerSourceId(source) === mediaSourceId?.toLowerCase());
     if (!source) throw httpError(404, 'Subtitle stream not found.');
+    if (index != null) applySubtitleIndexDefaults(source.MediaStreams);
     const stream = mediaStreams(source, 'find').find(entry => hasStreamType(entry, 'Subtitle') && entry.Index === index);
     if (!stream) throw httpError(404, 'Subtitle stream not found.');
     const sourceFormat = subtitleInputFormat(stream);
@@ -810,7 +813,6 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       try {
         let bytes: Uint8Array, inputFormat = sourceFormat;
         if (extraction && (embedded || textFallback)) {
-          if (!hasStreamIndex(stream)) throw new TypeError('The selected subtitle has no stream index.');
           const extracted = await extraction.subtitle(source, stream, accessPath, { signal: this.#subtitleOwner.signal });
           bytes = extracted.bytes;
           inputFormat = extracted.format;

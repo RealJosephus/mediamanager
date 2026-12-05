@@ -54,6 +54,13 @@ export function hasStreamType<Stream extends { Type?: string | number | null }, 
   return requireSourceValue(stream, 'Type').Type === type;
 }
 
+// MediaStream.Index is a non-nullable Int32 in the native DTO.
+export function applySubtitleIndexDefaults(streams?: readonly ({ Type?: string | number | null; Index?: number | null } | null)[] | null) {
+  for (const stream of streams ?? []) {
+    if (stream?.Type === 'Subtitle' && stream.Index == null) stream.Index = 0;
+  }
+}
+
 export function streamInputIndex(source: { MediaStreams?: readonly (InputStream | null)[] | null }, stream: InputStream) {
   let index = 0;
   for (const current of mediaStreams(source)) {
@@ -62,6 +69,21 @@ export function streamInputIndex(source: { MediaStreams?: readonly (InputStream 
     if ((current.Path ?? null) === (stream.Path ?? null)) index++;
   }
   throw new StorageError('not-found', 'The stream does not belong to this media source.');
+}
+
+interface SubtitleInputStream extends InputStream {
+  Type?: string | number | null;
+  Codec?: string | null;
+  Index?: number | null;
+  IsExternal?: boolean | null;
+}
+
+export function subtitleInputIndex(source: { VideoType?: string | number | null; MediaStreams?: readonly (SubtitleInputStream | null)[] | null }, stream: SubtitleInputStream) {
+  const index = streamInputIndex(source, stream);
+  if (source.VideoType !== 'BluRay' || stream.IsExternal) return index;
+  const hidden = mediaStreams(source).filter(other => other?.Type === 'Audio' && !other.IsExternal
+    && /^(?:truehd|atmos)$/iu.test(other.Codec ?? '') && (other.Index ?? 0) < (stream.Index ?? 0));
+  return index + hidden.length;
 }
 
 export function nativeInputFormat(container?: string | null) {

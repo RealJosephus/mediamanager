@@ -3,7 +3,7 @@ import { StorageError } from '../storage/errors.js';
 import { encoderVersionAtLeast } from '../playback/media-encoder.js';
 import { audioArguments, audioStreamPlan } from './audio.js';
 import { finalVideoSurface, videoArguments, videoStreamPlan } from './video.js';
-import { hasStreamType, httpMediaProtocols, httpMediaUrl, isHlsManifest, liveHttpHlsUrl, mediaSeekTime, mediaStreams, nativeInputFormat, streamInputIndex } from './input.js';
+import { hasStreamType, httpMediaProtocols, httpMediaUrl, isHlsManifest, liveHttpHlsUrl, mediaSeekTime, mediaStreams, nativeInputFormat, streamInputIndex, subtitleInputIndex } from './input.js';
 import { mediaHttpHeaderArguments } from './process.js';
 import type { ExactInteger } from '../storage/range.js';
 import type { AudioEncodingOptions, AudioStreamRequest } from './audio.js';
@@ -284,7 +284,7 @@ export function remuxPlan<Stream extends PlaybackStream, Source extends RemuxPla
   }
   const burnSubtitle = selectedSubtitle && videoOutput?.encoder !== 'copy'
     && (burnsByDelivery || options.AlwaysBurnInSubtitleWhenTranscoding) ? selectedSubtitle : undefined;
-  const bitmapIndex = burnSubtitle && !burnSubtitle.IsTextSubtitleStream ? streamInputIndex(source, burnSubtitle) : undefined;
+  const bitmapIndex = burnSubtitle && !burnSubtitle.IsTextSubtitleStream ? subtitleInputIndex(source, burnSubtitle) : undefined;
   const hasFilter = (name: string) => capabilities?.filters?.includes(name);
   const subtitleHardware = burnSubtitle && videoOutput ? hardwareSubtitles(videoOutput, bitmapIndex != null, capabilities) : undefined;
   if (burnSubtitle && !subtitleHardware && videoOutput?.encoder.endsWith('_vaapi')) {
@@ -343,7 +343,7 @@ export function remuxPlan<Stream extends PlaybackStream, Source extends RemuxPla
     readAtNativeFramerate: source.ReadAtNativeFramerate, ignoreDts: source.IgnoreDts, ignoreIndex: source.IgnoreIndex,
     genPts: source.GenPtsInput, discardCorrupt: source.DiscardCorruptFrames,
     streams: [video, audio, subtitle].filter(stream => stream !== undefined)
-      .map(stream => ({ type: stream.Type, codec: stream.Codec, index: stream.Type === 'Subtitle' ? streamInputIndex(source, stream) : stream.Index })),
+      .map(stream => ({ type: stream.Type, codec: stream.Codec, index: stream.Type === 'Subtitle' ? subtitleInputIndex(source, stream) : stream.Index })),
     start, seek: BigInt(options.StartTimeTicks ?? 0) > 0n, copyTimestamps: options.CopyTimestamps === true, m2ts: options.EnableMpegtsM2TsMode === true, mediaType: options.MediaType ?? 'Video' };
 }
 

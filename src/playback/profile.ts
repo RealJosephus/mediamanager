@@ -2,7 +2,7 @@ import { guid } from '../library/records.js';
 import { member } from '../http/binding.js';
 import { stringifyNativeJson, withNativeFloats } from '../core/json.js';
 import { videoColorRange } from '../library/media-streams.js';
-import { hasStreamType, mediaStreams, requireSourceValue } from '../media-execution/input.js';
+import { applySubtitleIndexDefaults, hasStreamType, mediaStreams, requireSourceValue } from '../media-execution/input.js';
 import { isExternalSubtitleFallback, isVobSubFormat, subtitleExtractionFormat, subtitleInputFormat } from './subtitle-source.js';
 import { supportsSubtitleTextConversion } from './subtitles.js';
 import type { PlaybackStream, RemuxPlaybackSource } from '../media-execution/streaming.js';
@@ -400,6 +400,7 @@ export function negotiateSource<Source extends NegotiationSource>(source: Source
   const videoProfiles = profilesOf('Video');
   const profiles = video ? videoProfiles : profilesOf('Audio');
   const streams = mediaStreams<NegotiationStream | null>(source);
+  applySubtitleIndexDefaults(streams);
   for (const entry of streams) {
     const stream = requireSourceValue(entry, 'Type');
     const failures = directPlayStreamErrors(source, stream, profile, stream.Type === 'Video' ? videoProfiles : profiles, video, options);

@@ -228,6 +228,7 @@ File.WriteAllText(output, JsonSerializer.Serialize(new { inputSha256 = Convert.T
     ffmpeg = new { filename = ffmpeg, sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(ffmpeg))) },
     fixtureLauncher = new { filename = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "Oracle.exe" : "Oracle"),
         sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "Oracle.exe" : "Oracle")))) },
+    missingSubtitleIndex = JsonSerializer.Deserialize<MediaStream>("{}", JsonDefaults.Options)!.Index,
     assemblies, profiles, extractions }, options));
 
 public sealed class Control(byte[] bytes, bool hold) {

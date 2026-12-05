@@ -91,7 +91,12 @@ test('actual PGS, VobSub and S_TEXT/SSA containers match the frozen extraction o
 
 test('VobSub codec links and explicit MKS serve the extracted Matroska subtitle packets', async t => {
   const entry = reference.sources.find(value => value.name === 'vobsub.mks');
-  const source = structuredClone(entry.source);
+  const freshSource = () => {
+    const source = structuredClone(entry.source);
+    delete source.MediaStreams[0].Index;
+    return source;
+  };
+  const source = freshSource();
   const profile = { SubtitleProfiles: [{ Format: 'dvdsub', Container: 'mks', Method: 'External' }] };
   negotiateSource(source, { Id: source.Id, MediaType: 'Video' }, profile, { AccessToken: 'isolated-test-token' });
   const delivery = source.MediaStreams[0];
@@ -103,7 +108,7 @@ test('VobSub codec links and explicit MKS serve the extracted Matroska subtitle 
   const playback = createTestPlaybackService({
     library: {
       async getItemRecord() { return { Id: source.Id, MediaType: 'Video', Path: source.Path }; },
-      async getMediaSources() { return [source]; },
+      async getMediaSources() { return [freshSource()]; },
     },
     vfs: fixture.vfs,
     identityMap: fixture.identityMap,
@@ -113,7 +118,8 @@ test('VobSub codec links and explicit MKS serve the extracted Matroska subtitle 
     try {
       const pathname = new URL(request.url, 'http://127.0.0.1').pathname;
       const format = /\/Stream\.([^/]+)$/u.exec(pathname)?.[1] ?? pathname.slice(1);
-      const result = await playback.subtitle(source.Id, source.Id, 0, format);
+      const index = /\/Subtitles\/(\d+)\//u.exec(pathname)?.[1];
+      const result = await playback.subtitle(source.Id, source.Id, index === undefined ? undefined : Number(index), format);
       await result.send(request, response);
     } catch (error) {
       response.statusCode = error.status ?? 500;

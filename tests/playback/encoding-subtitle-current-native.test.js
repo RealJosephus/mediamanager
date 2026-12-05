@@ -8,6 +8,7 @@ import { NamedConfigurationStore } from '../../src/core/named-configuration-stor
 import { createTestApplication } from '../helpers/application.js';
 import { createTestPlaybackService } from '../helpers/playback-service.js';
 import { ExtractionService } from '../../src/playback/extraction.js';
+import { applySubtitleIndexDefaults } from '../../src/media-execution/input.js';
 import { subtitleProfile } from '../../src/playback/profile.js';
 import { ProbeReadBridge } from '../../src/storage/probe-bridge.js';
 import { extractionFixture } from './extraction-fixture.js';
@@ -27,6 +28,10 @@ test('current named extraction policy and external ASS/SSA profiles retain actua
   const directory = path.join(captured.output, 'node-profile-config'); await mkdir(directory);
   const store = new NamedConfigurationStore({ configurationDirectoryPath: directory }); let failure;
   try {
+    const subtitle = { Type: 'Subtitle' };
+    applySubtitleIndexDefaults([subtitle]);
+    assert.equal(subtitle.Index, captured.native.missingSubtitleIndex);
+    assert.equal(subtitle.Index, captured.repeat.missingSubtitleIndex);
     for (const [index, sample] of subtitleInput.profiles.entries()) {
       await store.saveConfiguration('encoding', { ...defaultConfiguration('encoding'), EnableSubtitleExtraction: sample.enabled });
       const expected = captured.native.profiles[index], repeated = captured.repeat.profiles[index];

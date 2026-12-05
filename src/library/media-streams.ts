@@ -1,5 +1,5 @@
 import { withNativeFloats } from '../core/json.js';
-import { hasStreamType } from '../media-execution/input.js';
+import { applySubtitleIndexDefaults, hasStreamType } from '../media-execution/input.js';
 import { readFileSync } from 'node:fs';
 import phrasesResource from './resources/stream-phrases.json' with { type: 'json' };
 import type { PostgresDatabase } from '../database/postgres.js';
@@ -272,6 +272,7 @@ const defaultAudio = (streams: readonly NullableTrack[], preferred: readonly str
 
 export function selectDefaultTracks(source: TrackSource, item: TrackItem, user: TrackUser, data: TrackHistory = {}, originalLanguage = item.OriginalLanguage) {
   const streams = source.MediaStreams;
+  applySubtitleIndexDefaults(streams);
   const linqStreams = () => {
     if (streams == null) throw Object.assign(new TypeError("Value cannot be null. (Parameter 'source')"),
       { status: 400, statusCode: 400 });

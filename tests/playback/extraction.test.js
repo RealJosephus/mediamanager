@@ -195,6 +195,29 @@ test('unversioned adapters are explicitly uncached and unsupported branches star
   assert.equal(count(), 2);
 });
 
+test('unindexed subtitles retain the native zero index even when another track already uses it', () => {
+  const entry = profileInput.profiles.find(value => value.name === 'embedded subtitle External');
+  const candidate = structuredClone(entry.source);
+  const [video, audio, subtitle] = candidate.MediaStreams;
+  video.Index = 3;
+  audio.Index = 0;
+  subtitle.Index = null;
+  const second = { ...subtitle };
+  delete second.Index;
+  candidate.MediaStreams.push(second, { ...subtitle, Index: 2 });
+  const play = () => negotiateSource(candidate, { Id: candidate.Id, MediaType: entry.mediaType }, entry.profile,
+    { ...entry.options, CanExtractSubtitle: () => true, SubtitleStreamIndex: 0 });
+  for (let i = 0; i < 2; i++) {
+    play();
+    assert.deepEqual(candidate.MediaStreams.map(track => track.Index), [3, 0, 0, 0, 2]);
+    assert.equal(candidate.DefaultSubtitleStreamIndex, 0);
+    for (const track of candidate.MediaStreams.slice(2)) {
+      assert.equal(track.SupportsDirectPlay, true);
+      assert.ok(track.DeliveryUrl.includes('/Subtitles/' + track.Index + '/0/'));
+    }
+  }
+});
+
 test('embedded External negotiation matches the native DLL only after its extraction capability is available', async t => {
   const { service } = await setup(t);
   const entry = profileInput.profiles.find(value => value.name === 'embedded subtitle External');
@@ -241,6 +264,13 @@ test('stream indexes follow native input-path grouping and process arguments rej
     { Index: 8, Type: 'Subtitle', Path: external.Path }, external] };
   assert.equal(subtitleInputIndex(mixed, internal), 1);
   assert.equal(subtitleInputIndex(mixed, external), 1);
+  const disc = { VideoType: 'BluRay', MediaStreams: [
+    { Type: 'Audio', Codec: 'TrueHD', Index: 3 }, { Type: 'Audio', Codec: 'atmos', Index: 4 },
+    { Type: 'Audio', Codec: 'truehd', Index: 5, IsExternal: true, Path: 'external.mka' },
+    { Type: 'Audio', Codec: 'truehd', Index: 8 }, internal, external,
+  ] };
+  assert.equal(subtitleInputIndex(disc, internal), 5);
+  assert.equal(subtitleInputIndex(disc, external), 0);
   assert.throws(() => buildExtractionArguments('file:///private.mkv', { kind: 'subtitle', index: 0, muxer: 'srt' }), TypeError);
   assert.throws(() => buildExtractionArguments('concat:http://127.0.0.1:123/' + 'a'.repeat(64) + '|file:///private.mkv',
     { kind: 'subtitle', index: 0, muxer: 'srt' }), TypeError);
