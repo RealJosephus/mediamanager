@@ -2,6 +2,7 @@ import http from 'node:http';
 import https from 'node:https';
 import type { LookupFunction } from 'node:net';
 import { MIMEType } from 'node:util';
+import { isUint8Array } from 'node:util/types';
 import { Transform } from 'node:stream';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { StorageError, checkAbort } from '@mediamanager/plugin-sdk/storage/errors';
@@ -293,7 +294,7 @@ export class HttpAdapter implements StorageAdapter {
         try {
           for await (const chunk of body) {
             checkAbort(scope.signal);
-            if (!(chunk instanceof Uint8Array)) throw new StorageError('invalid-response', 'The HTTP source did not return byte chunks.');
+            if (!isUint8Array(chunk)) throw new StorageError('invalid-response', 'The HTTP source did not return byte chunks.');
             if (chunk.byteLength) scope.progress();
             count += BigInt(chunk.byteLength);
             if (expectedLength !== null && count > expectedLength && !compressedProxy) throw new StorageError('invalid-response', 'The HTTP source exceeded its declared length.');
