@@ -848,6 +848,12 @@
           "member": "mozjpeg-08265790774cd0714832c9e675522acbe5581437/LICENSE.md"
         },
         {
+          "path": "native-aggregate-sources/mozjpeg/notices/README.ijg",
+          "bytes": 12715,
+          "sha256": "f4a85f8677ca4e41b185c0a9f7c31a30ddb9ce43c561483ee92ef12db37c2a10",
+          "member": "mozjpeg-08265790774cd0714832c9e675522acbe5581437/README.ijg"
+        },
+        {
           "path": "native-aggregate-sources/mozjpeg/notices/java/doc/legal/ADDITIONAL_LICENSE_INFO",
           "bytes": 2114,
           "sha256": "a69bce275ba7a3570af6579cb0f55682cd75fedfcd49e0e8e9022270c447c916",

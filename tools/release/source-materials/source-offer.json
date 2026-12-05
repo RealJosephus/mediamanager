@@ -160,8 +160,8 @@
   },
   "skiaDependencySources": {
     "path": "skia-dependency-sources.json",
-    "bytes": 36111,
-    "sha256": "915936761172d309be8cdcb2022aba7b63726acaa1b70348587b02aa844d538a"
+    "bytes": 36357,
+    "sha256": "d0bc8c9993a9d2c4538c9d26f800e6d030d66b211e081e27877ca0ad2269ec38"
   },
   "canvasCargoSources": {
     "path": "canvas-cargo-sources.json",
@@ -185,8 +185,8 @@
   },
   "nativeAggregateSources": {
     "path": "native-aggregate-sources/catalog.json",
-    "bytes": 67662,
-    "sha256": "cc4c7ea77c269a134f20890434e7ea99f64281df4b9961564546ca69a00ea374"
+    "bytes": 67952,
+    "sha256": "cabcfcd4e06599605e1d0715222172937ecb716fa99abd431b24625e85116355"
   },
   "rsvgPosixSources": {
     "path": "rsvg-posix-sources.json",

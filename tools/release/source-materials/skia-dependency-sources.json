@@ -398,6 +398,12 @@
           "bytes": 5620,
           "sha256": "96f5b328adbb78eeaaec6980d73fd558cb1e4d62560ed615646bc3cf5e532430",
           "member": "LICENSE.md"
+        },
+        {
+          "path": "skia-dependency-sources/libjpeg-turbo/notices/README.ijg",
+          "bytes": 12799,
+          "sha256": "75815e3bf6484201a3c3d17a1bbf10f2e8e3237f84df10a2357ea896db2a81d6",
+          "member": "README.ijg"
         }
       ],
       "gitlinks": [],

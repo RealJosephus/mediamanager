@@ -8,6 +8,7 @@ import { gitCommand, inside, json, removeOwned } from './materials.js';
 
 const gitIdentity = (kind, bytes) => createHash('sha1').update(`${kind} ${bytes.length}\0`).update(bytes).digest('hex');
 const namedNotice = name => /(?:^|\/)LICENSES\//iu.test(name)
+  || path.posix.basename(name) === 'README.ijg'
   || /(?:^|[._-])(?:licen[cs]e|copying|notices?|copyright|authors|patents)(?:[._-]|$)/iu.test(path.posix.basename(name));
 const key = name => name.endsWith('/') ? name.slice(0, -1) : name;
 
