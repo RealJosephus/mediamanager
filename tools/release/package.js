@@ -1,4 +1,4 @@
-import { cp, mkdir, realpath } from 'node:fs/promises';
+import { cp, lstat, mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -12,11 +12,18 @@ export async function cleanCandidate(root, generated, delivery) {
   for (const change of status.split('\0').filter(Boolean)) {
     const name = change.slice(3);
     if (!change.startsWith('?? ') || !generated.has(name)) return false;
-    if (delivery) {
-      const local = await fileIdentity(path.join(root, name));
-      const built = await fileIdentity(path.join(delivery, name));
-      if (local.sha256 !== built.sha256) return false;
-    }
+  }
+  if (!delivery) return true;
+  root = await realpath(root);
+  for (const name of generated) {
+    const filename = path.join(root, name);
+    const info = await lstat(filename).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (!info) continue; // An in-place build is optional when packaging a clean checkout.
+    if (!info.isFile() || await realpath(filename) !== filename) return false;
+    const [local, built] = await Promise.all([fileIdentity(filename), fileIdentity(path.join(delivery, name))]);
+    if (local.sha256 !== built.sha256) return false;
   }
   return true;
 }

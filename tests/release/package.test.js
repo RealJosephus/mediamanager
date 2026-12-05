@@ -30,12 +30,13 @@ test('release TypeScript outputs use the JS layout and derive only from tracked 
     include: ['src/**/*.ts']
   }));
   await writeFile(path.join(checkout, 'src/seed.js'), 'export const seed = 41;\n');
-  await writeFile(path.join(checkout, 'src/answer.ts'), "import { seed } from './seed.js';\nexport const answer: number = seed + 1;\n");
+  await writeFile(path.join(checkout, 'src/answer.ts'), "import { seed } from './seed.js';\r\nexport const answer: number = seed + 1;\r\nexport const text = `one\r\ntwo`;\r\n");
   await writeFile(path.join(checkout, 'src/marker.d.ts'), 'export type Marker = string;\n');
   const tracked = ['src/answer.ts', 'src/marker.d.ts', 'src/seed.js'];
   assert.deepEqual(withRuntimePaths(tracked), [...tracked, 'src/answer.js']);
   await assert.rejects(buildRuntime(checkout, { destination: delivery, tracked: tracked.slice(1) }), /exclusive tracked TypeScript source/u);
   assert.deepEqual(await buildRuntime(checkout, { destination: delivery, tracked }), ['src/answer.js']);
+  assert.ok((await readFile(path.join(delivery, 'src/answer.js'), 'utf8')).includes('`one\ntwo`'));
   assert.match(await readFile(path.join(delivery, 'src/answer.js'), 'utf8'), /from '\.\/seed\.js';\nexport const answer = seed \+ 1;/u);
   await assert.rejects(lstat(path.join(delivery, 'src/marker.d.js')), { code: 'ENOENT' });
   await assert.rejects(lstat(path.join(delivery, 'src/seed.js')), { code: 'ENOENT' });
@@ -199,7 +200,12 @@ test('a release accepts untracked compiler outputs only when their shipped bytes
   assert.equal(await cleanCandidate(checkout, generated, delivery), true);
   await writeFile(path.join(checkout, target), 'export const value = 0;\n');
   assert.equal(await cleanCandidate(checkout, generated, delivery), false);
+  await writeFile(path.join(checkout, '.gitignore'), 'src/*.mjs\n');
+  await git(['add', '.gitignore']);
+  await git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'ignore runtime output']);
+  assert.equal(await cleanCandidate(checkout, generated, delivery), false);
   await writeFile(path.join(checkout, target), output);
+  assert.equal(await cleanCandidate(checkout, generated, delivery), true);
   await writeFile(path.join(checkout, 'helper.cjs'), '// handwritten\n');
   assert.equal(await cleanCandidate(checkout, generated), false);
   await removeOwned(checkout, path.join(checkout, 'helper.cjs'));
