@@ -43,6 +43,8 @@ for (const expected of edgeOracle.parseResults) test(`invariant NFO date edge pa
 });
 
 test('invariant NFO date formatter rejects values outside the DateTime and offset domains', () => {
+  assert.throws(() => formatInvariantDate('invalid', 17), /Invalid invariant date value/u);
+  assert.throws(() => formatInvariantDate('2024-02-29', 17), TypeError);
   for (const value of ['0000-01-01', '2024-02-29T24:00:00Z', '2024-02-29T23:60:00Z', '2024-02-29T23:59:60Z', '2024-02-29T00:00:00+14:01']) {
     assert.throws(() => formatInvariantDate(value, 'O'), RangeError);
   }

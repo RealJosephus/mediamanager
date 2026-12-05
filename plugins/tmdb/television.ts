@@ -121,7 +121,7 @@ export function createTelevisionProviders({ client, parseName }: { client: TmdbC
     const regional = country ? tmdbFields(ratings.find(entry => ratingCountry(entry) === country.toLowerCase())).rating : undefined;
     const us = tmdbFields(ratings.find(entry => ratingCountry(entry) === 'us')).rating;
     const first = tmdbFields(ratings[0]).rating;
-    if (regional != null) item.OfficialRating = parentalRating(country, tmdbText(regional));
+    if (regional != null) item.OfficialRating = parentalRating(country, typeof regional === 'number' && Number.isFinite(regional) ? String(regional) : tmdbText(regional));
     else if (us != null) item.OfficialRating = us;
     else if (first != null) item.OfficialRating = first;
     const videos = tmdbFields(remote.videos).results;

@@ -8,7 +8,7 @@ import { resolvePostgresSearchCollation, releasePostgresSearchCollation } from '
 import { escapeXml } from '@mediamanager/plugin-sdk/core/xml';
 import { readNfoSaveXml, writeNfoXmlNode } from './partial-xml.js';
 import type { NfoSaveDocument } from './partial-xml.js';
-import { configuredNfoUserId, defaultNfoConfiguration, nfoReleaseDateFormat } from './configuration.js';
+import { configuredNfoUserId, defaultNfoConfiguration } from './configuration.js';
 import type { ReadNfoConfiguration } from './configuration.js';
 import { formatInvariantDate } from '@mediamanager/plugin-sdk/core/invariant-date-format';
 import { nativeGuid } from '@mediamanager/plugin-sdk/users/native';
@@ -116,7 +116,7 @@ export async function serializeNfo(item: NfoSaveItem, {fileSystem, spoolRoot, ge
   const element = (name: string, value: unknown, level = 1) => { if (value != null) lines.push('  '.repeat(level) + (String(value) === '' ? `<${name} />` : `<${name}>${escapeXml(value)}</${name}>`)); };
   const optional = (name: string, value: unknown, level?: number) => { if (value != null && String(value).trim()) element(name, value, level); };
   const group = (name: string, operation: () => void) => { lines.push(`  <${name}>`); operation(); lines.push(`  </${name}>`); };
-  const date = (value: unknown, format = options.ReleaseDateFormat) => formatInvariantDate(value, nfoReleaseDateFormat(format));
+  const date = (value: unknown, format = options.ReleaseDateFormat) => formatInvariantDate(value, format);
   const stamp = (value: unknown) => String(value ?? '0001-01-01T00:00:00').replace('T', ' ').slice(0, 19);
   const isMusic = ['MusicArtist', 'MusicAlbum'].includes(item.Type);
   const isVideo = ['Movie', 'Video', 'MusicVideo', 'Episode'].includes(item.Type);

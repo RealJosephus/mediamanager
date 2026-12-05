@@ -113,8 +113,10 @@ function dayIndex(parts: Pick<ReturnType<typeof sourceParts>, 'year' | 'month' |
   const date = new Date(0); date.setUTCFullYear(parts.year, parts.month - 1, parts.day); return date.getUTCDay();
 }
 
-export function formatInvariantDate(value: unknown, format: string, { localTime = false } = {}) {
-  const parts = sourceParts(value, localTime && format !== 'U'), values = tokens(format), weekday = dayIndex(parts);
+export function formatInvariantDate(value: unknown, format: unknown, { localTime = false } = {}) {
+  const parts = sourceParts(value, localTime && format !== 'U');
+  if (typeof format !== 'string') throw new TypeError('The invariant date format must be a string.');
+  const values = tokens(format), weekday = dayIndex(parts);
   let output = '';
   for (const token of values) {
     if (token.literal != null) { output += token.literal; continue; }
