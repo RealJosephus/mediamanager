@@ -32,7 +32,7 @@ export class RefreshGuideTaskWorker extends ScheduledTaskWorker {
     Object.assign(this, { getGuideServiceCount, getGuideConfiguration });
   }
 
-  async isHidden() {
+  override async isHidden() {
     if (this.getGuideServiceCount() !== 1) return false;
     const configuration = await this.getGuideConfiguration();
     if (configuration == null) throw new TypeError(`Cannot read properties of ${configuration} (reading 'TunerHosts')`);

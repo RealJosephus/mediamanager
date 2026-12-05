@@ -5,6 +5,8 @@
     "lib": ["ESNext"],
     "types": ["node"],
     "strict": true,
+    "erasableSyntaxOnly": true,
+    "noImplicitOverride": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "allowJs": false,
