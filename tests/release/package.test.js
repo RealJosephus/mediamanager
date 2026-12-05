@@ -5,11 +5,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { buildLogMaterials, copyRegular, createReleaseDirectory, dependencyMaterials, fileIdentity, inside, nodeCommand, removeOwned, tree, verifyFiles } from '../../tools/release/materials.js';
+import { buildLogMaterials, copyRegular, createReleaseDirectory, dependencyMaterials, fileIdentity, gitCommand, inside, nodeCommand, removeOwned, tree, verifyFiles } from '../../tools/release/materials.js';
+import { cleanCandidate } from '../../tools/release/package.js';
 import { resolveDependencyLicenseTexts } from '../../tools/release/license-texts.js';
 import { nativeFullSourceMaterials } from '../../tools/release/native-full-sources.js';
 import { buildRuntime, cleanStaleOutputs } from '../../tools/build.js';
-import { withRuntimePaths } from '../../tools/runtime-paths.js';
+import { runtimePath, withRuntimePaths } from '../../tools/runtime-paths.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url)), temporaryParent = path.join(root, '.test-output');
 async function fixture(t) {
@@ -116,11 +117,94 @@ test('a release reports a handwritten JavaScript dependency absent from the cand
   await writeFile(path.join(checkout, 'tsconfig.json'), JSON.stringify({
     extends: path.join(root, 'tsconfig.json'), compilerOptions: { types: [] }, include: ['src/**/*']
   }));
-  await writeFile(path.join(src, 'app.ts'), "import './native.js';\n");
-  await writeFile(path.join(src, 'native.js'), 'export {};\n');
-  await assert.rejects(buildRuntime(checkout, { destination: delivery, tracked: ['src/app.ts'] }), /Untracked JavaScript source in release build: src\/native\.js/u);
-  assert.equal(await readFile(path.join(src, 'native.js'), 'utf8'), 'export {};\n');
-  assert.deepEqual(await buildRuntime(checkout, { destination: delivery, tracked: ['src/app.ts', 'src/native.js'] }), ['src/app.js']);
+  const tracked = ['src/app.ts'];
+  for (const name of ['native.js', 'native.mjs', 'native.cjs']) {
+    await writeFile(path.join(src, 'app.ts'), `import './${name}';\n`);
+    await writeFile(path.join(src, name), '// handwritten\n');
+    await assert.rejects(buildRuntime(checkout, { destination: delivery, tracked }), {
+      message: 'Untracked JavaScript source in release build: src/' + name
+    });
+    tracked.push('src/' + name);
+    assert.deepEqual(await buildRuntime(checkout, { destination: delivery, tracked }), ['src/app.js']);
+    assert.equal(await readFile(path.join(src, name), 'utf8'), '// handwritten\n');
+  }
+});
+
+test('NodeNext runtime outputs keep executable bytes when TypeScript also emits declarations', async t => {
+  const checkout = await fixture(t);
+  const src = path.join(checkout, 'src');
+  await mkdir(src);
+  await writeFile(path.join(checkout, 'package.json'), '{"type":"module"}');
+  await writeFile(path.join(checkout, 'tsconfig.json'), JSON.stringify({
+    compilerOptions: { target: 'ESNext', module: 'NodeNext', jsx: 'react-jsx', strict: true, types: [],
+      declaration: true, declarationMap: true, sourceMap: true },
+    include: ['src']
+  }));
+  await writeFile(path.join(src, 'answer.mts'), 'export const answer = 42;\n');
+  await writeFile(path.join(src, 'value.cts'), 'const value = 5; export = value;\n');
+  await writeFile(path.join(src, 'view.tsx'), 'export const view = 1;\n');
+  await writeFile(path.join(src, 'app.ts'), [
+    '#!/usr/bin/env node', "import { answer } from './answer.mjs';", "import value from './value.cjs';",
+    "import { view } from './view.js';", 'console.log(JSON.stringify([answer, value, view, new Error().stack?.split("\\n")[1]]));'
+  ].join('\n'));
+  const tracked = ['src/app.ts', 'src/answer.mts', 'src/value.cts', 'src/view.tsx'];
+  const outputs = ['src/answer.mjs', 'src/app.js', 'src/value.cjs', 'src/view.js'];
+  const inputs = [...tracked, 'src/types.d.mts', 'src/types.d.cts'];
+  assert.deepEqual(withRuntimePaths(inputs).sort(), [...inputs, ...outputs].sort());
+  assert.deepEqual(await buildRuntime(checkout, { tracked }), outputs);
+  const [answer, value, view, frame] = JSON.parse(await nodeCommand(['--enable-source-maps', 'src/app.js'], { cwd: checkout }));
+  assert.deepEqual([answer, value, view], [42, 5, 1]);
+  assert.match(frame, /app\.ts:5:\d+/u);
+  await removeOwned(src, path.join(src, 'answer.mts'));
+  await removeOwned(src, path.join(src, 'value.cts'));
+  await cleanStaleOutputs(checkout);
+  for (const name of ['answer.mjs', 'value.cjs']) await assert.rejects(lstat(path.join(src, name)), { code: 'ENOENT' });
+});
+
+test('a type declaration can satisfy a type-only import but cannot replace executable JavaScript', async t => {
+  const checkout = await fixture(t), src = path.join(checkout, 'src');
+  await mkdir(src);
+  await writeFile(path.join(checkout, 'package.json'), '{"type":"module"}');
+  await writeFile(path.join(checkout, 'tsconfig.json'), JSON.stringify({
+    compilerOptions: { target: 'ESNext', module: 'NodeNext', strict: true, types: [], noUncheckedSideEffectImports: true },
+    include: ['src']
+  }));
+  await writeFile(path.join(src, 'codec.d.mts'), 'export declare const codec: number;\n');
+  const app = path.join(src, 'app.ts');
+  await writeFile(app, "export type { codec } from './codec.mjs';\n");
+  assert.deepEqual(await buildRuntime(checkout), ['src/app.js']);
+  for (const statement of ["import './codec.mjs';", "export { codec } from './codec.mjs';", "export const load = () => import('./codec.mjs');"]) {
+    await writeFile(app, statement);
+    await assert.rejects(buildRuntime(checkout), /Missing runtime module \.\/codec\.mjs imported by src\/app\.js/u);
+  }
+  await writeFile(path.join(src, 'codec.mjs'), 'export const codec = 42;\n');
+  await writeFile(app, "const { codec } = await import('./codec.mjs'); console.log(codec);\n");
+  assert.deepEqual(await buildRuntime(checkout), ['src/app.js']);
+  assert.equal((await nodeCommand(['src/app.js'], { cwd: checkout })).trim(), '42');
+});
+
+test('a release accepts untracked compiler outputs only when their shipped bytes match', async t => {
+  const checkout = await fixture(t), delivery = await fixture(t);
+  const git = args => gitCommand(args, { cwd: checkout });
+  await git(['init', '--quiet']);
+  await mkdir(path.join(checkout, 'src')); await mkdir(path.join(delivery, 'src'));
+  const source = 'src/codec.mts', target = runtimePath(source);
+  await writeFile(path.join(checkout, source), 'export const value = 42;\n');
+  await git(['add', '--', source]);
+  await git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'fixture']);
+  const generated = new Set([target]);
+  const output = 'export const value = 42;\n';
+  await writeFile(path.join(checkout, target), output);
+  await writeFile(path.join(delivery, target), output);
+  assert.equal(await cleanCandidate(checkout, generated, delivery), true);
+  await writeFile(path.join(checkout, target), 'export const value = 0;\n');
+  assert.equal(await cleanCandidate(checkout, generated, delivery), false);
+  await writeFile(path.join(checkout, target), output);
+  await writeFile(path.join(checkout, 'helper.cjs'), '// handwritten\n');
+  assert.equal(await cleanCandidate(checkout, generated), false);
+  await removeOwned(checkout, path.join(checkout, 'helper.cjs'));
+  await writeFile(path.join(checkout, source), 'export const value = 0;\n');
+  assert.equal(await cleanCandidate(checkout, generated), false);
 });
 
 test('the production build checks native declarations and accounts for every TypeScript source', async t => {
@@ -143,7 +227,7 @@ test('the production build checks native declarations and accounts for every Typ
   for (const filename of declarations) await writeFile(path.join(checkout, filename), 'export declare const codec: string;\n');
   await writeFile(path.join(src, 'worker.ts'), 'export const job = 1;\n');
   await writeFile(path.join(checkout, 'tsconfig.json'), JSON.stringify({ ...config, include: ['src/app.ts'] }));
-  await assert.rejects(buildRuntime(checkout), /Production TypeScript source was not compiled: src\/worker\.ts/u);
+  await assert.rejects(buildRuntime(checkout), /Production TypeScript output was not emitted: src\/worker\.js/u);
 });
 
 test('delivery verification rejects altered bytes, missing files and injected files', async t => {

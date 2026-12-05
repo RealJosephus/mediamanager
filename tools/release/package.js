@@ -5,16 +5,32 @@ import { randomUUID } from 'node:crypto';
 import { copyRegular, createReleaseDirectory, deliverySkip, dependencyMaterials, dependencySkip, fileIdentity,
   gitCommand, inside, install, json, removeOwned, sourceMaterials, tree, writeJson } from './materials.js';
 import { buildRuntime } from '../build.js';
+import { runtimePath } from '../runtime-paths.js';
+
+export async function cleanCandidate(root, generated, delivery) {
+  const status = await gitCommand(['status', '--porcelain=v1', '-z', '--untracked-files=all'], { cwd: root });
+  for (const change of status.split('\0').filter(Boolean)) {
+    const name = change.slice(3);
+    if (!change.startsWith('?? ') || !generated.has(name)) return false;
+    if (delivery) {
+      const local = await fileIdentity(path.join(root, name));
+      const built = await fileIdentity(path.join(delivery, name));
+      if (local.sha256 !== built.sha256) return false;
+    }
+  }
+  return true;
+}
 
 export async function packageRelease(root, output) {
   root = await realpath(root); output = path.resolve(output);
   inside(path.join(root, '.test-output'), output);
-  if (await gitCommand(['status', '--porcelain', '--untracked-files=normal'], { cwd: root })) {
+  const commit = (await gitCommand(['rev-parse', 'HEAD'], { cwd: root })).trim();
+  const gitTree = (await gitCommand(['rev-parse', commit + '^{tree}'], { cwd: root })).trim();
+  const sourceFiles = (await gitCommand(['ls-files', '-z'], { cwd: root })).split('\0').filter(Boolean).sort();
+  const generated = new Set(sourceFiles.map(runtimePath).filter(Boolean));
+  if (!await cleanCandidate(root, generated)) {
     throw new Error('Commit the candidate before packaging it.');
   }
-  const commit = (await gitCommand(['rev-parse', 'HEAD'], { cwd: root })).trim();
-  const gitTree = (await gitCommand(['rev-parse', 'HEAD^{tree}'], { cwd: root })).trim();
-  const sourceFiles = (await gitCommand(['ls-files', '-z'], { cwd: root })).split('\0').filter(Boolean).sort();
   const temporaryParent = await createReleaseDirectory(root, output);
   const work = path.join(temporaryParent, 'release-build-' + randomUUID()); await mkdir(work);
   let published = false, failed = false, primary;
@@ -42,7 +58,7 @@ export async function packageRelease(root, output) {
       if (original.bytes !== file.bytes || original.sha256 !== file.sha256) throw new Error('Candidate changed while packaging: ' + file.path);
     }
     if ((await gitCommand(['rev-parse', 'HEAD'], { cwd: root })).trim() !== commit
-      || await gitCommand(['status', '--porcelain', '--untracked-files=normal'], { cwd: root })) throw new Error('Candidate changed while packaging.');
+      || !await cleanCandidate(root, generated, output)) throw new Error('Candidate changed while packaging.');
     const manifest = {
       candidate: { commit, tree: gitTree }, package: { name: pkg.name, version: pkg.version, license: pkg.license },
       builtWith: { node: process.version, npm: npmVersion, platform: process.platform, architecture: process.arch,

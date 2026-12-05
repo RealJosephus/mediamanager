@@ -1,10 +1,10 @@
 // Production source paths are repository-relative and use forward slashes.
-const runtimeSource = /^(?:src|packages\/plugin-sdk|plugins\/[^/]+)\/(?:[^/]+\/)*[^/]+\.ts$/u;
+const runtimeSource = /^(?:src|packages\/plugin-sdk|plugins)\/(?:[^/]+\/)*[^/]+\.(?:[cm]?ts|tsx)$/u;
 
 export function runtimePath(source) {
-  if (!runtimeSource.test(source) || source.endsWith('.d.ts')
+  if (!runtimeSource.test(source) || /\.d\.[cm]?ts$/u.test(source)
     || /[\\:\0]/u.test(source) || source.split('/').some(part => part === '.' || part === '..' || part === 'node_modules')) return undefined;
-  return source.slice(0, -3) + '.js';
+  return source.replace(/\.([cm]?)tsx?$/u, '.$1js');
 }
 
 export function withRuntimePaths(filenames) {
