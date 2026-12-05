@@ -30,6 +30,14 @@ const originalMediaSwitches = {
   blurayReference: 'MEDIAMANAGER_CI_BLURAY_REFERENCE',
 };
 
+const runtimePrefix = '@mediamanager/server-runtime/';
+const sdkRuntimeLink = path.join(repositoryRoot, 'packages/plugin-sdk/node_modules/@mediamanager/server-runtime');
+
+async function isBundledSdkRuntime(filename) {
+  return path.relative(filename, sdkRuntimeLink) === ''
+    && path.relative(await realpath(filename), path.join(repositoryRoot, 'src')) === '';
+}
+
 export async function filesIn(directory, traversal = null) {
   const resolvedDirectory = path.resolve(directory);
   const directoryInfo = await lstat(resolvedDirectory);
@@ -48,7 +56,11 @@ export async function filesIn(directory, traversal = null) {
   for (const entry of await readdir(resolvedDirectory, { withFileTypes: true })) {
     const filename = path.join(resolvedDirectory, entry.name);
     const info = await lstat(filename);
-    if (info.isSymbolicLink()) throw new Error(`Symbolic links are not supported in validation discovery: ${filename}.`);
+    if (info.isSymbolicLink()) {
+      // npm pack links the SDK bundle to src, whose files are already discovered directly.
+      if (await isBundledSdkRuntime(filename)) continue;
+      throw new Error(`Symbolic links are not supported in validation discovery: ${filename}.`);
+    }
     if (info.isDirectory()) files.push(...await filesIn(filename, state));
     else if (info.isFile()) files.push(filename);
     else throw new Error(`Unsupported filesystem entry in validation discovery: ${filename}.`);
@@ -118,7 +130,8 @@ function patternBinds(pattern, name) {
 }
 
 function localSpecifier(specifier) {
-  return specifier.startsWith('@mediamanager/plugin-sdk/') || /^(?:\.{1,2}[\\/]|[\\/]|[A-Za-z]:[\\/]|file:)/u.test(specifier);
+  return specifier.startsWith('@mediamanager/plugin-sdk/') || specifier.startsWith(runtimePrefix)
+    || /^(?:\.{1,2}[\\/]|[\\/]|[A-Za-z]:[\\/]|file:)/u.test(specifier);
 }
 
 function referenceDeclarations(source, nodes) {
@@ -1015,6 +1028,13 @@ export async function resolveLocalImport(importer, dependency, {
       const entry=manifest.exports['./'+dependency.specifier.slice('@mediamanager/plugin-sdk/'.length)];
       if(typeof entry!=='string')return {error:'unknown-plugin-sdk-export'};
       target=path.resolve(repository,'packages/plugin-sdk',entry);
+    } else if (dependency.specifier.startsWith(runtimePrefix)) {
+      const directory = path.join(repository, 'src'), member = dependency.specifier.slice(runtimePrefix.length);
+      if (!member || member.split('/').some(part => !part || part === '.' || part === '..' || part.includes('\\'))) {
+        return { error: 'invalid-runtime-subpath' };
+      }
+      target = path.resolve(directory, member);
+      if (!isWithin(directory, target)) return { error: 'invalid-runtime-subpath' };
     } else if (dependency.kind === 'require') {
       if (dependency.specifier.startsWith('file:')) throw new Error('CommonJS file URL specifiers are unsupported.');
       target = createRequire(pathToFileURL(importer)).resolve(dependency.specifier);
@@ -1086,13 +1106,15 @@ export async function describeFile(filename, { recursive = true, workspaceLinks 
       }
       if (workspaceLinks) {
         const target = await realpath(filename), relative = path.relative(repositoryRoot, target).replaceAll('\\','/');
-        const name = path.relative(path.join(repositoryRoot,'node_modules'), filename).replaceAll('\\','/');
+        const name = await isBundledSdkRuntime(filename) ? '@mediamanager/server-runtime'
+          : path.relative(path.join(repositoryRoot,'node_modules'), filename).replaceAll('\\','/');
         const root = JSON.parse(await readFile(path.join(repositoryRoot,'package.json'),'utf8'));
         const [directory, member, extra] = relative.split('/');
-        if (member && !extra && root.workspaces?.includes(directory+'/*') && !await pathContainsLink(repositoryRoot,target)) {
+        const declared = root.workspaces?.includes(relative) || member && !extra && root.workspaces?.includes(directory + '/*');
+        if (declared && isWithin(repositoryRoot, target) && !await pathContainsLink(repositoryRoot,target)) {
           const manifest = JSON.parse(await readFile(path.join(target,'package.json'),'utf8'));
           if (manifest.name === name) {
-            const bound = await describeFile(target,{recursive});
+            const bound = await describeFile(target, { recursive, workspaceLinks: relative === 'packages/plugin-sdk' });
             return {filename,available:bound.available,kind:'workspace-link',target:await readlink(filename),package:bound};
           }
         }

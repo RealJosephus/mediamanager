@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { describeFile } from '../../tools/validation/inventory.js';
+import { analyzeJavaScriptDependencies, caseFoldedEntryMap, describeFile, resolveLocalImport } from '../../tools/validation/inventory.js';
 import { captureInputIdentity, inputsUnchanged } from '../../tools/validation/inputs.js';
 import { currentInputDigest } from '../../tools/validation/input-receipt.js';
 import { resultOutcome } from '../../tools/validation/run.js';
@@ -216,13 +216,22 @@ test('an isolated dotnet promise fails when verification, execution identity or 
   await assert.rejects(capture({}), { code: 'ENOENT' });
 });
 
-test('validation binds workspace package links and rejects unapproved link traversal', async()=>{
-  const directory=path.join(repositoryRoot,'node_modules','@mediamanager','plugin-sdk');
-  assert.equal((await describeFile(directory)).available,false);
-  const bound=await describeFile(directory,{workspaceLinks:true});
-  assert.equal(bound.available,true);assert.equal(bound.kind,'workspace-link');
-  assert.equal(bound.package.filename,path.join(repositoryRoot,'packages','plugin-sdk'));
-  assert.ok(bound.package.entries.some(entry=>entry.name==='package.json'));
+test('validation binds workspace packages and follows SDK imports to the canonical runtime', async () => {
+  for (const [name, target] of [['plugin-sdk', 'packages/plugin-sdk'], ['server-runtime', 'src']]) {
+    const directory = path.join(repositoryRoot, 'node_modules/@mediamanager', name);
+    assert.equal((await describeFile(directory)).available, false);
+    const bound = await describeFile(directory, { workspaceLinks: true });
+    assert.equal(bound.available, true);
+    assert.equal(bound.kind, 'workspace-link');
+    assert.equal(bound.package.filename, path.join(repositoryRoot, target));
+    assert.ok(bound.package.entries.some(entry => entry.name === 'package.json'));
+  }
+  const bridge = path.join(repositoryRoot, 'packages/plugin-sdk/storage/errors.js'), target = 'src/storage/errors.js';
+  const source = await readFile(bridge, 'utf8');
+  const { importSpecifiers } = analyzeJavaScriptDependencies(source);
+  const dependency = importSpecifiers.find(entry => entry.specifier === '@mediamanager/server-runtime/storage/errors.js');
+  assert.ok(dependency);
+  assert.deepEqual(await resolveLocalImport(bridge, dependency, { knownEntries: caseFoldedEntryMap([target]) }), { imported: target });
 });
 
 test('validation recursively binds ignored input contents and membership without relying on timestamps', async t => {
