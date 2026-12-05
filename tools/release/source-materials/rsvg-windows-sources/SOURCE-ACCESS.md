@@ -1,8 +1,6 @@
 # Declared Windows librsvg source graph and effective source
 
-This directory supplies the actual result of the successful current
-[source-graph capture](https://github.com/RealJosephus/mediamanager/actions/runs/40494613656)
-at candidate `ee945f3d8eb6f264ce237d3ce022ea1ce09be9b8`.
+This directory supplies the Windows librsvg source graph and the receipt for its capture. [Capture receipt](capture-receipt.json)
 The original run/job responses, capture receipt, complete command output,
 actual producer source and small raw Git tree proof objects identify the
 invocation. Source snapshots and original shared container references preserve

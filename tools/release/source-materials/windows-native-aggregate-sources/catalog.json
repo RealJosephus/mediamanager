@@ -1815,8 +1815,8 @@
   ],
   "instructions": {
     "path": "windows-native-aggregate-sources/SOURCE-ACCESS.md",
-    "bytes": 9890,
-    "sha256": "2b211a80bda854d9e94ea12a3203f5a2070f954d61b5302b7a0aa949e06d44d2"
+    "bytes": 9830,
+    "sha256": "fbaf57b540205bc514066572d8ecfc53f2fc9a174ada192ab3feb42157229dc0"
   },
   "limitations": [
     "Current effective Linux-host GNU Make metadata for the actual x86_64-w64-mingw32.static/vips-web Sharp variant selects twenty-nine native nodes, twenty-eight source containers and sixteen original source patches. It is not a recovered historical builder/link map.",

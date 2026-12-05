@@ -1,10 +1,8 @@
 # Windows Sharp/libvips native source inputs
 
 `catalog.json` now supplies the complete original native container set selected
-by actual current GNU Make capture
-[40520403482](https://github.com/RealJosephus/mediamanager/actions/runs/40520403482):
-29 native nodes, 28 original containers and 16 original source patches for the
-static-dependency Windows x64 Sharp variant. Twenty containers are reused by
+by GNU Make for the static-dependency Windows x64 Sharp variant. The graph has
+29 native nodes, 28 original containers and 16 original source patches. [Capture receipt](graph/run.json) Twenty containers are reused by
 exact SHA-256 from the existing native/POSIX groups. Eight additionally supplied
 Windows containers contain 39,651,511 compressed bytes. The complete containers
 also preserve 116 separately readable original notice/permission files,

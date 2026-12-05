@@ -1,8 +1,7 @@
 # Current Canvas default-profile source coverage
 
 This group supplies the complete original small Actions ZIPs and every original
-member from [run 40502027602](https://github.com/RealJosephus/mediamanager/actions/runs/40502027602)
-at candidate `bd8f848c074f2ad5838b86a1d5d1ad9d80ef9d77`. Original run, jobs and
+member of the captured three-platform run. [Run receipt](run.json) · [Artifact manifest](artifacts.json) Original run, jobs and
 artifact-list responses, compressed ZIP digests, member CRC/SHA values, capture
 receipts, complete stdout/stderr, and original unchanged Cargo.lock remain
 separately inspectable. Each held ZIP matches its original API SHA-256 digest.

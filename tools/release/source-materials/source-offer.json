@@ -171,7 +171,7 @@
   "rsvgWindowsSources": {
     "path": "rsvg-windows-sources.json",
     "bytes": 1611887,
-    "sha256": "02eee7722b197908ecbc7c3b6fcb4b998a61a34925fff74d9911fecc7dac6ceb"
+    "sha256": "3d263b01b871a1a303e27f97a3a86727530fad79dffbae9a4c5e9ed3f4936515"
   },
   "rsvgOriginalNotices": {
     "path": "rsvg-original-notices.json",
@@ -181,7 +181,7 @@
   "canvasCurrentGraphs": {
     "path": "canvas-current-graphs.json",
     "bytes": 67597,
-    "sha256": "089a0f01246bab96e95811b80d696758818cab81e874ff7a4334406658b77e3d"
+    "sha256": "c038ef1e18389bbc2243dc183017103f4a4b7e8c18a608c6ab760d4637f454d4"
   },
   "nativeAggregateSources": {
     "path": "native-aggregate-sources/catalog.json",
@@ -196,6 +196,6 @@
   "windowsNativeAggregateSources": {
     "path": "windows-native-aggregate-sources/catalog.json",
     "bytes": 80146,
-    "sha256": "ddd4145f9fb9cc3b3bbc1952f3f712c7a93d54f52694451669016458f9a5de7b"
+    "sha256": "b1e0e683837d07af2a1f4317fed2cf9daa864b66af4bda76b636a40c9c512779"
   }
 }

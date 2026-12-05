@@ -42429,8 +42429,8 @@
   ],
   "instructions": {
     "path": "rsvg-windows-sources/SOURCE-ACCESS.md",
-    "bytes": 5482,
-    "sha256": "f5bb03f06dbb98c278a6d94d8b3dee57b4475fa7624179569dac78afa0e80511"
+    "bytes": 5393,
+    "sha256": "190e2743e5577387be351299d5ad40af36f5e0ac28994a6cf406ec2e36691f6a"
   },
   "limitations": [
     "The successful current GitHub Actions capture applied the supplied original Windows patch and resolved the declared default librsvg-c normal/build graph for x86_64-pc-windows-gnullvm using an available stable Cargo/Rust toolchain. It is not a recovered historical Windows asset-producer compilation/link graph.",
