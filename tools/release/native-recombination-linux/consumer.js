@@ -11,6 +11,7 @@ import { StorageFileSystem } from '../../../src/storage/files.js';
 import { LocalAdapter } from '../../../plugins/local/adapter.js';
 import { fileIdentity, inside, json, writeJson } from '../materials.js';
 import { imageCases } from './verify.js';
+import { withRuntimePaths } from '../../runtime-paths.js';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 async function decodeIndependent(bytes) {
@@ -86,7 +87,7 @@ async function consume(mode, inputRoot, dataRoot, expectedLibrary) {
     }
     assert.equal(bindings.length, 1, 'The actual private Sharp native binding must be loaded.');
     const sourceFiles = [];
-    for (const filename of ['tools/release/native-recombination-linux/consumer.js', 'src/images/processor.js', 'src/images/renderer.js', 'src/metadata/image-assets.js', 'plugins/local/adapter.js']) {
+    for (const filename of withRuntimePaths(['tools/release/native-recombination-linux/consumer.js', 'src/images/processor.ts', 'src/images/renderer.ts', 'src/metadata/image-assets.ts', 'plugins/local/adapter.ts'])) {
       sourceFiles.push({ path: filename, ...await fileIdentity(path.join(root, filename)) });
     }
     receipt = { mode, pid: process.pid, ppid: process.ppid, candidate: manifest.candidate, dataRoot, node: process.version,

@@ -232,10 +232,22 @@
       "sha256": "bfacdfcf41d6189ac92976b03626d2dafbbec81e6aac3bee1b9fff5fc20501db"
     },
     {
+      "role": "jpegCodecSource",
+      "filename": "../../../../src/images/jpeg-codec/index.ts",
+      "bytes": 6062,
+      "sha256": "ebbdba23bd40e6ec92fb8279f1d590181d1a3259784e13526c47ba4050f4e17f"
+    },
+    {
       "role": "jpegCodec",
       "filename": "../../../../src/images/jpeg-codec/index.js",
       "bytes": 6117,
       "sha256": "0cbd25959090ccd0dec7c2e9effd1dee5b05ea5e550c8b2d0d5b9ab241ccd992"
+    },
+    {
+      "role": "jpegCodecSource",
+      "filename": "../../../../src/images/jpeg-codec/worker.ts",
+      "bytes": 1810,
+      "sha256": "58b53d86010bf86906d7bc68ae41543b4364f78e2ec5f747203589da571b7bd6"
     },
     {
       "role": "jpegCodec",
