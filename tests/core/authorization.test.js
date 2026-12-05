@@ -7,6 +7,13 @@ test('authorization dictionary preserves source key casing, commas and URL decod
     { Client: 'A,B', Token: 'a+b c', token: 'lower' });
 });
 
+test('authorization reads records and iterable header pairs through Fetch Headers', () => {
+  const pairs = [['Authorization', 'MediaBrowser Client="review"']];
+  for (const headers of [Object.fromEntries(pairs), pairs, new Map(pairs), pairs.values(), new Headers(pairs)]) {
+    assert.equal(readAuthorization({ headers }).Client, 'review');
+  }
+});
+
 test('local baseline ApiKey works with legacy authorization disabled', () => {
   const request = { headers: { 'X-Emby-Token': 'header' }, url: '/?api_key=legacy&ApiKey=current' };
   assert.equal(readAuthorization(request).Token, 'current');

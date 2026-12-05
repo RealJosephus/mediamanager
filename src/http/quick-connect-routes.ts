@@ -64,9 +64,9 @@ export function registerQuickConnectRoutes(add: RouteRegistrar, { quickConnect }
   }, { public: true, bindQuery: bindSecret });
   add('POST', '/QuickConnect/Authorize', async context => {
     const { code, userId } = context.queryInput;
-    const target = userId && !/^0{32}$/u.test(userId) ? userId : context.auth.UserId;
-    if (target !== context.auth.UserId && !context.auth.IsAdministrator) throw Object.assign(new Error('Forbidden'), { status: 403 });
-    if (target === undefined) throw new TypeError('Expected an authenticated Quick Connect user.');
+    const principal = context.auth.UserId || '00000000000000000000000000000000';
+    const target = userId && !/^0{32}$/u.test(userId) ? userId : principal;
+    if (target !== principal && !context.auth.IsAdministrator) throw Object.assign(new Error('Forbidden'), { status: 403 });
     try { return await quickConnect.authorize(target, code); } catch (error) { return disabled(error); }
   }, { bindQuery: bindAuthorize });
   add('POST', '/Users/AuthenticateWithQuickConnect', context => quickConnect.authenticate(context.body.Secret), {

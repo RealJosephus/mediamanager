@@ -45,7 +45,7 @@ async function observe(t, sample, expiry = false) {
   const user = { Id: userId, Policy: { IsAdministrator: identity === 'admin', EnableRemoteAccess: true }, AccessSchedules: [] };
   const auth = { ...authorization, IsAuthenticated: identity !== 'anonymous', IsApiKey: identity === 'apiKey',
     IsAdministrator: ['admin', 'apiKey'].includes(identity), User: identity === 'apiKey' ? null : user,
-    UserId: identity === 'apiKey' ? '00000000000000000000000000000000' : userId };
+    ...(identity === 'apiKey' ? {} : { UserId: userId }) };
   const authentication = new AuthenticationService({ store: {}, users: {}, serverId: 'quick-connect-http' });
   authentication.authenticate = async () => auth;
   const application = await createTestApplication({ configuration, authentication, quickConnect });
