@@ -14,7 +14,7 @@ export interface OutboundUrlOptions {
 // Fetch consumes the dispatch interface shared by Node's bundled Undici and
 // the pinned runtime Agent. Their full dispatcher declarations differ.
 type OutboundRequestInit = Omit<RequestInit, 'dispatcher'> & {
-  dispatcher?: RequestInit['dispatcher'] | Agent;
+  dispatcher?: RequestInit['dispatcher' & keyof RequestInit] | Agent;
 };
 type OutboundFetch = {
   fetch(url: string, options?: OutboundRequestInit): Promise<Response>;

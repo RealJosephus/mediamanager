@@ -37,6 +37,16 @@ if (errors.length) throw new Error(ts.formatDiagnostics(errors, {
 // Adjacent declarations resolve public JS subpaths in a standalone NodeNext
 // project. Internal declarations have their own tree to keep relative imports
 // within declarations even when the runtime's TypeScript sources also ship.
+const types = path.join(runtime, 'sdk-types');
+for (const [filename, declaration] of [...outputs]) {
+  if (!filename.startsWith(types + path.sep)) continue;
+  for (const { fileName: specifier } of ts.preProcessFile(declaration, true, true).importedFiles) {
+    if (!specifier.startsWith('.') || !specifier.endsWith('.json')) continue;
+    const target = path.resolve(path.dirname(filename), specifier);
+    if (!target.startsWith(types + path.sep)) throw new Error('SDK declaration resource is outside its type tree.');
+    outputs.set(target, await readFile(path.join(runtime, path.relative(types, target))));
+  }
+}
 outputs.set(path.join(sdk, 'LICENSE'), await readFile(path.join(root, 'LICENSE'), 'utf8'));
 for (const [filename, contents] of outputs) {
   await mkdir(path.dirname(filename), { recursive: true });
