@@ -47,6 +47,7 @@ function hasValue<Value extends string>(values: ReadonlySet<Value>, candidate: s
 const isStringList = (key: string): key is keyof typeof arrays => Object.hasOwn(arrays, key);
 const queryValues = (value: unknown): readonly unknown[] => Array.isArray(value) ? value : [value];
 const stringItems = (values: readonly unknown[]): string[] => values.map(value => {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   if (typeof value !== 'string') throw new TypeError('An item query list requires string values.');
   return value;
 });

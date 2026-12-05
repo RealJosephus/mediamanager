@@ -53,7 +53,7 @@ export async function createPostgresFolderCollectionCollapse({ session, library,
   const input = q(prefix + '_input'), result = q(prefix + '_result'), matches = q(prefix + '_matches');
   if (!options.collapseTypes) throw new TypeError('Folder collection collapse requires the selected item types.');
   const tables: string[] = [], groupedTypes = options.collapseTypes.map(type => type === 'Movie' ? movie : series);
-  if (!linkedChildren || !itemCreation) throw new TypeError('Folder collection collapse requires the runtime entity and relation owners.');
+  if (!linkedChildren) throw new TypeError('Folder collection collapse requires the relation owner.');
   let root: PostgresFolderLinksQuery | undefined, catalogue: PostgresFolderLinksQuery | undefined;
   let cataloguePlan: ItemQuerySql | undefined;
   let relationScope: ReturnType<CohortLinkStore['admitScope']> | undefined, closing: Promise<void> | undefined;
@@ -151,15 +151,18 @@ export async function createPostgresFolderCollectionCollapse({ session, library,
               return resolvedId != null && idKey(resolvedId) === candidateKey;
             };
             let matched: boolean;
-            if (path) matched = await publish(await findPostgresLinkedChildByPath({ library, store: library.store, itemCreation },
-              makeNativeAbsolutePath(item.Path, path)));
-            else if (libraryId) {
+            if (path) {
+              if (!itemCreation) throw new TypeError('Resolving a collection member requires the item creation service.');
+              matched = await publish(await findPostgresLinkedChildByPath({ library, store: library.store, itemCreation },
+                makeNativeAbsolutePath(item.Path, path)));
+            } else if (libraryId) {
               let id: string;
               try { id = nativeGuid(libraryId); }
               catch (error) {
                 if (failureProperty(error, 'status') !== 400) throw error;
                 throw Object.assign(libraryError(500, 'Unrecognized Guid format.'), { cause: error });
               }
+              if (!itemCreation) throw new TypeError('Resolving a collection member requires the item creation service.');
               matched = await itemCreation.withItem(id, publish);
             } else matched = await publish(null);
             if (matched) return match();

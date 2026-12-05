@@ -297,6 +297,10 @@ test('postgres: Folder links and collection matching see live revisions after a 
       const sourcePlan = await source.prepare(query, options);
       const ids = async plan => (await session.client.query(plan)).rows.map(item => idKey(decodeNativeTextBytes(item.Id))).sort();
       assert.deepEqual(await ids(sourcePlan), [included, other, linkedOnly].map(idKey).sort());
+      const ungrouped = await createPostgresFolderCollectionCollapse({ session, library: { options: library.options },
+        source, sourcePlan, query, options: { ...options, collapseCollectionPath: null }, user });
+      try { assert.deepEqual(await ids(ungrouped.plan), await ids(sourcePlan)); }
+      finally { await ungrouped.close(); }
       collapsed = await createPostgresFolderCollectionCollapse({ session, library, source, sourcePlan, query, options, user });
       assert.deepEqual(await ids(collapsed.plan), [collection, other, linkedOnly].map(idKey).sort());
       assert.deepEqual((await readTestLinks(box)).map(link => idKey(link.ItemId)), [unrelated, included].map(idKey));

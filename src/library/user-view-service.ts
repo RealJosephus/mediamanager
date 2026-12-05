@@ -60,10 +60,10 @@ interface ViewQueryOptions {
   channelAccess?: ChannelReadAccess;
 }
 type QueuedView = { item: NativeItemEntity; forceSave: boolean; ready: ReturnType<LibraryService['store']['currentOperationCompletion']> };
-type PluginViewRegistry = MetadataRefreshHost['registry'] & Pick<MetadataRegistry, 'plugins' | 'register'>;
+type PluginViewRegistry = MetadataRefreshHost['registry'] & Pick<MetadataRegistry, 'plugins'> & Partial<Pick<MetadataRegistry, 'register'>>;
 
 function hasPluginRegistry(registry: MetadataRefreshHost['registry']): registry is PluginViewRegistry {
-  return typeof failureProperty(registry, 'plugins') === 'function' && typeof failureProperty(registry, 'register') === 'function';
+  return typeof failureProperty(registry, 'plugins') === 'function';
 }
 
 // The admitted root frame projects only non-folder entries to scalar records.
@@ -125,6 +125,7 @@ export class UserViewService {
       const { registry } = this.metadata;
       if (!hasPluginRegistry(registry)) throw new TypeError('Dynamic user-view images require a plugin registry.');
       if (!registry.plugins().some(plugin => plugin.id === 'builtin-user-view-dynamic-images')) {
+        if (typeof registry.register !== 'function') throw new TypeError('Installing dynamic user-view images requires a writable plugin registry.');
         registry.register(createUserViewDynamicImagePlugin({ library, users }));
       }
     }
