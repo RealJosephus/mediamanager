@@ -218,6 +218,10 @@ test('extraction enforces output limits, timeout and shutdown cancellation', asy
   const { fixture, service } = await setup(t, { maxOutputBytes: 8, getEncodingOptions: () => encoding });
   await assert.rejects(service.subtitle(source, subtitle, '/media.mkv'), { code: 'invalid-response' });
   service.maxOutputBytes = 1024 * 1024;
+  for (const minutes of [-1, -2]) {
+    encoding = { ...encoding, SubtitleExtractionTimeoutMinutes: minutes };
+    await assert.rejects(service.subtitle(source, subtitle, '/media.mkv'), { code: 'invalid-subtitle-timeout' });
+  }
   encoding = { ...encoding, SubtitleExtractionTimeoutMinutes: 0 };
   fixture.setDelay(1000);
   await assert.rejects(service.subtitle(source, subtitle, '/media.mkv'), { code: 'subtitle-timeout' });

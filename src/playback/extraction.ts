@@ -107,16 +107,13 @@ function combinedFailure(errors: readonly unknown[], message: string) {
 }
 
 function subtitleTimeoutMilliseconds(options: ExtractionEncodingOptions) {
-  const minutes = options.SubtitleExtractionTimeoutMinutes;
-  if (minutes === -1) return -1;
-  const milliseconds = minutes * 60000;
+  const milliseconds = options.SubtitleExtractionTimeoutMinutes * 60000;
   if (!Number.isFinite(milliseconds) || milliseconds < 0 || milliseconds > 4294967294) {
     throw Object.assign(new RangeError('The subtitle extraction delay exceeds the supported timeout range.'), { code: 'invalid-subtitle-timeout' });
   }
   return milliseconds;
 }
 function deadline(milliseconds: number, expired: () => void) {
-  if (milliseconds === -1) return () => {};
   const end = performance.now() + milliseconds;
   let timer: NodeJS.Timeout | undefined;
   const arm = () => {
