@@ -4437,11 +4437,14 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         const options = dtoOptions({ fields: selectedFields });
         for (let offset = 0;; offset += 128) {
           const page = await selected.page(offset); if (!page.length) break;
-          const state = await this.#loadPostgresItemState(db, page.map(entry => entry.Id), user);
+          const state = await this.#loadPostgresItemState(db, page.map(entry => entry.Id), user, { includeFolderStats: false });
           try {
             const items: NativeItemEntity[] = [];
             await cohort.withSlots(page.map(entry => entry.slot), item => { items.push(this.adoptLiveItem(state, item)); });
             const accessible = await this.#filterPostgresStandalonePage(db, items, user, state);
+            // Native DTO counts for an admitted collection apply parental restrictions without a library scope.
+            const { topParentIds: _topParents, libraryTopParentIds: _libraries, ...visibility } = await this.#postgresVisibility(state, user);
+            state.folderStats = await this.#folderStats(db, accessible.filter(item => item.IsFolder).map(item => item.Id), user, state, { visibility });
             await this.#prefetchPostgresDtos(accessible, state, user, options);
             for (const item of accessible) Items.push(await projectItem(item, state, user, options, this.options));
           } finally { await state.dispose({ session: db }); }
