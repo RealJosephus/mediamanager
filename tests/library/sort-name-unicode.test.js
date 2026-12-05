@@ -13,11 +13,10 @@ test('portable SortName matches frozen whole-title Unicode contracts', () => {
   }
 });
 
-test('remaining portable phonetic differences are explicit, not claimed as native matches', () => {
+test('formerly divergent phonetic cases match their recorded native results', () => {
   assert.equal(fixture.knownDifferences.length, 6);
-  for (const { input, candidate, native } of fixture.knownDifferences) {
-    assert.notEqual(candidate, native, `${input}: a resolved difference must leave this list`);
-    assert.equal(sortName({ Name: input }), candidate, input);
+  for (const { input, native } of fixture.knownDifferences) {
+    assert.equal(sortName({ Name: input }), native, input);
   }
 });
 

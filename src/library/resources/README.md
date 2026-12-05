@@ -17,13 +17,14 @@ all cultures. Regeneration is a development operation, not a runtime dependency.
 the frozen Jellyfin SortName contract. These are data, not a native library,
 serialized ICU runtime, WASM module, or complete ICU rule interpreter.
 
-`transliteration.js` uses the text mappings and explicit script/context rules.
-The existing pure JavaScript `transliteration` dependency supplies the remaining
-Indic, Thai and Bopomofo mappings. These still have documented phonetic and
-context differences; this implementation does not claim general ICU equivalence.
+The Devanagari and Tamil transforms use the InterIndic rules. Thai uses the
+pinned ICU dictionary before logical vowel reordering. Bopomofo preserves
+native numeric tones. The remaining Indic scripts use the JavaScript
+`transliteration` package. The frozen whole-title corpus and the native phonetic
+cases are checked by the library tests.
 
 The default SortName preprocessing, ASCII gate, UTF-16 numeric chunks and Person
-special case remain in `dto.js`. Do not apply NFKC indiscriminately, strip all
+special case are implemented in `dto.ts` and `sort-name-filter.ts`. Do not apply NFKC indiscriminately, strip all
 symbols, or trim/collapse spaces after transliteration: those change the contract.
 Original names and identity inputs are not modified by these resources.
 

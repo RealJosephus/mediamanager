@@ -453,3 +453,4 @@ src/metadata/resources/comic-culture-language.json -text
 /tests/http/password-reset-current-observations.js text eol=lf
 
 /tests/fixtures/jellyfin-reference/** -text
+/src/library/resources/sort-name-thai-dictionary.txt text eol=lf

@@ -48,6 +48,71 @@
       "sha256": "fb5742477e054484c141842ea9e37de1899da58ebf82546065beb291bc04c293"
     },
     {
+      "name": "devanagari",
+      "url": "https://raw.githubusercontent.com/unicode-org/icu/release-60-1/icu4c/source/data/translit/Devanagari_InterIndic.txt",
+      "sha256": "658b134417e32eb3813757131e79d91b00e35b64ffe51c6071049092b23355f1"
+    },
+    {
+      "name": "tamil",
+      "url": "https://raw.githubusercontent.com/unicode-org/icu/release-60-1/icu4c/source/data/translit/Tamil_InterIndic.txt",
+      "sha256": "237debce3efdfc3bfd7557f6374497dab51af38e944214cb017cbd6f478a5f83"
+    },
+    {
+      "name": "indicLatin",
+      "url": "https://raw.githubusercontent.com/unicode-org/icu/release-60-1/icu4c/source/data/translit/InterIndic_Latin.txt",
+      "sha256": "1ee84b2b402fba9ca4e2cc02df2b26587ffb7c53011e82ae55792ca41ebd7ed8"
+    },
+    {
+      "name": "devanagariFilter",
+      "url": "https://raw.githubusercontent.com/unicode-org/icu/release-60-1/icu4c/source/data/translit/Deva_Latn.txt",
+      "sha256": "a9e0bd299bb42841405baca57f55c14d3b5d2245f5f049212884fc14cde97a5a"
+    },
+    {
+      "name": "tamilFilter",
+      "url": "https://raw.githubusercontent.com/unicode-org/icu/release-60-1/icu4c/source/data/translit/Taml_Latn.txt",
+      "sha256": "109681bd54cbd0b328ef3d197b481278d675795b868388ba2491f2f5a8bc4d27"
+    },
+    {
+      "name": "thai",
+      "url": "https://raw.githubusercontent.com/unicode-org/icu/release-60-1/icu4c/source/data/translit/ThaiLogical_Latin.txt",
+      "sha256": "8e6d508b7d4ea84c6061bea89492b6032466674c6c39012ed1313737bbbeba7e"
+    },
+    {
+      "name": "thaiLogical",
+      "url": "https://raw.githubusercontent.com/unicode-org/icu/release-60-1/icu4c/source/data/translit/Thai_ThaiLogical.txt",
+      "sha256": "28dc8cb49d7b498db60da39ce4798cff8ccc7e4a945deabcbee559c9b25e8a58"
+    },
+    {
+      "name": "thaiSemi",
+      "url": "https://raw.githubusercontent.com/unicode-org/icu/release-60-1/icu4c/source/data/translit/Thai_ThaiSemi.txt",
+      "sha256": "f052a9179819b062a186ce553718ee9aedd120a0bdae000637a58b17cdd9e72d"
+    },
+    {
+      "name": "thaiFilter",
+      "url": "https://raw.githubusercontent.com/unicode-org/icu/release-60-1/icu4c/source/data/translit/Thai_Latn.txt",
+      "sha256": "dbcd7aade4d207da92d8ffab564a37a34553e2ceae0aaee57376a3ab7e85944c"
+    },
+    {
+      "name": "bopomofo",
+      "url": "https://raw.githubusercontent.com/unicode-org/icu/release-60-1/icu4c/source/data/translit/Latn_Bopo.txt",
+      "sha256": "63bd161e4bc28567cca4474432f671f138e601c4eb23b106ed434cd6068455af"
+    },
+    {
+      "name": "pinyin",
+      "url": "https://raw.githubusercontent.com/unicode-org/icu/release-60-1/icu4c/source/data/translit/Latin_NumericPinyin.txt",
+      "sha256": "69d8af5c9af1d031707e8082a4ec11be7d3735fa65fb41ae5affb745cd04335b"
+    },
+    {
+      "name": "thaiWords",
+      "url": "https://raw.githubusercontent.com/unicode-org/icu/release-60-1/icu4c/source/data/brkitr/dictionaries/thaidict.txt",
+      "sha256": "4ed0427575a1202deba4bca31965ee725f8ac31270025e5610b64bb93eb634d2"
+    },
+    {
+      "name": "thaiBreak",
+      "url": "https://raw.githubusercontent.com/unicode-org/icu/release-60-1/icu4j/main/classes/core/src/com/ibm/icu/text/ThaiBreakEngine.java",
+      "sha256": "e992cfcc83790183e30bb8cc1838c45dae8be5f44dedf94f91f6fbb8569b0329"
+    },
+    {
       "name": "greek",
       "url": "https://raw.githubusercontent.com/unicode-org/icu/release-60-1/icu4c/source/data/translit/Grek_Latn.txt",
       "sha256": "00615bb992d248f5d8bf025f6ffda9adda1331fab071ce23d9ec371ddef56959"
@@ -105,6 +170,6 @@
   ],
   "limitations": [
     "Static mappings are not a complete rule interpreter.",
-    "Context rules are implemented and tested in transliteration.js."
+    "Context rules are implemented and tested in transliteration.ts."
   ]
 }

@@ -1,5 +1,6 @@
 import { transliterate } from 'transliteration';
 import { lowerInvariant } from '../core/identity.js';
+import { bopomofoLatin, indicLatin, thaiSortLatin } from './phonetic-sort.js';
 import data from './resources/sort-name-data.json' with { type: 'json' };
 
 type CharacterRange = readonly (number | string)[];
@@ -164,13 +165,15 @@ function greekLatin(value: string, context: string) {
   return output;
 }
 
-const libraryScripts = new Set(['Bengali', 'Bopomofo', 'Devanagari', 'Gujarati',
-  'Gurmukhi', 'Kannada', 'Malayalam', 'Oriya', 'Tamil', 'Telugu', 'Thai']);
+const libraryScripts = new Set(['Bengali', 'Gujarati', 'Gurmukhi', 'Kannada', 'Malayalam', 'Oriya', 'Telugu']);
 const hebrewLigatures: CharacterMap = { װ: 'וו', ױ: 'וי', ײ: 'יי' };
 function translateRun(value: string, source: string | undefined, context: string, following: string) {
   // ICU4N's Any-Latin applies this width fix even when no script transform exists.
   value = replaceCharacters(value, data.width);
   if (source === 'Han') return hanLatin(value, context);
+  if (source === 'Devanagari' || source === 'Tamil') return indicLatin(value, source);
+  if (source === 'Thai') return thaiSortLatin(value);
+  if (source === 'Bopomofo') return bopomofoLatin(value);
   if (source === 'Hangul') return hangulLatin(value);
   if (source === 'Katakana') return kanaLatin(value, context, following);
   if (source === 'Hiragana') {

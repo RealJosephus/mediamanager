@@ -12,6 +12,19 @@ const sources = {
   georgian: root + 'icu4c/source/data/translit/Geor_Latn.txt',
   thaana: root + 'icu4c/source/data/translit/Latn_Thaa.txt',
   hebrew: root + 'icu4c/source/data/translit/Hebr_Latn.txt',
+  devanagari: root + 'icu4c/source/data/translit/Devanagari_InterIndic.txt',
+  tamil: root + 'icu4c/source/data/translit/Tamil_InterIndic.txt',
+  indicLatin: root + 'icu4c/source/data/translit/InterIndic_Latin.txt',
+  devanagariFilter: root + 'icu4c/source/data/translit/Deva_Latn.txt',
+  tamilFilter: root + 'icu4c/source/data/translit/Taml_Latn.txt',
+  thai: root + 'icu4c/source/data/translit/ThaiLogical_Latin.txt',
+  thaiLogical: root + 'icu4c/source/data/translit/Thai_ThaiLogical.txt',
+  thaiSemi: root + 'icu4c/source/data/translit/Thai_ThaiSemi.txt',
+  thaiFilter: root + 'icu4c/source/data/translit/Thai_Latn.txt',
+  bopomofo: root + 'icu4c/source/data/translit/Latn_Bopo.txt',
+  pinyin: root + 'icu4c/source/data/translit/Latin_NumericPinyin.txt',
+  thaiWords: root + 'icu4c/source/data/brkitr/dictionaries/thaidict.txt',
+  thaiBreak: root + 'icu4j/main/classes/core/src/com/ibm/icu/text/ThaiBreakEngine.java',
   greek: root + 'icu4c/source/data/translit/Grek_Latn.txt',
   kana: root + 'icu4c/source/data/translit/Latn_Kana.txt',
   hiragana: root + 'icu4c/source/data/translit/Hira_Kana.txt',
@@ -82,6 +95,29 @@ function mappings(source, reverse = false) {
   return result;
 }
 
+// The inter-script alphabet and the ordered lookaround rules come from the
+// same ICU data as the consonants, vowel signs and viramas they describe.
+function indicRules(source) {
+  const variables = {};
+  const rules = [];
+  const expand = value => value.replace(/\$\w+/gu, name => {
+    if (!Object.hasOwn(variables, name)) throw new Error('Undefined InterIndic variable ' + name);
+    return variables[name];
+  }).replace(/\\u([\da-f]{4})/giu, (_, hex) => String.fromCharCode(parseInt(hex, 16))).replace(/\s+/gu, '');
+  for (const statement of statements(source)) {
+    const variable = /^(\$\w+)\s*=\s*(.*)$/u.exec(statement);
+    if (variable) { variables[variable[1]] = expand(variable[2]); continue; }
+    const parts = statement.split('→');
+    if (parts.length !== 2) throw new Error('Unexpected InterIndic rule: ' + statement);
+    const [context, pattern] = parts[0].includes('{') ? parts[0].split('{') : ['', parts[0]];
+    const [key, next = ''] = pattern.split('}');
+    const value = literal(parts[1]);
+    if (value === null) throw new Error('Unexpected InterIndic replacement: ' + statement);
+    rules.push([expand(key), context.trim(), expand(next), value]);
+  }
+  return rules;
+}
+
 function ranges(source, wanted) {
   return source.split('\n').flatMap(line => {
     const m = /^([\dA-F]+)(?:\.\.([\dA-F]+))?\s*;\s*(\w+)/u.exec(line);
@@ -143,6 +179,12 @@ const data = {
 };
 if (data.han.length < 400 || Object.keys(data.latin).length < 600 || data.scripts.length < 1000) throw new Error('Incomplete sources');
 const files = {
+  'sort-name-thai-dictionary.txt': downloaded.thaiWords,
+  'sort-name-phonetic.json': JSON.stringify({
+    devanagari: mappings(downloaded.devanagari), tamil: mappings(downloaded.tamil),
+    indic: indicRules(downloaded.indicLatin), thai: mappings(downloaded.thai),
+    bopomofo: mappings(downloaded.bopomofo, true),
+  }, null, 2) + '\n',
   'sort-name-data.json': '{\n' + Object.entries(data).map(([key, value]) => {
     if (Array.isArray(value)) return `  ${JSON.stringify(key)}: [\n${value.map(row => '    ' + JSON.stringify(row)).join(',\n')}\n  ]`;
     return `  ${JSON.stringify(key)}: ${JSON.stringify(value, null, 2).replaceAll('\n', '\n  ')}`;
@@ -152,7 +194,7 @@ const files = {
     generator: 'tools/compat/generate-sort-name-data.mjs', unicodeVersion: data.unicodeVersion,
     sources: Object.entries(sources).map(([name, url]) => ({ name, url,
       sha256: createHash('sha256').update(downloaded[name]).digest('hex') })),
-    limitations: ['Static mappings are not a complete rule interpreter.', 'Context rules are implemented and tested in transliteration.js.'],
+    limitations: ['Static mappings are not a complete rule interpreter.', 'Context rules are implemented and tested in transliteration.ts.'],
   }, null, 2) + '\n',
 };
 // stdout is intentional: review and apply the generated text, without overwriting files.

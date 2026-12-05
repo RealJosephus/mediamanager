@@ -2,31 +2,55 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { sortName } from '../../src/library/dto.js';
 
-// Pure JavaScript romanization is required; exact ICU4N output is not.
-// Keep the frozen outputs alongside the portable ones for differential review.
+// Native results use the designated Jellyfin transform and ICU4N 60.1.0-alpha.356.
 const cases = [
-  ['Alpha 中文', 'alpha zhong wen', 'alpha zhong wen'],
-  ['東京', 'dong jing', 'dong jing'],
-  ['Καλημέρα', 'kalemera', 'kalemera'],
-  ['Привет', 'privet', 'privet'],
-  ['العربية', 'alʿrbyt', 'alʿrbyt'],
-  ['हिन्दी', 'hindii', 'hindi'],
-  ['ภาษาไทย', 'phaasaaaithy', 'phasa thiy'],
-  ['ｶﾞ', 'ga', 'ga'],
-  ['ｶﾟ', 'ka', 'ka'],
-  ['ﾊﾟ', 'pa', 'pa'],
-  ['ｿﾞ', 'zo', 'zo'],
-  ['ｳﾞ', 'vu', 'vu'],
-  ['￢', '¬', '¬'],
-  ['中文，東京！', 'zhong wen dong jing', 'zhong wen dong jing'],
+  ['Alpha 中文', 'alpha zhong wen'],
+  ['東京', 'dong jing'],
+  ['Καλημέρα', 'kalemera'],
+  ['Привет', 'privet'],
+  ['العربية', 'alʿrbyt'],
+  ['हिन्दी', 'hindi'],
+  ['ภาษาไทย', 'phasa thiy'],
+  ['ｶﾞ', 'ga'],
+  ['ｶﾟ', 'ka'],
+  ['ﾊﾟ', 'pa'],
+  ['ｿﾞ', 'zo'],
+  ['ｳﾞ', 'vu'],
+  ['￢', '¬'],
+  ['中文，東京！', 'zhong wen dong jing'],
+  ['हिन्दी भाषा', 'hindi bhasa'],
+  ['क', 'ka'],
+  ['का', 'ka'],
+  ['कि', 'ki'],
+  ['क्', 'k'],
+  ['कक', 'kaka'],
+  ['ँ', 'm'],
+  ['अंक', 'anka'],
+  ['தமிழ்', 'tamil'],
+  ['தமிழ் மொழி', 'tamil moli'],
+  ['த', 'ta'],
+  ['த்', 't'],
+  ['ㄇ', 'm1'],
+  ['ㄇˊ', 'm2'],
+  ['ㄇㄚ', 'ma1'],
+  ['ㄇㄚˇ', 'ma3'],
+  ['ㄓ', 'zhi1'],
+  ['ㄋㄧˇ', 'ni3'],
+  ['ㄅㄆㄇ', 'bpm1'],
+  ['ภาษา', 'phasa'],
+  ['ไทย', 'thiy'],
+  ['ภาษา ไทย', 'phasa thiy'],
+  ['ภาษาไทยภาษาไทย', 'phasa thiy phasa thiy'],
+  ['เกาะ', 'keaa'],
+  ['ขอบคุณ', 'khxbkhun'],
+  ['หนังไทย', 'hnang thiy'],
 ];
 
-test('portable SortName romanizes scripts with explicit ICU differences', () => {
+test('portable SortName matches native syllables, tone numbers and word boundaries', () => {
   for (const [name, expected] of cases) {
     assert.equal(sortName({ Name: name }), expected, name);
+    assert.equal(sortName({ Name: 'ignored', ForcedSortName: name }), expected, name);
   }
-  assert.deepEqual(cases.filter(([, portable, native]) => portable !== native).map(([name]) => name),
-    ['हिन्दी', 'ภาษาไทย']);
   assert.equal(sortName({ Name: '张国荣' }), 'zhang guo rong');
   assert.equal(sortName({ Name: '가나다' }), 'ganada');
   assert.equal(sortName({ Name: 'Crème brûlée' }), 'creme brulee');
