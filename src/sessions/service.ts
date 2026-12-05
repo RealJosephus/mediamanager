@@ -115,8 +115,8 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
   automaticProgress: boolean;
   httpSessionIdleTimeoutMs: number;
   onError: (error: unknown) => void;
-  playbackJobs?: SessionPlaybackJobs;
-  liveStreams?: SessionLiveStreams;
+  declare playbackJobs?: SessionPlaybackJobs;
+  declare liveStreams?: SessionLiveStreams;
 
   constructor(options: SessionOptions<Database>) {
     super();
