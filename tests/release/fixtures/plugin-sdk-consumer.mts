@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+import { createConfigurationBinding, type ConfigurationBinding } from '@mediamanager/plugin-sdk/configuration';
+import { StorageError, StorageErrorCode, waitForStorageRead } from '@mediamanager/plugin-sdk/storage/errors';
+
+const binding = createConfigurationBinding({
+  getCurrent: () => ({ enabled: true }),
+  save: async (enabled: boolean) => Number(enabled),
+}) satisfies ConfigurationBinding<{ enabled: boolean }, boolean, Promise<number>>;
+
+// @ts-expect-error The save callback accepts a boolean from the plugin host.
+binding.save satisfies (value: string) => Promise<number>;
+assert.equal(await binding.save(binding.getCurrent().enabled), 1);
+
+const missing = new StorageError(StorageErrorCode.NOT_FOUND, 'SDK consumer');
+assert.equal(missing.code, 'not-found');
+const bytes = (await waitForStorageRead(
+  Promise.resolve(Uint8Array.of(42)), new AbortController().signal, () => missing,
+)) satisfies Uint8Array;
+// @ts-expect-error A binary storage read preserves the input's byte-array type.
+bytes satisfies string;
+assert.deepEqual(bytes, Uint8Array.of(42));
