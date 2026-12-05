@@ -16,6 +16,7 @@
 /packages/plugin-sdk/**/*.d.ts
 /packages/plugin-sdk/node_modules/
 /packages/plugin-sdk/LICENSE
+/packages/plugin-sdk/build-sources.tar.gz
 /src/sdk-types/
 /plugins/**/*.js
 /plugins/**/*.mjs

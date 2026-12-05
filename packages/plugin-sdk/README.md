@@ -4,6 +4,8 @@
 
 From the repository root, run `npm ci` and `npm pack --workspace @mediamanager/plugin-sdk` to build an installable SDK archive. Install that archive in a separate Node.js project to use the same subpaths and TypeScript declarations as a hosted plugin. The archive includes the matching server runtime.
 
+The bundled `@mediamanager/server-runtime` contains the server sources and the JPEG and HarfBuzz source archives. To inspect the SDK's TypeScript sources and codec build inputs, unpack `build-sources.tar.gz` at a project root and copy the bundled runtime to `src/`. The recipes are under `tools/` and the archive decoder's pinned upstream sources and patches are under `tests/storage/fixtures/archive-codec-current/`.
+
 ## Publish a plugin
 
 Set `mediamanager.entry` in the package's top-level `package.json`. The entry module exports `activate(context)`.
