@@ -113,3 +113,20 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 30
+
+  compare-runtime:
+    name: Compare generated runtime modules
+    needs: package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24.16.0'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          pattern: release-materials-*-${{ github.sha }}-*
+          path: .test-output/package-receipts
+      - run: node tools/release/check-runtime-portability.js .test-output/package-receipts "$GITHUB_SHA"

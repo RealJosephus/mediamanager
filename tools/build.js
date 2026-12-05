@@ -142,9 +142,16 @@ export async function buildRuntime(sourceRoot, { destination = sourceRoot, track
     newLine: ts.NewLineKind.LineFeed
   }, configPath);
   requireClean(parsed.errors);
-  const program = ts.createProgram(parsed.fileNames, parsed.options);
-  requireClean(ts.getPreEmitDiagnostics(program));
   const relative = filename => path.relative(sourceRoot, filename).split(path.sep).join('/');
+  const host = ts.createCompilerHost(parsed.options);
+  const readSource = host.readFile;
+  host.readFile = filename => {
+    const source = readSource(filename);
+    // The emitter preserves physical newlines inside multiline literals.
+    return source?.includes('\r\n') && runtimePath(relative(filename)) ? source.replaceAll('\r\n', '\n') : source;
+  };
+  const program = ts.createProgram(parsed.fileNames, parsed.options, host);
+  requireClean(ts.getPreEmitDiagnostics(program));
   const outputs = new Map(), maps = new Map();
   const result = program.emit(undefined, (output, contents, _bom, _onError, inputs) => {
     if (inputs?.length !== 1) return;
