@@ -1,0 +1,75 @@
+import { HttpResult, BindingError, guidValue, queryValue } from './binding.js';
+import { bindJsonModel, validateJsonModel, type JsonModelObjectRule, type JsonModelSchema } from './json-model-binding.js';
+import { clrTrim } from '../metadata/whitespace.js';
+import { failureProperty } from '../core/operation-failure.js';
+import type { QuickConnectService } from '../users/quick-connect-service.js';
+import type { QueryValues } from './binding.js';
+import type { RouteRegistrar } from './route-contracts.js';
+
+const schema = { definitions: { QuickConnectDto: {
+  defaults: { Secret: null }, required: ['Secret'], nonEmpty: ['Secret'],
+  fields: { Secret: { type: 'string', clrType: 'System.String', nullable: true } }
+} } } satisfies JsonModelSchema;
+const root = { type: 'object', reference: 'QuickConnectDto', clrType: 'Jellyfin.Api.Models.UserDtos.QuickConnectDto' } satisfies JsonModelObjectRule;
+
+function bindRequest(body: unknown, source: string) {
+  if (body == null) throw new BindingError('', 'A non-empty request body is required.');
+  const result = bindJsonModel(body, { schema, root, source });
+  try { validateJsonModel(result, { schema, root }); }
+  catch (error) { if (error instanceof BindingError) error.modelValidated = true; throw error; }
+  const secret = result?.Secret;
+  if (typeof secret !== 'string') throw new TypeError('Expected a bound Quick Connect secret.');
+  return { Secret: secret };
+}
+
+function requiredQuery(query: QueryValues, name: string) {
+  const value = queryValue(query, name);
+  if (value === undefined || clrTrim(value) === '') throw new BindingError(name, `The ${name} field is required.`);
+  return value;
+}
+
+const bindSecret = (query: QueryValues) => requiredQuery(query, 'secret');
+
+function bindAuthorize(query: QueryValues) {
+  const errors: Record<string, string[]> = {};
+  let code: string | undefined, userId: string | undefined;
+  try { code = requiredQuery(query, 'code'); } catch (error) { Object.assign(errors, failureProperty(error, 'errors')); }
+  try {
+    const value = queryValue(query, 'userId');
+    userId = value === undefined || clrTrim(value) === '' ? undefined : guidValue(value, 'userId');
+  } catch (error) { Object.assign(errors, failureProperty(error, 'errors')); }
+  if (Object.keys(errors).length) {
+    const error = new BindingError('', 'One or more validation errors occurred.'); error.errors = errors; throw error;
+  }
+  if (code === undefined) throw new TypeError('Expected a bound Quick Connect code.');
+  return { code, userId };
+}
+
+function disabled(error: unknown) {
+  if (failureProperty(error, 'status') === 401) return new HttpResult(401, 'Quick connect is disabled');
+  throw error;
+}
+
+type QuickConnectRouteService = Pick<QuickConnectService<unknown>, 'enabled' | 'initiate' | 'connect' | 'authorize' | 'authenticate'>;
+
+export function registerQuickConnectRoutes(add: RouteRegistrar, { quickConnect }: { quickConnect?: QuickConnectRouteService }) {
+  if (!quickConnect) return;
+  add('GET', '/QuickConnect/Enabled', () => quickConnect.enabled, { public: true });
+  add('POST', '/QuickConnect/Initiate', context => {
+    try { return quickConnect.initiate(context.auth); } catch (error) { return disabled(error); }
+  }, { public: true });
+  add('GET', '/QuickConnect/Connect', context => {
+    try { return quickConnect.connect(context.queryInput); }
+    catch (error) { return failureProperty(error, 'status') === 404 ? new HttpResult(404, 'Unknown secret') : disabled(error); }
+  }, { public: true, bindQuery: bindSecret });
+  add('POST', '/QuickConnect/Authorize', async context => {
+    const { code, userId } = context.queryInput;
+    const target = userId && !/^0{32}$/u.test(userId) ? userId : context.auth.UserId;
+    if (target !== context.auth.UserId && !context.auth.IsAdministrator) throw Object.assign(new Error('Forbidden'), { status: 403 });
+    if (target === undefined) throw new TypeError('Expected an authenticated Quick Connect user.');
+    try { return await quickConnect.authorize(target, code); } catch (error) { return disabled(error); }
+  }, { bindQuery: bindAuthorize });
+  add('POST', '/Users/AuthenticateWithQuickConnect', context => quickConnect.authenticate(context.body.Secret), {
+    public: true, body: true, bindBody: bindRequest, bodyParameter: 'request', bodyType: root.clrType
+  });
+}

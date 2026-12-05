@@ -3,42 +3,26 @@ import { EventEmitter, once } from 'node:events';
 import { open, statfs, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { withCleanup } from '../core/operation-failure.js';
+import type { StorageAdapter, StorageLease, StorageReadHandle, StorageReadSnapshot } from './contracts.js';
 import { StorageError, checkAbort } from './errors.js';
 import { resolveRange } from './range.js';
-import type { ByteRange, ClosedByteRange, ExactInteger } from './range.js';
+import { readProperty } from './property.js';
+import type { ByteRange, ClosedByteRange } from './range.js';
 
-interface SnapshotInput {
+interface SpoolingInput extends StorageLease {
   readonly size: bigint | null;
   verify?(): void | Promise<void>;
-  readAt(position: bigint, buffer: Buffer): void | Promise<void>;
-  close(): void | Promise<void>;
-}
-
-interface PinnedInput extends SnapshotInput {
-  readonly size: bigint;
-  readonly version?: string | null;
-  available?: never;
-  waitForEnd?: never;
-}
-
-interface SpoolingInput extends SnapshotInput {
+  readAt(position: bigint, buffer: Uint8Array): void | Promise<void>;
   available(position: bigint, signal?: AbortSignal): Promise<bigint>;
   waitForEnd(signal?: AbortSignal): Promise<bigint>;
 }
 
-interface SourceRead {
-  readonly stream: AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
-  readonly contentLength?: ExactInteger | null;
-  readonly version?: string | null;
-  close(): void | Promise<void>;
+interface PinnedInput extends StorageReadSnapshot {
+  available?: never;
+  waitForEnd?: never;
 }
 
-interface SnapshotStorage {
-  openReadSnapshot?(path: string, options: { signal?: AbortSignal }): Promise<PinnedInput | null | undefined>;
-  openRead(path: string, options: { signal: AbortSignal; ifMatch?: string }): Promise<SourceRead>;
-}
-
-interface SnapshotRead {
+interface SnapshotRead extends StorageReadHandle {
   stream: AsyncIterable<Buffer>;
   version: string;
   totalSize: bigint | null;
@@ -48,11 +32,10 @@ interface SnapshotRead {
   close(): void;
 }
 
-interface ReadSnapshot {
+interface ReadSnapshot extends StorageLease {
   readonly size: bigint | null;
   readonly version: string;
   openRead(requested?: ByteRange | null, signal?: AbortSignal): Promise<SnapshotRead>;
-  close(): void | Promise<void>;
 }
 
 const changed = () => new StorageError('version-changed', 'The media input changed during playback.');
@@ -97,16 +80,15 @@ function snapshotRanges(input: PinnedInput | SpoolingInput): ReadSnapshot {
 function readerWasCancelled(error: unknown, signal: AbortSignal): boolean {
   if (error === signal.reason) return true;
   if (error == null) return false;
-  const reason = Object(error);
-  if (Reflect.get(reason, 'name', error) === 'AbortError') return true;
-  const code: unknown = Reflect.get(reason, 'code', error);
+  if (readProperty(error, 'name') === 'AbortError') return true;
+  const code = readProperty(error, 'code');
   return code === 'cancelled' || code === 'ABORT_ERR' || code === 'ERR_STREAM_PREMATURE_CLOSE';
 }
 
 // Pin a local descriptor when possible. For an unversioned remote object copy
 // one GET into a seekable spool while FFmpeg consumes the bytes already copied.
 export async function stageReadSnapshot(
-  vfs: SnapshotStorage,
+  vfs: Pick<StorageAdapter, 'openReadSnapshot' | 'openRead'>,
   sourcePath: string,
   info: { readonly version?: string | null; readonly ifMatch?: string | null },
   directory: string,
@@ -123,7 +105,7 @@ export async function stageReadSnapshot(
   const file = await open(filename, 'wx+', 0o600);
   const controller = new AbortController();
   const lifetime = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-  let source: SourceRead | undefined;
+  let source: StorageReadHandle | undefined;
   let total: bigint | null;
   let capacity: bigint;
   try {

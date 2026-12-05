@@ -1,0 +1,874 @@
+import * as fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+import { failureProperty, withCleanup } from '../core/operation-failure.js';
+import { validateMetadataExtension } from '../metadata/registry.js';
+import { acquireOperationLease } from '../migration/operation-lease.js';
+import { isLiveTvExtensionKind, liveTvSignalPositions, validateLiveTvExtension, validateLiveTvResult, validateLiveTvStreamRequest,
+  validateOwnedLiveTvStream } from './live-tv-contract.js';
+import { inspectPackage, stagePackage, stageInstalledPackage, stageInspectedPackage, upgradePackageDigest, verifyRelease, installedImage, imageType, physicalDirectory, officialPackagesPath, validPluginId } from './package.js';
+import { PluginCatalog, pluginGuid, nativePluginVersion, pluginManifest } from './repository.js';
+import { createConfigurationBinding } from '../../packages/plugin-sdk/configuration.js';
+import { lyricSignalPositions, validateLyricExtension, copyLyricProviderResult } from '../lyrics/contract.js';
+import { subtitleSignalPositions, validateSubtitleExtension, copySubtitleProviderResult } from '../playback/remote-subtitles.js';
+import { storageOwnership } from '../storage/ownership.js';
+import type { Dirent } from 'node:fs';
+import type { OperationLease } from '../migration/operation-lease.js';
+import type { RouteExtension } from '../http/application.js';
+import type { IntroProvider } from '../library/intro-providers.js';
+import type { LyricExtension } from '../lyrics/contract.js';
+import type { MetadataExtension } from '../metadata/registry.js';
+import type { SubtitleExtension } from '../playback/remote-subtitles.js';
+import type { StorageExtension } from '../storage-bootstrap.js';
+import type { ScheduledTaskManager } from '../tasks/scheduled-task-manager.js';
+import type { ChannelProvider, OwnedLiveTvStream } from './live-tv-contract.js';
+import type { LiveTvListingsProvider } from './listings-provider-types.js';
+import type { LiveTvTunerProvider } from './tuner-provider-types.js';
+import type { InspectedPluginPackage, PluginPackageDescriptor, StoredPluginPackageDescriptor } from './package.js';
+
+type PluginFields = Record<PropertyKey, unknown>;
+type Disposer = () => unknown;
+type Awaitable<T> = T | PromiseLike<T>;
+type SignalPositions = Readonly<Partial<Record<PropertyKey, number>>>;
+type WrapKind = PluginExtensionKind | 'adapter' | 'resource';
+type PluginExtensionKind = typeof extensionKinds[number];
+type LiveSharing = NonNullable<OwnedLiveTvStream['sharing']>;
+const extensionKinds = ['metadata','similar','intro','mediaSegment','storage','task','route','context','imagePaths','tuner','listings','channel','lyric','subtitle'] as const;
+const kinds: ReadonlySet<unknown> = new Set(extensionKinds);
+const error = (status: number, message: string) => Object.assign(new Error(message),{status,statusCode:status});
+const object = (value: unknown): value is PluginFields => value !== null && typeof value==='object' && !Array.isArray(value);
+const fields = (value: unknown): PluginFields => Object(value);
+const clone = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
+const detachedProviders: Readonly<Partial<Record<WrapKind, {
+  positions: SignalPositions;
+  copy(method: PropertyKey, result: unknown): unknown;
+}>>> = {
+  lyric: { positions: lyricSignalPositions, copy: copyLyricProviderResult },
+  subtitle: { positions: subtitleSignalPositions, copy: copySubtitleProviderResult },
+};
+const signals: SignalPositions = { getMetadata:1, search:1, fetch:1, hasChanged:1, save:1, prepareSave:1, validateSave:1, preflight:1,
+  getImages:1, getImage:1, getImageResponse:1, getIntros:1, getReferences:2, run:0, enrich:1, handle:0, create:1 };
+const storageSignals: SignalPositions = {stat:1,getSpace:1,listPage:1,openRead:1,openResponse:1,write:2,mkdir:1,delete:1,rename:2,health:0,fileStat:1,openFile:2,watch:1};
+
+const callFunction = (() => {}).call;
+const callable = (value: unknown): value is (...args: unknown[]) => unknown => typeof value === 'function';
+function callMember(receiver: unknown, key: PropertyKey, args: readonly unknown[] | (() => readonly unknown[]), optional = false): unknown {
+  if (receiver == null && !optional) throw new TypeError(`Cannot read properties of ${receiver} (reading '${String(key)}')`);
+  const member = fields(receiver)[key];
+  if (member == null && optional) return;
+  const parameters = typeof args === 'function' ? args() : args;
+  if (!callable(member)) throw new TypeError(`Plugin member ${String(key)} is not callable.`);
+  return callFunction.call(member, receiver, ...parameters);
+}
+
+function pluginObject(value: unknown): object {
+  if (value !== null && (typeof value === 'object' || typeof value === 'function')) return value;
+  if (value == null) throw new TypeError('Cannot convert undefined or null to object');
+  return Object(value);
+}
+
+function scopedSignal(signal: unknown, scope: AbortSignal): AbortSignal {
+  if (!signal) return scope;
+  if (!(signal instanceof AbortSignal)) throw Object.assign(new TypeError('A plugin signal must be an AbortSignal.'), { code: 'ERR_INVALID_ARG_TYPE' });
+  return AbortSignal.any([signal, scope]);
+}
+
+function failureMessage(value: unknown): unknown {
+  if (value == null) throw new TypeError(`Cannot read properties of ${value} (reading 'message')`);
+  return fields(value).message;
+}
+
+function resourceFailure(failures: readonly unknown[], message: string) {
+  const primary=failures[0];
+  const details=fields(primary), description=details.message ?? message;
+  return Object.assign(new AggregateError(failures,String(description),{cause:primary}),
+    Object.fromEntries(['code','status','statusCode'].filter(key=>details[key]!==undefined).map(key=>[key,details[key]])));
+}
+
+async function closeAfterFailure(primary: unknown, close: Disposer, message: string): Promise<never> {
+  try{await close();}catch(cleanup){throw resourceFailure([primary,cleanup],message);}
+  throw primary;
+}
+
+async function atomicJson(filename: string, value: unknown) {
+  const temporary = filename + '.' + randomUUID() + '.tmp';
+  const file = await fs.open(temporary, 'wx', 0o600);
+  let published = false;
+  return withCleanup(async () => {
+    await withCleanup(async () => {
+      await file.writeFile(JSON.stringify(value, null, 2) + '\n');
+      await file.sync();
+    }, [() => file.close()], 'Plugin state writing and closing failed.');
+    for (let attempt = 0; ; attempt++) {
+      try { await fs.rename(temporary, filename); published = true; return; }
+      catch (error) {
+        if (process.platform !== 'win32' || attempt >= 4) throw error;
+        const code = failureProperty(error, 'code');
+        if (code !== 'EACCES' && code !== 'EBUSY' && code !== 'EPERM') throw error;
+        await delay(25 * (attempt + 1));
+      }
+    }
+  }, [() => published ? undefined : fs.rm(temporary, { force: true })], 'Plugin state publication and cleanup failed.');
+}
+
+class PluginScope {
+  #admission = Promise.withResolvers<boolean>();
+  controller = new AbortController();
+  pending = new Set<Promise<unknown>>();
+  disposers: Disposer[] = [];
+  closeFailures: unknown[] = [];
+  liveCloseFailures: unknown[] = [];
+  resources = new Set<Disposer>();
+  liveSharing = new WeakMap<LiveSharing, { sourceId: string; tunerHostId: string | null; facade: LiveSharing }>();
+  active = true;
+  admitted = false;
+  admission = Object.freeze({ isAdmitted: () => this.admitted, whenAdmitted: () => this.#admission.promise });
+  admit() {
+    this.admitted = true;
+    this.#admission.resolve(true);
+  }
+  beginClose() {
+    this.active = false;
+    this.controller.abort();
+    this.#admission.resolve(false);
+  }
+  own(dispose: Disposer) {
+    if(this.active)this.disposers.push(dispose);
+    else this.track(Promise.resolve().then(dispose).catch(cause=>this.closeFailures.push(cause)));
+  }
+  track<T>(value: PromiseLike<T>): Promise<Awaited<T>>;
+  track(value: unknown): unknown;
+  track(value: unknown): unknown {
+    if (!value || typeof fields(value).then !== 'function') return value;
+    const promise=Promise.resolve(value); this.pending.add(promise);
+    void promise.then(()=>this.pending.delete(promise),()=>this.pending.delete(promise)); return promise;
+  }
+  call(target: object, key: PropertyKey, args: unknown[], signalPositions: SignalPositions = signals, iterate = true): unknown {
+    if(!this.active || !this.admitted && key !== 'create')throw error(503,'The plugin is unavailable.');
+    args=[...args]; const position=signalPositions[key];
+    if(position!==undefined) {
+      if(key==='getReferences') args[position]=scopedSignal(args[position],this.controller.signal);
+      else { const options=fields(args[position]); args[position]={...options,signal:scopedSignal(options.signal,this.controller.signal)}; }
+    }
+    const result=callMember(target,key,args);
+    if(iterate&&fields(result)[Symbol.asyncIterator]) {
+      const scope=this,iterator=callMember(result,Symbol.asyncIterator,[]);
+      let closing: Promise<unknown> | undefined,done=false;
+      const close=(value?: unknown): Promise<unknown>=>closing??=(async()=>{
+        done=true;scope.resources.delete(close);
+        return await callMember(iterator,'return',[value],true)??{done:true,value};
+      })();
+      scope.resources.add(close);
+      const advance=(method: 'next' | 'throw', args: unknown[])=>{
+        if(!scope.active||!scope.admitted)return Promise.reject(error(503,'The plugin is unavailable.'));
+        if(done)return Promise.resolve({done:true});
+        return scope.track(Promise.resolve().then(()=>callMember(iterator,method,args)).then(value=>{
+          scope.controller.signal.throwIfAborted();
+          if(value == null) throw new TypeError(`Cannot read properties of ${value} (reading 'done')`);
+          if(fields(value).done){done=true;scope.resources.delete(close);}return value;
+        }).catch(cause=>closeAfterFailure(cause,close,'A plugin iterator and its cleanup failed.')));
+      };
+      return {[Symbol.asyncIterator](){return this;},next:(...args: unknown[])=>advance('next',args),
+        return:(value?: unknown)=>scope.track(close(value)),throw:(cause: unknown)=>typeof fields(iterator).throw==='function'
+          ?advance('throw',[cause]):scope.track(closeAfterFailure(cause,close,'A plugin iterator rejection and its cleanup failed.'))};
+    }
+    return this.track(result);
+  }
+  sharingCapability(resource: LiveSharing, sourceId: string, tunerHostId: string | null): LiveSharing {
+    const existing=this.liveSharing.get(resource);
+    if(existing){if(existing.sourceId!==sourceId||existing.tunerHostId!==tunerHostId)throw new TypeError('A shared input cannot change source or tuner host identity.');return existing.facade;}
+    const scope=this,facade=Object.freeze({
+      get enabled(){return scope.active&&scope.admitted&&resource.enabled===true;},
+      retain(options: { signal?: AbortSignal }={}) {
+        if(!scope.active||!scope.admitted)throw error(503,'The plugin is unavailable.');
+        const signal=options.signal?AbortSignal.any([options.signal,scope.controller.signal]):scope.controller.signal;
+        signal.throwIfAborted();
+        return scope.track(Promise.resolve().then(()=>{
+          if(!scope.active||!scope.admitted||resource.enabled!==true)throw error(503,'The shared live input is unavailable.');
+          signal.throwIfAborted();return resource.retain({...options,signal});
+        }).then(child=>scope.liveStream(child,signal,sourceId,resource,tunerHostId)));
+      },
+    });
+    this.liveSharing.set(resource,{sourceId,tunerHostId,facade});return facade;
+  }
+  async liveStream(resource: unknown, signal: AbortSignal, sourceId: string | undefined, sharing?: LiveSharing, tunerHostId?: string | null) {
+    const scope=this;
+    let closing: Promise<void> | undefined, iterator: unknown;
+    const aborted=()=>{void close().catch(()=>{});};
+    const closeLease=(retainFailure: boolean): Promise<void>=>{
+      if(closing)return closing;
+      scope.resources.delete(close);signal.removeEventListener('abort',aborted);
+      closing=scope.track((async()=>{
+        const results=await Promise.allSettled([
+          Promise.resolve().then(()=>callMember(resource,'close',[],true)),
+          Promise.resolve().then(()=>callMember(iterator,'return',[],true)),
+        ]);
+        const failures=results.filter(value=>value.status==='rejected').map(value=>value.reason);
+        if(failures.length)throw resourceFailure(failures,'The live stream lease failed to close.');
+      })().catch(cause=>{
+        // Implicit byte-source cleanup can finish before the plugin owner shuts down.
+        if(retainFailure||!scope.active)scope.liveCloseFailures.push(cause);
+        throw cause;
+      }));
+      return closing;
+    };
+    const close=()=>closeLease(false);
+    const closeStream=()=>closeLease(true);
+    // Own even an invalid response before validation. Already admitted work
+    // can acquire its upstream after plugin cancellation has begun.
+    scope.resources.add(close);
+    try {
+      iterator=typeof fields(fields(resource).stream)[Symbol.asyncIterator]==='function'
+        ?callMember(fields(resource).stream,Symbol.asyncIterator,[]):undefined;
+      const owned=validateOwnedLiveTvStream(resource);
+      if(owned.mediaSource.Id!==sourceId)throw new TypeError('The opened live stream has a different source identity.');
+      if(sharing&&owned.sharing!==sharing)throw new TypeError('A retained live stream must belong to the same shared input.');
+      if(sharing&&owned.tunerHostId!==tunerHostId)throw new TypeError('A retained live stream must belong to the same tuner host.');
+      if(!scope.active||!scope.admitted)throw error(503,'The plugin is unavailable.');
+      signal.throwIfAborted();
+      const available=()=>{if(closing||!scope.active||!scope.admitted)throw error(503,'The live stream lease is closed.');signal.throwIfAborted();};
+      const stream=iterator&&{[Symbol.asyncIterator](){return this;},
+        next(...args: unknown[]){return scope.track(Promise.resolve().then(()=>{available();return callMember(iterator,'next',args);}).then(value=>{
+          available();if(value == null)throw new TypeError(`Cannot read properties of ${value} (reading 'done')`);
+          const entry=fields(value);
+          if(!entry.done&&!(entry.value instanceof Uint8Array))throw new TypeError('A live stream body must yield bytes.');return value;
+        }).catch(cause=>closeAfterFailure(cause,closeStream,'A live stream body and its cleanup failed.')).then(async value=>{
+          if(fields(value).done)await closeStream();return value;
+        }));},
+        return(value?: unknown){return scope.track(close().then(()=>({done:true,value})));},
+      };
+      const lease=Object.freeze({mode:owned.mode,...(owned.profile===undefined?{}:{profile:owned.profile}),
+        tunerHostId:owned.tunerHostId,mediaSource:structuredClone(owned.mediaSource),...(stream?{stream}:{}),
+        ...(owned.sharing?{sharing:scope.sharingCapability(owned.sharing,sourceId,owned.tunerHostId)}:{}),close});
+      signal.addEventListener('abort',aborted,{once:true});signal.throwIfAborted();
+      return lease;
+    } catch(cause) {
+      return closeAfterFailure(cause,iterator?closeStream:close,'A live stream response was rejected and cleanup failed.');
+    }
+  }
+  wrap<Value extends object>(value: Value, kind?: WrapKind): Value;
+  wrap(value: object, kind?: WrapKind): object {
+    const scope=this, wrappers=new Map<PropertyKey, (...args: unknown[]) => unknown>();
+    const liveTv=isLiveTvExtensionKind(kind)?liveTvSignalPositions[kind]:undefined;
+    let proxy: PluginFields;
+    const detachedProvider = kind === undefined ? undefined : detachedProviders[kind];
+    return proxy=new Proxy(Object.create(liveTv?null:Object.getPrototypeOf(value)),{get(_target,key){
+      const target=value;
+      if(kind==='adapter'&&key===storageOwnership)return ()=>{
+        if(!scope.active||!scope.admitted)throw error(503,'The plugin is unavailable.');
+        const owner=new PluginScope();owner.admit();
+        let closing: Promise<void> | undefined;
+        const close=(): Promise<void>=>closing??=owner.close().finally(()=>scope.resources.delete(close));
+        scope.resources.add(close);
+        // Consumer disposal drains these continuations before the adapter is
+        // unregistered. Ordinary calls still use the revoked plugin scope.
+        return {adapter:owner.wrap(target,'adapter'),close};
+      };
+      const property: unknown=Reflect.get(target,key,target);
+      if(key==='providers'&&!liveTv&&Array.isArray(property)) {
+        const providers: readonly unknown[]=property;
+        return providers.map(provider=>scope.wrap(pluginObject(provider)));
+      }
+      if(typeof property!=='function')return property;
+      if(liveTv&&!Object.hasOwn(liveTv,key))return undefined;
+      if((kind==='adapter'||kind==='resource')&&key==='close')return property.bind(target);
+      if(!wrappers.has(key))wrappers.set(key,(...args)=>{
+        const detachedPosition=detachedProvider?.positions[key];
+        if(detachedProvider&&detachedPosition!==undefined&&Object.hasOwn(detachedProvider.positions,key)) {
+          const callerSignal=fields(args[detachedPosition]).signal;
+          const result=scope.call(target,key,args,detachedProvider.positions,false);
+          return scope.track(Promise.resolve(result).then(result=>{
+            if(!scope.active||!scope.admitted)throw error(503,'The plugin is unavailable.');
+            scope.controller.signal.throwIfAborted();
+            if(callerSignal!=null)callMember(callerSignal,'throwIfAborted',[]);
+            return detachedProvider.copy(key,result);
+          }));
+        }
+        if(liveTv) {
+          if(!scope.active||!scope.admitted)throw error(503,'The plugin is unavailable.');
+          const positions: SignalPositions=liveTv;
+          const position=positions[key];
+          const signal=scopedSignal(position===undefined?undefined:fields(args[position]).signal,scope.controller.signal);
+          signal.throwIfAborted();
+          let liveSourceId: string | undefined;
+          if(key==='getChannelStream') {
+            const options=fields(args[3]);
+            validateLiveTvStreamRequest(args[0],args[1],args[2],options);
+            const id=fields(fields(options.source).mediaSource).Id;
+            if(typeof id==='string')liveSourceId=id;
+          }
+          const result=scope.call(target,key,args,positions,false);
+          return scope.track(Promise.resolve(result).then(async result=>{
+            if(kind==='tuner'&&key==='getChannelStream')return scope.liveStream(result,signal,liveSourceId);
+            if(!scope.active||!scope.admitted)throw error(503,'The plugin is unavailable.');
+            signal.throwIfAborted();
+            validateLiveTvResult(kind,String(key),result);
+            if(key==='getChannelStreamMediaSources'||key==='getChannelItemMediaInfo') {
+              if (!Array.isArray(result)) throw new TypeError('A Live TV media source operation must return an array.');
+              const sources: readonly unknown[]=result;
+              return sources.map(value=>{
+                const source=fields(value);
+                return Object.freeze({mode:source.mode,
+                  ...(source.profile===undefined?{}:{profile:source.profile}),mediaSource:structuredClone(source.mediaSource)});
+              });
+            }
+            if(kind==='channel'&&(key==='getChannelItems'||key==='getChannelImage'))return structuredClone(result);
+            return result;
+          }));
+        }
+        const result=scope.call(target,key,args,kind==='adapter'?storageSignals:signals);
+        if(kind==='storage'&&key==='create')return Promise.resolve(result).then(adapter=>scope.wrap(pluginObject(adapter),'adapter'));
+        if(kind==='adapter'&&key==='watch')return scope.track(Promise.resolve(result).then(watcher=>{
+          if(!watcher||typeof fields(watcher).close!=='function')return watcher;
+          let closing: Promise<unknown> | undefined;
+          const close=(): Promise<unknown>=>closing??=scope.track(Promise.resolve().then(()=>{
+            scope.resources.delete(close);return callMember(watcher,'close',[]);
+          }));
+          scope.resources.add(close);
+          if(!scope.active||!scope.admitted||scope.controller.signal.aborted){
+            return closeAfterFailure(error(503,'The plugin is unavailable.'),close,'A storage watcher could not be admitted and cleanup failed.');
+          }
+          return scope.wrap({...fields(watcher),close},'resource');
+        }));
+        if(key==='prepareSave')return scope.track(Promise.resolve(result).then(prepared=>{
+          let closing: Promise<unknown> | undefined;
+          const close=(): Promise<unknown>=>closing??=scope.track(Promise.resolve().then(()=>{
+            scope.resources.delete(close);
+            if(prepared==null)throw new TypeError(`Cannot read properties of ${prepared} (reading 'close')`);
+            return callMember(prepared,'close',[],true);
+          }));
+          scope.resources.add(close);
+          return scope.wrap({...fields(prepared),close,async apply(...values: unknown[]){
+            let result: unknown;
+            try{result=await callMember(prepared,'apply',values);}catch(cause){return closeAfterFailure(cause,close,'A prepared save and its cleanup failed.');}
+            await close();return result;
+          }},'resource');
+        }));
+        return result;
+      });
+      return wrappers.get(key);
+    },has(_target,key){return key in value&&(!liveTv||typeof fields(value)[key]!=='function'||Object.hasOwn(liveTv,key));},
+      ownKeys(){return Reflect.ownKeys(value).filter(key=>!liveTv||typeof fields(value)[key]!=='function'||Object.hasOwn(liveTv,key));},
+      getOwnPropertyDescriptor(_target,key){
+        const descriptor=Reflect.getOwnPropertyDescriptor(value,key);if(!descriptor)return;
+        if(liveTv){const wrapped=proxy[key];if(typeof descriptor.value==='function'&&wrapped===undefined)return;
+          return {value:wrapped,writable:false,enumerable:descriptor.enumerable,configurable:true};}
+        return {...descriptor,configurable:true};
+      }});
+  }
+  async close() {
+    this.beginClose();
+    const results: PromiseSettledResult<unknown>[]=[];
+    while(this.resources.size||this.disposers.length||this.pending.size){
+      results.push(...await Promise.allSettled([...this.resources,...this.disposers.splice(0).reverse()].map(dispose=>Promise.resolve().then(dispose))));
+      while(this.pending.size)await Promise.allSettled([...this.pending]);
+    }
+    const failures=results.filter(r=>r.status==='rejected').map(r=>r.reason);
+    const reported=new Set(failures);
+    failures.push(...this.closeFailures,...this.liveCloseFailures.filter(cause=>!reported.has(cause)));
+    if(failures.length)throw new AggregateError(failures,'Plugin resources failed to close.');
+  }
+}
+
+type PluginExtensions = Record<Exclude<PluginExtensionKind, 'route' | 'storage' | 'subtitle' | 'lyric' | 'task' | 'metadata' | 'intro' | 'mediaSegment' | 'listings' | 'tuner' | 'channel'>, PluginFields> & {
+  metadata: MetadataExtension;
+  intro: IntroProvider & PluginFields;
+  mediaSegment: { name: string } & PluginFields;
+  route: RouteExtension;
+  storage: StorageExtension;
+  subtitle: SubtitleExtension;
+  lyric: LyricExtension;
+  task: Parameters<ScheduledTaskManager['register']>[0];
+  listings: LiveTvListingsProvider;
+  tuner: LiveTvTunerProvider;
+  channel: ChannelProvider;
+};
+type ExtensionAdmission = PluginScope['admission'];
+interface RegisteredExtension<Kind extends PluginExtensionKind = PluginExtensionKind> {
+  kind: Kind;
+  value: PluginExtensions[Kind];
+  dispose?: Disposer | void;
+}
+type ExtensionInstaller<Kind extends PluginExtensionKind> = (value: PluginExtensions[Kind], id: string, admission: ExtensionAdmission) => Awaitable<Disposer | void>;
+type ExtensionSink = (entry: RegisteredExtension, id: string, admission: ExtensionAdmission) => Awaitable<Disposer | void>;
+interface ActivePlugin {
+  id: string;
+  scope: PluginScope;
+  entries: RegisteredExtension[];
+  module: unknown;
+}
+
+interface PluginRecord {
+  package: StoredPluginPackageDescriptor | null;
+  enabled: boolean;
+  configuration?: unknown;
+  configurationKey?: string;
+}
+type InstalledPluginRecord = PluginRecord & { package: StoredPluginPackageDescriptor };
+interface PluginState {
+  generation: string;
+  plugins: Record<string, PluginRecord>;
+}
+interface StoredPluginState {
+  generation: string;
+  plugins: Record<string, unknown>;
+}
+type PluginStatus = 'active' | 'disabled' | 'failed' | 'unavailable' | 'uninstalled';
+interface PluginDescription {
+  id: string;
+  name: unknown;
+  version: unknown;
+  digest: unknown;
+  installed: boolean;
+  enabled: boolean;
+  status: PluginStatus;
+  error: unknown;
+  configuration: unknown;
+  effectiveConfiguration: unknown;
+  fields: unknown;
+  extensions: PluginExtensionKind[];
+}
+interface PluginConfigurationBinding {
+  getCurrent(): unknown;
+  save(value: PluginFields): unknown;
+  fields: Readonly<Record<string, unknown>>;
+}
+interface PluginHostPaths {
+  programDataPath?: string | null;
+  configurationDirectoryPath?: string | null;
+  dataPath?: string | null;
+  imageCachePath?: string | null;
+  metadataPath?: string | null;
+  cachePath?: string | null;
+  pluginStoragePath?: string;
+}
+export interface PluginHostOptions extends PluginHostPaths {
+  directory?: string | null;
+  snapshotOf?: string | null;
+  preinstalled?: string | false | null;
+  options?: Readonly<Record<string, unknown>>;
+  configurationBindings?: ReadonlyMap<string, PluginConfigurationBinding>;
+  onError?(error: unknown, detail?: unknown): unknown;
+}
+type OpenPluginHost = PluginHost & { directory: string; temporary: boolean };
+type InstallPluginOptions = { update?: boolean; expectedId?: string; replace?: boolean; signal?: AbortSignal };
+
+function isOpenHost(host: PluginHost): host is OpenPluginHost {
+  return typeof host.directory === 'string' && typeof host.temporary === 'boolean';
+}
+function isInstalled(record: PluginRecord | undefined): record is InstalledPluginRecord {
+  return Boolean(record?.package);
+}
+function isExtensionKind<Kind extends PluginExtensionKind>(entry: RegisteredExtension, kind: Kind): entry is RegisteredExtension<Kind> {
+  return entry.kind === kind;
+}
+function validatePluginState(value: unknown): asserts value is StoredPluginState {
+  if (value == null) throw new TypeError(`Cannot read properties of ${value} (reading 'plugins')`);
+  const state = fields(value);
+  if (!object(state.plugins) || typeof state.generation !== 'string') throw new TypeError('Invalid plugin state.');
+}
+function validatePluginRecord(id: string, value: unknown): asserts value is PluginRecord {
+  if (!validPluginId(id) || !object(value) || typeof value.enabled !== 'boolean'
+    || (value.configurationKey === undefined ? !object(value.configuration) : typeof value.configurationKey !== 'string' || Object.hasOwn(value,'configuration'))) {
+    throw new TypeError('Invalid persistent plugin record.');
+  }
+  if (value.package !== null) {
+    const descriptor = value.package;
+    if (!object(descriptor)) throw new TypeError('Invalid persistent plugin record.');
+    const declaration = fields(fields(descriptor.manifest).mediamanager);
+    if (declaration.id !== id || declaration.configurationKey !== value.configurationKey) throw new TypeError('Invalid persistent plugin record.');
+  }
+}
+
+export const defaultPluginDirectory = (programDataPath: string) => path.join(programDataPath, 'plugins', 'node');
+
+export class PluginHost {
+  declare directory: string | null | undefined;
+  declare temporary?: boolean;
+  declare readonly paths: PluginHostPaths;
+  declare readonly preinstalled: string | false | null;
+  declare readonly options: Readonly<Record<string, unknown>>;
+  declare readonly onError: NonNullable<PluginHostOptions['onError']>;
+  declare readonly configurationBindings: ReadonlyMap<string, PluginConfigurationBinding>;
+  declare readonly catalog: PluginCatalog;
+
+  #state: PluginState={generation:randomUUID(),plugins:{}};
+  #active=new Map<string, ActivePlugin>();
+  #failures=new Map<string, unknown>();
+  #tail: Promise<unknown>=Promise.resolve();
+  #closing?: Promise<void>;
+  #closed=false;
+  #services: unknown;
+  #sinks=new Map<PluginExtensionKind, ExtensionSink>();
+  #listeners=new Set<(description: PluginDescription) => unknown>();
+  #images=new WeakMap<StoredPluginPackageDescriptor, Buffer>();
+  #imageReads=new Map<StoredPluginPackageDescriptor, Promise<Buffer | undefined>>();
+  #lease?: OperationLease;
+  static async open(options: PluginHostOptions={}): Promise<OpenPluginHost> {
+    const host=new PluginHost(options);
+    try {
+      await host.#open(options.snapshotOf);
+      if (!isOpenHost(host)) throw new TypeError('Plugin host requires its open directory.');
+      return host;
+    } catch (e) { await host.close().catch(()=>{});throw e; }
+  }
+  constructor(paths: PluginHostOptions={}) {
+    const {directory,programDataPath,configurationDirectoryPath,dataPath,imageCachePath,preinstalled=officialPackagesPath,options={},configurationBindings=new Map(),onError=()=>{}}=paths;
+    this.directory=directory??(programDataPath && defaultPluginDirectory(programDataPath));
+    this.paths={programDataPath,configurationDirectoryPath,dataPath,get metadataPath(){return paths.metadataPath;},get cachePath(){return paths.cachePath;},imageCachePath};this.preinstalled=preinstalled;this.options=options;this.onError=onError;
+    this.configurationBindings=configurationBindings;
+    this.catalog = new PluginCatalog(this);
+  }
+  #openedDirectory(): string {
+    if (typeof this.directory !== 'string') throw new TypeError('Plugin host requires its open directory.');
+    return this.directory;
+  }
+  async #open(snapshotOf?: string | null) {
+    if (snapshotOf) {
+      if (this.directory) throw new TypeError('A plugin snapshot requires an isolated temporary host.');
+      await physicalDirectory(snapshotOf, { missing: true });
+    }
+    this.temporary=!this.directory;
+    this.directory??=await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'mediamanager-plugins-'));
+    this.paths.pluginStoragePath = this.directory;
+    await physicalDirectory(this.directory,{missing:true}); await fs.mkdir(this.directory,{recursive:true}); await physicalDirectory(this.directory);
+    let identity=await fs.realpath(this.directory);
+    if(process.platform==='win32')identity=identity.replace(/^\\\\\?\\UNC\\/u,'\\\\').replace(/^\\\\\?\\/u,'').toLowerCase();
+    try{this.#lease=await acquireOperationLease('plugin-host:'+identity,{label:'Plugin host'});}
+    catch(e){if(failureProperty(e,'code')==='OPERATION_LEASE_ACTIVE')throw Object.assign(error(409,'The plugin directory is already in use.'),{cause:e});throw e;}
+    const lock=path.join(this.directory,'host.lock');
+    // This is diagnostic state; only the OS lease admits an owner.
+    await atomicJson(lock,{pid:process.pid,token:randomUUID()});
+    let stored: unknown=this.#state;
+    try{stored=JSON.parse(await fs.readFile(path.join(snapshotOf ?? this.directory,'state.json'),'utf8'));}
+    catch(e){if(failureProperty(e,'code')!=='ENOENT')throw e;}
+    validatePluginState(stored);
+    const plugins: Record<string, PluginRecord>={};
+    for (const [id,record] of Object.entries(stored.plugins)) {
+      validatePluginRecord(id,record);
+      if (snapshotOf && record.enabled && record.package) {
+        // Stage the verified bytes from the selected generation without acquiring its lease or changing its SDK files.
+        record.package = await stageInstalledPackage(snapshotOf, record.package, this.directory);
+      }
+      plugins[id]=record;
+    }
+    this.#state={...stored,plugins};
+    // The state generation is the commit record. Interrupted preparations never replace it.
+    await this.#clearTransaction();
+    if(this.preinstalled) {
+      let entries: Dirent[]=[];
+      try{entries=await fs.readdir(this.preinstalled,{withFileTypes:true});}catch(e){this.onError(e);}
+      for(const entry of entries.sort((a,b)=>a.name.localeCompare(b.name))) {
+        if(!entry.isDirectory())continue;
+        try {
+          const source=path.join(this.preinstalled,entry.name),{manifest}=await inspectPackage(source),id=manifest.mediamanager.id;
+          if(!Object.hasOwn(this.#state.plugins,id)) {
+            this.#state.plugins[id]=this.#record(await stagePackage(source,this.directory),manifest.mediamanager.defaultEnabled !== false);
+          }
+        }catch(e){this.onError(e);}
+      }
+    }
+    for (const [id, record] of Object.entries(this.#state.plugins)) {
+      // The isolated snapshot only stages releases for enabled plugins.
+      if (!record.package || snapshotOf && !record.enabled) continue;
+      const needsImageCheck = record.package.manifest.mediamanager.imagePath != null && record.package.hasImage === undefined;
+      if (record.package.digestVersion === undefined || needsImageCheck) {
+        try { record.package = await upgradePackageDigest(this.directory, record.package); }
+        catch (e) { this.#failures.set(id,failureMessage(e)); this.onError(e); }
+      }
+    }
+    await this.#persist();
+    for(const [id,record] of Object.entries(this.#state.plugins))if(isInstalled(record)&&record.enabled&&!this.#failures.has(id)) {
+      try{await this.#start(id,record);}catch(e){this.#failures.set(id,failureMessage(e));this.onError(e);}
+    }
+    await this.#collectPackages();
+  }
+  #enqueue<T>(operation: () => Awaitable<T>): Promise<T> {
+    if(this.#closed)return Promise.reject(error(503,'The plugin host is closing.'));
+    const pending=this.#tail.then(()=>{
+      const lease=this.#lease;
+      if(!lease)throw new TypeError("Cannot read properties of undefined (reading 'assertHeld')");
+      lease.assertHeld();return operation();
+    });
+    this.#tail=pending.catch(()=>{});return pending;
+  }
+  async #persist() {await atomicJson(path.join(this.#openedDirectory(),'state.json'),this.#state);}
+  #record(staged: PluginPackageDescriptor, enabled: boolean, previous?: PluginRecord): PluginRecord {
+    const key=staged.manifest.mediamanager.configurationKey;
+    if(key!==undefined&&(!key||typeof key!=='string'))throw new TypeError('A named plugin configuration key must be a nonempty string.');
+    return {package:staged,enabled,...(key===undefined?{configuration:previous?.configuration??{}}:{configurationKey:key})};
+  }
+  #binding(id: string, record: PluginRecord): PluginConfigurationBinding {
+    if(record.configurationKey!==undefined) {
+      const binding=this.configurationBindings.get(record.configurationKey);
+      if(!binding)throw error(503,'The plugin named configuration store is unavailable.');
+      return binding;
+    }
+    return createConfigurationBinding({getCurrent:()=>record.configuration,
+      save:configuration=>this.#change(id,{...record,configuration:clone(configuration)})});
+  }
+  entries<Kind extends PluginExtensionKind>(kind: Kind): PluginExtensions[Kind][] {
+    return [...this.#active.values()].filter(active=>active.scope.admitted)
+      .flatMap(active=>active.entries.filter(entry=>isExtensionKind(entry,kind)).map(entry=>entry.value));
+  }
+  async bind<Kind extends PluginExtensionKind>(kind: Kind, install: ExtensionInstaller<Kind>) {
+    if(this.#sinks.has(kind))throw new Error('Extension consumer is already bound.');
+    const sink: ExtensionSink=(entry,id,admission)=>{
+      if(!isExtensionKind(entry,kind))throw new TypeError('Plugin extension consumer kind does not match.');
+      return install(entry.value,id,admission);
+    };
+    this.#sinks.set(kind,sink);
+    for (const active of this.#active.values()) for (const entry of active.entries.filter(entry => isExtensionKind(entry,kind))) {
+      entry.dispose = await install(entry.value, active.id, active.scope.admission);
+    }
+  }
+  async connect(services: unknown) {
+    this.#services=services;
+    for(const [id,active]of [...this.#active])try{await callMember(active.module,'connect',[services],true);}
+    catch(e){await this.#stop(id).catch(cleanup=>this.onError(cleanup));this.#failures.set(id,failureMessage(e));this.onError(e);}
+  }
+  async #start(id: string, record: InstalledPluginRecord, { admit=true }={}) {
+    const root=this.#openedDirectory();
+    const directory=await verifyRelease(root,record.package), scope=new PluginScope();
+    const active: ActivePlugin={id,scope,entries:[],module:{}};
+    const dataPath=path.join(root,'data',id),cachePath=path.join(root,'cache',id);
+    await physicalDirectory(dataPath,{missing:true});await physicalDirectory(cachePath,{missing:true});
+    await fs.mkdir(dataPath,{recursive:true});await fs.mkdir(cachePath,{recursive:true});
+    await physicalDirectory(dataPath); await physicalDirectory(cachePath);
+    const binding=this.#binding(id,record);
+    const activationConfiguration=record.configurationKey===undefined?clone(binding.getCurrent()):undefined;
+    const getConfiguration=record.configurationKey===undefined?()=>activationConfiguration:()=>binding.getCurrent();
+    const context={id,paths:this.paths,dataPath,cachePath,getConfiguration,options:this.options[id]??{},
+      signal:scope.controller.signal,own:(dispose: Disposer)=>{if(typeof dispose!=='function')throw new TypeError('A disposer is required.');scope.own(dispose);},
+      run:<T>(operation: (signal: AbortSignal) => T)=>{if(!scope.active)throw error(503,'The plugin is stopped.');return scope.track(Promise.resolve().then(()=>operation(scope.controller.signal)));},
+      logger:{error:this.onError,warn:this.onError},
+      register:async<Kind extends PluginExtensionKind>(kind: Kind,value: PluginExtensions[Kind])=>{
+        if(!kinds.has(kind)||!object(value)||!scope.active)throw new TypeError('Invalid plugin extension registration.');
+        const entry: RegisteredExtension<Kind>={kind,value};
+        if(isExtensionKind(entry,'metadata'))validateMetadataExtension(entry.value);
+        if(kind==='intro'&&typeof fields(value).getIntros!=='function')throw new TypeError('An intro provider requires getIntros.');
+        if(kind==='mediaSegment' && (typeof value.name!=='string' || !value.name.trim()))throw new TypeError('A media segment provider requires a name.');
+        if(kind==='lyric')validateLyricExtension(value);
+        if(kind==='subtitle')validateSubtitleExtension(value);
+        if(isLiveTvExtensionKind(kind))validateLiveTvExtension(kind,value);
+        const wrapped=scope.wrap(value,kind);
+        entry.value=wrapped;
+        active.entries.push(entry);
+        const install=this.#sinks.get(kind);if(install)entry.dispose=await install(entry,id,scope.admission);
+        return wrapped;
+      }};
+    this.#active.set(id,active);
+    try {
+      if (typeof record.package.manifest.mediamanager.entry !== 'string') throw new TypeError('Invalid Node plugin manifest.');
+      const module: unknown=await import(pathToFileURL(path.join(directory,record.package.manifest.mediamanager.entry)).href+'?activation='+randomUUID());
+      if(typeof fields(module).activate!=='function')throw new TypeError('Plugin entry must export activate(context).');
+      await callMember(module,'validateConfiguration',()=>[clone(binding.getCurrent())],true);
+      active.module=await callMember(module,'activate',[Object.freeze(context)])??{};
+      if(fields(active.module).close)scope.own(()=>callMember(active.module,'close',[]));
+      if(this.#services)await callMember(active.module,'connect',[this.#services],true);
+      if (admit) { scope.admit(); this.#failures.delete(id); }
+    }catch(e){await this.#stop(id).catch(cleanup=>this.onError(cleanup));throw e;}
+  }
+  async #stop(id: string) {
+    const active=this.#active.get(id);if(!active)return;
+    this.#active.delete(id);active.scope.beginClose();
+    const results=await Promise.allSettled(active.entries.map(entry=>Promise.resolve().then(()=>entry.dispose?.())));
+    try{await active.scope.close();}catch(e){results.push({status:'rejected',reason:e});}
+    const failures=results.filter(r=>r.status==='rejected').map(r=>r.reason);if(failures.length)throw new AggregateError(failures,'Plugin shutdown failed.');
+  }
+  #status(id: string, record: PluginRecord): PluginStatus {
+    if (this.#active.get(id)?.scope.admitted) return 'active';
+    if (this.#failures.has(id)) return 'failed';
+    if (!record.package) return 'uninstalled';
+    return record.enabled ? 'unavailable' : 'disabled';
+  }
+  #describe(id: string, record: PluginRecord): PluginDescription {
+    let binding: PluginConfigurationBinding | null=null, bindingError: unknown=null;
+    try{binding=this.#binding(id,record);}catch(e){bindingError=failureMessage(e);}
+    const candidate=this.#active.get(id), active=candidate?.scope.admitted?candidate:undefined;
+    const current=binding?clone(binding.getCurrent()):null;
+    const module=fields(active?.module);
+    const effective=module.configuration!==undefined?clone(module.configuration):current;
+    const fieldDefinitions=module.fields!==undefined?clone(module.fields):binding?clone(binding.fields):{};
+    const status=this.#status(id,record);
+    const failure=this.#failures.get(id)??(record.package&&record.enabled?bindingError:null);
+    return {id,name:record.package?.manifest.mediamanager.name??id,
+      version:record.package?.manifest.version??null,digest:record.package?.digest??null,installed:Boolean(record.package),enabled:record.enabled,
+      status,error:failure,configuration:current,effectiveConfiguration:effective,fields:fieldDefinitions,
+      extensions:active?.entries.map(e=>e.kind)??[]};
+  }
+  list() {return Object.entries(this.#state.plugins).map(([id,record])=>this.#describe(id,record));}
+  manifest(id: string) {
+    const record = this.#required(id), status = this.#status(id,record);
+    const nativeStatus = { active: 'Active', disabled: 'Disabled', failed: 'Malfunctioned', unavailable: 'NotSupported', uninstalled: undefined }[status];
+    return pluginManifest(record.package.manifest, nativeStatus, record.package.hasImage);
+  }
+  hasProfile(id: string) { return Object.hasOwn(this.#state.plugins, id); }
+  nativeList() {
+    return Object.entries(this.#state.plugins).filter(([,record]) => record.package).map(([id]) => {
+      const manifest = this.manifest(id);
+      return { Name: manifest.name, Version: nativePluginVersion(manifest.version),
+        ConfigurationFileName: null, Description: manifest.description, Id: manifest.guid, CanUninstall: true,
+        HasImage: Boolean(manifest.imagePath), Status: manifest.status };
+    }).sort((a, b) => Number(callMember(a.Name,'localeCompare',[b.Name])));
+  }
+  installedByGuid(guid: string | undefined, version?: string | null) {
+    const id = Object.keys(this.#state.plugins).find(key => pluginGuid(key) === guid);
+    if (id === undefined) throw error(404,'Plugin is not installed.');
+    this.#required(id, version);
+    return id;
+  }
+  image(id: string, version?: string | null) { return this.#enqueue(() => {
+    const installed = this.#required(id, version).package, image = installed.manifest.mediamanager.imagePath;
+    const contentType = imageType(image);
+    if (!installed.hasImage || !contentType) throw error(404, 'Plugin image not found.');
+    const cached = this.#images.get(installed);
+    if (cached) return { bytes: cached, contentType };
+    let pending = this.#imageReads.get(installed);
+    if (!pending) {
+      pending = installedImage(this.#openedDirectory(), installed, image).then(bytes => {
+        if (bytes && bytes.length <= 512 * 1024) this.#images.set(installed, bytes);
+        return bytes;
+      });
+      this.#imageReads.set(installed, pending);
+      void pending.finally(() => {
+        this.#imageReads.delete(installed);
+        if (!this.#closed && !Object.values(this.#state.plugins).some(record => record.package?.release === installed.release)) {
+          return this.#enqueue(() => this.#collectPackages());
+        }
+      }).catch(() => {});
+    }
+    return { bytes: pending, contentType };
+  }).then(async ({ bytes, contentType }) => {
+    const image = await bytes;
+    if (!image) throw error(404, 'Plugin image not found.');
+    return { bytes: Buffer.from(image), contentType };
+  }); }
+  get(id: string | undefined): PluginDescription {
+    if(id===undefined||!Object.hasOwn(this.#state.plugins,id))throw error(404,'Plugin not found.');
+    return this.#describe(id,this.#state.plugins[id]);
+  }
+  subscribe(listener: (description: PluginDescription) => unknown) {this.#listeners.add(listener);return()=>this.#listeners.delete(listener);}
+  async #packageModule(record: InstalledPluginRecord): Promise<unknown> {
+    const directory = await verifyRelease(this.#openedDirectory(), record.package);
+    if (typeof record.package.manifest.mediamanager.entry !== 'string') throw new TypeError('Invalid Node plugin manifest.');
+    return import(pathToFileURL(path.join(directory,record.package.manifest.mediamanager.entry)).href);
+  }
+  async #change(id: string, next: PluginRecord, signal?: AbortSignal): Promise<PluginDescription> {
+    signal?.throwIfAborted();
+    const previous=this.#state.plugins[id];
+    if(isInstalled(next) && (next.enabled || next.package.digest !== previous?.package?.digest
+      || JSON.stringify(next.configuration) !== JSON.stringify(previous?.configuration))) {
+      const module=await this.#packageModule(next);
+      if(typeof fields(module).activate!=='function')throw new TypeError('Plugin entry must export activate(context).');
+      await callMember(module,'validateConfiguration',()=>[clone(this.#binding(id,next).getCurrent())],true);
+    }
+    const directory=this.#openedDirectory();
+    await atomicJson(path.join(directory,'transaction.json'),{id,baseGeneration:this.#state.generation,previous:previous??null,next});
+    try {
+      await this.#stop(id);
+      if(isInstalled(next)&&next.enabled)await this.#start(id,next,{admit:false});
+      signal?.throwIfAborted();
+      const state={generation:randomUUID(),plugins:{...this.#state.plugins,[id]:next}};
+      await atomicJson(path.join(directory,'state.json'),state);this.#state=state;
+      this.#active.get(id)?.scope.admit();
+      this.#failures.delete(id);
+    }catch(e){
+      await this.#stop(id).catch(cleanup=>this.onError(cleanup));
+      if(isInstalled(previous)&&previous.enabled)try{await this.#start(id,previous);}
+      catch(recovery){this.#failures.set(id,failureMessage(recovery));throw new AggregateError([e,recovery],'Plugin change and recovery failed.');}
+      throw e;
+    }finally{await this.#clearTransaction();}
+    await this.#collectPackages();
+    await this.#notify(id);
+    return this.get(id);
+  }
+  update(id: string, source: string) {return this.install(source,{update:true,id});}
+  install(source: string, {update=false,id:expectedId}: {update?: boolean; id?: string}={}) {return this.#enqueue(async()=>
+    this.#install(await stagePackage(source,this.#openedDirectory()),{update,expectedId}));}
+  installRelease(inspected: InspectedPluginPackage, signal: AbortSignal) { return this.#enqueue(async () => {
+    signal.throwIfAborted();
+    return this.#install(await stageInspectedPackage(inspected, this.#openedDirectory()), { replace: true, signal });
+  }); }
+  async #install(staged: PluginPackageDescriptor, {update,expectedId,replace,signal}: InstallPluginOptions) {
+    const id=staged.manifest.mediamanager.id,old=this.#state.plugins[id];
+    try{
+      if(expectedId!==undefined&&id!==expectedId)throw error(409,'Update package has a different plugin identity.');
+      if(update&&!old?.package)throw error(404,'Plugin is not installed.');
+      if(!update&&!replace&&old?.package)throw error(409,'Plugin is already installed.');
+      if(old?.package&&staged.manifest.name!==old.package.manifest.name)throw error(409,'Plugin package identity cannot change during update.');
+      return await this.#change(id,this.#record(staged,old?.enabled??true,old),signal);
+    }finally{await this.#collectPackages();}
+  }
+  configure(id: string, configuration: unknown) {return this.#enqueue(async()=>{
+    const record=this.#required(id);if(!object(configuration))throw error(400,'Plugin configuration must be an object.');
+    const binding=this.#binding(id,record);
+    if(record.configurationKey!==undefined) {
+      const module=await this.#packageModule(record);
+      const value={...fields(binding.getCurrent()),...configuration};
+      await callMember(module,'validateConfiguration',[value],true);
+      await binding.save(value);
+      await this.#notify(id);
+      return this.get(id);
+    }
+    return binding.save(configuration);
+  });}
+  setEnabled(id: string, enabled: unknown, version?: string | null) {return this.#enqueue(async()=>{if(typeof enabled!=='boolean')throw error(400,'Enabled must be a boolean.');return this.#change(id,{...this.#required(id,version),enabled});});}
+  uninstall(id: string, version?: string | null) {return this.#enqueue(async()=>{const old=this.#required(id,version);return this.#change(id,{...old,package:null,enabled:false});});}
+  async #notify(id: string) {for (const listener of this.#listeners) try { await listener(this.get(id)); } catch (e) { this.onError(e); }}
+  clearCache(id: string | undefined) {return this.#enqueue(async()=>{
+    if(id===undefined)throw error(404,'Plugin is not installed.');
+    const record=this.#required(id),failures: unknown[]=[];
+    try {
+      await this.#stop(id);
+      const module = await this.#packageModule(record);
+      const cachePath = path.join(this.#openedDirectory(), 'cache', id);
+      await callMember(module,'clearCache',()=>[{ paths: this.paths, cachePath, options: this.options[id] ?? {} }, this.#services],true);
+      await fs.rm(cachePath, { recursive: true, force: true });
+    } catch(e){failures.push(e);}
+    if(record.enabled)try{await this.#start(id,record);}catch(e){this.#failures.set(id,failureMessage(e));failures.push(e);}
+    await this.#notify(id);
+    if(failures.length===1)throw failures[0];if(failures.length)throw new AggregateError(failures,'Plugin cache cleanup and restart failed.');
+    return this.get(id);});}
+  #required(id: string, version?: string | null): InstalledPluginRecord {
+    const record=validPluginId(id)?this.#state.plugins[id]:undefined;
+    if(!isInstalled(record) || version !== undefined && nativePluginVersion(record.package.manifest.version) !== version)
+      throw error(404,'Plugin is not installed.');
+    return record;
+  }
+  async #clearTransaction() {
+    try{await fs.rm(path.join(this.#openedDirectory(),'transaction.json'),{force:true});}
+    catch(cause){try{this.onError(cause);}catch{}}
+  }
+  async #collectPackages() {
+    const retained=new Set(Object.values(this.#state.plugins).filter(isInstalled).map(r=>r.package.release));
+    for (const installed of this.#imageReads.keys()) retained.add(installed.release);
+    // Cleanup and its diagnostics cannot change a committed result or replace
+    // the original failure. Retained releases are never candidates for removal.
+    const report=(cause: unknown)=>{try{this.onError(cause);}catch{}};
+    const root=path.join(this.#openedDirectory(),'packages');let entries;
+    try{await fs.mkdir(root,{recursive:true});entries=await fs.readdir(root,{withFileTypes:true});}
+    catch(cause){report(cause);return;}
+    for(const entry of entries)if(entry.isDirectory()&&/^[0-9a-f-]{36}$/.test(entry.name)&&!retained.has(entry.name)){
+      try{await fs.rm(path.join(root,entry.name),{recursive:true,force:true});}catch(cause){report(cause);}
+    }
+  }
+  beginClose() {
+    this.#closed = true;
+    const images = this.#tail.then(async () => { await Promise.allSettled(this.#imageReads.values()); });
+    return Promise.all([images, this.catalog.close()]);
+  }
+  close() {
+    if(this.#closing)return this.#closing;const drained=this.beginClose();
+    return this.#closing=(async()=>{await drained;const results=await Promise.allSettled([...this.#active.keys()].map(id=>this.#stop(id)));
+      const attempt=async (operation: Disposer)=>{try{await operation();}catch(reason){results.push({status:'rejected',reason});}};
+      const lease=this.#lease,directory=this.directory;
+      if(lease)await attempt(()=>fs.rm(path.join(this.#openedDirectory(),'host.lock'),{force:true}));
+      if(this.temporary&&directory)await attempt(()=>fs.rm(directory,{recursive:true,force:true}));
+      if(lease){await attempt(()=>lease.release());this.#lease=undefined;}
+      const failures=results.filter(r=>r.status==='rejected').map(r=>r.reason);if(failures.length)throw new AggregateError(failures,'Plugin host shutdown failed.');})();
+  }
+}

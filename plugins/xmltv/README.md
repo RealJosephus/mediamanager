@@ -4,11 +4,11 @@ Configure each XMLTV source in Live TV. The plugin registers the `xmltv` listing
 
 ## Source and cache
 
-Local sources use the metadata VFS identity map. A mapped Windows share accepts either slash spelling. HTTP sources follow redirects and select gzip from the final URL’s `.gz` or `.gzip` suffix before the query string. The download timeout is 15 minutes. A failed gzip transfer discards the temporary file. A previously published copy can satisfy the read. [Source and cache code](provider.js)
+Local sources use the metadata VFS identity map. A mapped Windows share accepts either slash spelling. HTTP sources follow redirects and select gzip from the final URL’s `.gz` or `.gzip` suffix before the query string. The download timeout is 15 minutes. A failed gzip transfer discards the temporary file. A previously published copy can satisfy the read. [Source and cache code](provider.ts)
 
 Both local and HTTP sources store the copied or decompressed bytes in `<Id>.xml`. A cache entry is fresh for one hour. After a failed refresh, the provider can serve a stale copy. Remote retry backoff lasts one hour and uses the exact source path. Validating the source clears its failure record. A caller cancellation removes the writer’s `<Id>.xml.tmp` and allows an immediate retry. IDs containing a path separator, NUL or colon are rejected. An admitted writer owns its temporary file until it closes. [Cache tests](../../tests/plugins/xmltv-cache.test.js)
 
-To reload an edited guide, clear the plugin cache with `DELETE /Plugins/xmltv/Cache`, then query the saved provider’s lineups. Clearing drains active provider work and removes `<Id>.xml` and `<Id>.xml.tmp` for configured XMLTV IDs, including when the plugin is disabled. It uses the configured filesystem and cache root, normally the application’s `cachePath/xmltv`. Unrelated files in a shared guide cache survive. The host also clears the plugin’s private cache directory. [Cache implementation](index.js) · [Source management tests](../../tests/plugins/xmltv-source-management.test.js)
+To reload an edited guide, clear the plugin cache with `DELETE /Plugins/xmltv/Cache`, then query the saved provider’s lineups. Clearing drains active provider work and removes `<Id>.xml` and `<Id>.xml.tmp` for configured XMLTV IDs, including when the plugin is disabled. It uses the configured filesystem and cache root, normally the application’s `cachePath/xmltv`. Unrelated files in a shared guide cache survive. The host also clears the plugin’s private cache directory. [Cache implementation](index.ts) · [Source management tests](../../tests/plugins/xmltv-source-management.test.js)
 
 ## Native comparison
 

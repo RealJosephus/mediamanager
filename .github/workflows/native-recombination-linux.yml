@@ -20,6 +20,8 @@ jobs:
           node-version: '24.16.0'
       - name: Install build dependencies
         run: npm ci --bin-links=false --ignore-scripts
+      - name: Build TypeScript runtime
+        run: npm run build
       - name: Install current compatible Linux build prerequisites
         shell: bash
         run: |

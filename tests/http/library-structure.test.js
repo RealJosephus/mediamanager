@@ -17,6 +17,7 @@ import { projectStructureObservation, structureNormalizer } from './fixtures/lib
 export const requiredValidationServices = ['dotnet', 'jellyfinDll'];
 after(archiveStructureFiles);
 const id = 'ca200000000000000000000000000009';
+const portableRenameRejections = new Set(['rename-invalid-53', 'rename-invalid-55', 'rename-invalid-57', 'rename-invalid-58']);
 
 test('library structure executes two current Native MVC, permission, rename and CollectionFolder consumers', async () => {
   const captured = await currentLibraryStructure();
@@ -147,6 +148,18 @@ for (const sample of structureInput.cases) test('LibraryStructure current Native
   await captured.recordCandidate(actual);
   const index = structureInput.cases.indexOf(sample);
   const expected = captured.projections[index], projected = projectStructureObservation(actual, sample);
+  if (portableRenameRejections.has(sample.name)) {
+    // Managed library names must survive transfer across supported platforms.
+    // Keep the native observations and verify rejection before any file or manager operation.
+    assert.deepEqual(actual.calls, []);
+    assert.deepEqual(actual.moveAttempts, []);
+    assert.deepEqual(projected, {
+      name: sample.name, status: 400, contentType: 'application/json; charset=utf-8', allow: [], hasJson: true,
+      body: 'The new name is not a valid library name.', consumerRequests: [], refreshRequests: [], injectedFailure: null,
+      beforeFiles: expected.beforeFiles, files: expected.beforeFiles, events: [], savedOptions: null, optionsRead: null,
+    });
+    return;
+  }
   if (sample.name === 'rename-same') {
     const nativeSteps = renameSteps(captured.native.results[index], sample);
     assert.equal(nativeSteps.length, 2);

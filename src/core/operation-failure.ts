@@ -1,9 +1,14 @@
+export function failureProperty(value: unknown, key: string): unknown {
+  if (value == null) return undefined;
+  const properties: Record<string, unknown> = Object(value);
+  return properties[key];
+}
+
 /** Keep cleanup failures in order without replacing the original rejection. */
 export function operationFailure(errors: readonly unknown[], fallback?: string): unknown {
   if (errors.length === 1) return errors[0];
   const primary = errors[0];
-  const diagnostic = (key: string): unknown =>
-    primary == null ? undefined : Reflect.get(Object(primary), key, primary);
+  const diagnostic = (key: string) => failureProperty(primary, key);
   let message = fallback;
   try { const value = diagnostic('message'); if (typeof value === 'string') message = value; }
   catch { /* Diagnostic getters cannot replace an operation failure. */ }

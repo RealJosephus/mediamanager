@@ -18,6 +18,10 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: '24.16.0'
+      - name: Install build dependencies
+        run: npm ci --bin-links=false --ignore-scripts
+      - name: Build TypeScript runtime
+        run: npm run build
       - name: Check original source containers and actual static dependency scope
         run: node --test tests/release/windows-native-build-inputs.test.js
       - name: Capture GNU Make dependency and source metadata without building packages

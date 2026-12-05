@@ -7,6 +7,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'acorn';
 import { repositoryRoot, validationPath } from './paths.js';
 
+const reviewedPluginEntryImport = /^import\(pathToFileURL\(path\.join\(directory,\s*(?:record|next)\.package\.manifest\.mediamanager\.entry\)\)\.href(?:\s*\+\s*'\?activation='\s*\+\s*randomUUID\(\))?\)$/u;
+
 export const dependencyVariables = Object.freeze({
   postgres: 'MEDIAMANAGER_TEST_POSTGRES',
   nativeSqlite: 'MEDIAMANAGER_TEST_NATIVE_SQLITE',
@@ -572,6 +574,8 @@ export function analyzeJavaScriptDependencies(source, { sourcePath, platform = p
       return;
     }
     if (specifier === null) {
+      if (sourcePath === 'src/plugins/host.js' && node.type === 'ImportExpression'
+        && reviewedPluginEntryImport.test(source.slice(node.start, node.end))) return;
       const value = { kind, reason: 'non-static-specifier', start: node.start, end: node.end };
       unresolved.set(`${kind}:${node.start}:${node.end}`, value);
     } else if (localSpecifier(specifier)) {
@@ -1124,13 +1128,9 @@ export async function inventory(environment = process.env) {
         ? analyzeJavaScriptDependencies(source, { sourcePath: path.relative(repositoryRoot, filename).replaceAll('\\', '/') }) : { importSpecifiers: [], unresolvedImports: [], unresolvedExecutables: [],
           tools: [], environmentVariables: [],
           testRegistrations: 0, conditionalRegistration: false, referenceDeclarations: [], fixtureSpecifiers: [] };
-      // The host loads verified installed byte copies. Bind both reviewed
-      // load expressions and every bundled package to the candidate closure.
+      // The host loads verified installed byte copies. Bind every bundled
+      // package behind its reviewed load expressions to the candidate closure.
       if(path.relative(repositoryRoot,filename).replaceAll('\\','/')==='src/plugins/host.js'){
-        analysis.unresolvedImports=analysis.unresolvedImports.filter(entry=>{
-          const expression=source.slice(entry.start,entry.end);
-          return !/^import\(pathToFileURL\(path\.join\(directory,(?:record|next)\.package\.manifest\.mediamanager\.entry\)\)\.href(?:\+'\?activation='\+randomUUID\(\))?\)$/u.test(expression);
-        });
         for(const entry of await readdir(path.join(repositoryRoot,'plugins'),{withFileTypes:true})){
           if(!entry.isDirectory())continue;
           const name=entry.name;

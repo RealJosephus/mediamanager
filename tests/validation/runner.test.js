@@ -207,6 +207,15 @@ test('dependency parser covers compact modules, static dynamic imports, CommonJS
   assert.equal(dynamic.unresolvedImports.length, 2);
   assert.ok(dynamic.unresolvedImports.every(entry => entry.reason === 'non-static-specifier'));
 
+  const pluginLoads = `
+    await import(pathToFileURL(path.join(directory, record.package.manifest.mediamanager.entry)).href + '?activation=' + randomUUID());
+    await import(pathToFileURL(path.join(directory,record.package.manifest.mediamanager.entry)).href);
+  `;
+  const pluginHost = { sourcePath: 'src/plugins/host.js' };
+  assert.deepEqual(analyzeJavaScriptDependencies(pluginLoads, pluginHost).unresolvedImports, []);
+  assert.equal(analyzeJavaScriptDependencies(pluginLoads, { sourcePath: 'src/plugins/other.js' }).unresolvedImports.length, 2);
+  assert.equal(analyzeJavaScriptDependencies(pluginLoads.replace('?activation=', '?activation ='), pluginHost).unresolvedImports.length, 1);
+
   const worker = analyzeJavaScriptDependencies(`
     import { Worker, MessageChannel } from 'node:worker_threads';
     const channel = new MessageChannel();

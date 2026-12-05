@@ -405,14 +405,18 @@ test('real PostgreSQL transfer resumes after a lost COMMIT acknowledgement only 
   let target = await PostgresDatabase.open({ connectionString, schema, create: true });
   databases.push(target);
   const query = target.client.query.bind(target.client);
-  let loseCommitAcknowledgement = true;
+  const receiptInsert = `INSERT INTO ${q(target.controlSchema)}.state (key, value) VALUES ('transferReceipt',`;
+  let receiptWritten = false;
   target.client.query = async (...args) => {
-    if (loseCommitAcknowledgement && args[0] === 'COMMIT') {
-      loseCommitAcknowledgement = false;
-      await query(...args);
+    const result = await query(...args);
+    const statement = args[0];
+    if (receiptWritten && statement === 'COMMIT') {
+      receiptWritten = false;
       throw new Error('injected lost PostgreSQL COMMIT acknowledgement');
     }
-    return query(...args);
+    // Arm the fault for the transaction that stored the receipt.
+    if (typeof statement === 'string' && statement.startsWith(receiptInsert)) receiptWritten = true;
+    return result;
   };
 
   await assert.rejects(

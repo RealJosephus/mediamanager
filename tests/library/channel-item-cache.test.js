@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
-import { mkdtemp, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, open, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { ChannelItemCache, channelDataCachePath } from '../../src/library/channel-item-cache.js';
 import { ChannelService } from '../../src/library/channel-service.js';
 import { getNewItemId } from '../../src/core/identity.js';
@@ -51,7 +51,7 @@ test('Channel provider binding preserves explicit null source collections until 
   assert.equal(result.Items[0].MediaSources, null); assert.deepEqual(result.Items[1].MediaSources, []); assert.deepEqual(result.Items[2].MediaSources, [null]);
 });
 
-test('a damaged channel cache is replaced without modifying an open reader', async () => {
+test('a fresh malformed channel cache fails and an expired cache is replaced without modifying an open reader', async () => {
   const cachePath = await mkdtemp(path.join(os.tmpdir(), 'channel-cache-replace-'));
   const channelId = 'ce100000000000000000000000000003', dataVersion = 'one';
   const writeFailures = [];
@@ -62,8 +62,13 @@ test('a damaged channel cache is replaced without modifying an open reader', asy
   try {
     await mkdir(path.dirname(filename), { recursive: true });
     await writeFile(filename, '{');
+    let fetches = 0;
+    const provider = { name: 'Controlled', dataVersion, async getChannelItems() { fetches++; return { Items: [] }; } };
+    await assert.rejects(cache.get(provider, null, null), { status: 500 });
+    assert.equal(fetches, 0);
+    assert.equal(await readFile(filename, 'utf8'), '{');
+    await utimes(filename, new Date(0), new Date(0));
     reader = await open(filename, 'r');
-    const provider = { name: 'Controlled', dataVersion, async getChannelItems() { return { Items: [] }; } };
     assert.deepEqual((await cache.get(provider, null, null)).Items, []);
     assert.equal(await reader.readFile('utf8'), '{');
     if (writeFailures.length) {

@@ -38,6 +38,8 @@ jobs:
           node-version: '24.16.0'
       - name: Install build dependencies
         run: npm ci --bin-links=false --ignore-scripts
+      - name: Build TypeScript runtime
+        run: npm run build
       - name: Check delivery integrity behavior
         run: node --test tests/release/package.test.js tests/release/rsvg-cargo-sources.test.js tests/release/native-fallback-sources.test.js tests/release/source-archive-stream.test.js tests/release/skia-sources.test.js tests/release/skia-dependency-sources.test.js tests/release/canvas-cargo-sources.test.js tests/release/rsvg-windows-sources.test.js tests/release/rsvg-original-notices.test.js tests/release/canvas-current-graphs.test.js tests/release/native-aggregate-sources.test.js tests/release/rsvg-posix-sources.test.js tests/release/windows-native-build-inputs.test.js tests/release/windows-native-aggregate-sources.test.js tests/release/native-recombination-linux.test.js
       - name: Assemble this candidate with locked production distributions

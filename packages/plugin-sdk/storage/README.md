@@ -1,6 +1,6 @@
 # Storage contract
 
-Register a factory with `context.register('storage', { type, create, defaults })`. Each adapter implements `stat`, `listPage`, `openRead`, `health` and `close`, exposes a frozen `capabilities` object, and implements the methods its write and watch capabilities enable. [Capability fields](../../../src/storage/registry.js)
+Register a factory with `context.register('storage', { type, create, defaults })`. Each adapter implements `stat`, `listPage`, `openRead`, `health` and `close`, exposes a frozen `capabilities` object, and implements the methods its write and watch capabilities enable. [Capability fields](../../../src/storage/registry.ts)
 
 ## Mounts, identity and writes
 
@@ -10,15 +10,15 @@ On Linux, the Local adapter uses the kernel's exclusive rename operation to publ
 
 Before publishing a writable mount, the host checks the configured instance and credentials in a temporary plugin host. The factory receives `capabilitiesOnly: true` and `existingRootsOnly: true`. It can return the configured adapter without opening a connection or creating a root. The host reads its capabilities and closes it.
 
-An `itemId` binding takes precedence over the stored library path. Otherwise the longest matching `posix`, `windows` or `uri` identity prefix selects the access path. Media and metadata can use separate mounts. URI prefixes match the scheme, origin and path. Use `@mediamanager/plugin-sdk/storage/uri` to encode the complete URI, including its original query, as one adapter name. Portable File mount roots use filesystem paths. [URI helpers](uri.js)
+An `itemId` binding takes precedence over the stored library path. Otherwise the longest matching `posix`, `windows` or `uri` identity prefix selects the access path. Media and metadata can use separate mounts. URI prefixes match the scheme, origin and path. Use `@mediamanager/plugin-sdk/storage/uri` to encode the complete URI, including its original query, as one adapter name. Portable File mount roots use filesystem paths. [URI helpers](uri.ts)
 
-For a nested filesystem mount, `caseSensitive` controls how its name matches the stored identity path. Omitting it inherits the containing mount's rule. Each component above the child still follows its own rule. [Identity path matching](../../../src/storage/identity-mapping.js)
+For a nested filesystem mount, `caseSensitive` controls how its name matches the stored identity path. Omitting it inherits the containing mount's rule. Each component above the child still follows its own rule. [Identity path matching](../../../src/storage/identity-mapping.ts)
 
 Optional `getSpace(path, { signal })` reports `{ freeBytes, usedBytes, deviceId, storageType }` for the owning filesystem or quota, or `null` when unavailable. Byte counts are nonnegative integers. Use `bigint` for exact large values. Both description fields are optional.
 
 ## Directory listings and movie deletion
 
-Each `listPage` result carries `entries`, `complete` and `deletionSafe`. For a deletion-safe snapshot, the adapter must declare `directorySnapshot`, return the same nonempty `snapshot` with `consistency: 'snapshot'` and `deletionSafe: true` on every page, and finish enumeration. VFS rejects incomplete pagination and marks directories with nested mounts unsafe for deletion. [VFS listing](../../../src/storage/vfs.js)
+Each `listPage` result carries `entries`, `complete` and `deletionSafe`. For a deletion-safe snapshot, the adapter must declare `directorySnapshot`, return the same nonempty `snapshot` with `consistency: 'snapshot'` and `deletionSafe: true` on every page, and finish enumeration. VFS rejects incomplete pagination and marks directories with nested mounts unsafe for deletion. [VFS listing](../../../src/storage/vfs.ts)
 
 When inferring a movie’s containing folder, single and bulk deletion check the actual filename on each media and metadata volume. The server can remove the directory when every applicable listing shows it is dedicated to that movie. A weak listing preserves the folder and sidecars identified by name alone. The bound movie and independently verified parts in its physical directory can still be removed.
 
@@ -44,4 +44,4 @@ An adapter declaring `watch: true` implements `watch(path, { signal, onChange, o
 
 Report errors with `onError(error, { terminal })`. A `false` value keeps the subscription active. A `true` value ends all further changes and closes the combined VFS subscription. A missing terminal flag is a terminal `invalid-response`. If setup fails, release partially opened handles and reject `watch()`. On success, return an idempotent asynchronous `close()`. Abort and explicit close release resources without an error callback.
 
-The Local adapter rejects symlink or junction roots, skips unsafe subtrees with a nonterminal error, and keeps watching accessible directories. It validates native callback names before resolving descendants. Malformed names invalidate only the watched directory and report `watchPath` and `callbackName`. A Windows deletion callback naming the watched directory releases that subtree. [Local watcher](../../../plugins/local/watch.js)
+The Local adapter rejects symlink or junction roots, skips unsafe subtrees with a nonterminal error, and keeps watching accessible directories. It validates native callback names before resolving descendants. Malformed names invalidate only the watched directory and report `watchPath` and `callbackName`. A Windows deletion callback naming the watched directory releases that subtree. [Local watcher](../../../plugins/local/watch.ts)

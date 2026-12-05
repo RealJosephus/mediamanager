@@ -100,14 +100,14 @@
     {
       "role": "jpegCodec",
       "filename": "../../../../src/images/jpeg-codec/index.js",
-      "bytes": 4581,
-      "sha256": "cef2b6f1b1caded626ae898475516b44dd4f6634f1215c961d6d5f92ecd1363f"
+      "bytes": 6117,
+      "sha256": "0cbd25959090ccd0dec7c2e9effd1dee5b05ea5e550c8b2d0d5b9ab241ccd992"
     },
     {
       "role": "jpegCodec",
       "filename": "../../../../src/images/jpeg-codec/worker.js",
-      "bytes": 1231,
-      "sha256": "47e056b13c01b60215929b313318f0a9ad951257e1ed1d37ac8306c5b7ee6c22"
+      "bytes": 1779,
+      "sha256": "f0439558b7c2e2d03831fa9a259ea079b7facc6544eb3795ed3b2303eeb19dd7"
     },
     {
       "role": "jpegCodec",

@@ -1,0 +1,726 @@
+import * as fs from 'node:fs/promises';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { StorageRegistry, VirtualFileSystem, IdentityAccessMap } from './storage/index.js';
+import { StorageFileSystem } from './storage/files.js';
+import { assertPortableMountStorageConfiguration } from './storage/portable-mount-contract.js';
+import { isWithin, joinPath, normalizePath } from './storage/paths.js';
+import { parseSourceUri } from './storage/uri.js';
+import { failureProperty, operationFailure, withCleanup } from './core/operation-failure.js';
+import type { BigIntStats, Stats } from 'node:fs';
+import type {
+  MountCapabilityDeclaration, StorageAdapter, StorageFactoryContext, StorageReadHandle, StorageReadOptions,
+  StorageReadSnapshot, StorageRenameOptions, StorageRequest, StorageResponseHandle, StorageResponseOptions
+} from './storage/contracts.js';
+import type { IdentityPrefix } from './storage/identity-mapping.js';
+import type { PortableMountContract } from './storage/portable-mount-contract.js';
+import type { StorageMountDefinition } from './storage/vfs.js';
+
+type StoragePurpose = 'library' | 'metadata' | 'application';
+type ConfiguredPrefix = IdentityPrefix & { purpose?: StoragePurpose };
+type ConfiguredMount = StorageMountDefinition & { caseSensitive?: boolean };
+type ConfigurationRecord = Record<string, unknown>;
+
+export interface StorageConfiguration {
+  instances: { id: string; type: string; config: ConfigurationRecord }[];
+  mounts: ConfiguredMount[];
+  prefixes: ConfiguredPrefix[];
+  bindings?: { itemId: string; accessPath: string }[];
+  ignorePrefixes?: ConfiguredPrefix[];
+}
+
+type PathBinding = Omit<ConfiguredPrefix, 'accessRoot'> & {
+  instanceId: string;
+  root?: string;
+  capabilities: MountCapabilityDeclaration;
+};
+
+export interface StorageExtension {
+  type: string;
+  create(config: unknown, options: StorageFactoryContext): unknown;
+  defaults?: ReadonlyArray<Omit<IdentityPrefix, 'accessRoot' | 'returnAccess'> & {
+    id: string;
+    config: ConfigurationRecord;
+    capabilities: MountCapabilityDeclaration;
+    returnAccess?: string;
+  }>;
+}
+
+interface ExtensionAdmission {
+  isAdmitted(): boolean;
+}
+
+interface StoragePluginCatalog {
+  entries(kind: 'storage'): StorageExtension[];
+}
+
+interface StoragePluginHost extends StoragePluginCatalog {
+  directory: string;
+  onError(error: unknown): unknown;
+  bind(kind: 'storage', install: (extension: StorageExtension, id: string, admission?: ExtensionAdmission) =>
+    Promise<() => Promise<void>>): unknown;
+  subscribe(listener: () => unknown): () => unknown;
+}
+
+interface GenerationReaders {
+  vfs: VirtualFileSystem;
+  reads: Set<Promise<void>>;
+}
+
+type PinnedReadMethod = 'openRead' | 'openReadSnapshot' | 'openResponse';
+type PinnedReadOptions = StorageReadOptions | StorageResponseOptions | StorageRequest;
+type PinnedReadHandle = StorageReadHandle | StorageReadSnapshot | StorageResponseHandle;
+
+interface PinnedRead {
+  (owner: GenerationReaders, method: 'openRead', filename: string, options?: StorageReadOptions): Promise<StorageReadHandle>;
+  (owner: GenerationReaders, method: 'openReadSnapshot', filename: string, options?: StorageRequest): Promise<StorageReadSnapshot | undefined>;
+  (owner: GenerationReaders, method: 'openResponse', filename: string, options?: StorageResponseOptions): Promise<StorageResponseHandle>;
+}
+
+interface StorageBuildOptions {
+  extensions: ReadonlyMap<string, StorageExtension>;
+  extensionAdmissions?: ReadonlyMap<string, ExtensionAdmission>;
+  environment?: Readonly<Record<string, string | undefined>>;
+  portableMountContract?: unknown;
+  tolerateUnavailable: boolean;
+  strictType?: string;
+  spoolRoot?: string | null;
+  adapterOptions?: StorageFactoryContext;
+  openPinnedRead?: PinnedRead;
+}
+
+interface StorageChangeAdmission {
+  release?(): unknown;
+}
+
+const clone = <Value>(value: Value): Value => structuredClone(value);
+const object = (value: unknown): value is ConfigurationRecord => value !== null && typeof value === 'object' && !Array.isArray(value);
+const fields = (value: unknown, keys: readonly string[]): value is ConfigurationRecord =>
+  object(value) && Object.keys(value).every(key => keys.includes(key));
+const writeCapabilities = ['create', 'replace', 'mkdir', 'delete', 'rename', 'atomicReplace', 'conditionalWrite'] as const;
+function validate(configuration: unknown): asserts configuration is StorageConfiguration {
+  if (!fields(configuration, ['instances','mounts','prefixes','bindings','ignorePrefixes'])) {
+    throw new TypeError('Storage configuration requires instances, mounts and prefixes arrays.');
+  }
+  const { instances, mounts, prefixes, bindings, ignorePrefixes } = configuration;
+  if (!Array.isArray(instances) || !Array.isArray(mounts) || !Array.isArray(prefixes)
+    || bindings !== undefined && !Array.isArray(bindings) || ignorePrefixes !== undefined && !Array.isArray(ignorePrefixes)) {
+    throw new TypeError('Storage configuration requires instances, mounts and prefixes arrays.');
+  }
+  const ids = new Set<unknown>();
+  const instanceDefinitions: unknown[] = instances;
+  for (const instance of instanceDefinitions) {
+    if (!fields(instance,['id','type','config']) || typeof instance.id !== 'string' || !instance.id || ids.has(instance.id)
+      || typeof instance.type !== 'string' || !instance.type || !object(instance.config)) throw new TypeError('Each storage instance requires a unique id, type and configuration.');
+    ids.add(instance.id);
+  }
+  const allPrefixes: unknown[] = [...prefixes, ...ignorePrefixes ?? []];
+  for (const prefix of allPrefixes) {
+    if (!fields(prefix,['identityRoot','accessRoot','style','caseSensitive','returnAccess','purpose'])
+      || prefix.purpose !== undefined && prefix.purpose !== 'library' && prefix.purpose !== 'metadata' && prefix.purpose !== 'application') {
+      throw new TypeError('Invalid storage path binding.');
+    }
+  }
+  const itemBindings: unknown[] = bindings ?? [];
+  for (const binding of itemBindings) if (!fields(binding,['itemId','accessPath'])) throw new TypeError('Invalid item access binding.');
+  // The VFS and identity map validate paths, capabilities and prefix properties
+  // as they publish definitions. This pass only checks the ordered references.
+  const mountReferences: { instanceId: unknown; caseSensitive?: unknown }[] = mounts;
+  for (const mount of mountReferences) {
+    if (!ids.has(mount.instanceId)) throw new TypeError('A storage mount refers to an unknown instance.');
+    if (mount.caseSensitive !== undefined && typeof mount.caseSensitive !== 'boolean') throw new TypeError('Mount caseSensitive must be a boolean.');
+  }
+}
+function storageNamespace(definition: StorageConfiguration, registry: StorageRegistry,
+  portableMountContract?: unknown, isInstanceAdmitted?: (id: string) => boolean) {
+  const vfs = new VirtualFileSystem(registry, { isInstanceAdmitted });
+  const mediaPrefixes=definition.prefixes.filter(prefix=>prefix.purpose!=='metadata');
+  const metadataPrefixes=definition.prefixes.filter(prefix=>prefix.purpose==='metadata');
+  // Preserve declared identity/access namespaces while making nested roots
+  // discoverable when their parent is enumerated through another mount.
+  const mounts = mountIdentityOverlays(vfs,definition.mounts,[mediaPrefixes,metadataPrefixes]);
+  const identityMap = new IdentityAccessMap(mounts), metadataOverrides = new IdentityAccessMap(mounts);
+  for (const prefix of mediaPrefixes) identityMap.addPrefix(prefix);
+  for (const prefix of metadataPrefixes) metadataOverrides.addPrefix(prefix);
+  const fallback = <Input, Result>(method: (map: IdentityAccessMap, value: Input) => Result, value: Input): Result => {
+    try { return method(metadataOverrides, value); }
+    catch (error) {
+      if (failureProperty(error, 'code') !== 'not-found') throw error;
+      return method(identityMap, value);
+    }
+  };
+  const metadataIdentityMap: Pick<IdentityAccessMap, 'resolve' | 'identityFor' | 'exportState'> = {
+    resolve: value => fallback((map, reference) => map.resolve(reference), value),
+    identityFor: value => fallback((map, accessPath) => map.identityFor(accessPath), value),
+    exportState:()=>({prefixes:[...identityMap.exportState().prefixes,...metadataOverrides.exportState().prefixes],bindings:identityMap.exportState().bindings})};
+  for (const binding of definition.bindings ?? []) identityMap.bind(binding.itemId,binding.accessPath);
+  let ignoreIdentityMap = identityMap;
+  if (definition.ignorePrefixes) {
+    ignoreIdentityMap = new IdentityAccessMap(mounts);
+    for (const prefix of [...mediaPrefixes,...definition.ignorePrefixes]) ignoreIdentityMap.addPrefix(prefix);
+  }
+  const contract = portableMountContract === undefined ? undefined : assertPortableMountStorageConfiguration(portableMountContract,definition);
+  return { vfs, identityMap, metadataIdentityMap, ignoreIdentityMap, contract };
+}
+
+export const defaultStorageConfigurationPath = (pluginDirectory: string) => path.join(pluginDirectory, 'storage.json');
+
+async function persist(filename: string, value: StorageConfiguration) {
+  await fs.mkdir(path.dirname(filename), { recursive: true });
+  const temporary = filename + '.' + randomUUID() + '.tmp';
+  try {
+    const file = await fs.open(temporary,'wx');
+    try { await file.writeFile(JSON.stringify(value,null,2)+'\n'); await file.sync(); } finally { await file.close(); }
+    for (let attempt = 0; ; attempt++) {
+      try { await fs.rename(temporary, filename); break; }
+      catch (error) {
+        if (process.platform !== 'win32') throw error;
+        const code = failureProperty(error, 'code');
+        if ((code !== 'EPERM' && code !== 'EACCES') || attempt >= 5) throw error;
+        await new Promise(resolve => setTimeout(resolve, 20 * (attempt + 1)));
+      }
+    }
+  } finally { await fs.rm(temporary,{force:true}); }
+}
+function dynamic<T extends object>(resolve: () => T, methods: Partial<T> = {}): T {
+  const overrides: object = methods;
+  // The proxy provides the current instance's properties through its traps.
+  return new Proxy({}, { get(_object, key) {
+    if (Object.hasOwn(overrides, key)) return proxyProperties(overrides)[key];
+    const owner = resolve(), value = proxyProperties(owner)[key];
+    return typeof value === 'function' ? value.bind(owner) : value;
+  }, set(_object, key, value: unknown) {
+    proxyProperties(resolve())[key] = value;
+    return true;
+  } }) as T;
+}
+
+function proxyProperties(owner: object): Record<PropertyKey, unknown> {
+  // Property access includes prototype methods even when the owner has no index signature.
+  return owner as Record<PropertyKey, unknown>;
+}
+
+async function closeStorage(owner: StorageGeneration, closeRegistry: () => void | Promise<void> = () => owner.registry.close()) {
+  const errors: unknown[] = [];
+  // Sequential file owners must finish their pinned upload and spool cleanup
+  // while their original adapters are still available.
+  for (const fileSystem of [owner.fileSystem, owner.mediaFileSystem]) {
+    try { await fileSystem.close(); } catch (error) { errors.push(error); }
+  }
+  try { await closeRegistry(); } catch (error) { errors.push(error); }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length) throw new AggregateError(errors, 'Storage files and adapters failed to close.', { cause: errors[0] });
+}
+
+function mountIdentityOverlays(vfs: VirtualFileSystem, declarations: readonly ConfiguredMount[],
+  groups: readonly (readonly ConfiguredPrefix[])[]) {
+  const mounts = declarations.map(mount=>({...mount,path:normalizePath(mount.path),root:normalizePath(mount.root??'/')}));
+  const publish = ({caseSensitive, ...definition}: ConfiguredMount) => vfs.mount(definition, {deferred:true});
+  for (const mount of declarations) publish(mount);
+  const occupied = new Map(mounts.map(mount=>[mount.path,mount]));
+  const signature = (mount: ConfiguredMount) => JSON.stringify([mount.instanceId,mount.root,
+    writeCapabilities.map(name=>mount.capabilities[name]===true)]);
+  for (const prefixes of groups) for (const parent of prefixes) {
+    if (parent.style === 'uri') continue;
+    const mapping = new IdentityAccessMap(); mapping.addPrefix(parent);
+    for (const child of prefixes) {
+      if (child===parent) continue;
+      if (child.style === 'uri') continue;
+      let target;
+      try { target=mapping.resolve({identityPath:child.identityRoot,style:child.style}); }
+      catch(error) { if(failureProperty(error, 'code')==='not-found')continue; throw error; }
+      const source = normalizePath(child.accessRoot);
+      const covering = mounts.filter(mount=>isWithin(source,mount.path)).sort((left,right)=>right.path.length-left.path.length)[0];
+      const projected = mounts.filter(mount=>isWithin(mount.path,source)).map(mount=>({...mount,path:joinPath(target,mount.path.slice(source.length)),
+        caseSensitive: mount.path === source ? child.caseSensitive ?? true : mount.caseSensitive}));
+      if (covering && covering.path!==source) projected.push({...covering,path:target,root:joinPath(covering.root,source.slice(covering.path.length)),
+        caseSensitive: child.caseSensitive ?? true});
+      for (const mount of projected) {
+        const existing=occupied.get(mount.path);
+        if (existing) {
+          if(signature(existing)!==signature(mount)) throw new TypeError('Nested storage identity prefixes produce conflicting mounts at '+mount.path+'.');
+          if (mount.caseSensitive !== undefined && existing.caseSensitive === undefined) existing.caseSensitive = mount.caseSensitive;
+          continue;
+        }
+        publish(mount); occupied.set(mount.path,mount);
+      }
+    }
+  }
+  return [...occupied.values()];
+}
+
+function binding(owner: { definition: StorageConfiguration }, resolved: { mount: { instanceId: string }; path: string }) {
+  const instance = owner.definition.instances.find(value => value.id === resolved.mount.instanceId);
+  if (!instance) throw new TypeError('A storage mount refers to an unknown instance.');
+  return createHash('sha256').update(JSON.stringify([instance.type, instance.config, resolved.path])).digest('hex');
+}
+
+function lookupEnvironmentVariable(environment: StorageBuildOptions['environment'], reference: string) {
+  if (!environment || typeof environment !== 'object') return undefined;
+  if (Object.hasOwn(environment, reference)) return environment[reference];
+  if (process.platform === 'win32') {
+    const folded = reference.toUpperCase();
+    if (Object.hasOwn(environment, folded)) return environment[folded];
+    for (const [name, value] of Object.entries(environment)) {
+      if (name.toUpperCase() === folded) return value;
+    }
+  }
+  return undefined;
+}
+
+async function buildStorage(definition: unknown, { extensions, extensionAdmissions, environment, portableMountContract, tolerateUnavailable, strictType,
+  spoolRoot, adapterOptions = {}, openPinnedRead }: StorageBuildOptions) {
+  const credential = (reference: unknown) => {
+    if (typeof reference !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(reference)) throw new TypeError('Storage credentialRef must name an environment variable.');
+    const token = lookupEnvironmentVariable(environment, reference);
+    if (typeof token !== 'string' || !token || /[\r\n\0]/u.test(token)) throw new Error('The referenced storage credential is missing or invalid.');
+    return token;
+  };
+  validate(definition);
+  const registry = new StorageRegistry(), unavailable: { id: string; type: string; error: unknown }[] = [];
+  const instanceAdmissions = new Map(definition.instances.map(instance => [instance.id, extensionAdmissions?.get(instance.type)]));
+  const isInstanceAdmitted = (id: string) => instanceAdmissions.get(id)?.isAdmitted() !== false;
+  try {
+    for (const extension of extensions.values()) registry.registerType(extension.type,
+      (config, options) => extension.create(config,{...options,resolveCredential:credential}));
+    for (const instance of definition.instances) {
+      if (!extensions.has(instance.type)) { unavailable.push({id:instance.id,type:instance.type,error:'Storage plugin is unavailable.'}); continue; }
+      try {
+        if (instance.config.credentialRef !== undefined) credential(instance.config.credentialRef);
+        await registry.createInstance(instance.id, instance.type, instance.config, adapterOptions);
+      } catch (error) {
+        if (!tolerateUnavailable || instance.type === strictType) throw error;
+        unavailable.push({id:instance.id,type:instance.type,error:failureProperty(error, 'message')});
+      }
+    }
+    const { vfs, identityMap, metadataIdentityMap, ignoreIdentityMap, contract } =
+      storageNamespace(definition, registry, portableMountContract, isInstanceAdmitted);
+    const owner = { registry, vfs, identityMap, metadataIdentityMap, ignoreIdentityMap, unavailable, isInstanceAdmitted,
+      portableMountContract: contract, definition, configurationHash: createHash('sha256').update(JSON.stringify(definition)).digest('hex'),
+      users: new Set<Promise<void>>(), reads: new Set<Promise<void>>() };
+    const openReader = openPinnedRead && ((filename: string, options?: StorageReadOptions) => openPinnedRead(owner, 'openRead', filename, options));
+    const fileSystem = new StorageFileSystem({ vfs, identityMap: metadataIdentityMap, openReader });
+    const mediaFileSystem = new StorageFileSystem({ vfs, identityMap, openReader });
+    fileSystem.spoolRoot = spoolRoot;
+    mediaFileSystem.spoolRoot = spoolRoot;
+    return Object.assign(owner, { fileSystem, mediaFileSystem });
+  } catch (error) {
+    try { await registry.close(); } catch (cleanup) { throw operationFailure([error, cleanup], 'Storage initialization and cleanup failed.'); }
+    throw error;
+  }
+}
+
+type StorageGeneration = Awaited<ReturnType<typeof buildStorage>>;
+type StorageInspectionOptions = Pick<StorageBuildOptions, 'environment'> & {
+  openPlugins(): Promise<StoragePluginCatalog & { close(): unknown }>;
+};
+
+export async function validateStorageConfiguration(definition: unknown, portableMountContract: unknown,
+  { openPlugins, environment }: StorageInspectionOptions) {
+  validate(definition);
+  storageNamespace(definition, new StorageRegistry(), portableMountContract);
+  if (!definition.mounts.length) return;
+  const plugins = await openPlugins();
+  await withCleanup(async () => {
+    const extensions = new Map(plugins.entries('storage').map(extension => [extension.type, extension]));
+    const owner = await buildStorage(definition, { extensions, environment, portableMountContract,
+      tolerateUnavailable: true, adapterOptions: { existingRootsOnly: true, capabilitiesOnly: true } });
+    await withCleanup(async () => {
+      for (const mount of definition.mounts) {
+        const writable = Object.values(mount.capabilities).includes(true);
+        if (!owner.registry.hasInstance(mount.instanceId)) {
+          throw new Error(`Cannot publish ${writable ? 'writable' : 'read-only'} mount ${mount.path}: storage instance ${mount.instanceId} is unavailable.`);
+        }
+        if (!writable) {
+          try { await owner.registry.getInstance(mount.instanceId).stat(mount.root ?? '/'); }
+          catch (cause) { throw new Error(`Cannot read the root of storage mount ${mount.path}.`, { cause }); }
+        }
+      }
+    }, [() => closeStorage(owner)], 'Storage capability verification and cleanup failed.');
+  }, [() => plugins.close()], 'Storage inspection and plugin cleanup failed.');
+}
+
+// A restore opens its own adapters without publishing a live generation or initializing missing roots.
+export async function withArchivedStorage<Result>(definition: unknown, { plugins, environment = process.env, portableMountContract }:
+  Pick<StorageBuildOptions, 'environment' | 'portableMountContract'> & { plugins: StoragePluginCatalog },
+  operation: (fileSystem: StorageFileSystem, archiveBinding: ArchiveBinding) => Result): Promise<Awaited<Result>> {
+  const extensions = new Map(plugins.entries('storage').map(extension => [extension.type, extension]));
+  const owner = await buildStorage(definition, { extensions, environment, portableMountContract, tolerateUnavailable: true,
+    adapterOptions: { existingRootsOnly: true } });
+  try { return await operation(owner.fileSystem, archiveBindings(owner)); }
+  finally { await closeStorage(owner); }
+}
+
+type ArchiveStat = Stats | BigIntStats | undefined;
+type ArchiveBinding = (filename: string, options?: {
+  directoryStats?: Map<StorageAdapter, Map<string, ArchiveStat>>;
+}) => Promise<string | null>;
+
+function archiveBindings(owner: StorageGeneration): ArchiveBinding {
+  return async (filename, { directoryStats } = {}) => {
+    const { mount, path: backendPath, adapter } = owner.fileSystem.resolve(filename);
+    const statAt = (location: string) => adapter.fileStat?.(location, { bigint: true });
+    let cached = directoryStats?.get(adapter);
+    if (directoryStats && !cached) directoryStats.set(adapter, cached = new Map());
+    const directoryStat = async (location: string) => {
+      if (!cached) return statAt(location);
+      if (!cached.has(location)) cached.set(location, await statAt(location));
+      return cached.get(location);
+    };
+    const root = await directoryStat(mount.root);
+    if (root?.dev == null || !root.ino) return null;
+    // Keep the original digest on the root filesystem. A nested filesystem
+    // contributes its mountpoint identity even when the target is missing.
+    const identity: (string | [string, string, string])[] = [String(root.dev), String(root.ino)];
+    let location = mount.root, device = root.dev;
+    const parts = backendPath.slice(mount.root.length).split('/').filter(Boolean);
+    for (const [index, segment] of parts.entries()) {
+      location = joinPath(location, segment);
+      let stat;
+      try { stat = await (index === parts.length - 1 ? statAt(location) : directoryStat(location)); }
+      catch (error) {
+        if (!(error instanceof AggregateError) && failureProperty(error, 'errors') === undefined) {
+          const code = failureProperty(error, 'code');
+          if (code === 'not-found' || code === 'ENOENT') break;
+        }
+        throw error;
+      }
+      if (stat?.dev == null || !stat.ino) return null;
+      if (stat.dev !== device) identity.push([location, String(stat.dev), String(stat.ino)]);
+      device = stat.dev;
+    }
+    return createHash('sha256').update(JSON.stringify([mount.instanceId, backendPath, identity])).digest('hex');
+  };
+}
+
+interface ConfiguredStorageOptions extends Pick<StorageBuildOptions, 'environment' | 'portableMountContract'> {
+  plugins?: StoragePluginHost;
+  prepareConfiguration?(files: StorageFileSystem): unknown;
+}
+
+/** Independent identity prefixes select storage instances. Metadata and each
+ * media root can use different plugins; the longest prefix wins. */
+export async function createConfiguredStorage<Admission extends StorageChangeAdmission = StorageChangeAdmission>(
+  filename: string | null | undefined, { environment = process.env, portableMountContract, plugins, prepareConfiguration }: ConfiguredStorageOptions = {}
+) {
+  if (!plugins) throw new TypeError('Configured storage requires a plugin host.');
+  const configurationFile = filename ?? defaultStorageConfigurationPath(plugins.directory);
+  let configuration: StorageConfiguration;
+  let current: StorageGeneration | undefined, closing: Promise<void> | undefined;
+  let closed = false, initializing = true, tail: Promise<unknown> = Promise.resolve();
+  const operations = new AsyncLocalStorage<{ owner: StorageGeneration | null }>();
+  const currentOwner = () => {
+    if (!current) throw new Error('Configured storage has no active generation.');
+    return current;
+  };
+  const activeOwner = () => operations.getStore()?.owner ?? currentOwner();
+  const extensions = new Map<string, StorageExtension>(), extensionAdmissions = new Map<string, ExtensionAdmission>();
+  type Admissions = (Admission | null | undefined)[];
+  type ChangeListener = (context: Admissions | undefined) => unknown;
+  const listeners = new Set<ChangeListener>(), beforeListeners = new Set<ChangeListener>();
+  const admissionListeners = new Set<() => Admission | null | undefined>(), retiring = new Set<Promise<void>>();
+  const readerShutdown = new AbortController(), readers = new Set<() => Promise<void>>();
+  const notify = async (context: Admissions | undefined) => { for (const listener of listeners) await listener(context); };
+  const report = async (error: unknown) => { try { await plugins.onError(error); } catch { /* Diagnostics cannot interrupt storage ownership transfer. */ } };
+  const notifyBefore = async (context: Admissions | undefined) => {
+    // A stopped observer's cleanup failure must not strand the other observers.
+    for (const listener of beforeListeners) try { await listener(context); } catch (error) { await report(error); }
+  };
+  const trackRetirement = (operation: Promise<void>) => {
+    const pending = operation.catch(report);
+    retiring.add(pending);
+    void pending.then(() => retiring.delete(pending));
+  };
+  const retire = async (owner: StorageGeneration, { propagateError = false } = {}) => {
+    if (!owner.users.size) {
+      try {
+        await closeStorage(owner, () => {
+          if (!owner.reads.size) return owner.registry.close();
+          // Keep the response adapters available after joining file-system spools.
+          trackRetirement(Promise.all(owner.reads).then(() => owner.registry.close()));
+        });
+      } catch (error) {
+        if (propagateError) throw error;
+        await report(error);
+      }
+      return;
+    }
+    // Admitted operations retain both file systems until their last side effect.
+    trackRetirement((async () => {
+      while (owner.users.size || owner.reads.size) await Promise.all([...owner.users, ...owner.reads]);
+      await closeStorage(owner);
+    })());
+  };
+  const retain = (pending: Set<Promise<void>>) => {
+    const released = Promise.withResolvers<void>();
+    pending.add(released.promise);
+    return () => { pending.delete(released.promise); released.resolve(); };
+  };
+  async function withGeneration<Result>(operation: () => Result): Promise<Awaited<Result>> {
+    if (closed) throw Object.assign(new Error('Storage is closed.'), { status: 503 });
+    const owner = activeOwner(), scope: { owner: StorageGeneration | null } = { owner }, release = retain(owner.users);
+    try { return await operations.run(scope, operation); }
+    finally { scope.owner = null; release(); }
+  }
+  const retainGeneration = () => {
+    if (closed) throw Object.assign(new Error('Storage is closed.'), { status: 503 });
+    const owner = activeOwner(), { fileSystem, mediaFileSystem } = owner;
+    return { fileSystem, mediaFileSystem, archiveBinding: archiveBindings(owner), isCurrent: () => current === owner,
+      mediaBinding(filename: string) {
+        return binding(owner, mediaFileSystem.resolve(filename));
+      },
+      close: retain(owner.users),
+    };
+  };
+  function openPinnedRead(owner: GenerationReaders, method: 'openRead', filename: string, options?: StorageReadOptions): Promise<StorageReadHandle>;
+  function openPinnedRead(owner: GenerationReaders, method: 'openReadSnapshot', filename: string, options?: StorageRequest): Promise<StorageReadSnapshot | undefined>;
+  function openPinnedRead(owner: GenerationReaders, method: 'openResponse', filename: string, options?: StorageResponseOptions): Promise<StorageResponseHandle>;
+  function openPinnedRead(owner: GenerationReaders, method: PinnedReadMethod, filename: string,
+    options?: PinnedReadOptions): Promise<PinnedReadHandle | undefined>;
+  async function openPinnedRead(owner: GenerationReaders, method: PinnedReadMethod,
+    filename: string, options: PinnedReadOptions = {}): Promise<PinnedReadHandle | undefined> {
+    if (closed) throw Object.assign(new Error('Storage is closed.'), { status: 503 });
+    const signal = options.signal ? AbortSignal.any([options.signal, readerShutdown.signal]) : readerShutdown.signal;
+    const release = retain(owner.reads);
+    const opening = Promise.resolve().then<PinnedReadHandle | null | undefined>(() => owner.vfs[method](filename, { ...options, signal }));
+    let closingRead: Promise<void> | undefined;
+    const close = (): Promise<void> => closingRead ??= (async () => {
+      try { await (await opening.catch(() => undefined))?.close(); }
+      finally { readers.delete(close); release(); }
+    })();
+    readers.add(close);
+    try {
+      const handle = await opening;
+      if (!handle) { await close(); return; }
+      return { ...handle, close };
+    }
+    catch (error) { await close(); throw error; }
+  }
+  const change = async (definition: unknown, save = true, strictType?: string, recover = true,
+    { propagateRetireError = false, admissions }: { propagateRetireError?: boolean; admissions?: Admissions } = {}): Promise<StorageConfiguration> => {
+    const candidate = await buildStorage(definition, { extensions, extensionAdmissions, environment, portableMountContract,
+      tolerateUnavailable: initializing || !save || !recover, strictType, spoolRoot: current?.fileSystem.spoolRoot, openPinnedRead });
+    try {
+      if (save && !initializing) await prepareConfiguration?.(candidate.fileSystem);
+      if (save) await persist(configurationFile, candidate.definition);
+    } catch (error) { await retire(candidate); throw error; }
+    // A transfer notification admits observers to the published replacement
+    // while owners of unfinished uploads can still drain their old generation.
+    if (!initializing) await notifyBefore(admissions);
+    const previous = current; current = candidate; configuration = clone(candidate.definition);
+    if (previous) await retire(previous, { propagateError: propagateRetireError });
+    if (save && !initializing) {
+      try { await notify(admissions); }
+      catch (error) {
+        if (!recover || !previous) throw error;
+        // A later runtime failure must also leave the last usable mounts active.
+        try { await change(previous.definition, true, undefined, false, { admissions }); }
+        catch (recovery) { throw operationFailure([error, recovery], 'Storage reconfiguration and recovery failed.'); }
+        throw error;
+      }
+    }
+    return clone(configuration);
+  };
+  const enqueue = <Result>(operation: (admissions: Admissions) => Result | PromiseLike<Result>, { admit = false } = {}): Promise<Result> => {
+    if (closed) return Promise.reject(Object.assign(new Error('Storage is closed.'),{status:503}));
+    const admissions: Admissions = [];
+    if (admit) {
+      try {
+        for (const listener of admissionListeners) admissions.push(listener());
+      } catch (error) {
+        for (const entry of admissions.reverse()) try { entry?.release?.(); } catch {}
+        return Promise.reject(error);
+      }
+    }
+    // Configuration and its listeners always operate on the live generation.
+    const promise = tail.then(() => operations.exit(() => operation(admissions))).finally(() => {
+      for (const entry of admissions.reverse()) try { entry?.release?.(); } catch {}
+    });
+    tail = promise.catch(()=>{}); return promise;
+  };
+  try {
+    let loaded: unknown;
+    let saveDefaults = false;
+    try {
+      const text = await fs.readFile(configurationFile,'utf8');
+      try { loaded = JSON.parse(text); }
+      catch { throw new TypeError('Storage configuration contains invalid JSON.'); }
+    }
+    catch (error) {
+      if (failureProperty(error, 'code') !== 'ENOENT') throw error;
+      loaded = { instances: [], mounts: [], prefixes: [] };
+      saveDefaults = true;
+    }
+    validate(loaded);
+    configuration = loaded;
+    // Defaults become ordinary persisted definitions. Removing a plugin never
+    // removes identities, path bindings or configuration.
+    for (const extension of plugins.entries('storage')) for (const definition of extension.defaults ?? []) {
+      const id = `${extension.type}:${definition.id}`, accessRoot = `/__application/${id}`;
+      if (configuration.instances.some(instance => instance.id === id)
+        || configuration.mounts.some(mount => normalizePath(mount.path) === accessRoot)) continue;
+      if (configuration.prefixes.some(prefix => prefix.purpose!=='metadata' && (definition.style === 'uri'
+        ? prefix.style === 'uri' && parseSourceUri(prefix.identityRoot, { prefix: true }).canonical === parseSourceUri(definition.identityRoot, { prefix: true }).canonical
+        : definition.style === 'windows' ? prefix.identityRoot.toLowerCase() === definition.identityRoot.toLowerCase() : prefix.identityRoot === definition.identityRoot))) continue;
+      saveDefaults = true;
+      configuration.instances.push({id,type:extension.type,config:definition.config});
+      configuration.mounts.push({path:accessRoot,instanceId:id,root:'/',capabilities:{...definition.capabilities}});
+      configuration.prefixes.push({identityRoot:definition.identityRoot,accessRoot,style:definition.style,
+        caseSensitive:definition.caseSensitive ?? definition.style !== 'windows',returnAccess:definition.returnAccess ?? 'Application storage identity is retained.',purpose:'application'});
+    }
+    await plugins.bind('storage', async (extension, _id, admission) => {
+      if (typeof extension.type !== 'string' || typeof extension.create !== 'function' || extensions.has(extension.type)) throw new TypeError('Storage extension type must be unique and provide create().');
+      extensions.set(extension.type,extension);
+      if (admission) extensionAdmissions.set(extension.type, admission);
+      const unregister = () => { extensions.delete(extension.type); extensionAdmissions.delete(extension.type); };
+      try { if (!initializing) await enqueue(()=>change(configuration,false,extension.type)); }
+      catch (error) { unregister(); throw error; }
+      return async () => {
+        unregister();
+        if (!initializing && !closed) await enqueue(() => change(configuration, false, undefined, true, { propagateRetireError: true }));
+      };
+    });
+    await change(configuration, saveDefaults); initializing = false;
+    const vfs = dynamic(() => activeOwner().vfs, {
+      openRead: (filename, options) => openPinnedRead(activeOwner(), 'openRead', filename, options),
+      openReadSnapshot: (filename, options) => openPinnedRead(activeOwner(), 'openReadSnapshot', filename, options),
+      openResponse: (filename, options) => openPinnedRead(activeOwner(), 'openResponse', filename, options),
+    });
+    const identityMap = dynamic(()=>activeOwner().identityMap), ignoreIdentityMap = dynamic(()=>activeOwner().ignoreIdentityMap);
+    const metadataIdentityMap=dynamic(()=>activeOwner().metadataIdentityMap);
+    const fileSystem = dynamic(()=>activeOwner().fileSystem);
+    const mediaFileSystem = dynamic(()=>activeOwner().mediaFileSystem);
+    const metadataPath = (owner: StorageGeneration, access: string) => owner.identityMap.projectAccessPath(access, owner.metadataIdentityMap);
+    const projectedMethods = new Set<PropertyKey>(['resolve', 'resolveFileHandle', 'capabilities', 'stat', 'list', 'write', 'mkdir', 'delete']);
+    const metadataVfs = new Proxy({}, { get(_target, key) {
+      const vfs = activeOwner().vfs, value = proxyProperties(vfs)[key];
+      if (typeof value !== 'function') return value;
+      if (key === 'openRead' || key === 'openResponse' || key === 'openReadSnapshot') {
+        return (filename: string, options?: PinnedReadOptions) => {
+          const owner = activeOwner();
+          return openPinnedRead(owner, key, metadataPath(owner, filename), options);
+        };
+      }
+      if (key === 'rename') {
+        return (source: string, destination: string, options?: StorageRenameOptions) => {
+          const owner = activeOwner();
+          return owner.vfs.rename(metadataPath(owner, source), metadataPath(owner, destination), options);
+        };
+      }
+      if (!projectedMethods.has(key)) return value.bind(vfs);
+      return (filename: string, ...options: unknown[]) => {
+        const owner = activeOwner(), access = metadataPath(owner, filename);
+        const operation = proxyProperties(owner.vfs)[key];
+        if (typeof operation !== 'function') throw new TypeError('The metadata storage operation is no longer available.');
+        return operation.call(owner.vfs, access, ...options);
+      };
+    } }) as VirtualFileSystem;
+    const initialOwner = currentOwner();
+    const initial = { definition: initialOwner.definition, vfs: initialOwner.vfs, media: initialOwner.identityMap, metadata: initialOwner.metadataIdentityMap };
+    const unsubscribe=plugins.subscribe(()=>enqueue(notify));
+    return { vfs,identityMap,metadataVfs,metadataIdentityMap,ignoreIdentityMap,fileSystem,mediaFileSystem,retainGeneration,withGeneration,
+      // An archived definition on disk must describe the same generation as its files.
+      withStableConfiguration: enqueue,
+      sourceBinding(accessPath: string) {
+        const owner = activeOwner();
+        return binding(owner, owner.vfs.resolve(accessPath));
+      },
+      initialSourceBinding(identityPath: string | null | undefined, metadata?: boolean) {
+        try {
+          const access = (metadata ? initial.metadata : initial.media).resolve({ identityPath });
+          return binding(initial, initial.vfs.resolveMount(access));
+        } catch (error) { if (failureProperty(error, 'code') !== 'not-found') throw error; return null; }
+      },
+      get configurationHash() { return activeOwner().configurationHash; },
+      get portableMountContract() { return currentOwner().portableMountContract; },
+       configuration:()=>clone(configuration),
+       types:()=>[...extensions.keys()].filter(type => extensionAdmissions.get(type)?.isAdmitted() !== false),
+      status: () => configuration.instances.map(({ id, type }) => {
+        const owner = currentOwner();
+        return owner.isInstanceAdmitted(id)
+          ? { id, type, available: owner.registry.hasInstance(id), error: owner.unavailable.find(entry => entry.id === id)?.error ?? null }
+          : { id, type, available: false, error: 'Storage plugin is unavailable.' };
+      }),
+      subscribe:(listener: ChangeListener)=>{listeners.add(listener);return()=>listeners.delete(listener);},
+      subscribeBeforeChange:(listener: ChangeListener)=>{beforeListeners.add(listener);return()=>beforeListeners.delete(listener);},
+      subscribeAdmission:(listener: () => Admission | null | undefined)=>{admissionListeners.add(listener);return()=>admissionListeners.delete(listener);},
+      configure:(value: unknown)=>enqueue(admissions=>change(clone(value), true, undefined, true, { admissions }), { admit: true }),
+      bindPath:(value: PathBinding)=>enqueue(async admissions=>{
+        if (!fields(value,['identityRoot','instanceId','root','style','caseSensitive','returnAccess','capabilities','purpose'])) throw new TypeError('Invalid storage path binding.');
+        const next = clone(configuration), existing = next.prefixes.find(prefix=>prefix.identityRoot===value.identityRoot && (prefix.purpose==='metadata')===(value.purpose==='metadata'));
+        if (value.style === 'uri') {
+          const accessRoot = existing?.accessRoot ?? '/locations/' + randomUUID();
+          next.prefixes = next.prefixes.filter(prefix=>prefix!==existing);
+          next.prefixes.push({identityRoot:value.identityRoot,accessRoot,style:'uri',caseSensitive:value.caseSensitive,
+            returnAccess:value.returnAccess,purpose:value.purpose});
+          next.mounts = next.mounts.filter(mount=>mount.path!==accessRoot);
+          next.mounts.push({path:accessRoot,instanceId:value.instanceId,root:value.root??'/',capabilities:value.capabilities});
+          return change(next, true, undefined, true, { admissions });
+        }
+        let accessRoot = existing?.accessRoot;
+        let inherited = false;
+        if (!accessRoot) {
+          const mapping = new IdentityAccessMap(next.mounts);
+          for (const prefix of next.prefixes.filter(prefix=>(prefix.purpose==='metadata')===(value.purpose==='metadata'))) mapping.addPrefix(prefix);
+          try { accessRoot = mapping.resolve({identityPath:value.identityRoot,style:value.style}); inherited = true; }
+          catch (error) { if (failureProperty(error, 'code') !== 'not-found' || value.purpose !== 'metadata' && currentOwner().portableMountContract) throw error; }
+        }
+        accessRoot ??= '/locations/'+randomUUID();
+        if (!inherited && !existing) {
+          // A parent can be bound after its children. Keep those storage choices
+          // visible in the parent's namespace without changing media identities.
+          const parent = new IdentityAccessMap(); parent.addPrefix({...value,accessRoot});
+          const moves: { prefix: ConfiguredPrefix; from: string; to: string }[] = [];
+          for (const prefix of next.prefixes.filter(prefix=>prefix.purpose!=='application' && (prefix.purpose==='metadata')===(value.purpose==='metadata'))) {
+            try { moves.push({prefix,from:prefix.accessRoot,to:parent.resolve({identityPath:prefix.identityRoot,style:prefix.style})}); }
+            catch (error) { if (failureProperty(error, 'code') !== 'not-found') throw error; }
+          }
+          moves.sort((left, right) => right.from.length - left.from.length);
+          const relocate = (location: string) => {
+            const move=moves.find(move=>isWithin(location,move.from));
+            return move?joinPath(move.to,location.slice(move.from.length)):location;
+          };
+          next.mounts = next.mounts.map(mount=>{
+            const child = moves.find(move => move.from === mount.path);
+            return {...mount, ...(child ? {caseSensitive:child.prefix.caseSensitive ?? true} : {}), path:relocate(mount.path)};
+          });
+          next.prefixes = next.prefixes.filter(prefix=>!moves.some(move=>move.prefix===prefix))
+            .map(prefix=>({...prefix,accessRoot:relocate(prefix.accessRoot)}));
+          if(next.bindings)next.bindings=next.bindings.map(binding=>({...binding,accessPath:relocate(binding.accessPath)}));
+          if(next.ignorePrefixes)next.ignorePrefixes=next.ignorePrefixes.map(prefix=>({...prefix,accessRoot:relocate(prefix.accessRoot)}));
+        }
+        const previousMount = next.mounts.find(mount => mount.path === accessRoot);
+        const caseSensitive = value.caseSensitive ?? (inherited ? previousMount?.caseSensitive : existing?.caseSensitive);
+        next.prefixes = next.prefixes.filter(prefix=>prefix!==existing);
+        next.mounts = next.mounts.filter(mount=>mount.path!==accessRoot);
+        if (!inherited) next.prefixes.push({identityRoot:value.identityRoot,accessRoot,style:value.style,caseSensitive,
+          returnAccess:value.returnAccess,purpose:value.purpose});
+        next.mounts.push({path:accessRoot,instanceId:value.instanceId,root:value.root??'/',capabilities:value.capabilities,
+          ...(inherited && caseSensitive !== undefined ? { caseSensitive } : {})});
+        return change(next, true, undefined, true, { admissions });
+      }, { admit: true }),
+      close:()=>{
+        if(closing)return closing;
+        closed=true;
+        readerShutdown.abort();
+        return closing=(async()=>{
+          unsubscribe(); listeners.clear(); beforeListeners.clear();
+          await tail;
+          const owner = currentOwner();
+          const results = await Promise.allSettled([
+            ...[...readers].map(close => close()), ...retiring,
+            Promise.all([...owner.users, ...owner.reads]).then(() => closeStorage(owner)),
+          ]);
+          const failures: unknown[] = results.filter(result => result.status === 'rejected').map(result => result.reason);
+          if (failures.length) throw operationFailure(failures, 'Storage could not close every reader and adapter.');
+        })();
+      },
+    };
+  } catch(error) {
+    closed=true;
+    try { if (current) await closeStorage(current); }
+    catch(cleanup) { throw new AggregateError([error,cleanup],'Storage initialization and cleanup failed.',{cause:error}); }
+    throw error;
+  }
+}

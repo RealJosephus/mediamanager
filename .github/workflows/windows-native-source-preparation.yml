@@ -18,6 +18,10 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: '24.16.0'
+      - name: Install build dependencies
+        run: npm ci --bin-links=false --ignore-scripts
+      - name: Build TypeScript runtime
+        run: npm run build
       - name: Check actual current graph and complete source-container behavior
         run: node --test tests/release/windows-native-build-inputs.test.js tests/release/windows-native-aggregate-sources.test.js
       - name: Apply original prepare-pkg-source rules to all selected native sources

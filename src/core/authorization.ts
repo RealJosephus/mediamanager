@@ -1,5 +1,7 @@
+type AuthorizationHeaders = ConstructorParameters<typeof Headers>[0] |
+  Readonly<Record<string, string | readonly string[] | undefined>>;
 interface AuthorizationRequest {
-  headers?: ConstructorParameters<typeof Headers>[0];
+  headers?: AuthorizationHeaders;
   query?: URLSearchParams;
   url?: string | null;
 }
@@ -58,7 +60,9 @@ function requestSearchParams(url: AuthorizationRequest['url']) {
 }
 
 export function readAuthorization(request: AuthorizationRequest, { enableLegacyAuthorization = false } = {}): AuthorizationInfo {
-  const headers = new Headers(request.headers);
+  const input = request.headers;
+  const headers = input === undefined || input instanceof Headers || Array.isArray(input) ? new Headers(input)
+    : new Headers(Object.fromEntries(Object.entries(input).map(([name, value]) => [name, String(value)])));
   const query = request.query instanceof URLSearchParams ? request.query : requestSearchParams(request.url);
   const queryValue = (name: string) => [...query].filter(([key]) => key.toLowerCase() === name.toLowerCase())
     .map(([, value]) => value).join(',');

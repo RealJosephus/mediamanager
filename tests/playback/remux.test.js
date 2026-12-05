@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { defaultConfiguration } from '../../src/core/configuration-xml.js';
 import { negotiateSource } from '../../src/playback/profile.js';
 import { PlaybackService } from '../../src/playback/service.js';
-import { remuxPlan, remuxArguments } from '../../src/playback/remux.js';
+import { RemuxService, remuxPlan, remuxArguments } from '../../src/playback/remux.js';
+import { readNativeMediaSourceInfoList } from '../../src/playback/live-stream-info.js';
 import { StorageError } from '../../src/storage/errors.js';
 import reference from './fixtures/remux-reference.json' with { type: 'json' };
 
@@ -39,6 +41,33 @@ test('copy plans enforce stream identity, container constraints and native EOF s
   assert.deepEqual(remuxPlan({ ...source, VideoType: 'Iso', IsoType: 'BluRay' }, { Container: 'mp4' }),
     remuxPlan(source, { Container: 'mp4' }), 'ISO sources use the same audited packet-copy limits');
   assert.equal(remuxPlan({ ...source, VideoType: 'Iso' }, { Container: 'mp4', VideoCodec: 'hevc' }).videoOutput.encoder, 'libx265');
+});
+
+test('remux reads saved channel stream rows only as needed for selection', async t => {
+  const Id = '22222222222222222222222222222222', Path = '/channel.mkv';
+  const [source] = readNativeMediaSourceInfoList(JSON.stringify([{ Id, Path, Protocol: 'File', Container: 'mkv', MediaStreams: [
+    { Type: 'Video', Index: 0, Codec: 'h264' }, { Type: 'Audio', Index: 1, Codec: 'aac' }, null,
+  ] }]));
+  const library = { getItemRecord: async () => ({ Id, Path, Type: 'Movie', MediaType: 'Video', SourceType: 'Channel' }),
+    getMediaSources: async () => [source] };
+  const vfs = {}, identityMap = { resolve: () => Path };
+  const getEncodingOptions = () => ({});
+  const remux = new RemuxService({ vfs, bridge: {}, mediaEncoder: { ready: true, getEncodingOptions } });
+  t.after(() => remux.close());
+  const playback = new PlaybackService({ library, vfs, identityMap, remux, getEncodingOptions });
+  const head = async () => {
+    const result = await playback.remuxStream(Id, { MediaType: 'Video', Container: 'mkv',
+      VideoStreamIndex: 0, AudioStreamIndex: 1, VideoCodec: 'copy', AudioCodec: 'copy' });
+    const request = Object.assign(new EventEmitter(), { headers: {}, method: 'HEAD' });
+    const headers = {};
+    const response = Object.assign(new EventEmitter(), { setHeader: (name, value) => { headers[name] = value; }, end: () => {} });
+    await result.send(request, response);
+    return headers;
+  };
+  assert.deepEqual(await head(), { 'Accept-Ranges': 'none', 'Content-Type': 'video/x-matroska' });
+  const [video, audio] = source.MediaStreams;
+  source.MediaStreams = [video, null, audio];
+  await assert.rejects(head(), { status: 502, message: "Cannot read properties of null (reading 'Type')" });
 });
 
 test('PlaybackInfo advertises remux and HLS only for sources resolvable through identity mapping and VFS', async () => {
