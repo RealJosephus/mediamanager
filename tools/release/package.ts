@@ -1,0 +1,108 @@
+import { isCliEntry } from '../cli-entry.ts';
+import { cp, lstat, mkdir, realpath } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import { copyRegular, createReleaseDirectory, deliverySkip, dependencyMaterials, dependencySkip, fileIdentity,
+  gitCommand, inside, install, json, removeOwned, sourceMaterials, tree, writeJson } from './materials.ts';
+import { buildRuntime } from '../build.ts';
+import { runtimePath } from '../runtime-paths.ts';
+
+export async function cleanCandidate(root: string, generated: Set<unknown>, delivery?: string) {
+  const status = await gitCommand(['status', '--porcelain=v1', '-z', '--untracked-files=all'], { cwd: root });
+  for (const change of status.split('\0').filter(Boolean)) {
+    const name = change.slice(3);
+    if (!change.startsWith('?? ') || !generated.has(name)) return false;
+  }
+  if (!delivery) return true;
+  root = await realpath(root);
+  for (const name of generated) {
+    const filename = path.join(root, (name as string));
+    const info = await lstat(filename).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (!info) continue; // An in-place build is optional when packaging a clean checkout.
+    if (!info.isFile() || await realpath(filename) !== filename) return false;
+    const [local, built] = await Promise.all([fileIdentity(filename), fileIdentity(path.join(delivery, (name as string)))]);
+    if (local.sha256 !== built.sha256) return false;
+  }
+  return true;
+}
+
+export async function packageRelease(root: string, output: string) {
+  root = await realpath(root); output = path.resolve(output);
+  inside(path.join(root, '.test-output'), output);
+  const commit = (await gitCommand(['rev-parse', 'HEAD'], { cwd: root })).trim();
+  const gitTree = (await gitCommand(['rev-parse', commit + '^{tree}'], { cwd: root })).trim();
+  const sourceFiles = (await gitCommand(['ls-files', '-z'], { cwd: root })).split('\0').filter(Boolean).sort();
+  const generated = new Set(sourceFiles.map(runtimePath).filter((value): value is NonNullable<typeof value> => Boolean(value)));
+  if (!await cleanCandidate(root, generated)) {
+    throw new Error('Commit the candidate before packaging it.');
+  }
+  const temporaryParent = await createReleaseDirectory(root, output);
+  const work = path.join(temporaryParent, 'release-build-' + randomUUID()); await mkdir(work);
+  let published = false, failed = false, primary;
+  try {
+    await copyRegular(root, output, sourceFiles);
+    await buildRuntime(root, { destination: output, tracked: sourceFiles });
+    const cache = path.join(work, 'cache');
+    const npmVersion = await install(output, cache, path.join(work, 'config'));
+    const cacheOutput = path.join(output, 'dependency-cache');
+    await cp(cache, cacheOutput, { recursive: true, filter: filename => path.basename(filename) !== '_logs' });
+    const cacheFiles = await tree(output, 'dependency-cache');
+    const dependencies = await dependencyMaterials(output, await json(path.join(output, 'package-lock.json')), cacheFiles);
+    if (dependencies.unavailableLicenseTexts.length > 0) {
+      throw new Error('Release has unresolved dependency license texts: ' + dependencies.unavailableLicenseTexts.join(', '));
+    }
+    const installedFiles = await tree(output, 'node_modules', dependencySkip);
+    const files = await tree(output, '', deliverySkip);
+    const sources = await sourceMaterials(output, files), pkg = await json(path.join(output, 'package.json'));
+    await removeOwned(output, path.join(output, 'node_modules'));
+    const delivered = new Map(files.map(file => [file.path, file] as const));
+    for (const filename of sourceFiles) {
+      const file = delivered.get(filename);
+      if (!file || file.kind) throw new Error('Tracked source was omitted from the release: ' + filename);
+      const original = await fileIdentity(path.join(root, filename));
+      if (original.bytes !== file.bytes || original.sha256 !== file.sha256) throw new Error('Candidate changed while packaging: ' + file.path);
+    }
+    if ((await gitCommand(['rev-parse', 'HEAD'], { cwd: root })).trim() !== commit
+      || !await cleanCandidate(root, generated, output)) throw new Error('Candidate changed while packaging.');
+    const manifest = {
+      candidate: { commit, tree: gitTree }, package: { name: pkg.name, version: pkg.version, license: pkg.license },
+      builtWith: { node: process.version, npm: npmVersion, platform: process.platform, architecture: process.arch,
+        libc: (process.report.getReport() as { header: { glibcVersionRuntime?: string } }).header.glibcVersionRuntime ?? null },
+      installation: { command: 'node tools/release/prepare.ts', productionOnly: true, lifecycleScripts: false,
+        generatedNpmFilesExcluded: ['node_modules/.bin/**', 'node_modules/.package-lock.json'] },
+      prerequisites: { node: pkg.engines.node, npm: 'npm bundled with Node.js; the supplied cache is verified with builtWith.npm',
+        postgres: 'A prepared PostgreSQL instance with its matching identity, pinned envelope and portable mount contract.',
+        mediaTools: 'External valid FFmpeg 4.4 or later and matching ffprobe; neither executable is bundled.',
+        startup: 'npm start; choose MEDIAMANAGER_TARGET or the direct MEDIAMANAGER_INSTANCE/POSTGRES/POSTGRES_SCHEMA settings, with STORAGE when required by the persisted mounts.' },
+      sourceOffers: sources.offers, knownMaterialLimitations: sources.limitations,
+      unresolvedDeclaredDependencyLicenseTexts: dependencies.unavailableLicenseTexts,
+      dependencies: dependencies.packages, installedFiles, files,
+    };
+    await writeJson(path.join(output, 'release.json'), manifest);
+    await writeJson(output + '.receipt.json', { candidate: manifest.candidate, builtWith: manifest.builtWith,
+      manifest: { path: 'release.json', ...await fileIdentity(path.join(output, 'release.json')) } });
+    published = true;
+    return manifest;
+  } catch (error) { failed = true; primary = error; throw error; }
+  finally {
+    const cleanupErrors = [];
+    try { await removeOwned(temporaryParent, work); } catch (error) { cleanupErrors.push(error); }
+    if (!published) {
+      try { await removeOwned(temporaryParent, output); } catch (error) { cleanupErrors.push(error); }
+    }
+    if (cleanupErrors.length) {
+      if (failed) throw new AggregateError([primary, ...cleanupErrors], (primary as { message: undefined | string })?.message ?? 'Release packaging and cleanup failed.', { cause: primary });
+      throw cleanupErrors.length === 1 ? cleanupErrors[0] : new AggregateError(cleanupErrors, 'Release cleanup failed.');
+    }
+  }
+}
+
+if (isCliEntry(import.meta)) {
+  if (process.env.GITHUB_ACTIONS !== 'true') throw new Error('Build release packages in GitHub Actions.');
+  if (process.argv.length !== 3) throw new Error('Usage: node tools/release/package.ts NEW_OUTPUT_UNDER_TEST_OUTPUT');
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  await packageRelease(root, process.argv[2]);
+}
