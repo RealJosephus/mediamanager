@@ -1,0 +1,56 @@
+name: Native local date binding
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/native-wall-time.yml'
+      - 'src/http/*date-time.ts'
+      - 'src/http/local-time-zone.ts'
+      - 'src/syncplay/time.ts'
+      - 'tests/sessions/fixtures/runtime-date-*.json'
+      - 'tools/ci/verify-json-dates.ts'
+      - 'tools/compat/time-zone-oracle/**'
+      - 'package*.json'
+  pull_request:
+    paths:
+      - '.github/workflows/native-wall-time.yml'
+      - 'src/http/*date-time.ts'
+      - 'src/http/local-time-zone.ts'
+      - 'src/syncplay/time.ts'
+      - 'tests/sessions/fixtures/runtime-date-*.json'
+      - 'tools/ci/verify-json-dates.ts'
+      - 'tools/compat/time-zone-oracle/**'
+      - 'package*.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Compare dates on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.16.0
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          dotnet-version: 10.0.401
+      - run: npm ci --bin-links=false --ignore-scripts
+      - run: npm run build
+      - name: Compare local clock ticks, time kind and persisted UTC ticks
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'native-date-oracle'
+          dotnet build tools/compat/time-zone-oracle/TimeZoneOracle.csproj -c Release -o $output
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node tools/ci/verify-json-dates.ts (Join-Path $output 'TimeZoneOracle.dll')
