@@ -1,0 +1,104 @@
+import path from 'node:path';
+import { clrTrim } from '../metadata/whitespace.js';
+import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
+import { failureProperty } from '../core/operation-failure.js';
+import type { LiveTvConfigurationStore } from '../core/live-tv-configuration-store.js';
+import type { DtoQuery } from './dto.js';
+import type { StorageStat } from '../storage/contracts.js';
+import type { UserSnapshot } from '../users/user-contracts.js';
+import type { ChannelReadAccess } from './channel-service.js';
+import type { NativeItemEntity } from './native-item-entity-contracts.js';
+import type { LiveTvRecordingQuery } from './postgres-live-tv-recordings-query.js';
+
+type Work<Result> = Result | PromiseLike<Result>;
+type RecordingQuery = LiveTvRecordingQuery & Pick<DtoQuery, 'fields' | 'enableimages' | 'enableuserdata' | 'enableimagetypes' | 'imagetypelimit'>;
+type RecordingList = { Items: readonly object[]; TotalRecordCount: number; StartIndex: number };
+type RecordingUserOptions = { user?: UserSnapshot | null };
+type RecordingChannelAdmission = ChannelReadAccess;
+interface RecordingLibrary {
+  resolveLiveTvRecordingFolders(paths: readonly string[], options: { user: UserSnapshot | null; includeDtos?: true }):
+    Work<{ folderIds: readonly string[]; Items: readonly object[] }>;
+  queryLiveTvRecordings(input: RecordingQuery, options: { user: UserSnapshot; folderIds: readonly string[] }): Work<RecordingList>;
+  getItem(id: string, options: RecordingUserOptions): Work<object | null | undefined>;
+  channels?: { admitOperation(): RecordingChannelAdmission };
+  getDeletionItem(id: string, options: RecordingUserOptions & { channelAccess?: RecordingChannelAdmission; checkCanDelete: false }):
+    Work<{ item: NativeItemEntity } | null | undefined>;
+  deleteItem(item: NativeItemEntity, options: { DeleteFileLocation: false }, user: undefined, notify: undefined, channelAccess?: RecordingChannelAdmission):
+    Work<unknown>;
+}
+interface RecordingServiceOptions {
+  liveTv: Pick<LiveTvConfigurationStore, 'admitRead'>;
+  library: RecordingLibrary;
+  mediaAssets: { stat(identity: string): Work<Pick<StorageStat, 'kind'>> };
+  dataPath: string;
+}
+
+const absent = new Set<unknown>(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'not-found', 'not-directory',
+  'unmapped-path', 'invalid-path', 'permission-denied', 'authentication-required']);
+const nonempty = (value: unknown): value is string => typeof value === 'string' && clrTrim(value) !== '';
+const empty = (startIndex?: number): RecordingList => ({ Items: [], TotalRecordCount: 0, StartIndex: startIndex ?? 0 });
+
+/** Read and remove existing media without admitting a recording executor. */
+export class LiveTvRecordingsService {
+  declare readonly liveTv: RecordingServiceOptions['liveTv'];
+  declare readonly library: RecordingLibrary;
+  declare readonly mediaAssets: RecordingServiceOptions['mediaAssets'];
+  declare readonly dataPath: string;
+
+  constructor({ liveTv, library, mediaAssets, dataPath }: Partial<RecordingServiceOptions> = {}) {
+    if (typeof liveTv?.admitRead !== 'function' || !library || typeof mediaAssets?.stat !== 'function'
+      || !path.isAbsolute(dataPath ?? '')) {
+      throw new TypeError('Recording reads require live configuration, a library and mapped directory access.');
+    }
+    Object.assign(this, { liveTv, library, mediaAssets, dataPath });
+  }
+
+  async #exists(identity: string | null | undefined) {
+    if (!nonempty(identity) || identity.includes('\0')) return false;
+    try { return (await this.mediaAssets.stat(identity)).kind === 'directory'; }
+    catch (error) { if (absent.has(failureProperty(error, 'code'))) return false; throw error; }
+  }
+
+  async #paths() {
+    const read = this.liveTv.admitRead();
+    try {
+      const defaultPath = async () => {
+        const configuration = (await read.getConfiguration())!;
+        return nonempty(configuration.RecordingPath) ? configuration.RecordingPath : path.join(this.dataPath, 'livetv', 'recordings');
+      };
+      const result = [];
+      if (await this.#exists(await defaultPath())) result.push(await defaultPath());
+      for (const name of ['MovieRecordingPath', 'SeriesRecordingPath'] as const) {
+        const candidate = (await read.getConfiguration())![name];
+        if (nonempty(candidate) && !ordinalIgnoreCaseEquals(candidate, await defaultPath()) && await this.#exists(candidate)) result.push(candidate);
+      }
+      return [...new Set(result)];
+    } finally { read.release(); }
+  }
+
+  async getRecordings(input: RecordingQuery = {}, { user = null }: RecordingUserOptions = {}) {
+    if (!user) return empty(input.startindex);
+    const { folderIds } = await this.library.resolveLiveTvRecordingFolders(await this.#paths(), { user });
+    if (!folderIds.length) return empty(input.startindex);
+    return this.library.queryLiveTvRecordings(input, { user, folderIds });
+  }
+
+  async getFolders({ user = null }: RecordingUserOptions = {}) {
+    const { Items } = await this.library.resolveLiveTvRecordingFolders(await this.#paths(), { user, includeDtos: true });
+    return { Items, TotalRecordCount: Items.length, StartIndex: 0 };
+  }
+
+  getRecording(id: string, { user = null }: RecordingUserOptions = {}) { return this.library.getItem(id, { user }); }
+
+  async deleteRecording(id: string, { user = null }: RecordingUserOptions = {}) {
+    const channelAccess = this.library.channels?.admitOperation();
+    try {
+      const target = await this.library.getDeletionItem(id, { user, channelAccess, checkCanDelete: false });
+      if (!target) return false;
+      // LiveTvManagement authorizes this action. Its native controller does not
+      // consult CanDelete and always retains the source media file.
+      await this.library.deleteItem(target.item, { DeleteFileLocation: false }, undefined, undefined, channelAccess);
+      return true;
+    } finally { await channelAccess?.release(); }
+  }
+}

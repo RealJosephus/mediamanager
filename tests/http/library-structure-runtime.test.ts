@@ -1,0 +1,228 @@
+import type { WritableTestDouble } from '../helpers/test-double.ts';
+import { requireFixture, fixtureArray, fixtureObject, fixtureRows, fixtureString, fixtureValue } from '../helpers/required-fixture.ts';
+import { parseLosslessJson, type LosslessJsonValue } from '../../src/core/json.js';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs/promises';
+import path from 'node:path';
+import { createTestRuntime } from '../helpers/runtime.ts';
+import { PostgresDatabase } from '../../src/database/postgres.js';
+import { nativeShadowViewIdentity, nativeUserViewIdentity } from '../../src/library/identity.js';
+import { nativeGuid, preferenceNames } from '../../src/users/native.js';
+import { idKey } from '../../src/library/records.js';
+import { defaultLibraryOptions } from '../../src/library/options.js';
+import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestConnectionString } from '../database/postgres-fixture.ts';
+import { validationOutputRoot } from '../../tools/validation/paths.ts';
+import { StorageRegistry, VirtualFileSystem, IdentityAccessMap } from '../../src/storage/index.js';
+import { MemoryStorageAdapter } from '../../src/storage/testing/memory-adapter.js';
+
+const enabled = { skip: !postgresTestConnectionString };
+const collectionType = 'MediaBrowser.Controller.Entities.CollectionFolder';
+async function setup(t: import('node:test').TestContext) {
+  const output = validationOutputRoot(); await fs.mkdir(output, { recursive: true });
+  const root = await fs.mkdtemp(path.join(output, 'library-structure-http-'));
+  const programDataPath = path.join(root, 'program'), dataPath = path.join(programDataPath, 'data'), metadataPath = path.join(programDataPath, 'metadata'), configurationDirectoryPath = path.join(root, 'config');
+  const registry = new StorageRegistry(); let database: Awaited<ReturnType<typeof createPostgresTestDatabase>> | Awaited<ReturnType<typeof PostgresDatabase.open>>, runtime: Awaited<ReturnType<typeof createTestRuntime>>, origin: string, headers: { Authorization: string };
+  t.after(async () => {
+    const failures = [];
+    for (const close of [() => runtime?.close(), () => registry.close(), () => dropPostgresTestDatabase(database), async () => {
+      assert.equal(path.dirname(root), output); assert.ok(path.basename(root).startsWith('library-structure-http-')); await fs.rm(root, { recursive: true, force: true });
+    }]) try { await close(); } catch (error) { failures.push(error); }
+    if (failures.length) throw new AggregateError(failures, 'Library structure HTTP cleanup failed.');
+  });
+  await fs.mkdir(configurationDirectoryPath, { recursive: true });
+  await fs.writeFile(path.join(configurationDirectoryPath, 'system.xml'), '<ServerConfiguration><Other>preserved</Other><ContentTypes/></ServerConfiguration>');
+  registry.registerType('memory', options => new MemoryStorageAdapter(options!));
+  const adapter = await registry.createInstance('media', 'memory', {});
+  for (const name of ['Movies','Additional']) { await adapter.mkdir!('/' + name); await adapter.write!('/' + name + '/Present.txt', Buffer.from(name), { overwrite: true }); }
+  const vfs = new VirtualFileSystem(registry); vfs.mount({ path: '/remote', instanceId: 'media', capabilities: {} });
+  const identityRoot = 'Z:\\LibraryStructureMedia', identityMap = new IdentityAccessMap();
+  identityMap.addPrefix({ identityRoot, accessRoot: '/remote', style: 'windows', returnAccess: 'isolated library structure test' });
+  const mediaPath = identityRoot + '\\Movies', additionalPath = identityRoot + '\\Additional';
+  const configuration = { UICulture: 'zh-CN', IsStartupWizardCompleted: true, EnableCaseSensitiveItemIds: true, ServerName: 'MediaManager',
+    ContentTypes: [{ Name: additionalPath, Value: 'homevideos' }, { Name: identityRoot, Value: 'movies' }] }, errors: unknown[] = [];
+  database = await createPostgresTestDatabase(null, 'library_structure');
+  const open = async () => {
+    runtime = await createTestRuntime({ database, configuration, networkConfiguration: { BaseUrl: '/media' }, programDataPath, dataPath, metadataPath, configurationDirectoryPath, vfs, identityMap, autoDiscoveryOptions: { enabled: false },
+      serverId: 'library-structure-http', onError: error => errors.push(error) });
+    (runtime.libraryConfiguration! as WritableTestDouble<NonNullable<typeof runtime.libraryConfiguration>>).sleep = async () => {};
+    origin = `http://127.0.0.1:${runtime.networkHost.listeners.find(listener => listener.scheme === 'http')!.port}/media`;
+  };
+  await open();
+  headers = { Authorization: `MediaBrowser Token="${(await runtime!.apiKeys.create('Library structure HTTP')).AccessToken}"` };
+  const request = async (suffix: string, { method = 'POST', body, authHeaders = headers, language = 'zh-CN' }: { method?: string; body?: unknown; authHeaders?: Record<string, string>; language?: string } = {}) => {
+    const response = await fetch(origin + suffix, { method, headers: { ...authHeaders, 'Accept-Language': language, Accept: 'application/json', ...(body !== undefined && { 'Content-Type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const text = await response.text();
+    let value: LosslessJsonValue = text;
+    try { value = parseLosslessJson(text); }
+    catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+    return { status: response.status, body: value, language: response.headers.get('content-language') };
+  };
+  const list = async () => {
+    const response = await request('/Library/VirtualFolders', { method: 'GET' });
+    assert.equal(response.status, 200);
+    return fixtureRows(response.body);
+  };
+  const create = async (name: string | number | boolean) => request('/Library/VirtualFolders?name=' + encodeURIComponent(name) + '&collectionType=movies', {
+    body: { LibraryOptions: { PreferredMetadataLanguage: 'zh-CN', PathInfos: [{ Path: mediaPath }] } } });
+  return { root, programDataPath, dataPath, metadataPath, configurationDirectoryPath, mediaPath, additionalPath, configuration, adapter, errors, request, list, create,
+    get database() { return database; }, get runtime() { return runtime; }, async reopen() {
+      const schema = database.schemaName; await runtime.close();
+      database = await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema }); await open();
+    } };
+}
+
+test('postgres: library structure HTTP preserves options, shortcuts, deferred rename identity, media and restart', enabled, async t => {
+  const state = await setup(t);
+  assert.equal((await state.create('Movies')).status, 204);
+  const original = (await state.list())[0]; assert.ok(fixtureValue(original, "ItemId")); assert.equal(original.CollectionType, 'movies');
+  assert.equal((await state.request('/Library/VirtualFolders/Paths', { body: { Name: 'Movies', Path: 'ignored', PathInfo: { Path: state.additionalPath } } })).status, 204);
+  const options = fixtureObject((await state.list())[0], 'LibraryOptions');
+  assert.deepEqual(fixtureValue(options, "PathInfos"), [{ Path: state.mediaPath }, { Path: state.additionalPath }]);
+  assert.deepEqual(state.configuration.ContentTypes, [{ Name: 'Z:\\LibraryStructureMedia', Value: 'movies' }]);
+  assert.equal((await state.request('/Library/VirtualFolders/Paths/Update', { body: { Name: 'Movies', PathInfo: { Path: 'Z:\\Unmapped\\Ignored' } } })).status, 204);
+  assert.deepEqual(fixtureValue(fixtureValue((await state.list())[0], "LibraryOptions"), "PathInfos"), fixtureValue(options, "PathInfos"));
+  const requested = { ...options, Enabled: false, PathInfos: [{ Path: state.mediaPath }, { Path: state.additionalPath }, { Path: state.additionalPath }] };
+  assert.equal((await state.request('/Library/VirtualFolders/LibraryOptions', { body: { Id: original.ItemId, LibraryOptions: requested } })).status, 204);
+  const directory = path.join(state.programDataPath, 'root', 'default', 'Movies');
+  // Existing paths are compared against the initial options, so duplicate
+  // already-present paths do not create additional shortcuts.
+  assert.equal((await fs.readdir(directory)).filter(name => name.endsWith('.mblink')).length, 2);
+  assert.equal(fixtureValue(fixtureValue((await state.list())[0], "LibraryOptions"), "Enabled"), false);
+  assert.equal((await state.request('/Library/VirtualFolders/Name?name=Movies&newName=Renamed')).status, 204);
+  await assert.rejects(fs.stat(directory), { code: 'ENOENT' });
+  const renamed = (await state.list())[0]; assert.equal(renamed.Name, 'Renamed'); assert.equal(Object.hasOwn(renamed, 'ItemId'), false);
+  const beforeScan = await state.database.rows('BaseItems', { where: { Type: collectionType } });
+  assert.deepEqual(beforeScan.map(row => idKey(row.Id)), [fixtureValue(original, "ItemId")]);
+  await state.runtime.libraryScanLifecycle!.validateTopLibraryFolders({ removeRoot: true });
+  const current = (await state.list())[0]; assert.ok(fixtureValue(current, "ItemId")); assert.notEqual(fixtureValue(current, "ItemId"), fixtureValue(original, "ItemId"));
+  assert.deepEqual(fixtureValue(fixtureValue(current, "LibraryOptions"), "PathInfos"), requested.PathInfos); assert.equal(fixtureValue(fixtureValue(current, "LibraryOptions"), "Enabled"), false);
+  await state.reopen();
+  assert.deepEqual((await state.list())[0], current);
+  assert.equal((await state.request('/Library/VirtualFolders/Name?name=Renamed&newName=' + encodeURIComponent('Closed lifecycle. '))).status, 400);
+  const finalName = 'Closed lifecycle';
+  assert.equal((await state.request('/Library/VirtualFolders/Name?name=Renamed&newName=' + encodeURIComponent(finalName))).status, 204);
+  assert.equal((await state.request('/Library/VirtualFolders/Paths/Update', {
+    body: { Name: finalName, PathInfo: { Path: 'Z:\\Unmapped\\Ignored' } },
+  })).status, 204);
+  const deferred = (await state.list())[0];
+  assert.equal(fixtureValue(deferred, "Name"), finalName); assert.equal(Object.hasOwn(deferred, 'ItemId'), false);
+  await state.runtime.libraryScanLifecycle!.validateTopLibraryFolders({ removeRoot: true });
+  assert.deepEqual(fixtureValue((await state.list())[0], "LibraryOptions"), requested);
+  assert.equal((await state.request('/Library/VirtualFolders?name=' + encodeURIComponent(finalName), { method: 'DELETE' })).status, 204);
+  assert.deepEqual(await state.list(), []);
+  assert.equal((await state.adapter.stat('/Movies/Present.txt')).kind, 'file'); assert.equal((await state.adapter.stat('/Additional/Present.txt')).kind, 'file');
+  assert.match(await fs.readFile(path.join(state.configurationDirectoryPath, 'system.xml'), 'utf8'), /preserved/);
+});
+
+test('postgres: top-level scan removes a library whose configuration directory became a regular file', enabled, async t => {
+  const state = await setup(t);
+  assert.equal((await state.create('Movies')).status, 204);
+  const id = fixtureValue((await state.list())[0], "ItemId");
+  assert.ok(id);
+  const directory = path.join(state.programDataPath, 'root', 'default', 'Movies');
+  await fs.rename(directory, path.join(state.root, 'saved-library'));
+  await fs.writeFile(directory, 'replacement file');
+  await state.runtime.libraryScanLifecycle!.validateTopLibraryFolders({ removeRoot: true });
+  assert.deepEqual(await state.database.rows('BaseItems', { where: { Type: collectionType } }), []);
+  assert.equal(await fs.readFile(directory, 'utf8'), 'replacement file');
+  assert.equal((await state.adapter.stat('/Movies/Present.txt')).kind, 'file');
+});
+
+test('postgres: library rename rewrites per-user view and folder preferences across a rescan and restart', enabled, async t => {
+  const state = await setup(t);
+  const viewer = await state.runtime.users.createUser({ Name: 'Viewer' });
+  const imported = await state.runtime.users.createUser({ Name: 'Imported' });
+  assert.equal((await state.create('Movies')).status, 204);
+  const old = fixtureString((await state.list())[0], 'ItemId');
+  const views = async () => {
+    const response = await state.request('/UserViews?userId=' + viewer.Id, { method: 'GET' });
+    assert.equal(response.status, 200);
+    return fixtureRows(response.body, 'Items').map(view => fixtureString(view, 'Id'));
+  };
+  assert.ok((await views()).includes(old));
+  assert.equal((await state.request('/Users/' + viewer.Id + '/Configuration', { body: { OrderedViews: [old], MyMediaExcludes: [old] } })).status, 204);
+  assert.ok(!(await views()).includes(old));
+
+  const options = { programDataPath: state.programDataPath, configuration: state.configuration };
+  const derived = (Id: string, Name: string) => [nativeShadowViewIdentity({ Id, Name }, 'movies', options).Id,
+    nativeUserViewIdentity(imported.Id, Id, 'movies', options).Id].map(idKey);
+  const oldDerived = derived(old, 'Movies');
+  const kinds = (['EnabledFolders', 'BlockedMediaFolders', 'EnableContentDeletionFromFolders', 'LatestItemExcludes',
+    'MyMediaExcludes', 'GroupedFolders', 'OrderedViews'] as const);
+  const raw = <Entry>(id: unknown, extra: Iterable<Entry>) => [nativeGuid(id).toLowerCase(), ...extra, 'imported text'].join(',');
+  const userId = nativeGuid(imported.Id);
+  for (const name of kinds) {
+    const Kind = preferenceNames.indexOf(name), Value = raw(old, [old, ...oldDerived]);
+    const [row] = await state.database.rows('Preferences', { where: { UserId: userId, Kind } });
+    if (row) await state.database.update('Preferences', { Id: row.Id }, { Value });
+    else await state.database.insert('Preferences', { UserId: userId, Kind, Value, RowVersion: 0n });
+  }
+  assert.equal((await state.request('/Library/VirtualFolders/Name?name=Movies&newName=Renamed')).status, 204);
+  await state.runtime.libraryScanLifecycle!.validateTopLibraryFolders({ removeRoot: true });
+  const current = fixtureString((await state.list())[0], 'ItemId');
+  assert.ok(current && current !== old);
+  await state.reopen();
+  const user = (await state.request('/Users/' + viewer.Id, { method: 'GET' })).body;
+  assert.deepEqual(fixtureValue(user, "Configuration", "OrderedViews"), [current]);
+  assert.deepEqual(fixtureValue(user, "Configuration", "MyMediaExcludes"), [current]);
+  assert.ok(!(await views()).includes(current));
+  for (const name of kinds) {
+    const [row] = await state.database.rows('Preferences', { where: { UserId: userId, Kind: preferenceNames.indexOf(name) } });
+    const viewList = ['MyMediaExcludes', 'OrderedViews'].includes(name);
+    assert.equal(row.Value, raw(current, viewList ? derived(current, 'Renamed') : oldDerived), name);
+  }
+});
+
+test('postgres: library structure authorization, product identity and API messages are independent of request language', enabled, async t => {
+  const state = await setup(t);
+  const viewer = await state.runtime.users.createUser({ Name: 'Viewer', Password: 'Isolated fixture password' });
+  const user = requireFixture(await state.runtime.users.getUser(viewer.Id), 'persisted test user'); await state.runtime.users.updatePolicy(viewer.Id, { ...user.Policy, IsAdministrator: false });
+  const login = await state.runtime.authentication.login({ Username: 'Viewer', Pw: 'Isolated fixture password' },
+    { Client: 'MediaManager fixture', Device: 'Isolated', DeviceId: 'library-structure-viewer', Version: '1' }, { remoteEndPoint: '127.0.0.1' });
+  const viewerHeaders = { Authorization: `MediaBrowser Token="${login.AccessToken}"` };
+  assert.equal((await state.request('/Library/VirtualFolders?refreshLibrary=invalid', { authHeaders: {} })).status, 401);
+  assert.equal((await state.request('/Library/VirtualFolders?refreshLibrary=invalid', { authHeaders: viewerHeaders })).status, 403);
+  state.configuration.IsStartupWizardCompleted = false;
+  assert.equal((await state.request('/Library/VirtualFolders', { method: 'GET', authHeaders: {} })).status, 200);
+  state.configuration.IsStartupWizardCompleted = true;
+  for (const language of ['en-US','zh-CN']) {
+    const info = await state.request('/System/Info/Public', { method: 'GET', language });
+    assert.equal(info.status, 200); assert.equal(fixtureValue(info, "body", "ProductName"), 'MediaManager'); assert.equal(fixtureValue(info, "body", "ServerName"), 'MediaManager'); assert.equal(info.language, 'en-US');
+    assert.equal((await state.request('/System/Ping', { method: 'GET', language })).body, 'MediaManager');
+    assert.equal(fixtureArray((await state.request('/Localization/Options', { method: 'GET', language })).body).length, 1);
+    assert.equal(state.runtime.localization.text('TaskRefreshLibrary'), 'Scan Media Library');
+  }
+  assert.equal(state.runtime.authentication.serverName, 'MediaManager'); assert.equal(state.runtime.autoDiscovery!.serverName, 'MediaManager');
+});
+
+test('postgres: library path failure retains options and monitor work, while close drains admitted background work', enabled, async t => {
+  const state = await setup(t); assert.equal((await state.create('Movies')).status, 204);
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(); let monitorStarted = false;
+  (state.runtime.libraryConfiguration! as WritableTestDouble<NonNullable<typeof state.runtime.libraryConfiguration>>).sleep = async () => { started.resolve(); await release.promise; };
+  state.runtime.libraryMonitor!.start = async () => { monitorStarted = true; };
+  const failure = () => { throw new Error('Controlled library options event failure.'); };
+  state.runtime.libraryOptionsStore!.on('updated', failure);
+  try {
+  const response = await state.request('/Library/VirtualFolders/Paths', { body: { Name: 'Movies', Path: state.additionalPath } });
+  assert.equal(response.status, 500); assert.equal(response.body, 'Error processing request.'); await started.promise;
+  const listing = (await state.list())[0]; assert.deepEqual(fixtureObject(listing, 'LibraryOptions').PathInfos, [{ Path: state.mediaPath }, { Path: state.additionalPath }]);
+  assert.equal(await fs.readFile(path.join(state.programDataPath, 'root', 'default', 'Movies', 'Additional.mblink'), 'utf8'), state.additionalPath);
+  state.runtime.libraryOptionsStore!.off('updated', failure);
+  let closed = false; const closing = state.runtime.close().then(() => { closed = true; });
+  await new Promise<void>(resolve => setImmediate(resolve)); assert.equal(closed, false); assert.equal(monitorStarted, false);
+  await assert.rejects(state.runtime.libraryConfiguration!.addMediaPath('Movies', { Path: state.additionalPath }), { status: 503 });
+  release.resolve(); await closing; assert.equal(monitorStarted, true); assert.equal(closed, true);
+  } finally { state.runtime.libraryOptionsStore!.off('updated', failure); release.resolve(); }
+});
+
+test('postgres: library options failures preserve shortcut prefixes without publishing new options', enabled, async t => {
+  const state = await setup(t); assert.equal((await state.create('Movies')).status, 204);
+  const folder = (await state.list())[0], options = { ...defaultLibraryOptions(), PathInfos: [{ Path: state.mediaPath }, { Path: state.additionalPath }, null] };
+  const response = await state.request('/Library/VirtualFolders/LibraryOptions', { body: { Id: folder.ItemId, LibraryOptions: options } });
+  assert.equal(response.status, 500);
+  assert.equal(await fs.readFile(path.join(state.programDataPath, 'root', 'default', 'Movies', 'Additional.mblink'), 'utf8'), state.additionalPath);
+  assert.deepEqual(fixtureValue(fixtureValue((await state.list())[0], "LibraryOptions"), "PathInfos"), [{ Path: state.mediaPath }]);
+  assert.equal((await state.request('/Library/VirtualFolders/LibraryOptions', { body: { Id: 'ca200000000000000000000000000099', LibraryOptions: {} } })).status, 404);
+  assert.equal((await state.request('/Library/VirtualFolders/LibraryOptions', { body: { Id: '00000000000000000000000000000000', LibraryOptions: {} } })).status, 400);
+});

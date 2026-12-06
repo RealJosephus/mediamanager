@@ -1,0 +1,21 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ESNext", "DOM", "DOM.Iterable", "DOM.AsyncIterable"],
+    "allowJs": true,
+    "allowImportingTsExtensions": true,
+    "declaration": false,
+    "noEmit": true
+  },
+  "include": [
+    "tests/**/*.ts",
+    "tests/**/*.mts",
+    "tests/**/*.cts"
+  ],
+  "exclude": [
+    "**/node_modules",
+    "tests/fixtures/recorded-native/objects/*.ts",
+    "src/sdk-types",
+    "packages/plugin-sdk/**/*.d.ts"
+  ]
+}

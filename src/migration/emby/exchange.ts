@@ -1,0 +1,637 @@
+import path from 'node:path';
+import { channel } from 'node:diagnostics_channel';
+import { createHash } from 'node:crypto';
+import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
+import { canonicalNativeSqliteSchema } from '../../database/sqlite-schema.js';
+import { pinnedNativeSqliteMigrationHistory } from '../../database/native-envelope.js';
+import { nativeGuid } from '../../users/native.js';
+import { parsePasswordHash, verifyPasswordHash } from '../../core/password.js';
+import { failureProperty } from '../../core/operation-failure.js';
+import { embyCatalog, jellyfinCatalog } from './catalog.js';
+import { CatalogStore, CatalogOverlay, catalogList, catalogMap, catalogSet, concatenate, select } from './catalog-store.js';
+import { changedRows } from './reconcile.js';
+import { activeSystemRoots, alignIdentities, translatedKey, translatedRows } from './identities.js';
+import type { IdentityMap } from './identity-map.js';
+import { writeJellyfin } from './write-jellyfin.js';
+import { writeEmby } from './write-emby.js';
+import { openPublication } from './publication.js';
+import type { ExchangeDirection, PreparedPublication, PublicationInputHash } from './publication.js';
+import { originCoverage } from './coverage.js';
+import { readJellyfinLibraryOptions, reconcileJellyfinLibraryRemovals, writeJellyfinLibraryOptions } from './libraries.js';
+import { activateMetadata, cloneInstance, collectAssets, libraryRoot, metadataDirectory, projectAssetRows } from './assets.js';
+import type { AssetRoot, CollectedAssets } from './assets.js';
+import {
+  directory,
+  exists,
+  inside,
+  stateDirectory,
+  openExchangeState,
+  writeRowChunks,
+  sealState,
+  mergeAssets,
+} from './files.js';
+import type { ExchangeBaseline } from './files.js';
+import { fromBlob } from './format.js';
+import { chapterMarkerName, isMarkerField, markerProviderId } from './chapter-markers.js';
+import { attachSkipper, projectSkipper } from '../intro-skipper.js';
+import type { ExchangeChange, ExchangeEndpoint, ExchangeReport, ExchangeRow, ExchangeRows, ExchangeStatus, NativeRow, ProviderConflictReceipt, ProviderEditReceipt, ProviderReceipts, RetainFieldBaseline, RetainRowBaseline } from './exchange-contracts.js';
+
+type MaybePromise<T> = T | PromiseLike<T>;
+type EndpointRole = 'source' | 'target';
+type EndpointPair<Value> = Record<EndpointRole, Value>;
+type ExchangeIssue = { status: ExchangeStatus; kind: string; id: string | null | undefined; field: string; reason: unknown; evidence?: unknown };
+type ExchangeStats = { sourceRecords: number; changes: number; targetRecords: number };
+export type ExchangeResult = ExchangeStats & { output: string; issues: number; conflicts: number; report: string };
+type ProviderIndex<Entry> = Map<string, Map<string, Entry>>;
+type InputAssets = CollectedAssets & { targetLibrary: string; libraryRoots: string[] };
+type AssetPaths = Record<string, string>;
+type Baseline = ExchangeBaseline & {
+  source?: ExchangeRows;
+  target?: ExchangeRows;
+};
+interface ExchangeOptions {
+  direction: ExchangeDirection;
+  source: string;
+  output: string;
+  template?: string;
+  identityMap?: Partial<IdentityMap>;
+  assetRoots?: readonly AssetRoot[];
+  metadataRoot?: string;
+  templateMetadataRoot?: string;
+  prepareSource?(root: string, database: string, work: string): MaybePromise<ExchangeIssue[] | null | undefined>;
+  publicationKey?: unknown;
+  prepareTarget?(root: string, database: string, sourceId: string, targetId: string, work: string,
+    options: { capturedSource: string }): MaybePromise<PublicationInputHash>;
+  finishTarget?(root: string, work: string, inputHash: PublicationInputHash, resuming: boolean, operationId: string): MaybePromise<void>;
+  afterDatabaseCommit?(): MaybePromise<unknown>;
+  adminUser?: string;
+  adminPassword?: string;
+  creditsEnd?: 'preserve' | 'runtime';
+}
+
+const record = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+const jellyDb = (root: string) => path.join(root, 'data', 'data', 'jellyfin.db');
+
+async function verifyPreparedAdministrator(location: string, pending: PreparedPublication, username: string | undefined,
+  password: string | undefined) {
+  if (!username || pending.createdAdminId === null) return;
+  let account: NativeRow | undefined;
+  const db = connect(location, 'jellyfin', true);
+  try {
+    account = db.prepare('SELECT Password FROM Users WHERE Id=?').get(pending.createdAdminId);
+  } finally { db.close(); }
+  if (!account?.Password || !await verifyPasswordHash(parsePasswordHash(account.Password), password)) {
+    throw new Error('The administrator password differs from the prepared migration');
+  }
+}
+
+function verifyDb(db: DatabaseSync, schemas: readonly ('main' | 'accounts')[]) {
+  for (const schema of schemas) {
+    const integrity = db.prepare('PRAGMA ' + schema + '.integrity_check').all();
+    if (integrity.length !== 1 || integrity[0].integrity_check !== 'ok')
+      throw new Error(schema + ' integrity check failed: ' + JSON.stringify(integrity));
+    if (db.prepare('PRAGMA ' + schema + '.foreign_key_check').get())
+      throw new Error(schema + ' contains foreign key violations');
+  }
+}
+function connect(root: string, type: ExchangeEndpoint, readOnly: boolean) {
+  const filename = type === 'emby' ? path.join(root, 'data', 'library.db') : jellyDb(root);
+  const db = new DatabaseSync(filename, { readOnly, allowExtension: false, enableForeignKeyConstraints: true });
+  try {
+    db.exec('PRAGMA busy_timeout=5000; PRAGMA trusted_schema=OFF');
+    if (type === 'emby') db.prepare('ATTACH DATABASE ? AS accounts').run(path.join(root, 'data', 'users.db'));
+    if (readOnly) db.exec('PRAGMA query_only=ON');
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+async function identity(root: string, type: ExchangeEndpoint, db: DatabaseSync) {
+  const candidates =
+    type === 'emby'
+      ? [path.join(root, 'data', 'device.txt'), path.join(root, 'device.txt')]
+      : [path.join(root, 'data', 'data', 'device.txt')];
+  for (const file of candidates)
+    if (await exists(file)) {
+      const value = (await readFile(file, 'utf8')).replace(/^\uFEFF/u, '').trim();
+      if (value) return type + ':' + value;
+    }
+  if (type === 'emby') {
+    const row = db
+      .prepare('SELECT guid FROM MediaItems WHERE type=1 AND guid IS NOT NULL ORDER BY Id LIMIT 1')
+      .get();
+    if (row) return 'emby:' + fromBlob(row.guid, '').replaceAll('-', '').toLowerCase();
+  }
+  throw new Error('The stopped ' + type + ' instance has no stable identity.');
+}
+async function assertInput(root: string, type: ExchangeEndpoint) {
+  const names =
+    type === 'emby' ? [path.join(root, 'data/library.db'), path.join(root, 'data/users.db')] : [jellyDb(root)];
+  for (const name of names) {
+    const info = await lstat(name);
+    if (!info.isFile() || info.isSymbolicLink() || !info.size)
+      throw new Error('Expected a populated ordinary SQLite database: ' + name);
+  }
+}
+async function createJellyfin(root: string, srcIdentity: string) {
+  await mkdir(path.join(root, 'data/data'), { recursive: true, mode: 0o700 });
+  await mkdir(path.join(root, 'config'), { mode: 0o700 });
+  const id = nativeGuid(digest(srcIdentity).slice(0, 32)).replaceAll('-', '').toLowerCase();
+  await writeFile(path.join(root, 'data/data/device.txt'), id, { mode: 0o600 });
+  const db = new DatabaseSync(jellyDb(root));
+  try {
+    for (const ddl of canonicalNativeSqliteSchema().ddl.sort(
+      (a, b) => Number(!a.startsWith('CREATE TABLE')) - Number(!b.startsWith('CREATE TABLE')),
+    ))
+      db.exec(ddl);
+    const put = db.prepare('INSERT INTO __EFMigrationsHistory VALUES(?,?)');
+    db.exec('BEGIN');
+    for (const { MigrationId, ProductVersion } of pinnedNativeSqliteMigrationHistory)
+      put.run(MigrationId, ProductVersion);
+    db.exec('COMMIT');
+  } finally {
+    db.close();
+  }
+}
+const phase = channel('mediamanager.emby.exchange.phase');
+const silent = () => {};
+function getCatalog(type: ExchangeEndpoint, db: DatabaseSync, id: string, report: ExchangeReport, store: CatalogStore, peerRows?: ExchangeRows) {
+  return type === 'emby'
+    ? { endpoint: 'emby' as const, ...embyCatalog(db, id, report, peerRows, store) }
+    : { endpoint: 'jellyfin' as const, ...jellyfinCatalog(db, report, peerRows, store) };
+}
+// An observed edit is acknowledged only once it has reached the other side.
+// Keep the last comparison values in each endpoint's own ID and path space.
+function receiptRows(rows: ExchangeRows, previous: ExchangeRows | undefined, retainedFields: ReadonlyMap<string, readonly string[]>,
+  retainedRows: Pick<ReadonlySet<string>, 'has' | 'size'>, store: CatalogStore, aliases?: IdentityMap): ExchangeRows {
+  if (!retainedFields.size && !retainedRows.size) return rows;
+  const baseline = previous ?? new Map<string, ExchangeRow>(), result = new CatalogOverlay(rows, store);
+  for (const key of concatenate(rows.keys(), select(baseline.keys(), key => !rows.has(key)))) {
+    const targetKey = aliases ? translatedKey(key, aliases) : key;
+    if (retainedRows.has(targetKey)) {
+      const before = baseline.get(key);
+      if (before) result.set(key, before);
+      else result.delete(key);
+      continue;
+    }
+    const fields = retainedFields.get(targetKey), row = rows.get(key);
+    if (!fields || !row) continue;
+    const copy: ExchangeRow = { ...row }, old = baseline.get(key);
+    for (const field of fields) {
+      if (old && Object.hasOwn(old, field)) copy[field] = old[field];
+      else delete copy[field];
+    }
+    result.set(key, copy);
+  }
+  return result;
+}
+function indexProviderState<Entry extends ProviderEditReceipt>(records: readonly Entry[], aliases: IdentityMap, store: CatalogStore) {
+  const result: ProviderIndex<Entry> = catalogMap(store);
+  for (const entry of records) {
+    const id = aliases.items[entry.id] ?? entry.id;
+    const group = result.get(id) ?? new Map<string, Entry>();
+    group.set(entry.provider, entry);
+    result.set(id, group);
+  }
+  return result;
+}
+function nativeCount(db: DatabaseSync, sql: string): number {
+  const count = db.prepare(sql).get()?.n;
+  if (typeof count !== 'number') throw new TypeError('Expected a native SQLite count');
+  return count;
+}
+export async function inspectEmby(root: string) {
+  root = await directory(root);
+  await assertInput(root, 'emby');
+  const db = connect(root, 'emby', true);
+  let store: CatalogStore | undefined;
+  try {
+    store = new CatalogStore();
+    verifyDb(db, ['main', 'accounts']);
+    const id = await identity(root, 'emby', db),
+      counts: Record<string, number> = {};
+    for (const name of ['MediaItems', 'UserDatas', 'ListItems', 'Chapters3', 'MediaStreams2', 'ItemPeople2'])
+      counts[name] = nativeCount(db, 'SELECT count(*) AS n FROM ' + name);
+    counts.users = nativeCount(db, 'SELECT count(*) AS n FROM accounts.LocalUsersv2');
+    const markerIssues: { status: ExchangeStatus; item: string | null | undefined; field: string; reason: unknown }[] = [];
+    const catalog = embyCatalog(db, id, (status, _kind, item, field, reason) => {
+      if (isMarkerField(field) || field.startsWith('Chapters3.')) markerIssues.push({ status, item, field, reason });
+    }, undefined, store);
+    return {
+      identity: id,
+      counts,
+      mappedRecords: catalog.rows.size,
+      chapterMarkers: {
+        counts: db.prepare('SELECT MarkerType AS type, count(*) AS rows FROM Chapters3 GROUP BY MarkerType ORDER BY MarkerType')
+          .all().map(row => ({ ...row, name: chapterMarkerName(row.type) })),
+        issues: markerIssues,
+      },
+      hasDateLastSearched: catalog.hasDateLastSearched,
+      retainedSourceColumns: originCoverage(db),
+    };
+  } finally {
+    try { store?.close(); } finally { db.close(); }
+  }
+}
+
+function assertExchangeResult(value: unknown, output: string): asserts value is ExchangeResult {
+  const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+  if (!record(value) || value.output !== output || value.report !== path.join(output, stateDirectory, 'report.json')
+    || !count(value.sourceRecords) || !count(value.targetRecords) || !count(value.changes)
+    || !count(value.issues) || !count(value.conflicts) || value.conflicts > value.issues) {
+    throw new Error('Invalid prepared migration result');
+  }
+}
+
+export async function exchange({
+  direction,
+  source,
+  output,
+  template,
+  identityMap,
+  assetRoots = [],
+  metadataRoot,
+  templateMetadataRoot,
+  prepareSource,
+  publicationKey,
+  prepareTarget,
+  finishTarget,
+  afterDatabaseCommit,
+  adminUser,
+  adminPassword,
+  creditsEnd = 'preserve',
+}: ExchangeOptions): Promise<ExchangeResult> {
+  const sourceType = direction === 'import' ? 'emby' : 'jellyfin',
+    targetType = direction === 'import' ? 'jellyfin' : 'emby';
+  source = await directory(source);
+  output = path.resolve(output);
+  await directory(path.dirname(output));
+  if (inside(source, output) || inside(output, source)) throw new Error('Source and output must be disjoint');
+  if (template) {
+    template = await directory(template);
+    if (inside(template, output) || inside(output, template)) throw new Error('Template and output overlap');
+  }
+  const publication = await openPublication(output, {
+    direction,
+    source,
+    template,
+    identityMap,
+    assetRoots,
+    metadataRoot,
+    templateMetadataRoot,
+    adminUser,
+    publicationKey,
+    creditsEnd,
+  });
+  const work = publication.build,
+    target = publication.target,
+    captured = path.join(work, 'source');
+  let success = false;
+  let scratch: CatalogStore | undefined;
+  async function publish(pending: PreparedPublication, resuming: boolean): Promise<ExchangeResult> {
+    const result = pending.result;
+    assertExchangeResult(result, output);
+    const already = resuming && (await publication.validate(pending));
+    if (resuming && direction === 'import') {
+      await verifyPreparedAdministrator(already ? output : target, pending, adminUser, adminPassword);
+    }
+    if (!already) {
+      if (finishTarget) await finishTarget(target, work, pending.inputHash, resuming, pending.operationId);
+      if (afterDatabaseCommit) await afterDatabaseCommit();
+      await publication.publish();
+    }
+    success = true;
+    return result;
+  }
+  try {
+    if (publication.pending) return await publish(publication.pending, true);
+    const store = scratch = new CatalogStore();
+    const prior = await openExchangeState(source, sourceType);
+    await cloneInstance(source, captured, sourceType, metadataRoot);
+    const preparationIssues = prepareSource ? await prepareSource(captured, jellyDb(captured), work) : [];
+    await assertInput(captured, sourceType);
+    const sourceDb = connect(captured, sourceType, sourceType !== 'jellyfin');
+    let sourceId: string, targetId: string, baseline: Baseline | null, aliases: IdentityMap;
+    let inputAssets: InputAssets, pathMaps: EndpointPair<AssetPaths>;
+    let retainedSourceColumns: ReturnType<typeof originCoverage> | undefined, importedMarkerReader: boolean;
+    let excludedLibraryDirectories: ReadonlySet<string> | undefined;
+    let removeDeletedLibraries: ((committedRows: ExchangeRows) => Promise<void>) | undefined;
+    let createdAdminId: string | null | undefined;
+    const stats: ExchangeStats = { sourceRecords: 0, changes: 0, targetRecords: 0 };
+    const issues = catalogList<ExchangeIssue>(store);
+    let conflicts = 0;
+    function addIssue(issue: ExchangeIssue) {
+      if (issue.status === 'conflict') conflicts++;
+      issues.push(issue);
+    }
+    for (const issue of preparationIssues ?? []) addIssue(issue);
+    const rowChunks: EndpointPair<string[]> = { source: [], target: [] }, previousTargetRows = catalogMap<string, ExchangeRow>(store);
+    const state = path.join(target, stateDirectory);
+    const providerState: ProviderReceipts = { conflicts: [], targetEdits: [] };
+    const retainedFields = catalogMap<string, string[]>(store), retainedRows = catalogSet<string>(store);
+    let pendingProviders: ProviderIndex<ProviderConflictReceipt> | undefined, sourceItemIds: Map<string, string> | undefined;
+    const report: ExchangeReport = (status, kind, id, field, reason, evidence) => {
+      const issue: ExchangeIssue = { status, kind, id, field, reason };
+      if (status === 'conflict' && field === 'Providers' && evidence && typeof id === 'string') {
+        const { provider, source, target, previousSource, previousTarget } = evidence;
+        const now = {
+          source: { instanceId: sourceId, itemId: sourceItemIds?.get(id) ?? id, values: source, previous: previousSource },
+          target: { instanceId: targetId, itemId: id, values: target, previous: previousTarget },
+        };
+        const firstSeen = pendingProviders?.get(id)?.get(provider)?.firstSeen ?? now;
+        const conflict = { id, provider, firstSeen, ...now };
+        providerState.conflicts.push(conflict);
+        issue.evidence = conflict;
+      }
+      addIssue(issue);
+    };
+    try {
+      verifyDb(sourceDb, sourceType === 'emby' ? ['main', 'accounts'] : ['main']);
+      if (sourceType === 'emby') retainedSourceColumns = originCoverage(sourceDb);
+      sourceId = await identity(captured, sourceType, sourceDb);
+      const seed = template ?? prior?.origin;
+      if (seed) await cloneInstance(seed, target, targetType, template ? templateMetadataRoot : prior?.external ?? undefined);
+      else if (targetType === 'jellyfin') await createJellyfin(target, sourceId);
+      else
+        throw new Error(
+          'Supply --template with a stopped official Emby program-data directory for a first export.',
+        );
+      await assertInput(target, targetType);
+      const collectedSeedAssets = await collectAssets({
+        instance: target,
+        original: seed ?? target,
+        type: targetType,
+        stage: path.join(work, 'template-metadata'),
+        override: template ? templateMetadataRoot : prior?.external ?? undefined,
+        roots: [],
+        report,
+      });
+      await activateMetadata(target, targetType, collectedSeedAssets.directory, path.join(work, 'inactive-metadata'));
+      const targetDb = connect(target, targetType, false);
+      try {
+        verifyDb(targetDb, targetType === 'emby' ? ['main', 'accounts'] : ['main']);
+        targetId = await identity(target, targetType, targetDb);
+        baseline = prior && prior.originIdentity === targetId ? prior.base : null;
+        const targetLibrary = targetType === 'emby' ? '%RootFolderPath%' : libraryRoot(output, targetType);
+        const seedAssets: InputAssets = {
+          ...collectedSeedAssets,
+          directory: metadataDirectory(target, targetType),
+          targetLibrary,
+          libraryRoots: [libraryRoot(seed ?? target, targetType), ...(baseline?.assets.libraryRoots.source ?? [])],
+        };
+        let sourceView: ReturnType<typeof getCatalog>;
+        const skipperSource = sourceType === 'jellyfin' && await attachSkipper(sourceDb, captured, report);
+        const skipperTarget = targetType === 'jellyfin' && await attachSkipper(targetDb, target, report);
+        if (skipperSource && skipperSource !== 'unknown') {
+          sourceDb.exec('BEGIN');
+          try {
+            projectSkipper(sourceDb, skipperSource, report);
+            sourceView = getCatalog(sourceType, sourceDb, sourceId, report, store);
+          } finally { sourceDb.exec('ROLLBACK'); }
+        } else sourceView = getCatalog(sourceType, sourceDb, sourceId, report, store);
+        if (skipperTarget && skipperTarget !== 'unknown') projectSkipper(targetDb, skipperTarget, report);
+        const targetView = getCatalog(targetType, targetDb, targetId, silent, store, sourceView.rows);
+        if (targetType === 'jellyfin' && !targetView.users.size && sourceView.users.size && !adminUser) {
+          throw new Error('Importing accounts into an empty target requires --admin-user <Emby-name> and --admin-password-env <variable>.');
+        }
+        if (sourceType === 'jellyfin') await readJellyfinLibraryOptions(sourceView, captured);
+        if (targetType === 'jellyfin') await readJellyfinLibraryOptions(targetView, target);
+        phase.publish('catalogs-read');
+        if (prior) {
+          // Verify every sealed chunk even when an endpoint has a different identity.
+          for (const endpoint of ['target', 'source'] as const) {
+            const records = catalogMap<string, ExchangeRow>(store);
+            for await (const [key, previous] of prior.rows(endpoint)) if (baseline) records.set(key, previous);
+            if (baseline) baseline[endpoint] = records;
+          }
+        }
+        phase.publish('baseline-loaded');
+        const transferable =
+          sourceType === 'jellyfin' ? activeSystemRoots(sourceView.rows, report, store) : sourceView.rows;
+        const collectedInputAssets = await collectAssets({
+          instance: captured,
+          original: source,
+          type: sourceType,
+          stage: path.join(work, 'input-metadata'),
+          override: metadataRoot,
+          roots: assetRoots,
+          rows: transferable,
+          report,
+        });
+        inputAssets = {
+          ...collectedInputAssets,
+          targetLibrary,
+          libraryRoots: [libraryRoot(source, sourceType), ...(baseline?.assets.libraryRoots.target ?? [])],
+        };
+        aliases = alignIdentities(
+          transferable,
+          targetView.rows,
+          baseline?.aliases,
+          identityMap,
+          !seed && targetType === 'jellyfin' ? output : undefined,
+        );
+        sourceItemIds = catalogMap<string, string>(store);
+        for (const from of Object.keys(aliases.items)) sourceItemIds.set(aliases.items[from], from);
+        pendingProviders = indexProviderState(baseline?.providerState.conflicts ?? [], aliases, store);
+        const pendingProviderEdits = indexProviderState(baseline?.providerState.targetEdits ?? [], aliases, store);
+        const sourceAssets = await projectAssetRows(
+          transferable,
+          inputAssets,
+          report,
+          baseline?.assets.paths.target, store,
+        );
+        const targetAssets = await projectAssetRows(
+          targetView.rows,
+          seedAssets,
+          silent,
+          baseline?.assets.paths.source, store,
+        );
+        const oldSource: ExchangeRows = baseline?.target ?? new Map();
+        const beforeSource = await projectAssetRows(
+          sourceType === 'jellyfin' ? activeSystemRoots(oldSource, silent, store) : oldSource,
+          inputAssets,
+          silent,
+          sourceAssets.paths, store,
+        );
+        const beforeTarget = await projectAssetRows(
+          baseline?.source ?? new Map(),
+          seedAssets,
+          silent,
+          targetAssets.paths, store,
+        );
+        pathMaps = { source: sourceAssets.paths, target: targetAssets.paths };
+        const ambiguous = catalogMap<string, ReadonlySet<string>>(store), users = catalogMap<string, NativeRow>(store);
+        if (sourceView.endpoint === 'jellyfin') for (const [key, names] of sourceView.ambiguous) {
+          ambiguous.set(translatedKey(key, aliases), names);
+        }
+        for (const [id, row] of sourceView.users) if (id !== null) users.set(aliases.users[id] ?? id, row);
+        const aligned = { ...sourceView, ambiguous, users,
+          rows: translatedRows(sourceAssets.rows, aliases, targetAssets.rows, !baseline, store) };
+        const previousSource = translatedRows(beforeSource.rows, aliases, targetAssets.rows, false, store);
+        const retainRowBaseline: RetainRowBaseline | null = baseline && (key => { retainedRows.add(key); });
+        const retainFieldBaseline: RetainFieldBaseline = (key, field) => {
+          const fields = retainedFields.get(key);
+          retainedFields.set(key, fields ? [...fields, field] : [field]);
+        };
+        const pendingChanges = catalogList<ExchangeChange>(store);
+        for (const change of changedRows(
+          aligned.rows,
+          targetAssets.rows,
+          previousSource,
+          beforeTarget.rows,
+          report,
+          {
+            sourceType,
+            sourceHasSearchHistory: sourceView.endpoint === 'emby' ? sourceView.hasDateLastSearched : undefined,
+            pendingProviders, pendingProviderEdits,
+            rememberTargetEdit: (id, provider) => providerState.targetEdits.push({ id, provider }),
+            retainRowBaseline,
+            retainFieldBaseline,
+          },
+        )) pendingChanges.push(change);
+        phase.publish('changes-indexed');
+        let changes: Iterable<ExchangeChange> = pendingChanges;
+        let applied = pendingChanges.length;
+        targetDb.exec('BEGIN IMMEDIATE; PRAGMA defer_foreign_keys=ON');
+        try {
+          if (targetType === 'jellyfin') {
+            const libraryRemovals = await reconcileJellyfinLibraryRemovals(changes, target, {
+              sourceRows: aligned.rows, targetRows: targetView.rows, previousSource,
+              previousTargetAssets: baseline?.assets.libraries.source, report, retainRowBaseline, store,
+            });
+            changes = libraryRemovals.changes;
+            applied -= libraryRemovals.heldDeletions;
+            excludedLibraryDirectories = libraryRemovals.excludedDirectories;
+            removeDeletedLibraries = libraryRemovals.removeDeletedLibraries;
+          }
+          const writes = concatenate(targetAssets.changes, changes);
+          if (targetView.endpoint === 'emby') {
+            await writeEmby(targetDb, writes, targetView, aligned, report, target, {
+              retainRowBaseline, retainFieldBaseline, store,
+            });
+          } else {
+            createdAdminId = await writeJellyfin(targetDb, writes, targetView, aligned, report, {
+              adminUser,
+              adminPassword,
+              creditsEnd,
+              skipperTarget: skipperTarget || undefined,
+              previousSource,
+              previousTarget: beforeTarget.rows, store,
+              retainRowBaseline,
+              retainFieldBaseline,
+            });
+            await writeJellyfinLibraryOptions(writes, target, report, { retainFieldBaseline });
+          }
+          verifyDb(targetDb, targetType === 'emby' ? ['main', 'accounts'] : ['main']);
+          targetDb.exec('COMMIT');
+        } catch (error) {
+          try { targetDb.exec('ROLLBACK'); } catch (rollbackError) {
+            const message = failureProperty(error, 'message');
+            throw new AggregateError([error, rollbackError], message === undefined ? undefined : String(message), { cause: error });
+          }
+          throw error;
+        }
+        phase.publish('target-committed');
+        stats.sourceRecords = sourceView.rows.size;
+        stats.changes = applied;
+        await mkdir(state, { mode: 0o700 });
+        rowChunks.source = await writeRowChunks(state, 'source',
+          receiptRows(sourceView.rows, baseline?.target, retainedFields, retainedRows, store, aliases));
+        if (baseline) {
+          for (const key of concatenate(retainedRows, retainedFields.keys())) {
+            const previous = baseline.source?.get(key);
+            if (previous) previousTargetRows.set(key, previous);
+          }
+          delete baseline.source;
+          delete baseline.target;
+        }
+      } finally {
+        targetDb.close();
+      }
+    } finally {
+      sourceDb.close();
+    }
+    // Re-open the committed destination after both input views and their
+    // comparison projections have gone out of scope. Only conflicts need
+    // rows from the previous target when sealing its new receipt.
+    const committedDb = connect(target, targetType, true);
+    try {
+      const committed = getCatalog(targetType, committedDb, targetId, silent, store);
+      await removeDeletedLibraries?.(committed.rows);
+      importedMarkerReader = targetType === 'jellyfin' && Boolean(committedDb.prepare(
+        'SELECT 1 FROM MediaSegments WHERE SegmentProviderId=? LIMIT 1').get(markerProviderId));
+      if (targetType === 'jellyfin') await readJellyfinLibraryOptions(committed, target);
+      stats.targetRecords = committed.rows.size;
+      rowChunks.target = await writeRowChunks(state, 'target', receiptRows(committed.rows, previousTargetRows, retainedFields, retainedRows, store));
+    } finally {
+      committedDb.close();
+    }
+    phase.publish('receipts-written');
+    const metadata = await mergeAssets(
+      inputAssets.directory,
+      metadataDirectory(target, targetType),
+      baseline?.assets.target,
+      baseline?.assets.source,
+      report,
+      { attributes: true },
+    );
+    const libraries = (root: string, type: ExchangeEndpoint) => path.join(root, type === 'emby' ? '' : 'data', 'root', 'default');
+    // The destination writer applies library options using its native format.
+    // The original options.xml stays with the captured instance.
+    const libraryAssets = await mergeAssets(
+      libraries(captured, sourceType),
+      libraries(target, targetType),
+      baseline?.assets.libraries.target,
+      baseline?.assets.libraries.source,
+      report,
+      { include: name => !excludedLibraryDirectories?.has(name.split('/')[0]) && !/^[^/]+\/options\.xml$/iu.test(name) },
+    );
+    const assets = { ...metadata, libraries: libraryAssets, paths: pathMaps,
+      libraryRoots: { source: inputAssets.libraryRoots, target: [libraryRoot(output, targetType)] } };
+    await sealState(
+      target,
+      targetType,
+      captured,
+      sourceId,
+      rowChunks,
+      assets,
+      aliases,
+      inputAssets,
+      importedMarkerReader,
+      providerState,
+    );
+    // Copying and hashing the origin precedes the PG commit. A rename failure
+    // after that point leaves a complete, identifiable directory for recovery.
+    const header = { direction, sourceId, targetId, retainedSourceColumns, ...stats };
+    function* reportJson() {
+      yield JSON.stringify(header).slice(0, -1) + ',"issues":[';
+      let buffer = '', separator = '';
+      for (const issue of issues) {
+        buffer += separator + JSON.stringify(issue);
+        separator = ',';
+        if (buffer.length >= 65536) { yield buffer; buffer = ''; }
+      }
+      yield buffer + ']}\n';
+    }
+    await writeFile(path.join(target, stateDirectory, 'report.json'), reportJson(), { mode: 0o600 });
+    const inputHash = prepareTarget
+      ? await prepareTarget(target, jellyDb(target), sourceId, targetId, work, { capturedSource: captured })
+      : null;
+    const result = {
+      output,
+      ...stats,
+      issues: issues.length,
+      conflicts,
+      report: path.join(output, stateDirectory, 'report.json'),
+    };
+    const pending = await publication.ready(result, inputHash, createdAdminId);
+    phase.publish('publication-ready');
+    return await publish(pending, false);
+  } finally {
+    try { scratch?.close(); } finally { await publication.close(success); }
+  }
+}
