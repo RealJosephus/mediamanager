@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "scope": "Tracked neutral inputs used to record the current designated Native Item DELETE HTTP and permission observation in the same validation run.",
+  "inputs": [
+    {
+      "role": "scenarios",
+      "filename": "input.json",
+      "bytes": 9576,
+      "sha256": "af810f6226223cfdb3d01138c47c225684cba212818aecae0a3172d71106eac5"
+    },
+    {
+      "role": "oracleSource",
+      "filename": "Program.cs",
+      "bytes": 22659,
+      "sha256": "6e427257f60d21c9ea54e7b136358a9449e2e9dea96320ce39f7673015e82235"
+    },
+    {
+      "role": "oracleControls",
+      "filename": "CurrentApiRegistration.cs",
+      "bytes": 573,
+      "sha256": "d37d0f1b1db883058b2914da8256a5f885e7cedc4c286280f1dbc79f8fb890cb"
+    },
+    {
+      "role": "oracleProject",
+      "filename": "CurrentOracle.csproj",
+      "bytes": 613,
+      "sha256": "5159f60f71903ef82e402f92a849e8c26a92551c17f386249d3dcd912c607889"
+    },
+    {
+      "role": "buildProperties",
+      "filename": "../../../Directory.Build.props",
+      "bytes": 780,
+      "sha256": "d13564ee3d33568e7f897c6fe74ea5e71cc5ef9539e16854e628c5295c2319bd"
+    }
+  ]
+}

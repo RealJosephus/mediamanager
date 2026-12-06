@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "fixture": "password-reset-http",
+  "scope": "Two independent current designated Native MVC, UserManager, EF SQLite, crypto and PIN-file executions; complete five-table initial rows consumed by production PostgreSQL user/password services. Controlled principal/network/events; not a full Native instance or complete exchange.",
+  "cases": {
+    "total": 88,
+    "http": 83,
+    "requests": 84,
+    "snapshots": 5
+  },
+  "sourcePaths": [
+    "Jellyfin.Server.Implementations/Users/DefaultPasswordResetProvider.cs",
+    "Jellyfin.Server.Implementations/Users/UserManager.cs",
+    "Jellyfin.Server.Implementations/Users/DefaultAuthenticationProvider.cs",
+    "Jellyfin.Server.Implementations/Users/InvalidAuthProvider.cs",
+    "Emby.Server.Implementations/Cryptography/CryptographyProvider.cs",
+    "Jellyfin.Api/Controllers/UserController.cs",
+    "Jellyfin.Api/Controllers/SessionController.cs",
+    "Jellyfin.Api/Models/UserDtos/ForgotPasswordDto.cs",
+    "Jellyfin.Api/Models/UserDtos/ForgotPasswordPinDto.cs",
+    "MediaBrowser.Controller/Authentication/IPasswordResetProvider.cs",
+    "MediaBrowser.Common/Extensions/HttpContextExtensions.cs",
+    "Jellyfin.Server/Extensions/ApiServiceCollectionExtensions.cs",
+    "Jellyfin.Api/Middleware/ExceptionMiddleware.cs",
+    "src/Jellyfin.Database/Jellyfin.Database.Implementations/JellyfinDbContext.cs"
+  ],
+  "inputs": [
+    {
+      "filename": "input.json",
+      "sha256": "d03367c4becbf12286c2168caa39c2435d7366141e2ee01aff6f9929237fcde9",
+      "bytes": 21350,
+      "role": "scenarios"
+    },
+    {
+      "filename": "Program.cs",
+      "sha256": "d89f31432eecd1193a3508ada309477e0ca00a9251114a737c289b5b66def5b8",
+      "bytes": 22108,
+      "role": "oracleSource"
+    },
+    {
+      "filename": "Oracle.csproj",
+      "sha256": "29cf673168bab14d0ba0b7f13e9c442f4240728af26e331891eabdec84fd8ce0",
+      "bytes": 1437,
+      "role": "oracleProject"
+    },
+    {
+      "filename": "observations.mts",
+      "sha256": "5c3b02cb4daa1c14443b55d4388125ab29b974dff6a99085f5100462f9210220",
+      "bytes": 8007,
+      "role": "snapshotAndPinProofs"
+    },
+    {
+      "filename": "../../password-reset-current-observations.mts",
+      "sha256": "520a8ced3404fbd625fe95ee959a9ef2aaad76bfc8f81ffb11e13eebfcf10570",
+      "bytes": 1863,
+      "role": "functionalProjection"
+    },
+    {
+      "filename": "../../../Directory.Build.props",
+      "sha256": "d13564ee3d33568e7f897c6fe74ea5e71cc5ef9539e16854e628c5295c2319bd",
+      "bytes": 780,
+      "role": "buildProperties"
+    }
+  ]
+}

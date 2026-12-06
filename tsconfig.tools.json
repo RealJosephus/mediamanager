@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ESNext", "DOM", "DOM.Iterable", "DOM.AsyncIterable"],
+    "allowJs": true,
+    "allowImportingTsExtensions": true,
+    "declaration": false,
+    "noEmit": true
+  },
+  "include": ["tools/**/*.ts", "tools/**/*.mts", "tools/**/*.cts"],
+  "exclude": ["**/node_modules", "tools/release/source-materials", "src/sdk-types", "packages/plugin-sdk/**/*.d.ts"]
+}

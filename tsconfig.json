@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "NodeNext",
+    "paths": { "@mediamanager/server-runtime/*": ["./src/*"] },
+    "lib": ["ESNext"],
+    "types": ["node"],
+    "strict": true,
+    "erasableSyntaxOnly": true,
+    "noImplicitOverride": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "allowJs": false,
+    "declaration": true,
+    "noEmit": true,
+    "noUncheckedSideEffectImports": true,
+    "verbatimModuleSyntax": true
+  },
+  "include": ["src", "packages/plugin-sdk", "plugins"],
+  "exclude": ["**/node_modules", "src/sdk-types", "packages/plugin-sdk/**/*.d.ts"]
+}
