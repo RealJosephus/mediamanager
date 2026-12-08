@@ -19,7 +19,7 @@ import { IdentityAccessMap } from '../../src/storage/index.js';
 import { extractionFixture } from './extraction-fixture.ts';
 import { probeStreamRow } from '../../src/library/probe-service.js';
 import { TrickplayGeneration } from '../../src/library/trickplay-generation.js';
-import { StorageFileSystem } from '../../src/storage/files.js';
+import { localStateStorage } from '../helpers/local-state-storage.ts';
 import reference from './fixtures/remux-reference.json' with { type: 'json' };
 import extracted from './fixtures/extraction-reference.json' with { type: 'json' };
 import library from '../library/fixtures/reference-media.json' with { type: 'json' };
@@ -401,33 +401,39 @@ test('external sidecar streams shifting public MediaStream indexes still decode 
     assert.ok(hlsStreams.some(s => s.codec_type === 'audio' && s.codec_name === 'aac'));
 
     // 3. Trickplay generation with shifted public video index 2 must map physical 0:0.
-    const fileSystem = new StorageFileSystem({ vfs: fixture.vfs, identityMap: fixture.identityMap });
-    trickplay = new TrickplayGeneration({
-      playback: runtime.playback!,
-      probe: runtime.probe!,
-      fileSystem,
-      getConfiguration: () => ({
-        TrickplayOptions: {
-          EnableHwAcceleration: false,
-          EnableHwEncoding: false,
-          EnableKeyFrameOnlyExtraction: false,
-          ScanBehavior: 'NonBlocking',
-          ProcessPriority: 'Normal',
-          Interval: 500,
-          WidthResolutions: [160],
-          TileWidth: 2,
-          TileHeight: 2,
-          Qscale: 4,
-          JpegQuality: 85,
-          ProcessThreads: 1,
-        },
-      }),
-    });
-    const record = await runtime.library.getItemRecord(itemId);
-    await trickplay.refresh(record, { replace: true, libraryOptions: { EnableTrickplayImageExtraction: true, SaveTrickplayWithMedia: false } });
-    const trickplayRows = await database.rows('TrickplayInfos', { where: { ItemId: itemId } });
-    assert.equal(trickplayRows.length, 1);
-    assert.ok(trickplayRows[0].ThumbnailCount > 0);
+    const trickplayStorage = await localStateStorage(state.root);
+    try {
+      trickplay = new TrickplayGeneration({
+        playback: runtime.playback!,
+        probe: runtime.probe!,
+        fileSystem: trickplayStorage.fileSystem,
+        getConfiguration: () => ({
+          TrickplayOptions: {
+            EnableHwAcceleration: false,
+            EnableHwEncoding: false,
+            EnableKeyFrameOnlyExtraction: false,
+            ScanBehavior: 'NonBlocking',
+            ProcessPriority: 'Normal',
+            Interval: 500,
+            WidthResolutions: [160],
+            TileWidth: 2,
+            TileHeight: 2,
+            Qscale: 4,
+            JpegQuality: 85,
+            ProcessThreads: 1,
+          },
+        }),
+      });
+      const record = await runtime.library.getItemRecord(itemId);
+      await trickplay.refresh(record, { replace: true, libraryOptions: { EnableTrickplayImageExtraction: true, SaveTrickplayWithMedia: false } });
+      const trickplayRows = await database.rows('TrickplayInfos', { where: { ItemId: itemId } });
+      assert.equal(trickplayRows.length, 1);
+      assert.ok(trickplayRows[0].ThumbnailCount > 0);
+    } finally {
+      await trickplay?.close();
+      trickplay = undefined;
+      await trickplayStorage.close();
+    }
   } finally {
     await trickplay?.close();
     if (database) { await database.client.query(`DROP SCHEMA "${schema}" CASCADE`); await database.client.query(`DROP SCHEMA "${schema}__mm" CASCADE`); }

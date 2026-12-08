@@ -491,14 +491,39 @@ export async function verifyRemoteGeneration(vfs: RemoteAssetReader, files: unkn
   }
 }
 
+function parseIsoFractionalParts(timestamp: string): { wholeSecondsMs: number; fraction: string } | null {
+  const match = /^(.+?)(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/iu.exec(timestamp);
+  if (!match) {
+    const parsed = Date.parse(timestamp);
+    return Number.isFinite(parsed) ? { wholeSecondsMs: parsed, fraction: '' } : null;
+  }
+  const baseMs = Date.parse(match[1] + match[3]);
+  if (!Number.isFinite(baseMs)) return null;
+  return { wholeSecondsMs: baseMs, fraction: match[2] ?? '' };
+}
+
 function verifyRestoredTime(expected: string | undefined, observed: AssetMetadata['modified']): void {
   if (expected === undefined) return;
   // A filesystem can round a millisecond timestamp to the adjacent
-  // microsecond when converting it to its native representation.
+  // microsecond (+/- 1 us) when converting it to its native representation.
   const timestamp = typeof observed === 'string' ? observed : '';
-  const submillisecond = /\.\d{3}(\d+)/u.exec(timestamp)?.[1] ?? '0';
-  const difference = Date.parse(timestamp) - Date.parse(expected) + Number('0.' + submillisecond);
-  if (!(Math.abs(difference) <= 0.001)) throw new Error('Remote restore target modification time does not match the manifest.');
+  const expectedParts = parseIsoFractionalParts(expected);
+  const observedParts = parseIsoFractionalParts(timestamp);
+  if (!expectedParts || !observedParts) {
+    throw new Error('Remote restore target modification time does not match the manifest.');
+  }
+  const precision = Math.max(6, expectedParts.fraction.length, observedParts.fraction.length);
+  const unit = 10n ** BigInt(precision);
+  const toScaled = (parts: { wholeSecondsMs: number; fraction: string }) => {
+    const seconds = BigInt(Math.trunc(parts.wholeSecondsMs / 1000));
+    const remMs = BigInt(parts.wholeSecondsMs % 1000);
+    const frac = BigInt(parts.fraction.padEnd(precision, '0'));
+    return seconds * unit + remMs * (unit / 1000n) + frac;
+  };
+  const difference = toScaled(observedParts) - toScaled(expectedParts);
+  const tolerance = 10n ** BigInt(precision - 6); // 1 microsecond
+  const magnitude = difference < 0n ? -difference : difference;
+  if (magnitude > tolerance) throw new Error('Remote restore target modification time does not match the manifest.');
 }
 
 /** Restore to explicit new remote targets; partial progress is returned on errors. */

@@ -291,3 +291,28 @@ test('transport timestamps use a bounded VFS read and preserve native enum value
     assert.equal(JSON.parse((await database.rows('BaseItems',{where:{Id:id}}))[0].Data!).Timestamp,type);
   }
 });
+
+test('probe preserves sparse physical stream indexes when non-media streams precede embedded tracks alongside external subtitles', async t => {
+  const raw = {
+    format: { duration: '30', format_name: 'matroska' },
+    streams: [
+      { index: 0, codec_type: 'video', codec_name: 'h264', width: 1280, height: 720 },
+      { index: 1, codec_type: 'attachment', codec_name: 'ttf', tags: { filename: 'font.ttf', mimetype: 'application/x-truetype-font' } },
+      { index: 2, codec_type: 'audio', codec_name: 'aac' },
+      { index: 3, codec_type: 'subtitle', codec_name: 'subrip' },
+    ],
+  };
+  const { database, adapter, service, attachMetadata } = await setup(t, { probe: async () => ({ raw }) });
+  await database.update('BaseItems', { Id: id }, { MediaType: 'Video', Type: 'MediaBrowser.Controller.Entities.Movies.Movie' });
+  await adapter.write!('/audio.en.srt', Buffer.from('1\n00:00:00,000 --> 00:00:01,000\nHi\n'));
+  const { loadContext } = await attachMetadata();
+  service.loadContext = loadContext;
+  await service.refresh(id, { force: true });
+  const rows = await database.rows('MediaStreamInfos', { orderBy: [{ column: 'StreamIndex', direction: 'ASC' }] });
+  assert.deepEqual(rows.map(row => [row.StreamIndex, row.StreamType, row.IsExternal]), [
+    [0, 2, true],
+    [1, 1, false],
+    [3, 0, false],
+    [4, 2, false],
+  ]);
+});

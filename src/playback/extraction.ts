@@ -1,5 +1,5 @@
 import { startMediaProcess } from '../media-execution/process.js';
-import { subtitleInputIndex } from '../media-execution/input.js';
+import { mediaInputIndex, subtitleInputIndex } from '../media-execution/input.js';
 import { leaseDiscInput, resolveDiscInput } from '../media-execution/disc-input.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -230,7 +230,7 @@ export class ExtractionService {
     if (!details) throw failure('not-supported', 'This subtitle requires an unsupported extraction or conversion branch.');
     const [format, muxer, subtitleCodec] = details;
     const discType = !stream.IsExternal && (source.VideoType === 'Dvd' || source.VideoType === 'BluRay') ? source.VideoType : undefined;
-    return this.#extract(source, stream, virtualPath, { kind: 'subtitle', format, muxer, subtitleCodec, discType, index: subtitleInputIndex(source, stream), signal });
+    return this.#extract(source, stream, virtualPath, { kind: 'subtitle', format, muxer, subtitleCodec, discType, index: mediaInputIndex(source, stream), signal });
   }
 
   async attachment(source: ExtractionSource, attachment: ExtractableAttachment, virtualPath: string, { signal }: { signal?: AbortSignal } = {}) {

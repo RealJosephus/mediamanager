@@ -296,3 +296,57 @@ test('full image refresh runs independently, prioritizes the identified provider
     assert.equal(Object.hasOwn((persisted!.options as Record<string, unknown>), 'localizeRemoteImages'), false);
   } finally { await host.close(); }
 });
+
+test('replacing an existing media-volume poster falls back to internal metadata without failing on read-only media delete', async t => {
+  const storage = new StorageRegistry();
+  storage.registerType('memory', () => new MemoryStorageAdapter());
+  const mediaAdapter = await storage.createInstance('ro-media', 'memory', {});
+  const vfs = new VirtualFileSystem(storage);
+  vfs.mount({ path: '/media', instanceId: 'ro-media', capabilities: {} });
+  const metaRoot = await mkdtemp(path.join(os.tmpdir(), 'mediamanager-ro-poster-meta-'));
+  t.after(async () => {
+    await storage.close();
+    await rm(metaRoot, { recursive: true, force: true });
+  });
+
+  const mediaRoot = 'Z:\\ReadOnlyMedia';
+  const identityMap = new IdentityAccessMap();
+  identityMap.addPrefix({ identityRoot: mediaRoot, accessRoot: '/media', style: 'windows', returnAccess: 'read-only media fixture' });
+  const oldBytes = Buffer.from('original-ro-poster-bytes');
+  const firstReplacement = await readFile(new URL('../images/fixtures/processor/original-http.png', import.meta.url));
+  const secondReplacement = Buffer.from([...firstReplacement, 0x00]);
+  await mediaAdapter.write!('/movie.mkv', Buffer.from('video'));
+  await mediaAdapter.write!('/poster.jpg', oldBytes);
+
+  const assets = new MetadataImageAssets({ fileSystem: testFileSystem, vfs, identityMap, metadataPath: metaRoot });
+  const service = new MetadataImages();
+  t.after(() => service.close());
+
+  const oldPath = path.win32.join(mediaRoot, 'poster.jpg');
+  const images = [row('Primary', oldPath)];
+  const loaded = testDouble<import('../../src/metadata/images.js').ImageSaveContext>({
+    item: { Id: id, Type: 'Movie', Path: path.win32.join(mediaRoot, 'movie.mkv'), IsFileProtocol: true, SupportsLocalMetadata: true },
+    metadataPath: metaRoot,
+    imageAssets: assets,
+    saveLocalMetadataEnabled: true,
+    globalOptions: { ImageSavingConvention: 'Compatible' },
+    capturePathScope: () => ({ metadataPath: metaRoot, imageAssets: assets }),
+  });
+
+  // Replacing a poster on a read-only media mount saves into internal metadata and preserves the read-only source file.
+  const savedFirst = await service.saveImage(loaded, images, { Type: 'Primary', bytes: firstReplacement, mimeType: 'image/png' }, { signal });
+  assert.equal(savedFirst.length, 1);
+  assert.ok(savedFirst[0].Path.startsWith(metaRoot));
+  assert.equal(images[0].Path, savedFirst[0].Path);
+  assert.deepEqual(await assets.read(savedFirst[0].Path), firstReplacement);
+  assert.deepEqual(await assets.read(oldPath), oldBytes);
+
+  // A subsequent replacement with a different extension still cleans up the prior internal metadata image.
+  const savedSecond = await service.saveImage(loaded, images, { Type: 'Primary', bytes: secondReplacement, mimeType: 'image/jpeg' }, { signal });
+  assert.equal(savedSecond.length, 1);
+  assert.notEqual(savedSecond[0].Path, savedFirst[0].Path);
+  assert.equal(images[0].Path, savedSecond[0].Path);
+  assert.deepEqual(await assets.read(savedSecond[0].Path), secondReplacement);
+  await assert.rejects(assets.stat(savedFirst[0].Path), { code: 'not-found' });
+  assert.deepEqual(await assets.read(oldPath), oldBytes);
+});

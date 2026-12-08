@@ -117,6 +117,33 @@ test('remote restore never reports completion when a timestamp-capable target di
   assert.equal((await target.stat('/movie.srt')).modified, null);
 });
 
+test('remote restore applies symmetric 1 microsecond modification time tolerance and rejects out-of-range offsets', async t => {
+  const cases: ReadonlyArray<readonly [label: string, observed: string, allowed: boolean]> = [
+    ['-2 us', '2018-02-03T04:05:06.788998Z', false],
+    ['-1 us', '2018-02-03T04:05:06.788999Z', true],
+    ['0 us', '2018-02-03T04:05:06.789000Z', true],
+    ['+1 us', '2018-02-03T04:05:06.789001Z', true],
+    ['+2 us', '2018-02-03T04:05:06.789002Z', false],
+  ];
+  for (const [label, observed, allowed] of cases) await t.test(label, async t => {
+    const { target, vfs, create, destination } = await fixture(t);
+    await create();
+    const stat = target.stat.bind(target);
+    const statTarget: StorageAdapter = target;
+    t.mock.method(statTarget, 'stat', async (filename: string, options?: Parameters<StorageAdapter['stat']>[1]) => {
+      const result = await stat(filename, options);
+      return filename === '/movie.srt' ? { ...result, modified: observed } : result;
+    });
+    if (allowed) {
+      const restored = await restoreRemoteStatePackage(destination, { vfs, targets });
+      assert.equal(restored.complete, true);
+    } else {
+      await assert.rejects(restoreRemoteStatePackage(destination, { vfs, targets }),
+        /modification time does not match the manifest/u);
+    }
+  });
+});
+
 test('linked NFO state assets reject missing, wrong-kind and mismatched captures before commit', async t => {
   for (const [name, change, pattern] of [
     ['missing association', (options: Awaited<ReturnType<typeof fixture>>['options']) => { (fixtureValue(options.mediaAccess.items[0].sidecars, "0") as { stateAssetId: string }).stateAssetId = 'missing-nfo'; }, /state asset is missing/u],

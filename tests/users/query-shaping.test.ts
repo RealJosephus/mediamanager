@@ -347,7 +347,7 @@ test('committed device removal finishes notifications and session cleanup after 
   events.length = 0;
   const devices = new DeviceService({ store, users: testDouble<NonNullable<NonNullable<ConstructorParameters<typeof DeviceService>[0]>["users"]>>({}), sessions: testDouble<NonNullable<NonNullable<ConstructorParameters<typeof DeviceService>[0]>["sessions"]>>(sessions) });
   await assert.rejects(devices.delete(['first', 'second']), error => error === cleanup);
-  assert.deepEqual(events, ['delete devices', 'device first', 'device second']);
+  assert.deepEqual(events, ['delete devices', 'device first', 'device second', 'token one', 'token two']);
 });
 
 test('PostgreSQL login preserves native per-device delete commits before inserting the replacement', async () => {

@@ -25,6 +25,7 @@ import { importJellyfinSqlite, runImportJellyfinCli } from '../../tools/database
 import { exportJellyfinSqlite, runExportJellyfinCli } from '../../tools/database/export-jellyfin.ts';
 import { runEmby } from '../../tools/database/emby.ts';
 import { captureSkipperData } from '../../tools/database/intro-skipper-data.ts';
+import { skipperProvider } from '../../src/migration/intro-skipper.js';
 import { createPostgresTestDatabase, postgresTestConnectionString } from '../database/postgres-fixture.ts';
 import { exchangeFixture, stoppedEmby } from './emby-exchange-fixture.ts';
 import { createLockedSqliteSnapshot, databaseCliExitCodes, DatabaseCliError } from '../../tools/database/cli-common.ts';
@@ -181,7 +182,7 @@ test('Intro Skipper inspection and capture both read the snapshot with the same 
   } finally { await snapshot.close(); }
 });
 
-test('legacy Intro Skipper capture preserves published IDs across GUID spellings and duplicate intervals without PK conflict', {
+test('legacy Intro Skipper capture preserves published IDs across GUID spellings, raw text bytes, and duplicate intervals without PK conflict', {
   skip: !postgresTestConnectionString,
 }, async t => {
   const database = await createPostgresTestDatabase(t, 'skipper_legacy_dup');
@@ -189,28 +190,36 @@ test('legacy Intro Skipper capture preserves published IDs across GUID spellings
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mediamanager-skipper-legacy-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const itemGuid = 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE';
-  const publishedA = '11111111-1111-1111-1111-111111111111';
-  const publishedB = '22222222-2222-2222-2222-222222222222';
-  // Publish with lowercase/hyphenless ItemId spelling and two rows for the same interval.
+  const publishedIntroA = '11111111-1111-1111-1111-111111111111';
+  const publishedIntroB = '22222222-2222-2222-2222-222222222222';
+  const publishedCommercial = '33333333-3333-3333-3333-333333333333';
+  const foreignWithNul = '44444444-4444-4444-4444-444444444444';
+  // Publish with mixed GUID spellings for ItemId and SegmentProviderId, duplicate published rows
+  // for the same interval, and a foreign row containing raw NUL bytes in text columns.
   await database.insertBatch('MediaSegments', [
-    { Id: publishedA, ItemId: itemGuid.replaceAll('-', '').toLowerCase(), Type: 4, StartTicks: 10000000n, EndTicks: 50000000n, SegmentProviderId: 'IntroSkipper' },
-    { Id: publishedB, ItemId: itemGuid.toLowerCase(), Type: 4, StartTicks: 10000000n, EndTicks: 50000000n, SegmentProviderId: 'IntroSkipper' },
+    { Id: publishedIntroA, ItemId: itemGuid.replaceAll('-', '').toLowerCase(), Type: 5, StartTicks: 10000000n, EndTicks: 50000000n, SegmentProviderId: skipperProvider.replaceAll('-', '').toUpperCase() },
+    { Id: publishedIntroB, ItemId: itemGuid.toLowerCase(), Type: 5, StartTicks: 10000000n, EndTicks: 50000000n, SegmentProviderId: skipperProvider },
+    { Id: publishedCommercial, ItemId: itemGuid.toLowerCase(), Type: 1, StartTicks: 60000000n, EndTicks: 70000000n, SegmentProviderId: skipperProvider.toLowerCase() },
+    { Id: foreignWithNul, ItemId: `${itemGuid}\0raw`, Type: 5, StartTicks: 10000000n, EndTicks: 50000000n, SegmentProviderId: 'other\0provider' },
   ]);
   const name = 'introskipper.db', file = path.join(dir, name);
   const source = new DatabaseSync(file);
   try {
     source.exec('CREATE TABLE DbSegment(ItemId TEXT, Type INTEGER, Start REAL, End REAL)');
-    // Two identical legacy intervals for the same uppercase hyphenated item GUID.
+    // Native Type 0 maps to MediaSegmentType 5 (Intro); Type 4 maps to 1 (Commercial).
+    // Duplicate identical intervals are deduplicated by active filtering and primary-key conflict handling.
     source.prepare('INSERT INTO DbSegment VALUES(?,?,?,?)').run(itemGuid, 0, 1.0, 5.0);
     source.prepare('INSERT INTO DbSegment VALUES(?,?,?,?)').run(itemGuid, 0, 1.0, 5.0);
+    source.prepare('INSERT INTO DbSegment VALUES(?,?,?,?)').run(itemGuid, 4, 6.0, 7.0);
+    source.prepare('INSERT INTO DbSegment VALUES(?,?,?,?)').run(itemGuid, 4, 6.0, 7.0);
   } finally { source.close(); }
   const snapshot = await createLockedSqliteSnapshot(file);
   try {
     assert.deepEqual(await captureSkipperData(database, [{ name, snapshot }]), [name]);
     const rows = (await database.client.query<{ id: string }>(
-      `SELECT convert_from(id, 'UTF8') AS id FROM ${q(database.controlSchema)}.intro_skipper_segments ORDER BY pos`,
+      `SELECT convert_from(id, 'UTF8') AS id FROM ${q(database.controlSchema)}.intro_skipper_segments ORDER BY position`,
     )).rows;
-    assert.deepEqual(rows.map(row => row.id).sort(), [publishedA, publishedB].sort());
+    assert.deepEqual(rows.map(row => row.id), [publishedIntroA, publishedCommercial]);
   } finally { await snapshot.close(); }
 });
 
