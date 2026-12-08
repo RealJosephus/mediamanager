@@ -597,6 +597,9 @@ test('Audio STRM refresh stores the target without probing and explicit playback
   await state.database.update('BaseItems', { Id: id }, { Path: shortcut, Data: JSON.stringify({ IsShortcut: true }) });
   await state.adapter.write('/sample.strm', Buffer.from(`\uFEFF# a remote audio source\r\n \t${target}\t \r\nhttps://unused.invalid/second.wav`));
   (state.service as WritableTestDouble<typeof state.service>).probe = async () => { throw new Error('A shortcut file must not be sent to the local media prober.'); };
+  const originalProbeRemote = state.service.probeRemote.bind(state.service);
+  (state.service as WritableTestDouble<typeof state.service>).probeRemote = (url, probeOptions) =>
+    originalProbeRemote(url, { ...probeOptions, allowedPrivateOrigins: [new URL(target).origin] });
   const options = { MetadataRefreshMode: 'FullRefresh', ImageRefreshMode: 'None' };
   const readItem = async () => (await state.database.rows('BaseItems', { where: { Id: id } }))[0];
   const refresh = async <Value extends object>(extra?: Value) => {

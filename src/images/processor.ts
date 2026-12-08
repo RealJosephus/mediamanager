@@ -13,7 +13,7 @@ import { hasXmlImagePrefix, isGzipImage } from './xml-image.js';
 import { resizeNearestPixels } from './renderer.js';
 import { encodeImagePixels } from './render-worker.js';
 import { decodeJpegScaled } from './jpeg-codec/index.js';
-import type { Sharp } from 'sharp';
+import type { Metadata, Sharp } from 'sharp';
 import type { StorageTimestamp } from '../storage/contracts.js';
 import type { StorageFileSystem } from '../storage/files.js';
 import type { MetadataImageAssets } from '../metadata/image-assets.js';
@@ -177,6 +177,7 @@ export function checkSvg(bytes: Buffer, filename: string) {
 }
 
 const uploadFormatAliases: Readonly<Record<string, string | undefined>> = { jpg: 'jpeg', tif: 'tiff', avif: 'heif', heic: 'heif', heif: 'heif' };
+const allowedRasterFormats = new Set(['jpeg', 'png', 'webp', 'gif', 'tiff', 'heif', 'avif', 'jp2', 'jxl', 'bmp']);
 export async function validateImageUpload(bytes: Buffer, suffix: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const ext = extension('upload' + suffix);
@@ -184,9 +185,12 @@ export async function validateImageUpload(bytes: Buffer, suffix: string, signal?
   checkSvg(bytes, 'upload' + suffix);
   try {
     const metadata = await sharp(bytes, { failOn: 'warning', limitInputPixels: MAX_IMAGE_PIXELS }).metadata();
-    if (metadata.format !== expected) throw new Error('Image format does not match Content-Type.');
+    if (metadata.format === 'svg') checkSvg(bytes, 'image.svg');
+    const actual = uploadFormatAliases[metadata.format ?? ''] ?? metadata.format;
+    if (!metadata.format || actual !== expected) throw new Error('Image format does not match Content-Type.');
     assertImageDimensions(metadata.width, metadata.height);
   } catch (error) {
+    if (failureProperty(error, 'code') === 'unsafe-image') throw error;
     throw Object.assign(new Error('Invalid or unsupported image.'), { code: 'invalid-image', status: 400, cause: error });
   }
   signal?.throwIfAborted();
@@ -238,8 +242,15 @@ export class ImageProcessor {
   async getImageSize(bytes: Buffer, filename: string, { signal }: ImageRequestSignal = {}) {
     signal?.throwIfAborted(); if (!bytes.length) return { Width: 0, Height: 0 };
     checkSvg(bytes, filename);
-    try { const meta = await sharp(bytes, { failOn: 'none', limitInputPixels: MAX_IMAGE_PIXELS }).metadata(); signal?.throwIfAborted(); return { Width: meta.width ?? 0, Height: meta.height ?? 0 }; }
-    catch (error) { if (signal?.aborted) throw error; return { Width: 0, Height: 0 }; }
+    try {
+      const meta = await sharp(bytes, { failOn: 'none', limitInputPixels: MAX_IMAGE_PIXELS }).metadata();
+      signal?.throwIfAborted();
+      if (meta.format === 'svg') checkSvg(bytes, 'image.svg');
+      return { Width: meta.width ?? 0, Height: meta.height ?? 0 };
+    } catch (error) {
+      if (signal?.aborted || failureProperty(error, 'code') === 'unsafe-image') throw error;
+      return { Width: 0, Height: 0 };
+    }
   }
   async getImageBlurHash(bytes: Buffer, filename: string, size: ImageSize, { signal }: ImageRequestSignal = {}) {
     if (!(size.Width > 0 && size.Height > 0) || !supported.has(extension(filename)) || extension(filename) === 'svg') return '';
@@ -248,13 +259,30 @@ export class ImageProcessor {
     return this.#runInSlot(signal, () => this.#getImageBlurHash(bytes, filename, size, signal));
   }
   async #getImageBlurHash(bytes: Buffer, filename: string, size: ImageSize, signal: AbortSignal) {
-    const original = await this.getImageSize(bytes, filename, { signal });
+    signal.throwIfAborted();
+    if (!bytes.length) throw Object.assign(new Error('The image header could not be decoded.'), { code: 'invalid-image' });
+    checkSvg(bytes, filename);
+    let metadata: Metadata;
+    try {
+      metadata = await sharp(bytes, { failOn: 'warning', limitInputPixels: MAX_IMAGE_PIXELS }).metadata();
+    } catch (error) {
+      if (signal.aborted) throw error;
+      throw Object.assign(new Error('The image header could not be decoded.'), { code: 'invalid-image', cause: error });
+    }
+    signal.throwIfAborted();
+    if (metadata.format === 'svg') {
+      checkSvg(bytes, 'image.svg');
+      throw Object.assign(new Error('SVG images are not supported for BlurHash.'), { code: 'unsafe-image', status: 400 });
+    }
+    if (!metadata.format || !allowedRasterFormats.has(metadata.format)) {
+      throw Object.assign(new Error('Invalid or unsupported image.'), { code: 'invalid-image', status: 400 });
+    }
+    const original = { Width: metadata.width ?? 0, Height: metadata.height ?? 0 };
     if (!(original.Width > 0 && original.Height > 0)) throw Object.assign(new Error('The image header could not be decoded.'), { code: 'invalid-image' });
     assertImageDimensions(original.Width, original.Height);
     const scale = Math.fround(Math.min(Math.fround(128 / original.Width), Math.fround(128 / original.Height)));
-    const jpeg = bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
-    const webp = bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
-      && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
+    const jpeg = metadata.format === 'jpeg';
+    const webp = metadata.format === 'webp';
     let decoded;
     if (jpeg) decoded = await decodeJpegScaled(bytes, scale, { signal });
     else {
@@ -335,6 +363,9 @@ export class ImageProcessor {
       const metadata = await sharp(bytes, { failOn: 'warning', limitInputPixels: MAX_IMAGE_PIXELS }).metadata();
       signal.throwIfAborted();
       if (metadata.format === 'svg') checkSvg(bytes, 'image.svg');
+      else if (!metadata.format || !allowedRasterFormats.has(metadata.format)) {
+        throw Object.assign(new Error('Invalid or unsupported image.'), { code: 'invalid-image', status: 400 });
+      }
       const orientedWidth = autoOrient && (metadata.orientation ?? 1) >= 5 ? metadata.height : metadata.width;
       const orientedHeight = autoOrient && (metadata.orientation ?? 1) >= 5 ? metadata.width : metadata.height;
       assertImageDimensions(orientedWidth, orientedHeight);

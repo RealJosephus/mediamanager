@@ -1,4 +1,5 @@
 import { imagePathApi, imageIdentityPath, readImageMetadataBytes, sameImageModification } from './image-assets.js';
+import { isIsoBmffImageHeader } from '../images/xml-image.js';
 import { checkSvg } from '../images/processor.js';
 import { imageSavePaths, internalImagePath, multipleImages, containingImageFolder } from './image-paths.js';
 import { isSchedulesDirectUrl, removeSchedulesDirectArtworkToken, schedulesDirectArtworkUrl } from '../core/live-tv-countries.js';
@@ -218,7 +219,6 @@ export function publishNativeImageInfos(item: Pick<MetadataImageItem, 'ImageInfo
 }
 
 const defaultResponseArrayBuffer = new Response().arrayBuffer;
-const ftypImageBrands = new Set(['avif', 'avis', 'mif1', 'msf1', 'heic', 'heix', 'hevc', 'hevx']);
 
 function hasValidImageMagic(bytes: Uint8Array, mimeType: unknown) {
   if (!(bytes instanceof Uint8Array) || bytes.length === 0) return false;
@@ -239,10 +239,7 @@ function hasValidImageMagic(bytes: Uint8Array, mimeType: unknown) {
   if (bytes.length >= 4 && ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00)
     || (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a))) return true; // TIFF
   if (bytes.length >= 4 && bytes[0] === 0x00 && bytes[1] === 0x00 && (bytes[2] === 0x01 || bytes[2] === 0x02) && bytes[3] === 0x00) return true; // ICO/CUR
-  if (bytes.length >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
-    const brand = Buffer.from(bytes.buffer, bytes.byteOffset + 8, 4).toString('ascii').toLowerCase();
-    if (ftypImageBrands.has(brand)) return true; // AVIF/HEIF
-  }
+  if (isIsoBmffImageHeader(bytes)) return true; // AVIF/HEIF
   return false;
 }
 

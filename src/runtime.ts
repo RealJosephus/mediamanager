@@ -539,8 +539,17 @@ export async function createRuntime(options: RuntimeOptions) {
       ? getTranscodeDirectory() : tmpdir(),
     ...remuxOptions, mediaEncoder, subtitleBurn }) : undefined;
   if (remux) rollback.push(() => remux.close());
+  const m3uPrivateOrigins = () => {
+    const settings = plugins.hasProfile('m3u') && plugins.get('m3u').configuration;
+    if (!settings || typeof settings !== 'object' || !('allowedPrivateOrigins' in settings) || !Array.isArray(settings.allowedPrivateOrigins)) return [];
+    return settings.allowedPrivateOrigins.flatMap((value: unknown) => {
+      const origin = typeof value === 'string' && URL.parse(value)?.origin;
+      return origin ? [origin] : [];
+    });
+  };
+  const tunerHttpOrigins = async (hostId?: string | null) => configuredTunerOrigins(await liveTv.getConfiguration(), hostId, m3uPrivateOrigins);
   const hls = probe ? new HlsService({ vfs, bridge: probe.bridge, remux, onError, ...hlsOptions,
-    mediaEncoder, getEncodingOptions, getCacheDirectory: getTranscodeDirectory,
+    mediaEncoder, getEncodingOptions, getCacheDirectory: getTranscodeDirectory, tunerHttpOrigins,
     onEventStop: (liveStreamId, playSessionId) => sessions.closeLiveStreamIfNeeded(liveStreamId, playSessionId) }) : undefined;
   if (hls) rollback.push(() => hls.close());
   sessions.playbackJobs = remux?.jobs;
@@ -807,16 +816,8 @@ export async function createRuntime(options: RuntimeOptions) {
     const mediaSources = liveTvMediaSources = new LiveTvMediaSources({ tuners, library, onError,
       getLocalApiUrl: () => listenerHost.getListeningApiUrl('127.0.0.1') });
     rollback.push(() => mediaSources.close());
-    const m3uPrivateOrigins = () => {
-      const settings = plugins.hasProfile('m3u') && plugins.get('m3u').configuration;
-      if (!settings || typeof settings !== 'object' || !('allowedPrivateOrigins' in settings) || !Array.isArray(settings.allowedPrivateOrigins)) return [];
-      return settings.allowedPrivateOrigins.flatMap((value: unknown) => {
-        const origin = typeof value === 'string' && URL.parse(value)?.origin;
-        return origin ? [origin] : [];
-      });
-    };
     const liveProbe = liveStreamProbe = new LiveStreamProbe({ get cachePath() { return applicationPaths.cachePath; }, mediaEncoder, probeOptions, onError,
-      tunerHttpOrigins: async hostId => configuredTunerOrigins(await liveTv.getConfiguration(), hostId, m3uPrivateOrigins),
+      tunerHttpOrigins,
       probeFile: async (source, options) => {
         if (!probe) throw libraryError(503, 'Mapped live media probing is unavailable.');
         const location = playback.accessPath({ Id: source.Id, Path: source.Path }, source.Path, false);

@@ -11,7 +11,8 @@ import { Socket } from 'node:net';
 import type { UserService } from '../../src/users/user-service.js';
 import sharp from 'sharp';
 import { MAX_IMAGE_DIMENSION, assertImageDimensions, newImageSize } from '../../src/images/options.js';
-import { ImageProcessor } from '../../src/images/processor.js';
+import { ImageProcessor, validateImageUpload } from '../../src/images/processor.js';
+import { hasXmlImagePrefix, isIsoBmffImageHeader } from '../../src/images/xml-image.js';
 import { ImageService } from '../../src/images/service.js';
 import { renderPixels, resizeLinearMipmaps } from '../../src/images/renderer.js';
 import { composeSplashscreenWall, nextSplashscreenImage } from '../../src/images/splashscreen.js';
@@ -403,4 +404,37 @@ test('ImageService.#updateItem forwards lifetime close into active operations wi
   await service.close();
   await assert.rejects(pending);
   assert.equal(disposed.length, 1);
+});
+
+test('A06: XML prefix check, upload validation, and BlurHash decoding enforce consistent format checks across AVIF, SVG, and spoofed payloads', async t => {
+  const processor = new ImageProcessor({ fileSystem: testFileSystem });
+  t.after(() => processor.close());
+
+  const png = await sharp({ create: { width: 8, height: 8, channels: 4, background: { r: 10, g: 120, b: 220, alpha: 1 } } }).png().toBuffer();
+  const avif = await sharp({ create: { width: 8, height: 8, channels: 4, background: { r: 10, g: 120, b: 220, alpha: 1 } } }).avif().toBuffer();
+  const safeSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="red"/></svg>');
+  const spoofedFtypSvg = Buffer.from('<!--ftypavif--><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><script>alert(1)</script></svg>');
+
+  // Valid AVIF is recognized as ISO BMFF and not misclassified as XML; spoofed <!--ftyp...--> SVG is caught as XML.
+  assert.equal(isIsoBmffImageHeader(avif), true);
+  assert.equal(hasXmlImagePrefix(avif), false);
+  assert.equal(isIsoBmffImageHeader(spoofedFtypSvg), false);
+  assert.equal(hasXmlImagePrefix(spoofedFtypSvg), true);
+
+  // Upload validation accepts matching formats (PNG, AVIF, safe SVG) and rejects mismatches and spoofed payloads.
+  await validateImageUpload(png, '.png');
+  await validateImageUpload(avif, '.avif');
+  await validateImageUpload(safeSvg, '.svg');
+  await assert.rejects(validateImageUpload(png, '.jpg'), { code: 'invalid-image', status: 400 });
+  await assert.rejects(validateImageUpload(avif, '.png'), { code: 'invalid-image', status: 400 });
+  await assert.rejects(validateImageUpload(safeSvg, '.png'), { code: 'invalid-image', status: 400 });
+  await assert.rejects(validateImageUpload(spoofedFtypSvg, '.png'), { code: 'unsafe-image', status: 400 });
+  await assert.rejects(validateImageUpload(spoofedFtypSvg, '.avif'), { code: 'unsafe-image', status: 400 });
+
+  // BlurHash rejects disguised SVGs and spoofed payloads before rasterization while encoding valid raster images.
+  await assert.rejects(processor.getImageBlurHash(safeSvg, 'disguised.png', { Width: 16, Height: 16 }), { code: 'unsafe-image', status: 400 });
+  await assert.rejects(processor.getImageBlurHash(spoofedFtypSvg, 'disguised.png', { Width: 16, Height: 16 }), { code: 'unsafe-image', status: 400 });
+  await assert.rejects(processor.getImageSize(spoofedFtypSvg, 'disguised.png'), { code: 'unsafe-image', status: 400 });
+  const hash = await processor.getImageBlurHash(png, 'valid.png', { Width: 8, Height: 8 });
+  assert.ok(hash.length > 0);
 });
