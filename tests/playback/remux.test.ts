@@ -159,7 +159,8 @@ test('external streams before embedded tracks preserve public indexes while mapp
   assert.equal(hls.audio?.Index, 3);
   assert.deepEqual(hls.streams.map(stream => stream.index), [2, 3]);
   assert.deepEqual(hls.streams.map(stream => stream.inputIndex), [0, 1]);
-  assert.deepEqual(mapsOf(hlsArguments(url, { ...hls, video: true }, '/tmp/hls', 0, 0n, { threads: 0, version: '8.0', maxMuxingQueueSize: 128 })), ['0:0', '0:1', '-0:s']);
+  assert.ok(hls.video);
+  assert.deepEqual(mapsOf(hlsArguments(url, hls, '/tmp/hls', 0, 0n, { threads: 0, version: '8.0', maxMuxingQueueSize: 128 })), ['0:0', '0:1', '-0:s']);
 
   const burnPlan = remuxPlan(
     withExternal,

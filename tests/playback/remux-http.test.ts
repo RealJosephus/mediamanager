@@ -322,7 +322,7 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
 
 test('external sidecar streams shifting public MediaStream indexes still decode correctly across Remux, HLS and Trickplay', {
   skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
-}, async t => {
+}, async () => {
   const schema = `remux_ext_${randomBytes(8).toString('hex')}`;
   const fixture = await extractionFixture({
     ...Object.fromEntries(reference.sources.map(source => ['/' + source.name, Buffer.from(source.media, 'base64')] as const)),
@@ -342,7 +342,7 @@ test('external sidecar streams shifting public MediaStream indexes still decode 
     await database.deleteWhere('MediaStreamInfos', { ItemId: itemId });
     await database.insertBatch('MediaStreamInfos', [
       probeStreamRow(itemId, { Type: 'Subtitle', Index: 0, Codec: 'subrip', IsExternal: true, IsTextSubtitleStream: true, Path: 'Z:\\Remux\\source.en.srt' }),
-      probeStreamRow(itemId, { Type: 'Audio', Index: 1, Codec: 'aac', Channels: 2, SampleRate: 48000, BitRate: 128000, IsExternal: true, Path: 'Z:\\Remux\\source.fr.mka' }),
+      probeStreamRow(itemId, { Type: 'Audio', Index: 1, Codec: 'aac', SampleRate: 48000, BitRate: 128000, IsExternal: true, Path: 'Z:\\Remux\\source.fr.mka' }),
       ...existingStreams.map(row => ({ ...row, StreamIndex: row.StreamIndex + 2 })),
     ]);
     const [baseItem] = await database.rows('BaseItems', { where: { Id: itemId } });
@@ -401,7 +401,7 @@ test('external sidecar streams shifting public MediaStream indexes still decode 
     assert.ok(hlsStreams.some(s => s.codec_type === 'audio' && s.codec_name === 'aac'));
 
     // 3. Trickplay generation with shifted public video index 2 must map physical 0:0.
-    const fileSystem = new StorageFileSystem({ vfs: runtime.vfs, identityMap: runtime.identityMap });
+    const fileSystem = new StorageFileSystem({ vfs: fixture.vfs, identityMap: fixture.identityMap });
     trickplay = new TrickplayGeneration({
       playback: runtime.playback!,
       probe: runtime.probe!,
