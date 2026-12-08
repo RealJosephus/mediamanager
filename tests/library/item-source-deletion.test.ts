@@ -374,3 +374,50 @@ test('mixed photos and audio use the native metadata prefix on complete listings
   await assert.rejects(vfs.stat('/media/weak/Song.flac'), { code: 'not-found' });
   for (const name of ['Song.lrc', 'Song.nfo']) assert.equal((await vfs.stat('/media/weak/' + name)).kind, 'file', name);
 });
+
+test('file-scoped video deletion for non-mixed extras and DVR recordings removes only own sidecars and preserves sibling media and folder artwork', async () => {
+  const storage = new StorageRegistry();
+  storage.registerType('memory', () => new MemoryStorageAdapter());
+  await storage.createInstance('media', 'memory', {});
+  const vfs = new VirtualFileSystem(storage);
+  vfs.mount({ path: '/media', instanceId: 'media', capabilities: { mkdir: true, create: true, replace: true, delete: true } });
+
+  await vfs.mkdir('/media/Film');
+  for (const name of [
+    'Film.mkv', 'Film.nfo', 'poster.jpg', 'movie.nfo',
+    'Film-trailer.mkv', 'Film-trailer.nfo', 'Film-trailer.srt',
+    'dvr-old.mkv', 'dvr-old.nfo', 'dvr-active.ts',
+  ]) {
+    await vfs.write('/media/Film/' + name, Buffer.from(name));
+  }
+
+  await prepareItemSourceDeletion({
+    item: { Type: 'Video', Path: '/media/Film/Film-trailer.mkv', IsInMixedFolder: false },
+    accessPath: '/media/Film/Film-trailer.mkv',
+    vfs,
+    fileLeaf: true,
+    mixed: true,
+    containingDirectory: null,
+  })();
+  for (const removed of ['Film-trailer.mkv', 'Film-trailer.nfo', 'Film-trailer.srt']) {
+    await assert.rejects(vfs.stat('/media/Film/' + removed), { code: 'not-found' }, removed);
+  }
+  for (const kept of ['Film.mkv', 'Film.nfo', 'poster.jpg', 'movie.nfo', 'dvr-old.mkv', 'dvr-active.ts']) {
+    assert.equal((await vfs.stat('/media/Film/' + kept)).kind, 'file', kept);
+  }
+
+  await prepareItemSourceDeletion({
+    item: { Type: 'Video', Path: '/media/Film/dvr-old.mkv', IsInMixedFolder: false },
+    accessPath: '/media/Film/dvr-old.mkv',
+    vfs,
+    fileLeaf: true,
+    mixed: true,
+    containingDirectory: null,
+  })();
+  for (const removed of ['dvr-old.mkv', 'dvr-old.nfo']) {
+    await assert.rejects(vfs.stat('/media/Film/' + removed), { code: 'not-found' }, removed);
+  }
+  for (const kept of ['Film.mkv', 'Film.nfo', 'poster.jpg', 'movie.nfo', 'dvr-active.ts']) {
+    assert.equal((await vfs.stat('/media/Film/' + kept)).kind, 'file', kept);
+  }
+});

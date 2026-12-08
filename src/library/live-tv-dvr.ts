@@ -96,7 +96,7 @@ interface DvrOptions {
     options?: { reversePath?(value: string): string | null | undefined };
     store: Pick<PostgresStore<PostgresDatabase>, 'run'>;
     itemCreation: { getItemById(id: string): Work<NativeItemEntity | null> };
-    deleteItem(item: NativeItemEntity, options: { DeleteFileLocation: true }): Work<unknown>;
+    deleteItem(item: NativeItemEntity, options: { DeleteFileLocation: true; PreserveContainingDirectory?: boolean }): Work<unknown>;
   };
   mediaSources: Pick<LiveTvMediaSources, 'getMediaSources'>;
   liveStreams: Pick<LiveStreamsService, 'openOwned'>;
@@ -709,7 +709,7 @@ export class LiveTvDvr {
           try {
             const item = await findByPath(timer.RecordingPath!, false);
             if (!available() || active(timer.RecordingPath!)) continue;
-            if (item) await library.deleteItem(item, { DeleteFileLocation: true });
+            if (item) await library.deleteItem(item, { DeleteFileLocation: true, PreserveContainingDirectory: true });
             else await fileSystem.unlink(timer.RecordingPath!);
             removed.push(timer);
           } catch (error) { this.#report(error); }
