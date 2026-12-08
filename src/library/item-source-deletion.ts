@@ -266,11 +266,10 @@ export function prepareItemSourceDeletion(options: SourceDeletionOptions) {
     if (videoListing) {
       const scopes = [];
       for (const volume of volumes) scopes.push({ ...volume, listing: await volume.readListing() });
-      // Video.GetDeletePaths owns the containing directory on a single complete mount.
-      // Split or incomplete views still require agreement about every affected path.
-      const nativeDirectory = !containingDirectory?.itemBound && scopes.length === 1 && scopes[0].listing?.deletionSafe === true
-        && VIDEO_TYPES.has(item.Type) && item.IsInMixedFolder === false;
-      const deleteDirectory = containingDirectory && (nativeDirectory || scopes.every(({ listing, sourceName, partNames }) =>
+      // Containing-directory deletion always verifies that every entry belongs
+      // to this video (and its parts/sidecars) so unrelated files or sibling
+      // subdirectories are never removed, even on a single complete mount.
+      const deleteDirectory = Boolean(containingDirectory && scopes.every(({ listing, sourceName, partNames }) =>
         !isSharedVideoContainingDirectory(listing, sourceName, partNames, containingDirectory.stackedDisc ? 'directory' : 'file')));
       const matches = videoSidecarMatcher(scopes, { mixed: mixed && item.IsInMixedFolder !== false });
       for (const scope of scopes) await scope.remove(scope.listing, deleteDirectory, matches);

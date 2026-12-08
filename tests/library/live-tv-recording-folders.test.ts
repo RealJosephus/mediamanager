@@ -276,3 +276,27 @@ test('persistent virtual-folder creation failure stops saving and drains close c
   assert.equal(saveCount, 1);
   await service.close();
 });
+
+for (const code of ['EACCES', 'EPERM', 'permission-denied', 'authentication-required', 'EIO'] as const) {
+  test(`DATA-4: transient ${code} stat failure preserves MediaLocationsCreated and existing recording virtual folders`, async () => {
+    const dataPath = path.resolve('isolated-recording-transient-error');
+    const recordingPath = path.join(dataPath, 'recordings');
+    const configuration = { ...configurationDefaults(), RecordingPath: recordingPath, MediaLocationsCreated: [recordingPath] };
+    const folders: VirtualFolder[] = [{ ...folderDefaults(), Name: 'Recordings', Locations: [recordingPath] }];
+    const calls: Array<{ action: string; value?: unknown }> = [], errors: unknown[] = [];
+    const { service } = controls({ sample: {}, dataPath, configuration, folders, calls, errors });
+    (service as WritableTestDouble<typeof service>).mediaAssets = {
+      stat: async () => { throw Object.assign(new Error(`Simulated ${code}`), { code }); },
+    };
+    try {
+      await service.reconcile();
+      assert.equal(errors.length, 1);
+      assert.deepEqual(calls, [], 'Transient permission/auth/IO errors must not save config or remove virtual folders.');
+      assert.deepEqual(configuration.MediaLocationsCreated, [recordingPath]);
+      assert.equal(folders.length, 1);
+      assert.deepEqual(folders[0].Locations, [recordingPath]);
+    } finally {
+      await service.close();
+    }
+  });
+}

@@ -216,8 +216,7 @@ export class UnsafeItemDeletionService {
       if (!location.accessPath) break;
     }
 
-    const nativeDirectory = !boundPath && scopes.length === 1 && scopes[0].listing?.deletionSafe === true;
-    const deleteDirectory = discDirectory || identityContainer && !hasVersions && (nativeDirectory || scopes.every(scope =>
+    const deleteDirectory = discDirectory || Boolean(identityContainer && !hasVersions && scopes.every(scope =>
       !isSharedVideoContainingDirectory(scope.listing, scope.sourceName, scope.parts.map(part => part.name), scope.directory ? 'directory' : 'file')));
     const paths: SourceTarget[] = [];
     if (deleteDirectory) {

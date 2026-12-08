@@ -95,7 +95,9 @@ async function assertStackedDiscsRemoved(fixture: Awaited<ReturnType<typeof setu
     const disc = fixture.identityMap.resolve({ identityPath: identityPath as undefined | null | string });
     await assert.rejects(fixture.vfs.stat(disc), { code: 'not-found' });
   }
-  await assert.rejects(fixture.vfs.stat('/discovery-write/discovery/Film'), { code: 'not-found' });
+  // DATA-1 safety: multi-disc fixture contains an unowned Film/notes.txt file,
+  // so deleting the stacked discs preserves the containing directory and notes.txt.
+  assert.equal((await fixture.vfs.stat('/discovery-write/discovery/Film/notes.txt')).kind, 'file');
 }
 
 const parentIdForDrift = ({ loaded }: DeletionFixture) => {
@@ -405,6 +407,19 @@ for (const dialect of ['postgres']) {
       externalMarkers.push(externalMarker);
     }
     assert.ok(externalMarkers.length > 0);
+    if (liveVideoType === 'VideoFile') {
+      // DATA-1 safety divergence from native Jellyfin: when a persisted disc
+      // directory drifts to live VideoFile, the parent folder contains unrelated
+      // entries (Keep/sentinel.txt, primary.mkv, or Film/notes.txt) and must not
+      // be wiped; file-scoped fallback refuses deleting a directory as a file.
+      await assert.rejects(fixture.library.deleteItem(item, { DeleteFileLocation: true }, loaded.parent), { code: 'is-directory' });
+      assert.equal((await fixture.vfs.stat(source)).kind, 'file');
+      for (const other of ['/discovery-write/discovery/Keep/sentinel.txt', '/discovery-write/discovery/primary.mkv']) {
+        assert.equal((await fixture.vfs.stat(other)).kind, 'file');
+      }
+      assert.equal((await fixture.database.rows('BaseItems', { where: { Id: item.Id } })).length, 1);
+      return;
+    }
     await fixture.library.deleteItem(item, { DeleteFileLocation: true }, loaded.parent);
 
     assert.equal(await creator.getItemById(item.Id), null);
@@ -413,8 +428,7 @@ for (const dialect of ['postgres']) {
     for (const removed of [marker, ...externalMarkers]) await assert.rejects(assets.stat(removed), { code: 'not-found' });
     await assert.rejects(fixture.vfs.stat(source), { code: 'not-found' });
     for (const other of ['/discovery-write/discovery/Keep/sentinel.txt', '/discovery-write/discovery/primary.mkv']) {
-      if (layout === 'direct disc' && liveVideoType === 'VideoFile') await assert.rejects(fixture.vfs.stat(other), { code: 'not-found' });
-      else assert.equal((await fixture.vfs.stat(other)).kind, 'file');
+      assert.equal((await fixture.vfs.stat(other)).kind, 'file');
     }
   });
 
@@ -1243,5 +1257,42 @@ for (const dialect of ['postgres']) {
     await assert.rejects(fixture.vfs.stat(`${altDir}/alt-1.mkv`), { code: 'not-found' });
     assert.equal((await fixture.vfs.stat(`${altDir}/alt-2.mkv`)).kind, 'file');
     assert.ok(await creator.getItemById(alt2Id));
+  });
+
+  databaseTest('DATA-1/CI-04: deleting a real scanned non-mixed Movie preserves sibling subdirectories and unowned files on a single mount', async t => {
+    const { fixture, item, creator, loaded, events } = await setup(t, dialect, 'delete-movie-source-directory');
+    assert.equal(item.Type, 'Movie');
+    assert.equal(item.IsInMixedFolder, false);
+    const filmDir = '/discovery-write/discovery/Film';
+    const notesBytes = Buffer.from('independent user notes');
+    const guideBytes = Buffer.from('%PDF-1.7 user guide');
+    const subMovieBytes = Buffer.from('nested sibling movie payload');
+    await fixture.vfs.write(`${filmDir}/Film (2025).nfo`, Buffer.from('<movie />'));
+    await fixture.vfs.write(`${filmDir}/notes.txt`, notesBytes);
+    await fixture.vfs.write(`${filmDir}/Guide.pdf`, guideBytes);
+    await fixture.vfs.mkdir(`${filmDir}/SubFilm`, { recursive: true });
+    await fixture.vfs.write(`${filmDir}/SubFilm/SubFilm.mkv`, subMovieBytes);
+
+    const readBytes = async (target: string) => {
+      const handle = await fixture.vfs.openRead(target);
+      try { return Buffer.concat(await Array.fromAsync(handle.stream)); }
+      finally { await handle.close(); }
+    };
+
+    await fixture.library.deleteItem(item, { DeleteFileLocation: true }, loaded.parent);
+
+    assert.equal(await creator.getItemById(item.Id), null);
+    assert.deepEqual(await fixture.database.rows('BaseItems', { where: { Id: item.Id } }), []);
+    assert.deepEqual(await fixture.database.rows('AncestorIds', { where: { ItemId: item.Id } }), []);
+    assert.deepEqual(events, [['removed', idKey(item.Id)]]);
+
+    await assert.rejects(fixture.vfs.stat(`${filmDir}/Film (2025).mkv`), { code: 'not-found' });
+    await assert.rejects(fixture.vfs.stat(`${filmDir}/Film (2025).nfo`), { code: 'not-found' });
+    assert.deepEqual(await readBytes(`${filmDir}/notes.txt`), notesBytes);
+    assert.deepEqual(await readBytes(`${filmDir}/Guide.pdf`), guideBytes);
+    assert.deepEqual(await readBytes(`${filmDir}/SubFilm/SubFilm.mkv`), subMovieBytes);
+
+    const remainingEntries = (await fixture.vfs.list(filmDir)).entries.map(entry => `${entry.kind}:${entry.name}`).sort();
+    assert.deepEqual(remainingEntries, ['directory:SubFilm', 'file:Guide.pdf', 'file:notes.txt']);
   });
 }

@@ -347,11 +347,27 @@ export async function restoreBackupFile(target: BackupTarget, source: string,
     let failed = false;
     let primary: unknown;
     try {
-      await fs.copyFile(source, temporary, fs.constants.COPYFILE_EXCL);
-      if (mtimeMs !== undefined) await fs.utimes(temporary, new Date(), String(mtimeMs / 1000));
-      if (mode !== undefined && process.platform !== 'win32') await fs.chmod(temporary, mode);
-      const handle = await fs.open(temporary, 'r+');
-      try { await handle.sync(); } finally { await handle.close(); }
+      // Open the staging file exclusively with owner write access so setting a
+      // read-only POSIX mode (e.g. 0444/0400) never blocks syncing on the open fd.
+      const handle = await fs.open(temporary, 'wx', 0o600);
+      try {
+        const input = await fs.open(source, 'r');
+        try {
+          const buffer = Buffer.allocUnsafe(64 * 1024);
+          for (;;) {
+            const { bytesRead } = await input.read(buffer, 0, buffer.length, null);
+            if (bytesRead === 0) break;
+            let offset = 0;
+            while (offset < bytesRead) {
+              const { bytesWritten } = await handle.write(buffer, offset, bytesRead - offset);
+              offset += bytesWritten;
+            }
+          }
+        } finally { await input.close(); }
+        if (mtimeMs !== undefined) await handle.utimes(new Date(), String(mtimeMs / 1000));
+        if (mode !== undefined && process.platform !== 'win32') await handle.chmod(mode);
+        await handle.sync();
+      } finally { await handle.close(); }
       await renameWithWindowsRetry(temporary, filename);
     } catch (error) { failed = true; primary = error; throw error; }
     finally {

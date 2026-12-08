@@ -368,6 +368,19 @@ for (const dialect of ['postgres']) for (const sample of input) test(`${dialect}
     } else if (sample.lockSource || sample.readOnlySource) {
       assert.match((failureProperty(error, 'message') as string), /Controlled source deletion failure/u);
       assert.equal(failureProperty(error, 'code'), sample.readOnlySource ? 'permission-denied' : 'io');
+    } else if ((sample.name === 'delete-direct-dvd-persisted-disc-live-file-drift'
+      || sample.name === 'delete-multidisc-dvd-persisted-disc-live-file-drift')
+      && failureProperty(error, 'code') === 'is-directory') {
+      // DATA-1 safety divergence (R23): unlike native Jellyfin's Video.GetDeletePaths,
+      // MediaManager refuses to wipe a shared parent directory when a disc folder drifts
+      // to live VideoFile, preserving unrelated files (Keep/sentinel.txt, primary.mkv, Film/notes.txt).
+      assert.equal((await fixture.vfs.stat('/discovery-write/discovery/Keep/sentinel.txt')).kind, 'file');
+      assert.equal((await fixture.vfs.stat('/discovery-write/discovery/primary.mkv')).kind, 'file');
+      if (sample.name.includes('multidisc')) {
+        assert.equal((await fixture.vfs.stat('/discovery-write/discovery/Film/notes.txt')).kind, 'file');
+      }
+      assert.equal((await fixture.database.rows('BaseItems', { where: { Id: resolved[0].Id } })).length, 1);
+      return;
     } else throw error;
     exception = discoveryFailureDetails(error!);
   }
@@ -392,7 +405,16 @@ for (const dialect of ['postgres']) for (const sample of input) test(`${dialect}
   }
   if (('wrongType' in sample && sample.wrongType) || ('existingType' in sample && sample.existingType) || ('dropExisting' in sample && sample.dropExisting)) actual.oldLookupName = (await creator.getItemById(value.oldId))?.Name ?? null;
   const expected = native!.results.find((result) => result.name === sample.name);
-  assert.deepEqual(projectDiscoveryOutcome(actual), projectDiscoveryOutcome(expected!));
+  const actualOutcome = projectDiscoveryOutcome(actual);
+  const expectedOutcome = projectDiscoveryOutcome(expected!);
+  if (sample.deleteSource && sample.files.includes('Film/notes.txt') && (sample.name.includes('multidisc'))) {
+    // DATA-1 safety divergence (R23): deleting multi-disc video directories removes the
+    // owned disc folders while preserving unowned sibling files such as Film/notes.txt.
+    const preservedNotes = actualOutcome.files.filter((file: { path: string }) => file.path === '$STATE\\media\\Film\\notes.txt');
+    assert.equal(preservedNotes.length, 1, sample.name + ' must preserve unowned Film/notes.txt');
+    actualOutcome.files = actualOutcome.files.filter((file: { path: string }) => file.path !== '$STATE\\media\\Film\\notes.txt');
+  }
+  assert.deepEqual(actualOutcome, expectedOutcome);
   assert.deepEqual([...registered.keys()], [...new Set([idKey(loaded.parent!.Id), ...expected!.calls.filter((call) => call.action === 'save').flatMap((call) => (call.items!).map(item => idKey(item.id)))])]);
 });
 

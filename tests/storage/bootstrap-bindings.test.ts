@@ -85,3 +85,106 @@ test('archive bindings identify the root volume and each nested device by its mo
     assert.equal(await binding('/media/sub/file'), rootBinding);
   });
 });
+
+for (const [parentSensitive, childSensitive] of [[true, false], [false, true], [false, false], [true, true]] as const) {
+  test(`DATA-2/CI-05: nested mount write protection follows mount caseSensitive declarations (parent=${parentSensitive}, child=${childSensitive})`, async t => {
+    const { VirtualFileSystem, StorageRegistry } = await import('../../src/storage/index.js');
+    const { MemoryStorageAdapter } = await import('../../src/storage/testing/memory-adapter.js');
+    const parentWrites: string[] = [], childWrites: string[] = [];
+    const makeTrackingAdapter = (log: string[], writable: boolean) => {
+      const base = new MemoryStorageAdapter();
+      const origWrite = base.write.bind(base);
+      const origDelete = base.delete.bind(base);
+      base.write = async (target, data, options) => {
+        log.push('write:' + target);
+        return origWrite(target, data, options);
+      };
+      base.delete = async (target, options) => {
+        log.push('delete:' + target);
+        return origDelete(target, options);
+      };
+      if (!writable) {
+        Object.defineProperty(base, 'capabilities', {
+          value: Object.freeze({ ...base.capabilities, create: false, replace: false, mkdir: false, delete: false, rename: false, atomicReplace: false }),
+        });
+      }
+      return base;
+    };
+    const registry = new StorageRegistry();
+    registry.registerType('tracking', (config: { role: 'parent' | 'child' }) =>
+      config.role === 'parent' ? makeTrackingAdapter(parentWrites, true) : makeTrackingAdapter(childWrites, false));
+    await registry.createInstance('parent', 'tracking', { role: 'parent' });
+    await registry.createInstance('child', 'tracking', { role: 'child' });
+    const vfs = new VirtualFileSystem(registry);
+    vfs.mount({
+      path: '/media',
+      instanceId: 'parent',
+      root: '/',
+      caseSensitive: parentSensitive,
+      capabilities: { create: true, replace: true, mkdir: true, delete: true, rename: true, atomicReplace: true },
+    });
+    vfs.mount({
+      path: '/media/Archive',
+      instanceId: 'child',
+      root: '/',
+      caseSensitive: childSensitive,
+      capabilities: {},
+    });
+
+    // Exact child path always resolves to read-only child and rejects writes.
+    assert.equal(vfs.resolve('/media/Archive/item.txt').mount.instanceId, 'child');
+    await assert.rejects(vfs.write('/media/Archive/item.txt', Buffer.from('blocked')), { code: 'not-supported' });
+    assert.deepEqual(childWrites, []);
+
+    // Unrelated parent path always writes to parent without touching child.
+    await vfs.write('/media/other.txt', Buffer.from('ok'));
+    assert.deepEqual(parentWrites, ['write:/other.txt']);
+    assert.deepEqual(childWrites, []);
+
+    // Case-aliased child path (/media/archive/...) must be rejected whenever either
+    // parent or child is declared case-insensitive, even on Linux.
+    if (!parentSensitive || !childSensitive) {
+      await assert.rejects(vfs.write('/media/archive/item.txt', Buffer.from('escape')), { code: 'permission-denied' });
+      await assert.rejects(vfs.delete('/media/archive'), { code: 'permission-denied' });
+      assert.throws(() => vfs.mount({
+        path: '/media/archive', instanceId: 'parent', root: '/', caseSensitive: true, capabilities: {},
+      }), { code: 'already-exists' });
+      assert.deepEqual(parentWrites, ['write:/other.txt']);
+      assert.deepEqual(childWrites, []);
+    } else {
+      // Both parent and child explicitly declare caseSensitive: true -> distinct paths on parent are allowed.
+      await vfs.mkdir('/media/archive');
+      await vfs.write('/media/archive/item.txt', Buffer.from('distinct'));
+      assert.deepEqual(parentWrites, ['write:/other.txt', 'write:/archive/item.txt']);
+      assert.deepEqual(childWrites, []);
+    }
+
+    // Also verify configured bootstrap preserves prefix/mount caseSensitive across restart.
+    const directory = await fixtureDirectory(t), filename = path.join(directory, 'storage.json');
+    const parentRoot = path.join(directory, 'parent'), childRoot = path.join(directory, 'child');
+    await mkdir(parentRoot); await mkdir(childRoot);
+    await writeFile(filename, JSON.stringify({
+      instances: [
+        { id: 'parent', type: 'local', config: { root: parentRoot, writable: true } },
+        { id: 'child', type: 'local', config: { root: childRoot, writable: false } },
+      ],
+      mounts: [
+        { path: '/media', instanceId: 'parent', root: '/', caseSensitive: parentSensitive, capabilities: { create: true, replace: true, mkdir: true, delete: true } },
+        { path: '/archive', instanceId: 'child', root: '/', caseSensitive: childSensitive, capabilities: {} },
+      ],
+      prefixes: [
+        { identityRoot: '/mnt/media', accessRoot: '/media', style: 'posix', caseSensitive: parentSensitive, returnAccess: 'Parent media root' },
+        { identityRoot: '/mnt/media/Archive', accessRoot: '/archive', style: 'posix', caseSensitive: childSensitive, returnAccess: 'Read-only archive' },
+      ],
+    }));
+    const storage = await openStorageFixture(t, filename);
+    const parentMount = storage.vfs.mountDefinitions().find(m => m.path === '/media');
+    const childMount = storage.vfs.mountDefinitions().find(m => m.path === '/media/Archive');
+    assert.equal(parentMount?.caseSensitive, parentSensitive);
+    assert.equal(childMount?.caseSensitive, childSensitive);
+    if (!parentSensitive || !childSensitive) {
+      await assert.rejects(storage.vfs.write('/media/archive/item.txt', Buffer.from('escape')), { code: 'permission-denied' });
+    }
+    await storage.close();
+  });
+}

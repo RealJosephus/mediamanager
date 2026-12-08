@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 import { BrandingConfigurationStore } from '../../src/branding/configuration.js';
 import { parseInvariantDate } from '../../src/core/invariant-date-parse.js';
@@ -113,4 +113,25 @@ test('§5.1: writeClientLog enforces total directory storage quota', async t => 
   assert.ok(maximumTotalClientLogBytes >= 100 * 1024 * 1024);
   // Write a small filler file just to ensure scan handles existing upload logs without crashing
   await writeFile(path.join(root, 'upload_other.log'), 'x');
+});
+
+test('DATA-3: restoreBackupFile copies, syncs, and restores read-only POSIX modes (0444/0400) without reopening', async t => {
+  const { restoreBackupFile } = await import('../../src/system/backup-files.js');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mm-restore-readonly-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = path.join(root, 'staged.bin');
+  const payload = Buffer.from('staged-backup-bytes');
+  await writeFile(source, payload);
+  for (const mode of [0o444, 0o400] as const) {
+    const filename = path.join(root, `target-${mode.toString(8)}.bin`);
+    await restoreBackupFile({ api: path, local: true, filename, root, parts: [path.basename(filename)] }, source, {
+      size: payload.length,
+      mode,
+      mtimeMs: 1700000000000,
+    });
+    assert.deepEqual(await readFile(filename), payload);
+    if (process.platform !== 'win32') {
+      assert.equal((await stat(filename)).mode & 0o777, mode);
+    }
+  }
 });

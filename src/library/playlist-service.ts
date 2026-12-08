@@ -881,7 +881,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
           const { playlist, state } = result;
           if (!isApiKey && !this.#canEdit(playlist, user)) throw libraryError(403, 'Forbidden');
           const destination = await this.#writeTarget(playlist);
-          const links=await this.#currentLinks(db,playlist.Id,{resolvedOnly:true,excludeChildIds:entryIds.map(String)});
+          const links=await this.#currentLinks(db,playlist.Id,{excludeChildIds:entryIds.map(String)});
           const externalChanges = destination.kind === 'external' ? { links } : undefined;
           const updated = externalChanges ? playlist : await this.#replaceLinks(db, playlist, links);
           const children=await this.#childrenSnapshot(db,links,{manualOnly:destination.kind!=='external'});

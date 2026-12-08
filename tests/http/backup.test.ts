@@ -8,7 +8,7 @@ import { testDouble } from '../helpers/test-double.ts';
 import { failureProperty } from '../../src/core/operation-failure.js';
 
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -792,3 +792,50 @@ test('an offline restore volume retains its original while independent host file
   assert.equal(await readFile(host, 'utf8'), 'archived host');
   assert.equal(await readFile(remote, 'utf8'), 'archived volume');
 });
+
+for (const mode of [0o444, 0o400] as const) {
+  test(`DATA-3/CI-03: non-root POSIX forward restore and rollback succeed for read-only 0${mode.toString(8)} host files`, {
+    skip: process.platform === 'win32',
+  }, async t => {
+    const { runtime } = await createMetadataHttpFixture(t);
+    const backups = runtime.backups!;
+    const targetFile = path.join(backups.paths.configurationDirectoryPath!, `readonly-${mode.toString(8)}.json`);
+    await writeFile(targetFile, 'archived-readonly-content');
+    await chmod(targetFile, mode);
+
+    const archive = await backups.create({ Database: false, Metadata: false, Subtitles: false, Trickplay: false });
+
+    // Forward restore over an absent target creates the file with its read-only mode intact.
+    await rm(targetFile, { force: true });
+    await backups.stageRestore(archive.Path, testDouble<import('../../src/system/lifecycle.js').LifecycleControl>({
+      admit: () => testDouble<Readonly<{ commit(): void; cancel(): void }>>({ cancel() {} }),
+    }));
+    await assert.rejects(backups.restorePending(), BackupRestored);
+    assert.equal(await readFile(targetFile, 'utf8'), 'archived-readonly-content');
+    assert.equal((await stat(targetFile)).mode & 0o777, mode);
+
+    // Replace with a distinct original read-only file, inject a transaction failure,
+    // and verify rollback restores both original bytes and original read-only mode,
+    // and removes the rollback journal cleanly.
+    await rm(targetFile, { force: true });
+    await writeFile(targetFile, 'original-readonly-content');
+    await chmod(targetFile, mode);
+    await backups.stageRestore(archive.Path, testDouble<import('../../src/system/lifecycle.js').LifecycleControl>({
+      admit: () => testDouble<Readonly<{ commit(): void; cancel(): void }>>({ cancel() {} }),
+    }));
+    const interrupted = new SystemBackups(testDouble<NonNullable<ConstructorParameters<typeof SystemBackups>[0]>>({
+      ...backups,
+      store: testDouble<import('../../src/database/domain-store.js').DomainStore<import('../../src/database/postgres.js').PostgresDatabase>>({
+        transaction: (callback: Parameters<NonNullable<NonNullable<import('../../src/database/domain-store.js').DomainStore<import('../../src/database/postgres.js').PostgresDatabase>>['transaction']>>[0]) =>
+          backups.store.transaction(async db => {
+            await callback(db);
+            throw new Error('Injected failure after read-only file publication');
+          }),
+      }),
+    }));
+    await assert.rejects(interrupted.restorePending(), /Injected failure after read-only file publication/u);
+    assert.equal(await readFile(targetFile, 'utf8'), 'original-readonly-content');
+    assert.equal((await stat(targetFile)).mode & 0o777, mode);
+    await assert.rejects(stat(path.join(backups.pending, 'rollback')), { code: 'ENOENT' });
+  });
+}

@@ -27,8 +27,8 @@ interface RecordingFolderOptions {
   onError?(error: unknown): unknown;
 }
 
-const absent = new Set<unknown>(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'not-found', 'not-directory',
-  'unmapped-path', 'invalid-path', 'permission-denied', 'authentication-required']);
+const absent = new Set<unknown>(['ENOENT', 'ENOTDIR', 'not-found', 'not-directory',
+  'unmapped-path', 'invalid-path']);
 const nonempty = (value: unknown): value is string => typeof value === 'string' && clrTrim(value) !== '';
 
 /** Register existing recording directories as ordinary libraries. */
