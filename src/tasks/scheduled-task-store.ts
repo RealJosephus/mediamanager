@@ -156,7 +156,16 @@ async function atomicJson(filename: string, root: string, value: unknown) {
       throw unsafePath(`Scheduled task directory changed during persistence: ${directory}`);
     }
     await validateFile(filename, root, { missing: true });
-    await rename(temporary, path.join(directoryPhysical, basename));
+    const destination = path.join(directoryPhysical, basename);
+    for (let attempt = 0; ; attempt++) {
+      try { await rename(temporary, destination); break; }
+      catch (error) {
+        if (process.platform !== 'win32') throw error;
+        const code = failureProperty(error, 'code');
+        if ((code !== 'EPERM' && code !== 'EACCES') || attempt >= 5) throw error;
+        await new Promise(resolve => setTimeout(resolve, 20 * (attempt + 1)));
+      }
+    }
   } finally {
     await handle?.close().catch(() => {});
     await rm(temporary, { force: true }).catch(() => {});

@@ -261,6 +261,7 @@ export class NetworkHost {
       && (network.InternalHttpPort !== this.#httpPort || network.InternalHttpsPort !== this.#httpsPort) && system.IsPortAuthorized) {
       system.IsPortAuthorized = false;
       await this.configurationStore?.saveConfiguration();
+      this.#pendingRestart = true;
       restart = true;
     }
     if (nonempty(network.CertificatePath) && network.CertificatePath !== this.#certificatePath) {

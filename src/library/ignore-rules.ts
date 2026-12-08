@@ -37,10 +37,19 @@ function parseRule(pattern: string) {
   return { negate, expression: compileNativeIgnoreRegex(pattern) };
 }
 
+const MAX_IGNORE_RULES = 4096;
+const MAX_IGNORE_PATTERN_LENGTH = 4096;
+
 export class NativeIgnoreRules {
   #rules: ReturnType<typeof parseRule>[] = [];
   constructor(patterns: Iterable<string>) {
     for (const pattern of patterns) {
+      if (this.#rules.length >= MAX_IGNORE_RULES) {
+        throw new RangeError(`Ignore rule set exceeds maximum of ${MAX_IGNORE_RULES} rules.`);
+      }
+      if (typeof pattern === 'string' && pattern.length > MAX_IGNORE_PATTERN_LENGTH) {
+        throw new RangeError(`Ignore rule pattern exceeds maximum length of ${MAX_IGNORE_PATTERN_LENGTH} characters.`);
+      }
       try { this.#rules.push(parseRule(pattern)); }
       catch (error) { if (!(error instanceof SyntaxError)) throw error; }
     }

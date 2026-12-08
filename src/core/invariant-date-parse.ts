@@ -69,7 +69,7 @@ function dateParts(value: string, now: Date): CalendarDate | null {
 }
 
 function fallback(raw: string, { now, offsetMinutes }: InvariantDateOptions & { now: Date }) {
-  if (raw.includes('\uFEFF')) return null;
+  if (raw.length > 512 || raw.includes('\uFEFF')) return null;
   let text = normalizedSpace(trimEndCharacter(raw, '\0'));
   let offset;
   const utc = text.match(/(?:GMT|Z)$/i);

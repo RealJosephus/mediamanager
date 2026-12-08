@@ -73,10 +73,7 @@ const formatAddress = (address: string) => isIP(address) === 6 ? '[' + address +
 const byIndex = (a: Pick<InterfaceAddress, 'index'>, b: Pick<InterfaceAddress, 'index'>) => a.index - b.index;
 const trimSlashes = (value: string) => value.replace(/^\/+|\/+$/gu, '');
 const splitHeader = (value: string | readonly string[] | undefined) => value == null ? [] : String(value).split(',').map(value => value.trim());
-const hasPrefixLength = (value: string | null) => {
-  if (value === null) throw new TypeError("Cannot read properties of null (reading 'includes')");
-  return value.includes('/');
-};
+const hasPrefixLength = (value: string | null | undefined): value is string => typeof value === 'string' && value.includes('/');
 
 function systemInterfaces() {
   return Object.entries(networkInterfaces()).flatMap(([name, values], index) => (values ?? []).map(value => ({
@@ -184,7 +181,7 @@ export class NetworkService {
     // Native keeps the old filter when the new first entry is absent/blank.
     if (remote.length && nonempty(remote[0])) {
       const filtered = remote.filter(hasPrefixLength).map(networkSubnet).filter(subnet => subnet !== null);
-      for (const value of remote.filter(value => !hasPrefixLength(value))) {
+      for (const value of remote.filter((entry): entry is string => typeof entry === 'string' && !hasPrefixLength(entry))) {
         const address = networkAddress(value);
         const subnet = address ? networkSubnet(address + '/' + (isIP(address) === 4 ? 32 : 128)) : null;
         if (subnet) filtered.push(subnet);
@@ -206,6 +203,7 @@ export class NetworkService {
     if (bind.length && nonempty(bind[0])) {
       const addresses = new Set<string>();
       for (const value of bind) {
+        if (typeof value !== 'string') continue;
         const address = networkSubnet(value)?.address;
         if (address) addresses.add(address);
         else for (const item of interfaces) if (ordinalIgnoreCaseEquals(item.name, value)) addresses.add(item.address);
@@ -218,7 +216,7 @@ export class NetworkService {
     }
     if (configuration.IgnoreVirtualInterfaces) {
       for (const raw of configuration.VirtualInterfaceNames) {
-        if (raw === null) throw new TypeError("Cannot read properties of null (reading 'replaceAll')");
+        if (typeof raw !== 'string') continue;
         const prefix = raw.replaceAll('*', '');
         if (!prefix) continue;
         for (let index = interfaces.length - 1; index >= 0; index -= 1) {

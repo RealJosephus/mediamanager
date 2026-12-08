@@ -350,6 +350,8 @@ export async function restoreBackupFile(target: BackupTarget, source: string,
       await fs.copyFile(source, temporary, fs.constants.COPYFILE_EXCL);
       if (mtimeMs !== undefined) await fs.utimes(temporary, new Date(), String(mtimeMs / 1000));
       if (mode !== undefined && process.platform !== 'win32') await fs.chmod(temporary, mode);
+      const handle = await fs.open(temporary, 'r+');
+      try { await handle.sync(); } finally { await handle.close(); }
       await renameWithWindowsRetry(temporary, filename);
     } catch (error) { failed = true; primary = error; throw error; }
     finally {
