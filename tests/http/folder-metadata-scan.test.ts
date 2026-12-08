@@ -668,7 +668,11 @@ async function setup(t: import('node:test').TestContext, collectionType: Collect
     await adapter.write!('/Remote (2024).strm', Buffer.from(`\uFEFF# video\r\n ${target}\r\n`));
     await adapter.write!('/Remote (2024).nfo', nfo('movie', 'Remote movie'));
     const probeRemote = runtime.probe!.probeRemote.bind(runtime.probe);
-    (runtime.probe! as WritableTestDouble<NonNullable<typeof runtime.probe>>).probeRemote = async (...args) => { remoteProbes++; return probeRemote(...args); };
+    const targetOrigin = new URL(target).origin;
+    (runtime.probe! as WritableTestDouble<NonNullable<typeof runtime.probe>>).probeRemote = async (url, options = {}) => {
+      remoteProbes++;
+      return probeRemote(url, { ...options, allowedPrivateOrigins: [targetOrigin] });
+    };
     await runtime.metadata!.queue(ids.folder, { MetadataRefreshMode: 'Default', ImageRefreshMode: 'None' });
     assert.deepEqual(errors, []); assert.equal(requests, 0); assert.equal(remoteProbes, 0);
     const [movie] = await database.rows('BaseItems', { where: { Path: identityRoot + '\\Remote (2024).strm' } });

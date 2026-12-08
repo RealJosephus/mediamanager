@@ -88,6 +88,7 @@ async function writeSyntheticShard(
     progress = [],
     strictOutcome,
     attempt = 1,
+    nestedRunDir,
   }: {
     osName: string;
     shard: number;
@@ -99,9 +100,11 @@ async function writeSyntheticShard(
     progress?: Array<{ file: string; event: 'start' | 'passed' | 'failed' | 'skipped' }>;
     strictOutcome?: string;
     attempt?: number;
+    nestedRunDir?: string;
   },
 ) {
-  const shardDir = path.join(artifactsDir, `validation-${osName}-shard-${shard}-${attempt}`);
+  const artifactRoot = path.join(artifactsDir, `validation-${osName}-shard-${shard}-${attempt}`);
+  const shardDir = nestedRunDir ? path.join(artifactRoot, nestedRunDir) : artifactRoot;
   const strictDir = path.join(shardDir, 'strict');
   await mkdir(strictDir, { recursive: true });
   await writeFile(path.join(shardDir, 'scope.json'), JSON.stringify({
@@ -146,6 +149,7 @@ test('CI-12: verifyShardCompletion validates pass, assertion failure, timeout in
   await writeSyntheticShard(passDir, {
     osName: 'ubuntu-24.04', shard: 2, total: 2, available, selected: ['tests/b.test.ts', 'tests/d.test.ts'],
     outcome: 'passed', strictOutcome: 'passed',
+    nestedRunDir: 'ci-2026-12-08T21-52-42-635Z-27921',
     progress: [{ file: 'tests/b.test.ts', event: 'passed' }, { file: 'tests/d.test.ts', event: 'passed' }],
   });
   const passReport = await verifyShardCompletion({ artifactsDir: passDir, platforms: ['ubuntu-24.04'], expectedShards: 2 });

@@ -108,6 +108,7 @@ test('CI-07: cross-user ownership, restricted library visibility, recording dele
   const alice = await runtime.users.createUser({ Name: 'Alice', Password: 'alice-password' });
   const bob = await runtime.users.createUser({ Name: 'Bob', Password: 'bob-password' });
   await runtime.users.updatePolicy(alice.Id, {
+    ...alice.Policy,
     EnableAllFolders: false,
     EnabledFolders: [idKey(publicLibId)],
     EnableLiveTvAccess: true,
@@ -115,6 +116,7 @@ test('CI-07: cross-user ownership, restricted library visibility, recording dele
     EnableUserPreferenceAccess: true,
   });
   await runtime.users.updatePolicy(bob.Id, {
+    ...bob.Policy,
     EnableAllFolders: true,
     EnableUserPreferenceAccess: true,
   });
