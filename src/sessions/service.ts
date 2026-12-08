@@ -513,6 +513,13 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       session.PlayState.LiveStreamId = null;
       await this.closeLiveStreamIfNeeded(liveStreamId, session.Id);
     }
+    for (const [identity, mappings] of this.#liveStreamSessions) {
+      if (!mappings.has(session.Id)) continue;
+      const counterpart = mappings.get(session.Id);
+      mappings.delete(session.Id);
+      if (counterpart) mappings.delete(counterpart);
+      if (!mappings.size) this.#liveStreamSessions.delete(identity);
+    }
     const info = this.#dto(session);
     this.emit('SessionEnded', { SessionInfo: info });
     await this.activities?.sessionEvent('SessionEnded', info);
@@ -627,7 +634,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     const cachedItem = info.Item == null && session.NowPlayingItem && sameGuid(mediaProperty(session.NowPlayingItem, 'Id'), info.ItemId)
       ? session.NowPlayingItem : null;
     if (info.Item == null && cachedItem == null) {
-      const loaded = item ? await this.library.getItemDto(item, { fields: nowPlayingFields, enableUserData: false }) : null;
+      const loaded = item ? await this.library.getItemDto(item, { user: primaryUser, fields: nowPlayingFields, enableUserData: false }) : null;
       info.Item = loaded;
       if (loaded && info.LiveStreamId && this.liveStreams) {
         const source = this.liveStreams.getLiveStream(info.LiveStreamId);

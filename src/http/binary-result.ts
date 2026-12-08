@@ -129,11 +129,13 @@ export function binaryStreamResult(openResponse: OpenBinarySource, {
         setHeader(name, value);
       }
       if (physicalFile || !response.hasHeader('Content-Type')) setHeader('Content-Type', contentType ?? 'application/octet-stream');
-      if (!physicalFile && upstreamType) {
-        const type = String(response.getHeader('Content-Type')).split(';', 1)[0].trim().toLowerCase();
-        if (type === 'text/html' || type === 'text/xml' || type === 'application/xml' || type.endsWith('+xml')
-          || /(?:java|ecma)script$/u.test(type) || type === 'application/pdf') {
-          setHeader('Content-Type', 'application/octet-stream');
+      if (!physicalFile) {
+        if (upstreamType) {
+          const type = String(response.getHeader('Content-Type')).split(';', 1)[0].trim().toLowerCase();
+          if (type === 'text/html' || type === 'text/xml' || type === 'application/xml' || type.endsWith('+xml')
+            || /(?:java|ecma)script$/u.test(type) || type === 'application/pdf') {
+            setHeader('Content-Type', 'application/octet-stream');
+          }
         }
         setHeader('X-Content-Type-Options', 'nosniff');
       }

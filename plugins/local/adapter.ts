@@ -232,7 +232,14 @@ export class LocalAdapter implements StorageAdapter {
       let skipped = false;
       for (const name of await fs.readdir(target)) {
         checkAbort(signal);
-        const item = await lstatHostFile(path.join(target, name), { bigint: true });
+        let item: BigIntStats;
+        try { item = await lstatHostFile(path.join(target, name), { bigint: true }); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+            throw new StorageError('version-changed', 'The local directory changed during enumeration.');
+          }
+          throw error;
+        }
         if (options.regularEntriesOnly && !item.isFile() && !item.isDirectory()) { skipped = true; continue; }
         if (item.isSymbolicLink()) throw new StorageError('permission-denied', 'Local directory contains a link.', { reason: 'link' });
         if (!item.isFile() && !item.isDirectory()) throw new StorageError('not-supported', 'Local directory contains a special file.');

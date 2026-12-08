@@ -13,12 +13,13 @@ import type { IdentityAccessMap } from './identity-mapping.js';
 const unavailable = (message: string) => Object.assign(new Error(message), { code: 'not-supported', status: 503 });
 const closedError = () => Object.assign(new Error('The archive reader is closed.'), { code: 'closed' });
 const startArchiveWorker = (workerData: ArchiveWorkerData) =>
-  new Worker(new URL('./archive-worker.js', import.meta.url), { workerData, trackUnmanagedFds: true });
+  new Worker(new URL('./archive-worker.js', import.meta.url), { workerData, trackUnmanagedFds: true, resourceLimits: { maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 64, stackSizeMb: 4 } });
 const cleanupMessage = 'Archive cleanup failed.';
 const archiveTooLarge = () => unavailable('The archive exceeds the supported file range.');
 const defaultMaxArchiveBytes = 512 * 1024 * 1024;
 const defaultMaxEntryBytes = 128 * 1024 * 1024;
 const defaultMaxEntries = 65536;
+const defaultMaxConcurrentWorkers = 4;
 
 type ArchiveWorker = Pick<Worker, 'on' | 'terminate' | 'postMessage'>;
 type ArchiveWorkerFactory = (input: ArchiveWorkerData) => ArchiveWorker;
@@ -33,6 +34,7 @@ interface ArchiveServiceOptions {
   maxEntryBytes?: number;
   maxEntries?: number;
   decodeTimeoutMs?: number;
+  maxConcurrentWorkers?: number;
 }
 
 interface ArchiveItem {
@@ -80,6 +82,8 @@ export class BookArchiveService {
   #opening = new Set<ArchiveOpening>();
   #leases = new Set<BookArchive>();
   #close: Promise<void> | undefined;
+  #activeWorkers = 0;
+  #workerWaiters: Array<() => void> = [];
   declare readonly vfs?: ArchiveServiceOptions['vfs'];
   declare readonly identityMap?: ArchiveServiceOptions['identityMap'];
   declare readonly spoolPath?: string;
@@ -88,15 +92,47 @@ export class BookArchiveService {
   declare readonly maxEntryBytes: number;
   declare readonly maxEntries: number;
   declare readonly decodeTimeoutMs: number;
+  declare readonly maxConcurrentWorkers: number;
 
   constructor({ vfs, identityMap, spoolPath, createWorker = startArchiveWorker,
     maxArchiveBytes = defaultMaxArchiveBytes, maxEntryBytes = defaultMaxEntryBytes, maxEntries = defaultMaxEntries,
-    decodeTimeoutMs = 60_000 }: ArchiveServiceOptions = {}) {
+    decodeTimeoutMs = 60_000, maxConcurrentWorkers = defaultMaxConcurrentWorkers }: ArchiveServiceOptions = {}) {
     if (!Number.isInteger(decodeTimeoutMs) || decodeTimeoutMs < 1 || decodeTimeoutMs > 2147483647) {
       throw new RangeError('The archive decode timeout must be a positive timer interval.');
     }
-    Object.assign(this, { vfs, identityMap, spoolPath, createWorker, maxArchiveBytes, maxEntryBytes, maxEntries, decodeTimeoutMs });
+    if (!Number.isInteger(maxConcurrentWorkers) || maxConcurrentWorkers < 1) {
+      throw new RangeError('The archive worker concurrency limit must be a positive integer.');
+    }
+    Object.assign(this, { vfs, identityMap, spoolPath, createWorker, maxArchiveBytes, maxEntryBytes, maxEntries, decodeTimeoutMs, maxConcurrentWorkers });
     this.openArchive = this.openArchive.bind(this);
+  }
+  async #acquireWorkerSlot(signal: AbortSignal): Promise<() => void> {
+    signal.throwIfAborted();
+    if (this.#activeWorkers >= this.maxConcurrentWorkers) {
+      await new Promise<void>((resolve, reject) => {
+        const wake = () => {
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        };
+        const onAbort = () => {
+          const index = this.#workerWaiters.indexOf(wake);
+          if (index >= 0) this.#workerWaiters.splice(index, 1);
+          reject(signal.reason);
+        };
+        this.#workerWaiters.push(wake);
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+      signal.throwIfAborted();
+    }
+    this.#activeWorkers += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.#activeWorkers -= 1;
+      const next = this.#workerWaiters.shift();
+      next?.();
+    };
   }
   openArchive(item: ArchiveItem, options: ArchiveOpenOptions = {}): Promise<BookArchive> {
     if (this.#lifetime.signal.aborted) return Promise.reject(closedError());
@@ -126,6 +162,7 @@ export class BookArchiveService {
     let destination: ArchiveFile | undefined;
     let source: StorageReadHandle | undefined;
     let worker: ArchiveWorker | undefined;
+    let releaseWorkerSlot: (() => void) | undefined;
     let size = 0;
     let lease: BookArchive | undefined;
     const cleanup = async <Value>(operation: () => Value): Promise<Awaited<Value>> => {
@@ -150,6 +187,7 @@ export class BookArchiveService {
       await closeSource();
       await closeDestination();
       signal.throwIfAborted();
+      releaseWorkerSlot = await this.#acquireWorkerSlot(signal);
       worker = this.createWorker({ filename, size, zipOnly, maxEntryBytes: this.maxEntryBytes, maxEntries: this.maxEntries });
       const archiveWorker = worker;
       const pending = new Map<number, PromiseWithResolvers<unknown>>();
@@ -182,7 +220,10 @@ export class BookArchiveService {
           signal.removeEventListener('abort', onAbort);
           lifetime.removeEventListener('abort', onLifetimeAbort);
           closing = Promise.resolve().then(() => withCleanup(() => archiveWorker.terminate(), [removeSpools], cleanupMessage))
-            .finally(() => owner.#leases.delete(activeLease));
+            .finally(() => {
+              owner.#leases.delete(activeLease);
+              releaseWorkerSlot?.();
+            });
           return closing;
         },
         async read(entry, { signal: readSignal } = {}) {
@@ -233,7 +274,7 @@ export class BookArchiveService {
     } catch (error) {
       const closingLease = lease;
       return withCleanup(() => { throw error; }, closingLease ? [() => closingLease.close(error)]
-        : [() => cleanup(() => worker?.terminate()), closeSource, closeDestination, () => cleanup(removeSpools)], cleanupMessage);
+        : [() => cleanup(() => worker?.terminate()), () => { releaseWorkerSlot?.(); }, closeSource, closeDestination, () => cleanup(removeSpools)], cleanupMessage);
     }
   }
   close(): Promise<void> {

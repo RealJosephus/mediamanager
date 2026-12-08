@@ -40,7 +40,8 @@ const reviewedWorkerImports = new Map([
   ['images/render-worker-entry.js', ['parentPort']],
 ] satisfies [unknown, unknown][]);
 const reviewedWorkerConstructions = new Map([
-  ['storage/archive-reader.js', "newWorker(newURL('./archive-worker.js',import.meta.url),{workerData,trackUnmanagedFds:true})"],
+  ['storage/archive-reader.js',
+    "newWorker(newURL('./archive-worker.js',import.meta.url),{workerData,trackUnmanagedFds:true,resourceLimits:{maxOldGenerationSizeMb:256,maxYoungGenerationSizeMb:64,stackSizeMb:4}})"],
   ['storage/rename-exclusive.js',
     "newWorker(newURL('./linux-rename-worker.js',import.meta.url),{workerData:{number,currentDirectory,renameNoReplace}})"],
   ['images/jpeg-codec/index.js', "newWorker(newURL('./worker.js',import.meta.url),{trackUnmanagedFds:true})"],

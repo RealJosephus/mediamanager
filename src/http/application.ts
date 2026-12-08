@@ -106,7 +106,7 @@ type ApplicationRequestServices = DomainRouteServices & Parameters<typeof regist
 
 interface ApplicationAuthentication {
   read(request: IncomingMessage): AuthorizationInfo;
-  authenticate(request: IncomingMessage): RouteAuthentication | PromiseLike<RouteAuthentication>;
+  authenticate(request: IncomingMessage, options?: { skipDeviceUpdate?: boolean }): RouteAuthentication | PromiseLike<RouteAuthentication>;
   authorize(auth: RouteAuthentication, options: { policy: RoutePolicy; remoteEndPoint: string | null; startupWizardCompleted: boolean }): unknown;
   isLocalNetwork(address: string | null): boolean;
 }
@@ -429,7 +429,7 @@ export async function createApplication(services?: ApplicationServices) {
         const remoteEndPoint = requestInfo.remoteEndPoint;
         let auth: RouteAuthentication;
         phase = 'authentication';
-        try { auth = await authentication.authenticate(request); }
+        try { auth = await authentication.authenticate(request, { skipDeviceUpdate: Boolean(blocked()) }); }
         catch (error) { if (failureProperty(error, 'status') !== 401) throw error; auth = { ...authentication.read(request), IsAuthenticated: false }; }
         const embyClient = isEmbyClient({ request, auth, embyPath });
         let isPublic = false;

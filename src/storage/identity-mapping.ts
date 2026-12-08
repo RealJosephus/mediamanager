@@ -172,12 +172,17 @@ export class IdentityAccessMap {
 
   identityFor(virtualPath: string): StorageIdentity {
     virtualPath = normalizePath(virtualPath);
-    const mapping = this.#prefixes.find((item) => isWithin(virtualPath, item.accessRoot));
+    const mapping = this.#prefixes
+      .filter((item) => isWithin(virtualPath, item.accessRoot))
+      .sort((left, right) => right.accessRoot.length - left.accessRoot.length)[0];
     if (!mapping) throw new StorageError('not-found', 'No reversible identity mapping resolves the virtual path.');
     const suffix = virtualPath.slice(mapping.accessRoot === '/' ? 1 : mapping.accessRoot.length + 1);
     if (mapping.style === 'uri') {
       const identityPath = sourceUriFromPath('/' + suffix);
       if (!sourceUriWithin(identityPath, mapping.identityRoot, mapping.caseSensitive)) throw new StorageError('not-found', 'The source URI is outside its access mapping.');
+      if (this.resolve({ identityPath, style: 'uri' }) !== virtualPath) {
+        throw new StorageError('not-found', 'The source URI resolves to a more specific access mapping.');
+      }
       return { identityPath, style: 'uri', returnAccess: mapping.returnAccess };
     }
     const separator = mapping.style === 'windows' && mapping.identityRoot.includes('\\') ? '\\' : '/';
