@@ -109,7 +109,7 @@ test('real original URL ffprobe forwards required HTTP headers and cancellation 
     const baseOptions = { executable: validationExecutable('ffprobe'), timeoutMs: 10000, requiredHttpHeaders: { 'X-Original-Input': 'controlled' } };
     // SEC-1: unapproved private/loopback URLs must be rejected before reaching upstream.
     await assert.rejects(probeLiveRaw(origin + '/original.wav', baseOptions), /private, loopback, or link-local addresses are not allowed/u);
-    assert.deepEqual(requests, []);
+    assert.equal(requests.length, 0);
     const options = { ...baseOptions, allowedPrivateOrigins: [origin] };
     const result = await probeLiveRaw(origin + '/original.wav', options); assert.equal(result.exitCode, 0); assert.equal((fixtureValue(result.raw.streams, 0) as Record<string, unknown>).codec_name, 'pcm_s16le');
     const pending = probeLiveRaw(origin + '/held.wav', { ...options, signal: controller.signal }); const rejected = assert.rejects(pending, { code: 'cancelled' });

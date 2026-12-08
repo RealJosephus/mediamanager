@@ -79,7 +79,6 @@ test('CI-09 PERF-3: natural PG 17 plans use normalized preference, search histor
   };
   const userIdD = id(1);
   const userIdN = id(1, true);
-  const targetItemD = id(500);
   const targetItemN = id(500, true);
   const targetChannelD = id(900);
   const targetChannelN = id(900, true);
@@ -167,7 +166,6 @@ test('CI-09 PERF-3: natural PG 17 plans use normalized preference, search histor
 
   // 4. ChannelId normalized lookup with D/N equivalence
   const channelQueryD = buildPostgresItemPageQuery(database, { channelids: [targetChannelD] });
-  const channelQueryN = buildPostgresItemPageQuery(database, { channelids: [targetChannelN] });
   const channelPlan = await explainNatural(channelQueryD.text, channelQueryD.values);
   assert.ok(
     usedIndexes(channelPlan.Plan).includes('mm_runtime_baseitems_channel_normalized_idx'),
@@ -211,7 +209,7 @@ test('CI-09 PERF-2: memory_sort_state executes on mixed episodes across two scal
     const seriesId = id(1);
     const seasonId = id(2);
     const seriesKey = `mixed-series-${scale}`;
-    const rows = [
+    const rows: Record<string, unknown>[] = [
       { ...blank('BaseItems'), Id: seriesId, Type: 'MediaBrowser.Controller.Entities.TV.Series', IsFolder: true, Name: seriesKey, CleanName: seriesKey, SortName: seriesKey, PresentationUniqueKey: seriesKey, Data: '{}' },
       { ...blank('BaseItems'), Id: seasonId, ParentId: seriesId, SeriesId: seriesId, Type: 'MediaBrowser.Controller.Entities.TV.Season', IsFolder: true, IndexNumber: 1, Name: 'Season 1', CleanName: 'season 1', SortName: 'season 1', PresentationUniqueKey: `${seriesKey}-s1`, SeriesPresentationUniqueKey: seriesKey, Data: '{}' },
     ];

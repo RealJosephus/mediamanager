@@ -68,7 +68,7 @@ test('ArchiveService enforces worker slot cap, forwards wakeup on aborted waiter
           },
         });
       });
-      return worker;
+      return testDouble<ReturnType<NonNullable<NonNullable<ConstructorParameters<typeof BookArchiveService>[0]>['createWorker']>>>(worker);
     },
   });
   t.after(() => service.close());
@@ -163,19 +163,19 @@ test('negotiateSource honors EnableDirectStream=false on ordinary audio and vide
   });
 
   const videoDisabled = negotiateSource(makeVideo(), { Id: '11111111-1111-1111-1111-111111111111', MediaType: 'Video' }, profile, {
-    EnableDirectPlay: true, EnableDirectStream: false, CanHls: true, CanRemux: true,
+    EnableDirectPlay: true, EnableDirectStream: false, CanHls: () => true, CanRemux: () => true,
   });
   assert.equal(videoDisabled.SupportsDirectPlay, true);
   assert.equal(videoDisabled.SupportsDirectStream, false);
 
   const audioDisabled = negotiateSource(makeAudio(), { Id: '22222222-2222-2222-2222-222222222222', MediaType: 'Audio' }, profile, {
-    EnableDirectPlay: true, EnableDirectStream: false, CanHls: true, CanRemux: true,
+    EnableDirectPlay: true, EnableDirectStream: false, CanHls: () => true, CanRemux: () => true,
   });
   assert.equal(audioDisabled.SupportsDirectPlay, true);
   assert.equal(audioDisabled.SupportsDirectStream, false);
 
   const videoEnabled = negotiateSource(makeVideo(), { Id: '11111111-1111-1111-1111-111111111111', MediaType: 'Video' }, profile, {
-    EnableDirectPlay: true, EnableDirectStream: true, CanHls: true, CanRemux: true,
+    EnableDirectPlay: true, EnableDirectStream: true, CanHls: () => true, CanRemux: () => true,
   });
   assert.equal(videoEnabled.SupportsDirectStream, true);
 });
@@ -197,7 +197,8 @@ test('LyricService skips null lyric paths and searchRemoteLyrics ranks fetcher o
     identityMap,
     library: testDouble<NonNullable<ConstructorParameters<typeof LyricService>[0]['library']>>({
       options: {},
-      withItemRecord: async (_id, _opts, fn) => fn({ Id: itemId, Type: 'Audio', Path: '/library/track.mp3' }),
+      withItemRecord: async <Result>(_id: string, _opts: unknown, fn: (item: { Id: string; Type: string; Path: string }) => Result) =>
+        fn({ Id: itemId, Type: 'Audio', Path: '/library/track.mp3' }),
     }),
     store: {
       run: async fn => fn({
@@ -223,13 +224,13 @@ test('LyricService skips null lyric paths and searchRemoteLyrics ranks fetcher o
       {
         name: 'AlphaProvider',
         order: 0,
-        search: async () => [{ id: 'a', providerName: 'AlphaProvider', lyrics: { format: 'lrc', bytes: Buffer.from('[00:01.00]A') } }],
+        search: async () => [{ id: 'a', providerName: 'AlphaProvider', metadata: {}, lyrics: { format: 'lrc', bytes: Buffer.from('[00:01.00]A') } }],
         getLyrics: async () => null,
       },
       {
         name: 'BetaProvider',
         order: 1,
-        search: async () => [{ id: 'b', providerName: 'BetaProvider', lyrics: { format: 'lrc', bytes: Buffer.from('[00:01.00]B') } }],
+        search: async () => [{ id: 'b', providerName: 'BetaProvider', metadata: {}, lyrics: { format: 'lrc', bytes: Buffer.from('[00:01.00]B') } }],
         getLyrics: async () => null,
       },
     ],
@@ -355,12 +356,13 @@ test('Comic/EPUB plugins cap XML reads, normalize Windows OPF paths, and readOpf
   // Verify single-pass OPF parsing on a large metadata tree with 400 title-type/file-as metas
   const extraMetas = Array.from({ length: 400 }, (_, i) =>
     `<dc:title id="t${i}">Alt ${i}</dc:title><meta refines="#t${i}" property="title-type">subtitle</meta>`).join('');
-  const largeOpf = parseOpfDocument(
+  const largeOpf = parseOpfDocument(Buffer.from(
     '<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
     + extraMetas
     + '<dc:title id="main">Main Title</dc:title><meta refines="#main" property="title-type">main</meta>'
     + '<meta refines="#main" property="file-as">Title, Main</meta></metadata></package>',
-  );
+    'utf8',
+  ));
   const parsedOpf = readOpfMetadata(largeOpf);
   assert.equal(parsedOpf.Item.Name, 'Main Title');
   assert.equal(parsedOpf.Item.ForcedSortName, 'Title, Main');

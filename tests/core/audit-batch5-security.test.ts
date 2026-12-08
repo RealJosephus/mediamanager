@@ -273,7 +273,7 @@ test('SEC-1/CI-06: probeRemoteRaw and probeLiveRaw enforce outbound policy acros
     }),
     /private, loopback, or link-local addresses are not allowed/u,
   );
-  assert.deepEqual(transportTargets, []);
+  assert.equal(transportTargets.length, 0);
 
   const bridge = new LiveStreamReadBridge();
   try {
