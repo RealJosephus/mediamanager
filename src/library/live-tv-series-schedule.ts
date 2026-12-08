@@ -39,8 +39,8 @@ export function selectTimerFields<Value extends object, Key extends keyof Value 
 const day = 864000000000n;
 const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
 const closeTime = (a: Text, b: Text) => {
-  const difference = dateTicks(a) % day - dateTicks(b) % day;
-  return difference > -6000000000n && difference < 6000000000n;
+  const difference = ((dateTicks(a) % day) - (dateTicks(b) % day) + day) % day;
+  return difference < 6000000000n || difference > day - 6000000000n;
 };
 
 const programKey = (value: Text) => value?.trim() ? ordinalIgnoreCaseKey(value) : undefined;
@@ -75,6 +75,7 @@ export async function planSeriesEpisodes(series: RecordingSeries, entries: reado
   visitCandidates: (visit: (episode: RecordingEpisode) => void) => Work<unknown>,
   { adopt = false, updateSettings = false, deleteInvalid = false, isActive, now }: SeriesPlanOptions) {
   const changes = new Map<number, RecordingTimerEdit>(), append: RecordingTimerEdit[] = [], events: TimerEvent[] = [];
+  const createdTimers: Array<{ timer: RecordingTimerEdit; programId: string | undefined }> = [];
   const selected = new Set<string>(), enabled = new Map<string, { index: number; timer: RecordingTimerEdit; channelHd: boolean }[]>();
   const allowedDays = new Set((series.Days ?? []).map(value => typeof value === 'number' ? weekdays[value] : value));
   const byId = new Map<string, number>(), byProgram = new Map<string | undefined, number[]>(), indexedPrograms: (string | undefined)[] = [];
@@ -137,7 +138,7 @@ export async function planSeriesEpisodes(series: RecordingSeries, entries: reado
     } else {
       timer = { Id, ...common, SeriesId: program.SeriesId, IsManual: false, RetryCount: 0, ...selectTimerFields(series, timerSettings) };
       append.push(timer);
-      events.push({ type: 'TimerCreated', data: { Id, ProgramId: guideProgramId(program.ProgramId) } });
+      createdTimers.push({ timer, programId: guideProgramId(program.ProgramId) });
     }
     if (Status !== 'Cancelled' && series.SkipEpisodesInLibrary && timer.ShowId?.trim() && !timer.ShowId.endsWith('0000')) {
       const group = enabled.get(timer.ShowId) ?? [];
@@ -150,6 +151,11 @@ export async function planSeriesEpisodes(series: RecordingSeries, entries: reado
     for (const { index, timer } of group.slice(1)) {
       if (index < 0) timer.Status = 'Cancelled';
       else update(index, { Status: 'Cancelled' });
+    }
+  }
+  for (const { timer, programId } of createdTimers) {
+    if (timer.Status !== 'Cancelled') {
+      events.push({ type: 'TimerCreated', data: { Id: timer.Id, ProgramId: programId } });
     }
   }
   if (deleteInvalid) for (const [index, timer] of entries.entries()) {

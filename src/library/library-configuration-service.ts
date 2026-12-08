@@ -391,7 +391,7 @@ export class LibraryConfigurationService {
       if (!this.lifecycle.isScanRunning) this.#runInBackground(() => this.#queueScanOrRestart(generation));
     } else {
       await this.sleep(1000);
-      if (generation === this.#monitorGeneration) await this.monitor.start();
+      await this.#restartMonitor(generation);
     }
   }
   addVirtualFolder(name: unknown, collectionType: CollectionTypeOption | null, options: LibraryOptions, refreshLibrary = false) {

@@ -109,6 +109,15 @@ export class ChannelItemCache {
       return result;
     } finally { completion.resolve(); }
   }
+  async invalidate(provider: ChannelCacheProvider, user: ChannelCacheUser | null | undefined, externalFolderId: Text): Promise<void> {
+    const cachePath = this.cachePath, assets = new MetadataImageAssets({ fileSystem: this.fileSystem, stateRoots: [cachePath] });
+    const userId = user ? dtoId(user.Id) : null;
+    const userCacheKey = provider.getCacheKey ? await provider.getCacheKey(userId) : '';
+    const filename = channelDataCachePath({ cachePath, channelId: this.getChannelId(provider), dataVersion: provider.dataVersion,
+      userCacheKey, externalFolderId });
+    try { await assets.delete(filename); }
+    catch (error) { if (!ioError(error)) throw error; }
+  }
   close() {
     return this.#closing ??= (async () => { while (this.#operations.size) await Promise.allSettled([...this.#operations]); await this.#tail; })();
   }

@@ -238,7 +238,7 @@ export function buildPostgresSeriesEpisodePageQuery(database: EpisodeQuerySchema
     `season_ranked AS (${groupingRank('season_item')} WHERE ${leafType(database, 'season_item')} = 'Season' AND ${seriesScope('season_item')})`,
     `season_selected AS (SELECT * FROM season_ranked WHERE "__group_rank" = 1)`,
     `episode_ranked AS (${groupingRank('episode_item')} WHERE ${leafType(database, 'episode_item')} = 'Episode'
-      ${includeSpecials ? `AND ${seriesScope('episode_item')}` : ''})`,
+      AND ${seriesScope('episode_item')})`,
     `episode_selected AS (SELECT * FROM episode_ranked WHERE "__group_rank" = 1)`,
   ];
 

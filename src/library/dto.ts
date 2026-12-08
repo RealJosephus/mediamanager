@@ -146,7 +146,9 @@ export function sortName<Name>(item: SortNameItem<Name>, { configuration = {} }:
   if (source == null || source === '') return source ?? null;
   if (typeof source !== 'string') throw new TypeError('Expected native sort name text.');
   let value = lowerInvariant(clrTrim(source));
-  for (const word of configuration.SortRemoveWords ?? ['the', 'a', 'an']) {
+  for (const rawWord of configuration.SortRemoveWords ?? ['the', 'a', 'an']) {
+    const word = lowerInvariant(rawWord);
+    if (!word) continue;
     if (value.startsWith(`${word} `)) value = value.slice(word.length + 1);
     value = value.replaceAll(` ${word} `, ' ');
     if (value.endsWith(` ${word}`)) value = value.slice(0, -(word.length + 1));
@@ -406,10 +408,11 @@ async function projectPeople<State extends ScopedDtoState<State>>(item: DtoItem,
     const entityKey = ordinalIgnoreCaseKey(entity.Name);
     if (!entities.has(entityKey)) entities.set(entityKey, entity);
   }
-  const result: PersonDto[] = [], imageDto: ItemImageTags = {};
+  const result: PersonDto[] = [];
   for (const credit of credits) {
     const entity = entities.get(ordinalIgnoreCaseKey(credit.Name));
     if (!entity) continue;
+    const imageDto: ItemImageTags = {};
     const person: PersonDto = { Name: credit.Name, Id: dtoId(entity.Id), Role: credit.Role, Type: credit.Type,
       PrimaryImageTag: await imageTagAndHash(imageDto, entity, state) };
     if (imageDto.ImageBlurHashes) person.ImageBlurHashes = new Map([...imageDto.ImageBlurHashes].map(([type, hashes]) =>
@@ -459,7 +462,9 @@ async function mediaSource(item: DtoItem, queriedItem: DtoItem, type: MediaVersi
     // capability. PlaybackInfo with a device profile applies the copy-only gates.
     SupportsTranscoding: user && item.MediaType === 'Audio' ? viewerPolicy(user).EnableAudioPlaybackTranscoding === true
       : user && item.MediaType === 'Video' ? viewerPolicy(user).EnableVideoPlaybackTranscoding === true : true,
-    SupportsDirectStream: user && VIDEO_TYPES.has(item.Type) ? viewerPolicy(user).EnablePlaybackRemuxing === true : (!VIDEO_TYPES.has(item.Type) || !discContainerTypes.has(item.VideoType)) && (sourceProtocol === 'File' || sourceProtocol === 'Http' && !/\.m3u/i.test(sourcePath ?? '')),
+    SupportsDirectStream: ((!VIDEO_TYPES.has(item.Type) || !discContainerTypes.has(item.VideoType))
+      && (sourceProtocol === 'File' || sourceProtocol === 'Http' && !/\.m3u/i.test(sourcePath ?? '')))
+      && (!user || !VIDEO_TYPES.has(item.Type) || viewerPolicy(user).EnablePlaybackRemuxing === true),
     SupportsDirectPlay: true, IsInfiniteStream: false, UseMostCompatibleTranscodingProfile: false,
     RequiresOpening: false, RequiresClosing: false, RequiresLooping: false, SupportsProbing: true,
     MediaStreams: await projectedStreams(state, item, options), MediaAttachments: attachments, Formats: [], Bitrate: item.TotalBitrate,

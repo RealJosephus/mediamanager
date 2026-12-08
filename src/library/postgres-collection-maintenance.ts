@@ -73,11 +73,11 @@ function viewScope(database: CollectionDatabase, parent: CollectionRoot) {
   const guidKey = (value: string) => `${q(database.schemaName)}.${q(postgresNativeJsonGuidKeyFunctionName)}((${value})::json)`;
   const display = (alias: string) => `NULLIF(${guidKey(`${alias}."Data"::json -> 'DisplayParentId'`)}, '00000000000000000000000000000000')`;
   const collectionType = (alias: string, name: string) => `${q(database.schemaName)}.${q(postgresNativeJsonEnumFunctionName)}((${alias}."Data"::json -> '${name}')::json, 'CollectionType')`;
-  return { text: `WITH RECURSIVE ${items} AS MATERIALIZED (
+  return { text: `WITH RECURSIVE ${items} AS (
       SELECT source.*, ${sql.guidKey('source."Id"')} AS "IdKey",
         ${sql.guidKey('source."ParentId"')} AS "ParentIdKey", ${sql.guidKey('source."TopParentId"')} AS "TopParentIdKey"
       FROM ${nativeItems} source
-    ), ${ancestors} AS MATERIALIZED (
+    ), ${ancestors} AS (
       SELECT source.*, ${sql.guidKey('source."ParentItemId"')} AS "ParentItemIdKey" FROM ${nativeAncestors} source
     ), parent AS (
       SELECT item."Id", item."ParentId", item."Type", ${data(database, 'item')} AS "Data" FROM ${items} item
@@ -136,12 +136,12 @@ function linkedContainerScope(database: CollectionDatabase, parent: CollectionRo
       WHERE ${key('direct."ParentItemId"')} = ANY(${roots})
     UNION SELECT ${key('indirect."ItemId"')} FROM ${ancestors} direct JOIN ${ancestors} indirect
       ON ${key('indirect."ParentItemId"')} = ${key('direct."ItemId"')} WHERE ${key('direct."ParentItemId"')} = ANY(${roots})`;
-  return { text: `WITH RECURSIVE ${items} AS MATERIALIZED (
+  return { text: `WITH RECURSIVE ${items} AS (
       SELECT source."Id", source."IsFolder", ${sql.guidKey('source."Id"')} AS "IdKey" FROM ${nativeItems} source
-    ), ${ancestors} AS MATERIALIZED (
+    ), ${ancestors} AS (
       SELECT source.*, ${sql.guidKey('source."ItemId"')} AS "ItemIdKey",
         ${sql.guidKey('source."ParentItemId"')} AS "ParentItemIdKey" FROM ${nativeAncestors} source
-    ), ${links} AS MATERIALIZED (
+    ), ${links} AS (
       SELECT source.*, ${sql.guidKey('source."ParentId"')} AS "ParentIdKey",
         ${sql.guidKey('source."ChildId"')} AS "ChildIdKey" FROM ${nativeLinks} source
     ), root AS (SELECT ${key('"Id"')} AS "Id" FROM ${items} WHERE ${key('"Id"')} = $1),

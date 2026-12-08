@@ -203,7 +203,16 @@ export class LiveTvGuideImages {
           }
         }
       } catch (error) {
-        if (failureProperty(error, 'code') === 'http-error') {
+        if (failureProperty(error, 'name') === 'AbortError' || failureProperty(error, 'code') === 'cancelled') {
+          throw error;
+        }
+        const urls = image.Path!.split('|');
+        const code = failureProperty(error, 'code');
+        if (urls.length > 1 && (code === 'http-error' || code === 'unavailable' || code === 'timeout' || error instanceof TypeError)) {
+          lastHttpError = error;
+          continue;
+        }
+        if (code === 'http-error') {
           const status = failureProperty(error, 'status');
           if (status === 403 || status === 404) {
             lastHttpError = error;
