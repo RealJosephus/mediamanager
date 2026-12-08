@@ -843,9 +843,13 @@ export async function projectItem<State extends ScopedDtoState<State>>(item: Dto
   else if (has('MediaStreams') && (VIDEO_TYPES.has(item.Type) || ['Audio', 'AudioBook'].includes(item.Type))) {
     if (item.SourceType === 'Channel') {
       const sources = dto.MediaSources?.length ? dto.MediaSources : await mediaSources(item, state, null, options, true);
-      const streams = sources[0].MediaStreams;
-      if (streams == null) throw Object.assign(new TypeError("Value cannot be null. (Parameter 'source')"), { status: 400, statusCode: 400 });
-      dto.MediaStreams = [...streams];
+      const primary = sources[0];
+      if (!primary) dto.MediaStreams = [];
+      else {
+        const streams = primary.MediaStreams;
+        if (streams == null) throw Object.assign(new TypeError("Value cannot be null. (Parameter 'source')"), { status: 400, statusCode: 400 });
+        dto.MediaStreams = [...streams];
+      }
     } else dto.MediaStreams = dto.MediaSources?.find(source => sameId(source.Id, item.Id))?.MediaStreams ?? await projectedStreams(state, item, options);
   }
   if (VIDEO_TYPES.has(item.Type)) {

@@ -19,15 +19,28 @@ export async function existingHlsCacheDirectory(directory?: string | null) {
   catch (error) { if (missing(error)) return null; throw error; }
 }
 
+export function isLegacyHlsSegmentForPlaylist(playlistId: string, segmentId: string) {
+  const prefix = ordinalIgnoreCaseKey(playlistId);
+  const segment = ordinalIgnoreCaseKey(segmentId);
+  if (!prefix || !segment.startsWith(prefix)) return false;
+  const suffix = segment.slice(prefix.length);
+  return suffix === '-1' || /^[0-9]+$/u.test(suffix);
+}
+
 export async function hasLegacyHlsPlaylist(directory: string | null | undefined, playlistId: string, extension: string, signal?: AbortSignal) {
   if (!directory) return false;
   const key = ordinalIgnoreCaseKey(playlistId);
-  const extensions = [ordinalIgnoreCaseKey(extension), ordinalIgnoreCaseKey('.m3u8')];
+  const targetExtension = ordinalIgnoreCaseKey(extension);
+  const playlistExtension = ordinalIgnoreCaseKey('.m3u8');
   try {
     for await (const entry of await opendir(directory)) {
       checkAbort(signal);
-      if (entry.isFile() && extensions.includes(ordinalIgnoreCaseKey(path.extname(entry.name)))
-        && ordinalIgnoreCaseKey(entry.name).includes(key)) return true;
+      if (!entry.isFile()) continue;
+      const rawExtension = path.extname(entry.name);
+      const entryExtension = ordinalIgnoreCaseKey(rawExtension);
+      const stem = entry.name.slice(0, entry.name.length - rawExtension.length);
+      if (entryExtension === playlistExtension && ordinalIgnoreCaseKey(stem) === key) return true;
+      if (entryExtension === targetExtension && isLegacyHlsSegmentForPlaylist(playlistId, stem)) return true;
     }
   } catch (error) { if (!missing(error)) throw error; }
   return false;

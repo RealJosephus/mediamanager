@@ -3,10 +3,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { getNewItemId } from '../../src/core/identity.js';
 import { DomainStore } from '../../src/database/domain-store.js';
 import { queryPostgresItemPage } from '../../src/database/postgres-item-query.js';
+import { channelMediaSourceCachePath } from '../../src/library/channel-static-media-sources.js';
+import { dtoOptions, projectItem } from '../../src/library/dto.js';
 import { LibraryService } from '../../src/library/library-service.js';
 import { parentalAllowed } from '../../src/library/permissions.js';
 import { createPostgresStaleChannelItemQuery } from '../../src/library/postgres-channel-items-query.js';
@@ -425,5 +427,76 @@ test('postgres: stale channel cleanup query enforces explicit channel ownership 
       const page = await stale.page({ offset: 0, limit: 128 });
       assert.deepEqual(page.rows.map(row => idKey(row.Id)), [idKey(id(302))]);
     } finally { await stale.close(); }
+  });
+});
+
+test('A05: channel DTO MediaStreams handles streams-only, sources+streams, and empty-source projections safely for restricted users', pg, async t => {
+  const database = await createPostgresTestDatabase(null, 'audit_a05_dto');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mm-audit-a05-'));
+  const metadataPath = path.join(root, 'metadata');
+  await mkdir(metadataPath, { recursive: true });
+  const store = new DomainStore<import('../../src/database/postgres.js').PostgresDatabase>(database);
+  const library = new LibraryService({
+    store, serverId: 'audit-a05', fileSystem: testFileSystem, metadataPath, configuration: {},
+  });
+  t.after(async () => {
+    await library.close();
+    await store.close();
+    await dropPostgresTestDatabase(database);
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const channelId = id(500), itemId = id(501), blockedSourceId = id(502);
+  await database.insertBatch('BaseItems', [
+    baseRow(500, 'MediaBrowser.Controller.Channels.Channel', { Name: 'Channel A', ChannelId: channelId }),
+    baseRow(501, 'Video', {
+      Name: 'Channel Video', ChannelId: channelId, ParentId: channelId, TopParentId: channelId,
+      Path: path.join(root, 'video.mkv'), Data: JSON.stringify({ SourceType: 'Channel' }),
+    }),
+    baseRow(502, 'Video', {
+      Name: 'Blocked Source', ChannelId: channelId, ParentId: channelId, TopParentId: channelId,
+      Tags: 'BlockedTag', Path: path.join(root, 'blocked.mkv'), Data: JSON.stringify({ SourceType: 'Channel' }),
+    }),
+  ]);
+  const restrictedUser = {
+    Id: id(599), Username: 'Restricted',
+    Configuration: {},
+    Policy: {
+      EnableAllFolders: true, EnableAllChannels: true, EnabledChannels: [], BlockedChannels: [],
+      EnabledFolders: [], BlockedMediaFolders: [], BlockedTags: ['BlockedTag'], AllowedTags: [], BlockUnratedItems: [],
+      EnableMediaPlayback: true, EnablePlaybackRemuxing: true, EnableVideoPlaybackTranscoding: true, EnableAudioPlaybackTranscoding: true,
+    },
+  };
+
+  await store.run(async db => {
+    const state = await library.load(db, restrictedUser, { baseRows: await database.rows('BaseItems') });
+    try {
+      const item = state.byId.get(idKey(itemId))!;
+      const cacheFile = channelMediaSourceCachePath(item, metadataPath)!;
+      await mkdir(path.dirname(cacheFile), { recursive: true });
+      await writeFile(cacheFile, JSON.stringify([{
+        Id: idKey(blockedSourceId), Protocol: 'Http', Path: 'http://saved.invalid/blocked.mkv',
+        MediaStreams: [{ Type: 'Audio', Index: 1, Codec: 'aac', Language: 'eng', Channels: 2 }],
+      }]));
+
+      // 1. MediaSources + MediaStreams: MediaSources is filtered to [] for the restricted user; MediaStreams preserves native DtoService userless fallback.
+      const both = await projectItem(item, state, restrictedUser, dtoOptions({ fields: ['MediaSources', 'MediaStreams'], enableimages: false, enableuserdata: false }), library.options);
+      assert.deepEqual(both.MediaSources, []);
+      assert.equal(both.MediaStreams?.length, 1);
+      assert.equal(both.MediaStreams?.[0].Codec, 'aac');
+
+      // 2. MediaStreams only: matches native userless static source projection without throwing.
+      const streamsOnly = await projectItem(item, state, restrictedUser, dtoOptions({ fields: ['MediaStreams'], enableimages: false, enableuserdata: false }), library.options);
+      assert.equal(streamsOnly.MediaSources, undefined);
+      assert.equal(streamsOnly.MediaStreams?.length, 1);
+
+      // 3. No visible or fallback sources (e.g. null-returning/empty source list): safely produces [] instead of throwing TypeError.
+      const originalBase = item.Path;
+      item.Path = null;
+      await writeFile(cacheFile, '[]');
+      const emptyDto = await projectItem(item, state, restrictedUser, dtoOptions({ fields: ['MediaSources', 'MediaStreams'], enableimages: false, enableuserdata: false }), library.options);
+      item.Path = originalBase;
+      assert.ok(Array.isArray(emptyDto.MediaStreams));
+    } finally { await state.dispose({ session: db }); }
   });
 });

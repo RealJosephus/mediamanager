@@ -92,7 +92,8 @@ interface PlaybackDependencies<Library extends PlaybackLibrary = PlaybackLibrary
   probe?: PlaybackProbe;
   extraction?: Pick<ExtractionService, 'supportsSubtitle' | 'subtitle' | 'attachment'>;
   remux?: Pick<RemuxService, 'supports' | 'stream' | 'mediaEncoder' | 'jobs'>;
-  hls?: Pick<HlsService, 'supports' | 'initialize' | 'plan' | 'mediaTools' | 'getEncodingOptions' | 'mediaEncoder' | 'eventPlaylist' | 'eventArtifact' | 'segment' | 'onError' | 'stop'>;
+  hls?: Pick<HlsService, 'supports' | 'initialize' | 'plan' | 'mediaTools' | 'getEncodingOptions' | 'mediaEncoder' | 'eventPlaylist' | 'eventArtifact' | 'segment' | 'onError' | 'stop'>
+    & Partial<Pick<HlsService, 'hasEventPlaylist'>>;
   keyframes?: Pick<MatroskaKeyframeService, 'get'>;
   getLiveTvMediaSources?(): Pick<LiveTvMediaSources, 'getMediaSources'> | null | undefined;
   getLiveStreams?(): Pick<LiveStreamsService, 'getLiveStream' | 'hasByteReader' | 'openRead' | 'open' | 'closeLiveStream' | 'streamFile'> | null | undefined;
@@ -677,7 +678,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
         if (kind === 'event') {
           const openRead: OpenLiveRead | undefined = liveId && liveStreams?.hasByteReader?.(liveId) ? input => liveStreams.openRead(liveId, input) : undefined;
           const accessPath = openRead || liveHttpHlsUrl(source) ? undefined : this.accessPath({ Id: source.Id, Path: source.Path });
-          await hls.eventPlaylist(source, accessPath, options, request, response, { openRead });
+          await hls.eventPlaylist(source, accessPath, options, request, response, { openRead, itemId: item.Id });
           return;
         }
         if (keyframeRequest) {
@@ -724,7 +725,10 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     if (this.hls) await this.hls.stop(deviceId, playSessionId);
     else await this.remux?.jobs.stop(deviceId, playSessionId);
   }
-  eventHlsArtifact(playlistId: string, filename: string, isPlaylist?: boolean) { return this.hls?.eventArtifact(playlistId, filename, isPlaylist); }
+  hasEventHlsPlaylist(playlistId: string) { return this.hls?.hasEventPlaylist?.(playlistId) ?? false; }
+  eventHlsArtifact(playlistId: string, filename: string | undefined, isPlaylist?: boolean, access?: { itemId?: string; userId?: string; isApiKey?: boolean }) {
+    return this.hls?.eventArtifact(playlistId, filename ?? '', isPlaylist, access);
+  }
 
   async externalAudio(itemId: ItemId, mediaSourceId: string, index: number | undefined, { user }: PlaybackAccess = {}) {
     if (!nonemptyId(itemId)) throw httpError(400, "Guid can't be empty. (Parameter 'id')");
