@@ -330,8 +330,9 @@ test('PostgreSQL memory name, text-sort, rating, and visibility keys use frozen 
   const aired = buildPostgresItemPageQuery(database, { sortby: ['AiredEpisodeOrder'] }, {
     resumableMode: 'memory',
   });
-  assert.ok(aired.text.includes(`"media"."${postgresSafeNativeItemDataFunctionName}"(incoming."Type", incoming."Data")`));
-  assert.ok(aired.text.includes(`"media"."${postgresSafeNativeItemDataFunctionName}"(existing."Type", existing."Data")`));
+  assert.ok(aired.text.includes(`"media"."${postgresSafeNativeItemDataFunctionName}"(memory_source."Type", memory_source."Data")`));
+  assert.doesNotMatch(aired.text, /mm_safe_native_item_data"\((?:incoming|existing)\."Type"/u,
+    'AiredEpisodeOrder precomputes special-episode JSON once per row in memory_sort_input');
   assert.ok(aired.text.includes(safeInt32Call));
   assert.doesNotMatch(aired.text, /substring\(COALESCE\([^\n]+"Data"[^\n]+\)::integer/u);
 });

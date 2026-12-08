@@ -37,6 +37,7 @@ interface WriteScope {
 interface OperationScope<Database> extends WriteScope {
   active: boolean;
   transaction: boolean;
+  readOnly: boolean;
   pendingPhase?: Promise<void>;
   database: Database;
   finished: Promise<void>;
@@ -47,11 +48,16 @@ export interface OperationOptions extends PostgresTransactionOptions {
   [backgroundSessionAdmission]?: DomainBackgroundJob;
 }
 
-const writeLockContext = new AsyncLocalStorage<WriteScope>();
+const writeLockContext = new AsyncLocalStorage<{ scope: WriteScope; active: boolean }>();
+
+function holdsWriteLock(scope: WriteScope): boolean {
+  const held = writeLockContext.getStore();
+  return held?.scope === scope && held.active;
+}
 
 async function withPostgresWriteLock<Result>(database: PostgresWriteLockConnection, scope: WriteScope,
   operation: () => Result | PromiseLike<Result>, options: PostgresWriteLockOptions = {}): Promise<Result> {
-  if (writeLockContext.getStore() === scope) {
+  if (holdsWriteLock(scope)) {
     options.signal?.throwIfAborted();
     return operation();
   }
@@ -63,10 +69,14 @@ async function withPostgresWriteLock<Result>(database: PostgresWriteLockConnecti
     options.signal?.throwIfAborted();
     await acquirePostgresWriteLock(database, options);
     scope.writeLockDepth += 1;
+    const token = { scope, active: true };
     let result: { completed: true; value: Result } | { completed: false; error: unknown };
-    try { result = { completed: true, value: await writeLockContext.run(scope, () => operation()) }; }
+    try { result = { completed: true, value: await writeLockContext.run(token, () => operation()) }; }
     catch (error) { result = { completed: false, error }; }
-    finally { scope.writeLockDepth -= 1; }
+    finally {
+      token.active = false;
+      scope.writeLockDepth -= 1;
+    }
     try { await releasePostgresWriteLock(database); }
     catch (releaseError) {
       database.discardConnection(releaseError);
@@ -133,7 +143,7 @@ export class DomainStore<Database extends DomainConnection<Database>, Pool exten
     const start = () => withConnection(database => {
       signal?.throwIfAborted();
       const { promise: finished, resolve: finishScope } = Promise.withResolvers<void>();
-      const scope = { active: true, transaction: false, writeLockDepth: 0, writeLockTail: Promise.resolve(), database, finished };
+      const scope = { active: true, transaction: false, readOnly: false, writeLockDepth: 0, writeLockTail: Promise.resolve(), database, finished };
       return this.#context.run(scope, async () => {
         try {
           if (needsTransaction) return await this.transaction(operation, { readOnly, isolation, signal, lockTimeoutMs });
@@ -160,18 +170,36 @@ export class DomainStore<Database extends DomainConnection<Database>, Pool exten
   transaction<Result>(operation: DomainOperation<Database, Result>, options: DomainWriteOptions = {}): Promise<Result> {
     return this.run(async (database) => {
       const scope = this.#operationScope();
-      if (scope.transaction) throw new Error('Nested domain transactions are not supported.');
-      if (options.readOnly === true) {
-        scope.transaction = true;
-        try { return await database.transaction(operation, options); }
-        finally { scope.transaction = false; }
-      }
-      return await withPostgresWriteLock(database, scope, async () => {
+      const ownsPhase = this.#phaseOwner.getStore() === scope;
+      const runTransaction = async () => {
         if (scope.transaction) throw new Error('Nested domain transactions are not supported.');
-        scope.transaction = true;
-        try { return await database.transaction(operation, options); }
-        finally { scope.transaction = false; }
-      }, options);
+        if (options.readOnly === true) {
+          scope.transaction = true;
+          scope.readOnly = true;
+          try { return await database.transaction(operation, options); }
+          finally {
+            scope.readOnly = false;
+            scope.transaction = false;
+          }
+        }
+        return await withPostgresWriteLock(database, scope, async () => {
+          if (scope.transaction) throw new Error('Nested domain transactions are not supported.');
+          scope.transaction = true;
+          scope.readOnly = false;
+          try { return await database.transaction(operation, options); }
+          finally { scope.transaction = false; }
+        }, options);
+      };
+      if (ownsPhase) return runTransaction();
+      while (scope.pendingPhase && this.#phaseOwner.getStore() !== scope) await scope.pendingPhase;
+      options.signal?.throwIfAborted();
+      const phase = Promise.withResolvers<void>();
+      scope.pendingPhase = phase.promise;
+      try { return await this.#phaseOwner.run(scope, runTransaction); }
+      finally {
+        scope.pendingPhase = undefined;
+        phase.resolve();
+      }
     }, { signal: options.signal });
   }
 
@@ -179,8 +207,13 @@ export class DomainStore<Database extends DomainConnection<Database>, Pool exten
   // transaction. Keep those phases on one connection under the same
   // cross-process PostgreSQL writer lock so another runtime cannot interleave.
   serializeWrites<Result>(operation: DomainOperation<Database, Result>, options: PostgresWriteLockOptions = {}): Promise<Result> {
-    return this.run(database => withPostgresWriteLock(database, this.#operationScope(),
-      () => operation(database), options), { signal: options.signal });
+    return this.run(database => {
+      const scope = this.#operationScope();
+      if (scope.transaction && scope.readOnly) {
+        return Promise.reject(new Error('Cannot serialize writes inside a read-only transaction.'));
+      }
+      return withPostgresWriteLock(database, scope, () => operation(database), options);
+    }, { signal: options.signal });
   }
 
   // Persistence helpers may be used either as top-level operations or from a
@@ -189,7 +222,7 @@ export class DomainStore<Database extends DomainConnection<Database>, Pool exten
   // cross-process serialization for PostgreSQL.
   ensureSerializedWrites<Result>(operation: DomainOperation<Database, Result>, options: PostgresWriteLockOptions = {}): Promise<Result> {
     const scope = this.#context.getStore();
-    if (scope?.active && writeLockContext.getStore() === scope) {
+    if (scope?.active && holdsWriteLock(scope)) {
       return Promise.resolve().then(() => {
         options.signal?.throwIfAborted();
         return operation(scope.database);
@@ -239,8 +272,8 @@ export class DomainStore<Database extends DomainConnection<Database>, Pool exten
   serializeUserAdministration<Result>(operation: () => Result | PromiseLike<Result>): Promise<Result> {
     if (this.#userAdministration.getStore()?.active) return Promise.resolve().then(operation);
     const caller = this.#context.getStore();
-    if (caller?.active && (caller.transaction || caller.database.inTransaction || caller.writeLockDepth > 0 || writeLockContext.getStore() === caller)) {
-      return Promise.reject(new Error('User administration must be acquired before a database writer or transaction.'));
+    if (caller?.active) {
+      return Promise.reject(new Error('User administration must be acquired before a database connection, writer, or transaction.'));
     }
     const runInCallerScope = AsyncLocalStorage.snapshot();
     return this.runBackgroundSession('user-administration', database => database.transaction(async () => {

@@ -97,8 +97,30 @@ export async function initializeLiveTvState(database: LiveTvStateDatabase, { dat
       sourceSha256: source ? createHash('sha256').update(source).digest('hex') : null };
     if (imported.issue) logger?.error?.(new Error(`Could not deserialize Live TV state '${filename}'.`));
   }
-  await database.client.query({ text: `INSERT INTO ${state} (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING`,
-    values: [liveTvStateKey, JSON.stringify(documents)] });
-  await refreshRecordingRetention(database, retentionKinds);
-  return true;
+  const persistImport = async (target: LiveTvStateDatabase): Promise<{ inserted: boolean; existingValue?: string }> => {
+    const inserted = await target.client.query<{ key: string }>({
+      text: `INSERT INTO ${state} (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING RETURNING key`,
+      values: [liveTvStateKey, JSON.stringify(documents)],
+    });
+    if (inserted.rows.length) {
+      await refreshRecordingRetention(target, retentionKinds);
+      return { inserted: true };
+    }
+    const current = await target.client.query<{ value: string }>({
+      text: `SELECT value FROM ${state} WHERE key = $1`,
+      values: [liveTvStateKey],
+    });
+    return { inserted: false, existingValue: current.rows[0]?.value };
+  };
+  const outcome = !database.inTransaction && typeof database.transaction === 'function'
+    ? await database.transaction(transaction => persistImport(transaction))
+    : await persistImport(database);
+  if (outcome.inserted) return true;
+  if (outcome.existingValue !== undefined) {
+    let payload: unknown;
+    try { payload = JSON.parse(outcome.existingValue); }
+    catch (error) { throw new Error('The authoritative Live TV state is invalid.', { cause: error }); }
+    await reconcileLiveTvStateFiles(payload, { dataPath });
+  }
+  return false;
 }

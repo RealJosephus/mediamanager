@@ -15,10 +15,14 @@ END $$;
 
 CREATE FUNCTION mm_native_guid_lower(source bytea) RETURNS text
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-BEGIN RETURN lower(mm_bytes_text_projection(source)); END $$;
+BEGIN
+  RETURN translate(mm_bytes_text_projection(source), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz');
+END $$;
 
 CREATE FUNCTION mm_native_guid_lower(source text) RETURNS text
-LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT lower(source) $$;
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+  SELECT translate(source, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+$$;
 
 CREATE FUNCTION mm_text_utf8_key(source text) RETURNS bytea
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$

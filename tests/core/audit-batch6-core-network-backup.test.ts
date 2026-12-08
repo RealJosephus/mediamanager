@@ -52,9 +52,9 @@ test('§5.1: BrandingConfigurationStore preserves in-memory options when disk sa
   await symlink(externalDir, configDir, process.platform === 'win32' ? 'junction' : 'dir');
   const store = new BrandingConfigurationStore({ configurationDirectoryPath: configDir });
   t.after(() => store.close());
-  const originalCss = store.options.CustomCss;
+  const originalCss = store.options?.CustomCss;
   await assert.rejects(store.save({ CustomCss: 'body { color: red; }' }), { code: 'unsafe-configuration-path' });
-  assert.equal(store.options.CustomCss, originalCss, 'Failed save must not mutate in-memory options.');
+  assert.equal(store.options?.CustomCss, originalCss, 'Failed save must not mutate in-memory options.');
 });
 
 test('§5.1: Ignore rules bound rule counts, pattern lengths, and nested inline group quantifiers', () => {

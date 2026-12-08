@@ -67,7 +67,7 @@ const normalizedGuid = (database: Pick<PersistenceDatabase, 'schemaName'>, expre
 
 export async function loadPostgresScopedUserData(database: ScopedUserDataDatabase, itemIds: readonly string[], userId?: string | null): Promise<UserDataRow[]> {
   if (!itemIds.length) return [];
-  if (userId === undefined) return database.rows('UserData', { whereIn: { ItemId: itemIds } });
+  if (userId == null) return database.rows('UserData', { whereIn: { ItemId: itemIds } });
   const { rows } = await database.client.query(`SELECT * FROM ${postgresTable(database, 'UserData')}
     WHERE "ItemId"=ANY($1::bytea[]) AND ${normalizedGuid(database, '"UserId"')}=$2
     ORDER BY "ItemId", "UserId", "CustomDataKey"`,
@@ -161,14 +161,17 @@ export async function deletePostgresItemRowsFromPlan(database: ItemDeletionSessi
   const relation = q('mm_delete_' + randomUUID().replaceAll('-', ''));
   let failure: unknown;
   try {
-    await database.client.query({ text: `CREATE TEMP TABLE ${relation} AS ${scope.text}`, values: scope.values });
-    await database.client.query(`CREATE INDEX ON ${relation} ("Key")`);
+    await database.client.query({
+      text: `CREATE TEMP TABLE ${relation} AS SELECT DISTINCT scope_keys."Key" FROM (${scope.text}) scope_keys WHERE scope_keys."Key" IS NOT NULL`,
+      values: scope.values,
+    });
+    await database.client.query(`CREATE INDEX ON pg_temp.${relation} ("Key")`);
     return await deletePostgresItemRowsFromStableScope(database, {
-      text: `SELECT "Key" FROM ${relation}`, values: [],
+      text: `SELECT "Key" FROM pg_temp.${relation}`, values: [],
     }, { retainedItemId, retentionDate });
   } catch (error) { failure = error; throw error; }
   finally {
-    try { await database.client.query(`DROP TABLE IF EXISTS ${relation}`); }
+    try { await database.client.query(`DROP TABLE IF EXISTS pg_temp.${relation}`); }
     catch (cleanupError) {
       if (database.connectionSession && !database.inTransaction) database.discardConnection(cleanupError);
       if (failure) {

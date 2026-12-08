@@ -304,7 +304,7 @@ BEGIN
         EXCEPTION WHEN OTHERS THEN
           RETURN '{}'::json;
         END;
-        IF pg_catalog.date_part('year', date_instant) NOT BETWEEN 1 AND 9999 THEN
+        IF date_instant < '0001-01-01 00:00:00'::timestamp OR date_instant >= '10000-01-01 00:00:00'::timestamp THEN
           RETURN '{}'::json;
         END IF;
       END IF;
@@ -856,7 +856,7 @@ export const postgresRuntimeIndexes = Object.freeze([
   index('mm_runtime_baseitems_sort_idx', 'BaseItems',
     '"SortName" ASC NULLS FIRST, "Id" ASC'),
   index('mm_runtime_baseitems_normalized_sort_idx', 'BaseItems',
-    `(mm_native_ascii_lower(COALESCE("SortName", ''::bytea)))`),
+    '(mm_native_ascii_lower("SortName"))'),
   index('mm_runtime_baseitems_series_presentation_idx', 'BaseItems',
     '"SeriesPresentationUniqueKey", "Id"'),
   index('mm_runtime_baseitems_version_family_idx', 'BaseItems',
@@ -945,6 +945,16 @@ export const postgresRuntimeIndexes = Object.freeze([
     `${normalizedGuid('ParentId')}, ${normalizedGuid('ChildId')}, "ChildType"`),
   index('mm_runtime_linked_children_child_parent_normalized_idx', 'LinkedChildren',
     `${normalizedGuid('ChildId')}, "ChildType", ${normalizedGuid('ParentId')}`),
+  index('mm_runtime_people_map_item_people_normalized_idx', 'PeopleBaseItemMap',
+    `${normalizedGuid('ItemId')}, ${normalizedGuid('PeopleId')}`),
+  index('mm_runtime_people_map_people_item_normalized_idx', 'PeopleBaseItemMap',
+    `${normalizedGuid('PeopleId')}, ${normalizedGuid('ItemId')}`),
+  index('mm_runtime_media_segments_item_normalized_idx', 'MediaSegments',
+    `${normalizedGuid('ItemId')}`),
+  index('mm_runtime_trickplay_infos_item_normalized_idx', 'TrickplayInfos',
+    `${normalizedGuid('ItemId')}`),
+  index('mm_runtime_baseitems_season_parent_normalized_idx', 'BaseItems',
+    `(replace(mm_native_guid_lower(COALESCE("SeasonId", "ParentId")), '-', '')), ${normalizedGuid('Id')}`),
 ]);
 
 export const postgresRuntimeSchemaFingerprintKey = 'runtimeSchemaFingerprint';

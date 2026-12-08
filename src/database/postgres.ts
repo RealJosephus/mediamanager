@@ -79,10 +79,12 @@ function hasTransactionControlWithStringMode(sql: string, backslashEscapes: bool
       position += 2;
       continue;
     }
-    if (current === "'") {
-      position++;
+    if (current === "'" || ((current === 'E' || current === 'e') && next === "'"
+      && !(position > 0 && /[A-Za-z0-9_$\u0080-\uFFFF]/u.test(sql[position - 1])))) {
+      const escapeBackslash = backslashEscapes || current !== "'";
+      position += current === "'" ? 1 : 2;
       while (position < sql.length) {
-        if (backslashEscapes && sql[position] === '\\') { position += 2; continue; }
+        if (escapeBackslash && sql[position] === '\\') { position += 2; continue; }
         if (sql[position] !== "'") { position++; continue; }
         if (sql[position + 1] === "'") { position += 2; continue; }
         position++;
@@ -109,7 +111,7 @@ function hasTransactionControlWithStringMode(sql: string, backslashEscapes: bool
       // x$tag$ from hiding a later top-level statement from this scanner.
       const precededByIdentifier = position > 0 && /[A-Za-z0-9_$\u0080-\uFFFF]/u.test(sql[position - 1]);
       const tag = precededByIdentifier ? undefined
-        : /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/u.exec(sql.slice(position))?.[0];
+        : /^\$(?:[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_\u0080-\uFFFF]*)?\$/u.exec(sql.slice(position))?.[0];
       if (tag) {
         const end = sql.indexOf(tag, position + tag.length);
         position = end < 0 ? sql.length : end + tag.length;
@@ -451,6 +453,7 @@ export class PostgresDatabase implements DomainConnection<PostgresDatabase>, Dom
   #queryTails = new WeakMap<PostgresPhysicalClient, { barrier: boolean; result: Promise<void> }>();
   #activePlainQueries = new WeakMap<PostgresPhysicalClient, Set<Promise<void>>>();
   #borrowedClients = new WeakMap<PostgresPhysicalClient, BorrowedClient>();
+  #queryHookTarget = new AsyncLocalStorage<{ kind: 'pooled' } | { kind: 'operation'; client: PostgresPhysicalClient; session: PostgresDatabase | null }>();
 
   pool: PostgresPool;
   schemaName: string;
@@ -668,13 +671,16 @@ export class PostgresDatabase implements DomainConnection<PostgresDatabase>, Dom
     const hook = root.queryHook;
     const hookContext = rootResource(root, 'queryHookContext');
     if (hookContext.getStore()) {
+      const target = root.#queryHookTarget.getStore();
+      if (target?.kind === 'operation') return root.#dispatchPhysicalQuery<Row>(target.client, target.session, args);
+      if (target?.kind === 'pooled') return root.pooledQuery<Row>(...args);
       const activeSession = rootResource(root, 'operationContext').getStore();
       if (activeSession?.connectionActive) return activeSession.client.query<Row>(...args);
       return root.pooledQuery<Row>(...args);
     }
     if (!hook) return root.pooledQuery<Row>(...args);
     const invoke = hook<Row>;
-    return hookContext.run(true, () => invoke.call(root.client, ...args));
+    return root.#queryHookTarget.run({ kind: 'pooled' }, () => hookContext.run(true, () => invoke.call(root.client, ...args)));
   }
 
   dispatchOperationQuery<Row extends object = PostgresRow>(client: PostgresPhysicalClient,
@@ -683,9 +689,10 @@ export class PostgresDatabase implements DomainConnection<PostgresDatabase>, Dom
     const hook = root.queryHook;
     if (!hook || rootResource(root, 'queryHookContext').getStore()) return root.#dispatchPhysicalQuery<Row>(client, session, args);
     const query = hook<Row>;
-    const invoke = () => rootResource(root, 'queryHookContext').run(true, () => query.call(root.client, ...args));
+    const invoke = () => root.#queryHookTarget.run({ kind: 'operation', client, session },
+      () => rootResource(root, 'queryHookContext').run(true, () => query.call(root.client, ...args)));
     const context = rootResource(root, 'operationContext');
-    return session && !context.getStore() ? context.run(session, invoke) : invoke();
+    return session ? context.run(session, invoke) : invoke();
   }
 
   #dispatchPhysicalQuery<Row extends object>(client: PostgresPhysicalClient, boundSession: PostgresDatabase | null,
@@ -950,7 +957,8 @@ export class PostgresDatabase implements DomainConnection<PostgresDatabase>, Dom
     }
     return canonicalTransferReceipt(JSON.parse(actual));
   }
-  async databaseIdentity() {
+  async databaseIdentity(): Promise<{ database: string; databaseOid: string; serverAddress: string | null; serverPort: number | null }> {
+    if (!this.connectionSession) return this.withConnection(database => database.databaseIdentity());
     const { rows } = await this.client.query<{
       database_name: string; database_oid: string; server_address: string | null; server_port: number | null;
     }>(`SELECT d.datname AS database_name, d.oid::text AS database_oid,
@@ -958,11 +966,12 @@ export class PostgresDatabase implements DomainConnection<PostgresDatabase>, Dom
       FROM pg_database d WHERE d.datname = current_database()`);
     const value = rows[0];
     if (!value) throw new Error('PostgreSQL database identity is unavailable');
+    const poolOptions = postgresPoolOptions(this.root.pool);
     return {
       database: value.database_name,
       databaseOid: value.database_oid,
-      serverAddress: value.server_address ?? this.client.host ?? null,
-      serverPort: value.server_port ?? this.client.port ?? null,
+      serverAddress: value.server_address ?? this.client.host ?? poolOptions.host ?? null,
+      serverPort: value.server_port ?? this.client.port ?? poolOptions.port ?? null,
     };
   }
   async inspectSchema(schemaName = this.schemaName): Promise<SchemaSnapshot> {
