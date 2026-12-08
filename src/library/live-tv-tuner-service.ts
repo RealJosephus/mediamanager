@@ -231,9 +231,7 @@ export class LiveTvTunerService {
       iterator = lease.stream?.[Symbol.asyncIterator]();
       clonedSource = structuredClone(lease.mediaSource);
     } catch (error) {
-      group.leases.delete(state);
-      state.closed = true;
-      void lease.close().catch(cleanup => { this.#closeFailures.push(cleanup); });
+      void close().catch(() => {});
       throw error;
     }
     const available = () => { if (state.closed || this.#lifetime.signal.aborted) throw libraryError(503, 'The original stream consumer is closed.'); signal.throwIfAborted(); };
@@ -284,19 +282,25 @@ export class LiveTvTunerService {
           try { await lease.close(); } finally { group.readers.delete(state); }
         }).catch(error => { this.#closeFailures.push(error); throw error; }));
         state.close = close; group.readers.add(state);
-        const iterator = lease.stream?.[Symbol.asyncIterator]();
-        const stream = iterator && { [Symbol.asyncIterator]() { return this; },
-          next: (...args: [] | [unknown]) => this.#track(Promise.resolve().then(() => {
-            combined.throwIfAborted(); if (closing) throw libraryError(503, 'The original stream reader is closed.');
-            return iterator.next(...args);
-          }).then(async value => { if (value.done) await close(); return value; }).catch(async error => { await close(); throw error; })),
-          return: (value?: unknown) => close().then(() => ({ done: true as const, value })),
-        };
-        combined.addEventListener('abort', aborted, { once: true });
-        if (combined.aborted) { await close(); combined.throwIfAborted(); }
-        return Object.freeze({ mode: lease.mode, ...(lease.profile === undefined ? {} : { profile: lease.profile }),
-          tunerHostId: group.tunerHostId, mediaSource: structuredClone(lease.mediaSource),
-          ...(stream ? { stream } : {}), close });
+        try {
+          const iterator = lease.stream?.[Symbol.asyncIterator]();
+          const clonedSource = structuredClone(lease.mediaSource);
+          const stream = iterator && { [Symbol.asyncIterator]() { return this; },
+            next: (...args: [] | [unknown]) => this.#track(Promise.resolve().then(() => {
+              combined.throwIfAborted(); if (closing) throw libraryError(503, 'The original stream reader is closed.');
+              return iterator.next(...args);
+            }).then(async value => { if (value.done) await close(); return value; }).catch(async error => { await close(); throw error; })),
+            return: (value?: unknown) => close().then(() => ({ done: true as const, value })),
+          };
+          combined.addEventListener('abort', aborted, { once: true });
+          if (combined.aborted) { await close(); combined.throwIfAborted(); }
+          return Object.freeze({ mode: lease.mode, ...(lease.profile === undefined ? {} : { profile: lease.profile }),
+            tunerHostId: group.tunerHostId, mediaSource: clonedSource,
+            ...(stream ? { stream } : {}), close });
+        } catch (error) {
+          await close().catch(() => {});
+          throw error;
+        }
       })();
     });
   }

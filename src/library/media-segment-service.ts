@@ -75,14 +75,22 @@ export const analysisProviderName = 'MediaManager Intro and Credits';
 
 // Native Web reads MediaSourceInfo.HasSegments before requesting the segments.
 // Use the same authoritative plugin rows for this flag and for the playback API.
-export async function readProjectedSegmentFlags(db: PostgresDatabase, ids: readonly string[]): Promise<readonly (readonly [string, boolean])[]> {
+export async function readProjectedSegmentFlags(db: PostgresDatabase, ids: readonly string[],
+  options: { disabledProviderIds?: readonly string[]; skipperDisabled?: boolean } = {}): Promise<readonly (readonly [string, boolean])[]> {
   const control = q(db.controlSchema), native = q(db.schemaName), sql = nativeTextSql(db.schemaName);
+  const disabled = (options.disabledProviderIds ?? []).map(id => idKey(id));
+  const skipperKey = idKey(mediaSegmentProviderId(introSkipperProviderName));
+  const skipperDisabled = options.skipperDisabled === true || disabled.includes(skipperKey);
+  const disabledClause = disabled.length ? ` AND NOT (${sql.guidKey('s."SegmentProviderId"')} = ANY($3::text[]))` : '';
+  const values: unknown[] = [
+    ids.map(id => nativeTextBytes(nativeGuid(id))),
+    nativeTextBytes(mediaSegmentProviderId(introSkipperProviderName)),
+  ];
+  if (disabled.length) values.push(disabled);
   const { rows } = await db.client.query<{ item: Buffer; present: boolean }>(`SELECT item, (
-    EXISTS(SELECT 1 FROM ${native}."MediaSegments" s WHERE ${sql.guidKey('s."ItemId"')}=${sql.guidKey('item')} AND (${sql.guidKey('s."SegmentProviderId"')}<>${sql.guidKey('$2::bytea')} OR s."Type" NOT IN (1,2,3,4,5)))
-    OR EXISTS(SELECT 1 FROM ${control}.intro_skipper_segments p WHERE ${sql.guidKey('p.item_id')}=${sql.guidKey('item')})
-    ) AS present FROM unnest($1::bytea[]) AS requested(item)`, [
-    ids.map(id => nativeTextBytes(nativeGuid(id))), nativeTextBytes(mediaSegmentProviderId(introSkipperProviderName)),
-  ]);
+    EXISTS(SELECT 1 FROM ${native}."MediaSegments" s WHERE ${sql.guidKey('s."ItemId"')}=${sql.guidKey('item')}${disabledClause} AND (${sql.guidKey('s."SegmentProviderId"')}<>${sql.guidKey('$2::bytea')} OR s."Type" NOT IN (1,2,3,4,5)))
+    ${skipperDisabled ? '' : `OR EXISTS(SELECT 1 FROM ${control}.intro_skipper_segments p WHERE ${sql.guidKey('p.item_id')}=${sql.guidKey('item')})`}
+    ) AS present FROM unnest($1::bytea[]) AS requested(item)`, values);
   return rows.map(row => [idKey(row.item.toString('utf8')), row.present]);
 }
 

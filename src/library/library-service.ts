@@ -4591,7 +4591,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           if (item.MediaType === 'Audio') source.SupportsTranscoding = readerPolicy(user).EnableAudioPlaybackTranscoding;
           else if (item.MediaType === 'Video') {
             source.SupportsTranscoding = readerPolicy(user).EnableVideoPlaybackTranscoding;
-            source.SupportsDirectStream = readerPolicy(user).EnablePlaybackRemuxing;
+            if (source.SupportsDirectStream) source.SupportsDirectStream = Boolean(readerPolicy(user).EnablePlaybackRemuxing);
           }
         }
         sources.push(source);

@@ -335,17 +335,29 @@ export class ChannelService {
             throw libraryError(403, 'User is not permitted to access this channel folder.');
           }
         }
-        const result = await this.#cache().get(provider, user, parent.Type === 'Channel' ? null : parent.ExternalId);
+        const externalFolderId = parent.Type === 'Channel' ? null : parent.ExternalId;
+        const result = await this.#cache().get(provider, user, externalFolderId);
         if (!nonemptyId(query.ParentId)) query.ParentId = owner.Id;
         // Keep the channel ownership boundary on both stale cleanup and item
         // queries so non-channel library records can never enter the selection.
         query.ChannelIds = [owner.Id]; query.GroupByPresentationUniqueKey = false;
         if (result !== null) {
-          if (result.Items == null) throw libraryError(500, 'Object reference not set to an instance of an object.');
-          const ids = [];
-          for (const info of result.Items) ids.push((await materializeChannelItem(info, { provider, channel: owner, parent,
-            library: this.library, metadata, onError: this.onError })).Id);
-          await this.library.deleteStaleChannelItems(query, ids, { user, parent, channelId: owner.Id, channelAccess });
+          try {
+            if (result.Items == null) throw libraryError(500, 'Object reference not set to an instance of an object.');
+            const ids = [];
+            for (const info of result.Items) ids.push((await materializeChannelItem(info, { provider, channel: owner, parent,
+              library: this.library, metadata, onError: this.onError })).Id);
+            const staleQuery: ChannelItemsQuery = {
+              ParentId: query.ParentId,
+              ChannelIds: [owner.Id],
+              GroupByPresentationUniqueKey: false,
+            };
+            await this.library.deleteStaleChannelItems(staleQuery, ids, { user, parent, channelId: owner.Id, channelAccess });
+          } catch (error) {
+            try { await this.#cache().invalidate(provider, user, externalFolderId); }
+            catch (cleanupError) { try { void Promise.resolve(this.onError(cleanupError, 'Error invalidating channel cache file')).catch(() => {}); } catch { /* Best effort. */ } }
+            throw error;
+          }
         }
         if (project === false) return this.library.queryChannelItems(query, { user, channelAccess, project });
         if (typeof project === 'function') return this.library.queryChannelItems(query, { user, channelAccess, project });

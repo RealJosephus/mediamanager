@@ -213,6 +213,7 @@ export async function createPostgresFolderCollectionCollapse({ session, library,
       return { matchesByKey, needsPerCandidate };
     };
 
+    let cachedCollections: CollectionSlot[] | null = null;
     for (let after = 0n;;) {
       const candidates = (await session.client.query<GroupingCandidate>(`SELECT "Id","__SlotKey","__SourceOrdinal",
           "Type"=ANY($4::bytea[]) AS "SupportsGrouping","Type"=$5::bytea AS "Video"
@@ -221,18 +222,20 @@ export async function createPostgresFolderCollectionCollapse({ session, library,
       if (!candidates.length) break;
       let fastMatches: Map<string, CollectionSlot[]> | null = null;
       if (cataloguePlan && candidates.some(candidate => candidate.SupportsGrouping)) {
-        const allCollections: CollectionSlot[] = [];
-        for (let collectionAfter = 0n;;) {
-          const offset = cataloguePlan.values.length;
-          const collections = (await session.client.query<CollectionSlot>({ text: `SELECT "Id","__SlotKey","__SourceOrdinal"
-            FROM (${cataloguePlan.text}) item WHERE "Type"=$${offset + 1}::bytea
-              AND "__SourceOrdinal">$${offset + 2} ORDER BY "__SourceOrdinal" LIMIT 128`,
-          values: [...cataloguePlan.values, boxSet, collectionAfter] })).rows;
-          if (!collections.length) break;
-          allCollections.push(...collections);
-          collectionAfter = BigInt(collections[collections.length - 1].__SourceOrdinal);
+        if (cachedCollections === null) {
+          cachedCollections = [];
+          for (let collectionAfter = 0n;;) {
+            const offset = cataloguePlan.values.length;
+            const collections = (await session.client.query<CollectionSlot>({ text: `SELECT "Id","__SlotKey","__SourceOrdinal"
+              FROM (${cataloguePlan.text}) item WHERE "Type"=$${offset + 1}::bytea
+                AND "__SourceOrdinal">$${offset + 2} ORDER BY "__SourceOrdinal" LIMIT 128`,
+            values: [...cataloguePlan.values, boxSet, collectionAfter] })).rows;
+            if (!collections.length) break;
+            cachedCollections.push(...collections);
+            collectionAfter = BigInt(collections[collections.length - 1].__SourceOrdinal);
+          }
         }
-        const batched = await resolvedMatchesByCandidate(candidates, allCollections);
+        const batched = await resolvedMatchesByCandidate(candidates, cachedCollections);
         if (!batched.needsPerCandidate) fastMatches = batched.matchesByKey;
       }
       for (const candidate of candidates) {

@@ -33,9 +33,9 @@ export async function queryPostgresLiveTvTimerPage(database: PostgresDatabase, k
     if (query.isScheduled != null) predicates.push(`(entry.value->>'status' = 'New') = ${bind(query.isScheduled)}::boolean`);
     if (query.channelId != null) predicates.push(`entry.value->>'channelInternalId' = ${bind(query.channelId)}`);
     if (query.seriesTimerId != null) predicates.push(`entry.value->>'seriesTimerInternalId' = ${bind(query.seriesTimerId)}`);
-    if (id !== undefined) predicates.push(`lower(entry.value->>'internalId') = lower(${bind(id)}::text)`);
   }
-  const requested = series && id !== undefined ? `lower(entry.value->>'internalId') = lower(${bind(id)}::text)` : 'TRUE';
+  if (id !== undefined) predicates.push(`lower(entry.value->>'internalId') = lower(${bind(id)}::text)`);
+  const requested = 'TRUE';
   let collation: Awaited<ReturnType<typeof resolvePostgresSearchCollation>> | undefined, primaryError: unknown;
   try {
     let order = `entry.value->>'startDate' COLLATE "C" ASC, entry.ordinal`;

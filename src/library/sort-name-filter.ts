@@ -25,8 +25,12 @@ function padSortDigitChunks(value: string) {
 
 // Prefixes use the title's character and numeric rules, retaining leading articles.
 export function normalizeSortNameFilter(value: string, configuration: ItemSortConfiguration = {}) {
-  for (const character of configuration.SortRemoveCharacters ?? [',', '&', '-', '{', '}', "'"]) value = value.replaceAll(character, '');
-  for (const character of configuration.SortReplaceCharacters ?? ['.', '+', '%']) value = value.replaceAll(character, ' ');
+  for (const character of configuration.SortRemoveCharacters ?? [',', '&', '-', '{', '}', "'"]) {
+    if (character) value = value.replaceAll(character, '');
+  }
+  for (const character of configuration.SortReplaceCharacters ?? ['.', '+', '%']) {
+    if (character) value = value.replaceAll(character, ' ');
+  }
   value = removeDiacritics(padSortDigitChunks(value));
   return /[^\x00-\x7f]/.test(value) ? transliterateSortName(value) : value;
 }

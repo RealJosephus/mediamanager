@@ -56,10 +56,18 @@ export function visitPostgresPeople(database: PostgresDatabase, input: PeopleDis
   }
   const namedPerson = `named."Type" = ${bind(personType)} AND named."Name" = person."Name"`;
   if (userId && input.isFavorite !== undefined) {
-    predicates.push(`EXISTS (SELECT 1 FROM ${table('BaseItems')} named
-      JOIN ${table('UserData')} data ON ${same('data."ItemId"', 'named."Id"')}
-      WHERE ${namedPerson}
-        AND ${sql.guidKey('data."UserId"')} = ${bind(idKey(userId))} AND data."IsFavorite" = ${bind(input.isFavorite)})`);
+    if (input.isFavorite) {
+      predicates.push(`EXISTS (SELECT 1 FROM ${table('BaseItems')} named
+        JOIN ${table('UserData')} data ON ${same('data."ItemId"', 'named."Id"')}
+        WHERE ${namedPerson}
+          AND ${sql.guidKey('data."UserId"')} = ${bind(idKey(userId))} AND data."IsFavorite" IS TRUE)`);
+    } else {
+      predicates.push(`EXISTS (SELECT 1 FROM ${table('BaseItems')} named
+        WHERE ${namedPerson}
+          AND NOT EXISTS (SELECT 1 FROM ${table('UserData')} data
+            WHERE ${same('data."ItemId"', 'named."Id"')}
+              AND ${sql.guidKey('data."UserId"')} = ${bind(idKey(userId))} AND data."IsFavorite" IS TRUE))`);
+    }
   } else {
     predicates.push(`EXISTS (SELECT 1 FROM ${table('BaseItems')} named WHERE ${namedPerson})`);
   }
