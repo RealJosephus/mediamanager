@@ -9,11 +9,16 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
+import { Readable } from 'node:stream';
+import { validationExecutable } from '../../tools/validation/paths.ts';
 import { listeningPort } from '../helpers/listening-port.ts';
 import { readXml } from '../../src/core/xml.js';
 import { XmlTokenCursor } from '../../src/core/xml-stream.js';
 import { descriptiveProbeInfo } from '../../src/storage/probe-tags.js';
 import { probeRemoteRaw } from '../../src/storage/ffprobe.js';
+import { saveLyricBytes } from '../../src/lyrics/mutations.js';
+import { maximumLyricBytes } from '../../src/lyrics/parser.js';
+import { registerLyricRoutes } from '../../src/lyrics/routes.js';
 import { convertSubtitle } from '../../src/playback/subtitles.js';
 import { hlsArguments, hlsPlan } from '../../src/playback/hls.js';
 import { LiveStreamProbe } from '../../src/playback/live-stream-probe.js';
@@ -243,21 +248,17 @@ test('A04: liveHttpHls, LiveStreamProbe, probeRemoteRaw, and LiveStreamReadBridg
   assert.ok(blockedRes.status >= 400);
   assert.equal(seenC, 0);
 
-  // 2. probeRemoteRaw rejects private/metadata IPs before spawning ffprobe.
+  // 2. probeRemoteRaw permits the shortcut's own origin (so LAN/NAS .strm works), while blocking redirects to other unapproved private origins.
   await assert.rejects(
-    probeRemoteRaw(`${originA}/master.m3u8`, { executable: 'mediamanager-nonexistent-ffprobe-test' }),
-    /private, loopback, or link-local addresses are not allowed/u,
+    probeRemoteRaw(`${originA}/redirect-c`, { executable: validationExecutable('ffprobe'), timeoutMs: 5000 }),
   );
-  await assert.rejects(
-    probeRemoteRaw('http://169.254.169.254/latest/meta-data/', { executable: 'mediamanager-nonexistent-ffprobe-test' }),
-    /private, loopback, or link-local addresses are not allowed/u,
-  );
+  assert.equal(seenC, 0);
 
   // 3. LiveStreamProbe enforces bridge policy even when tunerHttpOrigins callback is omitted.
   let directProbeCalls = 0;
   const liveProbe = new LiveStreamProbe({
     cachePath: tmpdir(),
-    mediaEncoder: { probePath: 'mediamanager-nonexistent-ffprobe-test', probeThreads: 1 },
+    mediaEncoder: { probePath: 'mediamanager-nonexistent-ffprobe-test', probeThreads: 1, environment: undefined },
     probe: async () => { directProbeCalls++; return { raw: { streams: [], format: {} } }; },
   });
   t.after(() => liveProbe.close());
@@ -287,4 +288,43 @@ test('A04: liveHttpHls, LiveStreamProbe, probeRemoteRaw, and LiveStreamReadBridg
   );
   assert.equal(bridgedArgs[bridgedArgs.indexOf('-protocol_whitelist') + 1], 'http,tcp');
   assert.equal(bridgedArgs.includes('-headers'), false);
+});
+
+test('lyric upload route and saveLyricBytes enforce the same maximumLyricBytes limit as lyric reads', async () => {
+  const oversized = Buffer.alloc(maximumLyricBytes + 1, 0x61);
+  await assert.rejects(
+    saveLyricBytes(testDouble<Parameters<typeof saveLyricBytes>[0]>({}), testDouble<Parameters<typeof saveLyricBytes>[1]>({}), 'txt', oversized),
+    { status: 413 },
+  );
+
+  type LyricRouteHandler = (context: {
+    queryInput: { itemId: string; fileName: string };
+    auth: { User: undefined };
+    request: Readable & { headers: Record<string, string> };
+    signal: AbortSignal;
+  }) => Promise<unknown>;
+  let uploadHandler: LyricRouteHandler | undefined;
+  registerLyricRoutes(
+    ((method: string, route: string | readonly string[], handler: LyricRouteHandler) => {
+      if (method === 'POST' && route === '/Audio/{itemId}/Lyrics') uploadHandler = handler;
+    }) as Parameters<typeof registerLyricRoutes>[0],
+    {
+      lyrics: testDouble<NonNullable<Parameters<typeof registerLyricRoutes>[1]['lyrics']>>({
+        withAudio: async <Result>(_itemId: string | undefined, _proof: { user?: unknown } | undefined, operation: (item: Parameters<typeof saveLyricBytes>[1]) => Result | PromiseLike<Result>) =>
+          operation(testDouble<Parameters<typeof saveLyricBytes>[1]>({ Id: '11111111-1111-1111-1111-111111111111', Path: '/audio.flac' })),
+        save: async () => { throw new Error('oversized upload must fail before save'); },
+      }),
+    },
+  );
+  assert.ok(uploadHandler);
+  const body = Object.assign(Readable.from([oversized]), { headers: { 'content-length': String(oversized.length) } });
+  await assert.rejects(
+    uploadHandler({
+      queryInput: { itemId: '11111111-1111-1111-1111-111111111111', fileName: 'lyrics.txt' },
+      auth: { User: undefined },
+      request: body,
+      signal: new AbortController().signal,
+    }),
+    { status: 413 },
+  );
 });

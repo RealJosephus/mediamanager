@@ -28,7 +28,9 @@ interface DeviceServiceOptions<Database extends DeviceDatabase> {
     getDeviceIdsWithoutPersistentIdentifier?: () => readonly string[];
     updateDeviceOptions(deviceId: string, customName: string | null): unknown;
     endByDevice(deviceId: string): unknown;
+    endByToken?(token: string | null | undefined): unknown;
   };
+  onTokenRevoked?(token: string): unknown;
 }
 
 function decodeDeviceProjection(row: EncodedDeviceProjection): DeviceProjection;
@@ -56,10 +58,11 @@ export class DeviceService<Database extends DeviceDatabase = DeviceDatabase> {
   declare readonly store: PostgresStore<Database>;
   declare readonly users: NonNullable<DeviceServiceOptions<Database>['users']>;
   declare readonly sessions: NonNullable<DeviceServiceOptions<Database>['sessions']>;
+  declare readonly onTokenRevoked?: DeviceServiceOptions<Database>['onTokenRevoked'];
 
-  constructor({ store, users, sessions }: DeviceServiceOptions<Database> = {}) {
+  constructor({ store, users, sessions, onTokenRevoked }: DeviceServiceOptions<Database> = {}) {
     if (!store || !users || !sessions) throw new TypeError('DeviceService requires store, users and sessions.');
-    Object.assign(this, { store, users, sessions });
+    Object.assign(this, { store, users, sessions, onTokenRevoked });
   }
 
   async #dto(database: Database, device: DeviceProjection,
@@ -166,18 +169,24 @@ export class DeviceService<Database extends DeviceDatabase = DeviceDatabase> {
 
   async delete(ids: readonly string[]) {
     const unique = [...new Set(ids)];
-    const deleted = await this.store.transaction(async database => {
+    const deletedTokens = await this.store.transaction(async database => {
       const rows = unique.length ? await database.rows('Devices', {
-        whereIn: { DeviceId: unique }, columns: ['DeviceId'],
+        whereIn: { DeviceId: unique }, columns: ['DeviceId', 'AccessToken'],
       }) : [];
-      if (ids.some(id => !rows.some(device => device.DeviceId === id))) return false;
+      if (ids.some(id => !rows.some(device => device.DeviceId === id))) return null;
       if (unique.length) await database.deleteWhere('Devices', {}, { whereIn: { DeviceId: unique } });
-      return true;
+      return rows.map(device => device.AccessToken).filter((token): token is string => typeof token === 'string' && token.length > 0);
     });
-    if (!deleted) return false;
+    if (deletedTokens === null) return false;
     const failures: unknown[] = [];
+    for (const token of deletedTokens) {
+      try { this.onTokenRevoked?.(token); } catch (error) { failures.push(error); }
+    }
     for (const id of unique) {
       try { await this.sessions.endByDevice(id); } catch (error) { failures.push(error); }
+    }
+    for (const token of deletedTokens) {
+      try { await this.sessions.endByToken?.(token); } catch (error) { failures.push(error); }
     }
     if (failures.length) throw operationFailure(failures, 'Deleted device session cleanup failed.');
     return true;

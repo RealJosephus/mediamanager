@@ -204,13 +204,50 @@ export async function captureSkipperData(pg: PostgresDatabase, files: readonly S
             [Buffer.from(nativeGuid(row.ItemId))],
           );
         if (layout === 'legacy') {
-          // Legacy records have no native GUID. Keep the ID already published by the plugin for the same interval.
+          // Legacy records have no native GUID. Keep the ID already published by the plugin for the same interval,
+          // matching GUIDs across case/hyphen spellings and pairing deterministically to avoid primary-key collisions.
           await db.client.query(
-            'UPDATE ' +
-              schema +
-              '.intro_skipper_segments p SET id=s."Id" FROM ' +
-              q(db.schemaName) +
-              '."MediaSegments" s WHERE s."ItemId"=p.item_id AND s."Type"=p.type AND s."StartTicks"=p.start_ticks AND s."EndTicks"=p.end_ticks AND s."SegmentProviderId"=$1',
+            `WITH candidate_segments AS (
+               SELECT ctid AS target_ctid,
+                 lower(replace(convert_from(item_id, 'UTF8'), '-', '')) AS norm_item,
+                 type, start_ticks, end_ticks,
+                 row_number() OVER (
+                   PARTITION BY lower(replace(convert_from(item_id, 'UTF8'), '-', '')), type, start_ticks, end_ticks
+                   ORDER BY pos, id
+                 ) AS ordinal
+               FROM ${schema}.intro_skipper_segments p
+               WHERE NOT EXISTS (
+                 SELECT 1 FROM ${q(db.schemaName)}."MediaSegments" m
+                 WHERE m."Id" = p.id AND m."SegmentProviderId" = $1
+               )
+             ),
+             published_segments AS (
+               SELECT s."Id" AS published_id,
+                 lower(replace(convert_from(s."ItemId", 'UTF8'), '-', '')) AS norm_item,
+                 s."Type" AS type, s."StartTicks" AS start_ticks, s."EndTicks" AS end_ticks,
+                 row_number() OVER (
+                   PARTITION BY lower(replace(convert_from(s."ItemId", 'UTF8'), '-', '')), s."Type", s."StartTicks", s."EndTicks"
+                   ORDER BY s."Id"
+                 ) AS ordinal
+               FROM ${q(db.schemaName)}."MediaSegments" s
+               WHERE s."SegmentProviderId" = $1
+                 AND NOT EXISTS (
+                   SELECT 1 FROM ${schema}.intro_skipper_segments existing WHERE existing.id = s."Id"
+                 )
+             )
+             UPDATE ${schema}.intro_skipper_segments p
+             SET id = matched.published_id
+             FROM (
+               SELECT c.target_ctid, s.published_id
+               FROM candidate_segments c
+               JOIN published_segments s
+                 ON s.norm_item = c.norm_item
+                AND s.type = c.type
+                AND s.start_ticks = c.start_ticks
+                AND s.end_ticks = c.end_ticks
+                AND s.ordinal = c.ordinal
+             ) matched
+             WHERE p.ctid = matched.target_ctid`,
             [Buffer.from(skipperProvider)],
           );
         }

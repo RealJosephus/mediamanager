@@ -360,6 +360,9 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
       await this.#finishRevocations(devices);
     });
   }
+  notifyTokenRevoked(token: string) {
+    this.#notifyTokenRevoked(token);
+  }
   #notifyTokenRevoked(token: string) {
     const failures: unknown[] = [];
     for (const listener of this.rawListeners('TokenRevoked')) {

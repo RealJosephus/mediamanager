@@ -743,3 +743,46 @@ test('multilingual packages keep their initial digest across locales and verify 
   assert.deepEqual(JSON.parse(await fs.readFile(stateFile, 'utf8')).plugins.fixture.package, descriptor);
   t.diagnostic(JSON.stringify({ installed, cold, recovered, damaged }));
 });
+
+test('disabling a storage plugin aborts in-flight openReadSnapshot operations', async t => {
+  const fixture = await pluginFixture(t);
+  const source = await fixturePackage(fixture.root);
+  const entry = path.join(source, 'index.js');
+  await fs.writeFile(entry, (await fs.readFile(entry, 'utf8')).replace(
+    "  await record('activate');",
+    `  await record('activate');
+  await context.register('storage', {
+    type: 'snapshot-probe',
+    create: async () => ({
+      openReadSnapshot: async (_name, options) => {
+        context.options.onStart?.(options?.signal);
+        await new Promise((_resolve, reject) => {
+          if (options?.signal?.aborted) { reject(Object.assign(new Error('aborted'), { code: 'cancelled' })); return; }
+          options?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { code: 'cancelled' })), { once: true });
+        });
+      },
+      close: async () => {},
+    }),
+  });`,
+  ));
+  const started = Promise.withResolvers<AbortSignal | undefined>();
+  await fixture.host.close();
+  const host = await PluginHost.open({
+    directory: fixture.host.directory,
+    preinstalled: false,
+    options: { fixture: { onStart: (signal: AbortSignal | undefined) => started.resolve(signal) } },
+  });
+  t.after(() => host.close());
+  await host.install(source);
+  const provider = host.entries('storage')[0];
+  assert.ok(provider);
+  const adapter = await provider.create({}, { signal: t.signal });
+  const pending = (adapter as { openReadSnapshot(name: string, options?: { signal?: AbortSignal }): Promise<unknown> }).openReadSnapshot('/clip.mkv');
+  const receivedSignal = await started.promise;
+  assert.ok(receivedSignal instanceof AbortSignal, 'openReadSnapshot must receive the plugin deactivation AbortSignal.');
+  assert.equal(receivedSignal.aborted, false);
+  const disabling = host.setEnabled('fixture', false);
+  await assert.rejects(pending, { code: 'cancelled' });
+  await disabling;
+  assert.equal(receivedSignal.aborted, true);
+});

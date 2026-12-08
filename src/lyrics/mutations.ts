@@ -7,7 +7,7 @@ import { internalImagePath } from '../metadata/image-paths.js';
 import { imagePathApi } from '../metadata/image-assets.js';
 import { itemLibraryOptions } from '../library/options.js';
 import { libraryError } from '../library/records.js';
-import { parseLyrics } from './parser.js';
+import { maximumLyricBytes, parseLyrics } from './parser.js';
 import { lyricFailure } from './failure.js';
 import type { ImagePathItem } from '../metadata/image-paths.js';
 import type { LibraryOptions } from '../library/options.js';
@@ -75,6 +75,7 @@ export async function saveLyricBytes(service: LyricMutationService, item: LyricI
   signal?.throwIfAborted();
   if (typeof format !== 'string' || !format.length) throw libraryError(400, "The value cannot be an empty string. (Parameter 'format')");
   if (/[\\/\0]/u.test(format)) throw libraryError(400, "Invalid lyric format. (Parameter 'format')");
+  if (bytes.byteLength > maximumLyricBytes) throw libraryError(413, 'The lyric file exceeds the maximum supported size.');
   const options = await lyricLibraryOptions(service, item);
   const parsed = parseLyrics('lyric.' + format, decodeNativeText(bytes));
   if (parsed === null) return null;

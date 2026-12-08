@@ -2,6 +2,7 @@ import { BindingError, HttpResult, badRequest, noContent, guidValue, queryValue,
 import { clrTrim } from '../metadata/whitespace.js';
 import { nativeFileName } from '../library/native-path.js';
 import { createLyricService } from './service.js';
+import { maximumLyricBytes } from './parser.js';
 import type { RouteContext, RouteParameters, RouteRegistrar } from '../http/route-contracts.js';
 import type { LyricRuntimeServices, LyricService } from './service.js';
 
@@ -48,7 +49,7 @@ async function uploadBytes(context: Pick<RouteContext, 'request' | 'signal'>) {
     for await (const incoming of context.request) {
       const chunk: Uint8Array | string = incoming;
       size += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.byteLength;
-      if (size > 30000000) throw httpError(413, 'Request body too large.');
+      if (size > maximumLyricBytes) throw httpError(413, 'Request body too large.');
       chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : Buffer.from(chunk));
     }
     return Buffer.concat(chunks);

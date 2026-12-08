@@ -467,7 +467,7 @@ export async function createRuntime(options: RuntimeOptions) {
   rollback.push(() => liveTvTimers.close());
   const syncPlay = new SyncPlayService<UserSnapshot>({ sessions, users, library, onError });
   rollback.push(() => syncPlay.close());
-  const devices = new DeviceService({ store, users, sessions });
+  const devices = new DeviceService({ store, users, sessions, onTokenRevoked: token => authentication.notifyTokenRevoked(token) });
   const refreshes = new ProviderRefreshService({ onError });
   const classifyIso = (candidate: { accessPath: string; entry: { version?: string | null } }, { signal }: { signal?: AbortSignal } = {}) => detectUdfDiscType(vfs, candidate.accessPath,
     { signal, version: candidate.entry.version });
