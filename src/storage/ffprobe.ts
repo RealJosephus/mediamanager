@@ -158,6 +158,9 @@ export async function probeRemoteRaw(url: string, {
   const directArgs = buildRemoteProbeArguments(url, probeOptions);
   const parsed = new URL(url);
   if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    // A .strm shortcut is written by the library administrator, so its own origin is permitted
+    // (allowing LAN/NAS/local proxy shortcuts), while redirects and HLS subresources still obey
+    // the outbound policy and cannot escape to other private or metadata origins.
     const bridge = new LiveStreamReadBridge();
     let lease: Awaited<ReturnType<LiveStreamReadBridge['leaseRemoteHttp']>> | undefined;
     let result: ProbeResult | undefined;
@@ -165,7 +168,8 @@ export async function probeRemoteRaw(url: string, {
     try {
       const headers = new Headers(probeOptions.requiredHttpHeaders ?? undefined);
       if (probeOptions.userAgent) headers.set('User-Agent', probeOptions.userAgent);
-      lease = await bridge.leaseRemoteHttp(url, { signal, allowedPrivateOrigins, headers });
+      const origins = allowedPrivateOrigins.includes(parsed.origin) ? allowedPrivateOrigins : [parsed.origin, ...allowedPrivateOrigins];
+      lease = await bridge.leaseRemoteHttp(url, { signal, allowedPrivateOrigins: origins, headers });
       result = await runProbe(
         buildHttpProbeArguments(lease.url, { ...probeOptions, userAgent: undefined, requiredHttpHeaders: undefined }),
         lease.url,
