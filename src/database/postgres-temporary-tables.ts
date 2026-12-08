@@ -9,7 +9,7 @@ interface TemporaryTableSession {
 }
 
 export async function dropPostgresTemporaryTables(database: TemporaryTableSession, quotedNames: readonly string[]): Promise<void> {
-  if (database.connectionReleaseError) return;
+  if (database.connectionReleaseError || !quotedNames.length) return;
   try {
     await database.client.query(`DROP TABLE IF EXISTS ${quotedNames.map(name => `pg_temp.${name}`).join(', ')}`);
   } catch (error) {

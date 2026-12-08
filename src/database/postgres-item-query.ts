@@ -86,7 +86,7 @@ const SORT_COLUMNS = new Map(Object.entries({
   album: 'i."Album"',
   datecreated: 'i."DateCreated"',
   officialrating: 'i."InheritedParentalRatingValue"',
-  premieredate: 'COALESCE(i."PremiereDate", CASE WHEN i."ProductionYear" IS NULL THEN NULL ELSE convert_to(lpad(i."ProductionYear"::text, 4, \'0\') || \'-01-01 00:00:00\', \'UTF8\') END)',
+  premieredate: 'COALESCE(i."PremiereDate", CASE WHEN i."ProductionYear" BETWEEN 1 AND 9999 THEN convert_to(lpad(i."ProductionYear"::text, 4, \'0\') || \'-01-01 00:00:00\', \'UTF8\') ELSE NULL END)',
   startdate: 'i."StartDate"',
   runtime: 'i."RunTimeTicks"',
   communityrating: 'i."CommunityRating"',
@@ -438,7 +438,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
     WHERE history."Client" = ${bindNativeText(searchHistoryClient)} AND history."Key" = ${bindNativeText(searchHistoryKey)}
       AND ${normalizedId('history."UserId"')} = ${bind(idKey(userId))}
       AND ${normalizedId('history."ItemId"')} = ${normalizedId(`${alias}."Id"`)} LIMIT 1)`;
-  const searchDate = (alias: string) => `(${project(searchHistory(alias, 'Value'))})::bigint`;
+  const searchDate = (alias: string) => `(CASE WHEN ${project(searchHistory(alias, 'Value'))} ~ '^-?[0-9]{1,18}$' THEN (${project(searchHistory(alias, 'Value'))})::bigint ELSE NULL END)`;
   if (query.wassearched !== undefined) predicates.push(`${searchHistory('i', 'Value')} IS ${query.wassearched ? 'NOT ' : ''}NULL`);
   const links = table(database, 'LinkedChildren');
   const peopleMap = table(database, 'PeopleBaseItemMap');
@@ -991,19 +991,21 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
     const expression = `EXISTS (SELECT 1 FROM ${itemValuesMap} vm JOIN ${itemValues} v ON ${nativeTextSql(database.schemaName).guidLower("v.\"ItemValueId\"")} = ${nativeTextSql(database.schemaName).guidLower("vm.\"ItemValueId\"")} WHERE ${nativeTextSql(database.schemaName).guidLower("vm.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND v."Type" = ${bind(type)} AND v."CleanValue" = ANY(${bindNativeArray(names, 'item value names')}))`;
     predicates.push(negate ? `NOT ${expression}` : expression);
   };
-  const memoryPipeValues = (column: string, names: readonly (string | null)[]) => {
+  const memoryPipeValues = (column: string, names: readonly (string | null)[], negate = false) => {
     const requested = bindOrdinalArray(names);
     const populated = !nativeItemsPlan && column === 'Genres' ? ` AND ${clrTrim(`COALESCE(${project(`i.${q(column)}`)}, '')`)} <> ''` : '';
-    predicates.push(`EXISTS (SELECT 1 FROM unnest(${memoryList('i', column)}) memory_value("Name") WHERE ${sql.ordinalIgnoreCaseKey('memory_value."Name"')} = ANY(${requested}))${populated}`);
+    const expression = `EXISTS (SELECT 1 FROM unnest(${memoryList('i', column)}) memory_value("Name") WHERE ${sql.ordinalIgnoreCaseKey('memory_value."Name"')} = ANY(${requested}))${populated}`;
+    predicates.push(negate ? `NOT (${expression})` : expression);
   };
   const memoryPipeSelectorIds = (column: string, selectorIds: readonly string[], label: string) => {
     const selectors = bindIdArray(selectorIds, label);
     const populated = !nativeItemsPlan && column === 'Genres' ? ` AND ${clrTrim(`COALESCE(${project(`i.${q(column)}`)}, '')`)} <> ''` : '';
     predicates.push(`EXISTS (SELECT 1 FROM unnest(${memoryList('i', column)}) memory_value("Name") WHERE ${sql.ordinalIgnoreCaseKey('memory_value."Name"')} IN (SELECT ${ordinalKey('selector."Name"')} FROM ${baseItems} selector WHERE ${normalizedId('selector."Id"')} = ANY(${selectors}) AND selector."Name" IS NOT NULL))${populated}`);
   };
-  if (query.genres?.length) {
-    if (resumableMode === 'memory') memoryPipeValues('Genres', query.genres);
-    else valueExists(2, query.genres.map(name => nativeCleanValue(name)));
+  const requestedGenres = (query.genres ?? []).filter((name): name is string => name != null);
+  if (requestedGenres.length) {
+    if (resumableMode === 'memory') memoryPipeValues('Genres', requestedGenres);
+    else valueExists(2, requestedGenres.map(name => nativeCleanValue(name)));
   }
   if (genreIdsPlan !== null) {
     const parameterOffset = values.length;
@@ -1026,7 +1028,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
       ? `(NOT EXISTS (SELECT 1 FROM requested_genre_ids) OR ${relatedGenre})`
       : relatedGenre);
   }
-  const includedTags = [...query.tags ?? []];
+  const includedTags = (query.tags ?? []).filter((tag): tag is string => tag != null);
   const excludedTags: string[] = [];
   for (const [key, tag] of [['issports', 'Sports'], ['isnews', 'News'], ['iskids', 'Kids']] as const) {
     if (query[key] === true) includedTags.push(tag);
@@ -1036,7 +1038,10 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
     if (nativeItemsPlan) memoryPipeValues('Tags', includedTags);
     else valueExists(4, includedTags.map(name => nativeCleanValue(name)));
   }
-  if (excludedTags.length) valueExists(4, excludedTags.map(cleanValue), true);
+  if (excludedTags.length) {
+    if (nativeItemsPlan) memoryPipeValues('Tags', excludedTags, true);
+    else valueExists(4, excludedTags.map(cleanValue), true);
+  }
 
   const selectorValueExists = (type: number, selectorIds: readonly string[], { contributing = false, negate = false } = {}) => {
     if (!selectorIds?.length) return;
@@ -1273,6 +1278,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   if (resumableMode !== 'memory' && (hasNameStartsWith || hasNameStartsWithOrGreater || hasNameLessThan)) {
     addNamePredicate('i."SortName" IS NOT NULL');
   }
+  const escapeSqliteLike = (value: string) => value.replace(/[\\%_]/gu, '\\$&');
   if (hasNameStartsWith) {
     const raw = String(query.namestartswith);
     const padded = normalizeSortNameFilter(raw, memorySortConfiguration);
@@ -1283,11 +1289,13 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
       };
       const name = memorySortName();
       const unpadded = fromProject(`ltrim(${project(name)}, '0')`);
-      addNamePredicate(`(${prefix(name, padded)} OR ${prefix(unpadded, raw)})`);
+      addNamePredicate(padded ? `(${prefix(name, padded)} OR ${prefix(unpadded, raw)})` : prefix(unpadded, raw));
     } else {
       const name = project(normalizedSortName());
       const key = (value: string) => bind(nativeTextProjection(lowerInvariant(value)));
-      addNamePredicate(`(starts_with(${name}, ${key(padded)}) OR starts_with(ltrim(${name}, '0'), ${key(raw)}))`);
+      addNamePredicate(padded
+        ? `(starts_with(${name}, ${key(padded)}) OR starts_with(ltrim(${name}, '0'), ${key(raw)}))`
+        : `starts_with(ltrim(${name}, '0'), ${key(raw)})`);
     }
   }
   const addNameBound = (operator: string, raw: string | null | undefined) => {
@@ -1300,8 +1308,17 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   if (hasNameLessThan) addNameBound('<', query.namelessthan);
   if (resumableMode !== 'memory' && hasSearchTerm) {
     const term = String(query.searchterm);
-    const normalized = `%${cleanValue(term)}%`, original = `%${asciiLowerValue(term)}%`;
-    predicates.push(`(${sql.sqliteLike(asciiLower('i."CleanName"'), bindNativeText(normalized))} OR ${sql.sqliteLike(asciiLower('i."Name"'), bindNativeText(original))} OR ${sql.sqliteLike(asciiLower('i."OriginalTitle"'), bindNativeText(original))})`);
+    const cleaned = cleanValue(term);
+    const original = `%${escapeSqliteLike(asciiLowerValue(term))}%`;
+    const branches: string[] = [];
+    if (cleaned) {
+      branches.push(sql.sqliteLike(asciiLower('i."CleanName"'), bindNativeText(`%${escapeSqliteLike(cleaned)}%`), "E'\\\\'"));
+    }
+    branches.push(
+      sql.sqliteLike(asciiLower('i."Name"'), bindNativeText(original), "E'\\\\'"),
+      sql.sqliteLike(asciiLower('i."OriginalTitle"'), bindNativeText(original), "E'\\\\'"),
+    );
+    predicates.push(`(${branches.join(' OR ')})`);
   }
 
   let preferredFilterUserParameter: string | undefined;
@@ -1993,7 +2010,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
         return nativeItemsPlan ? [`CASE WHEN ${value} = 'NaN'::real THEN 0 ELSE 1 END`, `COALESCE(${value}, 0)::real`]
           : [`COALESCE(${value}, 0)::real`];
       }
-      case 'productionyear': return [`COALESCE(${alias}."ProductionYear", CASE WHEN ${alias}."PremiereDate" IS NULL
+      case 'productionyear': return [`COALESCE(${alias}."ProductionYear", CASE WHEN ${alias}."PremiereDate" IS NULL OR ${project(`${alias}."PremiereDate"`)} !~ '^[0-9]{4}'
         THEN 0 ELSE substring(${project(`${alias}."PremiereDate"`)} from 1 for 4)::integer END, 0)`];
       case 'isfolder': return [`CASE WHEN ${alias}."IsFolder" IS TRUE THEN 0 ELSE 1 END`];
       case 'datecreated': return [`COALESCE(${storedDateOrder(`${alias}."DateCreated"`)}, ${minDate})`];
@@ -2022,8 +2039,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
       default: return undefined;
     }
   };
-  const extractedInteger = (alias: string, property: string) => nativeItemsPlan ? `${alias}.${q('__' + property)}`
-    : safeInt32(`(${safeNativeItemData(alias)} ->> '${property}')`);
+  const extractedInteger = (alias: string, property: string) => `${alias}.${q('__' + property)}`;
   const scalarComparison = (left: string, right: string) => `CASE WHEN ${left} IS NULL THEN CASE WHEN ${right} IS NULL THEN 0 ELSE -1 END
     WHEN ${right} IS NULL THEN 1 WHEN ${left} < ${right} THEN -1 WHEN ${left} > ${right} THEN 1 ELSE 0 END`;
   const memoryAiredEpisodeComparison = (left: string, right: string) => {
@@ -2072,7 +2088,8 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   }
   if (resumableMode !== 'memory' && hasSearchTerm) {
     const term = String(query.searchterm), normalized = cleanValue(term), original = asciiLowerValue(term);
-    order.push(`CASE WHEN i."CleanName" = ${bindNativeText(normalized)} OR ${asciiLower('i."OriginalTitle"')} = ${bindNativeText(original)} THEN 0 WHEN ${sql.sqliteLike('i."CleanName"', bindNativeText(`${normalized} %`))} OR ${sql.sqliteLike(asciiLower('i."OriginalTitle"'), bindNativeText(`${original} %`))} THEN 1 WHEN ${sql.sqliteLike('i."CleanName"', bindNativeText(`${normalized}%`))} OR ${sql.sqliteLike(asciiLower('i."OriginalTitle"'), bindNativeText(`${original}%`))} THEN 2 ELSE 3 END ASC`);
+    const normalizedLike = escapeSqliteLike(normalized), originalLike = escapeSqliteLike(original);
+    order.push(`CASE WHEN ${normalized ? `i."CleanName" = ${bindNativeText(normalized)} OR ` : ''}${asciiLower('i."OriginalTitle"')} = ${bindNativeText(original)} THEN 0 WHEN ${normalized ? `${sql.sqliteLike('i."CleanName"', bindNativeText(`${normalizedLike} %`), "E'\\\\'")} OR ` : ''}${sql.sqliteLike(asciiLower('i."OriginalTitle"'), bindNativeText(`${originalLike} %`), "E'\\\\'")} THEN 1 WHEN ${normalized ? `${sql.sqliteLike('i."CleanName"', bindNativeText(`${normalizedLike}%`), "E'\\\\'")} OR ` : ''}${sql.sqliteLike(asciiLower('i."OriginalTitle"'), bindNativeText(`${originalLike}%`), "E'\\\\'")} THEN 2 ELSE 3 END ASC`);
   }
   const requestedSorts = (query.sortby ?? []).map((name, index) => ({ name: String(name).toLowerCase(), index }))
     .filter(entry => entry.name !== 'default');
@@ -2107,7 +2124,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
     if (name === 'random') { order.push('random()'); continue; }
     let expression = SORT_COLUMNS.get(name);
     if (name === 'premieredate') {
-      expression = `COALESCE(${nativeDateKey('i."PremiereDate"')}, CASE WHEN i."ProductionYear" IS NULL THEN NULL ELSE lpad(i."ProductionYear"::text, 4, '0') || '-01-01T00:00:00.0000000Z' END) COLLATE "C"`;
+      expression = `COALESCE(${nativeDateKey('i."PremiereDate"')}, CASE WHEN i."ProductionYear" BETWEEN 1 AND 9999 THEN lpad(i."ProductionYear"::text, 4, '0') || '-01-01T00:00:00.0000000Z' ELSE NULL END) COLLATE "C"`;
     } else if (expression !== undefined && ['datecreated', 'startdate', 'datelastcontentadded'].includes(name)) {
       expression = `${nativeDateKey(expression)} COLLATE "C"`;
     }
@@ -2335,13 +2352,20 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
     return Object.freeze({ text: `WITH RECURSIVE ${ctes.join(',\n')}
 SELECT "Type", count(*)::integer AS "Count" FROM selected GROUP BY "Type"`, values: Object.freeze(values) });
   }
+  const requestedIdOrder = !nativeItemsPlan && !searchScores?.length && query.ids && query.ids.length > 1 && !query.sortby?.length
+    ? `array_position(${bindTextArray(query.ids.map(idKey), 'requested page ids')}, replace(${nativeTextSql(database.schemaName).guidLower('i."Id"')}, '-', '')) NULLS LAST`
+    : null;
   if (useMemoryInsertion) {
     const simpleAiredOrder = memoryRegisteredSorts.length === 1;
-    ctes.push(`memory_sort_input AS (
+    ctes.push(`memory_sort_input AS MATERIALIZED (
       SELECT memory_source.*, row_number() OVER (ORDER BY ${memoryInsertionSourceOrder.join(', ')}) AS "__input_ordinal"
+        ${!nativeItemsPlan ? `, ${safeInt32(`(aired_data."Data" ->> 'AirsAfterSeasonNumber')`)} AS "__AirsAfterSeasonNumber",
+          ${safeInt32(`(aired_data."Data" ->> 'AirsBeforeSeasonNumber')`)} AS "__AirsBeforeSeasonNumber",
+          ${safeInt32(`(aired_data."Data" ->> 'AirsBeforeEpisodeNumber')`)} AS "__AirsBeforeEpisodeNumber"` : ''}
         ${simpleAiredOrder ? `, (${leafType('memory_source')} = 'Episode') AS "__aired_episode",
           ${postgresRegularEpisodeOrder('memory_source')} AS "__aired_key"` : ''}
       FROM selected memory_source
+      ${!nativeItemsPlan ? `CROSS JOIN LATERAL (SELECT CASE WHEN ${leafType('memory_source')} = 'Episode' AND COALESCE(memory_source."ParentIndexNumber", -1) = 0 THEN ${safeNativeItemData('memory_source')} END AS "Data") aired_data` : ''}
     )`);
     let windowOrder = '';
     if (simpleAiredOrder) {
@@ -2392,10 +2416,11 @@ SELECT "Type", count(*)::integer AS "Count" FROM selected GROUP BY "Type"`, valu
       WHERE memory_state."Step" = memory_state."InputCount"
       ${windowOrder}
     )`);
-    const finalOrder = [...order, 'memory_ordered."__memory_ordinal" ASC', 'i."Id" ASC'];
+    const finalOrder = [...(requestedIdOrder ? [requestedIdOrder] : []), ...order, 'memory_ordered."__memory_ordinal" ASC', 'i."Id" ASC'];
     ctes.push(`ordered_base AS (\n  SELECT i."Id"${nativeItemsPlan ? ', i."__SlotKey"' : ''}, row_number() OVER (ORDER BY ${finalOrder.join(', ')}) AS __ordinal\n  FROM memory_sort_input i\n  JOIN memory_ordered ON memory_ordered."Key"=i."__input_ordinal"\n)`);
   } else {
-    ctes.push(`ordered_base AS (\n  SELECT i."Id"${nativeItemsPlan ? ', i."__SlotKey"' : ''}, row_number() OVER (ORDER BY ${order.join(', ')}) AS __ordinal\n  FROM selected i\n)`);
+    const baseOrder = requestedIdOrder ? [requestedIdOrder, ...order] : order;
+    ctes.push(`ordered_base AS (\n  SELECT i."Id"${nativeItemsPlan ? ', i."__SlotKey"' : ''}, row_number() OVER (ORDER BY ${baseOrder.join(', ')}) AS __ordinal\n  FROM selected i\n)`);
   }
   if (query.adjacentto) {
     const adjacentId = bind(idKey(query.adjacentto));
@@ -2406,15 +2431,9 @@ SELECT "Type", count(*)::integer AS "Count" FROM selected GROUP BY "Type"`, valu
   const pageGate = countBeforeOrdering && startIndex > 0
     ? ` WHERE (SELECT "TotalRecordCount" FROM total) > ${bind(startIndex)}` : '';
   ctes.push(`page AS (SELECT "Id"${nativeItemsPlan ? ', "__SlotKey"' : ''}, __ordinal FROM ordered${pageGate} ORDER BY __ordinal${pagination})`);
-  const requestedPageOrder = !nativeItemsPlan && !searchScores?.length && query.ids && query.ids.length > 1 && !query.sortby?.length
-    ? `array_position(${bindTextArray(query.ids.map(idKey), 'requested page ids')}, replace(${nativeTextSql(database.schemaName).guidLower("page.\"Id\"")}, '-', '')) NULLS LAST, `
-    : '';
-  const ordinal = includeOrdinal ? `, row_number() OVER (ORDER BY ${requestedPageOrder}page.__ordinal NULLS LAST) AS "__ordinal"` : '';
+  const ordinal = includeOrdinal ? `, row_number() OVER (ORDER BY page.__ordinal NULLS LAST) AS "__ordinal"` : '';
   const text = `WITH RECURSIVE ${ctes.join(',\n')}\nSELECT page."Id", total."TotalRecordCount"${nativeItemsPlan ? ', page."__SlotKey"' : ''}${ordinal}\nFROM total\nLEFT JOIN page ON TRUE\nORDER BY page.__ordinal NULLS LAST`;
-  const orderedText = requestedPageOrder
-    ? text.replace('ORDER BY page.__ordinal NULLS LAST', `ORDER BY ${requestedPageOrder}page.__ordinal NULLS LAST`)
-    : text;
-  return Object.freeze({ text: orderedText, values: Object.freeze(values), startIndex, limit });
+  return Object.freeze({ text, values: Object.freeze(values), startIndex, limit });
 }
 
 const itemPageSize = 128;
@@ -2624,12 +2643,13 @@ export async function queryPostgresDtoChildCounts(database: ItemQueryDatabase & 
     userId: options.userId,
     visibility: options.userId == null ? undefined : accessVisibility,
   };
-  const { ismissing: _hierarchicalMissing, ...linkedQuery } = query;
+  const { ismissing: _hierarchicalMissing, limit: _countLimit, startindex: _countStartIndex, ...linkedQuery } = query;
+  const { limit: _hierLimit, startindex: _hierStartIndex, ...hierarchicalQuery } = query;
   const linkedPlan = buildPostgresItemPageQuery(database, linkedQuery, {
     ...planOptions,
     scope: { linkedParentIds: parentIds },
   });
-  const hierarchicalPlan = buildPostgresItemPageQuery(database, options.userId == null ? linkedQuery : query, {
+  const hierarchicalPlan = buildPostgresItemPageQuery(database, options.userId == null ? linkedQuery : hierarchicalQuery, {
     ...planOptions,
     itemIdsPlan: hierarchyIds,
   });

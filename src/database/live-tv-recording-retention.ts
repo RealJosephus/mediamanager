@@ -6,6 +6,8 @@ export type LiveTvStateKind = 'timers' | 'seriesTimers';
 export interface LiveTvStateDatabase {
   controlSchema: string;
   client: Pick<PostgresClient, 'query'>;
+  readonly inTransaction?: boolean;
+  transaction?<Result>(operation: (database: LiveTvStateDatabase) => Result | PromiseLike<Result>): Promise<Result>;
 }
 const stateTable = (database: Pick<LiveTvStateDatabase, 'controlSchema'>) => `${q(database.controlSchema)}.state`;
 const prefix = (kind: LiveTvStateKind) => `liveTvRecordingRetention:${kind}:`;
