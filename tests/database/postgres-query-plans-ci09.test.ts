@@ -270,6 +270,10 @@ test('CI-09 PERF-1 & PERF-4: visibility-constrained queries, similar items, and 
   const allowedLib = id(2);
   const blockedLib = id(3);
   await database.insert('Users', { ...blank('Users'), Id: userId, Username: 'restricted', NormalizedUsername: 'RESTRICTED' });
+  await database.insertBatch('BaseItems', [
+    { ...blank('BaseItems'), Id: allowedLib, TopParentId: allowedLib, Type: 'MediaBrowser.Controller.Entities.CollectionFolder', IsFolder: true, Name: 'Allowed Library', CleanName: 'allowed library', SortName: 'allowed library', PresentationUniqueKey: allowedLib, Data: '{}' },
+    { ...blank('BaseItems'), Id: blockedLib, TopParentId: blockedLib, Type: 'MediaBrowser.Controller.Entities.CollectionFolder', IsFolder: true, Name: 'Blocked Library', CleanName: 'blocked library', SortName: 'blocked library', PresentationUniqueKey: blockedLib, Data: '{}' },
+  ]);
   await database.insert('ItemValues', { ItemValueId: id(900), Type: 2, Value: 'Sci-Fi', CleanValue: 'sci-fi' });
 
   const diagnostics: Record<string, unknown> = {};
@@ -285,6 +289,7 @@ test('CI-09 PERF-1 & PERF-4: visibility-constrained queries, similar items, and 
         TopParentId: inAllowed ? allowedLib : blockedLib,
         ParentId: inAllowed ? allowedLib : blockedLib,
         Type: 'MediaBrowser.Controller.Entities.Movies.Movie',
+        IsMovie: true,
         MediaType: 'Video',
         Name: `Film ${n}`,
         CleanName: `film ${n}`,

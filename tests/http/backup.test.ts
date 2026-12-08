@@ -823,13 +823,18 @@ for (const mode of [0o444, 0o400] as const) {
     await backups.stageRestore(archive.Path, testDouble<import('../../src/system/lifecycle.js').LifecycleControl>({
       admit: () => testDouble<Readonly<{ commit(): void; cancel(): void }>>({ cancel() {} }),
     }));
+    let injected = false;
     const interrupted = new SystemBackups(testDouble<NonNullable<ConstructorParameters<typeof SystemBackups>[0]>>({
       ...backups,
       store: testDouble<import('../../src/database/domain-store.js').DomainStore<import('../../src/database/postgres.js').PostgresDatabase>>({
         transaction: (callback: Parameters<NonNullable<NonNullable<import('../../src/database/domain-store.js').DomainStore<import('../../src/database/postgres.js').PostgresDatabase>>['transaction']>>[0]) =>
           backups.store.transaction(async db => {
-            await callback(db);
-            throw new Error('Injected failure after read-only file publication');
+            const result = await callback(db);
+            if (!injected) {
+              injected = true;
+              throw new Error('Injected failure after read-only file publication');
+            }
+            return result;
           }),
       }),
     }));

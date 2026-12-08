@@ -107,7 +107,8 @@ test('LiveTvManagement deletes an existing ordinary item through the real librar
   const events: string[] = []; fixture.library.on('ItemRemoved', event => events.push(idKey(event.Item.Id)));
   const user = userFor(false, true);
   assert.equal((await fixture.library.getDeletionItem(item!.Id, { user }))!.canDelete, false);
-  const liveTv = new LiveTvService(); t.after(() => liveTv.close());
+  const liveTv = new LiveTvService({ configurationDirectoryPath: path.join(loaded.dataPath!, 'config') }); t.after(() => liveTv.close());
+  await liveTv.saveConfiguration({ RecordingPath: 'Z:\\ExistingRecordings' });
   const liveTvRecordings = new LiveTvRecordingsService({ liveTv, library: fixture.library, mediaAssets: assets, dataPath: loaded.dataPath! });
   const request = await application(t, { liveTvRecordings });
   assert.equal((await request('/LiveTv/Recordings/' + item!.Id, { method: 'DELETE', role: 'management' })).status, 204);

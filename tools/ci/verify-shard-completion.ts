@@ -94,6 +94,21 @@ function parseFileProgress(stderrText: string, selected: readonly string[]) {
   return { hasProgressEvents: terminal.size > 0, passedFiles, failedFiles, skippedFiles, incompleteFiles };
 }
 
+async function resolveShardReceiptDir(artifactDir: string): Promise<string> {
+  if (await readJsonFile(path.join(artifactDir, 'scope.json')) !== null) return artifactDir;
+  const children = await readdir(artifactDir, { withFileTypes: true }).catch(() => []);
+  const candidates = children
+    .filter(entry => entry.isDirectory() && entry.name.startsWith('ci-'))
+    .map(entry => entry.name)
+    .sort()
+    .reverse();
+  for (const name of candidates) {
+    const candidate = path.join(artifactDir, name);
+    if (await readJsonFile(path.join(candidate, 'scope.json')) !== null) return candidate;
+  }
+  return artifactDir;
+}
+
 export async function verifyShardCompletion({
   artifactsDir,
   platforms,
@@ -155,10 +170,11 @@ export async function verifyShardCompletion({
         continue;
       }
 
-      const scopeRaw = await readJsonFile(path.join(located.dir, 'scope.json'));
-      const resultRaw = await readJsonFile(path.join(located.dir, 'result.json'));
-      const strictResultRaw = await readJsonFile(path.join(located.dir, 'strict', 'result.json'));
-      const stderrText = await readFile(path.join(located.dir, 'strict', 'stderr.txt'), 'utf8').catch(() => '');
+      const receiptDir = await resolveShardReceiptDir(located.dir);
+      const scopeRaw = await readJsonFile(path.join(receiptDir, 'scope.json'));
+      const resultRaw = await readJsonFile(path.join(receiptDir, 'result.json'));
+      const strictResultRaw = await readJsonFile(path.join(receiptDir, 'strict', 'result.json'));
+      const stderrText = await readFile(path.join(receiptDir, 'strict', 'stderr.txt'), 'utf8').catch(() => '');
 
       const scope = parseScope(scopeRaw);
       const shardErrors: string[] = [];
