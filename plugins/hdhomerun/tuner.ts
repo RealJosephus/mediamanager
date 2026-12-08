@@ -165,6 +165,8 @@ export class HdHomerunTuner {
   get cachePath() { return this.#pathOptions.cachePath; }
   async deleteHostCache(id: string, options?: TunerRequest): Promise<void> {
     if (!id || /[\\/:\0]/u.test(id)) return;
+    this.#model.delete(id);
+    this.#channels.delete(id);
     const cachePath = this.cachePath;
     if (!cachePath || !path.isAbsolute(cachePath)) return;
     await this.#run(options, async (_configuration, signal) => {

@@ -299,12 +299,14 @@ export class TmdbClient {
 
   movie(id: TmdbIdentifier, language: TmdbLanguage, imageLanguages: string | null | undefined, countryCode: TmdbCountry, options?: TmdbRequestOptions) {
     const append = ['credits', 'releases', 'images', 'videos', ...(!this.configuration.ExcludeTagsMovies ? ['keywords'] : [])];
-    return this.#cached(`movie-${id}-${language ?? ''}`, options, () => this.request(`movie/${encodeURIComponent(String(id))}`, { language: normalizeLanguage(language, countryCode), include_image_language: imageLanguages, append_to_response: append.join(',') }, options));
+    const key = `movie-${id}-${language ?? ''}-${!this.configuration.ExcludeTagsMovies}`;
+    return this.#cached(key, options, () => this.request(`movie/${encodeURIComponent(String(id))}`, { language: normalizeLanguage(language, countryCode), include_image_language: imageLanguages, append_to_response: append.join(',') }, options));
   }
 
   series(id: TmdbIdentifier, language: TmdbLanguage, imageLanguages: string | null | undefined, countryCode: TmdbCountry, options?: TmdbRequestOptions) {
     const append = ['credits', 'aggregate_credits', 'images', 'external_ids', 'videos', 'content_ratings', 'episode_groups', ...(!this.configuration.ExcludeTagsSeries ? ['keywords'] : [])];
-    return this.#cached(`series-${id}-${language ?? ''}`, options, () => this.request(`tv/${encodeURIComponent(String(id))}`, { language: normalizeLanguage(language, countryCode), include_image_language: imageLanguages, append_to_response: append.join(',') }, options));
+    const key = `series-${id}-${language ?? ''}-${!this.configuration.ExcludeTagsSeries}`;
+    return this.#cached(key, options, () => this.request(`tv/${encodeURIComponent(String(id))}`, { language: normalizeLanguage(language, countryCode), include_image_language: imageLanguages, append_to_response: append.join(',') }, options));
   }
 
   collection(id: TmdbIdentifier, language: TmdbLanguage, imageLanguages: string | null | undefined, countryCode: TmdbCountry, options?: TmdbRequestOptions) {
@@ -323,7 +325,7 @@ export class TmdbClient {
     countryCode: TmdbCountry, options?: TmdbRequestOptions): Promise<unknown> {
     const selected = options?.episodeGroupId;
     if (selected?.trim()) {
-      return this.#cached(JSON.stringify(['episode-group', selected, language]), options, () =>
+      return this.#cached(`episode-group-${selected}-${language ?? ''}`, options, () =>
         this.request('tv/episode_group/' + encodeURIComponent(selected), { language: normalizeLanguage(language, countryCode) }, options));
     }
     const groupTypes: Readonly<Record<string, number | undefined>> = { originalAirDate: 1, absolute: 2, dvd: 3, digital: 4, storyArc: 5, production: 6, tv: 7 };
@@ -360,7 +362,8 @@ export class TmdbClient {
     const apiTypes: Readonly<Record<string, string | undefined>> = { Movie: 'movie', Series: 'tv', Person: 'person', BoxSet: 'collection' };
     const apiType = apiTypes[type];
     if (!apiType) throw new TypeError(`Unsupported TMDB search type: ${type}`);
-    const key = type === 'Person' ? `searchperson-${name}` : type === 'BoxSet' ? `collectionsearch-${name}-${language ?? ''}` : `${type === 'Movie' ? 'moviesearch' : 'searchseries'}-${name}-${year ?? 0}-${language ?? ''}`;
+    const includeAdult = type === 'BoxSet' ? '' : `-${Boolean(this.configuration.IncludeAdult)}`;
+    const key = type === 'Person' ? `searchperson-${name}${includeAdult}` : type === 'BoxSet' ? `collectionsearch-${name}-${language ?? ''}` : `${type === 'Movie' ? 'moviesearch' : 'searchseries'}-${name}-${year ?? 0}-${language ?? ''}${includeAdult}`;
     const query: Record<string, unknown> = { query: name };
     if (type !== 'Person') query.language = normalizeLanguage(language, countryCode);
     if (type !== 'BoxSet') query.include_adult = this.configuration.IncludeAdult;

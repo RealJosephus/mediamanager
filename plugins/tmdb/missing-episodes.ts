@@ -306,9 +306,13 @@ async function reconcileEpisodes({ state, lifecycle, item, seriesId, remoteSeaso
         const physical = !ours && !child.IsVirtualItem;
         if (physical) {
           if (hasSlot) {
-            const key = slotKey(seasonNumber, episodeNumber);
-            physicalSlots.add(key);
-            allSlots.add(key);
+            const endNumber = typeof child.IndexNumberEnd === 'number' && Number.isInteger(child.IndexNumberEnd) && child.IndexNumberEnd > episodeNumber
+              ? Math.min(child.IndexNumberEnd, episodeNumber + 500) : episodeNumber;
+            for (let ep = episodeNumber; ep <= endNumber; ep++) {
+              const key = slotKey(seasonNumber, ep);
+              physicalSlots.add(key);
+              allSlots.add(key);
+            }
           }
           if (episodeTmdb != null) {
             physicalTmdbIds.add(episodeTmdb);
@@ -381,10 +385,16 @@ async function reconcileEpisodes({ state, lifecycle, item, seriesId, remoteSeaso
         if (matchedOrdinal !== undefined) {
           await children.withItemAtOrdinal(matchedOrdinal, async current => withSeason(seasonNumber, remoteSeason.name, async season => {
             let changed = updateVirtualEpisode(current, remoteEpisode, premiere);
+            const renumbered = current.ParentIndexNumber !== seasonNumber || current.IndexNumber !== episodeNumber;
+            if (renumbered) {
+              current.ParentIndexNumber = seasonNumber;
+              current.IndexNumber = episodeNumber;
+              changed = true;
+            }
             if (!sameId(current.ParentId, season.Id)) {
               current.ParentId = season.Id; current.SeasonId = season.Id; current.SeasonName = season.Name; changed = true;
             }
-            if (current.PresentationUniqueKey == null || current.PresentationUniqueKey === '') {
+            if (renumbered || current.PresentationUniqueKey == null || current.PresentationUniqueKey === '') {
               const keyContext = { series: item, libraryOptions: undefined };
               current.PresentationUniqueKey = createPresentationUniqueKey(current, keyContext); changed = true;
             }

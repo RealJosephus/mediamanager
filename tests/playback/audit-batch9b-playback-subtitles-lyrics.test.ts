@@ -23,6 +23,7 @@ test('§5.6: SAMI rejects overflowing 19-digit millisecond timestamps, subtitles
   assert.equal(cues[0].StartPositionTicks, 10_000_000n);
 
   const srt = convertSubtitle('1\n00:00:01,000 --> 00:00:02,000\nHello', 'srt', 'vtt', { startPositionTicks: 50_000_000n, copyTimestamps: false });
+  assert.ok(typeof srt === 'string');
   assert.doesNotMatch(srt, /-\d/u);
 
   const ttmlCustom = writeTtmlSubtitle(
@@ -99,12 +100,13 @@ test('§5.6: Lyrics enforce maximumLyricBytes on provider responses, guard empty
   // Verify deleteLyricFiles closes streamPaths BEFORE calling vfs.stat/delete
   const order: string[] = [];
   await deleteLyricFiles({
-    streamPaths: async (_id, consume) => {
+    streamPaths: async <Result>(_id: string, consume: (pages: AsyncIterable<readonly unknown[]>) => Result | PromiseLike<Result>) => {
       order.push('cursor-open');
-      await consume((async function* () { yield ['/media/song.lrc']; })());
+      const result = await consume((async function* () { yield ['/media/song.lrc']; })());
       order.push('cursor-closed');
+      return result;
     },
-    withStorageGeneration: async op => op(),
+    withStorageGeneration: <Result>(op: () => Result) => op(),
     identityMap: { resolve: () => '/media/song.lrc' } as never,
     vfs: {
       stat: async () => { order.push('vfs-stat'); return { kind: 'file' }; },

@@ -92,21 +92,36 @@ export function createSchedulesDirectProvider(options: SchedulesDirectOptions = 
   const tokens = new Map<string, PendingRequest>();
   const statusCache = new Map<string | null | undefined, PendingRequest>();
   const retryTimes = new Map<string, number>();
-  let offlineUntil = 0, loginAfter = 0, metadataUntil = 0, tokenGeneration = imagePolicy?.tokenGeneration;
-  async function applyCode(code: unknown): Promise<void> {
-    if ([4001, 4002, 4003, 4005, 4007, 4008, 4010].some(value => value === code)) loginAfter = Infinity;
+  const loginAfterByAccount = new Map<string, number>();
+  const metadataUntilByAccount = new Map<string, number>();
+  let offlineUntil = 0, tokenGeneration = imagePolicy?.tokenGeneration;
+  const accountKey = (account: string | null | undefined) => account?.trim().toLowerCase() ?? '';
+  const accountLoginAfter = (account: string | null | undefined) => loginAfterByAccount.get(accountKey(account)) ?? 0;
+  const accountMetadataUntil = (account: string | null | undefined) => metadataUntilByAccount.get(accountKey(account)) ?? 0;
+  const setAccountLoginAfter = (account: string | null | undefined, until: number) => {
+    const key = accountKey(account);
+    loginAfterByAccount.set(key, Math.max(loginAfterByAccount.get(key) ?? 0, until));
+  };
+  const setAccountMetadataUntil = (account: string | null | undefined, until: number) => {
+    const key = accountKey(account);
+    metadataUntilByAccount.set(key, Math.max(metadataUntilByAccount.get(key) ?? 0, until));
+  };
+  async function applyCode(code: unknown, account?: string | null): Promise<void> {
+    if ([4001, 4002, 4003, 4005, 4007, 4008, 4010].some(value => value === code)) setAccountLoginAfter(account, Infinity);
     else if (code === 3000) offlineUntil = Math.max(offlineUntil, now() + 3600000);
-    else if (code === 3001 || code === 4004) loginAfter = Math.max(loginAfter, now() + 1800000);
-    else if (code === 4009) loginAfter = Math.max(loginAfter, now() + day);
+    else if (code === 3001 || code === 4004) setAccountLoginAfter(account, now() + 1800000);
+    else if (code === 4009) setAccountLoginAfter(account, now() + day);
     if (code === 4009 || code === 4010) {
-      metadataUntil = Math.max(metadataUntil, (Math.floor(now() / day) + 1) * day);
+      setAccountMetadataUntil(account, (Math.floor(now() / day) + 1) * day);
       await imagePolicy?.markMetadataLimit?.();
     }
     if ([4009, 4010, 5002, 5003, 5004].some(value => value === code)) await imagePolicy?.markImageLimit?.();
-    if (loginAfter > now() || offlineUntil > now()) tokens.clear();
+    if (offlineUntil > now()) tokens.clear();
+    else if (accountLoginAfter(account) > now() && account != null) tokens.delete(account);
   }
   async function request(info: ListingsProviderInfo | null, route: string,
-    { method = 'GET', body, signal, retry = true }: ScheduleRequestOptions = {}): Promise<unknown> {
+    { method = 'GET', body, signal, retry = true }: ScheduleRequestOptions = {}, accountOverride?: string | null): Promise<unknown> {
+    const account = accountOverride ?? info?.Username;
     const token = route === '/token' ? null : await getToken(info, signal);
     if (!token && route !== '/token' && route !== '/status') throw authError();
     const timeout = AbortSignal.timeout(100000);
@@ -122,23 +137,23 @@ export function createSchedulesDirectProvider(options: SchedulesDirectOptions = 
     catch (error) { if (response.ok) throw error; }
     const code = fields(value).code;
     if (response.ok && (!code || route === '/schedules')) return value;
-    await applyCode(code);
+    await applyCode(code, account);
     if (route !== '/token' && retry && response.status < 500 && ([1004, 1010, 4006].some(value => value === code) || response.status === 403 && code == null)) {
-      tokens.clear();
-      return request(info, route, { method, body, signal, retry: false });
+      if (account != null) tokens.delete(account); else tokens.clear();
+      return request(info, route, { method, body, signal, retry: false }, account);
     }
     throw Object.assign(new Error('Schedules Direct request failed (' + response.status + ')'), { httpStatus: response.status, sdCode: code });
   }
   async function getToken(info: ListingsProviderInfo | null, signal?: AbortSignal): Promise<unknown> {
     signal?.throwIfAborted();
     if (tokenGeneration !== imagePolicy?.tokenGeneration) { tokens.clear(); tokenGeneration = imagePolicy?.tokenGeneration; }
-    if (!info?.Username?.trim() || !info.Password || now() < Math.max(loginAfter, offlineUntil)) return null;
+    if (!info?.Username?.trim() || !info.Password || now() < Math.max(accountLoginAfter(info.Username), offlineUntil)) return null;
     const account = info.Username;
     let entry = tokens.get(account);
     if (!entry || entry.expires <= now()) {
       const controller = new AbortController();
       const password = createHash('sha1').update(info.Password.replace(/[^\x00-\x7f]/gu, '?'), 'ascii').digest('hex');
-      const pending = request(null, '/token', { method: 'POST', body: { username: info.Username, password }, signal: controller.signal })
+      const pending = request(null, '/token', { method: 'POST', body: { username: info.Username, password }, signal: controller.signal }, account)
         .then(value => {
           const result = fields(value);
           if (result.message !== 'OK' || !result.token) throw authError();
@@ -151,7 +166,7 @@ export function createSchedulesDirectProvider(options: SchedulesDirectOptions = 
         active.settled = true;
         if (tokens.get(account) === active) tokens.delete(account);
         const status = fields(error).httpStatus;
-        if (Number(status) >= 400 && Number(status) < 500) loginAfter = Math.max(loginAfter, now() + 1800000);
+        if (Number(status) >= 400 && Number(status) < 500) setAccountLoginAfter(account, now() + 1800000);
       });
     }
     return waitForRequest(tokens, account, entry, signal);
@@ -221,8 +236,9 @@ export function createSchedulesDirectProvider(options: SchedulesDirectOptions = 
     name: 'Schedules Direct', type: 'SchedulesDirect',
     artworkToken(info: ListingsProviderInfo, { signal }: ListingsRequest = {}) { return getToken(info, signal); },
     async validate(info: ListingsProviderInfo, validateLogin: boolean, validateListings: boolean, { signal }: ListingsRequest = {}) {
-      loginAfter = offlineUntil = 0;
-      statusCache.clear();
+      offlineUntil = 0;
+      loginAfterByAccount.delete(accountKey(info.Username));
+      statusCache.delete(info.Username);
       if (info.Username != null) tokens.delete(info.Username);
       if (validateLogin) {
         required(info.Username, 'info.Username'); required(info.Password, 'info.Password');
@@ -290,10 +306,11 @@ export function createSchedulesDirectProvider(options: SchedulesDirectOptions = 
       return imagePolicy.getCountries();
     },
     async getPrograms(info: ListingsProviderInfo, channelId: string | null, start: ListingsDate, end: ListingsDate, { signal }: ListingsRequest = {}) {
-      if (metadataUntil > now() || await imagePolicy?.isMetadataDailyLimitActive?.()) throw new Error('The Schedules Direct daily request limit has been reached.');
+      if (accountMetadataUntil(info.Username) > now() || await imagePolicy?.isMetadataDailyLimitActive?.()) throw new Error('The Schedules Direct daily request limit has been reached.');
       const station = required(channelId, 'channelId').replace(/\.json\.schedulesdirect\.org/giu, '').replace(/^I+/u, '');
       await authorized(info, signal);
-      return getSchedulePrograms(station, start, end, { now, signal, api, listingId: info.Id, retryTimes, imagePolicy, applyCode,
+      return getSchedulePrograms(station, start, end, { now, signal, api, listingId: info.Id, retryTimes, imagePolicy,
+        applyCode: code => applyCode(code, info.Username),
         cacheName, readCache, writeCache, pruneScheduleCache, post: (route, body) => request(info, route, { method: 'POST', body, signal }) });
     },
   };

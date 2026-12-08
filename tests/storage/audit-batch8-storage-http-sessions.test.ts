@@ -202,9 +202,9 @@ test('§5.4: getHomeSections treats null ExcludedFolders as empty instead of thr
   const layout = [{ Id: 's1', SectionType: 'latestmediablock', ExcludedFolders: null }];
   const sections = await getHomeSections({
     store: {
-      run: async (op) => op({
+      run: async (op: (db: { rows: () => Promise<Array<{ Value: string }>> }) => Promise<unknown>) => op({
         rows: async () => [{ Value: JSON.stringify(layout) }],
-      } as never),
+      }),
     } as never,
     users: { loadUser: async () => user } as never,
     library: { getViews: async () => ({ Items: [{ Id: '22222222-2222-2222-2222-222222222222', Name: 'Movies', CollectionType: 'movies' }] }) },

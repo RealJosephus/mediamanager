@@ -49,7 +49,11 @@ const defaultIds = ['Imdb', 'Tmdb', 'Tvdb', 'TvRage', 'Zap2It', 'MusicBrainzArti
 const isVideo = (type: string) => ['Movie', 'Video', 'MusicVideo', 'Episode'].includes(type);
 const videoParser = (type: string) => ['Movie', 'Video', 'MusicVideo'].includes(type);
 const integer = (value: string | null | undefined) => value != null && /^\s*[+-]?\d+\s*$/.test(value) && Number(value) >= -2147483648 && Number(value) <= 2147483647 ? Number(value) : null;
-const decimal = (value: string) => /^\d*(?:\.\d*)?$/.test(value) && /\d/.test(value) ? Math.fround(Number(value)) : null;
+const decimal = (value: string) => {
+  if (!/^\d*(?:\.\d*)?$/.test(value) || !/\d/.test(value)) return null;
+  const rounded = Math.fround(Number(value));
+  return Number.isFinite(rounded) ? rounded : null;
+};
 const add = (item: NfoItem, key: 'Studios' | 'Genres' | 'Tags', value: string) => {
   const list = item[key] ??= [];
   if (!list.some(entry => entry.toLowerCase() === value.toLowerCase())) list.push(value);
@@ -148,7 +152,11 @@ function parseNode(node: XmlNode, result: NfoParseResult, context: NfoParseConte
     case 'genre': for (const entry of raw.split('/').map(clrTrim).filter(Boolean)) add(item, 'Genres', entry); break;
     case 'style': case 'tag': if (value) add(item, 'Tags', value); break;
     case 'year': { const number = integer(raw); if (number !== null && number > 1850) item.ProductionYear = number; break; }
-    case 'criticrating': if (value && Number.isFinite(Number(value.replaceAll(',', '')))) item.CriticRating = Math.fround(Number(value.replaceAll(',', ''))); break;
+    case 'criticrating': {
+      const rounded = value ? Math.fround(Number(value.replaceAll(',', ''))) : NaN;
+      if (Number.isFinite(rounded)) item.CriticRating = rounded;
+      break;
+    }
     case 'rating': case 'communityrating': { const number = decimal(raw.replaceAll(',', '.')); if (number != null && (node.name === 'rating' || number >= 0 && number <= 10)) item.CommunityRating = number; break; }
     case 'ratings':
       for (const rating of node.children.filter((entry) => entry.name === 'rating')) {

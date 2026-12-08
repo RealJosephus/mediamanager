@@ -20,11 +20,16 @@ const rationalText = (value: string | null | undefined) => {
   if (value == null || clrTrim(value) === '') return null;
   const parts = value.split('/'), parsed = parts.map(value => {
     const text = clrTrim(value).replaceAll(',', '');
-    if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u.test(text)) return Number(text);
-    return ['NaN', 'Infinity', '+Infinity', '-Infinity'].includes(text) ? Number(text) : null;
+    if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u.test(text)) {
+      const parsedNumber = Number(text);
+      return Number.isFinite(parsedNumber) ? parsedNumber : null;
+    }
+    return null;
   });
   if (parts.length === 1) return parsed[0];
-  return parts.length === 2 && parsed[0] != null && parsed[1] != null && parsed[1] !== 0 ? parsed[0] / parsed[1] : null;
+  if (parts.length !== 2 || parsed[0] == null || parsed[1] == null || parsed[1] === 0) return null;
+  const ratio = parsed[0] / parsed[1];
+  return Number.isFinite(ratio) ? ratio : null;
 };
 
 function calendarValid(year: number, month: number, day: number, hour: number, minute: number, second: number) {
@@ -298,7 +303,8 @@ function pngTags(bytes: Buffer): ParsedPhotoFile {
   let xmp: ParsedPhotoFile['xmp'];
   const texts = new Map<string, string>();
   const inflate = (value: Buffer) => {
-    try { return inflateSync(value, { maxOutputLength: Math.max(1, textBudget) }); }
+    if (textBudget <= 0) fail('PNG text exceeds the metadata size limit.');
+    try { return inflateSync(value, { maxOutputLength: textBudget }); }
     catch { fail('Invalid compressed PNG metadata.'); }
   };
   for (let offset = 8; offset + 12 <= bytes.length;) {

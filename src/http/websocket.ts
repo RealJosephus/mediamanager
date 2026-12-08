@@ -47,7 +47,7 @@ const pushSubscription = (list: Subscription[], entry: Subscription) => {
 type SocketAuthentication = RequestAuthentication<UserSnapshot>;
 type LogoutListener = (token: string) => void;
 interface WebSocketAuthentication {
-  authenticate(request: IncomingMessage): RouteAuthentication | PromiseLike<RouteAuthentication>;
+  authenticate(request: IncomingMessage, options?: { skipDeviceUpdate?: boolean }): RouteAuthentication | PromiseLike<RouteAuthentication>;
   read?(request: IncomingMessage): { Client?: unknown } | null | undefined;
   authorize?(auth: RouteAuthentication, options: { policy: RoutePolicy; remoteEndPoint: string | null; startupWizardCompleted: boolean }): unknown;
   checkUserAccess?(user: UserSnapshot, options: { remoteEndPoint: string | null }): unknown;
