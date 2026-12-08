@@ -662,9 +662,18 @@ interface HlsJobInput {
   cacheDirectory: string;
   openRead?: OpenLiveRead;
   eventId?: string;
+  itemId?: string;
   disc?: HlsDiskInput;
   audioTimeline?: string;
 }
+
+export interface HlsEventAccess {
+  itemId?: string;
+  userId?: string;
+  isApiKey?: boolean;
+}
+
+const normalizeHlsId = (value: string | null | undefined) => value?.replaceAll('-', '').toLowerCase() ?? '';
 
 interface HlsJob extends HlsJobInput, TranscodeJob {
   options: HlsOptions;
@@ -879,11 +888,11 @@ export class HlsService {
       void this.#remove(victim).catch(error => this.onError(error));
     }
   }
-  #createJob({ key, plan, options, source, virtualPath, version, cacheDirectory, openRead, eventId, disc, audioTimeline }: HlsJobInput) {
+  #createJob({ key, plan, options, source, virtualPath, version, cacheDirectory, openRead, eventId, itemId, disc, audioTimeline }: HlsJobInput) {
     if (this.#closed) throw failure('closed', 'HLS is closed.');
     this.#evictCompletedCacheOverflow();
     if ([...this.#jobs.values()].filter(value => !value.exited && !matchesJob(value, options.DeviceId, options.PlaySessionId)).length >= this.maxConcurrentJobs) throw failure('busy', 'The HLS concurrency limit has been reached.');
-    const job: HlsJob = { key, plan, options, source, virtualPath, version, cacheDirectory, openRead, eventId, disc, audioTimeline,
+    const job: HlsJob = { key, plan, options, source, virtualPath, version, cacheDirectory, openRead, eventId, itemId, disc, audioTimeline,
       controller: new AbortController(), readers: 0, activeSegments: new Map(), pendingReaders: new Set(), tail: Promise.resolve(), lastTouchedAt: Date.now(),
       directory: this.#cache.create(cacheDirectory) };
     job.directory.catch(() => {});
@@ -919,7 +928,7 @@ export class HlsService {
   }
 
   eventPlaylist(source: HlsSource, virtualPath: string | undefined, options: HlsOptions, request: BinaryRequest, response: ServerResponse,
-    { openRead }: { openRead?: OpenLiveRead } = {}) {
+    { openRead, itemId }: { openRead?: OpenLiveRead; itemId?: string } = {}) {
     return this.#track(async () => {
       const configuration = this.getEncodingOptions();
       const plan: HlsExecutablePlan = { ...this.plan(source, options, configuration), execution: {
@@ -939,11 +948,13 @@ export class HlsService {
           version = conditionalReadVersion(this.vfs, inputPath, info);
         }
       }
-      const key = createHash('sha256').update(json(['event', cacheDirectory, source.LiveStreamId ? [source.LiveStreamId, source.Path] : virtualPath,
-        version, disc ? undefined : this.#versionOwner(virtualPath, version), request.headers['user-agent'], options.DeviceId, options.PlaySessionId, cachePlan(plan)])).digest('hex');
+      const ownerItemId = itemId ?? source.Id ?? undefined;
+      const key = createHash('sha256').update(json(['event', cacheDirectory, ownerItemId ? normalizeHlsId(ownerItemId) : null,
+        source.LiveStreamId ? [source.LiveStreamId, source.Path] : virtualPath,
+        version, disc ? undefined : this.#versionOwner(virtualPath, version), request.headers['user-agent'], options.DeviceId, options.PlaySessionId, options.PlaybackUserId, cachePlan(plan)])).digest('hex');
       const current = this.#jobs.get(key);
       const job = current ?? this.#createJob({ key, plan, options, source, virtualPath, version, cacheDirectory, openRead, disc,
-        eventId: randomUUID().replaceAll('-', '') });
+        eventId: randomUUID().replaceAll('-', ''), itemId: ownerItemId });
       await this.#withEventReader(job, request, response, async signal => {
         const directory = await job.directory, playlist = path.join(directory, 'main.m3u8');
         if (!job.eventStart) {
@@ -983,9 +994,17 @@ export class HlsService {
     });
   }
 
-  eventArtifact(playlistId: string, filename: string, isPlaylist = false) {
+  hasEventPlaylist(playlistId: string) {
+    return this.#events.has(lower(playlistId));
+  }
+
+  eventArtifact(playlistId: string, filename: string, isPlaylist = false, access?: HlsEventAccess) {
     const job = this.#events.get(lower(playlistId));
-    if (!job || (!isPlaylist && !new RegExp(`^${job.eventId}(?:[0-9]+${job.plan.container === 'mp4' ? '|-1' : ''})\\.${job.plan.container}$`, 'u').test(filename))) return null;
+    if (!job) return null;
+    if (access?.itemId !== undefined && job.itemId !== undefined && normalizeHlsId(job.itemId) !== normalizeHlsId(access.itemId)) return null;
+    if (isPlaylist && job.options.PlaybackUserId && access?.userId && !access.isApiKey
+      && normalizeHlsId(job.options.PlaybackUserId) !== normalizeHlsId(access.userId)) return null;
+    if (!isPlaylist && !new RegExp(`^${job.eventId}(?:[0-9]+${job.plan.container === 'mp4' ? '|-1' : ''})\\.${job.plan.container}$`, 'u').test(filename)) return null;
     return new BinaryResult((request, response) => this.#track(async () => {
       await this.#withEventReader(job, request, response, async signal => {
         checkAbort(signal);

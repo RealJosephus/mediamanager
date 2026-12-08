@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { clrTrim } from '../metadata/whitespace.js';
 import { requestPath } from '../network/http-request.js';
-import { existingHlsCacheDirectory, hasLegacyHlsPlaylist, openLegacyHlsArtifact } from '../playback/legacy-hls-cache.js';
+import { existingHlsCacheDirectory, hasLegacyHlsPlaylist, isLegacyHlsSegmentForPlaylist, openLegacyHlsArtifact } from '../playback/legacy-hls-cache.js';
 import { BindingError, HttpResult } from './binding.js';
 import { binaryStreamResult } from './binary-result.js';
 import { getMimeType } from './mime-types.js';
@@ -22,7 +22,10 @@ function requireRouteValues(params: RouteParameters) {
 
 interface LegacyHlsRouteServices {
   encodingPaths?: Pick<EncodingPaths, 'getTranscodePath'>;
-  playback?: { eventHlsArtifact?(playlistId: string, filename?: string, isPlaylist?: boolean): unknown };
+  playback?: {
+    hasEventHlsPlaylist?(playlistId: string): boolean;
+    eventHlsArtifact?(playlistId: string, filename?: string, isPlaylist?: boolean, access?: { itemId?: string; userId?: string; isApiKey?: boolean }): unknown;
+  };
 }
 
 export function registerLegacyHlsCacheRoutes(add: RouteRegistrar, { encodingPaths, playback }: LegacyHlsRouteServices) {
@@ -37,11 +40,15 @@ export function registerLegacyHlsCacheRoutes(add: RouteRegistrar, { encodingPath
       if (!leaf.test(params.segmentId)) return invalidSegment();
       return artifact(await cacheDirectory(), params.segmentId + extension(request));
     }, { public: true });
-  add('GET', '/Videos/{itemId}/hls/{playlistId}/stream.m3u8', async ({ params, request }) => {
+  add('GET', '/Videos/{itemId}/hls/{playlistId}/stream.m3u8', async ({ params, request, auth }) => {
     requireRouteValues(params);
     if (!leaf.test(params.playlistId)) return invalidSegment();
-    return playback?.eventHlsArtifact?.(params.playlistId, undefined, true)
-      ?? artifact(await cacheDirectory(), params.playlistId + extension(request));
+    const live = playback?.eventHlsArtifact?.(params.playlistId, undefined, true, {
+      itemId: params.itemId, userId: auth?.User?.Id, isApiKey: auth?.IsApiKey,
+    });
+    if (live) return live;
+    if (playback?.hasEventHlsPlaylist?.(params.playlistId)) return missingSegment();
+    return artifact(await cacheDirectory(), params.playlistId + extension(request));
   });
   add('GET', '/Videos/{itemId}/hls/{playlistId}/{segmentId}.{segmentContainer}', async ({ params, signal }) => {
     requireRouteValues(params);
@@ -49,8 +56,10 @@ export function registerLegacyHlsCacheRoutes(add: RouteRegistrar, { encodingPath
     if (!leaf.test(playlistId) || !leaf.test(segmentId)) return invalidSegment();
     const fileExtension = '.' + segmentContainer;
     if (!segmentExtensions.has(fileExtension.toLowerCase())) return missingSegment();
-    const live = playback?.eventHlsArtifact?.(playlistId, segmentId + fileExtension);
+    const live = playback?.eventHlsArtifact?.(playlistId, segmentId + fileExtension, false, { itemId: params.itemId });
     if (live) return live;
+    if (playback?.hasEventHlsPlaylist?.(playlistId)) return missingSegment();
+    if (!isLegacyHlsSegmentForPlaylist(playlistId, segmentId)) return missingSegment();
     const directory = await cacheDirectory();
     return await hasLegacyHlsPlaylist(directory, playlistId, fileExtension, signal)
       ? artifact(directory, segmentId + fileExtension) : missingSegment();

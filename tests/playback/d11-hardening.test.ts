@@ -19,6 +19,9 @@ import { remuxArguments, remuxPlan } from '../../src/media-execution/streaming.j
 import { captureMediaProcess } from '../../src/media-execution/process.js';
 import { finalVideoSurface, outputVideoBitrate, videoStreamPlan } from '../../src/media-execution/video.js';
 import { HlsService } from '../../src/playback/hls.js';
+import { hasLegacyHlsPlaylist, isLegacyHlsSegmentForPlaylist } from '../../src/playback/legacy-hls-cache.js';
+import { registerLegacyHlsCacheRoutes } from '../../src/http/legacy-hls-cache-routes.js';
+import { HttpResult } from '../../src/http/binding.js';
 import { LiveStreamBuffer } from '../../src/playback/live-stream-buffer.js';
 import { LiveStreamsService } from '../../src/playback/live-streams.js';
 import { createTestPlaybackService } from '../helpers/playback-service.ts';
@@ -500,4 +503,114 @@ test('D11-05: HlsService removes replaced session caches immediately, expires co
   for (let i = 0; i < 80 && (hls.hasJob('sess1') || (await readdir(cacheDir)).length > 0); i++) await delay(25);
   assert.equal(hls.hasJob('sess1'), false);
   assert.deepEqual(await readdir(cacheDir), []);
+});
+
+test('A03: legacy HLS cache routes enforce active event item/user ownership and prevent substring/cross-job segment access', async t => {
+  const cacheDir = await mkdtemp(path.join(os.tmpdir(), 'mediamanager-a03-'));
+  t.after(() => rm(cacheDir, { recursive: true, force: true }));
+  const playlistId = '66cde21f6ff0b1bfe878596649ca51a6';
+  await writeFile(path.join(cacheDir, `${playlistId}.m3u8`), '#EXTM3U\n#EXT-X-TARGETDURATION:3\n');
+  await writeFile(path.join(cacheDir, `${playlistId}0.ts`), Buffer.from('valid-segment'));
+  await writeFile(path.join(cacheDir, `${playlistId}-1.mp4`), Buffer.from('valid-init'));
+  await writeFile(path.join(cacheDir, 'unrelated.ts'), Buffer.from('other-job-segment'));
+
+  assert.equal(isLegacyHlsSegmentForPlaylist(playlistId, `${playlistId}0`), true);
+  assert.equal(isLegacyHlsSegmentForPlaylist(playlistId, `${playlistId}-1`), true);
+  assert.equal(isLegacyHlsSegmentForPlaylist(playlistId, 'unrelated'), false);
+  assert.equal(isLegacyHlsSegmentForPlaylist('0', `${playlistId}0`), false);
+
+  assert.equal(await hasLegacyHlsPlaylist(cacheDir, playlistId, '.ts'), true);
+  assert.equal(await hasLegacyHlsPlaylist(cacheDir, playlistId, '.mp4'), true);
+  assert.equal(await hasLegacyHlsPlaylist(cacheDir, '0', '.ts'), false);
+  assert.equal(await hasLegacyHlsPlaylist(cacheDir, '66cde21f', '.ts'), false);
+
+  type Handler = (context: {
+    params: Record<string, string>;
+    request: { url: string; headers: Record<string, string> };
+    auth?: { User?: { Id: string }; IsApiKey?: boolean };
+    signal?: AbortSignal;
+  }) => Promise<unknown>;
+  const handlers = new Map<string, Handler>();
+  const activePlaylistId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const ownerItemId = '11111111-1111-1111-1111-111111111111';
+  const otherItemId = '22222222-2222-2222-2222-222222222222';
+  const ownerUserId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const otherUserId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+  await writeFile(path.join(cacheDir, `${activePlaylistId}.m3u8`), '#EXTM3U\n#DISK-FALLBACK\n');
+  await writeFile(path.join(cacheDir, `${activePlaylistId}0.ts`), Buffer.from('disk-fallback-segment'));
+
+  const liveMarker = { kind: 'live-artifact' };
+  registerLegacyHlsCacheRoutes(
+    ((_method: string, route: string | readonly string[], handler: Handler) => {
+      for (const pattern of Array.isArray(route) ? route : [route]) handlers.set(pattern, handler);
+    }) as Parameters<typeof registerLegacyHlsCacheRoutes>[0],
+    {
+      encodingPaths: { getTranscodePath: async () => cacheDir },
+      playback: {
+        hasEventHlsPlaylist: id => id.toLowerCase() === activePlaylistId,
+        eventHlsArtifact: (id, filename, isPlaylist, access) => {
+          if (id.toLowerCase() !== activePlaylistId) return null;
+          if (access?.itemId?.replaceAll('-', '').toLowerCase() !== ownerItemId.replaceAll('-', '').toLowerCase()) return null;
+          if (isPlaylist && access?.userId && !access.isApiKey && access.userId.replaceAll('-', '').toLowerCase() !== ownerUserId.replaceAll('-', '').toLowerCase()) return null;
+          if (!isPlaylist && filename !== `${activePlaylistId}0.ts`) return null;
+          return liveMarker;
+        },
+      },
+    },
+  );
+
+  const playlistHandler = handlers.get('/Videos/{itemId}/hls/{playlistId}/stream.m3u8')!;
+  const segmentHandler = handlers.get('/Videos/{itemId}/hls/{playlistId}/{segmentId}.{segmentContainer}')!;
+
+  // Active event playlist requires matching itemId and userId (never falling through to disk).
+  assert.equal(await playlistHandler({
+    params: { itemId: ownerItemId, playlistId: activePlaylistId },
+    request: { url: `/Videos/${ownerItemId}/hls/${activePlaylistId}/stream.m3u8`, headers: {} },
+    auth: { User: { Id: ownerUserId } },
+  }), liveMarker);
+  const wrongItemPlaylist = await playlistHandler({
+    params: { itemId: otherItemId, playlistId: activePlaylistId },
+    request: { url: `/Videos/${otherItemId}/hls/${activePlaylistId}/stream.m3u8`, headers: {} },
+    auth: { User: { Id: ownerUserId } },
+  });
+  assert.ok(wrongItemPlaylist instanceof HttpResult && wrongItemPlaylist.status === 404);
+  const wrongUserPlaylist = await playlistHandler({
+    params: { itemId: ownerItemId, playlistId: activePlaylistId },
+    request: { url: `/Videos/${ownerItemId}/hls/${activePlaylistId}/stream.m3u8`, headers: {} },
+    auth: { User: { Id: otherUserId } },
+  });
+  assert.ok(wrongUserPlaylist instanceof HttpResult && wrongUserPlaylist.status === 404);
+
+  // Active event segment rejects wrong itemId and unrelated segment name without falling back to disk.
+  assert.equal(await segmentHandler({
+    params: { itemId: ownerItemId, playlistId: activePlaylistId, segmentId: `${activePlaylistId}0`, segmentContainer: 'ts' },
+    request: { url: `/Videos/${ownerItemId}/hls/${activePlaylistId}/${activePlaylistId}0.ts`, headers: {} },
+  }), liveMarker);
+  const wrongItemSegment = await segmentHandler({
+    params: { itemId: otherItemId, playlistId: activePlaylistId, segmentId: `${activePlaylistId}0`, segmentContainer: 'ts' },
+    request: { url: `/Videos/${otherItemId}/hls/${activePlaylistId}/${activePlaylistId}0.ts`, headers: {} },
+  });
+  assert.ok(wrongItemSegment instanceof HttpResult && wrongItemSegment.status === 404);
+  const wrongFileActiveSegment = await segmentHandler({
+    params: { itemId: ownerItemId, playlistId: activePlaylistId, segmentId: 'unrelated', segmentContainer: 'ts' },
+    request: { url: `/Videos/${ownerItemId}/hls/${activePlaylistId}/unrelated.ts`, headers: {} },
+  });
+  assert.ok(wrongFileActiveSegment instanceof HttpResult && wrongFileActiveSegment.status === 404);
+
+  // Disk fallback blocks cross-job segment access and single-char substring bypass, while keeping valid legacy segments working.
+  const crossJobDisk = await segmentHandler({
+    params: { itemId: 'compat-item', playlistId, segmentId: 'unrelated', segmentContainer: 'ts' },
+    request: { url: `/Videos/compat-item/hls/${playlistId}/unrelated.ts`, headers: {} },
+  });
+  assert.ok(crossJobDisk instanceof HttpResult && crossJobDisk.status === 404);
+  const substringBypass = await segmentHandler({
+    params: { itemId: 'compat-item', playlistId: '0', segmentId: `${playlistId}0`, segmentContainer: 'ts' },
+    request: { url: `/Videos/compat-item/hls/0/${playlistId}0.ts`, headers: {} },
+  });
+  assert.ok(substringBypass instanceof HttpResult && substringBypass.status === 404);
+  const validLegacy = await segmentHandler({
+    params: { itemId: 'compat-item', playlistId, segmentId: `${playlistId}0`, segmentContainer: 'ts' },
+    request: { url: `/Videos/compat-item/hls/${playlistId}/${playlistId}0.ts`, headers: {} },
+  });
+  assert.ok(!(validLegacy instanceof HttpResult), 'Valid legacy segment must resolve to stream result.');
 });
