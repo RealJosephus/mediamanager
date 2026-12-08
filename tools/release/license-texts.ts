@@ -3,10 +3,70 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 
 const materialsPath = 'tools/release/license-materials';
+const sourceMaterialsPath = 'tools/release/source-materials';
 const companionPackages = new Map<string, string>([
   ['koffi', '@koromix/koffi-'],
   ['@napi-rs/canvas', '@napi-rs/canvas-'],
 ]);
+
+interface SourceMaterialPin {
+  path: string;
+  bytes: number;
+  sha256: string;
+}
+
+interface SharpReleaseCatalogSlice {
+  platforms: Array<{
+    component: {
+      name: string;
+      version: string;
+      integrity: string;
+    };
+  }>;
+  recipes: SourceMaterialPin[];
+}
+
+interface SharpReleaseNoticeIndex {
+  noticePath: string;
+  components: Map<string, { version: string; integrity: string }>;
+}
+
+async function verifyPinnedFile(root: string, base: string, pin: SourceMaterialPin): Promise<Buffer> {
+  const relative = path.posix.join(base, pin.path);
+  const content = await readFile(path.join(root, relative));
+  if (content.length !== pin.bytes || createHash('sha256').update(content).digest('hex') !== pin.sha256) {
+    throw new Error('Dependency license material changed: ' + relative);
+  }
+  return content;
+}
+
+async function loadSharpReleaseNoticeIndex(root: string): Promise<SharpReleaseNoticeIndex | null> {
+  let offerRaw: string;
+  try {
+    offerRaw = await readFile(path.join(root, sourceMaterialsPath, 'source-offer.json'), 'utf8');
+  } catch (error) {
+    if ((error as { code?: unknown }).code === 'ENOENT') return null;
+    throw error;
+  }
+  const offer: { sharpRelease?: SourceMaterialPin } = JSON.parse(offerRaw);
+  if (!offer.sharpRelease?.path) return null;
+  const catalogBytes = await verifyPinnedFile(root, sourceMaterialsPath, offer.sharpRelease);
+  const catalog: SharpReleaseCatalogSlice = JSON.parse(catalogBytes.toString('utf8'));
+  const noticeRecipe = catalog.recipes.find((recipe) => recipe.path.endsWith('/THIRD-PARTY-NOTICES.md'));
+  if (!noticeRecipe) throw new Error('Current Sharp release THIRD-PARTY-NOTICES.md recipe is absent.');
+  await verifyPinnedFile(root, sourceMaterialsPath, noticeRecipe);
+  const components = new Map<string, { version: string; integrity: string }>();
+  for (const platform of catalog.platforms) {
+    components.set(platform.component.name, {
+      version: platform.component.version,
+      integrity: platform.component.integrity,
+    });
+  }
+  return {
+    noticePath: path.posix.join(sourceMaterialsPath, noticeRecipe.path),
+    components,
+  };
+}
 
 const spdxTextMatchers = new Map<string, (text: string) => boolean>([
   ['Apache-2.0', (text) => /apache license[\s\S]*?version 2\.0/iu.test(text)],
@@ -115,7 +175,7 @@ export function completeMitText(text: string) {
     && normalized.includes('the software is provided "as is", without warranty of any kind, express or implied, including but not limited to the warranties of merchantability, fitness for a particular purpose and noninfringement. in no event shall the authors or copyright holders be liable for any claim, damages or other liability, whether in an action of contract, tort or otherwise, arising from, out of or in connection with the software or the use or other dealings in the software.');
 }
 
-interface PackageLicense {
+export interface PackageLicense {
   path: string;
   name: string;
   version: string;
@@ -137,6 +197,8 @@ export async function resolveDependencyLicenseTexts(
   const documents = new Map(catalog.documents.map((document) => [document.path, document] as const));
   const standardLicenses: Record<string, string[]> = catalog.standardLicenses ?? {};
   const verified = new Set<string>();
+  let sharpReleaseIndexPromise: Promise<SharpReleaseNoticeIndex | null> | undefined;
+  const sharpReleaseIndex = () => (sharpReleaseIndexPromise ??= loadSharpReleaseNoticeIndex(root));
   async function documentPath(filename: string) {
     const document = documents.get(filename);
     if (!document) throw new Error('Unknown dependency license material: ' + filename);
@@ -209,11 +271,15 @@ export async function resolveDependencyLicenseTexts(
         const standardDocs = standardLicenses[baseId];
         if (!Array.isArray(standardDocs) || !standardDocs.length) continue;
         const resolvedDocs = await Promise.all(standardDocs.map(documentPath));
-        const extraNotices = [];
-        if (/^@img\/sharp-(?:win32|wasm32)/u.test(pkg.name ?? '')) {
-          if (pkg.version === '0.35.5') {
-            extraNotices.push('tools/release/source-materials/sharp-0.35.5/recipes/THIRD-PARTY-NOTICES.md');
-          } else if (documents.has('sharp-libvips-THIRD-PARTY-NOTICES.md')) {
+        const extraNotices: string[] = [];
+        if (/^L?GPL-/u.test(baseId) && /^@img\/sharp-(?:libvips-|win32|wasm32)/u.test(pkg.name ?? '')) {
+          const sharpIndex = await sharpReleaseIndex();
+          const currentComponent = sharpIndex?.components.get(pkg.name);
+          if (currentComponent && currentComponent.version === pkg.version) {
+            if (pkg.distribution.integrity === currentComponent.integrity) {
+              extraNotices.push(sharpIndex!.noticePath);
+            }
+          } else if (/^@img\/sharp-(?:win32|wasm32)/u.test(pkg.name ?? '') && documents.has('sharp-libvips-THIRD-PARTY-NOTICES.md')) {
             extraNotices.push(await documentPath('sharp-libvips-THIRD-PARTY-NOTICES.md'));
           }
         }

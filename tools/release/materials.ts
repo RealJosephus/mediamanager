@@ -11,7 +11,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { gunzipSync } from 'node:zlib';
-import { completeMitText, resolveDependencyLicenseTexts } from './license-texts.ts';
+import { completeMitText, resolveDependencyLicenseTexts, type PackageLicense } from './license-texts.ts';
 import { detachedProcessGroup, stopOwnedProcessTree } from '../owned-process.ts';
 
 type NativePackages = typeof import('./source-materials/native-packages.json');
@@ -199,7 +199,7 @@ export const dependencySkip = (name: string) => name === 'node_modules/.package-
 export const deliverySkip = (name: string) => name === 'release.json' || name === 'node_modules' || name === '.test-output';
 
 export async function dependencyMaterials(root: string, lock: PackageLock, cacheFiles: FileEntry[]) {
-  const packages = [], manifests = new Map();
+  const packages: Array<PackageLicense & { repository?: unknown; componentVersions?: Array<{ path: string; values?: unknown; error?: unknown }> }> = [], manifests = new Map();
   const integrities = new Map<string, string>();
   for (const entry of cacheFiles) {
     const hashes = { sha512: createHash('sha512'), sha384: createHash('sha384'), sha256: createHash('sha256') };

@@ -39,18 +39,30 @@ async function fixture(t: import('node:test').TestContext) {
     const destination = path.join(target, name);
     await mkdir(path.dirname(destination), { recursive: true }); await cp(path.join(root, name), destination);
   }
-  return { target, inputs, async changeCatalog(change: ((catalog: { sources: Array<{ name: string; version: string; }>; }) => string) | ((catalog: { sources: Array<{ name: string; archive: { path: string; }; }>; }) => string)) {
-    const offerFile = path.join(target, materials, 'source-offer.json'), offer = await json(offerFile);
-    const filename = path.join(target, materials, offer.nativeFullSources.path), catalog = await json(filename);
-    change(catalog); await writeFile(filename, JSON.stringify(catalog));
-    Object.assign(offer.nativeFullSources, await fileIdentity(filename)); await writeFile(offerFile, JSON.stringify(offer));
-  } };
+  return {
+    target,
+    inputs,
+    async changeCatalog(change: (catalog: {
+      platforms: Array<{ platform: string; arch: string; versions: Record<string, string> }>;
+      archives: Array<{ name: string; version: string; path: string }>;
+    }) => unknown) {
+      const offerFile = path.join(target, materials, 'source-offer.json'), offer = await json(offerFile);
+      const filename = path.join(target, materials, offer.sharpRelease.path), catalog = await json(filename);
+      change(catalog);
+      await writeFile(filename, JSON.stringify(catalog));
+      Object.assign(offer.sharpRelease, await fileIdentity(filename));
+      await writeFile(offerFile, JSON.stringify(offer));
+    },
+  };
 }
 
 test('the scoped native recombination consumes the complete actually supplied libvips version and original producer inputs', async () => {
   const result = await recombinationInputs(root);
-  assert.equal(result.source.version, '8.18.6');
-  assert.equal(result.members.filter((value: { kind: string }) => value.kind === 'file').length, 841);
+  assert.equal(result.component.name, '@img/sharp-libvips-linux-x64');
+  assert.equal(result.component.version, '1.3.4');
+  assert.equal(result.source.version, '8.18.7');
+  assert.equal(result.source.aggregate, 'libvips-cpp.so.8.18.7');
+  assert.equal(result.members.filter((value: { kind: string }) => value.kind === 'file').length, 842);
   assert.deepEqual(result.profile.formats, ['png', 'jpeg', 'webp']);
 });
 
@@ -64,7 +76,9 @@ test('a damaged original native source container is rejected before extraction o
 
 test('repinning a source catalog cannot substitute another version for the actual original recipe selection', async t => {
   const state = await fixture(t);
-  await state.changeCatalog((catalog: { sources: Array<{ name: string; version: string }> }) => catalog.sources.find((value) => value.name === 'vips')!.version = '8.18.5');
+  await state.changeCatalog((catalog) => {
+    catalog.archives.find((value) => value.name === 'vips')!.version = '8.18.5';
+  });
   await assert.rejects(recombinationInputs(state.target), /actual supplied version/u);
 });
 
@@ -88,7 +102,9 @@ test('the full original extracted source retains dotted siblings and directory d
 
 test('repinning a container path cannot allow extraction outside the supplied source root', async t => {
   const state = await fixture(t);
-  await state.changeCatalog((catalog: { sources: Array<{ name: string; archive: { path: string } }> }) => catalog.sources.find((value) => value.name === 'vips')!.archive.path = '../../outside.tar.xz');
+  await state.changeCatalog((catalog) => {
+    catalog.archives.find((value) => value.name === 'vips')!.path = '../../outside.tar.xz';
+  });
   await assert.rejects(recombinationInputs(state.target), /strictly inside/u);
 });
 
@@ -140,7 +156,7 @@ test('the compatible build keeps the actual original static aggregate, nodelete 
 
 function pair() {
   const original = { bytes: 100, sha256: 'a'.repeat(64) }, replacement = { bytes: 120, sha256: 'b'.repeat(64) };
-  const libraryPath = path.join(os.tmpdir(), 'private-delivery', 'libvips-cpp.so.8.18.6');
+  const libraryPath = path.join(os.tmpdir(), 'private-delivery', 'libvips-cpp.so.8.18.7');
   const input = (mode: string) => ({ mode, pid: mode === 'stock' ? 101 : 102, candidate: { commit: 'c'.repeat(40), tree: 'd'.repeat(40) },
     dataRoot: path.join(os.tmpdir(), 'native-recombination', mode + '-data'), loadedLibrary: { path: libraryPath, ...(mode === 'stock' ? original : replacement) },
     closed: true, inputs: imageCases.map(value => ({ name: value.name + '.' + value.format, bytes: 99, sha256: 'e'.repeat(64) })),

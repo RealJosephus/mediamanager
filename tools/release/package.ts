@@ -65,6 +65,36 @@ export async function packageRelease(root: string, output: string) {
       const original = await fileIdentity(path.join(root, filename));
       if (original.bytes !== file.bytes || original.sha256 !== file.sha256) throw new Error('Candidate changed while packaging: ' + file.path);
     }
+    for (const dependency of dependencies.packages) {
+      const referenced = [
+        ...dependency.licenses,
+        ...dependency.licenseTexts,
+        ...(dependency.licenseSources ?? []).flatMap((source) => [
+          ...source.licenseTexts,
+          ...('notices' in source && Array.isArray(source.notices) ? source.notices : []),
+        ]),
+      ];
+      for (const reference of referenced) {
+        const entry = delivered.get(reference);
+        if (!entry || entry.kind) throw new Error(`Dependency license reference is absent from the release: ${dependency.name} -> ${reference}`);
+      }
+    }
+    const sharpOfferPath = sources.offers.find((offer) => /^tools\/release\/source-materials\/sharp-[^/]+\/catalog\.json$/u.test(offer));
+    if (sharpOfferPath) {
+      const sharpCatalog: {
+        platforms: Array<{ platform: string; arch: string; component: { name: string; version: string } }>;
+        recipes: Array<{ path: string }>;
+      } = await json(path.join(output, sharpOfferPath));
+      const platformEntry = sharpCatalog.platforms.find((entry) => entry.platform === process.platform && entry.arch === process.arch);
+      const noticeRecipe = sharpCatalog.recipes.find((recipe) => recipe.path.endsWith('/THIRD-PARTY-NOTICES.md'));
+      if (!platformEntry || !noticeRecipe) throw new Error('Current Sharp release platform or notice recipe is absent.');
+      const expectedNotice = path.posix.join('tools/release/source-materials', noticeRecipe.path);
+      const sharpDep = dependencies.packages.find((entry) => entry.name === platformEntry.component.name && entry.version === platformEntry.component.version);
+      const hasNoticeSource = sharpDep?.licenseSources?.some((source) => 'notices' in source && Array.isArray(source.notices) && source.notices.includes(expectedNotice));
+      if (!sharpDep || !sharpDep.licenses.includes(expectedNotice) || !hasNoticeSource) {
+        throw new Error(`Current Sharp platform dependency is missing its third-party notice reference: ${platformEntry.component.name}`);
+      }
+    }
     if ((await gitCommand(['rev-parse', 'HEAD'], { cwd: root })).trim() !== commit
       || !await cleanCandidate(root, generated, output)) throw new Error('Candidate changed while packaging.');
     const manifest = {
