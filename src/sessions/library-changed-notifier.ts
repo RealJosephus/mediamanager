@@ -201,7 +201,7 @@ export class LibraryChangedNotifier<Item extends LibraryChangedItem, User extend
         info = await this.library.getLibraryUpdateInfo(changes, { user });
       } catch (error) {
         this.#report(error);
-        return;
+        continue;
       }
       if (isEmpty(info)) continue;
       try { await this.sessions.sendMessageToUserSessions([userId], 'LibraryChanged', info); }

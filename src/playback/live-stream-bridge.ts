@@ -212,9 +212,12 @@ export class LiveStreamReadBridge {
         const result = await safeOutboundFetch(target, { headers: outbound, crossOriginHeaders: crossOrigin, allowedPrivateOrigins, signal: readSignal });
         if (!result.ok || !result.body) throw new StorageError('invalid-response', 'The remote media resource could not be read.');
         const partial = result.status === 206 ? parseContentRange(result.headers.get('content-range')) : undefined;
-        const encoding = result.headers.get('content-encoding')?.toLowerCase();
+        const encoding = result.headers.get('content-encoding')?.trim().toLowerCase();
+        if (encoding && encoding !== 'identity') {
+          throw new StorageError('invalid-response', 'The remote media resource returned an unexpected Content-Encoding.');
+        }
         const declaredLength = result.headers.get('content-length');
-        const size = (!encoding || encoding === 'identity') && declaredLength && /^\d+$/u.test(declaredLength)
+        const size = declaredLength && /^\d+$/u.test(declaredLength)
           ? BigInt(declaredLength) : null;
         return { stream: result.body, close: () => lifetime.abort(), range: partial, rangeHonored: Boolean(partial),
           totalSize: partial ? partial.totalSize : size, contentLength: partial ? partial.end - partial.start + 1n : size,

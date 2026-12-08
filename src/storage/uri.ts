@@ -17,7 +17,7 @@ const canonicalUriPath = (value: string) => value.replace(/%[0-9a-f]{2}/giu, tok
 });
 
 export function identityPathStyle(value?: string | null): IdentityPathStyle {
-  return /^(?:[A-Za-z]:|\\\\|\/\/[^\\/]+[\\/][^\\/]+)/u.test(value ?? '') ? 'windows'
+  return /^(?:[A-Za-z]:(?:$|\\|\/(?!\/))|\\\\|\/\/[^\\/]+[\\/][^\\/]+)/u.test(value ?? '') ? 'windows'
     : scheme.test(value ?? '') ? 'uri' : 'posix';
 }
 

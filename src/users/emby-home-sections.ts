@@ -109,7 +109,7 @@ export async function getHomeSections({ store, users, library }: HomeSectionOwne
     }
     if (isEditMode || section.SectionType !== 'latestmediablock') { result.push(section); continue; }
     views ??= (await library.getViews({}, { user })).Items;
-    const excludedFolders = section.ExcludedFolders;
+    const excludedFolders = section.ExcludedFolders ?? [];
     if (!Array.isArray(excludedFolders) && typeof excludedFolders !== 'string') throw new TypeError('section.ExcludedFolders is not iterable');
     const excluded = new Set<unknown>([...excludedFolders, ...user.Configuration.LatestItemsExcludes]);
     for (const parent of views) {

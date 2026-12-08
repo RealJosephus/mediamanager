@@ -136,38 +136,39 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
     return readAuthorization(request, { enableLegacyAuthorization: this.enableLegacyAuthorization });
   }
 
-  async authenticate(request: Parameters<typeof readAuthorization>[0]): Promise<RequestAuthentication<User>> {
+  async authenticate(request: Parameters<typeof readAuthorization>[0],
+    { skipDeviceUpdate = false }: { skipDeviceUpdate?: boolean } = {}): Promise<RequestAuthentication<User>> {
     const auth: RequestAuthentication<User> = { ...this.read(request), User: null, UserId: zeroGuid, IsApiKey: false, IsAdministrator: false };
     const token = auth.Token;
     if (!token) return auth;
-    const selected = await this.store.run(database => this.#authenticateToken(database, auth, token, false), {
+    const selected = await this.store.run(database => this.#authenticateToken(database, auth, token, false, skipDeviceUpdate), {
       readOnly: true, isolation: 'repeatable-read'
     });
     // An activity or device change needs the writer boundary. Re-read the
     // token and user there so a concurrent revocation or disable is visible.
-    const result = selected ?? await this.store.transaction(database => this.#authenticateToken(database, auth, token, true));
+    const result = selected ?? await this.store.transaction(database => this.#authenticateToken(database, auth, token, true, skipDeviceUpdate));
     if (!result.IsAuthenticated) throw domainError(401, 'Invalid token.');
     if (result.User?.Policy.IsDisabled) throw domainError(401, 'User account has been disabled.');
     if (result.User) this.checkDeviceAccess(result.User, result.DeviceId);
     return result;
   }
 
-  #authenticateToken(database: Database, auth: RequestAuthentication<User>, token: string, writeDevice: true): Promise<RequestAuthentication<User>>;
-  #authenticateToken(database: Database, auth: RequestAuthentication<User>, token: string, writeDevice: false): Promise<RequestAuthentication<User> | null>;
-  async #authenticateToken(database: Database, auth: RequestAuthentication<User>, token: string, writeDevice: boolean) {
+  #authenticateToken(database: Database, auth: RequestAuthentication<User>, token: string, writeDevice: true, skipDeviceUpdate?: boolean): Promise<RequestAuthentication<User>>;
+  #authenticateToken(database: Database, auth: RequestAuthentication<User>, token: string, writeDevice: false, skipDeviceUpdate?: boolean): Promise<RequestAuthentication<User> | null>;
+  async #authenticateToken(database: Database, auth: RequestAuthentication<User>, token: string, writeDevice: boolean, skipDeviceUpdate = false) {
     const device = (await database.rows('Devices', { where: { AccessToken: token }, limit: 1 }))[0];
     if (device) {
       const result = { ...auth, IsAuthenticated: true };
       if (!result.Client?.trim()) result.Client = device.AppName;
       result.DeviceId = device.DeviceId;
-      const canUpdate = !result.Client.toLowerCase().includes('chromecast');
+      const canUpdate = !skipDeviceUpdate && !result.Client.toLowerCase().includes('chromecast');
       const changes: Partial<Pick<DeviceRow, 'DeviceName' | 'AppVersion' | 'DateLastActivity'>> = {};
       if (!result.Device?.trim()) result.Device = device.DeviceName;
       else if (canUpdate && !equalsIgnoreCase(result.Device, device.DeviceName)) changes.DeviceName = result.Device;
       if (!result.Version?.trim()) result.Version = device.AppVersion;
       else if (canUpdate && !equalsIgnoreCase(result.Version, device.AppVersion)) changes.AppVersion = result.Version;
       const now = this.now();
-      if (now.getTime() - Date.parse(wireDate(device.DateLastActivity) ?? '') > 180000) changes.DateLastActivity = nativeDate(now);
+      if (!skipDeviceUpdate && now.getTime() - Date.parse(wireDate(device.DateLastActivity) ?? '') > 180000) changes.DateLastActivity = nativeDate(now);
       if (Object.keys(changes).length) {
         if (!writeDevice) return null;
         await database.update('Devices', { Id: device.Id, AccessToken: token }, changes);

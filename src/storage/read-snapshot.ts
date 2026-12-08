@@ -85,12 +85,14 @@ function readerWasCancelled(error: unknown, signal: AbortSignal): boolean {
   return code === 'cancelled' || code === 'ABORT_ERR' || code === 'ERR_STREAM_PREMATURE_CLOSE';
 }
 
+const defaultMaxStagingBytes = 4n * 1024n * 1024n * 1024n;
+
 // Pin a local descriptor when possible. For an unversioned remote object copy
 // one GET into a seekable spool while FFmpeg consumes the bytes already copied.
 export async function stageReadSnapshot(
   vfs: Pick<StorageAdapter, 'openReadSnapshot' | 'openRead'>,
   sourcePath: string,
-  info: { readonly version?: string | null; readonly ifMatch?: string | null },
+  info: { readonly version?: string | null; readonly ifMatch?: string | null; readonly maxBytes?: bigint },
   directory: string,
   signal?: AbortSignal
 ): Promise<ReadSnapshot> {
@@ -111,7 +113,9 @@ export async function stageReadSnapshot(
   try {
     const { bavail, bsize } = await statfs(directory, { bigint: true });
     const freeBytes = bavail * bsize;
-    capacity = freeBytes < maxSpoolPosition ? freeBytes : maxSpoolPosition;
+    const stagingCap = info.maxBytes ?? defaultMaxStagingBytes;
+    const boundedCap = stagingCap < maxSpoolPosition ? stagingCap : maxSpoolPosition;
+    capacity = freeBytes < boundedCap ? freeBytes : boundedCap;
     source = await vfs.openRead(sourcePath, { signal: lifetime, ifMatch: info.ifMatch ?? undefined });
     if (info.version != null && source.version != null && source.version !== info.version) throw changed();
     total = source.contentLength == null ? null : BigInt(source.contentLength);

@@ -155,7 +155,12 @@ export class SyncPlayService<User extends object> {
       if (guidKey(id) === emptyGuid) throw Object.assign(new Error("Guid can't be empty (Parameter 'id')"), { status: 400 });
       try { return await this.library.getItemRecord(id); } catch (error) { if (isNotFound(error)) return null; throw error; }
     }, send: this.#send, ...this.groupOptions });
-    await group.create(session, playbackItem);
+    try {
+      await group.create(session, playbackItem);
+    } catch (error) {
+      try { await group.leave(session); } catch { /* Best-effort cleanup of failed group creation. */ }
+      throw error;
+    }
     if (!this.#sessionAlive(session.Id)) {
       await group.leave(session);
       return null;

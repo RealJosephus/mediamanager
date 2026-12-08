@@ -195,17 +195,18 @@ async function readEntry(ordinal: number): Promise<Buffer<ArrayBuffer>> {
     while (check(decoder, decoder._mm_next(state), state) !== 1) {
       const selected = zipEntry ? decoder._mm_header_position(state) === zipEntry.localOffset : current === (derived ? 0 : ordinal);
       if (selected) {
-        let output: Buffer<ArrayBuffer> | undefined, offset = 0;
+        const chunks: Buffer[] = [];
+        let offset = 0;
         while (true) {
           const count = check(decoder, decoder._mm_read(state, pointer, 65536), state);
           if (!count) {
             if (offset !== entry.size) throw failure('The archive entry ended before its declared length.');
-            return output ?? Buffer.alloc(0);
+            return offset === 0 ? Buffer.alloc(0) : Buffer.concat(chunks, offset);
           }
-          if (count > entry.size - offset) throw failure('The archive entry exceeds its declared size.');
-          // Give the worker a single transferable output buffer, allocated only once decoding starts.
-          output ??= Buffer.allocUnsafeSlow(entry.size);
-          output.set(decoder.HEAPU8.subarray(pointer, pointer + count), offset);
+          if (count > maxEntryBytes - offset || count > entry.size - offset) {
+            throw failure('The archive entry exceeds its declared or maximum size.');
+          }
+          chunks.push(Buffer.from(decoder.HEAPU8.subarray(pointer, pointer + count)));
           offset += count;
         }
       }

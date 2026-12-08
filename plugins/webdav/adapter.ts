@@ -185,14 +185,19 @@ function nodeText(value: unknown): string | null {
   return null;
 }
 
-function namespaceBindings(node: unknown, inherited: ReadonlyMap<string, string>): Map<string, string> {
-  const bindings = new Map(inherited);
-  if (!isRecord(node)) return bindings;
+function namespaceBindings(node: unknown, inherited: ReadonlyMap<string, string>): ReadonlyMap<string, string> {
+  if (!isRecord(node)) return inherited;
+  let bindings: Map<string, string> | undefined;
   for (const [key, value] of Object.entries(node)) {
-    if (key === '@_xmlns') bindings.set('', String(value));
-    else if (key.startsWith('@_xmlns:')) bindings.set(key.slice(8), String(value));
+    if (key === '@_xmlns') {
+      bindings ??= new Map(inherited);
+      bindings.set('', String(value));
+    } else if (key.startsWith('@_xmlns:')) {
+      bindings ??= new Map(inherited);
+      bindings.set(key.slice(8), String(value));
+    }
   }
-  return bindings;
+  return bindings ?? inherited;
 }
 
 function qualifiedName(name: string) {
@@ -217,8 +222,11 @@ function normalizeDavNode(node: unknown, namespaces: ReadonlyMap<string, string>
       if (namespace === 'DAV:') items.push(normalizeDavNode(item, childNamespaces));
     }
     if (!items.length) continue;
-    if (Object.hasOwn(normalized, local)) normalized[local] = [...list(normalized[local]), ...items];
-    else normalized[local] = items.length === 1 ? items[0] : items;
+    if (Object.hasOwn(normalized, local)) {
+      const existing = normalized[local];
+      if (Array.isArray(existing)) existing.push(...items);
+      else normalized[local] = [existing, ...items];
+    } else normalized[local] = items.length === 1 ? items[0] : items;
   }
   return normalized;
 }

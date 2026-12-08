@@ -253,7 +253,24 @@ export class VirtualFileSystem {
     if (this.#overlays(path).size) throw new StorageError('is-directory', 'The virtual path is a directory.');
     const resolved = this.resolve(path);
     if (typeof resolved.adapter.openResponse === 'function') return resolved.adapter.openResponse(resolved.path, options);
-    const handle = await resolved.adapter.openRead(resolved.path, { ...options, range: singleRange(options.rangeHeader) });
+    const ifRangeHeader = Array.isArray(options.ifRange) ? options.ifRange[0] : options.ifRange;
+    const trimmedIfRange = typeof ifRangeHeader === 'string' ? ifRangeHeader.trim() : '';
+    let requestedRange = singleRange(options.rangeHeader);
+    if (requestedRange && trimmedIfRange) {
+      // RFC 9110 §13.1.5: weak validators never satisfy If-Range; fall back to full 200.
+      if (trimmedIfRange.startsWith('W/') || trimmedIfRange.startsWith('w/')) {
+        requestedRange = undefined;
+      } else if (typeof resolved.adapter.stat === 'function') {
+        const current = await resolved.adapter.stat(resolved.path, { signal: options.signal });
+        if (current.version == null || current.version !== trimmedIfRange) requestedRange = undefined;
+      }
+    }
+    let handle = await resolved.adapter.openRead(resolved.path, { ...options, range: requestedRange });
+    if (requestedRange && trimmedIfRange && handle.rangeHonored
+      && (handle.version == null || handle.version !== trimmedIfRange)) {
+      await handle.close();
+      handle = await resolved.adapter.openRead(resolved.path, { ...options, range: undefined });
+    }
     const headers: Record<string, string> = {
       'accept-ranges': handle.acceptRanges || (handle.rangeHonored || resolved.capabilities.randomRead === true ? 'bytes' : 'none')
     };

@@ -479,9 +479,7 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
       }
       return;
     }
-    // Admitted operations, open handles, and retained directories keep the old
-    // generation alive until they finish or process shutdown drains them.
-    trackRetirement((async () => {
+    const background = (async () => {
       const shutdown = Promise.withResolvers<void>();
       const onShutdown = () => shutdown.resolve();
       readerShutdown.signal.addEventListener('abort', onShutdown, { once: true });
@@ -491,7 +489,15 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
         while (owner.io.size && !closed) await Promise.race([Promise.all(owner.io), shutdown.promise]);
       } finally { readerShutdown.signal.removeEventListener('abort', onShutdown); }
       await closeStorage(owner, () => closeRegistry(owner));
-    })());
+    })();
+    if (propagateError) {
+      const tracked = background.catch(() => {});
+      retiring.add(tracked);
+      void tracked.finally(() => retiring.delete(tracked));
+      await background;
+      return;
+    }
+    trackRetirement(background);
   };
   const retain = (pending: Set<Promise<void>>) => {
     const released = Promise.withResolvers<void>();
@@ -710,7 +716,14 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
       configure:(value: unknown)=>enqueue(admissions=>change(clone(value), true, undefined, true, { admissions }), { admit: true }),
       bindPath:(value: PathBinding)=>enqueue(async admissions=>{
         if (!fields(value,['identityRoot','instanceId','root','style','caseSensitive','returnAccess','capabilities','purpose'])) throw new TypeError('Invalid storage path binding.');
-        const next = clone(configuration), existing = next.prefixes.find(prefix=>prefix.identityRoot===value.identityRoot && (prefix.purpose==='metadata')===(value.purpose==='metadata'));
+        const next = clone(configuration);
+        const normalizedIdentityRoot = value.style === 'uri' ? value.identityRoot.replace(/\/+$/u, '')
+          : value.identityRoot.replace(/[\\/]+$/u, '') || value.identityRoot;
+        const existing = next.prefixes.find(prefix => {
+          const prefixRoot = prefix.style === 'uri' ? prefix.identityRoot.replace(/\/+$/u, '')
+            : prefix.identityRoot.replace(/[\\/]+$/u, '') || prefix.identityRoot;
+          return prefixRoot === normalizedIdentityRoot && (prefix.purpose==='metadata')===(value.purpose==='metadata');
+        });
         if (value.style === 'uri') {
           const accessRoot = existing?.accessRoot ?? '/locations/' + randomUUID();
           next.prefixes = next.prefixes.filter(prefix=>prefix!==existing);
@@ -752,10 +765,11 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
           if(next.bindings)next.bindings=next.bindings.map(binding=>({...binding,accessPath:relocate(binding.accessPath)}));
           if(next.ignorePrefixes)next.ignorePrefixes=next.ignorePrefixes.map(prefix=>({...prefix,accessRoot:relocate(prefix.accessRoot)}));
         }
-        const previousMount = next.mounts.find(mount => mount.path === accessRoot);
+        const normalizedAccessRoot = normalizePath(accessRoot);
+        const previousMount = next.mounts.find(mount => normalizePath(mount.path) === normalizedAccessRoot);
         const caseSensitive = value.caseSensitive ?? (inherited ? previousMount?.caseSensitive : existing?.caseSensitive);
         next.prefixes = next.prefixes.filter(prefix=>prefix!==existing);
-        next.mounts = next.mounts.filter(mount=>mount.path!==accessRoot);
+        next.mounts = next.mounts.filter(mount=>normalizePath(mount.path)!==normalizedAccessRoot);
         if (!inherited) next.prefixes.push({identityRoot:value.identityRoot,accessRoot,style:value.style,caseSensitive,
           returnAccess:value.returnAccess,purpose:value.purpose});
         next.mounts.push({path:accessRoot,instanceId:value.instanceId,root:value.root??'/',capabilities:value.capabilities,
