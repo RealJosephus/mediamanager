@@ -288,7 +288,7 @@ export function convertSubtitle(text: string, inputFormat: string, outputFormat:
   if (outputFormat === 'ttml') return writeTtmlSubtitle(filtered, readAssStyles(document.header ?? ''));
   if (outputFormat === 'ass' || outputFormat === 'ssa') return writeAssSubtitle({ ...document, header: document.header ?? header.join('\r\n') }, filtered, outputFormat);
   const timestamp = (value: bigint, separator = '.') => {
-    const ms = value / 10000n;
+    const ms = (value < 0n ? 0n : value) / 10000n;
     return `${String(ms / 3600000n).padStart(2, '0')}:${String(ms / 60000n % 60n).padStart(2, '0')}:${String(ms / 1000n % 60n).padStart(2, '0')}${separator}${String(ms % 1000n).padStart(3, '0')}`;
   };
   if (outputFormat === 'srt' || outputFormat === 'subrip') return filtered.map(cue => `${cue.Id}\r\n${timestamp(cue.StartPositionTicks, ',')} --> ${timestamp(cue.EndPositionTicks, ',')}\r\n${cue.Text}`).join('\r\n\r\n').trim() + '\r\n\r\n';

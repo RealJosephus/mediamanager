@@ -54,7 +54,9 @@ export async function recordTransportStream(mediaEncoder: CaptureEncoder, source
   const stop = () => {
     if (child.exitCode !== null || child.signalCode !== null || stopTimer) return;
     child.stdin?.end('q\n');
-    stopTimer = setTimeout(() => child.kill('SIGKILL'), 2000);
+    stopTimer = setTimeout(() => {
+      try { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); } catch { /* Already exited. */ }
+    }, 2000);
     stopTimer.unref();
   };
   child.stdin.on('error', () => {});

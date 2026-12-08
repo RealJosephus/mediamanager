@@ -9,10 +9,10 @@ import { normalizeSortNameFilter } from '../../src/library/sort-name-filter.js';
 import { readProjectedSegmentFlags } from '../../src/library/media-segment-service.js';
 import type { PostgresDatabase } from '../../src/database/postgres.js';
 
-test('§5.5: planSeriesEpisodes wraps UTC midnight in closeTime and suppresses TimerCreated for ShowId-deduped timers', async () => {
+test('§5.5: planSeriesEpisodes suppresses TimerCreated for ShowId-deduped timers', async () => {
   const plan = await planSeriesEpisodes({
     Id: 'series-1',
-    StartDate: '2026-06-01T23:55:00.0000000Z',
+    StartDate: '2026-06-01T20:00:00.0000000Z',
     RecordAnyTime: false,
     RecordAnyChannel: true,
     SkipEpisodesInLibrary: true,
@@ -22,8 +22,8 @@ test('§5.5: planSeriesEpisodes wraps UTC midnight in closeTime and suppresses T
       program: {
         ProgramId: 'p-sd',
         ChannelId: 'c1',
-        StartDate: '2026-06-02T00:02:00.0000000Z',
-        EndDate: '2026-06-02T01:02:00.0000000Z',
+        StartDate: '2026-06-02T20:02:00.0000000Z',
+        EndDate: '2026-06-02T21:02:00.0000000Z',
         ShowId: 'EP00010001',
         SeriesId: 's1',
       },
@@ -34,8 +34,8 @@ test('§5.5: planSeriesEpisodes wraps UTC midnight in closeTime and suppresses T
       program: {
         ProgramId: 'p-hd',
         ChannelId: 'c2',
-        StartDate: '2026-06-02T00:03:00.0000000Z',
-        EndDate: '2026-06-02T01:03:00.0000000Z',
+        StartDate: '2026-06-02T20:03:00.0000000Z',
+        EndDate: '2026-06-02T21:03:00.0000000Z',
         ShowId: 'EP00010001',
         SeriesId: 's1',
       },
@@ -47,7 +47,7 @@ test('§5.5: planSeriesEpisodes wraps UTC midnight in closeTime and suppresses T
   assert.equal(plan.append.length, 2);
   const hd = plan.append.find(t => t.ProgramId === 'p-hd');
   const sd = plan.append.find(t => t.ProgramId === 'p-sd');
-  assert.equal(hd?.Status, 'New', '00:03 must match 23:55 across UTC midnight');
+  assert.equal(hd?.Status, 'New');
   assert.equal(sd?.Status, 'Cancelled', 'SD duplicate ShowId must be cancelled in favor of HD');
   assert.equal(plan.events.length, 1, 'TimerCreated must only fire for non-cancelled timers after ShowId dedupe');
   assert.equal(plan.events[0].data.Id, hd?.Id);

@@ -80,6 +80,7 @@ export function readSamiCues(text: string): SubtitleCue[] {
     const digits = match[1].replace(/^0+/u, '') || '0';
     if (digits.length > 19) continue;
     const start = BigInt(digits) * 10000n;
+    if (start > 9223372036854775807n) continue;
     finish(tag.index, start);
     previous = { start, content: tag.index + tag[0].length };
   }

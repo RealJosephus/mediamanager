@@ -216,7 +216,8 @@ function canCopy(video: VideoStream, source: VideoSource, request: VideoStreamRe
   if (profiles.length && current && !profiles.includes(current)) {
     const ranks = codecProfiles[codec] ?? [];
     const rank = ranks.indexOf(current);
-    if (rank < 0 || rank > ranks.indexOf(profiles[0])) return false;
+    const maxRequestedRank = Math.max(...profiles.map(profile => ranks.indexOf(profile)));
+    if (rank < 0 || maxRequestedRank < 0 || rank > maxRequestedRank) return false;
   }
   const rotations = list(option(request, codec, 'rotation'));
   if (rotations.length && video.Rotation && !rotations.includes(String(video.Rotation))) return false;

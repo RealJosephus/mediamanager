@@ -186,9 +186,13 @@ function audioContainerRemuxProfile(source: NegotiationSource, profiles: readonl
 }
 
 function streamingProfiles(profile: DeviceProfile, mediaType?: string | null) {
-  return get(profile, 'TranscodingProfiles', []).filter(entry => equal(enumName(get(entry, 'Type', 'Audio'), profileTypes), mediaType)
-    && ['http', 'hls', 0, 1].includes(get(entry, 'Protocol', 'http'))
-    && equal(enumName(get(entry, 'Context', 'Streaming'), ['Streaming', 'Static']), 'Streaming'));
+  return get(profile, 'TranscodingProfiles', []).filter(entry => {
+    const protocol = get(entry, 'Protocol', 'http');
+    const normalizedProtocol = typeof protocol === 'string' ? protocol.toLowerCase() : protocol;
+    return equal(enumName(get(entry, 'Type', 'Audio'), profileTypes), mediaType)
+      && ['http', 'hls', 0, 1].includes(normalizedProtocol)
+      && equal(enumName(get(entry, 'Context', 'Streaming'), ['Streaming', 'Static']), 'Streaming');
+  });
 }
 
 function videoTargetAudioBitrate(audio: NegotiationStream | undefined, codecs: readonly string[], maxBitrate: number, maxChannels?: number | null) {
@@ -229,7 +233,7 @@ export function conditionSatisfied(condition: ProfileCondition, value: unknown) 
   if (value == null || value === '' || property === 'VideoRangeType' && value === 'Unknown') return !get(condition, 'IsRequired', true);
   const operation = enumName(get(condition, 'Condition', 'Equals'), conditionTypes);
   const expected = get(condition, 'Value', '');
-  if (property === 'VideoRangeType' && value === 'HDR10Plus' && conditionSatisfied(condition, 'HDR10')) return true;
+  if (property === 'VideoRangeType' && value === 'HDR10Plus' && operation !== 'NotEquals' && conditionSatisfied(condition, 'HDR10')) return true;
   if (property === 'VideoRangeType' || property === 'VideoTimestamp') {
     const names = property === 'VideoRangeType' ? rangeTypes : timestampTypes;
     const current = enumValue(value, names);
@@ -668,7 +672,7 @@ function applyRemuxConditions(target: RemuxProjection, conditions: readonly Prof
       const values = value.split('|').filter(Boolean).map(value => property === 'VideoProfile' ? value : value.trim());
       const current = target.StreamOptions.get(key);
       if (operation === 'Equals') target.StreamOptions.set(key, values.join(','));
-      else if (operation === 'EqualsAny') target.StreamOptions.set(key, values.some(value => property === 'VideoProfile' ? value === current : equal(value, current)) ? current : values.join(','));
+      else if (operation === 'EqualsAny') target.StreamOptions.set(key, values.some(value => equal(value, current)) ? current : values.join(','));
       else if (property === 'VideoRangeType' && operation === 'NotEquals') target.StreamOptions.set(key, rangeTypes.filter(value => !values.includes(value)).join(','));
     } else if ((property === 'IsAvc' || property === 'IsAnamorphic' || property === 'IsInterlaced') && /^(?:true|false)$/i.test(value)) {
       const boolean = equal(value, 'true');

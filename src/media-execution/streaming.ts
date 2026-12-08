@@ -223,7 +223,9 @@ function subtitleOverlay(plan: StreamingPlan, subtitles: Subtitles | null | unde
     overlay = hardware.filter;
     if (!bitmap) {
       if (!subtitles) throw new TypeError('A hardware overlay requires the staged text subtitle.');
-      const frameRate = /^(?:ass|ssa)$/iu.test(Codec ?? '') ? Math.min(plan.inputVideo.RealFrameRate ?? 25, 60) : 10;
+      const rawFrameRate = plan.inputVideo.RealFrameRate;
+      const frameRate = /^(?:ass|ssa)$/iu.test(Codec ?? '')
+        ? Math.min(rawFrameRate != null && rawFrameRate > 0 ? rawFrameRate : 25, 60) : 10;
       const start = ticks > 0n ? ffmpegSeconds(ticks) : '0';
       subFilters.push(`alphasrc=s=${targetWidth}x${targetHeight}:r=${frameRate}:start=${start}`, 'format=' + hardware.format,
         subtitles.filter + ':alpha=1:sub2video=1');

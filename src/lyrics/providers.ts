@@ -2,8 +2,9 @@ import { lowerInvariant, md5Guid } from '../core/identity.js';
 import { decodeNativeText } from '../core/native-text.js';
 import { failureProperty } from '../core/operation-failure.js';
 import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
+import { libraryError } from '../library/records.js';
 import { lyricLibraryOptions, writeLyricBytes } from './mutations.js';
-import { parseLyrics } from './parser.js';
+import { maximumLyricBytes, parseLyrics } from './parser.js';
 import type { LyricExtension, LyricProviderRequest, LyricResponse } from './contract.js';
 import type { LyricItem, LyricLogger, LyricMutationService, LyricSignalOptions } from './mutations.js';
 import type { ParsedLyrics } from './parser.js';
@@ -20,7 +21,13 @@ export interface RemoteLyricResult { Id: string; ProviderName: string; Lyrics: P
 
 export const lyricProviderId = (name: string) => md5Guid(lowerInvariant(name));
 const enabledProviders = (service: LyricProviderService) => service.providers().toSorted((a, b) => (a.order ?? 0) - (b.order ?? 0));
-const parse = (response: LyricResponse | null) => response === null ? null : parseLyrics('lyric.' + response.format, decodeNativeText(response.bytes));
+const parse = (response: LyricResponse | null) => {
+  if (response === null) return null;
+  if (response.bytes.byteLength > maximumLyricBytes) {
+    throw libraryError(413, 'The lyric file exceeds the maximum supported size.');
+  }
+  return parseLyrics('lyric.' + response.format, decodeNativeText(response.bytes));
+};
 const copiedNames = (value: readonly (string | null)[] | null | undefined) => value == null ? value : [...value];
 
 export async function searchRemoteLyrics(service: LyricProviderService, item: LyricItem,

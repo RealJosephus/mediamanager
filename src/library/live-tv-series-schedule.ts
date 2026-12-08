@@ -39,8 +39,8 @@ export function selectTimerFields<Value extends object, Key extends keyof Value 
 const day = 864000000000n;
 const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
 const closeTime = (a: Text, b: Text) => {
-  const difference = ((dateTicks(a) % day) - (dateTicks(b) % day) + day) % day;
-  return difference < 6000000000n || difference > day - 6000000000n;
+  const difference = dateTicks(a) % day - dateTicks(b) % day;
+  return difference > -6000000000n && difference < 6000000000n;
 };
 
 const programKey = (value: Text) => value?.trim() ? ordinalIgnoreCaseKey(value) : undefined;

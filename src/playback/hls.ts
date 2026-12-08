@@ -556,9 +556,12 @@ export function masterPlaylist(source: HlsSource, options: HlsOptions = {}, quer
     const key = index < 0 ? 'VideoBitrate' : parameters[index][0];
     const position = index < 0 ? variants.length : index;
     for (const reduction of [variation, 2 * variation]) {
+      const variantVideoBitrate = options.VideoBitRate - reduction;
+      const variantBandwidth = bitrate - reduction;
+      if (variantVideoBitrate <= 0 || variantBandwidth <= 0) continue;
       const entries = variants.slice();
-      entries.splice(position, 0, [key, String(options.VideoBitRate - reduction)]);
-      lines.push(streamInfo(bitrate - reduction), variantUrl(entries));
+      entries.splice(position, 0, [key, String(variantVideoBitrate)]);
+      lines.push(streamInfo(variantBandwidth), variantUrl(entries));
     }
   }
   for (const resolution of options.TrickplayResolutions ?? []) {
@@ -1277,9 +1280,9 @@ export class HlsService {
       const abort = () => {
         if (killTimer || child.exitCode !== null || child.signalCode !== null) return;
         throttle?.close();
-        child.kill();
+        try { child.kill(); } catch { /* Already exited. */ }
         killTimer = setTimeout(() => {
-          if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+          try { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); } catch { /* Already exited. */ }
         }, 1000).unref();
       };
       signal.addEventListener('abort', abort, { once: true });

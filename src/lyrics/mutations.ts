@@ -142,10 +142,16 @@ export function queueLyricRefresh(service: LyricRefreshService, item: Pick<Lyric
  * sequence at the first actual error; completed deletions are not rolled back. */
 export async function deleteLyricFiles(service: LyricRemovalService, item: LyricItem, { signal }: LyricSignalOptions = {}) {
   signal?.throwIfAborted();
-  await service.withStorageGeneration(() => service.streamPaths(item.Id, async pages => {
+  const identities: string[] = [];
+  await service.streamPaths(item.Id, async pages => {
     for await (const paths of pages) for (const identity of paths) {
       signal?.throwIfAborted();
-      if (typeof identity !== 'string' || !identity) continue;
+      if (typeof identity === 'string' && identity) identities.push(identity);
+    }
+  }, { signal });
+  await service.withStorageGeneration(async () => {
+    for (const identity of identities) {
+      signal?.throwIfAborted();
       service.monitor?.reportFileSystemChangeBeginning(identity);
       let failed = false, primary: unknown;
       try {
@@ -168,7 +174,7 @@ export async function deleteLyricFiles(service: LyricRemovalService, item: Lyric
       }
       await service.directoryService?.invalidate(identity);
     }
-  }, { signal }));
+  });
   if (!service.metadata) throw libraryError(501, 'Metadata refresh requires configured storage.');
   await service.metadata.refreshLiveItem(item, lyricRefreshOptions());
 }
