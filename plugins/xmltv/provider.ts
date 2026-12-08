@@ -294,7 +294,7 @@ export function createXmlTvListingsProvider(pathOptions: XmlTvOptions = {}) {
       let original = sourcePath;
       if (remote) {
         response = await safeOutboundFetch(sourcePath, { fetch: fetchImpl, signal: downloadSignal,
-          allowedPrivateHosts: [new URL(sourcePath).hostname] });
+          allowedPrivateOrigins: [new URL(sourcePath).origin] });
         if (!response.ok) throw Object.assign(error('http-error', 'Response status code does not indicate success: ' + response.status + '.'), { httpStatus: response.status });
         original = response.url || sourcePath; input = response.body;
         if (!input) throw error('empty-download', 'Downloaded XMLTV file is empty: ' + sourcePath);

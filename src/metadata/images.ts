@@ -220,27 +220,53 @@ export function publishNativeImageInfos(item: Pick<MetadataImageItem, 'ImageInfo
 
 const defaultResponseArrayBuffer = new Response().arrayBuffer;
 
+function detectImageMagic(bytes: Uint8Array): string | null {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) return null;
+  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) return null; // reject gzip-disguised payloads
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+    && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return 'png';
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpeg';
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38
+    && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) return 'gif';
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'webp';
+  if (bytes.length >= 26 && bytes[0] === 0x42 && bytes[1] === 0x4d) return 'bmp';
+  if (bytes.length >= 4 && ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00)
+    || (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a))) return 'tiff';
+  if (bytes.length >= 4 && bytes[0] === 0x00 && bytes[1] === 0x00 && (bytes[2] === 0x01 || bytes[2] === 0x02) && bytes[3] === 0x00) return 'ico';
+  if (isIsoBmffImageHeader(bytes)) return 'isobmff';
+  return null;
+}
+
+const mimeMagicMap: Readonly<Record<string, string | undefined>> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpeg',
+  'image/jpg': 'jpeg',
+  'image/pjpeg': 'jpeg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/bmp': 'bmp',
+  'image/x-ms-bmp': 'bmp',
+  'image/tiff': 'tiff',
+  'image/x-icon': 'ico',
+  'image/vnd.microsoft.icon': 'ico',
+  'image/avif': 'isobmff',
+  'image/heif': 'isobmff',
+  'image/heic': 'isobmff',
+};
+
 function hasValidImageMagic(bytes: Uint8Array, mimeType: unknown) {
   if (!(bytes instanceof Uint8Array) || bytes.length === 0) return false;
   if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) return false; // reject gzip-disguised payloads
-  const isSvgMime = String(mimeType ?? '').toLowerCase() === 'image/svg+xml';
-  if (isSvgMime) {
+  const normalizedMime = String(mimeType ?? '').split(';')[0].trim().toLowerCase();
+  if (normalizedMime === 'image/svg+xml') {
     try { checkSvg(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), 'image.svg'); return true; }
     catch { return false; }
   }
-  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
-    && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return true; // PNG
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return true; // JPEG
-  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38
-    && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) return true; // GIF
-  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
-    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return true; // WebP
-  if (bytes.length >= 26 && bytes[0] === 0x42 && bytes[1] === 0x4d) return true; // BMP
-  if (bytes.length >= 4 && ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00)
-    || (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a))) return true; // TIFF
-  if (bytes.length >= 4 && bytes[0] === 0x00 && bytes[1] === 0x00 && (bytes[2] === 0x01 || bytes[2] === 0x02) && bytes[3] === 0x00) return true; // ICO/CUR
-  if (isIsoBmffImageHeader(bytes)) return true; // AVIF/HEIF
-  return false;
+  const detected = detectImageMagic(bytes);
+  if (!detected) return false;
+  const expected = mimeMagicMap[normalizedMime];
+  return expected === undefined || detected === expected;
 }
 
 async function readStreamWithLimit(response: ImageProviderResponse, limit: number, signal: AbortSignal | undefined, overflowError: () => Error) {

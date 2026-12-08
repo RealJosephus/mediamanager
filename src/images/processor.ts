@@ -120,6 +120,10 @@ function safeSvgCss(css: string) {
   return true;
 }
 
+const MAX_SVG_ELEMENTS = 10_000;
+const MAX_SVG_DEPTH = 64;
+const MAX_SVG_ATTRIBUTES = 128;
+
 export function checkSvg(bytes: Buffer, filename: string) {
   if (isGzipImage(bytes)) throw Object.assign(new Error('Compressed SVG images are not supported.'), { code: 'unsafe-image', status: 400 });
   if (extension(filename) !== 'svg' && !hasXmlImagePrefix(bytes)) return;
@@ -127,7 +131,7 @@ export function checkSvg(bytes: Buffer, filename: string) {
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^<\?xml\s+[^?]*\?>/u, '');
     const cursor = new XmlTokenCursor(text), tags: string[] = [];
-    let rootSeen = false, embeddedPixels = 0, stylesheet: string | null = null;
+    let rootSeen = false, embeddedPixels = 0, elementCount = 0, stylesheet: string | null = null;
     for (let token; (token = cursor.readToken()).type !== 'eof';) {
       if (token.type === 'processing-instruction') throw invalidSvg();
       if (token.type === 'end') {
@@ -142,6 +146,7 @@ export function checkSvg(bytes: Buffer, filename: string) {
         if (stylesheet !== null) stylesheet += token.value;
       }
       if (token.type !== 'start') continue;
+      if (++elementCount > MAX_SVG_ELEMENTS) throw invalidSvg();
       const local = token.name.split(':').at(-1)?.toLowerCase() ?? '';
       if (!tags.length) {
         if (rootSeen || local !== 'svg') throw invalidSvg();
@@ -149,10 +154,13 @@ export function checkSvg(bytes: Buffer, filename: string) {
       }
       if (activeSvgElements.has(local) || stylesheet !== null) throw invalidSvg();
       if (!token.empty) {
+        if (tags.length >= MAX_SVG_DEPTH) throw invalidSvg();
         tags.push(token.name);
         if (local === 'style') stylesheet = '';
       }
-      for (const [name, value] of Object.entries(token.attributes)) {
+      const attributes = Object.entries(token.attributes);
+      if (attributes.length > MAX_SVG_ATTRIBUTES) throw invalidSvg();
+      for (const [name, value] of attributes) {
         if (typeof value !== 'string') throw invalidSvg();
         const attribute = name.split(':').at(-1)?.toLowerCase() ?? '';
         if (name.toLowerCase() === 'xml:base' || /^on[a-z]/u.test(attribute)
@@ -187,7 +195,9 @@ export async function validateImageUpload(bytes: Buffer, suffix: string, signal?
     const metadata = await sharp(bytes, { failOn: 'warning', limitInputPixels: MAX_IMAGE_PIXELS }).metadata();
     if (metadata.format === 'svg') checkSvg(bytes, 'image.svg');
     const actual = uploadFormatAliases[metadata.format ?? ''] ?? metadata.format;
-    if (!metadata.format || actual !== expected) throw new Error('Image format does not match Content-Type.');
+    if (!metadata.format || actual !== expected || (actual !== 'svg' && !allowedRasterFormats.has(metadata.format))) {
+      throw new Error('Image format does not match Content-Type.');
+    }
     assertImageDimensions(metadata.width, metadata.height);
   } catch (error) {
     if (failureProperty(error, 'code') === 'unsafe-image') throw error;
@@ -318,7 +328,7 @@ export class ImageProcessor {
     const autoOrient = item.Type === 'Photo' && item.Orientation !== 'TopLeft' && item.Orientation !== 1;
     const isSvgPath = extension(image.Path) === 'svg';
     if (hasDefaultImageOptions(options, image.Path, size) && (!autoOrient || options.RequiresAutoOrientation === false)) {
-      if (isSvgPath && !options.skipPassthroughRead) {
+      if (isSvgPath) {
         const rawBytes = await assets.read(image.Path, { signal });
         checkSvg(rawBytes, image.Path);
       }
@@ -407,7 +417,8 @@ export class ImageProcessor {
       }
       return { bytes: output, path: cache, mimeType: imageMime('image' + imageExtension(outputFormat)), dateModified, original: false };
     } catch (error) {
-      if (signal.aborted || failureProperty(error, 'code') === 'unsafe-image') throw error;
+      const code = failureProperty(error, 'code');
+      if (signal.aborted || code === 'unsafe-image' || code === 'invalid-image' || code === 'image-dimensions-limit') throw error;
       this.logger.error(error, 'Error encoding image');
       return original;
     }

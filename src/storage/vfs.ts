@@ -108,7 +108,10 @@ export class VirtualFileSystem {
     path = normalizePath(path);
     root = normalizePath(root);
     const adapter = deferred && !this.#registry.hasInstance(instanceId) ? null : this.#registry.getInstance(instanceId);
-    if (this.#mounts.has(path)) throw new StorageError('already-exists', 'The virtual mount path already exists.');
+    if (this.#mounts.has(path) || ((process.platform === 'win32' || process.platform === 'darwin')
+      && [...this.#mounts.keys()].some(existing => existing.toLowerCase() === path.toLowerCase()))) {
+      throw new StorageError('already-exists', 'The virtual mount path already exists.');
+    }
     if (adapter) mountCapabilities(capabilities, adapter);
     else mountCapabilities(capabilities);
     this.#mounts.set(path, Object.freeze({ path, instanceId, root, capabilities: Object.freeze({ ...capabilities }) }));
@@ -347,8 +350,27 @@ export class VirtualFileSystem {
 
   #writable(path: string, capability: MountCapability): ResolvedStorageMount {
     path = normalizePath(path);
-    if (this.#mounts.has(path) || this.#overlays(path).size) {
+    const caseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
+    const pathLower = path.toLowerCase();
+    const aliasesMount = this.#mounts.has(path)
+      || (caseInsensitive && [...this.#mounts.keys()].some(existing => {
+        const lower = existing.toLowerCase();
+        return lower === pathLower || isWithin(lower, pathLower);
+      }));
+    if (aliasesMount || this.#overlays(path).size) {
       throw new StorageError('permission-denied', 'Mount directories cannot be changed by file operations.');
+    }
+    if (caseInsensitive) {
+      // Prevent bypassing a read-only child mount via a differently-cased path on case-insensitive hosts.
+      const foldedMount = [...this.#mounts.values()]
+        .filter(item => isWithin(pathLower, item.path.toLowerCase()))
+        .sort((left, right) => right.path.length - left.path.length)[0];
+      const exact = this.resolve(path);
+      if (foldedMount && foldedMount !== exact.mount) {
+        throw new StorageError('permission-denied', 'Virtual path aliases another storage mount.');
+      }
+      requireCapability(exact, capability);
+      return exact;
     }
     const resolved = this.resolve(path);
     requireCapability(resolved, capability);

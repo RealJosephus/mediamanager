@@ -230,8 +230,11 @@ export class HttpAdapter implements StorageAdapter {
         const address = new URL(url);
         address.username = ''; address.password = '';
         const scoped = this.#uriPrefixes.some(prefix => sourceUriWithin(address.href, prefix.identityRoot, prefix.caseSensitive));
-        const allowedPrivateHosts = scoped ? [address.hostname] : this.#privateHosts;
-        destination = await approveOutboundDestination(address, { allowedPrivateHosts, signal: scope.signal });
+        destination = await approveOutboundDestination(address, {
+          allowedPrivateOrigins: scoped ? [address.origin] : [],
+          allowedPrivateHosts: scoped ? [] : this.#privateHosts,
+          signal: scope.signal,
+        });
       }
       catch (cause) {
         if (scope.signal.aborted) throw scope.signal.reason;

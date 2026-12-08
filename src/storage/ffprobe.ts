@@ -83,11 +83,18 @@ function numericOption(value: unknown, name: string) {
 
 const remoteProtocolWhitelist: Readonly<Record<string, string | undefined>> = {
   'http:': 'http,tcp',
-  'https:': 'https,tls,tcp,http',
+  'https:': 'https,tls,tcp',
   'rtsp:': 'rtsp,rtp,udp,tcp,http,https,tls',
   'rtp:': 'rtp,udp',
   'udp:': 'udp',
 };
+
+function isLinkLocalOrMetadataHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/gu, '').toLowerCase();
+  if (/^169\.254\.\d+\.\d+$/u.test(host) || host === '100.100.100.200') return true;
+  if (/^fe[89ab][0-9a-f]:/iu.test(host) || host === 'fd00:ec2::254') return true;
+  return false;
+}
 
 // A VFS lease is always HTTP input,
 // so the native inputProtocol == File first-video-frame branch does not apply here.
@@ -168,7 +175,9 @@ export async function probeRemoteRaw(url: string, {
     try {
       const headers = new Headers(probeOptions.requiredHttpHeaders ?? undefined);
       if (probeOptions.userAgent) headers.set('User-Agent', probeOptions.userAgent);
-      const origins = allowedPrivateOrigins.includes(parsed.origin) ? allowedPrivateOrigins : [parsed.origin, ...allowedPrivateOrigins];
+      const origins = allowedPrivateOrigins.includes(parsed.origin) || isLinkLocalOrMetadataHost(parsed.hostname)
+        ? allowedPrivateOrigins
+        : [parsed.origin, ...allowedPrivateOrigins];
       lease = await bridge.leaseRemoteHttp(url, { signal, allowedPrivateOrigins: origins, headers });
       result = await runProbe(
         buildHttpProbeArguments(lease.url, { ...probeOptions, userAgent: undefined, requiredHttpHeaders: undefined }),
@@ -189,13 +198,37 @@ export async function probeRemoteRaw(url: string, {
 /** An explicitly selected original tuner URL. UDP remains unavailable to the
  * generic shortcut entry point; no encoder, demux copy or recording is run. */
 export async function probeLiveRaw(url: string | null | undefined, {
-  executable, environment, signal, timeoutMs = 60000, maxOutputBytes = 32 * 1024 * 1024, ...options
+  executable, environment, signal, timeoutMs = 60000, maxOutputBytes = 32 * 1024 * 1024, allowedPrivateOrigins = [], ...options
 }: ProbeExecutionOptions = {}): Promise<ProbeResult> {
   requireExecutable(executable);
   checkAbort(signal);
   if (typeof url !== 'string' || /[\0\r\n]/u.test(url)) throw new TypeError('A live probe requires an original tuner URL.');
   const input = new URL(url);
   if (!['http:', 'https:', 'rtsp:', 'rtp:', 'udp:'].includes(input.protocol)) throw new TypeError('Unsupported live probe protocol.');
+  if ((input.protocol === 'http:' || input.protocol === 'https:') && !(input.hostname === '127.0.0.1' && /^\/[a-f0-9]{64}/u.test(input.pathname))) {
+    const bridge = new LiveStreamReadBridge();
+    let lease: Awaited<ReturnType<LiveStreamReadBridge['leaseRemoteHttp']>> | undefined;
+    let result: ProbeResult | undefined;
+    let primary: unknown;
+    try {
+      const headers = new Headers(options.requiredHttpHeaders ?? undefined);
+      if (options.userAgent) headers.set('User-Agent', options.userAgent);
+      const origins = allowedPrivateOrigins.includes(input.origin) || isLinkLocalOrMetadataHost(input.hostname)
+        ? allowedPrivateOrigins
+        : [input.origin, ...allowedPrivateOrigins];
+      lease = await bridge.leaseRemoteHttp(url, { signal, allowedPrivateOrigins: origins, headers });
+      result = await runProbe(
+        buildHttpProbeArguments(lease.url, { ...options, userAgent: undefined, requiredHttpHeaders: undefined }),
+        lease.url,
+        { executable, environment, signal, timeoutMs, maxOutputBytes, sourceConsistency: 'unversioned' },
+      );
+    } catch (error) { primary = error; }
+    const errors: unknown[] = primary === undefined ? [] : [primary];
+    try { await lease?.release(); } catch (error) { errors.push(error); }
+    try { await bridge.close(); } catch (error) { errors.push(error); }
+    if (errors.length) throw operationFailure(errors);
+    return result!;
+  }
   return runProbe(probeArguments(url, options, input.protocol === 'rtsp:', remoteProtocolWhitelist[input.protocol]), url,
     { executable, environment, signal, timeoutMs, maxOutputBytes, sourceConsistency: 'unversioned' });
 }

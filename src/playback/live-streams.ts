@@ -18,12 +18,13 @@ const key = ordinalIgnoreCaseKey;
 const defaultIdleLeaseTimeoutMs = 120_000;
 
 interface LiveOpenRequest { OpenToken?: string | null }
-interface LiveOpenSignal { signal?: AbortSignal }
+interface LiveOpenSignal { signal?: AbortSignal; ownerUserId?: string | null }
+interface LiveCloseAccess { userId?: string | null; isAdmin?: boolean }
 interface LiveOpenedSource { MediaSource: OpenedLiveSource }
 interface OwnedLiveOpen extends LiveOpenedSource { tunerHostId?: string | null; openRead?: OpenLiveRead; release(): Promise<void> }
 type OpenedLiveSource = LiveTvMediaSource & { LiveStreamId: string; RequiresClosing: true };
 type LiveReader = { close(): Promise<void> };
-type LiveOwner = { lease: LiveTvConsumer; lifetime: AbortController; privateOwner: boolean };
+type LiveOwner = { lease: LiveTvConsumer; lifetime: AbortController; privateOwner: boolean; ownerUserId?: string | null };
 
 interface LiveEntry {
   identity: string;
@@ -140,8 +141,8 @@ export class LiveStreamsService {
     return this.#read(entry, options);
   }
 
-  open(request: LiveOpenRequest, { signal }: LiveOpenSignal = {}) {
-    return this.#open(request, { signal, privateOwner: false });
+  open(request: LiveOpenRequest, { signal, ownerUserId }: LiveOpenSignal = {}) {
+    return this.#open(request, { signal, ownerUserId, privateOwner: false });
   }
 
   openOwned(request: LiveOpenRequest, { signal }: LiveOpenSignal = {}) {
@@ -150,7 +151,7 @@ export class LiveStreamsService {
 
   #open(request: LiveOpenRequest, options: LiveOpenSignal & { privateOwner: true }): Promise<OwnedLiveOpen>;
   #open(request: LiveOpenRequest, options: LiveOpenSignal & { privateOwner: false }): Promise<LiveOpenedSource>;
-  #open(request: LiveOpenRequest, { signal, privateOwner }: LiveOpenSignal & { privateOwner: boolean }): Promise<LiveOpenedSource | OwnedLiveOpen> {
+  #open(request: LiveOpenRequest, { signal, ownerUserId, privateOwner }: LiveOpenSignal & { privateOwner: boolean }): Promise<LiveOpenedSource | OwnedLiveOpen> {
     return this.#admit(async () => {
       signal?.throwIfAborted();
       const lifetime = new AbortController(), combined = AbortSignal.any([lifetime.signal, this.#lifetime.signal]);
@@ -202,7 +203,7 @@ export class LiveStreamsService {
           }
           if (lease.stream) { source.Protocol = 'Http'; source.Path = this.getLocalApiUrl().replace(/\/$/u, '') + '/LiveTv/LiveStreamFiles/' + current.uniqueId + '/stream.ts'; }
           current.source = source;
-          const opened = { lease, lifetime, privateOwner }; current.owners.push(opened);
+          const opened = { lease, lifetime, privateOwner, ownerUserId: ownerUserId ? idKey(ownerUserId) : null }; current.owners.push(opened);
           const directory = lease.stream && this.getRetainedDirectory?.();
           if (directory && !current.buffer) current.buffer = new LiveStreamBuffer(directory,
             options => lease.forkRead(options), error => this.#report(error),
@@ -289,14 +290,25 @@ export class LiveStreamsService {
     const errors = results.filter(result => result.status === 'rejected').map(result => result.reason);
     if (errors.length) throw new AggregateError(errors, 'Live stream ownership failed to close.');
   }
-  closeLiveStream(id: string) {
+  closeLiveStream(id: string, access?: LiveCloseAccess) {
     if (typeof id !== 'string' || !id) return Promise.reject(libraryError(400, 'Live stream id cannot be empty.'));
     // Session controllers can detach after runtime shutdown has revoked the
     // public owners. Their cleanup joins the same drain, without admitting work.
     if (this.#closing) return this.#closing;
     return this.#admit(() => this.#serial(async () => {
-      const entry = this.#entries.get(key(id)), owner = entry?.owners.findLast(value => !value.privateOwner);
-      if (entry && owner) await this.#release(entry, owner);
+      const entry = this.#entries.get(key(id));
+      if (!entry) return;
+      const publicOwners = entry.owners.filter(value => !value.privateOwner);
+      if (!publicOwners.length) return;
+      let owner: LiveOwner | undefined;
+      if (!access || access.isAdmin) {
+        owner = publicOwners.at(-1);
+      } else {
+        const callerKey = access.userId ? idKey(access.userId) : null;
+        owner = publicOwners.findLast(value => !value.ownerUserId || (callerKey !== null && value.ownerUserId === callerKey));
+        if (!owner) throw libraryError(403, 'User is not permitted to close this live stream.');
+      }
+      if (owner) await this.#release(entry, owner);
     }));
   }
 

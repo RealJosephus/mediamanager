@@ -482,7 +482,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
   async openLiveStream(options: OpenPlaybackStream, { user, auth, remoteEndPoint, request, signal }: PlaybackSessionOptions) {
     const liveStreams = this.getLiveStreams?.();
     if (!liveStreams) throw httpError(503, 'Live streams have not been configured.');
-    const opened = await liveStreams.open(options, { signal });
+    const opened = await liveStreams.open(options, { signal, ownerUserId: auth?.UserId ?? user?.Id ?? null });
     const source = opened.MediaSource;
     if (!source) throw httpError(500, 'The requested live stream is unavailable.');
     applySubtitleIndexDefaults(source.MediaStreams);
@@ -490,7 +490,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       if (options.UserId && !/^0{32}$/u.test(options.UserId.replaceAll('-', '')) && !user) throw httpError(500, 'Object reference not set to an instance of an object.');
       const itemId = options.ItemId && !/^0{32}$/u.test(options.ItemId.replaceAll('-', '')) ? options.ItemId : null;
       const profile = options.DeviceProfile ?? deviceProfile(this.sessions.getDeviceCapabilities(auth.DeviceId ?? null)?.DeviceProfile);
-      const item = itemId ? await this.library.getItemRecord(itemId) : null;
+      const item = itemId ? await this.library.getItemRecord(itemId, { user }) : null;
       if (user) {
         const data = item ? await this.library.store.run(db => readUserData(db, user.Id, item)) : {};
         selectDefaultTracks(source, item ?? { MediaType: 'Video' }, user, data);
@@ -518,9 +518,9 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     }
   }
 
-  closeLiveStream(id: string) {
+  closeLiveStream(id: string, access?: { userId?: string | null; isAdmin?: boolean }) {
     const service = this.getLiveStreams?.(); if (!service) throw httpError(503, 'Live streams have not been configured.');
-    return service.closeLiveStream(id);
+    return service.closeLiveStream(id, access);
   }
   liveStreamFile(id: string, container: string) {
     const service = this.getLiveStreams?.(); if (!service) return notFound();

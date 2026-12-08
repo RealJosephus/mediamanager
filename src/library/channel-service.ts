@@ -295,7 +295,7 @@ export class ChannelService {
     const input = { ...query, ChannelIds: [...(query.ChannelIds ?? [])] }, user = await this.#user(query);
     return consume ? this.#items(input, user, metadata, channelAccess, { project: consume }) : this.#items(input, user, metadata, channelAccess);
   }
-  #isChannelAllowedForUser(channel: NativeItemEntity, user: ActiveChannelUser) {
+  #isChannelAllowedForUser(channel: Pick<NativeItemEntity, 'Id'>, user: ActiveChannelUser) {
     if (!user?.Policy) return true;
     const policy = user.Policy;
     const blocked = policy.BlockedChannels ?? [];
@@ -364,7 +364,22 @@ export class ChannelService {
     const user = await this.#user(query);
     let providers = (await this.library.orderChannelProviders(this.#providers())).filter(provider => typeof provider.getLatestMedia === 'function');
     if (query.ChannelIds.length) providers = providers.filter(provider => query.ChannelIds.some(id => sameId(id, this.#identity(provider))));
+    if (user) {
+      const allowed: ChannelProvider[] = [];
+      for (const provider of providers) {
+        const channelId = this.#identity(provider);
+        if (!this.#isChannelAllowedForUser({ Id: channelId }, user)) continue;
+        if (typeof provider.isEnabledFor === 'function') {
+          let enabled = false;
+          try { enabled = Boolean(await provider.isEnabledFor(dtoId(user.Id))); } catch { enabled = false; }
+          if (!enabled) continue;
+        }
+        allowed.push(provider);
+      }
+      providers = allowed;
+    }
     if (!providers.length) return null;
+    if (user) query.ChannelIds = providers.map(provider => this.#identity(provider));
     for (const provider of providers) {
       const channel = await this.library.ensureChannel(provider, this.#identity(provider), { metadata });
       const selected = await this.#items({ ParentId: channel.Id, ChannelIds: [channel.Id], EnableTotalRecordCount: false }, null, metadata, channelAccess, { project: false });
