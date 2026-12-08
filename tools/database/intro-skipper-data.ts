@@ -8,6 +8,8 @@ import { constants, createReadStream } from 'node:fs';
 import { copyFile, lstat, mkdir, open, readdir, realpath, rename, rm, rmdir, unlink } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { quoteIdentifier as q } from '../../src/database/model.js';
+import { nativeTextBytes } from '../../src/database/native-text.js';
+import { nativeTextSql } from '../../src/database/native-text-sql.js';
 import { nativeGuid } from '../../src/users/native.js';
 import { acquireOperationLease } from '../../src/migration/operation-lease.js';
 import {
@@ -204,35 +206,39 @@ export async function captureSkipperData(pg: PostgresDatabase, files: readonly S
             [Buffer.from(nativeGuid(row.ItemId))],
           );
         if (layout === 'legacy') {
+          const sql = nativeTextSql(db.schemaName);
+          const publishedProviderMatches = `${sql.guidKey('s."SegmentProviderId"')} = ${sql.guidKey('$1::bytea')}`;
+          const existingProviderMatches = `${sql.guidKey('m."SegmentProviderId"')} = ${sql.guidKey('$1::bytea')}`;
           // Legacy records have no native GUID. Keep the ID already published by the plugin for the same interval,
-          // matching GUIDs across case/hyphen spellings and pairing deterministically to avoid primary-key collisions.
+          // matching GUIDs across case/hyphen spellings and native text bytes, pairing deterministically to avoid PK collisions.
           await db.client.query(
             `WITH candidate_segments AS (
                SELECT ctid AS target_ctid,
-                 lower(replace(convert_from(item_id, 'UTF8'), '-', '')) AS norm_item,
-                 type, start_ticks, end_ticks,
+                 ${sql.guidKey('p.item_id')} AS norm_item,
+                 p.type, p.start_ticks, p.end_ticks,
                  row_number() OVER (
-                   PARTITION BY lower(replace(convert_from(item_id, 'UTF8'), '-', '')), type, start_ticks, end_ticks
-                   ORDER BY pos, id
+                   PARTITION BY ${sql.guidKey('p.item_id')}, p.type, p.start_ticks, p.end_ticks
+                   ORDER BY p.position, p.id
                  ) AS ordinal
                FROM ${schema}.intro_skipper_segments p
                WHERE NOT EXISTS (
                  SELECT 1 FROM ${q(db.schemaName)}."MediaSegments" m
-                 WHERE m."Id" = p.id AND m."SegmentProviderId" = $1
+                 WHERE ${sql.guidKey('m."Id"')} = ${sql.guidKey('p.id')} AND ${existingProviderMatches}
                )
              ),
              published_segments AS (
                SELECT s."Id" AS published_id,
-                 lower(replace(convert_from(s."ItemId", 'UTF8'), '-', '')) AS norm_item,
+                 ${sql.guidKey('s."ItemId"')} AS norm_item,
                  s."Type" AS type, s."StartTicks" AS start_ticks, s."EndTicks" AS end_ticks,
                  row_number() OVER (
-                   PARTITION BY lower(replace(convert_from(s."ItemId", 'UTF8'), '-', '')), s."Type", s."StartTicks", s."EndTicks"
+                   PARTITION BY ${sql.guidKey('s."ItemId"')}, s."Type", s."StartTicks", s."EndTicks"
                    ORDER BY s."Id"
                  ) AS ordinal
                FROM ${q(db.schemaName)}."MediaSegments" s
-               WHERE s."SegmentProviderId" = $1
+               WHERE ${publishedProviderMatches}
                  AND NOT EXISTS (
-                   SELECT 1 FROM ${schema}.intro_skipper_segments existing WHERE existing.id = s."Id"
+                   SELECT 1 FROM ${schema}.intro_skipper_segments existing
+                   WHERE existing.id = s."Id" OR ${sql.guidKey('existing.id')} = ${sql.guidKey('s."Id"')}
                  )
              )
              UPDATE ${schema}.intro_skipper_segments p
@@ -248,7 +254,7 @@ export async function captureSkipperData(pg: PostgresDatabase, files: readonly S
                 AND s.ordinal = c.ordinal
              ) matched
              WHERE p.ctid = matched.target_ctid`,
-            [Buffer.from(skipperProvider)],
+            [nativeTextBytes(skipperProvider)],
           );
         }
       } finally {

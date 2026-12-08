@@ -1,4 +1,5 @@
 import { failureProperty, withCleanup } from '../core/operation-failure.js';
+import { mediaInputIndex } from '../media-execution/input.js';
 import { extractStillImage } from '../media-execution/still-image.js';
 import { MetadataImageAssets, imagePathApi } from '../metadata/image-assets.js';
 import { internalImagePath } from '../metadata/image-paths.js';
@@ -132,7 +133,7 @@ export class ChapterImages {
         try {
           const lease = await this.probe.bridge.lease(virtualPath!, { signal, expiresInMs: 60000 + 2 * Math.max(this.getConfiguration().ImageExtractionTimeoutMs ?? 0, 20000) });
           const bytes = await withCleanup(() => extractStillImage(this.probe.mediaEncoder, lease.url, { container: source!.Container,
-            stream: video, stereo: source!.Video3DFormat, offset, configuration: this.getConfiguration(), signal }), [lease.release], 'Chapter extraction failed.');
+            stream: video, imageIndex: mediaInputIndex(source!, video!), stereo: source!.Video3DFormat, offset, configuration: this.getConfiguration(), signal }), [lease.release], 'Chapter extraction failed.');
           saved = await this.assets.write(filename, bytes, { signal });
         } catch (error) {
           if (signal?.aborted) throw error;

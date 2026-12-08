@@ -188,16 +188,21 @@ test('postgres: runtime close stops public configuration admission and drains ad
   const collections = runtime.collections!;
   const files = collections.fileSystem;
   assert.ok(files);
-  (collections as WritableTestDouble<typeof collections>).fileSystem = new Proxy(files, {
+  const wrapMkdir = (instance: typeof files) => new Proxy(instance, {
     get(target, key) {
-      if (key === 'mkdir') return async (...args: Parameters<typeof files.mkdir>) => {
+      if (key === 'mkdir') return async (...args: Parameters<typeof target.mkdir>) => {
         if (String(args[0]).endsWith('collections')) { entered.resolve(); await release.promise; }
         await target.mkdir(...args);
+      };
+      if (key === 'retainDirectories') return (...args: Parameters<typeof target.retainDirectories>) => {
+        const lease = target.retainDirectories(...args);
+        return { ...lease, fileSystem: wrapMkdir(lease.fileSystem) };
       };
       const member = Reflect.get(target, key, target);
       return typeof member === 'function' ? member.bind(target) : member;
     }
   });
+  (collections as WritableTestDouble<typeof collections>).fileSystem = wrapMkdir(files);
   let configurationClosed = false;
   const original = runtime.libraryConfiguration!.close.bind(runtime.libraryConfiguration);
   runtime.libraryConfiguration!.close = async () => { await original(); configurationClosed = true; };

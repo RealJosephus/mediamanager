@@ -1176,7 +1176,7 @@ for (const dialect of ['postgres']) {
     });
     const recording = await insertPeer('61000000-0000-0000-0000-000000000003', 'Old DVR Recording', 'dvr-completed.mkv', {
       Type: 'MediaBrowser.Controller.Entities.Video',
-      OwnerId: EMPTY_ID,
+      OwnerId: null,
       ExtraType: null,
       Data: JSON.stringify({ VideoType: 'VideoFile' }),
     });

@@ -546,11 +546,27 @@ export class ProbeService {
         await insertVideoVersions(database, loaded, newVersions, { signal });
         await persistMetadataInDatabase(database, loaded, metadata!, { signal });
       }
-      const internalStreams = info ? info.MediaStreams : (await database.rows('MediaStreamInfos', { where: { ItemId: itemId, IsExternal: false } }))
-        .sort((a, b) => a.StreamIndex - b.StreamIndex)
-        .map(row => ({ ...row, Index: row.StreamIndex, Type: streamTypes[row.StreamType], IsAVC: row.IsAvc }));
+      const existingRows = info ? null : await database.rows('MediaStreamInfos', { where: { ItemId: itemId } });
+      const existingInternal = existingRows ? existingRows.filter(row => !row.IsExternal).sort((a, b) => a.StreamIndex - b.StreamIndex) : null;
+      const firstInternalIndex = existingInternal?.[0]?.StreamIndex;
+      const previousExternalCount = existingRows
+        ? existingRows.filter(row => row.IsExternal && (firstInternalIndex === undefined || row.StreamIndex < firstInternalIndex)).length
+        : 0;
+      const internalStreams = info ? info.MediaStreams : existingInternal!
+        .map(row => ({ ...row, Index: Math.max(0, row.StreamIndex - previousExternalCount), Type: streamTypes[row.StreamType], IsAVC: row.IsAvc }));
+      const externalStreams = external ? [...external.Subtitle, ...external.Audio] : [];
+      const hasMonotonicInternalIndexes = internalStreams.every((stream, position) =>
+        typeof stream.Index === 'number' && Number.isInteger(stream.Index) && stream.Index >= 0
+        && (position === 0 || stream.Index > (internalStreams[position - 1].Index as number)));
       const streams: ProbeStream[] = external
-        ? [...external.Subtitle, ...external.Audio, ...internalStreams].map((stream, Index) => ({ ...stream, Index })) : [...internalStreams];
+        ? [
+            ...externalStreams.map((stream, Index) => ({ ...stream, Index })),
+            ...internalStreams.map((stream, position) => ({
+              ...stream,
+              Index: externalStreams.length + (hasMonotonicInternalIndexes ? (stream.Index as number) : position),
+            })),
+          ]
+        : [...internalStreams];
       if (!external && candidates.length) streams.push({ Type: 'Lyric', Path: candidates[0].identityPath, Language: candidates[0].parsed.Language,
         Index: streams.length ? Math.max(...streams.map(stream => stream.Index)) + 1 : 0 });
       const allowance = libraryOptions.AllowEmbeddedSubtitles;

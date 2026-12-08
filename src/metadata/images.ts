@@ -462,7 +462,7 @@ export class MetadataImages {
     if (folder == null) throw Object.assign(new TypeError(`The "path" argument must be of type string. Received ${folder}`), { code: 'ERR_INVALID_ARG_TYPE' });
     const directory = api.join(folder, 'metadata');
     try { await loaded.imageAssets.deleteEmptyDirectory(directory, { signal }); }
-    catch (error) { if (!failureIs(error, 'not-found')) throw error; }
+    catch (error) { if (!failureIs(error, 'not-found', 'not-supported', 'permission-denied')) throw error; }
   }
   async removeForRefresh(loaded: MetadataImageContext, images: MetadataImageRow[], signal?: AbortSignal) {
     let changed = false;
@@ -475,7 +475,7 @@ export class MetadataImages {
         : loaded.saveLocalMetadataEnabled;
       if (!removable) continue;
       if (local) try { await loaded.imageAssets.delete(image.Path, { signal }); }
-      catch (error) { if (!failureIs(error, 'not-found', 'invalid-path', 'unmapped-path', 'permission-denied')) throw error; }
+      catch (error) { if (!failureIs(error, 'not-found', 'invalid-path', 'unmapped-path', 'permission-denied', 'not-supported')) throw error; }
       images.splice(images.indexOf(image), 1); changed = true;
     }
     await this.#cleanupEpisodeMetadataDirectory(loaded, signal);
@@ -759,6 +759,7 @@ export class MetadataImages {
     const paths = imageSavePaths(item, image.Type, index, mimeType, options);
     const retries = saveLocally ? imageSavePaths(item, image.Type, index, mimeType, { ...options, saveLocally: false }) : [];
     const old = images.filter(value => value.Type === image.Type)[index], oldPath = old?.Path, oldIsLocal = old && !remote(old), saved: ImageAssetStat[] = [];
+    let fellBackToInternal = false;
     beforeWrite?.();
     for (const [i, path] of paths.entries()) {
       let file;
@@ -785,6 +786,7 @@ export class MetadataImages {
         }
         if (same(path, fallback)) throw error;
         file = await write(fallback);
+        fellBackToInternal = true;
       }
       saved.push(file);
     }
@@ -794,10 +796,13 @@ export class MetadataImages {
     // ImageSaver reads the active metadata directory after writing the replacement.
     const cleanup = loaded.capturePathScope({ imageAssets: loaded.imageAssets });
     const storedInternally = cleanup.metadataPath && belongsToFolder(oldPath, internalImagePath(item, cleanup.metadataPath));
-    const storedWithMedia = saveLocally && item.Path && belongsToFolder(oldPath, containingImageFolder(item));
+    const storedWithMedia = saveLocally && !fellBackToInternal && item.Path && belongsToFolder(oldPath, containingImageFolder(item));
     if (storedInternally || storedWithMedia) {
       this.monitor?.reportFileSystemChangeBeginning(oldPath);
-      try { await cleanup.imageAssets.delete(oldPath, { signal }); } catch (error) { if (!failureIs(error, 'not-found')) throw error; }
+      try { await cleanup.imageAssets.delete(oldPath, { signal }); }
+      catch (error) {
+        if (!failureIs(error, 'not-found') && !(storedWithMedia && !storedInternally && failureIs(error, 'not-supported'))) throw error;
+      }
       finally { this.monitor?.reportFileSystemChangeComplete(oldPath, false); }
     }
     return saved;
