@@ -68,9 +68,14 @@ function redactMediaPath(value: unknown) {
   if (typeof value !== 'object' && typeof value !== 'function') {
     throw new TypeError(`Cannot use 'in' operator to search for 'Path' in ${String(value)}`);
   }
-  if ('Path' in value) {
-    const item: { Path?: unknown } = value;
-    delete item.Path;
+  const item = value as { Path?: unknown; MediaSources?: unknown };
+  if ('Path' in item) delete item.Path;
+  if (Array.isArray(item.MediaSources)) {
+    for (const source of item.MediaSources) {
+      if (source && typeof source === 'object' && 'Path' in source) {
+        delete (source as { Path?: unknown }).Path;
+      }
+    }
   }
 }
 
@@ -309,7 +314,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     let item;
     try { item = await this.library.getItemRecord(itemId, { user }); }
     catch (error) { if (!isNotFound(error)) throw error; }
-    session.NowViewingItem = item ? await this.library.getItemDto(item, { fields: nowPlayingFields, enableUserData: false }) : null;
+    session.NowViewingItem = item ? await this.library.getItemDto(item, { user, fields: nowPlayingFields, enableUserData: false }) : null;
   }
   async logActivity(auth: SessionAuthentication, { remoteEndPoint = null }: { remoteEndPoint?: string | null } = {}) {
     return this.#run(async () => {
@@ -397,6 +402,9 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       }
       redactMediaPath(projected.NowPlayingItem);
       redactMediaPath(projected.NowViewingItem);
+      if (Array.isArray(projected.NowPlayingQueue)) {
+        for (const entry of projected.NowPlayingQueue) redactMediaPath(entry);
+      }
     }
     return projected;
   }

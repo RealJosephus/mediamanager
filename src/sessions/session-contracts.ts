@@ -167,7 +167,7 @@ interface SessionMediaDto {
 
 export interface SessionLibrary extends PlaybackQueryLibrary<PlaybackState> {
   getItemRecord(id: string, options: { user: SessionUser | null | undefined }): Promise<UserDataItem | null | undefined>;
-  getItemDto(item: UserDataItem, options: { fields: string[]; enableUserData: false }): Promise<SessionMediaDto | null | undefined>;
+  getItemDto(item: UserDataItem, options: { user?: SessionUser | null; fields: string[]; enableUserData: false }): Promise<SessionMediaDto | null | undefined>;
 }
 
 export interface SessionUserData {

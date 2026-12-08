@@ -59,8 +59,7 @@ jobs:
               mkdir -p /tmp/storage-check/tests/storage
               cd /tmp/storage-check
               cp /candidate/package.json /candidate/package-lock.json .
-              cp -R /candidate/packages /candidate/plugins .
-              ln -s /candidate/src src
+              cp -R /candidate/packages /candidate/plugins /candidate/src .
               cp /candidate/tests/storage/host-file-operations.test.ts tests/storage/
               npm ci --workspace @mediamanager/plugin-sdk --omit=dev --ignore-scripts --no-audit --no-fund
               node -e "const header = process.report.getReport().header; if (process.arch !== process.env.EXPECTED_NODE_ARCH || header.glibcVersionRuntime) process.exit(1); console.log(process.version, process.arch, process.platform)"

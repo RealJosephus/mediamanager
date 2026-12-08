@@ -218,8 +218,9 @@ export class HdHomerunTuner {
     timer?.unref?.();
     const requestSignal = deadline ? AbortSignal.any([signal, deadline.signal]) : signal;
     try {
+      const allowedPrivateOrigins = deviceHost && uri.hostname.toLowerCase() === deviceHost.toLowerCase() ? [uri.origin] : [];
       const response = await safeOutboundFetch(uri, { fetch: this.fetch, signal: requestSignal,
-        allowedPrivateHosts: deviceHost ? [deviceHost] : [], lookup: this.#pathOptions.lookup,
+        allowedPrivateOrigins, lookup: this.#pathOptions.lookup,
         headers: { Accept: 'application/json; q=1.0, application/xml; q=0.9, */*; q=0.8', ...(this.userAgent ? { 'User-Agent': this.userAgent } : {}) } });
       if (requestSignal.aborted) { await response.body?.cancel().catch(() => {}); throw requestSignal.reason; }
       return response;

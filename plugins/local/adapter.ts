@@ -182,6 +182,11 @@ export class LocalAdapter implements StorageAdapter {
     const metadataFile = process.platform === 'win32' && flags === 'w' && typeof options.metadataHidden === 'boolean';
     if (metadataFile) setWindowsMetadataAttributes(target, { hidden: false, writable: true, missingOk: true });
     const raw = await fs.open(target, flags), owner = this;
+    if (this.#closed || options.signal?.aborted) {
+      await raw.close().catch(() => {});
+      if (options.signal?.aborted) throw options.signal.reason;
+      throw new StorageError('closed', 'Local storage is closed.');
+    }
     let closing: Promise<void> | undefined;
     const close = () => {
       if (closing) return closing;

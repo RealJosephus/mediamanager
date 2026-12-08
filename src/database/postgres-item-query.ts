@@ -1699,7 +1699,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
           const needsFolders = `CASE WHEN ${libraryFolderIds} IS NULL THEN TRUE
             ELSE jsonb_array_length(${libraryFolderIds})>0 END`;
           const needed = visibility.boxSetRootLookup === 'folders' ? needsFolders : `NOT (${standaloneMembershipIsEmpty})`;
-          boxSetAccess = ` OR (${leafType('i')} = 'BoxSet' AND CASE WHEN NOT EXISTS (SELECT 1 FROM ${links} direct_link WHERE ${nativeTextSql(database.schemaName).guidLower("direct_link.\"ParentId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")}) THEN FALSE ELSE ${needed} END)`;
+          boxSetAccess = ` OR (${leafType('i')} = 'BoxSet' AND CASE WHEN NOT EXISTS (SELECT 1 FROM ${links} direct_link WHERE ${normalizedId("direct_link.\"ParentId\"")} = ${normalizedId("i.\"Id\"")}) THEN FALSE ELSE ${needed} END)`;
         } else {
           const membershipAllowed = `CASE WHEN ${libraryFolderIds} IS NULL
             THEN (SELECT COALESCE(cardinality(membership."Ids"),0)=0 OR membership."Ids" && ${userRootIds}
@@ -1707,7 +1707,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
             ELSE (jsonb_array_length(${libraryFolderIds})=0 OR EXISTS (
               SELECT 1 FROM jsonb_array_elements(${libraryFolderIds}) folder_id("Id")
               WHERE ${runtimeTextKey(postgresNativeJsonGuidKeyFunctionName, 'folder_id."Id"::json')}=ANY(${userRootIds}))) END`;
-          boxSetAccess = ` OR (${leafType('i')} = 'BoxSet' AND CASE WHEN NOT EXISTS (SELECT 1 FROM ${links} direct_link WHERE ${nativeTextSql(database.schemaName).guidLower("direct_link.\"ParentId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")}) THEN TRUE ELSE ${membershipAllowed} END)`;
+          boxSetAccess = ` OR (${leafType('i')} = 'BoxSet' AND CASE WHEN NOT EXISTS (SELECT 1 FROM ${links} direct_link WHERE ${normalizedId("direct_link.\"ParentId\"")} = ${normalizedId("i.\"Id\"")}) THEN TRUE ELSE ${membershipAllowed} END)`;
         }
       } else if (visibility.boxSetTopParentExempt) {
         boxSetAccess = ` OR ${leafType('i')} = 'BoxSet'`;
@@ -1728,10 +1728,10 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
         SELECT 1
         FROM ${baseItems} memory_tag_item
         CROSS JOIN LATERAL unnest(string_to_array(COALESCE(${project('memory_tag_item."Tags"')}, ''), '|')) memory_tag("Value")
-        WHERE (${nativeTextSql(database.schemaName).guidLower("memory_tag_item.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} OR ${nativeTextSql(database.schemaName).guidLower("memory_tag_item.\"Id\"")} IN (
-          SELECT ${nativeTextSql(database.schemaName).guidLower("memory_tag_ancestor.\"ParentItemId\"")}
+        WHERE (${normalizedId("memory_tag_item.\"Id\"")} = ${normalizedId("i.\"Id\"")} OR ${normalizedId("memory_tag_item.\"Id\"")} IN (
+          SELECT ${normalizedId("memory_tag_ancestor.\"ParentItemId\"")}
           FROM ${ancestors} memory_tag_ancestor
-          WHERE ${nativeTextSql(database.schemaName).guidLower("memory_tag_ancestor.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")}
+          WHERE ${normalizedId("memory_tag_ancestor.\"ItemId\"")} = ${normalizedId("i.\"Id\"")}
         ))
           AND ${runtimeTextKey(postgresCleanValueFunctionName, fromProject('memory_tag."Value"'))} = ANY(${tags})
       )`;
@@ -1809,11 +1809,11 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
         // BoxSet.IsVisible. Empty library membership only bypasses the latter.
         predicates.push(`(${leafType('i')} <> 'BoxSet' OR NOT EXISTS (
           SELECT 1 FROM ${links} rating_link
-          WHERE ${nativeTextSql(database.schemaName).guidLower("rating_link.\"ParentId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")}
+          WHERE ${normalizedId("rating_link.\"ParentId\"")} = ${normalizedId("i.\"Id\"")}
             AND rating_link."ChildType" = 0) OR EXISTS (
           SELECT 1 FROM ${links} rating_link JOIN ${baseItems} rating_child
-            ON ${nativeTextSql(database.schemaName).guidLower("rating_child.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("rating_link.\"ChildId\"")}
-          WHERE ${nativeTextSql(database.schemaName).guidLower("rating_link.\"ParentId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")}
+            ON ${normalizedId("rating_child.\"Id\"")} = ${normalizedId("rating_link.\"ChildId\"")}
+          WHERE ${normalizedId("rating_link.\"ParentId\"")} = ${normalizedId("i.\"Id\"")}
             AND rating_link."ChildType" = 0 AND (rating_child."InheritedParentalRatingValue" IS NULL
               OR rating_child."InheritedParentalRatingValue" < ${childMax}
               OR (rating_child."InheritedParentalRatingValue" = ${childMax}

@@ -199,7 +199,11 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
   }, { body: true, optionalBody: true, bindBody: bindOpenLiveStreamBody, bindQuery: bindOpenLiveStreamQuery,
     bodyType: 'Jellyfin.Api.Models.MediaInfoDtos.OpenLiveStreamDto' });
   add('POST', '/LiveStreams/Close', async context => {
-    await playback.closeLiveStream(context.queryInput); return new HttpResult(204);
+    await playback.closeLiveStream(context.queryInput, {
+      userId: context.auth.UserId ?? null,
+      isAdmin: Boolean(context.auth.IsApiKey || context.auth.IsAdministrator),
+    });
+    return new HttpResult(204);
   }, { bindQuery: bindCloseLiveStreamQuery });
   add('GET', '/LiveTv/LiveStreamFiles/{streamId}/stream.{container}', context => playback.liveStreamFile(context.params.streamId,
     bindLiveStreamFileContainer(context.params.container)), { public: true });

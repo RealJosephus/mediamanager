@@ -57,13 +57,76 @@ function bindRepositories(body: unknown, source: string) {
   return repositories;
 }
 
+const redactedSecret = '[REDACTED]';
+const secretConfigKey = /(?:^|[_-])(?:password|passwd|secret|token|apikey|authorization|privatekey)$/iu;
+
+function redactConfigObject(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactConfigObject);
+  if (!value || typeof value !== 'object') return value;
+  const output: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (secretConfigKey.test(key) && typeof entry === 'string' && entry.length > 0) output[key] = redactedSecret;
+    else output[key] = redactConfigObject(entry);
+  }
+  return output;
+}
+
+function redactStorageConfiguration(configuration: unknown): unknown {
+  if (!configuration || typeof configuration !== 'object') return configuration;
+  const record = structuredClone(configuration) as Record<string, unknown>;
+  if (Array.isArray(record.instances)) {
+    record.instances = record.instances.map(instance => {
+      if (!instance || typeof instance !== 'object') return instance;
+      const item = instance as Record<string, unknown>;
+      return { ...item, ...(item.config !== undefined ? { config: redactConfigObject(item.config) } : {}) };
+    });
+  }
+  return record;
+}
+
+function restoreConfigSecrets(incoming: unknown, existing: unknown): unknown {
+  if (Array.isArray(incoming)) return incoming.map((entry, index) => restoreConfigSecrets(entry, Array.isArray(existing) ? existing[index] : undefined));
+  if (!incoming || typeof incoming !== 'object') return incoming;
+  const current = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing as Record<string, unknown> : null;
+  const output: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(incoming)) {
+    if (secretConfigKey.test(key) && entry === redactedSecret && current && typeof current[key] === 'string') {
+      output[key] = current[key];
+    } else {
+      output[key] = restoreConfigSecrets(entry, current?.[key]);
+    }
+  }
+  return output;
+}
+
+function restoreStorageSecrets(incoming: unknown, existing: unknown): unknown {
+  if (!incoming || typeof incoming !== 'object' || !existing || typeof existing !== 'object') return incoming;
+  const next = structuredClone(incoming) as Record<string, unknown>;
+  const prev = existing as Record<string, unknown>;
+  if (!Array.isArray(next.instances) || !Array.isArray(prev.instances)) return next;
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const item of prev.instances) {
+    if (item && typeof item === 'object' && typeof (item as Record<string, unknown>).id === 'string') {
+      byId.set((item as Record<string, unknown>).id as string, item as Record<string, unknown>);
+    }
+  }
+  next.instances = next.instances.map(instance => {
+    if (!instance || typeof instance !== 'object') return instance;
+    const item = instance as Record<string, unknown>;
+    const previous = typeof item.id === 'string' ? byId.get(item.id) : undefined;
+    if (!previous || item.config === undefined) return item;
+    return { ...item, config: restoreConfigSecrets(item.config, previous.config) };
+  });
+  return next;
+}
+
 export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteServices) {
   const { plugins, storage, storageReadiness, configurationStore } = services;
   if (!plugins) return;
   const options={policy:'RequiresElevation'}, body={...options,body:true as const};
   if (storage) {
-    add('GET','/Storage/Configuration',protect(()=>storage.configuration()),options);
-    add('POST','/Storage/Configuration',protect(context=>storage.configure(context.body)),body);
+    add('GET','/Storage/Configuration',protect(()=>redactStorageConfiguration(storage.configuration())),options);
+    add('POST','/Storage/Configuration',protect(async context=>redactStorageConfiguration(await storage.configure(restoreStorageSecrets(context.body, storage.configuration())))),body);
     add('GET','/Storage/Types',protect(()=>storage.types()),options);
     add('GET','/Storage/Status',protect(()=>({instances:storage.status(),application:storageReadiness})),options);
     add('POST','/Storage/Bindings',protect(context=>storage.bindPath(context.body)),body);

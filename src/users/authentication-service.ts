@@ -186,6 +186,7 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
 
   checkUserAccess(user: User | null | undefined, { remoteEndPoint, ignoreParentalControl = false }: AuthorizationOptions = {}) {
     if (!user) throw domainError(403, 'Forbidden');
+    if (user.Policy.IsDisabled) throw domainError(403, 'Forbidden');
     if (!this.isLocalNetwork(remoteEndPoint) && !user.Policy.EnableRemoteAccess) throw domainError(403, 'Forbidden');
     if (!user.Policy.IsAdministrator && !ignoreParentalControl && !scheduleAllowed(user, this.now())) throw domainError(403, 'Forbidden');
     return true;
@@ -217,6 +218,10 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
     if (!auth?.IsAuthenticated) throw domainError(401, '');
     if (policy === 'RequiresElevation') {
       if (!auth.IsAdministrator) throw domainError(403, '');
+      if (!auth.IsApiKey) {
+        if (!auth.User) throw domainError(403, 'Forbidden');
+        this.checkUserAccess(auth.User, { remoteEndPoint, ignoreParentalControl: false });
+      }
       return true;
     }
     // DefaultAuthorizationHandler also handles derived requirements: API keys

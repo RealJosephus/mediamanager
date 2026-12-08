@@ -174,7 +174,7 @@ async function persist(filename: string, value: StorageConfiguration) {
   await fs.mkdir(path.dirname(filename), { recursive: true });
   const temporary = filename + '.' + randomUUID() + '.tmp';
   try {
-    const file = await fs.open(temporary,'wx');
+    const file = await fs.open(temporary, 'wx', 0o600);
     try { await file.writeFile(JSON.stringify(value,null,2)+'\n'); await file.sync(); } finally { await file.close(); }
     for (let attempt = 0; ; attempt++) {
       try { await fs.rename(temporary, filename); break; }

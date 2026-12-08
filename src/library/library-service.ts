@@ -2110,6 +2110,10 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const navigationRows = await loadPostgresNavigationRows(db, requestedParentId);
       const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows });
       const parent = nonemptyId(requestedParentId) ? navigation.byId.get(idKey(requestedParentId)) : null;
+      if (user && parent && !['UserRootFolder', 'AggregateFolder'].includes(parent.Type)
+        && !await this.#postgresStandaloneVisible(db, parent, user, navigation, { checkStandaloneParents: false })) {
+        return { Items: [], TotalRecordCount: 0, StartIndex: input.startindex ?? 0 };
+      }
       const rootFolders = user ? await this.navigationChildren(navigation, user) : [];
       const scope = postgresUpcomingScope({
         parentId: requestedParentId,
@@ -2161,7 +2165,10 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     let topParentIds: readonly string[] = [];
     if (requestedItem) {
       const parent = requestedItem;
-      if (!parent.IsFolder) scope = { ids: [parent.Id] };
+      if (user && !['UserRootFolder', 'AggregateFolder'].includes(parent.Type)
+        && !await this.#postgresStandaloneVisible(db, parent, user, state, { checkStandaloneParents: false })) {
+        scope = { ids: [] };
+      } else if (!parent.IsFolder) scope = { ids: [parent.Id] };
       else if (['CollectionFolder', 'UserView', 'PlaylistsFolder', 'BasePluginFolder'].includes(parent.Type)) {
         topParentIds = topIds(parent);
         scope = topParentIds.length ? { topParentIds } : { ancestorId: parent.Type === 'UserView'
@@ -2200,6 +2207,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     let scope: ItemQueryScope = {}, topParentIds: readonly string[] = [];
     const virtualRoot = (legacy || input.recursive !== false) && ['UserRootFolder', 'AggregateFolder'].includes(parent?.Type ?? '');
     if (parent && !virtualRoot) {
+      if (user && !await this.#postgresStandaloneVisible(db, parent, user, state, { checkStandaloneParents: false })) {
+        return { empty: true };
+      }
       if (legacy || input.recursive !== false || ['UserView', 'CollectionFolder'].includes(parent.Type)) {
         if (['UserView', 'CollectionFolder'].includes(parent.Type)) topParentIds = topIds(parent);
         scope = topParentIds.length ? { topParentIds } : { ancestorId: parent.Id };
@@ -2630,6 +2640,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           return { rows: [], childCounts: [] };
         }
         if (parent?.Type === 'Channel') {
+          if (user && !await this.#postgresStandaloneVisible(db, parent, user, navigation, { skipAllowedTags: true })) {
+            return { rows: [], childCounts: [] };
+          }
           const access = this.channelViewsAccess;
           if (!access) return { rows: [], childCounts: [] };
           return access.withLatestChannelItems({ User: user, ChannelIds: [parent.Id],
@@ -2744,6 +2757,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const navigationGraph = await loadPostgresPageGraph(db, requestedRows, navigationRows);
     const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationGraph });
     const series = nonemptyId(input.seriesId) ? navigation.byId.get(idKey(input.seriesId)) : null;
+    if (series && !await this.#postgresStandaloneVisible(db, series, user, navigation, { checkStandaloneParents: false })) {
+      return { Items: [], TotalRecordCount: 0, StartIndex: input.startIndex ?? 0 };
+    }
     const seriesKey = series?.Type === 'Series'
       ? series.PresentationUniqueKey ?? createPresentationUniqueKey(series,
         { libraryOptions: this.options.libraryOptions })
@@ -2753,6 +2769,10 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     if (!seriesKey) {
       if (input.parentId !== undefined) {
         const parent = navigation.byId.get(idKey(input.parentId));
+        if (parent && !['UserRootFolder', 'AggregateFolder'].includes(parent.Type)
+          && !await this.#postgresStandaloneVisible(db, parent, user, navigation, { checkStandaloneParents: false })) {
+          return { Items: [], TotalRecordCount: 0, StartIndex: input.startIndex ?? 0 };
+        }
         parents = parent ? [parent] : [];
       } else {
         const excluded = user.Configuration?.LatestItemsExcludes ?? [];
@@ -3187,6 +3207,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     if (checkParentAccess && accessItem && accessItem.Type !== 'UserRootFolder' && user && !isApiKey
       && !await this.#postgresStandaloneVisible(db, accessItem, user, navigation, { checkStandaloneParents: false })) {
       throw libraryError(401, `${user.Username} is not permitted to access Library ${accessItem.Name}.`);
+    }
+    if (checkParentAccess && prepared.linkedChildAncestorIds.length && explicitParent
+      && explicitParent !== accessItem && explicitParent.Type !== 'UserRootFolder' && user && !isApiKey
+      && !await this.#postgresStandaloneVisible(db, explicitParent, user, navigation, { checkStandaloneParents: false })) {
+      throw libraryError(401, `${user.Username} is not permitted to access Library ${explicitParent.Name}.`);
     }
 
     if (query.artists !== undefined) {
@@ -3932,7 +3957,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const navigationRows = await loadPostgresNavigationRows(db, hasParent ? query.parentid : undefined);
     const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows });
     const explicitParent = hasParent ? navigation.byId.get(idKey(query.parentid)) : null;
-    if (explicitParent?.Type === 'Playlist' && !await this.#postgresStandaloneVisible(db, explicitParent, user, navigation)) {
+    if ((explicitParent?.Type === 'Playlist' || explicitParent?.Type === 'Channel')
+      && !await this.#postgresStandaloneVisible(db, explicitParent, user, navigation)) {
       return { Items: [], TotalRecordCount: 0, StartIndex: query.startindex ?? 0 };
     }
     const rootFolders = await this.navigationChildren(navigation, user);
