@@ -1130,4 +1130,84 @@ for (const dialect of ['postgres']) {
     assert.equal(idKey(item.ParentId), idKey(EMPTY_ID));
     assert.deepEqual(events, []);
   });
+
+  databaseTest('deleting a same-directory extra, owned part, or DVR retention recording preserves the containing directory, sibling files, and surviving rows', async t => {
+    const { fixture, item: primary, creator, loaded } = await setup(t, dialect);
+    const filmDir = '/discovery-write/discovery/Film';
+    const nativeDir = path.dirname(primary.Path!);
+    await fixture.vfs.write(`${filmDir}/poster.jpg`, Buffer.from('poster'));
+    await fixture.vfs.write(`${filmDir}/movie.nfo`, Buffer.from('<movie />'));
+    await fixture.vfs.write(`${filmDir}/Film (2025)-trailer.mkv`, Buffer.from('trailer'));
+    await fixture.vfs.write(`${filmDir}/Film (2025)-trailer.nfo`, Buffer.from('<trailer />'));
+    await fixture.vfs.write(`${filmDir}/Film (2025)-cd2.mkv`, Buffer.from('part2'));
+    await fixture.vfs.write(`${filmDir}/Film (2025)-cd2.nfo`, Buffer.from('<part2 />'));
+    await fixture.vfs.write(`${filmDir}/dvr-completed.mkv`, Buffer.from('old-recording'));
+    await fixture.vfs.write(`${filmDir}/dvr-completed.nfo`, Buffer.from('<dvr />'));
+    await fixture.vfs.write(`${filmDir}/dvr-active.ts`, Buffer.from('active-recording'));
+
+    const [primaryRow] = await fixture.database.rows('BaseItems', { where: { Id: primary.Id } });
+    const insertPeer = async (id: string, name: string, fileName: string, overrides: Record<string, unknown>) => {
+      const peerPath = path.join(nativeDir, fileName);
+      await fixture.database.insert('BaseItems', {
+        ...primaryRow,
+        Id: id,
+        Name: name,
+        Path: peerPath,
+        PresentationUniqueKey: idKey(id),
+        IsInMixedFolder: false,
+        ...overrides,
+      });
+      const loadedPeer = await creator.getItemById(id);
+      assert.ok(loadedPeer, `Expected inserted item ${name}`);
+      return loadedPeer;
+    };
+
+    const extra = await insertPeer('61000000-0000-0000-0000-000000000001', 'Film Trailer', 'Film (2025)-trailer.mkv', {
+      Type: 'MediaBrowser.Controller.Entities.Video',
+      OwnerId: primary.Id,
+      ExtraType: 2,
+      Data: JSON.stringify({ VideoType: 'VideoFile', ExtraType: 'Trailer' }),
+    });
+    const part = await insertPeer('61000000-0000-0000-0000-000000000002', 'Film Part 2', 'Film (2025)-cd2.mkv', {
+      Type: 'MediaBrowser.Controller.Entities.Video',
+      OwnerId: primary.Id,
+      ExtraType: null,
+      Data: JSON.stringify({ VideoType: 'VideoFile' }),
+    });
+    const recording = await insertPeer('61000000-0000-0000-0000-000000000003', 'Old DVR Recording', 'dvr-completed.mkv', {
+      Type: 'MediaBrowser.Controller.Entities.Video',
+      OwnerId: EMPTY_ID,
+      ExtraType: null,
+      Data: JSON.stringify({ VideoType: 'VideoFile' }),
+    });
+
+    await fixture.library.deleteItem(extra, { DeleteFileLocation: true }, loaded.parent);
+    await assert.rejects(fixture.vfs.stat(`${filmDir}/Film (2025)-trailer.mkv`), { code: 'not-found' });
+    await assert.rejects(fixture.vfs.stat(`${filmDir}/Film (2025)-trailer.nfo`), { code: 'not-found' });
+    assert.equal((await fixture.vfs.stat(`${filmDir}/Film (2025).mkv`)).kind, 'file');
+    assert.equal((await fixture.vfs.stat(`${filmDir}/poster.jpg`)).kind, 'file');
+    assert.equal((await fixture.vfs.stat(`${filmDir}/movie.nfo`)).kind, 'file');
+    assert.equal((await fixture.vfs.stat(`${filmDir}/dvr-active.ts`)).kind, 'file');
+    assert.equal(await creator.getItemById(extra.Id), null);
+    assert.ok(await creator.getItemById(primary.Id));
+
+    await fixture.library.deleteItem(part, { DeleteFileLocation: true }, loaded.parent);
+    await assert.rejects(fixture.vfs.stat(`${filmDir}/Film (2025)-cd2.mkv`), { code: 'not-found' });
+    await assert.rejects(fixture.vfs.stat(`${filmDir}/Film (2025)-cd2.nfo`), { code: 'not-found' });
+    assert.equal((await fixture.vfs.stat(`${filmDir}/Film (2025).mkv`)).kind, 'file');
+    assert.equal((await fixture.vfs.stat(`${filmDir}/poster.jpg`)).kind, 'file');
+    assert.equal((await fixture.vfs.stat(`${filmDir}/movie.nfo`)).kind, 'file');
+    assert.equal(await creator.getItemById(part.Id), null);
+    assert.ok(await creator.getItemById(primary.Id));
+
+    await fixture.library.deleteItem(recording, { DeleteFileLocation: true, PreserveContainingDirectory: true }, loaded.parent);
+    await assert.rejects(fixture.vfs.stat(`${filmDir}/dvr-completed.mkv`), { code: 'not-found' });
+    await assert.rejects(fixture.vfs.stat(`${filmDir}/dvr-completed.nfo`), { code: 'not-found' });
+    assert.equal((await fixture.vfs.stat(`${filmDir}/Film (2025).mkv`)).kind, 'file');
+    assert.equal((await fixture.vfs.stat(`${filmDir}/poster.jpg`)).kind, 'file');
+    assert.equal((await fixture.vfs.stat(`${filmDir}/movie.nfo`)).kind, 'file');
+    assert.equal((await fixture.vfs.stat(`${filmDir}/dvr-active.ts`)).kind, 'file');
+    assert.equal(await creator.getItemById(recording.Id), null);
+    assert.ok(await creator.getItemById(primary.Id));
+  });
 }

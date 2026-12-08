@@ -55,6 +55,7 @@ interface DeletionContextOptions {
 interface ItemDeletionOptions {
   DeleteFileLocation?: boolean;
   DeleteFromExternalProvider?: boolean;
+  PreserveContainingDirectory?: boolean;
 }
 interface ItemDeletionServices {
   store: MetadataStore;
@@ -305,7 +306,10 @@ export class ItemDeletionService {
     return scope.persistPlan(idsPlan, { now: this.now, publishDeletedPage });
   }
 
-  async #sourceDeletion(item: NativeItemEntity, loaded: DeletionContext, { hasSameDirectoryPeerVersion = false } = {}) {
+  async #sourceDeletion(item: NativeItemEntity, loaded: DeletionContext, {
+    hasSameDirectoryPeerVersion = false,
+    preserveContainingDirectory = false,
+  } = {}) {
     if (['BoxSet', 'Playlist'].includes(item.Type) && loaded.context.localPath) {
       const localRoot = loaded.context.localRoot;
       if (typeof localRoot !== 'string' || localRoot === '') {
@@ -330,7 +334,8 @@ export class ItemDeletionService {
       }
       return this.#stateSourceDeletion(loaded, item.Path!);
     }
-    const mixed = !item.IsFolder && (Boolean(item.IsInMixedFolder) || hasSameDirectoryPeerVersion);
+    const ownedOrExtra = VIDEO_TYPES.has(item.Type) && (nonemptyId(item.OwnerId) || item.ExtraType != null);
+    const mixed = !item.IsFolder && (Boolean(item.IsInMixedFolder) || hasSameDirectoryPeerVersion || ownedOrExtra || preserveContainingDirectory);
     // Episode.GetDeletePaths always names its own Path, including non-mixed
     // episodes. Other Video types name the containing directory when non-mixed.
     // Playlist inherits IsFolder=true even when its Path is a file. Native
@@ -511,7 +516,10 @@ export class ItemDeletionService {
         );
         const deleteSource = loaded.internalSourcePath ? await this.#stateSourceDeletion(loaded, loaded.internalSourcePath)
           : options.DeleteFileLocation && item.IsFileProtocol && !nonemptyId(item.ChannelId)
-            ? await this.#sourceDeletion(item, loaded, { hasSameDirectoryPeerVersion }) : null;
+            ? await this.#sourceDeletion(item, loaded, {
+              hasSameDirectoryPeerVersion,
+              preserveContainingDirectory: options.PreserveContainingDirectory === true,
+            }) : null;
         if (isPrimaryVideo) {
           for (const {item:alternate,loaded:alternateContext} of missing) {
             setPrimary(alternate, null); alternate.OwnerId = EMPTY_ID;
