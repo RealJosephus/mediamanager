@@ -3,14 +3,14 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import type { BigIntStats } from 'node:fs';
-import { lstat, mkdir, open, readFile, readdir, rename, utimes, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { readXml, textOf } from '../../core/xml.js';
 import { decodeConfigurationXml } from '../../core/configuration-xml.js';
 import { ordinalIgnoreCaseKey } from '../../storage/ordinal-comparer.js';
 import { identityPathStyle } from '../../storage/uri.js';
 import { rebaseSystemConfiguration } from '../instance-system-configuration.js';
-import { cloneDirectory, directory, exists, fileHash, inside } from './files.js';
+import { cloneDirectory, directory, exists, fileHash, inside, makeWritableTree } from './files.js';
 import { failureProperty } from '../../core/operation-failure.js';
 import { matchesVobSubCompanion } from '../../playback/subtitle-source.js';
 import type { ExchangeChange, ExchangeEndpoint, ExchangeEntry, ExchangeReport, ExchangeRow, ExchangeRows } from './exchange-contracts.js';
@@ -273,8 +273,23 @@ export async function collectAssets({ instance, original, type, stage, override,
       await cloneDirectory(active, stage, { metadataRoot: active });
     } else await mkdir(stage, { mode: 0o700 });
     const referenced = referencedFiles(rows, roots);
-    for (const entry of roots) captured.set(entry.id,
-      await snapshotSidecars(entry, path.join(stage, 'migration-assets', entry.id), referenced.get(entry.id), report));
+    if (roots.length) {
+      const stageInfo = await lstat(stage);
+      if ((stageInfo.mode & 0o700) !== 0o700) await chmod(stage, (stageInfo.mode & 0o7777) | 0o700);
+      const managedRoot = path.join(stage, 'migration-assets');
+      if (await exists(managedRoot)) {
+        const managedInfo = await lstat(managedRoot);
+        if ((managedInfo.mode & 0o700) !== 0o700) await chmod(managedRoot, (managedInfo.mode & 0o7777) | 0o700);
+      }
+    }
+    for (const entry of roots) {
+      const destination = path.join(stage, 'migration-assets', entry.id);
+      if (await exists(destination)) {
+        await makeWritableTree(destination);
+        await rm(destination, { recursive: true, force: true });
+      }
+      captured.set(entry.id, await snapshotSidecars(entry, destination, referenced.get(entry.id), report));
+    }
   }
   return {
     directory: extra ? stage : standard,

@@ -30,7 +30,7 @@ import { canonicalCell, encodeValue } from '../database/values.js';
 import { assertPortableMountRetarget, canonicalPortableMountContract, readPortableMountContract,
   serializePortableMountContract, writePortableMountContract } from '../storage/portable-mount-contract.js';
 import type { PortableMountContract } from '../storage/portable-mount-contract.js';
-import { identityPathStyle } from '../storage/uri.js';
+import { instancePathApi } from './instance-paths.js';
 import { acquireOperationLease } from './operation-lease.js';
 import type { OperationLease } from './operation-lease.js';
 import { createSqliteExportPathProjector, rewriteSqliteExportPaths } from './sqlite-export-paths.js';
@@ -644,6 +644,8 @@ export async function transferDatabase(source: TransferDatabase, target: Transfe
       catch (rollbackError) {
         if (target.dialect === 'postgres') target.discardConnection?.(rollbackError);
         rollbackErrors.push(rollbackError);
+      } finally {
+        if (target.dialect === 'postgres') target.inTransaction = false;
       }
     }
     if (sourceTransaction) {
@@ -651,6 +653,8 @@ export async function transferDatabase(source: TransferDatabase, target: Transfe
       catch (rollbackError) {
         if (source.dialect === 'postgres') source.discardConnection?.(rollbackError);
         rollbackErrors.push(rollbackError);
+      } finally {
+        if (source.dialect === 'postgres') source.inTransaction = false;
       }
     }
     if (sourceSnapshotLock && source.dialect === 'postgres') {
@@ -710,16 +714,14 @@ function normalizeSqliteExportOptions(options: SqliteExportOptions): NormalizedS
       || Object.keys(value).sort().join(',') !== 'metadata,programData') {
       throw new TypeError('instanceStatePaths must contain exactly programData and metadata');
     }
+    const pathApi = instancePathApi(value.programData);
     const resolved: InstanceStatePaths = { programData: '', metadata: '' };
     for (const key of ['programData', 'metadata'] as const) {
-      if (typeof value[key] !== 'string' || value[key].includes('\0')) {
+      if (typeof value[key] !== 'string' || value[key].includes('\0') || !pathApi.isAbsolute(value[key])
+        || instancePathApi(value[key]) !== pathApi) {
         throw new TypeError(`instanceStatePaths.${key} must be an absolute path`);
       }
-      const api = identityPathStyle(value[key]) === 'windows' ? path.win32 : path.posix;
-      if (!api.isAbsolute(value[key])) {
-        throw new TypeError(`instanceStatePaths.${key} must be an absolute path`);
-      }
-      resolved[key] = api.resolve(value[key]);
+      resolved[key] = pathApi.resolve(value[key]);
     }
     normalized.instanceStatePaths = Object.freeze(resolved);
   }

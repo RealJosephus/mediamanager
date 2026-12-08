@@ -116,15 +116,22 @@ function getKey(db: EmbyWriterDatabase, id: string): EmbyInteger {
   writeStatement(db, 'INSERT INTO UserDataKeys2(UserDataKey) VALUES (?) ON CONFLICT DO NOTHING').run(key);
   return embyInteger(writeStatement(db, 'SELECT Id FROM UserDataKeys2 WHERE UserDataKey=?', true).get(key)?.Id);
 }
+function optionalGuidBlob(value: unknown): { id: string; blob: Uint8Array } | null {
+  const id = optionalSqliteText(value);
+  if (!id) return null;
+  try { return { id, blob: toBlob(id) }; }
+  catch { return null; }
+}
 function findOrCreateNamed(db: EmbyWriterDatabase, type: number, name: unknown, existingId?: unknown): EmbyInteger {
-  const row = existingId
-    ? writeStatement(db, 'SELECT Id FROM MediaItems WHERE guid=? AND type=?', true).get(toBlob(existingId), type)
+  const existing = optionalGuidBlob(existingId);
+  const row = existing
+    ? writeStatement(db, 'SELECT Id FROM MediaItems WHERE guid=? AND type=?', true).get(existing.blob, type)
     : null;
   if (row) return embyInteger(row.Id);
   const matches = writeStatement(db, 'SELECT Id FROM MediaItems WHERE type=? AND Name=? LIMIT 2', true).all(type, sqliteParameter(name));
   if (matches.length > 1) throw new Error('Ambiguous Emby named item: ' + name);
   if (matches.length) return embyInteger(matches[0].Id);
-  const id = optionalSqliteText(existingId) ?? randomUUID();
+  const id = existing?.id ?? randomUUID();
   return insert(db, 'MediaItems', { guid: toBlob(id), type, Name: name, UserDataKeyId: getKey(db, id) })
     .lastInsertRowid;
 }
