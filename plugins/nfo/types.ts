@@ -1,5 +1,5 @@
-import type { UserDataItem } from '../../src/sessions/user-data-contracts.js';
-import type { StorageTimestamp } from '../../src/storage/contracts.js';
+import type { UserDataItem } from '@mediamanager/plugin-sdk/sessions/user-data-contracts';
+import type { StorageTimestamp } from '@mediamanager/plugin-sdk/storage/contracts';
 import type { NfoPathItem } from './paths.js';
 
 export type NfoUserDataItem = Omit<UserDataItem, 'Id'> & { Id?: string | null };

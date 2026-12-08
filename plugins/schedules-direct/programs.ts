@@ -1,7 +1,7 @@
 import { dateTicks } from '@mediamanager/plugin-sdk/library/records';
 import { fields, optionalResponseText, requiredFields, responseArray, responseIterable, responseText } from './response.js';
 import type { ResponseFields } from './response.js';
-import type { ListingsDate } from '../../src/plugins/listings-provider-types.js';
+import type { ListingsDate } from '@mediamanager/plugin-sdk/live-tv/listings-provider-types';
 import type { SchedulesDirectImagePolicy } from './provider.js';
 
 interface ScheduleProgramClient {

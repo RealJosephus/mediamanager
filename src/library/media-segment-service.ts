@@ -39,6 +39,33 @@ interface SegmentReadOptions<Result> {
   consume(summary: SegmentSummary, pages: AsyncIterable<readonly DecodedSegment[]>): Work<Result>;
 }
 
+export interface AnalyzableMediaItem {
+  Id: string;
+  Type: string | null;
+  Path: string | null;
+  SeasonId: string | null;
+  IndexNumber: number | null;
+  RunTimeTicks: bigint | null;
+  DateModified: string | null;
+  IsVirtualItem: boolean;
+}
+
+export interface AnalyzableChapter {
+  Name?: string | null;
+  StartPositionTicks?: bigint | number | null;
+}
+
+const analyzableColumns = [
+  'Id',
+  'Type',
+  'Path',
+  'SeasonId',
+  'IndexNumber',
+  'RunTimeTicks',
+  'DateModified',
+  'IsVirtualItem',
+] as const;
+
 export const mediaSegmentTypes = Object.freeze(['Unknown', 'Commercial', 'Preview', 'Recap', 'Outro', 'Intro']);
 const columns = tableDefinition('MediaSegments').columns;
 export const mediaSegmentProviderId = (name: string) => md5Guid(lowerInvariant(name));
@@ -144,6 +171,79 @@ export class MediaSegmentService {
     return connection ? read(connection) : this.store.run(read, { signal });
   }
 
+  async countAnalyzableItems(types: readonly string[], { signal }: { signal?: AbortSignal } = {}): Promise<number> {
+    if (!types.length) return 0;
+    return this.store.run(async db => {
+      const { rows } = await db.client.query<{ n: string }>(
+        `SELECT COUNT(*) AS n FROM ${q(db.schemaName)}."BaseItems" WHERE "IsVirtualItem" IS FALSE AND "Type" = ANY($1::bytea[])`,
+        [types.map(type => nativeTextBytes(type))],
+      );
+      return Number(rows[0].n);
+    }, { signal });
+  }
+
+  async listAnalyzableItems(
+    types: readonly string[],
+    { afterId, limit = 32, signal }: { afterId?: string; limit?: number; signal?: AbortSignal } = {},
+  ): Promise<readonly AnalyzableMediaItem[]> {
+    if (!types.length) return [];
+    return this.store.run(
+      db => db.rows('BaseItems', {
+        where: { IsVirtualItem: false },
+        whereIn: { Type: [...types] },
+        columns: analyzableColumns,
+        after: afterId ? { Id: afterId } : undefined,
+        limit,
+      }) as Promise<readonly AnalyzableMediaItem[]>,
+      { signal },
+    );
+  }
+
+  async listItemChapters(itemId: string, { signal }: { signal?: AbortSignal } = {}): Promise<readonly AnalyzableChapter[]> {
+    return this.store.run(
+      db => db.rows('Chapters', { where: { ItemId: itemId }, orderBy: [{ column: 'ChapterIndex' }] }) as Promise<readonly AnalyzableChapter[]>,
+      { signal },
+    );
+  }
+
+  async listSeasonPeerItems(
+    item: { SeasonId?: string | null; Type: string; IndexNumber: number },
+    { limit = 12, signal }: { limit?: number; signal?: AbortSignal } = {},
+  ): Promise<readonly AnalyzableMediaItem[]> {
+    const seasonId = item.SeasonId;
+    if (typeof seasonId !== 'string' || !nonemptyId(seasonId)) return [];
+    const normalizedSeason = idKey(seasonId);
+    return this.store.run(async db => {
+      const sql = nativeTextSql(db.schemaName);
+      const result = await db.client.query<{ Id: Buffer }>(
+        `SELECT "Id" FROM ${q(db.schemaName)}."BaseItems" `
+        + `WHERE ${sql.guidKey('"SeasonId"')}=$1 AND "Type"=$2 AND "IsVirtualItem" IS FALSE AND "IndexNumber"<>$3 `
+        + `ORDER BY abs("IndexNumber"::bigint-$3::bigint),"IndexNumber","Id" LIMIT $4`,
+        [normalizedSeason, nativeTextBytes(item.Type), item.IndexNumber, limit],
+      );
+      const ids = result.rows.map(row => row.Id.toString('utf8'));
+      if (!ids.length) return [];
+      const rows = await db.rows('BaseItems', { whereIn: { Id: ids }, columns: analyzableColumns }) as readonly AnalyzableMediaItem[];
+      const byId = new Map(rows.map(row => [row.Id, row]));
+      return ids.map(id => byId.get(id)).filter((row): row is AnalyzableMediaItem => row !== undefined);
+    }, { signal });
+  }
+
+  async existingItemIds(ids: readonly string[], { signal }: { signal?: AbortSignal } = {}): Promise<ReadonlySet<string>> {
+    if (!ids.length) return new Set();
+    return this.store.run(async db => {
+      const sql = nativeTextSql(db.schemaName);
+      const normalized = [...new Set(ids.map(id => idKey(id)).filter(Boolean))];
+      if (!normalized.length) return new Set<string>();
+      const { rows } = await db.client.query<{ key: string }>(
+        `SELECT ${sql.guidKey('"Id"')} AS key FROM ${q(db.schemaName)}."BaseItems" WHERE ${sql.guidKey('"Id"')} = ANY($1::text[])`,
+        [normalized],
+      );
+      const present = new Set(rows.map(row => row.key));
+      return new Set(ids.filter(id => present.has(idKey(id))));
+    }, { signal });
+  }
+
   async saveMissing(item: SegmentItem, provider: string, candidates: readonly SegmentInput[], signal?: AbortSignal) {
     const normalizedId = nativeGuid(item.Id);
     const disabledNames = await this.library.withItemRecord(normalizedId, {}, record => this.disabledProviderNames(record));
@@ -152,13 +252,14 @@ export class MediaSegmentService {
     return this.store.run(db => db.transaction(async tx => {
       const rows = await loadPostgresRowsByIds(tx, [normalizedId], { signal });
       const current = rows.find(row => row.Id === normalizedId) ?? rows[0];
-      if (!current || expand(current.Path) !== expand(item.Path) || current.RunTimeTicks !== item.RunTimeTicks
+      const currentRuntime = current?.RunTimeTicks == null ? null : BigInt(current.RunTimeTicks);
+      const expectedRuntime = item.RunTimeTicks == null ? null : BigInt(item.RunTimeTicks);
+      if (!current || expand(current.Path) !== expand(item.Path) || currentRuntime !== expectedRuntime
         || dateTicks(current.DateModified) !== dateTicks(item.DateModified)) return;
       const held = await this.heldTypes(normalizedId, signal, tx, disabledNames);
       for (const { Id, Type, StartTicks, EndTicks } of candidates) {
-        if (held.has(Type) || StartTicks < 0n || EndTicks <= StartTicks || EndTicks > (current.RunTimeTicks ?? 0n)) continue;
+        if (held.has(Type) || StartTicks < 0n || EndTicks <= StartTicks || EndTicks > (currentRuntime ?? 0n)) continue;
         await tx.insert('MediaSegments', { Id, Type, StartTicks, EndTicks, ItemId: current.Id, SegmentProviderId: mediaSegmentProviderId(provider) });
-        held.add(Type);
       }
     }, { writeLockTables: ['MediaSegments'], signal }), { signal });
   }

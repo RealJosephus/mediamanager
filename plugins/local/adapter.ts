@@ -16,7 +16,7 @@ import type {
   AdapterListOptions, StorageAdapter, StorageCapabilities, StorageDeleteOptions, StorageDirectoryEntry, StorageDirectoryPage,
   StorageFactoryContext, StorageLease, StorageMkdirOptions, StorageReadHandle, StorageReadOptions, StorageReadSnapshot,
   StorageRenameOptions, StorageRequest, StorageTimestamp, StorageWatchOptions, StorageWriteData, StorageWriteOptions, StorageWriteResult
-} from '../../src/storage/contracts.js';
+} from '@mediamanager/plugin-sdk/storage/contracts';
 
 const codes: Readonly<Record<string, string | undefined>> = { ENOENT: 'not-found', ENOTDIR: 'not-directory', EISDIR: 'is-directory',
   EPERM: 'permission-denied', EACCES: 'permission-denied', EEXIST: 'already-exists',

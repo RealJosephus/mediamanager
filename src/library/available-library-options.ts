@@ -38,6 +38,7 @@ interface SummaryProvider extends NamedProvider {
   imageSource?: string | null;
   imageTypes?: readonly ImageKind[] | null;
   imageTypesFor?(item: NativeItemEntity, options: { signal?: AbortSignal }): readonly ImageKind[] | PromiseLike<readonly ImageKind[]> | undefined;
+  defaultEnabledFor?(itemType: string, kind: 'metadata' | 'image'): boolean;
 }
 type SummaryTypeOptions = { collectionType?: string | null; newLibrary?: boolean; signal?: AbortSignal };
 export interface LibraryOptionsInspectionServices {
@@ -81,14 +82,16 @@ function matchesType(options: MetadataTypeOptions, type: string): options is Non
   return ordinalIgnoreCaseEquals(options.ItemType ?? '', type);
 }
 
-function fetcherEnabled(name: string, type: string, globalOptions: readonly MetadataTypeOptions[], newLibrary: boolean, images: boolean) {
+function fetcherEnabled(provider: SummaryProvider, name: string, type: string, globalOptions: readonly MetadataTypeOptions[], newLibrary: boolean, images: boolean) {
   if (!newLibrary) {
     const configuration = globalOptions.find((value): value is NonNullable<MetadataTypeOptions> => matchesType(value, type));
     return !hasName(images ? configuration?.DisabledImageFetchers : configuration?.DisabledMetadataFetchers, name);
   }
+  if (typeof provider.defaultEnabledFor === 'function') {
+    return provider.defaultEnabledFor(type, images ? 'image' : 'metadata');
+  }
   const known = name.toLowerCase();
-  if (known !== 'themoviedb') return (images ? defaultImageProviders : defaultMetadataProviders).has(known);
-  return !['Season', 'Episode', 'MusicVideo'].includes(type) && (!images || type !== 'Series');
+  return (images ? defaultImageProviders : defaultMetadataProviders).has(known);
 }
 
 export async function availableLibraryOptions(services: LibraryOptionsInspectionServices, { collectionType, newLibrary = false, signal }: SummaryTypeOptions = {}) {
@@ -120,8 +123,8 @@ export async function availableLibraryOptions(services: LibraryOptionsInspection
     if (videoTypes.has(type) || audioTypes.has(type)) segments.push(...segmentProviders);
     const local = localSimilarityTypes.has(type) ? [{ name: 'Local Genre/Tag', kind: 'local', itemTypes: [type] }] : [];
     const similar = noSummary ? [] : (services.similarItems?.discoverProviders(type, local) ?? local);
-    typeOptions.push({ Type: type, MetadataFetchers: optionList(discover('remote'), (_provider, name) => fetcherEnabled(name, type, globalOptions, newLibrary, false)),
-      ImageFetchers: optionList(imageProviders, (_provider, name) => fetcherEnabled(name, type, globalOptions, newLibrary, true)),
+    typeOptions.push({ Type: type, MetadataFetchers: optionList(discover('remote'), (provider, name) => fetcherEnabled(provider, name, type, globalOptions, newLibrary, false)),
+      ImageFetchers: optionList(imageProviders, (provider, name) => fetcherEnabled(provider, name, type, globalOptions, newLibrary, true)),
       SimilarItemProviders: optionList<NamedProvider & { kind?: unknown }>(similar, provider => provider.kind === 'local'), SupportedImageTypes: [...supported],
       DefaultImageOptions: Object.entries(defaultImageOptions[type] ?? {}).map(([Type, [Limit, MinWidth]]) => ({ Type, Limit, MinWidth })) });
   }

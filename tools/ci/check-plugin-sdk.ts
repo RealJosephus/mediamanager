@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -51,11 +51,31 @@ try {
   await nodeCommand([compiler, '--strict', '--module', 'NodeNext', '--target', 'ESNext',
     '--verbatimModuleSyntax', '--noUncheckedSideEffectImports', 'exports.mts', 'consumer.mts'], { cwd: consumer });
   await nodeCommand(['exports.mjs'], { cwd: consumer });
+  // Every first-party plugin must compile strictly outside the repository using
+  // only the packed SDK and declared public dependencies (no root src/ access).
+  const copiedPlugins = path.join(consumer, 'plugins');
+  await cp(path.join(root, 'plugins'), copiedPlugins, {
+    recursive: true,
+    filter: source => !source.endsWith('node_modules') && !source.endsWith('.js') && !source.endsWith('.d.ts'),
+  });
+  const pluginTsFiles: string[] = [];
+  async function collectPluginSources(directory: string): Promise<void> {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const full = path.join(directory, entry.name);
+      if (entry.isDirectory()) await collectPluginSources(full);
+      else if (entry.isFile() && entry.name.endsWith('.ts') && !entry.name.endsWith('.d.ts')) pluginTsFiles.push(full);
+    }
+  }
+  await collectPluginSources(copiedPlugins);
+  assert.ok(pluginTsFiles.length > 0, 'Expected first-party plugin TypeScript sources.');
+  await nodeCommand([compiler, '--strict', '--noEmit', '--module', 'NodeNext', '--target', 'ESNext',
+    '--verbatimModuleSyntax', '--noUncheckedSideEffectImports', '--erasableSyntaxOnly',
+    '--resolveJsonModule', ...pluginTsFiles], { cwd: consumer });
   // The host and the SDK must also share class identity inside the workspace.
   const sdk = await import('@mediamanager/plugin-sdk/storage/errors');
   const server = await import('../../src/storage/errors.js');
   assert.equal(sdk.StorageError, server.StorageError);
-  console.log(`Installed, typechecked and imported ${Object.keys(manifest.exports).length} packed SDK subpaths.`);
+  console.log(`Installed, typechecked and imported ${Object.keys(manifest.exports).length} packed SDK subpaths and ${pluginTsFiles.length} first-party plugin sources.`);
 } finally {
   for (const file of created) await rm(file, { force: true });
   await rm(consumer, { recursive: true, force: true });

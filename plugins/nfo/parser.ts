@@ -3,7 +3,7 @@ import { cloneNativeItemValue } from '@mediamanager/plugin-sdk/library/native-it
 import { child, textOf, XmlError } from '@mediamanager/plugin-sdk/core/xml';
 import type { XmlNode } from '@mediamanager/plugin-sdk/core/xml';
 import { readXmlSteps } from '@mediamanager/plugin-sdk/core/xml-stream';
-import type { NfoXmlStep } from '../../src/core/xml-stream.js';
+import type { NfoXmlStep } from '@mediamanager/plugin-sdk/core/xml-stream';
 import { defaultNfoConfiguration, nfoReleaseDateFormat } from './configuration.js';
 import type { ReadNfoConfiguration } from './configuration.js';
 import type { NfoItem, NfoParseResult, NfoPerson, NfoUserDataImport, NfoUserDataItem } from './types.js';

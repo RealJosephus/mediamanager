@@ -2,7 +2,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import type { Stats } from 'node:fs';
-import { setHostFileTimes } from '@mediamanager/plugin-sdk/storage/host-file-times';
+import { setHostFileTimes } from '../../storage/host-file-times.js';
 import { failureProperty } from '../../core/operation-failure.js';
 import type { ExchangeEndpoint, ExchangeEntry, ExchangeReport, ProviderComparison, ProviderConflictReceipt,
   ProviderEditReceipt, ProviderEndpointReceipt, ProviderReceipts } from './exchange-contracts.js';

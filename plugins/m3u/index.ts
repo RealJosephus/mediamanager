@@ -1,6 +1,6 @@
 import { M3uTuner } from './tuner.js';
 import type { M3uTunerOptions, M3uTunerServices } from './tuner.js';
-import type { TunerActivationContext } from '../../src/plugins/tuner-provider-types.js';
+import type { TunerActivationContext } from '@mediamanager/plugin-sdk/live-tv/tuner-provider-types';
 
 export function validateConfiguration(configuration: object): void {
   if (Object.keys(configuration).some(key => key !== 'allowedPrivateOrigins')) throw new TypeError('M3U tuner settings belong to the shared Live TV configuration.');
@@ -29,5 +29,5 @@ export async function activate(context: TunerActivationContext<M3uTunerOptions, 
   const tuner = new M3uTuner(options);
   context.own(() => tuner.close());
   await context.register('tuner', tuner);
-  return { connect: (services?: M3uTunerServices) => tuner.connect(services) };
+  context.onReady?.(capabilities => tuner.connect(capabilities as M3uTunerServices));
 }

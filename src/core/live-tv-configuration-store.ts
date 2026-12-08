@@ -47,13 +47,14 @@ export interface LiveTvConfiguration extends ConfigurationValues {
 }
 
 export type LiveTvConfigurationValue = LiveTvConfiguration | null;
-export function configuredTunerOrigins(configuration: LiveTvConfigurationValue, hostId?: string | null, m3uPrivateOrigins?: () => readonly string[]) {
+export type TunerProviderOrigins = (hostType?: string | null) => readonly string[];
+export function configuredTunerOrigins(configuration: LiveTvConfigurationValue, hostId?: string | null, providerPrivateOrigins?: TunerProviderOrigins) {
   const origins = new Set<string>();
   for (const host of configuration?.TunerHosts ?? []) {
     if (!host || hostId !== undefined && host.Id?.toLowerCase() !== hostId?.toLowerCase()) continue;
     const url = host.Url && URL.parse(host.Url);
     if (url && (url.protocol === 'http:' || url.protocol === 'https:')) origins.add(url.origin);
-    if (host.Type?.toLowerCase() === 'm3u') for (const origin of m3uPrivateOrigins?.() ?? []) origins.add(origin);
+    for (const origin of providerPrivateOrigins?.(host.Type) ?? []) origins.add(origin);
   }
   return [...origins];
 }

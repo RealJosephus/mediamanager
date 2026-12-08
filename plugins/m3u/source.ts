@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { md5Guid } from '@mediamanager/plugin-sdk/core/identity';
 import { clrTrim } from '@mediamanager/plugin-sdk/metadata/whitespace';
-import type { TunerHostInfo } from '../../src/plugins/tuner-provider-types.js';
+import type { TunerHostInfo } from '@mediamanager/plugin-sdk/live-tv/tuner-provider-types';
 
 // Source fields follow the designated M3UTunerHost.CreateMediaSourceInfo
 // (Jellyfin, GPL-2.0-only); execution capabilities are not inferred from flags.

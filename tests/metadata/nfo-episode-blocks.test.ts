@@ -92,13 +92,12 @@ async function candidate(sample: EpisodeSample, asynchronous: boolean, file: { f
   const controller = new AbortController();
   if (sample.cancelBefore) controller.abort();
   let result, error = null, hasMetadata = false, userCalls = 0, dataCalls = 0, saves = 0, persisted = null as ReturnType<typeof snapshotUserData> | null;
-  const store: NonNullable<NfoUserDataServices['store']> = { run: async callback => callback({ rows: async table => {
-    assert.equal(table, 'Users');
+  const users: NonNullable<NfoUserDataServices['users']> = { exists: async () => {
     const attempt = ++userCalls;
     calls.push({ action: 'user', attempt, id: userId });
     if (sample.failUserAt === attempt) throw Object.assign(new Error('Injected user lookup failure.'), { code: 'io' });
-    return [{ Id: userId }];
-  } }) };
+    return true;
+  } };
   const readData = (entryItem: { Id?: string | null }) => {
     const attempt = ++dataCalls;
     calls.push({ action: 'data', attempt, itemId: entryItem.Id, value: snapshotUserData(data) });
@@ -123,7 +122,7 @@ async function candidate(sample: EpisodeSample, asynchronous: boolean, file: { f
     const options = { type: 'Episode', item, signal: controller.signal };
     result = asynchronous
       ? await parseNfoAsync(text, { ...options,
-        onUserDataImport: entry => applyNfoUserDataEntry(entry, { getConfiguration: () => ({ ...defaultNfoConfiguration(), UserId: userId }), store, userData }) })
+        onUserDataImport: entry => applyNfoUserDataEntry(entry, { getConfiguration: () => ({ ...defaultNfoConfiguration(), UserId: userId }), users, userData }) })
       : parseNfo(text, options);
     hasMetadata = true;
   } catch (caught) { error = caught; }

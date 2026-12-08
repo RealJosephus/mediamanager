@@ -1,6 +1,6 @@
 import { HdHomerunTuner } from './tuner.js';
 import type { HdHomerunTunerOptions, HdHomerunTunerServices } from './tuner.js';
-import type { TunerActivationContext } from '../../src/plugins/tuner-provider-types.js';
+import type { TunerActivationContext } from '@mediamanager/plugin-sdk/live-tv/tuner-provider-types';
 
 export function validateConfiguration(configuration: object): void {
   if (Object.keys(configuration).length) throw new TypeError('HDHomeRun tuner settings belong to the shared Live TV configuration.');
@@ -13,5 +13,5 @@ export async function activate(context: TunerActivationContext<HdHomerunTunerOpt
   });
   const tuner = new HdHomerunTuner(options);
   context.own(() => tuner.close()); await context.register('tuner', tuner);
-  return { connect: (services?: HdHomerunTunerServices) => tuner.connect(services) };
+  context.onReady?.(capabilities => tuner.connect(capabilities as HdHomerunTunerServices));
 }

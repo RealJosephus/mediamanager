@@ -22,11 +22,13 @@ type Work<Result> = Result | PromiseLike<Result>;
 export interface LiveTvListingsProvider {
   type: string;
   name: string;
+  readonly programEtagPrefix?: string;
   validate(info: ListingsProviderInfo, validateLogin: boolean, validateListings: boolean, options?: ListingsRequest): Work<unknown>;
   getChannels(info: ListingsProviderInfo, options?: ListingsRequest): Work<readonly GuideChannelInfo[]>;
   getPrograms(info: ListingsProviderInfo, channelId: string, startDate: ListingsDate, endDate: ListingsDate,
     options?: ListingsRequest): Work<readonly GuideProgramInfo[]>;
   getLineups(info: ListingsProviderInfo | null, country: string | null, location: string | null, options?: ListingsRequest): Work<readonly object[]>;
+  getCountries?(options?: ListingsRequest): Work<Buffer>;
   invalidateCache?(id: string, options?: ListingsRequest): Work<unknown>;
   artworkToken?(info: ListingsProviderInfo, options?: ListingsRequest): Work<string | null | undefined>;
 }
@@ -37,7 +39,10 @@ export interface ListingsActivationContext<Options, Provider> {
   paths: { cachePath?: string | null };
   cachePath?: string;
   logger: { error(error: unknown): unknown; warn?(error: unknown): unknown };
+  own?(dispose: () => unknown): unknown;
+  onReady?(callback: (capabilities: PluginCapabilities) => unknown): void;
   register(kind: 'listings', extension: Provider): unknown;
 }
 import type { GuideChannelInfo } from '../library/live-tv-guide-channel.js';
 import type { GuideProgramInfo } from '../library/live-tv-guide-program.js';
+import type { PluginCapabilities } from './plugin-context.js';

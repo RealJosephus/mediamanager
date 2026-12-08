@@ -1,5 +1,5 @@
 import { HttpAdapter } from './adapter.js';
-import type { StorageFactoryContext } from '../../src/storage/contracts.js';
+import type { StorageFactoryContext } from '@mediamanager/plugin-sdk/storage/contracts';
 
 interface HttpPluginContext {
   getConfiguration(): object;

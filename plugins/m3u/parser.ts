@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { md5Guid, lowerInvariant } from '@mediamanager/plugin-sdk/core/identity';
 import { clrTrim } from '@mediamanager/plugin-sdk/metadata/whitespace';
-import type { StorageBytes } from '../../src/storage/contracts.js';
+import type { StorageBytes } from '@mediamanager/plugin-sdk/storage/contracts';
 
 // Behavioral port of the designated Jellyfin M3uParser.cs (GPL-2.0-only).
 

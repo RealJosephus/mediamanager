@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { identityPathStyle } from '@mediamanager/plugin-sdk/storage/uri';
-import type { StorageTimestamp } from '../../src/storage/contracts.js';
+import type { StorageTimestamp } from '@mediamanager/plugin-sdk/storage/contracts';
 
 export interface NfoPathItem {
   Type: string;

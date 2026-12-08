@@ -722,6 +722,10 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
     for (const event of committedEvents) this.emit('UserDataSaved', event);
     if (failure) throw failure;
   }
+  async userExists(userId: string): Promise<boolean> {
+    const id = nativeGuid(userId);
+    return (await this.store.run(db => db.rows('Users', { where: { Id: id }, limit: 1 }))).length > 0;
+  }
   async playback(user: UserDataUser, item: UserDataItem, phase: PlaybackPhase, info: PlaybackUserDataInfo) {
     let completed = false;
     if (phase === 'stop' && info.Failed) return false;

@@ -12,7 +12,7 @@ const providerId = (name: string) => md5Guid(lowerInvariant(name));
 export const subtitleSignalPositions = Object.freeze({ search: 1, getSubtitles: 1 });
 
 export type SubtitleSearchResult = { id: string } & Partial<Record<typeof resultFields[number], unknown>>;
-interface SubtitleResponse {
+export interface SubtitleResponse {
   bytes: Uint8Array;
   format: string;
   language: string;
@@ -40,7 +40,7 @@ interface SubtitleSearchInput {
   isAutomated?: boolean;
 }
 
-interface SubtitleSearchRequest {
+export interface SubtitleSearchRequest {
   ContentType: string;
   Name?: string | null;
   Language?: string | null;

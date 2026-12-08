@@ -95,6 +95,9 @@ import { filterPostgresSimilarAccessRows, hasPostgresVisibleArtistRelation, loca
 import { queryPostgresUserViewMenuPage, nativeUserViewFilterQuery } from './postgres-user-view-menu-query.js';
 import { buildPostgresPlaylistVisibility, isManagedPlaylistPath, queryPostgresPlaylistAccess,
   queryPostgresPlaylistAccessBatch } from './postgres-playlist-query.js';
+import { createMetadataChildren } from './metadata-children.js';
+import { queryProviderItemsBatch, queryProviderSeriesMaintenanceBatch } from './provider-maintenance-query.js';
+import type { ProviderItemsBatchSelection, ProviderSeriesMaintenanceSelection } from './provider-maintenance-query.js';
 import type { DomainStore } from '../database/domain-store.js';
 import type { PostgresDatabase } from '../database/postgres.js';
 import type { PostgresRuntimeTables } from '../database/postgres-contracts.js';
@@ -4929,5 +4932,26 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       } catch (error) { failure = error; throw error; }
       finally { await query.close(failure); }
     });
+  }
+
+  queryProviderItemsBatch(selection: ProviderItemsBatchSelection) {
+    return queryProviderItemsBatch(this.store, this, selection);
+  }
+
+  queryProviderSeriesMaintenanceBatch(selection: ProviderSeriesMaintenanceSelection) {
+    return queryProviderSeriesMaintenanceBatch(this.store, this, selection);
+  }
+
+  async countSeasonEpisodes(season: NativeItemEntity, { physicalSeriesId }: { physicalSeriesId?: string | null } = {}): Promise<bigint> {
+    const children = createMetadataChildren({
+      store: this.store,
+      library: this,
+      linkedChildren: this.options.linkedChildren,
+      configuration: this.options.configuration,
+      libraryOptions: this.options.libraryOptions,
+    });
+    const episodes = await children.seasonEpisodes(season, { physicalSeriesId });
+    try { return await episodes.count(); }
+    finally { await episodes.close(); }
   }
 }

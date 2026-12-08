@@ -3,11 +3,12 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { getSchedulePrograms } from './programs.js';
 import { fields, optionalResponseText, requiredFields, responseArray, responseText } from './response.js';
-import type { ListingsDate, ListingsProviderInfo, ListingsRequest } from '../../src/plugins/listings-provider-types.js';
-import type { StorageFileSystem } from '../../src/storage/files.js';
+import type { ListingsDate, ListingsProviderInfo, ListingsRequest } from '@mediamanager/plugin-sdk/live-tv/listings-provider-types';
+import type { StorageFileSystem } from '@mediamanager/plugin-sdk/storage/files';
 
 export interface SchedulesDirectImagePolicy {
   readonly tokenGeneration?: number;
+  getCountries?(): Promise<Buffer>;
   canDownloadImage?(url: string): boolean | PromiseLike<boolean>;
   isImageDailyLimitActive(): boolean | PromiseLike<boolean>;
   isMetadataDailyLimitActive?(): boolean | PromiseLike<boolean>;
@@ -280,6 +281,13 @@ export function createSchedulesDirectProvider(options: SchedulesDirectOptions = 
         return { Id: channel.stationID, Name: optionalResponseText(station?.name)?.trim() ? station?.name : Number, Number,
           CallSign: station?.callsign, ImageUrl: logo.URL ?? logo.url, ChannelType: 'TV' };
       });
+    },
+    async getCountries({ signal }: ListingsRequest = {}) {
+      signal?.throwIfAborted();
+      if (typeof imagePolicy?.getCountries !== 'function') {
+        throw Object.assign(new Error('Schedules Direct country discovery requires its provider client.'), { status: 503 });
+      }
+      return imagePolicy.getCountries();
     },
     async getPrograms(info: ListingsProviderInfo, channelId: string | null, start: ListingsDate, end: ListingsDate, { signal }: ListingsRequest = {}) {
       if (metadataUntil > now() || await imagePolicy?.isMetadataDailyLimitActive?.()) throw new Error('The Schedules Direct daily request limit has been reached.');

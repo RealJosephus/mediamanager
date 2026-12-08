@@ -1,9 +1,9 @@
 import path from 'node:path';
 import { createXmlTvListingsProvider, xmlTvCacheFile } from './provider.js';
 import type { XmlTvFileSystem, XmlTvOptions, XmlTvSource } from './provider.js';
-import type { ListingsActivationContext } from '../../src/plugins/listings-provider-types.js';
-import type { IdentityAccessMap } from '../../src/storage/identity-mapping.js';
-import type { VirtualFileSystem } from '../../src/storage/vfs.js';
+import type { ListingsActivationContext } from '@mediamanager/plugin-sdk/live-tv/listings-provider-types';
+import type { IdentityAccessMap } from '@mediamanager/plugin-sdk/storage/identity-mapping';
+import type { VirtualFileSystem } from '@mediamanager/plugin-sdk/storage/vfs';
 
 type XmlTvProvider = ReturnType<typeof createXmlTvListingsProvider>;
 type XmlTvContext = ListingsActivationContext<XmlTvOptions, XmlTvProvider>;
@@ -11,7 +11,7 @@ type XmlTvContext = ListingsActivationContext<XmlTvOptions, XmlTvProvider>;
 interface XmlTvServices {
   metadataVfs?: Pick<VirtualFileSystem, 'stat' | 'openRead'>;
   metadataIdentityMap?: Pick<IdentityAccessMap, 'resolve'>;
-  fileSystem: XmlTvFileSystem;
+  fileSystem?: XmlTvFileSystem;
   configuration?: { PreferredMetadataLanguage?: string | null };
   liveTvSources?: { clearListingsCache(type: string, remove: (id: string) => Promise<void>): Promise<void> };
 }
@@ -27,6 +27,7 @@ const cacheDirectory = (context: XmlTvContext): string => {
 export async function clearCache(context: XmlTvContext, services?: XmlTvServices): Promise<void> {
   if (!services?.liveTvSources) return;
   const root = cacheDirectory(context), files = context.options.fileSystem ?? services.fileSystem;
+  if (!files) return;
   await services.liveTvSources.clearListingsCache('xmltv', async id => {
     const cached = xmlTvCacheFile(root, id);
     for (const filename of [cached, cached + '.tmp']) {
@@ -48,9 +49,10 @@ export function validateConfiguration(configuration: unknown): void {
 export async function activate(context: XmlTvContext) {
   validateConfiguration(context.getConfiguration());
   let provider: XmlTvProvider | undefined;
-  return { configuration: {}, fields: {}, async connect(services: XmlTvServices) {
+  context.own?.(() => provider?.close());
+  context.onReady?.(async capabilities => {
     if (provider) return;
-    const { metadataVfs, metadataIdentityMap } = services;
+    const { metadataVfs, metadataIdentityMap } = capabilities;
     const mapped = (identity: string) => {
       if (!metadataVfs || !metadataIdentityMap) throw Object.assign(new Error('The XMLTV local source has no storage mapping.'), { code: 'unmapped-path' });
       return { vfs: metadataVfs, location: metadataIdentityMap.resolve({ identityPath: identity }) };
@@ -62,11 +64,12 @@ export async function activate(context: XmlTvContext) {
     const options: XmlTvOptions = Object.create(context.options, {
       cachePath: { get: () => cacheDirectory(context) },
       logger: { get: () => context.options.logger ?? context.logger },
-      fileSystem: { get: () => context.options.fileSystem ?? services.fileSystem },
-      preferredMetadataLanguage: { value: () => services.configuration === undefined ? 'en' : services.configuration.PreferredMetadataLanguage },
+      fileSystem: { get: () => context.options.fileSystem ?? capabilities.fileSystem },
+      preferredMetadataLanguage: { value: () => capabilities.configuration === undefined ? 'en' : capabilities.configuration.PreferredMetadataLanguage },
       source: { value: source },
     });
     provider = createXmlTvListingsProvider(options);
     await context.register('listings', provider);
-  }, close: () => provider?.close() };
+  });
+  return { configuration: {}, fields: {}, close: () => provider?.close() };
 }

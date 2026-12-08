@@ -863,7 +863,6 @@ export class PostgresDatabase implements DomainConnection<PostgresDatabase>, Dom
         `CREATE TABLE ${control}.intro_skipper_segments(id bytea PRIMARY KEY,item_id bytea NOT NULL,type integer NOT NULL,start_ticks bigint NOT NULL,end_ticks bigint NOT NULL,position bigint NOT NULL)`,
         `CREATE INDEX ON ${control}.intro_skipper_segments(item_id)`,
         `CREATE TABLE ${control}.intro_skipper_format(layout text NOT NULL)`,
-        `CREATE TABLE ${control}.skip_segment_analysis(item_id bytea PRIMARY KEY,signature text NOT NULL)`,
         `CREATE TABLE ${control}.state (key text PRIMARY KEY, value text NOT NULL)`,
         ...postgresRelationOrderStatements(this.schemaName, this.controlSchema));
       // These trusted, parameter-free definitions have one transaction and no

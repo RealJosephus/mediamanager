@@ -1,6 +1,6 @@
 import { tokenizeJson } from '@mediamanager/plugin-sdk/core/json-tokens';
 import { quoteNativeJsonString } from '@mediamanager/plugin-sdk/core/json';
-import type { JsonToken } from '../../src/core/json-tokens.js';
+import type { JsonToken } from '@mediamanager/plugin-sdk/core/json-tokens';
 
 const failure = () => new SyntaxError('The HDHomeRun JSON value cannot be converted to its declared native type.');
 const channelFields = ['Name', 'Number', 'Id', 'Path', 'TunerChannelId', 'CallSign', 'TunerHostId', 'ChannelType', 'ChannelGroup', 'ImagePath', 'ImageUrl', 'HasImage', 'IsFavorite', 'IsHD', 'AudioCodec', 'VideoCodec', 'Tags'] as const;

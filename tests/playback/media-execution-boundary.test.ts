@@ -32,8 +32,8 @@ const reviewedWorkerImports = new Map([
   ['storage/archive-reader.js', ['Worker']],
   ['storage/archive-worker.js', ['parentPort', 'workerData']],
   // The Linux storage fallback runs atomic renames in a worker with a fixed entry point.
-  ['../packages/plugin-sdk/storage/rename-exclusive.js', ['MessageChannel', 'Worker']],
-  ['../packages/plugin-sdk/storage/linux-rename-worker.js', ['parentPort', 'workerData']],
+  ['storage/rename-exclusive.js', ['MessageChannel', 'Worker']],
+  ['storage/linux-rename-worker.js', ['parentPort', 'workerData']],
   ['images/jpeg-codec/index.js', ['Worker']],
   ['images/jpeg-codec/worker.js', ['parentPort']],
   ['images/render-worker.js', ['Worker']],
@@ -41,7 +41,7 @@ const reviewedWorkerImports = new Map([
 ] satisfies [unknown, unknown][]);
 const reviewedWorkerConstructions = new Map([
   ['storage/archive-reader.js', "newWorker(newURL('./archive-worker.js',import.meta.url),{workerData,trackUnmanagedFds:true})"],
-  ['../packages/plugin-sdk/storage/rename-exclusive.js',
+  ['storage/rename-exclusive.js',
     "newWorker(newURL('./linux-rename-worker.js',import.meta.url),{workerData:{number,currentDirectory,renameNoReplace}})"],
   ['images/jpeg-codec/index.js', "newWorker(newURL('./worker.js',import.meta.url),{trackUnmanagedFds:true})"],
   ['images/render-worker.js', "newWorker(newURL('./render-worker-entry.js',import.meta.url))"],

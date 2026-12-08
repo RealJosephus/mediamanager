@@ -1,6 +1,6 @@
 # Node plugin SDK
 
-[Live TV extensions](live-tv/README.md) · [Lyrics providers](lyrics/README.md) · [Storage adapters](storage/README.md)
+[Live TV extensions](live-tv/README.md) · [Lyrics providers](lyrics/README.md) · [Subtitle providers](subtitles/README.md) · [Storage adapters](storage/README.md)
 
 From the repository root, run `npm ci` and `npm pack --workspace @mediamanager/plugin-sdk` to build an installable SDK archive. Install that archive in a separate Node.js project to use the same subpaths and TypeScript declarations as a hosted plugin. The archive includes the matching server runtime.
 
@@ -9,6 +9,8 @@ The bundled `@mediamanager/server-runtime` contains the server sources and the J
 ## Publish a plugin
 
 Set `mediamanager.entry` in the package's top-level `package.json`. The entry module exports `activate(context)`.
+
+`context` provides the plugin's `id`, `dataPath`, `cachePath`, `stateStore` (an atomic plugin-scoped key-value store), `getConfiguration()`, `own(dispose)`, `run(operation)`, `register(kind, extension)`, `logger`, and `onReady(capabilities => ...)` for subscribing to narrowed host domain capabilities (`liveTv`, `fileSystem`, `metadataFiles`, `library`, `users`, `userData`, `mediaSegments`, `mediaAnalysis`, `configuration`, `serverVersion`) once the host finishes startup. Plugins must not access internal server storage or database connections directly.
 
 ```json
 {

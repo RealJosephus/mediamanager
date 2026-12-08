@@ -13,9 +13,9 @@ import { dateTicks } from '@mediamanager/plugin-sdk/library/records';
 import { hasXmlTvRoot, indexXmlTv } from './reader.js';
 import type { XmlTvIndex, XmlTvProgram } from './reader.js';
 import { nativeXmlTvProgramEtag } from './program-etag.js';
-import type { ListingsProviderInfo, ListingsRequest } from '../../src/plugins/listings-provider-types.js';
-import type { StorageBytes, StorageReadHandle, StorageRequest, StorageStat } from '../../src/storage/contracts.js';
-import type { ExactInteger } from '../../src/storage/range.js';
+import type { ListingsProviderInfo, ListingsRequest } from '@mediamanager/plugin-sdk/live-tv/listings-provider-types';
+import type { StorageBytes, StorageReadHandle, StorageRequest, StorageStat } from '@mediamanager/plugin-sdk/storage/contracts';
+import type { ExactInteger } from '@mediamanager/plugin-sdk/storage/range';
 
 interface XmlTvCacheStat {
   dev?: number | bigint;
@@ -439,7 +439,7 @@ export function createXmlTvListingsProvider(pathOptions: XmlTvOptions = {}) {
     combined.throwIfAborted();
     return index.channels(language(info), combined);
   };
-  return Object.freeze({ type: 'xmltv', name: 'XmlTV', get cachePath() { return getCachePath(); },
+  return Object.freeze({ type: 'xmltv', name: 'XmlTV', programEtagPrefix: 'xmltv-sha256-v1:', get cachePath() { return getCachePath(); },
     invalidateCache(id: string | null | undefined, { signal }: ListingsRequest = {}) {
       return invoke(() => {
         let filename: string;

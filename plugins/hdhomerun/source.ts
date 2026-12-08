@@ -1,7 +1,7 @@
 import { md5Guid } from '@mediamanager/plugin-sdk/core/identity';
 import { clrTrim } from '@mediamanager/plugin-sdk/metadata/whitespace';
 import { ordinalIgnoreCaseEquals } from '@mediamanager/plugin-sdk/storage/ordinal-comparer';
-import type { TunerHostInfo } from '../../src/plugins/tuner-provider-types.js';
+import type { TunerHostInfo } from '@mediamanager/plugin-sdk/live-tv/tuner-provider-types';
 import type { HdHomerunChannel, HdHomerunModel } from './json.js';
 
 const blank = (value: string | null | undefined) => value == null || clrTrim(value) === '';
