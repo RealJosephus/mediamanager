@@ -144,6 +144,57 @@ test('remote restore applies symmetric 1 microsecond modification time tolerance
   });
 });
 
+test('remote restore accepts ISO string, epoch number, and Date timestamps for the same millisecond and records partial progress on mismatches', async t => {
+  const expectedMs = Date.parse(subtitleModified);
+  const accepted: ReadonlyArray<readonly [label: string, observed: string | number | Date]> = [
+    ['ISO string', subtitleModified],
+    ['epoch millisecond number', expectedMs],
+    ['Date instance', new Date(expectedMs)],
+    ['fractional epoch number (+1 us)', expectedMs + 0.001],
+  ];
+  for (const [label, observed] of accepted) await t.test(`accepts ${label}`, async t => {
+    const { target, vfs, create, destination } = await fixture(t);
+    const manifest = await create();
+    const expectedSubtitle = manifest.remoteAssets.find(asset => asset.remote.assetId === 'movie-subtitle')!;
+    const stat = target.stat.bind(target);
+    const statTarget: StorageAdapter = target;
+    t.mock.method(statTarget, 'stat', async (filename: string, options?: Parameters<StorageAdapter['stat']>[1]) => {
+      const result = await stat(filename, options);
+      return filename === '/movie.srt' ? { ...result, modified: observed } : result;
+    });
+    const restored = await restoreRemoteStatePackage(destination, { vfs, targets });
+    assert.equal(restored.complete, true);
+    assert.equal(restored.completed.find(entry => entry.assetId === 'movie-subtitle')?.sha256, expectedSubtitle.sha256);
+    assert.equal(sha(await content(target, '/movie.srt')), expectedSubtitle.sha256);
+  });
+
+  const rejected: ReadonlyArray<readonly [label: string, observed: string | number | Date | null]> = [
+    ['epoch number +1 ms', expectedMs + 1],
+    ['fractional epoch number +500 us', expectedMs + 0.5],
+    ['Date instance -1 ms', new Date(expectedMs - 1)],
+    ['NaN number', Number.NaN],
+    ['invalid Date', new Date(Number.NaN)],
+    ['missing timestamp', null],
+  ];
+  for (const [label, observed] of rejected) await t.test(`rejects ${label}`, async t => {
+    const { target, vfs, create, destination } = await fixture(t);
+    await create();
+    const stat = target.stat.bind(target);
+    const statTarget: StorageAdapter = target;
+    t.mock.method(statTarget, 'stat', async (filename: string, options?: Parameters<StorageAdapter['stat']>[1]) => {
+      const result = await stat(filename, options);
+      return filename === '/movie.srt' ? { ...result, modified: observed } : result;
+    });
+    await assert.rejects(restoreRemoteStatePackage(destination, { vfs, targets }), error => {
+      assert.match(failureProperty(error, 'message') as string, /modification time does not match the manifest/u);
+      const progress = fixtureValue(error, 'remoteRestoreProgress') as { complete: boolean; completed: Array<{ assetId: string }> };
+      assert.equal(progress.complete, false);
+      assert.deepEqual(progress.completed.map(item => item.assetId), ['movie-nfo']);
+      return true;
+    });
+  });
+});
+
 test('linked NFO state assets reject missing, wrong-kind and mismatched captures before commit', async t => {
   for (const [name, change, pattern] of [
     ['missing association', (options: Awaited<ReturnType<typeof fixture>>['options']) => { (fixtureValue(options.mediaAccess.items[0].sidecars, "0") as { stateAssetId: string }).stateAssetId = 'missing-nfo'; }, /state asset is missing/u],

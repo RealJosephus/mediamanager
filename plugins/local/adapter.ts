@@ -19,7 +19,7 @@ import type {
 } from '@mediamanager/plugin-sdk/storage/contracts';
 
 const codes: Readonly<Record<string, string | undefined>> = { ENOENT: 'not-found', ENOTDIR: 'not-directory', EISDIR: 'is-directory',
-  EPERM: 'permission-denied', EACCES: 'permission-denied', EEXIST: 'already-exists',
+  EPERM: 'permission-denied', EACCES: 'permission-denied', EROFS: 'permission-denied', EEXIST: 'already-exists',
   ENOTEMPTY: 'not-empty', EBUSY: 'unavailable', ABORT_ERR: 'cancelled' };
 const diagnostic = (error: unknown, key: string): unknown => {
   try {

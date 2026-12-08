@@ -7,6 +7,7 @@ import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promise
 import type { IncomingMessage } from 'node:http';
 import { verifyRuntimePortability } from '../../tools/release/check-runtime-portability.ts';
 import { cleanStaleOutputs } from '../../tools/build.ts';
+import { analyzeJavaScriptDependencies } from '../../tools/validation/inventory.ts';
 import { registerSystemLifecycleRoutes } from '../../src/http/system-lifecycle-routes.js';
 import type { RouteOptions, RoutePublicContext } from '../../src/http/route-contracts.js';
 
@@ -87,4 +88,15 @@ test('§6: /System/Restart requires a known local remote address and fails close
   assert.equal(restartPublic({ request: missingAddress, query: new URLSearchParams(), params: {} }), false);
   assert.equal(restartPublic({ request: loopbackAddress, query: new URLSearchParams(), params: {} }), true);
   assert.equal(restartPublic({ request: publicAddress, query: new URLSearchParams(), params: {} }), false);
+});
+
+test('inventory analyzer applies host and media-execution special cases identically for TypeScript and generated JavaScript', async () => {
+  for (const base of ['src/plugins/host', 'src/media-execution/process']) {
+    const tsSource = await readFile(path.resolve(`${base}.ts`), 'utf8');
+    const jsSource = await readFile(path.resolve(`${base}.js`), 'utf8');
+    const tsAnalysis = analyzeJavaScriptDependencies(tsSource, { sourcePath: `${base}.ts` });
+    const jsAnalysis = analyzeJavaScriptDependencies(jsSource, { sourcePath: `${base}.js` });
+    assert.deepEqual(tsAnalysis.unresolvedImports, jsAnalysis.unresolvedImports, `${base} unresolvedImports mismatch`);
+    assert.deepEqual(tsAnalysis.unresolvedExecutables, jsAnalysis.unresolvedExecutables, `${base} unresolvedExecutables mismatch`);
+  }
 });
