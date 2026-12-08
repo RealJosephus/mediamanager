@@ -95,8 +95,9 @@ export function writeTtmlSubtitle(cues: readonly SubtitleCue[], styles: readonly
     return element('p', attributes, inlineText(plainText(cue.Text)));
   }).join('');
   const head = element('head', {}, element('metadata', {}, element('ttm:title')) + element('styling', {}, styleNodes) + element('layout', {}, regions.join('')));
+  const bodyAttributes: Record<string, string> = !styles.length || styles.some(style => style.name === 's0') ? { style: 's0' } : {};
   return '<?xml version="1.0" encoding="utf-8"?>\r\n' + element('tt', { xmlns: namespace,
     'xmlns:ttp': namespace + '#parameter', 'ttp:timeBase': 'media', 'xmlns:tts': stylingNamespace,
-    'xml:lang': 'en', 'xmlns:ttm': namespace + '#metadata' }, head + element('body', { style: 's0' }, paragraphs ? element('div', {}, paragraphs) : ''));
+    'xml:lang': 'en', 'xmlns:ttm': namespace + '#metadata' }, head + element('body', bodyAttributes, paragraphs ? element('div', {}, paragraphs) : ''));
 }
 

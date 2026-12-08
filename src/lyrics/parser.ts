@@ -61,7 +61,7 @@ function timedText(raw: string, start: number) {
     const segment = raw.slice(segmentStart, match.index);
     segmentStart = match.index + match[0].length;
     if (blank.test(segment)) {
-      if (lastWasStart) { add(text.length - 1, true, lastTime); lastWasStart = false; }
+      if (lastWasStart && text.length > 0) { add(text.length - 1, true, lastTime); lastWasStart = false; }
       lastTime = time(match);
       if (segment.length) insertSpace = true;
       continue;
@@ -76,7 +76,7 @@ function timedText(raw: string, start: number) {
   if (!blank.test(remaining)) {
     if ((white.test(remaining[0]) || insertSpace) && text.length) text += ' ';
     add(text.length, false, lastTime); text += clrTrim(remaining);
-  } else add(text.length - 1, true, lastTime);
+  } else if (text.length > 0) add(text.length - 1, true, lastTime);
   return { text, tags: [...entries.values()].sort((a, b) => a.index - b.index || Number(a.end) - Number(b.end)) };
 }
 

@@ -280,22 +280,41 @@ async function findSeekHead(reader: RangeReader, segment: BoundedElement) {
 async function readSeekHead(reader: RangeReader, segment: BoundedElement, seekHead: ElementHeader) {
   const requiredIds: readonly bigint[] = [ids.info, ids.tracks, ids.cues];
   const positions = new Map<bigint, bigint>();
-  await eachChild(reader, seekHead, async child => {
-    if (child.id !== ids.seek) return;
-    if (child.end == null || child.end - child.dataStart > 1024n * 1024n) throw unsupported('a Seek entry exceeds the bounded parser limit.');
-    const seekId = await elementHeader(reader, child.dataStart, child.end);
-    if (seekId.id !== ids.seekId || seekId.size == null || seekId.size < 1n || seekId.size > 4n || seekId.end == null) throw invalid('a Seek entry does not start with a valid SeekID.');
-    const target = await binaryIdentifier(reader, seekId);
-    if (requiredIds.includes(target)) {
-      if (seekId.end >= child.end) throw invalid('a required Seek entry has no SeekPosition.');
-      const seekPosition = await elementHeader(reader, seekId.end, child.end);
-      if (seekPosition.id !== ids.seekPosition) throw invalid('SeekPosition does not follow SeekID.');
-      const position = await unsignedValue(reader, seekPosition, 'SeekPosition');
-      if (position > maximumInt64) throw invalid('SeekPosition exceeds Int64.');
-      positions.set(target, position);
-    }
-    if (requiredIds.every(targetId => positions.has(targetId))) return false;
-  }, { maximumBytes: 1024n * 1024n });
+  const visitedHeads = new Set<bigint>([seekHead.dataStart]);
+  const pendingHeads: ElementHeader[] = [seekHead];
+  let followed = 0;
+  while (pendingHeads.length && followed < 4) {
+    const currentHead = pendingHeads.shift()!;
+    followed++;
+    await eachChild(reader, currentHead, async child => {
+      if (child.id !== ids.seek) return;
+      if (child.end == null || child.end - child.dataStart > 1024n * 1024n) throw unsupported('a Seek entry exceeds the bounded parser limit.');
+      const seekId = await elementHeader(reader, child.dataStart, child.end);
+      if (seekId.id !== ids.seekId || seekId.size == null || seekId.size < 1n || seekId.size > 4n || seekId.end == null) throw invalid('a Seek entry does not start with a valid SeekID.');
+      const target = await binaryIdentifier(reader, seekId);
+      if (requiredIds.includes(target) || target === ids.seekHead) {
+        if (seekId.end >= child.end) throw invalid('a required Seek entry has no SeekPosition.');
+        const seekPosition = await elementHeader(reader, seekId.end, child.end);
+        if (seekPosition.id !== ids.seekPosition) throw invalid('SeekPosition does not follow SeekID.');
+        const position = await unsignedValue(reader, seekPosition, 'SeekPosition');
+        if (position > maximumInt64) throw invalid('SeekPosition exceeds Int64.');
+        if (target === ids.seekHead) {
+          const absolute = segment.dataStart + position;
+          if (absolute >= segment.dataStart && absolute < segment.end) {
+            const nextHead = await elementHeader(reader, absolute, segment.end);
+            if (nextHead.id === ids.seekHead && !visitedHeads.has(nextHead.dataStart)) {
+              visitedHeads.add(nextHead.dataStart);
+              pendingHeads.push(nextHead);
+            }
+          }
+        } else if (!positions.has(target)) {
+          positions.set(target, position);
+        }
+      }
+      if (requiredIds.every(targetId => positions.has(targetId))) return false;
+    }, { maximumBytes: 1024n * 1024n });
+    if (requiredIds.every(targetId => positions.has(targetId))) break;
+  }
   for (const target of requiredIds) if (!positions.has(target)) {
     throw invalid('SeekHead does not contain Info, Tracks, and Cues positions.');
   }

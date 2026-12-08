@@ -634,7 +634,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     }
     const liveStreams = this.getLiveStreams?.();
     const liveId = options.LiveStreamId?.trim();
-    if (liveId && user && user.Policy.EnableLiveTvAccess === false) {
+    if ((liveId || item.Type === 'LiveTvChannel') && user && !user.Policy.IsAdministrator && user.Policy.EnableLiveTvAccess === false) {
       throw httpError(403, 'Live TV access is not allowed.');
     }
     const liveSource = liveId ? liveStreams?.getLiveStream(liveId, item.Id) : null;
