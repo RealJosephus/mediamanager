@@ -192,7 +192,7 @@ jobs:
       MEDIAMANAGER_CI_TEST_FILES: ${{ inputs.test_files || '' }}
       MEDIAMANAGER_CI_TIMEOUT_MS: ${{ inputs.diagnostic_timeout_ms || '' }}
       MEDIAMANAGER_TEST_QUERY_TIMINGS: ${{ inputs.query_timings && 'true' || 'false' }}
-      MEDIAMANAGER_CI_TEST_CONCURRENCY: ${{ inputs.release_pair && (matrix.shard == 5 && '1' || '2') || inputs.test_concurrency || '1' }}
+      MEDIAMANAGER_CI_TEST_CONCURRENCY: ${{ inputs.release_pair && (matrix.shard == 5 && '1' || '2') || inputs.test_concurrency || '2' }}
       MEDIAMANAGER_CI_PROFILE: ${{ inputs.release_pair && 'full' || inputs.validation_profile || 'available' }}
       MEDIAMANAGER_CI_RELEASE_PAIR: ${{ inputs.release_pair && 'true' || 'false' }}
       MEDIAMANAGER_CI_PLATFORM: ${{ inputs.platform || 'all' }}
@@ -672,6 +672,50 @@ jobs:
           name: emby-web-input-${{ matrix.os }}-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/mediamanager-emby-web/receipts
           if-no-files-found: error
+          retention-days: 14
+
+  validation-summary:
+    name: Verify shard completion across platforms
+    if: ${{ always() && !inputs.release_pair }}
+    needs: [validate, typecheck]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      MEDIAMANAGER_CI_TYPECHECK_RESULT: ${{ needs.typecheck.result }}
+      MEDIAMANAGER_SUMMARY_PLATFORMS: ${{ inputs.platform == 'windows' && 'windows-2025' || inputs.platform == 'linux' && 'ubuntu-24.04' || inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04,windows-2025,macos-15' }}
+      MEDIAMANAGER_SUMMARY_SHARDS: ${{ (inputs.validation_profile == 'full' || inputs.test_files) && '1' || '4' }}
+    steps:
+      - name: Check out exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.16.0
+      - name: Download validation shard artifacts
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: validation-*-shard-*-*
+          path: ${{ runner.temp }}/validation-summary-artifacts
+      - name: Verify shard coverage and file completion
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/validation-summary-artifacts" "$RUNNER_TEMP/validation-summary"
+          node tools/ci/verify-shard-completion.ts \
+            --artifacts "$RUNNER_TEMP/validation-summary-artifacts" \
+            --platforms "$MEDIAMANAGER_SUMMARY_PLATFORMS" \
+            --shards "$MEDIAMANAGER_SUMMARY_SHARDS" \
+            --output "$RUNNER_TEMP/validation-summary/shard-completion.json"
+      - name: Preserve shard completion summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: validation-shard-summary-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/validation-summary
+          if-no-files-found: warn
           retention-days: 14
 
   strict-pair-receipt:

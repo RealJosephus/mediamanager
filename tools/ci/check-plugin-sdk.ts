@@ -128,6 +128,7 @@ try {
     await symlink(installed, path.join(isolatedModules, '@mediamanager/plugin-sdk'), linkKind);
     await symlink(path.join(root, 'node_modules/@types/node'), path.join(isolatedModules, '@types/node'), linkKind);
     for (const dep of declaredDeps) {
+      if (dep === manifest.name || dep === '@types/node') continue;
       const sourceDep = path.join(root, 'node_modules', ...dep.split('/'));
       const targetDep = path.join(isolatedModules, ...dep.split('/'));
       await mkdir(path.dirname(targetDep), { recursive: true });

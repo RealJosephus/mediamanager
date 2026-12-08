@@ -9,6 +9,12 @@ on:
       - 'tools/ci/initialize-native-instance.ps1'
       - 'tools/ci/supply-current-sqlite.ps1'
       - 'tools/ci/build-native.ps1'
+      - 'tools/compat/initialize-reference.mts'
+      - 'tools/compat/prepare-media-reference.mts'
+      - 'tools/compat/prepare-current-sqlite.mts'
+      - 'tools/compat/reference-inputs.ts'
+      - 'tools/compat/current-native-reference.ts'
+      - 'tools/compat/current-native-media.ts'
       - 'tools/validation/native-build-inputs.ts'
       - 'tests/migration/emby-exchange.test.ts'
       - 'tests/migration/database-cli.test.ts'
@@ -35,6 +41,12 @@ on:
       - 'tools/ci/initialize-native-instance.ps1'
       - 'tools/ci/supply-current-sqlite.ps1'
       - 'tools/ci/build-native.ps1'
+      - 'tools/compat/initialize-reference.mts'
+      - 'tools/compat/prepare-media-reference.mts'
+      - 'tools/compat/prepare-current-sqlite.mts'
+      - 'tools/compat/reference-inputs.ts'
+      - 'tools/compat/current-native-reference.ts'
+      - 'tools/compat/current-native-media.ts'
       - 'tools/validation/native-build-inputs.ts'
       - 'tests/migration/emby-exchange.test.ts'
       - 'tests/migration/database-cli.test.ts'
@@ -272,6 +284,7 @@ jobs:
             ${{ runner.temp }}/marker-reader/MediaManager.EmbyChapterMarkers.dll
             ${{ runner.temp }}/marker-reader/meta.json
           if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
