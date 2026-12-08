@@ -790,13 +790,9 @@ export class LiveTvDvr {
           await recordTransportStream(this.mediaEncoder, source, bridge.url, write, onStarted, { signal, mappedHls: true });
         } else if (!source.RequiresLooping && /ts$/iu.test(source.Container ?? '') && ['File', 'Http'].includes(source.Protocol!)) {
           reader = await input.openRead!({ signal });
-          let started = false;
+          await onStarted();
           for await (const bytes of reader.stream!) {
             signal.throwIfAborted();
-            if (!started && bytes.length > 0) {
-              started = true;
-              await onStarted();
-            }
             await write(bytes);
           }
         } else if (input.udp) {

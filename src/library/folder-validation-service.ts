@@ -389,7 +389,8 @@ export class FolderValidationService {
             return snapshot;
           } catch (error) {
             incomplete.add(owner);
-            if (owner !== candidate.identityPath || failureProperty(error, 'code') === 'version-changed') {
+            const code = failureProperty(error, 'code');
+            if (code !== 'not-found' && code !== 'ENOENT') {
               protectedIncomplete.add(owner);
             }
             throw error;

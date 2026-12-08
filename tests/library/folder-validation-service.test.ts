@@ -459,24 +459,15 @@ for (const depth of ['Film', 'Film/Child'] as const) test(`Folder validation rec
   assert.deepEqual(partial.created.map(item => item.Name), ['Readable']);
   const stored = await Promise.all([fixture.database.rows('BaseItems', { whereIn: { Id: [owner.Id, child.Id] } }),
     fixture.database.rows('AncestorIds', { where: { ItemId: child.Id } })]);
-  if (depth === 'Film') {
-    assert.deepEqual(stored, [[], []]);
-    const removed = context.events.filter(([name]) => name === 'ItemRemoved').map(([, id]) => idKey(id));
-    assert.deepEqual(removed, [idKey(child.Id), idKey(owner.Id)]);
-    assert.equal((await fixture.adapter.stat('/discovery/Film/Child')).kind, 'directory');
-  } else {
-    assert.deepEqual(stored, before);
-  }
+  assert.deepEqual(stored, before);
+  assert.equal(context.events.filter(([name]) => name === 'ItemRemoved').length, 0);
+  assert.equal((await fixture.adapter.stat('/discovery/Film/Child')).kind, 'directory');
 
   unreadable = false;
   const recovered = await validation.validateChildren(parent, { collectionType: sample.collectionType });
-  if (depth === 'Film') {
-    assert.deepEqual(recovered.created.map(item => idKey(item.Id)), [idKey(owner.Id)]);
-  } else {
-    assert.deepEqual(recovered.created, []);
-    assert.deepEqual(await fixture.database.rows('AncestorIds', { where: { ItemId: child.Id } }), before[1]);
-    assert.equal((await fixture.database.rows('BaseItems', { where: { Id: child.Id } })).length, 1);
-  }
+  assert.deepEqual(recovered.created, []);
+  assert.deepEqual(await fixture.database.rows('AncestorIds', { where: { ItemId: child.Id } }), before[1]);
+  assert.equal((await fixture.database.rows('BaseItems', { where: { Id: child.Id } })).length, 1);
   assert.ok(recovered.resolved.some(claim => idKey(claim.Id) === idKey(owner.Id)));
 });
 

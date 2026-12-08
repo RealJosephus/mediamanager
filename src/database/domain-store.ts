@@ -272,8 +272,8 @@ export class DomainStore<Database extends DomainConnection<Database>, Pool exten
   serializeUserAdministration<Result>(operation: () => Result | PromiseLike<Result>): Promise<Result> {
     if (this.#userAdministration.getStore()?.active) return Promise.resolve().then(operation);
     const caller = this.#context.getStore();
-    if (caller?.active) {
-      return Promise.reject(new Error('User administration must be acquired before a database connection, writer, or transaction.'));
+    if (caller?.active && (caller.transaction || caller.database.inTransaction || caller.writeLockDepth > 0 || holdsWriteLock(caller))) {
+      return Promise.reject(new Error('User administration must be acquired before a database writer or transaction.'));
     }
     const runInCallerScope = AsyncLocalStorage.snapshot();
     return this.runBackgroundSession('user-administration', database => database.transaction(async () => {

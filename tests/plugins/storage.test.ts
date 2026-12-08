@@ -270,11 +270,12 @@ test('D-7: open local handles, spool handles, and directory leases finish cleanl
   await storage.configure(initial);
   storage.fileSystem.spoolRoot = 'Z:\\Spool';
 
-  const localHandle = await storage.fileSystem.open('Z:\\Target\\local.txt', 'w');
+  const retained = storage.retainGeneration();
+  const localHandle = await retained.fileSystem.open('Z:\\Target\\local.txt', 'w');
   await localHandle.writeFile(Buffer.from('part1-'));
-  const dirLease = storage.fileSystem.retainDirectory('Z:\\Target');
+  const dirLease = retained.fileSystem.retainDirectory('Z:\\Target');
 
-  // Hot-swap target to newDir while both localHandle and dirLease are active; configure must NOT block.
+  // Hot-swap target to newDir while a retained generation holds localHandle and dirLease; configure must NOT block.
   const swapped = storage.configuration();
   swapped.instances = swapped.instances.map(inst => inst.id === 'target' ? { ...inst, config: { root: newDir, writable: true } } : inst);
   await storage.configure(swapped);
@@ -288,6 +289,7 @@ test('D-7: open local handles, spool handles, and directory leases finish cleanl
   await localHandle.close();
   await dirLease.fileSystem.writeFile('Z:\\Target\\leased.txt', Buffer.from('leased-old'));
   await dirLease.close();
+  retained.close();
 
   assert.equal(await fs.readFile(path.join(oldDir, 'local.txt'), 'utf8'), 'part1-part2');
   assert.equal(await fs.readFile(path.join(oldDir, 'leased.txt'), 'utf8'), 'leased-old');

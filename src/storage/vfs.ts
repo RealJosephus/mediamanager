@@ -262,7 +262,7 @@ export class VirtualFileSystem {
         requestedRange = undefined;
       } else if (typeof resolved.adapter.stat === 'function') {
         const current = await resolved.adapter.stat(resolved.path, { signal: options.signal });
-        if (current.version == null || current.version !== trimmedIfRange) requestedRange = undefined;
+        if (current.version != null && current.version !== trimmedIfRange) requestedRange = undefined;
       }
     }
     let handle = await resolved.adapter.openRead(resolved.path, { ...options, range: requestedRange });

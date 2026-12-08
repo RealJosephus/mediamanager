@@ -1234,8 +1234,8 @@ for (const dialect of ['postgres']) {
       });
     }
     await fixture.database.insertBatch('LinkedChildren', [
-      { ParentId: primary.Id, ChildId: alt1Id, ChildType: 3, SortOrder: 0, Path: path.join(nativeAltDir, 'alt-1.mkv') },
-      { ParentId: primary.Id, ChildId: alt2Id, ChildType: 3, SortOrder: 1, Path: path.join(nativeAltDir, 'alt-2.mkv') },
+      { ParentId: primary.Id, ChildId: alt1Id, ChildType: 3, SortOrder: 0 },
+      { ParentId: primary.Id, ChildId: alt2Id, ChildType: 3, SortOrder: 1 },
     ]);
     const alt1 = await creator.getItemById(alt1Id);
     assert.ok(alt1);

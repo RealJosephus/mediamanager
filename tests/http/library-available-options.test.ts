@@ -17,9 +17,11 @@ test('available library options reflect active extensions, content types and new
   registry.register({ id: 'providers', name: 'Active providers', providers: [
     { id: 'nfo-reader', name: 'Nfo', kind: 'local', itemTypes: ['Movie', 'Episode'] },
     { id: 'nfo-saver', name: 'Nfo', kind: 'saver', itemTypes: ['Movie', 'Episode'] },
-    { id: 'tmdb', name: 'TheMovieDb', kind: 'remote', itemTypes: ['Movie', 'Series', 'Season', 'Episode'] },
+    { id: 'tmdb', name: 'TheMovieDb', kind: 'remote', itemTypes: ['Movie', 'Series', 'Season', 'Episode'],
+      defaultEnabledFor: (type, kind) => !['Season', 'Episode', 'MusicVideo'].includes(type) && (kind !== 'image' || type !== 'Series') },
     { id: 'tmdb-image', name: 'TheMovieDb', kind: 'image', imageSource: 'remote', itemTypes: ['Movie', 'Series'], order: 1,
-      imageTypes: ['Primary', 'Backdrop', 'Logo'] },
+      imageTypes: ['Primary', 'Backdrop', 'Logo'],
+      defaultEnabledFor: (type, kind) => !['Season', 'Episode', 'MusicVideo'].includes(type) && (kind !== 'image' || type !== 'Series') },
     { id: 'local-image', name: 'Local Artwork', kind: 'image', imageSource: 'dynamic', itemTypes: ['Movie'], order: 2,
       imageTypesFor: async (item) => hasFileProtocol({ Path: fixtureValue(item, 'Path') }) ? ['Primary', 'Thumb'] : [] },
   ] });

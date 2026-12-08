@@ -135,22 +135,19 @@ export class StorageFileSystem<
   #handles = new Set<StorageLease>();
   #openReader: OpenReader;
   #retainStream?: (stream: Readable) => void;
-  #retainLease?: () => () => void;
   declare readonly vfs: Vfs;
   declare readonly identityMap: IdentityMap;
   declare spoolRoot?: string | null;
 
-  constructor({ vfs, identityMap, openReader, retainStream, retainLease }: {
+  constructor({ vfs, identityMap, openReader, retainStream }: {
     vfs: Vfs;
     identityMap: IdentityMap;
     openReader?: OpenReader;
     retainStream?: (stream: Readable) => void;
-    retainLease?: () => () => void;
   }) {
     Object.assign(this, { vfs, identityMap });
     this.#openReader = openReader ?? ((filename, options) => vfs.openRead(filename, options));
     this.#retainStream = retainStream;
-    this.#retainLease = retainLease;
   }
   accessPath(identity: string): string {
     return this.identityMap.resolve({ identityPath: identity,
@@ -204,7 +201,6 @@ export class StorageFileSystem<
     }
     const fileSystem = new StorageFileSystem({ vfs, identityMap: this.identityMap });
     fileSystem.spoolRoot = this.spoolRoot;
-    const releaseLease = this.#retainLease?.();
     const released = Promise.withResolvers<void>(), resource = { close: () => released.promise };
     void released.promise.catch(() => {});
     this.#handles.add(resource);
@@ -215,7 +211,6 @@ export class StorageFileSystem<
         closing = withCleanup(() => fileSystem.close(), [...leases.values()].reverse().map(lease => () => lease.close()));
         void closing.then(released.resolve, released.reject).finally(() => {
           this.#handles.delete(resource);
-          releaseLease?.();
         });
       }
       return closing;
@@ -370,24 +365,23 @@ export class StorageFileSystem<
       const resolved = this.vfs.resolveFileHandle(this.accessPath(identity), flags);
       if (resolved.adapter.openFile) {
         const targetOwner = ownStorageAdapter(resolved.adapter);
-        const releaseLease = this.#retainLease?.();
         let file: NativeStorageFile;
         try {
           const open = targetOwner.adapter.openFile;
           if (!open) throw new TypeError('The retained storage cannot open a file handle.');
           file = await open.call(targetOwner.adapter, resolved.path, flags, options);
         } catch (error) {
-          return withCleanup(() => { throw error; }, [() => targetOwner.close(), () => releaseLease?.()]);
+          return withCleanup(() => { throw error; }, [() => targetOwner.close()]);
         }
         if (this.#closed) {
           return withCleanup(() => { throw new StorageError('closed', 'Storage files are closed.'); }, [
-            () => file.close(), () => targetOwner.close(), () => releaseLease?.(),
+            () => file.close(), () => targetOwner.close(),
           ]);
         }
         let closing: Promise<void> | undefined;
         const close = () => {
           if (closing) return closing;
-          closing = withCleanup(() => file.close(), [() => targetOwner.close(), () => releaseLease?.()]);
+          closing = withCleanup(() => file.close(), [() => targetOwner.close()]);
           void closing.then(() => this.#handles.delete(entry), () => this.#handles.delete(entry));
           return closing;
         };
@@ -410,7 +404,6 @@ export class StorageFileSystem<
       if (!spool.adapter.openFile) throw new StorageError('not-supported', 'The configured spool storage must expose file handles.');
       requireCapability(spool, 'delete');
       const targetOwner = ownStorageAdapter(resolved.adapter);
-      const releaseLease = this.#retainLease?.();
       let spoolOwner: PinnedAdapter | undefined, file: NativeStorageFile;
       try {
         spoolOwner = ownStorageAdapter(spool.adapter);
@@ -418,7 +411,7 @@ export class StorageFileSystem<
         if (!open) throw new TypeError('The retained spool storage cannot open a file handle.');
         file = await open.call(spoolOwner.adapter, spool.path, 'wx');
       } catch (error) {
-        return withCleanup(() => { throw error; }, [() => spoolOwner?.close(), () => targetOwner.close(), () => releaseLease?.()]);
+        return withCleanup(() => { throw error; }, [() => spoolOwner?.close(), () => targetOwner.close()]);
       }
       const owner = this, retainedSpool = spoolOwner;
       const cleanupSpool = [
@@ -431,7 +424,6 @@ export class StorageFileSystem<
         }),
         () => retainedSpool.close(),
         () => targetOwner.close(),
-        () => releaseLease?.(),
       ];
       if (this.#closed) {
         return withCleanup(() => { throw new StorageError('closed', 'Storage files are closed.'); }, [

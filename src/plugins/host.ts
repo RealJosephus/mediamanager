@@ -695,7 +695,7 @@ export class PluginHost {
     }
   }
   async #runReady(active: ActivePlugin, capabilities: PluginCapabilities) {
-    const handlers = active.readyHandlers.splice(0);
+    const handlers = [...active.readyHandlers];
     for (const handler of handlers) {
       await active.scope.track(Promise.resolve().then(() => handler(capabilities)));
     }

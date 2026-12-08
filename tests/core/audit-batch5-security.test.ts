@@ -58,7 +58,7 @@ test('S-4: HTTPS probe whitelist omits plain http downgrade and probeRemoteRaw b
   }), /private, loopback, or link-local/i);
 });
 
-test('S-5: RequiresElevation checks user access for disabled or remote-blocked admin accounts', () => {
+test('S-5: RequiresElevation rejects disabled admins and combined Default+RequiresElevation rejects remote-blocked admins', () => {
   const authService = new AuthenticationService({
     isLocalNetwork: () => false,
     serverId: 'test-server',
@@ -79,9 +79,12 @@ test('S-5: RequiresElevation checks user access for disabled or remote-blocked a
     Username: 'Admin',
     Policy: { IsAdministrator: true, IsDisabled: false, EnableRemoteAccess: false },
   });
+  assert.equal(authService.authorize(testDouble<RequestAuthentication>({
+    IsAuthenticated: true, IsAdministrator: true, IsApiKey: false, User: remoteBlockedAdmin,
+  }), { policy: 'RequiresElevation', remoteEndPoint: '203.0.113.10' }), true);
   assert.throws(() => authService.authorize(testDouble<RequestAuthentication>({
     IsAuthenticated: true, IsAdministrator: true, IsApiKey: false, User: remoteBlockedAdmin,
-  }), { policy: 'RequiresElevation', remoteEndPoint: '203.0.113.10' }), { status: 403 });
+  }), { policy: ['Default', 'RequiresElevation'], remoteEndPoint: '203.0.113.10' }), { status: 403 });
 });
 
 test('S-5: LiveStreamsService enforces owner check when non-admin closes another user live stream', async () => {

@@ -28,11 +28,40 @@ test('runtime portability compares every platform and rejects duplicate paths an
   const candidate = { commit, tree: 'b'.repeat(40) };
   const output = { path: 'src/example.js', sha256: 'c'.repeat(64) };
   const source = { path: 'src/example.ts', sha256: 'd'.repeat(64) };
-  async function materials<Value>(os: string, files: Value) {
+  const noticePath = 'tools/release/source-materials/sharp-0.35.5/recipes/THIRD-PARTY-NOTICES.md';
+  const gplPath = 'tools/release/license-materials/GPL-3.0.txt';
+  const lgplPath = 'tools/release/license-materials/LGPL-3.0.txt';
+  const licenseFiles = [
+    { path: noticePath, sha256: 'e'.repeat(64) },
+    { path: gplPath, sha256: 'f'.repeat(64) },
+    { path: lgplPath, sha256: '0'.repeat(64) },
+  ];
+  const components: Record<string, string> = {
+    'ubuntu-24.04': '@img/sharp-libvips-linux-x64',
+    'windows-2025': '@img/sharp-win32-x64',
+    'macos-15': '@img/sharp-libvips-darwin-arm64',
+  };
+  async function materials(os: string, files: readonly unknown[]) {
     const root = path.join(directory, `release-materials-${os}-${commit}-1`);
     const manifest = path.join(root, 'release-package/release.json');
     await mkdir(path.dirname(manifest), { recursive: true });
-    await writeFile(manifest, JSON.stringify({ candidate, files }));
+    await writeFile(manifest, JSON.stringify({
+      candidate,
+      files: [...files, ...licenseFiles],
+      unresolvedDeclaredDependencyLicenseTexts: [],
+      dependencies: [
+        {
+          name: components[os],
+          licenses: [gplPath, lgplPath, noticePath],
+          licenseTexts: [gplPath, lgplPath],
+          licenseSources: [{
+            standardLicense: 'LGPL-3.0-or-later',
+            licenseTexts: [gplPath, lgplPath],
+            notices: [noticePath],
+          }],
+        },
+      ],
+    }));
     await writeFile(path.join(root, 'release-package.receipt.json'), JSON.stringify({ candidate, manifest: await fileIdentity(manifest) }));
   }
   for (const os of ['ubuntu-24.04', 'windows-2025', 'macos-15']) await materials(os, [source, output]);
