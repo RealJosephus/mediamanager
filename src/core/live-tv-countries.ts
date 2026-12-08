@@ -6,6 +6,7 @@ import { failureProperty } from './operation-failure.js';
 import { clrTrim } from '../metadata/whitespace.js';
 
 const countryUrl = 'https://json.schedulesdirect.org/20141201/available/countries';
+const nativeResponseArrayBuffer = typeof Response === 'function' ? new Response().arrayBuffer : null;
 const cacheMilliseconds = 7 * 86400000;
 const ioCodes: ReadonlySet<unknown> = new Set(['EIO', 'ENOENT', 'ENOTDIR', 'EMFILE', 'ENFILE', 'EBUSY', 'ENOSPC', 'EEXIST', 'ENAMETOOLONG', 'EROFS', 'EFBIG', 'EINVAL']);
 const io = (error: unknown) => ioCodes.has(failureProperty(error, 'code'));
@@ -290,7 +291,7 @@ export class LiveTvCountriesClient {
       // Default HttpClient.GetAsync buffers content before EnsureSuccessStatusCode.
       const maxCountryBytes = 16 * 1024 * 1024;
       const body = response.body as AsyncIterable<Uint8Array> | null | undefined;
-      const standardArrayBuffer = typeof Response === 'function' && response.arrayBuffer === Response.prototype.arrayBuffer;
+      const standardArrayBuffer = nativeResponseArrayBuffer !== null && response.arrayBuffer === nativeResponseArrayBuffer;
       if (standardArrayBuffer && body && typeof (body as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === 'function') {
         const chunks: Buffer[] = [];
         let total = 0;

@@ -392,7 +392,7 @@ test('PostgreSQL login preserves native per-device delete commits before inserti
   assert.equal(result.SessionInfo.Id, 'session');
   assert.deepEqual(operations.slice(0, 3), [
     ['rows', 'Devices', { where: { UserId: userId, DeviceId: 'same-device' },
-      columns: ['Id', 'DeviceId', 'AccessToken'] }],
+      columns: ['Id', 'UserId', 'DeviceId', 'AccessToken'] }],
     ['delete', 'Devices', { Id: 1 }],
     ['delete', 'Devices', { Id: 2 }],
   ]);

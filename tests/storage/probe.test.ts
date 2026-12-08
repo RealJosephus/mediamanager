@@ -306,7 +306,7 @@ test('HTTP probe arguments follow baseline precedence without media generation f
 });
 
 test('remote probe arguments preserve the four shortcut protocols and RTSP transport options', () => {
-  const initialWhitelists = { 'http:': 'http,tcp', 'https:': 'https,tls,tcp,http', 'rtsp:': 'rtsp,rtp,udp,tcp,http,https,tls', 'rtp:': 'rtp,udp' };
+  const initialWhitelists = { 'http:': 'http,tcp', 'https:': 'https,tls,tcp', 'rtsp:': 'rtsp,rtp,udp,tcp,http,https,tls', 'rtp:': 'rtp,udp' };
   const whitelists: typeof initialWhitelists & { [key: string]: unknown } = initialWhitelists;
   for (const url of ['HTTP://media.invalid/audio%20track.flac?token=fixture',
     'https://media.invalid/audio.flac', 'rtsp://media.invalid:8554/audio', 'rtp://239.0.0.1:5004']) {

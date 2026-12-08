@@ -253,7 +253,10 @@ test('native HLS manifest semantics, reader delivery, copy packets, seek and tas
     const disabled = await fetch(otherUrl, { headers: otherHeaders }); assert.equal(disabled.status, 403); await disabled.arrayBuffer();
     await runtime.users.updatePolicy(other.Id, { ...policy, IsAdministrator: false, BlockUnratedItems: ['Movie'] });
     const hidden = await fetch(otherUrl, { headers: otherHeaders }); assert.equal(hidden.status, 404); await hidden.arrayBuffer();
-    assert.equal((await fetch(origin + '/Videos/ActiveEncodings?deviceId=wrong&playSessionId=' + sessionId, { method: 'DELETE', headers: otherHeaders })).status, 204);
+    // SEC-5: non-admin user on another device cannot stop another user's active encoding job.
+    assert.equal((await fetch(origin + '/Videos/ActiveEncodings?deviceId=wrong&playSessionId=' + sessionId, { method: 'DELETE', headers: otherHeaders })).status, 403);
+    assert.equal(runtime.hls!.hasJob(sessionId), true);
+    assert.equal((await fetch(origin + '/Videos/ActiveEncodings?deviceId=wrong&playSessionId=' + sessionId, { method: 'DELETE', headers })).status, 204);
     assert.equal(runtime.hls!.hasJob(sessionId), false);
     await (await fetch(segmentUrl, { headers })).arrayBuffer();
     const report = { ItemId: id, MediaSourceId: id, PlaySessionId: sessionId, PlayMethod: 'Transcode', PositionTicks: 10000000 };
