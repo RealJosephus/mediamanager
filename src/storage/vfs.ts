@@ -11,15 +11,21 @@ import type {
 } from './contracts.js';
 
 const mountCapabilitySet = new Set<string>(mountCapabilityNames);
+const hostCaseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
+
+function isMountCaseInsensitive(mount: Pick<StorageMountDefinition, 'caseSensitive'> | undefined): boolean {
+  return mount?.caseSensitive === undefined ? hostCaseInsensitive : !mount.caseSensitive;
+}
 
 export interface StorageMountDefinition {
   path: string;
   instanceId: string;
   root?: string;
   capabilities: MountCapabilityDeclaration;
+  caseSensitive?: boolean;
 }
 
-export type StorageMount = Readonly<Required<StorageMountDefinition>>;
+export type StorageMount = Readonly<Omit<Required<StorageMountDefinition>, 'caseSensitive'> & { caseSensitive?: boolean }>;
 export interface ResolvedStorageMount {
   mount: StorageMount;
   path: string;
@@ -101,20 +107,33 @@ export class VirtualFileSystem {
 
   mount(definition: StorageMountDefinition, { deferred = false }: { deferred?: boolean } = {}): void {
     if (!definition || typeof definition !== 'object' || Array.isArray(definition)
-      || Object.keys(definition).some(name => !['path', 'instanceId', 'root', 'capabilities'].includes(name))) {
+      || Object.keys(definition).some(name => !['path', 'instanceId', 'root', 'capabilities', 'caseSensitive'].includes(name))) {
       throw new TypeError('Storage mount configuration is invalid.');
     }
-    let { path, instanceId, root = '/', capabilities } = definition;
+    let { path, instanceId, root = '/', capabilities, caseSensitive } = definition;
+    if (caseSensitive !== undefined && typeof caseSensitive !== 'boolean') {
+      throw new TypeError('Storage mount caseSensitive must be boolean.');
+    }
     path = normalizePath(path);
     root = normalizePath(root);
     const adapter = deferred && !this.#registry.hasInstance(instanceId) ? null : this.#registry.getInstance(instanceId);
-    if (this.#mounts.has(path) || ((process.platform === 'win32' || process.platform === 'darwin')
-      && [...this.#mounts.keys()].some(existing => existing.toLowerCase() === path.toLowerCase()))) {
+    const pathLower = path.toLowerCase();
+    const enclosing = [...this.#mounts.values()]
+      .filter(item => item.path.toLowerCase() !== pathLower && isWithin(pathLower, item.path.toLowerCase()))
+      .sort((left, right) => right.path.length - left.path.length)[0];
+    const incomingCaseInsensitive = isMountCaseInsensitive(definition);
+    const enclosingCaseInsensitive = enclosing ? isMountCaseInsensitive(enclosing) : false;
+    if (this.#mounts.has(path) || [...this.#mounts.values()].some(existing =>
+      existing.path.toLowerCase() === pathLower
+      && (incomingCaseInsensitive || enclosingCaseInsensitive || isMountCaseInsensitive(existing)))) {
       throw new StorageError('already-exists', 'The virtual mount path already exists.');
     }
     if (adapter) mountCapabilities(capabilities, adapter);
     else mountCapabilities(capabilities);
-    this.#mounts.set(path, Object.freeze({ path, instanceId, root, capabilities: Object.freeze({ ...capabilities }) }));
+    const stored: StorageMount = caseSensitive === undefined
+      ? Object.freeze({ path, instanceId, root, capabilities: Object.freeze({ ...capabilities }) })
+      : Object.freeze({ path, instanceId, root, capabilities: Object.freeze({ ...capabilities }), caseSensitive });
+    this.#mounts.set(path, stored);
     this.#mountRevision++;
   }
 
@@ -367,31 +386,31 @@ export class VirtualFileSystem {
 
   #writable(path: string, capability: MountCapability): ResolvedStorageMount {
     path = normalizePath(path);
-    const caseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
     const pathLower = path.toLowerCase();
-    const aliasesMount = this.#mounts.has(path)
-      || (caseInsensitive && [...this.#mounts.keys()].some(existing => {
-        const lower = existing.toLowerCase();
-        return lower === pathLower || isWithin(lower, pathLower);
-      }));
-    if (aliasesMount || this.#overlays(path).size) {
+    const caseAliasesProtectedMount = [...this.#mounts.values()].some(existing => {
+      const lower = existing.path.toLowerCase();
+      return isMountCaseInsensitive(existing) && (lower === pathLower || isWithin(lower, pathLower));
+    });
+    if (this.#mounts.has(path) || this.#overlays(path).size || caseAliasesProtectedMount) {
       throw new StorageError('permission-denied', 'Mount directories cannot be changed by file operations.');
     }
-    if (caseInsensitive) {
-      // Prevent bypassing a read-only child mount via a differently-cased path on case-insensitive hosts.
-      const foldedMount = [...this.#mounts.values()]
-        .filter(item => isWithin(pathLower, item.path.toLowerCase()))
-        .sort((left, right) => right.path.length - left.path.length)[0];
-      const exact = this.resolve(path);
-      if (foldedMount && foldedMount !== exact.mount) {
-        throw new StorageError('permission-denied', 'Virtual path aliases another storage mount.');
-      }
-      requireCapability(exact, capability);
-      return exact;
+    const exact = this.resolve(path);
+    const exactCaseInsensitive = isMountCaseInsensitive(exact.mount);
+    if (exactCaseInsensitive && [...this.#mounts.values()].some(existing => {
+      const lower = existing.path.toLowerCase();
+      return lower === pathLower || isWithin(lower, pathLower);
+    })) {
+      throw new StorageError('permission-denied', 'Mount directories cannot be changed by file operations.');
     }
-    const resolved = this.resolve(path);
-    requireCapability(resolved, capability);
-    return resolved;
+    const foldedMount = [...this.#mounts.values()]
+      .filter(item => isWithin(pathLower, item.path.toLowerCase()))
+      .sort((left, right) => right.path.length - left.path.length)[0];
+    if (foldedMount && foldedMount !== exact.mount
+      && (exactCaseInsensitive || isMountCaseInsensitive(foldedMount))) {
+      throw new StorageError('permission-denied', 'Virtual path aliases another storage mount.');
+    }
+    requireCapability(exact, capability);
+    return exact;
   }
 
   resolveFileHandle(path: string, flags = 'r'): ResolvedStorageMount {

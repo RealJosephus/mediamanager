@@ -225,9 +225,17 @@ for (const dialect of ['postgres']) test(`${dialect}: managed playlists preserve
       [idKey(ids.first), idKey(ids.second), idKey(ids.first), idKey(ids.second)]);
     await playlists.remove(first.Id, [idKey(ids.first).toUpperCase()], { user: editor });
     assert.equal((await playlists.get(first.Id, { user: owner })).ItemIds.length, 4, 'Removal is native case-sensitive.');
+    // DATA-4: unresolved playlist links (missing item row or null ChildId) must survive remove().
+    const unresolvedId = nativeGuid('72000000000000000000000000000099');
+    await database.insert('LinkedChildren', { ParentId: firstNativeId, ChildId: unresolvedId, SortOrder: 99, ChildType: 0 });
     await playlists.remove(first.Id, [idKey(ids.first)], { user: editor });
     assert.deepEqual((await playlists.get(first.Id, { user: owner })).ItemIds,
       [idKey(ids.second), idKey(ids.second)], 'One entry id removes every duplicate occurrence.');
+    const linksAfterRemove = await database.rows('LinkedChildren', { where: { ParentId: firstNativeId }, orderBy: [{ column: 'SortOrder', direction: 'ASC' }] });
+    assert.ok(linksAfterRemove.some(entry => entry.ChildId && idKey(entry.ChildId) === idKey(unresolvedId)),
+      'Unresolved LinkedChildren rows must be preserved when removing another playlist member.');
+    // Remove the unresolved entry explicitly so subsequent exact-row assertions stay deterministic.
+    await playlists.remove(first.Id, [idKey(unresolvedId)], { user: editor });
     const page = await playlists.getItems(first.Id, { user: owner, startIndex: 1, limit: 1,
       dtoOptions: { EnableImages: false, EnableUserData: false } });
     assert.equal(page.TotalRecordCount, 2); assert.equal(page.StartIndex, 1); assert.equal(page.Items.length, 1);

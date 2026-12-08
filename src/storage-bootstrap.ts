@@ -228,7 +228,19 @@ async function closeStorage(owner: StorageGeneration, closeRegistry: () => void 
 function mountIdentityOverlays(vfs: VirtualFileSystem, declarations: readonly ConfiguredMount[],
   groups: readonly (readonly ConfiguredPrefix[])[]) {
   const mounts = declarations.map(mount=>({...mount,path:normalizePath(mount.path),root:normalizePath(mount.root??'/')}));
-  const publish = ({caseSensitive, ...definition}: ConfiguredMount) => vfs.mount(definition, {deferred:true});
+  const prefixSensitivity = (mountPath: string): boolean | undefined => {
+    let best: ConfiguredPrefix | undefined;
+    for (const prefixes of groups) for (const prefix of prefixes) {
+      if (prefix.style === 'uri' || prefix.caseSensitive === undefined) continue;
+      const accessRoot = normalizePath(prefix.accessRoot);
+      if (isWithin(mountPath, accessRoot) && (!best || accessRoot.length > normalizePath(best.accessRoot).length)) best = prefix;
+    }
+    return best?.caseSensitive;
+  };
+  const publish = (definition: ConfiguredMount) => {
+    const effective = definition.caseSensitive ?? prefixSensitivity(normalizePath(definition.path));
+    return vfs.mount(effective === undefined ? definition : { ...definition, caseSensitive: effective }, { deferred: true });
+  };
   for (const mount of declarations) publish(mount);
   const occupied = new Map(mounts.map(mount=>[mount.path,mount]));
   const signature = (mount: ConfiguredMount) => JSON.stringify([mount.instanceId,mount.root,

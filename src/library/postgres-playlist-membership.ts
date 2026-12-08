@@ -15,7 +15,7 @@ export function playlistStoredLinksPlan(database: Pick<PostgresDatabase, 'schema
  const sql=nativeTextSql(database.schemaName),links=`${q(database.schemaName)}.${q('LinkedChildren')}`,items=`${q(database.schemaName)}.${q('BaseItems')}`;
  const values: unknown[]=[nativeTextBytes(id)],where=[`${sql.guidKey('link."ParentId"')}=${sql.guidKey('$1::bytea')}`];
  if(resolvedOnly)where.push(`EXISTS(SELECT 1 FROM ${items} item WHERE ${sql.guidKey('item."Id"')}=${sql.guidKey('link."ChildId"')})`);
- if(excludeChildIds.length){values.push(excludeChildIds.map(String));where.push(`${sql.guidKey('link."ChildId"')}<>ALL($2::text[])`);}
+ if(excludeChildIds.length){values.push(excludeChildIds.map(String));where.push(`(link."ChildId" IS NULL OR ${sql.guidKey('link."ChildId"')}<>ALL($2::text[]))`);}
  return {text:`SELECT row_number() OVER(ORDER BY link."SortOrder") AS "Ordinal",link."ChildId" AS "ItemId",link."ChildType"::integer AS "Type",NULL::bytea AS "Path",NULL::bytea AS "LibraryItemId"
    FROM ${links} link WHERE ${where.join(' AND ')} ORDER BY link."SortOrder"`,values};
 }

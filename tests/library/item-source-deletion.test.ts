@@ -96,14 +96,16 @@ test('non-mixed video source deletion downgrades to file-scoped cleanup when sib
   const vfs = new VirtualFileSystem(storage);
   vfs.mount({ path: '/movies', instanceId: 'films', root: '/', capabilities: { create: true, replace: true, mkdir: true, delete: true } });
 
-  // Scenario 1: single video alongside an unrelated sibling subdirectory (P0-03).
+  // Scenario 1: single Movie (IsInMixedFolder: false) alongside an unrelated sibling subdirectory and unowned files (DATA-1).
   await vfs.mkdir('/movies/Action');
   await vfs.mkdir('/movies/Action/SubFilm');
   await vfs.write('/movies/Action/Solo.mkv', Buffer.from('solo'));
   await vfs.write('/movies/Action/Solo.nfo', Buffer.from('solo-nfo'));
+  await vfs.write('/movies/Action/notes.txt', Buffer.from('user-notes'));
+  await vfs.write('/movies/Action/Guide.pdf', Buffer.from('user-guide'));
   await vfs.write('/movies/Action/SubFilm/SubFilm.mkv', Buffer.from('subfilm'));
   await prepareItemSourceDeletion(testDouble<NonNullable<Parameters<typeof prepareItemSourceDeletion>[0]>>({
-    item: testDouble<NonNullable<NonNullable<Parameters<typeof prepareItemSourceDeletion>[0]>["item"]>>({ Path: '/movies/Action/Solo.mkv', AdditionalParts: [] }),
+    item: testDouble<NonNullable<NonNullable<Parameters<typeof prepareItemSourceDeletion>[0]>["item"]>>({ Type: 'Movie', Path: '/movies/Action/Solo.mkv', IsInMixedFolder: false, AdditionalParts: [] }),
     accessPath: '/movies/Action',
     vfs,
     fileLeaf: false,
@@ -113,15 +115,17 @@ test('non-mixed video source deletion downgrades to file-scoped cleanup when sib
   await assert.rejects(vfs.stat('/movies/Action/Solo.mkv'), { code: 'not-found' });
   await assert.rejects(vfs.stat('/movies/Action/Solo.nfo'), { code: 'not-found' });
   assert.equal((await vfs.stat('/movies/Action')).kind, 'directory');
+  assert.equal((await vfs.stat('/movies/Action/notes.txt')).kind, 'file');
+  assert.equal((await vfs.stat('/movies/Action/Guide.pdf')).kind, 'file');
   assert.equal((await vfs.stat('/movies/Action/SubFilm/SubFilm.mkv')).kind, 'file');
 
-  // Scenario 2: multi-version videos sharing a folder preserve surviving version files (P0-01).
+  // Scenario 2: multi-version videos sharing a folder preserve surviving version files (DATA-1).
   await vfs.mkdir('/movies/Dual');
   await vfs.write('/movies/Dual/Film - 1080p.mkv', Buffer.from('1080p'));
   await vfs.write('/movies/Dual/Film - 1080p.srt', Buffer.from('1080p-sub'));
   await vfs.write('/movies/Dual/Film - 2160p.mkv', Buffer.from('2160p'));
   await prepareItemSourceDeletion(testDouble<NonNullable<Parameters<typeof prepareItemSourceDeletion>[0]>>({
-    item: testDouble<NonNullable<NonNullable<Parameters<typeof prepareItemSourceDeletion>[0]>["item"]>>({ Path: '/movies/Dual/Film - 1080p.mkv', AdditionalParts: [] }),
+    item: testDouble<NonNullable<NonNullable<Parameters<typeof prepareItemSourceDeletion>[0]>["item"]>>({ Type: 'Movie', Path: '/movies/Dual/Film - 1080p.mkv', IsInMixedFolder: false, AdditionalParts: [] }),
     accessPath: '/movies/Dual',
     vfs,
     fileLeaf: false,
@@ -142,7 +146,7 @@ test('non-mixed video source deletion downgrades to file-scoped cleanup when sib
   await vfs.write('/movies/Dedicated/extras/clip.mkv', Buffer.from('clip'));
   assert.equal(isSharedVideoContainingDirectory(await vfs.list('/movies/Dedicated'), 'Feature.mkv'), false);
   await prepareItemSourceDeletion(testDouble<NonNullable<Parameters<typeof prepareItemSourceDeletion>[0]>>({
-    item: testDouble<NonNullable<NonNullable<Parameters<typeof prepareItemSourceDeletion>[0]>["item"]>>({ Path: '/movies/Dedicated/Feature.mkv', AdditionalParts: [] }),
+    item: testDouble<NonNullable<NonNullable<Parameters<typeof prepareItemSourceDeletion>[0]>["item"]>>({ Type: 'Movie', Path: '/movies/Dedicated/Feature.mkv', IsInMixedFolder: false, AdditionalParts: [] }),
     accessPath: '/movies/Dedicated',
     vfs,
     fileLeaf: false,
