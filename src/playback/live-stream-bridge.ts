@@ -6,6 +6,7 @@ import { StorageError } from '../storage/errors.js';
 import { joinPath, normalizePath, validateName } from '../storage/paths.js';
 import { parseContentRange, rangeHeader, singleRange } from '../storage/range.js';
 import { approveOutboundDestination, safeOutboundFetch } from '../metadata/outbound-fetch.js';
+import type { OutboundFetchOptions } from '../metadata/outbound-fetch.js';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { StorageBytes, StorageReadHandle, StorageReadOptions } from '../storage/contracts.js';
 import type { VirtualFileSystem } from '../storage/vfs.js';
@@ -179,10 +180,14 @@ export class LiveStreamReadBridge {
     return this.#lease({ suffix, openMapped }, signal);
   }
 
-  async leaseRemoteHttp(url: string, { signal, allowedPrivateOrigins, headers }: {
-    signal?: AbortSignal; allowedPrivateOrigins: readonly string[]; headers?: RequestInit['headers'];
+  async leaseRemoteHttp(url: string, { signal, allowedPrivateOrigins, headers, lookup, fetch: fetchImpl }: {
+    signal?: AbortSignal;
+    allowedPrivateOrigins: readonly string[];
+    headers?: RequestInit['headers'];
+    lookup?: OutboundFetchOptions['lookup'];
+    fetch?: OutboundFetchOptions['fetch'];
   }) {
-    await approveOutboundDestination(url, { allowedPrivateOrigins, signal });
+    await approveOutboundDestination(url, { allowedPrivateOrigins, lookup, signal });
     const origin = new URL(url).origin, secret = randomBytes(32);
     const signature = (key: string) => createHmac('sha256', secret).update(key).digest('base64url');
     // Signed names let long-running live playlists rotate segments without accumulating server state.
@@ -209,7 +214,7 @@ export class LiveStreamReadBridge {
       const lifetime = new AbortController();
       const readSignal = options.signal ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal;
       try {
-        const result = await safeOutboundFetch(target, { headers: outbound, crossOriginHeaders: crossOrigin, allowedPrivateOrigins, signal: readSignal });
+        const result = await safeOutboundFetch(target, { headers: outbound, crossOriginHeaders: crossOrigin, allowedPrivateOrigins, lookup, fetch: fetchImpl, signal: readSignal });
         if (!result.ok || !result.body) throw new StorageError('invalid-response', 'The remote media resource could not be read.');
         const partial = result.status === 206 ? parseContentRange(result.headers.get('content-range')) : undefined;
         const encoding = result.headers.get('content-encoding')?.trim().toLowerCase();

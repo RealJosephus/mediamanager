@@ -3,6 +3,12 @@ import { withNativeFloats } from '../core/json.js';
 export interface TranscodeSession {
   DeviceId?: string | null;
   PlaySessionId?: string | null;
+  PlaybackUserId?: string | null;
+}
+
+export interface TranscodeStopOwnership {
+  userId?: string | null;
+  isAdmin?: boolean;
 }
 
 export interface TranscodeJob {
@@ -89,8 +95,17 @@ export class TranscodeJobs {
     }
   }
 
-  async stop(deviceId?: string | null, playSessionId?: string | null) {
-    const entries = [...this.#entries].filter(([job]) => matchesTranscodeJob(job, deviceId, playSessionId));
+  async stop(deviceId?: string | null, playSessionId?: string | null, ownership?: TranscodeStopOwnership) {
+    const matched = [...this.#entries].filter(([job]) => matchesTranscodeJob(job, deviceId, playSessionId));
+    const callerKey = ownership && !ownership.isAdmin && ownership.userId
+      ? ownership.userId.replaceAll('-', '').toLowerCase() : null;
+    const entries = callerKey
+      ? matched.filter(([job]) => !job.options.PlaybackUserId
+        || job.options.PlaybackUserId.replaceAll('-', '').toLowerCase() === callerKey)
+      : matched;
+    if (callerKey && matched.length > 0 && entries.length === 0) {
+      throw Object.assign(new Error('Forbidden'), { status: 403 });
+    }
     const results = await Promise.allSettled(entries.map(async ([, entry]) => entry.stop()));
     const errors = results.filter(result => result.status === 'rejected').map(result => result.reason);
     if (errors.length === 1) throw errors[0];

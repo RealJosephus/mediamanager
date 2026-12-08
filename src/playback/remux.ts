@@ -283,7 +283,8 @@ export class RemuxService {
     if (!job) {
       const remaining = plan.live ? this.timeoutMs : Math.ceil(deadline - performance.now());
       if (remaining < 1) throw timeoutFailure();
-      job = this.#start(key, directory, source, virtualPath, plan, threads, options, input, remaining);
+      job = this.#start(key, directory, source, virtualPath, plan, threads,
+        userId ? { ...options, PlaybackUserId: userId } : options, input, remaining);
     }
     clearTimeout(job.idle); job.idle = undefined;
     const reader = this.#deliver(job, response, signal);

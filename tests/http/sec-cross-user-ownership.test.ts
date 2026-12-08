@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+import { idKey, MIN_DATE } from '../../src/library/records.js';
+import { nativeGuid } from '../../src/users/native.js';
+import { postgresTestRow } from '../database/postgres-fixture.ts';
+import { createMetadataHttpFixture, metadataMovieId } from '../helpers/metadata-http-fixture.ts';
+import { metadataHttpRequest } from '../helpers/metadata-http-request.ts';
+
+export const requiredValidationServices = ['postgres'];
+
+test('CI-07: cross-user ownership, restricted library visibility, recording deletion scope, and shared-device logout isolation', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
+}, async t => {
+  const { runtime, database, request: adminRequest, programDataPath } = await createMetadataHttpFixture(t);
+  const baseUrl = `http://127.0.0.1:${runtime.networkHost.listeners.find(entry => entry.scheme === 'http')!.port}`;
+  const emptyId = nativeGuid('00000000-0000-0000-0000-000000000000');
+
+  const publicLibId = nativeGuid('60910000-0000-0000-0000-000000000001');
+  const secretLibId = nativeGuid('60910000-0000-0000-0000-000000000002');
+  const secretSubfolderId = nativeGuid('60910000-0000-0000-0000-000000000003');
+  const secretMovieId = nativeGuid('60910000-0000-0000-0000-000000000004');
+  const secretSeriesId = nativeGuid('60910000-0000-0000-0000-000000000005');
+  const secretEpisodeId = nativeGuid('60910000-0000-0000-0000-000000000006');
+  const publicDir = path.join(programDataPath, 'movies');
+  const secretDir = path.join(programDataPath, 'secret-library');
+  const secretSubDir = path.join(secretDir, 'Sub');
+  await mkdir(secretSubDir, { recursive: true });
+  const secretMoviePath = path.join(secretSubDir, 'Secret.mkv');
+  const secretEpisodePath = path.join(secretSubDir, 'SecretS01E01.mkv');
+  await writeFile(secretMoviePath, 'secret-movie');
+  await writeFile(secretEpisodePath, 'secret-episode');
+
+  const userRoot = (await database.rows('BaseItems', { where: { Type: 'MediaBrowser.Controller.Entities.UserRootFolder' }, limit: 1 }))[0];
+  const userRootId = userRoot?.Id ?? nativeGuid('60910000-0000-0000-0000-000000000099');
+  if (!userRoot) {
+    await database.insert('BaseItems', postgresTestRow('BaseItems', {
+      Id: userRootId, ChannelId: emptyId, Type: 'MediaBrowser.Controller.Entities.UserRootFolder',
+      Name: 'Root', CleanName: 'root', SortName: 'root', IsFolder: true, MediaType: 'Unknown',
+      Path: path.join(programDataPath, 'root'), Data: '{}',
+      DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
+    }));
+  }
+
+  await database.insertBatch('BaseItems', [
+    postgresTestRow('BaseItems', {
+      Id: publicLibId, ChannelId: emptyId, ParentId: userRootId, TopParentId: publicLibId,
+      Type: 'MediaBrowser.Controller.Entities.CollectionFolder', Name: 'Public Movies', CleanName: 'public movies', SortName: 'public movies',
+      Path: publicDir, IsFolder: true, MediaType: 'Unknown', PresentationUniqueKey: idKey(publicLibId),
+      Data: JSON.stringify({ CollectionType: 'movies', PhysicalLocationsList: [publicDir] }),
+      DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
+    }),
+    postgresTestRow('BaseItems', {
+      Id: secretLibId, ChannelId: emptyId, ParentId: userRootId, TopParentId: secretLibId,
+      Type: 'MediaBrowser.Controller.Entities.CollectionFolder', Name: 'Secret Library', CleanName: 'secret library', SortName: 'secret library',
+      Path: secretDir, IsFolder: true, MediaType: 'Unknown', PresentationUniqueKey: idKey(secretLibId),
+      Data: JSON.stringify({ CollectionType: 'movies', PhysicalLocationsList: [secretDir] }),
+      DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
+    }),
+    postgresTestRow('BaseItems', {
+      Id: secretSubfolderId, ChannelId: emptyId, ParentId: secretLibId, TopParentId: secretLibId,
+      Type: 'MediaBrowser.Controller.Entities.Folder', Name: 'Secret Subfolder', CleanName: 'secret subfolder', SortName: 'secret subfolder',
+      Path: secretSubDir, IsFolder: true, MediaType: 'Unknown', PresentationUniqueKey: idKey(secretSubfolderId),
+      Data: '{}', DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
+    }),
+    postgresTestRow('BaseItems', {
+      Id: secretMovieId, ChannelId: emptyId, ParentId: secretSubfolderId, TopParentId: secretLibId,
+      Type: 'MediaBrowser.Controller.Entities.Movies.Movie', Name: 'Secret Feature', CleanName: 'secret feature', SortName: 'secret feature',
+      Path: secretMoviePath, IsMovie: true, MediaType: 'Video', Genres: 'SecretGenre', PresentationUniqueKey: idKey(secretMovieId),
+      Data: '{"VideoType":"VideoFile"}', DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
+    }),
+    postgresTestRow('BaseItems', {
+      Id: secretSeriesId, ChannelId: emptyId, ParentId: secretSubfolderId, TopParentId: secretLibId,
+      Type: 'MediaBrowser.Controller.Entities.TV.Series', Name: 'Secret Show', CleanName: 'secret show', SortName: 'secret show',
+      Path: secretSubDir, IsFolder: true, IsSeries: true, MediaType: 'Video', PresentationUniqueKey: idKey(secretSeriesId),
+      Data: '{}', DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
+    }),
+    postgresTestRow('BaseItems', {
+      Id: secretEpisodeId, ChannelId: emptyId, ParentId: secretSeriesId, TopParentId: secretLibId,
+      SeriesId: secretSeriesId, SeriesName: 'Secret Show',
+      Type: 'MediaBrowser.Controller.Entities.TV.Episode', Name: 'Future Secret Episode', CleanName: 'future secret episode', SortName: 'future secret episode',
+      Path: secretEpisodePath, MediaType: 'Video', PresentationUniqueKey: idKey(secretEpisodeId),
+      PremiereDate: '2099-01-01 00:00:00',
+      Data: '{"VideoType":"VideoFile"}', DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
+    }),
+  ]);
+  await database.update('BaseItems', { Id: metadataMovieId }, { ParentId: publicLibId, TopParentId: publicLibId });
+  await database.insertBatch('AncestorIds', [
+    { ItemId: metadataMovieId, ParentItemId: publicLibId },
+    { ItemId: metadataMovieId, ParentItemId: userRootId },
+    { ItemId: publicLibId, ParentItemId: userRootId },
+    { ItemId: secretLibId, ParentItemId: userRootId },
+    { ItemId: secretSubfolderId, ParentItemId: secretLibId },
+    { ItemId: secretSubfolderId, ParentItemId: userRootId },
+    { ItemId: secretMovieId, ParentItemId: secretSubfolderId },
+    { ItemId: secretMovieId, ParentItemId: secretLibId },
+    { ItemId: secretMovieId, ParentItemId: userRootId },
+    { ItemId: secretSeriesId, ParentItemId: secretSubfolderId },
+    { ItemId: secretSeriesId, ParentItemId: secretLibId },
+    { ItemId: secretSeriesId, ParentItemId: userRootId },
+    { ItemId: secretEpisodeId, ParentItemId: secretSeriesId },
+    { ItemId: secretEpisodeId, ParentItemId: secretSubfolderId },
+    { ItemId: secretEpisodeId, ParentItemId: secretLibId },
+    { ItemId: secretEpisodeId, ParentItemId: userRootId },
+  ]);
+
+  const alice = await runtime.users.createUser({ Name: 'Alice', Password: 'alice-password' });
+  const bob = await runtime.users.createUser({ Name: 'Bob', Password: 'bob-password' });
+  await runtime.users.updatePolicy(alice.Id, {
+    EnableAllFolders: false,
+    EnabledFolders: [idKey(publicLibId)],
+    EnableLiveTvAccess: true,
+    EnableLiveTvManagement: true,
+    EnableUserPreferenceAccess: true,
+  });
+  await runtime.users.updatePolicy(bob.Id, {
+    EnableAllFolders: true,
+    EnableUserPreferenceAccess: true,
+  });
+
+  const sharedDevice = { Client: 'LivingRoom', Device: 'TV', DeviceId: 'shared-living-room-tv', Version: '1' };
+  const aliceLogin = await runtime.authentication.login({ Username: 'Alice', Pw: 'alice-password' }, sharedDevice, { remoteEndPoint: '127.0.0.1' });
+  const bobLogin = await runtime.authentication.login({ Username: 'Bob', Pw: 'bob-password' }, sharedDevice, { remoteEndPoint: '127.0.0.1' });
+  const aliceRequest = metadataHttpRequest(baseUrl, aliceLogin.AccessToken, t.signal);
+  const bobRequest = metadataHttpRequest(baseUrl, bobLogin.AccessToken, t.signal);
+
+  // SEC-3: Alice sees Public Movies, never Secret Library items via single item, subfolder filters, upcoming, recommendations, or counts.
+  assert.equal((await aliceRequest(`/Users/${idKey(alice.Id)}/Items/${idKey(metadataMovieId)}`)).status, 200);
+  assert.equal((await aliceRequest(`/Users/${idKey(alice.Id)}/Items/${idKey(secretMovieId)}`)).status, 404);
+  const aliceFilters = await aliceRequest(`/Items/Filters?userId=${idKey(alice.Id)}&parentId=${idKey(secretSubfolderId)}`);
+  assert.equal(aliceFilters.status, 200);
+  assert.deepEqual(aliceFilters.body.Genres ?? [], []);
+  const aliceUpcoming = await aliceRequest(`/Shows/Upcoming?userId=${idKey(alice.Id)}&parentId=${idKey(secretSeriesId)}`);
+  assert.equal(aliceUpcoming.status, 200);
+  assert.deepEqual(aliceUpcoming.body.Items, []);
+  const aliceRecs = await aliceRequest(`/Movies/Recommendations?userId=${idKey(alice.Id)}&parentId=${idKey(secretSubfolderId)}`);
+  assert.equal(aliceRecs.status, 200);
+  assert.deepEqual(aliceRecs.body, []);
+  const aliceCounts = await aliceRequest(`/Items/Counts?userId=${idKey(alice.Id)}`);
+  assert.equal(aliceCounts.status, 200);
+  assert.equal(aliceCounts.body.MovieCount, 1);
+
+  // Bob (EnableAllFolders: true) sees both movies.
+  assert.equal((await bobRequest(`/Users/${idKey(bob.Id)}/Items/${idKey(secretMovieId)}`)).status, 200);
+  const bobCounts = await bobRequest(`/Items/Counts?userId=${idKey(bob.Id)}`);
+  assert.equal(bobCounts.status, 200);
+  assert.equal(bobCounts.body.MovieCount, 2);
+
+  // SEC-2: Alice (LiveTvManagement) cannot delete a structural library folder or regular movie via DELETE /LiveTv/Recordings/{id}.
+  assert.equal((await aliceRequest(`/LiveTv/Recordings/${idKey(publicLibId)}`, { method: 'DELETE' })).status, 404);
+  assert.equal((await aliceRequest(`/LiveTv/Recordings/${idKey(metadataMovieId)}`, { method: 'DELETE' })).status, 404);
+  assert.equal((await database.rows('BaseItems', { where: { Id: publicLibId } })).length, 1);
+  assert.equal((await database.rows('BaseItems', { where: { Id: metadataMovieId } })).length, 1);
+
+  // SEC-4: Alice cannot change Bob's password (403); admin can inspect both users.
+  assert.equal((await aliceRequest(`/Users/${idKey(bob.Id)}/Password`, {
+    method: 'POST',
+    body: { CurrentPw: 'bob-password', NewPw: 'hijacked' },
+  })).status, 403);
+  assert.equal((await bobRequest('/Users/Me')).status, 200);
+
+  // SEC-5: Both Alice and Bob have active sessions on shared-living-room-tv.
+  // When Alice logs out, Bob's session and token on the same DeviceId must remain active.
+  await runtime.sessions.logActivity(
+    { IsAuthenticated: true, IsApiKey: false, IsAdministrator: false, UserId: alice.Id, User: await runtime.users.getUser(alice.Id), Token: aliceLogin.AccessToken, ...sharedDevice } as never,
+    { remoteEndPoint: '127.0.0.1' },
+  );
+  await runtime.sessions.logActivity(
+    { IsAuthenticated: true, IsApiKey: false, IsAdministrator: false, UserId: bob.Id, User: await runtime.users.getUser(bob.Id), Token: bobLogin.AccessToken, ...sharedDevice } as never,
+    { remoteEndPoint: '127.0.0.1' },
+  );
+  assert.equal((await aliceRequest('/Sessions/Logout', { method: 'POST' })).status, 204);
+  assert.equal((await aliceRequest('/Users/Me')).status, 401);
+  assert.equal((await bobRequest('/Users/Me')).status, 200);
+  const sessionsAfterLogout = (await adminRequest('/Sessions')).body as Array<{ UserId: string; DeviceId: string }>;
+  assert.equal(sessionsAfterLogout.some(s => idKey(s.UserId) === idKey(bob.Id) && s.DeviceId === sharedDevice.DeviceId), true);
+  assert.equal(sessionsAfterLogout.some(s => idKey(s.UserId) === idKey(alice.Id) && s.DeviceId === sharedDevice.DeviceId), false);
+});

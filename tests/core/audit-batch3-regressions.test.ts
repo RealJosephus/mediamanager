@@ -251,9 +251,20 @@ test('A04: liveHttpHls, LiveStreamProbe, probeRemoteRaw, and LiveStreamReadBridg
   assert.ok(blockedRes.status >= 400);
   assert.equal(seenC, 0);
 
-  // 2. probeRemoteRaw permits the shortcut's own origin (so LAN/NAS .strm works), while blocking redirects to other unapproved private origins.
+  // 2. SEC-1: probeRemoteRaw rejects unapproved private origins upfront, and when an origin is explicitly
+  //    authorized it still blocks redirects to other unapproved private origins.
+  const seenABefore = seenA.length;
   await assert.rejects(
-    probeRemoteRaw(`${originA}/redirect-c`, { executable: validationExecutable('ffprobe'), timeoutMs: 5000 }),
+    probeRemoteRaw(`${originA}/master.m3u8`, { executable: validationExecutable('ffprobe'), timeoutMs: 5000 }),
+    /private, loopback, or link-local addresses are not allowed/u,
+  );
+  assert.equal(seenA.length, seenABefore);
+  await assert.rejects(
+    probeRemoteRaw(`${originA}/redirect-c`, {
+      executable: validationExecutable('ffprobe'),
+      timeoutMs: 5000,
+      allowedPrivateOrigins: [originA],
+    }),
   );
   assert.equal(seenC, 0);
 

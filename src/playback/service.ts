@@ -724,9 +724,9 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     });
   }
 
-  async stopHls(deviceId?: string | null, playSessionId?: string | null) {
-    if (this.hls) await this.hls.stop(deviceId, playSessionId);
-    else await this.remux?.jobs.stop(deviceId, playSessionId);
+  async stopHls(deviceId?: string | null, playSessionId?: string | null, ownership?: { userId?: string | null; isAdmin?: boolean }) {
+    if (this.hls) await this.hls.stop(deviceId, playSessionId, ownership);
+    else await this.remux?.jobs.stop(deviceId, playSessionId, ownership);
   }
   hasEventHlsPlaylist(playlistId: string) { return this.hls?.hasEventPlaylist?.(playlistId) ?? false; }
   eventHlsArtifact(playlistId: string, filename: string | undefined, isPlaylist?: boolean, access?: { itemId?: string; userId?: string; isApiKey?: boolean }) {
