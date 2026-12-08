@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { clrTrim } from '../metadata/whitespace.js';
-import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
+import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
+import { sameId } from './records.js';
 import { failureProperty } from '../core/operation-failure.js';
 import type { LiveTvConfigurationStore } from '../core/live-tv-configuration-store.js';
 import type { DtoQuery } from './dto.js';
@@ -37,6 +38,14 @@ const absent = new Set<unknown>(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'not-fo
   'unmapped-path', 'invalid-path', 'permission-denied', 'authentication-required']);
 const nonempty = (value: unknown): value is string => typeof value === 'string' && clrTrim(value) !== '';
 const empty = (startIndex?: number): RecordingList => ({ Items: [], TotalRecordCount: 0, StartIndex: startIndex ?? 0 });
+const structuralTypes = new Set(['UserRootFolder', 'AggregateFolder', 'CollectionFolder', 'UserView', 'BasePluginFolder', 'PlaylistsFolder']);
+function pathWithinRecordingRoot(candidate: string | null | undefined, root: string) {
+  if (!nonempty(candidate) || !nonempty(root)) return false;
+  const candidateKey = ordinalIgnoreCaseKey(candidate).replaceAll('\\', '/');
+  const rootKey = ordinalIgnoreCaseKey(root).replaceAll('\\', '/').replace(/\/+$/u, '');
+  if (!rootKey) return candidateKey.startsWith('/');
+  return candidateKey === rootKey || (candidateKey.startsWith(rootKey) && candidateKey[rootKey.length] === '/');
+}
 
 /** Read and remove existing media without admitting a recording executor. */
 export class LiveTvRecordingsService {
@@ -95,9 +104,20 @@ export class LiveTvRecordingsService {
     try {
       const target = await this.library.getDeletionItem(id, { user, channelAccess, checkCanDelete: false });
       if (!target) return false;
+      const item = target.item;
+      // SEC-2: never allow LiveTvManagement recording deletion to remove structural
+      // library roots, folders, or arbitrary non-recording library items.
+      if (item.IsFolder || structuralTypes.has(item.Type)) return false;
+      const paths = await this.#paths();
+      const { folderIds } = paths.length
+        ? await this.library.resolveLiveTvRecordingFolders(paths, { user })
+        : { folderIds: [] as readonly string[] };
+      const inRecordingFolder = folderIds.some(folderId => sameId(item.TopParentId, folderId) || sameId(item.ParentId, folderId))
+        || paths.some(root => pathWithinRecordingRoot(item.Path, root));
+      if (!inRecordingFolder) return false;
       // LiveTvManagement authorizes this action. Its native controller does not
       // consult CanDelete and always retains the source media file.
-      await this.library.deleteItem(target.item, { DeleteFileLocation: false }, undefined, undefined, channelAccess);
+      await this.library.deleteItem(item, { DeleteFileLocation: false }, undefined, undefined, channelAccess);
       return true;
     } finally { await channelAccess?.release(); }
   }

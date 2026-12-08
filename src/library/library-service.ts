@@ -2111,7 +2111,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows });
       const parent = nonemptyId(requestedParentId) ? navigation.byId.get(idKey(requestedParentId)) : null;
       if (user && parent && !['UserRootFolder', 'AggregateFolder'].includes(parent.Type)
-        && !await this.#postgresStandaloneVisible(db, parent, user, navigation, { checkStandaloneParents: false })) {
+        && !await this.#postgresStandaloneVisible(db, parent, user, navigation)) {
         return { Items: [], TotalRecordCount: 0, StartIndex: input.startindex ?? 0 };
       }
       const rootFolders = user ? await this.navigationChildren(navigation, user) : [];
@@ -2166,7 +2166,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     if (requestedItem) {
       const parent = requestedItem;
       if (user && !['UserRootFolder', 'AggregateFolder'].includes(parent.Type)
-        && !await this.#postgresStandaloneVisible(db, parent, user, state, { checkStandaloneParents: false })) {
+        && !await this.#postgresStandaloneVisible(db, parent, user, state)) {
         scope = { ids: [] };
       } else if (!parent.IsFolder) scope = { ids: [parent.Id] };
       else if (['CollectionFolder', 'UserView', 'PlaylistsFolder', 'BasePluginFolder'].includes(parent.Type)) {
@@ -2207,7 +2207,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     let scope: ItemQueryScope = {}, topParentIds: readonly string[] = [];
     const virtualRoot = (legacy || input.recursive !== false) && ['UserRootFolder', 'AggregateFolder'].includes(parent?.Type ?? '');
     if (parent && !virtualRoot) {
-      if (user && !await this.#postgresStandaloneVisible(db, parent, user, state, { checkStandaloneParents: false })) {
+      if (user && !await this.#postgresStandaloneVisible(db, parent, user, state)) {
         return { empty: true };
       }
       if (legacy || input.recursive !== false || ['UserView', 'CollectionFolder'].includes(parent.Type)) {
@@ -2305,7 +2305,10 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       if (parentId !== undefined) {
         const parent = state.byId.get(idKey(parentId));
         if (!parent) baselineScope = { parentId };
-        else if (['CollectionFolder', 'UserView'].includes(parent.Type)) {
+        else if (!['UserRootFolder', 'AggregateFolder'].includes(parent.Type)
+          && !await this.#postgresStandaloneVisible(db, parent, user, state)) {
+          return [];
+        } else if (['CollectionFolder', 'UserView'].includes(parent.Type)) {
           const roots = await this.navigationChildren(state, user);
           const ids = queryTopParentIds(parent, state, user, roots);
           baselineScope = ids.length ? { topParentIds: ids } : { ancestorId: parent.Type === 'UserView'

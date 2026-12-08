@@ -229,7 +229,10 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
     const deviceId = query(context, 'deviceId'), playSessionId = query(context, 'playSessionId');
     const missing = Object.entries({ deviceId, playSessionId }).filter(([, value]) => !value?.trim());
     if (missing.length) { const error = new BindingError(missing[0][0], `The ${missing[0][0]} field is required.`); error.errors = Object.fromEntries(missing.map(([name]) => [name, [`The ${name} field is required.`]])); throw error; }
-    await playback.stopHls(deviceId, playSessionId);
+    await playback.stopHls(deviceId, playSessionId, {
+      userId: context.auth.UserId ?? null,
+      isAdmin: Boolean(context.auth.IsApiKey || context.auth.IsAdministrator),
+    });
     return new HttpResult(204);
   });
   add('GET', '/Videos/{itemId}/live.m3u8', context => playback.hlsStream(itemId(context), 'event', {

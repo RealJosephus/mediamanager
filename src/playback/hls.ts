@@ -889,7 +889,9 @@ export class HlsService {
     job.removing.then(() => this.#cleanup.delete(cleanup), error => { cleanup.error = error; this.onError(error); });
     return job.removing;
   }
-  async stop(deviceId?: string | null, playSessionId?: string | null) { await this.jobs.stop(deviceId, playSessionId); }
+  async stop(deviceId?: string | null, playSessionId?: string | null, ownership?: { userId?: string | null; isAdmin?: boolean }) {
+    await this.jobs.stop(deviceId, playSessionId, ownership);
+  }
   #evictCompletedCacheOverflow() {
     const completed = [...this.#jobs.values()]
       .filter(value => value.exited && !value.readers && !value.removing && !value.eventId);

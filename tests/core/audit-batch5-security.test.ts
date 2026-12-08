@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import test from 'node:test';
 import { ChannelService } from '../../src/library/channel-service.js';
 import { ImageProcessor, checkSvg, validateImageUpload } from '../../src/images/processor.js';
@@ -224,4 +225,202 @@ test('S-2: ChannelService latest items skips channels blocked or disabled for th
     await access.release();
     await service.close();
   }
+});
+
+test('SEC-1/CI-06: probeRemoteRaw and probeLiveRaw enforce outbound policy across DNS, redirects, and transport stubs', async () => {
+  const { probeLiveRaw } = await import('../../src/storage/ffprobe.js');
+  const { LiveStreamReadBridge } = await import('../../src/playback/live-stream-bridge.js');
+  const transportTargets: string[] = [];
+  const stubFetch = async (url: string) => {
+    transportTargets.push(url);
+    if (url === 'http://public.example/redirect-private') {
+      return new Response(null, { status: 302, headers: { Location: 'http://127.0.0.1:8096/secret' } });
+    }
+    if (url === 'http://public.example/redirect-dns-private') {
+      return new Response(null, { status: 302, headers: { Location: 'http://internal.example/secret' } });
+    }
+    return new Response('ok', { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
+  };
+  const stubLookup = async (host: string) => {
+    if (host === 'public.example') return [{ address: '93.184.216.34', family: 4 }];
+    if (host === 'internal.example') return [{ address: '10.0.0.5', family: 4 }];
+    if (host === 'metadata.example') return [{ address: '169.254.169.254', family: 4 }];
+    return [{ address: '127.0.0.1', family: 4 }];
+  };
+
+  for (const target of ['http://127.0.0.1:8096/admin', 'http://192.168.1.50:5004/ch1', 'http://169.254.169.254/latest/meta-data/']) {
+    await assert.rejects(
+      probeRemoteRaw(target, { executable: 'mediamanager-nonexistent-ffprobe-test', lookup: stubLookup, fetch: stubFetch }),
+      /private, loopback, or link-local addresses are not allowed/u,
+    );
+    await assert.rejects(
+      probeLiveRaw(target, { executable: 'mediamanager-nonexistent-ffprobe-test', lookup: stubLookup, fetch: stubFetch }),
+      /private, loopback, or link-local addresses are not allowed/u,
+    );
+  }
+  for (const host of ['internal.example', 'metadata.example']) {
+    await assert.rejects(
+      probeRemoteRaw(`http://${host}/stream.ts`, { executable: 'mediamanager-nonexistent-ffprobe-test', lookup: stubLookup, fetch: stubFetch }),
+      /disallowed or empty address/u,
+    );
+  }
+  await assert.rejects(
+    probeRemoteRaw('http://169.254.169.254/latest/meta-data/', {
+      executable: 'mediamanager-nonexistent-ffprobe-test',
+      allowedPrivateOrigins: ['http://169.254.169.254'],
+      lookup: stubLookup,
+      fetch: stubFetch,
+    }),
+    /private, loopback, or link-local addresses are not allowed/u,
+  );
+  assert.deepEqual(transportTargets, []);
+
+  const bridge = new LiveStreamReadBridge();
+  try {
+    const tunerOrigin = 'http://192.168.1.50:5004';
+    const tunerLease = await bridge.leaseRemoteHttp(`${tunerOrigin}/ch1`, {
+      allowedPrivateOrigins: [tunerOrigin],
+      lookup: stubLookup,
+      fetch: stubFetch,
+    });
+    try {
+      const res = await fetch(tunerLease.url);
+      assert.equal(res.status, 200);
+      assert.equal(await res.text(), 'ok');
+    } finally {
+      await tunerLease.release();
+    }
+    assert.deepEqual(transportTargets, [`${tunerOrigin}/ch1`]);
+
+    for (const redirectPath of ['/redirect-private', '/redirect-dns-private']) {
+      const publicLease = await bridge.leaseRemoteHttp(`http://public.example${redirectPath}`, {
+        allowedPrivateOrigins: [],
+        lookup: stubLookup,
+        fetch: stubFetch,
+      });
+      try {
+        const res = await fetch(publicLease.url);
+        assert.ok(res.status >= 400, `Redirect ${redirectPath} must be rejected`);
+      } finally {
+        await publicLease.release();
+      }
+    }
+    assert.equal(transportTargets.some(target => target.includes('127.0.0.1') || target.includes('internal.example')), false);
+  } finally {
+    await bridge.close();
+  }
+});
+
+test('SEC-2: LiveTvRecordingsService.deleteRecording refuses structural folders and non-recording library items', async () => {
+  const { LiveTvRecordingsService } = await import('../../src/library/live-tv-recordings-service.js');
+  const dataPath = path.resolve('isolated-sec2-recordings');
+  const recordingDir = path.join(dataPath, 'recordings');
+  const recordingFolderId = '11111111-1111-1111-1111-111111111101';
+  const moviesFolderId = '22222222-2222-2222-2222-222222222202';
+  const deleted: string[] = [];
+  const items = new Map<string, Record<string, unknown>>([
+    ['user-root', { Id: '33333333-3333-3333-3333-333333333301', Type: 'UserRootFolder', IsFolder: true, Path: dataPath, TopParentId: null, ParentId: null }],
+    ['collection', { Id: moviesFolderId, Type: 'CollectionFolder', IsFolder: true, Path: path.join(dataPath, 'movies'), TopParentId: moviesFolderId, ParentId: null }],
+    ['movie', { Id: '44444444-4444-4444-4444-444444444401', Type: 'Movie', IsFolder: false, Path: path.join(dataPath, 'movies', 'Film.mkv'), TopParentId: moviesFolderId, ParentId: moviesFolderId }],
+    ['recording-folder', { Id: recordingFolderId, Type: 'Folder', IsFolder: true, Path: recordingDir, TopParentId: recordingFolderId, ParentId: null }],
+    ['recording', { Id: '55555555-5555-5555-5555-555555555501', Type: 'Video', IsFolder: false, Path: path.join(recordingDir, 'News.ts'), TopParentId: recordingFolderId, ParentId: recordingFolderId }],
+  ]);
+  const service = new LiveTvRecordingsService({
+    dataPath,
+    liveTv: {
+      admitRead: () => ({
+        getConfiguration: async () => ({ RecordingPath: recordingDir, MovieRecordingPath: null, SeriesRecordingPath: null }),
+        release() {},
+      }),
+    } as never,
+    mediaAssets: { stat: async identity => ({ kind: identity === recordingDir ? 'directory' : 'file' }) },
+    library: {
+      resolveLiveTvRecordingFolders: async () => ({ folderIds: [recordingFolderId], Items: [] }),
+      queryLiveTvRecordings: async () => ({ Items: [], TotalRecordCount: 0, StartIndex: 0 }),
+      getItem: async () => null,
+      getDeletionItem: async id => items.has(id) ? { item: items.get(id) as never } : null,
+      deleteItem: async item => { deleted.push(item.Id); },
+    },
+  });
+
+  for (const blocked of ['user-root', 'collection', 'movie', 'recording-folder']) {
+    assert.equal(await service.deleteRecording(blocked), false, `${blocked} must not be deletable via LiveTv/Recordings`);
+  }
+  assert.deepEqual(deleted, []);
+  assert.equal(await service.deleteRecording('recording'), true);
+  assert.deepEqual(deleted, ['55555555-5555-5555-5555-555555555501']);
+});
+
+test('SEC-5: shared-device revocation scopes endByDevice to the revoked user and TranscodeJobs.stop blocks cross-user termination', async () => {
+  const { TranscodeJobs } = await import('../../src/playback/transcode-jobs.js');
+  const endedCalls: Array<[string, string | null | undefined]> = [];
+  const deviceRow = { Id: 1, UserId: '11111111-1111-1111-1111-111111111111', DeviceId: 'shared-tv', AccessToken: 'tok-user-a' };
+  const authService = new AuthenticationService({
+    isLocalNetwork: () => true,
+    serverId: 'test-server',
+    users: testDouble<AuthOptions['users']>({}),
+    store: testDouble<AuthOptions['store']>({
+      transaction: async (op: (db: unknown) => Promise<unknown>) => op({
+        rows: async () => [deviceRow],
+        delete: async () => 1n,
+      }),
+    }),
+    sessions: testDouble<AuthOptions['sessions']>({
+      endByDevice: async (deviceId: string, userId?: string | null) => { endedCalls.push([deviceId, userId]); },
+      endByToken: async () => {},
+    }),
+  });
+  await authService.logout('tok-user-a');
+  assert.deepEqual(endedCalls, [['shared-tv', '11111111-1111-1111-1111-111111111111']]);
+  endedCalls.length = 0;
+  await authService.revokeUserTokens('11111111-1111-1111-1111-111111111111');
+  assert.deepEqual(endedCalls, [['shared-tv', '11111111-1111-1111-1111-111111111111']]);
+
+  const jobs = new TranscodeJobs();
+  let stopped = 0;
+  const userA = '11111111-1111-1111-1111-111111111111';
+  const userB = '22222222-2222-2222-2222-222222222222';
+  jobs.register(
+    { options: { DeviceId: 'shared-tv', PlaySessionId: 'ps-a', PlaybackUserId: userA }, active: true },
+    { describe: () => ({} as never), stop: () => { stopped++; } },
+  );
+  await assert.rejects(jobs.stop('shared-tv', 'ps-a', { userId: userB, isAdmin: false }), { status: 403 });
+  assert.equal(stopped, 0);
+  await jobs.stop('shared-tv', 'ps-a', { userId: userA, isAdmin: false });
+  assert.equal(stopped, 1);
+  await jobs.stop('shared-tv', 'ps-a', { userId: userB, isAdmin: true });
+  assert.equal(stopped, 2);
+});
+
+test('SEC-6: playlist path boundary rejects sibling prefix roots and SyncPlayGroup.create filters unauthorized NowPlayingQueue entries', async () => {
+  const { isWithinPlaylistRoot } = await import('../../src/metadata/playlist-items.js');
+  const { ordinalIgnoreCaseKey } = await import('../../src/storage/ordinal-comparer.js');
+  const { SyncPlayGroup } = await import('../../src/syncplay/group.js');
+
+  assert.equal(isWithinPlaylistRoot(ordinalIgnoreCaseKey('/media/song.mp3'), '/media'), true);
+  assert.equal(isWithinPlaylistRoot(ordinalIgnoreCaseKey('/media/sub/song.mp3'), '/media/'), true);
+  assert.equal(isWithinPlaylistRoot(ordinalIgnoreCaseKey('/media-secret/private.mp3'), '/media'), false);
+  assert.equal(isWithinPlaylistRoot(ordinalIgnoreCaseKey('D:\\Media\\song.mp3'), 'D:\\Media'), true);
+  assert.equal(isWithinPlaylistRoot(ordinalIgnoreCaseKey('D:\\Media-Secret\\private.mp3'), 'D:\\Media'), false);
+  assert.equal(isWithinPlaylistRoot(ordinalIgnoreCaseKey('/anything.mp3'), '/'), true);
+
+  const allowedItem = '11111111111111111111111111111111';
+  const forbiddenItem = '22222222222222222222222222222222';
+  const group = new SyncPlayGroup({
+    name: 'Restricted',
+    access: async (_userId, ids) => ids.every(id => id === allowedItem),
+    item: async id => ({ Id: id, RunTimeTicks: 1000n }),
+    send: () => {},
+  });
+  await group.create(
+    {
+      Id: 'sess-1',
+      UserId: '33333333333333333333333333333333',
+      UserName: 'Alice',
+      NowPlayingQueue: [{ Id: allowedItem }, { Id: forbiddenItem }],
+      PlayState: { PositionTicks: 0n, IsPaused: false },
+    },
+    { Id: allowedItem, RunTimeTicks: 1000n },
+  );
+  assert.deepEqual(group.queue.playlist.map(entry => entry.ItemId), [allowedItem]);
 });

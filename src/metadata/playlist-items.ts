@@ -207,9 +207,18 @@ async function resolvePlaylistPath(itemPath: string | null | undefined, playlist
   }
   if (candidate == null) return nullReference();
   const candidateKey = ordinalIgnoreCaseKey(candidate);
-  if (!roots.some(root => candidateKey.startsWith(ordinalIgnoreCaseKey(root)))) return null;
+  if (!roots.some(root => isWithinPlaylistRoot(candidateKey, root))) return null;
   const found = await context.findMetadataItemByPath(candidate, null);
   return found ? { ItemId: found.Id, Type: 'Manual' as const } : null;
+}
+
+export function isWithinPlaylistRoot(candidateKey: string, root: string) {
+  const rootKey = ordinalIgnoreCaseKey(root).replace(/[\\/]+$/u, '');
+  if (!rootKey) return candidateKey.startsWith('/') || candidateKey.startsWith('\\');
+  if (candidateKey === rootKey) return true;
+  if (!candidateKey.startsWith(rootKey)) return false;
+  const boundary = candidateKey[rootKey.length];
+  return boundary === '/' || boundary === '\\';
 }
 
 function hasPlaylistPathContext(context: PlaylistProviderContext): context is PlaylistProviderContext & PlaylistPathContext {

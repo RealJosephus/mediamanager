@@ -5,6 +5,7 @@ import { unsignedInteger } from './range.js';
 import { readProperty } from './property.js';
 import type { ExactInteger } from './range.js';
 import type { ProbeLease, ProbeLeaseOptions } from './probe-bridge.js';
+import type { OutboundFetchOptions } from '../metadata/outbound-fetch.js';
 
 interface ProbeArgumentOptions {
   analyzeDurationMs?: ExactInteger;
@@ -27,6 +28,8 @@ export interface ProbeExecutionOptions extends ProbeArgumentOptions, Omit<ProbeP
   timeoutMs?: number;
   maxOutputBytes?: number;
   allowedPrivateOrigins?: readonly string[];
+  lookup?: OutboundFetchOptions['lookup'];
+  fetch?: OutboundFetchOptions['fetch'];
 }
 
 export interface ProbeReadOptions extends ProbeExecutionOptions {
@@ -158,16 +161,15 @@ export async function probeRaw(bridge: ProbeBridgeReader, virtualPath: string, {
 
 /** Explicit native shortcut targets are remote media, never filesystem identities. */
 export async function probeRemoteRaw(url: string, {
-  executable, environment, signal, timeoutMs = 60000, maxOutputBytes = 32 * 1024 * 1024, allowedPrivateOrigins = [], ...probeOptions
+  executable, environment, signal, timeoutMs = 60000, maxOutputBytes = 32 * 1024 * 1024, allowedPrivateOrigins = [], lookup, fetch, ...probeOptions
 }: ProbeExecutionOptions = {}): Promise<ProbeResult> {
   requireExecutable(executable);
   checkAbort(signal);
   const directArgs = buildRemoteProbeArguments(url, probeOptions);
   const parsed = new URL(url);
   if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-    // A .strm shortcut is written by the library administrator, so its own origin is permitted
-    // (allowing LAN/NAS/local proxy shortcuts), while redirects and HLS subresources still obey
-    // the outbound policy and cannot escape to other private or metadata origins.
+    // Untrusted shortcut/remote URLs never auto-exempt private or loopback origins;
+    // only explicitly caller-authorized private origins (excluding link-local/metadata) are allowed.
     const bridge = new LiveStreamReadBridge();
     let lease: Awaited<ReturnType<LiveStreamReadBridge['leaseRemoteHttp']>> | undefined;
     let result: ProbeResult | undefined;
@@ -175,10 +177,10 @@ export async function probeRemoteRaw(url: string, {
     try {
       const headers = new Headers(probeOptions.requiredHttpHeaders ?? undefined);
       if (probeOptions.userAgent) headers.set('User-Agent', probeOptions.userAgent);
-      const origins = allowedPrivateOrigins.includes(parsed.origin) || isLinkLocalOrMetadataHost(parsed.hostname)
-        ? allowedPrivateOrigins
-        : [parsed.origin, ...allowedPrivateOrigins];
-      lease = await bridge.leaseRemoteHttp(url, { signal, allowedPrivateOrigins: origins, headers });
+      const origins = allowedPrivateOrigins.filter(origin => {
+        try { return !isLinkLocalOrMetadataHost(new URL(origin).hostname); } catch { return false; }
+      });
+      lease = await bridge.leaseRemoteHttp(url, { signal, allowedPrivateOrigins: origins, headers, lookup, fetch });
       result = await runProbe(
         buildHttpProbeArguments(lease.url, { ...probeOptions, userAgent: undefined, requiredHttpHeaders: undefined }),
         lease.url,
@@ -198,7 +200,7 @@ export async function probeRemoteRaw(url: string, {
 /** An explicitly selected original tuner URL. UDP remains unavailable to the
  * generic shortcut entry point; no encoder, demux copy or recording is run. */
 export async function probeLiveRaw(url: string | null | undefined, {
-  executable, environment, signal, timeoutMs = 60000, maxOutputBytes = 32 * 1024 * 1024, allowedPrivateOrigins = [], ...options
+  executable, environment, signal, timeoutMs = 60000, maxOutputBytes = 32 * 1024 * 1024, allowedPrivateOrigins = [], lookup, fetch, ...options
 }: ProbeExecutionOptions = {}): Promise<ProbeResult> {
   requireExecutable(executable);
   checkAbort(signal);
@@ -213,10 +215,10 @@ export async function probeLiveRaw(url: string | null | undefined, {
     try {
       const headers = new Headers(options.requiredHttpHeaders ?? undefined);
       if (options.userAgent) headers.set('User-Agent', options.userAgent);
-      const origins = allowedPrivateOrigins.includes(input.origin) || isLinkLocalOrMetadataHost(input.hostname)
-        ? allowedPrivateOrigins
-        : [input.origin, ...allowedPrivateOrigins];
-      lease = await bridge.leaseRemoteHttp(url, { signal, allowedPrivateOrigins: origins, headers });
+      const origins = allowedPrivateOrigins.filter(origin => {
+        try { return !isLinkLocalOrMetadataHost(new URL(origin).hostname); } catch { return false; }
+      });
+      lease = await bridge.leaseRemoteHttp(url, { signal, allowedPrivateOrigins: origins, headers, lookup, fetch });
       result = await runProbe(
         buildHttpProbeArguments(lease.url, { ...options, userAgent: undefined, requiredHttpHeaders: undefined }),
         lease.url,

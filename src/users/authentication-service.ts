@@ -67,7 +67,7 @@ interface AuthenticationOptions<Database extends DeviceDatabase, User extends Au
   sessions?: {
     getDeviceCapabilities(deviceId: string | null): SessionCapabilities;
     countUserSessions(userId: string, options: { excludingDeviceId: string }): number;
-    endByDevice(deviceId: string): unknown;
+    endByDevice(deviceId: string, userId?: string | null): unknown;
     endByToken?(token: string): unknown;
     logActivity(authentication: SessionAuthentication, options: { remoteEndPoint?: string | null }): Promise<SessionInfo>;
   };
@@ -298,7 +298,7 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
     if (maxSessions >= 1 && count >= maxSessions) throw domainError(403, 'User is at their maximum number of sessions.');
     const existing = await this.store.run(database => database.rows('Devices', {
       where: { UserId: user.Id, DeviceId: authorization.DeviceId },
-      columns: ['Id', 'DeviceId', 'AccessToken'],
+      columns: ['Id', 'UserId', 'DeviceId', 'AccessToken'],
     }));
     for (const previous of existing) {
       try {
@@ -353,7 +353,7 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
     return this.#serializeLogin(normalizedUserId, async () => {
       const devices = await this.store.transaction(async database => {
         const rows = (await database.rows('Devices', {
-          where: { UserId: normalizedUserId }, columns: ['Id', 'DeviceId', 'AccessToken'],
+          where: { UserId: normalizedUserId }, columns: ['Id', 'UserId', 'DeviceId', 'AccessToken'],
         })).filter(device => !equalsIgnoreCase(exceptToken, device.AccessToken));
         for (const device of rows) {
           await database.delete('Devices', { Id: device.Id });
@@ -373,13 +373,14 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
     }
     if (failures.length) throw operationFailure(failures, 'Token revocation notification failed.');
   }
-  async #finishRevocations(devices: readonly Pick<DeviceRow, 'DeviceId' | 'AccessToken'>[]) {
+  async #finishRevocations(devices: readonly Pick<DeviceRow, 'UserId' | 'DeviceId' | 'AccessToken'>[]) {
     const failures: unknown[] = [];
     for (const device of devices) {
       try { this.#notifyTokenRevoked(device.AccessToken); } catch (error) { failures.push(error); }
     }
     for (const device of devices) {
-      try { await this.sessions?.endByDevice(device.DeviceId); } catch (error) { failures.push(error); }
+      // Scope device session termination to the revoked user so other users on a shared device stay active.
+      try { await this.sessions?.endByDevice(device.DeviceId, device.UserId ?? null); } catch (error) { failures.push(error); }
       try { await this.sessions?.endByToken?.(device.AccessToken); } catch (error) { failures.push(error); }
     }
     if (failures.length) throw operationFailure(failures, 'Revoked session cleanup failed.');
