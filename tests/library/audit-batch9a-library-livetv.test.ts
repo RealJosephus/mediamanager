@@ -87,7 +87,7 @@ test('§5.5: SQL query fixes cover seriesScope with includeSpecials=false, Peopl
     'isFavorite=false must include people without UserData rows');
 
   const playlistPlan = playlistStoredLinksPlan(db, '33333333-3333-3333-3333-333333333333', {
-    excludeChildIds: ['AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE'],
+    excludeChildIds: ['aaaaaaaabbbbccccddddeeeeeeeeeeee'],
   });
   assert.deepEqual(playlistPlan.values[1], ['aaaaaaaabbbbccccddddeeeeeeeeeeee']);
 

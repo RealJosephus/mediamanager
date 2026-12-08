@@ -63,7 +63,10 @@ async function controlledTcpEndpoint() {
         server.listen({host:'127.0.0.1',port:pair.port,exclusive:true},resolve);
       });
       return {...pair,server};
-    } catch (reason) { if(failureProperty(reason, 'code')!=='EADDRINUSE')throw reason; }
+    } catch (reason) {
+      const code = failureProperty(reason, 'code');
+      if (code !== 'EADDRINUSE' && !(process.platform === 'win32' && code === 'EACCES')) throw reason;
+    }
   }
   throw new Error('Could not reserve a controlled unrelated TCP endpoint.');
 }

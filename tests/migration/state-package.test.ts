@@ -66,11 +66,11 @@ test('capture reuse compares relation order in a sealed historical state package
     packaged.delete('ItemValuesMap', row);
     packaged.insert('ItemValuesMap', row);
   } finally { packaged.close(); }
-  // An older exporter could seal the complete file with correct cells in the wrong order.
+  // Under R21 v1 unified digests, relation order is part of the sealed database content digest.
   manifest.database.sha256 = createHash('sha256').update(await readFile(filename)).digest('hex');
   await resignManifest(destination, manifest);
-  assert.equal((await verifyStatePackage(destination)).generation, manifest.generation);
-  await assert.rejects(createStatePackage(options), /relation order differs from the current source snapshot/);
+  await assert.rejects(verifyStatePackage(destination), /Database content digest mismatch/);
+  await assert.rejects(createStatePackage(options), /Database content digest mismatch/);
 });
 
 test('state package captures complete instance roots and unknown assets, then detects tampering', async t => {

@@ -408,11 +408,10 @@ async function projectPeople<State extends ScopedDtoState<State>>(item: DtoItem,
     const entityKey = ordinalIgnoreCaseKey(entity.Name);
     if (!entities.has(entityKey)) entities.set(entityKey, entity);
   }
-  const result: PersonDto[] = [];
+  const result: PersonDto[] = [], imageDto: ItemImageTags = {};
   for (const credit of credits) {
     const entity = entities.get(ordinalIgnoreCaseKey(credit.Name));
     if (!entity) continue;
-    const imageDto: ItemImageTags = {};
     const person: PersonDto = { Name: credit.Name, Id: dtoId(entity.Id), Role: credit.Role, Type: credit.Type,
       PrimaryImageTag: await imageTagAndHash(imageDto, entity, state) };
     if (imageDto.ImageBlurHashes) person.ImageBlurHashes = new Map([...imageDto.ImageBlurHashes].map(([type, hashes]) =>

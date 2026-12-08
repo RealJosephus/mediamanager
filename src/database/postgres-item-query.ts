@@ -2357,9 +2357,6 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
     return Object.freeze({ text: `WITH RECURSIVE ${ctes.join(',\n')}
 SELECT "Type", count(*)::integer AS "Count" FROM selected GROUP BY "Type"`, values: Object.freeze(values) });
   }
-  const requestedIdOrder = !nativeItemsPlan && !searchScores?.length && query.ids && query.ids.length > 1 && !query.sortby?.length
-    ? `array_position(${bindTextArray(query.ids.map(idKey), 'requested page ids')}, replace(${nativeTextSql(database.schemaName).guidLower('i."Id"')}, '-', '')) NULLS LAST`
-    : null;
   if (useMemoryInsertion) {
     const simpleAiredOrder = memoryRegisteredSorts.length === 1;
     ctes.push(`memory_sort_input AS MATERIALIZED (
@@ -2421,11 +2418,10 @@ SELECT "Type", count(*)::integer AS "Count" FROM selected GROUP BY "Type"`, valu
       WHERE memory_state."Step" = memory_state."InputCount"
       ${windowOrder}
     )`);
-    const finalOrder = [...(requestedIdOrder ? [requestedIdOrder] : []), ...order, 'memory_ordered."__memory_ordinal" ASC', 'i."Id" ASC'];
+    const finalOrder = [...order, 'memory_ordered."__memory_ordinal" ASC', 'i."Id" ASC'];
     ctes.push(`ordered_base AS (\n  SELECT i."Id"${nativeItemsPlan ? ', i."__SlotKey"' : ''}, row_number() OVER (ORDER BY ${finalOrder.join(', ')}) AS __ordinal\n  FROM memory_sort_input i\n  JOIN memory_ordered ON memory_ordered."Key"=i."__input_ordinal"\n)`);
   } else {
-    const baseOrder = requestedIdOrder ? [requestedIdOrder, ...order] : order;
-    ctes.push(`ordered_base AS (\n  SELECT i."Id"${nativeItemsPlan ? ', i."__SlotKey"' : ''}, row_number() OVER (ORDER BY ${baseOrder.join(', ')}) AS __ordinal\n  FROM selected i\n)`);
+    ctes.push(`ordered_base AS (\n  SELECT i."Id"${nativeItemsPlan ? ', i."__SlotKey"' : ''}, row_number() OVER (ORDER BY ${order.join(', ')}) AS __ordinal\n  FROM selected i\n)`);
   }
   if (query.adjacentto) {
     const adjacentId = bind(idKey(query.adjacentto));
@@ -2436,9 +2432,15 @@ SELECT "Type", count(*)::integer AS "Count" FROM selected GROUP BY "Type"`, valu
   const pageGate = countBeforeOrdering && startIndex > 0
     ? ` WHERE (SELECT "TotalRecordCount" FROM total) > ${bind(startIndex)}` : '';
   ctes.push(`page AS (SELECT "Id"${nativeItemsPlan ? ', "__SlotKey"' : ''}, __ordinal FROM ordered${pageGate} ORDER BY __ordinal${pagination})`);
-  const ordinal = includeOrdinal ? `, row_number() OVER (ORDER BY page.__ordinal NULLS LAST) AS "__ordinal"` : '';
+  const requestedPageOrder = !nativeItemsPlan && !searchScores?.length && query.ids && query.ids.length > 1 && !query.sortby?.length
+    ? `array_position(${bindTextArray(query.ids.map(idKey), 'requested page ids')}, replace(${nativeTextSql(database.schemaName).guidLower("page.\"Id\"")}, '-', '')) NULLS LAST, `
+    : '';
+  const ordinal = includeOrdinal ? `, row_number() OVER (ORDER BY ${requestedPageOrder}page.__ordinal NULLS LAST) AS "__ordinal"` : '';
   const text = `WITH RECURSIVE ${ctes.join(',\n')}\nSELECT page."Id", total."TotalRecordCount"${nativeItemsPlan ? ', page."__SlotKey"' : ''}${ordinal}\nFROM total\nLEFT JOIN page ON TRUE\nORDER BY page.__ordinal NULLS LAST`;
-  return Object.freeze({ text, values: Object.freeze(values), startIndex, limit });
+  const orderedText = requestedPageOrder
+    ? text.replace('ORDER BY page.__ordinal NULLS LAST', `ORDER BY ${requestedPageOrder}page.__ordinal NULLS LAST`)
+    : text;
+  return Object.freeze({ text: orderedText, values: Object.freeze(values), startIndex, limit });
 }
 
 const itemPageSize = 128;

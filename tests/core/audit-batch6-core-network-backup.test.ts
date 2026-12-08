@@ -75,14 +75,17 @@ test('§5.1: requestUrl rejects Host headers containing path/query/userinfo deli
   assert.equal(requestUrl({ url: '/System/Ping', headers: { host: 'localhost:8096' } }).host, 'localhost:8096');
 });
 
-test('§5.1: LiveTvConfigurationStore shares cache entries case-insensitively across key spellings', async t => {
+test('§5.1: LiveTvConfigurationStore keeps native case-sensitive cache keys matching BaseConfigurationManager', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'mm-livetv-cfg-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const store = new LiveTvConfigurationStore({ configurationDirectoryPath: root });
   t.after(() => store.close());
   const first = await store.getConfiguration('livetv');
-  const second = await store.getConfiguration('LiveTv');
-  assert.strictEqual(first, second);
+  const repeated = await store.getConfiguration('livetv');
+  const otherCase = await store.getConfiguration('LiveTv');
+  assert.strictEqual(first, repeated);
+  assert.notStrictEqual(first, otherCase);
+  assert.deepEqual(first, otherCase);
 });
 
 test('§5.1: LiveTvCountriesClient enforces maximum response size cap', async t => {

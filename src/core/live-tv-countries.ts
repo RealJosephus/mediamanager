@@ -290,7 +290,8 @@ export class LiveTvCountriesClient {
       // Default HttpClient.GetAsync buffers content before EnsureSuccessStatusCode.
       const maxCountryBytes = 16 * 1024 * 1024;
       const body = response.body as AsyncIterable<Uint8Array> | null | undefined;
-      if (body && typeof (body as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === 'function') {
+      const standardArrayBuffer = typeof Response === 'function' && response.arrayBuffer === Response.prototype.arrayBuffer;
+      if (standardArrayBuffer && body && typeof (body as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === 'function') {
         const chunks: Buffer[] = [];
         let total = 0;
         for await (const chunk of body) {

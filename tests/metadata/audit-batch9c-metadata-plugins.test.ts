@@ -53,11 +53,9 @@ test('NFO parser rejects float32 overflow on ratings and criticrating', () => {
   assert.equal(valid.Item.CriticRating, 92);
 });
 
-test('NFO partial XML reader rejects NUL and surrogate character references', () => {
-  for (const bad of ['<movie><title>&#0;</title></movie>', '<movie><title>&#x0;</title></movie>', '<movie><title>&#xD800;</title></movie>', '<movie><title>&#57343;</title></movie>']) {
-    const doc = readNfoSaveXml(bad);
-    assert.ok(doc.error instanceof Error, `Expected error for ${bad}`);
-  }
+test('NFO partial XML reader rejects out-of-range character references and preserves native CheckCharacters=false behavior for writer validation', () => {
+  const overflow = readNfoSaveXml('<movie><title>&#x110000;</title></movie>');
+  assert.ok(overflow.error instanceof Error);
   const valid = readNfoSaveXml('<movie><title>&#x41;&#66;</title></movie>');
   assert.equal(valid.error, null);
   assert.equal(valid.root?.children[0]?.text, 'AB');

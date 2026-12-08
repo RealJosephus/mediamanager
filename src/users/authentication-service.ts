@@ -219,10 +219,7 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
     if (!auth?.IsAuthenticated) throw domainError(401, '');
     if (policy === 'RequiresElevation') {
       if (!auth.IsAdministrator) throw domainError(403, '');
-      if (!auth.IsApiKey) {
-        if (!auth.User) throw domainError(403, 'Forbidden');
-        this.checkUserAccess(auth.User, { remoteEndPoint, ignoreParentalControl: false });
-      }
+      if (!auth.IsApiKey && (!auth.User || auth.User.Policy.IsDisabled)) throw domainError(403, 'Forbidden');
       return true;
     }
     // DefaultAuthorizationHandler also handles derived requirements: API keys

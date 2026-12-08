@@ -194,14 +194,23 @@ export class LibraryChangedNotifier<Item extends LibraryChangedItem, User extend
 
   async #send(changes: LibraryChanges<Item>) {
     for (const userId of this.sessions.getPrimaryUserIds()) {
+      let user;
+      try {
+        user = await this.users.getUser(userId);
+      } catch (error) {
+        this.#report(error);
+        return;
+      }
+      if (!user) {
+        this.#report(new TypeError(`Library change user ${userId} was not found.`));
+        continue;
+      }
       let info;
       try {
-        const user = await this.users.getUser(userId);
-        if (!user) throw new TypeError(`Library change user ${userId} was not found.`);
         info = await this.library.getLibraryUpdateInfo(changes, { user });
       } catch (error) {
         this.#report(error);
-        continue;
+        return;
       }
       if (isEmpty(info)) continue;
       try { await this.sessions.sendMessageToUserSessions([userId], 'LibraryChanged', info); }

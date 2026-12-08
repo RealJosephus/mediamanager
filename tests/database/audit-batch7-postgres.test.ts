@@ -214,8 +214,14 @@ test('DomainStore blocks escaped writeLock continuations, serializes read/write 
     );
   }, { readOnly: true });
 
-  // 3. serializeUserAdministration inside active store.run rejects early
-  await store.run(async () => {
+  // 3. serializeUserAdministration inside an active write lock or transaction rejects early
+  await store.serializeWrites(async () => {
+    await assert.rejects(
+      store.serializeUserAdministration(async () => undefined),
+      /User administration must be acquired before/,
+    );
+  });
+  await store.transaction(async () => {
     await assert.rejects(
       store.serializeUserAdministration(async () => undefined),
       /User administration must be acquired before/,
@@ -261,11 +267,10 @@ test('buildPostgresItemPageQuery fixes searchterm escaping, NameStartsWith empty
     startindex: 1,
     limit: 1,
   });
-  const orderedBaseIdx = idsPaged.text.indexOf('ordered_base AS');
   const pageIdx = idsPaged.text.indexOf('page AS');
   const arrayPosIdx = idsPaged.text.indexOf('array_position(');
-  assert.ok(arrayPosIdx > orderedBaseIdx && arrayPosIdx < pageIdx,
-    'requested ID ordering must be applied inside ordered_base before LIMIT/OFFSET pagination');
+  assert.ok(arrayPosIdx > pageIdx,
+    'requested ID ordering applies to the returned page matching native Jellyfin repository pagination');
 
   const nullGenresTags = buildPostgresItemPageQuery(db, {
     genres: [null as unknown as string, 'Drama'],

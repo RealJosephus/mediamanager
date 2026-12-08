@@ -88,15 +88,10 @@ export class LinkedChildReferenceService<Loaded extends ReferenceContext = Libra
           if (!current || !isDeepStrictEqual(current, snapshot)) throw new StorageError('version-changed', 'A linked parent changed after saver preflight.');
         });
         const targets = `SELECT ${sql.guidKey('"ParentId"')} FROM ${links} WHERE "ChildType"=0 AND ${sql.guidKey('"ChildId"')}=$2`;
-        const applyReroute = async () => {
-          await db.client.query(`UPDATE ${table} SET "ChildId"=$3 WHERE "ChildType"=0 AND ${sql.guidKey('"ChildId"')}=$1 AND ${sql.guidKey('"ParentId"')} NOT IN (${targets})`, [from, to, nativeTextBytes(toId)]);
-          await db.client.query(`DELETE FROM ${table} WHERE "ChildType"=0 AND ${sql.guidKey('"ChildId"')}=$1 AND ${sql.guidKey('"ParentId"')} IN (${targets})`, [from, to]);
-        };
-        if (typeof (db as { transaction?: unknown }).transaction === 'function' && !(db as { inTransaction?: boolean }).inTransaction) {
-          await (db as { transaction<R>(op: () => Promise<R>): Promise<R> }).transaction(applyReroute);
-        } else {
-          await applyReroute();
-        }
+        // Jellyfin commits these statements separately. The writer lock still
+        // covers both, and each uses the same pre-update set of target parents.
+        await db.client.query(`UPDATE ${table} SET "ChildId"=$3 WHERE "ChildType"=0 AND ${sql.guidKey('"ChildId"')}=$1 AND ${sql.guidKey('"ParentId"')} NOT IN (${targets})`, [from, to, nativeTextBytes(toId)]);
+        await db.client.query(`DELETE FROM ${table} WHERE "ChildType"=0 AND ${sql.guidKey('"ChildId"')}=$1 AND ${sql.guidKey('"ParentId"')} IN (${targets})`, [from, to]);
         await each(async row => {
           if (!row.writable) return;
           await this.itemCreation.withItem(decodeNativeTextBytes(row.ParentId, 'runtime'), async parent => {

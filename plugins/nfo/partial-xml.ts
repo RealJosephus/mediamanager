@@ -26,12 +26,7 @@ function textValue(text: string): string {
   for (const match of text.matchAll(/&([^;\s<&]*);?/g)) {
     const complete = match[0].endsWith(';'), value = match[1];
     if (!complete || !/^(?:amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+)$/.test(value)) throw invalid('Invalid XML entity.');
-    if (value.startsWith('#')) {
-      const code = parseInt(value.slice(value[1] === 'x' ? 2 : 1), value[1] === 'x' ? 16 : 10);
-      if (!Number.isSafeInteger(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
-        throw invalid('Invalid XML character reference.');
-      }
-    }
+    if (value.startsWith('#') && parseInt(value.slice(value[1] === 'x' ? 2 : 1), value[1] === 'x' ? 16 : 10) > 0x10ffff) throw invalid('Invalid XML character reference.');
   }
   const entities: Readonly<Record<string, string>> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
   return text.replace(/&([^;]+);/g, (_, value: string) => value[0] === '#'
