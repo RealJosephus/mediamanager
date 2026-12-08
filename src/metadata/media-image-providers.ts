@@ -2,6 +2,7 @@ import path from 'node:path';
 import { md5Guid } from '../core/identity.js';
 import { failureProperty, withCleanup } from '../core/operation-failure.js';
 import { idKey, VIDEO_TYPES } from '../library/records.js';
+import { mediaInputIndex } from '../media-execution/input.js';
 import { extractStillImage } from '../media-execution/still-image.js';
 import type { ProbeReadBridge } from '../storage/probe-bridge.js';
 import type { StorageFileSystem } from '../storage/files.js';
@@ -13,6 +14,8 @@ type MediaImageStream = NonNullable<StillImageOptions['stream']> & {
   Type?: string | number | null;
   Codec?: string | null;
   Comment?: string | null;
+  IsExternal?: boolean | null;
+  Path?: string | null;
 };
 interface MediaImageItem extends ImagePathItem {
   IsFileProtocol?: boolean | null;
@@ -26,6 +29,7 @@ interface MediaImageItem extends ImagePathItem {
 interface MediaImageSource {
   Id?: string | null;
   Container?: string | null;
+  VideoType?: string | number | null;
   Video3DFormat?: StillImageOptions['stereo'];
   MediaStreams?: readonly (MediaImageStream | null)[] | null;
   MediaAttachments?: readonly ({ Index?: number | null; FileName?: string | null; MimeType?: string | null } | null)[] | null;
@@ -91,7 +95,7 @@ export function createMediaImageProviders({ playback, probe, fileSystem, getConf
       async getImage(item: MediaImageItem, { signal }: MediaImageContext) {
         const source = await getSource(item);
         const images = source && mediaStreams(source, 'filter').filter(embeddedImage);
-        if (!images?.length) return null;
+        if (!source || !images?.length) return null;
         const artist = item.AlbumArtists?.[0], shared = item.Type === 'Audio' && item.Album?.trim() && artist?.trim();
         const hash = shared ? md5Guid(item.Album + '-' + artist) : idKey(item.Id);
         const cachePath = getCachePath();
@@ -106,7 +110,7 @@ export function createMediaImageProviders({ playback, probe, fileSystem, getConf
         }
         catch (error) { if (!missing(error)) throw error; }
         const image = images.find(value => matches(['front'], value.Comment)) ?? images.find(value => matches(['cover'], value.Comment)) ?? images[0];
-        const result = await extract(item, { imageIndex: image.Index, audio: true }, signal);
+        const result = await extract(item, { imageIndex: mediaInputIndex(source, image), audio: true }, signal);
         await fileSystem.mkdir(directory, { recursive: true, signal });
         const writeOptions = corruptCache ? { atomic: true, signal } : { flag: 'wx', atomic: true, signal };
         try { await fileSystem.writeFile(filename, result.bytes, writeOptions); }
@@ -141,7 +145,7 @@ export function createMediaImageProviders({ playback, probe, fileSystem, getConf
         }
         const images = mediaStreams(source, 'filter').filter(embeddedImage);
         const stream = images.find(value => matches(labels, value.Comment)) ?? (type === 'Primary' ? images[0] : null);
-        return stream ? extract(item, { imageIndex: stream.Index, stream, container: source.Container, format: imageFormat(stream.Codec) }, signal) : null;
+        return stream ? extract(item, { imageIndex: mediaInputIndex(source, stream), stream, container: source.Container, format: imageFormat(stream.Codec) }, signal) : null;
       },
     },
     { id: 'screen-grabber', name: 'Screen Grabber', kind: 'image', imageSource: 'dynamic', itemTypes: [...VIDEO_TYPES],

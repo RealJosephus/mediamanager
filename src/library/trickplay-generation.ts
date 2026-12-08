@@ -3,7 +3,7 @@ import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { failureProperty, withCleanup } from '../core/operation-failure.js';
 import { stripCanvasColorProfile } from '../images/renderer.js';
 import { extractTrickplayFrames } from '../media-execution/trickplay.js';
-import { streamInputIndex } from '../media-execution/input.js';
+import { mediaInputIndex } from '../media-execution/input.js';
 import { imagePathApi } from '../metadata/image-assets.js';
 import { trickplayDirectory } from '../playback/trickplay.js';
 import { nativeGuid } from '../users/native.js';
@@ -262,7 +262,7 @@ export class TrickplayGeneration {
       TileHeight: options.TileHeight, ThumbnailCount: 0, Height: 0, Bandwidth: 0 };
     let extracted: Awaited<ReturnType<typeof extractTrickplayFrames>> | undefined, staging: boolean | undefined;
     return withCleanup(async () => {
-      const selected = { ...video, Index: video.Index ?? streamInputIndex(source, video) };
+      const selected = { ...video, Index: mediaInputIndex(source, video) };
       extracted = await extractTrickplayFrames(this.probe.mediaEncoder, lease.url, source, selected, width, options, { signal });
       if (!extracted.frameCount) return;
       const capacity = info.TileWidth * info.TileHeight;
