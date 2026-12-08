@@ -91,7 +91,11 @@ export function compileNativeBackreferences(source: string,
             node = { kind: 'assertion', child, direction: assertion[1] ? -1 : 1, negative: assertion[2] === '!' };
           } else {
             index = groupEnd(start);
-            node = atomic(source.slice(start, index), true);
+            const slice = source.slice(start, index);
+            if (/[*+{]\s*[^)]*[)*+{]/u.test(slice)) {
+              throw new IgnoreRuleLimitError('Unsupported nested quantifier inside native inline group.');
+            }
+            node = atomic(slice, true);
           }
         } else if (char === '(') {
           const id = ++capture, child = expression(parseDepth + 1);

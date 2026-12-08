@@ -255,14 +255,15 @@ export class LiveTvConfigurationStore extends EventEmitter<LiveTvConfigurationEv
 
   #getConfiguration(key: string, scope?: OperationScope): Promise<LiveTvConfigurationValue> {
     if (this.#unavailable(scope)) return Promise.reject(this.#closedError());
-    const cached = this.#configurations.get(key);
+    const cacheKey = typeof key === 'string' ? key.toLowerCase() : key;
+    const cached = this.#configurations.get(cacheKey);
     if (cached) return cached;
     const operation = this.#tail.then(() => this.#readConfiguration(key)).catch(error => {
-      if (this.#configurations.get(key) === operation) this.#configurations.delete(key);
+      if (this.#configurations.get(cacheKey) === operation) this.#configurations.delete(cacheKey);
       throw error;
     });
     this.#tail = operation.catch(() => {});
-    this.#configurations.set(key, operation);
+    this.#configurations.set(cacheKey, operation);
     return operation;
   }
 
@@ -276,8 +277,9 @@ export class LiveTvConfigurationStore extends EventEmitter<LiveTvConfigurationEv
       let saved = false;
       try {
         const filename = this.#filename(key);
+        const cacheKey = key.toLowerCase();
         this.emit('updating', { key, configuration });
-        this.#configurations.set(key, Promise.resolve(configuration));
+        this.#configurations.set(cacheKey, Promise.resolve(configuration));
         if (!filename) throw Object.assign(new Error('Native configuration storage is unavailable.'), { status: 501 });
         await this.fileSystem.mkdir(path.dirname(filename), { recursive: true });
         let info;

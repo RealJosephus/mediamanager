@@ -152,16 +152,25 @@ export class BrandingConfigurationStore extends EventEmitter<BrandingUpdates> {
         } finally { await fs.unlink(staged).catch(() => {}); }
         return;
       }
-      this.emit('updating', structuredClone(this.#applyChanges(changes)));
+      if (this.options === null) throw new TypeError('Cannot convert undefined or null to object');
+      const next = { ...this.options, ...changes };
       if (!this.filename) throw Object.assign(new Error('Native configuration storage is unavailable.'), { status: 501 });
       await physicalPath(this.filename);
+      const previous = await fs.stat(this.filename).catch((error: unknown) => { if (failureProperty(error, 'code') !== 'ENOENT') throw error; });
+      if (previous && (!previous.isFile() || (previous.mode & 0o222) === 0)) {
+        throw Object.assign(new Error('Branding configuration is not writable.'), { code: 'EACCES' });
+      }
       await fs.mkdir(path.dirname(this.filename), { recursive: true });
       await physicalPath(this.filename);
-      const options = this.options;
-      if (options === null) throw new TypeError('Cannot convert undefined or null to object');
-      const bytes = writeBrandingOptions(options);
-      await fs.writeFile(this.filename, bytes);
-      this.emit('updated', structuredClone(this.options));
+      const bytes = writeBrandingOptions(next);
+      const staged = `${this.filename}.${randomUUID()}.tmp`;
+      try {
+        await fs.writeFile(staged, bytes, { flag: 'wx', mode: previous?.mode, flush: true });
+        this.emit('updating', structuredClone(next));
+        await physicalPath(this.filename);
+        await fs.rename(staged, this.filename);
+        this.emit('updated', structuredClone(this.#applyChanges(changes)));
+      } finally { await fs.unlink(staged).catch(() => {}); }
     });
     this.#tail = operation.catch(() => {});
     return operation;

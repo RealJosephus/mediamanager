@@ -288,7 +288,27 @@ export class LiveTvCountriesClient {
       response = await this.fetch(this.url, { signal, headers: { Accept: 'application/json; q=1.0, application/xml; q=0.9, */*; q=0.8',
         ...(this.userAgent ? { 'User-Agent': this.userAgent } : {}) } });
       // Default HttpClient.GetAsync buffers content before EnsureSuccessStatusCode.
-      bytes = Buffer.from(await response.arrayBuffer());
+      const maxCountryBytes = 16 * 1024 * 1024;
+      const body = response.body as AsyncIterable<Uint8Array> | null | undefined;
+      if (body && typeof (body as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === 'function') {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        for await (const chunk of body) {
+          signal.throwIfAborted();
+          const buf = Buffer.from(chunk);
+          total += buf.byteLength;
+          if (total > maxCountryBytes) {
+            throw Object.assign(new Error(`Country list response exceeded ${maxCountryBytes} bytes.`), { code: 'response-too-large', status: 502 });
+          }
+          chunks.push(buf);
+        }
+        bytes = Buffer.concat(chunks, total);
+      } else {
+        bytes = Buffer.from(await response.arrayBuffer());
+        if (bytes.byteLength > maxCountryBytes) {
+          throw Object.assign(new Error(`Country list response exceeded ${maxCountryBytes} bytes.`), { code: 'response-too-large', status: 502 });
+        }
+      }
       signal.throwIfAborted();
       if (!response.ok) throw Object.assign(new Error(`Response status code does not indicate success: ${response.status}.`),
         { code: 'http-error', httpStatus: response.status, status: 500 });

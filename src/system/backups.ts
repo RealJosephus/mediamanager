@@ -174,7 +174,7 @@ export class SystemBackups {
       throw failure(422, 'This backup is incompatible with the active instance or its metadata root.');
     }
     const roots = backupRoots(this.paths, options);
-    const payloads = new Map<string, string>(), destinations = new Map<string, BackupTarget>();
+    const payloads = new Map<string, string>(), destinations = new Map<string, BackupTarget>(), seenLocalDestinations = new Set<string>();
     const files: BackupFile[] = [], inventory: readonly unknown[] = rawFiles;
     for (const [index, raw] of inventory.entries()) {
       const key = failureProperty(raw, 'key'), size = failureProperty(raw, 'size'), sha256 = failureProperty(raw, 'sha256');
@@ -206,6 +206,13 @@ export class SystemBackups {
       if (modified !== undefined && (target.local || typeof modified !== 'string'
         || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/u.test(modified) || !Number.isFinite(Date.parse(modified)))) {
         throw failure(422, 'Invalid backup modification time.');
+      }
+      if (target.local) {
+        const folded = foldLocalPath(path, target.filename);
+        if (seenLocalDestinations.has(folded)) {
+          throw failure(422, 'The backup contains case-colliding local paths for ' + key + '.');
+        }
+        seenLocalDestinations.add(folded);
       }
       if (pathsOverlap(target.api, this.directory, target.filename)) {
         throw failure(422, 'A backup entry overlaps the backup directory.');

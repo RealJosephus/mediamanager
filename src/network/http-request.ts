@@ -50,7 +50,11 @@ export function requestIsLocal(info: Partial<Pick<RequestNetworkInfo, 'isLocal' 
 
 export function requestUrl(request: NetworkRequest) {
   const source = request.url ?? '/';
-  const origin = (request.socket?.encrypted ? 'https://' : 'http://') + (request.headers.host ?? 'localhost');
+  const rawHost = request.headers.host ?? 'localhost';
+  if (typeof rawHost !== 'string' || !rawHost || /[/\\?#@\s\x00-\x1f]/u.test(rawHost)) {
+    throw Object.assign(new TypeError('Invalid request URL or Host header.'), { status: 400, statusCode: 400 });
+  }
+  const origin = (request.socket?.encrypted ? 'https://' : 'http://') + rawHost;
   try {
     if (!source.startsWith('/')) return new URL(source, origin);
     // Origin-form can begin with several slashes. URL(source, origin) would

@@ -1,10 +1,11 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { open } from 'node:fs/promises';
+import { open, readdir, stat } from 'node:fs/promises';
 import { failureProperty } from '../core/operation-failure.js';
 import { nativeFileName } from '../library/native-path.js';
 
 export const maximumClientLogBytes = 1_000_000;
+export const maximumTotalClientLogBytes = 100 * 1024 * 1024;
 const leaf = (value?: string | null) => {
   if (value == null || value === '') return null;
   const name = nativeFileName(value, { windows: process.platform === 'win32' });
@@ -32,6 +33,24 @@ export async function writeClientLog({ directory, clientName, clientVersion, sou
   const destination = path.join(directory, filename), relative = path.relative(directory, destination);
   if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
     throw statusError(400, 'The client log filename is outside its log directory.');
+  }
+  try {
+    let existingTotal = 0;
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      if (!entry.isFile() || !/^upload_.*\.log$/u.test(entry.name)) continue;
+      try {
+        existingTotal += (await stat(path.join(directory, entry.name))).size;
+        if (existingTotal >= maximumTotalClientLogBytes) {
+          throw statusError(413, 'Client log directory storage quota exceeded.');
+        }
+      } catch (error) {
+        if (failureProperty(error, 'status') === 413) throw error;
+      }
+    }
+  } catch (error) {
+    if (failureProperty(error, 'status') === 413) throw error;
+    const code = failureProperty(error, 'code');
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
   }
   let file;
   try { file = await open(destination, 'wx'); }

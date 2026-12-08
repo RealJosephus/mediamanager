@@ -134,7 +134,7 @@ export async function restoreOperationId(pending: string) {
   const id = randomUUID(), temp = path.join(pending, id + '.tmp');
   try {
     await fs.writeFile(temp, id, { flag: 'wx', mode: 0o600, flush: true });
-    await fs.rename(temp, filename);
+    await renameWithWindowsRetry(temp, filename);
     return id;
   } finally { await fs.rm(temp, { force: true }); }
 }
@@ -155,7 +155,7 @@ export class BackupRollback {
   async #record(name: string, entry: OriginalFileRecord | CreatedDirectoryRecord) {
     const temp = path.join(this.directory, name + '.tmp');
     await fs.writeFile(temp, JSON.stringify(entry), { flag: 'wx', mode: 0o600, flush: true });
-    await fs.rename(temp, path.join(this.directory, name));
+    await renameWithWindowsRetry(temp, path.join(this.directory, name));
   }
 
   async prepare(index: number, files?: StorageFileSystem, getBinding?: RestoreBinding) {
@@ -252,7 +252,7 @@ export class BackupRollback {
           if (!missing(error)) throw error;
         }
       }
-      await fs.rename(journal, journal + '.done');
+      await renameWithWindowsRetry(journal, journal + '.done');
       return;
     }
     const record = plan.value;
@@ -277,7 +277,7 @@ export class BackupRollback {
     }
     // Keep originals until the whole journal retires. Do not overwrite an
     // independently recovered file again while an offline volume is returning.
-    await fs.rename(journal, journal + '.done');
+    await renameWithWindowsRetry(journal, journal + '.done');
   }
 
   async undo(openStorage: (operation: RestoreOperation<Promise<void>>) => unknown) {
