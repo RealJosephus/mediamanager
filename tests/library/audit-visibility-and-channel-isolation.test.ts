@@ -483,7 +483,7 @@ test('A05: channel DTO MediaStreams handles streams-only, sources+streams, and e
       const both = await projectItem(item, state, restrictedUser, dtoOptions({ fields: ['MediaSources', 'MediaStreams'], enableimages: false, enableuserdata: false }), library.options);
       assert.deepEqual(both.MediaSources, []);
       assert.equal(both.MediaStreams?.length, 1);
-      assert.equal(both.MediaStreams?.[0].Codec, 'aac');
+      assert.equal(both.MediaStreams?.[0]?.Codec, 'aac');
 
       // 2. MediaStreams only: matches native userless static source projection without throwing.
       const streamsOnly = await projectItem(item, state, restrictedUser, dtoOptions({ fields: ['MediaStreams'], enableimages: false, enableuserdata: false }), library.options);

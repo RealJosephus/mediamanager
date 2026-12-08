@@ -173,6 +173,118 @@ test('real PostgreSQL active upkeep selects non-ended plus opted-out TMDB series
   });
 });
 
+test('real PostgreSQL upkeep distinguishes empty, all-invalid hyphenated, and mixed EnabledMissingEpisodeLibraries configurations', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
+}, async t => {
+  const schema = `tmdb_id_modes_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
+  const database = await PostgresDatabase.open({
+    connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES, schema, create: true,
+  });
+  const store = new DomainStore<PostgresDatabase>(database);
+  const fixture = await libraryFixture(store, database, 'tmdb-id-modes'), { library } = fixture;
+  t.after(async () => {
+    await fixture.close();
+    await database.client.query(`DROP SCHEMA "${schema}" CASCADE`);
+    await database.client.query(`DROP SCHEMA "${schema}__mm" CASCADE`);
+    await store.close();
+  });
+
+  const ids = Object.fromEntries([
+    'aggregate', 'userRoot', 'firstCollection', 'secondCollection', 'firstFolder', 'secondFolder',
+    'endedInFirst', 'endedInSecond', 'virtualSeason', 'tmdbVirtualEpisode', 'tvdbVirtualEpisode', 'physicalEpisode',
+  ].map((name, index) => [name, `AC000000-0000-0000-0000-${String(index + 1).padStart(12, '0')}`] as const));
+  const row = (name: string, Type: string, values: Record<string, unknown> = {}) => ({
+    ...blank('BaseItems'),
+    Id: ids[name],
+    Name: name,
+    SortName: name.toLowerCase(),
+    Type: `MediaBrowser.Controller.Entities${['Series', 'Season', 'Episode'].includes(Type) ? '.TV' : ''}.${Type}`,
+    Data: '{}',
+    ...values,
+  });
+  for (const entry of [
+    row('aggregate', 'AggregateFolder', { IsFolder: true }),
+    row('userRoot', 'UserRootFolder', { IsFolder: true }),
+    row('firstCollection', 'CollectionFolder', { IsFolder: true, ParentId: ids.userRoot, Data: JSON.stringify({ PhysicalFolderIds: [ids.firstFolder] }) }),
+    row('secondCollection', 'CollectionFolder', { IsFolder: true, ParentId: ids.userRoot, Data: JSON.stringify({ PhysicalFolderIds: [ids.secondFolder] }) }),
+    row('firstFolder', 'Folder', { IsFolder: true, ParentId: ids.aggregate, Path: 'Z:\\First' }),
+    row('secondFolder', 'Folder', { IsFolder: true, ParentId: ids.aggregate, Path: 'Z:\\Second' }),
+    row('endedInFirst', 'Series', { IsFolder: true, ParentId: ids.firstFolder, TopParentId: ids.firstFolder, Data: JSON.stringify({ Status: 'Ended' }) }),
+    row('endedInSecond', 'Series', { IsFolder: true, ParentId: ids.secondFolder, TopParentId: ids.secondFolder, Data: JSON.stringify({ Status: 'Ended' }) }),
+    row('virtualSeason', 'Season', { IsFolder: true, IsVirtualItem: true, ParentId: ids.endedInFirst, SeriesId: ids.endedInFirst, TopParentId: ids.firstFolder }),
+    row('tmdbVirtualEpisode', 'Episode', { IsVirtualItem: true, ParentId: ids.virtualSeason, SeasonId: ids.virtualSeason, SeriesId: ids.endedInFirst, TopParentId: ids.firstFolder }),
+    row('tvdbVirtualEpisode', 'Episode', { IsVirtualItem: true, ParentId: ids.virtualSeason, SeasonId: ids.virtualSeason, SeriesId: ids.endedInFirst, TopParentId: ids.firstFolder }),
+    row('physicalEpisode', 'Episode', { IsVirtualItem: false, Path: 'Z:\\First\\S01E01.mkv', ParentId: ids.virtualSeason, SeasonId: ids.virtualSeason, SeriesId: ids.endedInFirst, TopParentId: ids.firstFolder }),
+  ]) {
+    await database.insert('BaseItems', entry);
+  }
+  for (const [name, ProviderId, ProviderValue] of [
+    ['endedInFirst', 'Tmdb', '10'],
+    ['endedInSecond', 'Tmdb', '20'],
+    ['tmdbVirtualEpisode', 'Tmdb', '101'],
+    ['tvdbVirtualEpisode', 'Tvdb', '102'],
+    ['physicalEpisode', 'Tmdb', '103'],
+  ] as const) {
+    await database.insert('BaseItemProviders', { ItemId: ids[name], ProviderId, ProviderValue });
+  }
+
+  // 1. Mixed keys: N-format firstCollection stays enabled (endedInFirst skipped); hyphenated secondCollection is not matched (endedInSecond selected).
+  const mixedValidated: string[] = [];
+  library.validateChildren = async series => { mixedValidated.push(series!.Name!); return { created: [], resolved: [] }; };
+  const mixedRemoved: string[] = [];
+  await new TmdbUpcomingEpisodesMaintenance({
+    store,
+    library,
+    lifecycle: { async remove(item) { mixedRemoved.push(String(item.Name)); } },
+    configuration: tmdbConfiguration({
+      ImportUnairedEpisodes: true,
+      EnabledMissingEpisodeLibraries: [null, idKey(ids.firstCollection), ids.secondCollection],
+    }),
+  }).run();
+  assert.deepEqual(mixedValidated, ['endedInSecond']);
+  assert.deepEqual(mixedRemoved, []);
+
+  // 2. All-invalid hyphenated-only keys: does not enter global empty-array cleanup, but selects both ended TMDB series for per-series validation.
+  const hyphenValidated: string[] = [];
+  library.validateChildren = async series => { hyphenValidated.push(series!.Name!); return { created: [], resolved: [] }; };
+  const hyphenRemoved: string[] = [];
+  await new TmdbUpcomingEpisodesMaintenance({
+    store,
+    library,
+    lifecycle: { async remove(item) { hyphenRemoved.push(String(item.Name)); } },
+    configuration: tmdbConfiguration({
+      ImportUnairedEpisodes: true,
+      EnabledMissingEpisodeLibraries: [ids.firstCollection],
+    }),
+  }).run();
+  assert.deepEqual(hyphenValidated.sort(), ['endedInFirst', 'endedInSecond']);
+  assert.deepEqual(hyphenRemoved, []);
+
+  // 3. Empty array: global cleanup removes only TMDB virtual episodes and keeps non-empty virtual seasons, physical episodes, and foreign-provider virtual items.
+  const emptyValidated: string[] = [];
+  library.validateChildren = async series => { emptyValidated.push(series!.Name!); return { created: [], resolved: [] }; };
+  const emptyRemoved: string[] = [];
+  await new TmdbUpcomingEpisodesMaintenance({
+    store,
+    library,
+    lifecycle: {
+      async remove(item) {
+        emptyRemoved.push(String(item.Name));
+        await database.deleteWhere('BaseItems', { Id: item.Id });
+      },
+    },
+    configuration: tmdbConfiguration({
+      ImportUnairedEpisodes: true,
+      EnabledMissingEpisodeLibraries: [],
+    }),
+  }).run();
+  assert.deepEqual(emptyValidated, []);
+  assert.deepEqual(emptyRemoved, ['tmdbVirtualEpisode']);
+  for (const survivor of [ids.virtualSeason, ids.tvdbVirtualEpisode, ids.physicalEpisode]) {
+    assert.equal((await database.rows('BaseItems', { where: { Id: survivor } })).length, 1);
+  }
+});
+
 test('real PostgreSQL active upkeep validates whole Series Data and normalizes Status', {
   skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
 }, async t => {

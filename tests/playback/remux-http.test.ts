@@ -342,7 +342,7 @@ test('external sidecar streams shifting public MediaStream indexes still decode 
     await database.deleteWhere('MediaStreamInfos', { ItemId: itemId });
     await database.insertBatch('MediaStreamInfos', [
       probeStreamRow(itemId, { Type: 'Subtitle', Index: 0, Codec: 'subrip', IsExternal: true, IsTextSubtitleStream: true, Path: 'Z:\\Remux\\source.en.srt' }),
-      probeStreamRow(itemId, { Type: 'Audio', Index: 1, Codec: 'aac', SampleRate: 48000, BitRate: 128000, IsExternal: true, Path: 'Z:\\Remux\\source.fr.mka' }),
+      probeStreamRow(itemId, { Type: 'Audio', Index: 1, Codec: 'aac', IsExternal: true, Path: 'Z:\\Remux\\source.fr.mka' }),
       ...existingStreams.map(row => ({ ...row, StreamIndex: row.StreamIndex + 2 })),
     ]);
     const [baseItem] = await database.rows('BaseItems', { where: { Id: itemId } });
