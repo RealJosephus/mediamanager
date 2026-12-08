@@ -6,7 +6,6 @@ import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '../storage/ordina
 import { libraryError } from './records.js';
 import { failureProperty } from '../core/operation-failure.js';
 import type { LiveTvChannelMapping, LiveTvConfigurationStore, LiveTvListingsConfiguration } from '../core/live-tv-configuration-store.js';
-import type { LiveTvCountriesClient } from '../core/live-tv-countries.js';
 import type { PluginHost } from '../plugins/host.js';
 import type { ListingsDate, ListingsRequest, LiveTvListingsProvider } from '../plugins/listings-provider-types.js';
 import type { LiveTvTunerChannel, LiveTvTunerProvider, TunerHostInfo, TunerRequest } from '../plugins/tuner-provider-types.js';
@@ -29,7 +28,6 @@ interface SourceOptions {
   fileSystem: Pick<StorageFileSystem, 'stat' | 'unlink'>;
   cachePath: string;
   refreshGuide(): Work<unknown>;
-  getSchedulesDirectCountries?: LiveTvCountriesClient['getCountries'];
   getCulture?(): string;
   newId?(): string;
   onError?(error: unknown): unknown;
@@ -127,21 +125,20 @@ export class LiveTvSourcesService {
   declare readonly plugins: SourceOptions['plugins'];
   declare readonly fileSystem: SourceOptions['fileSystem'];
   declare readonly refreshGuide: SourceOptions['refreshGuide'];
-  declare readonly getSchedulesDirectCountries: SourceOptions['getSchedulesDirectCountries'];
   declare readonly getCulture: NonNullable<SourceOptions['getCulture']>;
   declare readonly newId: NonNullable<SourceOptions['newId']>;
   declare readonly onError: NonNullable<SourceOptions['onError']>;
   declare readonly pathOptions: SourceOptions;
 
   constructor(options: Partial<SourceOptions> = {}) {
-    const { liveTv, plugins, fileSystem, cachePath, refreshGuide, getSchedulesDirectCountries,
+    const { liveTv, plugins, fileSystem, cachePath, refreshGuide,
       getCulture = () => 'en-US', newId = () => randomUUID().replaceAll('-', ''), onError = () => {} } = options;
     if (typeof liveTv?.admitMutation !== 'function' || typeof liveTv?.admitRead !== 'function'
       || typeof plugins?.entries !== 'function' || typeof refreshGuide !== 'function' || typeof getCulture !== 'function'
       || typeof fileSystem?.unlink !== 'function' || !path.isAbsolute(cachePath ?? '')) {
       throw new TypeError('Live TV sources require configuration admission, plugins, mapped caches and guide refresh.');
     }
-    Object.assign(this, { liveTv, plugins, fileSystem, refreshGuide, getSchedulesDirectCountries, getCulture, newId, onError, pathOptions: options });
+    Object.assign(this, { liveTv, plugins, fileSystem, refreshGuide, getCulture, newId, onError, pathOptions: options });
   }
   get cachePath() { return this.pathOptions.cachePath; }
 
@@ -446,7 +443,6 @@ export class LiveTvSourcesService {
     return this.#run(false, () => {
       const provider = this.plugins.entries('listings').find(entry => typeof entry.getCountries === 'function');
       if (provider?.getCountries) return provider.getCountries();
-      if (typeof this.getSchedulesDirectCountries === 'function') return this.getSchedulesDirectCountries();
       throw libraryError(503, 'Schedules Direct country discovery requires its listings provider plugin.');
     });
   }

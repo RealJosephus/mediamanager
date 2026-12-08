@@ -2,15 +2,13 @@ import path from 'node:path';
 import { createXmlTvListingsProvider, xmlTvCacheFile } from './provider.js';
 import type { XmlTvFileSystem, XmlTvOptions, XmlTvSource } from './provider.js';
 import type { ListingsActivationContext } from '@mediamanager/plugin-sdk/live-tv/listings-provider-types';
-import type { IdentityAccessMap } from '@mediamanager/plugin-sdk/storage/identity-mapping';
-import type { VirtualFileSystem } from '@mediamanager/plugin-sdk/storage/vfs';
+import type { PluginMetadataFilesCapability } from '@mediamanager/plugin-sdk/plugin-context';
 
 type XmlTvProvider = ReturnType<typeof createXmlTvListingsProvider>;
 type XmlTvContext = ListingsActivationContext<XmlTvOptions, XmlTvProvider>;
 
 interface XmlTvServices {
-  metadataVfs?: Pick<VirtualFileSystem, 'stat' | 'openRead'>;
-  metadataIdentityMap?: Pick<IdentityAccessMap, 'resolve'>;
+  metadataFiles?: PluginMetadataFilesCapability;
   fileSystem?: XmlTvFileSystem;
   configuration?: { PreferredMetadataLanguage?: string | null };
   liveTvSources?: { clearListingsCache(type: string, remove: (id: string) => Promise<void>): Promise<void> };
@@ -52,10 +50,10 @@ export async function activate(context: XmlTvContext) {
   context.own?.(() => provider?.close());
   context.onReady?.(async capabilities => {
     if (provider) return;
-    const { metadataVfs, metadataIdentityMap } = capabilities;
+    const metadataFiles = capabilities.metadataFiles;
     const mapped = (identity: string) => {
-      if (!metadataVfs || !metadataIdentityMap) throw Object.assign(new Error('The XMLTV local source has no storage mapping.'), { code: 'unmapped-path' });
-      return { vfs: metadataVfs, location: metadataIdentityMap.resolve({ identityPath: identity }) };
+      if (!metadataFiles?.vfs || !metadataFiles.identityMap) throw Object.assign(new Error('The XMLTV local source has no storage mapping.'), { code: 'unmapped-path' });
+      return { vfs: metadataFiles.vfs, location: metadataFiles.identityMap.resolve({ identityPath: identity }) };
     };
     const source: XmlTvSource = {
       stat(identity, options) { const { vfs, location } = mapped(identity); return vfs.stat(location, options); },

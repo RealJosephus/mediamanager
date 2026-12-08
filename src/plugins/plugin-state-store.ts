@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { failureProperty } from '../core/operation-failure.js';
 
 export interface PluginStateStore {
@@ -66,15 +67,26 @@ export class FilePluginStateStore implements PluginStateStore {
     await fs.mkdir(directory, { recursive: true });
     const temporary = path.join(directory, `.${stateFilename}.${randomUUID()}.tmp`);
     const payload = JSON.stringify({ version: 1, entries: Object.fromEntries(entries) });
-    const handle = await fs.open(temporary, 'wx');
     try {
-      await handle.writeFile(payload, 'utf8');
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    try {
-      await fs.rename(temporary, this.#filename);
+      const handle = await fs.open(temporary, 'wx', 0o600);
+      try {
+        await handle.writeFile(payload, 'utf8');
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await fs.rename(temporary, this.#filename);
+          return;
+        } catch (error) {
+          const code = failureProperty(error, 'code');
+          if (process.platform !== 'win32' || attempt >= 3 || (code !== 'EBUSY' && code !== 'EACCES' && code !== 'EPERM')) {
+            throw error;
+          }
+          await delay(25 * 2 ** attempt);
+        }
+      }
     } catch (error) {
       await fs.rm(temporary, { force: true }).catch(() => {});
       throw error;

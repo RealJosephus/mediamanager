@@ -55,8 +55,14 @@ test('buildPluginCapabilities exposes narrowed domain contracts and excludes raw
   assert.equal('backups' in capabilities, false);
   assert.equal(capabilities.serverVersion, '1.0.0');
   assert.equal(capabilities.metadataEnabled, true);
+  assert.equal('metadataVfs' in capabilities, false, 'V2-2: metadataVfs should be converged into metadataFiles');
+  assert.equal('metadataIdentityMap' in capabilities, false, 'V2-2: metadataIdentityMap should be converged into metadataFiles');
+  assert.equal('spoolRoot' in capabilities, false, 'V2-2: spoolRoot should be converged into metadataFiles');
   assert.deepEqual(capabilities.configuration, { PreferredMetadataLanguage: 'ja' });
   assert.equal(typeof (capabilities.users as { exists?: unknown })?.exists, 'function');
+  const withFiles = buildPluginCapabilities({ metadataVfs: { stat: async () => ({}) }, metadataIdentityMap: { resolve: () => '/' }, spoolRoot: '/spool' });
+  assert.equal(typeof withFiles.metadataFiles?.vfs.stat, 'function');
+  assert.equal(withFiles.metadataFiles?.spoolRoot, '/spool');
 });
 
 test('skip-segments uses stateStore without PG and blocks hyphenless zero SeasonId from cross-series peer lookup', async t => {
@@ -227,4 +233,78 @@ test('disabling a storage plugin closes active openRead handles acquired before 
   assert.equal(closed, 1, 'Disabling a storage plugin must close tracked openRead handles.');
   await handle.close();
   assert.equal(closed, 1, 'Repeated handle.close() must be idempotent.');
+});
+
+test('PLG-4/CI-08: repeated enable, disable, clearCache, and uninstall release callbacks, entries, and state-store failure leaves prior file intact', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mm-plugin-lifecycle-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const pkg = path.join(root, 'pkg');
+  await fs.mkdir(pkg, { recursive: true });
+  await fs.writeFile(path.join(pkg, 'package.json'), JSON.stringify({
+    name: '@test/lifecycle-clean',
+    version: '1.0.0',
+    type: 'module',
+    mediamanager: { id: 'lifecycle-clean', name: 'Lifecycle Clean', entry: 'index.js' },
+  }));
+  await fs.writeFile(path.join(pkg, 'index.js'), `
+    import { writeFile } from 'node:fs/promises';
+    import path from 'node:path';
+    export async function activate(context) {
+      context.options.events.push('activate');
+      context.own(() => { context.options.events.push('dispose'); });
+      context.onReady(async () => {
+        context.options.events.push('ready');
+        await writeFile(path.join(context.cachePath, 'marker.txt'), 'cached');
+      });
+      await context.register('route', { method: 'GET', path: '/LifecycleClean/Ping', handle: () => ({ ok: true }) });
+    }
+    export async function clearCache(context) {
+      context.options.events.push('clearCache');
+    }
+  `);
+  const events: string[] = [];
+  const host = await PluginHost.open({
+    directory: path.join(root, 'host'),
+    preinstalled: false,
+    options: { 'lifecycle-clean': { events } },
+  });
+  t.after(() => host.close());
+  await host.install(pkg);
+  await host.connect({});
+  assert.equal(host.entries('route').length, 1);
+  assert.deepEqual(events, ['activate', 'ready']);
+
+  // Repeated disable -> enable -> clearCache cycles must dispose and re-register cleanly without accumulating handlers.
+  await host.setEnabled('lifecycle-clean', false);
+  assert.equal(host.entries('route').length, 0);
+  await host.setEnabled('lifecycle-clean', true);
+  assert.equal(host.entries('route').length, 1);
+  await host.clearCache('lifecycle-clean');
+  assert.equal(host.entries('route').length, 1);
+  await host.uninstall('lifecycle-clean');
+  assert.equal(host.entries('route').length, 0);
+  assert.deepEqual(events, [
+    'activate', 'ready',
+    'dispose',
+    'activate', 'ready',
+    'dispose', 'clearCache', 'activate', 'ready',
+    'dispose',
+  ]);
+
+  // FilePluginStateStore failure paths: non-directory parent fails cleanly and leaves existing state intact on rename error.
+  const blocker = path.join(root, 'not-a-dir');
+  await fs.writeFile(blocker, 'file');
+  const blockedStore = new FilePluginStateStore(blocker);
+  await assert.rejects(blockedStore.set('k', 'v'));
+
+  const stateDir = path.join(root, 'state');
+  const store = new FilePluginStateStore(stateDir);
+  await store.set('stable', 'v1');
+  // Place a directory at plugin-state.v1.json so rename fails; verify temp file is removed and store retains v1.
+  await fs.rm(path.join(stateDir, 'plugin-state.v1.json'));
+  await fs.mkdir(path.join(stateDir, 'plugin-state.v1.json'));
+  await assert.rejects(store.set('stable', 'v2'));
+  assert.equal(await store.get('stable'), 'v1');
+  const leftovers = (await fs.readdir(stateDir)).filter(name => name.endsWith('.tmp'));
+  assert.deepEqual(leftovers, [], 'Failed state persistence must clean up temporary staging files.');
 });

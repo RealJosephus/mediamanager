@@ -1,14 +1,126 @@
 import { failureProperty } from '../core/operation-failure.js';
 import type { MetadataChildrenLibrary } from '../library/metadata-children.js';
 import type { AnalyzableChapter, AnalyzableMediaItem } from '../library/media-segment-service.js';
+import type { CohortLinkStore } from '../library/native-item-cohort.js';
 import type { NativeItemEntity } from '../library/native-item-entity.js';
 import type { ProviderItemsBatch, ProviderItemsBatchSelection, ProviderSeriesMaintenanceSelection } from '../library/provider-maintenance-query.js';
+import type { MetadataImageRow } from '../metadata/images.js';
+import type { MetadataSaveRegistry } from '../metadata/save-manager.js';
 import type { UserDataValues } from '../sessions/user-data-contracts.js';
 import type { StorageFileSystem } from '../storage/files.js';
 import type { IdentityAccessMap } from '../storage/identity-mapping.js';
 import type { VirtualFileSystem } from '../storage/vfs.js';
 import type { PluginStateStore } from './plugin-state-store.js';
 import type { TunerConfigurationService } from './tuner-provider-types.js';
+
+type PluginAwaitable<T> = T | PromiseLike<T>;
+
+export interface PluginLifecycleItem {
+  Id: string;
+  Type?: string;
+  ProviderIds?: Readonly<Record<string, unknown>> | null;
+  IsVirtualItem?: boolean;
+  IsFileProtocol?: boolean | null;
+  IndexNumber?: number | null;
+  IndexNumberEnd?: number | null;
+  ParentIndexNumber?: number | null;
+  ForcedSortName?: string | null;
+  PremiereDate?: string | number | Date | null;
+  ProductionYear?: number | null;
+  Name?: unknown;
+  Overview?: unknown;
+  ParentId?: string | null;
+  SeasonId?: string | null;
+  SeasonName?: unknown;
+  SeriesName?: unknown;
+  PresentationUniqueKey?: string | null;
+  Path?: string | null;
+  ImageInfos?: readonly { Type?: string | number | null }[] | null;
+  Children?: readonly PluginLifecycleItem[] | null;
+  MetadataLanguage?: string | null;
+  MetadataCountryCode?: string | null;
+}
+
+export interface PluginSeriesNamingContext {
+  parent?: PluginLifecycleItem | null;
+  series?: { DisplayOrder?: string | null } | null;
+  season?: Pick<PluginLifecycleItem, 'IndexNumber'> | null;
+  resolveSeries?(item: PluginLifecycleItem): PluginSeriesNamingContext['series'];
+  resolveSeason?(item: PluginLifecycleItem): PluginSeriesNamingContext['season'];
+}
+
+export interface PluginChildSequence {
+  pages(): AsyncIterable<readonly PluginLifecycleItem[]>;
+  withItemAtOrdinal<T>(ordinal: bigint, operation: (item: PluginLifecycleItem) => PluginAwaitable<T>): PluginAwaitable<T>;
+}
+
+export interface PluginSeriesState {
+  linkedChildren: CohortLinkStore;
+  presentationUniqueKey: string | null;
+  getNewItemId(path: string, type: string): string;
+  recursive(): PluginAwaitable<PluginChildSequence>;
+  contextFor(item: PluginLifecycleItem): PluginAwaitable<PluginSeriesNamingContext>;
+  close(): PluginAwaitable<unknown>;
+}
+
+export interface PluginSeriesLifecycleCapability {
+  load(series: PluginLifecycleItem): PluginAwaitable<PluginSeriesState>;
+  remove(item: PluginLifecycleItem): PluginAwaitable<unknown>;
+}
+
+export interface PluginItemCreationCapability {
+  retainItem(item: PluginLifecycleItem): { release(): void };
+  createItems(items: PluginLifecycleItem[], parent: PluginLifecycleItem): PluginAwaitable<unknown>;
+  getItemById(id: string): PluginAwaitable<PluginLifecycleItem | null | undefined>;
+}
+
+export interface PluginLoadedItemContext {
+  item: PluginLifecycleItem;
+  context: { images: MetadataImageRow[] };
+}
+
+export interface PluginContextLoaderCapability {
+  linkedChildren: CohortLinkStore;
+  withContext<T>(
+    id: string,
+    options: { draft: PluginLifecycleItem; includeChildren: false },
+    operation: (loaded: PluginLoadedItemContext) => PluginAwaitable<T>,
+  ): PluginAwaitable<T>;
+}
+
+export interface PluginMetadataUpdatesCapability {
+  registry?: MetadataSaveRegistry;
+  update(
+    loaded: PluginLoadedItemContext,
+    result: { Item: PluginLifecycleItem; People: null; Images?: MetadataImageRow[] },
+    reason: number,
+    options?: { signal?: AbortSignal },
+  ): PluginAwaitable<unknown>;
+}
+
+export interface PluginMetadataImagesCapability {
+  saveRemote(
+    loaded: PluginLoadedItemContext,
+    images: MetadataImageRow[],
+    image: { Type: 'Primary'; Url: string },
+    options: { signal?: AbortSignal },
+  ): PluginAwaitable<unknown>;
+}
+
+export interface PluginSeasonRefreshOptions {
+  MetadataRefreshMode: 'Default';
+  ImageRefreshMode: 'Default';
+  IsAutomated: true;
+  signal?: AbortSignal;
+}
+
+export interface PluginMetadataCapability {
+  readonly refreshSeasonWithLiveSeries?: (
+    season: PluginLifecycleItem,
+    series: PluginLifecycleItem,
+    options: PluginSeasonRefreshOptions,
+  ) => PluginAwaitable<{ Item?: PluginLifecycleItem | null } | null | undefined>;
+}
 
 export type { PluginStateStore } from './plugin-state-store.js';
 
@@ -102,23 +214,20 @@ export interface PluginCapabilities {
     reportImageFailure(url: string, error: unknown): Promise<void> | void;
   };
   readonly fileSystem?: StorageFileSystem;
-  readonly metadataVfs?: VirtualFileSystem;
-  readonly metadataIdentityMap?: IdentityAccessMap;
   readonly metadataFiles?: PluginMetadataFilesCapability;
-  readonly spoolRoot?: string | null;
   readonly users?: PluginUsersCapability;
   readonly userData?: PluginUserDataCapability;
   readonly library?: PluginLibraryRepositoryCapability;
   readonly mediaSegments?: PluginMediaSegmentsCapability;
   readonly mediaAnalysis?: PluginMediaAnalysisCapability;
-  readonly metadata?: { readonly refreshSeasonWithLiveSeries?: (...args: never[]) => unknown } | null;
+  readonly metadata?: PluginMetadataCapability | null;
   readonly metadataEnabled?: boolean;
   readonly folderValidationEnabled?: boolean;
-  readonly seriesLifecycle?: unknown;
-  readonly itemCreation?: unknown;
-  readonly loadContext?: unknown;
-  readonly metadataUpdates?: unknown;
-  readonly metadataImages?: unknown;
+  readonly seriesLifecycle?: PluginSeriesLifecycleCapability | null;
+  readonly itemCreation?: PluginItemCreationCapability;
+  readonly loadContext?: PluginContextLoaderCapability;
+  readonly metadataUpdates?: PluginMetadataUpdatesCapability;
+  readonly metadataImages?: PluginMetadataImagesCapability;
   readonly configuration?: { readonly PreferredMetadataLanguage?: string | null };
   readonly serverVersion?: string;
 }
@@ -149,9 +258,12 @@ export interface PluginActivationContext<Options = Record<string, unknown>> {
 export function buildPluginCapabilities(raw: unknown): PluginCapabilities {
   if (!raw || typeof raw !== 'object') return Object.freeze({});
   const get = (key: string) => failureProperty(raw, key);
-  const metadataVfs = get('metadataVfs') as VirtualFileSystem | undefined;
-  const metadataIdentityMap = get('metadataIdentityMap') as IdentityAccessMap | undefined;
-  const spoolRoot = get('spoolRoot') as string | null | undefined;
+  const rawMetadataFiles = get('metadataFiles') as PluginMetadataFilesCapability | undefined;
+  const metadataVfs = rawMetadataFiles?.vfs ?? get('metadataVfs') as VirtualFileSystem | undefined;
+  const metadataIdentityMap = rawMetadataFiles?.identityMap ?? get('metadataIdentityMap') as IdentityAccessMap | undefined;
+  const spoolRoot = rawMetadataFiles?.spoolRoot !== undefined
+    ? rawMetadataFiles.spoolRoot
+    : get('spoolRoot') as string | null | undefined;
   const rawUsers = get('users') as PluginUsersCapability | undefined;
   const rawUserData = get('userData') as PluginUserDataCapability | undefined;
   const rawMediaAnalysis = get('mediaAnalysis') as PluginMediaAnalysisCapability | undefined;
@@ -185,12 +297,9 @@ export function buildPluginCapabilities(raw: unknown): PluginCapabilities {
   assign('liveTvSources', get('liveTvSources'));
   assign('liveTvCountries', get('liveTvCountries'));
   assign('fileSystem', get('fileSystem'));
-  assign('metadataVfs', metadataVfs);
-  assign('metadataIdentityMap', metadataIdentityMap);
   if (metadataVfs) {
     assign('metadataFiles', Object.freeze({ vfs: metadataVfs, identityMap: metadataIdentityMap, spoolRoot }));
   }
-  assign('spoolRoot', spoolRoot);
   assign('users', users);
   assign('userData', rawUserData);
   assign('library', get('library'));

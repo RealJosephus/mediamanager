@@ -92,7 +92,6 @@ interface DvrOptions {
   timers: Pick<LiveTvTimersService, 'readRecordingTimers' | 'updateRecordingTimer' | 'withRecordingRetention' | 'removeCompletedRecordings'>;
   configuration: ReturnType<LiveTvConfigurationStore['admitRead']>;
   tunerPrivateOrigins?(hostType?: string | null): readonly string[];
-  m3uPrivateOrigins?(): readonly string[];
   library: {
     options?: { reversePath?(value: string): string | null | undefined };
     store: Pick<PostgresStore<PostgresDatabase>, 'run'>;
@@ -187,7 +186,6 @@ export class LiveTvDvr {
   declare readonly timers: DvrOptions['timers'];
   declare readonly configuration: DvrOptions['configuration'];
   declare readonly tunerPrivateOrigins: DvrOptions['tunerPrivateOrigins'];
-  declare readonly m3uPrivateOrigins: DvrOptions['m3uPrivateOrigins'];
   declare readonly library: DvrOptions['library'];
   declare readonly mediaSources: DvrOptions['mediaSources'];
   declare readonly liveStreams: DvrOptions['liveStreams'];
@@ -431,11 +429,7 @@ export class LiveTvDvr {
     const udp = !openRead && source.Protocol === 'Udp' ? udpMediaUrl(source.Path) : undefined;
     if (!openRead && source.Protocol === 'File') openRead = options => mediaFileSystem.openRead(source.Path!, options);
     if (url) {
-      const providerOrigins = this.tunerPrivateOrigins
-        ?? (this.m3uPrivateOrigins
-          ? (hostType?: string | null) => hostType?.toLowerCase() === 'm3u' ? this.m3uPrivateOrigins!() : []
-          : undefined);
-      const allowedPrivateOrigins = configuredTunerOrigins(configuration, owner?.tunerHostId, providerOrigins);
+      const allowedPrivateOrigins = configuredTunerOrigins(configuration, owner?.tunerHostId, this.tunerPrivateOrigins);
       const sourceHeaders = source.RequiredHttpHeaders;
       const headers = sourceHeaders instanceof Map ? [...sourceHeaders] : sourceHeaders ?? undefined;
       http = { url, headers, allowedPrivateOrigins };
