@@ -67,8 +67,8 @@ async function replaceOutput(root: string, relative: string, output: BuildOutput
   await writeBuildOutput(path.join(root, relative), updated, temporaryDirectory);
 }
 
-async function* runtimeFiles(root: string, directory: string): AsyncGenerator<string> {
-  const fullDirectory = path.join(root, directory);
+async function* runtimeFiles(canonicalRoot: string, directory: string): AsyncGenerator<string> {
+  const fullDirectory = path.join(canonicalRoot, directory);
   let entries;
   try {
     if (await realpath(fullDirectory) !== fullDirectory) return;
@@ -80,18 +80,19 @@ async function* runtimeFiles(root: string, directory: string): AsyncGenerator<st
   for (const entry of entries) {
     const relative = directory + '/' + entry.name;
     if (entry.isDirectory() && entry.name !== 'node_modules') {
-      yield* runtimeFiles(root, relative);
+      yield* runtimeFiles(canonicalRoot, relative);
     } else if (entry.isFile() || entry.isSymbolicLink() && (javascript.test(entry.name) ||
-      runtimePath(relative) && statSync(path.join(root, relative), { throwIfNoEntry: false })?.isFile())) {
+      runtimePath(relative) && statSync(path.join(canonicalRoot, relative), { throwIfNoEntry: false })?.isFile())) {
       yield relative;
     }
   }
 }
 
 export async function cleanStaleOutputs(root: string, { expected, tracked }: { expected?: Set<string>, tracked?: ReadonlySet<string> } = {}) {
+  const canonicalRoot = await realpath(root);
   const outputs = expected ?? new Set<string>(), scripts = [];
   for (const directory of ['src', 'packages/plugin-sdk', 'plugins']) {
-    for await (const filename of runtimeFiles(root, directory)) {
+    for await (const filename of runtimeFiles(canonicalRoot, directory)) {
       if (javascript.test(filename)) scripts.push(filename);
       else if (!expected) {
         const target = runtimePath(filename);
@@ -104,11 +105,18 @@ export async function cleanStaleOutputs(root: string, { expected, tracked }: { e
   }
   for (const filename of scripts) {
     if (outputs.has(filename) && !tracked) continue;
-    const contents = await readRuntimeFile(root, filename);
+    const contents = await readRuntimeFile(canonicalRoot, filename);
     if (contents === undefined) continue;
     const origin = generatedSource(contents);
     if (origin && runtimePath(origin)) {
-      if (!outputs.has(filename)) await unlink(path.join(root, filename));
+      if (!outputs.has(filename)) {
+        const targetPath = path.resolve(canonicalRoot, filename);
+        const rel = path.relative(canonicalRoot, targetPath);
+        if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+          throw new Error('Refusing to remove stale output outside build root: ' + filename);
+        }
+        await unlink(targetPath);
+      }
     } else if (outputs.has(filename)) {
       throw new Error('Runtime output collides with a source file: ' + filename);
     } else if (tracked && !tracked.has(filename)) {

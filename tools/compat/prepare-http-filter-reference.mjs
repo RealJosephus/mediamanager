@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { SqliteDatabase } from '../../src/database/sqlite.js';
 import { nativeModel, tableDefinition, quoteIdentifier } from '../../src/database/model.js';
 import { verifyBaseline } from './verify-baseline.js';
-import { assertFreshReferenceOutput, captureReferenceInput, verifyReferenceInput } from './reference-inputs.js';
+import { assertFreshReferenceOutput, captureReferenceInput, verifyReferenceInput } from './reference-inputs.ts';
 
 const [dotnet, dll, ffmpeg, destination, manifestPath] = process.argv.slice(2);
 if (![dotnet, dll, ffmpeg, destination, manifestPath].every(Boolean)) {
@@ -51,7 +51,7 @@ const ffprobeBytesBefore = await readFile(ffprobe);
 const ffprobeInput = { before: { kind: 'ffprobe', filename: ffprobe, bytes: ffprobeBytesBefore.length,
   sha256: hash(ffprobeBytesBefore) }, after: null };
 const bootstrapScript = { path: fileURLToPath(import.meta.url), sha256: hash(await readFile(fileURLToPath(import.meta.url))) };
-const verificationTools = await Promise.all(['verify-baseline.js', 'reference-inputs.js'].map(async name => {
+const verificationTools = await Promise.all(['verify-baseline.js', 'reference-inputs.ts'].map(async name => {
   const filename = fileURLToPath(new URL(name, import.meta.url));
   return { path: filename, sha256: hash(await readFile(filename)) };
 }));

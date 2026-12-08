@@ -31,7 +31,7 @@ interface SystemLifecycleServices {
 export function registerSystemLifecycleRoutes(add: RouteRegistrar, services: SystemLifecycleServices) {
   const local = ({ request }: RoutePublicContext) => {
     const info = services.network?.getRequestInfo(request) ?? requestNetworkInfo(request);
-    return info.remoteEndPoint == null || (services.network
+    return info.remoteEndPoint != null && (services.network
       ? services.network.isInLocalNetwork(info.remoteEndPoint)
       : (services.authentication?.isLocalNetwork ?? isDefaultLocalNetwork)(info.remoteEndPoint));
   };
