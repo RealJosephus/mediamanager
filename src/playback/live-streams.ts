@@ -133,6 +133,7 @@ export class LiveStreamsService {
     return cloneNativeValue(entry.source);
   }
   hasByteReader(id?: string | null) { return Boolean(id && this.#entries.get(key(id))?.owners.at(-1)?.lease.stream); }
+  getTunerHostId(id?: string | null) { return id ? this.#entries.get(key(id))?.owners.at(-1)?.lease.tunerHostId ?? null : null; }
   openRead(id: string, options?: LiveOpenSignal) {
     const entry = this.#entries.get(key(id));
     if (!entry) return Promise.reject(libraryError(404, 'Live stream not found.'));

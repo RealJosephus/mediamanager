@@ -3,8 +3,7 @@ import { StorageError } from '../storage/errors.js';
 import { encoderVersionAtLeast } from '../playback/media-encoder.js';
 import { audioArguments, audioStreamPlan } from './audio.js';
 import { finalVideoSurface, videoArguments, videoStreamPlan } from './video.js';
-import { hasStreamType, httpMediaProtocols, httpMediaUrl, isHlsManifest, liveHttpHlsUrl, mediaInputIndex, mediaSeekTime, mediaStreams, nativeInputFormat, streamInputIndex } from './input.js';
-import { mediaHttpHeaderArguments } from './process.js';
+import { hasStreamType, isHlsManifest, liveHttpHlsUrl, mediaInputIndex, mediaSeekTime, mediaStreams, nativeInputFormat, streamInputIndex } from './input.js';
 import type { ExactInteger } from '../storage/range.js';
 import type { AudioEncodingOptions, AudioStreamRequest } from './audio.js';
 import type { VideoEncodingOptions, VideoPlan, VideoStreamRequest } from './video.js';
@@ -103,6 +102,7 @@ const containers: Readonly<Record<string, OutputContainer | undefined>> = {
 const openclOutput = 'hwmap=derive_device=d3d11va:mode=write:reverse=1';
 const vaapiUpload = /^(?:hwupload_vaapi|hwupload=derive_device=vaapi)$/u;
 const privateUrl = /^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{64}$/u;
+const privateMappedUrl = /^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{64}\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9]{1,16})?$/u;
 const privateSubtitleUrl = /^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{64}(?:\.[a-z]+|\/[^/?#\\]+)?$/u;
 const subtitleCodecs: Readonly<Record<string, string | undefined>> = { hdmv_pgs_subtitle: 'pgssub', dvd_subtitle: 'dvdsub', vobsub: 'dvdsub',
   dvb_subtitle: 'dvbsub', vtt: 'webvtt' };
@@ -421,17 +421,17 @@ export function remuxArguments(url: string, plan: RemuxPlan, threads: number, ve
 }
 
 export function hlsArguments(url: string, plan: HlsPlan, directory: string, startNumber = 0, runtimeTicks = 0n,
-  { threads, version, maxMuxingQueueSize, requestHeaders }: {
+  { threads, version, maxMuxingQueueSize }: {
     threads: number; version?: string | null; maxMuxingQueueSize: number; requestHeaders?: object | null;
   }, subtitles?: Subtitles | null, eventId?: string | null, audioUrl?: string | null) {
-  if (plan.liveHttpHls ? !eventId || !httpMediaUrl(url) : !privateUrl.test(url)) {
-    throw new TypeError('HLS requires a private VFS input or an opened HTTP tuner manifest.');
+  if (plan.liveHttpHls ? !eventId || !(privateMappedUrl.test(url) || privateUrl.test(url)) : !privateUrl.test(url)) {
+    throw new TypeError('HLS requires a private VFS input or a bridged live HTTP tuner manifest.');
   }
   if (eventId != null && !/^[a-f0-9]{32}$/u.test(eventId)) throw new TypeError('Invalid HLS event playlist identity.');
   const prefix = eventId ?? 'segment';
   const probe = probeInput(plan);
   const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-stats', '-stats_period', '0.5', '-protocol_whitelist',
-    plan.liveHttpHls ? httpMediaProtocols : 'http,tcp', ...probe];
+    'http,tcp', ...probe];
   const seek = [];
   if (plan.audioClipDuration) {
     // Seek before the cut so demuxers that land on an earlier packet still
@@ -450,7 +450,7 @@ export function hlsArguments(url: string, plan: HlsPlan, directory: string, star
   else if (plan.inputFormat) args.push('-f', plan.inputFormat);
   const overlay = subtitleOverlay(plan, subtitles, runtimeTicks > 0n ? runtimeTicks : plan.start, null);
   args.push(...(plan.videoOutput?.hardware?.inputArgs ?? []), ...(overlay?.canvas ?? []),
-    ...(plan.liveHttpHls ? mediaHttpHeaderArguments(requestHeaders ?? undefined) : []), '-i', url,
+    '-i', url,
     ...bitmapInputArguments(subtitles, overlay, seek, probe), ...externalAudioArguments(plan, audioUrl, seek));
   if (plan.audioClipDuration) {
     const time = ffmpegSeconds(runtimeTicks);

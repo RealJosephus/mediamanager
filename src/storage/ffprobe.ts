@@ -1,4 +1,5 @@
 import { captureMediaProcess, mediaHttpHeaderArguments } from '../media-execution/process.js';
+import { LiveStreamReadBridge } from '../playback/live-stream-bridge.js';
 import { StorageError } from './errors.js';
 import { unsignedInteger } from './range.js';
 import { readProperty } from './property.js';
@@ -25,6 +26,7 @@ export interface ProbeExecutionOptions extends ProbeArgumentOptions, Omit<ProbeP
   executable?: string | null;
   timeoutMs?: number;
   maxOutputBytes?: number;
+  allowedPrivateOrigins?: readonly string[];
 }
 
 export interface ProbeReadOptions extends ProbeExecutionOptions {
@@ -149,11 +151,34 @@ export async function probeRaw(bridge: ProbeBridgeReader, virtualPath: string, {
 
 /** Explicit native shortcut targets are remote media, never filesystem identities. */
 export async function probeRemoteRaw(url: string, {
-  executable, environment, signal, timeoutMs = 60000, maxOutputBytes = 32 * 1024 * 1024, ...probeOptions
+  executable, environment, signal, timeoutMs = 60000, maxOutputBytes = 32 * 1024 * 1024, allowedPrivateOrigins = [], ...probeOptions
 }: ProbeExecutionOptions = {}): Promise<ProbeResult> {
   requireExecutable(executable);
   checkAbort(signal);
-  return runProbe(buildRemoteProbeArguments(url, probeOptions), url,
+  const directArgs = buildRemoteProbeArguments(url, probeOptions);
+  const parsed = new URL(url);
+  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    const bridge = new LiveStreamReadBridge();
+    let lease: Awaited<ReturnType<LiveStreamReadBridge['leaseRemoteHttp']>> | undefined;
+    let result: ProbeResult | undefined;
+    let primary: unknown;
+    try {
+      const headers = new Headers(probeOptions.requiredHttpHeaders ?? undefined);
+      if (probeOptions.userAgent) headers.set('User-Agent', probeOptions.userAgent);
+      lease = await bridge.leaseRemoteHttp(url, { signal, allowedPrivateOrigins, headers });
+      result = await runProbe(
+        buildHttpProbeArguments(lease.url, { ...probeOptions, userAgent: undefined, requiredHttpHeaders: undefined }),
+        lease.url,
+        { executable, environment, signal, timeoutMs, maxOutputBytes, sourceConsistency: 'unversioned' },
+      );
+    } catch (error) { primary = error; }
+    const errors: unknown[] = primary === undefined ? [] : [primary];
+    try { await lease?.release(); } catch (error) { errors.push(error); }
+    try { await bridge.close(); } catch (error) { errors.push(error); }
+    if (errors.length) throw operationFailure(errors);
+    return result!;
+  }
+  return runProbe(directArgs, url,
     { executable, environment, signal, timeoutMs, maxOutputBytes, sourceConsistency: 'unversioned' });
 }
 

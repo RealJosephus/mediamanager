@@ -96,7 +96,8 @@ interface PlaybackDependencies<Library extends PlaybackLibrary = PlaybackLibrary
     & Partial<Pick<HlsService, 'hasEventPlaylist'>>;
   keyframes?: Pick<MatroskaKeyframeService, 'get'>;
   getLiveTvMediaSources?(): Pick<LiveTvMediaSources, 'getMediaSources'> | null | undefined;
-  getLiveStreams?(): Pick<LiveStreamsService, 'getLiveStream' | 'hasByteReader' | 'openRead' | 'open' | 'closeLiveStream' | 'streamFile'> | null | undefined;
+  getLiveStreams?(): (Pick<LiveStreamsService, 'getLiveStream' | 'hasByteReader' | 'openRead' | 'open' | 'closeLiveStream' | 'streamFile'>
+    & Partial<Pick<LiveStreamsService, 'getTunerHostId'>>) | null | undefined;
 }
 
 export interface PlaybackAccess { user?: PlaybackUser }
@@ -678,7 +679,9 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
         if (kind === 'event') {
           const openRead: OpenLiveRead | undefined = liveId && liveStreams?.hasByteReader?.(liveId) ? input => liveStreams.openRead(liveId, input) : undefined;
           const accessPath = openRead || liveHttpHlsUrl(source) ? undefined : this.accessPath({ Id: source.Id, Path: source.Path });
-          await hls.eventPlaylist(source, accessPath, options, request, response, { openRead, itemId: item.Id });
+          await hls.eventPlaylist(source, accessPath, options, request, response, {
+            openRead, itemId: item.Id, tunerHostId: liveId ? liveStreams?.getTunerHostId?.(liveId) : undefined,
+          });
           return;
         }
         if (keyframeRequest) {

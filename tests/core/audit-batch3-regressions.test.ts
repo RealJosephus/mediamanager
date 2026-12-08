@@ -6,10 +6,17 @@ import type { PostgresDatabase } from '../../src/database/postgres.js';
 import type { SessionOptions, SessionStore } from '../../src/sessions/session-contracts.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { listeningPort } from '../helpers/listening-port.ts';
 import { readXml } from '../../src/core/xml.js';
 import { XmlTokenCursor } from '../../src/core/xml-stream.js';
 import { descriptiveProbeInfo } from '../../src/storage/probe-tags.js';
+import { probeRemoteRaw } from '../../src/storage/ffprobe.js';
 import { convertSubtitle } from '../../src/playback/subtitles.js';
+import { hlsArguments, hlsPlan } from '../../src/playback/hls.js';
+import { LiveStreamProbe } from '../../src/playback/live-stream-probe.js';
 import { LiveStreamReadBridge } from '../../src/playback/live-stream-bridge.js';
 import { requestNetworkInfo } from '../../src/network/http-request.js';
 import { captureMediaProcess } from '../../src/media-execution/process.js';
@@ -154,4 +161,130 @@ test('SessionService strips deleted users from AdditionalUsers and bounds cached
   assert.equal(sessions.getSession(info.Id).AdditionalUsers.length, 1);
   await sessions.endByUser('22222222-2222-2222-2222-222222222222');
   assert.equal(sessions.getSession(info.Id).AdditionalUsers.length, 0);
+});
+
+test('A04: liveHttpHls, LiveStreamProbe, probeRemoteRaw, and LiveStreamReadBridge enforce unified outbound destination and credential scoping', async t => {
+  const seenA: Array<Record<string, string | string[] | undefined>> = [];
+  const seenB: Array<Record<string, string | string[] | undefined>> = [];
+  let seenC = 0;
+
+  const serverC = http.createServer((_req, res) => { seenC++; res.writeHead(200).end('private-c'); });
+  const serverB = http.createServer((req, res) => {
+    seenB.push({ ...req.headers });
+    res.writeHead(200, { 'Content-Type': 'video/mp2t' }).end('segment-b');
+  });
+  let originB = '', originC = '';
+  const serverA = http.createServer((req, res) => {
+    seenA.push({ ...req.headers });
+    if (req.url === '/master.m3u8') {
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }).end(
+        `#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n${originB}/seg.ts\n#EXT-X-ENDLIST\n`,
+      );
+      return;
+    }
+    if (req.url === '/redirect-b') { res.writeHead(302, { Location: `${originB}/redirected.ts` }).end(); return; }
+    if (req.url === '/redirect-c') { res.writeHead(302, { Location: `${originC}/secret.ts` }).end(); return; }
+    res.writeHead(200).end('origin-a');
+  });
+  for (const srv of [serverA, serverB, serverC]) { srv.listen(0, '127.0.0.1'); await once(srv, 'listening'); }
+  const originA = `http://127.0.0.1:${listeningPort(serverA)}`;
+  originB = `http://127.0.0.1:${listeningPort(serverB)}`;
+  originC = `http://127.0.0.1:${listeningPort(serverC)}`;
+  t.after(async () => {
+    for (const srv of [serverA, serverB, serverC]) {
+      srv.closeAllConnections();
+      await new Promise<void>(resolve => srv.close(() => resolve()));
+    }
+  });
+
+  // 1. LiveStreamReadBridge rejects unapproved private origins upfront, strips all custom headers on cross-origin subresources/redirects, and blocks redirects to unapproved private origins.
+  const bridge = new LiveStreamReadBridge();
+  t.after(() => bridge.close());
+  await assert.rejects(
+    bridge.leaseRemoteHttp(`${originA}/master.m3u8`, { allowedPrivateOrigins: [] }),
+    /private, loopback, or link-local addresses are not allowed/u,
+  );
+
+  const headers = { Authorization: 'Bearer secret-token', 'X-Original-Input': 'custom-secret' };
+  const hlsLease = await bridge.leaseRemoteHttp(`${originA}/master.m3u8`, {
+    allowedPrivateOrigins: [originA, originB],
+    headers,
+  });
+  t.after(() => hlsLease.release());
+  const manifestRes = await fetch(hlsLease.url);
+  assert.equal(manifestRes.status, 200);
+  const rewritten = await manifestRes.text();
+  const segLine = rewritten.split('\n').find(line => line && !line.startsWith('#'))!;
+  const segRes = await fetch(new URL(segLine, hlsLease.url));
+  assert.equal(segRes.status, 200);
+  assert.equal(await segRes.text(), 'segment-b');
+  assert.equal(seenA[0].authorization, 'Bearer secret-token');
+  assert.equal(seenA[0]['x-original-input'], 'custom-secret');
+  assert.equal(seenB[0].authorization, undefined);
+  assert.equal(seenB[0]['x-original-input'], undefined);
+
+  const redirectLease = await bridge.leaseRemoteHttp(`${originA}/redirect-b`, {
+    allowedPrivateOrigins: [originA, originB],
+    headers,
+  });
+  t.after(() => redirectLease.release());
+  const redirectRes = await fetch(redirectLease.url);
+  assert.equal(redirectRes.status, 200);
+  assert.equal(await redirectRes.text(), 'segment-b');
+  assert.equal(seenB[1].authorization, undefined);
+  assert.equal(seenB[1]['x-original-input'], undefined);
+
+  const blockedRedirectLease = await bridge.leaseRemoteHttp(`${originA}/redirect-c`, {
+    allowedPrivateOrigins: [originA],
+    headers,
+  });
+  t.after(() => blockedRedirectLease.release());
+  const blockedRes = await fetch(blockedRedirectLease.url);
+  assert.ok(blockedRes.status >= 400);
+  assert.equal(seenC, 0);
+
+  // 2. probeRemoteRaw rejects private/metadata IPs before spawning ffprobe.
+  await assert.rejects(
+    probeRemoteRaw(`${originA}/master.m3u8`, { executable: 'mediamanager-nonexistent-ffprobe-test' }),
+    /private, loopback, or link-local addresses are not allowed/u,
+  );
+  await assert.rejects(
+    probeRemoteRaw('http://169.254.169.254/latest/meta-data/', { executable: 'mediamanager-nonexistent-ffprobe-test' }),
+    /private, loopback, or link-local addresses are not allowed/u,
+  );
+
+  // 3. LiveStreamProbe enforces bridge policy even when tunerHttpOrigins callback is omitted.
+  let directProbeCalls = 0;
+  const liveProbe = new LiveStreamProbe({
+    cachePath: tmpdir(),
+    mediaEncoder: { probePath: 'mediamanager-nonexistent-ffprobe-test', probeThreads: 1 },
+    probe: async () => { directProbeCalls++; return { raw: { streams: [], format: {} } }; },
+  });
+  t.after(() => liveProbe.close());
+  await assert.rejects(
+    liveProbe.addMediaInfo({ Protocol: 'Http', Path: `${originA}/master.m3u8`, MediaStreams: [] }, { addProbeDelay: false }),
+    /private, loopback, or link-local addresses are not allowed/u,
+  );
+  assert.equal(directProbeCalls, 0);
+
+  // 4. hlsArguments for liveHttpHls rejects raw external URLs and requires bridged loopback URLs with http,tcp and no -headers.
+  const livePlan = hlsPlan(
+    { Protocol: 'Http', Path: 'https://tuner.example/live.m3u8', Container: 'hls', LiveStreamId: 'live-1', IsInfiniteStream: true, MediaStreams: [
+      { Type: 'Video', Index: 0, Codec: 'h264', Width: 1280, Height: 720 },
+      { Type: 'Audio', Index: 1, Codec: 'aac', Channels: 2, SampleRate: 48000 },
+    ] },
+    { LiveInput: true, HlsManifest: true, SegmentContainer: 'ts', VideoCodec: 'h264', AudioCodec: 'aac' },
+  );
+  assert.equal(livePlan.liveHttpHls, true);
+  const eventId = 'b'.repeat(32);
+  assert.throws(
+    () => hlsArguments('https://tuner.example/live.m3u8', livePlan, tmpdir(), 0, 0n, { threads: 1, version: '8.0', maxMuxingQueueSize: 128 }, undefined, eventId),
+    TypeError,
+  );
+  const bridgedArgs = hlsArguments(
+    `http://127.0.0.1:43210/${'a'.repeat(64)}/abc123.sig456.m3u8`,
+    livePlan, tmpdir(), 0, 0n, { threads: 1, version: '8.0', maxMuxingQueueSize: 128, requestHeaders: headers }, undefined, eventId,
+  );
+  assert.equal(bridgedArgs[bridgedArgs.indexOf('-protocol_whitelist') + 1], 'http,tcp');
+  assert.equal(bridgedArgs.includes('-headers'), false);
 });

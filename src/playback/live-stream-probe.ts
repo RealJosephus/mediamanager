@@ -166,8 +166,8 @@ export class LiveStreamProbe {
         } else if (source.Protocol === 'File') {
           if (!this.probeFile) throw new TypeError('A file tuner source requires mapped probe access.');
           information = await this.probeFile(source, options);
-        } else if (source.Protocol === 'Http' && source.Path && this.pathOptions.tunerHttpOrigins) {
-          const allowedPrivateOrigins = await this.pathOptions.tunerHttpOrigins(tunerHostId);
+        } else if (source.Protocol === 'Http' && source.Path) {
+          const allowedPrivateOrigins = (await this.pathOptions.tunerHttpOrigins?.(tunerHostId)) ?? [];
           lease = await this.#bridge.leaseRemoteHttp(source.Path, { signal, allowedPrivateOrigins, headers: source.RequiredHttpHeaders ?? undefined });
           information = this.#normalize((await this.probe(lease.url, { ...options, requiredHttpHeaders: undefined })).raw, source);
         } else information = this.#normalize((await this.probe(source.Path, options)).raw, source);

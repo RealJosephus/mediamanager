@@ -24,6 +24,7 @@ type OutboundFetch = {
 export interface OutboundFetchOptions extends OutboundUrlOptions {
   fetch?: OutboundFetch;
   headers?: RequestInit['headers'];
+  crossOriginHeaders?: RequestInit['headers'];
   method?: string;
   maxRedirects?: number;
   redirectUrl?(target: URL): string | URL | null | undefined;
@@ -245,6 +246,7 @@ export async function safeOutboundFetch(url: string | URL, {
   fetch: fetchImpl = globalThis.fetch,
   signal,
   headers,
+  crossOriginHeaders,
   method,
   maxRedirects = 5,
   allowPrivateAddresses = false,
@@ -260,7 +262,7 @@ export async function safeOutboundFetch(url: string | URL, {
     const destination = await approveOutboundDestination(current, { allowPrivateAddresses, allowedPrivateHosts, allowedPrivateOrigins, allowedOrigins, lookup, signal });
     const parsed = destination.url;
     if (initialOrigin === null) initialOrigin = parsed.origin;
-    else if (parsed.origin !== initialOrigin) currentHeaders = stripSensitiveHeaders(currentHeaders);
+    else if (parsed.origin !== initialOrigin) currentHeaders = crossOriginHeaders !== undefined ? crossOriginHeaders : stripSensitiveHeaders(currentHeaders);
     const response = await fetchApprovedDestination(destination, fetchImpl, { signal, headers: currentHeaders, ...(method && { method }) });
     if (redirectStatuses.has(response.status)) {
       const location = response.headers?.get?.('location');

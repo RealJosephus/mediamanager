@@ -650,6 +650,7 @@ interface HlsServiceOptions {
   onProcess?(event: HlsProcessEvent): unknown;
   onProgress?(event: HlsProgressEvent): unknown;
   onEventStop?(liveStreamId: string, playSessionId?: string | null): unknown;
+  tunerHttpOrigins?(hostId?: string | null): Promise<string[]>;
 }
 
 interface HlsJobInput {
@@ -663,8 +664,15 @@ interface HlsJobInput {
   openRead?: OpenLiveRead;
   eventId?: string;
   itemId?: string;
+  tunerHostId?: string | null;
   disc?: HlsDiskInput;
   audioTimeline?: string;
+}
+
+function liveHttpHeaders(headers: object | null | undefined): Record<string, string> | undefined {
+  if (!headers) return undefined;
+  const entries = Object.entries(headers).filter((entry): entry is [string, string] => typeof entry[1] === 'string');
+  return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
 export interface HlsEventAccess {
@@ -746,16 +754,17 @@ export class HlsService {
   declare readonly onProcess: NonNullable<HlsServiceOptions['onProcess']>;
   declare readonly onProgress: NonNullable<HlsServiceOptions['onProgress']>;
   declare readonly onEventStop?: HlsServiceOptions['onEventStop'];
+  declare readonly tunerHttpOrigins?: HlsServiceOptions['tunerHttpOrigins'];
 
   constructor({ vfs, bridge, remux, mediaEncoder, getCacheDirectory, getEncodingOptions, maxConcurrentJobs = 4, maxCompletedCacheJobs = 64, idleTimeoutMs = 60000,
     completedCacheTtlMs = 24 * 60 * 60 * 1000, activityTimeoutMs = 5 * 60 * 1000, timeoutMs = 21600000,
-    onError = () => {}, onProcess = () => {}, onProgress = () => {}, onEventStop }: HlsServiceOptions) {
+    onError = () => {}, onProcess = () => {}, onProgress = () => {}, onEventStop, tunerHttpOrigins }: HlsServiceOptions) {
     if (!vfs) throw new TypeError('HLS requires VFS.');
     if (!mediaEncoder) throw new TypeError('HLS requires its startup media encoder.');
     if (typeof getCacheDirectory !== 'function' || typeof getEncodingOptions !== 'function') throw new TypeError('HLS requires current encoding and transcode directory callbacks.');
     for (const value of [maxConcurrentJobs, maxCompletedCacheJobs, idleTimeoutMs, completedCacheTtlMs, activityTimeoutMs, timeoutMs]) if (!Number.isSafeInteger(value) || value < 1) throw new TypeError('Positive HLS limits are required.');
     Object.assign(this, { vfs, mediaEncoder, remux: remux ?? new RemuxService({ vfs, bridge, mediaEncoder }), ownsRemux: !remux,
-      getCacheDirectory, getEncodingOptions, maxConcurrentJobs, maxCompletedCacheJobs, idleTimeoutMs, completedCacheTtlMs, activityTimeoutMs, timeoutMs, onError, onProcess, onProgress, onEventStop });
+      getCacheDirectory, getEncodingOptions, maxConcurrentJobs, maxCompletedCacheJobs, idleTimeoutMs, completedCacheTtlMs, activityTimeoutMs, timeoutMs, onError, onProcess, onProgress, onEventStop, tunerHttpOrigins });
     this.#cache = new TranscodeCache('hls', onError);
   }
   #track<Result>(operation: () => Result | PromiseLike<Result>): Promise<Result> {
@@ -888,11 +897,11 @@ export class HlsService {
       void this.#remove(victim).catch(error => this.onError(error));
     }
   }
-  #createJob({ key, plan, options, source, virtualPath, version, cacheDirectory, openRead, eventId, itemId, disc, audioTimeline }: HlsJobInput) {
+  #createJob({ key, plan, options, source, virtualPath, version, cacheDirectory, openRead, eventId, itemId, tunerHostId, disc, audioTimeline }: HlsJobInput) {
     if (this.#closed) throw failure('closed', 'HLS is closed.');
     this.#evictCompletedCacheOverflow();
     if ([...this.#jobs.values()].filter(value => !value.exited && !matchesJob(value, options.DeviceId, options.PlaySessionId)).length >= this.maxConcurrentJobs) throw failure('busy', 'The HLS concurrency limit has been reached.');
-    const job: HlsJob = { key, plan, options, source, virtualPath, version, cacheDirectory, openRead, eventId, itemId, disc, audioTimeline,
+    const job: HlsJob = { key, plan, options, source, virtualPath, version, cacheDirectory, openRead, eventId, itemId, tunerHostId, disc, audioTimeline,
       controller: new AbortController(), readers: 0, activeSegments: new Map(), pendingReaders: new Set(), tail: Promise.resolve(), lastTouchedAt: Date.now(),
       directory: this.#cache.create(cacheDirectory) };
     job.directory.catch(() => {});
@@ -928,7 +937,7 @@ export class HlsService {
   }
 
   eventPlaylist(source: HlsSource, virtualPath: string | undefined, options: HlsOptions, request: BinaryRequest, response: ServerResponse,
-    { openRead, itemId }: { openRead?: OpenLiveRead; itemId?: string } = {}) {
+    { openRead, itemId, tunerHostId }: { openRead?: OpenLiveRead; itemId?: string; tunerHostId?: string | null } = {}) {
     return this.#track(async () => {
       const configuration = this.getEncodingOptions();
       const plan: HlsExecutablePlan = { ...this.plan(source, options, configuration), execution: {
@@ -954,7 +963,7 @@ export class HlsService {
         version, disc ? undefined : this.#versionOwner(virtualPath, version), request.headers['user-agent'], options.DeviceId, options.PlaySessionId, options.PlaybackUserId, cachePlan(plan)])).digest('hex');
       const current = this.#jobs.get(key);
       const job = current ?? this.#createJob({ key, plan, options, source, virtualPath, version, cacheDirectory, openRead, disc,
-        eventId: randomUUID().replaceAll('-', ''), itemId: ownerItemId });
+        eventId: randomUUID().replaceAll('-', ''), itemId: ownerItemId, tunerHostId });
       await this.#withEventReader(job, request, response, async signal => {
         const directory = await job.directory, playlist = path.join(directory, 'main.m3u8');
         if (!job.eventStart) {
@@ -1225,20 +1234,26 @@ export class HlsService {
       if (job.sessionAudio) lifetime.snapshotDirectory = await job.directory;
       const bufferMs = job.source.BufferMs;
       if (job.plan.live && bufferMs != null && bufferMs > 0) await delay(bufferMs, undefined, { signal });
-      if (!job.plan.liveHttpHls) {
-        if (job.openRead) {
-          this.#liveBridge ??= new LiveStreamReadBridge();
-          lease = await this.#liveBridge.lease(job.openRead, { signal });
-        } else if (job.disc) lease = await leaseDiscInput(this.remux.bridge, job.disc, this.mediaEncoder, lifetime);
-        else lease = await this.remux.bridge.lease(requireVirtualMediaPath(job.virtualPath), { ...lifetime, version: job.version });
-      }
-      // Give FFmpeg the manifest's origin for relative variants, keys and segments.
-      const inputUrl = job.plan.liveHttpHls ? job.source.Path : lease?.url;
+      if (job.plan.liveHttpHls) {
+        if (!job.source.Path) throw failure('invalid-response', 'The HLS source has no readable input.');
+        const allowedPrivateOrigins = (await this.tunerHttpOrigins?.(job.tunerHostId)) ?? [];
+        this.#liveBridge ??= new LiveStreamReadBridge();
+        lease = await this.#liveBridge.leaseRemoteHttp(job.source.Path, {
+          signal,
+          allowedPrivateOrigins,
+          headers: liveHttpHeaders(job.source.RequiredHttpHeaders),
+        });
+      } else if (job.openRead) {
+        this.#liveBridge ??= new LiveStreamReadBridge();
+        lease = await this.#liveBridge.lease(job.openRead, { signal });
+      } else if (job.disc) lease = await leaseDiscInput(this.remux.bridge, job.disc, this.mediaEncoder, lifetime);
+      else lease = await this.remux.bridge.lease(requireVirtualMediaPath(job.virtualPath), { ...lifetime, version: job.version });
+      const inputUrl = lease?.url;
       if (!inputUrl) throw failure('invalid-response', 'The HLS source has no readable input.');
       subtitles = await stageSubtitleBurn(this.remux.subtitleBurn, job.source, job.plan.burnSubtitle, job.virtualPath, signal);
       if (job.plan.externalAudio) externalAudio = await this.remux.leaseSidecar(job.plan.externalAudio.path, lifetime);
       const args = hlsArguments(inputUrl, job.plan, await job.directory, startNumber, runtimeTicks,
-        { ...job.plan.execution, requestHeaders: job.source.RequiredHttpHeaders }, subtitles, job.eventId, externalAudio?.url);
+        job.plan.execution, subtitles, job.eventId, externalAudio?.url);
       if (live) args.unshift('-progress', 'pipe:1');
       if (throttle?.interactive) args[args.indexOf('-nostdin')] = '-stdin';
       checkAbort(signal);

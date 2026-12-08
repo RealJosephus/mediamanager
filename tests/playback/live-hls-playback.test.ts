@@ -188,7 +188,8 @@ for (const channelType of ['TV', 'Radio']) test(`an opened ${channelType} channe
       assert.ok(audioFlag >= 0);
       assert.ok(['aac', 'libfdk_aac', 'aac_at'].includes(processes[0][audioFlag + 1]));
     }
-    assert.ok(processes[0].includes('[private headers]'));
+    assert.ok(!processes[0].includes('-headers'), 'Live HTTP HLS must scope RequiredHttpHeaders in the bridge instead of passing raw headers to FFmpeg.');
+    assert.equal(processes[0][processes[0].indexOf('-protocol_whitelist') + 1], 'http,tcp');
     assert.ok(processes[0].includes('[private source]'));
   } finally {
     await runtime?.close();
