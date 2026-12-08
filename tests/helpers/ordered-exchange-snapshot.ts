@@ -4,7 +4,7 @@ import type { RowProjection } from '../../src/migration/database-transfer.js';
 import { NativeTextCell } from '../../src/database/native-text.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { nativeInsertionOrderedTables, nativeMapOrderTables, scanNativeRelationRows } from '../../src/database/native-relation-order.js';
+import { nativeInsertionOrderedTables, scanNativeRelationRows } from '../../src/database/native-relation-order.js';
 import { tableDefinition } from '../../src/database/model.js';
 import { canonicalCell } from '../../src/database/values.js';
 import { wireDate } from '../../src/users/native.js';
@@ -17,7 +17,7 @@ export async function orderedExchangeSnapshot(database: SnapshotDatabase, { sign
   }
   const snapshot = await completeSnapshot(database, { signal, rowTransform }), insertionOrder: Partial<Record<string, { rows: number; sha256: string; }>> = {};
   for (const name of nativeInsertionOrderedTables) {
-    if (insertionRowTransform === rowTransform && !nativeMapOrderTables.includes(name)) {
+    if (insertionRowTransform === rowTransform) {
       // databaseDigest already hashes these tables in their native insertion
       // order, including every cell. Reuse this scan at the same boundary.
       const { rows, sha256 } = snapshot.tables.find(table => table.name === name)!;

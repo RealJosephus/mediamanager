@@ -9,7 +9,10 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
+import { BackupRollback } from '../../src/system/backup-rollback.js';
 import { validationExecutable } from '../../tools/validation/paths.ts';
 import { listeningPort } from '../helpers/listening-port.ts';
 import { readXml } from '../../src/core/xml.js';
@@ -327,4 +330,48 @@ test('lyric upload route and saveLyricBytes enforce the same maximumLyricBytes l
     }),
     { status: 413 },
   );
+});
+
+test('R21: BackupRollback enforces v1 journal schema and rejects legacy binding alias, null owner, or missing file digest', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'mm-r21-rollback-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const root = path.join(dir, 'target');
+  const pending = path.join(dir, 'pending');
+  const journal = path.join(pending, 'rollback');
+  await mkdir(root, { recursive: true });
+  await mkdir(journal, { recursive: true });
+  const filename = path.join(root, 'sub', 'item.json');
+  const entry = { key: 'config/sub/item.json', size: 4, sha256: '0'.repeat(64), storageBinding: 'bind-1' };
+  const target = {
+    key: entry.key, filename, root, parts: ['sub', 'item.json'], api: path, local: true,
+  };
+  const rollback = new BackupRollback(pending, [entry], new Map([[entry.key, target]]));
+
+  const expectUndoFailure = (promise: Promise<unknown>, pattern: RegExp) => assert.rejects(
+    promise,
+    error => error instanceof AggregateError
+      && error.errors.some(inner => inner instanceof Error && pattern.test(inner.message)),
+  );
+
+  // Reject directory record with owner: null.
+  await writeFile(path.join(journal, '0-1.dir'), JSON.stringify({ key: entry.key, owner: null, storageBinding: 'bind-1' }));
+  await expectUndoFailure(rollback.undo(op => op()), /Invalid backup rollback record/u);
+  await rm(path.join(journal, '0-1.dir'));
+
+  // Reject file record missing sha256 when existed === true.
+  await writeFile(path.join(journal, '0.json'), JSON.stringify({ key: entry.key, existed: true, parentOwner: '1:2' }));
+  await expectUndoFailure(rollback.undo(op => op()), /Invalid backup rollback record/u);
+  await rm(path.join(journal, '0.json'));
+
+  // Reject file record missing parentOwner key.
+  await writeFile(path.join(journal, '0.json'), JSON.stringify({ key: entry.key, existed: false }));
+  await expectUndoFailure(rollback.undo(op => op()), /Invalid backup rollback record/u);
+  await rm(path.join(journal, '0.json'));
+
+  // Reject non-local directory record using legacy "binding" alias instead of "storageBinding".
+  const remoteTarget = { ...target, local: false };
+  const remoteRollback = new BackupRollback(pending, [entry], new Map([[entry.key, remoteTarget]]));
+  const stubFiles = testDouble<import('../../src/storage/files.js').StorageFileSystem>({});
+  await writeFile(path.join(journal, '0-1.dir'), JSON.stringify({ key: entry.key, owner: '1:2', binding: 'bind-1' }));
+  await expectUndoFailure(remoteRollback.undo(op => op(stubFiles, async () => 'bind-1')), /storage volume|storage binding|different volume/iu);
 });

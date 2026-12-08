@@ -8,7 +8,7 @@ import type { BigIntStats, Stats } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseConfigurationXml } from '../core/configuration-xml.js';
-import { exportCurrentSqlite, databaseDigest, databaseDigestWithProjection, getNativeEnvelope, mapOrderDigests } from './database-transfer.js';
+import { exportCurrentSqlite, databaseDigest, databaseDigestWithProjection, getNativeEnvelope } from './database-transfer.js';
 import type { TableDigest, TransferDatabase, TransferEnvelope } from './database-transfer.js';
 import type { InstanceBinding, PostgresDatabase } from '../database/postgres.js';
 import { verifyPostgresTransferContract } from '../database/postgres-transfer-contract.js';
@@ -1143,7 +1143,6 @@ async function captureSourceIdentity(database: StatePackageSource, instanceState
     return {
       tables,
       projectedTables,
-      mapOrder: await mapOrderDigests(current, { signal }),
       pathProjection: projector.statistics(),
       instanceBinding: postgresContract?.instanceBinding ?? null,
       portableMountContract: sourcePortableMountContract,
@@ -1177,7 +1176,7 @@ async function captureSourceIdentity(database: StatePackageSource, instanceState
     },
     remoteAssets: remotePlan?.assets ?? [],
   };
-  return { identity, mapOrder: databaseState.mapOrder };
+  return { identity };
 }
 
 function captureRequestDigest({ sourceSha256, baseline, extensionState, mediaAccess, portableMountContract }: {
@@ -1412,7 +1411,7 @@ async function createStatePackageOwned(options: CreateStatePackageOptions, lease
   await validateMediaAccessPlan(sourceMediaAccess, database);
   const mediaAccess = projectMediaAccessPlan(sourceMediaAccess, sourcePortableMountContract, exportPortableMountContract);
   const remotePlan = remoteState ? await inspectRemoteAssets({ ...remoteState, signal }) : undefined;
-  const { identity: sourceIdentity, mapOrder } = await captureSourceIdentity(database, instanceState, remotePlan, {
+  const { identity: sourceIdentity } = await captureSourceIdentity(database, instanceState, remotePlan, {
     requirePinnedEnvelope: !testOnlyAllowSyntheticEnvelope,
     targetPortableMountContract: exportPortableMountContract,
     instanceStatePaths: { programData: instanceState.paths.programData, metadata: instanceState.paths.metadata },
@@ -1432,7 +1431,7 @@ async function createStatePackageOwned(options: CreateStatePackageOptions, lease
   catch (error) { if (failureProperty(error, 'code') !== 'ENOENT') throw error; }
   if (destinationMetadata) {
     if (!destinationMetadata.isDirectory() || destinationMetadata.isSymbolicLink()) throw new Error('State package destination already exists and is not a complete package directory');
-    const { manifest: existing } = await verifyStatePackageDetailed(destination, mapOrder);
+    const { manifest: existing } = await verifyStatePackageDetailed(destination);
     if (existing.captureRequestSha256 !== requestSha256 || canonicalJson(existing.source) !== canonicalJson(sourceIdentity)) {
       throw new Error('Existing state package was created from a different request or source generation');
     }
@@ -1477,7 +1476,7 @@ async function createStatePackageOwned(options: CreateStatePackageOptions, lease
       hasCommitted = true;
     } catch (error) { if (failureProperty(error, 'code') !== 'ENOENT') throw error; }
     if (hasCommitted) {
-      const { manifest: committed } = await verifyStatePackageDetailed(staging, mapOrder);
+      const { manifest: committed } = await verifyStatePackageDetailed(staging);
       if (committed.captureRequestSha256 !== requestSha256 || canonicalJson(committed.source) !== canonicalJson(sourceIdentity)) {
         throw new Error('Committed state package staging was created from a different request or source generation');
       }
@@ -1651,7 +1650,7 @@ async function createStatePackageOwned(options: CreateStatePackageOptions, lease
       instanceStatePaths: { programData: instanceState.paths.programData, metadata: instanceState.paths.metadata },
       signal,
     });
-    if (canonicalJson(finalSource.identity) !== canonicalJson(sourceIdentity) || canonicalJson(finalSource.mapOrder) !== canonicalJson(mapOrder)) {
+    if (canonicalJson(finalSource.identity) !== canonicalJson(sourceIdentity)) {
       throw new Error('Package source database or remote generation changed during capture');
     }
     const finalWriteBarrier = await assertCaptureSessionHeld(captureSession, instanceState, 'post');
@@ -1665,7 +1664,7 @@ async function createStatePackageOwned(options: CreateStatePackageOptions, lease
     const commit = { generation: progress.generation,
       manifestSha256: (await readRegularFileBounded(staging, manifestFilename, controlFileLimits.manifest, 'State package manifest')).sha256 };
     lease.assertHeld(); await writeJsonAtomic(staging, 'COMMITTED', committedTemporaryPath, commit);
-    const { manifest: verified } = await verifyStatePackageDetailed(staging, mapOrder);
+    const { manifest: verified } = await verifyStatePackageDetailed(staging);
     signal?.throwIfAborted();
     lease.assertHeld();
     await rename(staging, destination);
@@ -1682,7 +1681,7 @@ function verifyTableDigests(expected: unknown, actual: TableDigest[]): asserts e
   if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('Database content digest mismatch');
 }
 
-async function verifyStatePackageDetailed(directory: string, expectedMapOrder?: readonly TableDigest[]):
+async function verifyStatePackageDetailed(directory: string):
   Promise<{ manifest: StatePackageManifest; manifestSha256: string }> {
   directory = path.resolve(directory);
   await assertPhysicalDirectory(directory, directory, 'State package');
@@ -1778,11 +1777,6 @@ async function verifyStatePackageDetailed(directory: string, expectedMapOrder?: 
       instanceStatePaths: { programData: instanceState.paths.programData, metadata: instanceState.paths.metadata },
     });
     verifyTableDigests(packagedDatabase.tables, await databaseDigest(database, { rowTransform: pathProjector.projectRow }));
-    // Historical manifests seal the complete SQLite file but hash map rows by
-    // primary key. Compare the sealed file's order directly on capture/reuse.
-    if (expectedMapOrder && canonicalJson(await mapOrderDigests(database)) !== canonicalJson(expectedMapOrder)) {
-      throw new Error('Packaged database relation order differs from the current source snapshot');
-    }
     if (pathProjector.statistics().auditedPaths !== packagedDatabase.pathProjection.auditedPaths) {
       throw new Error('Database portable path audit differs from its manifest');
     }

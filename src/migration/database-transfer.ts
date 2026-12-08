@@ -5,9 +5,9 @@ import { link, lstat, open, realpath, stat, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { failureProperty, operationFailure, withCleanup } from '../core/operation-failure.js';
-import { nativeModel, quoteIdentifier as q, tableDefinition } from '../database/model.js';
+import { nativeModel, quoteIdentifier as q } from '../database/model.js';
 import type { NativeTable } from '../database/model.js';
-import { nativeInsertionOrderedTables, nativeMapOrderTables, nativeMapOrderReceiptKey } from '../database/native-relation-order.js';
+import { nativeInsertionOrderedTables } from '../database/native-relation-order.js';
 import type { NativeRelationPage, NativeRelationScanOptions } from '../database/native-relation-order.js';
 import {
   assertPinnedNativeEnvelope,
@@ -57,7 +57,7 @@ export type RowProjection = (table: string, row: ExchangeRow) => ExchangeRow;
 export type TableDigest = TransferReceipt['sourceTables'][number];
 type BatchOptions = { batchSize?: number; signal?: AbortSignal };
 type DigestOptions = BatchOptions & { rowTransform?: RowProjection };
-type DigestScanOptions = BatchOptions & { batchSize: number; tables?: readonly NativeTable[]; orderedMaps?: boolean };
+type DigestScanOptions = BatchOptions & { batchSize: number; tables?: readonly NativeTable[] };
 type TransferCursor = { kind: 'insertion'; position: bigint | undefined } | { kind: 'primary-key'; key: ExchangeRow };
 type TransferPage = { rows: ExchangeRow[]; more: boolean; after?: TransferCursor };
 
@@ -234,7 +234,7 @@ export async function databaseDigestWithProjection(database: ExchangeReader, pro
 }
 
 async function databaseDigests(database: ExchangeReader, transforms: readonly (RowProjection | undefined)[], {
-  batchSize, signal, tables = nativeModel.tables, orderedMaps = false
+  batchSize, signal, tables = nativeModel.tables
 }: DigestScanOptions): Promise<TableDigest[][]> {
   if (transforms.some(transform => transform !== undefined && typeof transform !== 'function')) throw new TypeError('rowTransform must be a function');
   const results: TableDigest[][] = transforms.map(() => []);
@@ -246,7 +246,7 @@ async function databaseDigests(database: ExchangeReader, transforms: readonly (R
     let after: TransferCursor | undefined;
     for (;;) {
       signal?.throwIfAborted();
-      const page = await transferBatch(database, table, batchSize, after, orderedMaps);
+      const page = await transferBatch(database, table, batchSize, after);
       const batch = page.rows;
       for (const original of batch) {
         let unchanged: string | undefined;
@@ -267,19 +267,11 @@ async function databaseDigests(database: ExchangeReader, transforms: readonly (R
   return results;
 }
 
-// Existing receipts and package manifests hash these two tables by primary key.
-// Verify their SQLite row order separately so historical manifests remain usable.
-export async function mapOrderDigests(database: ExchangeReader, { batchSize = 128, signal }: BatchOptions = {}): Promise<TableDigest[]> {
-  const [digests] = await databaseDigests(database, [undefined], { batchSize, signal,
-    tables: nativeMapOrderTables.map(tableDefinition), orderedMaps: true });
-  return digests;
-}
-
 async function transferBatch(database: ExchangeReader, table: NativeTable, batchSize: number,
-  after: TransferCursor | undefined, orderedMaps = true): Promise<TransferPage> {
+  after: TransferCursor | undefined): Promise<TransferPage> {
   if (!Number.isSafeInteger(batchSize) || batchSize < 1) throw new TypeError('Invalid migration batch size');
   batchSize = Math.min(batchSize, 128);
-  if (nativeInsertionOrderedTables.includes(table.name) && (orderedMaps || !nativeMapOrderTables.includes(table.name))) {
+  if (nativeInsertionOrderedTables.includes(table.name)) {
     const page = await database.relationRowsInInsertionOrder(table.name, {
       limit: batchSize, after: after?.kind === 'insertion' ? after.position : undefined, consumer: 'exchange',
     });
@@ -290,13 +282,6 @@ async function transferBatch(database: ExchangeReader, table: NativeTable, batch
   });
   return { rows, more: rows.length === batchSize,
     after: rows.length ? { kind: 'primary-key', key: Object.fromEntries(table.primaryKey.map(key => [key, rows[rows.length - 1][key]])) } : undefined };
-}
-
-async function verifyCommittedMapOrder(target: PostgresTransferDatabase, expected: TableDigest[], options: BatchOptions) {
-  const sealed = await target.getState(nativeMapOrderReceiptKey);
-  if (sealed !== JSON.stringify(expected) || !same(await mapOrderDigests(target, options), expected)) {
-    throw new Error('Relation order differs from the committed transfer receipt');
-  }
 }
 
 function portablePathAuditTransform(contract: PortableMountContract): RowProjection {
@@ -526,7 +511,6 @@ export async function transferDatabase(source: TransferDatabase, target: Transfe
       rowTransform: auditedMountContract ? portablePathAuditTransform(auditedMountContract) : undefined,
     });
     const sourceIdentity = await transferIdentity(source);
-    const sourceMapOrder = await mapOrderDigests(source, { batchSize, signal });
     if (target.dialect === 'sqlite') {
       targetTransaction = true;
       target.database.exec('BEGIN IMMEDIATE');
@@ -591,7 +575,6 @@ export async function transferDatabase(source: TransferDatabase, target: Transfe
           || !same(actualTables, sourceTables)) {
           throw new Error('PostgreSQL migration target no longer matches its committed transfer receipt');
         }
-        await verifyCommittedMapOrder(target, sourceMapOrder, { batchSize, signal });
         if (source.dialect === 'sqlite') source.database.exec('ROLLBACK');
         else await source.client.query('ROLLBACK');
         sourceTransaction = false;
@@ -626,15 +609,14 @@ export async function transferDatabase(source: TransferDatabase, target: Transfe
       }
       tables.push({ name: table.name, rows: count, sha256: hash.digest('hex') });
     }
-    const copyOrder = sourceTables.map(table => sourceMapOrder.find(map => map.name === table.name) ?? table);
-    if (!same(tables, copyOrder)) throw new Error('Migration source changed within its repeatable-read snapshot');
+    if (!same(tables, sourceTables)) throw new Error('Migration source changed within its repeatable-read snapshot');
     await writeEnvelope(target, envelope);
     if (target.dialect === 'postgres' && sourceBinding) await target.writeInstanceBinding(sourceBinding);
     if (target.dialect === 'postgres' && transferMountContract) {
       await writePortableMountContract(target, transferMountContract);
     }
     const actual = await databaseDigest(target, { batchSize, signal });
-    if (!same(actual, sourceTables) || !same(await mapOrderDigests(target, { batchSize, signal }), sourceMapOrder)) {
+    if (!same(actual, sourceTables)) {
       throw new Error('Full field-by-field migration digest mismatch');
     }
     if (target.dialect === 'sqlite' && target.database.prepare('PRAGMA foreign_key_check').all().length) throw new Error('Target foreign key violations');
@@ -643,7 +625,6 @@ export async function transferDatabase(source: TransferDatabase, target: Transfe
     }
     if (target.dialect === 'postgres') {
       await target.writeTransferReceipt(receipt);
-      await target.setState(nativeMapOrderReceiptKey, JSON.stringify(sourceMapOrder));
     }
     if (source.dialect === 'sqlite') source.database.exec('ROLLBACK');
     else await source.client.query('ROLLBACK');
@@ -794,7 +775,6 @@ async function readStableSqliteFile(filename: string, options: BatchOptions, exp
     transaction = true;
     const envelope = await getNativeEnvelope(target);
     const tables = await databaseDigest(target, { batchSize: options.batchSize, signal: options.signal });
-    const mapOrder = await mapOrderDigests(target, options);
     await assertNamedFileGeneration(filename, generation, label);
     target.database.exec('ROLLBACK');
     transaction = false;
@@ -803,7 +783,7 @@ async function readStableSqliteFile(filename: string, options: BatchOptions, exp
     await assertStandaloneSqlite(filename, label);
     lease.assertHeld();
     await assertNamedFileGeneration(filename, generation, label);
-    return { envelope, tables, mapOrder, generation };
+    return { envelope, tables, generation };
   } catch (error) {
     const cleanupErrors: unknown[] = [];
     if (transaction && target) {
@@ -820,9 +800,9 @@ async function readStableSqliteFile(filename: string, options: BatchOptions, exp
 }
 
 function assertSqliteExportSnapshot(snapshot: Awaited<ReturnType<typeof readStableSqliteFile>>, expectedEnvelope: TransferEnvelope,
-  expectedTables: readonly TableDigest[], expectedMapOrder: readonly TableDigest[], label: string): void {
+  expectedTables: readonly TableDigest[], label: string): void {
   if (serializeNativeEnvelope(snapshot.envelope) !== serializeNativeEnvelope(expectedEnvelope)
-    || !same(snapshot.tables, expectedTables) || !same(snapshot.mapOrder, expectedMapOrder)) {
+    || !same(snapshot.tables, expectedTables)) {
     throw new Error(`${label} differs from the completed migration snapshot`);
   }
 }
@@ -873,12 +853,11 @@ async function verifyPublishedSqliteExport(source: TransferDatabase, filename: s
     const projector = createSqliteExportPathProjector({ sourceContract, targetContract,
       instanceStatePaths: options.instanceStatePaths });
     const tables = await databaseDigest(source, { batchSize, signal, rowTransform: projector.projectRow });
-    const mapOrder = await mapOrderDigests(source, { batchSize, signal });
     const firstRead = await readStableSqliteFile(filename, { batchSize, signal }, undefined, lease,
       'Published migration target');
     generation = firstRead.generation;
     if (serializeNativeEnvelope(firstRead.envelope) !== serializeNativeEnvelope(envelope)
-      || !same(firstRead.tables, tables) || !same(firstRead.mapOrder, mapOrder)) {
+      || !same(firstRead.tables, tables)) {
       throw new Error('Existing migration target differs from the current source snapshot');
     }
     // Reopen the final named path rather than trusting the first connection's
@@ -887,7 +866,7 @@ async function verifyPublishedSqliteExport(source: TransferDatabase, filename: s
     const finalRead = await readStableSqliteFile(filename, { batchSize, signal }, generation, lease,
       'Published migration target');
     if (serializeNativeEnvelope(finalRead.envelope) !== serializeNativeEnvelope(envelope)
-      || !same(finalRead.tables, tables) || !same(finalRead.mapOrder, mapOrder)) {
+      || !same(finalRead.tables, tables)) {
       throw new Error('Existing migration target differs from the current source snapshot');
     }
     if (source.dialect === 'sqlite') source.database.exec('ROLLBACK');
@@ -959,7 +938,6 @@ async function exportCurrentSqliteOwned(source: TransferDatabase, filename: stri
     const result = { ...transferred, tables: await databaseDigest(target, {
       batchSize: options.batchSize, signal: options.signal
     }), pathProjection, portableMountContract: targetContract };
-    const mapOrder = await mapOrderDigests(target, options);
     target.close();
     target = undefined;
     await assertNamedFileIdentity(staging, stagingIdentity, 'Completed migration staging file');
@@ -971,7 +949,7 @@ async function exportCurrentSqliteOwned(source: TransferDatabase, filename: stri
     };
     const stagedRead = await readStableSqliteFile(staging, options, undefined, lease,
       'Completed migration staging file');
-    assertSqliteExportSnapshot(stagedRead, completedEnvelope, result.tables, mapOrder, 'Completed migration staging file');
+    assertSqliteExportSnapshot(stagedRead, completedEnvelope, result.tables, 'Completed migration staging file');
     lease.assertHeld();
     await assertNamedFileGeneration(staging, stagedRead.generation, 'Completed migration staging file');
     lease.assertHeld();
@@ -986,7 +964,7 @@ async function exportCurrentSqliteOwned(source: TransferDatabase, filename: stri
     await removePrivateSqliteStaging(staging, stagingIdentity);
     const publishedRead = await readStableSqliteFile(filename, options, undefined, lease,
       'Published migration target');
-    assertSqliteExportSnapshot(publishedRead, completedEnvelope, result.tables, mapOrder, 'Published migration target');
+    assertSqliteExportSnapshot(publishedRead, completedEnvelope, result.tables, 'Published migration target');
     options.signal?.throwIfAborted();
     lease.assertHeld();
     await assertNamedFileGeneration(filename, publishedRead.generation, 'Published migration target');

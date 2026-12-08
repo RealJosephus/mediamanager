@@ -186,7 +186,7 @@ export async function scanSegments(services: SegmentAnalysisServices, { signal, 
           .update(
             JSON.stringify(
               [
-                3,
+                1,
                 Boolean(readSegmentFingerprint),
                 Boolean(services.readSegmentCreditFrames),
                 revision(item),

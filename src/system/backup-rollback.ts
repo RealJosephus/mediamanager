@@ -19,19 +19,17 @@ interface OriginalFileRecord extends Omit<BackupFileAttributes, 'mtimeMs' | 'sto
   size?: string;
   sha256?: string;
   mtime?: string;
-  parentOwner?: string | null;
+  parentOwner: string | null;
 }
 
 interface CreatedDirectoryRecord {
   key: string;
-  owner: string | null;
+  owner: string;
   storageBinding?: string | null;
 }
 
 type JournalEntry = { name: string; index: number; level: number };
-type JournalRecord = { kind: 'file'; value: OriginalFileRecord } | { kind: 'directory'; value: {
-  key: string; owner: string | null; storageBinding: unknown;
-} };
+type JournalRecord = { kind: 'file'; value: OriginalFileRecord } | { kind: 'directory'; value: CreatedDirectoryRecord };
 type RollbackVolume = typeof fs | StorageFileSystem;
 type RestoreOperation<Result> = (files?: StorageFileSystem, getBinding?: RestoreBinding) => Result;
 
@@ -42,24 +40,29 @@ function directoryOwner(info?: StorageFileStat) {
 }
 
 function journalRecord(value: unknown, level: number): JournalRecord | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
   const key = failureProperty(value, 'key');
   if (typeof key !== 'string') return;
   if (level) {
     const owner = failureProperty(value, 'owner');
-    if (owner !== null && typeof owner !== 'string') return;
-    // Earlier directory records used the JSON field "binding".
-    const storageBinding = failureProperty(value, 'storageBinding') ?? failureProperty(value, 'binding');
+    if (typeof owner !== 'string' || !owner) return;
+    const storageBinding = failureProperty(value, 'storageBinding');
+    if (storageBinding !== undefined && storageBinding !== null && typeof storageBinding !== 'string') return;
     return { kind: 'directory', value: { key, owner, storageBinding } };
   }
   const existed = failureProperty(value, 'existed'), size = failureProperty(value, 'size');
   const sha256 = failureProperty(value, 'sha256'), mtime = failureProperty(value, 'mtime');
   const mode = failureProperty(value, 'mode'), modified = failureProperty(value, 'modified');
   const parentOwner = failureProperty(value, 'parentOwner');
-  if (typeof existed !== 'boolean' || size !== undefined && typeof size !== 'string'
-    || sha256 !== undefined && typeof sha256 !== 'string' || sha256 && size === undefined
-    || mtime !== undefined && typeof mtime !== 'string' || mode !== undefined && typeof mode !== 'number'
-    || modified !== undefined && typeof modified !== 'string'
-    || parentOwner != null && typeof parentOwner !== 'string') return;
+  if (typeof existed !== 'boolean' || !Object.hasOwn(value, 'parentOwner')
+    || (parentOwner !== null && typeof parentOwner !== 'string')) return;
+  if (existed) {
+    if (typeof size !== 'string' || typeof sha256 !== 'string' || !sha256) return;
+    if (mtime !== undefined && typeof mtime !== 'string' || mode !== undefined && typeof mode !== 'number'
+      || modified !== undefined && typeof modified !== 'string') return;
+  } else if (size !== undefined || sha256 !== undefined || mtime !== undefined || mode !== undefined || modified !== undefined) {
+    return;
+  }
   return { kind: 'file', value: { key, existed, size, sha256, mtime, mode, modified, parentOwner } };
 }
 
@@ -75,13 +78,13 @@ async function optionalStat(volume: RollbackVolume, filename: string): Promise<S
 
 async function checkRollbackFile(volume: RollbackVolume, target: BackupTarget, entry: BackupFile, record: OriginalFileRecord) {
   const current = await optionalStat(volume, target.filename);
-  if (!current || (record.existed && !record.sha256)) return current;
+  if (!current) return current;
   const archivedSize = current.size === BigInt(entry.size);
-  const originalSize = record.sha256 && record.size !== undefined && current.size === BigInt(record.size);
+  const originalSize = record.existed && record.size !== undefined && current.size === BigInt(record.size);
   if (current.isFile() && (archivedSize || originalSize)) {
     const stream = 'createReadStream' in volume ? volume.createReadStream(target.filename) : createReadStream(target.filename);
     const { sha256 } = await copyAndHash(stream, null, current.size);
-    if (sha256 === entry.sha256 || sha256 === record.sha256) return current;
+    if (sha256 === entry.sha256 || (record.existed && sha256 === record.sha256)) return current;
   }
   throw new Error('Rollback destination changed independently: ' + record.key);
 }
@@ -165,7 +168,7 @@ export class BackupRollback {
     const volume = local ? fs : archivedFiles(files);
     const copy = path.join(this.directory, index + '.original');
     const stat = await optionalStat(volume, filename);
-    const record: OriginalFileRecord = { key, existed: Boolean(stat) };
+    const record: OriginalFileRecord = { key, existed: Boolean(stat), parentOwner: null };
     if (stat) {
       if (!stat.isFile()) throw new Error('Invalid restore destination: ' + key);
       const source = local ? createReadStream(filename) : archivedFiles(files).createReadStream(filename);
@@ -202,13 +205,13 @@ export class BackupRollback {
         throw error;
       }
       const owner = directoryOwner(await optionalStat(volume, parent));
+      if (!owner) throw new Error('Cannot identify the created restore directory for ' + key);
       try { await this.#record(index + '-' + level + '.dir', { key, owner, storageBinding: binding }); }
       catch (error) {
-        try { if (owner && directoryOwner(await optionalStat(volume, parent)) === owner) await volume.rmdir(parent); }
+        try { if (directoryOwner(await optionalStat(volume, parent)) === owner) await volume.rmdir(parent); }
         catch (cleanup) { throw new AggregateError([error, cleanup], 'Failed to journal the new restore directory.', { cause: error }); }
         throw error;
       }
-      if (!owner) throw new Error('Cannot identify the created restore directory for ' + key);
     }
     record.parentOwner = directoryOwner(await optionalStat(volume, api.dirname(filename)));
     await this.#record(index + '.json', record);
@@ -240,9 +243,7 @@ export class BackupRollback {
       if (local) await checkBackupHostDirectory({ ...target, parts: target.parts.slice(0, -level) }, { create: false });
       else await verifyRestoreVolume(getBinding, folder, record.storageBinding, record.key);
       const current = await optionalStat(volume, folder);
-      // Older journals can contain an unidentified directory. Preserve that
-      // occupant and allow recovery of the remaining files and database.
-      if (current && record.owner && directoryOwner(current) === record.owner) {
+      if (current && directoryOwner(current) === record.owner) {
         try { await volume.rmdir(folder); }
         catch (error) {
           // A pending sibling may still own a child. Retry the directory after
@@ -264,8 +265,8 @@ export class BackupRollback {
       if (record.existed) {
         const copy = path.join(this.directory, index + '.original');
         const { size } = await fs.stat(copy, { bigint: true });
-        if (record.size !== undefined && String(size) !== record.size) throw new Error('Original rollback file has changed size: ' + record.key);
-        if (record.sha256) await verifyStagedPayload(copy, { size: Number(size), sha256: record.sha256 });
+        if (String(size) !== record.size) throw new Error('Original rollback file has changed size: ' + record.key);
+        await verifyStagedPayload(copy, { size: Number(size), sha256: record.sha256! });
         if (local) await checkBackupHostDirectory(target, { create: true });
         else await archivedFiles(files).mkdir(api.dirname(filename), { recursive: true });
         const mtimeMs = record.mtime === undefined ? undefined : Number(record.mtime) * 1000;
