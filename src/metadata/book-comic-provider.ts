@@ -133,7 +133,8 @@ export function createBookComicPlugin({ fileSystem, openArchive, logger = {}, cu
       document = await withCleanup(async () => {
         const entry = archive.findEntry('ComicInfo.xml');
         if (!entry) { log('debug', null, 'No internal ComicInfo metadata found.'); return null; }
-        const bytes = await archive.read(entry, { signal: context.signal });
+        const bytes = await archive.read(entry, { signal: context.signal, maxBytes: maxComicInfoBytes });
+        if (bytes.byteLength > maxComicInfoBytes) throw new RangeError('Internal ComicInfo.xml exceeds the maximum supported size.');
         context.signal?.throwIfAborted();
         return parseComicInfoXml(bytes, { allowDtd: true, preserveWhitespace: false });
       }, [() => archive.close()], archiveCleanupMessage);

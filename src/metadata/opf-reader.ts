@@ -400,23 +400,33 @@ export function readOpfMetadata(document: OpfXmlNode, {
   signal, logger = { error() {} }
 }: { signal?: AbortSignal; logger?: MetadataLogger } = {}): BookMetadataResult {
   signal?.throwIfAborted();
+  const nodes = all(document);
+  const selectIndexed = (namespace: string, name: string, predicate: OpfNodePredicate = () => true) =>
+    nodes.filter(node => node.namespace === namespace && node.localName === name && predicate(node));
+  const firstIndexed = (namespace: string, name: string, predicate: OpfNodePredicate = () => true) =>
+    nodes.find(node => node.namespace === namespace && node.localName === name && predicate(node));
+  const titlesById = new Map<string, OpfXmlNode>();
+  for (const node of selectIndexed(dc, 'title')) {
+    const id = node.attributes.id;
+    if (id !== undefined && !titlesById.has(id)) titlesById.set(id, node);
+  }
   const item = newNativeItemEntity('MediaBrowser.Controller.Entities.Book');
   let title = '';
-  for (const node of select(document, opf, 'meta', node => node.attributes.property === 'title-type')) {
+  for (const node of selectIndexed(opf, 'meta', node => node.attributes.property === 'title-type')) {
     const id = literal((node.attributes.refines ?? '').replace(/^#+/u, ''));
-    const found = first(document, dc, 'title', node => node.attributes.id === id);
+    const found = titlesById.get(id);
     if (found && text(node).toLowerCase() === 'main') title = text(found);
   }
-  if (title === '') { const node = first(document, dc, 'title'); if (node && nonblank(text(node))) title = text(node); }
+  if (title === '') { const node = firstIndexed(dc, 'title'); if (node && nonblank(text(node))) title = text(node); }
   item.Name = title;
   item.ForcedSortName = null;
-  for (const node of select(document, opf, 'meta', node => node.attributes.property === 'file-as')) {
+  for (const node of selectIndexed(opf, 'meta', node => node.attributes.property === 'file-as')) {
     const id = literal((node.attributes.refines ?? '').replace(/^#+/u, ''));
-    if (first(document, dc, 'title', node => node.attributes.id === id)) { item.ForcedSortName = text(node); break; }
+    if (titlesById.has(id)) { item.ForcedSortName = text(node); break; }
   }
-  if (item.ForcedSortName == null) item.ForcedSortName = first(document, opf, 'meta', node => node.attributes.name === 'calibre:title_sort')?.attributes.content ?? null;
+  if (item.ForcedSortName == null) item.ForcedSortName = firstIndexed(opf, 'meta', node => node.attributes.name === 'calibre:title_sort')?.attributes.content ?? null;
   const scalar = (name: string, apply: (value: string) => void, predicate?: OpfNodePredicate) => {
-    const node = first(document, dc, name, predicate);
+    const node = firstIndexed(dc, name, predicate);
     if (node && nonblank(text(node))) apply(text(node));
   };
   scalar('description', value => { item.Overview = value; });
@@ -424,12 +434,12 @@ export function readOpfMetadata(document: OpfXmlNode, {
   for (const [scheme, key] of [['AMAZON', 'Amazon'], ['GOOGLE', 'GoogleBooks'], ['ISBN', 'ISBN']]) scalar('identifier', value => { item.ProviderIds = { ...item.ProviderIds, [key]: clrTrim(value) }; }, node => attribute(node, opf, 'scheme') === scheme);
   scalar('date', value => { const date = dateOnly(value); if (date) Object.assign(item, date); });
   const genres: string[] = [];
-  for (const node of select(document, dc, 'subject')) for (const value of text(node).split(/\/|&|,|;| - /u).map(clrTrim).filter(Boolean)) {
+  for (const node of selectIndexed(dc, 'subject')) for (const value of text(node).split(/\/|&|,|;| - /u).map(clrTrim).filter(Boolean)) {
     if (!genres.some(genre => ordinalIgnoreCaseKey(genre) === ordinalIgnoreCaseKey(value))) genres.push(value);
   }
   item.Genres = genres;
   for (const [name, field] of [['calibre:series_index', 'IndexNumber'], ['calibre:rating', 'CommunityRating']]) {
-    const value = first(document, opf, 'meta', node => node.attributes.name === name)?.attributes.content;
+    const value = firstIndexed(opf, 'meta', node => node.attributes.name === name)?.attributes.content;
     if (value == null || value === '') continue;
     try {
       const normalized = clrTrim(value), numeric = /^[+-]?(?:(?:\d+(?:,\d*)*)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/iu.test(normalized)
@@ -440,11 +450,11 @@ export function readOpfMetadata(document: OpfXmlNode, {
       item[field] = field === 'CommunityRating' ? Math.fround(converted) : converted;
     } catch (error) { logger.error(error, 'Error converting OPF number to Int32.'); }
   }
-  const series = first(document, opf, 'meta', node => node.attributes.name === 'calibre:series')?.attributes.content;
+  const series = firstIndexed(opf, 'meta', node => node.attributes.name === 'calibre:series')?.attributes.content;
   if (series != null && series !== '') item.SeriesName = series;
   let people: MetadataPerson[] | null = null;
   const roles: Readonly<Record<string, string>> = { arr: 'Arranger', art: 'Artist', edt: 'Editor', ill: 'Illustrator', lyr: 'Lyricist', mus: 'AlbumArtist', nrt: 'Narrator', oth: 'Unknown', trl: 'Translator' };
-  for (const creator of select(document, dc, 'creator')) for (let name of text(creator).split(';').map(clrTrim).filter(Boolean)) {
+  for (const creator of selectIndexed(dc, 'creator')) for (let name of text(creator).split(';').map(clrTrim).filter(Boolean)) {
     const comma = name.indexOf(','), parts = comma < 0 ? [] : [name.slice(0, comma), name.slice(comma + 1)].map(value => clrTrim(value.replace(/^,+/u, ''))).filter(Boolean);
     if (parts.length === 2) name = parts[1] + ' ' + parts[0];
     name = name.replace(/\./gu, (period, offset, source) => offset > 0 && /^\p{L}$/u.test(source[offset - 1]) && offset + 1 < source.length && !initialsWhitespace.test(source[offset + 1]) ? '. ' : period);

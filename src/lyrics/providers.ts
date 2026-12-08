@@ -37,7 +37,10 @@ export async function searchRemoteLyrics(service: LyricProviderService, item: Ly
     albumArtistsNames: copiedNames(item.AlbumArtists), artistNames: copiedNames(item.Artists),
     duration: item.RunTimeTicks, isAutomated, providerIds: new Map() };
   const disabled = libraryOptions.DisabledLyricFetchers ?? [], order = libraryOptions.LyricFetcherOrder ?? [];
-  const rank = (provider: LyricExtension) => order.includes(provider.name) ? order.indexOf(provider.name) : Infinity;
+  const rank = (provider: LyricExtension) => {
+    const position = order.findIndex(name => ordinalIgnoreCaseEquals(name, provider.name));
+    return position >= 0 ? position : Infinity;
+  };
   const providers = enabledProviders(service).filter(provider => !disabled.some(name => ordinalIgnoreCaseEquals(name, provider.name)))
     .sort((a, b) => rank(a) - rank(b));
   const results = await Promise.all(providers.map(async provider => {

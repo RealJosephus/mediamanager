@@ -126,10 +126,12 @@ async function initialize(): Promise<ArchiveDirectoryMessage> {
   }
   return { entries: entries.map(({ key, size: length, isDirectory }) => ({ key, size: length, isDirectory })), comment: zip?.comment ?? Buffer.alloc(0) };
 }
-async function readEntry(ordinal: number): Promise<Buffer<ArrayBuffer>> {
+async function readEntry(ordinal: number, requestedMaxBytes?: number): Promise<Buffer<ArrayBuffer>> {
+  const limit = typeof requestedMaxBytes === 'number' && Number.isSafeInteger(requestedMaxBytes) && requestedMaxBytes >= 0
+    ? Math.min(maxEntryBytes, requestedMaxBytes) : maxEntryBytes;
   const entry = entries?.[ordinal];
   if (!entry) throw failure('The archive entry does not exist.');
-  if (!Number.isSafeInteger(entry.size) || entry.size < 0 || entry.size > maxEntryBytes) {
+  if (!Number.isSafeInteger(entry.size) || entry.size < 0 || entry.size > limit) {
     throw failure('The archive entry size is outside the supported decoded range.');
   }
   if (archiveFormat === 0x100000 && entry.isDirectory && entry.size === 0) return Buffer.alloc(0);
@@ -143,7 +145,7 @@ async function readEntry(ordinal: number): Promise<Buffer<ArrayBuffer>> {
       for await (const chunk of stream) {
         if (!Buffer.isBuffer(chunk)) throw failure('The GZip decoder returned a non-byte chunk.');
         total += chunk.length;
-        if (total > maxEntryBytes) throw failure('The archive entry exceeds the maximum decoded size.');
+        if (total > limit) throw failure('The archive entry exceeds the maximum decoded size.');
         chunks.push(chunk);
       }
       return Buffer.concat(chunks, total);
@@ -153,7 +155,7 @@ async function readEntry(ordinal: number): Promise<Buffer<ArrayBuffer>> {
   if (zipEntry?.method === 9) {
     if (zipEntry.flags & 1) throw failure('The archive entry requires a password.');
     const range = zipEntryDataRange(fd, zipEntry, size);
-    const bytes = readDeflate64(fd, range.start, zipEntry.compressedSize, entry.size, maxEntryBytes);
+    const bytes = readDeflate64(fd, range.start, zipEntry.compressedSize, entry.size, limit);
     if (crc32(bytes) !== zipEntry.crc32) throw failure('The ZIP entry checksum is invalid.');
     return bytes;
   }
@@ -173,7 +175,7 @@ async function readEntry(ordinal: number): Promise<Buffer<ArrayBuffer>> {
       for await (const chunk of stream) {
         if (!Buffer.isBuffer(chunk)) throw failure('The ZIP decoder returned a non-byte chunk.');
         total += chunk.length;
-        if (total > maxEntryBytes || total > entry.size) throw failure('The archive entry exceeds its declared or maximum size.');
+        if (total > limit || total > entry.size) throw failure('The archive entry exceeds its declared or maximum size.');
         chunks.push(chunk);
       }
       if (total !== entry.size) throw failure('The archive entry ended before its declared length.');
@@ -203,7 +205,7 @@ async function readEntry(ordinal: number): Promise<Buffer<ArrayBuffer>> {
             if (offset !== entry.size) throw failure('The archive entry ended before its declared length.');
             return offset === 0 ? Buffer.alloc(0) : Buffer.concat(chunks, offset);
           }
-          if (count > maxEntryBytes - offset || count > entry.size - offset) {
+          if (count > limit - offset || count > entry.size - offset) {
             throw failure('The archive entry exceeds its declared or maximum size.');
           }
           chunks.push(Buffer.from(decoder.HEAPU8.subarray(pointer, pointer + count)));
@@ -231,11 +233,12 @@ let tail = Promise.resolve();
 port.on('message', (message: unknown) => {
   const id = archiveRecord(message) ? message.id : undefined;
   const ordinal = archiveRecord(message) ? message.ordinal : undefined;
+  const requestedMaxBytes = archiveRecord(message) && typeof message.maxBytes === 'number' ? message.maxBytes : undefined;
   tail = tail.then(async () => {
     try {
       if (closed) throw failure('The archive reader is closed.');
       if (typeof ordinal !== 'number') throw failure('The archive entry ordinal is invalid.');
-      const bytes = await readEntry(ordinal);
+      const bytes = await readEntry(ordinal, requestedMaxBytes);
       const result = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes : Uint8Array.from(bytes);
       port.postMessage({ id, result }, [result.buffer]);
     }

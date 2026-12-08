@@ -51,7 +51,7 @@ export interface BookArchive {
   entries: ArchiveEntry[];
   comment: Buffer;
   close(reason?: unknown): Promise<number>;
-  read(entry: ArchiveEntry, options?: { signal?: AbortSignal }): Promise<Buffer>;
+  read(entry: ArchiveEntry, options?: { signal?: AbortSignal; maxBytes?: number }): Promise<Buffer>;
   findEntry(key: string | null): ArchiveEntry | null;
 }
 
@@ -108,13 +108,18 @@ export class BookArchiveService {
   }
   async #acquireWorkerSlot(signal: AbortSignal): Promise<() => void> {
     signal.throwIfAborted();
-    if (this.#activeWorkers >= this.maxConcurrentWorkers) {
+    while (this.#activeWorkers >= this.maxConcurrentWorkers) {
       await new Promise<void>((resolve, reject) => {
+        let settled = false;
         const wake = () => {
+          if (settled) return;
+          settled = true;
           signal.removeEventListener('abort', onAbort);
           resolve();
         };
         const onAbort = () => {
+          if (settled) return;
+          settled = true;
           const index = this.#workerWaiters.indexOf(wake);
           if (index >= 0) this.#workerWaiters.splice(index, 1);
           reject(signal.reason);
@@ -122,7 +127,13 @@ export class BookArchiveService {
         this.#workerWaiters.push(wake);
         signal.addEventListener('abort', onAbort, { once: true });
       });
-      signal.throwIfAborted();
+      if (signal.aborted) {
+        if (this.#activeWorkers < this.maxConcurrentWorkers) {
+          const next = this.#workerWaiters.shift();
+          next?.();
+        }
+        signal.throwIfAborted();
+      }
     }
     this.#activeWorkers += 1;
     let released = false;
@@ -226,22 +237,31 @@ export class BookArchiveService {
             });
           return closing;
         },
-        async read(entry, { signal: readSignal } = {}) {
+        async read(entry, { signal: readSignal, maxBytes } = {}) {
           if (closing) throw closedError();
           lifetime.throwIfAborted(); readSignal?.throwIfAborted();
+          if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes < 0)) {
+            throw new RangeError('Invalid archive entry byte limit.');
+          }
           const index = activeLease.entries.indexOf(entry);
           if (index < 0) throw new TypeError('The archive entry belongs to a different reader.');
+          if (maxBytes !== undefined && entry.size > maxBytes) {
+            throw new RangeError('The archive entry exceeds the maximum supported size.');
+          }
           const abort = () => activeLease.close(readSignal?.reason).catch(() => {});
           readSignal?.addEventListener('abort', abort, { once: true });
           const id = ++ordinal;
           try {
             const completion = Promise.withResolvers<unknown>();
             pending.set(id, completion);
-            try { archiveWorker.postMessage({ id, ordinal: index }); }
+            try { archiveWorker.postMessage(maxBytes === undefined ? { id, ordinal: index } : { id, ordinal: index, maxBytes }); }
             catch (error) { pending.delete(id); completion.reject(error); }
             const bytes = await awaitDecode(completion.promise);
             lifetime.throwIfAborted(); readSignal?.throwIfAborted();
             if (!(bytes instanceof Uint8Array)) throw new TypeError('The archive decoder did not return entry bytes.');
+            if (maxBytes !== undefined && bytes.byteLength > maxBytes) {
+              throw new RangeError('The archive entry exceeds the maximum supported size.');
+            }
             return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
           } catch (error) {
             if (closing) return await withCleanup(() => { throw error; }, [() => closing], cleanupMessage);

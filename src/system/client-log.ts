@@ -20,6 +20,23 @@ interface ClientLogUpload {
   source: AsyncIterable<Uint8Array | string> | Iterable<Uint8Array | string>;
 }
 
+const directoryLocks = new Map<string, Promise<void>>();
+
+async function withDirectoryLock<Result>(directory: string, work: () => Promise<Result>): Promise<Result> {
+  const key = process.platform === 'win32' ? path.resolve(directory).toLowerCase() : path.resolve(directory);
+  const previous = directoryLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>(resolve => { release = resolve; });
+  const tail = previous.then(() => current, () => current);
+  directoryLocks.set(key, tail);
+  await previous.catch(() => {});
+  try { return await work(); }
+  finally {
+    release();
+    if (directoryLocks.get(key) === tail) directoryLocks.delete(key);
+  }
+}
+
 /** Logs are instance infrastructure, independent of media/metadata mounts. */
 export async function writeClientLog({ directory, clientName, clientVersion, source }: ClientLogUpload) {
   if (typeof directory !== 'string' || !path.isAbsolute(directory)) throw statusError(503, 'Client log storage is unavailable.');
@@ -34,54 +51,57 @@ export async function writeClientLog({ directory, clientName, clientVersion, sou
   if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
     throw statusError(400, 'The client log filename is outside its log directory.');
   }
-  try {
+  return withDirectoryLock(directory, async () => {
     let existingTotal = 0;
-    for (const entry of await readdir(directory, { withFileTypes: true })) {
-      if (!entry.isFile() || !/^upload_.*\.log$/u.test(entry.name)) continue;
-      try {
-        existingTotal += (await stat(path.join(directory, entry.name))).size;
-        if (existingTotal >= maximumTotalClientLogBytes) {
-          throw statusError(413, 'Client log directory storage quota exceeded.');
+    try {
+      for (const entry of await readdir(directory, { withFileTypes: true })) {
+        if (!entry.isFile() || !/^upload_.*\.log$/u.test(entry.name)) continue;
+        try {
+          existingTotal += (await stat(path.join(directory, entry.name))).size;
+          if (existingTotal >= maximumTotalClientLogBytes) {
+            throw statusError(413, 'Client log directory storage quota exceeded.');
+          }
+        } catch (error) {
+          if (failureProperty(error, 'status') === 413) throw error;
         }
-      } catch (error) {
-        if (failureProperty(error, 'status') === 413) throw error;
       }
+    } catch (error) {
+      if (failureProperty(error, 'status') === 413) throw error;
+      const code = failureProperty(error, 'code');
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
     }
-  } catch (error) {
-    if (failureProperty(error, 'status') === 413) throw error;
-    const code = failureProperty(error, 'code');
-    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
-  }
-  let file;
-  try { file = await open(destination, 'wx'); }
-  catch (error) {
-    const code = failureProperty(error, 'code');
-    if (error != null && (code === 'ENOENT' || code === 'ENOTDIR')) Object.assign(error, { status: 404 });
-    throw error;
-  }
-  let primary: unknown;
-  let failed = false, bytes = 0;
-  try {
-    for await (const chunk of source) {
-      bytes += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.byteLength;
-      // Like the native request-body limit, this fails while copying and
-      // retains only bytes which were actually written before the failure.
-      if (bytes > maximumClientLogBytes) throw new Error('The client log request body exceeds its configured limit.');
-      await file.writeFile(chunk);
+    let file;
+    try { file = await open(destination, 'wx'); }
+    catch (error) {
+      const code = failureProperty(error, 'code');
+      if (error != null && (code === 'ENOENT' || code === 'ENOTDIR')) Object.assign(error, { status: 404 });
+      throw error;
     }
-  } catch (error) { primary = error; failed = true; }
-  try { await file.close(); }
-  catch (error) {
-    if (!failed) throw error;
-    const fields = ['code', 'status', 'statusCode'] as const;
-    const failure: AggregateError & Partial<Record<typeof fields[number], unknown>> =
-      new AggregateError([primary, error], 'Client log upload and file close failed.', { cause: primary });
-    for (const name of fields) {
-      try { if (primary != null && Object.hasOwn(primary, name)) failure[name] = failureProperty(primary, name); }
-      catch { /* Preserve both original reasons. */ }
+    let primary: unknown;
+    let failed = false, bytes = 0;
+    try {
+      for await (const chunk of source) {
+        bytes += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.byteLength;
+        // Like the native request-body limit, this fails while copying and
+        // retains only bytes which were actually written before the failure.
+        if (bytes > maximumClientLogBytes) throw new Error('The client log request body exceeds its configured limit.');
+        if (existingTotal + bytes > maximumTotalClientLogBytes) throw statusError(413, 'Client log directory storage quota exceeded.');
+        await file.writeFile(chunk);
+      }
+    } catch (error) { primary = error; failed = true; }
+    try { await file.close(); }
+    catch (error) {
+      if (!failed) throw error;
+      const fields = ['code', 'status', 'statusCode'] as const;
+      const failure: AggregateError & Partial<Record<typeof fields[number], unknown>> =
+        new AggregateError([primary, error], 'Client log upload and file close failed.', { cause: primary });
+      for (const name of fields) {
+        try { if (primary != null && Object.hasOwn(primary, name)) failure[name] = failureProperty(primary, name); }
+        catch { /* Preserve both original reasons. */ }
+      }
+      throw failure;
     }
-    throw failure;
-  }
-  if (failed) throw primary;
-  return filename;
+    if (failed) throw primary;
+    return filename;
+  });
 }

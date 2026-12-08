@@ -142,8 +142,13 @@ export class LibraryScanLifecycle<Folder extends ScanFolder = ScanFolder> {
 
   async run({ signal, reportProgress = () => {} }: ScanOperation = {}) {
     this.isScanRunning = true;
-    await this.host.clearIgnoreRuleCache();
-    await this.monitor.stop();
+    try {
+      await this.host.clearIgnoreRuleCache();
+      await this.monitor.stop();
+    } catch (error) {
+      this.isScanRunning = false;
+      throw error;
+    }
     try {
       await this.validateTopLibraryFolders({ signal });
       const aggregate = await this.host.getAggregateFolder();

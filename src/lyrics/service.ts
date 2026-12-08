@@ -184,7 +184,9 @@ export class LyricService {
       for (const { Path } of rows) {
         signal?.throwIfAborted();
         const stored = storedPath(Path);
+        if (stored == null) continue;
         const identity = this.#getLibrary('options').options.expandPath?.(stored) ?? stored;
+        if (identity == null) continue;
         const lyrics = await this.#readFile(identity, signal);
         if (lyrics !== null) return lyrics;
       }
