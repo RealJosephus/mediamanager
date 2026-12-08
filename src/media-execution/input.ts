@@ -86,6 +86,45 @@ export function subtitleInputIndex(source: { VideoType?: string | number | null;
   return index + hidden.length;
 }
 
+/** Resolve a stream's physical 0-based index within its own FFmpeg input file,
+ * keeping public MediaStream.Index separate from physical stream positions when
+ * external streams precede embedded tracks, when embedded subtitles were filtered
+ * out leaving sparse indexes, or when Blu-ray TrueHD/Atmos tracks carry hidden
+ * companion streams. Stops scanning once the target stream is reached. */
+export function mediaInputIndex(
+  source: { VideoType?: string | number | null; MediaStreams?: readonly (SubtitleInputStream | null)[] | null },
+  stream: SubtitleInputStream,
+): number {
+  if (stream.IsExternal || stream.Path != null) return streamInputIndex(source, stream);
+  if (typeof stream.Index === 'number' && stream.Index < 0) return stream.Index;
+  let internalCount = 0;
+  let precedingExternal = 0;
+  let hiddenBlurayAudio = 0;
+  const isBluray = source.VideoType === 'BluRay';
+  for (const current of mediaStreams(source)) {
+    if (current === stream) {
+      const base = typeof stream.Index === 'number' && stream.Index >= precedingExternal
+        ? stream.Index - precedingExternal
+        : internalCount;
+      return base + hiddenBlurayAudio;
+    }
+    if (current == null) throw new TypeError(`Cannot read properties of ${current} (reading 'Path')`);
+    const isExternal = current.IsExternal === true || current.Path != null;
+    if (isExternal) {
+      if (typeof stream.Index !== 'number' || typeof current.Index !== 'number' || (current.Index >= 0 && current.Index < stream.Index)) {
+        precedingExternal++;
+      }
+      continue;
+    }
+    internalCount++;
+    if (isBluray && current.Type === 'Audio' && /^(?:truehd|atmos)$/iu.test(current.Codec ?? '')
+      && (typeof current.Index !== 'number' || typeof stream.Index !== 'number' || current.Index < stream.Index)) {
+      hiddenBlurayAudio++;
+    }
+  }
+  throw new StorageError('not-found', 'The stream does not belong to this media source.');
+}
+
 export function nativeInputFormat(container?: string | null) {
   const format = container?.toLowerCase();
   if (!format || !/^[a-z0-9,-]+$/u.test(format) || ambiguousInputFormats.has(format)) return;

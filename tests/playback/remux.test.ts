@@ -6,6 +6,8 @@ import { EventEmitter } from 'node:events';
 import { negotiateSource } from '../../src/playback/profile.js';
 import { createTestPlaybackService } from '../helpers/playback-service.ts';
 import { RemuxService, remuxPlan, remuxArguments } from '../../src/playback/remux.js';
+import { hlsArguments, hlsPlan } from '../../src/playback/hls.js';
+import { mediaInputIndex } from '../../src/media-execution/input.js';
 import { readNativeMediaSourceInfoList } from '../../src/playback/live-stream-info.js';
 import { StorageError } from '../../src/storage/errors.js';
 import reference from './fixtures/remux-reference.json' with { type: 'json' };
@@ -120,4 +122,107 @@ test('PlaybackInfo advertises remux and HLS only for sources resolvable through 
     assert.equal(resolved.SupportsTranscoding, true, `${protocol}: resolved source`);
     assert.ok(resolved.TranscodingUrl, `${protocol}: executable URL`);
   }
+});
+
+test('external streams before embedded tracks preserve public indexes while mapping physical FFmpeg stream indexes', () => {
+  const base = structuredClone(reference.sources[0].source);
+  const embeddedVideo = { ...base.MediaStreams[0], Index: 2, IsExternal: false, Path: null };
+  const embeddedAudio = { ...base.MediaStreams[1], Index: 3, IsExternal: false, Path: null };
+  const embeddedPgs = {
+    Type: 'Subtitle', Index: 4, Codec: 'hdmv_pgs_subtitle', IsExternal: false, IsTextSubtitleStream: false,
+    Width: 1920, Height: 1080, Path: null,
+  };
+  const externalSub = {
+    Type: 'Subtitle', Index: 0, Codec: 'srt', IsExternal: true, IsTextSubtitleStream: true,
+    Path: 'Z:\\Remux\\movie.en.srt',
+  };
+  const externalAudio = {
+    Type: 'Audio', Index: 1, Codec: 'aac', Channels: 2, SampleRate: 48000, BitRate: 128000,
+    IsExternal: true, Path: 'Z:\\Remux\\movie.fr.mka',
+  };
+  const withExternal = {
+    ...base,
+    DefaultAudioStreamIndex: 3,
+    MediaStreams: [externalSub, externalAudio, embeddedVideo, embeddedAudio, embeddedPgs],
+  };
+  const url = 'http://127.0.0.1:1/' + 'a'.repeat(64);
+  const audioUrl = 'http://127.0.0.1:1/' + 'b'.repeat(64);
+  const mapsOf = (args: readonly string[]) => args.flatMap((value, index) => value === '-map' ? [args[index + 1]] : []);
+
+  const plan = remuxPlan(withExternal, { Container: 'mp4', VideoStreamIndex: 2, AudioStreamIndex: 3 });
+  assert.deepEqual(plan.streams.map(stream => stream.index), [2, 3]);
+  assert.deepEqual(plan.streams.map(stream => stream.inputIndex), [0, 1]);
+  assert.equal(plan.inputVideoIndex, 0);
+  assert.deepEqual(mapsOf(remuxArguments(url, plan, 0, '8.0')), ['0:0', '0:1']);
+
+  const hls = hlsPlan(withExternal, { SegmentContainer: 'ts', VideoStreamIndex: 2, AudioStreamIndex: 3, VideoCodec: 'h264', AudioCodec: 'aac' });
+  assert.equal(hls.audio?.Index, 3);
+  assert.deepEqual(hls.streams.map(stream => stream.index), [2, 3]);
+  assert.deepEqual(hls.streams.map(stream => stream.inputIndex), [0, 1]);
+  assert.deepEqual(mapsOf(hlsArguments(url, { ...hls, video: true }, '/tmp/hls', 0, 0n, { threads: 0, version: '8.0', maxMuxingQueueSize: 128 })), ['0:0', '0:1', '-0:s']);
+
+  const burnPlan = remuxPlan(
+    withExternal,
+    { Container: 'mp4', VideoStreamIndex: 2, AudioStreamIndex: 3, SubtitleStreamIndex: 4, SubtitleMethod: 'Encode', VideoCodec: 'h264', MaxWidth: 640 },
+    { capabilities: { encoders: ['libx264', 'aac'], filters: ['overlay', 'scale'] }, subtitleBurn: { supports: () => true } },
+  );
+  assert.equal(burnPlan.bitmapIndex, 2);
+  assert.equal(burnPlan.inputVideoIndex, 0);
+  const burnArgs = remuxArguments(url, burnPlan, 0, '8.0');
+  const filterComplex = burnArgs[burnArgs.indexOf('-filter_complex') + 1];
+  assert.ok(filterComplex.includes('[0:0]'), `Expected physical video [0:0] in filter_complex: ${filterComplex}`);
+  assert.ok(filterComplex.includes('[0:2]'), `Expected physical bitmap subtitle [0:2] in filter_complex: ${filterComplex}`);
+  assert.deepEqual(mapsOf(burnArgs), ['[video]', '0:1']);
+
+  const externalAudioPlan = remuxPlan(
+    withExternal,
+    { Container: 'mp4', VideoStreamIndex: 2, AudioStreamIndex: 1 },
+    { canOpenSidecar: true },
+  );
+  assert.deepEqual(externalAudioPlan.streams.map(stream => stream.index), [2, 1]);
+  assert.deepEqual(externalAudioPlan.streams.map(stream => stream.inputIndex), [0, 0]);
+  assert.deepEqual(mapsOf(remuxArguments(url, externalAudioPlan, 0, '8.0', null, audioUrl)), ['0:0', '1:0']);
+  const externalHls = hlsPlan(
+    withExternal,
+    { SegmentContainer: 'ts', VideoStreamIndex: 2, AudioStreamIndex: 1, VideoCodec: 'h264', AudioCodec: 'aac' },
+    { canOpenSidecar: true },
+  );
+  assert.equal(externalHls.audio?.Index, 1);
+
+  // Sparse embedded indexes after filtering an embedded subtitle at public Index 3 (physical 1).
+  const sparseWithExternal = {
+    ...base,
+    DefaultAudioStreamIndex: 5,
+    MediaStreams: [
+      externalSub,
+      externalAudio,
+      { ...embeddedVideo, Index: 2 },
+      { ...embeddedPgs, Index: 4 },
+      { ...embeddedAudio, Index: 5 },
+    ],
+  };
+  const sparsePlan = remuxPlan(sparseWithExternal, { Container: 'mp4', VideoStreamIndex: 2, AudioStreamIndex: 5 });
+  assert.deepEqual(sparsePlan.streams.map(stream => stream.index), [2, 5]);
+  assert.deepEqual(sparsePlan.streams.map(stream => stream.inputIndex), [0, 3]);
+  assert.deepEqual(mapsOf(remuxArguments(url, sparsePlan, 0, '8.0')), ['0:0', '0:3']);
+
+  // Blu-ray hidden TrueHD/Atmos AC3 companion streams shift subsequent non-subtitle and subtitle tracks alike.
+  const blurayTrueHd = { Type: 'Audio', Index: 2, Codec: 'TrueHD', Channels: 8, SampleRate: 48000, IsExternal: false, Path: null };
+  const blurayAc3 = { Type: 'Audio', Index: 3, Codec: 'ac3', Channels: 6, SampleRate: 48000, IsExternal: false, Path: null };
+  const bluraySub = { Type: 'Subtitle', Index: 4, Codec: 'hdmv_pgs_subtitle', IsExternal: false, IsTextSubtitleStream: false, Path: null };
+  const blurayVideo = { ...embeddedVideo, Index: 1 };
+  const bluraySource = {
+    ...base,
+    VideoType: 'BluRay',
+    DefaultAudioStreamIndex: 3,
+    MediaStreams: [externalSub, blurayVideo, blurayTrueHd, blurayAc3, bluraySub],
+  };
+  assert.equal(mediaInputIndex(bluraySource, blurayVideo), 0);
+  assert.equal(mediaInputIndex(bluraySource, blurayTrueHd), 1);
+  assert.equal(mediaInputIndex(bluraySource, blurayAc3), 3);
+  assert.equal(mediaInputIndex(bluraySource, bluraySub), 4);
+  const blurayPlan = remuxPlan(bluraySource, { Container: 'mkv', VideoStreamIndex: 1, AudioStreamIndex: 3 });
+  assert.deepEqual(blurayPlan.streams.map(stream => stream.index), [1, 3]);
+  assert.deepEqual(blurayPlan.streams.map(stream => stream.inputIndex), [0, 3]);
+  assert.deepEqual(mapsOf(remuxArguments(url, blurayPlan, 0, '8.0')), ['0:0', '0:3']);
 });

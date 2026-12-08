@@ -18,6 +18,8 @@ import { createTestRuntime } from '../helpers/runtime.ts';
 import { IdentityAccessMap } from '../../src/storage/index.js';
 import { extractionFixture } from './extraction-fixture.ts';
 import { probeStreamRow } from '../../src/library/probe-service.js';
+import { TrickplayGeneration } from '../../src/library/trickplay-generation.js';
+import { StorageFileSystem } from '../../src/storage/files.js';
 import reference from './fixtures/remux-reference.json' with { type: 'json' };
 import extracted from './fixtures/extraction-reference.json' with { type: 'json' };
 import library from '../library/fixtures/reference-media.json' with { type: 'json' };
@@ -314,6 +316,123 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
     await fixture.close(); await state.close();
     assert.equal(path.dirname(path.resolve(directory)), path.resolve(tmpdir()));
     assert.ok(path.basename(directory).startsWith('mediamanager-remux-'));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('external sidecar streams shifting public MediaStream indexes still decode correctly across Remux, HLS and Trickplay', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
+}, async t => {
+  const schema = `remux_ext_${randomBytes(8).toString('hex')}`;
+  const fixture = await extractionFixture({
+    ...Object.fromEntries(reference.sources.map(source => ['/' + source.name, Buffer.from(source.media, 'base64')] as const)),
+    '/source.en.srt': Buffer.from('1\n00:00:00,000 --> 00:00:01,000\nHello\n'),
+  });
+  fixture.identityMap = new IdentityAccessMap();
+  fixture.identityMap.addPrefix({ identityRoot: 'Z:\\Remux', accessRoot: '/', style: 'windows', returnAccess: 'Isolated external-stream fixture.' });
+  const directory = await mkdtemp(path.join(tmpdir(), 'mediamanager-remux-ext-'));
+  const state = await createPlaybackState();
+  let database: Awaited<ReturnType<typeof PostgresDatabase.open>> | undefined;
+  let runtime: Awaited<ReturnType<typeof createTestRuntime>> | undefined;
+  let trickplay: TrickplayGeneration | undefined;
+  try {
+    database = await PostgresDatabase.open({ connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES, schema, create: true });
+    await seed(database);
+    const existingStreams = (await database.rows('MediaStreamInfos', { where: { ItemId: itemId }, orderBy: [{ column: 'StreamIndex', direction: 'ASC' }] }));
+    await database.deleteWhere('MediaStreamInfos', { ItemId: itemId });
+    await database.insertBatch('MediaStreamInfos', [
+      probeStreamRow(itemId, { Type: 'Subtitle', Index: 0, Codec: 'subrip', IsExternal: true, IsTextSubtitleStream: true, Path: 'Z:\\Remux\\source.en.srt' }),
+      probeStreamRow(itemId, { Type: 'Audio', Index: 1, Codec: 'aac', Channels: 2, SampleRate: 48000, BitRate: 128000, IsExternal: true, Path: 'Z:\\Remux\\source.fr.mka' }),
+      ...existingStreams.map(row => ({ ...row, StreamIndex: row.StreamIndex + 2 })),
+    ]);
+    const [baseItem] = await database.rows('BaseItems', { where: { Id: itemId } });
+    const parsedData = JSON.parse(baseItem.Data ?? '{}');
+    parsedData.DefaultVideoStreamIndex = 2;
+    await database.update('BaseItems', { Id: itemId }, { Data: JSON.stringify(parsedData) });
+
+    runtime = await createTestRuntime({
+      database,
+      configuration: { UICulture: 'en-US', IsStartupWizardCompleted: true },
+      serverId: library.serverId,
+      programDataPath: state.root,
+      vfs: fixture.vfs,
+      identityMap: fixture.identityMap,
+      onError: () => {},
+    });
+    const user = await runtime.users.createUser({ Name: 'ExternalStreamReader', Password: 'isolated-ext-password' });
+    await runtime.users.updatePolicy(user.Id, { ...library.user.Policy, EnablePlaybackRemuxing: true, EnableVideoPlaybackTranscoding: true, EnableAudioPlaybackTranscoding: true });
+
+    const origin = `http://127.0.0.1:${runtime.networkHost.listeners.find(entry => entry.scheme === 'http')!.port}`;
+    const login = await fetch(origin + '/Users/AuthenticateByName', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'MediaBrowser Client="Ext Fixture", Device="Isolated", DeviceId="ext-fixture", Version="1"' },
+      body: JSON.stringify({ Username: 'ExternalStreamReader', Pw: 'isolated-ext-password' }),
+    });
+    assert.equal(login.status, 200);
+    const token = (await login.json()).AccessToken;
+    const headers = { Authorization: `MediaBrowser Token="${token}"` };
+
+    // 1. Remux with public VideoStreamIndex=2, AudioStreamIndex=3 must map physical 0:0 and 0:1.
+    const remuxResponse = await fetch(`${origin}/Videos/${id}/stream.mp4?MediaSourceId=${id}&VideoStreamIndex=2&AudioStreamIndex=3&VideoCodec=copy&AudioCodec=copy&PlaySessionId=ext-remux`, { headers });
+    assert.equal(remuxResponse.status, 200);
+    const remuxFile = path.join(directory, 'remux.mp4');
+    await writeFile(remuxFile, Buffer.from(await remuxResponse.arrayBuffer()));
+    const remuxProbe = spawnSync(validationExecutable('ffprobe'), ['-v', 'error', '-show_streams', '-of', 'json', remuxFile], { windowsHide: true, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+    assert.equal(remuxProbe.status, 0, remuxProbe.stderr);
+    const remuxStreams = JSON.parse(remuxProbe.stdout).streams as Array<{ codec_type: string; codec_name: string }>;
+    assert.ok(remuxStreams.some(s => s.codec_type === 'video' && s.codec_name === 'h264'));
+    assert.ok(remuxStreams.some(s => s.codec_type === 'audio' && s.codec_name === 'aac'));
+
+    // 2. HLS main playlist + first segment with public indexes 2 and 3.
+    const hlsQuery = `MediaSourceId=${id}&VideoStreamIndex=2&AudioStreamIndex=3&VideoCodec=copy&AudioCodec=copy&SegmentContainer=ts&PlaySessionId=ext-hls`;
+    const playlistResponse = await fetch(`${origin}/Videos/${id}/main.m3u8?${hlsQuery}`, { headers });
+    assert.equal(playlistResponse.status, 200);
+    const playlistText = await playlistResponse.text();
+    const segmentLine = playlistText.split(/\r?\n/u).find(line => line && !line.startsWith('#'));
+    assert.ok(segmentLine, 'Expected at least one HLS segment entry.');
+    const segmentResponse = await fetch(new URL(segmentLine, `${origin}/Videos/${id}/main.m3u8`), { headers });
+    assert.equal(segmentResponse.status, 200);
+    const segmentFile = path.join(directory, 'segment0.ts');
+    await writeFile(segmentFile, Buffer.from(await segmentResponse.arrayBuffer()));
+    const segmentProbe = spawnSync(validationExecutable('ffprobe'), ['-v', 'error', '-show_streams', '-of', 'json', segmentFile], { windowsHide: true, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+    assert.equal(segmentProbe.status, 0, segmentProbe.stderr);
+    const hlsStreams = JSON.parse(segmentProbe.stdout).streams as Array<{ codec_type: string; codec_name: string }>;
+    assert.ok(hlsStreams.some(s => s.codec_type === 'video' && s.codec_name === 'h264'));
+    assert.ok(hlsStreams.some(s => s.codec_type === 'audio' && s.codec_name === 'aac'));
+
+    // 3. Trickplay generation with shifted public video index 2 must map physical 0:0.
+    const fileSystem = new StorageFileSystem({ vfs: runtime.vfs, identityMap: runtime.identityMap });
+    trickplay = new TrickplayGeneration({
+      playback: runtime.playback!,
+      probe: runtime.probe!,
+      fileSystem,
+      getConfiguration: () => ({
+        TrickplayOptions: {
+          EnableHwAcceleration: false,
+          EnableHwEncoding: false,
+          EnableKeyFrameOnlyExtraction: false,
+          ScanBehavior: 'NonBlocking',
+          ProcessPriority: 'Normal',
+          Interval: 500,
+          WidthResolutions: [160],
+          TileWidth: 2,
+          TileHeight: 2,
+          Qscale: 4,
+          JpegQuality: 85,
+          ProcessThreads: 1,
+        },
+      }),
+    });
+    const record = await runtime.library.getItemRecord(itemId);
+    await trickplay.refresh(record, { replace: true, libraryOptions: { EnableTrickplayImageExtraction: true, SaveTrickplayWithMedia: false } });
+    const trickplayRows = await database.rows('TrickplayInfos', { where: { ItemId: itemId } });
+    assert.equal(trickplayRows.length, 1);
+    assert.ok(trickplayRows[0].ThumbnailCount > 0);
+  } finally {
+    await trickplay?.close();
+    if (database) { await database.client.query(`DROP SCHEMA "${schema}" CASCADE`); await database.client.query(`DROP SCHEMA "${schema}__mm" CASCADE`); }
+    if (runtime) await runtime.close(); else await database?.close();
+    await fixture.close(); await state.close();
     await rm(directory, { recursive: true, force: true });
   }
 });

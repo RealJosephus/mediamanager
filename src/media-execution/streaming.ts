@@ -3,7 +3,7 @@ import { StorageError } from '../storage/errors.js';
 import { encoderVersionAtLeast } from '../playback/media-encoder.js';
 import { audioArguments, audioStreamPlan } from './audio.js';
 import { finalVideoSurface, videoArguments, videoStreamPlan } from './video.js';
-import { hasStreamType, httpMediaProtocols, httpMediaUrl, isHlsManifest, liveHttpHlsUrl, mediaSeekTime, mediaStreams, nativeInputFormat, streamInputIndex, subtitleInputIndex } from './input.js';
+import { hasStreamType, httpMediaProtocols, httpMediaUrl, isHlsManifest, liveHttpHlsUrl, mediaInputIndex, mediaSeekTime, mediaStreams, nativeInputFormat, streamInputIndex } from './input.js';
 import { mediaHttpHeaderArguments } from './process.js';
 import type { ExactInteger } from '../storage/range.js';
 import type { AudioEncodingOptions, AudioStreamRequest } from './audio.js';
@@ -82,7 +82,7 @@ interface SubtitleOverlayPlan {
 }
 
 type Subtitles = { bitmap?: { filename: string; format: string }; filter?: string };
-type StreamMapping = { type: 'Video' | 'Audio' | 'Subtitle'; codec?: string | null; index: number | null | undefined };
+type StreamMapping = { type: 'Video' | 'Audio' | 'Subtitle'; codec?: string | null; index: number | null | undefined; inputIndex?: number | null };
 type StreamSeek = readonly string[];
 
 const failure = (code: string, message: string) => new StorageError(code, message);
@@ -167,9 +167,10 @@ function externalAudioArguments(plan: StreamingPlan, url: string | null | undefi
 }
 
 function streamMap(stream: StreamMapping, plan: StreamingPlan, subtitles?: Subtitles | null) {
+  const inputIndex = stream.inputIndex ?? stream.index;
   if (stream.type === 'Audio' && plan.externalAudio) return `${subtitles?.bitmap || plan.externalSubtitle ? 2 : 1}:${plan.externalAudio.index}`;
-  if (stream.type === 'Subtitle' && plan.externalSubtitle) return `1:${stream.index}`;
-  return `0:${stream.index}`;
+  if (stream.type === 'Subtitle' && plan.externalSubtitle) return `1:${inputIndex}`;
+  return `0:${inputIndex}`;
 }
 
 function probeInput(plan: StreamingPlan) {
@@ -211,7 +212,7 @@ function subtitleOverlay(plan: StreamingPlan, subtitles: Subtitles | null | unde
     scale = closeAspect ? `scale,scale=${targetWidth}:${targetHeight}:fast_bilinear`
       : String.raw`scale,scale=-1:${targetHeight}:fast_bilinear,crop,pad=max(${targetWidth}\,iw):max(${targetHeight}\,ih):(ow-iw)/2:(oh-ih)/2:black@0,crop=${targetWidth}:${targetHeight}`;
   }
-  const video = `[0:${plan.inputVideo.Index}]`;
+  const video = `[0:${plan.inputVideoIndex ?? plan.inputVideo.Index}]`;
   const external = bitmap && plan.burnSubtitle.IsExternal;
   if (external && !subtitles?.bitmap) throw new TypeError('An external bitmap overlay requires a staged subtitle.');
   let subtitle = bitmap ? `[${external ? 1 : 0}:${plan.bitmapIndex}]` : '';
@@ -282,9 +283,10 @@ export function remuxPlan<Stream extends PlaybackStream, Source extends RemuxPla
     }
     if (!videoOutput) throw failure('not-supported', 'The selected video stream cannot be delivered in this container.');
   }
+  const videoInputIndex = video ? mediaInputIndex(source, video) : undefined;
   const burnSubtitle = selectedSubtitle && videoOutput?.encoder !== 'copy'
     && (burnsByDelivery || options.AlwaysBurnInSubtitleWhenTranscoding) ? selectedSubtitle : undefined;
-  const bitmapIndex = burnSubtitle && !burnSubtitle.IsTextSubtitleStream ? subtitleInputIndex(source, burnSubtitle) : undefined;
+  const bitmapIndex = burnSubtitle && !burnSubtitle.IsTextSubtitleStream ? mediaInputIndex(source, burnSubtitle) : undefined;
   const hasFilter = (name: string) => capabilities?.filters?.includes(name);
   const subtitleHardware = burnSubtitle && videoOutput ? hardwareSubtitles(videoOutput, bitmapIndex != null, capabilities) : undefined;
   if (burnSubtitle && !subtitleHardware && videoOutput?.encoder.endsWith('_vaapi')) {
@@ -297,7 +299,7 @@ export function remuxPlan<Stream extends PlaybackStream, Source extends RemuxPla
     }
   }
   if (burnSubtitle && (!videoOutput || (bitmapIndex == null ? !hasFilter('subtitles') : !subtitleHardware && !hasFilter('overlay'))
-    || (bitmapIndex != null || subtitleHardware) && (!video || Number(video.Index) < 0) || !subtitleBurn?.supports(source, burnSubtitle)
+    || (bitmapIndex != null || subtitleHardware) && (!video || Number(videoInputIndex) < 0) || !subtitleBurn?.supports(source, burnSubtitle)
     || !subtitleHardware && cpuSubtitleSplitIndex(videoOutput) < 0)) {
     throw failure('not-supported', 'The selected subtitle requires an unavailable video filter.');
   }
@@ -338,12 +340,12 @@ export function remuxPlan<Stream extends PlaybackStream, Source extends RemuxPla
   }
   const inputFormat = video && configuration?.HardwareAccelerationType && configuration.HardwareAccelerationType !== 'none'
     && source.VideoType === 'VideoFile' ? nativeInputFormat(source.Container) : undefined;
-  return { container, ...output, inputVideo: video, inputFormat, discInput, videoOutput, audioOutput, externalAudio, burnSubtitle,
+  return { container, ...output, inputVideo: video, inputVideoIndex: videoInputIndex, inputFormat, discInput, videoOutput, audioOutput, externalAudio, burnSubtitle,
     bitmapIndex, subtitleHardware, subtitleEncoder, externalSubtitle, live, liveHttpHls, analyzeDurationMs: source.AnalyzeDurationMs,
     readAtNativeFramerate: source.ReadAtNativeFramerate, ignoreDts: source.IgnoreDts, ignoreIndex: source.IgnoreIndex,
     genPts: source.GenPtsInput, discardCorrupt: source.DiscardCorruptFrames,
     streams: [video, audio, subtitle].filter(stream => stream !== undefined)
-      .map(stream => ({ type: stream.Type, codec: stream.Codec, index: stream.Type === 'Subtitle' ? subtitleInputIndex(source, stream) : stream.Index })),
+      .map(stream => ({ type: stream.Type, codec: stream.Codec, index: stream.Index, inputIndex: mediaInputIndex(source, stream) })),
     start, seek: BigInt(options.StartTimeTicks ?? 0) > 0n, copyTimestamps: options.CopyTimestamps === true, m2ts: options.EnableMpegtsM2TsMode === true, mediaType: options.MediaType ?? 'Video' };
 }
 
@@ -387,7 +389,7 @@ export function remuxArguments(url: string, plan: RemuxPlan, threads: number, ve
   args.push('-threads', String(threads));
   if (overlay) args.push('-filter_complex', overlay.graph);
   // The tuner can supply codec information before it knows any stream index.
-  const autoMap = plan.live && plan.streams.some(stream => stream.type !== 'Subtitle' && Number(stream.index) < 0);
+  const autoMap = plan.live && plan.streams.some(stream => stream.type !== 'Subtitle' && Number(stream.inputIndex ?? stream.index) < 0);
   if (!autoMap) for (const stream of plan.streams) args.push('-map', overlay && stream.type === 'Video' ? '[video]' : streamMap(stream, plan, subtitles));
   args.push('-map_metadata', '-1', '-map_chapters', '-1', '-c', 'copy');
   if (plan.videoOutput && plan.videoOutput.encoder !== 'copy') {
@@ -457,7 +459,7 @@ export function hlsArguments(url: string, plan: HlsPlan, directory: string, star
   if (plan.videoOutput?.hardware?.decoder.args.length) args.push('-noautoscale');
   args.push('-map_metadata', '-1', '-map_chapters', '-1', '-threads', String(threads));
   if (overlay) args.push('-filter_complex', overlay.graph);
-  if (plan.streams.some(stream => Number(stream.index) < 0)) args.push('-sn');
+  if (plan.streams.some(stream => Number(stream.inputIndex ?? stream.index) < 0)) args.push('-sn');
   else {
     for (const stream of plan.streams) args.push('-map', overlay && stream.type === 'Video' ? '[video]' : streamMap(stream, plan, subtitles));
     args.push('-map', '-0:s');
