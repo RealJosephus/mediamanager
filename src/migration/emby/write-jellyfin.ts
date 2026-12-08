@@ -333,7 +333,7 @@ function refreshHierarchy(db: WriterDatabase, changes: Iterable<ExchangeChange>,
     if (item.Type === episodeType) pending.add(id);
     for (const child of children.iterate(id)) physical.add(child.Id);
   }
-  // Earlier exchanges can have the correct mapped parents but lack SeasonId.
+  // Native Jellyfin templates can carry mapped Episode parents whose denormalized SeasonId is NULL.
   const missing = db.prepare('SELECT Id,ParentId,SeriesId,ParentIndexNumber FROM BaseItems WHERE Type=? AND SeasonId IS NULL AND ParentId IS NOT NULL');
   for (const item of missing.iterate(episodeType)) {
     const origin = sourceRows.get('item/' + nativeGuid(item.Id));

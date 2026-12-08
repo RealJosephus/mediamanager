@@ -10,9 +10,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { PostgresDatabase } from '../../src/database/postgres.js';
-import { nativeMapOrderReceiptKey, nativeMapOrderVersionKey } from '../../src/database/native-relation-order.js';
+import { nativeMapOrderVersionKey } from '../../src/database/native-relation-order.js';
 import { SqliteDatabase } from '../../src/database/sqlite.js';
-import { transferDatabase, exportCurrentSqlite } from '../../src/migration/database-transfer.js';
+import { databaseDigest, transferDatabase, exportCurrentSqlite } from '../../src/migration/database-transfer.js';
 import { jellyfinCatalog } from '../../src/migration/emby/catalog.js';
 import { captureBackupDatabase, restoreBackupDatabase } from '../../src/system/backup-database.js';
 import { createPostgresTestDatabase, postgresTestConnectionString, postgresTestRow } from '../database/postgres-fixture.ts';
@@ -51,6 +51,26 @@ test('exchange preserves artist mapping order and tied cast credits across one-r
   verifyCatalog(target);
 });
 
+test('primary databaseDigest directly detects both content changes and row-order swaps on map tables', async t => {
+  const source = seed(t);
+  const initial = await databaseDigest(source);
+  const initialItemsMap = initial.find(table => table.name === 'ItemValuesMap')!;
+  const initialPeopleMap = initial.find(table => table.name === 'PeopleBaseItemMap')!;
+
+  // Swap row insertion order on ItemValuesMap without changing row content.
+  source.database.prepare('DELETE FROM ItemValuesMap WHERE ItemValueId=?').run(ids[0]);
+  source.insert('ItemValuesMap', { ItemId: itemId, ItemValueId: ids[0] });
+  const swappedItems = await databaseDigest(source);
+  assert.notEqual(swappedItems.find(table => table.name === 'ItemValuesMap')!.sha256, initialItemsMap.sha256);
+  assert.equal(swappedItems.find(table => table.name === 'PeopleBaseItemMap')!.sha256, initialPeopleMap.sha256);
+
+  // Swap row insertion order on PeopleBaseItemMap without changing row content.
+  source.database.prepare('DELETE FROM PeopleBaseItemMap WHERE PeopleId=?').run(ids[0]);
+  source.insert('PeopleBaseItemMap', { ItemId: itemId, PeopleId: ids[0], Role: '', ListOrder: 1, SortOrder: 1 });
+  const swappedPeople = await databaseDigest(source);
+  assert.notEqual(swappedPeople.find(table => table.name === 'PeopleBaseItemMap')!.sha256, initialPeopleMap.sha256);
+});
+
 test('published SQLite retry detects a relation-order-only change', async t => {
   const source = seed(t);
   const directory = await mkdtemp(path.join(os.tmpdir(), 'mm-map-order-'));
@@ -82,14 +102,11 @@ test('initial PostgreSQL backups preserve relation order and reject incomplete c
   const archive = JSON.parse(await readFile(payloads.get('Database/catalog.json')!, 'utf8'));
   const reopened = await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema: pg.schemaName });
   t.after(() => reopened.close());
-  const originalOrder = await reopened.getState(nativeMapOrderReceiptKey);
-  assert.ok(originalOrder);
   const incomplete = structuredClone(archive);
   incomplete.layout.tables = incomplete.layout.tables.slice(1);
   await assert.rejects(reopened.transaction(db => restoreBackupDatabase(db, payloads, incomplete)),
     /does not match the active PostgreSQL schema/u);
   await reopened.transaction(db => restoreBackupDatabase(db, payloads, archive));
-  assert.equal(await reopened.getState(nativeMapOrderReceiptKey), originalOrder);
   assert.deepEqual(await reopened.readTransferReceipt(), receipt);
   await transferDatabase(source, reopened, { instanceBinding: binding, batchSize: 1 });
   const sqlite = new SqliteDatabase(':memory:', { create: true });
@@ -97,7 +114,7 @@ test('initial PostgreSQL backups preserve relation order and reject incomplete c
   finally { sqlite.close(); }
   source.database.prepare('DELETE FROM ItemValuesMap WHERE ItemValueId=?').run(ids[0]);
   source.insert('ItemValuesMap', { ItemId: itemId, ItemValueId: ids[0] });
-  await assert.rejects(transferDatabase(source, reopened, { instanceBinding: binding }), /order differs from the committed transfer receipt/);
+  await assert.rejects(transferDatabase(source, reopened, { instanceBinding: binding }), /different transfer receipt/);
   await pg.client.query(`DELETE FROM "${pg.controlSchema}".state WHERE key = $1`, [nativeMapOrderVersionKey]);
   await assert.rejects(PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema: pg.schemaName }),
     /Unsupported PostgreSQL relation map order version/u);

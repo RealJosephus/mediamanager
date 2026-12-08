@@ -65,9 +65,7 @@ const layouts = {
   PeopleBaseItemMap: { table: 'people_map_order', keys: [['item_id', 'ItemId', 'bytea'], ['people_id', 'PeopleId', 'bytea'], ['role', 'Role', 'bytea']], order: ['ItemId', 'ListOrder'] },
 } satisfies Record<string, RelationLayout>;
 export const nativeInsertionOrderedTables = Object.freeze(Object.keys(layouts));
-export const nativeMapOrderTables = Object.freeze(['ItemValuesMap', 'PeopleBaseItemMap']);
 export const nativeMapOrderVersionKey = 'nativeMapOrderVersion';
-export const nativeMapOrderReceiptKey = 'nativeMapOrderReceipt';
 export function nativeRelationOrderDefinition(name: string): NativeRelationOrderPlan {
   const definition = layout(name);
   return Object.freeze({ table: definition.table, keys: Object.freeze(definition.keys.map(([key, column]) => Object.freeze([key, column] as const))) });

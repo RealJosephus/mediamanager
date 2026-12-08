@@ -699,17 +699,18 @@ test('rollback removes only its own empty directories in host configuration and 
         await writeFile(path.join(root, 'replaced', 'marker.json'), 'external replacement');
       }
       const journal = path.join(backups!.pending, 'rollback');
-      let legacy = false;
+      let verifiedBinding = false;
       for (const name of (await readdir(journal)).filter(name => name.endsWith('.dir'))) {
         const file = path.join(journal, name);
-        const { storageBinding, ...record } = JSON.parse(await readFile(file, 'utf8'));
-        if (storageBinding && record.key.includes('/created/')) {
-          await writeFile(file, JSON.stringify({ ...record, binding: storageBinding }));
-          legacy = true;
+        const record = JSON.parse(await readFile(file, 'utf8'));
+        if (record.storageBinding && record.key.includes('/created/')) {
+          assert.equal(typeof record.owner, 'string');
+          assert.equal(Object.hasOwn(record, 'binding'), false);
+          verifiedBinding = true;
           break;
         }
       }
-      assert.equal(legacy, true);
+      assert.equal(verifiedBinding, true);
       throw new Error('Interrupted after file publication');
     }
     return result;

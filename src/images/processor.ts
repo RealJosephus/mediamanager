@@ -54,7 +54,7 @@ const originalResult = (image: ProcessImageSource) =>
   ({ path: image.Path, mimeType: imageMime(image.Path), dateModified: image.DateModified, original: true as const });
 const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
 const pngEnd = Buffer.from('0000000049454e44ae426082', 'hex');
-// Older cache writers could leave a prefix of the encoder output at its final name.
+// Guard against truncated or corrupted cache files by checking container framing before serving.
 function completeCacheEntry(bytes: Buffer, format: ImageOutputFormat) {
   if (format === 'Jpg') return bytes.length > 4 && bytes.readUInt16BE(0) === 0xffd8 && bytes.readUInt16BE(bytes.length - 2) === 0xffd9;
   if (format === 'Webp') return bytes.length > 12 && bytes.toString('ascii', 0, 4) === 'RIFF'
@@ -437,7 +437,7 @@ export class ImageProcessor {
       backgroundColor: options.BackgroundColor?.trim() ? options.BackgroundColor : null,
       foregroundAlpha: foregroundAlpha(options.ForegroundLayer),
     };
-    const id = md5Guid(JSON.stringify([9, sourceKey, keyParts])), guid = `${id.slice(0, 8)}-${id.slice(8, 12)}-${id.slice(12, 16)}-${id.slice(16, 20)}-${id.slice(20)}`;
+    const id = md5Guid(JSON.stringify([1, sourceKey, keyParts])), guid = `${id.slice(0, 8)}-${id.slice(8, 12)}-${id.slice(12, 16)}-${id.slice(16, 20)}-${id.slice(20)}`;
     return path.join(cachePath, 'resized-images', guid[0], guid + imageExtension(format));
   }
   async close() { this.#lifetime.abort(); await Promise.allSettled(this.#pending); this.#sourceSizes.clear(); }
