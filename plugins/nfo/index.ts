@@ -28,13 +28,14 @@ export const validateConfiguration = (values: unknown) => configurationCodec.val
 export async function activate(context: NfoActivationContext) {
   const getConfiguration = context.getConfiguration;
   context.onReady?.(async capabilities => {
-    if (!capabilities.metadataEnabled || !capabilities.metadataVfs) return;
+    const metadataFiles = capabilities.metadataFiles;
+    if (!capabilities.metadataEnabled || !metadataFiles) return;
     await context.register('metadata', createNfoPlugin({
-      vfs: capabilities.metadataVfs,
+      vfs: metadataFiles.vfs,
       getConfiguration,
       users: capabilities.users,
       userData: capabilities.userData as NfoPluginOptions['userData'],
-      spoolRoot: capabilities.spoolRoot,
+      spoolRoot: metadataFiles.spoolRoot,
       fileSystem: capabilities.fileSystem,
       logger: context.logger,
     }));

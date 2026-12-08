@@ -11,8 +11,6 @@ import { tmdbFields } from './remote.js';
 import type { PluginCapabilities } from '@mediamanager/plugin-sdk/plugin-context';
 import type { ScheduledTaskWorkerOptions } from '@mediamanager/plugin-sdk/tasks/refresh-library-task';
 import type { TmdbClientOptions } from './client.js';
-import type { TmdbMissingEpisodeHostOptions } from './missing-episode-lifecycle.js';
-import type { TmdbUpcomingOptions } from './upcoming-episodes.js';
 import type { TmdbLogger } from './provider-types.js';
 
 interface TmdbActivationContext {
@@ -51,23 +49,31 @@ export async function activate(context: TmdbActivationContext) {
     } catch (cause) { throw new Error('TMDB client configuration request failed.', { cause }); }
   } });
   context.onReady?.(async capabilities => {
-    const seriesLifecycle = capabilities.seriesLifecycle as TmdbMissingEpisodeHostOptions['seriesLifecycle'] | null | undefined;
-    const itemCreation = capabilities.itemCreation as TmdbMissingEpisodeHostOptions['itemCreation'];
-    const loadContext = capabilities.loadContext as TmdbMissingEpisodeHostOptions['loadContext'];
-    const metadataUpdates = capabilities.metadataUpdates as TmdbMissingEpisodeHostOptions['updates'];
-    const metadataImages = capabilities.metadataImages as TmdbMissingEpisodeHostOptions['images'];
-    const metadata = capabilities.metadata as { refreshSeasonWithLiveSeries: TmdbMissingEpisodeHostOptions['refreshSeason'] } | null | undefined;
-    const library = capabilities.library as TmdbUpcomingOptions['library'];
-    const lifecycle = seriesLifecycle && new TmdbMissingEpisodeLifecycleHost({
-      seriesLifecycle, itemCreation, loadContext, updates: metadataUpdates,
-      images: metadataImages, refreshSeason: (...args) => {
-        if (metadata == null) throw new TypeError(`Cannot read properties of ${metadata} (reading 'refreshSeasonWithLiveSeries')`);
-        return metadata.refreshSeasonWithLiveSeries(...args);
-      }, logger: context.logger,
-    });
+    const { seriesLifecycle, itemCreation, loadContext, metadataUpdates, metadataImages, metadata, library } = capabilities;
+    const lifecycle = seriesLifecycle && itemCreation && loadContext && metadataUpdates && metadataImages
+      ? new TmdbMissingEpisodeLifecycleHost({
+        seriesLifecycle, itemCreation, loadContext, updates: metadataUpdates,
+        images: metadataImages, refreshSeason: (...args) => {
+          if (metadata?.refreshSeasonWithLiveSeries == null) {
+            throw new TypeError(`Cannot read properties of ${metadata} (reading 'refreshSeasonWithLiveSeries')`);
+          }
+          return metadata.refreshSeasonWithLiveSeries(...args);
+        }, logger: context.logger,
+      })
+      : undefined;
     if (metadata) await context.register('metadata', createTmdbPlugin({ client, lifecycle }));
-    if (lifecycle && capabilities.folderValidationEnabled) {
-      const maintenance = new TmdbUpcomingEpisodesMaintenance({ library, lifecycle, configuration, onError: context.logger.error });
+    if (lifecycle && capabilities.folderValidationEnabled
+      && library?.queryProviderItemsBatch && library.queryProviderSeriesMaintenanceBatch
+      && library.countSeasonEpisodes && library.validateChildren) {
+      const maintenance = new TmdbUpcomingEpisodesMaintenance({
+        library: {
+          queryProviderItemsBatch: selection => library.queryProviderItemsBatch!(selection),
+          queryProviderSeriesMaintenanceBatch: selection => library.queryProviderSeriesMaintenanceBatch!(selection),
+          countSeasonEpisodes: (season, options) => library.countSeasonEpisodes!(season, options),
+          validateChildren: (item, options) => library.validateChildren!(item, options),
+        },
+        lifecycle, configuration, onError: context.logger.error,
+      });
       await context.register('task', { create: options => new TmdbUpcomingEpisodesTaskWorker({ ...options, maintenance, configuration }) });
     }
   });
