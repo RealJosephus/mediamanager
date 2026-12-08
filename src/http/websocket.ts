@@ -367,6 +367,7 @@ export function createWebSocketServer(options: WebSocketOptions) {
   ] : [];
   for (const [name, listener] of taskListeners) tasks?.on?.(name, listener);
   const ended = ({ SessionInfo }: { SessionInfo: SessionInfo }) => {
+    userRevision++;
     const controller = controllers.get(SessionInfo.Id);
     controllers.delete(SessionInfo.Id);
     for (const connection of controller?.connections ?? []) connection.socket.close(1000, 'System Shutdown');
@@ -424,6 +425,21 @@ export function createWebSocketServer(options: WebSocketOptions) {
       if (closed || !accepting) {
         if (socket.readyState !== WebSocket.CLOSED) socket.close(1000, 'System Shutdown');
         return;
+      }
+      if (!auth.IsApiKey && auth.User && authenticatedUserRevision !== userRevision) {
+        authenticatedUserRevision = userRevision;
+        let current: RouteAuthentication;
+        try { current = await authentication.authenticate(request); }
+        catch (error) {
+          const status = failureProperty(error, 'status');
+          if (status !== 401 && status !== 403) throw error;
+          socket.close(1008, 'User access changed');
+          return;
+        }
+        if (!isOpen(socket)) return;
+        updateConnectionUser(connection, current.IsAuthenticated && !current.IsApiKey && current.User
+          && sameGuid(current.User.Id, auth.User.Id) ? current.User : null);
+        if (!isOpen(socket)) return;
       }
       let controller = controllers.get(session.Id);
       if (!controller) {

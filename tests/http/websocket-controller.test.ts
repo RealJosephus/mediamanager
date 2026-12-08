@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { EventEmitter, once } from 'node:events';
+import { DeviceService } from '../../src/users/device-service.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket } from 'ws';
 import { createWebSocketServer, type WebSocketOptions } from '../../src/http/websocket.js';
@@ -504,4 +505,72 @@ test('WebSocket upgrade enforces authentication.authorize policy checks', { time
     socket.once('error', () => {});
   });
   assert.equal(status, 403);
+});
+
+test('DeviceService.delete revokes deleted device tokens and WebSocket closes mid-logActivity revoked connections with 1008', { timeout: 5000 }, async t => {
+  const revoked: string[] = [];
+  const endedDevices: string[] = [];
+  const endedTokens: string[] = [];
+  const deviceDb = testDouble<import('../../src/users/device-contracts.js').DeviceDatabase>({
+    rows: async () => [{ DeviceId: 'dev-1', AccessToken: 'tok-1' }] as never,
+    deleteWhere: async () => 1n,
+  });
+  const deviceService = new DeviceService(testDouble<NonNullable<ConstructorParameters<typeof DeviceService>[0]>>({
+    store: {
+      transaction: async <Result>(operation: (database: import('../../src/users/device-contracts.js').DeviceDatabase) => Promise<Result>) => operation(deviceDb),
+    },
+    users: { loadUser: async () => null },
+    sessions: {
+      getDeviceCapabilities: () => ({}),
+      updateDeviceOptions: () => {},
+      endByDevice: async id => { endedDevices.push(id); },
+      endByToken: async token => { if (token) endedTokens.push(token); },
+    },
+    onTokenRevoked: token => { revoked.push(token); },
+  }));
+  assert.equal(await deviceService.delete(['dev-1']), true);
+  assert.deepEqual(revoked, ['tok-1']);
+  assert.deepEqual(endedDevices, ['dev-1']);
+  assert.deepEqual(endedTokens, ['tok-1']);
+
+  const server = createServer();
+  const authEvents = new EventEmitter();
+  const logActivityStarted = Promise.withResolvers<void>();
+  const logActivityRelease = Promise.withResolvers<void>();
+  let authCalls = 0, attached = 0;
+  const user = testDouble<NonNullable<import('../../src/users/user-contracts.js').UserSnapshot>>({
+    Id: '11111111-1111-1111-1111-111111111111', Policy: { IsDisabled: false, IsAdministrator: false },
+  });
+  const sessions = new FakeSessions();
+  sessions.logActivity = async () => {
+    logActivityStarted.resolve();
+    await logActivityRelease.promise;
+    return { Id: 'session-revoked' };
+  };
+  sessions.attachController = () => { attached++; return () => {}; };
+  const authentication = Object.assign(authEvents, {
+    authenticate: async () => {
+      if (++authCalls === 1) return { IsAuthenticated: true, IsApiKey: false, Token: 'tok-1', DeviceId: 'dev-1', User: user };
+      throw Object.assign(new Error('Unauthorized'), { status: 401 });
+    },
+  });
+  const webSockets = testSocketServer({
+    authentication: testDouble<NonNullable<Parameters<typeof testSocketServer>[0]['authentication']>>(authentication),
+    sessions,
+    localization: { negotiate: () => testDouble<import('../../src/core/i18n.js').LocalizationContext>(({ uiCulture: 'en-US' })), run: runInLocale },
+  });
+  webSockets.attach(server);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    logActivityRelease.resolve();
+    await webSockets.close();
+    await new Promise<Error | undefined>(resolve => server.close(resolve));
+  });
+  const socket = new WebSocket(`ws://127.0.0.1:${listeningPort(server)}/socket?ApiKey=tok-1`);
+  const closed = new Promise<number>(resolve => socket.once('close', code => resolve(code)));
+  await logActivityStarted.promise;
+  authEvents.emit('TokenRevoked', 'tok-1');
+  logActivityRelease.resolve();
+  assert.equal(await closed, 1008);
+  assert.equal(attached, 0);
 });
