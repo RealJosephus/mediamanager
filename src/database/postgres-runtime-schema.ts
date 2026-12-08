@@ -955,6 +955,16 @@ export const postgresRuntimeIndexes = Object.freeze([
     `${normalizedGuid('ItemId')}`),
   index('mm_runtime_baseitems_season_parent_normalized_idx', 'BaseItems',
     `(replace(mm_native_guid_lower(COALESCE("SeasonId", "ParentId")), '-', '')), ${normalizedGuid('Id')}`),
+  index('mm_runtime_search_history_user_item_normalized_idx', 'CustomItemDisplayPreferences',
+    `"Client", "Key", ${normalizedGuid('UserId')}, ${normalizedGuid('ItemId')}`),
+  index('mm_runtime_custom_item_display_prefs_item_normalized_idx', 'CustomItemDisplayPreferences',
+    `${normalizedGuid('ItemId')}`),
+  index('mm_runtime_item_display_prefs_item_normalized_idx', 'ItemDisplayPreferences',
+    `${normalizedGuid('ItemId')}`),
+  index('mm_runtime_baseitems_channel_normalized_idx', 'BaseItems',
+    `${normalizedGuid('ChannelId')}`, '"ChannelId" IS NOT NULL'),
+  index('mm_runtime_baseitems_external_series_idx', 'BaseItems',
+    '"ExternalSeriesId"', '"ExternalSeriesId" IS NOT NULL'),
 ]);
 
 export const postgresRuntimeSchemaFingerprintKey = 'runtimeSchemaFingerprint';
