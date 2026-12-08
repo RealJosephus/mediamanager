@@ -149,6 +149,13 @@ export function createTmdbPlugin({ client, lifecycle, parseName = parseMetadataN
       createCollectionProvider({ client, parseName }),
       ...createImageProviders(client),
       ...createExternalProviders(),
-    ].map((provider) => provider.kind === 'remote' ? { ...provider, getImageResponse: (url: string, options: TmdbRequestOptions = {}) => client.imageResponse(url, { signal: options.signal }) } : provider),
+    ].map((provider) => {
+      const withDefaults = provider.kind === 'remote' || provider.kind === 'image'
+        ? { ...provider, defaultEnabledFor: (type: string, kind: 'metadata' | 'image') => !['Season', 'Episode', 'MusicVideo'].includes(type) && (kind !== 'image' || type !== 'Series') }
+        : provider;
+      return withDefaults.kind === 'remote'
+        ? { ...withDefaults, getImageResponse: (url: string, options: TmdbRequestOptions = {}) => client.imageResponse(url, { signal: options.signal }) }
+        : withDefaults;
+    }),
   };
 }

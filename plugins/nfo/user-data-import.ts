@@ -1,21 +1,19 @@
 // BaseNfoParser imports are ordered and only persist when its item already has an ID.
 import { nativeGuid } from '@mediamanager/plugin-sdk/users/native';
 import { nativeDate } from '@mediamanager/plugin-sdk/sessions/user-data';
-import type { PostgresStore } from '../../src/database/query-contracts.js';
-import type { UserDataValues } from '../../src/sessions/user-data-contracts.js';
+import type { UserDataValues } from '@mediamanager/plugin-sdk/sessions/user-data-contracts';
 import type { ReadNfoConfiguration } from './configuration.js';
 import type { NfoUserDataImport, NfoUserDataItem } from './types.js';
-
-interface NfoUserLookup {
-  rows(table: 'Users', selection: { where: { Id: string } }): Promise<readonly unknown[]>;
-}
 
 type ImportValues = Pick<UserDataValues, 'LastPlayedDate' | 'PlayCount' | 'Played'>;
 
 export interface NfoUserDataServices {
   getConfiguration: ReadNfoConfiguration;
-  store?: Pick<PostgresStore<NfoUserLookup>, 'run'>;
+  users?: {
+    exists?(userId: string): Promise<boolean>;
+  };
   userData?: {
+    userExists?(userId: string): Promise<boolean>;
     readTransient(userId: string, item: NfoUserDataItem): Promise<ImportValues>;
     mutate(userId: string, item: NfoUserDataItem, change: (data: ImportValues) => void, reason: 'Import'): Promise<unknown>;
   };
@@ -23,11 +21,16 @@ export interface NfoUserDataServices {
 
 const hasPersistentId = (item: NfoUserDataItem) => !!item.Id && !/^0{32}$/.test(item.Id.replaceAll('-', ''));
 
-export async function applyNfoUserDataEntry(entry: NfoUserDataImport, { getConfiguration, userData, store }: NfoUserDataServices): Promise<boolean> {
+export async function applyNfoUserDataEntry(entry: NfoUserDataImport, { getConfiguration, users, userData }: NfoUserDataServices): Promise<boolean> {
   let userId: string;
   try { userId = nativeGuid(getConfiguration().UserId); } catch { return false; }
-  if (!store) throw new TypeError('NFO import requires a user data store.');
-  if (!(await store.run(db => db.rows('Users', { where: { Id: userId } }))).length) return false;
+  const checkUser = users?.exists
+    ? (id: string) => users.exists!(id)
+    : userData?.userExists
+      ? (id: string) => userData.userExists!(id)
+      : null;
+  if (!checkUser) throw new TypeError('NFO import requires a user lookup capability.');
+  if (!(await checkUser(userId))) return false;
   if (!userData) throw Object.assign(new Error('NFO import requires the user data event service.'), { code: 'metadata-context-required' });
   const apply = (data: ImportValues) => {
     const values: Record<string, unknown> = data;
@@ -45,9 +48,9 @@ export async function applyNfoUserDataEntry(entry: NfoUserDataImport, { getConfi
 }
 
 export async function applyNfoUserData(result: { UserDataImports?: readonly NfoUserDataImport[] | null },
-  { getConfiguration, userData, store }: NfoUserDataServices): Promise<{ applied: number; ignored: number }> {
+  { getConfiguration, users, userData }: NfoUserDataServices): Promise<{ applied: number; ignored: number }> {
   const imports = result.UserDataImports ?? [];
   let applied = 0;
-  for (const entry of imports) if (await applyNfoUserDataEntry(entry, { getConfiguration, userData, store })) applied++;
+  for (const entry of imports) if (await applyNfoUserDataEntry(entry, { getConfiguration, users, userData })) applied++;
   return { applied, ignored: imports.length - applied };
 }

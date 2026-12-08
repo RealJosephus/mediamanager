@@ -4,7 +4,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { StorageError, checkAbort } from '@mediamanager/plugin-sdk/storage/errors';
 import { isWithin, joinPath, validateName } from '@mediamanager/plugin-sdk/storage/paths';
-import type { StorageWatchEvent, StorageWatchOptions } from '../../src/storage/contracts.js';
+import type { StorageWatchEvent, StorageWatchOptions } from '@mediamanager/plugin-sdk/storage/contracts';
 
 export type NativeName = string | Buffer | null;
 type NativeCallback = (type: StorageWatchEvent['type'], name: NativeName) => void;

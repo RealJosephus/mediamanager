@@ -71,9 +71,9 @@ async function candidateResult(sample: NfoTextSample) {
   const data = { Played: false, PlayCount: 0, LastPlayedDate: null };
   let persisted = null as ReturnType<typeof snapshotUserData> | null, result: Awaited<ReturnType<typeof parseNfoAsync>> | undefined, error = null, hasMetadata = false, attempts = 0;
   const cancellation = new AbortController();
-  const store: NonNullable<NfoUserDataServices['store']> = { run: async callback => callback({ rows: async table => {
-    assert.equal(table, 'Users'); calls.push({ action: 'user', id: userId }); return [{ Id: userId }];
-  } }) };
+  const users: NonNullable<NfoUserDataServices['users']> = { exists: async () => {
+    calls.push({ action: 'user', id: userId }); return true;
+  } };
   const userData = {
     readTransient: async () => { calls.push({ action: 'data', value: snapshotUserData(data) }); return data; },
     mutate: async <Value>(_requestedUserId: unknown, _entryItem: unknown, mutate: (arg: { Played: boolean; PlayCount: number; LastPlayedDate: null; }) => unknown, reason: Value) => {
@@ -88,7 +88,7 @@ async function candidateResult(sample: NfoTextSample) {
   try {
     result = await parseNfoAsync(decodeNativeText(nfoInputBytes(sample)), {
       type, item, seriesSeason: sample.type === 'SeriesSeason', signal: cancellation.signal,
-      onUserDataImport: entry => applyNfoUserDataEntry(entry, { getConfiguration: () => ({ ...defaultNfoConfiguration(), UserId: userId }), store, userData })
+      onUserDataImport: entry => applyNfoUserDataEntry(entry, { getConfiguration: () => ({ ...defaultNfoConfiguration(), UserId: userId }), users, userData })
     });
     hasMetadata = true;
   } catch (caught) { error = caught; hasMetadata = false; }
@@ -183,20 +183,20 @@ test('production NFO provider performs transient user-data reads without saving 
     openRead: async () => ({ version: null, stream: (async function* () { yield Buffer.from(xml); })(), close: async () => {} }),
   };
   const calls: string[] = [], data = { Played: false, PlayCount: 0, LastPlayedDate: null };
-  const store: NonNullable<NfoUserDataServices['store']> = { run: async callback => callback({ rows: async () => { calls.push('user'); return [{ Id: userId }]; } }) };
+  const users: NonNullable<NfoUserDataServices['users']> = { exists: async () => { calls.push('user'); return true; } };
   const userData = {
     readTransient: async (_configuredUserId: unknown, entryItem: NfoUserDataItem) => {
       assert.equal(entryItem.Id, emptyId); calls.push('data'); return data;
     },
     mutate: async () => assert.fail('BaseNfoProvider must not save user data for its new zero-id result')
   };
-  const plugin = createNfoPlugin({fileSystem: testFileSystem,  vfs: testDouble<NonNullable<NonNullable<Parameters<typeof createNfoPlugin>[0]>["vfs"]>>(vfs), getConfiguration: () => ({ ...defaultNfoConfiguration(), UserId: userId }), store, userData });
+  const plugin = createNfoPlugin({fileSystem: testFileSystem,  vfs: testDouble<NonNullable<NonNullable<Parameters<typeof createNfoPlugin>[0]>["vfs"]>>(vfs), getConfiguration: () => ({ ...defaultNfoConfiguration(), UserId: userId }), users, userData });
   const result = await plugin.getMetadata({ Type: 'Video', Path: '/media/item.mkv', Id: itemId });
   assert.deepEqual(calls, ['user', 'data', 'user', 'data']);
   assert.deepEqual(data, { Played: true, PlayCount: 2, LastPlayedDate: null });
   assert.equal(result.HasMetadata, true);
   const provider = plugin.providers.find(entry => entry.id === 'VideoNfoProvider');
   assert.ok(provider?.kind === 'local' && provider.applySideEffects);
-  assert.deepEqual(await provider.applySideEffects(result, { store, userData }), { applied: 0, ignored: 2 });
+  assert.deepEqual(await provider.applySideEffects(result, { users, userData }), { applied: 0, ignored: 2 });
   assert.deepEqual(calls, ['user', 'data', 'user', 'data']);
 });

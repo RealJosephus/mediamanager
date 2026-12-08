@@ -11,7 +11,9 @@ import { isLiveTvExtensionKind, liveTvSignalPositions, validateLiveTvExtension, 
   validateOwnedLiveTvStream } from './live-tv-contract.js';
 import { inspectPackage, stagePackage, stageInstalledPackage, stageInspectedPackage, verifyRelease, installedImage, imageType, maxPluginPackageBytes, physicalDirectory, officialPackagesPath, validPluginId } from './package.js';
 import { PluginCatalog, pluginGuid, nativePluginVersion, pluginManifest } from './repository.js';
-import { createConfigurationBinding } from '@mediamanager/plugin-sdk/configuration';
+import { createConfigurationBinding } from '../core/plugin-configuration.js';
+import { buildPluginCapabilities, type PluginCapabilities } from './plugin-context.js';
+import { FilePluginStateStore } from './plugin-state-store.js';
 import { lyricSignalPositions, validateLyricExtension, copyLyricProviderResult } from '../lyrics/contract.js';
 import { subtitleSignalPositions, validateSubtitleExtension, copySubtitleProviderResult } from '../playback/remote-subtitles.js';
 import { storageOwnership } from '../storage/ownership.js';
@@ -36,7 +38,7 @@ type SignalPositions = Readonly<Partial<Record<PropertyKey, number>>>;
 type WrapKind = PluginExtensionKind | 'adapter' | 'resource';
 type PluginExtensionKind = typeof extensionKinds[number];
 type LiveSharing = NonNullable<OwnedLiveTvStream['sharing']>;
-const extensionKinds = ['metadata','similar','intro','mediaSegment','storage','task','route','context','imagePaths','tuner','listings','channel','lyric','subtitle'] as const;
+const extensionKinds = ['metadata','similar','intro','mediaSegment','storage','task','route','context','tuner','listings','channel','lyric','subtitle'] as const;
 const kinds: ReadonlySet<unknown> = new Set(extensionKinds);
 const error = (status: number, message: string) => Object.assign(new Error(message),{status,statusCode:status});
 const object = (value: unknown): value is PluginFields => value !== null && typeof value==='object' && !Array.isArray(value);
@@ -181,7 +183,7 @@ class PluginScope {
     }
     return this.track(result);
   }
-  sharingCapability(resource: LiveSharing, sourceId: string, tunerHostId: string | null): LiveSharing {
+  sharingCapability(resource: LiveSharing, sourceId: string, tunerHostId: string | null, deviceProfiles?: readonly string[]): LiveSharing {
     const existing=this.liveSharing.get(resource);
     if(existing){if(existing.sourceId!==sourceId||existing.tunerHostId!==tunerHostId)throw new TypeError('A shared input cannot change source or tuner host identity.');return existing.facade;}
     const scope=this,facade=Object.freeze({
@@ -193,12 +195,12 @@ class PluginScope {
         return scope.track(Promise.resolve().then(()=>{
           if(!scope.active||!scope.admitted||resource.enabled!==true)throw error(503,'The shared live input is unavailable.');
           signal.throwIfAborted();return resource.retain({...options,signal});
-        }).then(child=>scope.liveStream(child,signal,sourceId,resource,tunerHostId)));
+        }).then(child=>scope.liveStream(child,signal,sourceId,resource,tunerHostId,deviceProfiles)));
       },
     });
     this.liveSharing.set(resource,{sourceId,tunerHostId,facade});return facade;
   }
-  async liveStream(resource: unknown, signal: AbortSignal, sourceId: string | undefined, sharing?: LiveSharing, tunerHostId?: string | null) {
+  async liveStream(resource: unknown, signal: AbortSignal, sourceId: string | undefined, sharing?: LiveSharing, tunerHostId?: string | null, deviceProfiles?: readonly string[]) {
     const scope=this;
     let closing: Promise<void> | undefined, iterator: unknown;
     const aborted=()=>{void close().catch(()=>{});};
@@ -228,7 +230,7 @@ class PluginScope {
     try {
       iterator=typeof fields(fields(resource).stream)[Symbol.asyncIterator]==='function'
         ?callMember(fields(resource).stream,Symbol.asyncIterator,[]):undefined;
-      const owned=validateOwnedLiveTvStream(resource);
+      const owned=validateOwnedLiveTvStream(resource, deviceProfiles ? { deviceProfiles } : undefined);
       if(owned.mediaSource.Id!==sourceId)throw new TypeError('The opened live stream has a different source identity.');
       if(sharing&&owned.sharing!==sharing)throw new TypeError('A retained live stream must belong to the same shared input.');
       if(sharing&&owned.tunerHostId!==tunerHostId)throw new TypeError('A retained live stream must belong to the same tuner host.');
@@ -247,7 +249,7 @@ class PluginScope {
       };
       const lease=Object.freeze({mode:owned.mode,...(owned.profile===undefined?{}:{profile:owned.profile}),
         tunerHostId:owned.tunerHostId,mediaSource:structuredClone(owned.mediaSource),...(stream?{stream}:{}),
-        ...(owned.sharing?{sharing:scope.sharingCapability(owned.sharing,sourceId,owned.tunerHostId)}:{}),close});
+        ...(owned.sharing?{sharing:scope.sharingCapability(owned.sharing,sourceId,owned.tunerHostId,deviceProfiles)}:{}),close});
       signal.addEventListener('abort',aborted,{once:true});signal.throwIfAborted();
       return lease;
     } catch(cause) {
@@ -298,19 +300,21 @@ class PluginScope {
           const position=positions[key];
           const signal=scopedSignal(position===undefined?undefined:fields(args[position]).signal,scope.controller.signal);
           signal.throwIfAborted();
+          const rawProfiles = kind === 'tuner' && Array.isArray(fields(target).deviceProfiles)
+            ? (fields(target).deviceProfiles as readonly string[]) : undefined;
           let liveSourceId: string | undefined;
           if(key==='getChannelStream') {
             const options=fields(args[3]);
-            validateLiveTvStreamRequest(args[0],args[1],args[2],options);
+            validateLiveTvStreamRequest(args[0],args[1],args[2],rawProfiles ? { ...options, deviceProfiles: rawProfiles } : options);
             const id=fields(fields(options.source).mediaSource).Id;
             if(typeof id==='string')liveSourceId=id;
           }
           const result=scope.call(target,key,args,positions,false);
           return scope.track(Promise.resolve(result).then(async result=>{
-            if(kind==='tuner'&&key==='getChannelStream')return scope.liveStream(result,signal,liveSourceId);
+            if(kind==='tuner'&&key==='getChannelStream')return scope.liveStream(result,signal,liveSourceId,undefined,undefined,rawProfiles);
             if(!scope.active||!scope.admitted)throw error(503,'The plugin is unavailable.');
             signal.throwIfAborted();
-            validateLiveTvResult(kind,String(key),result);
+            validateLiveTvResult(kind,String(key),result,rawProfiles ? { deviceProfiles: rawProfiles } : undefined);
             if(key==='getChannelStreamMediaSources'||key==='getChannelItemMediaInfo') {
               if (!Array.isArray(result)) throw new TypeError('A Live TV media source operation must return an array.');
               const sources: readonly unknown[]=result;
@@ -325,19 +329,35 @@ class PluginScope {
           }));
         }
         const result=scope.call(target,key,args,kind==='adapter'?storageSignals:signals);
-        if(kind==='storage'&&key==='create')return Promise.resolve(result).then(adapter=>scope.wrap(pluginObject(adapter),'adapter'));
-        if(kind==='adapter'&&key==='watch')return scope.track(Promise.resolve(result).then(watcher=>{
-          if(!watcher||typeof fields(watcher).close!=='function')return watcher;
-          let closing: Promise<unknown> | undefined;
-          const close=(): Promise<unknown>=>closing??=scope.track(Promise.resolve().then(()=>{
-            scope.resources.delete(close);return callMember(watcher,'close',[]);
-          }));
-          scope.resources.add(close);
-          if(!scope.active||!scope.admitted||scope.controller.signal.aborted){
-            return closeAfterFailure(error(503,'The plugin is unavailable.'),close,'A storage watcher could not be admitted and cleanup failed.');
+        if(kind==='storage'&&key==='create')return scope.track(Promise.resolve(result).then(adapter=>{
+          const wrappedAdapter=scope.wrap(pluginObject(adapter),'adapter');
+          if(!scope.active||scope.controller.signal.aborted){
+            const close=()=>callMember(adapter,'close',[],true);
+            return closeAfterFailure(error(503,'The plugin is unavailable.'),close,'A storage adapter could not be admitted and cleanup failed.');
           }
-          return scope.wrap({...fields(watcher),close},'resource');
+          return wrappedAdapter;
         }));
+        if(kind==='adapter'&&(key==='watch'||key==='openRead'||key==='openReadSnapshot'||key==='openResponse'||key==='openFile')) {
+          return scope.track(Promise.resolve(result).then(handle=>{
+            if(!handle||typeof fields(handle).close!=='function')return handle;
+            let closing: Promise<unknown> | undefined;
+            const close=(): Promise<unknown>=>closing??=scope.track(Promise.resolve().then(()=>{
+              scope.resources.delete(close);return callMember(handle,'close',[]);
+            }));
+            scope.resources.add(close);
+            if(!scope.active||!scope.admitted||scope.controller.signal.aborted){
+              return closeAfterFailure(error(503,'The plugin is unavailable.'),close,'A storage handle could not be admitted and cleanup failed.');
+            }
+            if(key==='watch')return scope.wrap({...fields(handle),close},'resource');
+            return new Proxy(pluginObject(handle),{
+              get(target,key){
+                if(key==='close')return close;
+                const value: unknown=Reflect.get(target,key,target);
+                return typeof value==='function'?value.bind(target):value;
+              },
+            });
+          }));
+        }
         if(key==='prepareSave')return scope.track(Promise.resolve(result).then(prepared=>{
           let closing: Promise<unknown> | undefined;
           const close=(): Promise<unknown>=>closing??=scope.track(Promise.resolve().then(()=>{
@@ -346,6 +366,9 @@ class PluginScope {
             return callMember(prepared,'close',[],true);
           }));
           scope.resources.add(close);
+          if(!scope.active||!scope.admitted||scope.controller.signal.aborted){
+            return closeAfterFailure(error(503,'The plugin is unavailable.'),close,'A prepared save could not be admitted and cleanup failed.');
+          }
           return scope.wrap({...fields(prepared),close,async apply(...values: unknown[]){
             let result: unknown;
             try{result=await callMember(prepared,'apply',values);}catch(cause){return closeAfterFailure(cause,close,'A prepared save and its cleanup failed.');}
@@ -420,6 +443,7 @@ interface ActivePlugin {
   id: string;
   scope: PluginScope;
   entries: RegisteredExtension[];
+  readyHandlers: ((capabilities: PluginCapabilities) => unknown)[];
   module: unknown;
 }
 
@@ -523,7 +547,7 @@ export class PluginHost {
   #tail: Promise<unknown>=Promise.resolve();
   #closing?: Promise<void>;
   #closed=false;
-  #services: unknown;
+  #services: PluginCapabilities | undefined;
   #sinks=new Map<PluginExtensionKind, ExtensionSink>();
   #listeners=new Set<(description: PluginDescription) => unknown>();
   #images=new Map<StoredPluginPackageDescriptor, Buffer>();
@@ -670,15 +694,23 @@ export class PluginHost {
       throw failure;
     }
   }
+  async #runReady(active: ActivePlugin, capabilities: PluginCapabilities) {
+    const handlers = active.readyHandlers.splice(0);
+    for (const handler of handlers) {
+      await active.scope.track(Promise.resolve().then(() => handler(capabilities)));
+    }
+    await active.scope.track(Promise.resolve().then(() => callMember(active.module, 'connect', [capabilities], true)));
+  }
   async connect(services: unknown) {
-    this.#services=services;
-    for(const [id,active]of [...this.#active])try{await callMember(active.module,'connect',[services],true);}
+    const capabilities = buildPluginCapabilities(services);
+    this.#services = capabilities;
+    for(const [id,active]of [...this.#active])try{await this.#runReady(active,capabilities);}
     catch(e){await this.#stop(id).catch(cleanup=>this.onError(cleanup));this.#failures.set(id,failureMessage(e));this.onError(e);}
   }
   async #start(id: string, record: InstalledPluginRecord, { admit=true }={}) {
     const root=this.#openedDirectory();
     const directory=await verifyRelease(root,record.package), scope=new PluginScope();
-    const active: ActivePlugin={id,scope,entries:[],module:{}};
+    const active: ActivePlugin={id,scope,entries:[],readyHandlers:[],module:{}};
     const dataPath=path.join(root,'data',id),cachePath=path.join(root,'cache',id);
     await physicalDirectory(dataPath,{missing:true});await physicalDirectory(cachePath,{missing:true});
     await fs.mkdir(dataPath,{recursive:true});await fs.mkdir(cachePath,{recursive:true});
@@ -686,9 +718,21 @@ export class PluginHost {
     const binding=this.#binding(id,record);
     const activationConfiguration=record.configurationKey===undefined?clone(binding.getCurrent()):undefined;
     const getConfiguration=record.configurationKey===undefined?()=>activationConfiguration:()=>binding.getCurrent();
-    const context={id,paths:this.paths,dataPath,cachePath,getConfiguration,options:this.options[id]??{},
+    const stateStore = new FilePluginStateStore(dataPath);
+    const readLegacyPluginConfiguration = (filename: string): string | null => {
+      if (typeof filename !== 'string' || !filename || filename.includes('/') || filename.includes('\\') || filename === '.' || filename === '..') {
+        throw new TypeError('A legacy plugin configuration filename must be a single path segment.');
+      }
+      return this.paths.programDataPath ? path.join(this.paths.programDataPath, 'plugins', 'configurations', filename) : null;
+    };
+    const context={id,paths:this.paths,dataPath,cachePath,stateStore,readLegacyPluginConfiguration,getConfiguration,options:this.options[id]??{},
       signal:scope.controller.signal,own:(dispose: Disposer)=>{if(typeof dispose!=='function')throw new TypeError('A disposer is required.');scope.own(dispose);},
       run:<T>(operation: (signal: AbortSignal) => T)=>{if(!scope.active)throw error(503,'The plugin is stopped.');return scope.track(Promise.resolve().then(()=>operation(scope.controller.signal)));},
+      onReady:(callback: (capabilities: PluginCapabilities) => unknown)=>{
+        if(typeof callback!=='function')throw new TypeError('A ready callback is required.');
+        if(!scope.active)throw error(503,'The plugin is stopped.');
+        active.readyHandlers.push(callback);
+      },
       logger:{error:this.onError,warn:this.onError},
       register:async<Kind extends PluginExtensionKind>(kind: Kind,value: PluginExtensions[Kind])=>{
         if(!kinds.has(kind)||!object(value)||!scope.active)throw new TypeError('Invalid plugin extension registration.');
@@ -715,7 +759,7 @@ export class PluginHost {
       await callMember(module,'validateConfiguration',()=>[clone(binding.getCurrent())],true);
       active.module=await callMember(module,'activate',[Object.freeze(context)])??{};
       if(fields(active.module).close)scope.own(()=>callMember(active.module,'close',[]));
-      if(this.#services)await callMember(active.module,'connect',[this.#services],true);
+      if(this.#services)await this.#runReady(active,this.#services);
       if (admit) { scope.admit(); this.#failures.delete(id); }
     }catch(e){await this.#stop(id).catch(cleanup=>this.onError(cleanup));throw e;}
   }

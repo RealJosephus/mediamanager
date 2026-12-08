@@ -1,0 +1,230 @@
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { FilePluginStateStore } from '../../src/plugins/plugin-state-store.js';
+import { buildPluginCapabilities } from '../../src/plugins/plugin-context.js';
+import { PluginHost } from '../../src/plugins/host.js';
+import { configuredTunerOrigins } from '../../src/core/live-tv-configuration-store.js';
+import { LiveTvSourcesService } from '../../src/library/live-tv-sources-service.js';
+import { availableLibraryOptions } from '../../src/library/available-library-options.js';
+import { validateLiveTvChannelImage } from '../../src/plugins/live-tv-contract.js';
+import { validateSubtitleExtension, type SubtitleExtension, type SubtitleResponse, type SubtitleSearchRequest, type SubtitleSearchResult } from '@mediamanager/plugin-sdk/subtitles/contract';
+import { scanSegments } from '../../plugins/skip-segments/index.js';
+import { testDouble } from '../helpers/test-double.ts';
+
+test('FilePluginStateStore persists atomically, prunes removed keys, and rejects invalid formats', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mm-plugin-state-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = new FilePluginStateStore(dir);
+  assert.equal(await store.get('missing'), undefined);
+  await store.set('item-a', 'sig-1');
+  await store.set('item-b', 'sig-2');
+  assert.deepEqual([...(await store.keys())].sort(), ['item-a', 'item-b']);
+
+  const reopened = new FilePluginStateStore(dir);
+  assert.equal(await reopened.get('item-a'), 'sig-1');
+  assert.equal(await reopened.prune(new Set(['item-a'])), 1);
+  assert.deepEqual(await reopened.keys(), ['item-a']);
+  assert.equal(await reopened.delete('item-a'), true);
+  assert.equal(await reopened.delete('item-a'), false);
+
+  await fs.writeFile(path.join(dir, 'plugin-state.v1.json'), JSON.stringify({ version: 2, entries: {} }));
+  const invalid = new FilePluginStateStore(dir);
+  await assert.rejects(invalid.get('item-a'), /Invalid plugin state store format/u);
+});
+
+test('buildPluginCapabilities exposes narrowed domain contracts and excludes raw host internals', () => {
+  const raw = {
+    store: { run() { throw new Error('raw store must not leak'); } },
+    authentication: { secret: true },
+    sessions: { internal: true },
+    apiKeys: { secret: true },
+    backups: { internal: true },
+    configuration: { PreferredMetadataLanguage: 'ja', CertificatePassword: 'secret-password' },
+    serverVersion: '1.0.0',
+    metadata: { refreshSeasonWithLiveSeries() {} },
+    userData: { userExists: async () => true, readTransient: async () => ({}), mutate: async () => {} },
+  };
+  const capabilities = buildPluginCapabilities(raw) as Record<string, unknown>;
+  assert.equal('store' in capabilities, false);
+  assert.equal('authentication' in capabilities, false);
+  assert.equal('sessions' in capabilities, false);
+  assert.equal('apiKeys' in capabilities, false);
+  assert.equal('backups' in capabilities, false);
+  assert.equal(capabilities.serverVersion, '1.0.0');
+  assert.equal(capabilities.metadataEnabled, true);
+  assert.deepEqual(capabilities.configuration, { PreferredMetadataLanguage: 'ja' });
+  assert.equal(typeof (capabilities.users as { exists?: unknown })?.exists, 'function');
+});
+
+test('skip-segments uses stateStore without PG and blocks hyphenless zero SeasonId from cross-series peer lookup', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mm-skip-seg-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const stateStore = new FilePluginStateStore(dir);
+  await stateStore.set('deadbeef000000000000000000000000', 'stale-sig');
+
+  let peerLookups = 0;
+  let fingerprintCalls = 0;
+  const episodeId = '11111111-1111-1111-1111-111111111111';
+  const items = [{
+    Id: episodeId,
+    Type: 'MediaBrowser.Controller.Entities.TV.Episode',
+    Path: '/media/show/ep1.mkv',
+    SeasonId: '00000000000000000000000000000000',
+    IndexNumber: 1,
+    RunTimeTicks: 1800_0000000n,
+    DateModified: '2026-01-01T00:00:00Z',
+    IsVirtualItem: false,
+  }];
+  const mediaSegments = testDouble<Parameters<typeof scanSegments>[0]['mediaSegments']>({
+    providerEnabled: async () => true,
+    heldTypes: async () => new Set<number>(),
+    saveMissing: async () => {},
+    hasPublishedProvider: async () => false,
+    countAnalyzableItems: async () => items.length,
+    listAnalyzableItems: async (_types, options) => options?.afterId ? [] : items,
+    listItemChapters: async () => [],
+    listSeasonPeerItems: async () => { peerLookups++; return []; },
+    existingItemIds: async ids => new Set(ids.filter(id => id.replaceAll('-', '').toLowerCase() === episodeId.replaceAll('-', ''))),
+  });
+  const mediaAnalysis = {
+    readFingerprint: async () => { fingerprintCalls++; return new Uint32Array(0); },
+  };
+  await scanSegments(
+    { stateStore, mediaSegments, mediaAnalysis, onAnalysisError: error => { throw error; } },
+    { signal: new AbortController().signal, reportProgress() {} },
+  );
+  assert.equal(peerLookups, 0, 'Hyphenless zero SeasonId must not query cross-series season peers.');
+  assert.equal(fingerprintCalls, 0);
+  assert.equal(await stateStore.get('deadbeef000000000000000000000000'), undefined, 'Stale cache key must be pruned.');
+  assert.equal(typeof await stateStore.get(episodeId.replaceAll('-', '')), 'string');
+});
+
+test('LiveTvSourcesService delegates country discovery and tuner cache deletion to active plugins', async () => {
+  let deletedCacheId: string | undefined;
+  let activeListings: Array<{ type: string; name: string; getCountries?(): Promise<Buffer> }> = [];
+  const config = {
+    TunerHosts: [{ Id: '11111111111111111111111111111111', Type: 'custom-tuner', Url: 'http://tuner.test', TunerCount: 1 }],
+    ListingProviders: [],
+  };
+  type SourcesOptions = Required<NonNullable<ConstructorParameters<typeof LiveTvSourcesService>[0]>>;
+  const liveTv = testDouble<SourcesOptions['liveTv']>({
+    admitRead: () => ({ getConfiguration: async () => structuredClone(config), release() {} }),
+    admitMutation: () => ({
+      getConfiguration: async () => structuredClone(config),
+      saveConfiguration: async (next: unknown) => { Object.assign(config, next); },
+      release() {},
+    }),
+  });
+  const plugins = testDouble<SourcesOptions['plugins']>({
+    entries: (kind: string) => {
+      if (kind === 'listings') return activeListings;
+      if (kind === 'tuner') return [{ type: 'custom-tuner', name: 'Custom', deleteHostCache: async (id: string) => { deletedCacheId = id; } }];
+      return [];
+    },
+  });
+  const sources = new LiveTvSourcesService({
+    liveTv,
+    plugins,
+    fileSystem: testDouble<SourcesOptions['fileSystem']>({
+      stat: async () => { throw new Error('host must not touch plugin cache directly'); },
+      unlink: async () => { throw new Error('host must not unlink plugin cache directly'); },
+    }),
+    cachePath: path.resolve('cache-dir'),
+    refreshGuide: async () => {},
+  });
+
+  await assert.rejects(sources.getCountries(), { status: 503 });
+  activeListings = [{ type: 'schedulesdirect', name: 'Schedules Direct', getCountries: async () => Buffer.from('{"US":[]}') }];
+  assert.equal((await sources.getCountries()).toString('utf8'), '{"US":[]}');
+
+  await sources.deleteTunerHost('11111111111111111111111111111111');
+  assert.equal(deletedCacheId, '11111111111111111111111111111111');
+  await sources.close();
+});
+
+test('configuredTunerOrigins and availableLibraryOptions delegate policy to provider declarations', async () => {
+  const origins = configuredTunerOrigins(
+    { TunerHosts: [{ Id: 'h1', Type: 'custom-iptv', Url: 'http://public.example/list.m3u', TunerCount: 1 }] },
+    'h1',
+    hostType => hostType === 'custom-iptv' ? ['http://192.168.1.50:8080'] : [],
+  );
+  assert.deepEqual(origins, ['http://public.example', 'http://192.168.1.50:8080']);
+
+  const options = await availableLibraryOptions({
+    metadata: {
+      registry: {
+        discover: opts => opts?.kind === 'remote'
+          ? [{ name: 'CustomProvider', defaultEnabledFor: (type, providerKind) => providerKind === 'metadata' && type === 'Movie' }]
+          : [],
+      },
+    },
+  }, { collectionType: 'movies', newLibrary: true });
+  assert.deepEqual(options.TypeOptions[0].MetadataFetchers, [{ Name: 'CustomProvider', DefaultEnabled: true }]);
+});
+
+test('subtitle SDK exports contract types and Live TV channel image validator rejects undefined', () => {
+  const request: SubtitleSearchRequest = {
+    ContentType: 'Movie',
+    ProviderIds: {},
+    IsPerfectMatch: false,
+    IsAutomated: false,
+  };
+  const result: SubtitleSearchResult = { id: 'sub-1', Format: 'srt' };
+  const response: SubtitleResponse = { bytes: Uint8Array.of(65), format: 'srt', language: 'en' };
+  const provider: SubtitleExtension = {
+    name: 'TestSub',
+    supportedMediaTypes: ['Movie'],
+    search: async () => [result],
+    getSubtitles: async () => response,
+  };
+  validateSubtitleExtension(provider);
+  assert.equal(request.ContentType, 'Movie');
+  assert.equal(validateLiveTvChannelImage(null), null);
+  assert.throws(() => validateLiveTvChannelImage(undefined), TypeError);
+});
+
+test('disabling a storage plugin closes active openRead handles acquired before deactivation', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mm-plugin-handle-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const pkg = path.join(root, 'pkg');
+  await fs.mkdir(pkg, { recursive: true });
+  await fs.writeFile(path.join(pkg, 'package.json'), JSON.stringify({
+    name: '@test/handle-close',
+    version: '0.1.0',
+    type: 'module',
+    mediamanager: { id: 'handle-close', name: 'Handle Close', entry: 'index.js' },
+  }));
+  await fs.writeFile(path.join(pkg, 'index.js'), `
+    export async function activate(context) {
+      await context.register('storage', {
+        type: 'handle-test',
+        create: async () => ({
+          openRead: async () => ({
+            stream: (async function* () {})(),
+            close: async () => { context.options.onClosed(); },
+          }),
+          close: async () => {},
+        }),
+      });
+    }
+  `);
+  let closed = 0;
+  const host = await PluginHost.open({
+    directory: path.join(root, 'host'),
+    preinstalled: false,
+    options: { 'handle-close': { onClosed: () => { closed++; } } },
+  });
+  t.after(() => host.close());
+  await host.install(pkg);
+  const storage = host.entries('storage')[0];
+  const adapter = await storage.create({}, { signal: t.signal });
+  const handle = await (adapter as { openRead(target: string): Promise<{ close(): Promise<void> }> }).openRead('/test.mkv');
+  assert.equal(closed, 0);
+  await host.setEnabled('handle-close', false);
+  assert.equal(closed, 1, 'Disabling a storage plugin must close tracked openRead handles.');
+  await handle.close();
+  assert.equal(closed, 1, 'Repeated handle.close() must be idempotent.');
+});

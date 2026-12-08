@@ -1,32 +1,32 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { quoteIdentifier } from '@mediamanager/plugin-sdk/database/model';
 import { ScheduledTaskWorker } from '@mediamanager/plugin-sdk/tasks/refresh-library-task';
+import type {
+  PluginActivationContext,
+  PluginMediaAnalysisCapability,
+  PluginMediaSegmentsCapability,
+  PluginStateStore,
+} from '@mediamanager/plugin-sdk/plugin-context';
 import { chapterIntervals, recurringInterval } from './detection.js';
-import type { FingerprintWindow, SegmentChapter, SegmentInterval, SegmentKind } from './detection.js';
+import type { FingerprintWindow, SegmentChapter, SegmentKind } from './detection.js';
 import { rollingCredits } from './rolling-credits.js';
 import type { CreditFrames } from './rolling-credits.js';
-import type { PostgresDatabase } from '../../src/database/postgres.js';
-import type { NativeItemRow } from '../../src/database/postgres-item-query-contracts.js';
-import type { PostgresStore } from '../../src/database/query-contracts.js';
 
 const name = 'MediaManager Intro and Credits';
 const movie = 'MediaBrowser.Controller.Entities.Movies.Movie',
   episode = 'MediaBrowser.Controller.Entities.TV.Episode';
-const columns = [
-  'Id',
-  'Type',
-  'Path',
-  'SeasonId',
-  'IndexNumber',
-  'RunTimeTicks',
-  'DateModified',
-  'IsVirtualItem',
-] as const;
 const second = 10000000n;
 
-type SegmentItem = Pick<NativeItemRow, typeof columns[number]>;
+interface SegmentItem {
+  Id: string;
+  Type: string | null;
+  Path: string | null;
+  SeasonId: string | null;
+  IndexNumber: number | null;
+  RunTimeTicks: bigint | null;
+  DateModified: string | null;
+  IsVirtualItem: boolean;
+}
 type PlayableSegmentItem = SegmentItem & { Path: string; RunTimeTicks: bigint };
-type StoredSegment = SegmentInterval & { Id: string };
 type TaskOptions = Omit<NonNullable<ConstructorParameters<typeof ScheduledTaskWorker>[0]>, 'definition' | 'run'>;
 
 interface SegmentAnalysisOperation {
@@ -35,27 +35,22 @@ interface SegmentAnalysisOperation {
 }
 
 interface SegmentAnalysisServices {
-  store: Pick<PostgresStore<PostgresDatabase>, 'run'>;
-  mediaSegments: {
-    providerEnabled(id: string, name: string): Promise<boolean>;
-    heldTypes(id: string, signal: AbortSignal): Promise<ReadonlySet<number>>;
-    saveMissing(item: SegmentItem, name: string, candidates: StoredSegment[], signal: AbortSignal): Promise<void>;
-    hasPublishedProvider(name: string): Promise<boolean>;
-  };
-  readSegmentFingerprint?(item: PlayableSegmentItem, start: number, duration: number, signal: AbortSignal): Promise<FingerprintWindow['hashes']>;
-  readSegmentCreditFrames?(item: PlayableSegmentItem, start: number, duration: number, signal: AbortSignal): Promise<CreditFrames>;
-  canReadPublishedIntroSkipper?: boolean;
+  stateStore: PluginStateStore;
+  mediaSegments: PluginMediaSegmentsCapability;
+  mediaAnalysis?: PluginMediaAnalysisCapability;
   onAnalysisError(error: unknown): unknown;
-}
-
-interface SegmentContext {
-  logger: { warn(error: unknown): unknown };
-  register(kind: 'mediaSegment', extension: { name: string }): unknown;
-  register(kind: 'task', extension: { create(options: TaskOptions): ScheduledTaskWorker }): unknown;
 }
 
 function playable(item: SegmentItem): item is PlayableSegmentItem {
   return Boolean(item.Path && item.RunTimeTicks);
+}
+
+function hasNonEmptyGuid(value: string | null | undefined): value is string {
+  return typeof value === 'string' && value.length > 0 && !/^0{32}$/u.test(value.replaceAll('-', ''));
+}
+
+function normalizedItemKey(id: string): string {
+  return id.replaceAll('-', '').toLowerCase();
 }
 
 function readChapter(row: { readonly Name?: unknown; readonly StartPositionTicks?: unknown }): SegmentChapter {
@@ -75,7 +70,10 @@ function windowFor(item: PlayableSegmentItem, type: SegmentKind) {
 }
 
 export async function scanSegments(services: SegmentAnalysisServices, { signal, reportProgress }: SegmentAnalysisOperation): Promise<void> {
-  const { store, mediaSegments, readSegmentFingerprint } = services;
+  const { stateStore, mediaSegments, mediaAnalysis } = services;
+  const readSegmentFingerprint = mediaAnalysis?.readFingerprint;
+  const readSegmentCreditFrames = mediaAnalysis?.readCreditFrames;
+
   // The LRU holds decoded fingerprints of only a few neighbouring episodes.
   const fingerprints = new Map<string, FingerprintWindow>();
   async function fingerprint(item: PlayableSegmentItem, type: SegmentKind): Promise<FingerprintWindow | null> {
@@ -98,72 +96,36 @@ export async function scanSegments(services: SegmentAnalysisServices, { signal, 
     fingerprints.set(key, value);
     return value;
   }
-  const criteria = { where: { IsVirtualItem: false }, whereIn: { Type: [movie, episode] } };
-  const cacheTable = (db: PostgresDatabase) => quoteIdentifier(db.controlSchema) + '.skip_segment_analysis';
-  await store.run(
-    async (db) => {
-      await db.client.query(
-        'DELETE FROM ' +
-          cacheTable(db) +
-          ' c WHERE NOT EXISTS (SELECT 1 FROM ' +
-          quoteIdentifier(db.schemaName) +
-          '."BaseItems" b WHERE b."Id"=c.item_id)',
-      );
-    },
-    { signal },
-  );
-  let after: { Id: string } | undefined, count = 0;
-  const total = await store.run(
-    async (db) =>
-      (
-        await db.client.query<{ n: string }>(
-          'SELECT COUNT(*) AS n FROM ' +
-            quoteIdentifier(db.schemaName) +
-            '."BaseItems" WHERE "IsVirtualItem" IS FALSE AND "Type" = ANY($1::bytea[])',
-          [[Buffer.from(movie), Buffer.from(episode)]],
-        )
-      ).rows[0].n,
-    { signal },
-  );
+
+  const cachedKeys = await stateStore.keys();
+  if (cachedKeys.length) {
+    const existing = await mediaSegments.existingItemIds(cachedKeys, { signal });
+    await stateStore.prune(existing);
+  }
+
+  const targetTypes = [movie, episode] as const;
+  let afterId: string | undefined, count = 0;
+  const total = await mediaSegments.countAnalyzableItems(targetTypes, { signal });
   while (true) {
     signal.throwIfAborted();
-    const page = await store.run((db) => db.rows('BaseItems', { ...criteria, columns, after, limit: 32 }), {
-      signal,
-    });
+    const page = await mediaSegments.listAnalyzableItems(targetTypes, { afterId, limit: 32, signal });
     if (!page.length) break;
     for (const item of page) {
       signal.throwIfAborted();
-      reportProgress(Math.min(100, (100 * count++) / Math.max(1, Number(total))));
+      reportProgress(Math.min(100, (100 * count++) / Math.max(1, total)));
       if (!playable(item) || !(await mediaSegments.providerEnabled(item.Id, name))) continue;
       const held = await mediaSegments.heldTypes(item.Id, signal);
       if (held.has(4) && held.has(5)) continue;
-      const chapters = await store.run(
-        (db) => db.rows('Chapters', { where: { ItemId: item.Id }, orderBy: [{ column: 'ChapterIndex' }] }),
-        { signal },
-      );
+      const chapters = await mediaSegments.listItemChapters(item.Id, { signal });
       const nativeChapters = chapters.map(readChapter);
       const candidates = chapterIntervals(nativeChapters, item.RunTimeTicks).filter((s) => !held.has(s.Type));
       const references: PlayableSegmentItem[] = [];
       const { SeasonId: seasonId, IndexNumber: indexNumber } = item;
-      const hasSeasonId = typeof seasonId === 'string' && seasonId.length > 0 && seasonId !== '00000000-0000-0000-0000-000000000000';
-      if (readSegmentFingerprint && item.Type === episode && hasSeasonId && indexNumber != null) {
+      if (readSegmentFingerprint && item.Type === episode && hasNonEmptyGuid(seasonId) && indexNumber != null) {
         // Neighbouring episodes are more likely to share a theme after a mid-season change.
-        const peers = await store.run(
-          async (db) => {
-            const result = await db.client.query<{ Id: Buffer }>(
-              'SELECT "Id" FROM ' +
-                quoteIdentifier(db.schemaName) +
-                '."BaseItems" WHERE "SeasonId"=$1 AND "Type"=$2 AND "IsVirtualItem" IS FALSE AND "IndexNumber"<>$3 ' +
-                'ORDER BY abs("IndexNumber"::bigint-$3::bigint),"IndexNumber","Id" LIMIT 12',
-              [Buffer.from(seasonId), Buffer.from(episode), indexNumber],
-            );
-            const ids = result.rows.map((r) => r.Id.toString('utf8'));
-            if (!ids.length) return [];
-            const rows = await db.rows('BaseItems', { whereIn: { Id: ids }, columns });
-            const byId = new Map(rows.map((row) => [row.Id, row]));
-            return ids.map((id) => byId.get(id)).filter((row): row is SegmentItem => row !== undefined);
-          },
-          { signal },
+        const peers = await mediaSegments.listSeasonPeerItems(
+          { SeasonId: seasonId, Type: episode, IndexNumber: indexNumber },
+          { limit: 12, signal },
         );
         const numbers = new Set([indexNumber]);
         for (const p of peers) {
@@ -188,7 +150,7 @@ export async function scanSegments(services: SegmentAnalysisServices, { signal, 
               [
                 1,
                 Boolean(readSegmentFingerprint),
-                Boolean(services.readSegmentCreditFrames),
+                Boolean(readSegmentCreditFrames),
                 revision(item),
                 nativeChapters.map((c) => [c.Name, c.StartPositionTicks]),
                 references.map(revision),
@@ -199,16 +161,8 @@ export async function scanSegments(services: SegmentAnalysisServices, { signal, 
           )
           .digest('hex');
       const signature = signatureFor(held);
-      const key = Buffer.from(item.Id);
-      const unchanged = await store.run(
-        (db) =>
-          db.client.query('SELECT 1 FROM ' + cacheTable(db) + ' WHERE item_id=$1 AND signature=$2', [
-            key,
-            signature,
-          ]),
-        { signal },
-      );
-      if (unchanged.rowCount) continue;
+      const stateKey = normalizedItemKey(item.Id);
+      if ((await stateStore.get(stateKey)) === signature) continue;
       let completed = true;
       for (const type of [5, 4] as const) {
         if (held.has(type) || candidates.some((c) => c.Type === type) || !references.length) continue;
@@ -235,12 +189,12 @@ export async function scanSegments(services: SegmentAnalysisServices, { signal, 
           completed = false;
         }
       }
-      if (services.readSegmentCreditFrames && !held.has(4) && !candidates.some((c) => c.Type === 4)) {
+      if (readSegmentCreditFrames && !held.has(4) && !candidates.some((c) => c.Type === 4)) {
         const { duration } = windowFor(item, 4);
         if (duration >= 22) {
           const start = Number(item.RunTimeTicks) / Number(second) - duration;
           try {
-            const sample = await services.readSegmentCreditFrames(item, start, duration, signal);
+            const sample = await readSegmentCreditFrames(item, start, duration, signal) as CreditFrames;
             candidates.push(...rollingCredits(sample, start, item.RunTimeTicks));
           } catch (error) {
             signal.throwIfAborted();
@@ -258,53 +212,44 @@ export async function scanSegments(services: SegmentAnalysisServices, { signal, 
         );
       if (completed) {
         const finalHeld = candidates.length ? await mediaSegments.heldTypes(item.Id, signal) : held;
-        await store.run(
-          (db) =>
-            db.client.query(
-              'INSERT INTO ' +
-                cacheTable(db) +
-                ' SELECT "Id",$2 FROM ' +
-                quoteIdentifier(db.schemaName) +
-                '."BaseItems" WHERE "Id"=$1 ON CONFLICT(item_id) DO UPDATE SET signature=excluded.signature',
-              [key, signatureFor(finalHeld)],
-            ),
-          { signal },
-        );
+        const stillExists = await mediaSegments.existingItemIds([item.Id], { signal });
+        if (stillExists.size) await stateStore.set(stateKey, signatureFor(finalHeld));
       }
     }
-    after = { Id: page[page.length - 1].Id };
+    afterId = page[page.length - 1].Id;
   }
   reportProgress(100);
 }
 
-export async function activate(context: SegmentContext) {
-  return {
-    async connect(services: Omit<SegmentAnalysisServices, 'onAnalysisError'>) {
-      await context.register('mediaSegment', { name });
-      if (
-        services.canReadPublishedIntroSkipper &&
-        (await services.mediaSegments.hasPublishedProvider('Intro Skipper'))
-      ) {
-        await context.register('mediaSegment', { name: 'Intro Skipper' });
-      }
-      await context.register('task', {
-        create(options) {
-          const workerOptions = {
-            ...options,
-            definition: {
-              id: 'bcd5e75481194582b93a354f9ffec0c6',
-              key: 'AnalyzeIntroAndCredits',
-              name: 'Detect intros and credits',
-              description: 'Find missing segments from chapters, recurring season audio and rolling credits.',
-              category: 'Library',
-              defaultTriggers: [{ Type: 'DailyTrigger', TimeOfDayTicks: 108000000000n }],
-            },
-            run: (operation: SegmentAnalysisOperation) =>
-              scanSegments({ ...services, onAnalysisError: context.logger.warn }, operation),
-          };
-          return new ScheduledTaskWorker(workerOptions);
-        },
-      });
-    },
-  };
+export async function activate(context: PluginActivationContext) {
+  context.onReady(async capabilities => {
+    const mediaSegments = capabilities.mediaSegments;
+    const mediaAnalysis = capabilities.mediaAnalysis;
+    if (!mediaSegments) return;
+    await context.register('mediaSegment', { name });
+    if (
+      mediaAnalysis?.canReadPublishedIntroSkipper &&
+      (await mediaSegments.hasPublishedProvider('Intro Skipper'))
+    ) {
+      await context.register('mediaSegment', { name: 'Intro Skipper' });
+    }
+    await context.register('task', {
+      create(options: TaskOptions) {
+        const workerOptions = {
+          ...options,
+          definition: {
+            id: 'bcd5e75481194582b93a354f9ffec0c6',
+            key: 'AnalyzeIntroAndCredits',
+            name: 'Detect intros and credits',
+            description: 'Find missing segments from chapters, recurring season audio and rolling credits.',
+            category: 'Library',
+            defaultTriggers: [{ Type: 'DailyTrigger', TimeOfDayTicks: 108000000000n }],
+          },
+          run: (operation: SegmentAnalysisOperation) =>
+            scanSegments({ stateStore: context.stateStore, mediaSegments, mediaAnalysis, onAnalysisError: context.logger.warn }, operation),
+        };
+        return new ScheduledTaskWorker(workerOptions);
+      },
+    });
+  });
 }

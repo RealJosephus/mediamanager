@@ -16,8 +16,8 @@ import { openLegacyStream } from './legacy.js';
 import type {
   CurrentTunerStream, TunerConfiguration, TunerConfigurationService, TunerFileSystem, TunerHostInfo, TunerOptions,
   TunerRequest, TunerServices, TunerStreamRequest
-} from '../../src/plugins/tuner-provider-types.js';
-import type { StorageFileSystem } from '../../src/storage/files.js';
+} from '@mediamanager/plugin-sdk/live-tv/tuner-provider-types';
+import type { StorageFileSystem } from '@mediamanager/plugin-sdk/storage/files';
 
 const legacy = Symbol('HDHomeRun legacy channel');
 
@@ -135,6 +135,7 @@ function defaultTuner(url: string, model: HdHomerunModel | null): TunerHostInfo 
 
 export class HdHomerunTuner {
   type = 'hdhomerun'; name = 'HD Homerun'; isSupported = true;
+  readonly deviceProfiles = Object.freeze(['heavy', 'mobile', 'internet240', 'internet360', 'internet480', 'internet540', 'internet720']);
   #model = new Map<string, HdHomerunModel | null>();
   #channels = new Map<string, LineupChannel[]>();
   #inputs = new Set<HdHomerunInput>();
@@ -162,6 +163,21 @@ export class HdHomerunTuner {
     Object.assign(this, { fetch, logger, discoveryAddress, discoveryPort, createSocket, httpTimeoutMs, streamOpenTimeoutMs, streamPrimeTimeoutMs, maxJsonBytes, userAgent });
   }
   get cachePath() { return this.#pathOptions.cachePath; }
+  async deleteHostCache(id: string, options?: TunerRequest): Promise<void> {
+    if (!id || /[\\/:\0]/u.test(id)) return;
+    const cachePath = this.cachePath;
+    if (!cachePath || !path.isAbsolute(cachePath)) return;
+    await this.#run(options, async (_configuration, signal) => {
+      signal.throwIfAborted();
+      const unlink = (this.fileSystem as Partial<Pick<StorageFileSystem, 'unlink'>>).unlink;
+      if (typeof unlink !== 'function') return;
+      try { await unlink.call(this.fileSystem, path.join(cachePath, id + '_channels')); }
+      catch (cause) {
+        const code = typeof cause === 'object' && cause !== null && 'code' in cause ? (cause as { code?: unknown }).code : undefined;
+        if (code !== 'ENOENT' && code !== 'not-found') throw cause;
+      }
+    }, false);
+  }
   connect({ liveTv, fileSystem }: HdHomerunTunerServices = {}): void {
     if (this.#closed) throw unavailable();
     if (typeof liveTv?.admitRead !== 'function' || typeof fileSystem?.open !== 'function' || typeof fileSystem?.readFile !== 'function') throw new TypeError('HDHomeRun requires admitted Live TV configuration and mapped cache storage.');

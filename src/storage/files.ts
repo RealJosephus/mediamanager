@@ -396,7 +396,7 @@ export class StorageFileSystem<
         return new Proxy(file, {
           get(target, key) {
             if (key === 'close') return close;
-            const value = Reflect.get(target, key, target);
+            const value = (target as unknown as Record<PropertyKey, unknown>)[key];
             return typeof value === 'function' ? value.bind(target) : value;
           },
         });

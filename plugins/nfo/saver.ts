@@ -1,10 +1,5 @@
-import { clrTrim, clrWhitespaceCharacters } from '@mediamanager/plugin-sdk/metadata/whitespace';
-import { randomUUID } from 'node:crypto';
+import { clrTrim } from '@mediamanager/plugin-sdk/metadata/whitespace';
 import { networkXmlSpool, validateXmlSpoolRoot } from '@mediamanager/plugin-sdk/metadata/local-xml-sinks';
-import { nativeTextSql } from '@mediamanager/plugin-sdk/database/native-text-sql';
-import { decodeNativeTextBytes } from '@mediamanager/plugin-sdk/database/native-text';
-import { quoteIdentifier as q } from '@mediamanager/plugin-sdk/database/model';
-import { resolvePostgresSearchCollation, releasePostgresSearchCollation } from '@mediamanager/plugin-sdk/library/postgres-search-provider';
 import { escapeXml } from '@mediamanager/plugin-sdk/core/xml';
 import { isXmlLocalName } from '@mediamanager/plugin-sdk/core/xml-stream';
 import { readNfoSaveXml, writeNfoXmlNode } from './partial-xml.js';
@@ -13,12 +8,11 @@ import { configuredNfoUserId, defaultNfoConfiguration } from './configuration.js
 import type { ReadNfoConfiguration } from './configuration.js';
 import { formatInvariantDate } from '@mediamanager/plugin-sdk/core/invariant-date-format';
 import { nativeGuid } from '@mediamanager/plugin-sdk/users/native';
-import type { NativeTextCell } from '../../src/database/native-text.js';
-import type { MetadataChildSequence } from '../../src/library/metadata-child-sequence.js';
-import type { MediaStreamProjection } from '../../src/library/media-streams.js';
-import type { UserDataValues } from '../../src/sessions/user-data-contracts.js';
-import type { StorageFileSystem } from '../../src/storage/files.js';
-import type { ExactInteger } from '../../src/storage/range.js';
+import type { MetadataChildSequence, OrderedMetadataMemberRow } from '@mediamanager/plugin-sdk/library/metadata-child-sequence';
+import type { MediaStreamProjection } from '@mediamanager/plugin-sdk/library/media-streams';
+import type { UserDataValues } from '@mediamanager/plugin-sdk/sessions/user-data-contracts';
+import type { StorageFileSystem } from '@mediamanager/plugin-sdk/storage/files';
+import type { ExactInteger } from '@mediamanager/plugin-sdk/storage/range';
 import type { NfoItem, NfoPerson } from './types.js';
 
 type SaveList = 'ProductionLocations' | 'Genres' | 'Studios' | 'Tags' | 'Artists';
@@ -36,18 +30,9 @@ type NfoMediaStream = Pick<MediaStreamProjection, 'Type' | 'Codec' | 'CodecTag' 
   | 'AspectRatio' | 'ReferenceFrameRate' | 'Language' | 'IsInterlaced' | 'Channels' | 'SampleRate' | 'IsDefault'
   | 'IsForced' | 'IsOriginal'>;
 
-type MemberSequence = Pick<MetadataChildSequence, 'aggregationSession' | 'close'>;
+type MemberSequence = Pick<MetadataChildSequence, 'forEachOrdered' | 'close'>;
 
 type NfoMemberProducer = () => MemberSequence | PromiseLike<MemberSequence>;
-
-interface MemberRow {
-  position: ExactInteger;
-  Name: NativeTextCell | null;
-  ParentIndexNumber: number | null;
-  IndexNumber: number | null;
-  RunTimeTicks: ExactInteger | null;
-  ProductionYear: number | null;
-}
 
 export interface NfoSaveOptions {
   fileSystem?: SpoolFileSystem;
@@ -230,45 +215,19 @@ export async function serializeNfo(item: NfoSaveItem, {fileSystem, spoolRoot, ge
   }
 
   async function writeChildren(producer: NfoSaveOptions['tracks'], mode: 'tracks' | 'albums',
-    write: (row: Omit<MemberRow, 'Name'> & { Name: string | null }) => void): Promise<void> {
-    if(producer==null)return;
-    if(typeof producer!=='function')throw new TypeError('NFO members require an owned sequence producer.');
-    const sequence=await producer();
+    write: (row: OrderedMetadataMemberRow) => void): Promise<void> {
+    if (producer == null) return;
+    if (typeof producer !== 'function') throw new TypeError('NFO members require an owned sequence producer.');
+    const sequence = await producer();
     let sequencePrimary: unknown;
-    try {await sequence.aggregationSession(async(session,{plan})=>{
-      const text=nativeTextSql(session.schemaName),collation=await resolvePostgresSearchCollation(session,new Intl.Collator().resolvedOptions().locale);
-      let primaryError: unknown;
-      const cleanupErrors: unknown[]=[];
-      try {
-      const trim="'"+clrWhitespaceCharacters.replaceAll("'","''")+"'";
-      const culture=(value: string)=>`replace(replace(${value},chr(1)||'0',''),chr(1)||'1','') COLLATE ${q(collation.schema)}.${q(collation.name)}`;
-      const name=`btrim(${text.projection('"Name"')},${trim})`,sort=`COALESCE(NULLIF(btrim(${text.projection('"SortName"')},${trim}),''),${name},'')`;
-      const nameSort=culture(name),sortValue=culture(sort);
-      const order=mode==='tracks'?`COALESCE("ParentIndexNumber",0),COALESCE("IndexNumber",0),${sortValue},${nameSort} NULLS FIRST,"Ordinal"`:`COALESCE("ProductionYear",0),${sortValue},${nameSort} NULLS FIRST,"Ordinal"`;
-      const ordered=q('mm_nfo_members_'+randomUUID().replaceAll('-',''));
-      try {
-        await session.client.query(`CREATE TEMP TABLE ${ordered} AS WITH source AS (${plan.text}) SELECT source.*,row_number() OVER(ORDER BY ${order}) AS position FROM source`);
-        await session.client.query(`CREATE UNIQUE INDEX ON ${ordered}(position)`);
-        for(let after=0n;;){
-          const page=(await session.client.query<MemberRow>(`SELECT * FROM ${ordered} WHERE position>$1 ORDER BY position LIMIT 128`,[after])).rows;
-          if(!page.length)break;
-          for(const row of page)write({...row,Name:row.Name==null?null:decodeNativeTextBytes(row.Name)});
-          after=BigInt(page[page.length - 1].position);
-        }
-      } catch(error) {primaryError=error;throw error;}
-      finally {
-        try {await session.client.query(`DROP TABLE IF EXISTS ${ordered}`);}
-        catch(error) {
-          const failure: Readonly<Record<string, unknown>> = Object(error);
-          if (!(primaryError && session.inTransaction && failure.code === '25P02')) { cleanupErrors.push(error); session.discardConnection(error); }
-        }
-      }
-      } catch(error) {primaryError ??= error;throw error;}
-      finally {await releasePostgresSearchCollation(collation,primaryError,cleanupErrors);}
-    });} catch(error) {sequencePrimary=error;throw error;}
-    finally {
-      try {await sequence.close();}
-      catch(cleanupError) {
+    try {
+      await sequence.forEachOrdered(mode, write);
+    } catch (error) {
+      sequencePrimary = error;
+      throw error;
+    } finally {
+      try { await sequence.close(); }
+      catch (cleanupError) {
         if (sequencePrimary) {
           const failure: Readonly<Record<string, unknown>> = Object(sequencePrimary);
           throw new AggregateError([sequencePrimary, cleanupError], failure.message === undefined ? undefined : String(failure.message), { cause: sequencePrimary });

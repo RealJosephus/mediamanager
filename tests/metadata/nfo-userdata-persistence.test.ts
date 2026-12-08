@@ -136,7 +136,7 @@ async function candidateResult(sample: { name: string; providerId?: string; xml:
   try {
     await parseNfoAsync(sample.xml!, {
       type: 'Movie', item, signal: cancellation.signal,
-      onUserDataImport: entry => applyNfoUserDataEntry(entry, testDouble<NonNullable<Parameters<typeof applyNfoUserDataEntry>[1]>>({ getConfiguration: () => ({ ...defaultNfoConfiguration(), UserId: userId }), store, userData }))
+      onUserDataImport: entry => applyNfoUserDataEntry(entry, testDouble<NonNullable<Parameters<typeof applyNfoUserDataEntry>[1]>>({ getConfiguration: () => ({ ...defaultNfoConfiguration(), UserId: userId }), userData }))
     });
   } catch (caught) { error = caught; }
   const rows = await database.rows('UserData', { where: { ItemId: itemId } });

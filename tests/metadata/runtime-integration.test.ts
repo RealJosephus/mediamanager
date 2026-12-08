@@ -94,16 +94,22 @@ async function setup<Value extends object = {}>(t: import('node:test').TestConte
   const registry = new MetadataRegistry<RefreshProvider>();
   const pluginRegistry: MetadataRegistry = registry;
   type Activation = Parameters<typeof activateNfo>[0];
-  const plugin = await activateNfo({
+  const ready: ((capabilities: import('../../src/plugins/plugin-context.js').PluginCapabilities) => unknown)[] = [];
+  await activateNfo({
     getConfiguration: () => nfoConfiguration,
     logger: { error() {} },
+    onReady(callback) { ready.push(callback); },
     register(...entry: [kind: 'metadata', extension: ReturnType<typeof import('../../plugins/nfo/plugin.js').createNfoPlugin>]
       | [kind: 'context', extension: Parameters<Activation['register']>[1]]) {
       if (entry[0] === 'metadata') pluginRegistry.register(entry[1]);
       else extensions.push(entry[1]);
     },
   });
-  await plugin.connect({metadata:{},metadataVfs:vfs,store,userData,spoolRoot,fileSystem:testFileSystem});
+  for (const callback of ready) {
+    await callback(testDouble<import('../../src/plugins/plugin-context.js').PluginCapabilities>({
+      metadataEnabled: true, metadataVfs: vfs, userData, spoolRoot, fileSystem: testFileSystem,
+    }));
+  }
   const errors: unknown[] = []; const logger = { error: (error: { message: unknown }) => errors.push(error.message) };
   const saver = new MetadataSaveHost({ registry, loadContext, logger });
   const refresh = new MetadataRefreshHost({ registry, loadContext, store, linkedChildren, vfs, userData, logger, now: () => '2026-09-26T12:00:00Z' });
@@ -369,12 +375,12 @@ for (const postgres of [true]) test('native PostgreSQL refresh imports original 
 });
 
 for (const postgres of [true]) test('native PostgreSQL existing-item NFO parser imports ordered user events and exact ticks', { skip: !process.env.MEDIAMANAGER_TEST_POSTGRES }, async t => {
-  const { userData, loadContext, store, saver } = await setup(t, postgres);
+  const { userData, loadContext, saver } = await setup(t, postgres);
   await userData.update(ids.user, ids.movie, { PlayCount: 7, LastPlayedDate: '2020-01-02T00:00:00Z' }); await saver.drain();
   const events: UserDataSavedEvent[] = []; userData.on('UserDataSaved', event => events.push(event));
   const xml = '<movie><watched>true</watched><playcount>12</playcount><lastplayed>2024-04-03T12:13:14.1234567+08:00</lastplayed><watched>0</watched><playcount>2147483648</playcount><lastplayed>invalid</lastplayed></movie>';
   const parsed = await loadContext.withContext(ids.movie, {}, (loaded: { item: unknown }) => parseNfo(xml, { item: (loaded.item as undefined | null | import('../../plugins/nfo/types.js').NfoItem) }));
-  assert.deepEqual(await applyNfoUserData(parsed, { getConfiguration: () => ({ ...defaultNfoConfiguration(), UserId: ids.user }), userData, store }), { applied: 4, ignored: 0 });
+  assert.deepEqual(await applyNfoUserData(parsed, { getConfiguration: () => ({ ...defaultNfoConfiguration(), UserId: ids.user }), userData }), { applied: 4, ignored: 0 });
   assert.deepEqual(events.map(event => [event.SaveReason, event.UserData.Played, event.UserData.PlayCount, dtoDate(event.UserData.LastPlayedDate)!.replace('.0000000Z', 'Z')]), [
     ['Import', true, 7, '2020-01-02T00:00:00Z'], ['Import', true, 12, '2020-01-02T00:00:00Z'],
     ['Import', true, 12, '2024-04-03T04:13:14.1234567Z'], ['Import', false, 12, '2024-04-03T04:13:14.1234567Z'],

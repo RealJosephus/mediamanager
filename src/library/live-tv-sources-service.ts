@@ -190,16 +190,23 @@ export class LiveTvSourcesService {
   deleteTunerHost(id: Text = null) {
     return this.#run(true, async (access: SourceMutation) => {
       const configuration = (await access.getConfiguration())!;
+      const removed = sequence(configuration.TunerHosts).filter(tuner => equals(tuner!.Id, id));
       configuration.TunerHosts = sequence(configuration.TunerHosts).filter(tuner => !equals(tuner!.Id, id));
       await access.saveConfiguration(configuration);
       const safeId = guidFileId(id);
       if (safeId) {
-        try { await this.fileSystem.unlink(path.join(this.cachePath, safeId + '_channels')); }
-        catch (error) {
-          const code = failureProperty(error, 'code');
-          if (code !== 'ENOENT' && code !== 'not-found') {
-            if (!isIo(error) || isUnauthorized(error)) throw error;
-            this.#report(error);
+        const targets = removed.length
+          ? removed.map(tuner => this.#tuners().find(provider => equals(provider.type, tuner?.Type))).filter((provider): provider is NonNullable<typeof provider> => Boolean(provider))
+          : this.#tuners();
+        for (const provider of new Set(targets)) {
+          if (!provider.deleteHostCache) continue;
+          try { await provider.deleteHostCache(safeId); }
+          catch (error) {
+            const code = failureProperty(error, 'code');
+            if (code !== 'ENOENT' && code !== 'not-found') {
+              if (!isIo(error) || isUnauthorized(error)) throw error;
+              this.#report(error);
+            }
           }
         }
       }
@@ -267,25 +274,14 @@ export class LiveTvSourcesService {
   async #invalidate(id: Text, type?: Text) {
     if (id == null) throw libraryError(400, 'Value cannot be null.');
     this.#epgChannels.delete(ordinalIgnoreCaseKey(id));
-    const provider = type ? this.plugins.entries('listings').find(entry => equals(entry.type, type)) : undefined;
-    if (provider?.invalidateCache) {
+    const providers = type
+      ? this.plugins.entries('listings').filter(entry => equals(entry.type, type))
+      : this.plugins.entries('listings');
+    for (const provider of providers) {
+      if (!provider.invalidateCache) continue;
       try { await provider.invalidateCache(id); }
       catch (error) { if (isIo(error) || isUnauthorized(error)) this.#report(error); else throw error; }
-      return;
     }
-    // A disabled XMLTV plugin can still have listings in the default cache.
-    const safeId = equals(type, 'xmltv') && typeof id === 'string' && !/[\\/:\0]/u.test(id) ? id : guidFileId(id);
-    if (!safeId) return;
-    const filename = path.join(this.cachePath, 'xmltv', safeId + '.xml');
-    try {
-      try { if (!(await this.fileSystem.stat(filename)).isFile()) return; }
-      catch (error) {
-        const code = failureProperty(error, 'code');
-        if (code === 'ENOENT' || code === 'not-found' || isIo(error) || isUnauthorized(error)) return;
-        throw error;
-      }
-      await this.fileSystem.unlink(filename);
-    } catch (error) { if (isIo(error) || isUnauthorized(error) || failureProperty(error, 'code') === 'ENOENT') this.#report(error); else throw error; }
   }
 
   clearListingsCache(type: Text, remove: (id: Text) => unknown) {
@@ -448,8 +444,10 @@ export class LiveTvSourcesService {
 
   getCountries() {
     return this.#run(false, () => {
-      if (typeof this.getSchedulesDirectCountries !== 'function') throw libraryError(501, 'Schedules Direct country discovery requires its provider client.');
-      return this.getSchedulesDirectCountries();
+      const provider = this.plugins.entries('listings').find(entry => typeof entry.getCountries === 'function');
+      if (provider?.getCountries) return provider.getCountries();
+      if (typeof this.getSchedulesDirectCountries === 'function') return this.getSchedulesDirectCountries();
+      throw libraryError(503, 'Schedules Direct country discovery requires its listings provider plugin.');
     });
   }
 

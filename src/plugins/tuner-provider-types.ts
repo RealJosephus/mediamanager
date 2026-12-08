@@ -65,7 +65,10 @@ export interface LiveTvTunerProvider {
   type: string;
   name: string;
   isSupported?: boolean;
+  readonly allowedPrivateOrigins?: readonly string[];
+  readonly deviceProfiles?: readonly string[];
   validate?(info: TunerHostInfo, options?: TunerRequest): Work<unknown>;
+  deleteHostCache?(id: string, options?: TunerRequest): Work<unknown>;
   discoverDevices(duration: number, options?: TunerRequest): Work<readonly TunerHostInfo[]>;
   getChannels(enableCache: boolean, options?: TunerRequest): Work<readonly LiveTvTunerChannel[]>;
   getChannelListing?(enableCache: boolean, options?: TunerRequest): Work<{ channels: readonly LiveTvTunerChannel[]; complete: boolean }>;
@@ -104,5 +107,7 @@ export interface TunerActivationContext<Options extends TunerOptions, Tuner> {
   cachePath?: string | null;
   logger: TunerLogger;
   own(dispose: () => unknown): unknown;
+  onReady?(callback: (capabilities: PluginCapabilities) => unknown): void;
   register(kind: 'tuner', extension: Tuner): unknown;
 }
+import type { PluginCapabilities } from './plugin-context.js';

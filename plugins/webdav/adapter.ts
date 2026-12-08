@@ -10,8 +10,8 @@ import type {
   AdapterListOptions, StorageAdapter, StorageCapabilities, StorageDeleteOptions, StorageDirectoryEntry,
   StorageDirectoryPage, StorageMkdirOptions, StorageReadHandle, StorageReadOptions, StorageRenameOptions,
   StorageFetchRequest, StorageRequest, StorageWriteData, StorageWriteOptions, StorageWriteResult
-} from '../../src/storage/contracts.js';
-import type { ClosedByteRange } from '../../src/storage/range.js';
+} from '@mediamanager/plugin-sdk/storage/contracts';
+import type { ClosedByteRange } from '@mediamanager/plugin-sdk/storage/range';
 
 export interface WebDavConfiguration {
   baseUrl: string;

@@ -856,7 +856,7 @@ export function createMetadataContextLoader(options: ContextLoaderOptions): Cont
     }
     for (const extension of extensions) {
       if (typeof extension.enrich !== 'function') throw new TypeError('extension.enrich is not a function');
-      await extension.enrich(loaded, { database: db });
+      await extension.enrich(loaded);
     }
     owningScope?.contexts.add(loaded);
     return loaded;

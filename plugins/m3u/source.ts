@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { md5Guid } from '@mediamanager/plugin-sdk/core/identity';
 import { clrTrim } from '@mediamanager/plugin-sdk/metadata/whitespace';
-import type { TunerHostInfo } from '../../src/plugins/tuner-provider-types.js';
+import type { TunerHostInfo } from '@mediamanager/plugin-sdk/live-tv/tuner-provider-types';
 
 export const browserUserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
 const stream = (Type: 'Video' | 'Audio', IsInterlaced = false) => ({ Type, Index: -1, IsInterlaced, IsDefault: false,

@@ -7,8 +7,8 @@ import type { TunerFileSystem } from './tuner-provider-types.js';
 // and IRequiresMediaInfoCallback interfaces. These are Node plugin operations,
 // not public HTTP DTOs or permission to run recording/transcoding executors.
 export const liveTvSignalPositions = Object.freeze({
-  tuner: Object.freeze({ getChannels: 1, getChannelListing: 1, getChannelStream: 3, getChannelStreamMediaSources: 1, discoverDevices: 1, validate: 1 }),
-  listings: Object.freeze({ getPrograms: 4, validate: 3, getLineups: 3, getChannels: 1, invalidateCache: 1, artworkToken: 1 }),
+  tuner: Object.freeze({ getChannels: 1, getChannelListing: 1, getChannelStream: 3, getChannelStreamMediaSources: 1, discoverDevices: 1, validate: 1, deleteHostCache: 1 }),
+  listings: Object.freeze({ getPrograms: 4, validate: 3, getLineups: 3, getChannels: 1, getCountries: 0, invalidateCache: 1, artworkToken: 1 }),
   channel: Object.freeze({ getChannelFeatures: 0, isEnabledFor: 1, getChannelItems: 1,
     getChannelImage: 1, getSupportedChannelImages: 0, getChannelItemMediaInfo: 1,
     getLatestMedia: 1, getCacheKey: 1, canDelete: 1, deleteItem: 1 }),
@@ -78,7 +78,7 @@ export interface ChannelProvider {
   getChannelFeatures(options?: ChannelRequest): Work<ChannelProviderFeatures>;
   isEnabledFor(userId: string, options?: ChannelRequest): Work<boolean>;
   getChannelItems(query: ChannelProviderItemsQuery, options?: ChannelRequest): Work<ChannelProviderItemResult | null | undefined>;
-  getChannelImage(type: ChannelEnum | undefined, options?: ChannelRequest): Work<ChannelImage | null | undefined>;
+  getChannelImage(type: ChannelEnum | undefined, options?: ChannelRequest): Work<ChannelImage | null>;
   getSupportedChannelImages(options?: ChannelRequest): Work<readonly ChannelEnum[]>;
   getChannelItemMediaInfo?(id: string, options?: ChannelRequest): Work<readonly IdentifiedLiveTvSource[]>;
   getLatestMedia?(query: object, options?: ChannelRequest): Work<readonly object[]>;
@@ -96,7 +96,8 @@ const object = (value: unknown): value is Record<string, unknown> => value !== n
 const text = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 const unsupported = (message: string) => Object.assign(new Error(message), { status: 400, statusCode: 400, code: 'not-supported' });
 const encodedProfile = (value: unknown) => /^(?:heavy|mobile|internet\d*)(?:_|$)/iu.test(String(value));
-const deviceProfiles: ReadonlySet<unknown> = new Set(['heavy', 'mobile', 'internet240', 'internet360', 'internet480', 'internet540', 'internet720']);
+const defaultDeviceProfiles: ReadonlySet<unknown> = new Set(['heavy', 'mobile', 'internet240', 'internet360', 'internet480', 'internet540', 'internet720']);
+const validProfileName = (value: unknown): value is string => typeof value === 'string' && /^[a-z][a-z0-9-]{0,31}$/iu.test(value) && value.toLowerCase() !== 'native';
 const executableMembers = new Set(['transcode', 'openTranscoder', 'startTranscoding', 'startRecording', 'record', 'openRecording']);
 
 export function isLiveTvExtensionKind(kind: unknown): kind is LiveTvExtensionKind {
@@ -117,8 +118,21 @@ export function validateLiveTvExtension<Extension>(kind: unknown, extension: Ext
   if (extension.supportsRecording === true || extension.supportsTranscoding === true) {
     throw unsupported('Live TV extensions cannot advertise recording or transcoding execution.');
   }
-  if (kind === 'tuner' && extension.isSupported !== undefined && typeof extension.isSupported !== 'boolean') {
-    throw new TypeError('A tuner support declaration must be boolean.');
+  if (kind === 'tuner') {
+    if (extension.isSupported !== undefined && typeof extension.isSupported !== 'boolean') {
+      throw new TypeError('A tuner support declaration must be boolean.');
+    }
+    if (extension.deviceProfiles !== undefined && (!Array.isArray(extension.deviceProfiles)
+      || extension.deviceProfiles.some(value => !validProfileName(value)))) {
+      throw new TypeError('Tuner device profiles must be valid profile names.');
+    }
+    if (extension.allowedPrivateOrigins !== undefined && (!Array.isArray(extension.allowedPrivateOrigins)
+      || extension.allowedPrivateOrigins.some(value => typeof value !== 'string'))) {
+      throw new TypeError('Tuner allowed private origins must be strings.');
+    }
+  }
+  if (kind === 'listings' && extension.programEtagPrefix !== undefined && !text(extension.programEtagPrefix)) {
+    throw new TypeError('A listings program ETag prefix must be a nonempty string.');
   }
   if (kind === 'channel') {
     if (extension.supportsMediaProbe !== undefined && typeof extension.supportsMediaProbe !== 'boolean') {
@@ -141,19 +155,28 @@ export function validateLiveTvExtension<Extension>(kind: unknown, extension: Ext
 }
 
 /** A source declaration is separate from its untouched native MediaSourceInfo. */
-export function validateNativeLiveTvSource<Source>(source: Source, options?: { requireIdentity?: true }): Source & IdentifiedLiveTvSource;
-export function validateNativeLiveTvSource<Source>(source: Source, options: { requireIdentity?: boolean }): Source & LiveTvSource;
-export function validateNativeLiveTvSource(source: unknown, { requireIdentity = true }: { requireIdentity?: boolean } = {}): unknown {
+export function validateNativeLiveTvSource<Source>(source: Source, options?: { requireIdentity?: true; deviceProfiles?: readonly string[] }): Source & IdentifiedLiveTvSource;
+export function validateNativeLiveTvSource<Source>(source: Source, options: { requireIdentity?: boolean; deviceProfiles?: readonly string[] }): Source & LiveTvSource;
+export function validateNativeLiveTvSource(source: unknown, { requireIdentity = true, deviceProfiles: declaredProfiles }: { requireIdentity?: boolean; deviceProfiles?: readonly string[] } = {}): unknown {
   if (!object(source) || (source.mode !== 'native' && source.mode !== 'device') || !object(source.mediaSource)
     || requireIdentity && (!text(source.mediaSource.Id) || !text(source.mediaSource.Path))) {
     throw unsupported('A Live TV source requires an identified upstream media source.');
   }
+  const allowedProfiles: ReadonlySet<unknown> = declaredProfiles
+    ? new Set(declaredProfiles.map(entry => entry.toLowerCase()))
+    : defaultDeviceProfiles;
   const media = source.mediaSource;
   const profile = typeof source.profile === 'string' && source.profile.toLowerCase();
   const id = typeof media.Id === 'string' ? media.Id.toLowerCase() : '';
   const device = source.mode === 'device';
-  if (device ? !deviceProfiles.has(profile) || !id.startsWith(profile + '_')
-    : encodedProfile(media.Id) || source.profile !== undefined && profile !== 'native') {
+  const matchesDeclaredProfile = (value: unknown) => declaredProfiles
+    ? declaredProfiles.some(entry => {
+      const lower = entry.toLowerCase();
+      return String(value).toLowerCase() === lower || String(value).toLowerCase().startsWith(lower + '_');
+    })
+    : encodedProfile(value);
+  if (device ? !allowedProfiles.has(profile) || !id.startsWith(profile + '_')
+    : matchesDeclaredProfile(media.Id) || source.profile !== undefined && profile !== 'native') {
     throw unsupported('The Live TV source profile does not match its upstream identity.');
   }
   if (text(media.EncoderPath) || text(media.TranscodingUrl) || text(media.TranscodingContainer)) {
@@ -172,17 +195,17 @@ export function validateNativeLiveTvSource(source: unknown, { requireIdentity = 
 }
 
 export function validateLiveTvStreamRequest(channelId: unknown, streamId: unknown, currentLiveStreams: unknown,
-  options?: { source?: unknown } | null): void {
+  options?: { source?: unknown; deviceProfiles?: readonly string[] } | null): void {
   if (!text(channelId) || streamId != null && typeof streamId !== 'string' || !Array.isArray(currentLiveStreams)) {
     throw new TypeError('A tuner stream requires a channel, nullable original stream identity and current live stream leases.');
   }
-  validateNativeLiveTvSource(options?.source);
+  validateNativeLiveTvSource(options?.source, { deviceProfiles: options?.deviceProfiles });
 }
 
-export function validateLiveTvSources<Sources>(sources: Sources): Sources {
+export function validateLiveTvSources<Sources>(sources: Sources, deviceProfiles?: readonly string[]): Sources {
   if (!Array.isArray(sources)) throw new TypeError('A Live TV media source operation must return an array.');
   const entries: readonly unknown[] = sources;
-  for (const source of entries) validateNativeLiveTvSource(source);
+  for (const source of entries) validateNativeLiveTvSource(source, { deviceProfiles });
   return sources;
 }
 
@@ -210,10 +233,13 @@ export function validateLiveTvChannelImage<Image>(image: Image): Image {
   return image;
 }
 
-export function validateLiveTvResult<Result>(kind: unknown, method: string, result: Result): Result {
-  if (method === 'getChannelStreamMediaSources' || method === 'getChannelItemMediaInfo') return validateLiveTvSources(result);
+export function validateLiveTvResult<Result>(kind: unknown, method: string, result: Result, options?: { deviceProfiles?: readonly string[] }): Result {
+  if (method === 'getChannelStreamMediaSources' || method === 'getChannelItemMediaInfo') return validateLiveTvSources(result, options?.deviceProfiles);
   if (kind === 'channel' && method === 'getChannelItems') return validateLiveTvChannelItems(result);
   if (kind === 'channel' && method === 'getChannelImage') return validateLiveTvChannelImage(result);
+  if (kind === 'listings' && method === 'getCountries' && !(result instanceof Uint8Array)) {
+    throw new TypeError('A listings country catalogue must return owned bytes.');
+  }
   if (method === 'getChannelListing' && (!object(result) || !Array.isArray(result.channels) || typeof result.complete !== 'boolean')) {
     throw new TypeError('A tuner channel listing requires a channels array and a complete flag.');
   }
@@ -227,9 +253,9 @@ export function validateLiveTvResult<Result>(kind: unknown, method: string, resu
   return result;
 }
 
-export function validateOwnedLiveTvStream<Resource>(resource: Resource): Resource & OwnedLiveTvStream;
-export function validateOwnedLiveTvStream(value: unknown): unknown {
-  const resource = validateNativeLiveTvSource(value);
+export function validateOwnedLiveTvStream<Resource>(resource: Resource, options?: { deviceProfiles?: readonly string[] }): Resource & OwnedLiveTvStream;
+export function validateOwnedLiveTvStream(value: unknown, options?: { deviceProfiles?: readonly string[] }): unknown {
+  const resource = validateNativeLiveTvSource(value, options);
   if (resource.tunerHostId !== null && typeof resource.tunerHostId !== 'string') {
     throw new TypeError('A live stream lease requires its nullable tuner host identity.');
   }

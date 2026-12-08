@@ -256,7 +256,7 @@ test('postgres: canonical NFO HTTP and plugin management share live consumers, r
     assertParserLists(parserItem);
     await parseNfoAsync(importBytes.toString(), { type: 'Movie', item: parserItem,
       getConfiguration: () => requireFixture(runtime!.namedConfiguration!.getCurrentConfiguration(key), 'NFO configuration'), onUserDataImport: async entry => {
-        await applyNfoUserDataEntry(entry, { getConfiguration: () => runtime!.namedConfiguration!.getCurrentConfiguration(key)!, store: runtime!.store, userData: runtime!.userData });
+        await applyNfoUserDataEntry(entry, { getConfiguration: () => runtime!.namedConfiguration!.getCurrentConfiguration(key)!, userData: runtime!.userData });
         const selected = entry.field === 'PlayCount' ? users[0] : users[1];
         const data = await runtime!.store.run((db) => readUserData(db, selected, parserItem));
         report.imports.push({ userId: selected, PlayCount: data.PlayCount, Played: data.Played, PlaybackPositionTicks: Number(data.PlaybackPositionTicks) });

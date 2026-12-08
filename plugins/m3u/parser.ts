@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { md5Guid, lowerInvariant } from '@mediamanager/plugin-sdk/core/identity';
 import { clrTrim } from '@mediamanager/plugin-sdk/metadata/whitespace';
-import type { StorageBytes } from '../../src/storage/contracts.js';
+import type { StorageBytes } from '@mediamanager/plugin-sdk/storage/contracts';
 
 const blank = (value: string | null | undefined) => value == null || clrTrim(value) === '';
 const floating = (value: unknown): value is string => typeof value === 'string' && /^(?:[+-]?(?:NaN|Infinity)|[+-]?(?:(?:\d[\d,]*(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?))[\0]*$/iu

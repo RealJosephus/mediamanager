@@ -12,8 +12,8 @@ import { approveOutboundDestination } from '@mediamanager/plugin-sdk/metadata/ou
 import type {
   StorageAdapter, StorageCapabilities, StorageFactoryContext, StorageReadHandle, StorageReadOptions, StorageRequest, StorageResponseHandle,
   StorageResponseOptions, StorageStat
-} from '../../src/storage/contracts.js';
-import type { ByteRangeInput, ClosedByteRange } from '../../src/storage/range.js';
+} from '@mediamanager/plugin-sdk/storage/contracts';
+import type { ByteRangeInput, ClosedByteRange } from '@mediamanager/plugin-sdk/storage/range';
 
 type WireDecoder = ReturnType<typeof createGunzip> | ReturnType<typeof createInflate> | ReturnType<typeof createBrotliDecompress>;
 type TransportBody = http.IncomingMessage | Transform;

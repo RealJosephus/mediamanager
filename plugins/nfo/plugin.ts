@@ -14,8 +14,8 @@ import type { NfoUserDataServices } from './user-data-import.js';
 import type { NfoItem, NfoParseResult, NfoUserDataImport } from './types.js';
 import { StorageError, requireCapability } from '@mediamanager/plugin-sdk/storage/errors';
 import { clrTrim } from '@mediamanager/plugin-sdk/metadata/whitespace';
-import type { StorageCapabilities, StorageRequest } from '../../src/storage/contracts.js';
-import type { VirtualFileSystem } from '../../src/storage/vfs.js';
+import type { StorageCapabilities, StorageRequest } from '@mediamanager/plugin-sdk/storage/contracts';
+import type { VirtualFileSystem } from '@mediamanager/plugin-sdk/storage/vfs';
 
 type NfoStorage = Pick<VirtualFileSystem, 'stat' | 'openRead' | 'write' | 'capabilities'>;
 type NfoFileLookup = NfoPathContext & StorageRequest;
@@ -31,7 +31,7 @@ interface NfoSnapshot {
   version?: string | null;
 }
 
-export interface NfoPluginOptions extends Pick<NfoUserDataServices, 'store' | 'userData'>, Pick<NfoSaveOptions, 'spoolRoot' | 'fileSystem'> {
+export interface NfoPluginOptions extends Pick<NfoUserDataServices, 'users' | 'userData'>, Pick<NfoSaveOptions, 'spoolRoot' | 'fileSystem'> {
   vfs: NfoStorage;
   getConfiguration?: ReadNfoConfiguration;
   logger?: {
@@ -89,7 +89,7 @@ function requireNfoWrite(capabilities: StorageCapabilities, previous?: { version
   if (previous) requireCapability({ capabilities }, 'replace');
 }
 
-export function createNfoPlugin({ vfs, getConfiguration = defaultNfoConfiguration, store, userData, spoolRoot, fileSystem, logger = { error() {} } }: NfoPluginOptions) {
+export function createNfoPlugin({ vfs, getConfiguration = defaultNfoConfiguration, users, userData, spoolRoot, fileSystem, logger = { error() {} } }: NfoPluginOptions) {
   const locate = async (item: NfoPathItem, context?: NfoFileLookup) => {
     for (const path of nfoPaths(item, context)) {
       try { const entry = await vfs.stat(path, { signal: context?.signal }); if (entry.kind === 'file') return { path, ...entry }; }
@@ -103,8 +103,8 @@ export function createNfoPlugin({ vfs, getConfiguration = defaultNfoConfiguratio
     try {
       const xml = decodeNativeText(await read(vfs, file.path, context.signal));
       let applied = 0;
-      const onUserDataImport = store && userData
-        ? async (entry: NfoUserDataImport) => { if (await applyNfoUserDataEntry(entry, { getConfiguration, store, userData })) applied++; }
+      const onUserDataImport = userData && (users?.exists || userData.userExists)
+        ? async (entry: NfoUserDataImport) => { if (await applyNfoUserDataEntry(entry, { getConfiguration, users, userData })) applied++; }
         : undefined;
       // Native DirectoryService receives the literal NFO value. On Windows a
       // file URI therefore does not alias its decoded filesystem path.

@@ -111,7 +111,7 @@ import { TrickplayGeneration } from './library/trickplay-generation.js';
 import { DisplayPreferencesService } from './users/display-preferences-service.js';
 import { StartupService } from './users/startup-service.js';
 import { clrTrim } from './metadata/whitespace.js';
-import { createConfigurationBinding, namedConfigurationCodec } from '@mediamanager/plugin-sdk/configuration';
+import { createConfigurationBinding, namedConfigurationCodec } from './core/plugin-configuration.js';
 import { networkConfigurationBaseUrl } from './core/network-configuration.js';
 import { identityPathStyle, parseSourceUri } from './storage/uri.js';
 import { NetworkService } from './network/network-service.js';
@@ -539,15 +539,10 @@ export async function createRuntime(options: RuntimeOptions) {
       ? getTranscodeDirectory() : tmpdir(),
     ...remuxOptions, mediaEncoder, subtitleBurn }) : undefined;
   if (remux) rollback.push(() => remux.close());
-  const m3uPrivateOrigins = () => {
-    const settings = plugins.hasProfile('m3u') && plugins.get('m3u').configuration;
-    if (!settings || typeof settings !== 'object' || !('allowedPrivateOrigins' in settings) || !Array.isArray(settings.allowedPrivateOrigins)) return [];
-    return settings.allowedPrivateOrigins.flatMap((value: unknown) => {
-      const origin = typeof value === 'string' && URL.parse(value)?.origin;
-      return origin ? [origin] : [];
-    });
-  };
-  const tunerHttpOrigins = async (hostId?: string | null) => configuredTunerOrigins(await liveTv.getConfiguration(), hostId, m3uPrivateOrigins);
+  const tunerPrivateOrigins = (hostType?: string | null) => plugins.entries('tuner')
+    .filter(provider => !hostType || provider.type.toLowerCase() === hostType.toLowerCase())
+    .flatMap(provider => provider.allowedPrivateOrigins ?? []);
+  const tunerHttpOrigins = async (hostId?: string | null) => configuredTunerOrigins(await liveTv.getConfiguration(), hostId, tunerPrivateOrigins);
   const hls = probe ? new HlsService({ vfs, bridge: probe.bridge, remux, onError, ...hlsOptions,
     mediaEncoder, getEncodingOptions, getCacheDirectory: getTranscodeDirectory, tunerHttpOrigins,
     onEventStop: (liveStreamId, playSessionId) => sessions.closeLiveStreamIfNeeded(liveStreamId, playSessionId) }) : undefined;
@@ -806,7 +801,6 @@ export async function createRuntime(options: RuntimeOptions) {
     await countries.initialize();
     const sources = liveTvSources = new LiveTvSourcesService({ liveTv, plugins, fileSystem, get cachePath() { return applicationPaths.cachePath; }, onError,
       getCulture: () => localization.context.culture,
-      getSchedulesDirectCountries: () => countries.getCountries(),
       refreshGuide: () => { void tasks.cancelIfRunningAndQueue(refreshGuideTaskId).catch(error => {
         if (failureProperty(error, 'code') !== 'cancelled') onError?.(error);
       }); } });
@@ -836,16 +830,22 @@ export async function createRuntime(options: RuntimeOptions) {
     sessions.liveStreams = streams;
     if (dataPath && fileSystem && liveTvRecordingFolders) {
       const dvr = liveTvDvr = new LiveTvDvr({ timers: liveTvTimers, library, dataPath, fileSystem, mediaEncoder, liveStreams: streams, onError,
-        m3uPrivateOrigins,
+        tunerPrivateOrigins,
         searchSeries: (searchInfo, signal) => remoteMetadataSearch('Series', { SearchInfo: searchInfo },
           { library, metadata, configuration: currentConfiguration(), signal }),
         mediaFileSystem: storage.mediaFileSystem,
         retainStorage: storage.retainGeneration,
         configuration: liveTv.admitRead(), mediaSources, folders: liveTvRecordingFolders, monitor: libraryMonitor,
         runBackground: operation => store.runDetached(() => libraryContext.withDetachedScope(operation)),
-        saveAssets: options => saveRecordingAssets({ ...options, library, onError,
-          releaseDateFormat: (namedConfiguration?.getCurrentConfiguration('xbmcmetadata') ?? componentNfoConfiguration).ReleaseDateFormat,
-          downloadImage: (url, signal) => metadataImages.download(url, signal) }),
+        saveAssets: options => {
+          const nfoPlugin = plugins.entries('metadata').find(ext => 'configurationKey' in ext && ext.configurationKey === 'xbmcmetadata');
+          const releaseDateFormat = nfoPlugin
+            ? (namedConfiguration?.getCurrentConfiguration('xbmcmetadata') ?? componentNfoConfiguration).ReleaseDateFormat
+            : componentNfoConfiguration.ReleaseDateFormat;
+          return saveRecordingAssets({ ...options, library, onError,
+            releaseDateFormat,
+            downloadImage: (url, signal) => metadataImages.download(url, signal) });
+        },
         queueLibraryScan: () => { void tasks.queueScheduled(refreshLibraryTaskId).catch(onError); } });
       liveTvTimers.dvr = dvr;
       library.options.isActiveRecording = item => dvr.isActiveRecording(item);

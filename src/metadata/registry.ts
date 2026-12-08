@@ -17,6 +17,7 @@ export interface MetadataProvider {
   imageSource?: string | null;
   forced?: boolean;
   order?: number | null;
+  defaultEnabledFor?(itemType: string, kind: 'metadata' | 'image'): boolean;
   supports?(item: MetadataDiscoveryItem): unknown;
   getExternalIdInfo?(): { Name: string; Key: string; Type: string | null };
   getExternalUrls?(item: MetadataDiscoveryItem & ProviderIdTarget, context?: Record<string, unknown>): readonly string[];

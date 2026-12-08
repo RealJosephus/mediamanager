@@ -2,7 +2,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { identityPathStyle } from '@mediamanager/plugin-sdk/storage/uri';
 import { LocalAdapter } from './adapter.js';
-import type { MountCapabilityDeclaration, StorageFactoryContext } from '../../src/storage/contracts.js';
+import type { MountCapabilityDeclaration, StorageFactoryContext } from '@mediamanager/plugin-sdk/storage/contracts';
 
 interface LocalDefault {
   id: string;

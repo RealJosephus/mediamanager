@@ -85,8 +85,8 @@ type ImageRefreshProvider = Parameters<MetadataImages['refreshProviders']>[2][nu
 export interface RefreshProvider extends MetadataSaver, ImageRefreshProvider {
   hasChanged?(item: RefreshItem, context: RefreshContext): unknown;
   getMetadata?(itemOrLookup: RefreshItem | MetadataLookup, context: Partial<RefreshContext>): Awaitable<RefreshProviderResult>;
-  fetch?(item: RefreshItem, context: RefreshContext & { store: MetadataStore }): Awaitable<number | { UpdateType?: number } | null | undefined>;
-  applySideEffects?(result: RefreshProviderResult, services: { store: MetadataStore; userData?: object }): unknown;
+  fetch?(item: RefreshItem, context: RefreshContext): Awaitable<number | { UpdateType?: number } | null | undefined>;
+  applySideEffects?(result: RefreshProviderResult, services: { userData?: object }): unknown;
 }
 type MetadataRefreshRegistry = Pick<MetadataRegistry<RefreshProvider>, 'discover'>;
 type RefreshLoadBase = OwnedMetadataContext & LoadedSeriesMetadata;
@@ -877,7 +877,7 @@ export class MetadataRefreshHost<Loader extends MetadataRefreshLoader = Metadata
         const result = await provider.getMetadata(item, { ...loaded.context, imageAssets: loaded.imageAssets, signal });
         if (result.Item && !ownership.temporaryItems.has(result.Item)) ownership.temporaryItems.set(result.Item, acquireNativeItemLinkOwner(result.Item));
         if (!result.HasMetadata) continue;
-        if (provider.applySideEffects) await provider.applySideEffects(result, { store: this.store, userData: this.userData });
+        if (provider.applySideEffects) await provider.applySideEffects(result, { userData: this.userData });
         if (await this.images.importLocalResult(loaded, result, metadata.Images, options)) { updateType |= ItemUpdateType.ImageUpdate; providerUpdateType |= ItemUpdateType.ImageUpdate; }
         await mergeMetadata(result, temp, { mergeMetadataSettings: true, dataPath: loaded.dataPath, linkedChildren: this.linkedChildren }); updateType |= ItemUpdateType.MetadataImport; providerUpdateType |= ItemUpdateType.MetadataImport;
         break;
@@ -928,7 +928,7 @@ export class MetadataRefreshHost<Loader extends MetadataRefreshLoader = Metadata
       try {
         signal?.throwIfAborted();
         if (!provider.fetch) throw new TypeError('provider.fetch is not a function');
-        const result = await provider.fetch(item, { store: this.store, ...loaded.context, signal });
+        const result = await provider.fetch(item, { ...loaded.context, signal });
         updateType |= typeof result === 'number' ? result : result?.UpdateType ?? ItemUpdateType.None;
       } catch (error) {
         if (signal?.aborted || failureProperty(error, 'name') === 'AbortError') throw error;
