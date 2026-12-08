@@ -70,6 +70,10 @@ function canonicalTimestamp(value: unknown, label: string): asserts value is str
 function configuredPath(value: unknown, fallback: string, label: string): string {
   if (value == null || (typeof value === 'string' && !value.trim())) return fallback;
   if (typeof value !== 'string' || value.includes('\0') || !path.isAbsolute(value)) throw new Error(`${label} must be an absolute path`);
+  if (process.platform === 'win32' && path.parse(value).root.length <= 1) throw new Error(`${label} must be a fully qualified path`);
+  if (/^(?:\\\\|\/\/)/u.test(value) && !/^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]+/u.test(value)) {
+    throw new Error(`${label} must be a complete UNC path`);
+  }
   const relative = value.slice(path.parse(value).root.length);
   if (relative.split(/[\\/]+/u).some(part => part === '.' || part === '..')) throw new Error(`${label} contains a path alias`);
   return value;
@@ -439,7 +443,11 @@ function assertDiscoveredStateShape(input: unknown): asserts input is InstanceSt
   const roots = plainRecord(state.roots, 'discovered Jellyfin state roots');
   const rootLabels = Object.keys(roots), requiredRoots = ['data', 'config', 'cache', 'log'];
   const absolutePaths = (record: Readonly<Record<string, unknown>>): record is Readonly<Record<string, string>> =>
-    Object.values(record).every(value => typeof value === 'string' && sourcePath.isAbsolute(value) && sourcePath.resolve(value) === value);
+    Object.values(record).every(value => {
+      if (typeof value !== 'string') return false;
+      try { return instancePathApi(value) === sourcePath && sourcePath.isAbsolute(value) && sourcePath.resolve(value) === value; }
+      catch { return false; }
+    });
   if (requiredRoots.some(label => !rootLabels.includes(label))
     || rootLabels.some(label => ![...requiredRoots, 'metadata-external', 'cache-external'].includes(label))
     || !sourcePath.isAbsolute(instanceRoot) || sourcePath.resolve(instanceRoot) !== instanceRoot

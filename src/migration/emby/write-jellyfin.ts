@@ -18,6 +18,7 @@ import { searchHistoryClient, searchHistoryKey } from '../../sessions/search-his
 import { failureProperty } from '../../core/operation-failure.js';
 import {
   itemTypes,
+  musicArtistType,
   withWriteStatements,
   writeStatement,
   jellyfinItemDiscriminators,
@@ -528,10 +529,15 @@ export async function writeJellyfin(database: WriterDatabase, changes: Iterable<
     }
     if (Object.hasOwn(patch, 'Type') || Object.hasOwn(patch, 'ParentId')) {
       const stored = storedTypeAndParent.get(id);
+      const effectiveType = optionalSqliteText(patch.Type ?? stored?.Type);
       const parent = Object.hasOwn(patch, 'ParentId') ? patch.ParentId : stored?.ParentId;
-      const derived = jellyfinItemDiscriminators(optionalSqliteText(patch.Type ?? stored?.Type), parent);
-      patch.IsFolder = derived.IsFolder;
-      if (Object.hasOwn(patch, 'Type')) patch.MediaType = derived.MediaType;
+      const derived = jellyfinItemDiscriminators(effectiveType, parent);
+      if (Object.hasOwn(patch, 'Type')) {
+        if (effectiveType != null && itemTypes.includes(effectiveType)) patch.IsFolder = derived.IsFolder;
+        patch.MediaType = derived.MediaType;
+      } else if (effectiveType === musicArtistType) {
+        patch.IsFolder = derived.IsFolder;
+      }
     }
     if (Object.hasOwn(patch, 'Name')) patch.CleanName = cleanValue(patch.Name);
     update(db, 'BaseItems', patch, { Id: id });

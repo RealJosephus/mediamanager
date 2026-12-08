@@ -129,6 +129,11 @@ export function schemaColumns(db: CatalogDatabase, table: string, schema = 'main
 function guid(value: unknown) {
   return value ? nativeGuid(value) : null;
 }
+function optionalGuid(value: unknown) {
+  if (!value) return null;
+  try { return nativeGuid(value); }
+  catch { return null; }
+}
 const scan = (db: CatalogDatabase, sql: string): Iterable<NativeRow> => statement(db, sql).iterate();
 const relations = ['Providers', 'LockedFields', 'Images', 'Members', 'People', 'Chapters',
   'Streams', 'Artists', 'AlbumArtists', 'Genres', 'Studios', 'Tags'];
@@ -475,7 +480,7 @@ export function jellyfinCatalog(db: CatalogDatabase, report: ExchangeReport, pee
     'SELECT p.ItemId,p.PeopleId,p.Role,n.Name,n.PersonType FROM PeopleBaseItemMap p JOIN Peoples n ON n.Id=p.PeopleId ORDER BY p.ItemId,p.ListOrder,p.rowid',
     items,
     (owner, r) => owner.People.push({
-      Id: guid(r.PeopleId),
+      Id: optionalGuid(r.PeopleId),
       Name: r.Name,
       Role: r.Role ?? '',
       Type: r.PersonType == null ? null : String(r.PersonType),

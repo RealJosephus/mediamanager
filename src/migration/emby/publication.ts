@@ -41,7 +41,8 @@ function validatePending(value: unknown): asserts value is PreparedPublication {
 // The operating system releases the SQLite lock when a process dies. The named
 // lock file stays in place so all concurrent or later opens lock the same inode.
 export async function openPublication(output: string, request: PublicationRequest) {
-  const id = digest(process.platform === 'win32' ? output.toLowerCase() : output).slice(0, 32);
+  const caseFolded = process.platform === 'win32' || process.platform === 'darwin';
+  const id = digest(caseFolded ? output.toLowerCase() : output).slice(0, 32);
   const work = path.join(path.dirname(output), '.mm-exchange-' + id),
     lockName = work + '.sqlite';
   try {
@@ -54,6 +55,7 @@ export async function openPublication(output: string, request: PublicationReques
   }
   const info = await lstat(lockName);
   if (!info.isFile() || info.isSymbolicLink()) throw new Error('Invalid migration lock file');
+  if (process.platform !== 'win32' && (info.mode & 0o022) !== 0) throw new Error('Migration lock file has overly permissive permissions');
   const db = new DatabaseSync(lockName);
   try {
     db.exec('PRAGMA busy_timeout=1000; BEGIN IMMEDIATE');

@@ -92,7 +92,13 @@ export function* changedRows(source: ExchangeRows, target: ExchangeRows, baseSou
     if (sourceType && !invalidStreams && value?.Streams && (value.Streams.length || current?.Streams?.length || before?.Streams?.length)) {
       const project = (rows: readonly ExchangeStream[], issue?: StreamIssue) =>
         projectStreams(rows, current?.Streams, sourceType, issue);
-      value = { ...value, Streams: project(value.Streams, (status, detail) => report(status, kind, id, 'Streams', detail)) };
+      value = {
+        ...value,
+        Streams: project(value.Streams, (status, detail) => {
+          if (status === 'conflict') retainFieldBaseline?.(key, 'Streams');
+          report(status, kind, id, 'Streams', detail);
+        }),
+      };
       if (before?.Streams) before = { ...before, Streams: project(before.Streams) };
     }
     if (same(value, before)) {
@@ -151,7 +157,10 @@ export function* changedRows(source: ExchangeRows, target: ExchangeRows, baseSou
       if (isMarkerField(name) && !Object.hasOwn(previous ?? {}, name) && !Object.hasOwn(before ?? {}, name)) {
         // With no shared marker value, preserve an independently populated target.
         if (value[name] && current[name] === null) changed.push(name);
-        else if (value[name]) report('conflict', kind, id, name, 'pre-existing or unrepresentable target markers');
+        else if (value[name]) {
+          retainFieldBaseline?.(key, name);
+          report('conflict', kind, id, name, 'pre-existing or unrepresentable target markers');
+        }
         continue;
       }
       if (!before || !previous) {
