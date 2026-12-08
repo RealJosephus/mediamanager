@@ -121,8 +121,10 @@ export async function serializeNfo(item: NfoSaveItem, {fileSystem, spoolRoot, ge
   optional('tagline', item.Tagline);
   for (const [field, tag] of [['ProductionLocations', 'country'], ['Genres', 'genre'], ['Studios', 'studio'], ['Tags', isMusic ? 'style' : 'tag']] as const) for (const value of sorted(item[field])) element(tag, value);
   const remainingIds = ['AudioDbArtist', 'AudioDbAlbum', 'Zap2It', 'MusicBrainzAlbum', 'MusicBrainzAlbumArtist', 'MusicBrainzArtist', 'MusicBrainzReleaseGroup', 'TvRage', ...Object.keys(item.ProviderIds ?? {}).sort()];
-  for (const key of remainingIds) if (!written.has(key) && providerIds[key]) {
-    const tag = key.toLowerCase() + 'id'; written.add(key); used.add(tag);
+  for (const key of remainingIds) {
+    const tag = key.toLowerCase() + 'id';
+    if (written.has(key) || used.has(tag) || !providerIds[key]) continue;
+    written.add(key); used.add(tag);
     if (isXmlLocalName(tag)) element(tag, providerIds[key]);
   }
   if (options.SaveImagePathsInNfo) {

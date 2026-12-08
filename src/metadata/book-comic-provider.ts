@@ -24,7 +24,7 @@ type Awaitable<Value> = Value | PromiseLike<Value>;
 interface BookComicOptions {
   fileSystem?: {
     stat(identity: string): Awaitable<ComicStat>;
-    readFile(identity: string, options: { signal?: AbortSignal }): Awaitable<Uint8Array | string>;
+    readFile(identity: string, options: { signal?: AbortSignal; maxBytes?: number }): Awaitable<Uint8Array | string>;
   };
   openArchive?: BookArchiveLoader;
   logger?: Partial<Record<ComicLogLevel, MetadataLogger['error']>>;
@@ -91,6 +91,7 @@ export function createBookComicPlugin({ fileSystem, openArchive, logger = {}, cu
       return noMetadata();
     }
   };
+  const maxComicInfoBytes = 16 * 1024 * 1024;
   const externalMetadata = async (item: BookProviderItem, context: ComicProviderContext) => {
     const file = await sidecar(item, context);
     if (!file.exists) { log('debug', null, 'No external ComicInfo metadata found.'); return noMetadata(); }
@@ -98,15 +99,24 @@ export function createBookComicPlugin({ fileSystem, openArchive, logger = {}, cu
     try {
       let bytes: Uint8Array | string;
       if (context.imageAssets?.openRead) {
-        // XmlReader.Create opens the sidecar before XDocument observes cancellation.
-        const handle = await context.imageAssets.openRead(file.path);
+        const handle = await context.imageAssets.openRead(file.path, { signal: context.signal });
         bytes = await withCleanup(async () => {
           context.signal?.throwIfAborted();
           const chunks: Buffer[] = [];
-          for await (const chunk of handle.stream) { context.signal?.throwIfAborted(); chunks.push(Buffer.from(chunk)); }
-          return Buffer.concat(chunks);
+          let total = 0;
+          for await (const chunk of handle.stream) {
+            context.signal?.throwIfAborted();
+            total += chunk.byteLength;
+            if (total > maxComicInfoBytes) throw new RangeError('External ComicInfo.xml exceeds the maximum supported size.');
+            chunks.push(Buffer.from(chunk));
+          }
+          return Buffer.concat(chunks, total);
         }, [() => handle.close()], 'Comic sidecar cleanup failed.');
-      } else bytes = await requireFileSystem().readFile(file.path, { signal: context.signal });
+      } else {
+        bytes = await requireFileSystem().readFile(file.path, { signal: context.signal, maxBytes: maxComicInfoBytes });
+        const byteLength = typeof bytes === 'string' ? Buffer.byteLength(bytes, 'utf8') : bytes.byteLength;
+        if (byteLength > maxComicInfoBytes) throw new RangeError('External ComicInfo.xml exceeds the maximum supported size.');
+      }
       context.signal?.throwIfAborted();
       document = parseComicInfoXml(bytes);
     } catch (error) {

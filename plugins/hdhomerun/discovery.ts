@@ -45,7 +45,7 @@ export async function discoverDevices<Device>(duration: number,
   const received = (bytes: Buffer, remote: dgram.RemoteInfo) => {
     const value = { bytes: bytes.subarray(0, 8192), address: remote.address };
     if (waiting) { waiting.resolve(value); waiting = null; }
-    else queued.push(value);
+    else if (queued.length < 256) queued.push(value);
   };
   const failed = (error: unknown) => { socketError = error; waiting?.reject(error); waiting = null; };
   const aborted = () => { waiting?.reject(combined.reason); waiting = null; };

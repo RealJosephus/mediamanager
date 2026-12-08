@@ -107,7 +107,7 @@ export async function getSchedulePrograms(station: string, start: ListingsDate, 
   const cachedDays = new Map<string, ResponseFields>(), freshDays = new Map<string, ResponseFields>(), previous = new Map<string, ResponseFields>();
   const missing: string[] = [];
   const filename = (date: string) => cacheName('schedules', station, date);
-  for (const [key, until] of retryTimes) if (until <= now()) retryTimes.delete(key);
+  for (const [key, until] of retryTimes) if (!Number.isFinite(until) || until <= now()) retryTimes.delete(key);
   for (const date of dates) {
     const hash = fields(hashes[date]);
     if (unavailableDateCodes.has(hash.code)) continue;
@@ -123,7 +123,10 @@ export async function getSchedulePrograms(station: string, start: ListingsDate, 
     const rows = entries.map(fields);
     for (const row of rows) if (row.code) {
       await applyCode(row.code);
-      if (row.code === 7100 && row.retryTime) for (const date of missing) retryTimes.set(station + '|' + date, Date.parse(String(row.retryTime)));
+      if (row.code === 7100 && row.retryTime) {
+        const until = Date.parse(String(row.retryTime));
+        if (Number.isFinite(until)) for (const date of missing) retryTimes.set(station + '|' + date, until);
+      }
     }
     const fresh = rows.flatMap(row => {
       const metadata = fields(row.metadata);

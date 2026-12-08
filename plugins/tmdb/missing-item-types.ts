@@ -16,6 +16,7 @@ export interface TmdbNativeItem {
   IsVirtualItem?: boolean;
   IsFileProtocol?: boolean | null;
   IndexNumber?: number | null;
+  IndexNumberEnd?: number | null;
   ParentIndexNumber?: number | null;
   ForcedSortName?: string | null;
   PremiereDate?: TmdbTime | null;

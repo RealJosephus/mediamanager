@@ -28,8 +28,8 @@ function fakePhysicalClient(id: string, onQuery: (...args: PostgresQueryArgument
   options: { host?: string; port?: number } = {}) {
   const client = {
     id,
-    host: options.host ?? null,
-    port: options.port ?? null,
+    host: options.host,
+    port: options.port,
     query: (...args: PostgresQueryArguments) => onQuery(...args),
     release: () => undefined,
     end: async () => undefined,
@@ -37,7 +37,7 @@ function fakePhysicalClient(id: string, onQuery: (...args: PostgresQueryArgument
     once: () => client,
     off: () => client,
     removeListener: () => client,
-    getTransactionStatus: () => 'I',
+    getTransactionStatus: () => 'I' as const,
   };
   return testDouble<PostgresPhysicalClient>(client);
 }
@@ -296,12 +296,15 @@ test('queryPostgresDtoChildCounts strips outer limit/startindex, loadPostgresSco
     const input = args[0];
     const text = typeof input === 'string' ? input : input.text;
     executedSql.push(text);
-    return { rows: [] as Row[], rowCount: 0 };
+    return { rows: [] as Row[], rowCount: 0, command: 'SELECT', oid: 0, fields: [] };
   };
   const fakeDb = {
     dialect: 'postgres' as const,
     schemaName: 'media',
-    client: testDouble<PostgresClient>({ host: null, port: null, query }),
+    inTransaction: false,
+    connectionSession: false,
+    discardConnection: () => undefined,
+    client: testDouble<PostgresClient>({ host: undefined, port: undefined, query }),
     rows: async (_table: string, opts: unknown) => {
       executedSql.push(`ROWS:${JSON.stringify(opts)}`);
       return [];
@@ -357,8 +360,8 @@ test('initializeLiveTvState runs import and retention refresh atomically inside 
       const input = args[0];
       const text = typeof input === 'string' ? input : input.text;
       queries.push(text);
-      if (text.includes('RETURNING key')) return { rows: [{ key: 'liveTvState' } as unknown as Row], rowCount: 1 };
-      return { rows: [] as Row[], rowCount: 0 };
+      if (text.includes('RETURNING key')) return { rows: [{ key: 'liveTvState' } as unknown as Row], rowCount: 1, command: 'INSERT', oid: 0, fields: [] };
+      return { rows: [] as Row[], rowCount: 0, command: 'SELECT', oid: 0, fields: [] };
     };
     const db: LiveTvStateDatabase = {
       controlSchema: 'media__mm',
