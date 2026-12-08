@@ -502,13 +502,33 @@ function parseIsoFractionalParts(timestamp: string): { wholeSecondsMs: number; f
   return { wholeSecondsMs: baseMs, fraction: match[2] ?? '' };
 }
 
+function parseObservedTimestamp(observed: AssetMetadata['modified']): { wholeSecondsMs: number; fraction: string } | null {
+  if (typeof observed === 'string') return parseIsoFractionalParts(observed);
+  if (typeof observed === 'number') {
+    if (!Number.isFinite(observed)) return null;
+    const wholeMs = Math.floor(observed);
+    const subMsUs = Math.round((observed - wholeMs) * 1000);
+    const totalMs = wholeMs + Math.floor(subMsUs / 1000);
+    const remUs = ((subMsUs % 1000) + 1000) % 1000;
+    const date = new Date(totalMs);
+    if (Number.isNaN(date.getTime())) return null;
+    const iso = date.toISOString();
+    return parseIsoFractionalParts(remUs === 0 ? iso : iso.replace(/Z$/u, `${String(remUs).padStart(3, '0')}Z`));
+  }
+  if (observed instanceof Date) {
+    const ms = observed.getTime();
+    if (!Number.isFinite(ms)) return null;
+    return parseIsoFractionalParts(new Date(ms).toISOString());
+  }
+  return null;
+}
+
 function verifyRestoredTime(expected: string | undefined, observed: AssetMetadata['modified']): void {
   if (expected === undefined) return;
   // A filesystem can round a millisecond timestamp to the adjacent
   // microsecond (+/- 1 us) when converting it to its native representation.
-  const timestamp = typeof observed === 'string' ? observed : '';
   const expectedParts = parseIsoFractionalParts(expected);
-  const observedParts = parseIsoFractionalParts(timestamp);
+  const observedParts = parseObservedTimestamp(observed);
   if (!expectedParts || !observedParts) {
     throw new Error('Remote restore target modification time does not match the manifest.');
   }

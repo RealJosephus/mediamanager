@@ -85,3 +85,47 @@ test('old image deletion errors keep the saved replacement and release suppressi
   assert.deepEqual(f.files.get(images[0].Path), source.bytes);
   assert.equal(f.active.size, 0);
 });
+
+test('replacing a media-side image on a read-only mount falls back to internal storage without deleting the media asset', async t => {
+  for (const code of ['permission-denied', 'not-supported', 'read-only']) await t.test(code, async t => {
+    const f = fixture(t, {
+      writeFailure: (filename) => {
+        if (filename.startsWith('/media/')) throw Object.assign(new Error(`Read-only media (${code})`), { code });
+      },
+    });
+    const images = [{ Type: 'Primary', Path: '/media/old.jpg', Width: 100, Height: 200 }];
+    await f.service.saveImage(testDouble<NonNullable<Parameters<typeof f.service.saveImage>[0]>>(f.loaded), images, source);
+    assert.equal(images[0].Path, internal + '/poster.png');
+    assert.deepEqual(f.files.get(images[0].Path), source.bytes);
+    assert.deepEqual(f.deletes, []);
+    assert.equal(f.active.size, 0);
+  });
+});
+
+test('media-side cleanup tolerates not-supported delete while propagating permission-denied and internal not-supported errors', async t => {
+  const tolerant = fixture(t, { deleteFailure: Object.assign(new Error('Delete unsupported'), { code: 'not-supported' }) });
+  const mediaImages = [{ Type: 'Primary', Path: '/media/old.jpg', Width: 100, Height: 200 }];
+  await tolerant.service.saveImage(testDouble<NonNullable<Parameters<typeof tolerant.service.saveImage>[0]>>(tolerant.loaded), mediaImages, source);
+  assert.equal(mediaImages[0].Path, '/media/poster.png');
+  assert.deepEqual(tolerant.deletes, ['/media/old.jpg']);
+  assert.equal(tolerant.active.size, 0);
+
+  const denied = fixture(t, { deleteFailure: Object.assign(new Error('Delete forbidden'), { code: 'permission-denied' }) });
+  const deniedImages = [{ Type: 'Primary', Path: '/media/old.jpg', Width: 100, Height: 200 }];
+  await assert.rejects(
+    denied.service.saveImage(testDouble<NonNullable<Parameters<typeof denied.service.saveImage>[0]>>(denied.loaded), deniedImages, source),
+    { code: 'permission-denied' },
+  );
+  assert.equal(deniedImages[0].Path, '/media/poster.png');
+  assert.deepEqual(denied.files.get('/media/poster.png'), source.bytes);
+  assert.equal(denied.active.size, 0);
+
+  const internalDenied = fixture(t, { deleteFailure: Object.assign(new Error('Internal delete unsupported'), { code: 'not-supported' }) });
+  const internalImages = [{ Type: 'Primary', Path: internal + '/old.jpg', Width: 100, Height: 200 }];
+  await assert.rejects(
+    internalDenied.service.saveImage(testDouble<NonNullable<Parameters<typeof internalDenied.service.saveImage>[0]>>(internalDenied.loaded), internalImages, source),
+    { code: 'not-supported' },
+  );
+  assert.equal(internalImages[0].Path, '/media/poster.png');
+  assert.equal(internalDenied.active.size, 0);
+});

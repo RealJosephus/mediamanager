@@ -804,7 +804,7 @@ export class MetadataImages {
       };
       try { file = await write(path); }
       catch (error) {
-        if (!failureIs(error, 'permission-denied', 'unavailable', 'not-supported') || !retries.length) throw error;
+        if (!failureIs(error, 'permission-denied', 'unavailable', 'not-supported', 'read-only') || !retries.length) throw error;
         const fallback = retries[i];
         if (!fallback) {
           if (saved.length > 0) continue;

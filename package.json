@@ -12,7 +12,7 @@
     "typecheck": "node tools/build.ts --clean-stale && node node_modules/typescript/bin/tsc --project tsconfig.json && npm run typecheck:tools && npm run typecheck:tests",
     "typecheck:tools": "node node_modules/typescript/bin/tsc --project tsconfig.tools.json",
     "typecheck:tests": "node --max-old-space-size=6144 node_modules/typescript/bin/tsc --project tsconfig.tests.json",
-    "test": "npm run typecheck:tools && npm run typecheck:tests && node tools/validation/run.ts --profile full",
+    "test": "npm run build && npm run typecheck:tools && npm run typecheck:tests && node tools/validation/run.ts --profile full",
     "test:core": "node --test tests/core/*.test.ts tests/compat/*.test.ts tests/users/*.test.ts tests/library/*.test.ts tests/playback/*.test.ts tests/sessions/*.test.ts tests/http/*.test.ts tests/database/domain-store.test.ts",
     "start": "node src/main.js",
     "plugins": "node tools/plugins.ts",

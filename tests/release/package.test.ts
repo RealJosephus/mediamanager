@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { buildLogMaterials, copyRegular, createReleaseDirectory, dependencyMaterials, fileIdentity, gitCommand, inside, nodeCommand, removeOwned, tree, verifyFiles } from '../../tools/release/materials.ts';
+import { buildLogMaterials, copyRegular, createReleaseDirectory, dependencyMaterials, fileIdentity, gitCommand, inside, nodeCommand, removeOwned, tree, verifyCurrentSharpReverseCoverage, verifyFiles } from '../../tools/release/materials.ts';
 import { verifyRuntimePortability } from '../../tools/release/check-runtime-portability.ts';
 import { cleanCandidate } from '../../tools/release/package.ts';
 import { resolveDependencyLicenseTexts, type PackageLicense } from '../../tools/release/license-texts.ts';
@@ -973,4 +973,44 @@ test('an intact source container cannot use a repinned catalog to change origina
   Object.assign(source.members, await fileIdentity(filename));
   await saveCatalog();
   await assert.rejects(nativeFullSourceMaterials(directory, await tree(directory, relative)), /source member bytes changed:.*meson\.build/u);
+});
+
+test('current Sharp source materials pass reverse coverage and pinpoint missing components or Cargo crates', async () => {
+  const relative = 'tools/release/source-materials';
+  const nativePackages: typeof import('../../tools/release/source-materials/native-packages.json') =
+    JSON.parse(await readFile(path.join(root, relative, 'native-packages.json'), 'utf8'));
+  const sharpOffer: typeof import('../../tools/release/source-materials/sharp-0.35.5/catalog.json') =
+    JSON.parse(await readFile(path.join(root, relative, 'sharp-0.35.5/catalog.json'), 'utf8'));
+  const historical = nativePackages.sharpNativeNotices.platforms;
+
+  await verifyCurrentSharpReverseCoverage(root, relative, sharpOffer, historical);
+
+  const missingChangedComponent = structuredClone(sharpOffer);
+  const removedComponent = missingChangedComponent.archives.pop()!;
+  await assert.rejects(
+    verifyCurrentSharpReverseCoverage(root, relative, missingChangedComponent, historical),
+    new RegExp(`Missing or mismatched changed Sharp component source.*${removedComponent.name}@${removedComponent.version}`, 'u'),
+  );
+
+  const unrecordedBump = structuredClone(sharpOffer);
+  (unrecordedBump.platforms[0].versions as Record<string, string>).png = '9.9.9';
+  await assert.rejects(
+    verifyCurrentSharpReverseCoverage(root, relative, unrecordedBump, historical),
+    /Missing or mismatched changed Sharp component source.*png@9\.9\.9/u,
+  );
+
+  const missingCrate = structuredClone(sharpOffer);
+  const removedCrate = missingCrate.cargo.archives.pop()!;
+  await assert.rejects(
+    verifyCurrentSharpReverseCoverage(root, relative, missingCrate, historical),
+    new RegExp(`Missing Sharp Cargo crate source archive: ${removedCrate.name}@${removedCrate.version}`, 'u'),
+  );
+
+  const tamperedCrate = structuredClone(sharpOffer);
+  const alteredCrate = tamperedCrate.cargo.archives[0];
+  alteredCrate.sha256 = '0'.repeat(64);
+  await assert.rejects(
+    verifyCurrentSharpReverseCoverage(root, relative, tamperedCrate, historical),
+    new RegExp(`Sharp Cargo crate source checksum mismatch: ${alteredCrate.name}@${alteredCrate.version}`, 'u'),
+  );
 });

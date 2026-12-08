@@ -91,7 +91,7 @@ const contained = (root: string, value: string) => { const relative = path.relat
 const errorCode = (error: unknown) => {
   const code = failureProperty(error, 'code');
   if (code === 'ENOENT') Object.assign(Object(error), { code: 'not-found' });
-  else if (code === 'EACCES' || code === 'EPERM') Object.assign(Object(error), { code: 'permission-denied' });
+  else if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') Object.assign(Object(error), { code: 'permission-denied' });
   return error;
 };
 const modifiedDate = (value: StorageFileStat) => {

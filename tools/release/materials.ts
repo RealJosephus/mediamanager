@@ -758,7 +758,72 @@ async function producerLog(root: string, directory: string, entries: FileIndex, 
   return raw.toString('utf8');
 }
 
-async function currentSharpSourceMaterials(root: string, directory: string, entries: FileIndex, pin: MaterialPin, lock: PackageLock) {
+export async function verifyCurrentSharpReverseCoverage(
+  root: string,
+  directory: string,
+  offer: SharpRelease,
+  historicalPlatforms: NativePackages['sharpNativeNotices']['platforms'],
+) {
+  const historicalByTarget = new Map<string, Record<string, string>>();
+  for (const source of historicalPlatforms) {
+    const target = source.platform + '-' + source.architecture;
+    historicalByTarget.set(target, await json(path.join(root, directory, source.versions.path)));
+  }
+  const archivesByName = new Map<string, string>();
+  for (const archive of offer.archives) {
+    if (archivesByName.has(archive.name)) throw new Error('Duplicate Sharp component source archive: ' + archive.name);
+    archivesByName.set(archive.name, archive.version);
+  }
+  for (const platform of offer.platforms) {
+    const target = platform.platform + '-' + platform.arch;
+    const historical = historicalByTarget.get(target);
+    if (!historical) throw new Error('Missing historical Sharp version receipt for target: ' + target);
+    for (const [name, version] of Object.entries(platform.versions)) {
+      if (historical[name] !== version) {
+        if (archivesByName.get(name) !== version) {
+          throw new Error(`Missing or mismatched changed Sharp component source for ${target}: ${name}@${version}`);
+        }
+      } else if (archivesByName.has(name) && archivesByName.get(name) !== version) {
+        throw new Error(`Sharp component source version mismatch for ${target}: ${name}@${version}`);
+      }
+    }
+  }
+  const requiredCrates = new Map<string, string>();
+  for (const lockPin of offer.cargo.locks) {
+    const text = await readFile(path.join(root, directory, lockPin.path), 'utf8');
+    const blocks = text.split(/^\[\[package\]\]\r?$/mu).slice(1);
+    for (const block of blocks) {
+      if (cargoString(block, 'source') !== 'registry+https://github.com/rust-lang/crates.io-index') continue;
+      const name = cargoString(block, 'name');
+      const version = cargoString(block, 'version');
+      const checksum = cargoString(block, 'checksum');
+      if (!name || !version || !checksum) throw new Error('Malformed Cargo.lock registry package entry in ' + lockPin.path);
+      const key = `${name}@${version}`;
+      const existing = requiredCrates.get(key);
+      if (existing !== undefined && existing !== checksum) {
+        throw new Error(`Conflicting Cargo.lock checksum across Sharp locks for crate: ${key}`);
+      }
+      requiredCrates.set(key, checksum);
+    }
+  }
+  const providedCrates = new Map<string, string>();
+  for (const archive of offer.cargo.archives) {
+    const key = `${archive.name}@${archive.version}`;
+    if (providedCrates.has(key)) throw new Error('Duplicate Sharp Cargo crate archive: ' + key);
+    providedCrates.set(key, archive.sha256);
+  }
+  for (const [key, checksum] of requiredCrates) {
+    const actual = providedCrates.get(key);
+    if (actual === undefined) throw new Error('Missing Sharp Cargo crate source archive: ' + key);
+    if (actual !== checksum) throw new Error('Sharp Cargo crate source checksum mismatch: ' + key);
+  }
+  for (const key of providedCrates.keys()) {
+    if (!requiredCrates.has(key)) throw new Error('Unreferenced Sharp Cargo crate source archive: ' + key);
+  }
+}
+
+async function currentSharpSourceMaterials(root: string, directory: string, entries: FileIndex, pin: MaterialPin, lock: PackageLock,
+  historicalPlatforms: NativePackages['sharpNativeNotices']['platforms']) {
   const relative = path.posix.join(directory, pin.path);
   requirePinnedMember(entries, relative, pin);
   const offer: SharpRelease = await json(path.join(root, relative));
@@ -804,6 +869,7 @@ async function currentSharpSourceMaterials(root: string, directory: string, entr
     }
   }
   if (targets.size) throw new Error('Missing Sharp release targets: ' + [...targets].join(', '));
+  await verifyCurrentSharpReverseCoverage(root, directory, offer, historicalPlatforms);
   for (const source of offer.upstreamBuilds) {
     if (source.candidate.commit !== offer.libvipsCommit) throw new Error('Sharp producer source commit differs from the build recipe.');
     await producerLog(root, directory, entries, source);
@@ -823,8 +889,10 @@ export async function buildLogMaterials(root: string, files: Awaited<ReturnType<
   const recipes = await recipeFragmentMaterials(root, directory, entries, offer.recipeFragments, logs);
   const lock: PackageLock = await json(path.join(root, 'package-lock.json'));
   const historicalSharp = lock.packages['node_modules/sharp']?.version === '0.35.4';
-  const sharpRelease = historicalSharp ? null : await currentSharpSourceMaterials(root, directory, entries, offer.sharpRelease, lock);
   const packages = await nativePackageMaterials(root, directory, entries, offer.nativePackages, recipes, lock, historicalSharp);
+  const sharpRelease = historicalSharp
+    ? null
+    : await currentSharpSourceMaterials(root, directory, entries, offer.sharpRelease, lock, packages.sharpNativeNotices.platforms);
   return { path: filename, sharpRelease, limitations: [...offer.limitations, ...recipes.limitations, ...packages.limitations] };
 }
 

@@ -405,7 +405,7 @@ export function analyzeJavaScriptDependencies(source: string, { sourcePath, plat
   const inactiveBranches = inactivePlatformBranches(nodes, platform);
   const toolReachable = (node: SyntaxNode, ancestors: SyntaxNode[]) => !inactiveBranches.has(node) && !ancestors.some(parent => inactiveBranches.has(parent));
   const mediaExecutableArguments = new WeakSet();
-  if (sourcePath === 'src/media-execution/process.js') {
+  if (sourcePath === 'src/media-execution/process.js' || sourcePath === 'src/media-execution/process.ts') {
     const launcher = syntax.body.find(node => node.type === 'ExportNamedDeclaration'
       && node.declaration?.type === 'FunctionDeclaration' && node.declaration.id.name === 'startMediaProcess')?.declaration;
     for (const { node, ancestors } of nodes) {
@@ -609,7 +609,7 @@ export function analyzeJavaScriptDependencies(source: string, { sourcePath, plat
       return;
     }
     if (specifier === null) {
-      if (sourcePath === 'src/plugins/host.js' && node.type === 'ImportExpression'
+      if ((sourcePath === 'src/plugins/host.js' || sourcePath === 'src/plugins/host.ts') && node.type === 'ImportExpression'
         && reviewedPluginEntryImport.test(source.slice(node.start, node.end))) return;
       const value = { kind, reason: 'non-static-specifier', start: node.start, end: node.end };
       unresolved.set(`${kind}:${node.start}:${node.end}`, value);
@@ -1018,7 +1018,7 @@ export async function inventory(environment = process.env) {
           testRegistrations: 0, conditionalRegistration: false, referenceDeclarations: [], fixtureSpecifiers: [] };
       // The host loads verified installed byte copies. Bind every bundled
       // package behind its reviewed load expressions to the candidate closure.
-      if(relative==='src/plugins/host.js'){
+      if (relative === 'src/plugins/host.js' || relative === 'src/plugins/host.ts') {
         for(const entry of await readdir(path.join(repositoryRoot,'plugins'),{withFileTypes:true})){
           if(!entry.isDirectory())continue;
           const name=entry.name;
