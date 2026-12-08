@@ -37,41 +37,40 @@ export async function verifyRuntimePortability(directory: string, commit: string
       assert.ok(!files.has(file.path), 'Duplicate release path: ' + file.path);
       files.set(file.path, file);
     }
-    if (Array.isArray(manifest.dependencies)) {
-      assert.deepEqual(manifest.unresolvedDeclaredDependencyLicenseTexts, [], 'Unresolved dependency license texts in ' + os);
-      const sharpNotice = [...files.keys()].find((filePath) => /^tools\/release\/source-materials\/sharp-[^/]+\/recipes\/THIRD-PARTY-NOTICES\.md$/u.test(filePath));
-      assert.ok(sharpNotice, 'Missing current Sharp THIRD-PARTY-NOTICES.md in ' + os);
-      let matchedComponent = false;
-      const expectedComponent = expectedSharpComponents[os];
-      for (const dependency of manifest.dependencies) {
-        assert.ok(isJsonObject(dependency) && typeof dependency.name === 'string', 'Invalid dependency entry in ' + os);
-        const licenses = Array.isArray(dependency.licenses) ? dependency.licenses.filter((value): value is string => typeof value === 'string') : [];
-        const licenseTexts = Array.isArray(dependency.licenseTexts) ? dependency.licenseTexts.filter((value): value is string => typeof value === 'string') : [];
-        const sourceNotices: string[] = [];
-        const sourceTexts: string[] = [];
-        if (Array.isArray(dependency.licenseSources)) {
-          for (const source of dependency.licenseSources) {
-            if (!isJsonObject(source)) continue;
-            if (Array.isArray(source.licenseTexts)) {
-              for (const item of source.licenseTexts) if (typeof item === 'string') sourceTexts.push(item);
-            }
-            if (Array.isArray(source.notices)) {
-              for (const item of source.notices) if (typeof item === 'string') sourceNotices.push(item);
-            }
+    assert.ok(Array.isArray(manifest.dependencies) && manifest.dependencies.length > 0, 'Missing manifest.dependencies in ' + os);
+    assert.deepEqual(manifest.unresolvedDeclaredDependencyLicenseTexts, [], 'Unresolved dependency license texts in ' + os);
+    const sharpNotice = [...files.keys()].find((filePath) => /^tools\/release\/source-materials\/sharp-[^/]+\/recipes\/THIRD-PARTY-NOTICES\.md$/u.test(filePath));
+    assert.ok(sharpNotice, 'Missing current Sharp THIRD-PARTY-NOTICES.md in ' + os);
+    let matchedComponent = false;
+    const expectedComponent = expectedSharpComponents[os];
+    for (const dependency of manifest.dependencies) {
+      assert.ok(isJsonObject(dependency) && typeof dependency.name === 'string', 'Invalid dependency entry in ' + os);
+      const licenses = Array.isArray(dependency.licenses) ? dependency.licenses.filter((value): value is string => typeof value === 'string') : [];
+      const licenseTexts = Array.isArray(dependency.licenseTexts) ? dependency.licenseTexts.filter((value): value is string => typeof value === 'string') : [];
+      const sourceNotices: string[] = [];
+      const sourceTexts: string[] = [];
+      if (Array.isArray(dependency.licenseSources)) {
+        for (const source of dependency.licenseSources) {
+          if (!isJsonObject(source)) continue;
+          if (Array.isArray(source.licenseTexts)) {
+            for (const item of source.licenseTexts) if (typeof item === 'string') sourceTexts.push(item);
+          }
+          if (Array.isArray(source.notices)) {
+            for (const item of source.notices) if (typeof item === 'string') sourceNotices.push(item);
           }
         }
-        for (const reference of [...licenses, ...licenseTexts, ...sourceTexts, ...sourceNotices]) {
-          const entry = files.get(reference);
-          assert.ok(entry && !entry.kind, `${os}: missing referenced dependency license file ${reference} for ${dependency.name}`);
-        }
-        if (dependency.name === expectedComponent) {
-          assert.ok(licenses.includes(sharpNotice), `${os}: ${dependency.name} licenses missing ${sharpNotice}`);
-          assert.ok(sourceNotices.includes(sharpNotice), `${os}: ${dependency.name} licenseSources.notices missing ${sharpNotice}`);
-          matchedComponent = true;
-        }
       }
-      assert.ok(matchedComponent, `${os}: missing Sharp platform dependency ${expectedComponent}`);
+      for (const reference of [...licenses, ...licenseTexts, ...sourceTexts, ...sourceNotices]) {
+        const entry = files.get(reference);
+        assert.ok(entry && !entry.kind, `${os}: missing referenced dependency license file ${reference} for ${dependency.name}`);
+      }
+      if (dependency.name === expectedComponent) {
+        assert.ok(licenses.includes(sharpNotice), `${os}: ${dependency.name} licenses missing ${sharpNotice}`);
+        assert.ok(sourceNotices.includes(sharpNotice), `${os}: ${dependency.name} licenseSources.notices missing ${sharpNotice}`);
+        matchedComponent = true;
+      }
     }
+    assert.ok(matchedComponent, `${os}: missing Sharp platform dependency ${expectedComponent}`);
     const generated = new Map<string, string>();
     for (const source of files.keys()) {
       const target = runtimePath(source);

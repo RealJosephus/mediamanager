@@ -96,7 +96,7 @@ try {
   await call('/System/Shutdown', { auth: true });
   let timer: NodeJS.Timeout | undefined;
   try {
-    await Promise.race([ended, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Reference shutdown timed out.')), 10000); })]);
+    await Promise.race([ended, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Reference shutdown timed out.')), 30000); })]);
   } finally { clearTimeout(timer); }
   if (child.exitCode !== 0) throw new Error(`Reference shutdown was unsuccessful: ${child.exitCode}/${child.signalCode}`);
   const after = await verifyNativeBuild();
