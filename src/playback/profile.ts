@@ -464,7 +464,7 @@ export function negotiateSource<Source extends NegotiationSource>(source: Source
   }
   const transcode = !chosen ? selectTranscode(source, item, profile, options, audio, videoStream, subtitle, mask) : undefined;
   source.SupportsDirectPlay = Boolean(chosen);
-  source.SupportsDirectStream = Boolean(chosen);
+  source.SupportsDirectStream = Boolean(chosen) && options.EnableDirectStream !== false && source.SupportsDirectStream !== false;
   const canTranscode = options.EnableTranscoding !== false && options.EnableRemuxing !== false;
   source.SupportsTranscoding = Boolean(transcode || chosen && canTranscode && streamingProfiles(profile, item.MediaType).length);
   if (transcode) {

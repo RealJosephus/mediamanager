@@ -230,7 +230,8 @@ export class StorageFileSystem<
       }
       const value = await this.vfs.stat(access, options), big = options.bigint === true;
       const mtimeNs = dateNs(value.modified) ?? 0n, birthtimeNs = dateNs(value.created) ?? mtimeNs;
-      return { size: big ? value.size ?? 0n : Number(value.size ?? 0n), mtimeNs, birthtimeNs, ctimeNs: mtimeNs,
+      const size = value.size == null ? 0n : BigInt(value.size);
+      return { size: big ? size : Number(size), mtimeNs, birthtimeNs, ctimeNs: mtimeNs,
         version: value.version, versionReliability: conditionalReadVersion(this.vfs, access, value) ? 'strong' : 'unavailable',
         mtimeMs: big ? mtimeNs / 1000000n : Number(mtimeNs) / 1000000,
         birthtimeMs: big ? birthtimeNs / 1000000n : Number(birthtimeNs) / 1000000,
@@ -299,8 +300,17 @@ export class StorageFileSystem<
   async writeFile(identity: string, data: string | StorageWriteData, options: FileWriteOptions | BufferEncoding = {}): Promise<void> { return this.#run(async () => {
     if (typeof options === 'string') options = { encoding: options };
     const bytes = typeof data === 'string' ? Buffer.from(data, options.encoding ?? 'utf8') : data;
-    await this.vfs.write(this.accessPath(identity), bytes, { signal: options.signal, atomic: options.atomic, modified: options.modified,
-      overwrite: !options.flag?.includes('x'), size: bytes instanceof Uint8Array ? BigInt(bytes.length) : options.size });
+    await this.vfs.write(this.accessPath(identity), bytes, {
+      signal: options.signal,
+      deadline: options.deadline,
+      atomic: options.atomic,
+      modified: options.modified,
+      ifMatch: options.ifMatch,
+      metadataHidden: options.metadataHidden,
+      contentType: options.contentType,
+      overwrite: options.overwrite ?? !options.flag?.includes('x'),
+      size: bytes instanceof Uint8Array ? BigInt(bytes.length) : options.size,
+    });
   }); }
   async mkdir(identity: string, options: StorageMkdirOptions = {}): Promise<void> { return this.#run(async () => {
     const access = this.accessPath(identity);

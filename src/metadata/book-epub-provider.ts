@@ -33,6 +33,12 @@ const directoryName = (filename: string) => {
 };
 const containerKey = 'META-INF/container.xml';
 const archiveCleanupMessage = 'EPUB archive cleanup failed.';
+const maxEpubXmlBytes = 16 * 1024 * 1024;
+async function readArchiveXml(archive: Awaited<ReturnType<BookArchiveLoader>>, entry: NonNullable<ReturnType<Awaited<ReturnType<BookArchiveLoader>>['findEntry']>>, signal?: AbortSignal) {
+  const bytes = await archive.read(entry, { signal, maxBytes: maxEpubXmlBytes });
+  if (bytes.byteLength > maxEpubXmlBytes) throw new RangeError('EPUB XML entry exceeds the maximum supported size.');
+  return bytes;
+}
 
 export function createBookEpubPlugin({ openArchive, logger = { error() {} } }: BookEpubOptions = {}) {
   if (typeof openArchive !== 'function') throw new TypeError('Book EPUB requires original-media archive access.');
@@ -46,10 +52,10 @@ export function createBookEpubPlugin({ openArchive, logger = { error() {} } }: B
       const archive = await openArchive(item, { zipOnly: true });
       return withCleanup(async () => {
         const container = archive.findEntry(containerKey); if (!container) return noMetadata();
-        const filename = readEpubContentPath(parseOpfDocument(await archive.read(container)));
+        const filename = readEpubContentPath(parseOpfDocument(await readArchiveXml(archive, container)));
         if (filename == null) return noMetadata();
-        const entry = archive.findEntry(filename); if (!entry) return noMetadata();
-        return readOpfMetadata(parseOpfDocument(await archive.read(entry)), { signal: context.signal, logger });
+        const entry = archive.findEntry(filename.replaceAll('\\', '/')) ?? archive.findEntry(filename); if (!entry) return noMetadata();
+        return readOpfMetadata(parseOpfDocument(await readArchiveXml(archive, entry)), { signal: context.signal, logger });
       }, [() => archive.close()], archiveCleanupMessage);
     }
   };
@@ -61,11 +67,11 @@ export function createBookEpubPlugin({ openArchive, logger = { error() {} } }: B
       const archive = await openArchive(item, { signal, zipOnly: true });
       return withCleanup(async () => {
         const container = archive.findEntry(containerKey); if (!container) return null;
-        const filename = readEpubContentPath(parseOpfDocument(await archive.read(container)));
+        const filename = readEpubContentPath(parseOpfDocument(await readArchiveXml(archive, container, signal)));
         if (filename == null) return null;
         const directory = directoryName(filename); if (directory == null) return null;
-        const entry = archive.findEntry(filename); if (!entry) return null;
-        const reference = readOpfCoverPath(parseOpfDocument(await archive.read(entry, { signal })), directory);
+        const entry = archive.findEntry(filename.replaceAll('\\', '/')) ?? archive.findEntry(filename); if (!entry) return null;
+        const reference = readOpfCoverPath(parseOpfDocument(await readArchiveXml(archive, entry, signal)), directory);
         if (!reference) return null;
         const image = archive.findEntry(reference.path.replaceAll('\\', '/')); if (!image) return null;
         return { bytes: await archive.read(image, { signal }), mimeType: formatMimeType(reference.mimeType) };
