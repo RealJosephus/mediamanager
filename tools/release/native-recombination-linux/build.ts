@@ -149,11 +149,12 @@ async function exercise(output: string, signal: AbortSignal) {
     return files;
   };
   await saveSources('pristine');
-  const evidenceInputs = [source.members.path, ...source.notices.map((value: { path: unknown }) => value.path), inputs.recipe.build.path, inputs.recipe.versions.path, inputs.recipe.patch.path];
+  const evidenceInputs = [inputs.platform.receipt.path, ...source.notices.map((value: { path: string }) => value.path), inputs.recipe.build.path, inputs.recipe.versions.path, inputs.recipe.patch.path];
   for (const name of evidenceInputs) {
     const target = path.join(output, 'original-inputs', name);
     await mkdir(path.dirname(target), { recursive: true }); await copyFile(path.join(materialRoot, name), target);
   }
+  await writeJson(path.join(output, 'original-inputs', 'vips-members.json'), members);
   await cp(own, path.join(output, 'private-change'), { recursive: true });
   const originalPatch = path.join(materialRoot, inputs.recipe.patch.path);
   const executablePatch = originalPatchForExecution(await readFile(originalPatch));
@@ -186,11 +187,12 @@ async function exercise(output: string, signal: AbortSignal) {
   await run(tools.meson, ['install', '-C', build, '--tags', 'runtime,devel'], { env: environment, capture: false });
   await cp(path.join(build, 'meson-logs'), path.join(output, 'meson-logs'), { recursive: true });
   await cp(path.join(build, 'meson-info'), path.join(output, 'meson-info'), { recursive: true });
-  const library = path.join(prefix, 'lib', profile.aggregate);
+  const library = path.join(prefix, 'lib', source.aggregate);
   assert.equal(await realpath(library), library, 'The new aggregate must be the actual installed regular library.');
   assert.ok((await lstat(library)).isFile());
   const dynamic = await run(tools.readelf, ['--dynamic', '--wide', library]);
-  assert.match(dynamic, /\(SONAME\).*\[libvips-cpp\.so\.8\.18\.6\]/u);
+  const escapedAggregate = source.aggregate.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  assert.match(dynamic, new RegExp(`\\(SONAME\\).*\\[${escapedAggregate}\\]`, 'u'));
   assert.match(dynamic, /\bNODELETE\b/u);
   assert.ok(!/\(NEEDED\).*\[libvips(?:-cpp)?\.so/u.test(dynamic), 'The C libvips must be inside the private C++ aggregate.');
   const system = await systemDependencies(run, tools, profile, library, output);
@@ -206,7 +208,7 @@ async function exercise(output: string, signal: AbortSignal) {
   await copyFile(path.join(runtime, 'release.json'), path.join(output, 'runtime-release.json'));
   await copyFile(path.join(runtime, '.test-output', 'offline-prepare.json'), path.join(output, 'runtime-offline-prepare.json'));
   const installedBefore = await tree(runtime, 'node_modules', dependencySkip);
-  const libraryRelative = 'node_modules/@img/sharp-libvips-linux-x64/lib/' + profile.aggregate;
+  const libraryRelative = `${inputs.component.lockPath}/lib/${source.aggregate}`;
   const runtimeLibrary = path.join(runtime, libraryRelative);
   assert.equal(await realpath(runtimeLibrary), runtimeLibrary, 'The private vendor aggregate must be an ordinary file.');
   const original = await fileIdentity(runtimeLibrary);

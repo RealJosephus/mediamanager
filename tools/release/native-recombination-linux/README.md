@@ -1,7 +1,7 @@
 # Linux libvips modification and real image consumers
 
 The independent `Linux modified native image consumer` Actions workflow builds
-libvips **8.18.6** from its complete supplied original release container, applies
+the locked Linux libvips version from its complete supplied original release container, applies
 the supplied producer SONAME patch and the original Linux static-C/nodelete
 inline rules, then applies `png-red-bias.patch`. That private patch is licensed
 under LGPL-2.1-or-later, like its libvips target. It changes successful eight-bit,
@@ -9,8 +9,7 @@ non-interlaced RGB/RGBA PNG row decoding by adding seven to red, saturating at
 255. The source container is left unchanged.
 
 The compatible build uses the recorded Ubuntu development packages, with PNG,
-JPEG and WebP explicitly enabled and other optional codecs disabled. C libvips
-is linked into `prefix/lib/libvips-cpp.so.8.18.6`; external current system
+JPEG and WebP explicitly enabled and other optional codecs disabled. C libvips is linked into `prefix/lib/libvips-cpp.so.<version>` matching the locked Linux Sharp component; external current system
 dependencies remain shared prerequisites. Their actual package versions,
 library bytes, copyright files and referenced common license texts are retained.
 This scope does not claim a reconstruction of the original Rocky Linux builder

@@ -10,7 +10,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { buildLogMaterials, copyRegular, createReleaseDirectory, dependencyMaterials, fileIdentity, gitCommand, inside, nodeCommand, removeOwned, tree, verifyFiles } from '../../tools/release/materials.ts';
 import { verifyRuntimePortability } from '../../tools/release/check-runtime-portability.ts';
 import { cleanCandidate } from '../../tools/release/package.ts';
-import { resolveDependencyLicenseTexts } from '../../tools/release/license-texts.ts';
+import { resolveDependencyLicenseTexts, type PackageLicense } from '../../tools/release/license-texts.ts';
 import { nativeFullSourceMaterials } from '../../tools/release/native-full-sources.ts';
 import { buildRuntime, cleanStaleOutputs, writeBuildOutput } from '../../tools/build.ts';
 import { runtimePath, withRuntimePaths } from '../../tools/runtime-paths.ts';
@@ -41,6 +41,61 @@ test('runtime portability compares every platform and rejects duplicate paths an
   await assert.rejects(verifyRuntimePortability(directory, commit), /Duplicate release path/u);
   await materials('windows-2025', [source, { ...output, sha256: 'invalid' }]);
   await assert.rejects(verifyRuntimePortability(directory, commit), /Missing src\/example\.js/u);
+});
+
+test('runtime portability enforces per-platform Sharp dependency notice associations across all three targets', async t => {
+  const directory = await fixture(t), commit = 'a'.repeat(40);
+  const candidate = { commit, tree: 'b'.repeat(40) };
+  const output = { path: 'src/example.js', sha256: 'c'.repeat(64) };
+  const source = { path: 'src/example.ts', sha256: 'd'.repeat(64) };
+  const noticePath = 'tools/release/source-materials/sharp-0.35.5/recipes/THIRD-PARTY-NOTICES.md';
+  const gplPath = 'tools/release/license-materials/GPL-3.0.txt';
+  const lgplPath = 'tools/release/license-materials/LGPL-3.0.txt';
+  const baseFiles = [
+    source,
+    output,
+    { path: noticePath, sha256: 'e'.repeat(64) },
+    { path: gplPath, sha256: 'f'.repeat(64) },
+    { path: lgplPath, sha256: '0'.repeat(64) },
+  ];
+  const components: Record<string, string> = {
+    'ubuntu-24.04': '@img/sharp-libvips-linux-x64',
+    'windows-2025': '@img/sharp-win32-x64',
+    'macos-15': '@img/sharp-libvips-darwin-arm64',
+  };
+  async function writeManifest(os: string, includeNotice: boolean) {
+    const rootDir = path.join(directory, `release-materials-${os}-${commit}-1`);
+    const manifestPath = path.join(rootDir, 'release-package/release.json');
+    await mkdir(path.dirname(manifestPath), { recursive: true });
+    await writeFile(manifestPath, JSON.stringify({
+      candidate,
+      files: baseFiles,
+      unresolvedDeclaredDependencyLicenseTexts: [],
+      dependencies: [
+        {
+          name: components[os],
+          licenses: includeNotice ? [gplPath, lgplPath, noticePath] : [gplPath, lgplPath],
+          licenseTexts: [gplPath, lgplPath],
+          licenseSources: [{
+            standardLicense: 'LGPL-3.0-or-later',
+            licenseTexts: [gplPath, lgplPath],
+            ...(includeNotice ? { notices: [noticePath] } : {}),
+          }],
+        },
+      ],
+    }));
+    await writeFile(path.join(rootDir, 'release-package.receipt.json'), JSON.stringify({
+      candidate,
+      manifest: await fileIdentity(manifestPath),
+    }));
+  }
+  for (const os of ['ubuntu-24.04', 'windows-2025', 'macos-15']) await writeManifest(os, true);
+  assert.equal(await verifyRuntimePortability(directory, commit), 1);
+  await writeManifest('ubuntu-24.04', false);
+  await assert.rejects(verifyRuntimePortability(directory, commit), /@img\/sharp-libvips-linux-x64 licenses missing/u);
+  await writeManifest('ubuntu-24.04', true);
+  await writeManifest('macos-15', false);
+  await assert.rejects(verifyRuntimePortability(directory, commit), /@img\/sharp-libvips-darwin-arm64 licenses missing/u);
 });
 
 test('failed build writes and replacements preserve the previous output and remove their temporary file', async t => {
@@ -414,6 +469,73 @@ test('supplemental upstream license text binds the actual npm identity and prese
   assert.deepEqual(await resolveDependencyLicenseTexts(directory, [otherArchive], new Map()), [otherArchive.path]);
   await writeFile(path.join(directory, pkg.licenseTexts[0]), 'unbound replacement license');
   await assert.rejects(resolveDependencyLicenseTexts(directory, [{ ...pkg, licenses: [], licenseTexts: [] }], new Map()), /material changed/u);
+});
+
+test('all three current Sharp platform components bind the verified current third-party notices file', async t => {
+  const directory = await licenseFixture(t);
+  const sourceMaterialsDir = 'tools/release/source-materials';
+  const expectedNotice = 'tools/release/source-materials/sharp-0.35.5/recipes/THIRD-PARTY-NOTICES.md';
+  for (const relative of [
+    'source-offer.json',
+    'sharp-0.35.5/catalog.json',
+    'sharp-0.35.5/recipes/THIRD-PARTY-NOTICES.md',
+  ]) {
+    const destination = path.join(directory, sourceMaterialsDir, relative);
+    await mkdir(path.dirname(destination), { recursive: true });
+    await cp(path.join(root, sourceMaterialsDir, relative), destination);
+  }
+  const apacheRel = 'third-party-licenses/node_modules/@img/sharp-win32-x64/LICENSE';
+  await mkdir(path.dirname(path.join(directory, apacheRel)), { recursive: true });
+  await writeFile(path.join(directory, apacheRel), 'Apache License\nVersion 2.0, January 2004\n');
+  const lock: { packages: Record<string, { version?: string; integrity?: string }> } = JSON.parse(await readFile(path.join(root, 'package-lock.json'), 'utf8'));
+  const cases = [
+    { lockPath: 'node_modules/@img/sharp-libvips-linux-x64', name: '@img/sharp-libvips-linux-x64', license: 'LGPL-3.0-or-later', initial: [] as string[] },
+    { lockPath: 'node_modules/@img/sharp-libvips-darwin-arm64', name: '@img/sharp-libvips-darwin-arm64', license: 'LGPL-3.0-or-later', initial: [] as string[] },
+    { lockPath: 'node_modules/@img/sharp-win32-x64', name: '@img/sharp-win32-x64', license: 'Apache-2.0 AND LGPL-3.0-or-later', initial: [apacheRel] },
+  ];
+  for (const item of cases) {
+    const locked = lock.packages[item.lockPath];
+    assert.ok(locked?.version && locked.integrity, `Missing lock entry for ${item.lockPath}`);
+    const pkg: PackageLicense = {
+      path: item.lockPath,
+      name: item.name,
+      version: locked.version,
+      license: item.license,
+      licenses: [...item.initial],
+      licenseTexts: [...item.initial],
+      distribution: { integrity: locked.integrity },
+    };
+    assert.deepEqual(await resolveDependencyLicenseTexts(directory, [pkg], new Map()), []);
+    assert.ok(pkg.licenses.includes(expectedNotice), `${item.name} must list ${expectedNotice}`);
+    assert.ok(
+      pkg.licenseSources?.some((source) => 'standardLicense' in source && source.standardLicense === 'LGPL-3.0-or-later' && source.notices?.includes(expectedNotice)),
+      `${item.name} must record ${expectedNotice} in licenseSources[].notices`,
+    );
+    const mismatchedIntegrity: PackageLicense = {
+      ...pkg,
+      licenses: [...item.initial],
+      licenseTexts: [...item.initial],
+      distribution: { integrity: 'sha512-unrelated' },
+      licenseSources: undefined,
+    };
+    assert.deepEqual(await resolveDependencyLicenseTexts(directory, [mismatchedIntegrity], new Map()), []);
+    assert.ok(!mismatchedIntegrity.licenses.includes(expectedNotice), `${item.name} with mismatched integrity must not bind current notice`);
+  }
+  await writeFile(path.join(directory, expectedNotice), 'tampered notice');
+  const linuxLocked = lock.packages['node_modules/@img/sharp-libvips-linux-x64'];
+  assert.ok(linuxLocked?.version && linuxLocked.integrity);
+  await assert.rejects(
+    resolveDependencyLicenseTexts(directory, [{
+      path: 'node_modules/@img/sharp-libvips-linux-x64',
+      name: '@img/sharp-libvips-linux-x64',
+      version: linuxLocked.version,
+      license: 'LGPL-3.0-or-later',
+      licenses: [],
+      licenseTexts: [],
+      distribution: { integrity: linuxLocked.integrity },
+    }], new Map()),
+    /material changed/u,
+  );
 });
 
 async function buildLogFixture(t: test.TestContext, { includeFullSources = false }: { includeFullSources?: boolean } = {}) {
