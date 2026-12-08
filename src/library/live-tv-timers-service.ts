@@ -231,7 +231,7 @@ function planSeriesTimerCancellation(document: unknown, id: Text): TimerMutation
     if (!value) continue;
     const row = stateRecord(value);
     const candidate = stateText(row.seriesTimerId);
-    if (!(candidate == null && externalId == null) && !ordinalIgnoreCaseEquals(candidate, externalId)) continue;
+    if (externalId == null || candidate == null || !ordinalIgnoreCaseEquals(candidate, externalId)) continue;
     removedTimers.add(index);
     if (row.status !== 'Cancelled') events.push({ type: 'TimerCancelled',
       data: { Id: stateText(row.id) } });

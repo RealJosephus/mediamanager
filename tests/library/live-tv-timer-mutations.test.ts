@@ -261,3 +261,16 @@ test('close freezes mutation admission and drains the already-admitted serialize
   assert.deepEqual(JSON.parse(current.files.get(current.timerFile)!.toString('utf8')).map((value: { Id: unknown; Status: unknown }) => [value.Id, value.Status]),
     [['first', 'Cancelled'], ['second', 'New']]);
 });
+
+test('cancelling a series timer with a null external id never removes unrelated one-off timers', async () => {
+  const current = fixture({
+    timers: '[{"Id":"one-off","Status":"New"}]',
+    seriesTimers: '[{"Name":"MissingId"}]',
+  });
+  const requested = current.state.seriesTimers.rows[0].internalId;
+  assert.equal(await current.service.cancelSeriesTimer(requested), true);
+  await current.service.close();
+  assert.deepEqual(JSON.parse(current.files.get(current.timerFile)!.toString('utf8')), [{ Id: 'one-off', Status: 'New' }]);
+  assert.deepEqual(JSON.parse(current.files.get(current.seriesFile)!.toString('utf8')), []);
+  assert.deepEqual(current.messages, [{ userIds: ['allowed-user'], type: 'SeriesTimerCancelled', data: { Id: requested } }]);
+});

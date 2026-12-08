@@ -153,12 +153,13 @@ export class UnsafeItemDeletionService {
   async #videoSourcePaths(item: NativeItemEntity, identityPath: string, boundPath?: string) {
     const sourcePath = boundPath ?? identityPath;
     const api = boundPath ? path.posix : imagePathApi(sourcePath), folder = api.dirname(sourcePath);
-    const inferred = item.Type !== 'Episode' && !item.IsInMixedFolder;
+    const ownedOrExtra = nonemptyId(item.OwnerId) || item.ExtraType != null;
+    const inferred = item.Type !== 'Episode' && !item.IsInMixedFolder && !ownedOrExtra;
     const identityContainer = inferred && nativeContainingFolderPath(item);
     const hasVersions = nonemptyId(item.PrimaryVersionId) || item.LocalAlternateVersions?.length || item.LinkedAlternateVersions?.length;
     const discDirectory = identityContainer === item.Path && !hasVersions;
     const discPart = !item.IsPlaceHolder && (item.VideoType === 'Dvd' || item.VideoType === 'BluRay');
-    const visitSiblings = !discDirectory && (identityContainer || item.IsInMixedFolder);
+    const visitSiblings = !discDirectory && (identityContainer || item.IsInMixedFolder || ownedOrExtra);
     const parts: string[] = [];
     if (visitSiblings) for (const part of siblingMediaParts(item)) {
       if (part === item.Path) continue;
@@ -230,7 +231,7 @@ export class UnsafeItemDeletionService {
       return paths;
     }
 
-    const matches = videoSidecarMatcher(scopes, { mixed: Boolean(item.IsInMixedFolder) });
+    const matches = videoSidecarMatcher(scopes, { mixed: Boolean(item.IsInMixedFolder) || ownedOrExtra });
     for (const scope of scopes) {
       const { storage, assets, listing, directory, sourceName } = scope;
       paths.push(target(storage, sourcePath, scope.location, directory), ...scope.parts.map(part => part.target));
@@ -271,6 +272,15 @@ export class UnsafeItemDeletionService {
     if (directory === undefined) {
       try { directory = (await assets.stat(path)).kind === 'directory'; }
       catch (error) { if (sourceFileErrorCode(error) !== 'not-found') throw error; directory = false; }
+    }
+    if (directory && (item.Type === 'BoxSet' || item.Type === 'Playlist')) {
+      const dataRoot = this.externalData.dataPath;
+      if (dataRoot && location.localPath) {
+        const managedRoot = api.resolve(dataRoot, item.Type === 'Playlist' ? 'playlists' : 'collections');
+        const targetDir = api.resolve(location.localPath);
+        const rel = api.relative(managedRoot, targetDir);
+        if (!rel || rel === '..' || rel.startsWith(`..${api.sep}`) || api.isAbsolute(rel)) return [];
+      }
     }
     const parentDirectory = api.dirname(item.Path);
     let listing = preloadedListing !== undefined ? preloadedListing : null;

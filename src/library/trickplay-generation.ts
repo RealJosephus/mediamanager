@@ -345,7 +345,6 @@ export class TrickplayGeneration {
       const sourceFiles = await files(from);
       if (!sourceFiles?.length) continue;
       const destinationFiles = await files(to);
-      if (destinationFiles?.length === 0) continue;
       await this.fileSystem.mkdir(target, { recursive: true, signal });
       if (!destinationFiles) {
         try { await this.fileSystem.rename(from, to); continue; }
@@ -356,13 +355,20 @@ export class TrickplayGeneration {
         try { await this.fileSystem.mkdir(to, { signal }); created = true; }
         catch (error) { if (fileErrorCode(error) !== 'EEXIST') throw error; }
       }
+      const existingNames = new Set((destinationFiles ?? []).map(file => file.name));
+      const copiedNew: string[] = [];
       try {
         for (const file of sourceFiles) {
           signal.throwIfAborted();
-          await this.fileSystem.copyFile(sourceApi.join(from, file.name), targetApi.join(to, file.name));
+          const destPath = targetApi.join(to, file.name);
+          await this.fileSystem.copyFile(sourceApi.join(from, file.name), destPath);
+          if (!existingNames.has(file.name)) copiedNew.push(destPath);
         }
       } catch (error) {
         if (created) await withCleanup(() => { throw error; }, [() => this.fileSystem.rm(to, { recursive: true, force: true })], 'Trickplay move failed.');
+        if (copiedNew.length) {
+          await withCleanup(() => { throw error; }, copiedNew.map(file => () => this.fileSystem.rm(file, { force: true })), 'Trickplay move failed.');
+        }
         throw error;
       }
       await this.fileSystem.rm(from, { recursive: true, force: true });
@@ -387,11 +393,11 @@ export class TrickplayGeneration {
       await this.#discover(directory, alternate, id, runtime, options.Interval, known, signal);
     }
     if (!libraryOptions.EnableTrickplayImageExtraction && !replace && libraryOptions.SaveTrickplayWithMedia) return;
-    if (!libraryOptions.EnableTrickplayImageExtraction || replace) {
+    if (!libraryOptions.EnableTrickplayImageExtraction) {
       await this.fileSystem.rm(directory, { recursive: true, force: true });
       await store.transaction(database => database.deleteWhere('TrickplayInfos', { ItemId: id }), { signal });
       known.clear();
-      if (!replace) return;
+      return;
     }
     const interval = Math.max(1000, options.Interval), { TileWidth, TileHeight } = options;
     if (TileWidth == null || TileHeight == null || !(TileWidth > 0 && TileHeight > 0)) throw new Error('The trickplay tile dimensions are invalid.');
@@ -400,6 +406,11 @@ export class TrickplayGeneration {
     const video = source?.MediaStreams!.find(isTrickplayVideo);
     const api = imagePathApi(item.Path!);
     if (!video || api.basename(api.dirname(item.Path!)).toLowerCase() === 'backdrops') return;
+    if (replace) {
+      await this.fileSystem.rm(directory, { recursive: true, force: true });
+      await store.transaction(database => database.deleteWhere('TrickplayInfos', { ItemId: id }), { signal });
+      known.clear();
+    }
     const accessPath = this.playback.accessPath(item);
     for (const requested of options.WidthResolutions ?? []) {
       signal.throwIfAborted();

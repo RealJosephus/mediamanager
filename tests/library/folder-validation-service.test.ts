@@ -499,6 +499,27 @@ test('Folder validation keeps existing rows when one child exceeds its ignore-fi
   assert.equal(errors.filter(error => failureProperty(error, 'code') === 'ignore-rule-limit').length, 1);
 });
 
+test('Folder validation keeps existing rows when a nested subdirectory exceeds its ignore-file budget', async (t: import('node:test').TestContext) => {
+  const context = await subject(t);
+  const { fixture, validation, parent, errors } = context;
+  const owner = await createFolderOwner(context);
+  await fixture.adapter.mkdir!('/discovery/Film/Nested');
+  await fixture.adapter.write!('/discovery/Film/Nested/clip.mkv', Buffer.from('nested'));
+  const nestedIgnore = path.join(owner.Path!, 'Nested', '.ignore');
+  const fileAccess = fixture.ignoreRule.fileAccess, info = fileAccess.info.bind(fileAccess);
+  fixture.ignoreRule.clearDirectoryCache();
+  t.mock.method(fileAccess, 'info', (identity: Parameters<(typeof fileAccess)['info']>[0], ...args: [signal?: undefined | AbortSignal]) => identity === nestedIgnore
+    ? { mapped: true, entry: { kind: 'file', size: 5n * 1024n * 1024n, modified: '2026-01-01T00:00:00Z' } }
+    : info(identity, ...args));
+  await fixture.adapter.mkdir!('/discovery/ReadableNested');
+  const before = await fixture.database.rows('BaseItems', { where: { Id: owner.Id } });
+
+  const partial = await validation.validateChildren(parent, { collectionType: sample.collectionType });
+  assert.deepEqual(partial.created.map(item => item.Name), ['ReadableNested']);
+  assert.deepEqual(await fixture.database.rows('BaseItems', { where: { Id: owner.Id } }), before);
+  assert.ok(errors.some(error => failureProperty(error, 'code') === 'ignore-rule-limit'));
+});
+
 for (const [field, value] of [
   ['IsInMixedFolder', true],
   ['AdditionalParts', ['unpersisted-part.mkv']],

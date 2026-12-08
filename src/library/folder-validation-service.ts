@@ -374,6 +374,7 @@ export class FolderValidationService {
     const directorySnapshots = new Map<string | null, { raw: Promise<DirectorySnapshot>; filtered?: Promise<DirectorySnapshot>; extras?: Promise<DirectorySnapshot> }>();
     const branch = new Map(raw.candidates.map(candidate => [candidate.identityPath, candidate.identityPath]));
     const incomplete = new Set<string>();
+    const protectedIncomplete = new Set<string>();
     const peekDirectory = (candidate: DirectoryCandidate, { forExtras = false } = {}) => {
       if (candidate?.entry?.kind !== 'directory') throw new TypeError('Only directory candidates can be enumerated.');
       const key = nativePathKey(candidate.identityPath);
@@ -386,13 +387,24 @@ export class FolderValidationService {
             const snapshot = { listing: childListing, ...this.#classifyEntries(candidate.accessPath, childListing.entries) };
             for (const child of snapshot.candidates) branch.set(child.identityPath, owner);
             return snapshot;
-          } catch (error) { incomplete.add(owner); throw error; }
+          } catch (error) {
+            incomplete.add(owner);
+            if (owner !== candidate.identityPath || failureProperty(error, 'code') === 'version-changed') {
+              protectedIncomplete.add(owner);
+            }
+            throw error;
+          }
         })() };
         directorySnapshots.set(key, snapshots);
       }
       if (forExtras) return snapshots.raw;
       snapshots.filtered ??= snapshots.raw.then(snapshot => this.#filterCandidates(snapshot, parent, root))
-        .catch(error => { incomplete.add(branch.get(candidate.identityPath) ?? candidate.identityPath); throw error; });
+        .catch(error => {
+          const owner = branch.get(candidate.identityPath) ?? candidate.identityPath;
+          incomplete.add(owner);
+          protectedIncomplete.add(owner);
+          throw error;
+        });
       return snapshots.filtered;
     };
     let rootExtraSnapshot: Promise<DirectorySnapshot> | undefined;
@@ -404,7 +416,12 @@ export class FolderValidationService {
       const snapshots = directorySnapshots.get(nativePathKey(candidate.identityPath));
       if (!snapshots) throw new TypeError("Cannot read properties of undefined (reading 'extras')");
       return snapshots.extras ??= snapshot.then(value => this.#filterExtraCandidates(value))
-        .catch(error => { incomplete.add(branch.get(candidate.identityPath) ?? candidate.identityPath); throw error; });
+        .catch(error => {
+          const owner = branch.get(candidate.identityPath) ?? candidate.identityPath;
+          incomplete.add(owner);
+          protectedIncomplete.add(owner);
+          throw error;
+        });
     };
     let resolution = await this.resolverPipeline.resolve({
       parent,
@@ -433,8 +450,11 @@ export class FolderValidationService {
         return false;
       });
       // ResolveFileList omits a child when its initial directory read fails.
-      // A complete parent snapshot reconciles that omission against stored children.
-      if (listing.deletionSafe) for (const path of resolution.unreadablePaths ?? []) unreadable.delete(path);
+      // A complete parent snapshot reconciles that omission against stored children,
+      // while nested probe errors, ignore-budget exhaustion, and mutated snapshots stay protected.
+      if (listing.deletionSafe) for (const path of resolution.unreadablePaths ?? []) {
+        if (!protectedIncomplete.has(path)) unreadable.delete(path);
+      }
       resolution = { ...resolution, claims, unreadablePaths: [...unreadable] };
     }
     if (confirmWeakEntry) {

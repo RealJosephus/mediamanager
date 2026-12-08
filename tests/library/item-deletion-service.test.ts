@@ -1210,4 +1210,38 @@ for (const dialect of ['postgres']) {
     assert.equal(await creator.getItemById(recording.Id), null);
     assert.ok(await creator.getItemById(primary.Id));
   });
+
+  databaseTest('deleting a non-primary alternate preserves a sibling alternate sharing its directory when primary is elsewhere', async t => {
+    const { fixture, item: primary, creator, loaded } = await setup(t, dialect);
+    const altDir = '/discovery-write/discovery/AltFolder';
+    const nativeAltDir = path.join(path.dirname(path.dirname(primary.Path!)), 'AltFolder');
+    await fixture.vfs.mkdir(altDir, { recursive: true });
+    await fixture.vfs.write(`${altDir}/alt-1.mkv`, Buffer.from('alt1'));
+    await fixture.vfs.write(`${altDir}/alt-2.mkv`, Buffer.from('alt2'));
+    const [primaryRow] = await fixture.database.rows('BaseItems', { where: { Id: primary.Id } });
+    const alt1Id = '62000000-0000-0000-0000-000000000001';
+    const alt2Id = '62000000-0000-0000-0000-000000000002';
+    for (const [id, name, file] of [[alt1Id, 'Alt 1', 'alt-1.mkv'], [alt2Id, 'Alt 2', 'alt-2.mkv']] as const) {
+      await fixture.database.insert('BaseItems', {
+        ...primaryRow,
+        Id: id,
+        Name: name,
+        Path: path.join(nativeAltDir, file),
+        PresentationUniqueKey: idKey(id),
+        IsInMixedFolder: false,
+        OwnerId: null,
+        Data: JSON.stringify({ VideoType: 'VideoFile', PrimaryVersionId: primary.Id }),
+      });
+    }
+    await fixture.database.insertBatch('LinkedChildren', [
+      { ParentId: primary.Id, ChildId: alt1Id, ChildType: 3, SortOrder: 0, Path: path.join(nativeAltDir, 'alt-1.mkv') },
+      { ParentId: primary.Id, ChildId: alt2Id, ChildType: 3, SortOrder: 1, Path: path.join(nativeAltDir, 'alt-2.mkv') },
+    ]);
+    const alt1 = await creator.getItemById(alt1Id);
+    assert.ok(alt1);
+    await fixture.library.deleteItem(alt1, { DeleteFileLocation: true }, loaded.parent);
+    await assert.rejects(fixture.vfs.stat(`${altDir}/alt-1.mkv`), { code: 'not-found' });
+    assert.equal((await fixture.vfs.stat(`${altDir}/alt-2.mkv`)).kind, 'file');
+    assert.ok(await creator.getItemById(alt2Id));
+  });
 }
