@@ -245,3 +245,50 @@ test('binding a parent library retains nested application defaults across restar
  assert.deepEqual(storage.configuration(),saved);
  assert.equal(await storage.fileSystem.readFile(path.join(options.dataPath,'retained.txt'),'utf8'),'retained application data');
 });
+
+test('D-7: open local handles, spool handles, and directory leases finish cleanly across storage hot-swap without blocking configure', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'storage-d7-hotswap-'));
+  const oldDir = path.join(root, 'old'), newDir = path.join(root, 'new'), spoolDir = path.join(root, 'spool');
+  await Promise.all([fs.mkdir(oldDir), fs.mkdir(newDir), fs.mkdir(spoolDir)]);
+  let host: Awaited<ReturnType<typeof openConfiguredPluginHost>>, storage: Awaited<ReturnType<typeof createConfiguredStorage>>;
+  t.after(async () => { await storage?.close(); await host?.close(); await fs.rm(root, { recursive: true, force: true }); });
+  host = await openConfiguredPluginHost({ directory: path.join(root, 'host') });
+  storage = await createConfiguredStorage(undefined, { plugins: host });
+  const initial = storage.configuration();
+  initial.instances.push(
+    { id: 'target', type: 'local', config: { root: oldDir, writable: true } },
+    { id: 'spool', type: 'local', config: { root: spoolDir, writable: true } },
+  );
+  initial.mounts.push(
+    { path: '/target', instanceId: 'target', capabilities },
+    { path: '/spool', instanceId: 'spool', capabilities },
+  );
+  initial.prefixes.push(
+    { identityRoot: 'Z:\\Target', accessRoot: '/target', style: 'windows', caseSensitive: false, returnAccess: 'hot-swap test', purpose: 'library' },
+    { identityRoot: 'Z:\\Spool', accessRoot: '/spool', style: 'windows', caseSensitive: false, returnAccess: 'spool test', purpose: 'application' },
+  );
+  await storage.configure(initial);
+  storage.fileSystem.spoolRoot = 'Z:\\Spool';
+
+  const localHandle = await storage.fileSystem.open('Z:\\Target\\local.txt', 'w');
+  await localHandle.writeFile(Buffer.from('part1-'));
+  const dirLease = storage.fileSystem.retainDirectory('Z:\\Target');
+
+  // Hot-swap target to newDir while both localHandle and dirLease are active; configure must NOT block.
+  const swapped = storage.configuration();
+  swapped.instances = swapped.instances.map(inst => inst.id === 'target' ? { ...inst, config: { root: newDir, writable: true } } : inst);
+  await storage.configure(swapped);
+
+  // New writes go to newDir.
+  await storage.fileSystem.writeFile('Z:\\Target\\fresh.txt', Buffer.from('fresh-new'));
+  assert.equal(await fs.readFile(path.join(newDir, 'fresh.txt'), 'utf8'), 'fresh-new');
+
+  // Active localHandle and dirLease finish on oldDir cleanly without premature close errors.
+  await localHandle.writeFile(Buffer.from('part2'));
+  await localHandle.close();
+  await dirLease.fileSystem.writeFile('Z:\\Target\\leased.txt', Buffer.from('leased-old'));
+  await dirLease.close();
+
+  assert.equal(await fs.readFile(path.join(oldDir, 'local.txt'), 'utf8'), 'part1-part2');
+  assert.equal(await fs.readFile(path.join(oldDir, 'leased.txt'), 'utf8'), 'leased-old');
+});

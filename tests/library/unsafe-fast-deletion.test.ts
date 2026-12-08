@@ -351,3 +351,30 @@ for (const mode of ['complete', 'late-preparation-failure']) test('postgres: Uns
   assert.equal(Number((await database.client.query('SELECT count(*) FROM "BaseItems"')).rows[0].count), mode === 'complete' ? 0 : count);
   assert.equal(await readFile(marker, 'utf8'), 'prepared root', 'Kept sources and a failed whole-batch preparation preserve the marker.');
 });
+
+test('postgres: UnsafeFast preserves containing directory and siblings when deleting a non-mixed extra or owned part', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
+}, async t => {
+  const { database, store, library, stateRoot, seed, storage, vfs, identityMap } = await setupChildrenFixture(t);
+  await storage.createInstance('extra-batch', 'memory', {});
+  vfs.mount({ path: '/extra-batch', instanceId: 'extra-batch', capabilities: { mkdir: true, create: true, replace: true, delete: true } });
+  identityMap.addPrefix({ identityRoot: '/films-extra', accessRoot: '/extra-batch', style: 'posix', returnAccess: 'Controlled extra deletion' });
+  await vfs.mkdir('/extra-batch/Film');
+  await vfs.write('/extra-batch/Film/Film.mkv', Buffer.from('primary'));
+  await vfs.write('/extra-batch/Film/poster.jpg', Buffer.from('poster'));
+  await vfs.write('/extra-batch/Film/Film-trailer.mkv', Buffer.from('trailer'));
+  await vfs.write('/extra-batch/Film/Film-trailer.nfo', Buffer.from('<trailer />'));
+  const primaryId = nativeGuid(randomUUID()), extraId = nativeGuid(randomUUID());
+  await seed({ target: 'primary', items: [
+    { key: 'primary', type: 'Movie', Id: primaryId, Path: '/films-extra/Film/Film.mkv' },
+    { key: 'extra', type: 'Video', Id: extraId, Path: '/films-extra/Film/Film-trailer.mkv' },
+  ] });
+  await database.update('BaseItems', { Id: extraId }, { OwnerId: primaryId, ExtraType: 2, IsInMixedFolder: false });
+  const externalData = new ExternalDataManager({ fileSystem: testFileSystem, store, vfs, identityMap, metadataPath: path.join(stateRoot, 'metadata') });
+  const service = new UnsafeItemDeletionService({ store, library, itemCreation: library.itemCreation!, externalData, vfs, identityMap });
+  await service.deleteQueryItems({ ids: [extraId] }, { deleteSourceFiles: true });
+  await assert.rejects(vfs.stat('/extra-batch/Film/Film-trailer.mkv'), { code: 'not-found' });
+  await assert.rejects(vfs.stat('/extra-batch/Film/Film-trailer.nfo'), { code: 'not-found' });
+  assert.equal((await vfs.stat('/extra-batch/Film/Film.mkv')).kind, 'file');
+  assert.equal((await vfs.stat('/extra-batch/Film/poster.jpg')).kind, 'file');
+});

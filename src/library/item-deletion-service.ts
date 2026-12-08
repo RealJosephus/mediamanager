@@ -488,6 +488,7 @@ export class ItemDeletionService {
         if (!isDeepStrictEqual((await database.rows('BaseItems', { where: { Id: item.Id } }))[0], loaded.snapshot)) throw conflict();
         const isPrimaryVideo = VIDEO_TYPES.has(item.Type) && !nonemptyId(item.PrimaryVersionId) && !nonemptyId(item.OwnerId);
         const surviving = [], missing = [];
+        const peerVersions: { item: NativeItemEntity; loaded: DeletionContext }[] = [];
         if (isPrimaryVideo) {
           for (const alternate of alternates) {
             // ManagedFileSystem.FileExists returns false for non-file protocols
@@ -497,6 +498,25 @@ export class ItemDeletionService {
               ? await alternate.loaded.exists(alternate.loaded.context.accessPath) : false;
             if (alternate.item.Path && !exists) missing.push(alternate);
             else surviving.push(alternate);
+          }
+        } else if (VIDEO_TYPES.has(item.Type)) {
+          peerVersions.push(...alternates);
+          if (existingPrimary) {
+            const primaryLinks = await database.rows('LinkedChildren', {
+              where: { ParentId: existingPrimary.Id },
+              whereIn: { ChildType: [2, 3] },
+              orderBy: [{ column: 'SortOrder', direction: 'ASC' }],
+            });
+            const seenPeers = new Set<string>([idKey(item.Id), idKey(existingPrimary.Id), ...alternates.map(entry => idKey(entry.item.Id))]);
+            for (const link of primaryLinks) {
+              const peerKey = idKey(link.ChildId);
+              if (seenPeers.has(peerKey)) continue;
+              seenPeers.add(peerKey);
+              const peer = await this.itemCreation.getItemById(link.ChildId);
+              if (peer && VIDEO_TYPES.has(peer.Type)) {
+                peerVersions.push({ item: peer, loaded: keep(await this.#context(peer, { relatedVersion: true })) });
+              }
+            }
           }
         }
         const itemAccessDir = loaded.context.accessPath ? path.posix.dirname(loaded.context.accessPath) : null;
@@ -512,6 +532,7 @@ export class ItemDeletionService {
         };
         const hasSameDirectoryPeerVersion = VIDEO_TYPES.has(item.Type) && (
           surviving.some(entry => sameContainingDir(entry.item, entry.loaded))
+          || peerVersions.some(entry => sameContainingDir(entry.item, entry.loaded))
           || Boolean(existingPrimary && sameContainingDir(existingPrimary, existingPrimaryLoaded))
         );
         const deleteSource = loaded.internalSourcePath ? await this.#stateSourceDeletion(loaded, loaded.internalSourcePath)
@@ -533,8 +554,24 @@ export class ItemDeletionService {
           }
           if (surviving.length) {
             const primary = surviving[0].item; setPrimary(primary, null); primary.OwnerId = EMPTY_ID;
-            primary.LocalAlternateVersions = versionArray(item.LocalAlternateVersions).filter(value => !ordinalIgnoreCaseEquals(value, primary.Path));
-            primary.LinkedAlternateVersions = withoutLinkedVersion(item.LinkedAlternateVersions, primary.Id);
+            const missingPaths = missing.map(entry => entry.item.Path).filter((value): value is string => typeof value === 'string' && value.length > 0);
+            const missingIds = new Set(missing.map(entry => idKey(entry.item.Id)));
+            const mergedLocal = [...versionArray(item.LocalAlternateVersions), ...versionArray(primary.LocalAlternateVersions)];
+            const seenLocal: string[] = [];
+            primary.LocalAlternateVersions = mergedLocal.filter(value => {
+              if (value == null || ordinalIgnoreCaseEquals(value, primary.Path) || missingPaths.some(p => ordinalIgnoreCaseEquals(value, p))) return false;
+              if (seenLocal.some(existing => ordinalIgnoreCaseEquals(existing, value))) return false;
+              seenLocal.push(value);
+              return true;
+            });
+            const mergedLinked = [...withoutLinkedVersion(item.LinkedAlternateVersions, primary.Id), ...withoutLinkedVersion(primary.LinkedAlternateVersions, primary.Id)];
+            const seenLinked = new Set<string>([idKey(item.Id), idKey(primary.Id), ...missingIds]);
+            primary.LinkedAlternateVersions = mergedLinked.filter(entry => {
+              const entryId = entry?.ItemId ? idKey(entry.ItemId) : null;
+              if (entryId && seenLinked.has(entryId)) return false;
+              if (entryId) seenLinked.add(entryId);
+              return true;
+            });
             await this.#update(primary);
             await this.linkedChildReferences.reroute(item.Id, primary.Id);
             for (const { item: alternate } of surviving.slice(1)) {

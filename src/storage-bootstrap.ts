@@ -67,6 +67,7 @@ interface StoragePluginHost extends StoragePluginCatalog {
 interface GenerationReaders {
   vfs: VirtualFileSystem;
   reads: Set<Promise<void>>;
+  io: Set<Promise<void>>;
 }
 
 type PinnedReadMethod = 'openRead' | 'openReadSnapshot' | 'openResponse';
@@ -90,6 +91,7 @@ interface StorageBuildOptions {
   adapterOptions?: StorageFactoryContext;
   openPinnedRead?: PinnedRead;
   retainLazyStream?: (owner: GenerationReaders, stream: Readable) => void;
+  retainGenerationLease?: (owner: GenerationReaders) => () => void;
 }
 
 interface StorageChangeAdmission {
@@ -281,7 +283,7 @@ function lookupEnvironmentVariable(environment: StorageBuildOptions['environment
 }
 
 async function buildStorage(definition: unknown, { extensions, extensionAdmissions, environment, portableMountContract, tolerateUnavailable, strictType,
-  spoolRoot, adapterOptions = {}, openPinnedRead, retainLazyStream }: StorageBuildOptions) {
+  spoolRoot, adapterOptions = {}, openPinnedRead, retainLazyStream, retainGenerationLease }: StorageBuildOptions) {
   const credential = (reference: unknown) => {
     if (typeof reference !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(reference)) throw new TypeError('Storage credentialRef must name an environment variable.');
     const token = lookupEnvironmentVariable(environment, reference);
@@ -323,8 +325,9 @@ async function buildStorage(definition: unknown, { extensions, extensionAdmissio
       users: new Set<Promise<void>>(), reads: new Set<Promise<void>>(), io: new Set<Promise<void>>() };
     const openReader = openPinnedRead && ((filename: string, options?: StorageReadOptions) => openPinnedRead(owner, 'openRead', filename, options));
     const retainStream = retainLazyStream && ((stream: Readable) => retainLazyStream(owner, stream));
-    const fileSystem = new StorageFileSystem({ vfs, identityMap: metadataIdentityMap, openReader, retainStream });
-    const mediaFileSystem = new StorageFileSystem({ vfs, identityMap, openReader, retainStream });
+    const retainLease = retainGenerationLease && (() => retainGenerationLease(owner));
+    const fileSystem = new StorageFileSystem({ vfs, identityMap: metadataIdentityMap, openReader, retainStream, retainLease });
+    const mediaFileSystem = new StorageFileSystem({ vfs, identityMap, openReader, retainStream, retainLease });
     fileSystem.spoolRoot = spoolRoot;
     mediaFileSystem.spoolRoot = spoolRoot;
     return Object.assign(owner, { fileSystem, mediaFileSystem });
@@ -467,21 +470,26 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
     } finally { readerShutdown.signal.removeEventListener('abort', onShutdown); }
   };
   const retire = async (owner: StorageGeneration, { propagateError = false } = {}) => {
-    if (!owner.users.size) {
+    if (!owner.users.size && !owner.reads.size && !owner.io.size) {
       try {
-        await closeStorage(owner, () => {
-          if (!owner.reads.size && !owner.io.size) return owner.registry.close();
-          trackRetirement(closeRegistry(owner));
-        });
+        await closeStorage(owner);
       } catch (error) {
         if (propagateError) throw error;
         await report(error);
       }
       return;
     }
-    // Admitted operations retain both file systems until their last side effect.
+    // Admitted operations, open handles, and retained directories keep the old
+    // generation alive until they finish or process shutdown drains them.
     trackRetirement((async () => {
-      while (owner.users.size) await Promise.all(owner.users);
+      const shutdown = Promise.withResolvers<void>();
+      const onShutdown = () => shutdown.resolve();
+      readerShutdown.signal.addEventListener('abort', onShutdown, { once: true });
+      try {
+        while (owner.users.size) await Promise.all(owner.users);
+        while (owner.reads.size) await Promise.all(owner.reads);
+        while (owner.io.size && !closed) await Promise.race([Promise.all(owner.io), shutdown.promise]);
+      } finally { readerShutdown.signal.removeEventListener('abort', onShutdown); }
       await closeStorage(owner, () => closeRegistry(owner));
     })());
   };
@@ -542,10 +550,14 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
     }
     catch (error) { await close(); throw error; }
   }
+  const retainGenerationLease = (owner: GenerationReaders) => {
+    if (closed) throw closedStorage();
+    return retain(owner.io);
+  };
   const change = async (definition: unknown, save = true, strictType?: string, recover = true,
     { propagateRetireError = false, admissions }: { propagateRetireError?: boolean; admissions?: Admissions } = {}): Promise<StorageConfiguration> => {
     const candidate = await buildStorage(definition, { extensions, extensionAdmissions, environment, portableMountContract,
-      tolerateUnavailable: initializing || !save || !recover, strictType, spoolRoot: current?.fileSystem.spoolRoot, openPinnedRead, retainLazyStream });
+      tolerateUnavailable: initializing || !save || !recover, strictType, spoolRoot: current?.fileSystem.spoolRoot, openPinnedRead, retainLazyStream, retainGenerationLease });
     try {
       if (save && !initializing) await prepareConfiguration?.(candidate.fileSystem);
       if (save) await persist(configurationFile, candidate.definition);

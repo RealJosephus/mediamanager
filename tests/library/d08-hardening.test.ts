@@ -264,3 +264,49 @@ test('D08-09: TrickplayGeneration decouples deduplicated refresh signals and abo
   assert.equal(startedCalls, 2, 'aborted queued job must never execute its serialized operation');
   await gen.close();
 });
+
+test('D-5: TrickplayGeneration replace validates stream before clearing existing data and move populates an empty target directory', async () => {
+  type Options = ConstructorParameters<typeof TrickplayGeneration>[0];
+  let deletedDirs = 0;
+  let deletedRows = 0;
+  const copied: Array<[string, string]> = [];
+  const removed: string[] = [];
+  const gen = new TrickplayGeneration(testDouble<Options>({
+    playback: {
+      library: {
+        options: { dataPath: '/data', libraryOptions: new Map([['folder1', { EnableTrickplayImageExtraction: true, SaveTrickplayWithMedia: true }]]) },
+        store: {
+          run: async () => [{ ItemId: '11111111-1111-1111-1111-111111111111', Width: 320, Height: 180, TileWidth: 2, TileHeight: 2, Interval: 10000, ThumbnailCount: 4, Bandwidth: 1000 }],
+          transaction: async <Result>(op: (db: import('../../src/database/postgres.js').PostgresDatabase) => Result | PromiseLike<Result>) => op(testDouble<import('../../src/database/postgres.js').PostgresDatabase>({ deleteWhere: async () => { deletedRows++; return 0n; } })),
+          runDetached: async (fn: () => Promise<unknown>) => fn(),
+        },
+        getCollectionFolders: async () => [{ Id: 'folder1', Type: 'CollectionFolder' }],
+        getMediaSources: async () => [{ Id: '11111111-1111-1111-1111-111111111111', MediaStreams: [] }],
+      },
+      accessPath: () => '/media/movie.mkv',
+    },
+    probe: {},
+    fileSystem: {
+      rm: async (p: string) => { deletedDirs++; removed.push(p); },
+      mkdir: async () => {},
+      readdir: async (dir: string) => dir.startsWith('/data')
+        ? [{ name: '0.jpg', isFile: () => true }]
+        : [],
+      copyFile: async (src: string, dst: string) => { copied.push([src, dst]); },
+      rmdir: async () => {},
+    },
+    getConfiguration: () => ({ TrickplayOptions: { Interval: 10000, TileWidth: 2, TileHeight: 2, WidthResolutions: [320] } }),
+  }));
+  const item = { Id: '11111111-1111-1111-1111-111111111111', Type: 'Movie', Path: '/media/movie.mkv', RunTimeTicks: 600_000_000n, IsFileProtocol: true };
+  // Missing video stream must not wipe existing Trickplay data during replace.
+  await gen.refresh(testDouble<NonNullable<Parameters<typeof gen.refresh>[0]>>(item), { replace: true });
+  assert.equal(deletedDirs, 0);
+  assert.equal(deletedRows, 0);
+
+  // Move must populate an existing empty destination directory instead of skipping it.
+  await gen.move(testDouble<NonNullable<Parameters<typeof gen.move>[0]>>(item));
+  assert.equal(copied.length, 1);
+  assert.ok(copied[0][1].endsWith('0.jpg'));
+  assert.equal(removed.length, 1);
+  await gen.close();
+});
