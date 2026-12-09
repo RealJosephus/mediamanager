@@ -79,6 +79,7 @@ import { createBookEpubPlugin } from './metadata/book-epub-provider.js';
 import { createBookComicPlugin } from './metadata/book-comic-provider.js';
 import { BookArchiveService } from './storage/archive-reader.js';
 import { BookReadingService } from './library/book-reading.js';
+import { CrossSourceWatchStore, deleteCrossSourceWatchStates } from './sessions/cross-source-watch.js';
 import { SyncPlayService } from './syncplay/service.js';
 import { UserViewService } from './library/user-view-service.js';
 import { ChannelService } from './library/channel-service.js';
@@ -337,7 +338,9 @@ export async function createRuntime(options: RuntimeOptions) {
   rollback.push(() => activities.close());
   const isLocalNetwork = (address?: string | null) => network.isInLocalNetwork(address);
   const users = new UserService({ store, serverId, activities, isLocalNetwork, logger: console, getCulture: () => localization.context.culture,
+    deleteExtensionState: (session, user) => deleteCrossSourceWatchStates({ client: session.client, controlSchema: database.controlSchema }, user.Id),
     get castReceiverApplications() { return currentConfiguration().CastReceiverApplications ?? []; } });
+  const crossSourceWatch = new CrossSourceWatchStore(store);
   const liveTv = new LiveTvService({ users, configurationDirectoryPath, onError });
   rollback.push(() => liveTv.close());
   const startup = new StartupService<NonNullable<Awaited<ReturnType<UserService['getFirstUser']>>>>({
@@ -947,7 +950,7 @@ export async function createRuntime(options: RuntimeOptions) {
     get networkConfiguration() { return getNetworkConfiguration(); }, getNetworkConfiguration, getSmartApiUrl, network, baseUrl, publicAddress,
     store, activities, users, devices, library, itemCreation, itemDeletion, unsafeItemDeletion, folderValidation, linkedChildReferences, playlists,
     topLevelValidation, libraryScanHost, libraryScanLifecycle, libraryScanner, metadataScanner, artistsPostScanTask, genresPostScanTask,
-    musicGenresPostScanTask, studiosPostScanTask, tasks, userData, bookReading, sessions, syncPlay, refreshes, authentication, localization, playback, probe,
+    musicGenresPostScanTask, studiosPostScanTask, tasks, userData, bookReading, crossSourceWatch, sessions, syncPlay, refreshes, authentication, localization, playback, probe,
     externalData, extraction, remux, hls, images, imageProcessor, metadata, metadataUpdates, resolvedItemLifecycle, metadataEditor, itemUpdates,
     plugins, similarItems, ignoreRule, serverId, serverName, serverVersion, collectionPosterVerifyPostScanTask
   };
