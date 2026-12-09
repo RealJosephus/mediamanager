@@ -61,6 +61,7 @@ interface UserServiceOptions {
   getImageTag?: (user: UserSnapshot) => string | null;
   castReceiverApplications?: readonly (CastReceiverApplication | null)[];
   getCulture?: () => string;
+  deleteExtensionState?: (database: UserDatabase, user: UserSnapshot) => unknown;
 }
 
 function castReceiverId(application: CastReceiverApplication | null) {
@@ -665,7 +666,10 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
         throw domainError(404, 'User not found');
       }
       await beforeDelete?.(current);
-      await this.store.transaction(database => database.delete('Users', { Id: current.Id }));
+      await this.store.transaction(async database => {
+        await this.configurationOptions.deleteExtensionState?.(database, current);
+        await database.delete('Users', { Id: current.Id });
+      });
       return current;
     });
     if (!user) return null;
