@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
-import { getNewItemId } from '../../src/core/identity.js';
+import { clearFolderChildIds } from '../../src/library/folder-cache.js';
 import { idKey, MIN_DATE } from '../../src/library/records.js';
 import { nativeGuid } from '../../src/users/native.js';
 import { postgresTestRow } from '../database/postgres-fixture.ts';
@@ -35,24 +35,23 @@ test('CI-07: cross-user ownership, restricted library visibility, recording dele
   await writeFile(secretMoviePath, 'secret-movie');
   await writeFile(secretEpisodePath, 'secret-episode');
 
-  const aggregateRoot = (await database.rows('BaseItems', { where: { Type: 'MediaBrowser.Controller.Entities.AggregateFolder' }, limit: 1 }))[0];
-  const aggregateRootId = aggregateRoot?.Id ?? nativeGuid('60910000-0000-0000-0000-000000000098');
-  if (!aggregateRoot) {
+  const aggregateRoot = await runtime.libraryScanHost!.getAggregateFolder();
+  const userRoot = await runtime.libraryScanHost!.getUserRootFolder();
+  const aggregateRootId = aggregateRoot.Id;
+  const userRootId = userRoot.Id;
+  if ((await database.rows('BaseItems', { where: { Id: aggregateRootId }, limit: 1 })).length === 0) {
     await database.insert('BaseItems', postgresTestRow('BaseItems', {
       Id: aggregateRootId, ChannelId: emptyId, Type: 'MediaBrowser.Controller.Entities.AggregateFolder',
       Name: 'Media Folders', CleanName: 'media folders', SortName: 'media folders', IsFolder: true, MediaType: 'Unknown',
-      Data: '{}', DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
+      Path: aggregateRoot.Path, PresentationUniqueKey: idKey(aggregateRootId), Data: '{}',
+      DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
     }));
   }
-  const userRootPath = path.join(programDataPath, 'root', 'default');
-  const canonicalUserRootId = nativeGuid(getNewItemId(userRootPath, 'MediaBrowser.Controller.Entities.UserRootFolder', { programDataPath }));
-  const userRoot = (await database.rows('BaseItems', { where: { Id: canonicalUserRootId }, limit: 1 }))[0];
-  const userRootId = userRoot?.Id ?? canonicalUserRootId;
-  if (!userRoot) {
+  if ((await database.rows('BaseItems', { where: { Id: userRootId }, limit: 1 })).length === 0) {
     await database.insert('BaseItems', postgresTestRow('BaseItems', {
       Id: userRootId, ChannelId: emptyId, Type: 'MediaBrowser.Controller.Entities.UserRootFolder',
       Name: 'default', CleanName: 'default', SortName: 'default', IsFolder: true, MediaType: 'Unknown',
-      Path: userRootPath, Data: '{}',
+      Path: userRoot.Path, PresentationUniqueKey: idKey(userRootId), Data: '{}',
       DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
     }));
   }
@@ -74,14 +73,14 @@ test('CI-07: cross-user ownership, restricted library visibility, recording dele
       Id: publicLibId, ChannelId: emptyId, ParentId: userRootId, TopParentId: publicLibId,
       Type: 'MediaBrowser.Controller.Entities.CollectionFolder', Name: 'Public Movies', CleanName: 'public movies', SortName: 'public movies',
       Path: path.join(programDataPath, 'root', 'default', 'Public Movies'), IsFolder: true, MediaType: 'Unknown', PresentationUniqueKey: idKey(publicLibId),
-      Data: JSON.stringify({ CollectionType: 'movies', PhysicalLocationsList: [publicDir] }),
+      Data: JSON.stringify({ CollectionType: 'movies', PhysicalLocationsList: [publicDir], PhysicalFolderIds: [publicFolderId] }),
       DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
     }),
     postgresTestRow('BaseItems', {
       Id: secretLibId, ChannelId: emptyId, ParentId: userRootId, TopParentId: secretLibId,
       Type: 'MediaBrowser.Controller.Entities.CollectionFolder', Name: 'Secret Library', CleanName: 'secret library', SortName: 'secret library',
       Path: path.join(programDataPath, 'root', 'default', 'Secret Library'), IsFolder: true, MediaType: 'Unknown', PresentationUniqueKey: idKey(secretLibId),
-      Data: JSON.stringify({ CollectionType: 'movies', PhysicalLocationsList: [secretDir] }),
+      Data: JSON.stringify({ CollectionType: 'movies', PhysicalLocationsList: [secretDir], PhysicalFolderIds: [secretFolderId] }),
       DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
     }),
     postgresTestRow('BaseItems', {
@@ -132,6 +131,10 @@ test('CI-07: cross-user ownership, restricted library visibility, recording dele
     { ItemId: secretEpisodeId, ParentItemId: secretFolderId },
     { ItemId: secretEpisodeId, ParentItemId: aggregateRootId },
   ]);
+  for (const root of [userRoot, aggregateRoot]) {
+    clearFolderChildIds(root);
+    runtime.libraryScanHost!.invalidateChildren(root);
+  }
 
   const alice = await runtime.users.createUser({ Name: 'Alice', Password: 'alice-password' });
   const bob = await runtime.users.createUser({ Name: 'Bob', Password: 'bob-password' });
