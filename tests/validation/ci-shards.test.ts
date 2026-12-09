@@ -89,6 +89,7 @@ async function writeSyntheticShard(
     strictOutcome,
     attempt = 1,
     nestedRunDir,
+    flatArtifact = false,
   }: {
     osName: string;
     shard: number;
@@ -101,14 +102,16 @@ async function writeSyntheticShard(
     strictOutcome?: string;
     attempt?: number;
     nestedRunDir?: string;
+    flatArtifact?: boolean;
   },
 ) {
-  const artifactRoot = path.join(artifactsDir, `validation-${osName}-shard-${shard}-${attempt}`);
+  const artifactRoot = flatArtifact ? artifactsDir : path.join(artifactsDir, `validation-${osName}-shard-${shard}-${attempt}`);
   const shardDir = nestedRunDir ? path.join(artifactRoot, nestedRunDir) : artifactRoot;
   const strictDir = path.join(shardDir, 'strict');
   await mkdir(strictDir, { recursive: true });
   await writeFile(path.join(shardDir, 'scope.json'), JSON.stringify({
     schemaVersion: 1,
+    platform: /win/iu.test(osName) ? 'win32' : /mac/iu.test(osName) ? 'darwin' : 'linux',
     discovered: available,
     selected,
     sharding: { index: shard, total, available, assigned: selected },
@@ -205,6 +208,21 @@ test('CI-12: verifyShardCompletion validates pass, assertion failure, timeout in
   assert.equal(missingReport.ok, false);
   assert.equal(missingReport.platforms[0].shards[1].state, 'unscheduled');
   assert.deepEqual(missingReport.platforms[0].missingFromUnion, ['tests/b.test.ts', 'tests/d.test.ts']);
+
+  // 5. Single-shard pattern download extracted directly into artifactsDir
+  const singleDir = await mkdtemp(path.join(os.tmpdir(), 'mm-ci12-single-'));
+  t.after(() => rm(singleDir, { recursive: true, force: true }));
+  await writeSyntheticShard(singleDir, {
+    osName: 'ubuntu-24.04', shard: 1, total: 1, available: ['tests/a.test.ts'], selected: ['tests/a.test.ts'],
+    outcome: 'passed', strictOutcome: 'passed',
+    nestedRunDir: 'ci-2026-12-09T07-48-10-000Z-12345',
+    flatArtifact: true,
+    progress: [{ file: 'tests/a.test.ts', event: 'passed' }],
+  });
+  const singleReport = await verifyShardCompletion({ artifactsDir: singleDir, platforms: ['ubuntu-24.04'], expectedShards: 1 });
+  assert.equal(singleReport.ok, true);
+  assert.equal(singleReport.platforms[0].shards[0].state, 'passed');
+  assert.deepEqual(singleReport.platforms[0].shards[0].passedFiles, ['tests/a.test.ts']);
 });
 
 test('CI-01, CI-02, and §8: migration & portability workflows declare path triggers and explicit retention-days', async () => {
