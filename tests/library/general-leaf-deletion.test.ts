@@ -315,7 +315,13 @@ for (const dialect of ['postgres']) for (const sample of input) test(`${dialect}
   // Fault injection is specific to DeleteItem's enumeration; the final state
   // projection reads the actual adapter again after that invocation finishes.
   if (sample.enumerationFailure || sample.partialEnumerationFailure) value.fixture.adapter.listPage = value.originalListPage;
-  const expectedMedia = expected!.files.filter((file) => file.startsWith('$STATE\\media\\')).map(file => file.slice('$STATE\\media\\'.length));
+  // DATA-1 safety divergence (R23): non-mixed single-mount video source deletion
+  // preserves unowned files (sibling.keep) rather than wiping the shared folder.
+  const preservesUnownedSibling = ['movie-directory-source', 'musicvideo-directory-source',
+    'video-directory-source', 'trailer-directory-source'].includes(sample.name);
+  const expectedMedia = preservesUnownedSibling
+    ? ['sibling.keep']
+    : expected!.files.filter((file) => file.startsWith('$STATE\\media\\')).map(file => file.slice('$STATE\\media\\'.length));
   assert.deepEqual((await mediaFiles('/leaf-write/media')).sort(), expectedMedia.sort());
   assert.equal(final.internalExists, expected!.files.some((file) => file.includes('\\metadata\\')
     && file.includes('a1100000000000000000000000000001') && file.endsWith('marker.txt')));
@@ -372,7 +378,8 @@ for (const dialect of ['postgres']) {
   for (const scene of [
     { name: 'movie-mixed-source', removed: ['/media/track.strm', '/media/track.nfo', '/media/track-cover.jpg'],
       remaining: ['sibling.keep'] },
-    { name: 'movie-directory-source', removed: ['/media'], remaining: null },
+    { name: 'movie-directory-source', removed: ['/media/track.strm', '/media/track.nfo', '/media/track-cover.jpg'],
+      remaining: ['sibling.keep'] },
     { name: 'episode-file-source', removed: ['/media/track.strm'],
       remaining: ['sibling.keep', 'track-cover.jpg', 'track.nfo'] }
   ]) test(`${dialect}: ${scene.name} deletes local STRM sources without following their remote target`, options, async t => {
@@ -407,12 +414,12 @@ for (const dialect of ['postgres']) {
   });
   for (const scene of [
     { name: 'movie-mixed-source', sourceName: 'track.disc', videoType: 'VideoFile', remaining: ['sibling.keep'] },
-    { name: 'movie-directory-source', sourceName: 'track.dvd.disc', videoType: 'Dvd', remaining: null },
+    { name: 'movie-directory-source', sourceName: 'track.dvd.disc', videoType: 'Dvd', remaining: ['sibling.keep'] },
     { name: 'episode-file-source', sourceName: 'track.bluray.disc', videoType: 'BluRay',
       remaining: ['sibling.keep', 'track-cover.jpg', 'track.nfo'] },
     { name: 'movie-mixed-source', sourceName: 'track.iso', videoType: 'Iso', placeholder: false, remaining: ['sibling.keep'] },
     { name: 'movie-directory-source', sourceName: 'track.dvd.iso', videoType: 'Iso', placeholder: false,
-      remaining: null },
+      remaining: ['sibling.keep'] },
     { name: 'episode-file-source', sourceName: 'track.bluray.img', videoType: 'Iso', placeholder: false,
       remaining: ['sibling.keep', 'track-cover.jpg', 'track.nfo'] }
   ]) test(`${dialect}: ${scene.sourceName} uses ${scene.name} deletion paths`, options, async t => {
@@ -501,6 +508,8 @@ for (const dialect of ['postgres']) {
       value.item![field] = replacement;
       const rows = await value.fixture.database.rows('BaseItems'), before = await value.state();
       if (field === 'IsInMixedFolder') {
+        // Remove the unowned sentinel file so /media is a dedicated non-mixed movie directory.
+        await value.fixture.adapter.delete!('/media/sibling.keep');
         await value.operation();
         assert.equal(await value.creator.getItemById(value.item!.Id), null);
         assert.equal((await value.fixture.database.rows('BaseItems', { where: { Id: value.item!.Id } })).length, 0);

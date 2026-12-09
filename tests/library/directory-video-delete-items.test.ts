@@ -407,14 +407,27 @@ for (const dialect of ['postgres']) for (const sample of input) test(`${dialect}
   const expected = native!.results.find((result) => result.name === sample.name);
   const actualOutcome = projectDiscoveryOutcome(actual);
   const expectedOutcome = projectDiscoveryOutcome(expected!);
+  let expectedTarget: unknown = expectedOutcome;
   if (sample.deleteSource && sample.files.includes('Film/notes.txt') && (sample.name.includes('multidisc'))) {
     // DATA-1 safety divergence (R23): deleting multi-disc video directories removes the
     // owned disc folders while preserving unowned sibling files such as Film/notes.txt.
+    // Because Film/notes.txt keeps the containing Film/ directory alive, sourceExists
+    // (which probes Film/) remains true across external-files/delete/event phases, and
+    // Film/Film Disc 1.trickplay is removed by external-files rather than whole-folder deletion.
+    await assert.rejects(fixture.vfs.stat('/discovery-write/discovery/Film/Film Disc 1'), { code: 'not-found' });
+    await assert.rejects(fixture.vfs.stat('/discovery-write/discovery/Film/Film Disc 2'), { code: 'not-found' });
     const preservedNotes = actualOutcome.files.filter((file: { path: string }) => file.path === '$STATE\\media\\Film\\notes.txt');
     assert.equal(preservedNotes.length, 1, sample.name + ' must preserve unowned Film/notes.txt');
     actualOutcome.files = actualOutcome.files.filter((file: { path: string }) => file.path !== '$STATE\\media\\Film\\notes.txt');
+    const expectedCalls = (expectedOutcome.calls as readonly { action: string; state?: Record<string, unknown> }[]).map(call => {
+      if (!call.state) return call;
+      if (call.action === 'external-files') return { ...call, state: { ...call.state, sourceExists: true, externalExists: true } };
+      if (call.action === 'delete' || call.action === 'event') return { ...call, state: { ...call.state, sourceExists: true } };
+      return call;
+    });
+    expectedTarget = { ...expectedOutcome, calls: expectedCalls };
   }
-  assert.deepEqual(actualOutcome, expectedOutcome);
+  assert.deepEqual(actualOutcome, expectedTarget);
   assert.deepEqual([...registered.keys()], [...new Set([idKey(loaded.parent!.Id), ...expected!.calls.filter((call) => call.action === 'save').flatMap((call) => (call.items!).map(item => idKey(item.id)))])]);
 });
 
