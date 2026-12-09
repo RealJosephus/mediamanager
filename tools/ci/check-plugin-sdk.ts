@@ -55,6 +55,10 @@ try {
     if (entry.name === '@mediamanager' || entry.name.startsWith('.')) continue;
     await symlink(path.join(root, 'node_modules', entry.name), path.join(materialsModules, entry.name), linkKind);
   }
+  const serverManifest: typeof import('../../package.json') = JSON.parse(await readFile(path.join(materials, 'package.json'), 'utf8'));
+  for (const dependency of Object.keys(serverManifest.dependencies).filter(name => name.startsWith('@mediamanager/'))) {
+    await symlink(path.join(root, 'node_modules', dependency), path.join(materialsModules, dependency), linkKind);
+  }
   await symlink(path.join(materials, 'packages/plugin-sdk'), path.join(materialsModules, '@mediamanager/plugin-sdk'), linkKind);
   await symlink(path.join(materials, 'src'), path.join(materialsModules, '@mediamanager/server-runtime'), linkKind);
   await nodeCommand(['tools/build.ts'], { cwd: materials });
