@@ -136,12 +136,15 @@ test('native HTTP original bytes, complete negotiation and generated subtitle se
       }
       if (generated.has(nativeRecord.name)) observeComparison(t, nativeRecord.name + ' generated delivery', actual.records[index], nativeRecord);
       // The client extension adds the upstream representation validator to raw file responses.
-      const validator = ['full', 'range', 'suffix', 'seek', 'if-range-match', 'if-range-stale'].includes(nativeRecord.name)
-        ? { etag: '"fixture-v1"' } : undefined;
-      const expectedContract = contract(nativeRecord, nativeSessions,
-        { token: current.accessToken, subtitleRoot: current.subtitleRoot, moviePath: current.moviePath });
-      assert.deepEqual(contract(actual.records[index], candidateSessions, { token: actual.accessToken, subtitleRoot }),
-        validator ? { ...expectedContract, headers: { ...expectedContract.headers, ...validator } } : expectedContract, nativeRecord.name);
+      let candidate = actual.records[index];
+      if (['full', 'range', 'suffix', 'seek', 'if-range-match', 'if-range-stale'].includes(nativeRecord.name)) {
+        const { etag, ...headers } = candidate.headers;
+        assert.equal(etag, '"fixture-v1"', nativeRecord.name);
+        candidate = { ...candidate, headers };
+      }
+      assert.deepEqual(contract(candidate, candidateSessions, { token: actual.accessToken, subtitleRoot }),
+        contract(nativeRecord, nativeSessions,
+          { token: current.accessToken, subtitleRoot: current.subtitleRoot, moviePath: current.moviePath }), nativeRecord.name);
     }
     const sub = `/Videos/${movieId}/${movieId}/Subtitles/5`;
     for (const [name, route, format] of [['subtitle-vtt', sub + '/Stream.vtt', 'vtt'],
