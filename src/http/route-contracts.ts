@@ -66,6 +66,7 @@ export interface RouteOptions<Body, QueryInput, Parameters extends RouteParamete
   bodyDocument?: boolean;
   constraints?: Readonly<Record<string, ((value: string) => boolean) | undefined>>;
   abortOnDisconnect?: boolean;
+  corsExposeHeaders?: readonly string[];
   isAdmitted?: () => boolean;
 }
 

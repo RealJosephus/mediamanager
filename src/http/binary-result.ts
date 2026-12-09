@@ -51,6 +51,7 @@ interface BinaryStreamOptions {
   requestHeaders?: StorageResponseOptions['requestHeaders'];
   preserveErrorHeaders?: readonly string[];
   physicalFile?: boolean;
+  includeEntityTag?: boolean;
   ranges?: boolean;
   attachment?: boolean;
 }
@@ -82,7 +83,7 @@ export function vfsStreamResult(vfs: { openResponse(accessPath: string, options:
 }
 
 export function binaryStreamResult(openResponse: OpenBinarySource, {
-  contentType, filename, requestHeaders, preserveErrorHeaders = [], physicalFile = false, ranges = true, attachment = false,
+  contentType, filename, requestHeaders, preserveErrorHeaders = [], physicalFile = false, includeEntityTag = false, ranges = true, attachment = false,
 }: BinaryStreamOptions = {}) {
   return new BinaryResult(async (request, response) => {
     const controller = new AbortController();
@@ -109,6 +110,9 @@ export function binaryStreamResult(openResponse: OpenBinarySource, {
       checkAbort(controller.signal);
       response.statusCode = handle.statusCode;
       if (attachment) setHeader('Content-Disposition', 'attachment');
+      if (includeEntityTag && handle.entityTag && /^(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"$/u.test(handle.entityTag)) {
+        setHeader('ETag', handle.entityTag);
+      }
       if (physicalFile && handle.modified) {
         const modified = Math.floor(Date.parse(handle.modified) / 1000) * 1000;
         if (Number.isFinite(modified)) {

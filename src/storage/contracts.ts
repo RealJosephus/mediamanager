@@ -129,6 +129,7 @@ export interface StorageReadHandle<Bytes extends StorageBytes = StorageBytes> ex
 export interface StorageResponseHandle extends StorageLease {
   statusCode: number;
   headers: StorageHeaders;
+  entityTag?: string | null;
   contentLength?: ExactInteger | null;
   stream: StorageBytes;
 }
