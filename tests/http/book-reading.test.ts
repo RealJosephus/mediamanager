@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PDFDocument } from 'pdf-lib';
@@ -45,9 +45,11 @@ test('book extension serves byte ranges and ordered comic pages while storing pe
   const book = await zip([['mimetype', Buffer.from('application/epub+zip')], ['META-INF/container.xml', Buffer.from('<container/>')]]);
   const pdf = await PDFDocument.create();
   pdf.addPage(); pdf.addPage(); pdf.addPage();
+  const protectedPdf = await readFile(new URL('./fixtures/password-protected.pdf', import.meta.url));
   let serial = 0;
   const ids = new Map<string, string>();
-  for (const [name, bytes] of [['comic.cbz', comic], ['story.epub', book], ['manual.pdf', await pdf.save()]] as const) {
+  for (const [name, bytes] of [['comic.cbz', comic], ['story.epub', book], ['manual.pdf', await pdf.save()],
+    ['protected.pdf', protectedPdf]] as const) {
     const Id = nativeGuid(String(++serial).padStart(32, '9'));
     await writeFile(path.join(media, name), bytes);
     await database.insert('BaseItems', postgresTestRow('BaseItems', { Id, Type: 'MediaBrowser.Controller.Entities.Book',
@@ -106,6 +108,12 @@ test('book extension serves byte ranges and ordered comic pages while storing pe
   assert.equal((await manifest('manual.pdf')).PageCount, 3);
   assert.equal((await progress('manual.pdf', { Page: 2 })).status, 204);
   assert.equal((await manifest('manual.pdf')).PlaybackPositionTicks, 20_000);
+  assert.deepEqual(await manifest('protected.pdf'), { Id: ids.get('protected.pdf'), Name: 'protected.pdf',
+    Container: 'pdf', PlaybackPositionTicks: 0, Played: false });
+  assert.equal((await progress('protected.pdf', { Page: 1 })).status, 422);
+  const protectedRange = await call('protected.pdf', '/File', { headers: { Range: 'bytes=0-63' } });
+  assert.equal(protectedRange.status, 206);
+  assert.deepEqual(Buffer.from(await protectedRange.arrayBuffer()), protectedPdf.subarray(0, 64));
   assert.equal((await manifest('story.epub')).RunTimeTicks, 10_000_000);
   assert.equal((await progress('story.epub', { Fraction: 0.375 })).status, 204);
   assert.equal((await manifest('story.epub')).PlaybackPositionTicks, 3_750_000);

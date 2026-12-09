@@ -102,7 +102,7 @@ interface BookReadingOptions {
 export class BookReadingService {
   readonly vfs: BookReadingOptions['vfs'];
   #options: BookReadingOptions;
-  #pageCounts = new Map<string, { version: string; count: number }>();
+  #pageCounts = new Map<string, { version: string; count: number | undefined }>();
   constructor(options: BookReadingOptions) { this.#options = options; this.vfs = options.vfs; }
 
   async locate(itemId: string, user: UserSnapshot) {
@@ -169,14 +169,16 @@ export class BookReadingService {
   async #pdfPages(book: BookLocation, signal: AbortSignal, version?: string) {
     const file = await this.vfs.openRead(book.access, { signal, ifMatch: version });
     const bytes = await collect(file, maxPdfBytes, signal);
-    try { return (await PDFDocument.load(bytes, { updateMetadata: false, throwOnInvalidObject: true })).getPageCount(); }
-    catch { throw domainError(422, 'The PDF page tree could not be read.'); }
+    try {
+      const document = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, throwOnInvalidObject: true });
+      return document.isEncrypted ? undefined : document.getPageCount();
+    } catch { throw domainError(422, 'The PDF page tree could not be read.'); }
   }
 
   async manifest(itemId: string, user: UserSnapshot, signal: AbortSignal) {
     const book = await this.locate(itemId, user);
     const pageCount = await this.#pageCount(book, signal);
-    const runtime = pageCount === undefined ? fractionTicks : pageCount * pageTicks;
+    const runtime = book.format === 'epub' ? fractionTicks : (pageCount ?? 0) * pageTicks;
     const state = await this.#options.userData.readTransient(user.Id, book);
     const position = Math.max(0, Math.min(Number(state.PlaybackPositionTicks ?? 0n), book.format === 'epub' ? runtime : Math.max(0, runtime - pageTicks)));
     return { Id: book.Id.replaceAll('-', ''), Name: book.Name, Container: book.format, PageCount: pageCount,
