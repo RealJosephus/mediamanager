@@ -32,6 +32,7 @@ import {
   postgresRuntimeSchemaFingerprint,
   postgresRuntimeSchemaFingerprintKey,
   pendingPostgresRuntimeSchema,
+  recentSeriesEpisodeIndex,
   withoutPostgresRuntimeIndexes,
 } from './postgres-runtime-schema.js';
 
@@ -1282,9 +1283,19 @@ export class PostgresDatabase implements DomainConnection<PostgresDatabase>, Dom
       if (storedFingerprint === undefined) throw new Error('PostgreSQL runtime schema initialization state is missing');
       const pending = storedFingerprint === pendingPostgresRuntimeSchema;
       let fingerprint;
+      let updated = false;
       if (!pending) {
-        fingerprint = postgresRuntimeSchemaFingerprint(await database.inspectSchema());
-        if (storedFingerprint !== fingerprint) {
+        const catalog = await database.inspectSchema();
+        if (!catalog.indices.some(entry => entry.indexname === recentSeriesEpisodeIndex.name)
+          && storedFingerprint === postgresRuntimeSchemaFingerprint(catalog, { beforeRecentSeries: true })) {
+          await database.client.query(createPostgresRuntimeIndexSql(database.schemaName, recentSeriesEpisodeIndex));
+          fingerprint = postgresRuntimeSchemaFingerprint(await database.inspectSchema());
+          await database.setState(postgresRuntimeSchemaFingerprintKey, fingerprint);
+          updated = true;
+        } else {
+          fingerprint = postgresRuntimeSchemaFingerprint(catalog);
+        }
+        if (!updated && storedFingerprint !== fingerprint) {
           throw new Error('PostgreSQL runtime schema differs from its verified initialization state');
         }
       } else {
@@ -1299,7 +1310,7 @@ export class PostgresDatabase implements DomainConnection<PostgresDatabase>, Dom
       // First installation and explicit bulk/startup initialization refresh
       // every indexed table. A cold open only verifies the existing schema;
       // its fingerprint describes definitions, never statistics freshness.
-      if (pending || refreshStatistics) {
+      if (pending || updated || refreshStatistics) {
         await database.#analyzeIndexedTables();
       }
       return Object.freeze({ fingerprint });
