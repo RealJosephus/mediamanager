@@ -7,7 +7,7 @@ import invariantLowerMapping from '../core/resources/invariant-lower.json' with 
 import unicodeLetterNumberRangeBoundsResource from '../core/resources/unicode-letter-number-ranges.json' with { type: 'json' };
 import ordinalIgnoreCaseMapping from '../storage/resources/ordinal-ignore-case.json' with { type: 'json' };
 import diacriticsMapping from '../sessions/resources/diacritics.json' with { type: 'json' };
-import { postgresVersionFamilyKey } from './postgres-query-expressions.js';
+import { postgresNativeDateTextKey, postgresVersionFamilyKey } from './postgres-query-expressions.js';
 import { nativeItemJsonValidationManifest } from '../library/native-item-schema.js';
 import { clrWhitespaceCharacters } from '../metadata/whitespace.js';
 import { loadLocalizationData } from '../core/localization-data.js';
@@ -838,6 +838,10 @@ export const postgresRuntimeFunctions: readonly RuntimeFunctionDefinition[] = Ob
   Object.freeze({ name: postgresSafeInt32FunctionName, inputTypes: 'text', resultType: 'integer', language: 'sql', body: 'SELECT mm_safe_int32(mm_text_utf8_key(source))' }),
 ]);
 
+export const recentSeriesEpisodeIndex = index('mm_runtime_baseitems_series_episode_airdate_idx', 'BaseItems',
+  `${normalizedGuid('SeriesId')}, (${postgresNativeDateTextKey('mm_bytes_text_projection("PremiereDate")')}) COLLATE "C" DESC NULLS LAST`,
+  `"PremiereDate" IS NOT NULL AND substring(mm_bytes_text_projection("Type") from '[^.]+$') = 'Episode'`);
+
 export const postgresRuntimeIndexes = Object.freeze([
   index('mm_runtime_baseitems_id_lower_idx', 'BaseItems', '(mm_native_guid_lower("Id"))'),
   index('mm_runtime_baseitems_parent_lower_sort_idx', 'BaseItems',
@@ -965,6 +969,7 @@ export const postgresRuntimeIndexes = Object.freeze([
     `${normalizedGuid('ChannelId')}`, '"ChannelId" IS NOT NULL'),
   index('mm_runtime_baseitems_external_series_idx', 'BaseItems',
     '"ExternalSeriesId"', '"ExternalSeriesId" IS NOT NULL'),
+  recentSeriesEpisodeIndex,
 ]);
 
 export const postgresRuntimeSchemaFingerprintKey = 'runtimeSchemaFingerprint';
@@ -1001,24 +1006,26 @@ export function withoutPostgresRuntimeIndexes<Snapshot extends RuntimeCatalogSna
   };
 }
 
-export function postgresRuntimeSchemaFingerprint(snapshot: RuntimeCatalogSnapshot & { readonly namespaces: readonly PostgresRow[] }) {
-  const definitionsByName = new Map<unknown, RuntimeIndexDefinition>(postgresRuntimeIndexes.map(entry => [entry.name, entry]));
-  const indices = snapshot.indices.filter(entry => runtimeIndexNameSet.has(entry.indexname));
-  const indexState = snapshot.indexState.filter(entry => runtimeIndexNameSet.has(entry.index_name));
-  const relations = snapshot.relations.filter(entry => runtimeIndexNameSet.has(entry.relname));
+export function postgresRuntimeSchemaFingerprint(snapshot: RuntimeCatalogSnapshot & { readonly namespaces: readonly PostgresRow[] },
+  { beforeRecentSeries = false } = {}) {
+  const indexDefinitions = beforeRecentSeries ? postgresRuntimeIndexes.filter(entry => entry !== recentSeriesEpisodeIndex) : postgresRuntimeIndexes;
+  const definitionsByName = new Map<unknown, RuntimeIndexDefinition>(indexDefinitions.map(entry => [entry.name, entry]));
+  const indices = snapshot.indices.filter(entry => definitionsByName.has(entry.indexname));
+  const indexState = snapshot.indexState.filter(entry => definitionsByName.has(entry.index_name));
+  const relations = snapshot.relations.filter(entry => definitionsByName.has(entry.relname));
   const functions = snapshot.functions.filter(entry => runtimeFunctionIdentitySet.has(
     `${entry.function_name}(${entry.input_types})`));
   const found = new Set(indices.map(entry => entry.indexname));
-  const missing = postgresRuntimeIndexNames.filter(name => !found.has(name));
+  const missing = indexDefinitions.map(entry => entry.name).filter(name => !found.has(name));
   if (missing.length) throw new Error(`PostgreSQL runtime schema is missing indexes: ${missing.join(', ')}`);
   const foundFunctions = new Set(functions.map(entry => `${entry.function_name}(${entry.input_types})`));
   const missingFunctions = [...runtimeFunctionIdentitySet].filter(identity => !foundFunctions.has(identity));
   if (missingFunctions.length) {
     throw new Error(`PostgreSQL runtime schema is missing functions: ${missingFunctions.join(', ')}`);
   }
-  if (indices.length !== postgresRuntimeIndexes.length
-    || indexState.length !== postgresRuntimeIndexes.length
-    || relations.length !== postgresRuntimeIndexes.length
+  if (indices.length !== indexDefinitions.length
+    || indexState.length !== indexDefinitions.length
+    || relations.length !== indexDefinitions.length
     || functions.length !== postgresRuntimeFunctions.length) {
     throw new Error('PostgreSQL runtime schema contains duplicate or incomplete index metadata');
   }

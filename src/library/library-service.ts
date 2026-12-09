@@ -340,6 +340,7 @@ interface InstantMixRequest extends DiscoveryRequest {
 type ItemQueryRequestOptions = UserRequestOptions & {
   isApiKey?: boolean; fromUserViewChildren?: boolean; embyClient?: boolean;
   playedFolderScope?: ItemQueryOptions['playedFolderScope']; checkParentAccess?: boolean;
+  recentSeriesAsOf?: string;
 };
 type PageProjection<Result = unknown> = (database: PostgresDatabase, plan: ItemQuerySql,
   owner?: Pick<CachedFolderView, 'withSlot'>) => Result | PromiseLike<Result>;
@@ -1761,6 +1762,18 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return this.#queryItems<never>(input, { user, isApiKey, fromUserViewChildren, embyClient, signal }, true);
   }
 
+  async queryRecentlyAiredSeries({ search, startIndex, limit }: { search?: string; startIndex: number; limit: number },
+    { user, signal }: UserRequestOptions) {
+    const query = new URLSearchParams({
+      IncludeItemTypes: 'Series', Recursive: 'true', Fields: 'ProviderIds,PremiereDate,Overview',
+      EnableUserData: 'true', EnableImages: 'true', EnableImageTypes: 'Primary', ImageTypeLimit: '1',
+      EnableTotalRecordCount: 'true', SortBy: 'SortName', SortOrder: 'Ascending',
+      StartIndex: String(startIndex), Limit: String(limit),
+    });
+    if (search?.trim()) query.set('SearchTerm', search.trim());
+    return this.#queryItems(query, { user, signal, recentSeriesAsOf: this.clock().toISOString() }, true);
+  }
+
   async queryRecommendedPrograms(input: LiveTvItemsInput = {}, { user = null }: UserQueryOptions = {}) {
     return this.#queryLiveTvPrograms(input, { user, recommended: true });
   }
@@ -3164,16 +3177,17 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
 
   async #queryItems<Result>(input: RequestQuery, {
     user = null, isApiKey = false, fromUserViewChildren = false, playedFolderScope = null, checkParentAccess = true, embyClient = false, signal,
+    recentSeriesAsOf,
   }: ItemQueryRequestOptions, project: boolean | PageProjection<Result>) {
     const query = resolveOfficialRatingRanges(parseQuery(input, { allowNegativePaging: true, embyClient }), this.options.configuration);
-    const searchSignal = clrTrim(query.searchterm ?? '') ? signal : undefined;
+    const searchSignal = recentSeriesAsOf || clrTrim(query.searchterm ?? '') ? signal : undefined;
     return this.#runWithStates(db => this.#queryItemsPostgres(db, query,
-      { user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, project, signal: searchSignal }),
+      { user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, project, signal: searchSignal, recentSeriesAsOf }),
     { signal: searchSignal, channelViews: Boolean(user), channelItems: project === true && requestsItemField(query, 'CanDelete') });
   }
   async #queryItemsPostgres<Result>(db: PostgresDatabase,
     query: ReturnType<typeof resolveOfficialRatingRanges> & Pick<PostgresItemQuery, 'artistcleannames'>, {
-    user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, project, signal,
+    user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, project, signal, recentSeriesAsOf,
   }: ItemQueryExecutionOptions<Result>) {
     let ownedSearchCollation: Awaited<ReturnType<typeof resolvePostgresSearchCollation>> | undefined;
     let folderLinks: Awaited<ReturnType<typeof createPostgresFolderLinksQuery>> | undefined;
@@ -3553,6 +3567,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       memorySourceOrder: boxSetMemoryOrder ? 'stored-sort-name' : null,
       memoryFolderPlayback: boxSetMemoryOrder && Boolean(user),
       playedFolderScope,
+      recentSeriesAsOf,
       playlistSharing: user && !searchScores ? this.#playlistSharingOption(user) : null,
       visibility,
     };
@@ -3644,7 +3659,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         await this.#prefetchPostgresDtos(projectionItems, state, user, options);
         for (const item of projectionItems) {
           signal?.throwIfAborted();
-          Items.push(await projectItem(item, state, user, options, this.options));
+          const dto = await projectItem(item, state, user, options, this.options);
+          const date = page.latestEpisodeAiredAt?.get(idKey(item.Id));
+          Items.push(date ? { ...dto, LatestEpisodeAiredAt: date } as ItemDto : dto);
         }
       }, [() => state.dispose({ session: db })], 'Item query page cleanup failed.');
     });

@@ -45,6 +45,8 @@ interface ItemQueryResult { StartIndex?: number; TotalRecordCount: number }
 type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Parameters<typeof registerSuggestionsRoutes>[1]['library'] & {
   clock?: () => Date;
   queryItems(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; embyClient: boolean; signal: AbortSignal }): PromiseLike<ItemQueryResult>;
+  queryRecentlyAiredSeries?(input: { search?: string; startIndex: number; limit: number },
+    options: UserOptions & { signal: AbortSignal }): unknown;
   queryRecommendedPrograms(input: DomainQuery, options: UserOptions): unknown;
   queryLiveTvChannels(input: DomainQuery, options: UserOptions): unknown;
   queryLiveTvPrograms(input: DomainQuery, options: UserOptions): unknown;
@@ -346,6 +348,18 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       throw error;
     }
   }, { abortOnDisconnect: true });
+  if (library.queryRecentlyAiredSeries) {
+    add('GET', '/MediaManager/Series', async context => {
+      if (context.auth.IsApiKey || !context.auth.User) throw httpError(403, 'A personal account is required to browse series.');
+      const startIndex = integer(context, 'startIndex') ?? 0, limit = integer(context, 'limit') ?? 40;
+      const search = query(context, 'searchTerm');
+      if (startIndex < 0 || limit < 1 || limit > 100 || (search?.length ?? 0) > 512) {
+        throw httpError(400, 'Invalid series page or search term.');
+      }
+      const result = await library.queryRecentlyAiredSeries!({ search, startIndex, limit }, { user: context.auth.User, signal: context.signal });
+      return new HttpResult(200, result, { headers: { 'Cache-Control': 'private, no-store' } });
+    }, { abortOnDisconnect: true });
+  }
   add('GET', '/LiveTv/Info', () => liveTv.getInfo(), { policy: 'LiveTvAccess' });
   add('GET', '/LiveTv/GuideInfo', () => liveTv.getGuideInfo(), { policy: 'LiveTvAccess' });
   add('GET', '/LiveTv/Programs/Recommended', async context => {
