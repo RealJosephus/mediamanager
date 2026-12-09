@@ -5,6 +5,7 @@ import { stringifyNativeJson } from '../core/json.js';
 import { HttpResult, BindingError, readBody, queryValue } from './binding.js';
 import { registerDomainRoutes, type DomainRouteServices } from './routes.js';
 import { registerPlaybackRoutes } from './playback-routes.js';
+import { registerBookReadingRoutes } from './book-reading-routes.js';
 import { registerLegacyHlsCacheRoutes } from './legacy-hls-cache-routes.js';
 import { registerSubtitleManagementRoutes } from './subtitle-management-routes.js';
 import { registerVideoVersionRoutes } from './video-version-routes.js';
@@ -87,6 +88,7 @@ type ApplicationRequestServices = DomainRouteServices & Parameters<typeof regist
   & Parameters<typeof registerEmbyHomeSectionRoutes>[1]
   & Parameters<typeof registerPluginRoutes>[1]
   & Parameters<typeof registerPlaybackRoutes>[1]
+  & Parameters<typeof registerBookReadingRoutes>[1]
   & Parameters<typeof registerLegacyHlsCacheRoutes>[1]
   & Parameters<typeof registerSubtitleManagementRoutes>[1]
   & Parameters<typeof registerLyricRoutes>[1]
@@ -257,6 +259,7 @@ export async function createApplication(services?: ApplicationServices) {
   registerPluginRoutes(add, services);
   registerDomainRoutes(add, services);
   registerPlaybackRoutes(add, services);
+  registerBookReadingRoutes(add, services);
   registerLegacyHlsCacheRoutes(add, services);
   registerSubtitleManagementRoutes(add, services);
   registerVideoVersionRoutes(add, services);
@@ -352,6 +355,7 @@ export async function createApplication(services?: ApplicationServices) {
       const send = (value: unknown) => {
         const result = value instanceof HttpResult ? value : new HttpResult(200, value);
         response.statusCode = result.status;
+        if (result.headers) for (const [name, header] of Object.entries(result.headers)) response.setHeader(name, header);
         if (result.body === undefined || result.status === 204) { response.end(); return; }
         const accept = request.headers.accept ?? '';
         const json = !result.text || accept.toLowerCase().includes('application/json');

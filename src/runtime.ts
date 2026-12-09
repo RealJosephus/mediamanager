@@ -78,6 +78,7 @@ import { createBookOpfPlugin } from './metadata/book-opf-provider.js';
 import { createBookEpubPlugin } from './metadata/book-epub-provider.js';
 import { createBookComicPlugin } from './metadata/book-comic-provider.js';
 import { BookArchiveService } from './storage/archive-reader.js';
+import { BookReadingService } from './library/book-reading.js';
 import { SyncPlayService } from './syncplay/service.js';
 import { UserViewService } from './library/user-view-service.js';
 import { ChannelService } from './library/channel-service.js';
@@ -458,6 +459,7 @@ export async function createRuntime(options: RuntimeOptions) {
     : undefined;
   if (playlists) rollback.push(() => playlists.close());
   const userData = new UserDataService({ store, library, users, get configuration() { return currentConfiguration(); } });
+  const bookReading = vfs && identityMap ? new BookReadingService({ library, userData, archives: bookArchives, vfs, identityMap }) : undefined;
   const sessions = new SessionService({ store, library, userData, users, activities, serverId, get configuration() { return currentConfiguration(); }, onError });
   rollback.push(() => sessions.close());
   const liveTvTimers = new LiveTvTimersService({ store, serverId, liveTv, users, sessions, dataPath, onError,
@@ -945,7 +947,7 @@ export async function createRuntime(options: RuntimeOptions) {
     get networkConfiguration() { return getNetworkConfiguration(); }, getNetworkConfiguration, getSmartApiUrl, network, baseUrl, publicAddress,
     store, activities, users, devices, library, itemCreation, itemDeletion, unsafeItemDeletion, folderValidation, linkedChildReferences, playlists,
     topLevelValidation, libraryScanHost, libraryScanLifecycle, libraryScanner, metadataScanner, artistsPostScanTask, genresPostScanTask,
-    musicGenresPostScanTask, studiosPostScanTask, tasks, userData, sessions, syncPlay, refreshes, authentication, localization, playback, probe,
+    musicGenresPostScanTask, studiosPostScanTask, tasks, userData, bookReading, sessions, syncPlay, refreshes, authentication, localization, playback, probe,
     externalData, extraction, remux, hls, images, imageProcessor, metadata, metadataUpdates, resolvedItemLifecycle, metadataEditor, itemUpdates,
     plugins, similarItems, ignoreRule, serverId, serverName, serverVersion, collectionPosterVerifyPostScanTask
   };

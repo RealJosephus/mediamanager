@@ -6,7 +6,7 @@
 /.test-output/
 /tests/**/obj/
 
-# TypeScript build output and checked-in codec modules.
+# TypeScript build output and checked-in JavaScript modules.
 /src/**/*.js
 /src/**/*.mjs
 /src/**/*.cjs
@@ -24,3 +24,4 @@
 !/src/images/jpeg-codec/jpeg-codec.mjs
 !/src/images/system-fonts/harfbuzz/index.mjs
 !/src/storage/resources/archive-codec.mjs
+!/src/storage/zip-node.mjs

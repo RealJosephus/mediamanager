@@ -33,9 +33,11 @@
   "dependencies": {
     "@mediamanager/proxy": "https://codeload.github.com/RealJosephus/mediamanager-proxy/tar.gz/refs/heads/main",
     "@napi-rs/canvas": "1.0.9",
+    "@zip.js/zip.js": "2.25.1",
     "color-name": "2.1.0",
     "fast-xml-parser": "^5.12.1",
     "koffi": "3.3.3",
+    "pdf-lib": "1.17.1",
     "pg": "^8.23.0",
     "sharp": "0.35.5",
     "transliteration": "2.6.1",

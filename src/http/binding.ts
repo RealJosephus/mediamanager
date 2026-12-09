@@ -33,8 +33,12 @@ export class HttpResult<Body = unknown> {
   declare status: number;
   declare body: Body | undefined;
   declare text: boolean;
+  declare headers?: Readonly<Record<string, string>>;
 
-  constructor(status: number, body?: Body, { text = false } = {}) { Object.assign(this, { status, body, text }); }
+  constructor(status: number, body?: Body, { text = false, headers }: { text?: boolean; headers?: Readonly<Record<string, string>> } = {}) {
+    Object.assign(this, { status, body, text });
+    if (headers) this.headers = headers;
+  }
 }
 export const noContent = () => new HttpResult<undefined>(204);
 export const httpError = (status: number, message?: string) => Object.assign(new Error(message), { status });
