@@ -138,9 +138,10 @@ test('native HTTP original bytes, complete negotiation and generated subtitle se
       // The client extension adds the upstream representation validator to raw file responses.
       const validator = ['full', 'range', 'suffix', 'seek', 'if-range-match', 'if-range-stale'].includes(nativeRecord.name)
         ? { etag: '"fixture-v1"' } : undefined;
+      const expectedContract = contract(nativeRecord, nativeSessions,
+        { token: current.accessToken, subtitleRoot: current.subtitleRoot, moviePath: current.moviePath });
       assert.deepEqual(contract(actual.records[index], candidateSessions, { token: actual.accessToken, subtitleRoot }),
-        contract(validator ? { ...nativeRecord, headers: { ...nativeRecord.headers, ...validator } } : nativeRecord,
-          nativeSessions, { token: current.accessToken, subtitleRoot: current.subtitleRoot, moviePath: current.moviePath }), nativeRecord.name);
+        validator ? { ...expectedContract, headers: { ...expectedContract.headers, ...validator } } : expectedContract, nativeRecord.name);
     }
     const sub = `/Videos/${movieId}/${movieId}/Subtitles/5`;
     for (const [name, route, format] of [['subtitle-vtt', sub + '/Stream.vtt', 'vtt'],
