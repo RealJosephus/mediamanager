@@ -31,6 +31,7 @@
     "validate": "node tools/validation/run.ts"
   },
   "dependencies": {
+    "@mediamanager/proxy": "https://codeload.github.com/RealJosephus/mediamanager-proxy/tar.gz/refs/heads/main",
     "@napi-rs/canvas": "1.0.9",
     "color-name": "2.1.0",
     "fast-xml-parser": "^5.12.1",

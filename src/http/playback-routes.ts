@@ -7,6 +7,7 @@ import type { UserService } from '../users/user-service.js';
 import type { QueryValues } from './binding.js';
 import type { RouteContext, RouteParameters, RouteRegistrar } from './route-contracts.js';
 import type { PlaybackAccess, PlaybackService } from '../playback/service.js';
+import { bindStreamDelivery, deliveryResponseHeaders } from '../playback/stream-delivery.js';
 
 export function longValue(value: unknown, name: string): bigint | undefined;
 export function longValue<Default>(value: unknown, name: string, fallback: Default): bigint | Default;
@@ -184,8 +185,9 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
   }
   for (const method of ['GET', 'POST']) add(method, '/Items/{itemId}/PlaybackInfo', async context => {
     const options = method === 'POST' ? bindPlayback(context) : {};
-    return playback.info(itemId(context), { ...options, auth: context.auth, user: await user(context, options.UserId),
+    const result = await playback.info(itemId(context), { ...options, auth: context.auth, user: await user(context, options.UserId),
       posted: method === 'POST', remoteEndPoint: context.remoteEndPoint, request: context.request, signal: context.signal });
+    return query(context, 'streamDeliveryVersion') === '1' ? { ...result, MediaManagerStreamDeliveryVersion: 1 } : result;
   }, { body: method === 'POST', optionalBody: true, bindBody: validatePlaybackBody });
   for (const method of ['GET', 'HEAD']) add(method, '/Audio/{itemId}/universal', async context => {
     const id = itemId(context), options = context.queryInput;
@@ -210,9 +212,12 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
   add('GET', '/Videos/{videoId}/{mediaSourceId}/Attachments/{index}', context => playback.attachment(guidValue(context.params.videoId,'videoId'),
     context.params.mediaSourceId, integerValue(context.params.index,'index'), { user: context.auth.User }), { public:true });
   const fileResponseHeaders = ['Content-Range', 'Accept-Ranges', 'Content-Length', 'ETag'];
+  const streamHeaders = [...fileResponseHeaders, ...deliveryResponseHeaders];
+  const delivery = (context: PlaybackQueryContext) => bindStreamDelivery(query(context, 'streamDelivery'),
+    query(context, 'mkvWindow'), query(context, 'mkvTracks'));
   for (const method of ['GET', 'HEAD']) {
-    add(method, '/Items/{itemId}/File', context => playback.file(itemId(context), { user: context.auth.User }),
-      { corsExposeHeaders: fileResponseHeaders });
+    add(method, '/Items/{itemId}/File', context => playback.file(itemId(context), { user: context.auth.User,
+      signal: context.signal, delivery: delivery(context) }), { corsExposeHeaders: streamHeaders, abortOnDisconnect: true });
     add(method, '/Items/{itemId}/Download', context => playback.download(itemId(context), { user: context.auth.User,
       auth: context.auth, recordActivity: method === 'GET' }), { policy: 'Download', corsExposeHeaders: fileResponseHeaders });
   }
@@ -224,10 +229,13 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
       // VideosController branches on its action argument. AudioHelper uses
       // the request's Static flag after positional parameters are applied.
       if (kind === 'Audio' ? options.Static : booleanValue(query(context, 'static'), 'static', false)) {
-        return playback.file(itemId(context), { user: selected, authenticated, mediaSourceId: options.MediaSourceId, playback: true, streamOptions: options });
+        return playback.file(itemId(context), { user: selected, authenticated, mediaSourceId: options.MediaSourceId, playback: true,
+          streamOptions: options, signal: context.signal, delivery: delivery(context) });
       }
       return playback.remuxStream(itemId(context), options);
-    }, { public: context => kind === 'Audio' ? bindStreaming(context, kind).Static : booleanValue(query(context, 'static'), 'static', false), abortOnDisconnect: true });
+    }, { public: context => query(context, 'streamDelivery') === undefined
+      && (kind === 'Audio' ? bindStreaming(context, kind).Static : booleanValue(query(context, 'static'), 'static', false)),
+    corsExposeHeaders: streamHeaders, abortOnDisconnect: true });
   }
   add('DELETE', '/Videos/ActiveEncodings', async context => {
     const deviceId = query(context, 'deviceId'), playSessionId = query(context, 'playSessionId');

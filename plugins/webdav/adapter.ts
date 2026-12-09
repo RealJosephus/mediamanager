@@ -675,6 +675,14 @@ export class WebDavAdapter implements StorageAdapter {
     };
   }
 
+  async resolveStreamSource(path: string, options: StorageRequest = {}) {
+    const scope = this.#scope(options);
+    try {
+      const headers = await this.#headers(scope);
+      return { url: this.#url(path).href, headers: Object.fromEntries(headers), redirectAllowed: !headers.has('Authorization') };
+    } finally { scope.dispose(); }
+  }
+
   async openRead(path: string, options: StorageReadOptions = {}): Promise<StorageReadHandle<AsyncGenerator<Uint8Array>>> {
     path = normalizePath(path);
     const requestedRange = normalizeRange(options.range);

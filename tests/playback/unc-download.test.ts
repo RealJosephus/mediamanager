@@ -60,7 +60,8 @@ test('UNC downloads resolve either separator on the same mount and suggest only 
     assert.equal(full.status, 200);
     assert.equal(full.headers.get('content-length'), '4');
     assert.equal(full.headers.get('access-control-allow-origin'), origin);
-    assert.equal(full.headers.get('access-control-expose-headers'), 'Content-Range, Accept-Ranges, Content-Length, ETag');
+    const exposed = full.headers.get('access-control-expose-headers')?.split(', ');
+    assert.deepEqual(exposed?.slice(0, 4), ['Content-Range', 'Accept-Ranges', 'Content-Length', 'ETag']);
     assert.equal(full.headers.has('content-disposition'), route === 'Download');
     assert.equal((await full.arrayBuffer()).byteLength, 0);
     const etag = full.headers.get('etag');

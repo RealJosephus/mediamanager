@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer, type Server } from 'node:http';
+import { Readable } from 'node:stream';
+import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
+import test, { type TestContext } from 'node:test';
+import { createProxyFetchHandler, stripMatroskaClusterBuffer } from '@mediamanager/proxy';
+import { AListAdapter } from '../../plugins/alist/adapter.js';
+import { vfsStreamResult } from '../../src/http/binary-result.js';
+import { bindStreamDelivery, negotiateStreamDelivery, readStreamProxy } from '../../src/playback/stream-delivery.js';
+import { StorageRegistry, VirtualFileSystem } from '../../src/storage/index.js';
+import { listeningPort } from '../helpers/listening-port.ts';
+
+async function listen(t: TestContext, server: Server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise<void>(resolve => { server.close(() => resolve()); });
+  });
+  return `http://127.0.0.1:${listeningPort(server)}`;
+}
+
+test('VFS stream policy serves all four routes, refreshes direct URLs and keeps legacy byte offsets', async t => {
+  const payload = Buffer.from([0xe7, 0x81, 0x00, 0xa3, 0x85, 0x81, 0x00, 0x00, 0x80, 0x24,
+    0xa3, 0x88, 0x82, 0x00, 0x00, 0x80, 0x76, 0x77, 0x78, 0x79]);
+  const bytes = Buffer.concat([Buffer.from([0x1f, 0x43, 0xb6, 0x75, 0x80 | payload.length]), payload]);
+  const stripped = Buffer.from(stripMatroskaClusterBuffer(bytes, [1]).output);
+  assert.ok(stripped.length < bytes.length);
+  let version = 0;
+  const originServer = createServer(async (req, res) => {
+    const url = new URL(req.url!, 'http://localhost');
+    if (url.pathname === '/api/fs/get') {
+      const parts: Buffer[] = [];
+      for await (const part of req) parts.push(part);
+      const { path } = JSON.parse(Buffer.concat(parts).toString('utf8'));
+      const query = path.includes('secret') ? '?key=trusted-fixture-credential'
+        : '?sign=fixture' + (++version) + ':' + (Math.floor(Date.now() / 1000) + 60);
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ code: 200, data: { name: 'movie.mkv', is_dir: false, size: bytes.length,
+        raw_url: '/objects' + path + query } }));
+      return;
+    }
+    const range = /^bytes=(\d+)-(\d+)$/u.exec(req.headers.range ?? '');
+    const start = range ? Number(range[1]) : 0, end = range ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1;
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Type', 'video/x-matroska');
+    res.setHeader('ETag', '"fixture"');
+    if (range) res.setHeader('Content-Range', `bytes ${start}-${end}/${bytes.length}`);
+    res.setHeader('Content-Length', end - start + 1);
+    res.writeHead(range ? 206 : 200).end(req.method === 'HEAD' ? undefined : bytes.subarray(start, end + 1));
+  });
+  const source = await listen(t, originServer);
+  const signingSecret = 'stream-delivery-fixture-signing-key';
+  const handleProxy = createProxyFetchHandler();
+  let proxyReads = 0;
+  const proxy = await listen(t, createServer(async (req, res) => {
+    proxyReads++;
+    try {
+      const headers = new Headers();
+      for (let i = 0; i < req.rawHeaders.length; i += 2) headers.append(req.rawHeaders[i], req.rawHeaders[i + 1]);
+      const result = await handleProxy(new Request(`http://${req.headers.host}${req.url}`, { method: req.method, headers }),
+        { PROXY_SIGNING_SECRET: signingSecret, ALLOW_PRIVATE_UPSTREAM: true });
+      res.writeHead(result.status, Object.fromEntries(result.headers));
+      if (result.body) Readable.fromWeb(result.body as unknown as NodeReadableStream).pipe(res);
+      else res.end();
+    } catch (error) { res.destroy(error instanceof Error ? error : undefined); }
+  }));
+  const registry = new StorageRegistry();
+  registry.registerType('alist', config => new AListAdapter(config as { baseUrl: string }));
+  await registry.createInstance('cloud', 'alist', { baseUrl: source });
+  t.after(() => registry.close());
+  const vfs = new VirtualFileSystem(registry);
+  vfs.mount({ path: '/media', instanceId: 'cloud', capabilities: {}, streamDelivery: [
+    { pathPrefix: '/', mode: 'server' }, { pathPrefix: '/remote', mode: 'proxy-via-server' },
+    { pathPrefix: '/remote/private', mode: 'server' }, { pathPrefix: '/direct', mode: 'redirect-302' },
+    { pathPrefix: '/delegated', mode: 'redirect-proxy' },
+  ] });
+  const proxyConfiguration = readStreamProxy({ MEDIAMANAGER_STREAM_PROXY_URL: proxy,
+    MEDIAMANAGER_STREAM_PROXY_SIGNING_SECRET: signingSecret });
+  const app = await listen(t, createServer(async (req, res) => {
+    try {
+      const { pathname, searchParams } = new URL(req.url!, 'http://localhost');
+      const mimeType = 'video/x-matroska';
+      const original = vfsStreamResult(vfs, pathname, { contentType: mimeType });
+      const selection = bindStreamDelivery(searchParams.get('delivery') ?? undefined,
+        searchParams.get('window') ?? undefined, searchParams.get('tracks') ?? undefined);
+      const result = selection ? await negotiateStreamDelivery(vfs, pathname, mimeType, selection, original, proxyConfiguration) : original;
+      await result.send(req, res);
+    } catch (error) { res.destroy(error instanceof Error ? error : undefined); }
+  }));
+
+  const window = `delivery=auto&window=0-${bytes.length - 1}&tracks=1`;
+  for (const [prefix, mode] of [['/remote/private', 'server'], ['/remote', 'proxy-via-server'], ['/remotely', 'server']]) {
+    const reply = await fetch(`${app}/media${prefix}/movie.mkv?${window}`);
+    assert.equal(reply.status, 200);
+    assert.equal(reply.headers.get('x-stream-strip-mode'), mode);
+    assert.equal(reply.headers.get('x-stream-raw-bytes'), String(bytes.length));
+    assert.equal(reply.headers.get('content-range'), null);
+    assert.deepEqual(Buffer.from(await reply.arrayBuffer()), stripped);
+  }
+  assert.equal(proxyReads, 1);
+  const firstDirect = await fetch(`${app}/media/direct/movie.mkv?delivery=auto`, { redirect: 'manual' });
+  const refreshed = await fetch(`${app}/media/direct/movie.mkv?delivery=auto`, { redirect: 'manual', headers: { Range: 'bytes=0-4' } });
+  for (const response of [firstDirect, refreshed]) {
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get('x-stream-strip-mode'), 'redirect-302');
+  }
+  assert.notEqual(firstDirect.headers.get('location'), refreshed.headers.get('location'));
+  const offset = await fetch(refreshed.headers.get('location')!, { headers: { Range: 'bytes=0-4' } });
+  assert.equal(offset.status, 206);
+  assert.deepEqual(Buffer.from(await offset.arrayBuffer()), bytes.subarray(0, 5));
+
+  const delegated = await fetch(`${app}/media/delegated/movie.mkv?${window}`, { redirect: 'manual' });
+  assert.equal(delegated.status, 302);
+  const delegatedBody = await fetch(delegated.headers.get('location')!);
+  assert.deepEqual(Buffer.from(await delegatedBody.arrayBuffer()), stripped);
+  const sealed = await fetch(`${app}/media/direct/secret.mkv?delivery=auto`, { redirect: 'manual' });
+  assert.equal(sealed.headers.get('x-stream-strip-mode'), 'redirect-proxy');
+  const ticket = new URL(sealed.headers.get('location')!).searchParams.get('ticket')!;
+  assert.doesNotMatch(Buffer.from(ticket.split('.')[0], 'base64url').toString('utf8'), /trusted-fixture-credential|127\.0\.0\.1/);
+  const received = await fetch(sealed.headers.get('location')!);
+  assert.deepEqual(Buffer.from(await received.arrayBuffer()), bytes);
+
+  const legacy = await fetch(`${app}/media/direct/movie.mkv`, { redirect: 'manual', headers: { Range: 'bytes=0-4' } });
+  assert.equal(legacy.status, 206);
+  assert.equal(legacy.headers.get('x-stream-strip-mode'), null);
+  assert.deepEqual(Buffer.from(await legacy.arrayBuffer()), bytes.subarray(0, 5));
+  const fallback = await fetch(`${app}/media/direct/movie.mkv?delivery=server`, { headers: { Range: 'bytes=0-4' } });
+  assert.equal(fallback.status, 206);
+  assert.equal(fallback.headers.get('x-stream-strip-mode'), 'server');
+  assert.deepEqual(Buffer.from(await fallback.arrayBuffer()), bytes.subarray(0, 5));
+});

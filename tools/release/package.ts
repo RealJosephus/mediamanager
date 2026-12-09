@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { copyRegular, createReleaseDirectory, deliverySkip, dependencyMaterials, dependencySkip, fileIdentity,
-  gitCommand, inside, install, json, removeOwned, sourceMaterials, tree, writeJson } from './materials.ts';
+  gitCommand, inside, install, json, minimalToolEnv, nodeCommand, npmCli, removeOwned, sourceMaterials, tree, writeJson } from './materials.ts';
 import { buildRuntime } from '../build.ts';
 import { runtimePath } from '../runtime-paths.ts';
 
@@ -47,10 +47,22 @@ export async function packageRelease(root: string, output: string) {
     await buildRuntime(root, { destination: output, tracked: sourceFiles });
     const cache = path.join(work, 'cache');
     const npmVersion = await install(output, cache, path.join(work, 'config'));
+    const releaseLock = await json(path.join(output, 'package-lock.json'));
+    const proxy = releaseLock.packages['node_modules/@mediamanager/proxy'];
+    // Read the archive installed from main out of this build's isolated npm cache.
+    const [archive]: { name: string; version: string; integrity: string }[] = JSON.parse(await nodeCommand([
+      await npmCli(), 'pack', proxy.resolved, '--offline', '--dry-run', '--json', '--ignore-scripts',
+      '--cache', cache, '--userconfig', path.join(work, 'config', 'npmrc'),
+      '--globalconfig', path.join(work, 'config', 'global-npmrc'),
+    ], { cwd: work, env: minimalToolEnv(process.env) }));
+    if (archive?.name !== '@mediamanager/proxy' || archive.version !== proxy.version) {
+      throw new Error('The cached proxy archive differs from the installed package.');
+    }
+    proxy.integrity = archive.integrity;
     const cacheOutput = path.join(output, 'dependency-cache');
     await cp(cache, cacheOutput, { recursive: true, filter: filename => path.basename(filename) !== '_logs' });
     const cacheFiles = await tree(output, 'dependency-cache');
-    const dependencies = await dependencyMaterials(output, await json(path.join(output, 'package-lock.json')), cacheFiles);
+    const dependencies = await dependencyMaterials(output, releaseLock, cacheFiles);
     if (dependencies.unavailableLicenseTexts.length > 0) {
       throw new Error('Release has unresolved dependency license texts: ' + dependencies.unavailableLicenseTexts.join(', '));
     }
