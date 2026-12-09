@@ -41,7 +41,7 @@ const normalizedShares = (shares: readonly unknown[]) => shares.map(entry => {
 const normalizedPlaylist = <FixtureValue extends { Shares: readonly unknown[]; OpenAccess: boolean; ItemIds: string[]; }>(playlist: FixtureValue) => ({ ...playlist, Shares: normalizedShares(playlist.Shares) });
 const normalizedShare = <FixtureValue extends { UserId: unknown; }>(share: FixtureValue) => ({ ...share, UserId: idKey(share.UserId) });
 const normalizedPlaylistData = <FixtureValue extends { OwnerUserId: unknown; Shares: Array<{ UserId: unknown; }> }>(data: FixtureValue) => ({ ...data, OwnerUserId: idKey(data.OwnerUserId), Shares: normalizedShares(data.Shares) });
-const item = <Value>(Id: Value, Type: string, Path: string, values: { IsFolder?: boolean; IsMovie?: boolean; MediaType?: string; UnratedType?: string; ParentId?: string; PresentationUniqueKey?: string; IsInMixedFolder?: boolean; Data?: string } = {}) => ({
+const item = <Value>(Id: Value, Type: string, Path: string, values: { IsFolder?: boolean; IsMovie?: boolean; MediaType?: string; UnratedType?: string; ParentId?: string; PresentationUniqueKey?: string; IsInMixedFolder?: boolean; Tags?: string; Data?: string } = {}) => ({
   Id, Type, Name: path.basename(Path), CleanName: path.basename(Path).toLowerCase(), SortName: path.basename(Path).toLowerCase(),
   Path, IsFolder: false, IsInMixedFolder: false, IsLocked: false, IsMovie: Type.endsWith('.Movie'),
   IsRepeat: false, IsSeries: false, IsVirtualItem: false, MediaType: 'Video', UnratedType: 'Movie', Data: '{}', ...values
@@ -225,17 +225,26 @@ for (const dialect of ['postgres']) test(`${dialect}: managed playlists preserve
       [idKey(ids.first), idKey(ids.second), idKey(ids.first), idKey(ids.second)]);
     await playlists.remove(first.Id, [idKey(ids.first).toUpperCase()], { user: editor });
     assert.equal((await playlists.get(first.Id, { user: owner })).ItemIds.length, 4, 'Removal is native case-sensitive.');
-    // DATA-4: unresolved playlist links (missing item row or null ChildId) must survive remove().
-    const unresolvedId = nativeGuid('72000000000000000000000000000099');
-    await database.insert('LinkedChildren', { ParentId: firstNativeId, ChildId: unresolvedId, SortOrder: 99, ChildType: 0 });
-    await playlists.remove(first.Id, [idKey(ids.first)], { user: editor });
+    // DATA-4: offline/inaccessible playlist links (missing on-disk file and hidden from the editing collaborator) must survive remove().
+    const offlineRestrictedId = nativeGuid('72000000000000000000000000000099');
+    const ownerOnlyValueId = nativeGuid('72000000000000000000000000000098');
+    await database.insert('BaseItems', item(offlineRestrictedId, 'MediaBrowser.Controller.Entities.Movies.Movie',
+      path.join(directory, 'offline-missing.mkv'), { Tags: 'OwnerOnly' }));
+    await database.insert('ItemValues', { ItemValueId: ownerOnlyValueId, Type: 4, Value: 'OwnerOnly', CleanValue: 'owneronly' });
+    await database.insert('ItemValuesMap', { ItemId: offlineRestrictedId, ItemValueId: ownerOnlyValueId });
+    await database.insert('LinkedChildren', { ParentId: firstNativeId, ChildId: offlineRestrictedId, SortOrder: 99, ChildType: 0 });
+    const restrictedEditor = testDouble<DtoUser & { MaxParentalRatingScore: null; MaxParentalRatingSubScore: null }>({
+      Id: ids.editor, Policy: { ...policy(false), BlockedTags: ['OwnerOnly'] }, MaxParentalRatingScore: null, MaxParentalRatingSubScore: null,
+    });
+    assert.equal((await playlists.getItems(first.Id, { user: restrictedEditor, dtoOptions: { EnableImages: false, EnableUserData: false } })).TotalRecordCount, 4);
+    await playlists.remove(first.Id, [idKey(ids.first)], { user: restrictedEditor });
     assert.deepEqual((await playlists.get(first.Id, { user: owner })).ItemIds,
-      [idKey(ids.second), idKey(ids.second)], 'One entry id removes every duplicate occurrence.');
+      [idKey(ids.second), idKey(ids.second), idKey(offlineRestrictedId)], 'One entry id removes every duplicate occurrence while preserving inaccessible/offline members.');
     const linksAfterRemove = await database.rows('LinkedChildren', { where: { ParentId: firstNativeId }, orderBy: [{ column: 'SortOrder', direction: 'ASC' }] });
-    assert.ok(linksAfterRemove.some(entry => entry.ChildId && idKey(entry.ChildId) === idKey(unresolvedId)),
-      'Unresolved LinkedChildren rows must be preserved when removing another playlist member.');
-    // Remove the unresolved entry explicitly so subsequent exact-row assertions stay deterministic.
-    await playlists.remove(first.Id, [idKey(unresolvedId)], { user: editor });
+    assert.ok(linksAfterRemove.some(entry => entry.ChildId && idKey(entry.ChildId) === idKey(offlineRestrictedId)),
+      'Offline/inaccessible LinkedChildren rows must be preserved when removing another playlist member.');
+    // Remove the offline/restricted entry explicitly so subsequent exact-row assertions stay deterministic.
+    await playlists.remove(first.Id, [idKey(offlineRestrictedId)], { user: owner });
     const page = await playlists.getItems(first.Id, { user: owner, startIndex: 1, limit: 1,
       dtoOptions: { EnableImages: false, EnableUserData: false } });
     assert.equal(page.TotalRecordCount, 2); assert.equal(page.StartIndex, 1); assert.equal(page.Items.length, 1);

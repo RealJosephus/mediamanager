@@ -274,7 +274,11 @@ test('CI-09 PERF-1 & PERF-4: visibility-constrained queries, similar items, and 
     { ...blank('BaseItems'), Id: allowedLib, TopParentId: allowedLib, Type: 'MediaBrowser.Controller.Entities.CollectionFolder', IsFolder: true, Name: 'Allowed Library', CleanName: 'allowed library', SortName: 'allowed library', PresentationUniqueKey: allowedLib, Data: '{}' },
     { ...blank('BaseItems'), Id: blockedLib, TopParentId: blockedLib, Type: 'MediaBrowser.Controller.Entities.CollectionFolder', IsFolder: true, Name: 'Blocked Library', CleanName: 'blocked library', SortName: 'blocked library', PresentationUniqueKey: blockedLib, Data: '{}' },
   ]);
-  await database.insert('ItemValues', { ItemValueId: id(900), Type: 2, Value: 'Sci-Fi', CleanValue: 'sci-fi' });
+  await database.insertBatch('ItemValues', [
+    { ItemValueId: id(900), Type: 2, Value: 'Sci-Fi', CleanValue: 'sci-fi' },
+    { ItemValueId: id(901), Type: 4, Value: 'RestrictedTag', CleanValue: 'restrictedtag' },
+    { ItemValueId: id(902), Type: 4, Value: 'SafeTag', CleanValue: 'safetag' },
+  ]);
 
   const diagnostics: Record<string, unknown> = {};
   for (const scale of [64, 256] as const) {
@@ -301,8 +305,11 @@ test('CI-09 PERF-1 & PERF-4: visibility-constrained queries, similar items, and 
       };
     });
     await database.insertBatch('BaseItems', movies);
-    await database.insertBatch('ItemValuesMap', movies.map(movie => ({ ItemValueId: id(900), ItemId: movie.Id })));
-    await database.client.query(`ANALYZE ${q(schema)}."BaseItems", ${q(schema)}."ItemValuesMap"`);
+    await database.insertBatch('ItemValuesMap', movies.flatMap(movie => [
+      { ItemValueId: id(900), ItemId: movie.Id },
+      { ItemValueId: movie.Tags === 'RestrictedTag' ? id(901) : id(902), ItemId: movie.Id },
+    ]));
+    await database.client.query(`ANALYZE ${q(schema)}."BaseItems", ${q(schema)}."ItemValues", ${q(schema)}."ItemValuesMap"`);
 
     const visibility = { topParentIds: [allowedLib], blockedTags: ['RestrictedTag'], maxRating: 10 };
     const pageD = await queryPostgresItemPage(database, {

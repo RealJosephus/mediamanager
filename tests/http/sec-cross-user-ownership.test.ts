@@ -23,6 +23,8 @@ test('CI-07: cross-user ownership, restricted library visibility, recording dele
   const secretMovieId = nativeGuid('60910000-0000-0000-0000-000000000004');
   const secretSeriesId = nativeGuid('60910000-0000-0000-0000-000000000005');
   const secretEpisodeId = nativeGuid('60910000-0000-0000-0000-000000000006');
+  const publicFolderId = nativeGuid('60910000-0000-0000-0000-000000000011');
+  const secretFolderId = nativeGuid('60910000-0000-0000-0000-000000000012');
   const publicDir = path.join(programDataPath, 'movies');
   const secretDir = path.join(programDataPath, 'secret-library');
   const secretSubDir = path.join(secretDir, 'Sub');
@@ -32,6 +34,15 @@ test('CI-07: cross-user ownership, restricted library visibility, recording dele
   await writeFile(secretMoviePath, 'secret-movie');
   await writeFile(secretEpisodePath, 'secret-episode');
 
+  const aggregateRoot = (await database.rows('BaseItems', { where: { Type: 'MediaBrowser.Controller.Entities.AggregateFolder' }, limit: 1 }))[0];
+  const aggregateRootId = aggregateRoot?.Id ?? nativeGuid('60910000-0000-0000-0000-000000000098');
+  if (!aggregateRoot) {
+    await database.insert('BaseItems', postgresTestRow('BaseItems', {
+      Id: aggregateRootId, ChannelId: emptyId, Type: 'MediaBrowser.Controller.Entities.AggregateFolder',
+      Name: 'Media Folders', CleanName: 'media folders', SortName: 'media folders', IsFolder: true, MediaType: 'Unknown',
+      Data: '{}', DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
+    }));
+  }
   const userRoot = (await database.rows('BaseItems', { where: { Type: 'MediaBrowser.Controller.Entities.UserRootFolder' }, limit: 1 }))[0];
   const userRootId = userRoot?.Id ?? nativeGuid('60910000-0000-0000-0000-000000000099');
   if (!userRoot) {
@@ -45,39 +56,51 @@ test('CI-07: cross-user ownership, restricted library visibility, recording dele
 
   await database.insertBatch('BaseItems', [
     postgresTestRow('BaseItems', {
+      Id: publicFolderId, ChannelId: emptyId, ParentId: aggregateRootId, TopParentId: publicFolderId,
+      Type: 'MediaBrowser.Controller.Entities.Folder', Name: 'movies', CleanName: 'movies', SortName: 'movies',
+      Path: publicDir, IsFolder: true, MediaType: 'Unknown', PresentationUniqueKey: idKey(publicFolderId),
+      Data: '{}', DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
+    }),
+    postgresTestRow('BaseItems', {
+      Id: secretFolderId, ChannelId: emptyId, ParentId: aggregateRootId, TopParentId: secretFolderId,
+      Type: 'MediaBrowser.Controller.Entities.Folder', Name: 'secret-library', CleanName: 'secret-library', SortName: 'secret-library',
+      Path: secretDir, IsFolder: true, MediaType: 'Unknown', PresentationUniqueKey: idKey(secretFolderId),
+      Data: '{}', DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
+    }),
+    postgresTestRow('BaseItems', {
       Id: publicLibId, ChannelId: emptyId, ParentId: userRootId, TopParentId: publicLibId,
       Type: 'MediaBrowser.Controller.Entities.CollectionFolder', Name: 'Public Movies', CleanName: 'public movies', SortName: 'public movies',
-      Path: publicDir, IsFolder: true, MediaType: 'Unknown', PresentationUniqueKey: idKey(publicLibId),
+      Path: path.join(programDataPath, 'root', 'default', 'Public Movies'), IsFolder: true, MediaType: 'Unknown', PresentationUniqueKey: idKey(publicLibId),
       Data: JSON.stringify({ CollectionType: 'movies', PhysicalLocationsList: [publicDir] }),
       DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
     }),
     postgresTestRow('BaseItems', {
       Id: secretLibId, ChannelId: emptyId, ParentId: userRootId, TopParentId: secretLibId,
       Type: 'MediaBrowser.Controller.Entities.CollectionFolder', Name: 'Secret Library', CleanName: 'secret library', SortName: 'secret library',
-      Path: secretDir, IsFolder: true, MediaType: 'Unknown', PresentationUniqueKey: idKey(secretLibId),
+      Path: path.join(programDataPath, 'root', 'default', 'Secret Library'), IsFolder: true, MediaType: 'Unknown', PresentationUniqueKey: idKey(secretLibId),
       Data: JSON.stringify({ CollectionType: 'movies', PhysicalLocationsList: [secretDir] }),
       DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
     }),
     postgresTestRow('BaseItems', {
-      Id: secretSubfolderId, ChannelId: emptyId, ParentId: secretLibId, TopParentId: secretLibId,
+      Id: secretSubfolderId, ChannelId: emptyId, ParentId: secretFolderId, TopParentId: secretFolderId,
       Type: 'MediaBrowser.Controller.Entities.Folder', Name: 'Secret Subfolder', CleanName: 'secret subfolder', SortName: 'secret subfolder',
       Path: secretSubDir, IsFolder: true, MediaType: 'Unknown', PresentationUniqueKey: idKey(secretSubfolderId),
       Data: '{}', DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
     }),
     postgresTestRow('BaseItems', {
-      Id: secretMovieId, ChannelId: emptyId, ParentId: secretSubfolderId, TopParentId: secretLibId,
+      Id: secretMovieId, ChannelId: emptyId, ParentId: secretSubfolderId, TopParentId: secretFolderId,
       Type: 'MediaBrowser.Controller.Entities.Movies.Movie', Name: 'Secret Feature', CleanName: 'secret feature', SortName: 'secret feature',
       Path: secretMoviePath, IsMovie: true, MediaType: 'Video', Genres: 'SecretGenre', PresentationUniqueKey: idKey(secretMovieId),
       Data: '{"VideoType":"VideoFile"}', DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
     }),
     postgresTestRow('BaseItems', {
-      Id: secretSeriesId, ChannelId: emptyId, ParentId: secretSubfolderId, TopParentId: secretLibId,
+      Id: secretSeriesId, ChannelId: emptyId, ParentId: secretSubfolderId, TopParentId: secretFolderId,
       Type: 'MediaBrowser.Controller.Entities.TV.Series', Name: 'Secret Show', CleanName: 'secret show', SortName: 'secret show',
       Path: secretSubDir, IsFolder: true, IsSeries: true, MediaType: 'Video', PresentationUniqueKey: idKey(secretSeriesId),
       Data: '{}', DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
     }),
     postgresTestRow('BaseItems', {
-      Id: secretEpisodeId, ChannelId: emptyId, ParentId: secretSeriesId, TopParentId: secretLibId,
+      Id: secretEpisodeId, ChannelId: emptyId, ParentId: secretSeriesId, TopParentId: secretFolderId,
       SeriesId: secretSeriesId, SeriesName: 'Secret Show',
       Type: 'MediaBrowser.Controller.Entities.TV.Episode', Name: 'Future Secret Episode', CleanName: 'future secret episode', SortName: 'future secret episode',
       Path: secretEpisodePath, MediaType: 'Video', PresentationUniqueKey: idKey(secretEpisodeId),
@@ -85,24 +108,26 @@ test('CI-07: cross-user ownership, restricted library visibility, recording dele
       Data: '{"VideoType":"VideoFile"}', DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
     }),
   ]);
-  await database.update('BaseItems', { Id: metadataMovieId }, { ParentId: publicLibId, TopParentId: publicLibId });
+  await database.update('BaseItems', { Id: metadataMovieId }, { ParentId: publicFolderId, TopParentId: publicFolderId });
   await database.insertBatch('AncestorIds', [
-    { ItemId: metadataMovieId, ParentItemId: publicLibId },
-    { ItemId: metadataMovieId, ParentItemId: userRootId },
+    { ItemId: publicFolderId, ParentItemId: aggregateRootId },
+    { ItemId: secretFolderId, ParentItemId: aggregateRootId },
+    { ItemId: metadataMovieId, ParentItemId: publicFolderId },
+    { ItemId: metadataMovieId, ParentItemId: aggregateRootId },
     { ItemId: publicLibId, ParentItemId: userRootId },
     { ItemId: secretLibId, ParentItemId: userRootId },
-    { ItemId: secretSubfolderId, ParentItemId: secretLibId },
-    { ItemId: secretSubfolderId, ParentItemId: userRootId },
+    { ItemId: secretSubfolderId, ParentItemId: secretFolderId },
+    { ItemId: secretSubfolderId, ParentItemId: aggregateRootId },
     { ItemId: secretMovieId, ParentItemId: secretSubfolderId },
-    { ItemId: secretMovieId, ParentItemId: secretLibId },
-    { ItemId: secretMovieId, ParentItemId: userRootId },
+    { ItemId: secretMovieId, ParentItemId: secretFolderId },
+    { ItemId: secretMovieId, ParentItemId: aggregateRootId },
     { ItemId: secretSeriesId, ParentItemId: secretSubfolderId },
-    { ItemId: secretSeriesId, ParentItemId: secretLibId },
-    { ItemId: secretSeriesId, ParentItemId: userRootId },
+    { ItemId: secretSeriesId, ParentItemId: secretFolderId },
+    { ItemId: secretSeriesId, ParentItemId: aggregateRootId },
     { ItemId: secretEpisodeId, ParentItemId: secretSeriesId },
     { ItemId: secretEpisodeId, ParentItemId: secretSubfolderId },
-    { ItemId: secretEpisodeId, ParentItemId: secretLibId },
-    { ItemId: secretEpisodeId, ParentItemId: userRootId },
+    { ItemId: secretEpisodeId, ParentItemId: secretFolderId },
+    { ItemId: secretEpisodeId, ParentItemId: aggregateRootId },
   ]);
 
   const alice = await runtime.users.createUser({ Name: 'Alice', Password: 'alice-password' });

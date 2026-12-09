@@ -107,7 +107,7 @@ async function setup<Value extends object = {}>(t: import('node:test').TestConte
   });
   for (const callback of ready) {
     await callback(testDouble<import('../../src/plugins/plugin-context.js').PluginCapabilities>({
-      metadataEnabled: true, metadataVfs: vfs, userData, spoolRoot, fileSystem: testFileSystem,
+      metadataEnabled: true, metadataFiles: { vfs, spoolRoot }, userData, fileSystem: testFileSystem,
     }));
   }
   const errors: unknown[] = []; const logger = { error: (error: { message: unknown }) => errors.push(error.message) };
