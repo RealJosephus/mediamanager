@@ -414,12 +414,13 @@ for (const dialect of ['postgres']) {
   });
   for (const scene of [
     { name: 'movie-mixed-source', sourceName: 'track.disc', videoType: 'VideoFile', remaining: ['sibling.keep'] },
-    { name: 'movie-directory-source', sourceName: 'track.dvd.disc', videoType: 'Dvd', remaining: ['sibling.keep'] },
+    { name: 'movie-directory-source', sourceName: 'track.dvd.disc', videoType: 'Dvd',
+      remaining: ['sibling.keep', 'track-cover.jpg', 'track.nfo'] },
     { name: 'episode-file-source', sourceName: 'track.bluray.disc', videoType: 'BluRay',
       remaining: ['sibling.keep', 'track-cover.jpg', 'track.nfo'] },
     { name: 'movie-mixed-source', sourceName: 'track.iso', videoType: 'Iso', placeholder: false, remaining: ['sibling.keep'] },
     { name: 'movie-directory-source', sourceName: 'track.dvd.iso', videoType: 'Iso', placeholder: false,
-      remaining: ['sibling.keep'] },
+      remaining: ['sibling.keep', 'track-cover.jpg', 'track.nfo'] },
     { name: 'episode-file-source', sourceName: 'track.bluray.img', videoType: 'Iso', placeholder: false,
       remaining: ['sibling.keep', 'track-cover.jpg', 'track.nfo'] }
   ]) test(`${dialect}: ${scene.sourceName} uses ${scene.name} deletion paths`, options, async t => {
