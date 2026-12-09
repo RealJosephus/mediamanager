@@ -49,6 +49,9 @@ function validateAdapter(instance: unknown): asserts instance is StorageAdapter 
   if (field(instance, 'openResponse') !== undefined && typeof field(instance, 'openResponse') !== 'function') {
     throw new TypeError('The storage response reader must be a function.');
   }
+  if (field(instance, 'resolveStreamSource') !== undefined && typeof field(instance, 'resolveStreamSource') !== 'function') {
+    throw new TypeError('The storage stream resolver must be a function.');
+  }
   if (field(instance, 'getSpace') !== undefined && typeof field(instance, 'getSpace') !== 'function') {
     throw new TypeError('The storage capacity reader must be a function.');
   }

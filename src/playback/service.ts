@@ -9,6 +9,7 @@ import { identityPathStyle } from '../storage/uri.js';
 import { HttpResult, httpError, notFound } from '../http/binding.js';
 import { vfsStreamResult, BinaryResult } from '../http/binary-result.js';
 import { remoteStaticStreamResult } from './remote-static.js';
+import { negotiateStreamDelivery, type StreamDeliverySelection, type readStreamProxy } from './stream-delivery.js';
 import { StorageError, checkAbort } from '../storage/errors.js';
 import { defaultVttTimestampMapMpegts, masterPlaylist, mainPlaylist, storedKeyframeData, subtitlePlaylist } from './hls.js';
 import { probeKeyframes } from '../media-execution/keyframes.js';
@@ -61,7 +62,8 @@ interface PlaybackItem extends UserDataItem {
 
 type PlaybackSourcePayload = LiveTvDiscoveredSource & NegotiationSource;
 
-type PlaybackStorage = Pick<VirtualFileSystem, 'resolve' | 'openRead' | 'openResponse' | 'stat' | 'capabilities' | 'openReadSnapshot'>;
+type PlaybackStorage = Pick<VirtualFileSystem, 'resolve' | 'openRead' | 'openResponse' | 'stat' | 'capabilities' | 'openReadSnapshot'>
+  & Partial<Pick<VirtualFileSystem, 'resolveStreamDelivery'>>;
 type PlaybackLibrary = {
   store: Pick<PostgresStore<PostgresDatabase>, 'run' | 'transaction'>;
   getItemRecord(id: ItemId, options?: { user?: PlaybackUser }): PromiseLike<PlaybackItem>;
@@ -88,6 +90,7 @@ interface PlaybackDependencies<Library extends PlaybackLibrary = PlaybackLibrary
   getNetworkConfiguration?(): { BaseUrl?: string | null };
   getSmartApiUrl?(request: IncomingMessage): string;
   serverVersion?: string;
+  streamProxy?: ReturnType<typeof readStreamProxy>;
   isLocalNetwork?(address: string | null | undefined): boolean;
   probe?: PlaybackProbe;
   extraction?: Pick<ExtractionService, 'supportsSubtitle' | 'subtitle' | 'attachment'>;
@@ -143,6 +146,8 @@ export interface PlaybackFileOptions extends PlaybackAccess {
   filename?: boolean;
   playback?: boolean;
   streamOptions?: PlaybackStreamingOptions;
+  delivery?: StreamDeliverySelection;
+  signal?: AbortSignal;
 }
 export interface PlaybackStreamingOptions extends HlsOptions, PlaybackAccess {
   authenticated?: boolean;
@@ -221,6 +226,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
   #subtitlePreparations = new Set<Promise<unknown>>();
 
   declare readonly library: Library;
+  declare readonly streamProxy?: ReturnType<typeof readStreamProxy>;
   declare readonly vfs?: Storage;
   declare readonly identityMap?: PlaybackDependencies['identityMap'];
   declare readonly sidecarIdentityMap?: PlaybackDependencies['sidecarIdentityMap'];
@@ -258,9 +264,9 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const { library, vfs, identityMap, sidecarIdentityMap = identityMap, sessions, activities, configuration = {}, getEncodingOptions,
       getNetworkConfiguration = () => ({ BaseUrl: '' }),
       getSmartApiUrl = request => `${request.socket && 'encrypted' in request.socket && request.socket.encrypted ? 'https' : 'http'}://${request.headers.host}`,
-      serverVersion = '13.0.0', isLocalNetwork, probe, extraction, remux, hls, keyframes, getLiveTvMediaSources, getLiveStreams } = options;
+      serverVersion = '13.0.0', streamProxy, isLocalNetwork, probe, extraction, remux, hls, keyframes, getLiveTvMediaSources, getLiveStreams } = options;
     if (typeof getEncodingOptions !== 'function') throw new TypeError('Playback requires current encoding configuration.');
-    Object.assign(this, { library, vfs, identityMap, sidecarIdentityMap, sessions, activities, getEncodingOptions, getNetworkConfiguration, getSmartApiUrl, serverVersion, isLocalNetwork, probe, extraction, remux, hls, getLiveTvMediaSources, getLiveStreams });
+    Object.assign(this, { library, vfs, identityMap, sidecarIdentityMap, sessions, activities, getEncodingOptions, getNetworkConfiguration, getSmartApiUrl, serverVersion, streamProxy, isLocalNetwork, probe, extraction, remux, hls, getLiveTvMediaSources, getLiveStreams });
     Object.defineProperty(this, 'configuration', { get() { const { configuration: current = configuration } = options; return current; } });
     this.keyframes = keyframes ?? (library?.store && vfs ? new MatroskaKeyframeService({
       store: library.store, vfs, onError: error => hls?.onError?.(error),
@@ -528,7 +534,8 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
   }
 
-  async file(itemId: ItemId, { user, authenticated = Boolean(user), mediaSourceId, filename = false, playback = false, streamOptions }: PlaybackFileOptions = {}) {
+  async file(itemId: ItemId, { user, authenticated = Boolean(user), mediaSourceId, filename = false, playback = false, streamOptions,
+    delivery, signal }: PlaybackFileOptions = {}) {
     let item = await this.library.getItemRecord(itemId, { user });
     if (playback && user && !user.Policy.EnableMediaPlayback) throw httpError(403, 'Media playback is not allowed.');
     if (mediaSourceId && mediaSourceId.toLowerCase() !== item.Id.replaceAll('-', '').toLowerCase()) {
@@ -541,16 +548,27 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       // shortcuts use their URL; Audio and /Items/{id}/File retain the file.
       const source = (await this.library.getMediaSources(item.Id, { user }))
         .find(value => lowerSourceId(value) === item.Id.replaceAll('-', '').toLowerCase());
-      if (source?.Protocol === 'Http') return remoteStaticStreamResult(this.#mediaStorage(), this.accessPath(item, source.Path, false),
-        { headers: source.RequiredHttpHeaders, serverVersion: this.serverVersion });
+      if (source?.Protocol === 'Http') {
+        const storage = this.#mediaStorage(), access = this.accessPath(item, source.Path, false);
+        const original = remoteStaticStreamResult(storage, access,
+          { headers: source.RequiredHttpHeaders, serverVersion: this.serverVersion, includeEntityTag: Boolean(delivery) });
+        if (!delivery) return original;
+        const contentType = getMimeType(source.Path ? new URL(source.Path).pathname : undefined);
+        const extraHeaders = source.RequiredHttpHeaders instanceof Map
+          ? Object.fromEntries(source.RequiredHttpHeaders) : source.RequiredHttpHeaders;
+        return negotiateStreamDelivery(storage, access, contentType, delivery, original, this.streamProxy,
+          { signal, extraHeaders });
+      }
       if (source && source.Protocol !== 'File') throw httpError(400, `Input protocol ${source.Protocol} cannot be streamed statically`);
       if (streamOptions?.MediaType === 'Video' && source && (source.VideoType === 'Dvd' || source.VideoType === 'BluRay')) {
         if (!authenticated && !user) throw httpError(401, 'Authentication is required for disc remuxing.');
         return this.remuxStream(item.Id, { ...streamOptions, user, authenticated, MediaSourceId: source.Id, Container: streamOptions.Container || 'ts' });
       }
     }
-    return vfsStreamResult(this.#mediaStorage(), this.accessPath(item), { contentType: getMimeType(item.Path), includeEntityTag: !playback,
+    const storage = this.#mediaStorage(), access = this.accessPath(item), contentType = getMimeType(item.Path);
+    const original = vfsStreamResult(storage, access, { contentType, includeEntityTag: !playback || Boolean(delivery),
       filename: filename && item.Path != null ? path.win32.basename(item.Path).replaceAll('"', '') : undefined });
+    return delivery ? negotiateStreamDelivery(storage, access, contentType, delivery, original, this.streamProxy, { signal }) : original;
   }
 
   async download(itemId: ItemId, { user, auth = {}, recordActivity = true }:

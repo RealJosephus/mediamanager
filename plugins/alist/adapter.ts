@@ -8,7 +8,7 @@ import { approveOutboundDestination, fetchApprovedDestination } from '@mediamana
 import type {
   AdapterListOptions, StorageAdapter, StorageCapabilities, StorageDeleteOptions, StorageDirectoryEntry,
   StorageDirectoryPage, StorageMkdirOptions, StorageReadHandle, StorageReadOptions, StorageRenameOptions,
-  StorageFetchRequest, StorageRequest, StorageWriteData, StorageWriteOptions, StorageWriteResult
+  StorageFetchRequest, StorageRequest, StorageStreamSource, StorageWriteData, StorageWriteOptions, StorageWriteResult
 } from '@mediamanager/plugin-sdk/storage/contracts';
 import type { ClosedByteRange } from '@mediamanager/plugin-sdk/storage/range';
 
@@ -71,6 +71,17 @@ function safeUrl(value: string | URL, base?: URL): URL {
     throw new StorageError('invalid-response', 'The backend supplied an unsupported download URL.');
   }
   return url;
+}
+
+function downloadExpiry(url: URL): number | undefined {
+  const parameters = new Map(Array.from(url.searchParams, ([name, value]) => [name.toLowerCase(), value] as const));
+  const alist = /^[\w+/-]+={0,2}:(\d{10})$/u.exec(parameters.get('sign') ?? '');
+  if (alist && parameters.size === 1) return Number(alist[1]) * 1000;
+  const date = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/u.exec(parameters.get('x-amz-date') ?? '');
+  const ttl = Number(parameters.get('x-amz-expires'));
+  if (date && parameters.has('x-amz-signature') && Number.isSafeInteger(ttl) && ttl > 0) {
+    return Date.parse(`${date[1]}-${date[2]}-${date[3]}T${date[4]}:${date[5]}:${date[6]}Z`) + ttl * 1000;
+  }
 }
 
 const statusCodes: Readonly<Record<number, string | undefined>> = {
@@ -328,6 +339,19 @@ export class AListAdapter implements Omit<StorageAdapter, 'mkdir' | 'delete' | '
   }
 
   async stat(path: string, options: StorageRequest = {}): Promise<StorageDirectoryEntry> { return objectInfo(await this.#get(path, options)); }
+
+  async resolveStreamSource(path: string, options: StorageRequest = {}): Promise<StorageStreamSource | undefined> {
+    const payload = await this.#get(normalizePath(path), options);
+    const data: Readonly<Record<string, unknown>> = Object(payload);
+    if (objectInfo(payload).kind !== 'file' || typeof data.raw_url !== 'string' || !data.raw_url) return;
+    const url = safeUrl(data.raw_url, this.#baseUrl);
+    const host = url.hostname.replace(/^\[|\]$|\.+$/gu, '').toLowerCase();
+    if (blockedDownloadHosts.has(host)) throw new StorageError('invalid-response', 'The backend download target is disallowed.');
+    await approveOutboundDestination(url, { allowedPrivateHosts: url.origin === this.#baseUrl.origin ? [this.#baseUrl.hostname] : [],
+      signal: options.signal });
+    const expiresAt = downloadExpiry(url);
+    return { url: url.href, expiresAt, redirectAllowed: !url.search || expiresAt !== undefined && expiresAt > Date.now() };
+  }
 
   async listPage(path: string, options: AdapterListOptions = {}): Promise<StorageDirectoryPage> {
     path = normalizePath(path);

@@ -261,6 +261,20 @@ export class HttpAdapter implements StorageAdapter {
     }
   }
 
+  async resolveStreamSource(path: string, options: StorageRequest = {}) {
+    const url = sourceUrl(path);
+    const headers: Record<string, string> = {};
+    if (url.username || url.password) {
+      headers.Authorization = 'Basic ' + Buffer.from(`${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`).toString('base64');
+      url.username = '';
+      url.password = '';
+    }
+    const scoped = this.#uriPrefixes.some(prefix => sourceUriWithin(url.href, prefix.identityRoot, prefix.caseSensitive));
+    await approveOutboundDestination(url, { allowedPrivateOrigins: scoped ? [url.origin] : [],
+      allowedPrivateHosts: scoped ? [] : this.#privateHosts, signal: options.signal });
+    return { url: url.href, headers, redirectAllowed: !url.search && !headers.Authorization };
+  }
+
   openResponse(path: string, options: HttpResponseOptions = {}): Promise<HttpSourceResponse> {
     const opening = this.#openResponse(path, options);
     this.#opening.add(opening);

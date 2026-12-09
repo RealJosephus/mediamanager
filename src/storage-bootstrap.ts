@@ -244,7 +244,7 @@ function mountIdentityOverlays(vfs: VirtualFileSystem, declarations: readonly Co
   for (const mount of declarations) publish(mount);
   const occupied = new Map(mounts.map(mount=>[mount.path,mount]));
   const signature = (mount: ConfiguredMount) => JSON.stringify([mount.instanceId,mount.root,
-    writeCapabilities.map(name=>mount.capabilities[name]===true)]);
+    writeCapabilities.map(name=>mount.capabilities[name]===true), mount.streamDelivery]);
   for (const prefixes of groups) for (const parent of prefixes) {
     if (parent.style === 'uri') continue;
     const mapping = new IdentityAccessMap(); mapping.addPrefix(parent);
@@ -258,8 +258,16 @@ function mountIdentityOverlays(vfs: VirtualFileSystem, declarations: readonly Co
       const covering = mounts.filter(mount=>isWithin(source,mount.path)).sort((left,right)=>right.path.length-left.path.length)[0];
       const projected = mounts.filter(mount=>isWithin(mount.path,source)).map(mount=>({...mount,path:joinPath(target,mount.path.slice(source.length)),
         caseSensitive: mount.path === source ? child.caseSensitive ?? true : mount.caseSensitive}));
-      if (covering && covering.path!==source) projected.push({...covering,path:target,root:joinPath(covering.root,source.slice(covering.path.length)),
-        caseSensitive: child.caseSensitive ?? true});
+      if (covering && covering.path!==source) {
+        const subpath = normalizePath(`/${source.slice(covering.path.length)}`);
+        const rules = covering.streamDelivery?.map(rule => ({ ...rule, pathPrefix: normalizePath(rule.pathPrefix) }));
+        const inherited = rules?.filter(rule => isWithin(subpath, rule.pathPrefix))
+          .sort((left, right) => right.pathPrefix.length - left.pathPrefix.length)[0];
+        const descendants = rules?.filter(rule => rule.pathPrefix !== subpath && isWithin(rule.pathPrefix, subpath))
+          .map(rule => ({ ...rule, pathPrefix: rule.pathPrefix.slice(subpath.length) }));
+        projected.push({ ...covering, path: target, root: joinPath(covering.root, subpath), caseSensitive: child.caseSensitive ?? true,
+          ...(rules && { streamDelivery: [...descendants ?? [], ...(inherited ? [{ ...inherited, pathPrefix: '/' }] : [])] }) });
+      }
       for (const mount of projected) {
         const existing=occupied.get(mount.path);
         if (existing) {

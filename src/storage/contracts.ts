@@ -134,6 +134,14 @@ export interface StorageResponseHandle extends StorageLease {
   stream: StorageBytes;
 }
 
+/** A storage plugin may delegate a read without exposing its management credentials. */
+export interface StorageStreamSource {
+  url: string;
+  headers?: Readonly<Record<string, string>>;
+  redirectAllowed: boolean;
+  expiresAt?: number;
+}
+
 export interface StorageReadSnapshot extends StorageLease {
   kind: 'file';
   size: bigint;
@@ -180,6 +188,7 @@ export interface StorageAdapter extends StorageLease {
   health(options?: StorageRequest): Awaitable<{ state: string; retryAfter?: number | string | null }>;
   openReadSnapshot?(path: string, options?: StorageRequest): Awaitable<StorageReadSnapshot | null | undefined>;
   openResponse?(path: string, options?: StorageResponseOptions): Awaitable<StorageResponseHandle>;
+  resolveStreamSource?(path: string, options?: StorageRequest): Awaitable<StorageStreamSource | undefined>;
   getSpace?(path: string, options?: StorageRequest): Awaitable<StorageCapacity | null>;
   watch?(path: string, options: StorageWatchOptions): Awaitable<StorageLease>;
   write?(path: string, data: StorageWriteData, options?: StorageWriteOptions): Awaitable<StorageWriteResult>;

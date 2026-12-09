@@ -23,9 +23,18 @@ export interface StorageMountDefinition {
   root?: string;
   capabilities: MountCapabilityDeclaration;
   caseSensitive?: boolean;
+  streamDelivery?: readonly StorageStreamRule[];
 }
 
-export type StorageMount = Readonly<Omit<Required<StorageMountDefinition>, 'caseSensitive'> & { caseSensitive?: boolean }>;
+const storageStreamModes = ['server', 'proxy-via-server', 'redirect-302', 'redirect-proxy'] as const;
+export type StorageStreamMode = typeof storageStreamModes[number];
+export interface StorageStreamRule {
+  readonly pathPrefix: string;
+  readonly mode: StorageStreamMode;
+}
+
+export type StorageMount = Readonly<Required<Pick<StorageMountDefinition, 'path' | 'instanceId' | 'root' | 'capabilities'>>
+  & Pick<StorageMountDefinition, 'caseSensitive' | 'streamDelivery'>>;
 export interface ResolvedStorageMount {
   mount: StorageMount;
   path: string;
@@ -92,6 +101,21 @@ function syntheticEntry(path: string): StorageDirectoryEntry {
   return { name: baseName(path), kind: 'directory', size: null, version: null, synthetic: true };
 }
 
+function streamRules(rules: readonly StorageStreamRule[], insensitive: boolean): readonly StorageStreamRule[] {
+  if (!Array.isArray(rules)) throw new TypeError('Mount stream delivery rules must be an array.');
+  const prefixes = new Set<string>();
+  const parsed = rules.map((rule: StorageStreamRule) => {
+    if (!rule || typeof rule !== 'object' || Object.keys(rule).some(key => key !== 'pathPrefix' && key !== 'mode')
+      || !storageStreamModes.includes(rule.mode)) throw new TypeError('Invalid mount stream delivery rule.');
+    const pathPrefix = normalizePath(rule.pathPrefix);
+    const canonical = insensitive ? pathPrefix.toLowerCase() : pathPrefix;
+    if (prefixes.has(canonical)) throw new TypeError('Mount stream delivery prefixes must be unique.');
+    prefixes.add(canonical);
+    return Object.freeze({ pathPrefix, mode: rule.mode });
+  });
+  return Object.freeze(parsed.sort((left, right) => right.pathPrefix.length - left.pathPrefix.length));
+}
+
 export class VirtualFileSystem {
   #registry: StorageInstances;
   #isInstanceAdmitted: ((id: string) => boolean) | undefined;
@@ -107,7 +131,7 @@ export class VirtualFileSystem {
 
   mount(definition: StorageMountDefinition, { deferred = false }: { deferred?: boolean } = {}): void {
     if (!definition || typeof definition !== 'object' || Array.isArray(definition)
-      || Object.keys(definition).some(name => !['path', 'instanceId', 'root', 'capabilities', 'caseSensitive'].includes(name))) {
+      || Object.keys(definition).some(name => !['path', 'instanceId', 'root', 'capabilities', 'caseSensitive', 'streamDelivery'].includes(name))) {
       throw new TypeError('Storage mount configuration is invalid.');
     }
     let { path, instanceId, root = '/', capabilities, caseSensitive } = definition;
@@ -130,9 +154,9 @@ export class VirtualFileSystem {
     }
     if (adapter) mountCapabilities(capabilities, adapter);
     else mountCapabilities(capabilities);
-    const stored: StorageMount = caseSensitive === undefined
-      ? Object.freeze({ path, instanceId, root, capabilities: Object.freeze({ ...capabilities }) })
-      : Object.freeze({ path, instanceId, root, capabilities: Object.freeze({ ...capabilities }), caseSensitive });
+    const stored: StorageMount = Object.freeze({ path, instanceId, root, capabilities: Object.freeze({ ...capabilities }),
+      ...(caseSensitive !== undefined && { caseSensitive }),
+      ...(definition.streamDelivery !== undefined && { streamDelivery: streamRules(definition.streamDelivery, incomingCaseInsensitive) }) });
     this.#mounts.set(path, stored);
     this.#mountRevision++;
   }
@@ -151,6 +175,18 @@ export class VirtualFileSystem {
     if (this.#isInstanceAdmitted?.(instanceId) === false) throw new StorageError('not-supported', 'The storage plugin is unavailable.');
     const adapter = this.#registry.getInstance(instanceId);
     return { ...resolved, adapter, capabilities: mountCapabilities(resolved.mount.capabilities, adapter) };
+  }
+
+  async resolveStreamDelivery(path: string, options: StorageRequest = {}) {
+    checkAbort(options.signal);
+    const resolved = this.resolve(path);
+    const relative = normalizePath(`/${normalizePath(path).slice(resolved.mount.path.length)}`);
+    const key = isMountCaseInsensitive(resolved.mount) ? (value: string) => value.toLowerCase() : (value: string) => value;
+    const rule = resolved.mount.streamDelivery?.find(rule => isWithin(key(relative), key(rule.pathPrefix)));
+    const mode: StorageStreamMode = rule?.mode ?? 'server';
+    const source = mode === 'server' ? undefined : await resolved.adapter.resolveStreamSource?.(resolved.path, options);
+    checkAbort(options.signal);
+    return { mode, source };
   }
 
   #overlays(path: string): Map<string, StorageDirectoryEntry> {

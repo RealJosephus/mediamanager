@@ -10,5 +10,5 @@ export { probeRaw, buildHttpProbeArguments } from './ffprobe.js';
 export { normalizeProbe, estimatedAudioBitrate, probeFrameRate } from './probe-normalizer.js';
 export type {
   StorageAdapter, StorageCapabilities, StorageDirectoryEntry, StorageReadHandle, StorageReadOptions,
-  StorageResponseHandle, StorageResponseOptions, StorageWriteOptions
+  StorageResponseHandle, StorageResponseOptions, StorageStreamSource, StorageWriteOptions
 } from './contracts.js';
