@@ -17,7 +17,7 @@ async function zip(entries: readonly (readonly [string, Buffer])[]) {
   for (const [name, bytes] of entries) archive.addBuffer(bytes, name, { compress: false });
   archive.end();
   const parts: Buffer[] = [];
-  for await (const chunk of archive.outputStream) parts.push(chunk);
+  for await (const chunk of archive.outputStream) parts.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
   return Buffer.concat(parts);
 }
 
