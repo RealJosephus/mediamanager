@@ -369,6 +369,13 @@ test('actual Download authorization, typed gates, attachment bytes and committed
     for (const sample of input.cases) {
       const expected = report.native.find((entry: { name: string; }) => entry.name === sample.name), actual = report.node.find((entry: { name: string; }) => entry.name === sample.name);
       try {
+        if (sample.name === 'head-method-selection') {
+          assert.equal(fixtureValue(expected, 'functional', 'response', 'status'), 405);
+          const head = fixtureObject(actual, 'functional');
+          const get = fixtureObject(report.node.find(entry => entry.name === 'regular-book'), 'functional', 'response');
+          assert.deepEqual(head, { response: { ...get, bytes: 0, sha256: sha(Buffer.alloc(0)) }, activity: [] });
+          continue;
+        }
         assert.deepEqual(fixtureValue(actual, "functional"), fixtureValue(expected, "functional"));
         const expectedReads = report.sourceReads.filter(entry => entry.runtime === 'native' && entry.case === sample.name);
         const actualReads = report.sourceReads.filter(entry => entry.runtime === 'node' && entry.case === sample.name);

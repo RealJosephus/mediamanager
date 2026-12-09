@@ -300,7 +300,8 @@ export class VirtualFileSystem {
       if (!range) throw new TypeError('An honored storage range must have a start and end.');
       headers['content-range'] = `bytes ${range.start}-${range.end}/${handle.totalSize ?? '*'}`;
     }
-    return { ...handle, statusCode: handle.rangeHonored ? 206 : 200, headers: Object.freeze(headers), close: handle.close.bind(handle) };
+    return { ...handle, statusCode: handle.rangeHonored ? 206 : 200, headers: Object.freeze(headers),
+      entityTag: handle.version, close: handle.close.bind(handle) };
   }
 
   async watch(path: string, { signal, onChange, onError }: Partial<StorageWatchOptions> = {}): Promise<StorageLease> {

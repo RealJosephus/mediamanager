@@ -209,9 +209,13 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
     bindLiveStreamFileContainer(context.params.container)), { public: true });
   add('GET', '/Videos/{videoId}/{mediaSourceId}/Attachments/{index}', context => playback.attachment(guidValue(context.params.videoId,'videoId'),
     context.params.mediaSourceId, integerValue(context.params.index,'index'), { user: context.auth.User }), { public:true });
-  add('GET', '/Items/{itemId}/File', context => playback.file(itemId(context), { user: context.auth.User }));
-  add('GET', '/Items/{itemId}/Download', context => playback.download(itemId(context), { user: context.auth.User,
-    auth: context.auth }), { policy: 'Download' });
+  const fileResponseHeaders = ['Content-Range', 'Accept-Ranges', 'Content-Length', 'ETag'];
+  for (const method of ['GET', 'HEAD']) {
+    add(method, '/Items/{itemId}/File', context => playback.file(itemId(context), { user: context.auth.User }),
+      { corsExposeHeaders: fileResponseHeaders });
+    add(method, '/Items/{itemId}/Download', context => playback.download(itemId(context), { user: context.auth.User,
+      auth: context.auth, recordActivity: method === 'GET' }), { policy: 'Download', corsExposeHeaders: fileResponseHeaders });
+  }
   for (const kind of ['Videos', 'Audio'] as const) for (const method of ['GET', 'HEAD']) {
     add(method, [`/${kind}/{itemId}/stream`, `/${kind}/{itemId}/stream.{container}`], async context => {
       const selected = await user(context);

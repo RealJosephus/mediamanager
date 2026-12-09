@@ -322,6 +322,7 @@ export class HttpAdapter implements StorageAdapter {
         finally { await scope.close(); }
       };
       return { statusCode, headers: Object.freeze(responseHeaders), contentLength,
+        entityTag: wireDecoder ? undefined : upstream.headers.etag,
         stream: stream(), close: scope.close };
     } catch (cause) { const failure = scope.error(cause); await scope.close(); throw failure; }
   }

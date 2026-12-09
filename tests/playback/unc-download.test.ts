@@ -30,8 +30,9 @@ test('UNC downloads resolve either separator on the same mount and suggest only 
       returnAccess: 'Isolated UNC download fixture.' }],
   }));
   database = await createPostgresTestDatabase(null, 'unc_download');
+  const origin = 'https://player.example';
   runtime = await createTestRuntime({ database, storageConfiguration, programDataPath: path.join(root, 'program'),
-    configurationDirectoryPath: path.join(root, 'config'), configuration: { IsStartupWizardCompleted: true }, serverId: 'unc-download' });
+    configurationDirectoryPath: path.join(root, 'config'), configuration: { IsStartupWizardCompleted: true, CorsHosts: [origin] }, serverId: 'unc-download' });
   const token = (await runtime.apiKeys.create('UNC download')).AccessToken;
   const listener = runtime.networkHost.listeners.find(entry => entry.scheme === 'http');
   assert.ok(listener);
@@ -50,5 +51,34 @@ test('UNC downloads resolve either separator on the same mount and suggest only 
     assert.equal(response.status, 200, filename);
     assert.deepEqual(body, bytes);
     assert.equal(response.headers.get('content-disposition'), "attachment; filename=clip.mkv; filename*=UTF-8''clip.mkv");
+  }
+  for (const route of ['File', 'Download']) {
+    const url = `http://127.0.0.1:${port}/Items/${idKey(id)}/${route}`;
+    const head = (headers: Record<string, string>) => fetch(url, { method: 'HEAD', headers, signal: t.signal });
+    const access = { Origin: origin, 'X-Emby-Token': token };
+    const full = await head(access);
+    assert.equal(full.status, 200);
+    assert.equal(full.headers.get('content-length'), '4');
+    assert.equal(full.headers.get('access-control-allow-origin'), origin);
+    assert.equal(full.headers.get('access-control-expose-headers'), 'Content-Range, Accept-Ranges, Content-Length, ETag');
+    assert.equal(full.headers.has('content-disposition'), route === 'Download');
+    assert.equal((await full.arrayBuffer()).byteLength, 0);
+    const etag = full.headers.get('etag');
+    assert.match(etag ?? '', /^"[a-f0-9]{64}"$/u);
+    const range = await head({ ...access, Range: 'bytes=1-2', 'If-Range': etag! });
+    assert.equal(range.status, 206);
+    assert.equal(range.headers.get('content-range'), 'bytes 1-2/4');
+    assert.equal(range.headers.get('content-length'), '2');
+    assert.equal(range.headers.get('etag'), etag);
+    assert.equal((await range.arrayBuffer()).byteLength, 0);
+    const stale = await head({ ...access, Range: 'bytes=1-2', 'If-Range': '"stale"' });
+    assert.equal(stale.status, 200);
+    const outside = await head({ ...access, Range: 'bytes=4-' });
+    assert.equal(outside.status, 416);
+    assert.equal(outside.headers.get('content-range'), 'bytes */4');
+    const deniedOrigin = await head({ ...access, Origin: 'https://other.example' });
+    assert.equal(deniedOrigin.status, 200);
+    assert.equal(deniedOrigin.headers.get('access-control-expose-headers'), null);
+    assert.equal((await head({ Origin: origin })).status, 401);
   }
 });

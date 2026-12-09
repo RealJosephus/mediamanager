@@ -549,17 +549,18 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
         return this.remuxStream(item.Id, { ...streamOptions, user, authenticated, MediaSourceId: source.Id, Container: streamOptions.Container || 'ts' });
       }
     }
-    return vfsStreamResult(this.#mediaStorage(), this.accessPath(item), { contentType: getMimeType(item.Path),
+    return vfsStreamResult(this.#mediaStorage(), this.accessPath(item), { contentType: getMimeType(item.Path), includeEntityTag: !playback,
       filename: filename && item.Path != null ? path.win32.basename(item.Path).replaceAll('"', '') : undefined });
   }
 
-  async download(itemId: ItemId, { user, auth = {} }: PlaybackAccess & { auth?: ActivityAuth } = {}) {
+  async download(itemId: ItemId, { user, auth = {}, recordActivity = true }:
+    PlaybackAccess & { auth?: ActivityAuth; recordActivity?: boolean } = {}) {
     if (!nonemptyId(itemId)) throw httpError(400, "Guid can't be empty. (Parameter 'id')");
     let item: PlaybackItem;
     try { item = await this.library.getItemRecord(itemId, { user }); }
     catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
     if (!canDownloadItem(item, user)) throw httpError(400, 'Item does not support downloading');
-    if (user) {
+    if (user && recordActivity) {
       // LibraryController commits this best-effort activity before preparing
       // the file response, including failed and partial media requests.
       await this.activities.downloading(user, item, auth);
@@ -567,7 +568,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     if (item.Path == null || item.Path === '') throw httpError(400, 'A download path is required.');
     const pathApi = identityPathStyle(item.Path) === 'windows' ? path.win32 : path.posix;
     const filename = pathApi.basename(item.Path).replaceAll('"', '');
-    const options = { contentType: getMimeType(item.Path), filename, serverVersion: this.serverVersion };
+    const options = { contentType: getMimeType(item.Path), filename, serverVersion: this.serverVersion, includeEntityTag: true };
     const accessPath = this.accessPath(item);
     return /^https?:\/\//iu.test(item.Path)
       ? remoteStaticStreamResult(this.#mediaStorage(), accessPath, options)

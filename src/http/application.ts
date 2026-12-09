@@ -165,6 +165,7 @@ interface RegisteredRoute {
   bodyDocument: boolean;
   constraints: NonNullable<RouteOptions<unknown, unknown>['constraints']>;
   abortOnDisconnect: boolean;
+  corsExposeHeaders?: readonly string[];
   isAdmitted?: () => boolean;
 }
 
@@ -180,7 +181,8 @@ export async function createApplication(services?: ApplicationServices) {
   function register<Body, QueryInput, Parameters extends RouteParameters>(method: string, paths: string | readonly string[],
     run: RouteHandler<Body, QueryInput, Parameters>,
     { policy = 'Default', public: isPublic = false, body = false, allowForm = false, optionalBody = false, bindBody,
-      bindQuery, bodyParameter, bodyType, bodyDocument = false, constraints = {}, abortOnDisconnect = false, isAdmitted }: RouteOptions<unknown, QueryInput, Parameters> = {}) {
+      bindQuery, bodyParameter, bodyType, bodyDocument = false, constraints = {}, abortOnDisconnect = false,
+      corsExposeHeaders, isAdmitted }: RouteOptions<unknown, QueryInput, Parameters> = {}) {
     for (const path of typeof paths === 'string' ? [paths] : paths) {
       const names: string[] = [];
       const expression = path.split(/(\{\w+\})/).map(part => {
@@ -194,7 +196,7 @@ export async function createApplication(services?: ApplicationServices) {
         const parameter = /^\{(\w+)\}$/.exec(segment);
         return parameter && !constraints[parameter[1]] ? '2' : '1';
       }).join('');
-      routes.push({ method, path, precedence, pattern: new RegExp(`^${expression}/?$`, 'i'), names, run, policy, isPublic, body, allowForm, optionalBody, bindBody, bindQuery, bodyParameter, bodyType, bodyDocument, constraints, abortOnDisconnect, isAdmitted });
+      routes.push({ method, path, precedence, pattern: new RegExp(`^${expression}/?$`, 'i'), names, run, policy, isPublic, body, allowForm, optionalBody, bindBody, bindQuery, bodyParameter, bodyType, bodyDocument, constraints, abortOnDisconnect, corsExposeHeaders, isAdmitted });
     }
   }
   const add: RouteRegistrar = register;
@@ -421,6 +423,9 @@ export async function createApplication(services?: ApplicationServices) {
           if (startupBlocked()) return;
           if (matching.length) response.setHeader('Allow', [...new Set(matching.map(route => route.method))].join(', '));
           send(new HttpResult(matching.length ? 405 : 404)); return;
+        }
+        if (route.corsExposeHeaders?.length && response.hasHeader('Access-Control-Allow-Origin')) {
+          response.setHeader('Access-Control-Expose-Headers', route.corsExposeHeaders.join(', '));
         }
         const matched = route.pattern.exec(path);
         if (!matched) throw new TypeError('Expected the selected HTTP route to match.');
