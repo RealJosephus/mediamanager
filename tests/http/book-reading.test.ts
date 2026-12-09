@@ -36,7 +36,7 @@ test('book extension serves byte ranges and ordered comic pages while storing pe
   await writeFile(storageConfiguration, JSON.stringify({
     instances: [{ id: 'media', type: 'local', config: { root: media, writable: false } }],
     mounts: [{ instanceId: 'media', path: '/media', root: '/', capabilities: {} }],
-    prefixes: [{ style: 'windows', identityRoot: '\\nas\Books', accessRoot: '/media', caseSensitive: false,
+    prefixes: [{ style: 'windows', identityRoot: '//nas/Books', accessRoot: '/media', caseSensitive: false,
       returnAccess: 'Isolated book fixtures.' }],
   }));
   const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPSkAAAAASUVORK5CYII=', 'base64');
@@ -51,7 +51,7 @@ test('book extension serves byte ranges and ordered comic pages while storing pe
     const Id = nativeGuid(String(++serial).padStart(32, '9'));
     await writeFile(path.join(media, name), bytes);
     await database.insert('BaseItems', postgresTestRow('BaseItems', { Id, Type: 'MediaBrowser.Controller.Entities.Book',
-      Name: name, MediaType: 'Book', Path: '\\nas\Books\' + name, SortName: name, PresentationUniqueKey: idKey(Id),
+      Name: name, MediaType: 'Book', Path: '//nas/Books/' + name, SortName: name, PresentationUniqueKey: idKey(Id),
       DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE }));
     ids.set(name, idKey(Id));
   }
