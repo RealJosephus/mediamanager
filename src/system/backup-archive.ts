@@ -43,7 +43,7 @@ export type SaveBackupPayload = (key: string, stream: StorageBytes, attributes?:
 
 export interface BackupArchive {
   directory: ReadonlyMap<string, ZipArchiveEntry>;
-  json(key: string, max?: number): unknown;
+  json(key: string, max?: number, expected?: Pick<BackupFile, 'size' | 'sha256'>): unknown;
   stream(entry: ZipArchiveEntry): Readable;
 }
 
@@ -59,12 +59,15 @@ export async function withBackupArchive<Result>(filename: string, operation: (ar
       if (!entry || entry.isDirectory || entry.flags & 1 || ![0, 8].includes(entry.method)) throw new Error('Unsupported ZIP entry.');
       return { entry, ...zipEntryDataRange(file.fd, entry, size) };
     }
-    function json(key: string, max = maxDescriptorSize): unknown {
+    function json(key: string, max = maxDescriptorSize, expected?: Pick<BackupFile, 'size' | 'sha256'>): unknown {
       const { entry, start } = range(directory.get(key));
       if (entry.size > max || entry.compressedSize > max) throw new Error('Backup descriptor is too large.');
       const bytes = readArchiveBytes(file.fd, start, entry.compressedSize, size);
       const body = entry.method === 8 ? inflateRawSync(bytes, { maxOutputLength: max }) : bytes;
       if (body.length !== entry.size) throw new Error('Incomplete backup descriptor.');
+      if (expected && (expected.size !== body.length || expected.sha256 !== createHash('sha256').update(body).digest('hex'))) {
+        throw new Error('Backup payload integrity check failed.');
+      }
       return JSON.parse(body.toString('utf8'));
     }
     function stream(entry: ZipArchiveEntry) {
@@ -151,11 +154,17 @@ export async function writeBackupArchive(filename: string, stage: string, manife
   });
 }
 
-export async function stageBackupArchive(archive: BackupArchive, stage: string, files: readonly BackupFile[]) {
+export function backupArchiveEntries(archive: BackupArchive, files: readonly BackupFile[]) {
   if (archive.directory.size !== files.length + 2) throw new Error('Backup inventory does not match the ZIP directory.');
-  for (const [i, file] of files.entries()) {
+  return files.map(file => {
     const entry = archive.directory.get(file.key);
     if (!entry || entry.size !== file.size) throw new Error('Backup payload is missing or has changed size.');
+    return { entry, file };
+  });
+}
+
+export async function stageBackupArchive(archive: BackupArchive, stage: string, files: readonly BackupFile[]) {
+  for (const [i, { entry, file }] of backupArchiveEntries(archive, files).entries()) {
     await verifyPayload(archive.stream(entry), file, payloadPath(stage, i));
   }
 }

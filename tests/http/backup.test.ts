@@ -349,7 +349,9 @@ test('restoring playlist XML keeps the archived change time read by the next met
 
 test('elevated Backup routes create, list and read genuine archives with selectable payloads', async t => {
   const { runtime, request, reader, errors } = await createMetadataHttpFixture(t);
-  const routes = [['GET', '/Backup'], ['GET', '/Backup/Manifest'], ['POST', '/Backup/Create'], ['POST', '/Backup/Restore']] satisfies [unknown, unknown][];
+  const preflight = '/MediaManager/Backup/Preflight';
+  const routes = [['GET', '/Backup'], ['GET', '/Backup/Manifest'], ['POST', '/Backup/Create'], ['POST', '/Backup/Restore'],
+    ['POST', preflight]] satisfies [unknown, unknown][];
   for (const [method, route] of routes) {
     assert.ok(runtime.implementedRoutes.includes(method + ' ' + route));
     for (const [token, status] of [[null, 401], [reader, 403]] satisfies [unknown, unknown][]) assert.equal((await request(route, { method, token })).status, status);
@@ -359,6 +361,11 @@ test('elevated Backup routes create, list and read genuine archives with selecta
   assert.equal((await request('/Backup/Manifest?path=missing.zip')).status, 404);
   assert.equal((await request('/Backup/Restore', { method: 'POST', body: { ArchiveFileName: 'missing.zip' } })).status, 404);
   assert.equal((await request('/Backup/Create', { method: 'POST', body: { Database: 'false' } })).status, 400);
+  assert.equal((await request(preflight, { method: 'POST', body: { Operation: 'Create', Database: 'false' } })).status, 400);
+  const checked = await request(preflight, { method: 'POST', body: { Operation: 'Create' } });
+  assert.equal(checked.status, 200);
+  assert.ok(Number.isInteger(checked.body.ManagedFiles));
+  assert.deepEqual((await request('/Backup')).body, []);
   for (const include of [false, true]) {
     const options = { Database: include, Metadata: false, Trickplay: false, Subtitles: false };
     const created = await request('/Backup/Create', { method: 'POST', body: include ? {} : { database: false } });
@@ -369,6 +376,8 @@ test('elevated Backup routes create, list and read genuine archives with selecta
     const manifest = await request('/Backup/Manifest?path=' + encodeURIComponent(archive));
     assert.equal(manifest.status, 200);
     assert.deepEqual(manifest.body, created.body);
+    assert.equal((await request(preflight, { method: 'POST', body: { Operation: 'Restore', ArchiveFileName: archive } })).status, 200);
+    await assert.rejects(stat(runtime.backups!.pending), { code: 'ENOENT' });
     const file = await open(archive);
     try {
       const { entries } = readZipDirectory(file.fd, (await file.stat()).size);
@@ -462,6 +471,13 @@ test('staging and cold restore reject an unidentified volume before replacing fi
   assert.equal((await request('/Storage/Configuration', { method: 'POST', body: config })).status, 200);
   const marker = path.join(backups!.paths.configurationDirectoryPath!, 'preferences.json');
   await writeFile(marker, '1');
+  const readonlyConfiguration = structuredClone(config);
+  readonlyConfiguration.mounts.find((mount: { instanceId: string }) => mount.instanceId === 'art').capabilities = {};
+  assert.equal((await request('/Storage/Configuration', { method: 'POST', body: readonlyConfiguration })).status, 200);
+  assert.equal((await request('/MediaManager/Backup/Preflight',
+    { method: 'POST', body: { Operation: 'Create', Metadata: true } })).status, 422);
+  assert.deepEqual((await request('/Backup')).body, []);
+  assert.equal((await request('/Storage/Configuration', { method: 'POST', body: config })).status, 200);
   const archive = await backups!.create({ Database: true, Metadata: true, Subtitles: false, Trickplay: false });
   const unbound = path.join(backups!.directory, 'unbound-mounted.zip');
   const stage = await mkdtemp(path.join(backups!.directory, '.unbound-'));
@@ -487,6 +503,9 @@ test('staging and cold restore reject an unidentified volume before replacing fi
       } else await save(key, zip.stream(zip.directory.get(key)!), { storageBinding, mode, mtimeMs });
     }
   }));
+  const preflightRestore = (ArchiveFileName: string) => request('/MediaManager/Backup/Preflight',
+    { method: 'POST', body: { Operation: 'Restore', ArchiveFileName } });
+  assert.equal((await preflightRestore(readonly)).status, 422);
   await assert.rejects(backups!.stageRestore(readonly, testDouble<import('../../src/system/lifecycle.js').LifecycleControl>(lifecycle)), { status: 422, message: /does not support/u });
   await assert.rejects(stat(backups!.pending), { code: 'ENOENT' });
   await writeFile(path.join(volume, key), 'modified on A');
@@ -502,10 +521,13 @@ test('staging and cold restore reject an unidentified volume before replacing fi
   await assert.rejects(stat(backups!.pending), { code: 'ENOENT' });
   await retained();
   await rename(volume, detached);
+  assert.equal((await preflightRestore(archive.Path)).status, 422);
   await assert.rejects(backups!.stageRestore(archive.Path, testDouble<import('../../src/system/lifecycle.js').LifecycleControl>(lifecycle)), { status: 422 });
   await assert.rejects(stat(volume), { code: 'ENOENT' });
   await retained();
   await rename(detached, volume);
+  assert.equal((await preflightRestore(archive.Path)).status, 200);
+  await assert.rejects(stat(backups!.pending), { code: 'ENOENT' });
   await backups!.stageRestore(archive.Path, testDouble<import('../../src/system/lifecycle.js').LifecycleControl>(lifecycle));
   await rename(volume, detached);
   await mkdir(volume);
