@@ -11,7 +11,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { gunzipSync } from 'node:zlib';
-import { completeMitText, resolveDependencyLicenseTexts, type PackageLicense } from './license-texts.ts';
+import { completeMitText, completeZlibText, parseSpdxClauses, resolveDependencyLicenseTexts, type PackageLicense } from './license-texts.ts';
 import { detachedProcessGroup, stopOwnedProcessTree } from '../owned-process.ts';
 
 type NativePackages = typeof import('./source-materials/native-packages.json');
@@ -224,6 +224,7 @@ export async function dependencyMaterials(root: string, lock: PackageLock, cache
     const licenses: Array<string> = [], licenseTexts: Array<string> = [], componentVersions: Array<{ path: string; values?: unknown; error?: unknown }> = [];
     if (locked.link) { licenses.push('LICENSE'); licenseTexts.push('LICENSE'); }
     else {
+      const readmeDeclaresZlib = parseSpdxClauses(manifest.license).some(alternatives => alternatives.includes('Zlib'));
       const files = await tree(directory, '', (value) => value === 'node_modules');
       for (const file of files) {
         if (!file.kind && path.basename(file.path).toLowerCase() === 'versions.json') {
@@ -239,8 +240,10 @@ export async function dependencyMaterials(root: string, lock: PackageLock, cache
         await copyFile(path.join(directory, file.path), path.join(root, target)); licenses.push(target);
         const licenseFile = /(?:^|[._-])(?:licen[cs]e|copying)(?:[._-]|$)/iu.test(path.basename(file.path))
           && !/\.(?:[cm]?[jt]sx?|map|json|ya?ml|wasm|node|exe|dll)$/iu.test(file.path);
-        if (licenseFile && file.bytes > 0
-          || readme && manifest.license === 'MIT' && completeMitText(await readFile(path.join(directory, file.path), 'utf8'))) {
+        const readmeLicense = readme && (manifest.license === 'MIT' || readmeDeclaresZlib)
+          ? await readFile(path.join(directory, file.path), 'utf8') : '';
+        if (licenseFile && file.bytes > 0 || (manifest.license === 'MIT' && completeMitText(readmeLicense))
+          || (readmeDeclaresZlib && completeZlibText(readmeLicense))) {
           licenseTexts.push(target);
         }
       }
