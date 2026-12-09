@@ -350,12 +350,15 @@ test('restoring playlist XML keeps the archived change time read by the next met
 test('elevated Backup routes create, list and read genuine archives with selectable payloads', async t => {
   const { runtime, request, reader, errors } = await createMetadataHttpFixture(t);
   const preflight = '/MediaManager/Backup/Preflight';
+  const mountContract = '/MediaManager/Storage/MountContract';
   const routes = [['GET', '/Backup'], ['GET', '/Backup/Manifest'], ['POST', '/Backup/Create'], ['POST', '/Backup/Restore'],
-    ['POST', preflight]] satisfies [unknown, unknown][];
+    ['POST', preflight], ['GET', mountContract]] satisfies [unknown, unknown][];
   for (const [method, route] of routes) {
     assert.ok(runtime.implementedRoutes.includes(method + ' ' + route));
     for (const [token, status] of [[null, 401], [reader, 403]] satisfies [unknown, unknown][]) assert.equal((await request(route, { method, token })).status, status);
   }
+  assert.equal(Object.hasOwn((await request('/Storage/Status')).body, 'portableMountContract'), false);
+  assert.deepEqual((await request(mountContract)).body, { portableMountContract: null });
   assert.deepEqual((await request('/Backup')).body, []);
   assert.equal((await request('/Backup/Manifest')).status, 400);
   assert.equal((await request('/Backup/Manifest?path=missing.zip')).status, 404);
