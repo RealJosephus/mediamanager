@@ -37,8 +37,9 @@ test('series extension pages by each visible series latest aired episode and upg
   assert.equal(await database.getState('schemaFingerprint'), oldNativeFingerprint);
 
   runtime = await createTestRuntime({
-    database, programDataPath: path.join(root, 'program'), configurationDirectoryPath: path.join(root, 'config'),
+    database,
     configuration: { IsStartupWizardCompleted: true, UICulture: 'en-US' }, serverId: 'recent-series',
+    onError: error => t.diagnostic(String(error)),
   });
   Object.assign(runtime.library, { clock: () => new Date('2026-10-12T12:00:00Z') });
   const id = (serial: number) => nativeGuid(String(serial).padStart(32, '9'));
