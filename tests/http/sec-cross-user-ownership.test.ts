@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
+import { getNewItemId } from '../../src/core/identity.js';
 import { idKey, MIN_DATE } from '../../src/library/records.js';
 import { nativeGuid } from '../../src/users/native.js';
 import { postgresTestRow } from '../database/postgres-fixture.ts';
@@ -43,13 +44,15 @@ test('CI-07: cross-user ownership, restricted library visibility, recording dele
       Data: '{}', DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
     }));
   }
-  const userRoot = (await database.rows('BaseItems', { where: { Type: 'MediaBrowser.Controller.Entities.UserRootFolder' }, limit: 1 }))[0];
-  const userRootId = userRoot?.Id ?? nativeGuid('60910000-0000-0000-0000-000000000099');
+  const userRootPath = path.join(programDataPath, 'root', 'default');
+  const canonicalUserRootId = nativeGuid(getNewItemId(userRootPath, 'MediaBrowser.Controller.Entities.UserRootFolder', { programDataPath }));
+  const userRoot = (await database.rows('BaseItems', { where: { Id: canonicalUserRootId }, limit: 1 }))[0];
+  const userRootId = userRoot?.Id ?? canonicalUserRootId;
   if (!userRoot) {
     await database.insert('BaseItems', postgresTestRow('BaseItems', {
       Id: userRootId, ChannelId: emptyId, Type: 'MediaBrowser.Controller.Entities.UserRootFolder',
-      Name: 'Root', CleanName: 'root', SortName: 'root', IsFolder: true, MediaType: 'Unknown',
-      Path: path.join(programDataPath, 'root'), Data: '{}',
+      Name: 'default', CleanName: 'default', SortName: 'default', IsFolder: true, MediaType: 'Unknown',
+      Path: userRootPath, Data: '{}',
       DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
     }));
   }
