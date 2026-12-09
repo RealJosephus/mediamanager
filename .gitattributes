@@ -11,6 +11,7 @@ tests/sessions/fixtures/syncplay/recording-source/* -text
 *.mts text eol=lf
 /tools/ci/bluray-reference/sintel-files.json -text
 *.cts text eol=lf
+*.pdf binary
 src/images/system-fonts/harfbuzz/* -text
 tests/metadata/fixtures/nfo-scalar-provider/README.md text eol=lf
 tests/metadata/fixtures/nfo-userdata-persistence/README.md text eol=lf
