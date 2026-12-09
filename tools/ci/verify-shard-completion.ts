@@ -109,6 +109,14 @@ async function resolveShardReceiptDir(artifactDir: string): Promise<string> {
   return artifactDir;
 }
 
+function matchPlatformFromScope(scopeRaw: unknown, platforms: readonly string[]): string | null {
+  const scopePlatform = isJsonObject(scopeRaw) && typeof scopeRaw.platform === 'string' ? scopeRaw.platform : null;
+  if (scopePlatform === 'linux') return platforms.find(os => /ubuntu|linux/iu.test(os)) ?? (platforms.length === 1 ? platforms[0] : null);
+  if (scopePlatform === 'win32') return platforms.find(os => /win/iu.test(os)) ?? (platforms.length === 1 ? platforms[0] : null);
+  if (scopePlatform === 'darwin') return platforms.find(os => /mac|darwin/iu.test(os)) ?? (platforms.length === 1 ? platforms[0] : null);
+  return platforms.length === 1 ? platforms[0] : null;
+}
+
 export async function verifyShardCompletion({
   artifactsDir,
   platforms,
@@ -136,6 +144,18 @@ export async function verifyShardCompletion({
     const existing = latestByKey.get(key);
     if (!existing || runAttempt > existing.attempt) {
       latestByKey.set(key, { dir: path.join(artifactsDir, entry.name), attempt: runAttempt });
+    }
+  }
+
+  if (latestByKey.size === 0) {
+    // When actions/download-artifact matches a single artifact via pattern, it
+    // extracts that artifact directly into artifactsDir without a wrapper folder.
+    const directReceiptDir = await resolveShardReceiptDir(artifactsDir);
+    const directScopeRaw = await readJsonFile(path.join(directReceiptDir, 'scope.json'));
+    const directScope = parseScope(directScopeRaw);
+    const matchedOs = directScope ? matchPlatformFromScope(directScopeRaw, platforms) : null;
+    if (directScope && matchedOs && directScope.shardIndex >= 1) {
+      latestByKey.set(`${matchedOs}#${directScope.shardIndex}`, { dir: artifactsDir, attempt: attempt ?? 1 });
     }
   }
 
