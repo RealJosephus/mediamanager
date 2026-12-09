@@ -209,7 +209,10 @@ test('PostgreSQL runtime indexes have stable names and stay outside the native s
   for (const definition of postgresRuntimeIndexes) {
     const sql = createPostgresRuntimeIndexSql('fixture', definition);
     assert.ok(sql.startsWith('CREATE INDEX'));
-    assert.doesNotMatch(sql, /COLLATE "C"|lower\("/u, 'raw native fields do not enter PostgreSQL text operations');
+    assert.doesNotMatch(sql, /[^\w]lower\("/u, 'raw native fields do not enter PostgreSQL text operations');
+    if (definition.name === 'mm_runtime_baseitems_series_episode_airdate_idx') {
+      assert.match(sql, /CASE WHEN "fixture"\."mm_bytes_text_projection"\("PremiereDate"\)[\s\S]+END\) COLLATE "C"/u);
+    } else assert.doesNotMatch(sql, /COLLATE "C"/u, 'native index order uses raw byte keys');
   }
 
 });
