@@ -16,7 +16,9 @@ export function registerCrossSourceWatchRoutes(add: RouteRegistrar, { crossSourc
   if (!crossSourceWatch) return;
   add('POST', '/MediaManager/WatchEvents', async context => new HttpResult(200,
     await crossSourceWatch.ingest(account(context.auth), context.body, context.signal),
-    { headers: { 'Cache-Control': 'private, no-store' } }), { body: true, abortOnDisconnect: true });
+    { headers: { 'Cache-Control': 'private, no-store' } }), {
+    body: true, bindBody: body => body, abortOnDisconnect: true,
+  });
 
   add('GET', '/MediaManager/WatchStates', async context => {
     const userId = account(context.auth);

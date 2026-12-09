@@ -1765,7 +1765,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   async queryRecentlyAiredSeries({ search, startIndex, limit }: { search?: string; startIndex: number; limit: number },
     { user, signal }: UserRequestOptions) {
     const query = new URLSearchParams({
-      IncludeItemTypes: 'Series', Recursive: 'true', Fields: 'ProviderIds,PremiereDate,Overview',
+      IncludeItemTypes: 'Series', Recursive: 'true', Fields: 'ProviderIds,Overview',
       EnableUserData: 'true', EnableImages: 'true', EnableImageTypes: 'Primary', ImageTypeLimit: '1',
       EnableTotalRecordCount: 'true', SortBy: 'SortName', SortOrder: 'Ascending',
       StartIndex: String(startIndex), Limit: String(limit),
