@@ -31,6 +31,7 @@ test('series extension pages by each visible series latest aired episode and upg
   const priorRuntimeFingerprint = postgresRuntimeSchemaFingerprint(await database.inspectSchema(), { beforeRecentSeries: true });
   await database.client.query(`DROP INDEX ${q(database.schemaName)}.${q(recentSeriesEpisodeIndex.name)}`);
   await database.setState(postgresRuntimeSchemaFingerprintKey, priorRuntimeFingerprint);
+  assert.equal(await database.preflight(), true);
   const initialized = await database.initializeRuntimeSchema();
   assert.notEqual(initialized.fingerprint, priorRuntimeFingerprint);
   assert.equal(await database.getState('schemaFingerprint'), oldNativeFingerprint);

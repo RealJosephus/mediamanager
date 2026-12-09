@@ -1237,7 +1237,9 @@ export class PostgresDatabase implements DomainConnection<PostgresDatabase>, Dom
     if (expectedRuntimeFingerprint === undefined) throw new Error('PostgreSQL runtime schema initialization state is missing');
     if (expectedRuntimeFingerprint === pendingPostgresRuntimeSchema) {
       if (creationFingerprint !== hash(schemaSnapshot)) throw new Error('Pending PostgreSQL runtime schema already contains runtime definitions');
-    } else if (expectedRuntimeFingerprint !== postgresRuntimeSchemaFingerprint(schemaSnapshot)) {
+    } else if (expectedRuntimeFingerprint !== postgresRuntimeSchemaFingerprint(schemaSnapshot, {
+      beforeRecentSeries: !schemaSnapshot.indices.some(entry => entry.indexname === recentSeriesEpisodeIndex.name),
+    })) {
       throw new Error('PostgreSQL runtime schema differs from its verified initialization state');
     }
     const binding = await this.readInstanceBinding();
