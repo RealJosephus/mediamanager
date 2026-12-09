@@ -4,7 +4,7 @@ import path from 'node:path';
 import { BackupRollback, collectRetiredRestores, restoreOperationId, retireRestoreDirectory, verifyRestoreVolume } from './backup-rollback.js';
 import { parseConfigurationVersion } from '../core/configuration-xml.js';
 import { failureProperty } from '../core/operation-failure.js';
-import { backupArchiveEntries, backupFormat, payloadPath, publicManifest, stageBackupArchive, verifyStagedPayload, withBackupArchive, writeBackupArchive } from './backup-archive.js';
+import { backupFormat, payloadPath, publicManifest, stageBackupArchive, validateBackupArchiveDirectory, verifyStagedPayload, withBackupArchive, writeBackupArchive } from './backup-archive.js';
 import { backupDestination, backupRoots, captureBackupFiles, captureStorageDefinition, preflightBackupVolumes, restoreBackupFile, snapshotBackupFiles, storageDefinitionKey, storageDefinitionTarget, validateHostRestoreTarget, validateRestoreTarget } from './backup-files.js';
 import { captureBackupSnapshot, restoreBackupDatabase, validateBackupDatabase } from './backup-database.js';
 import type { DomainStore } from '../database/domain-store.js';
@@ -290,7 +290,7 @@ export class SystemBackups {
         const manifest = publicManifest(filename, archive.json('manifest.json'));
         if (!archive.directory.has('mediamanager.json')) throw failure(422, 'Unsupported backup database format.');
         const plan = this.#volumePlan(manifest, archive.json('mediamanager.json'));
-        backupArchiveEntries(archive, plan.files);
+        validateBackupArchiveDirectory(archive, plan.files);
         const definition = archive.json(storageDefinitionKey, undefined, plan.storageDefinition);
         return { plan, definition };
       });

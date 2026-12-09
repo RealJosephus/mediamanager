@@ -154,17 +154,25 @@ export async function writeBackupArchive(filename: string, stage: string, manife
   });
 }
 
-export function backupArchiveEntries(archive: BackupArchive, files: readonly BackupFile[]) {
+function assertArchiveEntryCount(archive: BackupArchive, files: readonly BackupFile[]) {
   if (archive.directory.size !== files.length + 2) throw new Error('Backup inventory does not match the ZIP directory.');
-  return files.map(file => {
-    const entry = archive.directory.get(file.key);
-    if (!entry || entry.size !== file.size) throw new Error('Backup payload is missing or has changed size.');
-    return { entry, file };
-  });
+}
+
+function backupArchiveEntry(archive: BackupArchive, file: BackupFile) {
+  const entry = archive.directory.get(file.key);
+  if (!entry || entry.size !== file.size) throw new Error('Backup payload is missing or has changed size.');
+  return entry;
+}
+
+export function validateBackupArchiveDirectory(archive: BackupArchive, files: readonly BackupFile[]) {
+  assertArchiveEntryCount(archive, files);
+  for (const file of files) backupArchiveEntry(archive, file);
 }
 
 export async function stageBackupArchive(archive: BackupArchive, stage: string, files: readonly BackupFile[]) {
-  for (const [i, { entry, file }] of backupArchiveEntries(archive, files).entries()) {
+  assertArchiveEntryCount(archive, files);
+  for (const [i, file] of files.entries()) {
+    const entry = backupArchiveEntry(archive, file);
     await verifyPayload(archive.stream(entry), file, payloadPath(stage, i));
   }
 }

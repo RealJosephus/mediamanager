@@ -129,8 +129,10 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     add('GET','/Storage/Configuration',protect(()=>redactStorageConfiguration(storage.configuration())),options);
     add('POST','/Storage/Configuration',protect(async context=>redactStorageConfiguration(await storage.configure(restoreStorageSecrets(context.body, storage.configuration())))),body);
     add('GET','/Storage/Types',protect(()=>storage.types()),options);
-    add('GET','/Storage/Status',protect(()=>({instances:storage.status(),application:storageReadiness,
-      portableMountContract:storage.portableMountContract ?? null})),options);
+    add('GET','/Storage/Status',protect(()=>({instances:storage.status(),application:storageReadiness})),options);
+    add('GET','/MediaManager/Storage/MountContract',protect(()=>({
+      portableMountContract:storage.portableMountContract ?? null,
+    })),options);
     add('POST','/Storage/Bindings',protect(context=>storage.bindPath(context.body)),body);
   }
   const repositories = () => configurationStore?.configuration.PluginRepositories ?? services.configuration?.PluginRepositories ?? [];
