@@ -1,4 +1,5 @@
 import { failureProperty } from '../../src/core/operation-failure.js';
+import { pluginGuid } from '../../src/plugins/repository.js';
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -74,7 +75,7 @@ test('actual route plugins publish configuration pages with client permissions a
   await runtime.plugins.install(await packageDirectory('client-pages', [publicPage, adminPage]));
   const expected = (page: { name: string; enableInMainMenu?: boolean; menuSection?: string; menuIcon?: string; displayName?: string }) => ({ Name: page.name, EnableInMainMenu: page.enableInMainMenu ?? false,
     ...(page.menuSection && { MenuSection: page.menuSection }), ...(page.menuIcon && { MenuIcon: page.menuIcon }),
-    DisplayName: page.displayName ?? page.name });
+    DisplayName: page.displayName ?? 'Controlled client pages', PluginId: pluginGuid('client-pages') });
   const embyPage = (page: { name: string; displayName: string; enableInUserMenu: boolean; isMainConfigPage: boolean; menuIcon: string; content: string; }) => ({ ...expected(page), EnableInUserMenu: page.enableInUserMenu ?? false,
     ConfigurationPageType: page.isMainConfigPage ? 'PluginConfiguration' : 'None' });
   assert.deepEqual((await request('/web/ConfigurationPages', admin)).body, [publicPage, adminPage].map(expected));

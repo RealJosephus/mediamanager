@@ -275,7 +275,7 @@ export async function createApplication(services?: ApplicationServices) {
   registerLibraryStructureRoutes(add, services);
   registerItemDeletionRoutes(add, services);
   registerMetadataEditorRoutes(add, services);
-  if (services.plugins) await services.plugins.bind('route', (extension, _id, admission) => {
+  if (services.plugins) await services.plugins.bind('route', (extension, id, admission) => {
     const declared = extension.policy ?? 'Default';
     const policy = Array.isArray(declared) ? Object.freeze([...declared]) : declared;
     if (!isAuthorizationPolicy(policy) && !(Array.isArray(policy) && policy.length && policy.every(isAuthorizationPolicy))) {
@@ -287,7 +287,7 @@ export async function createApplication(services?: ApplicationServices) {
       || routes.some(route => route.method === extension.method && templateKey(route.path) === templateKey(extension.path))) {
       throw new TypeError('Invalid or conflicting plugin HTTP route.');
     }
-    const removePage = configurationPages.install(extension);
+    const removePage = configurationPages.install(extension, id);
     const first = routes.length;
     add(extension.method, extension.path.replace(/\/$/u, '') || '/', context => extension.handle(context), {
       policy, body: extension.body === true, isAdmitted: admission?.isAdmitted,
