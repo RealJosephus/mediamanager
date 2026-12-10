@@ -61,7 +61,9 @@ export function registerClientConfigurationPages(add: RouteRegistrar, { plugins 
   }, { policy: context => context.embyPath && context.embyClient ? 'Default' : 'RequiresElevation' });
   for (const method of ['GET', 'HEAD']) add(method, '/web/ConfigurationPage', context => {
     const name = queryValue(context.query, 'name');
-    const page = name == null ? undefined : activePages().find(page => ordinalIgnoreCaseEquals(page.info.Name, name));
+    const owner = queryValue(context.query, 'pluginId');
+    const page = name == null ? undefined : activePages().find(page => ordinalIgnoreCaseEquals(page.info.Name, name)
+      && (owner === undefined || owner.replaceAll('-', '').toLowerCase() === page.info.PluginId.replaceAll('-', '').toLowerCase()));
     return page ? BinaryResult.bytes(page.bytes, page.contentType) : new HttpResult(404);
   }, { public: true });
   return {

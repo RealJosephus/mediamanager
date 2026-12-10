@@ -100,6 +100,8 @@ test('actual route plugins publish configuration pages with client permissions a
     [embyPage(publicPage)]);
   for (const page of [publicPage, adminPage]) {
     const route = '/web/ConfigurationPage?name=' + page.name.toLowerCase();
+    assert.equal((await request(route + '&pluginId=' + pluginGuid('client-pages'))).text, page.content);
+    assert.equal((await request(route + '&pluginId=' + pluginGuid('other-pages'))).status, 404);
     const response = await request(route);
     assert.equal(response.status, 200); assert.equal(response.text, page.content);
     assert.equal(response.headers.get('content-type'), (page.contentType ?? 'text/html') + '; charset=utf-8');
