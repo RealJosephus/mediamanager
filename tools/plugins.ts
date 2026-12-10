@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { pluginActivationPath, pluginGuid } from '../src/plugins/repository.js';
 
 const usage = 'Usage: npm run plugins -- list | show ID | install DIRECTORY | update ID DIRECTORY | configure ID JSON_FILE | enable ID | disable ID | uninstall ID | clear-cache ID | storage | storage-types | storage-status | storage-configure JSON_FILE | storage-bind JSON_FILE';
 const argv = process.argv.slice(2);
@@ -19,37 +20,54 @@ if (idActions.has(action)) {
     throw new Error(`Invalid plugin ID '${id}': must be a single path segment.`);
   }
 }
+const root = new URL(base);
+root.search = root.hash = '';
+root.pathname = root.pathname.replace(/\/+$/u, '') + '/';
+const encodedToken = encodeURIComponent(token);
+async function request(route: string, method = 'GET', body?: unknown) {
+  const response = await fetch(new URL(route.slice(1), root), {
+    method, headers: { Authorization: 'MediaBrowser Token="' + encodedToken + '"', 'Content-Type': 'application/json' },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(120000),
+  });
+  const result = await response.text();
+  if (!response.ok) {
+    const diagnostic = result.replaceAll(encodedToken, '[redacted]').replaceAll(token!, '[redacted]');
+    throw new Error('Management request failed (' + response.status + '): ' + diagnostic);
+  }
+  return result;
+}
 const encoded = encodeURIComponent(id ?? '');
 let method = 'GET', route, body;
 switch (action) {
-  case 'list': route = '/Plugins'; break;
-  case 'show': route = `/Plugins/${encoded}`; break;
+  case 'list': case 'show': route = '/Plugins?includeUninstalled=true'; break;
   case 'install': method = 'POST'; route = '/Plugins/Install'; body = { path: id }; break;
   case 'update': method = 'POST'; route = `/Plugins/${encoded}/Update`; body = { path: argument }; break;
-  case 'configure': method = 'POST'; route = `/Plugins/${encoded}/Configuration`; body = JSON.parse(await readFile(argument, 'utf8')); break;
-  case 'enable': case 'disable': method = 'POST'; route = `/Plugins/${encoded}/Enabled`; body = { enabled: action === 'enable' }; break;
-  case 'uninstall': method = 'DELETE'; route = `/Plugins/${encoded}`; break;
+  case 'configure': method = 'POST'; route = `/Plugins/${pluginGuid(id)}/Configuration`; body = JSON.parse(await readFile(argument, 'utf8')); break;
+  case 'enable': case 'disable': {
+    const guid = pluginGuid(id);
+    const installed = JSON.parse(await request('/Plugins')) as { Id: string; Version: string }[];
+    const plugin = installed.find(entry => entry.Id === guid);
+    if (!plugin?.Version) throw new Error('No installed version for ' + id);
+    method = 'POST';
+    route = pluginActivationPath(id, plugin.Version, action === 'enable');
+    break;
+  }
+  case 'uninstall': method = 'DELETE'; route = '/Plugins/' + pluginGuid(id); break;
   case 'clear-cache': method = 'DELETE'; route = `/Plugins/${encoded}/Cache`; break;
   case 'storage': route = '/Storage/Configuration'; break;
   case 'storage-types': route = '/Storage/Types'; break;
   case 'storage-status': route = '/Storage/Status'; break;
   case 'storage-configure': method = 'POST'; route = '/Storage/Configuration'; body = JSON.parse(await readFile(id, 'utf8')); break;
   case 'storage-bind': method = 'POST'; route = '/Storage/Bindings'; body = JSON.parse(await readFile(id, 'utf8')); break;
+  default: throw new Error(usage);
 }
-const url = new URL(base);
-url.pathname = url.pathname.replace(/\/+$/u, '') + route;
-url.search = '';
-url.hash = '';
-if (action === 'list') url.searchParams.set('includeUninstalled', 'true');
-const encodedToken = encodeURIComponent(token);
-const response = await fetch(url, { method, headers: { Authorization: `MediaBrowser Token="${encodedToken}"`, 'Content-Type': 'application/json' },
-  ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(120000) });
-const text = await response.text();
-if (!response.ok) {
-  const diagnostic = text.replaceAll(encodedToken, '[redacted]').replaceAll(token, '[redacted]');
-  throw new Error(`Management request failed (${response.status}): ${diagnostic}`);
-}
-if (text) {
+const text = await request(route, method, body);
+if (action === 'show') {
+  const profiles = JSON.parse(text) as { id: string }[];
+  const profile = profiles.find(entry => entry.id === id);
+  if (!profile) throw new Error('Plugin not found: ' + id);
+  console.log(JSON.stringify(profile, null, 2));
+} else if (text) {
   try { console.log(JSON.stringify(JSON.parse(text), null, 2)); }
   catch { console.log(text); }
 }

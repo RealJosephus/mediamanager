@@ -9,7 +9,7 @@ import type {
   ItemSelectionRow, ItemSortConfiguration, ItemVisibility, NativeItemRow, PostgresItemQuery,
 } from './postgres-item-query-contracts.js';
 import { postgresAllowedTagRoot, postgresAliasedVersionFamilyKey, postgresExcludeAlternateVersions, postgresExcludeOwnedItems, postgresInheritedTagExists,
-  postgresNativeDateTextKey, postgresRegularEpisodeOrder, postgresSignedPaddedInteger, postgresWrappedInt32 as int32 } from './postgres-query-expressions.js';
+  postgresRegularEpisodeOrder, postgresSignedPaddedInteger, postgresWrappedInt32 as int32 } from './postgres-query-expressions.js';
 import { withPostgresNativeQueryJitOff } from './postgres-native-query-jit.js';
 import {
   postgresCleanValueFunctionName,
@@ -48,6 +48,13 @@ type BoxSetRootFolder = NonNullable<ItemVisibility['boxSetRootFolders']>[number]
 
 const normalizeSortNameFilter: (value: string, configuration: ItemSortConfiguration) => string = nativeSortNameFilter;
 const cleanValue: (value: string) => string = nativeCleanValue;
+
+// SQLite's DateTime TEXT may omit the fraction and use a space separator.
+// Compare the same instant without a PostgreSQL timestamp cast (microseconds),
+// which would lose the native seventh fractional digit.
+const nativeDateTextKey = (expression: string) => `CASE WHEN ${expression} IS NULL THEN NULL ELSE
+  substring(${expression} from 1 for 10) || 'T' || substring(${expression} from 12 for 8) || '.' ||
+  rpad(COALESCE(substring(${expression} from '\\.([0-9]{1,7})'), ''), 7, '0') || 'Z' END`;
 
 const SUPPORTED_FILTERS = new Set<string>([
   'ids', 'excludeitemids', 'includeitemtypes', 'excludeitemtypes', 'mediatypes', 'years',
@@ -230,7 +237,6 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   playedFolderScope = null,
   playlistSharing = null,
   nativeVisibilityProjections = null,
-  recentSeriesAsOf,
   visibility,
 }: ItemQueryOptions = {}): ItemQuerySql | ItemPagePlan {
   if (database?.dialect !== 'postgres') throw new TypeError('PostgreSQL item queries require a PostgreSQL database.');
@@ -336,7 +342,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   const project = (expression: string) => sql.projection(expression);
   const fromProject = (expression: string) => sql.fromProjection(expression);
   const asciiLower = (expression: string) => sql.sqliteAsciiLowerKey(expression);
-  const nativeDateKey = (expression: string) => postgresNativeDateTextKey(project(expression));
+  const nativeDateKey = (expression: string) => nativeDateTextKey(project(expression));
   const projectDocument = (value: unknown): unknown => typeof value === 'string' ? nativeTextProjection(value)
     : Array.isArray(value) ? value.map(projectDocument)
     : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, child]: [string, unknown]) => [key, projectDocument(child)])) : value;
@@ -349,7 +355,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   };
   const bindTextArray = (value: unknown, name: string) => `${bind(validateStringArray(value, name))}::text[]`;
   const bindNativeText = (value: unknown) => bind(value == null ? null : nativeTextBytes(String(value)));
-  const bindDateKey = (value: unknown) => postgresNativeDateTextKey(`${bind(value)}::text`) + ' COLLATE "C"';
+  const bindDateKey = (value: unknown) => nativeDateTextKey(`${bind(value)}::text`) + ' COLLATE "C"';
   const bindNativeArray = (value: unknown, name: string) => `${bind(validateStringArray(value, name).map(nativeTextBytes))}::bytea[]`;
   const bindOrdinalArray = (value: readonly (string | number | null)[]) => `${bind(value.map(value => nativeTextOrdinalIgnoreCaseKey(String(value))))}::bytea[]`;
   const normalizedId = (expression: string) => `replace(${nativeTextSql(database.schemaName).guidLower(expression)}, '-', '')`;
@@ -1441,7 +1447,6 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   if (playlistSharing != null) {
     predicates.push(postgresPlaylistSharingPredicate(database, playlistSharing, bind));
   }
-  const visibilityStart = predicates.length;
   if (visibility != null) {
     if (!visibility || typeof visibility !== 'object' || Array.isArray(visibility)) throw new TypeError('visibility must be an object.');
     const allowedVisibilityKeys = new Set(['topParentIds', 'libraryTopParentIds', 'ratingContext',
@@ -1452,7 +1457,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
     if (unknown.length) throw new TypeError(`Unknown visibility option: ${unknown.join(', ')}`);
     const inheritedTagExists = (alias: string, names: readonly string[]) =>
       postgresInheritedTagExists(database.schemaName, alias, bindNativeArray(names.map(cleanValue), 'visibility tags'));
-    const visibilityPredicateStart = visibilityStart;
+    const visibilityPredicateStart = predicates.length;
     const ownParentalPredicates: string[] = [];
     const parentalPredicate = (expression: string) => { ownParentalPredicates.push(expression); predicates.push(expression); };
     if (visibility.boxSetRootLookup !== undefined && !['folders', 'children'].includes(visibility.boxSetRootLookup)) {
@@ -1926,25 +1931,6 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
     if (collapseTypes !== null) collapseParentVisibility = predicates.slice(visibilityPredicateStart);
   }
 
-  const recentEpisodesVisible = recentSeriesAsOf
-    ? predicates.slice(visibilityStart).map(predicate => predicate.replace(/\bi\./gu, 'aired.'))
-    : [];
-  function recentEpisodeDate(asOf: string) {
-    const date = `(${nativeDateKey('aired."PremiereDate"')}) COLLATE "C"`;
-    const seriesId = normalizedId('aired."SeriesId"');
-    const now = bindDateKey(asOf);
-    const latest = (matchingSeries: string) => `(SELECT ${date} FROM ${baseItems} aired
-      WHERE ${leafType('aired')} = 'Episode' AND aired."PremiereDate" IS NOT NULL
-        AND ${matchingSeries} AND ${date} > '0001-01-01T00:00:00.0000000Z' AND ${date} <= ${now}
-        ${recentEpisodesVisible.length ? 'AND (' + recentEpisodesVisible.join(' AND ') + ')' : ''}
-      ORDER BY ${date} DESC NULLS LAST LIMIT 1)`;
-    const explicit = latest(`${seriesId} = ${normalizedId('i."Id"')}`);
-    const legacy = latest(`COALESCE(${seriesId}, '') IN ('', '00000000000000000000000000000000')
-        AND aired."SeriesPresentationUniqueKey" = i."PresentationUniqueKey"
-        AND ${normalizedId('aired."TopParentId"')} IS NOT DISTINCT FROM ${normalizedId('i."TopParentId"')}`);
-    return `GREATEST(${explicit}, ${legacy})`;
-  }
-
   if (!includeOwnedItems) predicates.push(postgresExcludeOwnedItems('i'));
   if (!includeOwnedItems && !includeAlternateVersions && !(query.isresumable && resumableMode === 'repository')) {
     predicates.push(postgresExcludeAlternateVersions(database.schemaName, baseItems, 'i'));
@@ -1955,7 +1941,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   // expressions in one place so ordinary Folder.Children and stable BoxSet
   // children use the same comparer values before SQL paging.
   const minDate = `'0001-01-01T00:00:00.0000000Z'`;
-  const storedDateOrder = (expression: string) => postgresNativeDateTextKey(project(expression));
+  const storedDateOrder = (expression: string) => nativeDateTextKey(project(expression));
   const firstNonemptyListValue = (alias: string, column: string) => `(SELECT memory_list_part."Value"
     FROM unnest(${memoryList(alias, column)}) WITH ORDINALITY memory_list_part("Value", "Ordinal")
     WHERE memory_list_part."Value" <> ''::bytea ORDER BY memory_list_part."Ordinal" LIMIT 1)`;
@@ -2371,12 +2357,6 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
     return Object.freeze({ text: `WITH RECURSIVE ${ctes.join(',\n')}
 SELECT "Type", count(*)::integer AS "Count" FROM selected GROUP BY "Type"`, values: Object.freeze(values) });
   }
-  const recentSeries = recentSeriesAsOf !== undefined && !useMemoryInsertion;
-  const recentDateColumn = recentSeries ? ', "__LatestEpisodeAiredAt"' : '';
-  if (recentSeries) {
-    ctes.push(`recent_series AS MATERIALIZED (SELECT i.*, ${recentEpisodeDate(recentSeriesAsOf)} AS "__LatestEpisodeAiredAt" FROM selected i)`);
-    order.unshift('i."__LatestEpisodeAiredAt" COLLATE "C" DESC NULLS LAST');
-  }
   if (useMemoryInsertion) {
     const simpleAiredOrder = memoryRegisteredSorts.length === 1;
     ctes.push(`memory_sort_input AS MATERIALIZED (
@@ -2441,7 +2421,7 @@ SELECT "Type", count(*)::integer AS "Count" FROM selected GROUP BY "Type"`, valu
     const finalOrder = [...order, 'memory_ordered."__memory_ordinal" ASC', 'i."Id" ASC'];
     ctes.push(`ordered_base AS (\n  SELECT i."Id"${nativeItemsPlan ? ', i."__SlotKey"' : ''}, row_number() OVER (ORDER BY ${finalOrder.join(', ')}) AS __ordinal\n  FROM memory_sort_input i\n  JOIN memory_ordered ON memory_ordered."Key"=i."__input_ordinal"\n)`);
   } else {
-    ctes.push(`ordered_base AS (\n  SELECT i."Id"${nativeItemsPlan ? ', i."__SlotKey"' : ''}${recentDateColumn}, row_number() OVER (ORDER BY ${order.join(', ')}) AS __ordinal\n  FROM ${recentSeries ? 'recent_series' : 'selected'} i\n)`);
+    ctes.push(`ordered_base AS (\n  SELECT i."Id"${nativeItemsPlan ? ', i."__SlotKey"' : ''}, row_number() OVER (ORDER BY ${order.join(', ')}) AS __ordinal\n  FROM selected i\n)`);
   }
   if (query.adjacentto) {
     const adjacentId = bind(idKey(query.adjacentto));
@@ -2451,12 +2431,12 @@ SELECT "Type", count(*)::integer AS "Count" FROM selected GROUP BY "Type"`, valu
   ctes.push(`total AS (SELECT count(*)::bigint AS "TotalRecordCount" FROM ${countBeforeOrdering ? 'selected' : 'ordered'})`);
   const pageGate = countBeforeOrdering && startIndex > 0
     ? ` WHERE (SELECT "TotalRecordCount" FROM total) > ${bind(startIndex)}` : '';
-  ctes.push(`page AS (SELECT "Id"${nativeItemsPlan ? ', "__SlotKey"' : ''}${recentDateColumn}, __ordinal FROM ordered${pageGate} ORDER BY __ordinal${pagination})`);
+  ctes.push(`page AS (SELECT "Id"${nativeItemsPlan ? ', "__SlotKey"' : ''}, __ordinal FROM ordered${pageGate} ORDER BY __ordinal${pagination})`);
   const requestedPageOrder = !nativeItemsPlan && !searchScores?.length && query.ids && query.ids.length > 1 && !query.sortby?.length
     ? `array_position(${bindTextArray(query.ids.map(idKey), 'requested page ids')}, replace(${nativeTextSql(database.schemaName).guidLower("page.\"Id\"")}, '-', '')) NULLS LAST, `
     : '';
   const ordinal = includeOrdinal ? `, row_number() OVER (ORDER BY ${requestedPageOrder}page.__ordinal NULLS LAST) AS "__ordinal"` : '';
-  const text = `WITH RECURSIVE ${ctes.join(',\n')}\nSELECT page."Id", total."TotalRecordCount"${nativeItemsPlan ? ', page."__SlotKey"' : ''}${recentSeries ? ', page."__LatestEpisodeAiredAt"' : ''}${ordinal}\nFROM total\nLEFT JOIN page ON TRUE\nORDER BY page.__ordinal NULLS LAST`;
+  const text = `WITH RECURSIVE ${ctes.join(',\n')}\nSELECT page."Id", total."TotalRecordCount"${nativeItemsPlan ? ', page."__SlotKey"' : ''}${ordinal}\nFROM total\nLEFT JOIN page ON TRUE\nORDER BY page.__ordinal NULLS LAST`;
   const orderedText = requestedPageOrder
     ? text.replace('ORDER BY page.__ordinal NULLS LAST', `ORDER BY ${requestedPageOrder}page.__ordinal NULLS LAST`)
     : text;
@@ -2489,10 +2469,7 @@ async function hydrateItemPage(session: PostgresDatabase, selected: readonly Ite
       if (row) ordered.push(row);
     }
   }
-  const latestEpisodeAiredAt = options.recentSeriesAsOf === undefined ? undefined : new Map(
-    selected.flatMap(row => row.Id && row.__LatestEpisodeAiredAt ? [[idKey(decodeNativeTextBytes(row.Id)), row.__LatestEpisodeAiredAt] as const] : []),
-  );
-  return { rows: ordered, ...(latestEpisodeAiredAt ? { latestEpisodeAiredAt } : {}), ...(options.nativeItemsPlan ? { slots } : {}) };
+  return { rows: ordered, ...(options.nativeItemsPlan ? { slots } : {}) };
 }
 
 function executeItemSelection<Result>(database: PostgresDatabase, options: ItemQueryOptions,

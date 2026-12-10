@@ -4,8 +4,8 @@ import path from 'node:path';
 import { BackupRollback, collectRetiredRestores, restoreOperationId, retireRestoreDirectory, verifyRestoreVolume } from './backup-rollback.js';
 import { parseConfigurationVersion } from '../core/configuration-xml.js';
 import { failureProperty } from '../core/operation-failure.js';
-import { backupFormat, payloadPath, publicManifest, stageBackupArchive, validateBackupArchiveDirectory, verifyStagedPayload, withBackupArchive, writeBackupArchive } from './backup-archive.js';
-import { backupDestination, backupRoots, captureBackupFiles, captureStorageDefinition, preflightBackupVolumes, restoreBackupFile, snapshotBackupFiles, storageDefinitionKey, storageDefinitionTarget, validateHostRestoreTarget, validateRestoreTarget } from './backup-files.js';
+import { backupFormat, payloadPath, publicManifest, stageBackupArchive, verifyStagedPayload, withBackupArchive, writeBackupArchive } from './backup-archive.js';
+import { backupDestination, backupRoots, captureBackupFiles, captureStorageDefinition, restoreBackupFile, snapshotBackupFiles, storageDefinitionKey, storageDefinitionTarget, validateHostRestoreTarget, validateRestoreTarget } from './backup-files.js';
 import { captureBackupSnapshot, restoreBackupDatabase, validateBackupDatabase } from './backup-database.js';
 import type { DomainStore } from '../database/domain-store.js';
 import type { PostgresDatabase } from '../database/postgres.js';
@@ -30,14 +30,11 @@ interface BackupServiceOptions {
   serverVersion: string;
 }
 
-interface BackupVolumePlan {
+interface BackupPlan {
   files: BackupFile[];
+  payloads: ReadonlyMap<string, string>;
   destinations: ReadonlyMap<string, BackupTarget>;
   storageDefinition: BackupFile;
-}
-
-interface BackupPlan extends BackupVolumePlan {
-  payloads: ReadonlyMap<string, string>;
 }
 
 const failure = (status: number, message: string) => Object.assign(new Error(message), { status });
@@ -110,16 +107,6 @@ export class SystemBackups {
     return result.sort((a, b) => Date.parse(String(b.DateCreated)) - Date.parse(String(a.DateCreated)));
   }
 
-  async preflightCreate(options: BackupOptions, signal?: AbortSignal) {
-    const storage = await this.openStorage();
-    const generation = storage.retainGeneration();
-    try {
-      const managedFiles = await preflightBackupVolumes(backupRoots(this.paths, options), this.directory,
-        this.storageConfigurationPath, generation, signal);
-      return { ManagedFiles: managedFiles };
-    } finally { generation.close(); }
-  }
-
   async create(options: BackupOptions) {
     await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
     const stage = await fs.mkdtemp(path.join(this.directory, '.create-'));
@@ -176,7 +163,7 @@ export class SystemBackups {
     }
   }
 
-  #volumePlan(manifest: BackupManifest, descriptor: unknown): BackupVolumePlan {
+  #plan(stage: string, manifest: BackupManifest, descriptor: unknown): BackupPlan {
     this.#checkVersions(manifest);
     const options = manifest.Options;
     const format = failureProperty(descriptor, 'format'), rawFiles = failureProperty(descriptor, 'files');
@@ -187,17 +174,17 @@ export class SystemBackups {
       throw failure(422, 'This backup is incompatible with the active instance or its metadata root.');
     }
     const roots = backupRoots(this.paths, options);
-    const keys = new Set<string>(), destinations = new Map<string, BackupTarget>(), seenLocalDestinations = new Set<string>();
+    const payloads = new Map<string, string>(), destinations = new Map<string, BackupTarget>(), seenLocalDestinations = new Set<string>();
     const files: BackupFile[] = [], inventory: readonly unknown[] = rawFiles;
-    for (const raw of inventory) {
+    for (const [index, raw] of inventory.entries()) {
       const key = failureProperty(raw, 'key'), size = failureProperty(raw, 'size'), sha256 = failureProperty(raw, 'sha256');
-      if (typeof key !== 'string' || keys.has(key) || typeof size !== 'number' || !Number.isSafeInteger(size)
+      if (typeof key !== 'string' || payloads.has(key) || typeof size !== 'number' || !Number.isSafeInteger(size)
         || size < 0 || typeof sha256 !== 'string' || !fileDigest.test(sha256)) {
         throw failure(422, 'Invalid backup file inventory.');
       }
       const file: BackupFile = { key, size, sha256 };
       files.push(file);
-      keys.add(key);
+      payloads.set(key, payloadPath(stage, index));
       if (options.Database && /^Database\/(?:catalog\.json|(?:0|[1-9]\d*)\.ndjson)$/u.test(key)) continue;
       const target = key === storageDefinitionKey
         ? storageDefinitionTarget(this.storageConfigurationPath) : backupDestination(roots, key);
@@ -236,38 +223,27 @@ export class SystemBackups {
       if (typeof storageBinding === 'string') file.storageBinding = storageBinding;
       destinations.set(key, target);
     }
-    if (options.Database && !keys.has('Database/catalog.json')) throw failure(422, 'The database catalog is missing.');
+    if (options.Database && !payloads.has('Database/catalog.json')) throw failure(422, 'The database catalog is missing.');
     const storageDefinition = files.find(file => file.key === storageDefinitionKey);
     if (!storageDefinition) throw failure(422, 'The archived storage definition is missing.');
-    return { files, destinations, storageDefinition };
-  }
-
-  #plan(stage: string, manifest: BackupManifest, descriptor: unknown): BackupPlan {
-    const plan = this.#volumePlan(manifest, descriptor);
-    return { ...plan, payloads: new Map(plan.files.map((file, index) => [file.key, payloadPath(stage, index)])) };
-  }
-
-  async #stagedDefinition(plan: BackupPlan): Promise<unknown> {
-    const { storageDefinition } = plan;
-    const filename = stagedPath(plan, storageDefinitionKey);
-    await verifyStagedPayload(filename, storageDefinition);
-    return JSON.parse(await fs.readFile(filename, 'utf8'));
+    return { files, payloads, destinations, storageDefinition };
   }
 
   async #withStorage<Result>(plan: BackupPlan, operation: RestoreOperation<Result>): Promise<Awaited<Result>> {
-    return this.withRestoreStorage(await this.#stagedDefinition(plan), operation);
+    const { storageDefinition } = plan;
+    const filename = stagedPath(plan, storageDefinitionKey);
+    await verifyStagedPayload(filename, storageDefinition);
+    const definition: unknown = JSON.parse(await fs.readFile(filename, 'utf8'));
+    return this.withRestoreStorage(definition, operation);
   }
 
-  async #verifyRestoreVolumes<Result>(plan: BackupVolumePlan, definition: () => unknown,
-    operation: RestoreOperation<Result>, signal?: AbortSignal): Promise<Awaited<Result>> {
+  async #withRestoreFiles<Result>(plan: BackupPlan, operation: RestoreOperation<Result>): Promise<Awaited<Result>> {
     const { destinations, files: entries } = plan;
     for (const [key, target] of destinations) {
-      signal?.throwIfAborted();
       if (target.local) await validateHostRestoreTarget(target, key);
     }
-    return this.withRestoreStorage(await definition(), async (files, getStorageBinding) => {
+    return this.#withStorage(plan, async (files, getStorageBinding) => {
       for (const file of entries) {
-        signal?.throwIfAborted();
         const target = destinations.get(file.key);
         if (!target || target.local) continue;
         await verifyRestoreVolume(getStorageBinding, target.filename, file.storageBinding, file.key);
@@ -276,33 +252,6 @@ export class SystemBackups {
       }
       return operation(files, getStorageBinding);
     });
-  }
-
-  async #withRestoreFiles<Result>(plan: BackupPlan, operation: RestoreOperation<Result>): Promise<Awaited<Result>> {
-    return this.#verifyRestoreVolumes(plan, () => this.#stagedDefinition(plan), operation);
-  }
-
-  async preflightRestore(value: unknown, signal?: AbortSignal) {
-    const filename = this.archivePath(value);
-    let target: { plan: BackupVolumePlan; definition: unknown };
-    try {
-      target = await withBackupArchive(filename, archive => {
-        const manifest = publicManifest(filename, archive.json('manifest.json'));
-        if (!archive.directory.has('mediamanager.json')) throw failure(422, 'Unsupported backup database format.');
-        const plan = this.#volumePlan(manifest, archive.json('mediamanager.json'));
-        validateBackupArchiveDirectory(archive, plan.files);
-        const definition = archive.json(storageDefinitionKey, undefined, plan.storageDefinition);
-        return { plan, definition };
-      });
-    } catch (error) {
-      const code = failureProperty(error, 'code');
-      if (code === 'ENOENT') throw failure(404, 'Backup archive not found.');
-      if (failureProperty(error, 'status') || code && !archiveFailureCodes.has(code)) throw error;
-      throw Object.assign(new Error('Invalid backup archive.', { cause: error }), { status: 422 });
-    }
-    return this.#verifyRestoreVolumes(target.plan, () => target.definition, () => ({
-      ManagedFiles: [...target.plan.destinations.values()].filter(destination => !destination.local).length,
-    }), signal);
   }
 
   async stageRestore(value: unknown, lifecycle?: LifecycleControl | null) {

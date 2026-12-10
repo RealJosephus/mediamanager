@@ -23,7 +23,7 @@ export function probeItemType(item: Pick<ProbeItem, 'Type'>): string {
   return type.slice(type.lastIndexOf('.') + 1);
 }
 export const probeIsVideo = (item: Pick<ProbeItem, 'Type'>) => videoTypes.has(probeItemType(item));
-export const supportsProbeMetadata = (item: Pick<ProbeItem, 'Type'>) => probeIsVideo(item) || ['Audio', 'AudioBook'].includes(probeItemType(item));
+export const supportsProbeMetadata = (item: Pick<ProbeItem, 'Type'>) => probeIsVideo(item) || ['Audio', 'AudioBook', 'Book'].includes(probeItemType(item));
 export const probeFileProtocol = (item: ProbeItem) => item.IsFileProtocol ?? Boolean(item.Path && !/^(?:http|rtsp|rtmp|rtp|ftp|udp)/iu.test(item.Path) && !item.Path.includes('://'));
 export const probeCompleteMedia = (item: ProbeItem) => item.IsCompleteMedia ?? (item.SourceType !== 'Channel' || !(item.Tags ?? []).some(tag => {
   if (tag === null) throw new TypeError('value is not iterable');

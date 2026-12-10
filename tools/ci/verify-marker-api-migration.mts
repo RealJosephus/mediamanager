@@ -1,3 +1,4 @@
+import { pluginActivationPath } from '../../src/plugins/repository.js';
 import assert from 'node:assert/strict';
 import { startProductionInstance } from '../../src/main.js';
 
@@ -45,8 +46,8 @@ try {
     [[0, 1], [1, 0], [2, 2]], 'The migrated video, audio and subtitle must have native Jellyfin kinds before probing');
   assert.deepEqual(await read(), JSON.parse(expected), evidence());
   if (afterAnalysis) {
-    const enable = await fetch(base + '/Plugins/skip-segments/Enabled', { method: 'POST', headers, body: JSON.stringify({ enabled:true }) });
-    assert.equal(enable.status, 200, await enable.text());
+    const enable = await fetch(base + pluginActivationPath('skip-segments', app.plugins.get('skip-segments').version, true), { method: 'POST', headers });
+    assert.equal(enable.status, 204, await enable.text());
     const list = async () => (await (await fetch(base + '/ScheduledTasks', { headers })).json()).find((t: { Key: string }) => t.Key === 'AnalyzeIntroAndCredits');
     const task = await list();
     assert.ok(task);

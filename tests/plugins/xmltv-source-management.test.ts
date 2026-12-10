@@ -1,3 +1,4 @@
+import { pluginActivationPath } from '../../src/plugins/repository.js';
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -31,7 +32,7 @@ test('a mapped XMLTV provider accepts both Windows share path spellings', async 
 });
 
 test('the XMLTV clear-cache HTTP action invalidates the cached channel list', async t => {
-  const { filename, request, programDataPath } = await createMetadataHttpFixture(t);
+  const { filename, request, programDataPath, runtime } = await createMetadataHttpFixture(t);
   const feed = path.join(path.dirname(filename), 'clear.xml');
   await writeFile(feed, xml('Original station'));
   const saved = await save(request, feed);
@@ -53,13 +54,13 @@ test('the XMLTV clear-cache HTTP action invalidates the cached channel list', as
   assert.equal(await readFile(unrelated, 'utf8'), 'another owner');
   assert.deepEqual(await channels(), ['Replacement station']);
   assert.equal(await readFile(cache, 'utf8'), xml('Replacement station'));
-  const enable = (enabled: boolean) => request('/Plugins/xmltv/Enabled', { method: 'POST', body: { enabled } });
-  assert.equal((await enable(false)).status, 200);
+  const enable = (enabled: boolean) => request(pluginActivationPath('xmltv', runtime.plugins.get('xmltv').version, enabled), { method: 'POST' });
+  assert.equal((await enable(false)).status, 204);
   await writeFile(cache + '.tmp', 'interrupted download');
   await writeFile(feed, xml('Current station'));
   assert.equal((await request('/Plugins/xmltv/Cache', { method: 'DELETE' })).status, 200);
   for (const filename of [cache, cache + '.tmp']) await assert.rejects(readFile(filename), { code: 'ENOENT' });
   assert.equal(await readFile(unrelated, 'utf8'), 'another owner');
-  assert.equal((await enable(true)).status, 200);
+  assert.equal((await enable(true)).status, 204);
   assert.deepEqual(await channels(), ['Current station']);
 });

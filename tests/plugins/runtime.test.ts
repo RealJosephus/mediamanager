@@ -1,3 +1,4 @@
+import { pluginActivationPath, pluginGuid } from '../../src/plugins/repository.js';
 import { installedNfoPlugin } from '../helpers/installed-nfo.ts';
 import { testDouble, type WritableTestDouble } from '../helpers/test-double.ts';
 import { fixtureValue } from '../helpers/required-fixture.ts';
@@ -211,6 +212,7 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
    return response;
   }finally{observation.open=false;pendingRequests.delete(observation);}
  };
+ const activation = (id: string, enabled: boolean) => pluginActivationPath(id, runtime!.plugins.get(id).version, enabled);
  assert.equal((await request('GET','/Plugins',undefined,false,{failureStatus:401})).status,401);
  const listed=await request('GET','/Plugins?includeUninstalled=true');const listedBody=await listed.text();
  assert.equal(listed.status,200,listedBody);assert.ok(listedBody,JSON.stringify(errors.map(error=>failureProperty(error, 'message'))));
@@ -274,8 +276,8 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
  for(const plugin of ['tmdb','nfo','alist','webdav','local']){
   const missingStorage=['alist','local'].includes(plugin)?{type:plugin,identityPath:path.join(root,'state',...(plugin==='alist'?['metadata']:[])),requiredApplicationPath:plugin==='local'}:undefined;
   if(plugin==='tmdb')assert.equal((await runtime!.tasks.list()).some((task)=>task.Key==='TmdbRefreshUpcomingEpisodes'),true);
-  assert.equal((await request('POST',`/Plugins/${plugin}/Configuration`,plugin==='tmdb'?{MaxCastMembers:6}:plugin==='nfo'?{SaveImagePathsInNfo:false}:{})).status,200);
-  assert.equal((await request('POST',`/Plugins/${plugin}/Enabled`,{enabled:false},true,{missingStorage})).status,200);
+  assert.equal((await request('POST','/Plugins/'+pluginGuid(plugin)+'/Configuration',plugin==='tmdb'?{MaxCastMembers:6}:plugin==='nfo'?{SaveImagePathsInNfo:false}:{})).status,204);
+  assert.equal((await request('POST',activation(plugin,false),undefined,true,{missingStorage})).status,204);
   assert.equal(runtime!.plugins.get(plugin).status,'disabled');
   if(plugin==='tmdb'){assert.equal((await request('GET','/Tmdb/ClientConfiguration',undefined,true,{failureStatus:404})).status,404);assert.equal((await runtime!.tasks.list()).some((task)=>task.Key==='TmdbRefreshUpcomingEpisodes'),false);}
   if(plugin==='alist'){
@@ -283,14 +285,14 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
    await assert.rejects(runtime!.library.unsafeItemDeletion!.deleteQueryItems({ids:[id]},{deleteSourceFiles:true}),error=>['not-supported','ENOTSUP'].includes((failureProperty(error, 'code') as string)));
   }
   assert.deepEqual(await database.rows('BaseItems',{where:{Id:id}}),rows);assert.deepEqual(await database.rows('BaseItemProviders',{where:{ItemId:id}}),providers);
-  assert.equal((await request('POST',`/Plugins/${plugin}/Enabled`,{enabled:true})).status,200);
+  assert.equal((await request('POST',activation(plugin,true),undefined)).status,204);
   assert.equal((await request('POST',`/Plugins/${plugin}/Update`,{path:path.resolve('plugins',plugin)})).status,200);
   assert.equal((await request('DELETE',`/Plugins/${plugin}/Cache`)).status,200);
-  assert.equal((await request('DELETE',`/Plugins/${plugin}`,undefined,true,{missingStorage})).status,200);
+  assert.equal((await request('DELETE','/Plugins/'+pluginGuid(plugin),undefined,true,{missingStorage})).status,204);
   assert.equal((await request('POST','/Plugins/Install',{path:path.resolve('plugins',plugin)},true,{missingStorage})).status,200);
-  assert.equal((await request('POST',`/Plugins/${plugin}/Enabled`,{enabled:true})).status,200);
+  assert.equal((await request('POST',activation(plugin,true),undefined)).status,204);
  }
- assert.equal((await request('POST','/Plugins/tmdb/Configuration',{unexpected:true},true,{failureStatus:400})).status,400);
+ assert.equal((await request('POST','/Plugins/'+pluginGuid('tmdb')+'/Configuration',{unexpected:true},true,{failureStatus:400})).status,400);
  const templates=[
    {path:'/{section}/{id}'}, {path:'/Known/{id}',policy:'RequiresElevation'}, {path:'/Known/Fixed'},
  ];
@@ -333,9 +335,9 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
  const invalidGroup=await request('GET','/SyncPlay/FixtureRouteKey',undefined,true,{token:login.AccessToken});
  assert.deepEqual(await invalidGroup.json(),{path:'/{section}/FixtureRouteKey',params:{section:'SyncPlay'}});
  assert.equal((await request('GET','/SyncPlay/'+missingGroup,undefined,true,{token:login.AccessToken,failureStatus:404})).status,404);
- assert.equal((await request('GET','/Plugins/fixture',undefined,true,{token:login.AccessToken,failureStatus:403})).status,403);
- assert.equal((await (await request('GET','/Plugins/fixture')).json()).id,'fixture');
- assert.equal((await request('POST','/Plugins/fixture/Configuration',{message:'persisted'})).status,200);
+ assert.equal((await request('GET','/Plugins?includeUninstalled=true',undefined,true,{token:login.AccessToken,failureStatus:403})).status,403);
+ assert.ok((await (await request('GET','/Plugins?includeUninstalled=true')).json()).some((profile: { id: string }) => profile.id === 'fixture'));
+ assert.equal((await request('POST','/Plugins/'+pluginGuid('fixture')+'/Configuration',{message:'persisted'})).status,204);
  assert.equal((await (await request('GET','/Fixture/Echo')).json()).message,'persisted');
  const beforeFailedUpdate=runtime!.plugins.get('fixture');
  const failedUpdate=await request('POST','/Plugins/fixture/Update',{path:failed},true,{failureStatus:500,failureKind:'connect'});
@@ -347,8 +349,8 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
  assertConnectFailure(failedUpdateObservation);assert.equal(afterFailedUpdate.digest,beforeFailedUpdate.digest);
  assert.equal((await (await request('GET','/Fixture/Echo')).json()).label,'initial');
  assert.equal((await request('POST','/Plugins/fixture/Update',{path:updated})).status,200);
- assert.equal((await request('GET','/Plugins/LibrarySummary',undefined,true,{failureStatus:404})).status,404);
- assert.equal((await request('POST','/Plugins/fixture/Enabled',{enabled:false})).status,200);
+ assert.equal((await request('GET','/Plugins/LibrarySummary',undefined,true,{failureStatus:405})).status,405);
+ assert.equal((await request('POST',activation('fixture',false),undefined)).status,204);
  const missingLocal={type:'local',identityPath:path.join(root,'state'),requiredApplicationPath:true};
  await withMissingStorage('uninstall-local-storage',missingLocal,()=>runtime.plugins.uninstall('local'));const storageDefinition=runtime!.storage.configuration();
  const schema=database.schemaName;await closeRuntime();
@@ -371,9 +373,9 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
    return originalStartDvr();
  };
  assert.equal((await request('POST','/Plugins/Install',{path:path.resolve('plugins/local')},true,{missingStorage:missingLocal})).status,200);
- assert.equal((await request('POST','/Plugins/local/Enabled',{enabled:true})).status,200);assert.equal(runtime!.storageReadiness.ready,true);
+ assert.equal((await request('POST',activation('local',true),undefined)).status,204);assert.equal(runtime!.storageReadiness.ready,true);
  assert.ok(Array.isArray(recordingRootsAtStart), 'Storage recovery must publish the configured recording roots before starting the DVR.');
- assert.equal((await request('POST','/Plugins/fixture/Enabled',{enabled:true})).status,200);
+ assert.equal((await request('POST',activation('fixture',true),undefined)).status,204);
  assert.equal((await (await request('GET','/Fixture/Echo')).json()).label,'updated');
  const provider=runtime!.metadata!.registry.discover({item:{Type:'Movie'},kind:'local'}).find((provider)=>provider.id==='fixture-provider');
  assert.ok(provider && 'getMetadata' in provider && typeof provider.getMetadata === 'function');
@@ -387,6 +389,6 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
  await closeRuntime();const stopped=await hanging;assert.equal(stopped.status,500);assert.equal(await stopped.text(),'Error processing request.');
  database=await PostgresDatabase.open({connectionString:process.env.MEDIAMANAGER_TEST_POSTGRES,schema});
  await openRuntime();
- assert.equal((await request('DELETE','/Plugins/fixture')).status,200);assert.equal((await request('GET','/Fixture/Echo',undefined,true,{failureStatus:404})).status,404);
+ assert.equal((await request('DELETE','/Plugins/'+pluginGuid('fixture'))).status,204);assert.equal((await request('GET','/Fixture/Echo',undefined,true,{failureStatus:404})).status,404);
  assert.equal((await read(await runtime!.storage.vfs.openRead(access('Z:\\Library\\Family\\movie.mkv')))).toString(),'Z:\\Library\\Family\\movie.mkv');
 });

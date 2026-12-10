@@ -14,13 +14,13 @@ function account(auth: RouteAuthentication) {
 
 export function registerCrossSourceWatchRoutes(add: RouteRegistrar, { crossSourceWatch }: CrossSourceWatchRoutes) {
   if (!crossSourceWatch) return;
-  add('POST', '/MediaManager/WatchEvents', async context => new HttpResult(200,
+  add('POST', '/Users/Me/ExternalWatchHistory', async context => new HttpResult(200,
     await crossSourceWatch.ingest(account(context.auth), context.body, context.signal),
     { headers: { 'Cache-Control': 'private, no-store' } }), {
     body: true, bindBody: body => body, abortOnDisconnect: true,
   });
 
-  add('GET', '/MediaManager/WatchStates', async context => {
+  add('GET', '/Users/Me/ExternalWatchHistory', async context => {
     const userId = account(context.auth);
     const field = (name: string) => queryValue(context.query, name);
     const offset = integerValue(field('StartIndex'), 'StartIndex', 0);

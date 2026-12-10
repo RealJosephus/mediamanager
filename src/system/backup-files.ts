@@ -240,28 +240,6 @@ const changedCodes = new Set<unknown>(['ENOENT', 'ENOTDIR', 'EISDIR', 'not-found
 const sourceFailure = (key: string, error: unknown) => failureProperty(error, 'errors') === undefined && changedCodes.has(failureProperty(error, 'code'))
   ? changedFile(key, error) : error;
 
-function validateBackupVolumeIdentity(key: string, binding: string | null | undefined) {
-  if (!/^[0-9a-f]{64}$/u.test(binding ?? '')) {
-    throw Object.assign(new Error('Cannot back up ' + key + ' without a stable storage volume identity.'), { status: 422 });
-  }
-}
-
-export async function preflightBackupVolumes(roots: readonly BackupRoot[], backupDirectory: string, storageConfigurationPath: string,
-  generation: StorageGeneration, signal?: AbortSignal) {
-  const { fileSystem, archiveBinding } = generation;
-  const directoryStats: NonNullable<Parameters<RestoreBinding>[1]>['directoryStats'] = new Map();
-  let count = 0;
-  await visitBackupFiles(roots.filter(root => !root.local), backupDirectory, storageConfigurationPath, generation, async ({ filename, key, root }) => {
-    signal?.throwIfAborted();
-    if (++count + 2 > maxBackupEntries) throw new Error('Backup exceeds the maximum supported ZIP entry count.');
-    const info = await fileSystem.stat(filename, { bigint: true });
-    validateBackupVolumeIdentity(key, await archiveBinding(filename, { directoryStats }));
-    await validateRestoreTarget(fileSystem, { filename, api: root.api }, key,
-      { modified: storageFileModified(fileSystem, filename, info), requireSource: true });
-  });
-  return count;
-}
-
 export async function snapshotBackupFiles(roots: readonly BackupRoot[], backupDirectory: string, storageConfigurationPath: string,
   generation: StorageGeneration) {
   // Share parent observations only within this inventory. Copy and restore
@@ -292,11 +270,11 @@ export async function captureBackupFiles(roots: readonly BackupRoot[], backupDir
       modified: storageFileModified(storage.fileSystem, filename, before),
     };
     if (version !== undefined && (version !== fileVersion(before) || storageBinding !== attributes.storageBinding)) throw changedFile(key);
-    if (storage) {
-      validateBackupVolumeIdentity(key, attributes.storageBinding);
-      await observe(() => validateRestoreTarget(storage.fileSystem, { filename, api: root.api }, key,
-        { modified: attributes.modified, requireSource: true }));
+    if (storage && !/^[0-9a-f]{64}$/u.test(attributes.storageBinding ?? '')) {
+      throw Object.assign(new Error('Cannot back up ' + key + ' without a stable storage volume identity.'), { status: 422 });
     }
+    if (storage) await observe(() => validateRestoreTarget(storage.fileSystem, { filename, api: root.api }, key,
+      { modified: attributes.modified, requireSource: true }));
     const handle = storage ? await observe(() => storage.fileSystem.openRead(filename, { ifMatch: strongVersion(before) })) : undefined;
     async function* read() {
       const source = handle ? handle.stream : createReadStream(filename);

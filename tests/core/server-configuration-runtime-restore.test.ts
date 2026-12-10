@@ -1,3 +1,4 @@
+import { pluginActivationPath, pluginGuid } from '../../src/plugins/repository.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
@@ -58,11 +59,11 @@ interface WireBodies {
   '/System/Info': { Id: string; InternalMetadataPath: string; ItemsByNamePath: string; CachePath: string; ProgramDataPath: string };
   '/Storage/Status': { application: { ready: boolean; error?: string }; instances: InstanceStatus[] };
   '/Storage/Configuration': StorageConfiguration;
+  '/Plugins': { Id: string; Status: string }[];
 }
 type ResponseBody<Route extends string, Method extends string> =
   Route extends '/System/Configuration' ? Method extends 'POST' ? null : ServerSettings :
   Route extends keyof WireBodies ? WireBodies[Route] :
-  Route extends `/Plugins/${string}` ? { enabled: boolean; status: string; installed: boolean } :
   Route extends `/Items/${string}/File` ? null : { Name: string };
 interface RequestObservation {
   index: number;
@@ -378,8 +379,8 @@ test('postgres: a persisted disabled local plugin permits cold management and re
       Name: 'Storage recovery channel', ExternalId: channelId, MediaType: 'Video', Data: '{}',
     }));
     await state.missingStorage('persist-disable-local', async () => {
-      const disabled = await state.call('/Plugins/local/Enabled', { method: 'POST', body: { enabled: false } });
-      assert.equal(disabled.status, 200); assert.equal(disabled.body.enabled, false); assert.equal(disabled.body.status, 'disabled');
+      const disabled = await state.call(pluginActivationPath('local', state.runtime!.plugins.get('local').version, false), { method: 'POST' });
+      assert.equal(disabled.status, 204); assert.equal(state.runtime!.plugins.get('local').enabled, false);
     });
     // These are owned fixture paths. Removing the empty metadata directory and
     // cache markers requires recovery to perform actual initialization IO.
@@ -387,8 +388,9 @@ test('postgres: a persisted disabled local plugin permits cold management and re
     await state.close();
     await state.missingStorage('cold-open-disabled-local', async () => {
       await state.open();
-      const disabled = await state.call('/Plugins/local'); assert.equal(disabled.status, 200);
-      assert.equal(disabled.body.enabled, false); assert.equal(disabled.body.status, 'disabled'); assert.equal(disabled.body.installed, true);
+      const plugins = await state.call('/Plugins');
+      assert.equal(plugins.status, 200);
+      assert.equal(plugins.body.find(plugin => plugin.Id === pluginGuid('local'))?.Status, 'Disabled');
       const storage = await state.call('/Storage/Configuration'); assert.equal(storage.status, 200); assert.deepEqual(storage.body, beforeStorage.body);
       await state.snapshot('disabled-cold-management', metadata, cache, '7.8.9', configuration);
     });
@@ -410,8 +412,8 @@ test('postgres: a persisted disabled local plugin permits cold management and re
     assert.equal((await timers.readRecordingTimers())[0].Status, 'New');
     assert.equal(opened, 0);
     await fs.unlink(path.join(cache, '.jellyfin-cache')); await fs.unlink(path.join(cache, 'CACHEDIR.TAG'));
-    const enabled = await state.call('/Plugins/local/Enabled', { method: 'POST', body: { enabled: true } });
-    assert.equal(enabled.status, 200); assert.equal(enabled.body.enabled, true); assert.equal(enabled.body.status, 'active');
+    const enabled = await state.call(pluginActivationPath('local', state.runtime!.plugins.get('local').version, true), { method: 'POST' });
+    assert.equal(enabled.status, 204); assert.equal(state.runtime!.plugins.get('local').enabled, true);
     const status = await state.call('/Storage/Status'); assert.equal(status.status, 200); assert.equal(status.body.application.ready, true);
     assert.equal(Object.hasOwn(status.body.application, 'error'), false);
     assert.ok(status.body.instances.some(instance => instance.type === 'local' && instance.available));

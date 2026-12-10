@@ -1,3 +1,4 @@
+import { pluginActivationPath } from '../../src/plugins/repository.js';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
@@ -23,7 +24,7 @@ if (instance === '--write-audio') {
     const base = 'http://127.0.0.1:' + app.networkHost.listeners.find(listener => listener.scheme === 'http')!.port;
     const client = 'MediaBrowser Client="Episode Test", Device="CI", DeviceId="episode-test", Version="1"';
     let token = '';
-    async function call(route: string, method = 'GET', body?: { Username: string; Pw: string | undefined; } | { enabled: boolean; }) {
+    async function call(route: string, method = 'GET', body?: { Username: string; Pw: string | undefined; }) {
       const response = await fetch(base + route, {
         method, headers: { Authorization: client + token, 'Content-Type': 'application/json' },
         body: body && JSON.stringify(body),
@@ -43,7 +44,7 @@ if (instance === '--write-audio') {
     await call('/Users/' + session.User.Id + '/PlayedItems/' + expected.played, 'POST');
     const next = await call('/Shows/NextUp?seriesId=' + expected.series + '&userId=' + session.User.Id);
     assert.deepEqual(next.Items.map((item: { Id: string }) => idKey(item.Id)), [idKey(expected.nextUp)]);
-    await call('/Plugins/skip-segments/Enabled', 'POST', { enabled: true });
+    await call(pluginActivationPath('skip-segments', app.plugins.get('skip-segments').version, true), 'POST');
     const task = async () => (await call('/ScheduledTasks')).find((row: { Key: string }) => row.Key === 'AnalyzeIntroAndCredits');
     const before = await task();
     assert.ok(before);

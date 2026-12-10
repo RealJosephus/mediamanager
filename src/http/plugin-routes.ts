@@ -3,7 +3,6 @@ import { BinaryResult } from './binary-result.js';
 import { bindPluginRepositories } from './server-configuration-binding.js';
 import { parseConfigurationVersion } from '../core/configuration-xml.js';
 import { failureProperty } from '../core/operation-failure.js';
-import type { IncomingMessage } from 'node:http';
 import type { PluginRepositoryConfiguration, ServerConfigurationStore, ServerConfigurationValues } from '../core/server-configuration-store.js';
 import type { PluginHost } from '../plugins/host.js';
 import type { ParsedRequestBody } from './binding.js';
@@ -25,13 +24,12 @@ interface PluginStorage {
   bindPath(value: unknown): unknown;
 }
 interface PluginRouteServices {
-  plugins?: Pick<PluginHost, 'catalog' | 'list' | 'nativeList' | 'get' | 'hasProfile' | 'installedByGuid' | 'setEnabled'
+  plugins?: Pick<PluginHost, 'catalog' | 'list' | 'nativeList' | 'get' | 'installedByGuid' | 'setEnabled'
     | 'uninstall' | 'manifest' | 'image' | 'install' | 'configure' | 'update' | 'clearCache'>;
   storage?: PluginStorage;
   storageReadiness?: unknown;
   configuration?: ServerConfigurationValues;
   configurationStore?: Pick<ServerConfigurationStore, 'configuration' | 'updatePluginRepositories'>;
-  authentication?: { read?(request: IncomingMessage): { Client?: string | null } | null | undefined };
   serverVersion?: string;
 }
 type PluginRouteContext<Body = undefined> = RouteContext<Body, undefined, RouteParameters & { pluginId: string }>;
@@ -129,14 +127,9 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     add('GET','/Storage/Configuration',protect(()=>redactStorageConfiguration(storage.configuration())),options);
     add('POST','/Storage/Configuration',protect(async context=>redactStorageConfiguration(await storage.configure(restoreStorageSecrets(context.body, storage.configuration())))),body);
     add('GET','/Storage/Types',protect(()=>storage.types()),options);
-    add('GET', '/Storage/Status', protect(context => {
-      const includeContract = booleanValue(queryValue(context.query, 'includePortableMountContract'), 'includePortableMountContract', false);
-      return {
-        instances: storage.status(),
-        application: storageReadiness,
-        ...(includeContract ? { portableMountContract: storage.portableMountContract ?? null } : {}),
-      };
-    }), options);
+    add('GET', '/Storage/Status', protect(() => ({
+      instances: storage.status(), application: storageReadiness, portableMountContract: storage.portableMountContract,
+    })), options);
     add('POST','/Storage/Bindings',protect(context=>storage.bindPath(context.body)),body);
   }
   const repositories = () => configurationStore?.configuration.PluginRepositories ?? services.configuration?.PluginRepositories ?? [];
@@ -145,16 +138,8 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     return id === '00000000000000000000000000000000' ? undefined : id;
   };
   const installed = (context: Pick<RouteContext, 'params'>, version?: string | null) => plugins.installedByGuid(guidValue(context.params.pluginId, 'pluginId'), version);
-  const isGuid = (value: string) => !plugins.hasProfile(value) && (/^[0-9a-f]{32}$/iu.test(value) || /^[({]?[0-9a-f]{8}-[0-9a-f-]{27}[)}]?$/iu.test(value));
-  add('GET','/Plugins',protect(context=>{
-    const extended = booleanValue(queryValue(context.query,'includeUninstalled'),'includeUninstalled',undefined);
-    if (extended !== undefined) return extended ? plugins.list() : plugins.nativeList();
-    const declared = services.authentication?.read?.(context.request)?.Client || context.request.headers['x-emby-client']
-      || (!context.auth.IsApiKey && context.auth.Client);
-    // The extension's slug "id" and the native GUID "Id" cannot share one
-    // DTO for clients which deserialize JSON case-insensitively.
-    return declared && /^mediamanager\b/iu.test(String(declared)) ? plugins.list() : plugins.nativeList();
-  }),options);
+  add('GET', '/Plugins', protect(context => booleanValue(queryValue(context.query, 'includeUninstalled'), 'includeUninstalled', false)
+    ? plugins.list() : plugins.nativeList()), options);
   add('GET','/Packages',protect(context=>plugins.catalog.list(repositories(),context.signal,services.serverVersion)),options);
   add('GET','/Packages/{name}',protect(async (context: RouteContext<undefined, undefined, RouteParameters & { name: string }>)=>{
     const guid = packageId(context), name = context.params.name.toLowerCase();
@@ -205,21 +190,16 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     if(typeof context.body?.path!=='string')throw httpError(400,'A plugin package directory is required.');
     return plugins.install(context.body.path);
   }),body);
-  add('GET','/Plugins/{pluginId}',protect(context=>plugins.get(context.params.pluginId)),options);
-  add('GET','/Plugins/{pluginId}/Configuration',protect((context: PluginRouteContext)=>isGuid(context.params.pluginId)
-    ? plugins.get(installed(context)).configuration : plugins.get(context.params.pluginId)),options);
+  add('GET','/Plugins/{pluginId}/Configuration',protect((context: PluginRouteContext) => plugins.get(installed(context)).configuration),options);
   add('POST','/Plugins/{pluginId}/Configuration',protect(async (context: PluginRouteContext<ParsedRequestBody>)=>{
-    if (!isGuid(context.params.pluginId)) return plugins.configure(context.params.pluginId,context.body);
     await plugins.configure(installed(context),context.body);
     return noContent();
   }),body);
-  add('POST','/Plugins/{pluginId}/Enabled',protect((context: PluginRouteContext<ParsedRequestBody>)=>plugins.setEnabled(context.params.pluginId,context.body?.enabled)),body);
   add('POST','/Plugins/{pluginId}/Update',protect((context: PluginRouteContext<ParsedRequestBody>)=>{
     if(typeof context.body?.path!=='string')throw httpError(400,'A plugin package directory is required.');
     return plugins.update(context.params.pluginId,context.body.path);
   }),body);
   add('DELETE','/Plugins/{pluginId}',protect(async (context: PluginRouteContext)=>{
-    if (!isGuid(context.params.pluginId)) return plugins.uninstall(context.params.pluginId);
     await plugins.uninstall(installed(context));
     return noContent();
   }),options);
