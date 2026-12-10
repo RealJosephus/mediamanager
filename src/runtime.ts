@@ -78,7 +78,6 @@ import { createBookOpfPlugin } from './metadata/book-opf-provider.js';
 import { createBookEpubPlugin } from './metadata/book-epub-provider.js';
 import { createBookComicPlugin } from './metadata/book-comic-provider.js';
 import { BookArchiveService } from './storage/archive-reader.js';
-import { BookReadingService } from './library/book-reading.js';
 import { CrossSourceWatchStore, deleteCrossSourceWatchStates } from './sessions/cross-source-watch.js';
 import { SyncPlayService } from './syncplay/service.js';
 import { UserViewService } from './library/user-view-service.js';
@@ -462,7 +461,6 @@ export async function createRuntime(options: RuntimeOptions) {
     : undefined;
   if (playlists) rollback.push(() => playlists.close());
   const userData = new UserDataService({ store, library, users, get configuration() { return currentConfiguration(); } });
-  const bookReading = vfs && identityMap ? new BookReadingService({ library, userData, archives: bookArchives, vfs, identityMap }) : undefined;
   const sessions = new SessionService({ store, library, userData, users, activities, serverId, get configuration() { return currentConfiguration(); }, onError });
   rollback.push(() => sessions.close());
   const liveTvTimers = new LiveTvTimersService({ store, serverId, liveTv, users, sessions, dataPath, onError,
@@ -526,7 +524,7 @@ export async function createRuntime(options: RuntimeOptions) {
   rollback.push(() => fallbackFonts.close());
   const externalData = new ExternalDataManager({ fileSystem, store, vfs, identityMap: metadataIdentityMap, mediaIdentityMap: identityMap, dataPath,
     get metadataPath() { return applicationPaths.metadataPath; }, logger });
-  const probe = vfs && identityMap ? new ProbeService({ store, vfs, identityMap, mediaEncoder, probeOptions, localization, library, externalData }) : undefined;
+  const probe = vfs && identityMap ? new ProbeService({ store, vfs, identityMap, openBookArchive: bookArchives.openArchive, mediaEncoder, probeOptions, localization, library, externalData }) : undefined;
   if (probe) rollback.push(() => probe.close());
   const extraction = probe ? new ExtractionService({ vfs, bridge:probe.bridge, ...extractionOptions, mediaEncoder, getEncodingOptions,
     subtitleCache: new SubtitleCache({ fileSystem, dataPath, onError,
@@ -950,7 +948,7 @@ export async function createRuntime(options: RuntimeOptions) {
     get networkConfiguration() { return getNetworkConfiguration(); }, getNetworkConfiguration, getSmartApiUrl, network, baseUrl, publicAddress,
     store, activities, users, devices, library, itemCreation, itemDeletion, unsafeItemDeletion, folderValidation, linkedChildReferences, playlists,
     topLevelValidation, libraryScanHost, libraryScanLifecycle, libraryScanner, metadataScanner, artistsPostScanTask, genresPostScanTask,
-    musicGenresPostScanTask, studiosPostScanTask, tasks, userData, bookReading, crossSourceWatch, sessions, syncPlay, refreshes, authentication, localization, playback, probe,
+    musicGenresPostScanTask, studiosPostScanTask, tasks, userData, crossSourceWatch, sessions, syncPlay, refreshes, authentication, localization, playback, probe,
     externalData, extraction, remux, hls, images, imageProcessor, metadata, metadataUpdates, resolvedItemLifecycle, metadataEditor, itemUpdates,
     plugins, similarItems, ignoreRule, serverId, serverName, serverVersion, collectionPosterVerifyPostScanTask
   };

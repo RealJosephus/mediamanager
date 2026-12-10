@@ -5,6 +5,9 @@ import { NativeLruCache } from '../core/native-lru.js';
 import { nativeGuid } from '../users/native.js';
 import { nativeDate } from '../sessions/user-data.js';
 import { ProbeReadBridge } from '../storage/probe-bridge.js';
+import type { BookArchiveService } from '../storage/archive-reader.js';
+import { identityPathStyle } from '../storage/uri.js';
+import { bookRuntimeTicks } from './book-runtime.js';
 import { probeRaw, probeRemoteRaw } from '../storage/ffprobe.js';
 import { decodeNativeText } from '../core/native-text.js';
 import { clrTrim } from '../metadata/whitespace.js';
@@ -19,7 +22,7 @@ import { persistMetadataInDatabase, insertVideoVersions } from '../metadata/pers
 import { invalidateVideoParent } from './video-version-discovery.js';
 import { defaultLibraryOptions } from './options.js';
 import { internalImagePath } from '../metadata/image-paths.js';
-import { supportsProbeMetadata, probeIsVideo, probeFileProtocol, probeFileChanged, missingProbeInfo, probeExternalFilesChanged, probeFetchDecision, normalizeProbeFileDate } from '../storage/probe-lifecycle.js';
+import { supportsProbeMetadata, probeItemType, probeIsVideo, probeFileProtocol, probeFileChanged, missingProbeInfo, probeExternalFilesChanged, probeFetchDecision, normalizeProbeFileDate } from '../storage/probe-lifecycle.js';
 import { ExternalDataManager } from './external-data.js';
 import { mapRecord, nonemptyId } from './records.js';
 import { ItemUpdateType } from '../metadata/save-manager.js';
@@ -127,6 +130,7 @@ interface ProbeServiceOptions {
   store: MetadataStore;
   vfs: VirtualFileSystem;
   identityMap: Pick<IdentityAccessMap, 'resolve'>;
+  openBookArchive?: BookArchiveService['openArchive'];
   bridge?: Pick<ProbeReadBridge, 'lease' | 'leaseBuffer' | 'close'>;
   mediaEncoder: MediaEncoder;
   probeOptions?: ProbeReadOptions;
@@ -210,6 +214,7 @@ export class ProbeService {
   declare readonly store: MetadataStore;
   declare readonly vfs: VirtualFileSystem;
   declare readonly identityMap: ProbeServiceOptions['identityMap'];
+  readonly openBookArchive: ProbeServiceOptions['openBookArchive'];
   declare readonly bridge: NonNullable<ProbeServiceOptions['bridge']>;
   declare readonly ownsBridge: boolean;
   declare readonly mediaEncoder: MediaEncoder;
@@ -225,13 +230,14 @@ export class ProbeService {
   declare readonly externalData: ExternalDataManager;
   declare chapterImages?: { refresh(item: NativeItemEntity, options: { libraryOptions: ProbeSettings; signal?: AbortSignal }): unknown };
 
-  constructor({ store, vfs, identityMap, bridge, mediaEncoder, probeOptions = {}, localization, library, externalData, logger = { error() {} },
+  constructor({ store, vfs, identityMap, openBookArchive, bridge, mediaEncoder, probeOptions = {}, localization, library, externalData, logger = { error() {} },
     probe = probeRaw, probeRemote = probeRemoteRaw, loadContext, updates }: ProbeServiceOptions) {
     if (!store || !vfs || !identityMap) throw new TypeError('Probe service requires native persistence, VFS and identity mappings.');
     if (!mediaEncoder) throw new TypeError('Probing requires its startup media encoder.');
     this.store = store;
     this.vfs = vfs;
     this.identityMap = identityMap;
+    this.openBookArchive = openBookArchive;
     this.bridge = bridge ?? new ProbeReadBridge(vfs);
     this.ownsBridge = !bridge;
     this.mediaEncoder = mediaEncoder;
@@ -284,6 +290,7 @@ export class ProbeService {
       }
     }
     if (missingProbeInfo(item)) return true;
+    if (probeItemType(item) === 'Book') return false;
     if (!file || item.SupportsLocalMetadata === false || video && item.IsPlaceHolder) return false;
     let candidates: Awaited<ReturnType<typeof externalCandidates>>;
     try { candidates = await this.#externalCandidates(item, loaded, virtualPath, signal); }
@@ -298,6 +305,17 @@ export class ProbeService {
     checkAbort(options.signal);
     const reason = probeFetchDecision(loaded.item, options);
     if (reason) return { changed: false, reason, UpdateType: 1 };
+    if (probeItemType(loaded.item) === 'Book') {
+      const { Id, Path } = loaded.item;
+      if (!this.openBookArchive || !Path || !probeFileProtocol(loaded.item)) return { changed: false, reason: 'not-probeable', UpdateType: ItemUpdateType.None };
+      const resolveAccess = () => loaded.context?.accessPath ?? this.identityMap.resolve({ itemId: Id, identityPath: Path, style: identityPathStyle(Path) });
+      const signal = options.signal ? AbortSignal.any([options.signal, this.#lifetime.signal]) : this.#lifetime.signal;
+      const ticks = await bookRuntimeTicks(path.win32.extname(Path).slice(1).toLowerCase(), { Id, Path }, resolveAccess, this.vfs, this.openBookArchive, signal);
+      if (ticks === undefined) return { changed: false, reason: 'unsupported-format', UpdateType: ItemUpdateType.None };
+      // The enclosing metadata refresh saves this item together with the other providers' results.
+      loaded.item.RunTimeTicks = ticks;
+      return { changed: false, reason: 'book-runtime', UpdateType: ItemUpdateType.MetadataImport };
+    }
     if (audioShortcut(loaded.item) && !options.EnableRemoteContentProbe) {
       await this.#readShortcut(loaded.item, { signal: options.signal, virtualPath: loaded.context?.accessPath });
       // FetchShortcutInfo mutates the live item; the owning MetadataService

@@ -154,13 +154,12 @@ export interface ItemQueryOptions {
     | { played: false; displayMissingEpisodes: boolean; now?: string }) | null;
   playlistSharing?: PlaylistSharing | null;
   nativeVisibilityProjections?: readonly NativeVisibilityProjection[] | null;
-  recentSeriesAsOf?: string;
   visibility?: ItemVisibility | null;
   signal?: AbortSignal;
 }
 
 export type ItemCountRow = { TotalRecordCount?: bigint | number | string | null };
-export type ItemSelectionRow = ItemCountRow & PostgresRow & { Id?: Uint8Array | null; __SlotKey?: string | null; __LatestEpisodeAiredAt?: string | null };
+export type ItemSelectionRow = ItemCountRow & PostgresRow & { Id?: Uint8Array | null; __SlotKey?: string | null };
 export interface ItemPageOptions<Row extends ItemCountRow = ItemSelectionRow> extends ItemQueryOptions {
   countByType?: false;
   validateSelection?: (row: Row | undefined) => void;

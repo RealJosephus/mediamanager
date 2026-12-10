@@ -107,11 +107,17 @@ export async function inspectPackage(directory: string, { installed = false } = 
   return inspectPackageFiles(files);
 }
 
+const numericVersion = /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/u;
+export function nativePluginVersion(version: unknown) {
+  const numeric = typeof version === 'string' ? version.split('-')[0] : '';
+  return numericVersion.test(numeric) && numeric.split('.').every(part => Number(part) <= 2147483647) ? numeric : null;
+}
+
 function validateManifest(manifest: Readonly<Record<string, unknown>>, files: readonly PackageFile[]): asserts manifest is PluginPackageManifest {
   const declaration: Readonly<Record<string, unknown>> = Object(manifest.mediamanager);
   if (!validPluginId(declaration.id) || typeof declaration.name !== 'string' || !declaration.name
     || manifest.type !== 'module' || typeof manifest.name !== 'string'
-    || !/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(String(manifest.version))
+    || !nativePluginVersion(manifest.version) || !/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(String(manifest.version))
     || typeof declaration.entry !== 'string' || !/^[a-zA-Z0-9_./-]+\.js$/.test(declaration.entry)
     || declaration.entry.split('/').includes('..') || declaration.entry.startsWith('/')
     || !files.some(file=>file.name===declaration.entry)) throw new TypeError('Invalid Node plugin manifest.');
@@ -195,7 +201,9 @@ async function checkedRelease(root: string, descriptor: StoredPluginPackageDescr
   if (inspected.digest !== descriptor.digest) {
     throw new Error('Installed plugin package integrity check failed.');
   }
-  if(JSON.stringify(inspected.manifest)!==JSON.stringify(descriptor.manifest))throw new Error('Installed plugin manifest does not match its persisted descriptor.');
+  if (inspected.hasImage !== descriptor.hasImage || JSON.stringify(inspected.manifest) !== JSON.stringify(descriptor.manifest)) {
+    throw new Error('Installed plugin package does not match its persisted descriptor.');
+  }
   return { directory, inspected };
 }
 

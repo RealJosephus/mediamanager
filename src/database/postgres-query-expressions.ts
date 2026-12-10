@@ -3,13 +3,6 @@ import { nativeTextSql } from './native-text-sql.js';
 
 const postgresEmptyGuidKey = '00000000000000000000000000000000';
 
-// Preserve the native seventh fractional digit when ordering dates stored as text.
-export function postgresNativeDateTextKey(expression: string) {
-  return `CASE WHEN ${expression} IS NULL THEN NULL ELSE
-  substring(${expression} from 1 for 10) || 'T' || substring(${expression} from 12 for 8) || '.' ||
-  rpad(COALESCE(substring(${expression} from '\\.([0-9]{1,7})'), ''), 7, '0') || 'Z' END`;
-}
-
 export function postgresExcludeOwnedItems(alias: string) {
   return `(${alias}."OwnerId" IS NULL OR ${alias}."ExtraType" IS NOT NULL)`;
 }

@@ -9,7 +9,7 @@ import { md5Guid } from '../core/identity.js';
 import { failureProperty } from '../core/operation-failure.js';
 import { safeOutboundFetch } from '../metadata/outbound-fetch.js';
 import { readArchiveBytes, readZipDirectory, zipEntryDataRange } from '../storage/zip-directory.js';
-import { inspectPackage, inspectPackageFiles, physicalDirectory, validPluginId } from './package.js';
+import { inspectPackage, inspectPackageFiles, physicalDirectory, validPluginId, nativePluginVersion } from './package.js';
 import type { InspectedPluginPackage, StoredPluginManifest } from './package.js';
 
 type CatalogRequest = typeof safeOutboundFetch;
@@ -67,10 +67,10 @@ const builtinUrl = 'mediamanager://plugins/bundled';
 const failure = (status: number, message: string) => Object.assign(new Error(message), { status });
 const cancelledInstallation = () => failure(409, 'The plugin installation was cancelled.');
 export const pluginGuid = (id: string) => md5Guid('MediaManager.NodePlugin/' + id);
-const numericVersion = /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/u;
-export function nativePluginVersion(version: unknown) {
-  const numeric = typeof version === 'string' ? version.split('-')[0] : '';
-  return numericVersion.test(numeric) && numeric.split('.').every(part => Number(part) <= 2147483647) ? numeric : null;
+export function pluginActivationPath(id: string, version: unknown, enabled: boolean) {
+  const numeric = nativePluginVersion(version);
+  if (!numeric) throw new TypeError('An installed numeric plugin version is required.');
+  return '/Plugins/' + pluginGuid(id) + '/' + numeric + '/' + (enabled ? 'Enable' : 'Disable');
 }
 function descending(a: string, b: string) {
   const av = a.split('.').map(Number), bv = b.split('.').map(Number);

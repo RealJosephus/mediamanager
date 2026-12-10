@@ -5,7 +5,6 @@ import { stringifyNativeJson } from '../core/json.js';
 import { HttpResult, BindingError, readBody, queryValue } from './binding.js';
 import { registerDomainRoutes, type DomainRouteServices } from './routes.js';
 import { registerPlaybackRoutes } from './playback-routes.js';
-import { registerBookReadingRoutes } from './book-reading-routes.js';
 import { registerCrossSourceWatchRoutes } from './cross-source-watch-routes.js';
 import { registerLegacyHlsCacheRoutes } from './legacy-hls-cache-routes.js';
 import { registerSubtitleManagementRoutes } from './subtitle-management-routes.js';
@@ -89,7 +88,6 @@ type ApplicationRequestServices = DomainRouteServices & Parameters<typeof regist
   & Parameters<typeof registerEmbyHomeSectionRoutes>[1]
   & Parameters<typeof registerPluginRoutes>[1]
   & Parameters<typeof registerPlaybackRoutes>[1]
-  & Parameters<typeof registerBookReadingRoutes>[1]
   & Parameters<typeof registerCrossSourceWatchRoutes>[1]
   & Parameters<typeof registerLegacyHlsCacheRoutes>[1]
   & Parameters<typeof registerSubtitleManagementRoutes>[1]
@@ -261,7 +259,6 @@ export async function createApplication(services?: ApplicationServices) {
   registerPluginRoutes(add, services);
   registerDomainRoutes(add, services);
   registerPlaybackRoutes(add, services);
-  registerBookReadingRoutes(add, services);
   registerCrossSourceWatchRoutes(add, services);
   registerLegacyHlsCacheRoutes(add, services);
   registerSubtitleManagementRoutes(add, services);

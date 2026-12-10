@@ -9,8 +9,8 @@ import { validateMetadataExtension } from '../metadata/registry.js';
 import { acquireOperationLease } from '../migration/operation-lease.js';
 import { isLiveTvExtensionKind, liveTvSignalPositions, validateLiveTvExtension, validateLiveTvResult, validateLiveTvStreamRequest,
   validateOwnedLiveTvStream } from './live-tv-contract.js';
-import { inspectPackage, stagePackage, stageInstalledPackage, stageInspectedPackage, verifyRelease, installedImage, imageType, maxPluginPackageBytes, physicalDirectory, officialPackagesPath, validPluginId } from './package.js';
-import { PluginCatalog, pluginGuid, nativePluginVersion, pluginManifest } from './repository.js';
+import { inspectPackage, stagePackage, stageInstalledPackage, stageInspectedPackage, verifyRelease, installedImage, imageType, maxPluginPackageBytes, physicalDirectory, officialPackagesPath, validPluginId, nativePluginVersion } from './package.js';
+import { PluginCatalog, pluginGuid, pluginManifest } from './repository.js';
 import { createConfigurationBinding } from '../core/plugin-configuration.js';
 import { buildPluginCapabilities, type PluginCapabilities } from './plugin-context.js';
 import { FilePluginStateStore } from './plugin-state-store.js';
@@ -797,7 +797,6 @@ export class PluginHost {
     const nativeStatus = { active: 'Active', disabled: 'Disabled', failed: 'Malfunctioned', unavailable: 'NotSupported', uninstalled: undefined }[status];
     return pluginManifest(record.package.manifest, nativeStatus, record.package.hasImage);
   }
-  hasProfile(id: string) { return Object.hasOwn(this.#state.plugins, id); }
   nativeList() {
     return Object.entries(this.#state.plugins).filter(([,record]) => record.package).map(([id]) => {
       const manifest = this.manifest(id);

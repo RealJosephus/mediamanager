@@ -15,6 +15,7 @@ import { pathToFileURL } from 'node:url';
 import yazl from 'yazl';
 import { ServerConfigurationStore } from '../../src/core/server-configuration-store.js';
 import { defaultConfiguration, parseConfigurationXml } from '../../src/core/configuration-xml.js';
+import { verifyRelease } from '../../src/plugins/package.js';
 import { localRepositoryPath, PluginCatalog } from '../../src/plugins/repository.js';
 import { createTestApplication } from '../helpers/application.ts';
 import { localStateStorage } from '../helpers/local-state-storage.ts';
@@ -32,21 +33,22 @@ async function zipPackage() {
   return body;
 }
 
-test('a legacy release with an unavailable optional image remains active after restart', async t => {
-  const fixture = await pluginFixture(t), source = path.join(fixture.root, 'legacy');
+test('an installed package without an optional image reports its verified state after restart', async t => {
+  const fixture = await pluginFixture(t), source = path.join(fixture.root, 'no-icon');
   await mkdir(source);
   await writeFile(path.join(source, 'index.js'), files['index.js']);
   await writeFile(path.join(source, 'package.json'), files['package.json']);
   await fixture.host.install(source);
   await fixture.host.close();
-  const stateFile = path.join(fixture.host.directory, 'state.json');
-  const state = JSON.parse(await readFile(stateFile, 'utf8'));
-  delete state.plugins.example.package.hasImage;
-  await writeFile(stateFile, JSON.stringify(state));
   const host = await fixture.reopen(), [plugin] = host.nativeList();
   assert.deepEqual([plugin.Status,plugin.HasImage], ['Active',false]);
   assert.equal(host.manifest('example').imagePath, null);
   await assert.rejects(host.image('example', '1.2.3'), { status: 404 });
+  const state = JSON.parse(await readFile(path.join(host.directory, 'state.json'), 'utf8'));
+  const descriptor = state.plugins.example.package;
+  assert.equal(descriptor.hasImage, false);
+  delete descriptor.hasImage;
+  await assert.rejects(verifyRelease(host.directory, descriptor), /does not match its persisted descriptor/u);
 });
 
 test('local repository URLs resolve host files without treating a remote share as a local directory', () => {
@@ -104,8 +106,8 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal((await request('POST', '/Packages/Installed/Example?version=1.2.4')).status, 404);
   assert.equal((await request('POST', '/Packages/Installed/Example?version=1.2.3&repositoryUrl='+encodeURIComponent(feeds[0].Url))).status, 204);
   const base = '/Plugins/' + pkg.guid;
-  const [extension] = await (await request('GET','/Plugins',undefined,'admin',{'x-emby-client':'MediaManager CLI'})).json();
-  assert.equal(extension.id, 'example');
+  const namedClient = await (await request('GET', '/Plugins', undefined, 'admin', { 'x-emby-client': 'MediaManager CLI' })).json();
+  assert.deepEqual(namedClient, await (await request('GET', '/Plugins')).json());
   const [installed] = await (await request('GET', '/Plugins')).json();
   assert.equal(Object.hasOwn(installed,'id'), false);
   assert.deepEqual([installed.Id, installed.Name, installed.Version, installed.Status, installed.HasImage],
@@ -124,7 +126,8 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal((await request('POST', base+'/1.2.3/Enable')).status, 204);
   assert.equal((await request('POST', base+'/Configuration', { retained: true })).status, 204);
   assert.deepEqual(await (await request('GET', base+'/Configuration')).json(), { retained: true });
-  assert.equal((await (await request('GET', '/Plugins/example/Configuration')).json()).configuration.retained, true);
+  assert.equal((await request('GET', '/Plugins/example/Configuration')).status, 400);
+  assert.equal((await request('GET', '/Plugins/example')).status, 405);
   assert.equal((await request('DELETE', base+'/1.2.3')).status, 204);
   assert.deepEqual(await (await request('GET','/Plugins', undefined, 'admin', { accept: 'application/json' })).json(), []);
   assert.equal((await (await request('GET','/Plugins?includeUninstalled=true')).json())[0].id, 'example');

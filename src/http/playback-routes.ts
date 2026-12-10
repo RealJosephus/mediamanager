@@ -185,9 +185,8 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
   }
   for (const method of ['GET', 'POST']) add(method, '/Items/{itemId}/PlaybackInfo', async context => {
     const options = method === 'POST' ? bindPlayback(context) : {};
-    const result = await playback.info(itemId(context), { ...options, auth: context.auth, user: await user(context, options.UserId),
+    return playback.info(itemId(context), { ...options, auth: context.auth, user: await user(context, options.UserId),
       posted: method === 'POST', remoteEndPoint: context.remoteEndPoint, request: context.request, signal: context.signal });
-    return query(context, 'streamDeliveryVersion') === '1' ? { ...result, MediaManagerStreamDeliveryVersion: 1 } : result;
   }, { body: method === 'POST', optionalBody: true, bindBody: validatePlaybackBody });
   for (const method of ['GET', 'HEAD']) add(method, '/Audio/{itemId}/universal', async context => {
     const id = itemId(context), options = context.queryInput;

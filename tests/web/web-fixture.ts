@@ -1,3 +1,4 @@
+import { pluginActivationPath } from '../../src/plugins/repository.js';
 import { requireFixture } from '../helpers/required-fixture.ts';
 import type { ReadyWebProcess, WebProcessMessage } from '../helpers/web-production-process.ts';
 import { fixtureValue } from '../helpers/required-fixture.ts';
@@ -291,7 +292,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
     };
     if (media) {
       // The controlled NFO/image consumer has no external metadata dependency.
-      assert.equal((await administratorRequest('/Plugins/tmdb/Enabled', { method: 'POST', body: { enabled: false } })).status, 200);
+      assert.equal((await administratorRequest(pluginActivationPath('tmdb', application.plugins.get('tmdb').version, false), { method: 'POST' })).status, 204);
       const collectionType = audioFixture ? 'music' : 'movies';
       assert.equal((await administratorRequest(`/Library/VirtualFolders?name=${encodeURIComponent(media.libraryName)}&collectionType=${collectionType}&refreshLibrary=false`, {
         method: 'POST', body: { LibraryOptions: { PathInfos: [{ Path: mediaRoot }], EnableRealtimeMonitor: false,

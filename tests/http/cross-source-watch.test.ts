@@ -40,12 +40,12 @@ test('cross-source watch events are atomic, idempotent and isolated by receiver 
   const other = await login('Other'), viewer = await login('Viewer');
   const adminKey = (await runtime.apiKeys.create('No personal watch state')).AccessToken;
   function ingest(events: object[], token = viewer.token) {
-    return fetch(server + '/MediaManager/WatchEvents', { method: 'POST',
+    return fetch(server + '/Users/Me/ExternalWatchHistory', { method: 'POST',
       headers: { 'X-Emby-Token': token, 'Content-Type': 'application/json' },
       body: JSON.stringify(events), signal: t.signal });
   }
   async function states(search = '', token = viewer.token) {
-    const response = await fetch(server + '/MediaManager/WatchStates?' + search, {
+    const response = await fetch(server + '/Users/Me/ExternalWatchHistory?' + search, {
       headers: { 'X-Emby-Token': token }, signal: t.signal,
     });
     assert.equal(response.status, 200, await response.clone().text());
