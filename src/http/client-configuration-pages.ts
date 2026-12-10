@@ -2,16 +2,18 @@ import { BinaryResult } from './binary-result.js';
 import { BindingError, HttpResult, booleanValue, guidValue, queryValue } from './binding.js';
 import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
 import { embyTextResponse } from './client-protocol.js';
+import { pluginGuid } from '../plugins/repository.js';
 import type { RouteRegistrar } from './route-contracts.js';
 
 interface ConfigurationPage {
+  owner: string;
   info: {
     Name: string;
     EnableInMainMenu: boolean;
     MenuSection: string | null;
     MenuIcon: string | null;
-    DisplayName: string;
-    PluginId: null;
+    DisplayName?: string;
+    PluginId: string;
   };
   enableInUserMenu: boolean;
   isMainConfigPage: boolean;
@@ -23,7 +25,9 @@ interface PageExtension { method?: unknown; configurationPage?: unknown }
 const optionalBoolean = (value: unknown) => value === undefined || typeof value === 'boolean';
 const optionalText = (value: unknown) => value == null || typeof value === 'string';
 
-export function registerClientConfigurationPages(add: RouteRegistrar, { plugins }: { plugins?: { entries(kind: 'route'): Iterable<unknown> } }) {
+export function registerClientConfigurationPages(add: RouteRegistrar, { plugins }: {
+  plugins?: { entries(kind: 'route'): Iterable<unknown>; manifest(id: string): { name: unknown } }
+}) {
   const pages = new Map<PageExtension, ConfigurationPage>();
   const activePages = () => {
     const active = new Set(plugins?.entries('route') ?? []);
@@ -48,8 +52,12 @@ export function registerClientConfigurationPages(add: RouteRegistrar, { plugins 
     // readers. Configuration changes are authorized by the plugin's API.
     return activePages().filter(page => (main === undefined || page.info.EnableInMainMenu === main)
       && (userMenu === undefined || page.enableInUserMenu === userMenu))
-      .map(page => ({ ...page.info, ...(context.embyClient && { EnableInUserMenu: page.enableInUserMenu,
-        ConfigurationPageType: page.isMainConfigPage ? 'PluginConfiguration' : 'None' }) }));
+      .map(page => {
+        const ownerName = page.info.DisplayName ?? plugins?.manifest(page.owner).name;
+        return { ...page.info, DisplayName: typeof ownerName === 'string' ? ownerName : page.info.Name,
+          ...(context.embyClient && { EnableInUserMenu: page.enableInUserMenu,
+            ConfigurationPageType: page.isMainConfigPage ? 'PluginConfiguration' : 'None' }) };
+      });
   }, { policy: context => context.embyPath && context.embyClient ? 'Default' : 'RequiresElevation' });
   for (const method of ['GET', 'HEAD']) add(method, '/web/ConfigurationPage', context => {
     const name = queryValue(context.query, 'name');
@@ -57,7 +65,7 @@ export function registerClientConfigurationPages(add: RouteRegistrar, { plugins 
     return page ? BinaryResult.bytes(page.bytes, page.contentType) : new HttpResult(404);
   }, { public: true });
   return {
-    install(extension: PageExtension) {
+    install(extension: PageExtension, owner: string) {
       const page = extension.configurationPage;
       if (page === undefined) return () => {};
       if (extension.method !== 'GET' || !page || typeof page !== 'object' || Array.isArray(page)) {
@@ -73,8 +81,9 @@ export function registerClientConfigurationPages(add: RouteRegistrar, { plugins 
         || [...pages.values()].some(existing => ordinalIgnoreCaseEquals(existing.info.Name, fields.name))) {
         throw new TypeError('Invalid or conflicting plugin configuration page.');
       }
-      pages.set(extension, { info: { Name: fields.name, EnableInMainMenu: fields.enableInMainMenu ?? false,
-        MenuSection: fields.menuSection ?? null, MenuIcon: fields.menuIcon ?? null, DisplayName: fields.displayName ?? fields.name, PluginId: null },
+      pages.set(extension, { owner, info: { Name: fields.name, EnableInMainMenu: fields.enableInMainMenu ?? false,
+        MenuSection: fields.menuSection ?? null, MenuIcon: fields.menuIcon ?? null,
+        DisplayName: fields.displayName?.trim() ? fields.displayName : undefined, PluginId: pluginGuid(owner) },
         enableInUserMenu: fields.enableInUserMenu ?? false,
         isMainConfigPage: fields.isMainConfigPage ?? false,
         bytes: Buffer.from(fields.content), contentType: (fields.contentType ?? 'text/html') + '; charset=utf-8' });
