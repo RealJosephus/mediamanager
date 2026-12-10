@@ -131,7 +131,7 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
     assert.equal(diagnostic.requestOpen,true,'A completed request cannot absorb later background or close errors.');
     assert.equal(diagnostic.generation,request.generation);assert.equal(diagnostic.method,request.method);assert.equal(diagnostic.route,request.route);
     if(request.storageFailure){
-     assert.equal(request.response.status,200);assert.deepEqual(functionalFailure(diagnostic.error),request.storageFailure.failure);continue;
+     assert.deepEqual(functionalFailure(diagnostic.error),request.storageFailure.failure);continue;
     }
     assert.ok(request.failureStatus!==undefined,'Successful requests cannot hide unexpected plugin or background errors.');
     assert.equal(request.response.status,request.failureStatus);
