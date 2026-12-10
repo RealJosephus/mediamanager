@@ -54,9 +54,14 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   const signingSecret = 'stream-delivery-fixture-signing-key';
   const handleProxy = createProxyFetchHandler();
   let proxyReads = 0;
+  let returnRawWindow = false;
   const proxy = await listen(t, createServer(async (req, res) => {
     proxyReads++;
     try {
+      if (returnRawWindow) {
+        res.writeHead(200, { 'Content-Type': 'video/x-matroska', 'Content-Length': bytes.length }).end(bytes);
+        return;
+      }
       const headers = new Headers();
       for (let i = 0; i < req.rawHeaders.length; i += 2) headers.append(req.rawHeaders[i], req.rawHeaders[i + 1]);
       const result = await handleProxy(new Request(`http://${req.headers.host}${req.url}`, { method: req.method, headers }),
@@ -100,6 +105,18 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
     assert.deepEqual(Buffer.from(await reply.arrayBuffer()), stripped);
   }
   assert.equal(proxyReads, 1);
+  const head = await fetch(app + '/media/remote/movie.mkv?' + window, { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('x-stream-strip-mode'), 'proxy-via-server');
+  assert.equal(head.headers.get('x-stream-window-range'), 'bytes 0-' + (bytes.length - 1) + '/' + bytes.length);
+  assert.equal(head.headers.get('etag'), null);
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+  returnRawWindow = true;
+  const recovered = await fetch(app + '/media/remote/movie.mkv?' + window);
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.headers.get('x-stream-strip-mode'), 'server');
+  assert.deepEqual(Buffer.from(await recovered.arrayBuffer()), stripped);
+  returnRawWindow = false;
   const firstDirect = await fetch(`${app}/media/direct/movie.mkv?delivery=auto`, { redirect: 'manual' });
   const refreshed = await fetch(`${app}/media/direct/movie.mkv?delivery=auto`, { redirect: 'manual', headers: { Range: 'bytes=0-4' } });
   for (const response of [firstDirect, refreshed]) {

@@ -68,17 +68,23 @@ type DeliveryStorage = Pick<VirtualFileSystem, 'openResponse'> & Partial<Pick<Vi
 type DeliveryResult = BinaryResult<Promise<void>>;
 type Window = NonNullable<StreamDeliverySelection['window']>;
 
+function matchesWindow(contentRange: unknown, window: Window) {
+  const match = typeof contentRange === 'string' && /^bytes (\d+)-(\d+)\/(\d+|\*)$/u.exec(contentRange);
+  return match && Number(match[1]) === window.start && Number(match[2]) === window.end
+    && (match[3] === '*' || BigInt(match[3]) > BigInt(window.end));
+}
+
 async function openClusterWindow(
   storage: DeliveryStorage, path: string, window: Window, options: StorageResponseOptions,
 ): Promise<StorageResponseHandle> {
   const handle = await storage.openResponse(path, { ...options, rangeHeader: `bytes=${window.start}-${window.end}` });
   try {
     const contentRange = handle.headers['content-range'];
-    const match = typeof contentRange === 'string' && /^bytes (\d+)-(\d+)\/(\d+|\*)$/u.exec(contentRange);
-    if (handle.statusCode !== 206 || !match || Number(match[1]) !== window.start || Number(match[2]) !== window.end) {
+    const windowLength = window.end - window.start + 1;
+    if (handle.statusCode !== 206 || typeof contentRange !== 'string' || !matchesWindow(contentRange, window)
+      || handle.contentLength != null && Number(handle.contentLength) !== windowLength) {
       throw httpError(502, 'The storage source did not return the requested Cluster byte window.');
     }
-    const windowLength = window.end - window.start + 1;
     const raw = Readable.from(handle.stream, { objectMode: false, signal: options.signal });
     const filter = createMatroskaStripStream({ keepTracks: window.tracks, windowLength }).stream;
     const transformed = (Readable.toWeb(raw) as NodeReadableStream<Uint8Array>)
@@ -114,7 +120,7 @@ async function delegatedUrl(proxy: ProxyCredentials, source: StorageStreamSource
   return url.href;
 }
 
-function proxyResult(target: string, contentType: string | null, original: DeliveryResult) {
+function proxyResult(target: string, contentType: string | null, original: DeliveryResult, window?: Window) {
   return new BinaryResult(async (request, response) => {
     const tunneled = binaryStreamResult(async options => {
       const headers = new Headers();
@@ -124,6 +130,13 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
       if (![200, 206, 416].includes(upstream.status)) {
         await upstream.body?.cancel();
         throw httpError(502, 'The stream proxy could not read the upstream media.');
+      }
+      if (window && (upstream.status !== 200 || upstream.headers.has('content-range')
+        || !matchesWindow(upstream.headers.get('x-stream-window-range'), window)
+        || upstream.headers.get('x-stream-keep-tracks') !== window.tracks.join(',')
+        || upstream.headers.get('x-stream-raw-bytes') !== String(window.end - window.start + 1))) {
+        await upstream.body?.cancel();
+        throw httpError(502, 'The stream proxy did not return the selected Cluster window and tracks.');
       }
       const forwarded = { ...Object.fromEntries([...upstream.headers].filter(([key]) =>
         ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified',
@@ -168,5 +181,5 @@ export async function negotiateStreamDelivery(storage: DeliveryStorage, path: st
   if (!proxy || mode === 'server') return server;
   const target = await delegatedUrl(proxy, { ...source, headers }, mode, window);
   if (!target) return server;
-  return mode === 'redirect-proxy' ? redirect(target, mode) : proxyResult(target, contentType, server);
+  return mode === 'redirect-proxy' ? redirect(target, mode) : proxyResult(target, contentType, server, window);
 }
