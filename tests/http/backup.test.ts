@@ -350,15 +350,20 @@ test('restoring playlist XML keeps the archived change time read by the next met
 test('elevated Backup routes create, list and read genuine archives with selectable payloads', async t => {
   const { runtime, request, reader, errors } = await createMetadataHttpFixture(t);
   const preflight = '/MediaManager/Backup/Preflight';
-  const mountContract = '/MediaManager/Storage/MountContract';
+  const mountStatus = '/Storage/Status?includePortableMountContract=true';
   const routes = [['GET', '/Backup'], ['GET', '/Backup/Manifest'], ['POST', '/Backup/Create'], ['POST', '/Backup/Restore'],
-    ['POST', preflight], ['GET', mountContract]] satisfies [unknown, unknown][];
+    ['POST', preflight], ['GET', '/Storage/Status']] satisfies [unknown, unknown][];
   for (const [method, route] of routes) {
     assert.ok(runtime.implementedRoutes.includes(method + ' ' + route));
     for (const [token, status] of [[null, 401], [reader, 403]] satisfies [unknown, unknown][]) assert.equal((await request(route, { method, token })).status, status);
   }
-  assert.equal(Object.hasOwn((await request('/Storage/Status')).body, 'portableMountContract'), false);
-  assert.deepEqual((await request(mountContract)).body, { portableMountContract: null });
+  const status = await request('/Storage/Status');
+  assert.equal(status.status, 200);
+  assert.equal(Object.hasOwn(status.body, 'portableMountContract'), false);
+  const extendedStatus = await request(mountStatus);
+  assert.equal(extendedStatus.status, 200);
+  assert.deepEqual(extendedStatus.body, { ...status.body, portableMountContract: null });
+  assert.equal((await request(mountStatus, { token: reader })).status, 403);
   assert.deepEqual((await request('/Backup')).body, []);
   assert.equal((await request('/Backup/Manifest')).status, 400);
   assert.equal((await request('/Backup/Manifest?path=missing.zip')).status, 404);
