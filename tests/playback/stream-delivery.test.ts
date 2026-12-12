@@ -55,6 +55,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   const handleProxy = createProxyFetchHandler();
   let proxyReads = 0;
   let returnRawWindow = false;
+  let staleWindow = false;
   const proxy = await listen(t, createServer(async (req, res) => {
     proxyReads++;
     try {
@@ -66,7 +67,9 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       for (let i = 0; i < req.rawHeaders.length; i += 2) headers.append(req.rawHeaders[i], req.rawHeaders[i + 1]);
       const result = await handleProxy(new Request(`http://${req.headers.host}${req.url}`, { method: req.method, headers }),
         { PROXY_SIGNING_SECRET: signingSecret, ALLOW_PRIVATE_UPSTREAM: true });
-      res.writeHead(result.status, Object.fromEntries(result.headers));
+      const forwarded = Object.fromEntries(result.headers);
+      if (staleWindow) forwarded['x-stream-source-etag'] = '"other-edition"';
+      res.writeHead(result.status, forwarded);
       if (result.body) Readable.fromWeb(result.body as unknown as NodeReadableStream).pipe(res);
       else res.end();
     } catch (error) { res.destroy(error instanceof Error ? error : undefined); }
@@ -101,6 +104,8 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
     assert.equal(reply.status, 200);
     assert.equal(reply.headers.get('x-stream-strip-mode'), mode);
     assert.equal(reply.headers.get('x-stream-raw-bytes'), String(bytes.length));
+    assert.equal(reply.headers.get('x-stream-source-etag'), '"fixture"');
+    assert.equal(reply.headers.get('etag'), null);
     assert.equal(reply.headers.get('content-range'), null);
     assert.deepEqual(Buffer.from(await reply.arrayBuffer()), stripped);
   }
@@ -110,6 +115,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   assert.equal(head.headers.get('x-stream-strip-mode'), 'proxy-via-server');
   assert.equal(head.headers.get('x-stream-window-range'), 'bytes 0-' + (bytes.length - 1) + '/' + bytes.length);
   assert.equal(head.headers.get('etag'), null);
+  assert.equal(head.headers.get('x-stream-source-etag'), '"fixture"');
   assert.equal((await head.arrayBuffer()).byteLength, 0);
   returnRawWindow = true;
   const recovered = await fetch(app + '/media/remote/movie.mkv?' + window);
@@ -117,6 +123,12 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   assert.equal(recovered.headers.get('x-stream-strip-mode'), 'server');
   assert.deepEqual(Buffer.from(await recovered.arrayBuffer()), stripped);
   returnRawWindow = false;
+  staleWindow = true;
+  const current = await fetch(app + '/media/remote/movie.mkv?' + window, { headers: { 'If-Range': '"fixture"' } });
+  assert.equal(current.headers.get('x-stream-strip-mode'), 'server');
+  assert.equal(current.headers.get('x-stream-source-etag'), '"fixture"');
+  assert.deepEqual(Buffer.from(await current.arrayBuffer()), stripped);
+  staleWindow = false;
   const firstDirect = await fetch(`${app}/media/direct/movie.mkv?delivery=auto`, { redirect: 'manual' });
   const refreshed = await fetch(`${app}/media/direct/movie.mkv?delivery=auto`, { redirect: 'manual', headers: { Range: 'bytes=0-4' } });
   for (const response of [firstDirect, refreshed]) {
@@ -131,6 +143,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   const delegated = await fetch(`${app}/media/delegated/movie.mkv?${window}`, { redirect: 'manual' });
   assert.equal(delegated.status, 302);
   const delegatedBody = await fetch(delegated.headers.get('location')!);
+  assert.equal(delegatedBody.headers.get('x-stream-source-etag'), '"fixture"');
   assert.deepEqual(Buffer.from(await delegatedBody.arrayBuffer()), stripped);
   const sealed = await fetch(`${app}/media/direct/secret.mkv?delivery=auto`, { redirect: 'manual' });
   assert.equal(sealed.headers.get('x-stream-strip-mode'), 'redirect-proxy');
