@@ -8,28 +8,30 @@ import type { StorageStreamMode, VirtualFileSystem } from '../storage/vfs.js';
 
 export const deliveryResponseHeaders = [
   'X-Stream-Strip-Mode', 'X-Stream-Stripped-Bytes', 'X-Stream-Raw-Bytes', 'X-Stream-Keep-Tracks', 'X-Stream-Window-Range',
-  'X-Stream-Source-ETag',
+  'X-Stream-Source-ETag', 'X-Stream-Window-Layout',
 ] as const;
 
 export interface StreamDeliverySelection {
   route: 'auto' | 'server' | 'proxy';
-  window?: { start: number; end: number; tracks: number[] };
+  window?: { start: number; end: number; tracks: number[]; layout?: 'sparse' };
 }
 
-export function bindStreamDelivery(route?: string, window?: string, tracks?: string): StreamDeliverySelection | undefined {
+export function bindStreamDelivery(route?: string, window?: string, tracks?: string, layout?: string): StreamDeliverySelection | undefined {
   if (route === undefined) return;
   if (route !== 'auto' && route !== 'server' && route !== 'proxy') throw new BindingError('streamDelivery', 'Invalid stream delivery route.');
+  if (layout !== undefined && (layout !== 'sparse' || !window)) throw new BindingError('mkvLayout', 'Expected a sparse Cluster window.');
   if (window === undefined && tracks === undefined) return { route };
   const parsed = /^(\d+)-(\d+)$/u.exec(window ?? '');
   const start = Number(parsed?.[1]), end = Number(parsed?.[2]);
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start || end - start >= 128 * 1024 * 1024) {
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start || end - start >= 128 * 1024 * 1024
+    || layout && end - start < 4) {
     throw new BindingError('mkvWindow', 'Expected a closed Cluster byte window of at most 128 MiB.');
   }
   const keep = tracks?.split(',') ?? [];
   if (!keep.length || keep.length > 255 || keep.some(track => !/^\d{1,3}$/u.test(track) || Number(track) < 1 || Number(track) > 255)) {
     throw new BindingError('mkvTracks', 'Expected comma-separated Matroska track numbers from 1 to 255.');
   }
-  return { route, window: { start, end, tracks: [...new Set(keep.map(Number))] } };
+  return { route, window: { start, end, tracks: [...new Set(keep.map(Number))], ...(layout === 'sparse' && { layout }) } };
 }
 
 interface ProxyCredentials {
@@ -94,12 +96,13 @@ async function openClusterWindow(
       throw httpError(502, 'The storage source did not return the requested Cluster byte window.');
     }
     const raw = Readable.from(handle.stream, { objectMode: false, signal: options.signal });
-    const filter = createMatroskaStripStream({ keepTracks: window.tracks, windowLength }).stream;
+    const filter = createMatroskaStripStream({ keepTracks: window.tracks, windowLength, preserveOffsets: window.layout === 'sparse' }).stream;
     const transformed = (Readable.toWeb(raw) as NodeReadableStream<Uint8Array>)
       .pipeThrough(filter as unknown as NodeStreamPair<Uint8Array, Uint8Array>);
     const stream = Readable.fromWeb(transformed, { signal: options.signal });
     return { statusCode: 200, headers: { ...modeHeaders('server'), 'X-Stream-Raw-Bytes': String(windowLength),
       ...(isEntityTag(sourceTag) ? { 'X-Stream-Source-ETag': sourceTag } : {}),
+      ...(window.layout && { 'X-Stream-Window-Layout': window.layout }),
       'X-Stream-Keep-Tracks': window.tracks.join(','), 'X-Stream-Window-Range': contentRange }, stream,
       async close() { try { stream.destroy(); raw.destroy(); } finally { await handle.close(); } } };
   } catch (error) {
@@ -126,6 +129,7 @@ async function delegatedUrl(proxy: ProxyCredentials, source: StorageStreamSource
     sealUpstreamUrl: true, mode: mode === 'proxy-via-server' ? 'server-proxy' : mode,
     keepTracks: window?.tracks, ttlSeconds, nowEpochSeconds }));
   if (window) url.searchParams.set('window', `${window.start}-${window.end}`);
+  if (window?.layout) url.searchParams.set('layout', window.layout);
   return url.href;
 }
 
@@ -133,7 +137,7 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
   return new BinaryResult(async (request, response) => {
     const tunneled = binaryStreamResult(async options => {
       const headers = new Headers();
-      if (options.rangeHeader) headers.set('Range', options.rangeHeader);
+      if (!window && options.rangeHeader) headers.set('Range', options.rangeHeader);
       if (typeof options.ifRange === 'string') headers.set('If-Range', options.ifRange);
       headers.set('Accept-Encoding', 'identity');
       const upstream = await fetch(target, { method: request.method, headers, signal: options.signal, redirect: 'error' });
@@ -148,6 +152,7 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
       const contentLength = !window && upstream.status === 206
         ? mediaRangeLength(options.rangeHeader, headers.get('If-Range'), upstream.headers) : undefined;
       if ((upstream.headers.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity'
+        || upstream.headers.get('x-stream-window-layout') !== (window?.layout ?? null)
         || !window && (upstream.headers.has('x-stream-window-range') || upstream.headers.has('x-stream-keep-tracks')
           || upstream.status === 206 && contentLength === undefined
           || upstream.status === 200 && (options.rangeHeader || upstream.headers.has('content-range')))) {
@@ -155,6 +160,7 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
         throw httpError(502, 'The stream proxy did not return the requested media range.');
       }
       if (window && (upstream.status !== 200 || upstream.headers.has('content-range') || upstream.headers.has('etag')
+        || upstream.headers.has('accept-ranges') || upstream.headers.has('last-modified')
         || !matchesSource(options.ifRange, upstream.headers.get('x-stream-source-etag'))
         || !matchesWindow(upstream.headers.get('x-stream-window-range'), window)
         || upstream.headers.get('x-stream-keep-tracks') !== window.tracks.join(',')
