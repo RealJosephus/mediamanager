@@ -57,6 +57,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   let returnRawWindow = false;
   let staleWindow = false;
   let wrongLayout = false;
+  let unknownTotal = false;
   let rawFault: 'offset' | 'edition' | 'length' | 'encoding' | 'ignored' | 'shorter' | undefined;
   const proxy = await listen(t, createServer(async (req, res) => {
     proxyReads++;
@@ -78,6 +79,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       const result = await handleProxy(new Request(`http://${req.headers.host}${req.url}`, { method: req.method, headers }),
         { PROXY_SIGNING_SECRET: signingSecret, ALLOW_PRIVATE_UPSTREAM: true });
       const forwarded = Object.fromEntries(result.headers);
+      if (unknownTotal) forwarded['x-stream-window-range'] = 'bytes 0-' + (bytes.length - 1) + '/*';
       if (staleWindow) forwarded['x-stream-source-etag'] = '"other-edition"';
       if (wrongLayout) {
         if (forwarded['x-stream-window-layout']) delete forwarded['x-stream-window-layout'];
@@ -151,19 +153,30 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   const sparse = Buffer.concat([stripped, Buffer.from([0xec, 0x84, 0, 0, 0, 10])]);
   assert.throws(() => bindStreamDelivery('auto', undefined, undefined, 'sparse'));
   assert.throws(() => bindStreamDelivery('auto', '0-3', '1', 'sparse'));
+  assert.throws(() => bindStreamDelivery('auto', '0-3', '1'));
   assert.throws(() => bindStreamDelivery('auto', '0-23', '1', 'other'));
-  for (const [prefix, mode] of [['/remote/private', 'server'], ['/remote', 'proxy-via-server'],
-    ['/direct', 'redirect-proxy'], ['/delegated', 'redirect-proxy']]) {
-    const url = `${app}/media${prefix}/movie.mkv?${window}&layout=sparse`;
-    for (const method of ['GET', 'HEAD']) {
-      const result = await fetch(url, { method, headers: { 'If-Range': '"fixture"' } });
-      assert.equal(result.status, 200);
-      assert.equal(result.headers.get('x-stream-strip-mode'), mode);
-      assert.equal(result.headers.get('x-stream-window-layout'), 'sparse');
-      assert.equal(result.headers.get('x-stream-source-etag'), '"fixture"');
-      assert.deepEqual(Buffer.from(await result.arrayBuffer()), method === 'HEAD' ? Buffer.alloc(0) : sparse);
+  for (const size of [0xff, 0x80 | payload.length]) {
+    bytes[4] = size;
+    for (const [prefix, mode] of [['/remote/private', 'server'], ['/remote', 'proxy-via-server'],
+      ['/direct', 'redirect-proxy'], ['/delegated', 'redirect-proxy']]) {
+      const url = `${app}/media${prefix}/movie.mkv?${window}&layout=sparse`;
+      for (const method of ['GET', 'HEAD']) {
+        const result = await fetch(url, { method, headers: { 'If-Range': '"fixture"' } });
+        assert.equal(result.status, 200);
+        assert.equal(result.headers.get('x-stream-strip-mode'), mode);
+        assert.equal(result.headers.get('x-stream-window-layout'), 'sparse');
+        assert.equal(result.headers.get('x-stream-window-range'), `bytes 0-${bytes.length - 1}/${bytes.length}`);
+        assert.equal(result.headers.get('x-stream-source-etag'), '"fixture"');
+        assert.deepEqual(Buffer.from(await result.arrayBuffer()), method === 'HEAD' ? Buffer.alloc(0) : sparse);
+      }
     }
   }
+  unknownTotal = true;
+  const verified = await fetch(app + '/media/remote/movie.mkv?' + window + '&layout=sparse');
+  assert.equal(verified.headers.get('x-stream-strip-mode'), 'server');
+  assert.equal(verified.headers.get('x-stream-window-range'), `bytes 0-${bytes.length - 1}/${bytes.length}`);
+  assert.deepEqual(Buffer.from(await verified.arrayBuffer()), sparse);
+  unknownTotal = false;
   wrongLayout = true;
   for (const layout of ['', '&layout=sparse']) {
     const result = await fetch(app + '/media/remote/movie.mkv?' + window + layout);

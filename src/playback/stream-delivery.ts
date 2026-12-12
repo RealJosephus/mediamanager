@@ -23,8 +23,7 @@ export function bindStreamDelivery(route?: string, window?: string, tracks?: str
   if (window === undefined && tracks === undefined) return { route };
   const parsed = /^(\d+)-(\d+)$/u.exec(window ?? '');
   const start = Number(parsed?.[1]), end = Number(parsed?.[2]);
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start || end - start >= 128 * 1024 * 1024
-    || layout && end - start < 4) {
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end - start < 4 || end - start >= 128 * 1024 * 1024) {
     throw new BindingError('mkvWindow', 'Expected a closed Cluster byte window of at most 128 MiB.');
   }
   const keep = tracks?.split(',') ?? [];
@@ -72,9 +71,9 @@ type DeliveryResult = BinaryResult<Promise<void>>;
 type Window = NonNullable<StreamDeliverySelection['window']>;
 
 function matchesWindow(contentRange: unknown, window: Window) {
-  const match = typeof contentRange === 'string' && /^bytes (\d+)-(\d+)\/(\d+|\*)$/u.exec(contentRange);
+  const match = typeof contentRange === 'string' && /^bytes (\d+)-(\d+)\/(\d+)$/u.exec(contentRange);
   return match && Number(match[1]) === window.start && Number(match[2]) === window.end
-    && (match[3] === '*' || BigInt(match[3]) > BigInt(window.end));
+    && BigInt(match[3]) > BigInt(window.end);
 }
 
 function matchesSource(ifRange: StorageResponseOptions['ifRange'], tag: unknown) {
@@ -91,6 +90,8 @@ async function openClusterWindow(
     const sourceTag = handle.headers.etag ?? handle.entityTag;
     const windowLength = window.end - window.start + 1;
     if (handle.statusCode !== 206 || typeof contentRange !== 'string' || !matchesWindow(contentRange, window)
+      || (handle.headers['content-encoding'] ?? 'identity') !== 'identity'
+      || handle.headers['content-length'] !== undefined && handle.headers['content-length'] !== String(windowLength)
       || !matchesSource(options.ifRange, sourceTag)
       || handle.contentLength != null && Number(handle.contentLength) !== windowLength) {
       throw httpError(502, 'The storage source did not return the requested Cluster byte window.');
