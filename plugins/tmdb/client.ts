@@ -198,7 +198,12 @@ export class TmdbClient {
       const retryAfter = header === null ? null : redactSecrets(header, this.apiKey);
       try {
         if (isJson) {
-          const value = parseTmdbResponse(await readBoundedText(response));
+          const text = await readBoundedText(response);
+          const value = parseTmdbResponse(text);
+          if (response.ok && path === 'configuration' && !value) {
+            const kind = !text.trim() ? 'empty body' : value === null ? 'JSON null' : 'invalid configuration';
+            throw new Error(`TMDB client configuration is unavailable (HTTP ${response.status}, ${kind}).`);
+          }
           if (response.ok) return value;
         } else await response.body?.cancel();
       } catch (error) {
@@ -212,7 +217,8 @@ export class TmdbClient {
         await delay(cappedSeconds * 1000, undefined, { signal });
         if (attempt === 0) continue;
       }
-      if (response.status === 404) return null;
+      // Only a missing catalog resource can be treated as an absent lookup result.
+      if (response.status === 404 && path !== 'configuration') return null;
       throw new TmdbHttpError(response.status, retryAfter);
     }
   }

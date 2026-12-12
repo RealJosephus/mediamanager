@@ -23,6 +23,23 @@ function fixtureClient(handler: (url: URL, options?: RequestInit) => Response | 
   return { client, calls };
 }
 
+test('TMDB distinguishes missing configuration from a missing item and retries on the next lookup', async t => {
+  const responses = [
+    new Response(null, { status: 404 }),
+    new Response('', { headers: { 'Content-Type': 'application/json' } }),
+    Response.json(null),
+    Response.json(configuration),
+  ];
+  const client = new TmdbClient({ apiKey: 'fixture-key', fetch: async () => responses.shift()! });
+  t.after(() => client.close());
+  await assert.rejects(client.getClientConfiguration(), { status: 404, message: 'TMDB request failed with HTTP 404.' });
+  await assert.rejects(client.getClientConfiguration(), /HTTP 200, empty body/u);
+  await assert.rejects(client.getClientConfiguration(), /HTTP 200, JSON null/u);
+  assert.deepEqual(await client.getClientConfiguration(), configuration);
+  assert.deepEqual(await client.getClientConfiguration(), configuration);
+  assert.equal(responses.length, 0);
+});
+
 test('TMDB redacts the API key from response read errors', async t => {
   const failure = Object.assign(new Error('Read failed for fixture-key.', { cause: 'Transport context fixture-key.' }), { code: 'EIO' });
   const { client } = fixtureClient(() => new Response(new ReadableStream({ start: controller => controller.error(failure) }), {
