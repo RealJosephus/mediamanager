@@ -77,6 +77,10 @@ function streamCleanupFailure(primary: unknown, cleanup: unknown) {
 const storageStatuses: Readonly<Record<PropertyKey, number | undefined>> = { 'not-found': 404, 'permission-denied': 403, 'authentication-required': 403,
   'version-changed': 412, 'not-supported': 501, timeout: 504 };
 
+export function isEntityTag(value: unknown): value is string {
+  return typeof value === 'string' && /^(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"$/u.test(value);
+}
+
 export function vfsStreamResult(vfs: { openResponse(accessPath: string, options: StorageResponseOptions): ReturnType<OpenBinarySource> },
   accessPath: string, options?: BinaryStreamOptions) {
   return binaryStreamResult(readOptions => vfs.openResponse(accessPath, readOptions), options);
@@ -110,7 +114,7 @@ export function binaryStreamResult(openResponse: OpenBinarySource, {
       checkAbort(controller.signal);
       response.statusCode = handle.statusCode;
       if (attachment) setHeader('Content-Disposition', 'attachment');
-      if (includeEntityTag && handle.entityTag && /^(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"$/u.test(handle.entityTag)) {
+      if (includeEntityTag && isEntityTag(handle.entityTag)) {
         setHeader('ETag', handle.entityTag);
       }
       if (physicalFile && handle.modified) {

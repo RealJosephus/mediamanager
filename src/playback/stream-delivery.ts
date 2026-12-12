@@ -1,13 +1,14 @@
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream, ReadableWritablePair as NodeStreamPair } from 'node:stream/web';
 import { buildSignedProxyUrl, createMatroskaStripStream } from '@mediamanager/proxy';
-import { BinaryResult, binaryStreamResult } from '../http/binary-result.js';
+import { BinaryResult, binaryStreamResult, isEntityTag } from '../http/binary-result.js';
 import { BindingError, httpError } from '../http/binding.js';
 import type { StorageResponseHandle, StorageResponseOptions, StorageStreamSource } from '../storage/contracts.js';
 import type { StorageStreamMode, VirtualFileSystem } from '../storage/vfs.js';
 
 export const deliveryResponseHeaders = [
   'X-Stream-Strip-Mode', 'X-Stream-Stripped-Bytes', 'X-Stream-Raw-Bytes', 'X-Stream-Keep-Tracks', 'X-Stream-Window-Range',
+  'X-Stream-Source-ETag',
 ] as const;
 
 export interface StreamDeliverySelection {
@@ -74,14 +75,21 @@ function matchesWindow(contentRange: unknown, window: Window) {
     && (match[3] === '*' || BigInt(match[3]) > BigInt(window.end));
 }
 
+function matchesSource(ifRange: StorageResponseOptions['ifRange'], tag: unknown) {
+  const expected = Array.isArray(ifRange) ? ifRange[0] : ifRange;
+  return !isEntityTag(expected) || !expected.startsWith('W/') && tag === expected;
+}
+
 async function openClusterWindow(
   storage: DeliveryStorage, path: string, window: Window, options: StorageResponseOptions,
 ): Promise<StorageResponseHandle> {
   const handle = await storage.openResponse(path, { ...options, rangeHeader: `bytes=${window.start}-${window.end}` });
   try {
     const contentRange = handle.headers['content-range'];
+    const sourceTag = handle.headers.etag ?? handle.entityTag;
     const windowLength = window.end - window.start + 1;
     if (handle.statusCode !== 206 || typeof contentRange !== 'string' || !matchesWindow(contentRange, window)
+      || !matchesSource(options.ifRange, sourceTag)
       || handle.contentLength != null && Number(handle.contentLength) !== windowLength) {
       throw httpError(502, 'The storage source did not return the requested Cluster byte window.');
     }
@@ -91,6 +99,7 @@ async function openClusterWindow(
       .pipeThrough(filter as unknown as NodeStreamPair<Uint8Array, Uint8Array>);
     const stream = Readable.fromWeb(transformed, { signal: options.signal });
     return { statusCode: 200, headers: { ...modeHeaders('server'), 'X-Stream-Raw-Bytes': String(windowLength),
+      ...(isEntityTag(sourceTag) ? { 'X-Stream-Source-ETag': sourceTag } : {}),
       'X-Stream-Keep-Tracks': window.tracks.join(','), 'X-Stream-Window-Range': contentRange }, stream,
       async close() { try { stream.destroy(); raw.destroy(); } finally { await handle.close(); } } };
   } catch (error) {
@@ -131,7 +140,8 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
         await upstream.body?.cancel();
         throw httpError(502, 'The stream proxy could not read the upstream media.');
       }
-      if (window && (upstream.status !== 200 || upstream.headers.has('content-range')
+      if (window && (upstream.status !== 200 || upstream.headers.has('content-range') || upstream.headers.has('etag')
+        || !matchesSource(options.ifRange, upstream.headers.get('x-stream-source-etag'))
         || !matchesWindow(upstream.headers.get('x-stream-window-range'), window)
         || upstream.headers.get('x-stream-keep-tracks') !== window.tracks.join(',')
         || upstream.headers.get('x-stream-raw-bytes') !== String(window.end - window.start + 1))) {
