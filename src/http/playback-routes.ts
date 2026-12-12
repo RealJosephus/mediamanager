@@ -213,7 +213,7 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
   const fileResponseHeaders = ['Content-Range', 'Accept-Ranges', 'Content-Length', 'ETag'];
   const streamHeaders = [...fileResponseHeaders, ...deliveryResponseHeaders];
   const delivery = (context: PlaybackQueryContext) => bindStreamDelivery(query(context, 'streamDelivery'),
-    query(context, 'mkvWindow'), query(context, 'mkvTracks'));
+    query(context, 'mkvWindow'), query(context, 'mkvTracks'), query(context, 'mkvLayout'));
   for (const method of ['GET', 'HEAD']) {
     add(method, '/Items/{itemId}/File', context => playback.file(itemId(context), { user: context.auth.User,
       signal: context.signal, delivery: delivery(context) }), { corsExposeHeaders: streamHeaders, abortOnDisconnect: true });

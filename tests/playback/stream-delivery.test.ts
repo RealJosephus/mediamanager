@@ -56,6 +56,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   let proxyReads = 0;
   let returnRawWindow = false;
   let staleWindow = false;
+  let wrongLayout = false;
   let rawFault: 'offset' | 'edition' | 'length' | 'encoding' | 'ignored' | 'shorter' | undefined;
   const proxy = await listen(t, createServer(async (req, res) => {
     proxyReads++;
@@ -78,6 +79,10 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
         { PROXY_SIGNING_SECRET: signingSecret, ALLOW_PRIVATE_UPSTREAM: true });
       const forwarded = Object.fromEntries(result.headers);
       if (staleWindow) forwarded['x-stream-source-etag'] = '"other-edition"';
+      if (wrongLayout) {
+        if (forwarded['x-stream-window-layout']) delete forwarded['x-stream-window-layout'];
+        else forwarded['x-stream-window-layout'] = 'sparse';
+      }
       if (rawFault === 'offset') forwarded['content-range'] = 'bytes 0-4/' + bytes.length;
       if (rawFault === 'edition') forwarded.etag = '"another-file"';
       if (rawFault === 'length') forwarded['content-length'] = '4';
@@ -104,7 +109,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       const { pathname, searchParams } = new URL(req.url!, 'http://localhost');
       const mimeType = 'video/x-matroska';
       const selection = bindStreamDelivery(searchParams.get('delivery') ?? undefined,
-        searchParams.get('window') ?? undefined, searchParams.get('tracks') ?? undefined);
+        searchParams.get('window') ?? undefined, searchParams.get('tracks') ?? undefined, searchParams.get('layout') ?? undefined);
       // Match the static playback route, including the original VFS result used after proxy failure.
       const original = vfsStreamResult(vfs, pathname, { contentType: mimeType, includeEntityTag: Boolean(selection) });
       const result = selection ? await negotiateStreamDelivery(vfs, pathname, mimeType, selection, original, proxyConfiguration) : original;
@@ -143,6 +148,30 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   assert.equal(current.headers.get('x-stream-source-etag'), '"fixture"');
   assert.deepEqual(Buffer.from(await current.arrayBuffer()), stripped);
   staleWindow = false;
+  const sparse = Buffer.concat([stripped, Buffer.from([0xec, 0x84, 0, 0, 0, 10])]);
+  assert.throws(() => bindStreamDelivery('auto', undefined, undefined, 'sparse'));
+  assert.throws(() => bindStreamDelivery('auto', '0-3', '1', 'sparse'));
+  assert.throws(() => bindStreamDelivery('auto', '0-23', '1', 'other'));
+  for (const [prefix, mode] of [['/remote/private', 'server'], ['/remote', 'proxy-via-server'],
+    ['/direct', 'redirect-proxy'], ['/delegated', 'redirect-proxy']]) {
+    const url = `${app}/media${prefix}/movie.mkv?${window}&layout=sparse`;
+    for (const method of ['GET', 'HEAD']) {
+      const result = await fetch(url, { method, headers: { 'If-Range': '"fixture"' } });
+      assert.equal(result.status, 200);
+      assert.equal(result.headers.get('x-stream-strip-mode'), mode);
+      assert.equal(result.headers.get('x-stream-window-layout'), 'sparse');
+      assert.equal(result.headers.get('x-stream-source-etag'), '"fixture"');
+      assert.deepEqual(Buffer.from(await result.arrayBuffer()), method === 'HEAD' ? Buffer.alloc(0) : sparse);
+    }
+  }
+  wrongLayout = true;
+  for (const layout of ['', '&layout=sparse']) {
+    const result = await fetch(app + '/media/remote/movie.mkv?' + window + layout);
+    assert.equal(result.headers.get('x-stream-strip-mode'), 'server');
+    assert.equal(result.headers.get('x-stream-window-layout'), layout ? 'sparse' : null);
+    assert.deepEqual(Buffer.from(await result.arrayBuffer()), layout ? sparse : stripped);
+  }
+  wrongLayout = false;
   for (const fault of [undefined, 'offset', 'edition', 'length', 'encoding', 'ignored', 'shorter'] as const) {
     rawFault = fault;
     for (const method of ['GET', 'HEAD']) {
