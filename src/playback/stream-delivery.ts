@@ -1,6 +1,6 @@
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream, ReadableWritablePair as NodeStreamPair } from 'node:stream/web';
-import { buildSignedProxyUrl, createMatroskaStripStream } from '@mediamanager/proxy';
+import { buildSignedProxyUrl, createMatroskaStripStream, mediaRangeLength } from '@mediamanager/proxy';
 import { BinaryResult, binaryStreamResult, isEntityTag } from '../http/binary-result.js';
 import { BindingError, httpError } from '../http/binding.js';
 import type { StorageResponseHandle, StorageResponseOptions, StorageStreamSource } from '../storage/contracts.js';
@@ -135,10 +135,23 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
       const headers = new Headers();
       if (options.rangeHeader) headers.set('Range', options.rangeHeader);
       if (typeof options.ifRange === 'string') headers.set('If-Range', options.ifRange);
+      headers.set('Accept-Encoding', 'identity');
       const upstream = await fetch(target, { method: request.method, headers, signal: options.signal, redirect: 'error' });
       if (![200, 206, 416].includes(upstream.status)) {
         await upstream.body?.cancel();
         throw httpError(502, 'The stream proxy could not read the upstream media.');
+      }
+      // A proxy can be deployed independently of this server. Validate its response
+      // before committing the client to a particular representation or file offset.
+      const contentLength = !window && upstream.status === 206
+        ? mediaRangeLength(options.rangeHeader, headers.get('If-Range'), upstream.headers) : undefined;
+      if ((upstream.headers.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity'
+        || !window && (upstream.headers.has('x-stream-window-range') || upstream.headers.has('x-stream-keep-tracks')
+          || upstream.status === 206 && contentLength === undefined
+          || upstream.status === 200 && (options.rangeHeader || upstream.headers.has('content-range'))
+          || upstream.status === 416 && (!options.rangeHeader || !/^bytes \*\/\d+$/iu.test(upstream.headers.get('content-range') ?? '')))) {
+        await upstream.body?.cancel();
+        throw httpError(502, 'The stream proxy did not return the requested media range.');
       }
       if (window && (upstream.status !== 200 || upstream.headers.has('content-range') || upstream.headers.has('etag')
         || !matchesSource(options.ifRange, upstream.headers.get('x-stream-source-etag'))
@@ -153,7 +166,7 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
           ...deliveryResponseHeaders.map(name => name.toLowerCase())].includes(key) && key !== 'x-stream-strip-mode')),
       ...modeHeaders('proxy-via-server') };
       const stream = upstream.body && Readable.fromWeb(upstream.body as unknown as NodeReadableStream, { signal: options.signal });
-      return { statusCode: upstream.status, headers: forwarded, stream: stream || [], close() { stream?.destroy(); } };
+      return { statusCode: upstream.status, headers: forwarded, contentLength, stream: stream || [], close() { stream?.destroy(); } };
     }, { contentType });
     try { await tunneled.send(request, response); }
     catch (error) {
