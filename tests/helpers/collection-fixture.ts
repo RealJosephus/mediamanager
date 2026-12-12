@@ -3,12 +3,9 @@ import assert from 'node:assert/strict';
 import { refreshLibraryTaskId } from '../../src/tasks/refresh-library-task.js';
 import { errorObservation } from './error-observation.ts';
 
-export async function prepareCollectionFixture(runtime: Pick<TestRuntime, 'tasks' | 'metadata' | 'collections' | 'plugins'>, report: { scheduledScans: Array<{ id: string; status: string; } & { error?: ReturnType<typeof errorObservation>; result?: unknown; }>; setup: string[]; drains: Array<{ stage: string; status: string; } & { collection?: string; metadata?: string; saver?: string; queuedRefreshes?: unknown; }> }) {
+export async function prepareCollectionFixture(runtime: Pick<TestRuntime, 'tasks' | 'metadata' | 'collections'>, report: { scheduledScans: Array<{ id: string; status: string; } & { error?: ReturnType<typeof errorObservation>; result?: unknown; }>; setup: string[]; drains: Array<{ stage: string; status: string; } & { collection?: string; metadata?: string; saver?: string; queuedRefreshes?: unknown; }> }) {
   const { tasks, collections, metadata } = runtime;
   assert.ok(collections && metadata);
-  // Keep the real scan, metadata queue and saver, without contacting TMDB for synthetic collections.
-  await runtime.plugins.setEnabled('tmdb', false);
-  assert.equal(runtime.plugins.get('tmdb').enabled, false);
   const monitor = collections.monitor;
   assert.ok('close' in monitor && typeof monitor.close === 'function');
   const queueScheduled = tasks.queueScheduled;
