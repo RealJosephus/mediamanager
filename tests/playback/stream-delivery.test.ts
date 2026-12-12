@@ -99,9 +99,10 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
     try {
       const { pathname, searchParams } = new URL(req.url!, 'http://localhost');
       const mimeType = 'video/x-matroska';
-      const original = vfsStreamResult(vfs, pathname, { contentType: mimeType });
       const selection = bindStreamDelivery(searchParams.get('delivery') ?? undefined,
         searchParams.get('window') ?? undefined, searchParams.get('tracks') ?? undefined);
+      // Match the static playback route, including the original VFS result used after proxy failure.
+      const original = vfsStreamResult(vfs, pathname, { contentType: mimeType, includeEntityTag: Boolean(selection) });
       const result = selection ? await negotiateStreamDelivery(vfs, pathname, mimeType, selection, original, proxyConfiguration) : original;
       await result.send(req, res);
     } catch (error) { res.destroy(error instanceof Error ? error : undefined); }
@@ -147,7 +148,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       assert.equal(slice.status, 206, method + ' ' + fault);
       assert.equal(slice.headers.get('x-stream-strip-mode'), fault ? 'server' : 'proxy-via-server');
       assert.equal(slice.headers.get('content-range'), 'bytes 5-9/' + bytes.length);
-      assert.equal(slice.headers.get('etag'), '"fixture"');
+      assert.equal(slice.headers.get('etag'), '"fixture"', method + ' ' + fault);
       assert.deepEqual(Buffer.from(await slice.arrayBuffer()), method === 'HEAD' ? Buffer.alloc(0) : bytes.subarray(5, 10));
     }
   }
@@ -178,9 +179,11 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   const legacy = await fetch(`${app}/media/direct/movie.mkv`, { redirect: 'manual', headers: { Range: 'bytes=0-4' } });
   assert.equal(legacy.status, 206);
   assert.equal(legacy.headers.get('x-stream-strip-mode'), null);
+  assert.equal(legacy.headers.get('etag'), null);
   assert.deepEqual(Buffer.from(await legacy.arrayBuffer()), bytes.subarray(0, 5));
   const fallback = await fetch(`${app}/media/direct/movie.mkv?delivery=server`, { headers: { Range: 'bytes=0-4' } });
   assert.equal(fallback.status, 206);
   assert.equal(fallback.headers.get('x-stream-strip-mode'), 'server');
+  assert.equal(fallback.headers.get('etag'), '"fixture"');
   assert.deepEqual(Buffer.from(await fallback.arrayBuffer()), bytes.subarray(0, 5));
 });
