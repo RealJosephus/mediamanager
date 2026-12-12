@@ -56,9 +56,14 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   let proxyReads = 0;
   let returnRawWindow = false;
   let staleWindow = false;
+  let rawFault: 'offset' | 'edition' | 'length' | 'encoding' | 'ignored' | undefined;
   const proxy = await listen(t, createServer(async (req, res) => {
     proxyReads++;
     try {
+      if (rawFault === 'ignored') {
+        res.writeHead(200, { 'Content-Length': bytes.length }).end(bytes);
+        return;
+      }
       if (returnRawWindow) {
         res.writeHead(200, { 'Content-Type': 'video/x-matroska', 'Content-Length': bytes.length }).end(bytes);
         return;
@@ -69,6 +74,10 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
         { PROXY_SIGNING_SECRET: signingSecret, ALLOW_PRIVATE_UPSTREAM: true });
       const forwarded = Object.fromEntries(result.headers);
       if (staleWindow) forwarded['x-stream-source-etag'] = '"other-edition"';
+      if (rawFault === 'offset') forwarded['content-range'] = 'bytes 0-4/' + bytes.length;
+      if (rawFault === 'edition') forwarded.etag = '"another-file"';
+      if (rawFault === 'length') forwarded['content-length'] = '4';
+      if (rawFault === 'encoding') forwarded['content-encoding'] = 'gzip';
       res.writeHead(result.status, forwarded);
       if (result.body) Readable.fromWeb(result.body as unknown as NodeReadableStream).pipe(res);
       else res.end();
@@ -129,6 +138,20 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   assert.equal(current.headers.get('x-stream-source-etag'), '"fixture"');
   assert.deepEqual(Buffer.from(await current.arrayBuffer()), stripped);
   staleWindow = false;
+  for (const fault of [undefined, 'offset', 'edition', 'length', 'encoding', 'ignored'] as const) {
+    rawFault = fault;
+    for (const method of ['GET', 'HEAD']) {
+      const slice = await fetch(app + '/media/remote/movie.mkv?delivery=auto', {
+        method, headers: { Range: 'bytes=5-9', 'If-Range': '"fixture"' },
+      });
+      assert.equal(slice.status, 206, method + ' ' + fault);
+      assert.equal(slice.headers.get('x-stream-strip-mode'), fault ? 'server' : 'proxy-via-server');
+      assert.equal(slice.headers.get('content-range'), 'bytes 5-9/' + bytes.length);
+      assert.equal(slice.headers.get('etag'), '"fixture"');
+      assert.deepEqual(Buffer.from(await slice.arrayBuffer()), method === 'HEAD' ? Buffer.alloc(0) : bytes.subarray(5, 10));
+    }
+  }
+  rawFault = undefined;
   const firstDirect = await fetch(`${app}/media/direct/movie.mkv?delivery=auto`, { redirect: 'manual' });
   const refreshed = await fetch(`${app}/media/direct/movie.mkv?delivery=auto`, { redirect: 'manual', headers: { Range: 'bytes=0-4' } });
   for (const response of [firstDirect, refreshed]) {
