@@ -56,10 +56,14 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   let proxyReads = 0;
   let returnRawWindow = false;
   let staleWindow = false;
-  let rawFault: 'offset' | 'edition' | 'length' | 'encoding' | 'ignored' | undefined;
+  let rawFault: 'offset' | 'edition' | 'length' | 'encoding' | 'ignored' | 'shorter' | undefined;
   const proxy = await listen(t, createServer(async (req, res) => {
     proxyReads++;
     try {
+      if (rawFault === 'shorter') {
+        res.writeHead(416, { 'Content-Range': 'bytes */5' }).end('Expired storage representation');
+        return;
+      }
       if (rawFault === 'ignored') {
         res.writeHead(200, { 'Content-Length': bytes.length }).end(bytes);
         return;
@@ -139,7 +143,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   assert.equal(current.headers.get('x-stream-source-etag'), '"fixture"');
   assert.deepEqual(Buffer.from(await current.arrayBuffer()), stripped);
   staleWindow = false;
-  for (const fault of [undefined, 'offset', 'edition', 'length', 'encoding', 'ignored'] as const) {
+  for (const fault of [undefined, 'offset', 'edition', 'length', 'encoding', 'ignored', 'shorter'] as const) {
     rawFault = fault;
     for (const method of ['GET', 'HEAD']) {
       const slice = await fetch(app + '/media/remote/movie.mkv?delivery=auto', {
