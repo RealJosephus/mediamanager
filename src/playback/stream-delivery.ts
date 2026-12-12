@@ -137,7 +137,9 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
       if (typeof options.ifRange === 'string') headers.set('If-Range', options.ifRange);
       headers.set('Accept-Encoding', 'identity');
       const upstream = await fetch(target, { method: request.method, headers, signal: options.signal, redirect: 'error' });
-      if (![200, 206, 416].includes(upstream.status)) {
+      // A stale proxy can return a well-formed 416 for a shorter version.
+      // Let the mounted storage determine EOF using the original range and validator.
+      if (upstream.status !== 200 && upstream.status !== 206) {
         await upstream.body?.cancel();
         throw httpError(502, 'The stream proxy could not read the upstream media.');
       }
@@ -148,8 +150,7 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
       if ((upstream.headers.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity'
         || !window && (upstream.headers.has('x-stream-window-range') || upstream.headers.has('x-stream-keep-tracks')
           || upstream.status === 206 && contentLength === undefined
-          || upstream.status === 200 && (options.rangeHeader || upstream.headers.has('content-range'))
-          || upstream.status === 416 && (!options.rangeHeader || !/^bytes \*\/\d+$/iu.test(upstream.headers.get('content-range') ?? '')))) {
+          || upstream.status === 200 && (options.rangeHeader || upstream.headers.has('content-range')))) {
         await upstream.body?.cancel();
         throw httpError(502, 'The stream proxy did not return the requested media range.');
       }
