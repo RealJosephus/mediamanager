@@ -1,6 +1,6 @@
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream, ReadableWritablePair as NodeStreamPair } from 'node:stream/web';
-import { buildSignedProxyUrl, createMatroskaStripStream, mediaRangeLength } from '@mediamanager/proxy';
+import { buildSignedProxyUrl, createMatroskaStripStream, matchesMediaValidator, mediaModificationDate, mediaRangeLength } from '@mediamanager/proxy';
 import { BinaryResult, binaryStreamResult, isEntityTag } from '../http/binary-result.js';
 import { BindingError, httpError } from '../http/binding.js';
 import type { StorageResponseHandle, StorageResponseOptions, StorageStreamSource } from '../storage/contracts.js';
@@ -8,7 +8,7 @@ import type { StorageStreamMode, VirtualFileSystem } from '../storage/vfs.js';
 
 export const deliveryResponseHeaders = [
   'X-Stream-Strip-Mode', 'X-Stream-Stripped-Bytes', 'X-Stream-Raw-Bytes', 'X-Stream-Keep-Tracks', 'X-Stream-Window-Range',
-  'X-Stream-Source-ETag', 'X-Stream-Window-Layout',
+  'X-Stream-Source-ETag', 'X-Stream-Source-Last-Modified', 'X-Stream-Window-Layout',
 ] as const;
 
 export interface StreamDeliverySelection {
@@ -76,9 +76,13 @@ function matchesWindow(contentRange: unknown, window: Window) {
     && BigInt(match[3]) > BigInt(window.end);
 }
 
-function matchesSource(ifRange: StorageResponseOptions['ifRange'], tag: unknown) {
+function matchesSource(ifRange: StorageResponseOptions['ifRange'], tag: unknown, modified: unknown) {
   const expected = Array.isArray(ifRange) ? ifRange[0] : ifRange;
-  return !isEntityTag(expected) || !expected.startsWith('W/') && tag === expected;
+  const headers = new Headers();
+  if (isEntityTag(tag)) headers.set('ETag', tag);
+  const date = mediaModificationDate(modified);
+  if (date) headers.set('Last-Modified', date);
+  return matchesMediaValidator(expected, headers);
 }
 
 async function openClusterWindow(
@@ -88,11 +92,12 @@ async function openClusterWindow(
   try {
     const contentRange = handle.headers['content-range'];
     const sourceTag = handle.headers.etag ?? handle.entityTag;
+    const sourceModified = mediaModificationDate(handle.headers['last-modified']);
     const windowLength = window.end - window.start + 1;
     if (handle.statusCode !== 206 || typeof contentRange !== 'string' || !matchesWindow(contentRange, window)
       || (handle.headers['content-encoding'] ?? 'identity') !== 'identity'
       || handle.headers['content-length'] !== undefined && handle.headers['content-length'] !== String(windowLength)
-      || !matchesSource(options.ifRange, sourceTag)
+      || !matchesSource(options.ifRange, sourceTag, sourceModified)
       || handle.contentLength != null && Number(handle.contentLength) !== windowLength) {
       throw httpError(502, 'The storage source did not return the requested Cluster byte window.');
     }
@@ -103,6 +108,7 @@ async function openClusterWindow(
     const stream = Readable.fromWeb(transformed, { signal: options.signal });
     return { statusCode: 200, headers: { ...modeHeaders('server'), 'X-Stream-Raw-Bytes': String(windowLength),
       ...(isEntityTag(sourceTag) ? { 'X-Stream-Source-ETag': sourceTag } : {}),
+      ...(sourceModified ? { 'X-Stream-Source-Last-Modified': sourceModified } : {}),
       ...(window.layout && { 'X-Stream-Window-Layout': window.layout }),
       'X-Stream-Keep-Tracks': window.tracks.join(','), 'X-Stream-Window-Range': contentRange }, stream,
       async close() { try { stream.destroy(); raw.destroy(); } finally { await handle.close(); } } };
@@ -155,6 +161,7 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
       if ((upstream.headers.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity'
         || upstream.headers.get('x-stream-window-layout') !== (window?.layout ?? null)
         || !window && (upstream.headers.has('x-stream-window-range') || upstream.headers.has('x-stream-keep-tracks')
+          || upstream.headers.has('x-stream-source-etag') || upstream.headers.has('x-stream-source-last-modified')
           || upstream.status === 206 && contentLength === undefined
           || upstream.status === 200 && (options.rangeHeader || upstream.headers.has('content-range')))) {
         await upstream.body?.cancel();
@@ -162,7 +169,7 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
       }
       if (window && (upstream.status !== 200 || upstream.headers.has('content-range') || upstream.headers.has('etag')
         || upstream.headers.has('accept-ranges') || upstream.headers.has('last-modified')
-        || !matchesSource(options.ifRange, upstream.headers.get('x-stream-source-etag'))
+        || !matchesSource(options.ifRange, upstream.headers.get('x-stream-source-etag'), upstream.headers.get('x-stream-source-last-modified'))
         || !matchesWindow(upstream.headers.get('x-stream-window-range'), window)
         || upstream.headers.get('x-stream-keep-tracks') !== window.tracks.join(',')
         || upstream.headers.get('x-stream-raw-bytes') !== String(window.end - window.start + 1))) {

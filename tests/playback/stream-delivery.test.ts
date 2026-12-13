@@ -26,6 +26,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
     0xa3, 0x88, 0x82, 0x00, 0x00, 0x80, 0x76, 0x77, 0x78, 0x79]);
   const bytes = Buffer.concat([Buffer.from([0x1f, 0x43, 0xb6, 0x75, 0x80 | payload.length]), payload]);
   const stripped = Buffer.from(stripMatroskaClusterBuffer(bytes, [1]).output);
+  const modified = 'Sun, 06 Nov 1994 08:49:37 GMT';
   assert.ok(stripped.length < bytes.length);
   let version = 0;
   const originServer = createServer(async (req, res) => {
@@ -45,7 +46,8 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
     const start = range ? Number(range[1]) : 0, end = range ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1;
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Content-Type', 'video/x-matroska');
-    res.setHeader('ETag', '"fixture"');
+    if (!url.pathname.includes('dated')) res.setHeader('ETag', '"fixture"');
+    res.setHeader('Last-Modified', modified);
     if (range) res.setHeader('Content-Range', `bytes ${start}-${end}/${bytes.length}`);
     res.setHeader('Content-Length', end - start + 1);
     res.writeHead(range ? 206 : 200).end(req.method === 'HEAD' ? undefined : bytes.subarray(start, end + 1));
@@ -56,6 +58,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   let proxyReads = 0;
   let returnRawWindow = false;
   let staleWindow = false;
+  let staleDate = false;
   let wrongLayout = false;
   let unknownTotal = false;
   let rawFault: 'offset' | 'edition' | 'length' | 'encoding' | 'ignored' | 'shorter' | undefined;
@@ -81,6 +84,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       const forwarded = Object.fromEntries(result.headers);
       if (unknownTotal) forwarded['x-stream-window-range'] = 'bytes 0-' + (bytes.length - 1) + '/*';
       if (staleWindow) forwarded['x-stream-source-etag'] = '"other-edition"';
+      if (staleDate) forwarded['x-stream-source-last-modified'] = 'Sun, 06 Nov 1994 08:49:38 GMT';
       if (wrongLayout) {
         if (forwarded['x-stream-window-layout']) delete forwarded['x-stream-window-layout'];
         else forwarded['x-stream-window-layout'] = 'sparse';
@@ -150,6 +154,24 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   assert.equal(current.headers.get('x-stream-source-etag'), '"fixture"');
   assert.deepEqual(Buffer.from(await current.arrayBuffer()), stripped);
   staleWindow = false;
+  for (const method of ['GET', 'HEAD']) {
+    const url = app + '/media/remote/dated.mkv?';
+    const raw = await fetch(url + 'delivery=server', { method, headers: { Range: 'bytes=0-4' } });
+    assert.equal(raw.status, 206);
+    assert.equal(raw.headers.get('etag'), null);
+    assert.equal(raw.headers.get('last-modified'), modified);
+    await raw.arrayBuffer();
+    for (const stale of [false, true]) {
+      staleDate = stale;
+      const result = await fetch(url + window, { method, headers: { 'If-Range': modified } });
+      assert.equal(result.headers.get('x-stream-strip-mode'), stale ? 'server' : 'proxy-via-server');
+      assert.equal(result.headers.get('x-stream-source-last-modified'), modified);
+      assert.equal(result.headers.get('last-modified'), null);
+      assert.equal(result.headers.get('x-stream-source-etag'), null);
+      assert.deepEqual(Buffer.from(await result.arrayBuffer()), method === 'HEAD' ? Buffer.alloc(0) : stripped);
+    }
+    staleDate = false;
+  }
   const sparse = Buffer.concat([stripped, Buffer.from([0xec, 0x84, 0, 0, 0, 10])]);
   assert.throws(() => bindStreamDelivery('auto', undefined, undefined, 'sparse'));
   assert.throws(() => bindStreamDelivery('auto', '0-3', '1', 'sparse'));
