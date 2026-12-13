@@ -310,26 +310,30 @@ export class VirtualFileSystem {
     if (typeof resolved.adapter.openResponse === 'function') return resolved.adapter.openResponse(resolved.path, options);
     const ifRangeHeader = Array.isArray(options.ifRange) ? options.ifRange[0] : options.ifRange;
     const trimmedIfRange = typeof ifRangeHeader === 'string' ? ifRangeHeader.trim() : '';
+    const dateCondition = Number.isFinite(Date.parse(trimmedIfRange)) && new Date(trimmedIfRange).toUTCString() === trimmedIfRange;
     let requestedRange = singleRange(options.rangeHeader);
     if (requestedRange && trimmedIfRange) {
       // RFC 9110 §13.1.5: weak validators never satisfy If-Range; fall back to full 200.
-      if (trimmedIfRange.startsWith('W/') || trimmedIfRange.startsWith('w/')) {
+      if (!dateCondition && !/^"[\x21\x23-\x7e\x80-\xff]*"$/u.test(trimmedIfRange)) {
         requestedRange = undefined;
-      } else if (typeof resolved.adapter.stat === 'function') {
+      } else if (!dateCondition && typeof resolved.adapter.stat === 'function') {
         const current = await resolved.adapter.stat(resolved.path, { signal: options.signal });
         if (current.version != null && current.version !== trimmedIfRange) requestedRange = undefined;
       }
     }
-    let handle = await resolved.adapter.openRead(resolved.path, { ...options, range: requestedRange });
+    let handle = await resolved.adapter.openRead(resolved.path, { ...options, range: requestedRange,
+      ifRange: requestedRange && trimmedIfRange ? trimmedIfRange : undefined });
     if (requestedRange && trimmedIfRange && handle.rangeHonored
-      && (handle.version == null || handle.version !== trimmedIfRange)) {
+      && (dateCondition ? handle.modified : handle.version) !== trimmedIfRange) {
       await handle.close();
-      handle = await resolved.adapter.openRead(resolved.path, { ...options, range: undefined });
+      handle = await resolved.adapter.openRead(resolved.path, { ...options, range: undefined, ifRange: undefined });
     }
     const headers: Record<string, string> = {
       'accept-ranges': handle.acceptRanges || (handle.rangeHonored || resolved.capabilities.randomRead === true ? 'bytes' : 'none')
     };
     if (handle.contentType) headers['content-type'] = handle.contentType;
+    if (handle.modified && Number.isFinite(Date.parse(handle.modified)) && new Date(handle.modified).toUTCString() === handle.modified)
+      headers['last-modified'] = handle.modified;
     if (handle.contentLength != null) headers['content-length'] = String(handle.contentLength);
     if (handle.rangeHonored) {
       const range = handle.range;

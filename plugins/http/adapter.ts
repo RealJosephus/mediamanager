@@ -312,6 +312,9 @@ export class HttpAdapter implements StorageAdapter {
         if (contentLength !== null && contentLength !== expectedLength) throw new StorageError('invalid-response', 'The HTTP source range length is inconsistent.');
       }
       if (type !== undefined) responseHeaders['content-type'] = type;
+      const modified = upstream.headers['last-modified'];
+      if (!wireDecoder && modified && Number.isFinite(Date.parse(modified)) && new Date(modified).toUTCString() === modified)
+        responseHeaders['last-modified'] = modified;
       if (range !== undefined) responseHeaders['content-range'] = range;
       if (contentLength !== null) responseHeaders['content-length'] = String(contentLength);
       const stream = async function* () {
