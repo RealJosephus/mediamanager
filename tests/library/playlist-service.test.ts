@@ -217,7 +217,9 @@ for (const dialect of ['postgres']) test(`${dialect}: managed playlists preserve
       Shares: [{ UserId: idKey(editor.Id), CanEdit: true }], OpenAccess: false,
       ItemIds: [idKey(ids.first), idKey(ids.second), idKey(ids.first)]
     });
-    await playlists.add(first.Id, [ids.second], { user: editor, position: 1 });
+    assert.deepEqual(await playlists.addInfo(first.Id, [ids.second], { user: editor }), { ContainsDuplicates: true, ItemCount: 1 });
+    assert.equal(await playlists.add(first.Id, [ids.second], { user: editor, skipDuplicates: true }), 0);
+    assert.equal(await playlists.add(first.Id, [ids.second], { user: editor, position: 1 }), 1);
     assert.deepEqual((await playlists.get(first.Id, { user: owner })).ItemIds,
       [idKey(ids.first), idKey(ids.second), idKey(ids.second), idKey(ids.first)]);
     await playlists.move(first.Id, idKey(ids.second), 3, { user: editor });

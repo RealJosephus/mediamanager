@@ -437,9 +437,12 @@ test('Emby programme grouping and list membership run before PostgreSQL counts a
   skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
 }, async t => {
   const postgres = await createPostgresTestDatabase(t, 'emby_list_queries');
+  const owner = randomUUID(), editor = randomUUID(), reader = randomUUID();
   const [movie, list, other, early, late, standalone] = Array.from({ length: 6 }, () => randomUUID().toUpperCase());
   await postgres.insertBatch('BaseItems', [
-    item(movie, 'Movies.Movie'), item(list, 'Playlists.Playlist'), item(other, 'Movies.BoxSet'),
+    item(movie, 'Movies.Movie'), item(list, 'Playlists.Playlist', { Data: JSON.stringify({ OwnerUserId: owner,
+      OpenAccess: true, Shares: [{ UserId: editor, CanEdit: true }, { UserId: reader, CanEdit: false }] }) }),
+    item(other, 'Movies.BoxSet'),
     item(early, 'LiveTvProgram', { ExternalSeriesId: 'schedule', StartDate: '2026-01-01 01:00:00', EndDate: '2026-01-01 02:00:00' }),
     item(late, 'LiveTvProgram', { ExternalSeriesId: 'schedule', StartDate: '2099-01-01 02:00:00', EndDate: '2099-01-01 03:00:00' }),
     item(standalone, 'LiveTvProgram'),
@@ -449,6 +452,15 @@ test('Emby programme grouping and list membership run before PostgreSQL counts a
   const selected = await queryPostgresItemPage(postgres, membership);
   assert.equal(selected.total, 1);
   assert.equal(selected.rows[0].Id, list);
+  const editable = parseQuery({ CanEditItems: 'true', IncludeItemTypes: 'Playlist,BoxSet', Limit: 1 }, { embyClient: true });
+  for (const userId of [owner, editor]) {
+    assert.equal((await queryPostgresItemPage(postgres, editable, { userId })).rows[0].Id, list);
+    const managed = await queryPostgresItemPage(postgres, editable, { userId, canManageCollections: true });
+    assert.equal(managed.total, 2);
+    assert.equal(managed.rows.length, 1);
+  }
+  assert.equal((await queryPostgresItemPage(postgres, editable, { userId: reader })).total, 0);
+  assert.equal((await queryPostgresItemPage(postgres, { ...editable, canedititems: false }, { userId: reader })).total, 2);
   const programmes = parseQuery({ IncludeItemTypes: 'Program', GroupProgramsBySeries: 'true' }, { embyClient: true });
   const grouped = await queryPostgresItemPage(postgres, programmes);
   assert.equal(grouped.total, 2);

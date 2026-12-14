@@ -258,6 +258,26 @@ test('designated Jellyfin Web retains favorites, watched state and a playlist af
     assert.deepEqual(empty.Items, []);
     const afterRemoval = await body(await fixture.administratorRequest(membership));
     assert.ok(!afterRemoval.Items.some((item: { Id: string }) => item.Id === playlistId));
+    const edit = `/emby/Playlists/${playlistId}`;
+    const check = `${edit}/AddToPlaylistInfo?Ids=${movieId}&UserId=${fixture.userId}`;
+    assert.deepEqual(await body(await fixture.administratorRequest(check)), { ContainsDuplicates: false, ItemCount: 1 });
+    const addition = { method: 'POST', body: { Ids: `${movieId},${movieId}`, userId: fixture.userId, SkipDuplicates: true } };
+    assert.equal((await body(await fixture.administratorRequest(edit + '/Items', addition))).ItemAddedCount, 1);
+    assert.deepEqual(await body(await fixture.administratorRequest(check)), { ContainsDuplicates: true, ItemCount: 1 });
+    assert.equal((await body(await fixture.administratorRequest(edit + '/Items', addition))).ItemAddedCount, 0);
+    assert.equal((await body(await fixture.administratorRequest(`/Playlists/${playlistId}/Items?UserId=${fixture.userId}`))).TotalRecordCount, 1);
+    const editable = await body(await fixture.administratorRequest(membership + '&CanEditItems=true'));
+    assert.ok(editable.Items.some((item: { Id: string }) => item.Id === playlistId));
+    const collection = await body(await fixture.administratorRequest(`/emby/Collections?Name=WebCollection&Ids=${movieId}`, { method: 'POST' }));
+    const collectionPath = `/emby/Collections/${collection.Id}/Items`;
+    await body(await fixture.administratorRequest(`${collectionPath}/Delete?Ids=${movieId}`, { method: 'POST' }), 204);
+    const reverse = `/Items/${movieId}/Collections?UserId=${fixture.userId}`;
+    assert.ok(!(await body(await fixture.administratorRequest(reverse))).Items.some((item: { Id: string }) => item.Id === collection.Id));
+    const added = await body(await fixture.administratorRequest(collectionPath, { method: 'POST',
+      body: { Ids: movieId, SkipDuplicates: null } }));
+    assert.equal(added.ItemAddedCount, 1);
+    assert.ok((await body(await fixture.administratorRequest(reverse))).Items.some((item: { Id: string }) => item.Id === collection.Id));
+    report.steps.push('emby-list-preflight-and-deduplication', 'emby-collection-remove-and-restore');
     report.steps.push('emby-membership-query', 'emby-removal-and-jellyfin-readback');
     assertWebObservationsClean({
       fixture,

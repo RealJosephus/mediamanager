@@ -29,7 +29,7 @@ import { cleanValue as nativeCleanValue, idKey, parentalTagKeys } from '../libra
 import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { wireGuid } from '../users/native.js';
 import { searchHistoryClient, searchHistoryKey } from '../sessions/search-history.js';
-import { postgresPlaylistSharingPredicate } from '../library/postgres-playlist-query.js';
+import { editableListPredicate, postgresPlaylistSharingPredicate } from '../library/postgres-playlist-query.js';
 import {
   clrTrim as clrTrimValue,
   clrWhitespaceCharacters,
@@ -75,7 +75,7 @@ const SUPPORTED_FILTERS = new Set<string>([
   'minparentalrating', 'maxparentalrating', 'minindexnumber', 'seriesstatuses', 'imagetypes', 'person',
   'personids', 'persontypes', 'artistids', 'artistcleannames', 'albumartistids',
   'contributingartistids', 'excludeartistids', 'genreids', 'studioids', 'studionames',
-  'studiocleannames', 'adjacentto', 'wassearched', 'listitemids', 'groupprogramsbyseries'
+  'studiocleannames', 'adjacentto', 'wassearched', 'listitemids', 'canedititems', 'groupprogramsbyseries'
 ] satisfies (keyof PostgresItemQuery)[]);
 
 const SORT_COLUMNS = new Map(Object.entries({
@@ -233,6 +233,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   genreIdsPlan = null,
   playedFolderScope = null,
   playlistSharing = null,
+  canManageCollections = false,
   nativeVisibilityProjections = null,
   visibility,
 }: ItemQueryOptions = {}): ItemQuerySql | ItemPagePlan {
@@ -1445,6 +1446,10 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
     predicates.push(query.isplayed ? played : `NOT ${played}`);
   }
 
+  if (query.canedititems !== undefined) {
+    const editable = editableListPredicate(database, userId ?? null, canManageCollections, bind);
+    predicates.push(`${editable} IS ${query.canedititems ? 'TRUE' : 'NOT TRUE'}`);
+  }
   if (playlistSharing != null) {
     predicates.push(postgresPlaylistSharingPredicate(database, playlistSharing, bind));
   }

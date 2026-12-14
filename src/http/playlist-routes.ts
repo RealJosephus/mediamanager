@@ -4,6 +4,7 @@ import { enumName, mediaTypes } from '../sessions/binding.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { itemImageTypes } from '../library/dto.js';
 import { controllerItemFields } from './item-fields.js';
+import { embyListMembers } from './list-members.js';
 import type { UserSnapshot } from '../users/user-contracts.js';
 import type { UserService } from '../users/user-service.js';
 import type { QueryValues } from './binding.js';
@@ -122,7 +123,8 @@ interface PlaylistRouteService {
   getUser(id: string | undefined, userId: string | undefined, options: PlaylistAccess): unknown;
   updateUser(id: string | undefined, userId: string | undefined, options: PlaylistAccess & ReturnType<typeof updateUserBody>): unknown;
   removeUser(id: string | undefined, userId: string | undefined, options: PlaylistAccess): unknown;
-  add(id: string | undefined, ids: readonly string[], options: PlaylistAccess & { position?: number }): unknown;
+  addInfo(id: string | undefined, ids: readonly string[], options: PlaylistAccess): unknown;
+  add(id: string | undefined, ids: readonly string[], options: PlaylistAccess & { position?: number; skipDuplicates?: boolean }): unknown;
   remove(id: string | undefined, ids: readonly string[], options: { user?: RouteAuthentication['User']; isApiKey?: boolean }): unknown;
   move(id: string | undefined, itemId: string, newIndex: number | undefined, options: PlaylistAccess): unknown;
   getItems(id: string | undefined, options: PlaylistAccess & { startIndex?: number; limit?: number; dtoOptions: Record<string, string> }): unknown;
@@ -185,14 +187,20 @@ export function registerPlaylistRoutes(add: RouteRegistrar, { playlists, users }
     return noContent();
   });
 
-  add('POST', '/Playlists/{playlistId}/Items', async context => {
-    const userId = guidValue(queryValue(context.query, 'userId'), 'userId');
-    const user = await effectiveUser(context, userId);
-    const position = integerValue(queryValue(context.query, 'position'), 'position');
-    await service().add(guidValue(context.params.playlistId, 'playlistId'),
-      commaGuidValues(context.query, 'ids'), { user, position });
-    return noContent();
+  add('GET', '/Playlists/{playlistId}/AddToPlaylistInfo', async context => {
+    const user = await effectiveUser(context, guidValue(queryValue(context.query, 'userId'), 'userId'));
+    return service().addInfo(guidValue(context.params.playlistId, 'playlistId'), commaGuidValues(context.query, 'ids'), { user });
   });
+  add('POST', '/Playlists/{playlistId}/Items', async context => {
+    const input = embyListMembers(context.body, context.embyClient);
+    const userId = guidValue(queryValue(context.query, 'userId'), 'userId');
+    if (userId && input?.userId && userId !== input.userId) throw new BindingError('UserId', 'Conflicting user IDs.');
+    const user = await effectiveUser(context, userId ?? input?.userId);
+    const position = integerValue(queryValue(context.query, 'position'), 'position');
+    const count = await service().add(guidValue(context.params.playlistId, 'playlistId'),
+      input?.ids ?? commaGuidValues(context.query, 'ids'), { user, position, ...(input && { skipDuplicates: input.skipDuplicates }) });
+    return input ? { ItemAddedCount: count } : noContent();
+  }, { body: true, optionalBody: true });
 
   const removeItems = async (context: RouteContext) => {
     await service().remove(guidValue(context.params.playlistId, 'playlistId'), commaStringValues(context.query, 'entryIds'), {

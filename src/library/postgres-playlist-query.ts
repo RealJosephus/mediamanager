@@ -82,6 +82,22 @@ function idVariants(id: unknown) {
 
 const leafType = (database: PlaylistSqlDatabase, alias: string) => `substring(${nativeTextSql(database.schemaName).projection(`${alias}."Type"`)} from '[^.]+$')`;
 
+export function editableListPredicate(database: PlaylistSqlDatabase, userId: Text, canManageCollections: boolean, bind: SqlBind) {
+  const collection = canManageCollections ? `${leafType(database, 'i')} = 'BoxSet'` : 'FALSE';
+  if (!userId) return collection;
+  const user = bind(idKey(userId));
+  const key = (expression: string) => `${q(database.schemaName)}.${q(postgresNativeJsonGuidKeyFunctionName)}(${expression})`;
+  return `(${collection} OR (${leafType(database, 'i')} = 'Playlist' AND EXISTS (
+    SELECT 1 FROM (SELECT ${q(database.schemaName)}.${q(postgresSafeNativeItemDataFunctionName)}(
+      i."Type", i."Data") AS data) list
+    WHERE ${key("list.data -> 'OwnerUserId'")} = ${user} OR EXISTS (
+      SELECT 1 FROM json_array_elements(CASE WHEN json_typeof(list.data -> 'Shares') = 'array'
+        THEN list.data -> 'Shares' ELSE '[]'::json END) share
+      WHERE ${key("share -> 'UserId'")} = ${user} AND share ->> 'CanEdit' = 'true'
+    )
+  )))`;
+}
+
 /** Native managed-playlist sharing gate, embedded before SQL count and paging. */
 export function postgresPlaylistSharingPredicate(database: PlaylistSqlDatabase, options: PlaylistPathOptions & { userId?: Text }, bind: SqlBind, alias = 'i') {
   const { roots, tokens, legacyRoots } = playlistPathRoots(options);

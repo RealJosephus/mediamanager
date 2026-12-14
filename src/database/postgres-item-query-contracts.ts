@@ -6,7 +6,7 @@ type ItemQueryFlag = 'islocked' | 'isseries' | 'isfolder' | 'ismovie' | 'isairin
   | 'hassubtitles' | 'enabletotalrecordcount' | 'enableimages' | 'enableuserdata' | 'recursive'
   | 'collapseboxsetitems' | 'isplayed' | 'isunaired' | 'isplaceholder' | 'issports' | 'isnews' | 'iskids'
   | 'ishd' | 'is4k' | 'hasofficialrating' | 'hasparentalrating' | 'hasthemesong' | 'hasthemevideo'
-  | 'hasspecialfeature' | 'hastrailer' | 'wassearched' | 'groupprogramsbyseries';
+  | 'hasspecialfeature' | 'hastrailer' | 'wassearched' | 'canedititems' | 'groupprogramsbyseries';
 
 type ItemQueryList = 'ids' | 'listitemids' | 'excludeitemids' | 'includeitemtypes' | 'excludeitemtypes' | 'mediatypes'
   | 'channelids' | 'albumids' | 'audiolanguages' | 'subtitlelanguages' | 'fields'
@@ -153,6 +153,7 @@ export interface ItemQueryOptions {
   playedFolderScope?: ({ played: true; displayMissingEpisodes: boolean; now: string }
     | { played: false; displayMissingEpisodes: boolean; now?: string }) | null;
   playlistSharing?: PlaylistSharing | null;
+  canManageCollections?: boolean;
   nativeVisibilityProjections?: readonly NativeVisibilityProjection[] | null;
   visibility?: ItemVisibility | null;
   signal?: AbortSignal;

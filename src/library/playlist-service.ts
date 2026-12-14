@@ -16,7 +16,7 @@ import { replacePostgresItemAncestors } from './postgres-item-relation-mutation.
 import { PlaylistFileWriter } from './playlist-file.js';
 import {createNativeItemCohort} from './native-item-cohort.js';
 import {publishNativeItemLinks,acquireNativeItemLinkOwner} from './native-item-entity.js';
-import {playlistStoredLinksPlan,insertPlaylistLinks,emptyPlaylistLinks,movePlaylistLink} from './postgres-playlist-membership.js';
+import {playlistStoredLinksPlan,insertPlaylistLinks,newPlaylistLinks,emptyPlaylistLinks,movePlaylistLink} from './postgres-playlist-membership.js';
 import {quoteIdentifier as q} from '../database/model.js';
 import {decodeNativeTextBytes} from '../database/native-text.js';
 import {nativeTextSql} from '../database/native-text-sql.js';
@@ -843,11 +843,24 @@ export class PlaylistService<State extends PlaylistState<State>> {
     } finally { await channelAccess?.release(); }
   }
 
-  async add(id: string, itemIds: readonly unknown[], { user, position, signal }: UserOptions & { position?: number | null } = {}) {
-    return this.#enqueue(() => this.#add(id, itemIds, { user, position, signal }));
+  async addInfo(id: string, itemIds: readonly unknown[], { user }: UserOptions = {}) {
+    return this.#enqueue(async db => {
+      const { playlist } = await this.#playlist(db, nativeGuid(id), user);
+      if (!this.#canEdit(playlist, user)) throw libraryError(403, 'Forbidden');
+      const additions = await this.#expand(itemIds.map(nativeGuid), user, { deferRelatedNameAccess: true });
+      if (!additions.count) return { ContainsDuplicates: false, ItemCount: 0 };
+      const current = await this.#currentLinks(db, playlist.Id);
+      const fresh = this.#ownLinks(await newPlaylistLinks(db, this.linkedChildren, current, additions.links));
+      return { ContainsDuplicates: await this.linkedChildren.count(fresh) < additions.count, ItemCount: Number(additions.count) };
+    });
   }
 
-  async #add(id: string, itemIds: readonly unknown[], { user, position, signal, target }: PlaylistEditOptions & { position?: number | null } = {}) {
+  async add(id: string, itemIds: readonly unknown[], options: UserOptions & { position?: number | null; skipDuplicates?: boolean } = {}) {
+    return this.#enqueue(() => this.#add(id, itemIds, options));
+  }
+
+  async #add(id: string, itemIds: readonly unknown[], { user, position, signal, target, skipDuplicates }:
+    PlaylistEditOptions & { position?: number | null; skipDuplicates?: boolean } = {}) {
     const nativeItemIds = itemIds.map(nativeGuid);
     const { playlist, state, additions } = await this.store.run(async db => {
       const { playlist, state } = await this.#playlist(db, nativeGuid(id), user);
@@ -855,12 +868,19 @@ export class PlaylistService<State extends PlaylistState<State>> {
       const additions = await this.#expand(nativeItemIds, user, { deferRelatedNameAccess: true });
       return { playlist, state, additions };
     });
-    if (!additions.count) return;
+    if (!additions.count) return 0;
+    let count = additions.count;
     const committed = await this.#editMembership(async db => {
       if (target && playlist.Path !== target.plan.identityPath) throw libraryError(409, 'The playlist path changed before saving.');
       const destination = target ?? await this.#writeTarget(playlist);
       const currentLinks=await this.#currentLinks(db,playlist.Id);
-      const links=this.#ownLinks(await insertPlaylistLinks(this.linkedChildren,currentLinks,additions.links,position));
+      let incoming = additions.links;
+      if (skipDuplicates) {
+        incoming = this.#ownLinks(await newPlaylistLinks(db, this.linkedChildren, currentLinks, incoming));
+        count = await this.linkedChildren.count(incoming);
+        if (!count) return null;
+      }
+      const links=this.#ownLinks(await insertPlaylistLinks(this.linkedChildren,currentLinks,incoming,position));
       const externalChanges = destination.kind === 'external'
         ? { links, mediaAdded: true } : undefined;
       const updated = externalChanges ? playlist : await this.#replaceLinks(db, playlist, links, { mediaAdded: true });
@@ -868,6 +888,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
       return { playlist: updated, parent: state.byId.get(idKey(updated.ParentId)), children, externalChanges, target: destination };
     }, signal);
     if (committed) await this.#finishUpdate(committed, 2, true);
+    return Number(count);
   }
 
   async remove(id: string, entryIds: readonly unknown[], { user, isApiKey = false, signal }: UserOptions & { isApiKey?: boolean } = {}) {
