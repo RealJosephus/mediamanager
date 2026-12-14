@@ -280,6 +280,13 @@ test('native HLS manifest semantics, reader delivery, copy packets, seek and tas
     assert.equal((await fetch(origin + '/Videos/ActiveEncodings?deviceId=another-device&playSessionId=' + sessionId.toUpperCase(), { method: 'DELETE', headers })).status, 204);
     assert.equal(runtime.hls!.hasJob(sessionId), false, 'The native stop operation selects a play session across devices.');
     await (await fetch(segmentUrl, { headers })).arrayBuffer();
+    const embyStop = origin + '/emby/Videos/ActiveEncodings/Delete?deviceId=hls-fixture';
+    assert.equal(runtime.hls!.hasJob(sessionId), true);
+    assert.equal((await fetch(embyStop, { method: 'POST', headers: otherHeaders })).status, 403);
+    assert.equal(runtime.hls!.hasJob(sessionId), true);
+    assert.equal((await fetch(embyStop, { method: 'POST', headers })).status, 204);
+    assert.equal(runtime.hls!.hasJob(sessionId), false, 'The Emby device-only stop releases the active job.');
+    await (await fetch(segmentUrl, { headers })).arrayBuffer();
     assert.equal((await fetch(origin + '/Sessions/Playing/Stopped', { method: 'POST', headers, body: JSON.stringify(report) })).status, 204);
     assert.equal(runtime.hls!.hasJob(sessionId), false);
     await fetch(origin + '/Sessions/Playing', { method: 'POST', headers, body: JSON.stringify(report) });

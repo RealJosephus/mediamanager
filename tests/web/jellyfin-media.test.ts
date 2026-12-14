@@ -247,6 +247,18 @@ test('designated Jellyfin Web retains favorites, watched state and a playlist af
     'The same client must authenticate a new socket and receive the server handshake after restart.');
     report.steps.push('authenticated-websocket-reconnected');
     await page.screenshot({ path: path.join(output, 'restarted.png'), fullPage: true });
+    const membership = `/emby/Users/${fixture.userId}/Items?IncludeItemTypes=Playlist,BoxSet&Recursive=true&SortBy=SortName&ListItemIds=${movieId}&Limit=10`;
+    const lists = await body(await fixture.administratorRequest(membership));
+    assert.ok(lists.Items.some((item: { Id: string }) => item.Id === playlistId));
+    const entryId = fixtureValue(report.playlistItemsAfterRestart!.Items[0], 'PlaylistItemId');
+    assert.equal(typeof entryId, 'string');
+    await body(await fixture.administratorRequest(`/emby/Playlists/${playlistId}/Items/Delete?EntryIds=${entryId}`, { method: 'POST' }), 204);
+    const empty = await body(await fixture.administratorRequest(`/Playlists/${playlistId}/Items?UserId=${fixture.userId}`));
+    assert.equal(empty.TotalRecordCount, 0);
+    assert.deepEqual(empty.Items, []);
+    const afterRemoval = await body(await fixture.administratorRequest(membership));
+    assert.ok(!afterRemoval.Items.some((item: { Id: string }) => item.Id === playlistId));
+    report.steps.push('emby-membership-query', 'emby-removal-and-jellyfin-readback');
     assertWebObservationsClean({
       fixture,
       client,
