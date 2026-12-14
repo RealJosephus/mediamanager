@@ -3,7 +3,7 @@ import { quoteIdentifier as q, tableDefinition } from '../database/model.js';
 import { nativeGuid, domainError, permissionNames } from './native.js';
 import { searchHistoryClient, searchHistoryKey } from '../sessions/search-history.js';
 import { copyHomeSections } from './emby-home-sections.js';
-import { readEmbyPreferences, writeEmbyPreferences } from './emby-preferences.js';
+import { readEmbyPreferences, writeEmbyPreferences, type EmbyPreferences } from './emby-preferences.js';
 import type { DisplayPreferencesService } from './display-preferences-service.js';
 import type { SessionService } from '../sessions/service.js';
 import type { UserDatabase, UserSnapshot, UserStore } from './user-contracts.js';
@@ -55,7 +55,7 @@ export async function copyUserData({ store, users, displayPreferences, sessions,
 ) {
   const source = nativeGuid(sourceId), targets = [...new Set(targetIds.map(nativeGuid))];
   const selected = new Set(options);
-  const notifications: Array<{ target: string; data: UserDto; type: 'UserConfigurationUpdated' | 'UserPolicyUpdated' }> = [];
+  const notifications: Array<{ target: string; data: UserDto; type: 'UserConfigurationUpdated' | 'UserPolicyUpdated'; preferences: EmbyPreferences }> = [];
   const copyPolicy = selected.has('userpolicy');
   const copyConfiguration = selected.has('userconfiguration');
   const copyData = selected.has('userdata');
@@ -75,13 +75,15 @@ export async function copyUserData({ store, users, displayPreferences, sessions,
       await users.updateConfiguration(target, original.Configuration);
       if (!settings) throw new TypeError('User settings are required when copying the user configuration.');
       await displayPreferences.updateUserSettings(target, settings);
-      await store.transaction(async database => {
+      const preferences = await store.transaction(async database => {
         await copyHomeSections(database, source, target);
-        await writeEmbyPreferences(database, target, await readEmbyPreferences(database, source));
+        const values = await readEmbyPreferences(database, source);
+        await writeEmbyPreferences(database, target, values);
+        return values;
       });
       const updated = await users.getUser(target);
       users.emit('UserUpdated', updated);
-      notifications.push({ target, data: users.getUserDto(updated), type: 'UserConfigurationUpdated' });
+      notifications.push({ target, data: users.getUserDto(updated), type: 'UserConfigurationUpdated', preferences });
     }
     if (copyData) await store.transaction(database => copyPlaybackData(database, source, target));
   };
@@ -99,7 +101,8 @@ export async function copyUserData({ store, users, displayPreferences, sessions,
         // Disabling a user can wait for login and session cleanup. Those
         // operations must be able to acquire their own connection and write lock.
         await users.updatePolicy(target, policy, { emby: true });
-        notifications.push({ target, data: users.getUserDto(await users.getUser(target)), type: 'UserPolicyUpdated' });
+        notifications.push({ target, data: users.getUserDto(await users.getUser(target)), type: 'UserPolicyUpdated',
+          preferences: await store.run(database => readEmbyPreferences(database, target)) });
         if (copyConfiguration || copyData) {
           await store.serializeWrites(database => copyTargetData(database, target, snapshot));
         }
@@ -114,8 +117,9 @@ export async function copyUserData({ store, users, displayPreferences, sessions,
   } catch (error) { failure = error; failed = true; }
   // Network delivery cannot retain the database writer lock or reverse a
   // committed copy. Earlier successful targets still receive their updates.
-  for (const { target, data, type } of notifications) try {
-    await sessions.sendMessageToUserSessions([target], 'UserUpdated', data, { embyMessageType: type });
+  for (const { target, data, type, preferences } of notifications) try {
+    const embyMessage = { type, data: { ...data, Configuration: { ...data.Configuration, ...preferences } } };
+    await sessions.sendMessageToUserSessions([target], 'UserUpdated', data, { embyMessage });
   } catch (error) { try { onError(error); } catch {} }
   if (failed) throw failure;
 }

@@ -8,24 +8,33 @@ export interface EmbyPreferences {
 }
 
 // Keep server-owned preferences separate from the replaceable UserSettings dictionary.
-const scope = (id: string) => ({
-  UserId: nativeGuid(id), ItemId: '00000000-0000-0000-0000-000000000000', Client: 'emby-userconfiguration',
-});
+const scope = { ItemId: '00000000-0000-0000-0000-000000000000', Client: 'emby-userconfiguration' };
+
+export async function readEmbyPreferenceList(database: UserDatabase, ids: readonly string[]): Promise<EmbyPreferences[]> {
+  if (!ids.length) return [];
+  const keys = ids.map(nativeGuid);
+  const preferences = new Map<string, EmbyPreferences>();
+  for (const id of keys) preferences.set(id, { IntroSkipMode: 'None', ResumeRewindSeconds: 0 });
+  const rows = await database.rows('CustomItemDisplayPreferences', { where: scope,
+    whereIn: { UserId: [...preferences.keys()], Key: ['IntroSkipMode', 'ResumeRewindSeconds'] } });
+  for (const row of rows) {
+    const entry = preferences.get(row.UserId)!;
+    if (row.Key === 'IntroSkipMode') entry.IntroSkipMode = skipModes.find(mode => mode === row.Value) ?? 'None';
+    if (row.Key === 'ResumeRewindSeconds') {
+      const seconds = Number(row.Value);
+      if (Number.isInteger(seconds) && seconds >= 0 && seconds <= 2147483647) entry.ResumeRewindSeconds = seconds;
+    }
+  }
+  return keys.map(id => preferences.get(id)!);
+}
 
 export async function readEmbyPreferences(database: UserDatabase, id: string): Promise<EmbyPreferences> {
-  const rows = await database.rows('CustomItemDisplayPreferences', { where: scope(id),
-    whereIn: { Key: ['IntroSkipMode', 'ResumeRewindSeconds'] } });
-  const values = new Map(rows.map(row => [row.Key, row.Value]));
-  const seconds = Number(values.get('ResumeRewindSeconds'));
-  return {
-    IntroSkipMode: skipModes.find(mode => mode === values.get('IntroSkipMode')) ?? 'None',
-    ResumeRewindSeconds: Number.isInteger(seconds) && seconds >= 0 && seconds <= 2147483647 ? seconds : 0,
-  };
+  return (await readEmbyPreferenceList(database, [id]))[0]!;
 }
 
 export async function writeEmbyPreferences(database: UserDatabase, id: string, patch: Partial<EmbyPreferences>) {
   for (const [Key, value] of Object.entries(patch)) {
-    const where = { ...scope(id), Key };
+    const where = { ...scope, UserId: nativeGuid(id), Key };
     const [existing] = await database.rows('CustomItemDisplayPreferences', { where, limit: 1 });
     const Value = String(value);
     if (!existing) await database.insert('CustomItemDisplayPreferences', { ...where, Value });
