@@ -365,6 +365,11 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
         !video.paused && !video.error && video.videoWidth > 0 && video.readyState >= 2 && video.currentTime >= 3))]);
     assert.equal(playing.status(), 204);
     assert.equal(progress.status(), 204);
+    const streamRequest = report.requests.find(entry => entry.origin === fixture!.origin && entry.method === 'GET'
+      && /^\/emby\/Videos\/[^/]+\/stream\.mp4$/iu.test(entry.path) && (entry.status === 200 || entry.status === 206));
+    assert.ok(streamRequest, 'The unmodified client must read the static original under its Emby server base.');
+    for (const key of ['Static', 'mediaSourceId', 'deviceId', 'api_key', 'Tag']) assert.ok(streamRequest.queryKeys.includes(key), key);
+    report.steps.push('authenticated-emby-original');
     await page.locator('video').first().evaluate((element: HTMLVideoElement) => { element.currentTime = 35; });
     await page.waitForFunction(() => Array.from(document.querySelectorAll('video')).some(video =>
       !video.paused && video.readyState >= 2 && video.currentTime >= 36));

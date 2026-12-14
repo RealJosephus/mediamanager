@@ -135,8 +135,14 @@ test('native HTTP original bytes, complete negotiation and generated subtitle se
         continue;
       }
       if (generated.has(nativeRecord.name)) observeComparison(t, nativeRecord.name + ' generated delivery', actual.records[index], nativeRecord);
-      // The client extension adds the upstream representation validator to raw file responses.
+      // The VFS preserves a valid upstream date for If-Range. File also
+      // exposes the strong ETag. Check each extension before native comparison.
       let candidate = actual.records[index];
+      if (['full', 'range', 'suffix', 'seek', 'if-range-match', 'if-range-stale', 'static-full', 'static-head', 'static-range'].includes(nativeRecord.name)) {
+        const { 'last-modified': modified, ...headers } = candidate.headers;
+        assert.equal(modified, 'Sat, 26 Sep 2026 00:00:00 GMT', nativeRecord.name);
+        candidate = { ...candidate, headers };
+      }
       if (['full', 'range', 'suffix', 'seek', 'if-range-match', 'if-range-stale'].includes(nativeRecord.name)) {
         const { etag, ...headers } = candidate.headers;
         assert.equal(etag, '"fixture-v1"', nativeRecord.name);
