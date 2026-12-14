@@ -15,6 +15,8 @@ import { AUTHENTICATION_PROVIDER, PASSWORD_RESET_PROVIDER, permissionNames, pref
   defaultPermissions, defaultConfiguration, defaultPolicy, normalizeMembers, validateUsername, matchesUsernamePattern, scheduleAllowed } from './native.js';
 import { isDefaultLocalNetwork } from './network.js';
 import { readEmbyPreferences, writeEmbyPreferences, type EmbyPreferences } from './emby-preferences.js';
+import { copyPlaybackData } from './user-data-copy.js';
+import { copyHomeSections } from './emby-home-sections.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { failureProperty } from '../core/operation-failure.js';
 import type { CastReceiverApplication } from '../core/server-configuration-store.js';
@@ -147,7 +149,9 @@ async function creationState(database: UserDatabase, normalizedUsername: string)
   return { duplicate: result.rows[0].duplicate, maximum: result.rows[0].maximum };
 }
 
-async function insertUser(database: UserDatabase, name: string, permissions = defaultPermissions()) {
+interface CreationTemplate { source: string; policy: boolean; configuration: boolean; data: boolean }
+
+async function insertUser(database: UserDatabase, name: string, permissions = defaultPermissions(), template?: CreationTemplate) {
   const state = await creationState(database, upperInvariant(name));
   if (state.duplicate) throw domainError(400, `A user with the name '${name}' already exists.`);
   const defaults = Object.fromEntries(tableDefinition('Users').columns.map(column => [column.name,
@@ -157,13 +161,55 @@ async function insertUser(database: UserDatabase, name: string, permissions = de
     InternalId: state.maximum + 1n,
     EnableUserPreferenceAccess: true, HidePlayedInLatest: true, RememberAudioSelections: true,
     RememberSubtitleSelections: true, EnableNextEpisodeAutoPlay: true, PlayDefaultAudioTrack: true, RowVersion: 0n });
+  const preferences = new Map<number, string>();
+  const original = template && await database.rows('Users', { where: { Id: nativeGuid(template.source) }, limit: 1 }).then(rows => rows[0]);
+  if (template && !original) throw domainError(404, 'Source user not found.');
+  if (template && original) {
+    // Only copy selected settings. Credentials, admin status, lockout state and
+    // device sessions always belong to the newly created identity.
+    const fields: (keyof UserRow)[] = [], kinds = new Set<number>();
+    if (template.policy) {
+      fields.push('MaxParentalRatingScore', 'MaxParentalRatingSubScore', 'EnableUserPreferenceAccess',
+        'RemoteClientBitrateLimit', 'LoginAttemptsBeforeLockout', 'MaxActiveSessions', 'SyncPlayAccess');
+      for (const key of policyPreferences) kinds.add(preferenceNames.indexOf(key));
+      for (const entry of await database.rows('Permissions', { where: { UserId: original.Id } })) {
+        const key = permissionNames[entry.Kind];
+        if (key && key !== 'IsAdministrator') permissions[key] = entry.Value;
+      }
+    }
+    if (template.configuration) {
+      fields.push(...configurationFields, 'CastReceiverId');
+      for (const key of Object.values(configurationPreferences)) kinds.add(preferenceNames.indexOf(key));
+    }
+    Object.assign(row, Object.fromEntries(fields.map(key => [key, original[key]])));
+    if (kinds.size) for (const entry of await database.rows('Preferences', { where: { UserId: original.Id }, whereIn: { Kind: [...kinds] } })) {
+      preferences.set(entry.Kind, entry.Value);
+    }
+  }
   await database.insert('Users', row);
   await database.insertBatch('Permissions', Object.entries(permissions).map(([name, Value]) => ({
     UserId: row.Id, Kind: permissionNames.findIndex(permission => permission === name), Value, RowVersion: 0n,
   })));
   await database.insertBatch('Preferences', preferenceNames.map((_name, Kind) => ({
-    UserId: row.Id, Kind, Value: '', RowVersion: 0n,
+    UserId: row.Id, Kind, Value: preferences.get(Kind) ?? '', RowVersion: 0n,
   })));
+  if (template && original) {
+    if (template.policy) {
+      const schedules = await database.rows('AccessSchedules', { where: { UserId: original.Id } });
+      await database.insertBatch('AccessSchedules', schedules.map(({ DayOfWeek, StartHour, EndHour }) =>
+        ({ DayOfWeek, StartHour, EndHour, UserId: row.Id })));
+    }
+    if (template.configuration) {
+      await database.client.query(`INSERT INTO ${quoteIdentifier(database.schemaName)}."CustomItemDisplayPreferences"
+        ("UserId", "ItemId", "Client", "Key", "Value")
+        SELECT $2::bytea, "ItemId", "Client", "Key", "Value" FROM ${quoteIdentifier(database.schemaName)}."CustomItemDisplayPreferences"
+        WHERE "UserId" = $1::bytea AND "Client" = $3::bytea`,
+      [nativeTextBytes(original.Id), nativeTextBytes(row.Id), nativeTextBytes('emby-usersettings')]);
+      await copyHomeSections(database, original.Id, row.Id);
+      await writeEmbyPreferences(database, row.Id, await readEmbyPreferences(database, original.Id));
+    }
+    if (template.data) await copyPlaybackData(database, original.Id, row.Id);
+  }
   return row.Id;
 }
 
@@ -458,7 +504,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     });
   }
 
-  async createUser(request: unknown) {
+  async createUser(request: unknown, template?: CreationTemplate) {
     const { Name, Password } = normalizeMembers(request, { Name: null, Password: null });
     validateUsername(Name);
     if (Password !== null && (typeof Password !== 'string' || !Password.isWellFormed())) {
@@ -466,7 +512,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     }
     const hash = Password ? await createPasswordHash(Password) : null;
     const { created, current } = await this.store.transaction(async database => {
-      const created = await this.loadUser(database, await insertUser(database, Name));
+      const created = await this.loadUser(database, await insertUser(database, Name, defaultPermissions(), template));
       if (hash === null) return { created, current: created };
       if (!created) throw new Error('Inserted user is missing from its transaction.');
       await database.update('Users', { Id: created.Id }, { Password: hash }, { rowVersion: created.RowVersion });

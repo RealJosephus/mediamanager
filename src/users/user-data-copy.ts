@@ -3,6 +3,7 @@ import { quoteIdentifier as q, tableDefinition } from '../database/model.js';
 import { nativeGuid, domainError, permissionNames } from './native.js';
 import { searchHistoryClient, searchHistoryKey } from '../sessions/search-history.js';
 import { copyHomeSections } from './emby-home-sections.js';
+import { readEmbyPreferences, writeEmbyPreferences } from './emby-preferences.js';
 import type { DisplayPreferencesService } from './display-preferences-service.js';
 import type { SessionService } from '../sessions/service.js';
 import type { UserDatabase, UserSnapshot, UserStore } from './user-contracts.js';
@@ -30,7 +31,7 @@ export const userDataCopyOptions = Object.freeze([
   { Name: 'User Data (favorites, watch and listening states, etc.)', Id: 'userdata' },
 ]);
 
-async function copyPlaybackData(database: UserDatabase, sourceId: string, targetId: string) {
+export async function copyPlaybackData(database: UserDatabase, sourceId: string, targetId: string) {
   const table = tableDefinition('UserData'), columns = table.columns.filter(column => !column.generated);
   const changed = columns.filter(column => !table.primaryKey.includes(column.name));
   // Keep raw native values and target-only keys in SQL. No playback rows are
@@ -74,7 +75,10 @@ export async function copyUserData({ store, users, displayPreferences, sessions,
       await users.updateConfiguration(target, original.Configuration);
       if (!settings) throw new TypeError('User settings are required when copying the user configuration.');
       await displayPreferences.updateUserSettings(target, settings);
-      await store.transaction(database => copyHomeSections(database, source, target));
+      await store.transaction(async database => {
+        await copyHomeSections(database, source, target);
+        await writeEmbyPreferences(database, target, await readEmbyPreferences(database, source));
+      });
       const updated = await users.getUser(target);
       users.emit('UserUpdated', updated);
       notifications.push({ target, data: users.getUserDto(updated), type: 'UserConfigurationUpdated' });
