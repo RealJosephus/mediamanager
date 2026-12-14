@@ -1,4 +1,5 @@
 import { httpError, noContent } from './binding.js';
+import { embyConfiguration, saveEmbyConfiguration } from './emby-configuration.js';
 import { bindLiveTvConfiguration } from './live-tv-configuration-binding.js';
 import { bindServerConfiguration, defaultMetadataOptions, serverConfigurationDto } from './server-configuration-binding.js';
 import { namedConfigurationBody, namedConfigurationDto } from './named-configuration-binding.js';
@@ -21,13 +22,30 @@ export function registerConfigurationRoutes(add: RouteRegistrar, services: Confi
   const elevated = ['Default', 'RequiresElevation'];
   // ConfigurationController.GetConfiguration uses ordinary authentication.
   // Runtime-only network/path helpers do not belong to ServerConfiguration.
-  add('GET', '/System/Configuration', () => serverConfigurationDto(services.configuration));
+  let pending = Promise.resolve();
+  function serialize(operation: () => Promise<void>) {
+    const result = pending.then(operation);
+    pending = result.catch(() => {});
+    return result;
+  }
+  add('GET', '/System/Configuration', context => context.embyClient && (context.auth.IsAdministrator || context.auth.IsApiKey)
+    ? embyConfiguration(services) : serverConfigurationDto(services.configuration));
   add('POST', '/System/Configuration', async context => {
-    if (!configurationStore) throw httpError(503, 'Server configuration persistence is unavailable.');
-    await configurationStore.replaceConfiguration(context.body);
+    const request = context.body;
+    if (request.emby) await serialize(() => saveEmbyConfiguration(services, request.value, false));
+    else {
+      if (!configurationStore) throw httpError(503, 'Server configuration persistence is unavailable.');
+      await serialize(() => configurationStore.replaceConfiguration(request.value));
+    }
     return noContent();
   }, { policy: elevated, body: true, bodyParameter: 'configuration',
-    bodyType: 'MediaBrowser.Model.Configuration.ServerConfigurationDto', bindBody: bindServerConfiguration });
+    bodyType: 'MediaBrowser.Model.Configuration.ServerConfigurationDto',
+    bindBody: (body, source, { embyClient }) => embyClient ? { emby: true as const, value: body }
+      : { emby: false as const, value: bindServerConfiguration(body, source) } });
+  add('POST', '/System/Configuration/Partial', async context => {
+    await serialize(() => saveEmbyConfiguration(services, context.body, true));
+    return noContent();
+  }, { policy: elevated, body: true });
   add('GET', '/System/Configuration/MetadataOptions/Default', defaultMetadataOptions, { policy: elevated });
   if (liveTv) {
     add('GET', '/System/Configuration/LiveTv', () => liveTv.getConfiguration());
@@ -46,7 +64,8 @@ export function registerConfigurationRoutes(add: RouteRegistrar, services: Confi
         return namedConfigurationDto(key, configuration);
       });
       add('POST', route, async ({ body }) => {
-        await namedConfiguration.saveConfiguration(key, body);
+        if (key === 'network') await serialize(() => namedConfiguration.saveConfiguration(key, body));
+        else await namedConfiguration.saveConfiguration(key, body);
         return noContent();
       }, { policy: elevated, ...namedConfigurationBody(key) });
     }

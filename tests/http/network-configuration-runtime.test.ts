@@ -290,6 +290,29 @@ async function scenario(t: import('node:test').TestContext, name: string, execut
   } catch (error) { report.failure = failureValue(error); throw error; }
 }
 
+test('postgres: Emby network form and partial saves survive restart through the named network owner', enabled, t => scenario(t, 'emby-form', async state => {
+  const main = '/emby/System/Configuration';
+  const current = (await state.request(main)).value;
+  assert.ok(current && typeof current === 'object');
+  assert.deepEqual(fixtureValue(current, 'LocalNetworkAddresses'), []);
+  assert.equal(Object.hasOwn(current, 'CertificatePassword'), false);
+  const post = (body: object, path = main) => state.request(path, { method: 'POST', body });
+  assert.equal((await post({ ...current, PublicPort: '18888', LocalNetworkSubnets: ['192.0.2.0/24'],
+    CertificatePassword: null, SimultaneousStreamLimit: '0', IsBehindProxy: false, ProxyHeaderMode: 'AllAddresses' })).status, 204);
+  assert.equal((await post({ ServerName: 'Partial update', EnableUPnP: false }, main + '/Partial')).status, 204);
+  assert.equal((await post({ ServerName: 'Rejected', PublicPort: '80000' }, main + '/Partial')).status, 400);
+  assert.equal((await post({ IsBehindProxy: true }, main + '/Partial')).status, 400);
+  await state.reopen();
+  const network = await state.current();
+  assert.equal(fixtureValue(network, 'PublicHttpPort'), 18888);
+  assert.deepEqual(fixtureValue(network, 'LocalNetworkSubnets'), ['192.0.2.0/24']);
+  assert.deepEqual(fixtureValue(network, 'KnownProxies'), ['127.0.0.1']);
+  assert.equal(fixtureValue((await state.request(main)).value, 'ServerName'), 'Partial update');
+  assert.equal(fixtureValue((await state.request(main)).value, 'PublicPort'), 18888);
+  const native = (await state.request('/System/Configuration')).value;
+  assert.ok(native && typeof native === 'object' && !Object.hasOwn(native, 'PublicPort'));
+}));
+
 test('postgres: network current, Startup failure prefix, hot LAN/remote rules and case-insensitive routes share one XML owner', enabled, t => scenario(t, 'current', async state => {
   assert.equal((await state.request('/System/Configuration/network', { token: null })).status, 401);
   await state.runtime.startup.getUser();
