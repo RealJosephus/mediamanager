@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { getNewItemId } from '../core/identity.js';
 import { ItemUpdateType } from '../metadata/save-manager.js';
+import { MetadataItemChangedError } from '../metadata/metadata-baseline.js';
 import { defaultLibraryOptions } from './options.js';
 import { nativeDateFromUnixNanoseconds, nativeGuid } from '../users/native.js';
 import { libraryError, mapRecord } from './records.js';
@@ -285,8 +286,14 @@ export class CollectionService extends EventEmitter {
     // Admit the refresh immediately, but let the enclosing collection mutation
     // finish before its background worker captures a repository baseline.
     const ready = Promise.all([this.#tail, this.store.currentOperationCompletion()]);
-    const queued = this.metadata.queue(item.Id, options, 0, { ready });
-    queued?.catch?.(error => { try { this.onError(error); } catch { /* Reporting cannot change a completed mutation. */ } });
+    const id = item.Id;
+    const queued = this.metadata.queue(id, options, 0, { ready });
+    queued?.catch?.(error => {
+      // A following edit may have committed between loading the collection
+      // and saving metadata. Reopen by ID once, outside that stale context.
+      if (!(error instanceof MetadataItemChangedError) || error.itemId !== id) throw error;
+      return this.metadata.queue(id, options, 0, { ready: this.#tail });
+    }).catch(error => { try { this.onError(error); } catch { /* Reporting cannot change a completed mutation. */ } });
   }
 
   create(options: CollectionCreateOptions = {}) { return this.#enqueueWithConfiguration(admission => this.#create(options, admission)); }

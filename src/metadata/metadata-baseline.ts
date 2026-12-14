@@ -30,7 +30,15 @@ async function hasMetadataRelationships(db: BaselineDatabase, id: string, tables
 }
 
 const metadataConflict = (message: string) => Object.assign(new Error(message), { code: 'metadata-conflict', status: 409 });
-const itemChanged = 'The media item changed during metadata refresh.';
+export class MetadataItemChangedError extends Error {
+  readonly code = 'metadata-conflict';
+  readonly status = 409;
+  readonly itemId: string;
+  constructor(itemId: string) {
+    super('The media item changed during metadata refresh.');
+    this.itemId = itemId;
+  }
+}
 const relationsChanged = 'Metadata relations changed during refresh.';
 
 export async function readMetadataRelationships(db: BaselineDatabase, id: string, tables: readonly string[], { checkEmpty = false } = {}): Promise<MetadataRelationships> {
@@ -58,12 +66,12 @@ export async function assertMetadataBaseline(db: BaselineDatabase, loaded: Metad
         ${metadataRelationshipsExist(relationships.map(([table]) => table))} AS relations`,
       values: [nativeTextBytes(id)],
     });
-    if (result.item) throw metadataConflict(itemChanged);
+    if (result.item) throw new MetadataItemChangedError(id);
     if (result.relations) throw metadataConflict(relationsChanged);
     return undefined;
   }
   const current = (await db.rows('BaseItems', { where: { Id: id } }))[0];
-  if (!isDeepStrictEqual(current, loaded.snapshot)) throw metadataConflict(itemChanged);
+  if (!isDeepStrictEqual(current, loaded.snapshot)) throw new MetadataItemChangedError(id);
   if (loaded.ownedExtraOwner) {
     const owner = loaded.ownedExtraOwner;
     const [row] = await db.rows('BaseItems', { where: { Id: owner.Id } });

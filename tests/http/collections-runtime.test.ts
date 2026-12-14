@@ -9,6 +9,7 @@ import { createTestRuntime } from '../helpers/runtime.ts';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import type { ScheduledTaskResult } from '../../src/tasks/refresh-library-task.js';
 import { idKey } from '../../src/library/records.js';
+import { MetadataItemChangedError } from '../../src/metadata/metadata-baseline.js';
 import { readTestLinkIds, captureTestEvent } from '../library/collection-test-consumers.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
 import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestConnectionString, postgresTestRow } from '../database/postgres-fixture.ts';
@@ -17,7 +18,7 @@ const enabled = { skip: !postgresTestConnectionString };
 const movieIds = ['cb100000-0000-0000-0000-000000000001', 'cb100000-0000-0000-0000-000000000002'];
 const missingId = 'cb100000-0000-0000-0000-000000000099';
 
-async function setup(t: import('node:test').TestContext, { baseUrl = '' }: { baseUrl?: string } = {}) {
+async function setup(t: import('node:test').TestContext, { baseUrl = '', refresh = false }: { baseUrl?: string; refresh?: boolean } = {}) {
   const output = validationOutputRoot(); await fs.mkdir(output, { recursive: true });
   const root = await fs.mkdtemp(path.join(output, 'collections-http-'));
   const programDataPath = path.join(root, 'program'), dataPath = path.join(programDataPath, 'data'), metadataPath = path.join(programDataPath, 'metadata'), configurationDirectoryPath = path.join(root, 'config');
@@ -46,7 +47,7 @@ async function setup(t: import('node:test').TestContext, { baseUrl = '' }: { bas
     t.mock.method(runtime.libraryConfiguration!, 'sleep', async () => {});
     // Queue execution is covered by its own host tests; record the admission
     // after real Collection manager, XML and repository completion here.
-    runtime.metadata!.queue = async (id, options, priority) => { queued.push({ id: idKey(id), options, priority }); };
+    if (!refresh) runtime.metadata!.queue = async (id, options, priority) => { queued.push({ id: idKey(id), options, priority }); };
     runtime.library.on('ItemAdded', value => { if (value.Item.Type === 'BoxSet') added.push(idKey(value.Item.Id)); });
     for (const event of ['CollectionCreated', 'ItemsAddedToCollection', 'ItemsRemovedFromCollection'] as const) runtime.collections!.on(event,
       value => {
@@ -117,6 +118,37 @@ test('postgres: shutdown during a library refresh releases the user root loaded 
     if (snapshot && !disposals) await snapshot.dispose();
     await closing;
   }
+});
+
+test('rapid collection edits retain the last membership after the background queue drains', enabled, async t => {
+  const state = await setup(t, { refresh: true });
+  const created = await state.request('/Collections?name=Edits&ids=' + movieIds[0]);
+  assert.equal(created.status, 200);
+  const id = created.body.Id, path = `/Collections/${id}/Items?ids=`;
+  assert.equal((await state.request(path + movieIds[0], { method: 'DELETE' })).status, 204);
+  assert.equal((await state.request(path + movieIds[1])).status, 204);
+  await state.runtime.metadata!.drain();
+  const collection = await state.runtime.itemCreation!.getItemById(id);
+  assert.deepEqual(await state.links(collection!.Id), [idKey(movieIds[1])]);
+  assert.deepEqual(state.errors, []);
+});
+
+test('background collection refresh only retries its own stale item once and reports a repeated failure', enabled, async t => {
+  const state = await setup(t);
+  const failures: Error[] = [];
+  state.runtime.metadata!.queue = async reference => {
+    const failure = new MetadataItemChangedError(typeof reference === 'string' ? reference : reference.Id);
+    failures.push(failure);
+    throw failure;
+  };
+  assert.equal((await state.request('/Collections?name=Conflict')).status, 200);
+  assert.equal(failures.length, 2);
+  assert.deepEqual(state.errors, [failures[1]]);
+  state.runtime.metadata!.queue = async () => { throw new MetadataItemChangedError(missingId); };
+  assert.equal((await state.request('/Collections?name=Unrelated')).status, 200);
+  assert.equal(state.errors.length, 2);
+  assert.ok(state.errors[1] instanceof MetadataItemChangedError);
+  assert.equal(state.errors[1].itemId, missingId);
 });
 
 test('postgres: Collection HTTP create/add/remove persists actual rows, XML, events and survives restart under BaseUrl', enabled, async t => {
