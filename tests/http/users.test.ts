@@ -279,12 +279,41 @@ test('Emby parental controls round-trip inclusive tags without reversing native 
   const { runtime, request, adminToken } = await setup(t);
   const reader = await runtime.users.createUser({ Name: 'TagReader' });
   const path = `/Users/${reader.Id}`;
+  const tagged = nativeGuid('31313131313131313131313131313131');
+  const other = nativeGuid('32323232323232323232323232323232');
+  const tag = nativeGuid('33333333333333333333333333333333');
+  await runtime.store.transaction(async db => {
+    for (const Id of [tagged, other]) {
+      await db.insert('BaseItems', postgresTestRow('BaseItems', {
+        Id, Type: 'MediaBrowser.Controller.Entities.Movies.Movie', Name: Id === tagged ? 'Tagged' : 'Other',
+        MediaType: 'Video', IsMovie: true, Path: `Z:\\Media\\${Id}.mkv`, PresentationUniqueKey: Id, Data: '{}',
+        Tags: Id === tagged ? 'Family' : '', DateCreated: '2026-09-26 00:00:00', DateModified: '2026-09-26 00:00:00',
+      }));
+    }
+    await db.insert('ItemValues', { ItemValueId: tag, Type: 4, Value: 'Family', CleanValue: 'family' });
+    await db.insert('ItemValuesMap', { ItemId: tagged, ItemValueId: tag });
+  });
+  const visible = async (expected: string) => {
+    const login = await request<Authentication>('/emby/Users/AuthenticateByName', {
+      method: 'POST', body: { Username: reader.Name, Pw: '' },
+    });
+    assert.equal(login.status, 200);
+    for (const endpoint of ['/Items', '/emby' + path + '/Items']) {
+      const page = await request<{ Items: { Name: string }[]; TotalRecordCount: number }>(
+        `${endpoint}?UserId=${reader.Id}&Ids=${tagged},${other}&Recursive=true&MediaTypes=1&Filters=3`,
+        { token: login.data.AccessToken });
+      assert.equal(page.status, 200);
+      assert.equal(page.data.TotalRecordCount, 1);
+      assert.deepEqual(page.data.Items.map(item => item.Name), [expected]);
+    }
+  };
   type Policy = TestedUser['Policy'] & { IsTagBlockingModeInclusive?: boolean };
   const read = async (prefix = '') => (await request<{ Policy: Policy }>(prefix + path, { token: adminToken })).data.Policy;
   const save = async (fields: Record<string, unknown>, prefix = '/emby') =>
     (await request(prefix + path + '/Policy', { method: 'POST', token: adminToken, body: { ...reader.Policy, ...fields } })).status;
   const fields = { BlockedTags: ['Family'], IsTagBlockingModeInclusive: true, AllowTagOrRating: false };
   assert.equal(await save(fields), 204);
+  await visible('Tagged');
   assert.deepEqual((await read()).AllowedTags, ['Family']);
   assert.deepEqual((await read()).BlockedTags, []);
   const projected = await read('/emby');
@@ -299,6 +328,7 @@ test('Emby parental controls round-trip inclusive tags without reversing native 
   assert.equal(await save({ ...fields, AllowTagOrRating: true, MaxParentalRating: 10 }), 400);
   assert.deepEqual((await read()).AllowedTags, ['Family']);
   assert.equal(await save({ ...projected, IsTagBlockingModeInclusive: false }), 204);
+  await visible('Other');
   assert.deepEqual((await read()).AllowedTags, []);
   assert.deepEqual((await read()).BlockedTags, ['Family']);
   assert.equal(await save({ ...fields, AllowedTags: ['Kids'] }, ''), 204);
