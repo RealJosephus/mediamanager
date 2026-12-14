@@ -330,6 +330,60 @@ test('native HLS manifest semantics, reader delivery, copy packets, seek and tas
       assert.equal(args[args.indexOf('-codec:v:0') + 1], 'copy'); assert.equal(args[args.indexOf('-codec:a:0') + 1], 'copy');
       assert.ok(!args.includes('-vf') && !args.includes('-af')); assert.equal(args[args.indexOf('-i') + 1], '[private source]');
     }
+
+    // The Emby player retries the pinned edition progressively, first
+    // repackaging it, then disabling video copy and finally audio copy.
+    await runtime.users.updatePolicy(user.Id, { ...policy, EnableVideoPlaybackTranscoding: true, EnableAudioPlaybackTranscoding: true });
+    const position = 172500000;
+    const retrySessions = new Set<string>();
+    for (const stage of ['remux', 'video', 'full']) {
+      const query = new URLSearchParams({ MediaSourceId: id, AudioStreamIndex: '2', SubtitleStreamIndex: '-1', StartTimeTicks: String(position),
+        EnableDirectPlay: 'false', EnableDirectStream: 'false', EnableTranscoding: 'true', MaxStreamingBitrate: '8000000' });
+      if (stage !== 'remux') query.set('AllowVideoStreamCopy', 'false');
+      if (stage === 'full') query.set('AllowAudioStreamCopy', 'false');
+      const response = await fetch(origin + `/emby/Items/${id}/PlaybackInfo?${query}`, { method: 'POST', headers,
+        body: JSON.stringify({ DeviceProfile: { MaxStreamingBitrate: 8000000,
+          DirectPlayProfiles: [{ Type: 'Video', Container: 'mkv', VideoCodec: 'h264', AudioCodec: 'aac' }],
+          TranscodingProfiles: [{ Type: 'Video', Protocol: 'hls', Context: 'Streaming', Container: 'mp4',
+            VideoCodec: 'h264', AudioCodec: 'aac', SegmentLength: 3, MinSegments: 1 }] } }) });
+      assert.equal(response.status, 200);
+      const result = await response.json(), source = result.MediaSources[0];
+      assert.equal(retrySessions.has(result.PlaySessionId), false);
+      retrySessions.add(result.PlaySessionId);
+      assert.equal(source.Id, id);
+      assert.equal(source.DefaultAudioStreamIndex, 2);
+      assert.equal(source.DefaultSubtitleStreamIndex, -1);
+      assert.equal(source.SupportsDirectStream, false);
+      assert.equal(source.DirectStreamUrl, undefined);
+      const master = new URL(origin + '/emby' + source.TranscodingUrl);
+      assert.equal(master.searchParams.get('allowVideoStreamCopy'), stage === 'remux' ? null : 'false');
+      assert.equal(master.searchParams.get('allowAudioStreamCopy'), stage === 'full' ? 'false' : null);
+      const uris = async (url: URL) => {
+        const playlist = await fetch(url);
+        assert.equal(playlist.status, 200);
+        return (await playlist.text()).split(/\r?\n/u).filter(line => line && !line.startsWith('#')).map(line => new URL(line, url));
+      };
+      const [variant] = await uris(master);
+      const segment = (await uris(variant)).find(entry => {
+        const start = Number(entry.searchParams.get('runtimeTicks'));
+        return start <= position && position < start + Number(entry.searchParams.get('actualSegmentLengthTicks'));
+      });
+      assert.ok(segment, stage);
+      assert.equal(segment.searchParams.get('MediaSourceId'), id);
+      assert.equal(segment.searchParams.get('AudioStreamIndex'), '2');
+      assert.ok(segment.searchParams.get('api_key') === token);
+      const before: number = processes.length;
+      const media = await fetch(segment);
+      assert.equal(media.status, 200, stage);
+      assert.ok((await media.arrayBuffer()).byteLength > 0);
+      const command = processes.slice(before).find(args => args.includes('-codec:v:0'));
+      assert.ok(command && command.includes('-codec:a:0'), stage);
+      assert.equal(command[command.indexOf('-codec:v:0') + 1] === 'copy', stage === 'remux', stage);
+      assert.equal(command[command.indexOf('-codec:a:0') + 1] === 'copy', stage !== 'full', stage);
+      const stop = `/emby/Videos/ActiveEncodings?deviceId=hls-fixture&playSessionId=${result.PlaySessionId}`;
+      assert.equal((await fetch(origin + stop, { method: 'DELETE', headers })).status, 204);
+      assert.equal(runtime.hls!.hasJob(result.PlaySessionId), false);
+    }
   } finally {
     await runtime?.close(); await fixture.close(); await state.close();
     const cleanup = await PostgresDatabase.open({ connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES, schema });

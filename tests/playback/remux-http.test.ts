@@ -155,6 +155,28 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
     assert.ok((await progressive.arrayBuffer()).byteLength > 0);
     assert.equal(processCount(), 1);
     assert.ok(processes[0].includes('0:2'), 'The Jellyfin container endpoint must map the selected audio track.');
+    const recovery = { ...streamOnly, EnableTranscoding: true, StartTimeTicks: 185000000, SubtitleStreamIndex: -1,
+      MediaSourceId: itemId, MaxStreamingBitrate: 8000000 };
+    const retryProfile = { ...directProfile, TranscodingProfiles: [{ Type: 'Video', Protocol: 'hls', Context: 'Streaming',
+      Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac', SegmentLength: 3, MinSegments: 1 }] };
+    const sessions = new Set([jellyfin.PlaySessionId, remux.PlaySessionId]);
+    for (const EnableDirectStream of [true, false]) {
+      const retry = await info({ profile: retryProfile, options: { ...recovery, EnableDirectStream } });
+      assert.equal(sessions.has(retry.PlaySessionId), false);
+      sessions.add(retry.PlaySessionId);
+      const candidate = retry.MediaSources[0];
+      assert.equal(candidate.SupportsDirectPlay, false);
+      assert.equal(candidate.SupportsDirectStream, EnableDirectStream);
+      assert.equal(candidate.SupportsTranscoding, true);
+      assert.equal(candidate.DefaultAudioStreamIndex, 2);
+      assert.equal(candidate.DefaultSubtitleStreamIndex, -1);
+      const fallback = new URL(candidate.TranscodingUrl, origin);
+      assert.ok(fallback.pathname.endsWith('/master.m3u8'));
+      assert.equal(fallback.searchParams.get('MediaSourceId'), id);
+      assert.equal(fallback.searchParams.get('AudioStreamIndex'), '2');
+      assert.equal(fallback.searchParams.get('PlaySessionId'), retry.PlaySessionId);
+      assert.ok(fallback.searchParams.get('ApiKey') === token);
+    }
     let remuxUrl: string | URL | undefined;
     for (const expected of reference.http) {
       const entry = reference.profiles.find(value => value.name === expected.name);

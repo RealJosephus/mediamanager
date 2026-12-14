@@ -483,20 +483,23 @@ export function negotiateSource<Source extends NegotiationSource>(source: Source
     && (!video || options.AllowVideoStreamCopy !== false) && (!audio || options.AllowAudioStreamCopy !== false);
   // Emby reads the original over HTTP. Jellyfin's stream.<container>
   // without Static remuxes the selected tracks and must work without encoders.
-  const streamOnly = !directPlay && compatible && source.SupportsDirectStream && streamAllowed
+  const canStreamInstead = Boolean(!directPlay && compatible && source.SupportsDirectStream && streamAllowed
     && options.EnableRemuxing !== false && !source.LiveStreamId && !source.IsInfiniteStream && !source.RequiresOpening
     && (source.Protocol === 'File' || source.Protocol === 'Http')
     && (options.embyClient || video && videoStream && options.CanRemux?.(source, {
       MediaType: item.MediaType, Container: source.Container?.split(',')[0], AudioStreamIndex: compatible.audio?.Index,
-      PermitAudioEncoding: false, PermitVideoEncoding: false,
-    }));
+      SubtitleStreamIndex: options.SubtitleStreamIndex, PermitAudioEncoding: false, PermitVideoEncoding: false,
+    })));
   // Both mobile clients disable DirectPlay when requesting a different
   // quality. Keep an executable conversion in that case.
-  const transcode = !directPlay && (!streamOnly || options.EnableDirectPlay === false)
+  const transcode = !directPlay && (!canStreamInstead || options.EnableDirectPlay === false)
     ? selectTranscode(source, item, profile, options, audio, videoStream, subtitle, mask) : undefined;
-  const chosen = directPlay || streamOnly && !transcode ? compatible : undefined;
+  const chosen = directPlay || canStreamInstead && !transcode ? compatible : undefined;
   source.SupportsDirectPlay = directPlay;
-  source.SupportsDirectStream = Boolean(chosen && streamAllowed);
+  // Jellyfin can try a copy-only container URL before falling back to HLS.
+  // Emby interprets this flag as permission to fetch the static original.
+  source.SupportsDirectStream = directPlay ? streamAllowed : canStreamInstead && (!transcode
+    || !options.embyClient && options.EnableDirectStream === true && transcode.audio?.Index === compatible?.audio?.Index);
   const canTranscode = options.EnableTranscoding !== false && options.EnableRemuxing !== false;
   source.SupportsTranscoding = Boolean(transcode || chosen && canTranscode && streamingProfiles(profile, item.MediaType).length);
   if (transcode) {
