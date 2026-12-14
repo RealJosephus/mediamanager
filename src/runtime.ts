@@ -31,7 +31,8 @@ import { createAudioBookItemResolver, createAudioItemResolver, createBookItemRes
 import { SessionService, UserDataService } from './sessions/index.js';
 import { createApplication } from './http/application.js';
 import { createCoreLocalization } from './core/i18n.js';
-import { loadLibraryOptions, createVirtualPathExpander } from './library/options.js';
+import { itemLibraryOptions, loadLibraryOptions, createVirtualPathExpander } from './library/options.js';
+import { resumeFields, resumeOverrides } from './core/resume-options.js';
 import { PlaybackService } from './playback/service.js';
 import { readStreamProxy } from './playback/stream-delivery.js';
 import { LiveStreamsService } from './playback/live-streams.js';
@@ -461,7 +462,16 @@ export async function createRuntime(options: RuntimeOptions) {
       } })
     : undefined;
   if (playlists) rollback.push(() => playlists.close());
-  const userData = new UserDataService({ store, library, users, get configuration() { return currentConfiguration(); } });
+  const userData = new UserDataService({ store, library, users, get configuration() { return currentConfiguration(); },
+    async resumeOptions(item) {
+      const configured = library.options.libraryOptions;
+      if (!configured) return;
+      const settings = configured instanceof Map ? configured.values() : Object.values(configured);
+      for (const options of settings) {
+        if (resumeFields.some(key => options?.[key] != null)) return resumeOverrides(await itemLibraryOptions(library, item));
+      }
+    },
+  });
   const sessions = new SessionService({ store, library, userData, users, activities, serverId, get configuration() { return currentConfiguration(); }, onError });
   rollback.push(() => sessions.close());
   const liveTvTimers = new LiveTvTimersService({ store, serverId, liveTv, users, sessions, dataPath, onError,

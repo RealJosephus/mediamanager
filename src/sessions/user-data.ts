@@ -11,6 +11,7 @@ import {
   upsertPostgresUserDataRows,
 } from './postgres-user-data-mutation.js';
 import type { NativeProviderIds } from '../library/native-item-entity-contracts.js';
+import { resumeDefaults, type ResumeOptions } from '../core/resume-options.js';
 import type { UserDataQueryDatabase } from './postgres-user-data-mutation.js';
 import { isNotFound } from './user-data-contracts.js';
 import type {
@@ -79,6 +80,7 @@ interface UserDataOptions<Database> {
   users?: UserAccess;
   clock?: () => Date;
   configuration?: PlayStateConfiguration;
+  resumeOptions?(item: UserDataItem): Promise<ResumeOptions | undefined>;
 }
 
 interface UserDataUpdate {
@@ -153,7 +155,7 @@ export function supportsResume(item: PlayStateItem) {
   const extra = extraTypeName(item.ExtraType);
   return !(typeof extra === 'string' && ['Sample', 'ThemeVideo', 'Trailer'].includes(extra));
 }
-export const defaultPlayStateConfiguration = Object.freeze({ MinResumePct: 5, MaxResumePct: 90, MinResumeDurationSeconds: 300, MinAudiobookResume: 5, MaxAudiobookResume: 5 });
+export const defaultPlayStateConfiguration = Object.freeze({ ...resumeDefaults, MinAudiobookResume: 5, MaxAudiobookResume: 5 });
 type PlayStateConfiguration = Partial<Record<keyof typeof defaultPlayStateConfiguration, number>>;
 
 export function updatePlayState(item: PlayStateItem, data: Pick<UserDataState, 'Played' | 'PlaybackPositionTicks'>,
@@ -733,6 +735,8 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
   async playback(user: UserDataUser, item: UserDataItem, phase: PlaybackPhase, info: PlaybackUserDataInfo) {
     let completed = false;
     if (phase === 'stop' && info.Failed) return false;
+    const overrides = phase !== 'start' && info.PositionTicks != null && isVideo(item)
+      ? await this.options.resumeOptions?.(item) : undefined;
     const data = await this.mutate(user.Id, item, async (data) => {
       if (phase === 'start') {
         data.PlayCount = (data.PlayCount + 1) | 0;
@@ -741,7 +745,7 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
         return;
       }
       if (info.PositionTicks != null) {
-        completed = updatePlayState(item, data, info.PositionTicks, this.configuration);
+        completed = updatePlayState(item, data, info.PositionTicks, overrides ? { ...this.configuration, ...overrides } : this.configuration);
         if (completed || data.PlaybackPositionTicks > 0n) data.LastPlayedDate = nativeDate(this.clock());
       } else if (phase === 'stop') {
         data.PlayCount = (data.PlayCount + 1) | 0;
