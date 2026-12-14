@@ -1,4 +1,5 @@
 import { BindingError, HttpResult, queryValue } from './binding.js';
+import { embyFilePage } from './emby-list.js';
 import { binaryStreamResult } from './binary-result.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { getServerLogs, openServerLog, selectServerLog } from '../system/server-logs.js';
@@ -23,6 +24,8 @@ export function registerSystemInformationRoutes(add: RouteRegistrar, services: S
     libraryConfiguration: services.libraryConfiguration, fileSystem: services.fileSystem, mediaStorage: services.mediaStorage,
   }, signal), { policy });
   add('GET', '/System/Logs', ({ signal }) => getServerLogs(logDirectory(), localization.context.culture, signal), { policy });
+  add('GET', '/System/Logs/Query', async ({ signal, query }) =>
+    embyFilePage(query, await getServerLogs(logDirectory(), localization.context.culture, signal)), { policy });
   add('GET', '/System/Logs/Log', async ({ queryInput }) => {
     const selected = await selectServerLog(logDirectory(), queryInput);
     return selected ? binaryStreamResult(options => openServerLog(selected, options), {

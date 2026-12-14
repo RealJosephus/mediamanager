@@ -75,6 +75,10 @@ async function setup(t: import('node:test').TestContext) {
 test('postgres: library structure HTTP preserves options, shortcuts, deferred rename identity, media and restart', enabled, async t => {
   const state = await setup(t);
   assert.equal((await state.create('Movies')).status, 204);
+  const page = await state.request('/emby/Library/VirtualFolders/Query?Limit=1&SearchTerm=movies', { method: 'GET' });
+  assert.equal(page.status, 200);
+  assert.equal(fixtureValue(page.body, 'TotalRecordCount'), 1);
+  assert.equal(fixtureValue(page.body, 'Items', 0, 'Name'), 'Movies');
   const original = (await state.list())[0]; assert.ok(fixtureValue(original, "ItemId")); assert.equal(original.CollectionType, 'movies');
   assert.equal((await state.request('/Library/VirtualFolders/Paths', { body: { Name: 'Movies', Path: 'ignored', PathInfo: { Path: state.additionalPath } } })).status, 204);
   const options = fixtureObject((await state.list())[0], 'LibraryOptions');

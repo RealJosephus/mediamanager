@@ -223,6 +223,27 @@ test('Emby user patches preserve omitted fields and password forms keep the orig
   assert.equal((await signIn('next & secret')).status, 200);
 });
 
+test('Emby dashboard lists require elevation and count matches before paging', async t => {
+  const { request, runtime, adminToken } = await setup(t);
+  const reader = await runtime.users.createUser({ Name: 'Reader', Password: 'reader password' });
+  const login = await request('/Users/AuthenticateByName', { method: 'POST', body: { Username: reader.Name, Pw: 'reader password' } });
+  for (const list of ['/Users/Query', '/System/Logs/Query', '/Library/VirtualFolders/Query']) {
+    assert.equal((await request('/emby' + list, { token: login.data.AccessToken })).status, 403);
+  }
+  const options = { token: adminToken };
+  type Page = { Items: { Name: string }[]; TotalRecordCount: number };
+  const first = await request<Page>('/emby/Users/Query?SortBy=SortName&SortOrder=Descending&Limit=1', options);
+  assert.equal(first.status, 200);
+  assert.equal(first.data.TotalRecordCount, 2);
+  assert.deepEqual(first.data.Items.map(user => user.Name), ['Reader']);
+  const beyond = await request<Page>('/emby/Users/Query?SearchTerm=ead&StartIndex=1', options);
+  assert.deepEqual(beyond.data, { Items: [], TotalRecordCount: 1 });
+  const logs = await request<Page>('/emby/System/Logs/Query?Limit=0', options);
+  assert.equal(logs.status, 200);
+  assert.deepEqual(logs.data.Items, []);
+  assert.equal(typeof logs.data.TotalRecordCount, 'number');
+});
+
 test('HTTP permissions enforce elevation, own-user updates, last administrator and disabled token revocation', async t => {
   const { request, runtime, admin, adminToken } = await setup(t);
   const created = await request('/Users/New', { method: 'POST', token: adminToken, body: { Name: 'Reader', Password: 'reader password' } });

@@ -30,9 +30,17 @@ interface UserListOptions {
 }
 
 interface CandidateUserOptions extends Pick<UserListOptions, 'isHidden' | 'isDisabled' | 'publicOnly'> {
+  page?: UserPage;
   authorizedDeviceId?: string | null;
   requireRemoteAccess?: boolean;
   culture: string;
+}
+interface UserPage {
+  startIndex: number;
+  limit?: number;
+  searchTerm?: string;
+  sortBy?: string;
+  descending: boolean;
 }
 
 type UserEvent = 'UserCreated' | 'UserUpdated' | 'UserDeleted' | 'UserLockedOut' | 'UserPasswordChanged';
@@ -76,6 +84,7 @@ async function candidateUserIds(database: UserDatabase, {
   authorizedDeviceId = null,
   requireRemoteAccess = false,
   culture,
+  page,
 }: CandidateUserOptions) {
   const parameters: (number | Buffer)[] = [];
   const permission = (name: UserPermission, expected: boolean) => {
@@ -106,10 +115,27 @@ async function candidateUserIds(database: UserDatabase, {
   const collation = await findPostgresCultureCollation(database, culture);
   const username = nativeTextSql(database.schemaName).projection('u."Username"');
   const order = username + ' COLLATE ' + quoteIdentifier(collation.Schema) + '.' + quoteIdentifier(collation.Name);
+  if (page) {
+    if (page.searchTerm) {
+      parameters.push(nativeTextBytes(page.searchTerm));
+      predicates.push(`strpos(lower(${username}), lower(${nativeTextSql(database.schemaName).projection('$' + parameters.length + '::bytea')})) > 0`);
+    }
+    const direction = page.descending ? 'DESC' : 'ASC';
+    const sort = page.sortBy === 'lastactivitydate' ? 'u."LastActivityDate"' : page.sortBy === 'lastlogindate' ? 'u."LastLoginDate"' : order;
+    parameters.push(page.startIndex);
+    const offset = '$' + parameters.length;
+    const limit = page.limit === undefined ? 'ALL' : '$' + parameters.push(page.limit);
+    const result = await database.client.query<{ Id: Buffer | null; total: number }>(`WITH matched AS (
+      SELECT u."Id", row_number() OVER (ORDER BY ${sort} ${direction}, u."Username", u."Id") AS position
+      FROM "Users" u ${predicates.length ? 'WHERE ' + predicates.join(' AND ') : ''}
+    ) SELECT totals.total, page."Id" FROM (SELECT count(*)::int AS total FROM matched) totals
+      LEFT JOIN (SELECT * FROM matched ORDER BY position LIMIT ${limit} OFFSET ${offset}) page ON true ORDER BY page.position`, parameters);
+    return { ids: result.rows.flatMap(row => row.Id ? [decodeNativeTextBytes(row.Id)] : []), total: result.rows[0].total };
+  }
   const result = await database.client.query<{ Id: Buffer }>('SELECT u."Id" FROM "Users" u'
     + (predicates.length ? ' WHERE ' + predicates.join(' AND ') : '')
     + ' ORDER BY ' + order + ', u."Username", u."Id"', parameters);
-  return result.rows.map(row => decodeNativeTextBytes(row.Id));
+  return { ids: result.rows.map(row => decodeNativeTextBytes(row.Id)), total: result.rows.length };
 }
 
 async function creationState(database: UserDatabase, normalizedUsername: string) {
@@ -391,7 +417,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
       const authorizedDeviceId = enforcePublicAccess && deviceId
         && this.getDeviceCapabilities(deviceId).SupportsPersistentIdentifier ? deviceId : null;
       const requireRemoteAccess = enforcePublicAccess && !this.isLocalNetwork(remoteEndPoint);
-      const ids = await candidateUserIds(database, {
+      const { ids } = await candidateUserIds(database, {
         isHidden,
         isDisabled,
         publicOnly,
@@ -411,6 +437,14 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
         result.push(user);
       }
       return result.map(user => this.getUserDto(user));
+    });
+  }
+
+  async queryUsers(page: UserPage, filters: Pick<UserListOptions, 'isHidden' | 'isDisabled'>) {
+    return this.store.run(async database => {
+      const { ids, total } = await candidateUserIds(database, { ...filters, page, culture: this.configurationOptions.getCulture?.() ?? 'en-US' });
+      const users = await this.loadUsers(database, ids);
+      return { Items: users.map(user => this.getUserDto(user)), TotalRecordCount: total };
     });
   }
 
