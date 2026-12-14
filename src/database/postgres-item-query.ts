@@ -75,7 +75,7 @@ const SUPPORTED_FILTERS = new Set<string>([
   'minparentalrating', 'maxparentalrating', 'minindexnumber', 'seriesstatuses', 'imagetypes', 'person',
   'personids', 'persontypes', 'artistids', 'artistcleannames', 'albumartistids',
   'contributingartistids', 'excludeartistids', 'genreids', 'studioids', 'studionames',
-  'studiocleannames', 'adjacentto', 'wassearched'
+  'studiocleannames', 'adjacentto', 'wassearched', 'listitemids', 'groupprogramsbyseries'
 ] satisfies (keyof PostgresItemQuery)[]);
 
 const SORT_COLUMNS = new Map(Object.entries({
@@ -851,6 +851,12 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   }
 
   if (query.ids?.length) predicates.push(`${normalizedId('i."Id"')} = ANY(${bindIdArray(query.ids, 'ids')})`);
+  if (query.listitemids?.length) {
+    const members = bindIdArray(query.listitemids, 'listitemids');
+    predicates.push(`${leafType('i')} IN ('Playlist', 'BoxSet') AND EXISTS (
+      SELECT 1 FROM ${links} membership WHERE ${normalizedId('membership."ParentId"')} = ${normalizedId('i."Id"')}
+        AND ${normalizedId('membership."ChildId"')} = ANY(${members}))`);
+  }
   if (query.channelids?.length) predicates.push(`${normalizedId('i."ChannelId"')} = ANY(${bindIdArray(query.channelids, 'channelids')})`);
   if (query.externalseriesid && clrTrimValue(query.externalseriesid)) predicates.push(`i."ExternalSeriesId" = ${bind(nativeTextBytes(query.externalseriesid))}`);
   if (query.name && clrTrimValue(query.name)) predicates.push(`i."CleanName" = ${bind(nativeTextBytes(cleanValue(query.name)))}`);
@@ -2268,8 +2274,16 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
     ...(boundedBoxMembership?.ctes(predicates.filter((_predicate, index) => index !== boundedBoxMembership.visibilityPredicateIndex)) ?? []),
     `filtered AS (\n  SELECT i.*${scope.sourceChildren != null ? ', source_child."Ordinal" AS "__source_ordinal", source_child."ParentOrdinal" AS "__source_parent_ordinal"' : ''}\n  FROM ${primaryItems} i\n  ${sourceExpansion}\n  WHERE ${predicates.join('\n    AND ')}\n)`,
   ];
-  if (groupByPresentationKey) {
-    ctes.push(`group_ranked AS (\n  SELECT filtered.*, row_number() OVER (PARTITION BY "PresentationUniqueKey" ORDER BY ("PrimaryVersionId" IS NOT NULL) ASC, "Id" ASC) AS __group_rank\n  FROM filtered\n)`);
+  const groupResults = groupByPresentationKey || query.groupprogramsbyseries;
+  if (groupResults) {
+    let partition = groupByPresentationKey ? '"PresentationUniqueKey"' : '"Id"';
+    let order = '("PrimaryVersionId" IS NOT NULL) ASC, "Id" ASC';
+    if (query.groupprogramsbyseries) {
+      const program = `${leafType('filtered')} = 'LiveTvProgram'`;
+      partition = `${program}, CASE WHEN ${program} THEN COALESCE(NULLIF("ExternalSeriesId", ''::bytea), "Id") ELSE ${partition} END`;
+      order = `CASE WHEN ${program} THEN "StartDate" END ASC NULLS LAST, ${order}`;
+    }
+    ctes.push(`group_ranked AS (\n  SELECT filtered.*, row_number() OVER (PARTITION BY ${partition} ORDER BY ${order}) AS __group_rank\n  FROM filtered\n)`);
     ctes.push('precollapsed AS (SELECT * FROM group_ranked WHERE __group_rank = 1)');
   } else ctes.push('precollapsed AS (SELECT * FROM filtered)');
   if (collapseTypes !== null) {
@@ -2323,7 +2337,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
       const sql = nativeTextSql(database.schemaName);
       ctes.push(`collapsed_source AS (
         SELECT item.* FROM precollapsed item JOIN collapsed_ids ON collapsed_ids."Id" = item."Id"
-        UNION ALL SELECT item.*${sourceColumns}${groupByPresentationKey ? ', NULL::bigint AS __group_rank' : ''}
+        UNION ALL SELECT item.*${sourceColumns}${groupResults ? ', NULL::bigint AS __group_rank' : ''}
         FROM native_query_repository_items item JOIN collapsed_ids ON collapsed_ids."Id" = item."Id" ${sourceOrderJoin}
         WHERE NOT EXISTS(SELECT 1 FROM precollapsed captured WHERE captured."Id" = item."Id")
       )`);

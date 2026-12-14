@@ -46,6 +46,7 @@ interface ItemQueryResult { StartIndex?: number; TotalRecordCount: number }
 type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Parameters<typeof registerSuggestionsRoutes>[1]['library'] & {
   clock?: () => Date;
   queryItems(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; embyClient: boolean; signal: AbortSignal }): PromiseLike<ItemQueryResult>;
+  queryItemTypes(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; signal: AbortSignal }, page: ReturnType<typeof embyListOptions>): PromiseLike<ItemQueryResult>;
   queryRecommendedPrograms(input: DomainQuery, options: UserOptions): unknown;
   queryLiveTvChannels(input: DomainQuery, options: UserOptions): unknown;
   queryLiveTvPrograms(input: DomainQuery, options: UserOptions): unknown;
@@ -343,6 +344,9 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     return await devices.delete(ids) ? noContent() : badRequest();
   }, { policy: 'RequiresElevation' });
 
+  add('GET', '/ItemTypes', async context => library.queryItemTypes(itemQuery(context), {
+    user: await requestUser(context, { required: false, currentEmbyUser: true }), isApiKey: context.auth.IsApiKey, signal: context.signal,
+  }, embyListOptions(context.query)));
   add('GET', ['/Items', '/Users/{userId}/Items'], async context => {
     try {
       const result = await library.queryItems(itemQuery(context), {

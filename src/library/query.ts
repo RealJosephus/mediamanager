@@ -22,11 +22,11 @@ const integers = new Set(['startindex', 'limit', 'indexnumber', 'parentindexnumb
 const doubles = new Set(['mincommunityrating', 'mincriticrating'] as const);
 const strings = new Set(['parentid', 'userid', 'adjacentto', 'searchterm', 'namestartswith', 'namestartswithorgreater', 'namelessthan', 'minpremieredate', 'maxpremieredate', 'mindatelastsaved', 'mindatelastsavedforuser', 'minofficialrating', 'maxofficialrating', 'person'] as const);
 type SetMember<Values> = Values extends ReadonlySet<infer Value> ? Value : never;
-type QueryFlag = SetMember<typeof bools> | 'wassearched' | 'isresumable' | 'isfolder' | 'likes' | 'favoriteorlikes';
+type QueryFlag = SetMember<typeof bools> | 'wassearched' | 'groupprogramsbyseries' | 'isresumable' | 'isfolder' | 'likes' | 'favoriteorlikes';
 type QueryList = Exclude<keyof typeof arrays, 'years'> | 'sortby' | 'sortorder' | 'videotypes' | 'seriesstatuses'
   | 'imagetypes' | 'audiolanguages' | 'subtitlelanguages' | 'artists' | 'albums' | 'genres' | 'studios' | 'tags' | 'officialratings'
   | 'personids' | 'persontypes' | 'albumids' | 'artistids' | 'albumartistids' | 'contributingartistids' | 'excludeartistids'
-  | 'genreids' | 'studioids';
+  | 'genreids' | 'studioids' | 'listitemids';
 export type ParsedItemQuery = Partial<Record<QueryFlag, boolean>> & Partial<Record<QueryList, string[]>>
   & Partial<Record<SetMember<typeof integers> | SetMember<typeof doubles>, number>> & Partial<Record<SetMember<typeof strings>, string>>
   & { years?: number[]; minparentalrating?: RatingScore; maxparentalrating?: RatingScore };
@@ -225,7 +225,7 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
   { allowNegativePaging = false, embyClient = false } = {}): ParsedItemQuery {
   const query: ParsedItemQuery = {};
   const entries: QueryEntry[] = [...(input instanceof URLSearchParams ? input.entries() : Object.entries(input))];
-  const boolNames: ReadonlySet<QueryFlag> = embyClient ? new Set([...bools, 'wassearched']) : bools;
+  const boolNames: ReadonlySet<QueryFlag> = embyClient ? new Set([...bools, 'wassearched', 'groupprogramsbyseries']) : bools;
   for (const [key, names] of [['sortby', embyClient ? [...itemSortNames, 'DateLastSearched'] : itemSortNames], ['sortorder', sortOrderNames]] as const) {
     const values = enumCollection(entries, key, names);
     if (values.length) query[key] = values;
@@ -307,6 +307,11 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
   for (const [name, raw] of entries) {
     const key = name.toLowerCase();
     if (transport.has(key)) continue;
+    if (embyClient && key === 'listitemids') {
+      const ids = queryValues(raw).flatMap(value => String(value ?? '').split(',')).map(value => value.trim()).filter(Boolean);
+      if (ids.length) (query.listitemids ??= []).push(...ids.map(guid));
+      continue;
+    }
     if (['sortby', 'sortorder', 'videotypes', 'seriesstatus', 'imagetypes', 'audiolanguages', 'subtitlelanguages', 'albums', 'albumids', 'artists', 'artistids', 'albumartistids',
       'contributingartistids', 'excludeartistids', 'genreids', 'studioids', 'personids', 'persontypes',
       'genres', 'studios', 'tags', 'officialratings'].includes(key)) continue;

@@ -165,6 +165,17 @@ test('Emby search history uses the current user and SQL filters, survives copyin
   const { source, target, sourceId, targetId, ids, adminToken, sourceToken: _sourceToken,
     request, query, mark, clear, compare, native, historyRows, playback, messages, waitFor, restart } = scenario;
   assert.equal((await clear()).status, native('clear-source-initial')!.status);
+  const webQuery = 'Fields=BasicSyncInfo,CanDelete,CanDownload,PrimaryImageAspectRatio,ProductionYear,Status,EndDate'
+    + '&StartIndex=0&SortBy=SortName&SortOrder=Ascending&EnableImageTypes=Primary,Backdrop,Thumb&ImageTypeLimit=1'
+    + '&Recursive=true&SearchTerm=Controlled%20audio&GroupProgramsBySeries=true&Limit=1';
+  const hits = await request(`/Users/${source.Id}/Items?${webQuery}`);
+  assert.equal(hits.status, 200);
+  assert.equal(hits.body.Items.length, 1);
+  assert.equal(hits.body.TotalRecordCount, 3);
+  const types = await request(`/ItemTypes?userId=${source.Id}&${webQuery}`);
+  assert.equal(types.status, 200);
+  assert.deepEqual(types.body, { Items: [{ Name: 'Audio', Count: 3 }], TotalRecordCount: 1 });
+  assert.equal((await request(`/Users/${source.Id}/Items?Recursive=true&ListItemIds=${ids.a}&IncludeItemTypes=Playlist,BoxSet`)).status, 200);
   compare(await query(), 'initial-history');
   assert.equal((await mark([ids.a])).status, native('mark-first')!.status);
   compare(await query(), 'after-first');
