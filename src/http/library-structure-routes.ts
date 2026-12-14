@@ -2,6 +2,7 @@ import { BindingError, HttpResult, booleanValue, noContent, notFound, httpError,
 import { bindJsonModel, validateJsonModel, type JsonModelObjectRule,
   type JsonModelRule, type JsonModelSchema } from './json-model-binding.js';
 import { registerLibraryNotificationRoutes } from './library-notification-routes.js';
+import { embyFilePage } from './emby-list.js';
 import { defaultLibraryOptions } from '../library/options.js';
 import { parseCollectionTypeOption } from '../library/collection-type-options.js';
 import type { LibraryConfigurationService, LibraryMediaPathRequest } from '../library/library-configuration-service.js';
@@ -139,6 +140,7 @@ export function registerLibraryStructureRoutes(add: RouteRegistrar, services: Li
     return availableLibraryOptions(services, options);
   }, { policy: 'FirstTimeSetupOrDefault', bindQuery: bindNewLibrary });
   add('GET', prefix, () => service().getVirtualFolders(true), { policy });
+  add('GET', prefix + '/Query', async ({ query }) => embyFilePage(query, await service().getVirtualFolders(true)), { policy: 'RequiresElevation' });
   add<typeof prefix, StructureModels['AddVirtualFolderDto'] | null | undefined, ReturnType<typeof bindAddFolder>>('POST', prefix, async context => {
     const { name, refresh } = context.queryInput;
     const options = context.body?.LibraryOptions ?? defaultLibraryOptions(), paths = pathValues(context.query);

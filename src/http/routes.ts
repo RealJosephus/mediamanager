@@ -1,6 +1,7 @@
 import { HttpResult, BindingError, noContent, notFound, badRequest, httpError, member, requireMember,
   queryValue, booleanValue, integerValue, guidValue } from './binding.js';
 import { validateUserBody } from './user-binding.js';
+import { embyListOptions } from './emby-list.js';
 import { parsePlayedDate } from './date-binding.js';
 import { parseInvariantDate } from '../core/invariant-date-parse.js';
 import { failureProperty } from '../core/operation-failure.js';
@@ -85,7 +86,7 @@ export interface DomainRouteServices {
     revokeUserTokens(userId: unknown, exceptToken?: string | null): unknown;
     logout(token: string | null | undefined): unknown;
   };
-  users: Pick<UserService, 'getUser' | 'getUserDto' | 'listUsers' | 'createUser' | 'updatePolicy' | 'updateConfiguration'
+  users: Pick<UserService, 'getUser' | 'getUserDto' | 'listUsers' | 'queryUsers' | 'createUser' | 'updatePolicy' | 'updateConfiguration'
     | 'updateUser' | 'authenticateUser' | 'changePassword' | 'deleteUser'>;
   devices: Pick<DeviceService, 'list' | 'info' | 'options' | 'updateOptions' | 'delete'>;
   library: DomainLibrary;
@@ -250,6 +251,9 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   }, { public: true });
   add('GET', '/Users/Me', context => context.auth.User ? users.getUserDto(context.auth.User) : new HttpResult(400));
   add('GET', '/Users', context => users.listUsers({ isHidden: boolean(context, 'isHidden'), isDisabled: boolean(context, 'isDisabled'), remoteEndPoint: context.remoteEndPoint }));
+  add('GET', '/Users/Query', context => users.queryUsers(embyListOptions(context.query), {
+    isHidden: boolean(context, 'isHidden'), isDisabled: boolean(context, 'isDisabled'),
+  }), { policy: 'RequiresElevation' });
   add('POST', '/Users/New', async context => {
     const body = validateUserBody('create', context.body);
     requireMember(body, 'Name');
