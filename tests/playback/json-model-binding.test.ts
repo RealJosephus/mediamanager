@@ -36,7 +36,7 @@ test('Emby Web profile accepts its extended capabilities without weakening Jelly
   const profile = { DirectPlayProfiles: [{ Type: 'Video', Container: 'mp4', VideoCodec: 'hevc' }],
     CodecProfiles: [{ Type: 'Video', Codec: 'hevc', Conditions: [{ ...condition, IsRequired: false }] }], SubtitleProfiles: [caption] };
   for (const dv of [undefined, 5, 8]) {
-    const source: NegotiationSource = { Container: 'mp4', Bitrate: 5000000, SupportsDirectPlay: true,
+    const source: NegotiationSource = { Container: 'mp4', Bitrate: 5000000, SupportsDirectPlay: true, MediaAttachments: [],
       MediaStreams: [{ Index: 0, Type: 'Video', Codec: 'hevc', DvProfile: dv, DvBlSignalCompatibilityId: dv === 8 ? 1 : 0 }] };
     negotiateSource(source, { Id: '1'.repeat(32), MediaType: 'Video' }, profile);
     assert.equal(source.SupportsDirectPlay, dv !== 5);
