@@ -1,6 +1,6 @@
 import { BindingError, guidValue, member, type ParsedRequestBody } from './binding.js';
 import { userDataCopyOptions } from '../users/user-data-copy.js';
-import { skipModes, type EmbyPreferences } from '../users/emby-preferences.js';
+import { embyUserFields, skipModes, type EmbyPreferences } from '../users/emby-preferences.js';
 import type { UserService } from '../users/user-service.js';
 import type { UserSnapshot } from '../users/user-contracts.js';
 import type { SegmentReader } from './media-segment-routes.js';
@@ -71,7 +71,7 @@ export async function embyUserResponse(value: unknown, users: Pick<UserService, 
   if (!isObject(value)) return value;
   const user = isObject(value.User) ? value.User : value;
   if (!isObject(user.Configuration) || typeof user.Id !== 'string') return value;
-  const dto = { ...user, Configuration: { ...user.Configuration, ...await users.embyPreferences(user.Id) } };
+  const dto = embyUserFields({ ...user, Configuration: user.Configuration }, await users.embyPreferences(user.Id));
   return user === value ? dto : { ...value, User: dto };
 }
 

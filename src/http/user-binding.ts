@@ -230,8 +230,9 @@ function modelObject(value: UserBodyValue | undefined): UserBodyObject | undefin
   if (value !== null && typeof value === 'object' && !Array.isArray(value)) return value;
 }
 
-export function validateUserBody(kind: UserRequestKind, body: ParsedRequestBody) {
-  const fields = schemas[kind];
+export function validateUserBody(kind: UserRequestKind, body: ParsedRequestBody, emby = false) {
+  const fields = emby && kind === 'policy'
+    ? { ...policy, IsTagBlockingModeInclusive: bool, AllowTagOrRating: bool } : schemas[kind];
   if (!fields) throw new TypeError(`Unsupported user request: ${kind}`);
   const raw: RawTokens = new WeakMap();
   const source = body[jsonSource];
@@ -262,6 +263,19 @@ export function validateUserBody(kind: UserRequestKind, body: ParsedRequestBody)
     if (object[field] === undefined || object[field] === null || typeof object[field] === 'string' && !object[field].trim()) errors[prefix + field] = [`The ${field} field is required.`];
   };
   if (kind === 'create') required(result, 'Name');
+  if (emby && kind === 'policy') {
+    if (result.IsTagBlockingModeInclusive) {
+      if (Array.isArray(result.AllowedTags) && result.AllowedTags.length) {
+        throw new BindingError('AllowedTags', 'Cannot replace two tag restrictions with one inclusive list.');
+      }
+      result.AllowedTags = result.BlockedTags ?? [];
+      result.BlockedTags = [];
+    }
+    if (result.AllowTagOrRating && result.MaxParentalRating != null
+      && [result.BlockedTags, result.AllowedTags].some(tags => Array.isArray(tags) && tags.length)) {
+      throw new BindingError('AllowTagOrRating', 'Combined tag and rating restrictions require both conditions.');
+    }
+  }
   if (kind === 'policy' || kind === 'update' && result.Policy !== null) {
     const target = kind === 'policy' ? result : modelObject(result.Policy) ?? {};
     for (const field of ['PasswordResetProviderId', 'AuthenticationProviderId']) required(target, field, kind === 'update' ? 'Policy.' : '');
