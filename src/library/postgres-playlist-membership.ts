@@ -19,6 +19,16 @@ export function playlistStoredLinksPlan(database: Pick<PostgresDatabase, 'schema
  return {text:`SELECT row_number() OVER(ORDER BY link."SortOrder") AS "Ordinal",link."ChildId" AS "ItemId",link."ChildType"::integer AS "Type",NULL::bytea AS "Path",NULL::bytea AS "LibraryItemId"
    FROM ${links} link WHERE ${where.join(' AND ')} ORDER BY link."SortOrder"`,values};
 }
+export function newPlaylistLinks(database: Pick<PostgresDatabase, 'schemaName'>, store: PlaylistLinkStore,
+  current: NativeLinkSequence, additions: NativeLinkSequence) {
+  const left = store.plan(current), right = store.plan(additions), sql = nativeTextSql(database.schemaName);
+  const key = sql.guidKey('incoming."ItemId"');
+  return store.createFromPlan({ plan: { text: `WITH existing AS (${left.text}), incoming AS (${offset(right, left.values.length)}),
+    ranked AS (SELECT incoming.*, row_number() OVER (PARTITION BY ${key} ORDER BY "Ordinal") AS priority
+      FROM incoming WHERE NOT EXISTS (SELECT 1 FROM existing WHERE ${sql.guidKey('existing."ItemId"')} = ${key}))
+    SELECT row_number() OVER (ORDER BY "Ordinal") AS "Ordinal", ${fields}
+    FROM ranked WHERE priority = 1 ORDER BY "Ordinal"`, values: [...left.values, ...right.values] } });
+}
 export async function insertPlaylistLinks(store: PlaylistLinkStore, current: NativeLinkSequence, additions: NativeLinkSequence, position?: number | null) {
  const left=store.plan(current),right=store.plan(additions),count=await store.count(current),index=position==null?count:BigInt(Math.max(0,Math.min(Number(count),Math.trunc(position))));
  const values=[...left.values,...right.values,index],parameter='$'+values.length;

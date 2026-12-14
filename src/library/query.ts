@@ -22,7 +22,7 @@ const integers = new Set(['startindex', 'limit', 'indexnumber', 'parentindexnumb
 const doubles = new Set(['mincommunityrating', 'mincriticrating'] as const);
 const strings = new Set(['parentid', 'userid', 'adjacentto', 'searchterm', 'namestartswith', 'namestartswithorgreater', 'namelessthan', 'minpremieredate', 'maxpremieredate', 'mindatelastsaved', 'mindatelastsavedforuser', 'minofficialrating', 'maxofficialrating', 'person'] as const);
 type SetMember<Values> = Values extends ReadonlySet<infer Value> ? Value : never;
-type QueryFlag = SetMember<typeof bools> | 'wassearched' | 'groupprogramsbyseries' | 'hasaired' | 'isresumable' | 'isfolder' | 'likes' | 'favoriteorlikes';
+type QueryFlag = SetMember<typeof bools> | 'wassearched' | 'canedititems' | 'groupprogramsbyseries' | 'hasaired' | 'isresumable' | 'isfolder' | 'likes' | 'favoriteorlikes';
 type QueryList = Exclude<keyof typeof arrays, 'years'> | 'sortby' | 'sortorder' | 'videotypes' | 'seriesstatuses'
   | 'imagetypes' | 'audiolanguages' | 'subtitlelanguages' | 'artists' | 'albums' | 'genres' | 'studios' | 'tags' | 'officialratings'
   | 'personids' | 'persontypes' | 'albumids' | 'artistids' | 'albumartistids' | 'contributingartistids' | 'excludeartistids'
@@ -226,7 +226,7 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
   { allowNegativePaging = false, embyClient = false } = {}): ParsedItemQuery {
   const query: ParsedItemQuery = {};
   const entries: QueryEntry[] = [...(input instanceof URLSearchParams ? input.entries() : Object.entries(input))];
-  const boolNames: ReadonlySet<QueryFlag> = embyClient ? new Set([...bools, 'wassearched', 'groupprogramsbyseries', 'hasaired']) : bools;
+  const boolNames: ReadonlySet<QueryFlag> = embyClient ? new Set([...bools, 'wassearched', 'canedititems', 'groupprogramsbyseries', 'hasaired']) : bools;
   for (const [key, names] of [['sortby', embyClient ? [...itemSortNames, 'DateLastSearched'] : itemSortNames], ['sortorder', sortOrderNames]] as const) {
     const values = enumCollection(entries, key, names);
     if (values.length) query[key] = values;

@@ -2,6 +2,7 @@ import { BindingError, booleanValue, commaGuidValues, guidValue, httpError, inte
 import { clrTrim } from '../metadata/whitespace.js';
 import { enumName } from '../sessions/binding.js';
 import { controllerItemFields } from './item-fields.js';
+import { embyListMembers } from './list-members.js';
 import type { UserSnapshot } from '../users/user-contracts.js';
 import type { UserService } from '../users/user-service.js';
 import type { QueryValues } from './binding.js';
@@ -100,10 +101,16 @@ export function registerCollectionRoutes(add: RouteRegistrar, { collections, lib
     });
   }, { policy: 'CollectionManagement' });
 
-  for (const [method, action] of [['DELETE', 'remove'], ['POST', 'add']] as const) {
-    add(method, '/Collections/{collectionId}/Items', async context => {
-      const id = guidValue(context.params.collectionId, 'collectionId');
-      await service()[action](id, commaGuidValues(context.query, 'ids'));
+  add('POST', '/Collections/{collectionId}/Items', async context => {
+    const input = embyListMembers(context.body, context.embyClient);
+    if (input?.userId && input.userId !== context.auth.UserId && !context.auth.IsAdministrator) throw httpError(403, 'Forbidden');
+    const id = guidValue(context.params.collectionId, 'collectionId');
+    const count = await service().add(id, input?.ids ?? commaGuidValues(context.query, 'ids'));
+    return input ? { ItemAddedCount: count } : noContent();
+  }, { policy: 'CollectionManagement', body: true, optionalBody: true });
+  for (const [method, route] of [['DELETE', '/Collections/{collectionId}/Items'], ['POST', '/Collections/{collectionId}/Items/Delete']] as const) {
+    add(method, route, async context => {
+      await service().remove(guidValue(context.params.collectionId, 'collectionId'), commaGuidValues(context.query, 'ids'));
       return noContent();
     }, { policy: 'CollectionManagement' });
   }

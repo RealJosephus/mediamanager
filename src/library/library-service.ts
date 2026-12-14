@@ -3578,6 +3578,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       memoryFolderPlayback: boxSetMemoryOrder && Boolean(user),
       playedFolderScope,
       playlistSharing: user && !searchScores ? this.#playlistSharingOption(user) : null,
+      canManageCollections: user?.Policy?.IsAdministrator === true || user?.Policy?.EnableCollectionManagement === true,
       visibility,
     };
     let pageQuery: PostgresItemQuery = query;

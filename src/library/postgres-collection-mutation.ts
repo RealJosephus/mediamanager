@@ -124,7 +124,7 @@ async function addOwnedCollectionMembers(parent: CollectionMutationHost, collect
       } : null);
       const count = query ? await members.prepareAddFromQuery(query, { resolveMember })
         : await members.prepareAddFromIterable(ids, { resolveMember });
-      if (!count) return;
+      if (!count) return 0;
       await members.appendAdditions();
       await publish(parent, session, collection, members);
       await captured.flush();
@@ -135,6 +135,7 @@ async function addOwnedCollectionMembers(parent: CollectionMutationHost, collect
       await parent.updateRepository(collection);
       parent.queueCollection(collection, { ...refreshOptions, ForceSave: true });
       if (fireEvent) await event(parent, session, collection, members, captured, count, 'ItemsAddedToCollection');
+      return Number(count);
     }, [() => linkOp?.release(), primary => membership?.dispose(primary), () => cohort?.release()]);
   });
 }
