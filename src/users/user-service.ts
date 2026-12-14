@@ -14,6 +14,7 @@ import { AUTHENTICATION_PROVIDER, PASSWORD_RESET_PROVIDER, permissionNames, pref
   domainError, upperInvariant, nativeGuid, wireGuid, nativeDate, wireDate, enumValue, enumName, equalsIgnoreCase,
   defaultPermissions, defaultConfiguration, defaultPolicy, normalizeMembers, validateUsername, matchesUsernamePattern, scheduleAllowed } from './native.js';
 import { isDefaultLocalNetwork } from './network.js';
+import { readEmbyPreferences, writeEmbyPreferences, type EmbyPreferences } from './emby-preferences.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { failureProperty } from '../core/operation-failure.js';
 import type { CastReceiverApplication } from '../core/server-configuration-store.js';
@@ -582,11 +583,18 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     }
   }
 
-  async updateConfiguration(id: unknown, request: unknown, { partial = false } = {}) {
+  embyPreferences(id: string) {
+    return this.store.run(database => readEmbyPreferences(database, id));
+  }
+
+  async updateConfiguration(id: unknown, request: unknown, { partial = false, emby }: {
+    partial?: boolean; emby?: Partial<EmbyPreferences>;
+  } = {}) {
     return this.store.transaction(async database => {
       const user = await this.loadUser(database, id);
       if (!user) throw domainError(404, 'User not found');
       await this.#applyConfiguration(database, user, request, partial);
+      if (emby) await writeEmbyPreferences(database, user.Id, emby);
     });
   }
 
