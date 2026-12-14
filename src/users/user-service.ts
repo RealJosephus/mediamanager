@@ -534,21 +534,25 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     });
   }
 
-  async #applyConfiguration(database: UserDatabase, user: UserSnapshot | null, request: unknown) {
+  async #applyConfiguration(database: UserDatabase, user: UserSnapshot | null, request: unknown, partial = false) {
     const configuration = normalizeMembers(request, defaultConfiguration());
-    const values: Record<string, unknown> = Object.fromEntries(configurationFields.map(name => [name, configuration[name]]));
-    values.SubtitleMode = enumValue(configuration.SubtitleMode, subtitleModes);
-    if (configuration.CastReceiverId && this.castReceiverApplications.some(app => castReceiverId(app) === configuration.CastReceiverId)) values.CastReceiverId = configuration.CastReceiverId;
+    const supplied = partial ? new Set(Object.keys(Object(request)).map(key => key.toLowerCase())) : null;
+    const includes = (name: string) => !supplied || supplied.has(name.toLowerCase());
+    const values: Record<string, unknown> = Object.fromEntries(configurationFields.filter(includes).map(name => [name, configuration[name]]));
+    if (includes('SubtitleMode')) values.SubtitleMode = enumValue(configuration.SubtitleMode, subtitleModes);
+    if (includes('CastReceiverId') && configuration.CastReceiverId && this.castReceiverApplications.some(app => castReceiverId(app) === configuration.CastReceiverId)) values.CastReceiverId = configuration.CastReceiverId;
     if (!user) throw domainError(404, 'User not found');
-    await database.update('Users', { Id: user.Id }, values, { rowVersion: user.RowVersion });
-    for (const [name, preference] of Object.entries(configurationPreferences)) await this.setPreference(database, user, preference, configuration[name]);
+    if (Object.keys(values).length) await database.update('Users', { Id: user.Id }, values, { rowVersion: user.RowVersion });
+    for (const [name, preference] of Object.entries(configurationPreferences)) {
+      if (includes(name)) await this.setPreference(database, user, preference, configuration[name]);
+    }
   }
 
-  async updateConfiguration(id: unknown, request: unknown) {
+  async updateConfiguration(id: unknown, request: unknown, { partial = false } = {}) {
     return this.store.transaction(async database => {
       const user = await this.loadUser(database, id);
       if (!user) throw domainError(404, 'User not found');
-      await this.#applyConfiguration(database, user, request);
+      await this.#applyConfiguration(database, user, request, partial);
     });
   }
 

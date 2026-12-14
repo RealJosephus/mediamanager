@@ -195,7 +195,13 @@ function convert(value: unknown, rule: UserRule, path: string, raw: RawTokens, c
   }
   if (rule.type === 'guid') {
     if (typeof value !== 'string') return fail();
-    try { return nativeGuid(value); } catch { return fail(); }
+    try { return nativeGuid(value); } catch {
+      // The native Guid converter throws a FormatException at the model root.
+      if (/^\$\.(OrderedViews|GroupedFolders|MyMediaExcludes|LatestItemsExcludes)\[/i.test(path)) {
+        throw new BindingError('', 'Unrecognized Guid format.');
+      }
+      return fail();
+    }
   }
   if (rule.type === 'enum') {
     if (typeof value === 'number' && token && !/^-?\d+$/.test(token)) return fail();

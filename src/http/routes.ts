@@ -95,7 +95,7 @@ export interface DomainRouteServices {
   playlists?: { removeForDeletedUser(user: UserSnapshot): unknown };
   sessions: Pick<SessionService, 'logActivity' | 'getSessions' | 'reportCapabilities' | 'addUser' | 'removeUser'
     | 'playbackStart' | 'playbackProgress' | 'playbackStopped'>;
-  userData: Pick<UserDataService, 'get' | 'update' | 'setFavorite' | 'setLikes' | 'setPlayed'>;
+  userData: Pick<UserDataService, 'get' | 'update' | 'setFavorite' | 'setLikes' | 'setPlayed' | 'clearTrackSelections'>;
   hls?: { stop(deviceId: string | null, sessionId: string): unknown };
   metadata?: NonNullable<Parameters<typeof refreshItemDetail>[1]>['metadata'];
   configuration: Pick<ServerConfigurationValues, 'IsStartupWizardCompleted'>;
@@ -265,6 +265,21 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     await users.updateConfiguration((await updateTarget(context, 'User configuration update not allowed')).Id, body);
     return noContent();
   }, { body: true });
+  add('POST', '/Users/{userId}/Configuration/Partial', async context => {
+    const user = await updateTarget(context, 'User configuration update not allowed');
+    const body = validateUserBody('configuration', context.body);
+    if (!Object.keys(body).length && Object.keys(context.body).length) return badRequest();
+    await users.updateConfiguration(user.Id, body, { partial: true });
+    return noContent();
+  }, { body: true });
+  add('POST', '/Users/{userId}/TrackSelections/{type}/Delete', async context => {
+    const user = await updateTarget(context, 'User configuration update not allowed');
+    const mode = context.params.type.toLowerCase();
+    const type = mode === 'subtitles' ? 'subtitle' : mode;
+    if (type !== 'audio' && type !== 'subtitle') return badRequest();
+    await userData.clearTrackSelections(user.Id, type);
+    return noContent();
+  });
   add('POST', ['/Users/Password', '/Users/{userId}/Password'], async context => {
     const body = validateUserBody('password', context.body);
     const user = await updateTarget(context, 'User is not allowed to update the password.');
@@ -283,7 +298,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       await authentication.revokeUserTokens(user.Id, exceptToken);
     }
     return noContent();
-  }, { body: true });
+  }, { body: true, allowForm: 'emby' });
   add('POST', ['/Users', '/Users/{userId}'], async context => {
     const body = validateUserBody('update', context.body);
     await users.updateUser((await updateTarget(context, 'User update not allowed.')).Id, body);
@@ -786,18 +801,22 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     { body: false, bindBody: bindUserDataBody, bodyParameter: 'userDataDto' });
   add('POST', userDataPaths, context => itemUserData(context, 'POST', (userId, itemId) => userData.update(userId, itemId, context.body)),
     { body: true, bindBody: bindUserDataBody, bodyParameter: 'userDataDto' });
-  for (const method of ['POST', 'DELETE']) {
-    add(method, ['/UserFavoriteItems/{itemId}', '/Users/{userId}/FavoriteItems/{itemId}'], async context => userData.setFavorite((await requestUser(context)).Id, guid(context, 'itemId', ''), method === 'POST'));
-    add(method, ['/UserPlayedItems/{itemId}', '/Users/{userId}/PlayedItems/{itemId}'], async context => {
-      const datePlayed = method === 'POST' ? parsePlayedDate(context.query) : undefined;
+  for (const [method, embyDelete] of [['POST', false], ['DELETE', false], ['POST', true]] as const) {
+    const set = method === 'POST' && !embyDelete;
+    const paths = (kind: 'FavoriteItems' | 'PlayedItems') => embyDelete ? [`/Users/{userId}/${kind}/{itemId}/Delete`]
+      : [`/User${kind}/{itemId}`, `/Users/{userId}/${kind}/{itemId}`];
+    add(method, paths('FavoriteItems'), async context => userData.setFavorite((await requestUser(context)).Id, guid(context, 'itemId', ''), set));
+    add(method, paths('PlayedItems'), async context => {
+      const datePlayed = set ? parsePlayedDate(context.query) : undefined;
       const user = await requestUser(context);
       const itemId = guid(context, 'itemId', '');
       await library.getItemRecord(itemId, { user });
       const session = await sessions.logActivity({ ...context.auth, User: user, UserId: guidValue(user.Id, 'userId') }, { remoteEndPoint: context.remoteEndPoint });
-      const dto = await userData.setPlayed(user.Id, itemId, method === 'POST', { datePlayed });
-      for (const additional of session.AdditionalUsers) await userData.setPlayed(additional.UserId, itemId, method === 'POST', { datePlayed });
+      const dto = await userData.setPlayed(user.Id, itemId, set, { datePlayed });
+      for (const additional of session.AdditionalUsers) await userData.setPlayed(additional.UserId, itemId, set, { datePlayed });
       return dto;
     });
+    if (embyDelete) continue;
     add(method, ['/UserItems/{itemId}/Rating', '/Users/{userId}/Items/{itemId}/Rating'], async context => userData.setLikes((await requestUser(context)).Id, guid(context, 'itemId', ''), method === 'DELETE' ? null : boolean(context, 'likes', null)));
   }
 

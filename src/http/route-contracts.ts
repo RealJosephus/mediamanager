@@ -57,7 +57,7 @@ export interface RouteOptions<Body, QueryInput, Parameters extends RouteParamete
   policy?: RoutePolicy | ((context: RoutePolicyContext<Parameters>) => RoutePolicy);
   public?: boolean | ((context: RoutePublicContext<Parameters>) => boolean);
   body?: boolean;
-  allowForm?: boolean;
+  allowForm?: boolean | 'emby';
   optionalBody?: boolean;
   bindBody?: RouteBodyBinder<Body>;
   bindQuery?: RouteQueryBinder<QueryInput, Parameters>;

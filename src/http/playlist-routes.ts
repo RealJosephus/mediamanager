@@ -194,12 +194,14 @@ export function registerPlaylistRoutes(add: RouteRegistrar, { playlists, users }
     return noContent();
   });
 
-  add('DELETE', '/Playlists/{playlistId}/Items', async context => {
+  const removeItems = async (context: RouteContext) => {
     await service().remove(guidValue(context.params.playlistId, 'playlistId'), commaStringValues(context.query, 'entryIds'), {
       user: context.auth.User, isApiKey: context.auth.IsApiKey
     });
     return noContent();
-  });
+  };
+  add('DELETE', '/Playlists/{playlistId}/Items', removeItems);
+  add('POST', '/Playlists/{playlistId}/Items/Delete', removeItems);
 
   add('POST', '/Playlists/{playlistId}/Items/{itemId}/Move/{newIndex}', async context => {
     await service().move(guidValue(context.params.playlistId, 'playlistId'), context.params.itemId,

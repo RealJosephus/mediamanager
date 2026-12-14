@@ -10,6 +10,7 @@ import { tableDefinition } from '../../src/database/model.js';
 import { createTestRuntime } from '../helpers/runtime.ts';
 import { parseLosslessJson, stringifyNativeJson } from '../../src/core/json.js';
 import { parsePlayedDate } from '../../src/http/date-binding.js';
+import { nativeGuid } from '../../src/users/native.js';
 
 test('played-date binding retains CLR whitespace, repeated era markers and trailing NULs', () => {
   const options = { offsetMinutes: () => 0 };
@@ -133,6 +134,27 @@ test('real runtime HTTP binds session bodies and user data without losing Int64 
     rated = await call(`/UserItems/${itemId}/Rating`, { token, method: 'DELETE' });
     assert.equal('Rating' in fixtureObject(rated.body), false); assert.equal('Likes' in fixtureObject(rated.body), false);
     assert.equal((await call(`/Users/${second.Id}/FavoriteItems/${itemId}`, { token, method: 'POST' })).status, 403);
+    const userRoute = `/emby/Users/${first.Id}`;
+    const post = (route: string) => call(route, { token, method: 'POST' });
+    assert.equal((await post(`/emby/Users/${second.Id}/FavoriteItems/${itemId}/Delete`)).status, 403);
+    assert.equal((await post(`/emby/Users/${second.Id}/TrackSelections/audio/Delete`)).status, 403);
+    for (const [action, field] of [['FavoriteItems', 'IsFavorite'], ['PlayedItems', 'Played']] as const) {
+      const target = `${userRoute}/${action}/${itemId}`;
+      assert.equal((await post(target)).status, 200);
+      assert.equal((await runtime.userData.get(first.Id, itemId))![field], true);
+      assert.equal((await post(target + '/Delete')).status, 200);
+      assert.equal((await runtime.userData.get(first.Id, itemId))![field], false);
+    }
+    const where = { ItemId: itemId, UserId: nativeGuid(first.Id) };
+    await database.updateWhere('UserData', where, { AudioStreamIndex: 2, SubtitleStreamIndex: 3 });
+    assert.equal((await post(userRoute + '/TrackSelections/subtitles/Delete')).status, 204);
+    const tracks = (await database.rows('UserData', { where }))[0];
+    assert.equal(tracks.SubtitleStreamIndex, null);
+    assert.equal(tracks.AudioStreamIndex, 2);
+    assert.equal((await post(userRoute + '/TrackSelections/audio/Delete')).status, 204);
+    assert.equal((await database.rows('UserData', { where }))[0].AudioStreamIndex, null);
+    assert.equal((await post('/emby/Videos/ActiveEncodings/Delete?deviceId=shared-device')).status, 204);
+    assert.equal((await post('/emby/Videos/ActiveEncodings/Delete')).status, 400);
     assert.equal((await call('/Sessions/Playing/Stopped', { token, body: { itemId, positionTicks: -1n } })).status, 400);
     assert.equal((await call(`/Sessions/${(fixtureValue(login.body!, "SessionInfo") as Record<string, unknown>).Id}/User/${second.Id}`, { token, method: 'POST' })).status, 403);
     await runtime.users.updatePolicy(first.Id, { ...requireFixture(await runtime.users.getUser(first.Id), 'persisted test user').Policy, IsAdministrator: true });
