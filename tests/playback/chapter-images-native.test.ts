@@ -275,7 +275,8 @@ test('chapter images and trickplay regenerate, move, and round-trip through Nati
     const storageConfiguration = await writeLocalFixtureStorage(path.join(referenceRoot, 'fixture-storage.json'), referenceRoot);
     runtime = await createTestRuntime({ ...configuration, database, storageConfiguration, portableMountContract,
       onError: error => ((evidence.diagnostics ??= []) as unknown[]).push(output.publicError(error).message) });
-    const nodeRequest = requestAt('http://127.0.0.1:' + runtime.networkHost.listeners.find(entry => entry.scheme === 'http')!.port);
+    const playbackOrigin = 'http://127.0.0.1:' + runtime.networkHost.listeners.find(entry => entry.scheme === 'http')!.port;
+    const nodeRequest = requestAt(playbackOrigin);
     evidence.node.task = await execute(nodeRequest, chapterImagesTaskId);
     const nodeImage = await nodeRequest(imageRoute);
     evidence.node.image = { type: nodeImage.type, bytes: nodeImage.bytes.length, sha256: sha256(nodeImage.bytes) };
@@ -290,6 +291,20 @@ test('chapter images and trickplay regenerate, move, and round-trip through Nati
     assert.deepEqual(evidence.node.trickplay, evidence.native.trickplay);
     evidence.node.imageStream = await readAdvertisedTrickplay(nodeRequest, evidence.node.trickplay);
     assert.deepEqual(evidence.node.imageStream, evidence.native.imageStream);
+    // URL-only players must be able to seek to an Emby preview without
+    // forwarding the initial request's Authorization header to the tile.
+    const embyTiles = new URL('/emby' + trickplayRoute + 'tiles.m3u8', playbackOrigin);
+    const playlist = await fetch(embyTiles, { headers: { Authorization: authorization }, signal: t.signal });
+    assert.equal(playlist.status, 200);
+    const uri = (await playlist.text()).split(/\r?\n/u).find(line => line && !line.startsWith('#'));
+    assert.ok(uri);
+    const preview = new URL(uri, embyTiles);
+    assert.equal(preview.origin, playbackOrigin);
+    assert.equal(preview.pathname, '/emby' + trickplayRoute + '0.jpg');
+    assert.ok(preview.searchParams.get('api_key') === current.accessToken);
+    const image = await fetch(preview, { signal: t.signal });
+    assert.equal(image.status, 200);
+    assert.equal(sha256(Buffer.from(await image.arrayBuffer())), evidence.node.trickplay.sha256);
     await setTrickplayOptions(nodeRequest, true);
     await moveTiles(nodeRequest, evidence.node.trickplay, true);
     await refreshTiles(nodeRequest, evidence.node.trickplay);

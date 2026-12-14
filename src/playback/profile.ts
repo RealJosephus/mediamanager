@@ -174,17 +174,16 @@ export function containsContainer(profile: string | null | undefined, value: str
 // ffprobe can identify one input as e.g. mov,mp4,m4a,3gp,3g2,mj2.
 // StreamBuilder takes the first format supported by the matching profile.
 // For Emby original URLs prefer the real extension among those formats.
-export function originalContainer(source: Pick<NegotiationSource, 'Path' | 'Container'>, profile?: DirectPlayProfile, preferExtension = true) {
+export function originalContainers(source: Pick<NegotiationSource, 'Path' | 'Container'>, profile?: DirectPlayProfile, preferExtension = true) {
   const allowed = profile && get(profile, 'Container');
-  const formats = source.Container?.split(',').map(name => name.trim())
+  const formats = (source.Container ?? '').split(',').map(name => name.trim())
     .filter(name => /^[a-z0-9][a-z0-9_-]*$/iu.test(name) && containsContainer(allowed, name));
-  if (!formats?.length) return;
   if (preferExtension && formats.length > 1) {
     const extension = source.Path?.split(/[?#]/u, 1)[0].match(/\.([a-z0-9_-]+)$/iu)?.[1].toLowerCase();
-    const match = formats.find(name => name.toLowerCase() === (extension === 'm4v' ? 'mp4' : extension));
-    if (match) return match;
+    const index = formats.findIndex(name => name.toLowerCase() === (extension === 'm4v' ? 'mp4' : extension));
+    if (index > 0) formats.unshift(...formats.splice(index, 1));
   }
-  return formats[0];
+  return formats;
 }
 
 const reasonNames = ['ContainerNotSupported', 'VideoCodecNotSupported', 'AudioCodecNotSupported', 'SubtitleCodecNotSupported', 'AudioIsExternal', 'SecondaryAudioNotSupported',
@@ -494,21 +493,24 @@ export function negotiateSource<Source extends NegotiationSource>(source: Source
       if (!video && !analyzed.some(entry => !(entry.failed & reasons.ContainerNotSupported))) mask |= reasons.VideoCodecNotSupported;
     }
   }
-  if (compatible && (video || options.embyClient) && source.Container?.includes(',')) {
-    source.Container = originalContainer(source, compatible.entry, options.embyClient === true) ?? source.Container;
-  }
   const directPlay = Boolean(compatible && options.EnableDirectPlay !== false && source.SupportsDirectPlay);
   const streamAllowed = options.EnableDirectStream !== false && source.SupportsDirectStream !== false
     && (!video || options.AllowVideoStreamCopy !== false) && (!audio || options.AllowAudioStreamCopy !== false);
   // Emby reads the original over HTTP. Jellyfin's stream.<container>
   // without Static remuxes the selected tracks and must work without encoders.
-  const canStreamInstead = Boolean(!directPlay && compatible && source.SupportsDirectStream && streamAllowed
+  const streamCandidate = !directPlay && compatible && source.SupportsDirectStream && streamAllowed
     && options.EnableRemuxing !== false && !source.LiveStreamId && !source.IsInfiniteStream && !source.RequiresOpening
-    && (source.Protocol === 'File' || source.Protocol === 'Http')
-    && (options.embyClient || video && videoStream && options.CanRemux?.(source, {
-      MediaType: item.MediaType, Container: source.Container?.split(',')[0], AudioStreamIndex: compatible.audio?.Index,
+    && (source.Protocol === 'File' || source.Protocol === 'Http');
+  const formats = compatible && (video || options.embyClient) ? originalContainers(source, compatible.entry, options.embyClient === true) : [];
+  // A decoder may accept both MOV and MP4 while only MP4 is a viable
+  // packet-copy output. Advertise the container the endpoint can actually mux.
+  const copyContainer = streamCandidate && !options.embyClient && video && videoStream
+    ? formats.find(Container => options.CanRemux?.(source, {
+      MediaType: item.MediaType, Container, AudioStreamIndex: compatible?.audio?.Index,
       SubtitleStreamIndex: options.SubtitleStreamIndex, PermitAudioEncoding: false, PermitVideoEncoding: false,
-    })));
+    })) : undefined;
+  const canStreamInstead = Boolean(streamCandidate && (options.embyClient || copyContainer));
+  if (source.Container?.includes(',') && formats.length) source.Container = copyContainer ?? formats[0];
   // Both mobile clients disable DirectPlay when requesting a different
   // quality. Keep an executable conversion in that case.
   const transcode = !directPlay && (!canStreamInstead || options.EnableDirectPlay === false)

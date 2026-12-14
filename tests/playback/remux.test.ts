@@ -50,11 +50,17 @@ test('playback uses a single supported container for original URLs and copy-only
     const source = { ...structuredClone(reference.sources[0].source), Container: 'mov,mp4,m4a,3gp,3g2,mj2', Path };
     const profile = { DirectPlayProfiles: [{ Type: 'Video', Container, VideoCodec: 'h264', AudioCodec: 'aac' }] };
     return negotiateSource(source, item, profile, { embyClient, EnableDirectPlay: false, EnableTranscoding: false,
-      CanRemux: (_input, options) => options.Container === 'mp4' });
+      CanRemux: (input, options) => {
+        try {
+          const plan = remuxPlan(input, options);
+          return plan.audioOutput?.encoder === 'copy' && plan.videoOutput?.encoder === 'copy';
+        } catch { return false; }
+      } });
   };
-  const copy = select(false, 'mp4', '/film.mp4');
+  const copy = select(false, 'mp4,m4v,mov', '/film.mp4');
   assert.equal(copy.Container, 'mp4');
   assert.equal(copy.SupportsDirectStream, true);
+  assert.equal(select(false, 'mov', '/film.mp4').SupportsDirectStream, false);
   assert.equal(select(true, 'mov,mp4', 'https://media.invalid/film.MP4?sig=example.mov').Container, 'mp4');
   assert.equal(select(true, 'mov,mp4', '/film.mov').Container, 'mov');
   assert.equal(select(true, 'mp4', '/film.mov').Container, 'mp4');
