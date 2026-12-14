@@ -25,6 +25,7 @@ export interface RoutePublicContext<Parameters extends RouteParameters = RoutePa
   request: IncomingMessage;
   query: URLSearchParams;
   params: Parameters;
+  hasToken?: boolean;
 }
 
 export interface RoutePolicyContext<Parameters extends RouteParameters = RouteParameters> {

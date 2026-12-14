@@ -58,7 +58,7 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
   try {
     database = await PostgresDatabase.open({ connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES, schema, create: true });
     await seed(database);
-    runtime = await createTestRuntime({ database, configuration: { UICulture: 'en-US', IsStartupWizardCompleted: true }, serverId: library.serverId, programDataPath: state.root,
+    runtime = await createTestRuntime({ database, configuration: { UICulture: 'en-US', IsStartupWizardCompleted: true, EnableLegacyAuthorization: false }, serverId: library.serverId, programDataPath: state.root,
       vfs: fixture.vfs, identityMap: fixture.identityMap, remuxOptions: { onProcess: entry => processes.push(entry.args) }, onError: () => {} });
     const user = await runtime.users.createUser({ Name: 'RemuxReader', Password: 'isolated-remux-password' });
     const policy = { ...library.user.Policy, EnableAudioPlaybackTranscoding: false, EnableVideoPlaybackTranscoding: false, EnablePlaybackRemuxing: true };
@@ -74,6 +74,57 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
       const response = await fetch(origin + `/Items/${sourceId}/PlaybackInfo`, { method: 'POST', headers, body: JSON.stringify({ DeviceProfile: entry.profile, MediaSourceId: sourceId, ...(entry.options as object) }) });
       assert.equal(response.status, 200); return response.json();
     };
+    const directProfile = { ...reference.profiles[0].profile,
+      DirectPlayProfiles: [{ Type: 'Video', Container: 'mkv', VideoCodec: 'h264', AudioCodec: 'aac' }] };
+    const embyInfo = async (query: string, profile = directProfile) => {
+      const response = await fetch(origin + `/emby/Items/${id}/PlaybackInfo?UserId=${user.Id}&IsPlayback=true&AutoOpenLiveStream=false&${query}`, {
+        method: 'POST', headers: { 'X-Emby-Authorization': `Emby Client="Emby Android", Token="${token}"`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ DeviceProfile: profile }) });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('cache-control'), 'private, no-store');
+      return response.json();
+    };
+    const original = Buffer.from(reference.sources[0].media, 'base64');
+    const checkRange = async (url: string, start: number, bytes = original, auth: Record<string, string> = {}) => {
+      const end = start + 31;
+      const response = await fetch(url, { headers: { ...auth, Range: `bytes=${start}-${end}` } });
+      assert.equal(response.status, 206);
+      assert.equal(response.headers.get('content-range'), `bytes ${start}-${end}/${bytes.length}`);
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes.subarray(start, end + 1));
+    };
+    const direct = (await embyInfo('EnableDirectPlay=true&EnableDirectStream=true&AudioStreamIndex=2&SubtitleStreamIndex=-1')).MediaSources[0];
+    assert.equal(direct.DefaultAudioStreamIndex, 2);
+    assert.equal(direct.DefaultSubtitleStreamIndex, -1);
+    assert.equal(direct.SupportsDirectPlay, true);
+    assert.equal(direct.SupportsDirectStream, true);
+    const staticUrl = origin + '/emby' + direct.DirectStreamUrl;
+    const media = new URL(staticUrl);
+    assert.equal(media.pathname, `/emby/Videos/${id}/stream.mkv`);
+    assert.equal(media.searchParams.get('Static'), 'true');
+    assert.equal(media.searchParams.get('mediaSourceId'), id);
+    assert.equal(media.searchParams.get('deviceId'), 'remux-fixture');
+    assert.ok(media.searchParams.get('api_key') === token);
+    assert.ok(direct.ETag);
+    assert.equal(media.searchParams.get('Tag'), direct.ETag);
+    assert.equal(media.searchParams.has('PlaySessionId'), false);
+    const head = await fetch(staticUrl, { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get('content-length'), String(original.length));
+    for (const start of [0, original.length - 32, 128]) await checkRange(staticUrl, start);
+    const jellyfin = await info({ profile: directProfile, options: { MediaSourceId: itemId, AudioStreamIndex: 2 } });
+    assert.equal(jellyfin.MediaSources[0].DirectStreamUrl, undefined);
+    assert.equal(jellyfin.MediaSources[0].DefaultAudioStreamIndex, 2);
+    const file = origin + `/Videos/${id}/stream?Static=true&MediaSourceId=${itemId}&DeviceId=remux-fixture&PlaySessionId=${jellyfin.PlaySessionId}`;
+    for (const name of ['ApiKey', 'api_key', 'X-Emby-Token']) await checkRange(file + '&' + name + '=' + token, 32);
+    await checkRange(file, 64, original, { Authorization: `MediaBrowser Client="Jellyfin Android", Token="${token}"` });
+    await checkRange(file, 96, original, { 'X-Emby-Token': token });
+    const initialReads = fixture.requests.length;
+    for (const name of ['ApiKey', 'api_key', 'X-Emby-Token']) assert.equal((await fetch(file + '&' + name + '=expired')).status, 401);
+    await runtime.users.updatePolicy(user.Id, { ...policy, EnableMediaPlayback: false });
+    assert.equal((await fetch(staticUrl)).status, 403);
+    await runtime.users.updatePolicy(user.Id, policy);
+    assert.equal(fixture.requests.length, initialReads);
+    assert.equal(processes.length, 0, 'Reading the original bytes must not start an encoder.');
     let remuxUrl: string | URL | undefined;
     for (const expected of reference.http) {
       const entry = reference.profiles.find(value => value.name === expected.name);
@@ -131,11 +182,20 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
     for (const row of await database.rows('MediaStreamInfos', { where: { ItemId: alternateId } })) await database.delete('MediaStreamInfos', { ItemId: alternateId, StreamIndex: row.StreamIndex });
     for (const stream of reference.sources[0].source.MediaStreams) await database.insert('MediaStreamInfos', probeStreamRow(alternateId, stream));
     fixture.replace('/version.mkv', Buffer.from(reference.sources[0].media, 'base64'));
+    const pinned = await embyInfo(`MediaSourceId=${alternateId}&AudioStreamIndex=2`);
+    assert.deepEqual(pinned.MediaSources.map((source: { Id: string }) => source.Id), [alternate]);
+    assert.equal(pinned.MediaSources[0].DefaultAudioStreamIndex, 2);
+    const versionUrl = origin + '/emby' + pinned.MediaSources[0].DirectStreamUrl;
+    assert.equal(new URL(versionUrl).searchParams.get('mediaSourceId'), alternate);
+    const beforeVersion = fixture.requests.length;
+    await checkRange(versionUrl, 256);
+    assert.ok(fixture.requests.slice(beforeVersion).some(entry => entry.path === '/version.mkv' && entry.method === 'GET'));
     const selectedRemux = `/Videos/${id}/stream.mp4?mediaSourceId=${alternate}`;
     const selectedResponse = await fetch(origin + selectedRemux, { headers }); assert.equal(selectedResponse.status, 200); await selectedResponse.arrayBuffer();
     assert.ok(fixture.requests.some(request => request.path === '/version.mkv' && request.method === 'GET'));
     await runtime.users.updatePolicy(user.Id, { ...policy, BlockedTags: ['restricted-version'] });
     const restrictedReads = fixture.requests.length;
+    assert.equal((await fetch(versionUrl)).status, 404);
     for (const url of [...versionPaths, selectedRemux]) assert.equal((await fetch(origin + url, { headers })).status, 404, url);
     const unavailable = await fetch(origin + `/Items/${id}/PlaybackInfo`, { method: 'POST', headers, body: JSON.stringify({ DeviceProfile: reference.profiles[0].profile, MediaSourceId: alternate }) });
     assert.deepEqual(await unavailable.json(), { MediaSources: [], ErrorCode: 'NoCompatibleStream' });
