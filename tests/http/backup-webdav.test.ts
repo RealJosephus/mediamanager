@@ -34,6 +34,7 @@ test('backup rejects an unidentifiable WebDAV volume before publishing any archi
     await writeFile(marker, '1');
     const refused = await request('/Backup/Create', { method: 'POST', body: { Database: true, Metadata: true } });
     assert.equal(refused.status, 422);
+    assert.deepEqual(refused.body, { status: 422, title: 'Backup validation failed', code: 'missing_volume_identity' });
     assert.deepEqual(await backups!.list(), []);
     const databaseOnly = await backups!.create({ Database: true, Metadata: false, Subtitles: false, Trickplay: false });
     assert.ok(databaseOnly.Path);

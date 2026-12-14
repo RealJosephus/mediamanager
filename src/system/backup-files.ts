@@ -9,6 +9,7 @@ import { identityPathStyle, parseSourceUri, sourceUriPath, sourceUriWithin } fro
 import { nativePathWithin } from '../library/native-path.js';
 import { nativeDateFromUnixNanoseconds } from '../users/native.js';
 import { maxBackupEntries } from './backup-archive.js';
+import { BackupRejection, type BackupReason } from './backup-rejection.js';
 import type { StorageFileStat, StorageFileSystem } from '../storage/files.js';
 import type { ExactInteger } from '../storage/range.js';
 import type { createConfiguredStorage } from '../storage-bootstrap.js';
@@ -118,26 +119,26 @@ export function storageDefinitionTarget(filename: string): BackupTarget {
 
 export async function validateRestoreTarget(files: StorageFileSystem, target: Pick<BackupTarget, 'filename' | 'api'>, key: string,
   { modified, requireSource = false }: { modified?: string; requireSource?: boolean } = {}) {
-  const invalid = (detail: string) => Object.assign(new Error('Cannot restore ' + key + ': ' + detail), { status: 422 });
+  const invalid = (reason: BackupReason, detail: string) => new BackupRejection(reason, 'Cannot restore ' + key + ': ' + detail);
   const capabilities = files.resolve(target.filename).capabilities;
   for (const name of ['create', 'replace', 'atomicReplace'] as const) {
-    if (!capabilities[name]) throw invalid('the storage mount does not support ' + name + '.');
+    if (!capabilities[name]) throw invalid('unwritable_volume', 'the storage mount does not support ' + name + '.');
   }
-  if (modified !== undefined && !capabilities.writeModified) throw invalid('the storage mount cannot restore the modification time.');
+  if (modified !== undefined && !capabilities.writeModified) throw invalid('unsupported_timestamp', 'the storage mount cannot restore the modification time.');
   const stat = async (filename: string) => {
     try { return await files.lstat(filename); }
     catch (error) { if (failureProperty(error, 'code') !== 'ENOENT' || failureProperty(error, 'errors') !== undefined) throw error; }
   };
   const existing = await stat(target.filename);
   if (requireSource && !existing?.isFile()) throw changedFile(key);
-  if (existing && !existing.isFile()) throw invalid('the destination is not a regular file.');
-  if (!existing && !capabilities.delete) throw invalid('the mount cannot roll back a new file.');
+  if (existing && !existing.isFile()) throw invalid('invalid_destination', 'the destination is not a regular file.');
+  if (!existing && !capabilities.delete) throw invalid('rollback_unsupported', 'the mount cannot roll back a new file.');
   for (let parent = target.api.dirname(target.filename); ; parent = target.api.dirname(parent)) {
     const info = await stat(parent);
     if (info?.isDirectory()) break;
     const parentCapabilities = files.resolve(parent).capabilities;
     if (info || !parentCapabilities.mkdir || !parentCapabilities.delete || parent === target.api.dirname(parent)) {
-      throw invalid('the destination directory cannot be created and rolled back.');
+      throw invalid('directory_unavailable', 'the destination directory cannot be created and rolled back.');
     }
   }
 }
@@ -271,7 +272,7 @@ export async function captureBackupFiles(roots: readonly BackupRoot[], backupDir
     };
     if (version !== undefined && (version !== fileVersion(before) || storageBinding !== attributes.storageBinding)) throw changedFile(key);
     if (storage && !/^[0-9a-f]{64}$/u.test(attributes.storageBinding ?? '')) {
-      throw Object.assign(new Error('Cannot back up ' + key + ' without a stable storage volume identity.'), { status: 422 });
+      throw new BackupRejection('missing_volume_identity', 'Cannot back up ' + key + ' without a stable storage volume identity.');
     }
     if (storage) await observe(() => validateRestoreTarget(storage.fileSystem, { filename, api: root.api }, key,
       { modified: attributes.modified, requireSource: true }));
@@ -334,7 +335,7 @@ export async function validateHostRestoreTarget(target: BackupTarget, key: strin
       }
     }
   } catch (cause) {
-    throw Object.assign(new Error('Cannot restore host file ' + key + ': ' + String(failureProperty(cause, 'message')), { cause }), { status: 422 });
+    throw new BackupRejection('host_file_unavailable', 'Cannot restore host file ' + key + ': ' + String(failureProperty(cause, 'message')), { cause });
   }
 }
 

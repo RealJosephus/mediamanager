@@ -400,7 +400,9 @@ test('restore checks server and engine versions before restart admission and aga
   await writeFile(config, '<marker>current</marker>');
   const rejectAdmission = { admit() { assert.fail('An incompatible restore reserved a restart'); } };
   const pending = path.join(active!.pending, 'request.json');
-  assert.equal((await request('/Backup/Restore', { method: 'POST', body: { ArchiveFileName: archive.Path } })).status, 422);
+  const rejected = await request('/Backup/Restore', { method: 'POST', body: { ArchiveFileName: archive.Path } });
+  assert.equal(rejected.status, 422);
+  assert.deepEqual(rejected.body, { status: 422, title: 'Backup validation failed', code: 'newer_server_required' });
   await assert.rejects(older.stageRestore(archive.Path, testDouble<import('../../src/system/lifecycle.js').LifecycleControl>(rejectAdmission)), { status: 422 });
   await assert.rejects(stat(pending), { code: 'ENOENT' });
   for (const [field, value] of [['BackupEngineVersion', '2.0.0'], ['ServerVersion', 'invalid']] satisfies [unknown, unknown][]) {
