@@ -122,11 +122,21 @@ test('postgres: shutdown during a library refresh releases the user root loaded 
 
 test('rapid collection edits retain the last membership after the background queue drains', enabled, async t => {
   const state = await setup(t, { refresh: true });
+  // The real refresh checks .ignore above the generated collection. Give it
+  // an isolated read-only ancestor tree, separate from media access.
+  const ancestors = path.join(state.root, 'empty-ancestors');
+  await fs.mkdir(ancestors);
+  const config = state.runtime.storage.configuration(), style = process.platform === 'win32' ? 'windows' : 'posix';
+  config.instances.push({ id: 'ancestors', type: 'local', config: { root: ancestors, writable: false } });
+  config.mounts.push({ path: '/ancestors', instanceId: 'ancestors', capabilities: {} });
+  config.ignorePrefixes = [{ identityRoot: path.parse(state.root).root, accessRoot: '/ancestors', style,
+    caseSensitive: style === 'posix', returnAccess: 'Known empty ancestors of the isolated collection.' }];
+  await state.runtime.storage.configure(config);
   const created = await state.request('/Collections?name=Edits&ids=' + movieIds[0]);
   assert.equal(created.status, 200);
-  const id = created.body.Id, path = `/Collections/${id}/Items?ids=`;
-  assert.equal((await state.request(path + movieIds[0], { method: 'DELETE' })).status, 204);
-  assert.equal((await state.request(path + movieIds[1])).status, 204);
+  const id = created.body.Id, items = `/Collections/${id}/Items?ids=`;
+  assert.equal((await state.request(items + movieIds[0], { method: 'DELETE' })).status, 204);
+  assert.equal((await state.request(items + movieIds[1])).status, 204);
   await state.runtime.metadata!.drain();
   const collection = await state.runtime.itemCreation!.getItemById(id);
   assert.deepEqual(await state.links(collection!.Id), [idKey(movieIds[1])]);

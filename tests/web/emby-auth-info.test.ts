@@ -91,9 +91,12 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     const viewReads = new Set<Request>();
     let lastViewRead = 0;
     page.on('request', request => {
+      // A hard reload replaces the document. Chromium may never deliver a
+      // terminal event for requests owned by the discarded document.
+      if (request.isNavigationRequest() && request.frame() === page!.mainFrame()) viewReads.clear();
       const url = new URL(request.url());
       if (request.method() === 'GET' && url.origin === fixture!.origin
-        && /\/(?:Views|ThemeMedia|Items(?:\/Latest|\/Resume)?)$/iu.test(url.pathname)) {
+        && /\/(?:Views|ThemeMedia)$/iu.test(url.pathname)) {
         viewReads.add(request);
         lastViewRead = Date.now();
       }
@@ -104,7 +107,8 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     const waitForView = async () => {
       const started = Date.now();
       while (viewReads.size || Date.now() - Math.max(started, lastViewRead) < 500) {
-        assert.ok(Date.now() - started < 30000, 'Timed out waiting for the current Emby view to finish loading.');
+        assert.ok(Date.now() - started < 30000, 'Pending Emby view paths: ' +
+          [...viewReads].map(request => new URL(request.url()).pathname).join(', '));
         await delay(50);
       }
     };
@@ -260,18 +264,21 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     report.steps.push('visible-display-setting-save', 'postgres-setting-readback');
     // The form mounts before hydration and background traffic can continue
     // while it is usable. Observe this reload's account and socket instead.
-    const reloadSettings = async () => {
+    const reloadSettings = async (display = false) => {
       const previous = report.sockets.length;
+      const views = display ? page!.waitForResponse(response => new URL(response.url()).origin === fixture!.origin
+        && /\/Views$/iu.test(new URL(response.url()).pathname) && response.request().method() === 'GET') : undefined;
       const [response] = await Promise.all([page!.waitForResponse(response => {
         const url = new URL(response.url());
         return url.origin === fixture!.origin && response.request().method() === 'GET'
           && url.pathname.toLowerCase() === '/emby/usersettings/' + fixture!.userId.toLowerCase();
-      }), page!.reload()]);
+      }), page!.reload(), views]);
       assert.equal(response.status(), 200);
       assert.equal(await response.finished(), null);
+      if (views) assert.equal(await (await views).finished(), null);
       await waitForKeepAlive(previous);
     };
-    await reloadSettings();
+    await reloadSettings(true);
     await toggle.waitFor({ state: 'visible' });
     await page.waitForFunction(expected =>
       document.querySelector<HTMLInputElement>('input[data-settingmethod="enableAutoFolderJumpThrough"]')?.checked === expected, !initial);
