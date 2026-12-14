@@ -85,6 +85,7 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
 export interface DomainRouteServices {
   authentication: {
     login(request: unknown, auth: RouteAuthentication, options: { remoteEndPoint: string | null }): unknown;
+    consumePasswordLogin?(token: string, user: UserSnapshot, remoteEndPoint: string | null): boolean;
     revokeUserTokens(userId: unknown, exceptToken?: string | null): unknown;
     logout(token: string | null | undefined): unknown;
   };
@@ -301,11 +302,22 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       await authentication.revokeUserTokens(user.Id, exceptToken);
     } else {
       const explicitId = context.params.userId ?? query(context, 'userId');
+      const newPassword = member(body, 'NewPw') ?? '';
       if (!context.auth.IsAdministrator || explicitId && guidValue(explicitId, 'userId') === context.auth.UserId) {
-        const verified = await users.authenticateUser(user.Username, member(body, 'CurrentPw') ?? '', { remoteEndPoint: context.remoteEndPoint, isUserSession: false });
-        if (!verified) return new HttpResult(403, 'Invalid user or password entered.');
+        const recentLoginForm = user.Password && selfChange && context.embyClient && !context.auth.IsApiKey
+          && context.auth.Client?.toLowerCase() === 'emby web' && explicitId && typeof newPassword === 'string' && newPassword.length
+          && /^application\/x-www-form-urlencoded(?:\s*;|$)/iu.test(context.request.headers['content-type'] ?? '')
+          && member(context.body, 'CurrentPw') === undefined && member(context.body, 'CurrentPassword') === undefined;
+        if (recentLoginForm) {
+          if (!exceptToken || !authentication.consumePasswordLogin?.(exceptToken, user, context.remoteEndPoint)) {
+            return new HttpResult(403, 'Sign in again before changing your password.');
+          }
+        } else {
+          const verified = await users.authenticateUser(user.Username, member(body, 'CurrentPw') ?? '', { remoteEndPoint: context.remoteEndPoint, isUserSession: false });
+          if (!verified) return new HttpResult(403, 'Invalid user or password entered.');
+        }
       }
-      await users.changePassword(user.Id, member(body, 'NewPw') ?? '');
+      await users.changePassword(user.Id, newPassword, { expectedPassword: user.Password });
       await authentication.revokeUserTokens(user.Id, exceptToken);
     }
     return noContent();

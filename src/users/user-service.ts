@@ -666,7 +666,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     this.emit('UserUpdated', result.user);
   }
 
-  async changePassword(id: unknown, password: unknown) {
+  async changePassword(id: unknown, password: unknown, { expectedPassword }: { expectedPassword?: string | null } = {}) {
     if (typeof password !== 'string') throw domainError(400, 'Password must be a string.');
     if (!password.isWellFormed()) throw domainError(400, 'Password contains invalid Unicode characters.');
     const existing = await this.store.run(database => this.loadUser(database, id), { readOnly: true });
@@ -677,6 +677,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     const user = await this.store.transaction(async database => {
       const user = await this.loadUser(database, id);
       if (!user) throw domainError(404, 'User not found');
+      if (expectedPassword !== undefined && expectedPassword !== user.Password) throw domainError(403, 'The password has changed.');
       if (user.Policy.IsAdministrator && clrTrim(password) === '') throw domainError(400, 'Admin user passwords must not be empty');
       if (usesDefaultProvider(user)) {
         const nextHash = password ? (hash ?? await createPasswordHash(password)) : null;

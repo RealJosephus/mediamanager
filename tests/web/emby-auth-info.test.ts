@@ -299,6 +299,17 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     const [stopped] = await Promise.all([responseFor(/\/Sessions\/Playing\/Stopped$/iu), page.goBack()]);
     assert.equal(stopped.status(), 204);
     report.steps.push('decoded-original-video', 'playback-progress-and-stop');
+    const newPassword = randomUUID();
+    fixture.secrets.add(newPassword);
+    const profile = new URL(home);
+    profile.hash = `!/settings/profile.html?serverId=${fixture.source.serverId}&userId=${fixture.userId}`;
+    await page.goto(profile.href);
+    await page.locator('.txtNewPassword:visible').fill(newPassword);
+    await page.locator('.txtNewPasswordConfirm:visible').fill(newPassword);
+    assert.equal(await page.locator('.txtCurrentPassword:visible').count(), 0);
+    const [passwordChange] = await Promise.all([responseFor(/\/Users\/[^/]+\/Password$/iu), visible('Save Password').click()]);
+    assert.equal(passwordChange.status(), 204);
+    report.steps.push('profile-password-change');
     await Promise.all(resourceChecks);
     assert.deepEqual(report.infoErrors, []);
     assert.deepEqual(report.externalScriptErrors, []);

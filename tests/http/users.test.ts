@@ -303,6 +303,30 @@ test('HTTP permissions enforce elevation, own-user updates, last administrator a
   assert.equal((await request('/Users/AuthenticateByName', { method: 'POST', body: { Username: 'Reader', Pw: 'reader password' } })).status, 403);
 });
 
+test('Emby password-only forms require a fresh single-use password login on the same session', async t => {
+  const { request, runtime } = await setup(t);
+  const user = await runtime.users.createUser({ Name: 'Password form', Password: 'first password' });
+  const login = (Pw: string, device: string) => request('/Users/AuthenticateByName', {
+    method: 'POST', body: { Username: user.Name, Pw }, device,
+  });
+  const authorization = (token = '') => ({ Authorization:
+    `MediaBrowser Client="Emby Web", Device="Browser", DeviceId="web", Version="26"${token ? `, Token="${token}"` : ''}` });
+  const other = (await login('first password', 'other')).data.AccessToken;
+  const web = await request<Authentication>('/emby/Users/AuthenticateByName', { method: 'POST', headers: authorization(),
+    body: { Username: user.Name, Pw: 'first password' } });
+  const token = web.data.AccessToken, path = `/emby/Users/${user.Id}/Password`;
+  const submit = (value: string, body = 'NewPw=new+password') => request(path, { method: 'POST',
+    headers: authorization(value), body, contentType: 'application/x-www-form-urlencoded; charset=UTF-8' });
+  assert.equal((await submit(other)).status, 403);
+  assert.equal((await submit(token, 'CurrentPw=wrong&NewPw=invalid')).status, 403);
+  assert.equal((await submit(token)).status, 204);
+  assert.equal((await submit(token, 'NewPw=again')).status, 403);
+  assert.equal((await request('/Users/Me', { token: other })).status, 401);
+  assert.equal((await request('/Users/Me', { token })).status, 200);
+  assert.equal((await login('first password', 'check')).status, 401);
+  assert.equal((await login('new password', 'check')).status, 200);
+});
+
 test('HTTP password changes preserve only the current token and reject old credentials', async t => {
   const { request, runtime, adminToken } = await setup(t);
   const created = await request('/Users/New', { method: 'POST', token: adminToken, body: { Name: 'Reader', Password: 'old password' } });
