@@ -7,13 +7,18 @@ import { namedConfigurationRoots, type NamedConfigurationStore } from '../core/n
 import type { ConfigurationValues } from '../core/configuration-contract.js';
 import type { LiveTvConfigurationAccess } from '../core/live-tv-configuration-store.js';
 import type { ServerConfigurationStore } from '../core/server-configuration-store.js';
-import type { RouteRegistrar } from './route-contracts.js';
+import type { RouteBindingContext, RouteRegistrar } from './route-contracts.js';
 
 interface ConfigurationRouteServices {
   configuration: Readonly<ConfigurationValues>;
   configurationStore?: Pick<ServerConfigurationStore, 'replaceConfiguration'>;
   liveTv?: LiveTvConfigurationAccess;
   namedConfiguration?: Pick<NamedConfigurationStore, 'getConfiguration' | 'saveConfiguration'>;
+}
+
+function configurationRequest(body: unknown, source: string, { embyClient }: RouteBindingContext) {
+  return embyClient ? { emby: true as const, value: body }
+    : { emby: false as const, value: bindServerConfiguration(body, source) };
 }
 
 export function registerConfigurationRoutes(add: RouteRegistrar, services: ConfigurationRouteServices) {
@@ -40,8 +45,7 @@ export function registerConfigurationRoutes(add: RouteRegistrar, services: Confi
     return noContent();
   }, { policy: elevated, body: true, bodyParameter: 'configuration',
     bodyType: 'MediaBrowser.Model.Configuration.ServerConfigurationDto',
-    bindBody: (body, source, { embyClient }) => embyClient ? { emby: true as const, value: body }
-      : { emby: false as const, value: bindServerConfiguration(body, source) } });
+    bindBody: configurationRequest });
   add('POST', '/System/Configuration/Partial', async context => {
     await serialize(() => saveEmbyConfiguration(services, context.body, true));
     return noContent();

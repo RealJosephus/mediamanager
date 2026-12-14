@@ -198,7 +198,7 @@ test('Emby user patches preserve omitted fields and password forms keep the orig
   const signIn = (Pw: string) => request('/Users/AuthenticateByName', { method: 'POST', body: { Username: 'Preferences', Pw } });
   const token = (await signIn('first + secret')).data.AccessToken;
   const path = `/emby/Users/${user.Id}`;
-  const post = (route: string, body: object) => request(route, { method: 'POST', token, body });
+  const post = (route: string, body: Record<string, unknown>) => request(route, { method: 'POST', token, body });
   const patch = path + '/Configuration/Partial';
   assert.equal((await post(path + '/Configuration', { AudioLanguagePreference: 'pt-br', SubtitleLanguagePreference: 'zh-cn',
     SubtitleMode: 'Always', OrderedViews: ['1'.repeat(32)] })).status, 204);
