@@ -60,6 +60,12 @@ test('source action registration preserves elevation, typed bodies, aliases and 
   assert.deepEqual(calls.at(-1)!.args, [{ type: ' controlled ', id: null, location: null, country: 'US' }]);
   assert.equal(((await invoke('DELETE /LiveTv/TunerHosts', 'id=%20%20')) as Record<string, unknown>).status, 204);
   assert.deepEqual(calls.at(-1)!.args, [null]);
+  for (const [path, name] of [['TunerHosts', 'deleteTunerHost'], ['ListingProviders', 'deleteListingsProvider']]) {
+    const action = 'POST /LiveTv/' + path + '/Delete';
+    await assert.rejects(invoke(action, 'Id='), { status: 400 });
+    await invoke(action, 'Id=source');
+    assert.deepEqual(calls.at(-1), { name, args: ['source'] });
+  }
   await assert.rejects(invoke('POST /LiveTv/ChannelMappings', '', '{}'), { status: 400 });
   await assert.rejects(invoke('POST /LiveTv/TunerHosts', '', 'null'), { status: 400 });
   await invoke('POST /LiveTv/ChannelMappings', '', '{"providerid":1,"tunerchannelid":true,"providerchannelid":"epg"}');

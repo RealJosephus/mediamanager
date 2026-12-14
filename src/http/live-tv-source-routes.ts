@@ -29,7 +29,22 @@ export function registerLiveTvSourceRoutes(add: RouteRegistrar, { liveTvSources,
   add('POST', '/LiveTv/TunerHosts', context => liveTvSources.saveTunerHost(context.body), {
     ...elevated, body: true, bindBody: bindTunerHostInfo, bodyParameter: 'tunerHostInfo',
   });
-  add('DELETE', '/LiveTv/TunerHosts', async context => { await liveTvSources.deleteTunerHost(nullable(context, 'id')); return noContent(); }, elevated);
+  for (const method of ['DELETE', 'POST'] as const) {
+    const suffix = method === 'POST' ? '/Delete' : '';
+    const sourceId = (context: { query: QueryValues }) => {
+      const id = nullable(context, 'id');
+      if (method === 'POST' && !id) throw new BindingError('id', 'The id field is required.');
+      return id;
+    };
+    add(method, '/LiveTv/TunerHosts' + suffix, async context => {
+      await liveTvSources.deleteTunerHost(sourceId(context));
+      return noContent();
+    }, elevated);
+    add(method, '/LiveTv/ListingProviders' + suffix, async context => {
+      await liveTvSources.deleteListingsProvider(sourceId(context));
+      return noContent();
+    }, elevated);
+  }
   add('GET', '/LiveTv/TunerHosts/Types', () => liveTvSources.getTunerHostTypes(), access);
   for (const route of ['/LiveTv/Tuners/Discover', '/LiveTv/Tuners/Discvover']) add('GET', route,
     context => liveTvSources.discoverTuners(booleanValue(query(context, 'newDevicesOnly'), 'newDevicesOnly', false)), elevated);
@@ -48,7 +63,6 @@ export function registerLiveTvSourceRoutes(add: RouteRegistrar, { liveTvSources,
       validateLogin: booleanValue(query(context, 'validateLogin'), 'validateLogin', false),
     });
   }, { ...elevated, body: true, bindBody: bindListingsProviderInfo, bodyParameter: 'listingsProviderInfo' });
-  add('DELETE', '/LiveTv/ListingProviders', async context => { await liveTvSources.deleteListingsProvider(nullable(context, 'id')); return noContent(); }, elevated);
   add('GET', '/LiveTv/ListingProviders/Lineups', context => liveTvSources.getLineups({ type: nullable(context, 'type'),
     id: nullable(context, 'id'), location: nullable(context, 'location'), country: nullable(context, 'country') }), access);
   add('GET', '/LiveTv/ListingProviders/SchedulesDirect/Countries', async () => {
