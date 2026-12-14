@@ -161,6 +161,44 @@ test('Emby Access replaces imported folder exclusions with an explicit selection
   assert.deepEqual(await views(source.Id), [other]);
 });
 
+test('Emby Web closing or editing a library keeps inherited resume settings and the provider switch', enabled, async t => {
+  const state = await setup(t);
+  assert.equal((await state.create('Movies')).status, 204);
+  const web = { Authorization: `MediaBrowser Token="${(await state.runtime.apiKeys.create('Emby Web')).AccessToken}"` };
+  const path = '/Library/VirtualFolders', [movies] = await state.list();
+  const native = () => state.list().then(rows => fixtureObject(rows[0], 'LibraryOptions'));
+  const save = async (LibraryOptions: object, emby = true) => {
+    const response = await state.request((emby ? '/emby' : '') + path + '/LibraryOptions', {
+      body: { Id: movies.ItemId, LibraryOptions }, ...(emby && { authHeaders: web }),
+    });
+    assert.equal(response.status, 204);
+  };
+  await save({ ...await native(), EnableInternetProviders: false, MaxResumePct: 90 }, false);
+  const read = async () => {
+    const page = await state.request('/emby' + path + '/Query', { method: 'GET', authHeaders: web });
+    return fixtureObject(fixtureRows(fixtureObject(page.body).Items)[0], 'LibraryOptions');
+  };
+  const displayed = await read();
+  assert.equal(displayed.MinResumePct, 5);
+  const echo = { ...displayed, MinResumePct: '5', MaxResumePct: '90', MinResumeDurationSeconds: '300', EnableInternetProviders: true };
+  await save(echo);
+  await save({ ...echo, EnableEmbeddedTitles: true });
+  const saved = await native();
+  assert.equal(saved.EnableInternetProviders, false);
+  assert.equal(saved.EnableEmbeddedTitles, true);
+  assert.equal(saved.MaxResumePct, 90);
+  assert.ok(!Object.hasOwn(saved, 'MinResumePct'));
+  assert.ok(!Object.hasOwn(saved, 'MinResumeDurationSeconds'));
+  assert.equal((await state.request('/emby/System/Configuration/Partial', { body: { MinResumePct: 8, MaxResumePct: 95 } })).status, 204);
+  const updated = await read();
+  assert.equal(updated.MinResumePct, 8);
+  assert.equal(updated.MaxResumePct, 90);
+  await save({ ...updated, MinResumePct: '7', MaxResumePct: null });
+  const changed = await native();
+  assert.equal(changed.MinResumePct, 7);
+  assert.ok(!Object.hasOwn(changed, 'MaxResumePct'));
+});
+
 test('library resume limits survive restart and affect only play state in the selected library', enabled, async t => {
   const state = await setup(t);
   assert.equal((await state.create('Movies')).status, 204);
