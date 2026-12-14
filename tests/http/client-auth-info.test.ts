@@ -52,6 +52,39 @@ test('Prometheus collection follows the startup setting and never labels request
   }
 });
 
+test('the offline API reference uses the live route table and combines both login formats', async t => {
+  const application = await createApplication(testDouble<import('../../src/http/application.js').ApplicationServices>({
+    baseUrl: '/media', configuration: { IsStartupWizardCompleted: true }, authentication: {},
+  }));
+  const server = createServer(application.handler);
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(async () => { application.beginClose(); await application.drainRequests(); await new Promise<Error | undefined>(resolve => server.close(resolve)); });
+  const origin = `http://127.0.0.1:${listeningPort(server)}/media/api-docs`;
+  for (const suffix of ['/swagger', '/redoc/']) {
+    const response = await fetch(origin + suffix);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type') ?? '', /^text\/html/u);
+    const html = await response.text();
+    assert.match(html, /href="\.\.\/openapi\.json"/u);
+    assert.match(html, /POST \/Users\/AuthenticateByName/u);
+    assert.match(html, /GET \/System\/Info\/Public/u);
+  }
+  const response = await fetch(origin + '/openapi.json');
+  assert.equal(response.status, 200);
+  const spec = await response.json() as ReturnType<typeof import('../../src/http/api-docs.js').apiDocument>;
+  assert.equal(spec.openapi, '3.0.3');
+  assert.deepEqual(spec.servers, [{ url: '/media' }]);
+  assert.ok(!spec.paths['/metrics']);
+  const login = spec.paths['/Users/AuthenticateByName'].post;
+  assert.deepEqual(login.security, []);
+  assert.deepEqual(Object.keys(login.requestBody!.content), ['application/json', 'application/x-www-form-urlencoded']);
+  assert.deepEqual(spec.paths['/System/Configuration'].get.security, [{ MediaBrowser: [] }]);
+  for (const registration of application.implementedRoutes) {
+    const [method, path] = registration.split(' ');
+    assert.ok(spec.paths[path]?.[method.toLowerCase()], registration);
+  }
+});
+
 test('the configured Web entry redirects GET and HEAD only to the operator-supplied client URL', async t => {
   const client = 'https://web.example/client/index.html?theme=dark#login';
   const application = await createApplication(testDouble<NonNullable<import('../../src/http/application.js').ApplicationServices>>({ baseUrl: '/media', webClientUrl: client,

@@ -53,6 +53,7 @@ import { registerPluginRoutes } from './plugin-routes.js';
 import { serverFriendlyName } from '../configuration.js';
 import { applyCors } from './cors.js';
 import { HttpMetrics } from './metrics.js';
+import { apiDocument, apiReference } from './api-docs.js';
 import { failureProperty } from '../core/operation-failure.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AuthorizationInfo } from '../core/authorization.js';
@@ -149,7 +150,7 @@ export type ApplicationServices = Omit<ApplicationRequestServices, 'authenticati
 
 type PublicRule = boolean | { test(context: RoutePublicContext): boolean }['test'];
 type PolicyRule = RoutePolicy | { resolve(context: RoutePolicyContext): RoutePolicy }['resolve'];
-interface RegisteredRoute {
+export interface RegisteredRoute {
   method: string;
   path: string;
   precedence: string;
@@ -399,14 +400,30 @@ export async function createApplication(services?: ApplicationServices) {
           response.end(localization.text('StartupEmbyServerIsLoading'));
           return true;
         };
-        if (metrics && /^\/metrics\/?$/iu.test(applicationPath)) {
+        const docs = /^\/api-docs\/(openapi\.json|(?:swagger|redoc)(?:\/index\.html|\/)?)$/iu.exec(applicationPath);
+        if (docs || (metrics && /^\/metrics\/?$/iu.test(applicationPath))) {
           if (blocked()) { send(new HttpResult(503)); return; }
           if (startupBlocked()) return;
           if (request.method !== 'GET' && request.method !== 'HEAD') {
             response.setHeader('Allow', 'GET, HEAD'); send(new HttpResult(405)); return;
           }
+          if (docs) {
+            const page = docs[1].toLowerCase();
+            if (!page.includes('.')) {
+              const relative = page.endsWith('/') ? 'index.html' : page + '/index.html';
+              response.writeHead(302, { Location: relative }); response.end(); return;
+            }
+            const json = page === 'openapi.json';
+            const document = apiDocument(routes, serverVersion, prefix, Boolean(metrics));
+            const content = json ? JSON.stringify(document) : apiReference(document, page.startsWith('redoc/'));
+            response.writeHead(200, { 'Content-Type': (json ? 'application/json' : 'text/html') + '; charset=utf-8',
+              'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+              'Cache-Control': 'no-store' });
+            response.end(request.method === 'HEAD' ? undefined : content);
+            return;
+          }
           response.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store' });
-          response.end(request.method === 'HEAD' ? undefined : metrics.render());
+          response.end(request.method === 'HEAD' ? undefined : metrics?.render());
           return;
         }
         if (/^\/health\/?$/iu.test(applicationPath)) {
