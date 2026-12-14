@@ -184,7 +184,7 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
     return id ? users.getUser(id) : null;
   }
   for (const method of ['GET', 'POST']) add(method, '/Items/{itemId}/PlaybackInfo', async context => {
-    const options = method === 'POST' ? bindPlayback(context) : {};
+    const options = method === 'POST' || context.embyClient ? bindPlayback(context) : {};
     const info = await playback.info(itemId(context), { ...options, auth: context.auth, user: await user(context, options.UserId),
       posted: method === 'POST', embyClient: context.embyClient, remoteEndPoint: context.remoteEndPoint, request: context.request, signal: context.signal });
     return new HttpResult(200, info, { headers: { 'Cache-Control': 'private, no-store' } });

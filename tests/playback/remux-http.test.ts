@@ -124,7 +124,8 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
     assert.equal((await fetch(staticUrl)).status, 403);
     await runtime.users.updatePolicy(user.Id, policy);
     assert.equal(fixture.requests.length, initialReads);
-    assert.equal(processes.length, 0, 'Reading the original bytes must not start an encoder.');
+    const processCount = () => processes.length;
+    assert.equal(processCount(), 0, 'Reading the original bytes must not start an encoder.');
     const streamOnly = { EnableDirectPlay: false, EnableDirectStream: true, EnableTranscoding: false, AudioStreamIndex: 2 };
     const onlyQuery = 'EnableDirectPlay=false&EnableDirectStream=true&EnableTranscoding=false&AudioStreamIndex=2';
     const embyStream = (await embyInfo(onlyQuery)).MediaSources[0];
@@ -132,7 +133,7 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
     assert.equal(embyStream.SupportsDirectStream, true);
     assert.equal(embyStream.SupportsTranscoding, false);
     await checkRange(origin + '/emby' + embyStream.DirectStreamUrl, 512);
-    assert.equal(processes.length, 0);
+    assert.equal(processCount(), 0);
     for (const extra of ['AllowVideoStreamCopy=false', 'AllowAudioStreamCopy=false', 'MaxStreamingBitrate=1000']) {
       const declined = (await embyInfo(onlyQuery + '&' + extra)).MediaSources[0];
       assert.equal(declined.SupportsDirectStream, false, extra);
@@ -152,7 +153,7 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
       + `&PlaySessionId=${remux.PlaySessionId}&AudioStreamIndex=2&ApiKey=${token}`);
     assert.equal(progressive.status, 200);
     assert.ok((await progressive.arrayBuffer()).byteLength > 0);
-    assert.equal(processes.length, 1);
+    assert.equal(processCount(), 1);
     assert.ok(processes[0].includes('0:2'), 'The Jellyfin container endpoint must map the selected audio track.');
     let remuxUrl: string | URL | undefined;
     for (const expected of reference.http) {
@@ -164,7 +165,7 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
       const body = await info(entry!, expected.body.MediaSources[0].Id);
       assert.deepEqual(normalize(body), expectedInfo(expected.body), expected.name + ' PlaybackInfo');
       const url = body.MediaSources[0].TranscodingUrl; remuxUrl ??= url;
-      const beforeHead = processes.length, beforeReads = fixture.requests.length;
+      const beforeHead: number = processes.length, beforeReads = fixture.requests.length;
       assert.deepEqual(headersOf(await fetch(origin + url, { method: 'HEAD', headers })), expected.head);
       assert.equal(processes.length, beforeHead); assert.equal(fixture.requests.length, beforeReads, 'HEAD must not open the input.');
       const streamUrl = new URL(url, origin);

@@ -8,8 +8,62 @@ import { validationExecutable } from '../../tools/validation/paths.ts';
 import { postgresTestRow } from '../database/postgres-fixture.ts';
 import { createMetadataHttpFixture } from '../helpers/metadata-http-fixture.ts';
 import { startHttpSource } from '../storage/helpers/http-source.ts';
+import reference from './fixtures/remux-reference.json' with { type: 'json' };
 
 export const requiredValidationServices = ['postgres'];
+
+test('Emby channel playback keeps opaque version IDs and signed upstream ranges separate from player credentials', async t => {
+  const { runtime, database, request, reader } = await createMetadataHttpFixture(t);
+  const bytes = Buffer.from(reference.sources[0].media, 'base64');
+  const upstream = await startHttpSource({ bytes });
+  t.after(() => upstream.close());
+  const id = 'cb200000-0000-0000-0000-000000000001', channel = 'cb200000-0000-0000-0000-000000000002';
+  for (const [recordId, type, name] of [[channel, 'MediaBrowser.Controller.Channels.Channel', 'Video station'],
+    [id, 'MediaBrowser.Controller.Entities.Movies.Movie', 'Remote film']] as const) {
+    await database.insert('BaseItems', postgresTestRow('BaseItems', { Id: recordId, ChannelId: channel,
+      Type: type, Name: name, SortName: name, Data: '{}', IsFolder: recordId === channel,
+      MediaType: recordId === channel ? null : 'Video', PresentationUniqueKey: recordId.replaceAll('-', '') }));
+  }
+  const cache = channelMediaSourceCachePath({ Id: id, ChannelId: channel, SourceType: 'Channel', Type: 'Movie' }, runtime.applicationPaths.metadataPath);
+  await mkdir(path.dirname(cache), { recursive: true });
+  const target = '/redirect?sig=a%2Bb%2fc&expires=123';
+  const video = { ...reference.sources[0].source, Id: 'source-1', Protocol: 'Http', Path: upstream.origin + target,
+    IsRemote: true, SupportsDirectPlay: false, SupportsDirectStream: true };
+  await writeFile(cache, JSON.stringify([video, { ...video, Id: 'source1', Container: 'M4V', Path: upstream.origin + '/missing' }]));
+  await runtime.storage.bindPath({ identityRoot: upstream.origin, instanceId: 'http:http', style: 'uri',
+    capabilities: {}, returnAccess: 'Controlled video source.' });
+  const route = `/emby/Items/${id}/PlaybackInfo?MediaSourceId=`;
+  const negotiated = await request(route + 'source-1&EnableDirectStream=true&EnableTranscoding=false', {
+    method: 'POST', token: reader, body: { DeviceProfile: {
+      DirectPlayProfiles: [{ Type: 'Video', Container: 'mkv', VideoCodec: 'h264', AudioCodec: 'aac' }] } } });
+  assert.equal(negotiated.status, 200);
+  assert.equal(negotiated.body.MediaSources.length, 1);
+  const source = negotiated.body.MediaSources[0];
+  assert.equal(source.Id, 'source-1');
+  assert.equal(source.Path, upstream.origin + target);
+  assert.equal(source.SupportsDirectPlay, false);
+  assert.equal(source.SupportsDirectStream, true);
+  const url = '/emby' + source.DirectStreamUrl;
+  const original = await request(url, { token: null, accept: '*/*', headers: { Range: 'bytes=40-71' } });
+  assert.equal(original.status, 206);
+  assert.equal(original.headers.get('content-range'), `bytes 40-71/${bytes.length}`);
+  assert.deepEqual(original.bytes, bytes.subarray(40, 72));
+  assert.ok(!JSON.stringify(upstream.events).includes(reader));
+  assert.deepEqual(upstream.events.map(event => (event as { target: string }).target), [target, '/bytes?redirected=%2f+%252F']);
+  const alternate = await request(route + 'source1', { token: reader });
+  assert.equal(alternate.body.MediaSources.length, 1);
+  assert.equal(alternate.body.MediaSources[0].Id, 'source1');
+  assert.ok(alternate.body.MediaSources[0].DirectStreamUrl.includes('/stream.mp4?'));
+  const disabled = await request(route + 'source1&EnableDirectStream=false', { token: reader });
+  assert.equal(disabled.body.MediaSources[0].SupportsDirectStream, false);
+  assert.equal(disabled.body.MediaSources[0].DirectStreamUrl, undefined);
+  const account = (await request('/Users/Me', { token: reader })).body;
+  assert.equal((await request('/Users/' + account.Id + '/Policy', { method: 'POST',
+    body: { ...account.Policy, ForceRemoteSourceTranscoding: true } })).status, 204);
+  assert.equal((await request(url, { token: null, accept: '*/*' })).status, 403);
+  assert.equal((await request(route + 'source-1', { token: reader })).body.MediaSources[0].DirectStreamUrl, undefined);
+  assert.equal(upstream.events.length, 2);
+});
 
 test('a signed-in listener can use forced remote transcoding through PlaybackInfo, Universal Audio and HLS', { timeout: 120000 }, async t => {
   const { runtime, database, request, reader } = await createMetadataHttpFixture(t);

@@ -310,7 +310,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
 
   accessPath(item: { Id?: string | null; Path?: string | null }, identityPath = item.Path, bindItem = true) {
     if (!this.vfs || !this.identityMap) throw httpError(503, 'Media storage has not been configured.');
-    return this.identityMap.resolve({ itemId: bindItem ? requireSourceValue(item.Id, 'replaceAll').replaceAll('-', '').toLowerCase() : undefined,
+    return this.identityMap.resolve({ itemId: bindItem ? requireSourceValue(item.Id, 'replaceAll') : undefined,
       identityPath, style: identityPathStyle(identityPath) });
   }
 
@@ -492,9 +492,20 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
         result.MediaSources = [opened.MediaSource];
       }
     }
-    if (embyClient && user?.Policy.EnableMediaPlayback && options.EnableDirectStream !== false) {
-      result.MediaSources = result.MediaSources.map(source => source.IsRemote && user.Policy.ForceRemoteSourceTranscoding
-        ? source : embyOriginal(source, item, auth));
+    if (embyClient && item.Type !== 'LiveTvChannel' && !options.LiveStreamId) {
+      result.MediaSources = result.MediaSources.map(source => {
+        const forced = source.IsRemote && user?.Policy.ForceRemoteSourceTranscoding;
+        if (!profile) {
+          // Emby callers also use GET or a query-only POST to select a version.
+          // Without a profile retain the source capabilities, capped by the request.
+          source = { ...source,
+            SupportsDirectPlay: !forced && options.EnableDirectPlay !== false && source.SupportsDirectPlay,
+            SupportsDirectStream: !forced && options.EnableDirectStream !== false && options.AllowAudioStreamCopy !== false
+              && (item.MediaType === 'Audio' || options.AllowVideoStreamCopy !== false) && source.SupportsDirectStream,
+            SupportsTranscoding: options.EnableTranscoding !== false && source.SupportsTranscoding };
+        }
+        return user?.Policy.EnableMediaPlayback && !forced ? embyOriginal(source, item, auth) : source;
+      });
     }
     return result;
   }
@@ -572,16 +583,22 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     delivery, signal }: PlaybackFileOptions = {}) {
     let item = await this.library.getItemRecord(itemId, { user });
     if (playback && user && !user.Policy.EnableMediaPlayback) throw httpError(403, 'Media playback is not allowed.');
-    if (mediaSourceId && sourceIdKey(mediaSourceId) !== idKey(item.Id)) {
-      const source = (await this.library.getMediaSources(itemId, { user })).find(source => sourceKey(source) === sourceIdKey(mediaSourceId));
-      if (!source) throw httpError(404, 'Media source not found.');
-      item = await this.library.getItemRecord(source.Id ?? undefined, { user });
+    const selected = mediaSourceId ? sourceIdKey(mediaSourceId) : idKey(item.Id);
+    const version = selected !== idKey(item.Id);
+    const channel = playback && item.SourceType === 'Channel';
+    let source: PlaybackSourcePayload | undefined;
+    if (playback || version) {
+      // Resolve the source on the visible parent. A channel can use an opaque
+      // provider ID with no corresponding BaseItem, even for its first source.
+      const sources = await this.library.getMediaSources(item.Id, { user });
+      source = sources.find(value => sourceKey(value) === selected) ?? (channel && !mediaSourceId ? sources[0] : undefined);
+      if (!source && (version || channel)) throw httpError(404, 'Media source not found.');
+      if (version && !channel) item = await this.library.getItemRecord(source?.Id ?? undefined, { user });
     }
     if (playback) {
       // Static playback resolves media sources without probing. Native Video
       // shortcuts use their URL; Audio and /Items/{id}/File retain the file.
-      const source = (await this.library.getMediaSources(item.Id, { user }))
-        .find(value => sourceKey(value) === idKey(item.Id));
+      if (source?.IsRemote && user?.Policy.ForceRemoteSourceTranscoding) throw httpError(403, 'Remote sources require transcoding.');
       if (source?.Protocol === 'Http') {
         const storage = this.#mediaStorage(), access = this.accessPath(item, source.Path, false);
         const original = remoteStaticStreamResult(storage, access,
@@ -599,7 +616,8 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
         return this.remuxStream(item.Id, { ...streamOptions, user, authenticated, MediaSourceId: source.Id, Container: streamOptions.Container || 'ts' });
       }
     }
-    const storage = this.#mediaStorage(), access = this.accessPath(item), contentType = getMimeType(item.Path);
+    const file = channel && source ? source : item;
+    const storage = this.#mediaStorage(), access = this.accessPath(file), contentType = getMimeType(file.Path);
     const original = vfsStreamResult(storage, access, { contentType, includeEntityTag: !playback || Boolean(delivery),
       filename: filename && item.Path != null ? path.win32.basename(item.Path).replaceAll('"', '') : undefined });
     return delivery ? negotiateStreamDelivery(storage, access, contentType, delivery, original, this.streamProxy, { signal }) : original;
