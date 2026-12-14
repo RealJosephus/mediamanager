@@ -485,7 +485,7 @@ export async function createApplication(services?: ApplicationServices) {
         const embyClient = isEmbyClient({ request, auth, embyPath });
         let isPublic = false;
         if (typeof route.isPublic === 'function') {
-          try { isPublic = Boolean(route.isPublic({ request, query: url.searchParams, params })); }
+          try { isPublic = Boolean(route.isPublic({ request, query: url.searchParams, params, hasToken: Boolean(auth.Token) })); }
           catch (error) {
             if (!(error instanceof BindingError)) throw error;
             isPublic = false;

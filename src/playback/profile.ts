@@ -88,6 +88,7 @@ export interface NegotiationSource extends RemuxPlaybackSource<NegotiationStream
   IsRemote?: boolean;
   SupportsDirectPlay?: boolean;
   SupportsDirectStream?: boolean;
+  DirectStreamUrl?: string | null;
   SupportsTranscoding?: boolean;
   UseMostCompatibleTranscodingProfile?: boolean;
   TranscodingSubProtocol?: string | null;

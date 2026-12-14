@@ -185,8 +185,9 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
   }
   for (const method of ['GET', 'POST']) add(method, '/Items/{itemId}/PlaybackInfo', async context => {
     const options = method === 'POST' ? bindPlayback(context) : {};
-    return playback.info(itemId(context), { ...options, auth: context.auth, user: await user(context, options.UserId),
-      posted: method === 'POST', remoteEndPoint: context.remoteEndPoint, request: context.request, signal: context.signal });
+    const info = await playback.info(itemId(context), { ...options, auth: context.auth, user: await user(context, options.UserId),
+      posted: method === 'POST', embyClient: context.embyClient, remoteEndPoint: context.remoteEndPoint, request: context.request, signal: context.signal });
+    return new HttpResult(200, info, { headers: { 'Cache-Control': 'private, no-store' } });
   }, { body: method === 'POST', optionalBody: true, bindBody: validatePlaybackBody });
   for (const method of ['GET', 'HEAD']) add(method, '/Audio/{itemId}/universal', async context => {
     const id = itemId(context), options = context.queryInput;
@@ -232,7 +233,9 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
           streamOptions: options, signal: context.signal, delivery: delivery(context) });
       }
       return playback.remuxStream(itemId(context), options);
-    }, { public: context => query(context, 'streamDelivery') === undefined
+    // Keep anonymous static reads compatible, but never downgrade a rejected
+    // playback credential to an anonymous request for the original file.
+    }, { public: context => !context.hasToken && query(context, 'streamDelivery') === undefined
       && (kind === 'Audio' ? bindStreaming(context, kind).Static : booleanValue(query(context, 'static'), 'static', false)),
     corsExposeHeaders: streamHeaders, abortOnDisconnect: true });
   }
