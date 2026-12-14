@@ -126,12 +126,17 @@ function createRatingResolver({ ratingSystems, cultures }: { ratingSystems: read
 
 async function createLocalizationData() {
   const resource = new URL('./resources/', import.meta.url);
+  const claimed = new Set<string>();
   const cultures: CultureInfo[] = (await readFile(new URL('iso6392.txt', resource), 'utf8')).split(/\r?\n/).filter(line=>line.trim()).flatMap(line=>{
     const parts = line.split('|');
     if (parts.length !== 5) throw new Error('Invalid ISO culture resource.');
     if (!parts[3].trim()) return [];
     const twoLetter = parts[2].trim() ? parts[2] : '';
     const threeLetter = parts[1].trim() ? [parts[0],parts[1]] : [parts[0]];
+    // Keep the first use of a shared ISO code generic. Web selects variants by the first alias.
+    const key = ordinalIgnoreCaseKey(parts[0]);
+    if (claimed.has(key) && twoLetter) threeLetter.unshift(twoLetter);
+    claimed.add(key);
     return [{Name:twoLetter.includes('-')?twoLetter:parts[3],DisplayName:parts[3],TwoLetterISOLanguageName:twoLetter,
       ThreeLetterISOLanguageName:threeLetter[0],ThreeLetterISOLanguageNames:threeLetter}];
   });

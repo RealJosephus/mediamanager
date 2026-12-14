@@ -50,6 +50,21 @@ test('HTTP keeps native culture data with fixed English messages and MediaManage
     for (const [key,value] of Object.entries(reference.headers)) assert.equal(response.headers.get(key),key === 'content-language' ? 'en-US' : value,reference.route);
     let expected = parseLosslessJson(reference.body);
     if (reference.route === '/System/Ping') expected = 'MediaManager';
+    if (reference.route.endsWith('/Cultures')) {
+      // The pinned server assigns distinct Web option values after the historical recording.
+      assert.ok(Array.isArray(expected));
+      const variants = new Set(['ze', 'zh-hk', 'zh-cn', 'zh-tw', 'pt-br', 'pt-pt', 'es-419']);
+      for (const item of expected) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const code = item.TwoLetterISOLanguageName;
+        if (typeof code !== 'string' || !variants.has(code)) continue;
+        assert.ok(Array.isArray(item.ThreeLetterISOLanguageNames));
+        item.ThreeLetterISOLanguageNames.unshift(code);
+        item.ThreeLetterISOLanguageName = code;
+        variants.delete(code);
+      }
+      assert.equal(variants.size, 0);
+    }
     if (reference.route.endsWith('/Options')) {
       assert.ok(Array.isArray(expected));
       expected = expected.filter(item => item !== null && typeof item === 'object' && 'Value' in item && item.Value === 'en-US');

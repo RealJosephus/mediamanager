@@ -206,7 +206,7 @@ export async function createApplication(services?: ApplicationServices) {
   const isEmbyClient = (context: Pick<RouteContext, 'request' | 'auth'> & { embyPath?: boolean }) => detectEmbyClient(authentication, context);
   const clientSystemVersion = (context: RouteContext) => isEmbyClient(context) ? '4.9.5.0' : serverVersion;
   const publicSystemInfo = (context: RouteContext) => ({ LocalAddress: services.getSmartApiUrl ? services.getSmartApiUrl(context.request) : publicAddress || `http://${context.request.headers.host}${baseUrl}`,
-    ServerName: serverFriendlyName(services.configuration, serverName), Version: clientSystemVersion(context), ProductName: 'MediaManager', Id: serverId,
+    ServerName: serverFriendlyName(services.configuration, serverName), Version: clientSystemVersion(context), ProductName: 'MediaManager', OperatingSystem: '', Id: serverId,
     StartupWizardCompleted: Boolean(services.configuration.IsStartupWizardCompleted) });
   add('GET', '/System/Info/Public', publicSystemInfo, { public: true });
   registerClientNetworkRoutes(add, services);
