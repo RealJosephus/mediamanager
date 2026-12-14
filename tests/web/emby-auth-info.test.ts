@@ -8,7 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { chromium } from 'playwright';
+import { chromium, type Page, type Response } from 'playwright';
 import { nativeGuid } from '../../src/users/native.js';
 import { browserInputs } from '../../tools/validation/browser-inputs.ts';
 import { embyWebInputs } from '../../tools/validation/emby-web-inputs.ts';
@@ -42,7 +42,8 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     runtimeErrors?: unknown[];
   } = initialReport;
   const resourceChecks: Array<Promise<number | void>> = [];
-  let fixture: Awaited<ReturnType<typeof createWebServerFixture>> | undefined, client: Awaited<ReturnType<typeof serveWebClient>> | undefined, browser: Awaited<ReturnType<typeof chromium.launch>> | undefined, page, failure;
+  let fixture: Awaited<ReturnType<typeof createWebServerFixture>> | undefined, client: Awaited<ReturnType<typeof serveWebClient>> | undefined;
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined, page: Page | undefined, failure;
   const sanitize = (value: string) => {
     for (const secret of [process.env.MEDIAMANAGER_TEST_POSTGRES, ...(fixture?.secrets ?? [])]) {
       if (secret) value = value.replaceAll(secret, '[credential redacted]');
@@ -239,7 +240,7 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     assert.equal(await toggle.isChecked(), !initial);
     report.steps.push('setting-reload-readback');
     await page.screenshot({ path: path.join(output, 'settings.png'), fullPage: true });
-    const responseFor = (path: RegExp, method = 'POST') => page!.waitForResponse(response => {
+    const responseFor = (path: RegExp, method = 'POST'): Promise<Response> => page!.waitForResponse(response => {
       const url = new URL(response.url());
       return url.origin === fixture!.origin && response.request().method() === method && path.test(url.pathname);
     });
@@ -275,9 +276,9 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     report.steps.push('search-and-item-types', 'detail-playback-info');
     for (const [selector, resource, field] of [['.btnUserRating', 'FavoriteItems', 'IsFavorite'], ['.btnPlaystate', 'PlayedItems', 'Played']] as const) {
       for (const enable of [true, false]) {
-        const [response] = await Promise.all([responseFor(new RegExp(`/${resource}/[^/]+${enable ? '' : '/Delete'}$`, 'iu')),
+        const [change] = await Promise.all([responseFor(new RegExp(`/${resource}/[^/]+${enable ? '' : '/Delete'}$`, 'iu')),
           page.locator(selector + ':visible').first().click()]);
-        assert.equal(response.status(), 200);
+        assert.equal(change.status(), 200);
         assert.equal((await fixture.savedUserData(movieId))[0][field], enable);
       }
     }
