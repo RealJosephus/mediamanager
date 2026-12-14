@@ -61,6 +61,7 @@ const models: Record<string, Model> = {
 const extraFields: Record<string, Record<string, string>> = {
   CreateUserByName: { CopyFromUserId: 'Guid', UserCopyOptions: 'UserCopyOption[]' },
   BaseItemDto: { Subviews: 'string[]' },
+  MediaSourceInfo: { DirectStreamUrl: 'string?' },
   ChapterInfo: { MarkerType: 'string' },
   SystemInfo: { HttpServerPortNumber: 'int', HttpsPortNumber: 'int' },
   UserConfiguration: { IntroSkipMode: 'IntroSkipMode', ResumeRewindSeconds: 'int' },
@@ -151,6 +152,9 @@ export function apiContract(method: string, path: string): Contract {
   const shape = path.toLowerCase().replace(/\{\w+\}/gu, '{}');
   const key = method + ' ' + shape;
   const contract = native[key] ?? extra[key];
+  if ((method === 'GET' || method === 'HEAD') && /^\/(?:videos|audio)\/\{\}\/stream(?:\.\{\})?$/u.test(shape)) {
+    return { ...contract, status: ['200', '206', '400', '401', '403', '404', '416'] };
+  }
   if (method === 'POST' && shape.endsWith('/delete')) return contract ?? native['DELETE ' + shape.slice(0, -7)] ?? { status: ['204'] };
   if (method === 'HEAD') return native[key] ?? apiContract('GET', path);
   if (method === 'GET' && (shape === '/items' || shape === '/users/{}/items')) {

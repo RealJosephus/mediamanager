@@ -54,7 +54,7 @@ test('Prometheus collection follows the startup setting and never labels request
 
 test('the offline API reference uses the live route table and combines both login formats', async t => {
   const application = await createApplication(testDouble<import('../../src/http/application.js').ApplicationServices>({
-    baseUrl: '/media', configuration: { IsStartupWizardCompleted: true }, authentication: {}, images: {}, liveTvSources: {},
+    baseUrl: '/media', configuration: { IsStartupWizardCompleted: true }, authentication: {}, images: {}, liveTvSources: {}, playback: {},
   }));
   const server = createServer(application.handler);
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -88,6 +88,12 @@ test('the offline API reference uses the live route table and combines both logi
   assert.equal(items.responses['200'].content?.['application/json'].schema.$ref, '#/components/schemas/QueryResultBaseItemDto');
   assert.equal(schemas.QueryResultBaseItemDto.properties?.Items.items?.$ref, '#/components/schemas/BaseItemDto');
   assert.equal(schemas.BaseItemDto.properties?.RunTimeTicks.format, 'int64');
+  assert.equal(schemas.MediaSourceInfo.properties?.DirectStreamUrl.type, 'string');
+  assert.equal(spec.components.securitySchemes.EmbyApiKey.name, 'api_key');
+  const stream = spec.paths['/Videos/{itemId}/stream.{container}'].get;
+  assert.ok(stream.security.some(option => 'EmbyApiKey' in option));
+  assert.equal(stream.responses['206'].content?.['application/octet-stream'].schema.format, 'binary');
+  assert.ok(stream.responses['416']);
   assert.equal(schemas.UserConfiguration.properties?.ResumeRewindSeconds.type, 'integer');
   assert.equal(schemas.LibraryOptions.properties?.MinResumePct.type, 'integer');
   assert.equal(schemas.LibraryOptions.properties?.ExcludeFromSearch.type, 'boolean');
