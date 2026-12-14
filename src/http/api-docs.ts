@@ -81,7 +81,8 @@ export function apiReference(document: ReturnType<typeof apiDocument>, expanded:
   for (const path of Object.keys(document.paths).sort()) {
     for (const item of Object.values(document.paths[path])) {
       const group = item.tags[0], rows = groups.get(group) ?? [];
-      const access = item.security.length === 0 ? 'Public' : item.security.length > 1 ? 'Conditional' : item['x-authorization-policies'].join(', ');
+      const access = item.security.length === 0 ? 'Public' : item.security.some(entry => !Object.keys(entry).length)
+        ? 'Conditional' : item['x-authorization-policies'].join(', ');
       const body = item.requestBody;
       const formats = body ? Object.keys(body.content).join(', ') : '';
       const parameters = item.parameters.filter(field => field.in === 'query')

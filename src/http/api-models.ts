@@ -152,8 +152,13 @@ export function apiContract(method: string, path: string): Contract {
   const shape = path.toLowerCase().replace(/\{\w+\}/gu, '{}');
   const key = method + ' ' + shape;
   const contract = native[key] ?? extra[key];
-  if ((method === 'GET' || method === 'HEAD') && /^\/(?:videos|audio)\/\{\}\/stream(?:\.\{\})?$/u.test(shape)) {
-    return { ...contract, status: ['200', '206', '400', '401', '403', '404', '416'] };
+  if (method === 'GET' || method === 'HEAD') {
+    const status = ['200', '206', '302', '400', '401', '403', '404', '416'];
+    if (/^\/(?:videos|audio)\/\{\}\/stream(?:\.\{\})?$/u.test(shape)) return { ...contract, status };
+    if (/^\/videos\/\{\}\/original(?:\.\{\})?$/u.test(shape)) {
+      return { path: shape.endsWith('.{}') ? ['Guid', 'string'] : ['Guid'], binary: true, status,
+        query: { mediaSourceId: 'string', userId: 'Guid', deviceId: 'string', tag: 'string', streamDelivery: 'string' } };
+    }
   }
   if (method === 'POST' && shape.endsWith('/delete')) return contract ?? native['DELETE ' + shape.slice(0, -7)] ?? { status: ['204'] };
   if (method === 'HEAD') return native[key] ?? apiContract('GET', path);
