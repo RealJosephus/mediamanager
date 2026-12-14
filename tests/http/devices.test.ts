@@ -124,5 +124,10 @@ test('device listing, options and deletion match the recorded native controller 
     assert.deepEqual(await call('/Devices?id=management-delete&id=management-delete', { method: 'DELETE' }), { status: 204, contentType: null, body: '' });
     assert.equal((await call('/Devices/Info?id=management-delete')).status, 404);
     assert.equal((await runtime.store.run(db => db.rows('Devices', { where: { DeviceId: 'management-delete' } }))).length, 0);
+    const remove = '/emby/Devices/Delete?Id=management-reader';
+    assert.equal((await call(remove, { method: 'POST', token: reader.AccessToken, device: 'management-reader' })).status, 403);
+    assert.equal((await call('/Devices/Info?id=management-reader')).status, 200);
+    assert.equal((await call(remove, { method: 'POST' })).status, 204);
+    assert.equal((await call('/Devices/Info?id=management-reader')).status, 404);
   } finally { await runtime.close(); }
 });

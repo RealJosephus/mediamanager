@@ -1,4 +1,5 @@
 import { HttpResult, guidValue, httpError, noContent, notFound, commaGuidValues } from './binding.js';
+import { hasFileProtocol } from '../library/delete-permission.js';
 import type { ChannelService } from '../library/channel-service.js';
 import type { NativeItemEntity } from '../library/native-item-entity-contracts.js';
 import type { UserSnapshot } from '../users/user-contracts.js';
@@ -25,27 +26,38 @@ export function registerItemDeletionRoutes(add: RouteRegistrar, { library, playl
     if (!users) throw httpError(501, 'Item deletion requires the authoritative user service.');
     return users.getUser(id || '00000000000000000000000000000000');
   };
-  async function deleteItem(id: string | undefined, user: UserSnapshot | null, channelAccess?: ChannelAccess) {
+  async function deletionTarget(id: string | undefined, user: UserSnapshot | null, channelAccess?: ChannelAccess) {
     if (!library) throw httpError(501, 'Item deletion requires the native library lifecycle.');
     const target = await library.getDeletionItem(id, { user, channelAccess });
     if (!target) throw notFound();
     if (user && !target.canDelete) throw new HttpResult(401, 'Unauthorized access');
+    return { library, item: target.item };
+  }
+  async function deleteItem(id: string | undefined, user: UserSnapshot | null, channelAccess?: ChannelAccess) {
+    const target = await deletionTarget(id, user, channelAccess);
     if (target.item.Type === 'Playlist') {
       if (!playlists) throw httpError(501, 'Playlist deletion requires its serialized mutation lifecycle.');
       await playlists.delete(id, { user, isApiKey: user === null, channelAccess });
-    } else await library.deleteItem(target.item, { DeleteFileLocation: true, DeleteFromExternalProvider: true }, undefined, true, channelAccess);
+    } else await target.library.deleteItem(target.item, { DeleteFileLocation: true, DeleteFromExternalProvider: true }, undefined, true, channelAccess);
   }
-  add('DELETE', '/Items/{itemId}', async context => {
+  for (const [method, path] of [['DELETE', '/Items/{itemId}'], ['GET', '/Items/{itemId}/DeleteInfo']] as const) add(method, path, async context => {
     const id = guidValue(context.params.itemId, 'itemId');
     const channelAccess = channels?.admitOperation();
     try {
       const user = emptyId(context.auth.UserId) && context.auth.IsApiKey ? null : await userById(context.auth.UserId);
       if (!user && !context.auth.IsApiKey) throw notFound();
+      if (method === 'GET') {
+        const { item } = await deletionTarget(id, user, channelAccess);
+        // Logical lists remove only the list. Never present member paths or
+        // internal playlist storage as media about to be deleted.
+        const physical = item.Type !== 'Playlist' && item.Type !== 'BoxSet' && item.SourceType !== 'Channel' && hasFileProtocol(item);
+        return { Paths: physical && item.Path ? [item.Path] : [] };
+      }
       await deleteItem(id, user, channelAccess);
       return noContent();
     } finally { await channelAccess?.release(); }
   });
-  add('DELETE', '/Items', async context => {
+  for (const [method, path] of [['DELETE', '/Items'], ['POST', '/Items/Delete']] as const) add(method, path, async context => {
     const ids = commaGuidValues(context.query, 'ids');
     const channelAccess = channels?.admitOperation();
     try {

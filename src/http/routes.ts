@@ -360,7 +360,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     await devices.updateOptions(deviceId, name);
     return noContent();
   }, { policy: 'RequiresElevation', body: true, bindBody: validateDeviceOptionsBody, bodyParameter: 'deviceOptions' });
-  add('DELETE', '/Devices', async context => {
+  for (const [method, path] of [['DELETE', '/Devices'], ['POST', '/Devices/Delete']] as const) add(method, path, async context => {
     const ids = deviceIds(context);
     if (ids.includes('')) throw httpError(400, 'Invalid device id.');
     return await devices.delete(ids) ? noContent() : badRequest();
