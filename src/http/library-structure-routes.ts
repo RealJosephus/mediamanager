@@ -184,6 +184,8 @@ export function registerLibraryStructureRoutes(add: RouteRegistrar, services: Li
     await service().removeMediaPathAndRefresh(name, path, refresh); return noContent();
   }, { policy });
   add<string, StructureModels['UpdateLibraryOptionsDto']>('POST', prefix + '/LibraryOptions', async context => {
-    return await service().updateLibraryOptions(context.body.Id, context.body.LibraryOptions) ? noContent() : notFound();
+    return await service().updateLibraryOptions(context.body.Id, context.body.LibraryOptions, {
+      emby: context.embyClient, embyWeb: context.embyClient && context.auth.Client?.toLowerCase() === 'emby web',
+    }) ? noContent() : notFound();
   }, { policy, body: true, bindBody: bindDto('UpdateLibraryOptionsDto'), bodyParameter: 'request', bodyType: dto('UpdateLibraryOptionsDto') });
 }

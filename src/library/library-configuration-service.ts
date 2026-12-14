@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { decodeNativeText } from '../core/native-text.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { getNewItemId } from '../core/identity.js';
-import { invalidResumeField, resumeFields } from '../core/resume-options.js';
+import { invalidResumeField, resumeDefaults, resumeFields, resumeOverrides } from '../core/resume-options.js';
 import { failureProperty, withCleanup } from '../core/operation-failure.js';
 import { collectionType } from './user-view-query.js';
 import { idKey, libraryError } from './records.js';
@@ -556,18 +556,21 @@ export class LibraryConfigurationService {
       return { status: 204 };
     });
   }
-  updateLibraryOptions(id: unknown, requested: LibraryOptions | null) {
+  updateLibraryOptions(id: unknown, requested: LibraryOptions | null, { emby = false, embyWeb = false } = {}) {
     return this.#enqueue(() => this.host.withCollectionFolder(id, async item => {
       if (!item) return false;
       const directory = await this.#statePath(propertyOwner(item.Path, 'Path')), current = await this.optionsStore.bind(item.Id, directory);
       // Keep the initial options during shortcut creation. Duplicate new paths
       // each create their own shortcut; partial failures retain earlier files.
       const options = propertyOwner(requested, 'PathInfos');
-      // Clients that do not know these optional fields must preserve overrides.
-      // Sending null explicitly restores inheritance for a single field.
+      // The Web editor always sends true for this flag, even on dismiss. It has no control for it.
+      if (embyWeb) options.EnableInternetProviders = current.EnableInternetProviders;
+      // Emby reads the effective values and echoes them on every save. Only
+      // promote a previously inherited field when its value actually changed.
+      const inherited = { ...resumeDefaults, ...resumeOverrides(this.configuration) };
       for (const key of resumeFields) {
         if (!Object.hasOwn(options, key) && current[key] != null) options[key] = current[key];
-        else if (options[key] == null) delete options[key];
+        else if (options[key] == null || (emby && current[key] == null && options[key] === inherited[key])) delete options[key];
       }
       const invalid = invalidResumeField(options, this.configuration);
       if (invalid) throw libraryError(400, `Invalid library option ${invalid}.`);
