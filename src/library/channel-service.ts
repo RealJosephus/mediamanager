@@ -34,6 +34,8 @@ export type ChannelFolderSelection = { readonly total: number | null; readonly s
   close(primaryError?: unknown): Work<void>;
   page(window?: WindowOptions): Work<ChannelPage<{ Id: string; IsTypedFolder: boolean }> & { endOfSelection: boolean }> };
 
+interface ChannelRefreshOperation { signal: AbortSignal; reportProgress(value: number): unknown }
+interface ChannelOperationAccess extends ChannelReadAccess { refresh(operation: ChannelRefreshOperation): Promise<void> }
 export interface ChannelReadAccess {
   getChannels(query?: ChannelCatalogQuery): Promise<ChannelList>;
   getChannelsInternal(query?: ChannelCatalogQuery): Promise<ChannelList<NativeItemEntity>>;
@@ -110,7 +112,8 @@ export class ChannelService {
   }
   get cachePath() { return this.pathOptions.cachePath; }
 
-  admitOperation(): ChannelReadAccess {
+  admitOperation(): ChannelReadAccess { return this.#admit(); }
+  #admit() {
     if (this.#closing) throw libraryError(503, 'Channel providers are closing.');
     const metadata = this.getMetadata(), metadataAccess = metadata?.admitShutdownDrain();
     const done = Promise.withResolvers<void>(), pending = new Set<Promise<unknown>>();
@@ -130,7 +133,8 @@ export class ChannelService {
       try { return track(this.library.withChannelItemOperation(access, () => metadataAccess ? metadataAccess.run(work) : work())); }
       catch (error) { return Promise.reject(error); }
     };
-    const access: ChannelReadAccess = Object.freeze<ChannelReadAccess>({
+    const access: ChannelOperationAccess = Object.freeze<ChannelOperationAccess>({
+      refresh: operation => call(() => this.#refresh(operation, metadata)),
       getChannels: query => call(() => this.#getChannels(query, metadata)),
       getChannelsInternal: query => call(() => this.#getChannelsInternal(query, metadata)),
       getAllChannelFeatures: () => call(() => this.library.readChannelFeatures(channel => this.#features(channel))),
@@ -172,6 +176,32 @@ export class ChannelService {
   getLatestChannelItems(query: ChannelItemsQuery = {}) { return this.#read(reader => reader.getLatestChannelItems(query)); }
 
   #providers() { return this.plugins.entries('channel'); }
+  hasProviders() { return this.#providers().length > 0; }
+  async refreshChannels(operation: ChannelRefreshOperation) {
+    const access = this.#admit();
+    try { await access.refresh(operation); }
+    finally { await access.release(); }
+  }
+  async #refresh({ signal, reportProgress }: ChannelRefreshOperation, metadata?: ChannelMetadataHost | null) {
+    signal.throwIfAborted();
+    const providers = this.#providers();
+    if (providers.length) {
+      const ordered = await this.library.orderChannelProviders(providers);
+      for (const [index, provider] of ordered.entries()) {
+        signal.throwIfAborted();
+        try { await this.library.ensureChannel(provider, this.#identity(provider), { metadata }); }
+        catch (error) {
+          signal.throwIfAborted();
+          this.onError(error, 'Error getting information for channel ' + provider.name);
+        }
+        reportProgress(100 * (index + 1) / ordered.length);
+      }
+    }
+    // Missing Node providers may belong to a library awaiting a native handoff.
+    // An absent provider alone does not establish that its persisted items were uninstalled.
+    signal.throwIfAborted();
+    reportProgress(100);
+  }
   #identity(provider: Pick<ChannelProvider, 'name'>) {
     return getNewItemId('Channel ' + provider.name, 'MediaBrowser.Controller.Channels.Channel', {
       programDataPath: this.library.options.programDataPath,

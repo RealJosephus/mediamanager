@@ -11,7 +11,7 @@ import { LiveTvSourcesService } from '../../src/library/live-tv-sources-service.
 import { availableLibraryOptions } from '../../src/library/available-library-options.js';
 import { validateLiveTvChannelImage } from '../../src/plugins/live-tv-contract.js';
 import { validateSubtitleExtension, type SubtitleExtension, type SubtitleResponse, type SubtitleSearchRequest, type SubtitleSearchResult } from '@mediamanager/plugin-sdk/subtitles/contract';
-import { scanSegments } from '../../plugins/skip-segments/index.js';
+import { activate as activateSegments, scanSegments } from '../../plugins/skip-segments/index.js';
 import { testDouble } from '../helpers/test-double.ts';
 
 test('FilePluginStateStore persists atomically, prunes removed keys, and rejects invalid formats', async t => {
@@ -63,6 +63,36 @@ test('buildPluginCapabilities exposes narrowed domain contracts and excludes raw
   const withFiles = buildPluginCapabilities({ metadataVfs: { stat: async () => ({}) }, metadataIdentityMap: { resolve: () => '/' }, spoolRoot: '/spool' });
   assert.equal(typeof withFiles.metadataFiles?.vfs.stat, 'function');
   assert.equal(withFiles.metadataFiles?.spoolRoot, '/spool');
+});
+
+test('the global segment scan and the provider schedule serialize access to the analysis cache', async () => {
+  type Context = Parameters<typeof activateSegments>[0];
+  const ready = Promise.withResolvers<Parameters<Context['onReady']>[0]>();
+  const recorded = new Map<string, object>();
+  await activateSegments(testDouble<Context>({
+    onReady: callback => ready.resolve(callback),
+    register: async (kind, extension) => { recorded.set(kind, extension); },
+    stateStore: { keys: async () => [] }, logger: { warn() {} },
+  }));
+  let active = 0, peak = 0, scans = 0;
+  await (await ready.promise)(testDouble<Parameters<Parameters<Context['onReady']>[0]>[0]>({
+    mediaSegments: {
+      countAnalyzableItems: async () => { scans++; peak = Math.max(peak, ++active); return 0; },
+      listAnalyzableItems: async () => { active--; return []; },
+    },
+  }));
+  const provider = recorded.get('mediaSegment'), task = recorded.get('task');
+  assert.ok(provider && 'extractMissing' in provider && typeof provider.extractMissing === 'function');
+  assert.ok(task && 'create' in task && typeof task.create === 'function');
+  const worker = task.create({});
+  const operation = { signal: new AbortController().signal, reportProgress() {} };
+  try {
+    await Promise.all([provider.extractMissing(operation), worker.run(operation)]);
+    assert.equal(scans, 2);
+    assert.equal(peak, 1);
+    await assert.rejects(provider.extractMissing({ ...operation, signal: AbortSignal.abort() }), { name: 'AbortError' });
+    assert.equal(scans, 2);
+  } finally { await worker.close(); }
 });
 
 test('skip-segments uses stateStore without PG and blocks hyphenless zero SeasonId from cross-series peer lookup', async t => {

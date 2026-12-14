@@ -33,6 +33,9 @@ test('an empty installed Channel catalog ignores damaged unrelated roots, retain
         Type: 'MediaBrowser.Controller.Channels.Channel', Name: 'Retained uninstalled channel', IsFolder: true, Data: '{}' }),
     ]);
     const before = await fixture.snapshot();
+    assert.equal(fixture.channels.hasProviders(), false);
+    await fixture.channels.refreshChannels({ signal: new AbortController().signal, reportProgress() {} });
+    assert.deepEqual(await fixture.snapshot(), before);
     await assert.rejects(fixture.library.getViews({}, { user: fixture.user }), { status: 400, message: 'Invalid GUID.' },
       'The unrelated root really fails when a root consumer hydrates it.');
     for (const query of [{ UserId: fixture.user.Id }, { UserId: fixture.user.Id, StartIndex: 0, Limit: 0,
@@ -62,6 +65,28 @@ test('an empty installed Channel catalog ignores damaged unrelated roots, retain
     assert.equal(closed, true); assert.deepEqual(await fixture.snapshot(), before); assert.deepEqual(fixture.diagnostics, []);
   } finally {
     proceed.resolve(); await Promise.allSettled([pending, closing]);
+    try { await fixture?.close(); } finally { await removeOwnedDirectory(os.tmpdir(), root); }
+  }
+});
+
+test('scheduled channel refresh persists provider roots and observes cancellation', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES, timeout: 90000,
+}, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'channel-refresh-'));
+  let fixture: Awaited<ReturnType<typeof openScenario>> | undefined;
+  try {
+    fixture = await openScenario({ name: 'refresh one provider', providers: [{ name: 'Movies', kind: 'plain', features: {} }],
+      seeds: [], query: {}, user: true }, { metadataPath: path.join(root, 'metadata'), beforeRows: [], identities: [], userData: [] }, root);
+    assert.equal(fixture.channels.hasProviders(), true);
+    const progress: number[] = [], reportProgress = (value: number) => progress.push(value);
+    await assert.rejects(fixture.channels.refreshChannels({ signal: AbortSignal.abort(), reportProgress }), { name: 'AbortError' });
+    assert.deepEqual(progress, []);
+    await fixture.channels.refreshChannels({ signal: new AbortController().signal, reportProgress });
+    assert.equal(progress.at(-1), 100);
+    const installed = (await fixture.database.rows('BaseItems')).filter(row => row.Type === 'MediaBrowser.Controller.Channels.Channel');
+    assert.deepEqual(installed.map(row => row.Name), ['Movies']);
+    assert.deepEqual(fixture.diagnostics, []);
+  } finally {
     try { await fixture?.close(); } finally { await removeOwnedDirectory(os.tmpdir(), root); }
   }
 });
