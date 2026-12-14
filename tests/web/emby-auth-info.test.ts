@@ -8,7 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { chromium, type Page, type Response } from 'playwright';
+import { chromium, type Page, type Request, type Response } from 'playwright';
 import { nativeGuid } from '../../src/users/native.js';
 import { browserInputs } from '../../tools/validation/browser-inputs.ts';
 import { embyWebInputs } from '../../tools/validation/emby-web-inputs.ts';
@@ -85,6 +85,29 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     await context.grantPermissions(['notifications'], { origin: client.origin });
     page = await context.newPage();
     page.setDefaultTimeout(30000);
+    // Emby mounts controls before the view's delayed data reads finish.
+    // Navigating away during those reads aborts the view's promises. Track
+    // only view data, so keepalives and media transfers cannot stall the test.
+    const viewReads = new Set<Request>();
+    let lastViewRead = 0;
+    page.on('request', request => {
+      const url = new URL(request.url());
+      if (request.method() === 'GET' && url.origin === fixture!.origin
+        && /\/(?:Views|ThemeMedia|Items(?:\/Latest|\/Resume)?)$/iu.test(url.pathname)) {
+        viewReads.add(request);
+        lastViewRead = Date.now();
+      }
+    });
+    const finished = (request: Request) => { if (viewReads.delete(request)) lastViewRead = Date.now(); };
+    page.on('requestfinished', finished);
+    page.on('requestfailed', finished);
+    const waitForView = async () => {
+      const started = Date.now();
+      while (viewReads.size || Date.now() - Math.max(started, lastViewRead) < 500) {
+        assert.ok(Date.now() - started < 30000, 'Timed out waiting for the current Emby view to finish loading.');
+        await delay(50);
+      }
+    };
     page.on('pageerror', error => report.pageErrors.push({ message: error.message, stack: error.stack }));
     page.on('console', message => {
       if (message.type() !== 'error') return;
@@ -261,8 +284,10 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     });
     const visible = (text: string) => page!.getByText(text, { exact: true }).filter({ visible: true }).first();
     const returnHome = async () => {
+      await waitForView();
       await page!.goto(home);
       await visible('Web feature').waitFor();
+      await waitForView();
     };
     await returnHome();
     await page.locator('.headerSettingsButton:visible').click();
@@ -326,6 +351,7 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
       }
     }
     report.steps.push('favorite-watched-set-and-undo');
+    await waitForView();
     const [playing, progress] = await Promise.all([responseFor(/\/Sessions\/Playing$/iu), responseFor(/\/Sessions\/Playing\/Progress$/iu),
       page.locator('.btnMainPlay:visible').first().click(),
       page.waitForFunction(() => Array.from(document.querySelectorAll('video')).some(video =>
@@ -340,6 +366,8 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     report.steps.push('decoded-original-video', 'playback-progress-and-stop');
     const position = Number((await fixture.savedUserData(movieId))[0].PlaybackPositionTicks) / 10_000_000;
     assert.ok(position >= 34 && position < 60, `Expected saved progress near the seek position, received ${position}`);
+    await page.locator('.btnResume:visible').first().waitFor();
+    await waitForView();
     const [resumed] = await Promise.all([responseFor(/\/Sessions\/Playing$/iu), page.locator('.btnResume:visible').first().click()]);
     assert.equal(resumed.status(), 204);
     await page.waitForFunction(expected => Array.from(document.querySelectorAll('video')).some(video =>
@@ -347,6 +375,8 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     const [secondStop] = await Promise.all([responseFor(/\/Sessions\/Playing\/Stopped$/iu), page.goBack()]);
     assert.equal(secondStop.status(), 204);
     report.steps.push('decoded-resume-with-fifteen-second-rewind');
+    await page.locator('.btnResume:visible').first().waitFor();
+    await waitForView();
     const newPassword = randomUUID();
     fixture.secrets.add(newPassword);
     const profile = new URL(home);
