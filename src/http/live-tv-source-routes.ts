@@ -9,7 +9,7 @@ import type { QueryValues } from './binding.js';
 import type { RouteRegistrar } from './route-contracts.js';
 
 interface LiveTvSourceRouteServices {
-  liveTvSources?: Pick<LiveTvSourcesService, 'saveTunerHost' | 'getTunerHostTypes' | 'discoverTuners'
+  liveTvSources?: Pick<LiveTvSourcesService, 'saveTunerHost' | 'getTunerHosts' | 'getListingProviders' | 'getTunerHostTypes' | 'discoverTuners'
     | 'saveListingProvider' | 'getCountries' | 'setChannelMapping'> & {
       deleteTunerHost(id?: string | null): unknown;
       deleteListingsProvider(id?: string | null): unknown;
@@ -24,6 +24,8 @@ export function registerLiveTvSourceRoutes(add: RouteRegistrar, { liveTvSources,
   const elevated = { policy: 'RequiresElevation' }, access = { policy: 'LiveTvAccess' };
   const query = (context: { query: QueryValues }, name: string) => queryValue(context.query, name);
   const nullable = (context: { query: QueryValues }, name: string) => { const value = query(context, name); return value == null || clrTrim(value) === '' ? null : value; };
+  add('GET', '/LiveTv/TunerHosts', () => liveTvSources.getTunerHosts(), elevated);
+  add('GET', '/LiveTv/ListingProviders', () => liveTvSources.getListingProviders(), elevated);
   add('POST', '/LiveTv/TunerHosts', context => liveTvSources.saveTunerHost(context.body), {
     ...elevated, body: true, bindBody: bindTunerHostInfo, bodyParameter: 'tunerHostInfo',
   });

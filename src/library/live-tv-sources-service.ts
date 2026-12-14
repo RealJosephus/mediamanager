@@ -158,6 +158,26 @@ export class LiveTvSourcesService {
     return task;
   }
 
+  getTunerHosts() {
+    return this.#run(false, async access => {
+      const tuners = (await access.getConfiguration())?.TunerHosts ?? [];
+      return tuners.filter(tuner => tuner != null).map(tuner => ({
+        Id: tuner.Id, Type: tuner.Type, FriendlyName: tuner.FriendlyName, Url: tuner.Url,
+      }));
+    });
+  }
+
+  getListingProviders() {
+    return this.#run(false, async access => {
+      const providers = (await access.getConfiguration())?.ListingProviders ?? [];
+      // The Web setup list uses references to tuners, never provider credentials.
+      return providers.filter(provider => provider != null).map(provider => ({
+        Id: provider.Id, Type: provider.Type, Path: provider.Path, ListingsId: provider.ListingsId,
+        EnableAllTuners: provider.EnableAllTuners, EnabledTuners: [...provider.EnabledTuners ?? []],
+      }));
+    });
+  }
+
   getTunerHostTypes() {
     return this.#run(false, () => {
       const compare = new Intl.Collator(this.getCulture(), { numeric: false }).compare;

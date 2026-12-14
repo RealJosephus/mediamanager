@@ -75,6 +75,10 @@ test('production source routes queue the real guide task through official mapped
       ...(body && { body: JSON.stringify(body) }) });
     const hidden = await (await request('/ScheduledTasks?isHidden=true')).json();
     assert.ok(hidden.some((task: { Id: string }) => task.Id === refreshGuideTaskId));
+    for (const route of ['/emby/LiveTv/TunerHosts', '/emby/LiveTv/ListingProviders']) {
+      assert.equal((await request(route, { user: readerLogin })).status, 403);
+      assert.deepEqual(await (await request(route)).json(), []);
+    }
     assert.equal((await request('/LiveTv/TunerHosts', { user: readerLogin, method: 'POST', body: { Type: 'm3u', Url: playlist } })).status, 403);
     assert.equal((await request('/LiveTv/ListingProviders/SchedulesDirect/Countries', { user: readerLogin })).status, 403);
     const countryResponse = await request('/LiveTv/ListingProviders/SchedulesDirect/Countries');
@@ -84,6 +88,14 @@ test('production source routes queue the real guide task through official mapped
     assert.equal(listings.status, 200); const listing = await listings.json(); assert.match(listing.Id, /^[0-9a-f]{32}$/u);
     const tunerResponse = await request('/LiveTv/TunerHosts', { method: 'POST', body: { Type: 'm3u', Url: playlist } });
     assert.equal(tunerResponse.status, 200); const tuner = await tunerResponse.json(); assert.match(tuner.Id, /^[0-9a-f]{32}$/u);
+    const [listedTuner] = await (await request('/emby/LiveTv/TunerHosts')).json();
+    assert.equal(listedTuner.Id, tuner.Id);
+    assert.equal(listedTuner.Url, tuner.Url);
+    const [listedProvider] = await (await request('/emby/LiveTv/ListingProviders')).json();
+    assert.equal(listedProvider.Id, listing.Id);
+    assert.equal(listedProvider.Path, listing.Path);
+    assert.deepEqual(listedProvider.EnabledTuners, listing.EnabledTuners);
+    assert.equal(Object.hasOwn(listedProvider, 'Password'), false);
     const deadline = Date.now() + 60000;
     let channels, programs, task: Awaited<ReturnType<typeof runtime.tasks.get>>;
     do {
