@@ -54,7 +54,7 @@ test('Prometheus collection follows the startup setting and never labels request
 
 test('the offline API reference uses the live route table and combines both login formats', async t => {
   const application = await createApplication(testDouble<import('../../src/http/application.js').ApplicationServices>({
-    baseUrl: '/media', configuration: { IsStartupWizardCompleted: true }, authentication: {},
+    baseUrl: '/media', configuration: { IsStartupWizardCompleted: true }, authentication: {}, images: {},
   }));
   const server = createServer(application.handler);
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -91,6 +91,7 @@ test('the offline API reference uses the live route table and combines both logi
   assert.equal(schemas.UserConfiguration.properties?.ResumeRewindSeconds.type, 'integer');
   assert.equal(schemas.LibraryOptions.properties?.MinResumePct.type, 'integer');
   const image = spec.paths['/Items/{itemId}/Images/{imageType}/{imageIndex}'].get;
+  assert.equal(image.responses['200'].content?.['application/octet-stream'].schema.format, 'binary');
   assert.equal(image.parameters.find(entry => entry.name === 'imageType')?.schema.$ref, '#/components/schemas/ImageType');
   assert.equal(image.parameters.find(entry => entry.name === 'imageIndex')?.schema.format, 'int32');
   assert.equal(schemas.CreateUserByName.properties?.UserCopyOptions.items?.$ref, '#/components/schemas/UserCopyOption');
