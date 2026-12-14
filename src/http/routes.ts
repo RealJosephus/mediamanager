@@ -2,7 +2,7 @@ import { HttpResult, BindingError, noContent, notFound, badRequest, httpError, m
   queryValue, booleanValue, integerValue, guidValue } from './binding.js';
 import { validateUserBody } from './user-binding.js';
 import { embyListOptions } from './emby-list.js';
-import { embyLibraryItem, embyLibraryPage, embyPreferencePatch, embyUserResponse } from './emby-dto.js';
+import { embyCreationTemplate, embyLibraryItem, embyLibraryPage, embyPreferencePatch, embyUserResponse } from './emby-dto.js';
 import { parsePlayedDate } from './date-binding.js';
 import { parseInvariantDate } from '../core/invariant-date-parse.js';
 import { failureProperty } from '../core/operation-failure.js';
@@ -264,7 +264,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   add('POST', '/Users/New', async context => {
     const body = validateUserBody('create', context.body);
     requireMember(body, 'Name');
-    return userResponse(context, users.createUser(body));
+    const template = context.embyClient ? embyCreationTemplate(context.body) : undefined;
+    return userResponse(context, users.createUser(body, template));
   }, { policy: 'RequiresElevation', body: true, allowForm: 'emby' });
   add('POST', '/Users/{userId}/Policy', async context => {
     const body = validateUserBody('policy', context.body);

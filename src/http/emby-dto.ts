@@ -1,9 +1,20 @@
-import { BindingError, type ParsedRequestBody } from './binding.js';
+import { BindingError, guidValue, member, type ParsedRequestBody } from './binding.js';
+import { userDataCopyOptions } from '../users/user-data-copy.js';
 import { skipModes, type EmbyPreferences } from '../users/emby-preferences.js';
 import type { UserService } from '../users/user-service.js';
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   value != null && typeof value === 'object' && !Array.isArray(value);
+
+export function embyCreationTemplate(input: ParsedRequestBody) {
+  const source = guidValue(member(input, 'CopyFromUserId') ?? undefined, 'CopyFromUserId');
+  const value = member(input, 'UserCopyOptions');
+  const options = typeof value === 'string' ? value.split(',').filter(Boolean) : value ?? [];
+  if (!Array.isArray(options) || options.some(option => !userDataCopyOptions.some(entry => entry.Id === option))
+    || (!source && options.length)) throw new BindingError('UserCopyOptions', 'Invalid user copy options.');
+  return source ? { source, policy: options.includes('userpolicy'), configuration: options.includes('userconfiguration'),
+    data: options.includes('userdata') } : undefined;
+}
 
 export function embyLibraryItem(value: unknown): unknown {
   if (!isObject(value) || (value.Type !== 'CollectionFolder' && value.Type !== 'UserView')) return value;

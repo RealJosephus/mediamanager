@@ -260,6 +260,29 @@ test('Emby user forms, capability discovery and revocations retain admin authori
   assert.equal((await request('/Users', { token: key })).status, 401);
 });
 
+test('Emby new-user templates copy selected options without sharing credentials or granting administration', async t => {
+  const { request, runtime, admin, adminToken } = await setup(t);
+  const source = (await request('/Users/Me', { token: adminToken })).data;
+  assert.equal(source.Policy.IsAdministrator, true);
+  await runtime.users.updatePolicy(admin.Id, { ...source.Policy, EnableRemoteAccess: false });
+  await runtime.users.updateConfiguration(admin.Id, { SubtitleLanguagePreference: 'pt-br' },
+    { partial: true, emby: { ResumeRewindSeconds: 15 } });
+  const create = (Name: string, UserCopyOptions: string, CopyFromUserId = admin.Id) =>
+    request<TestedUser>('/emby/Users/New', { method: 'POST', token: adminToken, contentType: 'application/x-www-form-urlencoded',
+      body: new URLSearchParams({ Name, UserCopyOptions, CopyFromUserId }).toString() });
+  assert.equal((await create('Copy', 'unknown')).status, 400);
+  assert.equal((await create('Copy', 'userconfiguration', '9'.repeat(32))).status, 404);
+  const copied = await create('Copy', 'userpolicy,userconfiguration,userdata');
+  assert.equal(copied.status, 200);
+  assert.equal(copied.data.Policy.IsAdministrator, false);
+  assert.equal(copied.data.Policy.EnableRemoteAccess, false);
+  assert.equal(copied.data.Configuration.SubtitleLanguagePreference, 'pt-br');
+  assert.equal((await runtime.users.embyPreferences(copied.data.Id)).ResumeRewindSeconds, 15);
+  assert.equal((await runtime.users.getUser(copied.data.Id))?.Password, null);
+  const preferencesOnly = await create('Another copy', 'userconfiguration');
+  assert.equal(preferencesOnly.data.Policy.EnableRemoteAccess, true);
+});
+
 test('Emby dashboard lists require elevation and count matches before paging', async t => {
   const { request, runtime, adminToken } = await setup(t);
   const reader = await runtime.users.createUser({ Name: 'Reader', Password: 'reader password' });
