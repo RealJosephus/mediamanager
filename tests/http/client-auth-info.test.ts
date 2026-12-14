@@ -68,6 +68,7 @@ test('the offline API reference uses the live route table and combines both logi
     assert.match(html, /href="\.\.\/openapi\.json"/u);
     assert.match(html, /POST \/Users\/AuthenticateByName/u);
     assert.match(html, /GET \/System\/Info\/Public/u);
+    assert.match(html, /QueryResultBaseItemDto/u);
   }
   const response = await fetch(origin + '/openapi.json');
   assert.equal(response.status, 200);
@@ -78,6 +79,19 @@ test('the offline API reference uses the live route table and combines both logi
   const login = spec.paths['/Users/AuthenticateByName'].post;
   assert.deepEqual(login.security, []);
   assert.deepEqual(Object.keys(login.requestBody!.content), ['application/json', 'application/x-www-form-urlencoded']);
+  const schemas = spec.components.schemas;
+  assert.equal(login.responses['200'].content?.['application/json'].schema.$ref, '#/components/schemas/AuthenticationResult');
+  assert.equal(schemas.AuthenticationResult.properties?.User.$ref, '#/components/schemas/UserDto');
+  const items = spec.paths['/Items'].get;
+  assert.equal(items.parameters.find(entry => entry.name === 'limit')?.schema.type, 'integer');
+  assert.equal(items.parameters.find(entry => entry.name === 'canEditItems')?.schema.type, 'boolean');
+  assert.equal(items.responses['200'].content?.['application/json'].schema.$ref, '#/components/schemas/QueryResultBaseItemDto');
+  assert.equal(schemas.QueryResultBaseItemDto.properties?.Items.items?.$ref, '#/components/schemas/BaseItemDto');
+  assert.equal(schemas.BaseItemDto.properties?.RunTimeTicks.format, 'int64');
+  assert.equal(schemas.UserConfiguration.properties?.ResumeRewindSeconds.type, 'integer');
+  assert.equal(schemas.LibraryOptions.properties?.MinResumePct.type, 'integer');
+  assert.equal(spec.paths['/Users/{userId}/Configuration/Partial'].post.responses['204'].content, undefined);
+  for (const match of JSON.stringify(spec).matchAll(/"#\/components\/schemas\/(\w+)"/gu)) assert.ok(schemas[match[1]], match[1]);
   assert.deepEqual(spec.paths['/System/Configuration'].get.security, [{ MediaBrowser: [] }]);
   for (const registration of application.implementedRoutes) {
     const [method, path] = registration.split(' ');
