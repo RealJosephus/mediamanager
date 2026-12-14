@@ -17,6 +17,7 @@ import path from 'node:path';
 import { createServer } from 'node:http';
 import pg from 'pg';
 import { createRuntime } from '../../src/runtime.js';
+import { pluginGuid } from '../../src/plugins/repository.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { defaultConfiguration, parseConfigurationXml } from '../../src/core/configuration-xml.js';
 import { getNewItemId } from '../../src/core/identity.js';
@@ -127,6 +128,7 @@ test('postgres: canonical NFO HTTP and plugin management share live consumers, r
   };
   const named = (value?: import('../../src/core/configuration-contract.js').ConfigurationValues, status?: number) => call('/System/Configuration/' + key, value, status);
   const nfo = () => installedNfoPlugin(runtime!.metadata!.registry);
+  const pluginConfiguration = '/Plugins/' + pluginGuid('nfo') + '/Configuration';
   const activeWork = <Result>(promise: Promise<Result>) => { pending.add(promise); void promise.catch(() => {}); void promise.finally(() => pending.delete(promise)).catch(() => {}); return promise; };
   const boundary = async (entered: Promise<unknown>, work: Promise<unknown>) => {
     const outcome = await Promise.race([entered.then(() => ({ entered: true } as { entered: boolean } & { error?: never })), work.then(() => ({ finished: true } as { finished: boolean } & { entered?: never; error?: never }), (error: unknown) => ({ error }))]);
@@ -233,9 +235,10 @@ test('postgres: canonical NFO HTTP and plugin management share live consumers, r
     const reading = activeWork(nfo().getMetadata(loaded!.item, loaded!.context));
     try {
       await boundary(entered.promise, reading);
-      const managed = await call('/Plugins/nfo/Configuration', { ...after, EnableExtraThumbsDuplication: false }, 200);
-      assert.equal(fixtureObject(managed, 'configuration').ReleaseDateFormat, after.ReleaseDateFormat);
-      assert.deepEqual(await named(), { ...after, EnableExtraThumbsDuplication: false });
+      const managed = { ...after, EnableExtraThumbsDuplication: false };
+      await call(pluginConfiguration, managed);
+      assert.deepEqual(await call(pluginConfiguration), managed);
+      assert.deepEqual(await named(), managed);
       release.resolve(); const result = await reading; report.retainedRead = result;
       assert.ok(result?.HasMetadata); assert.equal(result.Item.Name, 'Held NFO'); assert.equal(dateProjection((fixtureValue(result, "Item", "PremiereDate") as string)), '2024-02-29T00:00:00Z');
     } finally { release.resolve(); releases.delete(release.resolve); await Promise.allSettled([reading]); vfs.openRead = originalRead; }
@@ -310,7 +313,7 @@ test('postgres: canonical NFO HTTP and plugin management share live consumers, r
     report.pluginState = state.plugins.nfo;
     await runtime!.plugins.setEnabled('nfo', false); assert.deepEqual(await named(), defaultsWire.json);
     assert.deepEqual(runtime!.namedConfiguration!.getCurrentConfiguration(key), reference.configuration);
-    await call('/Plugins/nfo/Configuration', { ReleaseDateFormat: 'dd/MM/yyyy', UserId: users[1], SaveImagePathsInNfo: false }, 200);
+    await call(pluginConfiguration, { ReleaseDateFormat: 'dd/MM/yyyy', UserId: users[1], SaveImagePathsInNfo: false });
     const final = fixtureObject(await named()); await runtime!.plugins.setEnabled('nfo', true);
     await nfo().save(loaded!.item, loaded!.context); const finalNfo = await fs.readFile(nfoFile); report.finalNfoBase64 = finalNfo.toString('base64');
     assert.equal(summary(finalNfo).premiered, '29/02/2024'); assert.equal(summary(finalNfo).playcount, '9'); assert.equal(summary(finalNfo).position, '34');
@@ -340,7 +343,7 @@ test('postgres: canonical NFO HTTP and plugin management share live consumers, r
         if (captureWrite && name === filename) { captureWrite = false; configEntered.resolve(); await configRelease.promise; }
         return result; }, close: () => file.close() };
     } };
-    const finalPost = activeWork(call('/Plugins/nfo/Configuration', final, 200));
+    const finalPost = activeWork(call(pluginConfiguration, final));
     await boundary(configEntered.promise, finalPost);
     report.closingWritePrefixBase64 = (await fs.readFile(filename)).toString('base64');
     const closedNamed = Promise.withResolvers<void>(), namedOwner = runtime!.namedConfiguration, finishNamed = namedOwner!.close.bind(namedOwner);
@@ -366,7 +369,7 @@ test('postgres: canonical NFO HTTP and plugin management share live consumers, r
     assert.deepEqual(coldOptions.MetadataSavers, ['Nfo']);
     assert.deepEqual(coldLibrary.Locations, [media]);
     assert.deepEqual(await fs.readFile(libraryOptionsFile), libraryOptionsInput.bytes);
-    assert.deepEqual(await named(), final); assert.deepEqual(fixtureObject(await call('/Plugins/nfo/Configuration')).configuration, final);
+    assert.deepEqual(await named(), final); assert.deepEqual(await call(pluginConfiguration), final);
     assert.deepEqual(parseConfigurationXml(await fs.readFile(filename), key), final);
     assert.deepEqual(await database.rows('UserData', { where: { ItemId: itemId } }), userRows);
     assert.deepEqual(await database.rows('BaseItemImageInfos', { where: { ItemId: itemId } }), report.imageRows);
