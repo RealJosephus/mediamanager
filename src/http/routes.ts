@@ -2,7 +2,8 @@ import { HttpResult, BindingError, noContent, notFound, badRequest, httpError, m
   queryValue, booleanValue, integerValue, guidValue } from './binding.js';
 import { validateUserBody } from './user-binding.js';
 import { embyListOptions } from './emby-list.js';
-import { embyCreationTemplate, embyLibraryItem, embyLibraryPage, embyPreferencePatch, embyUserResponse } from './emby-dto.js';
+import { embyCreationTemplate, embyItemDetail, embyLibraryPage, embyPreferencePatch, embyUserResponse } from './emby-dto.js';
+import type { SegmentReader } from './media-segment-routes.js';
 import { parsePlayedDate } from './date-binding.js';
 import { parseInvariantDate } from '../core/invariant-date-parse.js';
 import { failureProperty } from '../core/operation-failure.js';
@@ -97,6 +98,7 @@ export interface DomainRouteServices {
     & Parameters<typeof registerChannelItemRoutes>[1]['channels'];
   liveTv: { getInfo(): unknown; getGuideInfo(): unknown };
   playlists?: { removeForDeletedUser(user: UserSnapshot): unknown };
+  mediaSegments?: SegmentReader;
   sessions: Pick<SessionService, 'logActivity' | 'getSessions' | 'reportCapabilities' | 'addUser' | 'removeUser'
     | 'playbackStart' | 'playbackProgress' | 'playbackStopped'>;
   userData: Pick<UserDataService, 'get' | 'update' | 'setFavorite' | 'setLikes' | 'setPlayed' | 'clearTrackSelections'>;
@@ -770,7 +772,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
           const item = await library.getItemRecord(itemId, { user });
           await refreshItemDetail(item, { metadata, signal: cancelled.signal, clock: library.clock, onError });
           const dto = await library.getItem(itemId, { user });
-          return context.embyClient ? embyLibraryItem(dto) : dto;
+          return context.embyClient ? await embyItemDetail(dto, services.mediaSegments, user, cancelled.signal) : dto;
         } finally {
           context.request.removeListener('aborted', abort);
           context.request.socket.removeListener('close', abort);
