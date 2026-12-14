@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { readXml } from '../core/xml.js';
+import { resumeFields, type ResumeOptions } from '../core/resume-options.js';
 import { libraryError, idKey } from './records.js';
 import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { LibraryOptionsStore } from './library-options-store.js';
@@ -22,7 +23,7 @@ type LibraryItemTypeOptionInput = {
   [Field in keyof LibraryItemTypeOptions]?: LibraryItemTypeOptions[Field] | null;
 };
 export interface LibraryMediaPath { Path: string | null }
-export type NativeLibraryOptions = Record<BooleanField, boolean> & Record<ArrayField, (string | null)[] | null> & {
+export type NativeLibraryOptions = ResumeOptions & Record<BooleanField, boolean> & Record<ArrayField, (string | null)[] | null> & {
   AutomaticRefreshIntervalDays: number;
   PreferredMetadataLanguage: string | null;
   MetadataCountryCode: string | null;
@@ -143,6 +144,10 @@ export function deserializeLibraryOptions(xml: string) {
     if (node) result[name] = scalar(node);
   }
   if (Object.hasOwn(value, 'AutomaticRefreshIntervalDays')) result.AutomaticRefreshIntervalDays = integer(value.AutomaticRefreshIntervalDays);
+  for (const key of resumeFields) if (Object.hasOwn(value, key)) {
+    const setting = integer(value[key]);
+    if (setting >= 0 && (key === 'MinResumeDurationSeconds' || setting <= 100)) result[key] = setting;
+  }
   for (const name of libraryOptionArrayFields) for (const node of entries(root, name)) if (!nil(node)) result[name] = textArray(node);
   if (Object.hasOwn(value, 'AllowEmbeddedSubtitles')) {
     const allow = scalar(value.AllowEmbeddedSubtitles)?.trim();

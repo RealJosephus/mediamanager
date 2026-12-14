@@ -3,6 +3,7 @@ import path from 'node:path';
 import { decodeNativeText } from '../core/native-text.js';
 import { failureProperty } from '../core/operation-failure.js';
 import { idKey, libraryError } from './records.js';
+import { resumeFields, resumeOverrides } from '../core/resume-options.js';
 import { createVirtualPathExpander, createVirtualPathReverser, defaultLibraryItemTypeOptions, defaultLibraryOptions,
   parseLibraryOptions, libraryTypeArrayFields, libraryOptionArrayFields } from './options.js';
 import type { LibraryImageOption, LibraryMediaPath, LibraryOptions, LibraryOptionsMap, NativeLibraryOptions, VirtualPathOptions } from './options.js';
@@ -40,6 +41,7 @@ function copyNonNull<Value extends object>(defaults: Value, source: { [Key in ke
 function cloneOptions(options: LibraryOptions) {
   const { TypeOptions, ...settings } = options;
   const clone = copyNonNull(defaultLibraryOptions(), settings);
+  Object.assign(clone, resumeOverrides(settings));
   clone.PathInfos = clone.PathInfos.map(info => info === null ? null : copyNonNull<LibraryMediaPath>({ Path: '' }, info));
   clone.TypeOptions = (TypeOptions ?? []).map(type => {
     if (type === null) return null;
@@ -99,6 +101,7 @@ export function serializeLibraryOptions(options: NativeLibraryOptions) {
         close();
       } else scalar(name, name === 'AllowEmbeddedSubtitles' ? enumValue(options.AllowEmbeddedSubtitles, embeddedSubtitles) : value);
     }
+    for (const key of resumeFields) if (options[key] != null) scalar(key, options[key]);
   } catch (error) { failure = error; }
   while (stack.length) close();
   return { bytes: Buffer.from(xml + '\n'), failure };

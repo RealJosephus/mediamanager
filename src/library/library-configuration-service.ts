@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { decodeNativeText } from '../core/native-text.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { getNewItemId } from '../core/identity.js';
+import { invalidResumeField, resumeFields } from '../core/resume-options.js';
 import { failureProperty, withCleanup } from '../core/operation-failure.js';
 import { collectionType } from './user-view-query.js';
 import { idKey, libraryError } from './records.js';
@@ -398,6 +399,8 @@ export class LibraryConfigurationService {
     return this.#enqueue(() => this.#addVirtualFolder(name, collectionType, options, refreshLibrary));
   }
   async #addVirtualFolder(requestedName: unknown, collectionType: CollectionTypeOption | null, options: LibraryOptions, refreshLibrary: boolean) {
+    const invalid = invalidResumeField(options, this.configuration);
+    if (invalid) throw libraryError(400, `Invalid library option ${invalid}.`);
     if (typeof requestedName !== 'string' || clrTrim(requestedName) === '') throw libraryError(400, 'The library name is required.');
     let name = clrTrim(requestedName).replace(/["<>|\x00-\x1f:*?\\/]/gu, ' ');
     const original = name; let number = 1, directory = path.join(this.root, name);
@@ -560,6 +563,14 @@ export class LibraryConfigurationService {
       // Keep the initial options during shortcut creation. Duplicate new paths
       // each create their own shortcut; partial failures retain earlier files.
       const options = propertyOwner(requested, 'PathInfos');
+      // Clients that do not know these optional fields must preserve overrides.
+      // Sending null explicitly restores inheritance for a single field.
+      for (const key of resumeFields) {
+        if (!Object.hasOwn(options, key) && current[key] != null) options[key] = current[key];
+        else if (options[key] == null) delete options[key];
+      }
+      const invalid = invalidResumeField(options, this.configuration);
+      if (invalid) throw libraryError(400, `Invalid library option ${invalid}.`);
       if (options.PathInfos == null) throw new TypeError('requested.PathInfos is not iterable');
       for (const info of options.PathInfos) {
         if (propertyOwner(current.PathInfos, 'some').some(existing => propertyOwner(existing, 'Path').Path === info?.Path)) continue;

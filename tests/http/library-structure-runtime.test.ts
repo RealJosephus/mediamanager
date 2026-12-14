@@ -7,6 +7,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { createTestRuntime } from '../helpers/runtime.ts';
 import { PostgresDatabase } from '../../src/database/postgres.js';
+import { tableDefinition } from '../../src/database/model.js';
 import { nativeShadowViewIdentity, nativeUserViewIdentity } from '../../src/library/identity.js';
 import { nativeGuid, preferenceNames } from '../../src/users/native.js';
 import { idKey } from '../../src/library/records.js';
@@ -123,6 +124,49 @@ test('postgres: library structure HTTP preserves options, shortcuts, deferred re
   assert.deepEqual(await state.list(), []);
   assert.equal((await state.adapter.stat('/Movies/Present.txt')).kind, 'file'); assert.equal((await state.adapter.stat('/Additional/Present.txt')).kind, 'file');
   assert.match(await fs.readFile(path.join(state.configurationDirectoryPath, 'system.xml'), 'utf8'), /preserved/);
+});
+
+test('library resume limits survive restart and affect only play state in the selected library', enabled, async t => {
+  const state = await setup(t);
+  assert.equal((await state.create('Movies')).status, 204);
+  assert.equal((await state.request('/Library/VirtualFolders?name=Other&collectionType=movies',
+    { body: { LibraryOptions: { PathInfos: [{ Path: state.additionalPath }] } } })).status, 204);
+  const movies = requireFixture((await state.list()).find(folder => folder.Name === 'Movies'), 'Movies');
+  const initial = fixtureObject(movies, 'LibraryOptions');
+  const save = (patch: Record<string, unknown>) => state.request('/emby/Library/VirtualFolders/LibraryOptions',
+    { body: { Id: movies.ItemId, LibraryOptions: { ...initial, ...patch } } });
+  assert.equal((await save({ MinResumePct: '7', MaxResumePct: '89', MinResumeDurationSeconds: '87' })).status, 204);
+  assert.equal((await save({ MaxResumePct: '6' })).status, 400);
+  assert.equal((await save({ MinResumeDurationSeconds: -1 })).status, 400);
+  assert.equal((await save({ EnableEmbeddedTitles: true })).status, 204);
+  await state.reopen();
+  const rows = await state.list();
+  const after = fixtureObject(rows.find(folder => folder.Name === 'Movies'), 'LibraryOptions');
+  assert.equal(after.MinResumePct, 7);
+  assert.equal(after.MaxResumePct, 89);
+  assert.equal(after.MinResumeDurationSeconds, 87);
+  assert.equal(after.EnableEmbeddedTitles, true);
+  assert.ok(!Object.hasOwn(fixtureObject(rows.find(folder => folder.Name === 'Other'), 'LibraryOptions'), 'MinResumePct'));
+  const user = await state.runtime.users.createUser({ Name: 'Resume' });
+  const base = Object.fromEntries(tableDefinition('BaseItems').columns.map(column => [column.name,
+    column.clrType.replace('?', '') === 'DateTime' ? '2026-09-26 00:00:00.0000000' : column.nullable ? null
+      : column.clrType === 'bool' ? false : column.type === 'TEXT' ? '' : column.clrType === 'long' ? 0n : 0] as const));
+  const play = async (directory: string, index: number, duration: number, seconds: number) => {
+    const Id = nativeGuid(String(index).padStart(32, '1'));
+    const [parent] = await state.database.rows('BaseItems', { where: { Path: directory }, limit: 1 });
+    const item = { Id, Type: 'Movie', ParentId: parent.Id, Path: directory + '\\' + index + '.mp4', RunTimeTicks: BigInt(duration) * 10000000n };
+    await state.database.insert('BaseItems', { ...base, ...item, Name: 'Test ' + index, MediaType: 'Video', Data: '{}',
+      Type: 'MediaBrowser.Controller.Entities.Movies.Movie', IsFolder: false });
+    await state.runtime.userData.playback(user, item, 'progress', { PositionTicks: BigInt(seconds) * 10000000n });
+    const [saved] = await state.database.rows('UserData', { where: { ItemId: Id, UserId: nativeGuid(user.Id) } });
+    return saved.PlaybackPositionTicks;
+  };
+  assert.equal(await play(state.mediaPath, 1, 100, 8), 80000000n);
+  assert.equal(await play(state.additionalPath, 2, 100, 8), 0n);
+  assert.equal(await play(state.mediaPath, 3, 400, 24), 0n);
+  assert.equal(await play(state.additionalPath, 4, 400, 24), 240000000n);
+  assert.equal((await save({ MinResumePct: null })).status, 204);
+  assert.equal(await play(state.mediaPath, 5, 400, 24), 240000000n);
 });
 
 test('postgres: top-level scan removes a library whose configuration directory became a regular file', enabled, async t => {

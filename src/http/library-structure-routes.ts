@@ -4,6 +4,7 @@ import { bindJsonModel, validateJsonModel, type JsonModelObjectRule,
 import { registerLibraryNotificationRoutes } from './library-notification-routes.js';
 import { embyFilePage } from './emby-list.js';
 import { defaultLibraryOptions } from '../library/options.js';
+import { resumeDefaults, resumeFields, resumeOverrides } from '../core/resume-options.js';
 import { parseCollectionTypeOption } from '../library/collection-type-options.js';
 import type { LibraryConfigurationService, LibraryMediaPathRequest } from '../library/library-configuration-service.js';
 import type { LibraryOptionsStore } from '../library/library-options-store.js';
@@ -26,6 +27,7 @@ const optionFields: Record<string, JsonModelRule> = Object.fromEntries(Object.en
     : typeof value === 'number' ? integer : Array.isArray(value) || name.endsWith('Order') || ['MetadataSavers', 'SubtitleDownloadLanguages'].includes(name) ? array(text) : text]));
 optionFields.PathInfos = array(object('MediaPathInfo'));
 optionFields.TypeOptions = array(object('TypeOptions'));
+for (const key of resumeFields) optionFields[key] = { ...integer, nullable: true };
 optionFields.AllowEmbeddedSubtitles = enumeration('MediaBrowser.Model.Configuration.EmbeddedSubtitleOptions', ['AllowAll', 'AllowText', 'AllowImage', 'AllowNone']);
 const typeArrays = ['MetadataFetchers', 'MetadataFetcherOrder', 'ImageFetchers', 'ImageFetcherOrder', 'SimilarItemProviders', 'SimilarItemProviderOrder'];
 const dto = (name: string) => 'Jellyfin.Api.Models.LibraryStructureDto.' + name;
@@ -146,8 +148,14 @@ export function registerLibraryStructureRoutes(add: RouteRegistrar, services: Li
     const options = { collectionType: queryValue(query, 'libraryContentType'), newLibrary: queryInput, signal };
     return availableLibraryOptions(services, options);
   }, { policy: 'FirstTimeSetupOrDefault', bindQuery: bindNewLibrary });
-  add('GET', prefix, () => service().getVirtualFolders(true), { policy });
-  add('GET', prefix + '/Query', async ({ query }) => embyFilePage(query, await service().getVirtualFolders(true)), { policy: 'RequiresElevation' });
+  const folders = async (emby: boolean) => {
+    const rows = await service().getVirtualFolders(true);
+    if (!emby) return rows;
+    const inherited = { ...resumeDefaults, ...resumeOverrides(services.configuration) };
+    return rows.map(row => row.LibraryOptions ? { ...row, LibraryOptions: { ...inherited, ...row.LibraryOptions } } : row);
+  };
+  add('GET', prefix, context => folders(context.embyClient), { policy });
+  add('GET', prefix + '/Query', async ({ query }) => embyFilePage(query, await folders(true)), { policy: 'RequiresElevation' });
   add<typeof prefix, StructureModels['AddVirtualFolderDto'] | null | undefined, ReturnType<typeof bindAddFolder>>('POST', prefix, async context => {
     const { name, refresh } = context.queryInput;
     const options = context.body?.LibraryOptions ?? defaultLibraryOptions(), paths = pathValues(context.query);
