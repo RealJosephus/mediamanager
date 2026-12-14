@@ -282,11 +282,17 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
       }
     }
     report.steps.push('favorite-watched-set-and-undo');
-    const [playing] = await Promise.all([responseFor(/\/Sessions\/Playing$/iu), page.locator('.btnMainPlay:visible').first().click(),
+    const [playing, progress] = await Promise.all([responseFor(/\/Sessions\/Playing$/iu), responseFor(/\/Sessions\/Playing\/Progress$/iu),
+      page.locator('.btnMainPlay:visible').first().click(),
       page.waitForFunction(() => Array.from(document.querySelectorAll('video')).some(video =>
         !video.paused && !video.error && video.videoWidth > 0 && video.readyState >= 2 && video.currentTime >= 3))]);
     assert.equal(playing.status(), 204);
-    report.steps.push('decoded-original-video');
+    assert.equal(progress.status(), 204);
+    await page.mouse.move(650, 400);
+    const [stopped] = await Promise.all([responseFor(/\/Sessions\/Playing\/Stopped$/iu),
+      page.locator('.btnVideoOsd-stop:visible').first().click()]);
+    assert.equal(stopped.status(), 204);
+    report.steps.push('decoded-original-video', 'playback-progress-and-stop');
     await Promise.all(resourceChecks);
     assert.deepEqual(report.infoErrors, []);
     assert.deepEqual(report.externalScriptErrors, []);

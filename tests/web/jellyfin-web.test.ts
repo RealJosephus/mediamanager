@@ -60,6 +60,11 @@ test('designated Jellyfin Web connects, logs in, browses home and persists a vis
     const clientIndex = `${client.origin}/index.html`;
     fixture = await createWebServerFixture({ webClientUrl: clientIndex });
     report.source = fixture.source;
+    const userPath = `/Users/${fixture.userId}`;
+    const initial = await fixture.administratorRequest(userPath);
+    assert.equal(initial.status, 200);
+    const regional = { ...(await initial.json()).Configuration, AudioLanguagePreference: 'pt-br', SubtitleLanguagePreference: 'zh-cn' };
+    assert.equal((await fixture.administratorRequest(userPath + '/Configuration', { method: 'POST', body: regional })).status, 204);
     assert.notEqual(client.origin, fixture.origin);
     browser = await chromium.launch({ headless: true, executablePath: browserSupply.executable });
     report.browser.actualVersion = browser.version();
@@ -163,6 +168,34 @@ test('designated Jellyfin Web connects, logs in, browses home and persists a vis
     assert.equal(await checkbox.isChecked(), true);
     report.steps.push('server-readback', 'reloaded-ui');
     await page.screenshot({ path: path.join(output, 'saved-display.png'), fullPage: true });
+
+    await page.goto(clientIndex + '#/mypreferencesmenu');
+    await page.locator('a.lnkPlaybackPreferences:visible').click();
+    const audio = page.locator('#selectAudioLanguage:visible');
+    await audio.locator('option[value="pt-br"]').waitFor({ state: 'attached' });
+    assert.equal(await audio.inputValue(), 'pt-br');
+    await page.goto(clientIndex + '#/mypreferencesmenu');
+    await page.locator('a.lnkSubtitlePreferences:visible').click();
+    const subtitles = page.locator('#selectSubtitleLanguage:visible');
+    const traditional = subtitles.locator('option[value="zh-tw"]');
+    await traditional.waitFor({ state: 'attached' });
+    assert.equal(await subtitles.inputValue(), 'zh-cn');
+    assert.equal((await traditional.innerText()).trim(), 'Chinese (Traditional)');
+    await subtitles.selectOption({ label: 'Chinese (Traditional)' });
+    const [languageSave] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).origin === fixture!.origin
+        && /\/Users(?:\/[^/]+)?\/Configuration$/iu.test(new URL(response.url()).pathname) && response.request().method() === 'POST'),
+      page.locator('form:has(#selectSubtitleLanguage) button[type="submit"]:visible').click(),
+    ]);
+    assert.equal(languageSave.status(), 204);
+    const languages = (await (await fixture.administratorRequest(userPath)).json()).Configuration;
+    assert.equal(languages.AudioLanguagePreference, 'pt-br');
+    assert.equal(languages.SubtitleLanguagePreference, 'zh-tw');
+    await page.reload();
+    await traditional.waitFor({ state: 'attached' });
+    assert.equal(await subtitles.inputValue(), 'zh-tw');
+    report.steps.push('regional-audio-and-subtitle-readback', 'traditional-subtitle-saved-and-reloaded');
+    await page.screenshot({ path: path.join(output, 'saved-subtitles.png'), fullPage: true });
     assertWebObservationsClean({
       fixture,
       client,
