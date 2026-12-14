@@ -1,4 +1,5 @@
 import { EOL } from 'node:os';
+import { mediaTokenParameter } from '../core/authorization.js';
 import { BinaryResult, vfsStreamResult } from '../http/binary-result.js';
 import { notFound } from '../http/binding.js';
 import { imagePathApi } from '../metadata/image-assets.js';
@@ -34,7 +35,7 @@ export interface TrickplayLibrary {
 }
 type TrickplayStore = Pick<PostgresStore<PostgresDatabase>, 'run'>;
 type TrickplayFileSystem = Pick<StorageFileSystem, 'accessPath' | 'vfs'>;
-interface TrickplayRequest { user?: UserSnapshot | null; signal?: AbortSignal; token?: string | null }
+interface TrickplayRequest { user?: UserSnapshot | null; signal?: AbortSignal; token?: string | null; embyClient?: boolean }
 
 const missingImage = new Set<unknown>(['not-found', 'not-directory', 'permission-denied']);
 const readInfo = (store: TrickplayStore, itemId: string, width: number | undefined, signal?: AbortSignal) => store.run(async db =>
@@ -56,7 +57,7 @@ export function trickplayDirectory(item: TrickplayItem, dataPath?: string | null
 }
 
 export async function trickplayPlaylist({ library, store }: { library: TrickplayLibrary; store: TrickplayStore }, itemId: string | undefined,
-  width: number | undefined, { user, token, signal }: TrickplayRequest = {}) {
+  width: number | undefined, { user, token, embyClient, signal }: TrickplayRequest = {}) {
   let item: TrickplayItem;
   try { item = await library.getItemRecord(itemId, { user }); }
   catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
@@ -67,7 +68,7 @@ export async function trickplayPlaylist({ library, store }: { library: Trickplay
   const count = Math.ceil(info.ThumbnailCount / perTile);
   const duration = (thumbnails: number) => (info.Interval * thumbnails / 1000).toFixed(3).replace(/\.?0+$/u, '');
   const tile = `#EXT-X-TILES:RESOLUTION=${info.Width}x${info.Height},LAYOUT=${info.TileWidth}x${info.TileHeight},DURATION=${duration(1)}`;
-  const suffix = `.jpg?MediaSourceId=${wireGuid(itemId)}&ApiKey=${encodeURIComponent(token ?? '')}`;
+  const suffix = `.jpg?MediaSourceId=${wireGuid(itemId)}&${mediaTokenParameter(embyClient)}=${encodeURIComponent(token ?? '')}`;
   const lines = ['#EXTM3U', `#EXT-X-TARGETDURATION:${count}`, '#EXT-X-VERSION:7',
     '#EXT-X-MEDIA-SEQUENCE:1', '#EXT-X-PLAYLIST-TYPE:VOD', '#EXT-X-IMAGES-ONLY'];
   for (let index = 0; index < count; index++) {

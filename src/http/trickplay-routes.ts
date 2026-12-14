@@ -21,7 +21,7 @@ export function registerTrickplayRoutes(add: RouteRegistrar, { library, store, f
       integerValue(context.params.width, 'width')] as const;
   };
   add('GET', '/Videos/{itemId}/Trickplay/{width}/tiles.m3u8', context => trickplayPlaylist({ library, store },
-    ...bind(context), { user: context.auth.User, token: context.auth.Token, signal: context.signal }));
+    ...bind(context), { user: context.auth.User, token: context.auth.Token, embyClient: context.embyClient, signal: context.signal }));
   add('GET', '/Videos/{itemId}/Trickplay/{width}/{index}.jpg', context => trickplayTile({ library, store, fileSystem },
     ...bind(context), integerValue(context.params.index, 'index'), { user: context.auth.User, signal: context.signal }));
 }

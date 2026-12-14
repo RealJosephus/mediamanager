@@ -125,6 +125,35 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
     await runtime.users.updatePolicy(user.Id, policy);
     assert.equal(fixture.requests.length, initialReads);
     assert.equal(processes.length, 0, 'Reading the original bytes must not start an encoder.');
+    const streamOnly = { EnableDirectPlay: false, EnableDirectStream: true, EnableTranscoding: false, AudioStreamIndex: 2 };
+    const onlyQuery = 'EnableDirectPlay=false&EnableDirectStream=true&EnableTranscoding=false&AudioStreamIndex=2';
+    const embyStream = (await embyInfo(onlyQuery)).MediaSources[0];
+    assert.equal(embyStream.SupportsDirectPlay, false);
+    assert.equal(embyStream.SupportsDirectStream, true);
+    assert.equal(embyStream.SupportsTranscoding, false);
+    await checkRange(origin + '/emby' + embyStream.DirectStreamUrl, 512);
+    assert.equal(processes.length, 0);
+    for (const extra of ['AllowVideoStreamCopy=false', 'AllowAudioStreamCopy=false', 'MaxStreamingBitrate=1000']) {
+      const declined = (await embyInfo(onlyQuery + '&' + extra)).MediaSources[0];
+      assert.equal(declined.SupportsDirectStream, false, extra);
+      assert.equal(declined.DirectStreamUrl, undefined, extra);
+    }
+    const conversion = (await embyInfo('EnableDirectPlay=false&EnableDirectStream=true&EnableTranscoding=true')).MediaSources[0];
+    assert.equal(conversion.SupportsDirectStream, false);
+    assert.equal(conversion.DirectStreamUrl, undefined);
+    assert.ok(new URL(conversion.TranscodingUrl, origin).searchParams.get('api_key') === token);
+    const remux = await info({ profile: directProfile, options: streamOnly });
+    const version = remux.MediaSources[0];
+    assert.equal(version.SupportsDirectPlay, false);
+    assert.equal(version.SupportsDirectStream, true);
+    assert.equal(version.SupportsTranscoding, false);
+    assert.equal(version.DirectStreamUrl, undefined);
+    const progressive = await fetch(origin + `/Videos/${id}/stream.mkv?MediaSourceId=${itemId}&DeviceId=remux-fixture`
+      + `&PlaySessionId=${remux.PlaySessionId}&AudioStreamIndex=2&ApiKey=${token}`);
+    assert.equal(progressive.status, 200);
+    assert.ok((await progressive.arrayBuffer()).byteLength > 0);
+    assert.equal(processes.length, 1);
+    assert.ok(processes[0].includes('0:2'), 'The Jellyfin container endpoint must map the selected audio track.');
     let remuxUrl: string | URL | undefined;
     for (const expected of reference.http) {
       const entry = reference.profiles.find(value => value.name === expected.name);
@@ -165,6 +194,8 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
     await runtime.users.updatePolicy(user.Id, { ...policy, EnablePlaybackRemuxing: false });
     assert.equal((await fetch(origin + remuxUrl, { headers })).status, 403);
     assert.equal((await info(reference.profiles[0])).MediaSources[0].SupportsTranscoding, false);
+    assert.equal((await embyInfo(onlyQuery)).MediaSources[0].DirectStreamUrl, undefined);
+    assert.equal((await info({ profile: directProfile, options: streamOnly })).MediaSources[0].SupportsDirectStream, false);
     await runtime.users.updatePolicy(user.Id, policy);
 
     // A selected version supplies its own path and streams and must pass visibility checks.
@@ -190,6 +221,14 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
     const beforeVersion = fixture.requests.length;
     await checkRange(versionUrl, 256);
     assert.ok(fixture.requests.slice(beforeVersion).some(entry => entry.path === '/version.mkv' && entry.method === 'GET'));
+    await database.update('BaseItems', { Id: itemId }, { TotalBitrate: 50000000 });
+    const automatic = await embyInfo('MaxStreamingBitrate=10000000');
+    assert.deepEqual(automatic.MediaSources.map((source: { Id: string }) => source.Id), [alternate, id]);
+    assert.equal(automatic.MediaSources[0].SupportsDirectStream, true);
+    assert.equal(automatic.MediaSources[1].DirectStreamUrl, undefined);
+    const primaryOnly = await embyInfo(`MediaSourceId=${id}&MaxStreamingBitrate=10000000`);
+    assert.deepEqual(primaryOnly.MediaSources.map((source: { Id: string }) => source.Id), [id]);
+    await database.update('BaseItems', { Id: itemId }, { TotalBitrate: primary.TotalBitrate });
     const selectedRemux = `/Videos/${id}/stream.mp4?mediaSourceId=${alternate}`;
     const selectedResponse = await fetch(origin + selectedRemux, { headers }); assert.equal(selectedResponse.status, 200); await selectedResponse.arrayBuffer();
     assert.ok(fixture.requests.some(request => request.path === '/version.mkv' && request.method === 'GET'));

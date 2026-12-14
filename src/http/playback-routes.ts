@@ -191,12 +191,12 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
   }, { body: method === 'POST', optionalBody: true, bindBody: validatePlaybackBody });
   for (const method of ['GET', 'HEAD']) add(method, '/Audio/{itemId}/universal', async context => {
     const id = itemId(context), options = context.queryInput;
-    return playback.universalAudio(id, { ...options, auth: context.auth, user: await user(context, options.UserId),
+    return playback.universalAudio(id, { ...options, auth: context.auth, embyClient: context.embyClient, user: await user(context, options.UserId),
       remoteEndPoint: context.remoteEndPoint, signal: context.signal });
   }, { bindQuery: bindUniversalAudioQuery, abortOnDisconnect: true });
   add('POST', '/LiveStreams/Open', async context => {
     const options = openLiveStreamOptions(context);
-    return playback.openLiveStream(options, { user: await user(context, options.UserId), auth: context.auth,
+    return playback.openLiveStream(options, { user: await user(context, options.UserId), auth: context.auth, embyClient: context.embyClient,
       remoteEndPoint: context.remoteEndPoint, request: context.request, signal: context.signal });
   }, { body: true, optionalBody: true, bindBody: bindOpenLiveStreamBody, bindQuery: bindOpenLiveStreamQuery,
     bodyType: 'Jellyfin.Api.Models.MediaInfoDtos.OpenLiveStreamDto' });
@@ -264,7 +264,7 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
         options.EnableAdaptiveBitrateStreaming = booleanValue(query(context, 'enableAdaptiveBitrateStreaming'), 'enableAdaptiveBitrateStreaming', false);
         if (kind === 'Videos') options.EnableTrickplay = booleanValue(query(context, 'enableTrickplay'), 'enableTrickplay', true);
       }
-      return playback.hlsStream(itemId(context), playlist, { ...options, user: context.auth.User, remoteEndPoint: context.remoteEndPoint,
+      return playback.hlsStream(itemId(context), playlist, { ...options, embyClient: context.embyClient, user: context.auth.User, remoteEndPoint: context.remoteEndPoint,
         AccessToken: context.auth.Token, UserAgent: context.request.headers['user-agent'], QueryString: context.url.search.slice(1) });
     });
     if (method === 'HEAD') continue;
@@ -289,7 +289,7 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
     const segmentLength = integerValue(query(context, 'segmentLength'), 'segmentLength');
     if (segmentLength == null) throw new BindingError('segmentLength', 'The segmentLength field is required.');
     return playback.subtitleHlsPlaylist(itemId(context), context.params.mediaSourceId, segmentLength, {
-      user: context.auth.User, accessToken: context.auth.Token,
+      user: context.auth.User, embyClient: context.embyClient, accessToken: context.auth.Token,
       vttTimestampMapMpegts: longValue(query(context, 'vttTimestampMapMpegts'), 'vttTimestampMapMpegts'),
     });
   });

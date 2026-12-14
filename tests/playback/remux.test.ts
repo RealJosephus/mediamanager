@@ -24,6 +24,26 @@ test('native StreamBuilder URLs match for supported progressive profiles', () =>
   }
 });
 
+test('direct streaming remains independent of local file playback and requires compatible tracks and transport', () => {
+  const item = { Id: reference.sources[0].source.Id, MediaType: 'Video' };
+  const profile = { DirectPlayProfiles: [{ Type: 'Video', Container: 'mkv', VideoCodec: 'h264', AudioCodec: 'aac' }] };
+  const stream = (embyClient: boolean, available: boolean, changes = {}) => {
+    const source = { ...structuredClone(reference.sources[0].source), SupportsDirectPlay: false, ...changes };
+    return negotiateSource(source, item, profile, { embyClient, EnableDirectStream: true, EnableTranscoding: false,
+      CanRemux: (_source, request) => available && request.Container === 'mkv'
+        && request.PermitAudioEncoding === false && request.PermitVideoEncoding === false });
+  };
+  assert.equal(stream(true, false).SupportsDirectStream, true);
+  assert.equal(stream(false, false).SupportsDirectStream, false);
+  assert.equal(stream(false, true).SupportsDirectStream, true);
+  for (const embyClient of [true, false]) {
+    for (const changes of [{ SupportsDirectStream: false }, { Container: 'avi' }, { IsInfiniteStream: true },
+      { VideoType: 'Dvd' }, { RequiresOpening: true }, { Bitrate: 50000000 }]) {
+      assert.equal(stream(embyClient, true, changes).SupportsDirectStream, false);
+    }
+  }
+});
+
 test('copy plans enforce stream identity, container constraints and native EOF seek clamp', () => {
   const source = reference.sources[0].source;
   for (const options of [{ Container: 'hls' }, { Container: 'mp4', AudioStreamIndex: 99 }, { Container: 'webm' },

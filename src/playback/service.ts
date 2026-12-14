@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { EOL } from 'node:os';
+import { mediaTokenParameter } from '../core/authorization.js';
 import { negotiateSource, universalAudioHlsCopyContainer } from './profile.js';
 import { decodeSubtitle, convertSubtitle } from './subtitles.js';
 import { normalizeSubtitleBytes } from './subtitle-charset.js';
@@ -106,13 +107,13 @@ interface PlaybackDependencies<Library extends PlaybackLibrary = PlaybackLibrary
 export interface PlaybackAccess { user?: PlaybackUser }
 export interface PlaybackSessionOptions extends PlaybackAccess {
   auth: PlaybackAuth;
+  embyClient?: boolean;
   remoteEndPoint?: string | null;
   request?: IncomingMessage;
   signal?: AbortSignal;
 }
 export interface PlaybackInfoOptions extends PlaybackSessionOptions, RemuxOptions {
   posted?: boolean;
-  embyClient?: boolean;
   EnableDirectPlay?: boolean;
   EnableDirectStream?: boolean;
   EnableTranscoding?: boolean;
@@ -226,9 +227,11 @@ function universalAudioProfile(containers: readonly string[], options: Pick<Univ
   };
 }
 
-function negotiatedMediaSources<Source extends PlaybackSourcePayload>(sources: readonly Source[], itemId: string, bitrate?: number | null) {
+function negotiatedMediaSources<Source extends PlaybackSourcePayload>(sources: readonly Source[], itemId: string, bitrate?: number | null, embyClient = false) {
   const preferred = idKey(itemId);
-  const order = (source: PlaybackSourcePayload) => [sourceKey(source) === preferred ? 0 : 1,
+  const order = (source: PlaybackSourcePayload) => [
+    embyClient && !source.SupportsDirectStream && !source.SupportsDirectPlay ? 1 : 0,
+    sourceKey(source) === preferred ? 0 : 1,
     source.SupportsDirectPlay && source.Protocol === 'File' ? 0 : 1,
     source.SupportsDirectPlay || source.SupportsDirectStream ? 0 : 1, source.Protocol === 'File' ? 0 : 1,
     bitrate != null && source.Bitrate != null ? source.Bitrate <= bitrate ? 0 : 2 : 1];
@@ -349,7 +352,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     return sources;
   }
 
-  async universalAudio(itemId: ItemId, { user, auth, remoteEndPoint, signal, ...options }: UniversalAudioOptions) {
+  async universalAudio(itemId: ItemId, { user, auth, embyClient, remoteEndPoint, signal, ...options }: UniversalAudioOptions) {
     let item: PlaybackItem;
     try { item = await this.library.getItemRecord(itemId, { user }); }
     catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
@@ -416,13 +419,13 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     if (!hls) return this.#remuxSource(source, stream, user.Id);
 
     const query = new URLSearchParams(Object.entries({
-      MediaSourceId: source.Id, ApiKey: auth.Token, DeviceId: stream.DeviceId, PlaySessionId: stream.PlaySessionId,
+      MediaSourceId: source.Id, [mediaTokenParameter(embyClient)]: auth.Token, DeviceId: stream.DeviceId, PlaySessionId: stream.PlaySessionId,
       SegmentContainer: container, AudioCodec: stream.AudioCodec, AudioBitRate: stream.AudioBitRate, AudioSampleRate: stream.AudioSampleRate,
       MaxAudioChannels: stream.MaxAudioChannels, TranscodingMaxAudioChannels: stream.TranscodingMaxAudioChannels,
       MaxAudioBitDepth: stream.MaxAudioBitDepth, EnableAudioVbrEncoding: stream.EnableAudioVbrEncoding,
       allowAudioStreamCopy: stream.AllowAudioStreamCopy, allowVideoStreamCopy: stream.AllowVideoStreamCopy,
     }).flatMap(([name, value]): [string, string][] => value == null ? [] : [[name, String(value)]]));
-    return this.#hlsPlaylist(source, 'master', { ...stream, QueryString: query.toString() });
+    return this.#hlsPlaylist(source, 'master', { ...stream, embyClient, QueryString: query.toString() });
   }
 
   async info(itemId: ItemId, { user, auth, posted = false, embyClient = false, remoteEndPoint, request, signal, ...options }: PlaybackInfoOptions) {
@@ -449,10 +452,11 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       const requested = options.MaxStreamingBitrate ?? profile.MaxStreamingBitrate;
       const max = limit != null && limit > 0 && this.isLocalNetwork && !this.isLocalNetwork(remoteEndPoint) ? Math.min(requested ?? limit, limit) : requested;
       for (const source of sources) {
-        const specific = selectedId === sourceKey(source) || (!selectedId && sources.length === 1 && item.Type !== 'LiveTvChannel');
+        const specific = selectedId ? selectedId === sourceKey(source)
+          : item.Type !== 'LiveTvChannel' && (sources.length === 1 || sourceKey(source) === idKey(item.Id));
         const policy = user.Policy;
         const mediaEncoder = this.hls?.mediaEncoder ?? this.remux?.mediaEncoder;
-        negotiateSource(source, item, profile, { ...options, ...remoteTranscodingOptions(source, policy),
+        negotiateSource(source, item, profile, { ...options, embyClient, ...remoteTranscodingOptions(source, policy),
           MaxStreamingBitrate: max, AccessToken: auth.Token, DeviceId: auth.DeviceId, PlaySessionId: result.PlaySessionId,
           EnableSubtitleExtraction: this.getEncodingOptions().EnableSubtitleExtraction,
           EnableRemuxing: policy.EnableMediaPlayback && (item.MediaType === 'Audio' ? policy.EnablePlaybackRemuxing || policy.EnableAudioPlaybackTranscoding
@@ -472,7 +476,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
           delete source.TranscodingUrl;
         }
       }
-      result.MediaSources = sources = negotiatedMediaSources(sources, item.Id, options.MaxStreamingBitrate);
+      result.MediaSources = sources = negotiatedMediaSources(sources, item.Id, options.MaxStreamingBitrate, embyClient);
     }
     if (item.Type === 'LiveTvChannel' && item.SourceType === 'LiveTV') for (const source of sources) if (!source.LiveStreamId) {
       source.SupportsTranscoding = false; delete source.TranscodingUrl; delete source.TranscodingContainer;
@@ -484,7 +488,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       const source = selectedId ? sources.find(value => sourceKey(value) === selectedId) : sources[0];
       if (source?.RequiresOpening && !source.LiveStreamId?.trim()) {
         const opened = await this.openLiveStream({ ...options, OpenToken: source.OpenToken, ItemId: itemId, PlaySessionId: result.PlaySessionId },
-          { user, auth, remoteEndPoint, request, signal });
+          { user, auth, embyClient, remoteEndPoint, request, signal });
         result.MediaSources = [opened.MediaSource];
       }
     }
@@ -515,7 +519,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     source.Path = published + relative;
   }
 
-  async openLiveStream(options: OpenPlaybackStream, { user, auth, remoteEndPoint, request, signal }: PlaybackSessionOptions) {
+  async openLiveStream(options: OpenPlaybackStream, { user, auth, embyClient, remoteEndPoint, request, signal }: PlaybackSessionOptions) {
     const liveStreams = this.getLiveStreams?.();
     if (!liveStreams) throw httpError(503, 'Live streams have not been configured.');
     const opened = await liveStreams.open(options, { signal, ownerUserId: auth?.UserId ?? user?.Id ?? null });
@@ -541,7 +545,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
           ? Math.min(options.MaxStreamingBitrate ?? limit, limit) : options.MaxStreamingBitrate;
         await this.hls?.initialize();
         const policy = user.Policy;
-        negotiateSource(source, item, profile, { ...options, ...remoteTranscodingOptions(source, policy), MaxStreamingBitrate: max, AccessToken: auth.Token,
+        negotiateSource(source, item, profile, { ...options, embyClient, ...remoteTranscodingOptions(source, policy), MaxStreamingBitrate: max, AccessToken: auth.Token,
           DeviceId: auth.DeviceId, EnableRemuxing: this.#canUseLiveInput(source) && policy.EnableMediaPlayback && (policy.EnablePlaybackRemuxing
             || policy.EnableAudioPlaybackTranscoding || policy.EnableVideoPlaybackTranscoding),
           PermitAudioEncoding: policy.EnableAudioPlaybackTranscoding === true, PermitVideoEncoding: policy.EnableVideoPlaybackTranscoding === true,
@@ -819,13 +823,13 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
   }
 
   async subtitleHlsPlaylist(itemId: ItemId, mediaSourceId: string, segmentLength: number,
-    { user, accessToken, vttTimestampMapMpegts }: PlaybackAccess & { accessToken?: string | null; vttTimestampMapMpegts?: bigint } = {}) {
+    { user, accessToken, embyClient, vttTimestampMapMpegts }: PlaybackAccess & { accessToken?: string | null; embyClient?: boolean; vttTimestampMapMpegts?: bigint } = {}) {
     const item = await this.library.getItemRecord(itemId, { user });
     if (item.MediaType !== 'Video') throw httpError(404, 'Video item not found.');
     const source = (await this.library.getMediaSources(item.Id, { user })).find(source => sourceKey(source) === sourceIdKey(mediaSourceId));
     if (!source) throw httpError(404, 'Media source not found.');
     let text: string;
-    try { text = subtitlePlaylist(source, segmentLength, accessToken, vttTimestampMapMpegts); }
+    try { text = subtitlePlaylist(source, segmentLength, accessToken, vttTimestampMapMpegts, embyClient); }
     catch (error) {
       const failure = fault(error, 'Subtitle playlist delivery failed.');
       failure.status ??= failure.code === 'invalid-request' ? 400 : 500;

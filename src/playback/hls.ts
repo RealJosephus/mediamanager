@@ -1,4 +1,5 @@
 import { startMediaProcess } from '../media-execution/process.js';
+import { mediaTokenParameter } from '../core/authorization.js';
 import { canThrottleHls, HlsThrottle } from '../media-execution/hls-throttle.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
@@ -49,6 +50,7 @@ interface KeyframeData {
 }
 
 export interface HlsOptions extends RemuxOptions {
+  embyClient?: boolean;
   SegmentContainer?: string | null;
   SegmentLength?: number | null;
   MinSegments?: number | null;
@@ -512,14 +514,14 @@ export function masterPlaylist(source: HlsSource, options: HlsOptions = {}, quer
   };
   const escapeM3u8Attribute = (value: unknown) => String(value ?? '').replace(/[\r\n"]/gu, ' ');
   const lines = ['#EXTM3U'];
-  const token = options.AccessToken ?? parameters.find(([key]) => lower(key) === 'apikey')?.[1] ?? '';
-  const encodedToken = encodeURIComponent(String(token));
+  const token = options.AccessToken ?? parameters.find(([key]) => /^api_?key$/iu.test(key))?.[1] ?? '';
+  const credential = `${mediaTokenParameter(options.embyClient)}=${encodeURIComponent(String(token))}`;
   const mediaSourceId = plan.live ? source.Id : (options.MediaSourceId ?? source.Id);
   const encodedMediaSourceId = encodeURIComponent(String(mediaSourceId ?? ''));
   if (subtitleGroup) {
     const selectedIndex = options.SubtitleStreamIndex;
     const timestampMap = lower(options.SegmentContainer) === 'mp4' ? 0n : defaultVttTimestampMapMpegts;
-    for (const stream of subtitles) lines.push(`#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="${escapeM3u8Attribute(stream.DisplayTitle)}",DEFAULT=${stream.Index === selectedIndex ? 'YES' : 'NO'},FORCED=${stream.IsForced ? 'YES' : 'NO'},AUTOSELECT=YES,URI="${encodedMediaSourceId}/Subtitles/${stream.Index}/subtitles.m3u8?SegmentLength=30&ApiKey=${encodedToken}&VttTimestampMapMpegts=${timestampMap}",LANGUAGE="${escapeM3u8Attribute(stream.Language ?? 'Unknown')}"`);
+    for (const stream of subtitles) lines.push(`#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="${escapeM3u8Attribute(stream.DisplayTitle)}",DEFAULT=${stream.Index === selectedIndex ? 'YES' : 'NO'},FORCED=${stream.IsForced ? 'YES' : 'NO'},AUTOSELECT=YES,URI="${encodedMediaSourceId}/Subtitles/${stream.Index}/subtitles.m3u8?SegmentLength=30&${credential}&VttTimestampMapMpegts=${timestampMap}",LANGUAGE="${escapeM3u8Attribute(stream.Language ?? 'Unknown')}"`);
   }
   const hdr = videoOutput?.hdr;
   if (hdr?.standaloneDoviCodec) lines.push(streamInfo(bitrate, 'PQ', hdr.standaloneDoviCodec), variantUrl(parameters));
@@ -563,26 +565,27 @@ export function masterPlaylist(source: HlsSource, options: HlsOptions = {}, quer
   }
   for (const resolution of options.TrickplayResolutions ?? []) {
     const { Width, Height, Bandwidth } = resolution;
-    const uri = `Trickplay/${Width}/tiles.m3u8?MediaSourceId=${encodedMediaSourceId}&ApiKey=${encodedToken}`;
+    const uri = `Trickplay/${Width}/tiles.m3u8?MediaSourceId=${encodedMediaSourceId}&${credential}`;
     lines.push(`#EXT-X-IMAGE-STREAM-INF:BANDWIDTH=${Bandwidth},RESOLUTION=${Width}x${Height},CODECS="jpeg",URI="${uri}"`);
   }
   lines.push('');
   return lines.join('\r\n');
 }
 
-export function subtitlePlaylist(source: Pick<HlsSource, 'RunTimeTicks'>, segmentLength: number, accessToken: string | null = '', vttTimestampMapMpegts: ExactInteger = defaultVttTimestampMapMpegts) {
+export function subtitlePlaylist(source: Pick<HlsSource, 'RunTimeTicks'>, segmentLength: number, accessToken: string | null = '',
+  vttTimestampMapMpegts: ExactInteger = defaultVttTimestampMapMpegts, embyClient = false) {
   const runtime = BigInt(source.RunTimeTicks ?? -1);
   if (runtime <= 0n) throw failure('invalid-request', 'HLS subtitles are not supported for this media.');
   if (!Number.isSafeInteger(segmentLength) || segmentLength <= 0 || segmentLength > 86400) throw failure('invalid-request', 'The subtitle segment length must be positive.');
   const segmentTicks = BigInt(segmentLength) * 10000000n;
   if ((runtime + segmentTicks - 1n) / segmentTicks > 100000n) throw failure('invalid-request', 'The HLS subtitle playlist exceeds the supported segment count.');
-  const encodedToken = encodeURIComponent(String(accessToken));
+  const credential = `${mediaTokenParameter(embyClient)}=${encodeURIComponent(String(accessToken))}`;
   const lines = ['#EXTM3U', `#EXT-X-TARGETDURATION:${segmentLength}`, '#EXT-X-VERSION:3', '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-PLAYLIST-TYPE:VOD'];
   for (let position = 0n; position < runtime; position += segmentTicks) {
     const length = runtime - position < segmentTicks ? runtime - position : segmentTicks;
     const seconds = Number(length) / 10000000;
     const end = runtime < position + segmentTicks ? runtime : position + segmentTicks;
-    lines.push(`#EXTINF:${seconds},`, `stream.vtt?CopyTimestamps=true&AddVttTimeMap=true&StartPositionTicks=${position}&EndPositionTicks=${end}&ApiKey=${encodedToken}&VttTimestampMapMpegts=${vttTimestampMapMpegts}`);
+    lines.push(`#EXTINF:${seconds},`, `stream.vtt?CopyTimestamps=true&AddVttTimeMap=true&StartPositionTicks=${position}&EndPositionTicks=${end}&${credential}&VttTimestampMapMpegts=${vttTimestampMapMpegts}`);
   }
   lines.push('#EXT-X-ENDLIST', '');
   return lines.join('\r\n');
