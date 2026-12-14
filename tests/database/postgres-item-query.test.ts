@@ -440,7 +440,7 @@ test('Emby programme grouping and list membership run before PostgreSQL counts a
   const owner = randomUUID(), editor = randomUUID(), reader = randomUUID();
   const [movie, list, other, early, late, standalone] = Array.from({ length: 6 }, () => randomUUID().toUpperCase());
   await postgres.insertBatch('BaseItems', [
-    item(movie, 'Movies.Movie'), item(list, 'Playlists.Playlist', { Data: JSON.stringify({ OwnerUserId: owner,
+    item(movie, 'Movies.Movie'), item(list, 'Playlist', { Type: 'MediaBrowser.Controller.Playlists.Playlist', Data: JSON.stringify({ OwnerUserId: owner,
       OpenAccess: true, Shares: [{ UserId: editor, CanEdit: true }, { UserId: reader, CanEdit: false }] }) }),
     item(other, 'Movies.BoxSet'),
     item(early, 'LiveTvProgram', { ExternalSeriesId: 'schedule', StartDate: '2026-01-01 01:00:00', EndDate: '2026-01-01 02:00:00' }),
