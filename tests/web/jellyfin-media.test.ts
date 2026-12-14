@@ -247,26 +247,40 @@ test('designated Jellyfin Web retains favorites, watched state and a playlist af
     'The same client must authenticate a new socket and receive the server handshake after restart.');
     report.steps.push('authenticated-websocket-reconnected');
     await page.screenshot({ path: path.join(output, 'restarted.png'), fullPage: true });
+    // The Jellyfin UI created a private playlist. A different administrator
+    // can query on the owner's behalf but cannot edit that user's playlist.
+    const origin = fixture.origin;
+    const declaration = `MediaBrowser Client="Emby Web", Device="Browser", DeviceId="${randomUUID()}", Version="26"`;
+    const owner = await body(await fetch(origin + '/emby/Users/AuthenticateByName', {
+      method: 'POST', headers: { Authorization: declaration, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ Username: fixture.username, Pw: fixture.password }),
+    }));
+    fixture.secrets.add(owner.AccessToken);
+    assert.equal(owner.User.Id, fixture.userId);
+    const ownerRequest = (pathname: string, options: { method?: string; body?: object } = {}) => fetch(origin + pathname, {
+      method: options.method ?? 'GET', headers: { Authorization: declaration + `, Token="${owner.AccessToken}"`, 'Content-Type': 'application/json' },
+      ...(options.body && { body: JSON.stringify(options.body) }),
+    });
     const membership = `/emby/Users/${fixture.userId}/Items?IncludeItemTypes=Playlist,BoxSet&Recursive=true&SortBy=SortName&ListItemIds=${movieId}&Limit=10`;
-    const lists = await body(await fixture.administratorRequest(membership));
+    const lists = await body(await ownerRequest(membership));
     assert.ok(lists.Items.some((item: { Id: string }) => item.Id === playlistId));
     const entryId = fixtureValue(report.playlistItemsAfterRestart!.Items[0], 'PlaylistItemId');
     assert.equal(typeof entryId, 'string');
-    await body(await fixture.administratorRequest(`/emby/Playlists/${playlistId}/Items/Delete?EntryIds=${entryId}`, { method: 'POST' }), 204);
+    await body(await ownerRequest(`/emby/Playlists/${playlistId}/Items/Delete?EntryIds=${entryId}`, { method: 'POST' }), 204);
     const empty = await body(await fixture.administratorRequest(`/Playlists/${playlistId}/Items?UserId=${fixture.userId}`));
     assert.equal(empty.TotalRecordCount, 0);
     assert.deepEqual(empty.Items, []);
-    const afterRemoval = await body(await fixture.administratorRequest(membership));
+    const afterRemoval = await body(await ownerRequest(membership));
     assert.ok(!afterRemoval.Items.some((item: { Id: string }) => item.Id === playlistId));
     const edit = `/emby/Playlists/${playlistId}`;
     const check = `${edit}/AddToPlaylistInfo?Ids=${movieId}&UserId=${fixture.userId}`;
-    assert.deepEqual(await body(await fixture.administratorRequest(check)), { ContainsDuplicates: false, ItemCount: 1 });
+    assert.deepEqual(await body(await ownerRequest(check)), { ContainsDuplicates: false, ItemCount: 1 });
     const addition = { method: 'POST', body: { Ids: `${movieId},${movieId}`, userId: fixture.userId, SkipDuplicates: true } };
-    assert.equal((await body(await fixture.administratorRequest(edit + '/Items', addition))).ItemAddedCount, 1);
-    assert.deepEqual(await body(await fixture.administratorRequest(check)), { ContainsDuplicates: true, ItemCount: 1 });
-    assert.equal((await body(await fixture.administratorRequest(edit + '/Items', addition))).ItemAddedCount, 0);
+    assert.equal((await body(await ownerRequest(edit + '/Items', addition))).ItemAddedCount, 1);
+    assert.deepEqual(await body(await ownerRequest(check)), { ContainsDuplicates: true, ItemCount: 1 });
+    assert.equal((await body(await ownerRequest(edit + '/Items', addition))).ItemAddedCount, 0);
     assert.equal((await body(await fixture.administratorRequest(`/Playlists/${playlistId}/Items?UserId=${fixture.userId}`))).TotalRecordCount, 1);
-    const editable = await body(await fixture.administratorRequest(membership + '&CanEditItems=true'));
+    const editable = await body(await ownerRequest(membership + '&CanEditItems=true'));
     assert.ok(editable.Items.some((item: { Id: string }) => item.Id === playlistId));
     const collection = await body(await fixture.administratorRequest(`/emby/Collections?Name=WebCollection&Ids=${movieId}`, { method: 'POST' }));
     const collectionPath = `/emby/Collections/${collection.Id}/Items`;

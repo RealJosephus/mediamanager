@@ -239,6 +239,9 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     await page.reload();
     await toggle.waitFor({ state: 'visible' });
     await waitForKeepAlive(settingsSocketCount);
+    // The form is mounted before Emby finishes its asynchronous refresh.
+    // Leaving during that refresh aborts the client's own view controller.
+    await page.waitForLoadState('networkidle');
     assert.equal(await toggle.isChecked(), !initial);
     report.steps.push('setting-reload-readback');
     await page.screenshot({ path: path.join(output, 'settings.png'), fullPage: true });
@@ -247,7 +250,11 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
       return url.origin === fixture!.origin && response.request().method() === method && path.test(url.pathname);
     });
     const visible = (text: string) => page!.getByText(text, { exact: true }).filter({ visible: true }).first();
-    await page.goto(home);
+    const returnHome = async () => {
+      await page!.goto(home);
+      await visible('Web feature').waitFor();
+    };
+    await returnHome();
     await page.locator('.headerSettingsButton:visible').click();
     await visible('App Settings').click();
     await visible('Subtitles').click();
@@ -257,7 +264,7 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     const reloaded = await fixture.administratorRequest(`/Users/${fixture.userId}`);
     assert.equal((await reloaded.json()).Configuration.RememberSubtitleSelections, !before);
     report.steps.push('user-preference-partial-readback');
-    await page.goto(home);
+    await returnHome();
     await page.locator('.headerSettingsButton:visible').click();
     await visible('App Settings').click();
     await visible('Playback').click();
@@ -271,15 +278,15 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     await page.reload();
     await page.waitForFunction(() => document.querySelector<HTMLSelectElement>('.selectResumeRewind')?.value === '15'
       && document.querySelector<HTMLSelectElement>('.selectIntroSkip')?.value === 'ShowButton');
+    await page.waitForLoadState('networkidle');
     await selectPreference(intro, 'None');
     report.steps.push('rewind-intro-save-and-reload');
-    await page.goto(home);
+    await returnHome();
     await visible('Web Movies').click();
     await page.waitForURL(/\/videos(?:[?/]|$)/iu);
     await visible('Web feature').waitFor();
     report.steps.push('home-movie-library-browse');
-    await page.goto(home);
-    await visible('Web feature').waitFor();
+    await returnHome();
     await visible('Search').click();
     const [types, hits] = await Promise.all([
       responseFor(/\/ItemTypes$/iu, 'GET'),
