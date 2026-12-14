@@ -192,6 +192,37 @@ test('HTTP user creation, public listing, configuration and rename use persisted
   assert.equal((await request('/Users/not-a-guid', { token })).status, 400);
 });
 
+test('Emby user patches preserve omitted fields and password forms keep the original authority checks', async t => {
+  const { request, runtime, admin } = await setup(t);
+  const user = await runtime.users.createUser({ Name: 'Preferences', Password: 'first + secret' });
+  const signIn = (Pw: string) => request('/Users/AuthenticateByName', { method: 'POST', body: { Username: 'Preferences', Pw } });
+  const token = (await signIn('first + secret')).data.AccessToken;
+  const path = `/emby/Users/${user.Id}`;
+  const post = (route: string, body: object) => request(route, { method: 'POST', token, body });
+  const patch = path + '/Configuration/Partial';
+  assert.equal((await post(path + '/Configuration', { AudioLanguagePreference: 'pt-br', SubtitleLanguagePreference: 'zh-cn',
+    SubtitleMode: 'Always', OrderedViews: ['1'.repeat(32)] })).status, 204);
+  assert.equal((await post(patch, { RememberSubtitleSelections: false })).status, 204);
+  assert.equal((await post(patch, { EnableNextEpisodeAutoPlay: false })).status, 204);
+  const current = (await request('/Users/Me', { token })).data.Configuration;
+  assert.equal(current.RememberSubtitleSelections, false);
+  assert.equal(current.EnableNextEpisodeAutoPlay, false);
+  assert.equal(current.AudioLanguagePreference, 'pt-br');
+  assert.equal(current.SubtitleLanguagePreference, 'zh-cn');
+  assert.equal(current.SubtitleMode, 'Always');
+  assert.equal(current.OrderedViews.length, 1);
+  assert.equal((await post(patch, { OrderedViews: [], AudioLanguagePreference: null })).status, 204);
+  assert.deepEqual((await request('/Users/Me', { token })).data.Configuration.OrderedViews, []);
+  assert.equal((await post(patch, { OrderedViews: ['123'] })).status, 400);
+  assert.equal((await post(`/emby/Users/${admin.Id}/Configuration/Partial`, { SubtitleMode: 'None' })).status, 403);
+  const change = (route: string, CurrentPw: string) => request(route, { method: 'POST', token,
+    body: new URLSearchParams({ CurrentPw, NewPw: 'next & secret' }).toString(), contentType: 'application/x-www-form-urlencoded; charset=UTF-8' });
+  assert.equal((await change(`/Users/${user.Id}/Password`, 'first + secret')).status, 415);
+  assert.equal((await change(path + '/Password', 'incorrect')).status, 403);
+  assert.equal((await change(path + '/Password', 'first + secret')).status, 204);
+  assert.equal((await signIn('next & secret')).status, 200);
+});
+
 test('HTTP permissions enforce elevation, own-user updates, last administrator and disabled token revocation', async t => {
   const { request, runtime, admin, adminToken } = await setup(t);
   const created = await request('/Users/New', { method: 'POST', token: adminToken, body: { Name: 'Reader', Password: 'reader password' } });
@@ -204,6 +235,7 @@ test('HTTP permissions enforce elevation, own-user updates, last administrator a
   assert.equal((await request(`/Users/${admin.Id}/Policy`, { method: 'POST', token: adminToken, body: { ...admin.Policy, IsAdministrator: false } })).status, 403);
   assert.equal((await request(`/Users/${id}/Policy`, { method: 'POST', token: adminToken, body: { ...created.data.Policy, EnableUserPreferenceAccess: false } })).status, 204);
   assert.equal((await request('/Users/Configuration', { method: 'POST', token, body: {} })).status, 403);
+  assert.equal((await request(`/emby/Users/${id}/Configuration/Partial`, { method: 'POST', token, body: { SubtitleMode: 'Always' } })).status, 403);
   assert.equal((await request(`/Users/${id}/Policy`, { method: 'POST', token: adminToken, body: { ...created.data.Policy, IsDisabled: true } })).status, 204);
   assert.equal((await request('/Users/Me', { token })).status, 401);
   assert.equal((await runtime.store.run(db => db.rows('Devices', { where: { UserId: nativeGuid(id) } }))).length, 0);

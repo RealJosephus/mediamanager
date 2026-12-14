@@ -236,16 +236,19 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
       && (kind === 'Audio' ? bindStreaming(context, kind).Static : booleanValue(query(context, 'static'), 'static', false)),
     corsExposeHeaders: streamHeaders, abortOnDisconnect: true });
   }
-  add('DELETE', '/Videos/ActiveEncodings', async context => {
+  const stopEncodings = async (context: RouteContext) => {
     const deviceId = query(context, 'deviceId'), playSessionId = query(context, 'playSessionId');
-    const missing = Object.entries({ deviceId, playSessionId }).filter(([, value]) => !value?.trim());
+    const required = context.request.method === 'POST' ? { deviceId } : { deviceId, playSessionId };
+    const missing = Object.entries(required).filter(([, value]) => !value?.trim());
     if (missing.length) { const error = new BindingError(missing[0][0], `The ${missing[0][0]} field is required.`); error.errors = Object.fromEntries(missing.map(([name]) => [name, [`The ${name} field is required.`]])); throw error; }
     await playback.stopHls(deviceId, playSessionId, {
       userId: context.auth.UserId ?? null,
       isAdmin: Boolean(context.auth.IsApiKey || context.auth.IsAdministrator),
     });
     return new HttpResult(204);
-  });
+  };
+  add('DELETE', '/Videos/ActiveEncodings', stopEncodings);
+  add('POST', '/Videos/ActiveEncodings/Delete', stopEncodings);
   add('GET', '/Videos/{itemId}/live.m3u8', context => playback.hlsStream(itemId(context), 'event', {
     ...bindStreaming(context, 'Videos'), user: context.auth.User, AccessToken: context.auth.Token,
     UserAgent: context.request.headers['user-agent'], QueryString: context.url.search.slice(1),

@@ -43,7 +43,7 @@ export interface UserDataDatabase extends UserDataQueryDatabase {
   } | { whereIn: { Id: string[] } }): Promise<readonly StoredItem[]>;
   rows(table: 'Users', options: { where: { Id: string }; limit: 1 }): Promise<readonly UserDataUser[]>;
   rows(table: 'UserData', options: { where: { ItemId: string; UserId?: string } }): Promise<readonly UserDataRow[]>;
-  updateWhere(table: 'UserData', where: { ItemId: string; UserId: string }, update: Partial<StreamSelection>): Promise<unknown>;
+  updateWhere(table: 'UserData', where: { ItemId?: string; UserId: string }, update: Partial<StreamSelection>): Promise<unknown>;
 }
 
 interface UserDataStore<Database> {
@@ -442,6 +442,10 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
     this.clock = clock;
   }
   get configuration() { const { configuration = {} } = this.options; return configuration; }
+  async clearTrackSelections(userId: string, type: 'audio' | 'subtitle') {
+    const field = type === 'audio' ? 'AudioStreamIndex' : 'SubtitleStreamIndex';
+    await this.store.transaction(db => db.updateWhere('UserData', { UserId: nativeGuid(userId) }, { [field]: null }));
+  }
   async get(userId: string, itemId: string): Promise<UserDataDto | null | undefined> {
     userId = nativeGuid(userId);
     const item = await this.requireItem(userId, itemId);

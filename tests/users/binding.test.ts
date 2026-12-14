@@ -24,6 +24,11 @@ test('user JSON binding preserves native raw string coercion, enum combinations 
 });
 
 test('user JSON binding rejects invalid primitive tokens and validates the default nested policy', () => {
+  assert.throws(() => bind('configuration', '{"OrderedViews":["123"]}'), error => {
+    assert.ok(error instanceof BindingError);
+    assert.deepEqual(Object.keys(error.errors).sort(), ['', 'userConfig']);
+    return true;
+  });
   for (const text of ['{"RememberAudioSelections":0}', '{"RememberAudioSelections":"true"}', '{"SubtitleMode":null}', '{"SubtitleMode":1.0}', '{"OrderedViews":null}']) {
     assert.throws(() => bind('configuration', text), BindingError);
   }

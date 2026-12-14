@@ -158,7 +158,7 @@ interface RegisteredRoute {
   policy: PolicyRule;
   isPublic: PublicRule;
   body: boolean;
-  allowForm: boolean;
+  allowForm: boolean | 'emby';
   optionalBody: boolean;
   bindBody?: RouteBodyBinder<unknown>;
   bindQuery?(query: URLSearchParams, params: RouteParameters): unknown;
@@ -481,7 +481,7 @@ export async function createApplication(services?: ApplicationServices) {
           try {
             shutdown.signal.throwIfAborted();
             const bodyRoute = route;
-            body = await readBody(request, { allowForm: route.allowForm, optional: route.optionalBody,
+            body = await readBody(request, { allowForm: route.allowForm === 'emby' ? embyClient : route.allowForm, optional: route.optionalBody,
               bind: bodyRoute.bindBody && ((body, source) => bodyRoute.bindBody?.(body, source, { embyClient })), objectType: route.bodyType,
               document: route.bodyDocument,
               allowTextJson: embyClient && /^json$/iu.test(queryValue(url.searchParams, 'reqformat') ?? '') });

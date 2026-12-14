@@ -125,6 +125,10 @@ test('playlist HTTP contract binds creation parameters and every managed playlis
       method: 'DELETE'
     })).status, 204);
     assert.deepEqual(calls.shift(), ['remove', ids.playlist, [upperEntry], { user: owner, isApiKey: false }]);
+    assert.equal((await application.request(`/emby/Playlists/${ids.playlist}/Items/Delete?EntryIds=${upperEntry}`, {
+      method: 'POST'
+    })).status, 204);
+    assert.deepEqual(calls.shift(), ['remove', ids.playlist, [upperEntry], { user: owner, isApiKey: false }]);
 
     assert.equal((await application.request(`/Playlists/${ids.playlist}/Items?entryIds=%20a,b%20&EntryIds=&entryIds=%C2%A0c%C2%A0`,
       { method: 'DELETE' })).status, 204);
