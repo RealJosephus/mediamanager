@@ -20,6 +20,11 @@ export interface AuthorizationInfo {
 
 type AuthorizationParts = Record<string, string | null | undefined>;
 
+/** URL-only players may pass through gateways that accept just one spelling. */
+export function mediaTokenParameter(embyClient = false) {
+  return embyClient ? 'api_key' : 'ApiKey';
+}
+
 const legacyQueryFields: ReadonlyArray<readonly [keyof Omit<AuthorizationInfo, 'IsAuthenticated'>, string]> = [
   ['Client', 'X-Emby-Client'], ['Device', 'X-Emby-Device-Name'], ['DeviceId', 'X-Emby-Device-Id'],
   ['Version', 'X-Emby-Client-Version'], ['Token', 'X-Emby-Token']

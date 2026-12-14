@@ -79,6 +79,13 @@ test('HLS subtitle delivery, master renditions and subtitle playlist match the c
     assert.equal(normalized(masterPlaylist(source, streamingOptions(url.pathname + url.search), url.search.slice(1))), currentSubtitleOffset(expected.text), name);
   }
   assert.equal(normalized(subtitlePlaylist(source, 30, token)), currentSubtitleOffset(native.subtitlePlaylist.text));
+  const embyUrl = initialUrl.replaceAll('<token>', token).replaceAll('<session>', session).replace('ApiKey=', 'api_key=');
+  const embyMaster = masterPlaylist(source, { ...streamingOptions(embyUrl), embyClient: true,
+    TrickplayResolutions: [{ Width: 320, Height: 180, Bandwidth: 10000 }] }, embyUrl.split('?')[1]);
+  assert.match(embyMaster, /subtitles\.m3u8\?[^"]*&api_key=/u);
+  assert.match(embyMaster, /tiles\.m3u8\?[^"]*&api_key=/u);
+  assert.doesNotMatch(embyMaster, /[?&]ApiKey=/u);
+  assert.match(subtitlePlaylist(source, 30, token, undefined, true), /stream\.vtt\?[^\r\n]*&api_key=/u);
   const fmp4 = new URL(initialUrl.replaceAll('<token>', token).replaceAll('<session>', session), 'http://localhost');
   fmp4.searchParams.set('SegmentContainer', 'mp4');
   const fmp4Master = masterPlaylist(source, streamingOptions(fmp4.href), fmp4.search.slice(1));

@@ -1,4 +1,5 @@
 import { guid } from '../library/records.js';
+import { mediaTokenParameter } from '../core/authorization.js';
 import { member } from '../http/binding.js';
 import { stringifyNativeJson, withNativeFloats } from '../core/json.js';
 import { videoColorRange } from '../library/media-streams.js';
@@ -447,7 +448,7 @@ export function negotiateSource<Source extends NegotiationSource>(source: Source
   const eligible = !exceeded
     && (!video || source.VideoType !== 'Dvd' && source.VideoType !== 'BluRay' && !containsContainer('hls,applehttp,dash', source.Container));
   let mask = exceeded ? reasons.ContainerBitrateExceedsLimit : 0;
-  let chosen;
+  let compatible;
   if (eligible) {
     const candidates = audioCandidates(source, audio, options.AudioStreamIndex);
     const analyzed = profiles.map((entry, index) => {
@@ -467,19 +468,35 @@ export function negotiateSource<Source extends NegotiationSource>(source: Source
       }
       return { entry, audio: selected, failed, index };
     });
-    chosen = options.EnableDirectPlay !== false && source.SupportsDirectPlay ? analyzed.find(entry => entry.failed === 0) : undefined;
-    if (!chosen) {
+    compatible = analyzed.find(entry => entry.failed === 0);
+    if (!compatible || options.EnableDirectPlay === false || !source.SupportsDirectPlay) {
       const containerSupported = analyzed.some(entry => !(entry.failed & reasons.ContainerNotSupported));
       const rankings = [reasons.VideoCodecNotSupported, 0x9903fc0, reasons.AudioCodecNotSupported, 0x13c030, reasons.ContainerNotSupported | reasons.ContainerBitrateExceedsLimit];
       const rank = (entry: { failed: number }) => { const i = rankings.findIndex(flag => entry.failed & flag); return i < 0 ? rankings.length : i; };
       const failed = analyzed.filter(entry => !containerSupported || !(entry.failed & reasons.ContainerNotSupported)).sort((a, b) => rank(b) - rank(a) || a.index - b.index)[0];
       mask |= failed?.failed || reasons.DirectPlayError;
-      if (!video && !chosen && !analyzed.some(entry => !(entry.failed & reasons.ContainerNotSupported))) mask |= reasons.VideoCodecNotSupported;
+      if (!video && !analyzed.some(entry => !(entry.failed & reasons.ContainerNotSupported))) mask |= reasons.VideoCodecNotSupported;
     }
   }
-  const transcode = !chosen ? selectTranscode(source, item, profile, options, audio, videoStream, subtitle, mask) : undefined;
-  source.SupportsDirectPlay = Boolean(chosen);
-  source.SupportsDirectStream = Boolean(chosen) && options.EnableDirectStream !== false && source.SupportsDirectStream !== false;
+  const directPlay = Boolean(compatible && options.EnableDirectPlay !== false && source.SupportsDirectPlay);
+  const streamAllowed = options.EnableDirectStream !== false && source.SupportsDirectStream !== false
+    && (!video || options.AllowVideoStreamCopy !== false) && (!audio || options.AllowAudioStreamCopy !== false);
+  // Emby reads the original over HTTP. Jellyfin's stream.<container>
+  // without Static remuxes the selected tracks and must work without encoders.
+  const streamOnly = !directPlay && compatible && source.SupportsDirectStream && streamAllowed
+    && options.EnableRemuxing !== false && !source.LiveStreamId && !source.IsInfiniteStream && !source.RequiresOpening
+    && (source.Protocol === 'File' || source.Protocol === 'Http')
+    && (options.embyClient || video && videoStream && options.CanRemux?.(source, {
+      MediaType: item.MediaType, Container: source.Container?.split(',')[0], AudioStreamIndex: compatible.audio?.Index,
+      PermitAudioEncoding: false, PermitVideoEncoding: false,
+    }));
+  // Both mobile clients disable DirectPlay when requesting a different
+  // quality. Keep an executable conversion in that case.
+  const transcode = !directPlay && (!streamOnly || options.EnableDirectPlay === false)
+    ? selectTranscode(source, item, profile, options, audio, videoStream, subtitle, mask) : undefined;
+  const chosen = directPlay || streamOnly && !transcode ? compatible : undefined;
+  source.SupportsDirectPlay = directPlay;
+  source.SupportsDirectStream = Boolean(chosen && streamAllowed);
   const canTranscode = options.EnableTranscoding !== false && options.EnableRemuxing !== false;
   source.SupportsTranscoding = Boolean(transcode || chosen && canTranscode && streamingProfiles(profile, item.MediaType).length);
   if (transcode) {
@@ -501,7 +518,8 @@ export function negotiateSource<Source extends NegotiationSource>(source: Source
     if (delivery.Method === 'External') {
       // VobSub/DVDSub is negotiated by codec name but delivered as a Matroska
       // subtitle container; a codec-named URL cannot be served by the route.
-      stream.DeliveryUrl = `/Videos/${guid(item.Id).toLowerCase()}/${source.Id}/Subtitles/${stream.Index}/0/Stream.${delivery.Format}${options.AccessToken ? `?ApiKey=${encodeURIComponent(options.AccessToken)}` : ''}`;
+      const credential = options.AccessToken ? `?${mediaTokenParameter(options.embyClient)}=${encodeURIComponent(options.AccessToken)}` : '';
+      stream.DeliveryUrl = `/Videos/${guid(item.Id).toLowerCase()}/${source.Id}/Subtitles/${stream.Index}/0/Stream.${delivery.Format}${credential}`;
       stream.IsExternalUrl = false;
     }
   }
@@ -641,7 +659,7 @@ function selectTranscode<Source extends NegotiationSource>(source: Source, item:
       if (minSegments != null && minSegments > 0) append('MinSegments', minSegments);
     } else if (BigInt(options.StartTimeTicks ?? 0) !== 0n) append('StartTimeTicks', options.StartTimeTicks);
     append('PlaySessionId', options.PlaySessionId);
-    append('ApiKey', options.AccessToken);
+    append(mediaTokenParameter(options.embyClient), options.AccessToken);
     append('LiveStreamId', source.LiveStreamId);
     if (projected.RequireNonAnamorphic) append('RequireNonAnamorphic', 'True');
     if (maxChannels != null && get(entry, 'MaxAudioChannels') != null) append('TranscodingMaxAudioChannels', maxChannels);

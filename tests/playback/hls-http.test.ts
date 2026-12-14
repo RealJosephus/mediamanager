@@ -199,6 +199,32 @@ test('native HLS manifest semantics, reader delivery, copy packets, seek and tas
       assert.equal((await fetch(origin + `/Videos/ActiveEncodings?deviceId=hls-fixture&playSessionId=${playSessionId}`, { method: 'DELETE', headers })).status, expected.stop);
       assert.equal(runtime.hls!.hasJob(playSessionId), false);
     }
+    // URL-only players do not replay the PlaybackInfo authorization header.
+    // Follow every relative link through the Emby prefix down to media bytes.
+    const embyInfo = await fetch(origin + `/emby/Items/${id}/PlaybackInfo?EnableDirectPlay=false&EnableDirectStream=true&EnableTranscoding=true`, {
+      method: 'POST', headers, body: JSON.stringify({ DeviceProfile: { ...reference.profiles[0].profile,
+        DirectPlayProfiles: [{ Type: 'Video', Container: 'mkv', VideoCodec: 'h264', AudioCodec: 'aac' }] } }) });
+    assert.equal(embyInfo.status, 200);
+    const emby = await embyInfo.json();
+    const converted = emby.MediaSources[0];
+    assert.equal(converted.DirectStreamUrl, undefined);
+    assert.equal(converted.TranscodingSubProtocol, 'hls');
+    let address = new URL(origin + '/emby' + converted.TranscodingUrl);
+    for (const kind of ['master', 'main', 'segment']) {
+      assert.ok(address.pathname.startsWith('/emby/'), kind);
+      assert.ok(address.searchParams.get('api_key') === token, kind);
+      assert.equal(address.searchParams.has('ApiKey'), false);
+      const response = await fetch(address);
+      assert.equal(response.status, 200, kind);
+      if (kind === 'segment') {
+        assert.ok((await response.arrayBuffer()).byteLength > 0);
+      } else {
+        const next = (await response.text()).split(/\r?\n/u).find(line => line && !line.startsWith('#'));
+        address = new URL(requireFixture(next, kind), address);
+      }
+    }
+    assert.equal((await fetch(origin + `/emby/Videos/ActiveEncodings?deviceId=hls-fixture&playSessionId=${emby.PlaySessionId}`,
+      { method: 'DELETE', headers })).status, 204);
     for (const name of ['no-video-copy', 'wrong-codec']) assert.equal((await info(reference.profiles.find(value => value.name === name)!)).body.MediaSources[0].SupportsTranscoding, false);
     const currentInfo = await info(reference.profiles[0]), sessionId = currentInfo.body.PlaySessionId;
     const masterUrl = origin + currentInfo.body.MediaSources[0].TranscodingUrl;
