@@ -143,17 +143,18 @@ export function registerSubtitleManagementRoutes(add: RouteRegistrar, services: 
     await libraryMonitorHost?.invalidate(identity);
   }
 
-  for (const method of ['DELETE', 'POST'] as const) add(method, path + '/{index}' + (method === 'POST' ? '/Delete' : ''),
-    context => withVisibleItem(library, context.queryInput.itemId, context.auth, async item => {
-    if (method === 'POST') {
-      const source = guidValue(queryValue(context.query, 'mediaSourceId'), 'mediaSourceId');
-      if (source && source !== context.queryInput.itemId) return notFound();
-    }
-    if (!metadata || !store) throw httpError(503, 'Subtitle storage is unavailable.');
-    await withStorageGeneration(() => removeStoredSubtitle(store, item, context.queryInput.index));
-    await metadata.refreshLiveItem(item, refreshOptions);
-    return noContent();
-  }), { policy: 'RequiresElevation', bindQuery: bindDeleteIndex });
+  for (const [method, suffix] of [['DELETE', '/{index}'], ['POST', '/{index}/Delete']] as const) {
+    add(method, path + suffix, context => withVisibleItem(library, context.queryInput.itemId, context.auth, async item => {
+      if (method === 'POST') {
+        const source = guidValue(queryValue(context.query, 'mediaSourceId'), 'mediaSourceId');
+        if (source && source !== context.queryInput.itemId) return notFound();
+      }
+      if (!metadata || !store) throw httpError(503, 'Subtitle storage is unavailable.');
+      await withStorageGeneration(() => removeStoredSubtitle(store, item, context.queryInput.index));
+      await metadata.refreshLiveItem(item, refreshOptions);
+      return noContent();
+    }), { policy: 'RequiresElevation', bindQuery: bindDeleteIndex });
+  }
 
   const remote = '/Items/{itemId}/RemoteSearch/Subtitles';
   add('GET', remote + '/{language}', context => withVisibleItem(library, context.queryInput.itemId, context.auth, async item => {

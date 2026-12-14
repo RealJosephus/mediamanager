@@ -151,23 +151,28 @@ export function registerImageRoutes(add: RouteRegistrar, { images }: { images?: 
     await images.uploadItem(imageMutation(context), context, signal => imageUpload(context.request, signal));
     return noContent();
   }), elevation);
-  for (const method of ['DELETE', 'POST'] as const) add(method, method === 'POST' ? itemPaths.map(path => path + '/Delete') : itemPaths, context => handled(async () => {
+  const removeItem = (context: RouteContext) => handled(async () => {
     await images.deleteItem(imageMutation(context, { deleteImage: true }), context);
     return noContent();
-  }), elevation);
+  });
+  add('DELETE', itemPaths, removeItem, elevation);
+  add('POST', itemPaths.map(path => path + '/Delete'), removeItem, elevation);
   add('POST', '/Items/{itemId}/Images/{imageType}/{imageIndex}/Index', context => handled(async () => {
     await images.reorderItem(imageMutation(context, { reorder: true }), context);
     return noContent();
   }), elevation);
-  const userPaths = ['/UserImage', '/Users/{userId}/Images/{imageType}', '/Users/{userId}/Images/{imageType}/{index}'];
+  const profilePaths = ['/Users/{userId}/Images/{imageType}', '/Users/{userId}/Images/{imageType}/{index}'];
+  const userPaths = ['/UserImage', ...profilePaths];
   add('POST', userPaths, context => handled(async () => {
     await images.updateProfile(profileMutationUser(context), context, signal => imageUpload(context.request, signal));
     return noContent();
   }));
-  for (const method of ['DELETE', 'POST'] as const) add(method, method === 'POST' ? userPaths.slice(1).map(path => path + '/Delete') : userPaths, context => handled(async () => {
+  const removeProfile = (context: RouteContext) => handled(async () => {
     await images.updateProfile(profileMutationUser(context, true), context);
     return noContent();
-  }));
+  });
+  add('DELETE', userPaths, removeProfile);
+  add('POST', profilePaths.map(path => path + '/Delete'), removeProfile);
   const remotePath = '/Items/{itemId}/RemoteImages';
   const remoteItemId = (context: Pick<RouteContext, 'params'>) => guid(context.params.itemId, 'itemId');
   add('GET', remotePath, context => handled(() => {

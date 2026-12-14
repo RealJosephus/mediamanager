@@ -54,7 +54,7 @@ test('Prometheus collection follows the startup setting and never labels request
 
 test('the offline API reference uses the live route table and combines both login formats', async t => {
   const application = await createApplication(testDouble<import('../../src/http/application.js').ApplicationServices>({
-    baseUrl: '/media', configuration: { IsStartupWizardCompleted: true }, authentication: {}, images: {},
+    baseUrl: '/media', configuration: { IsStartupWizardCompleted: true }, authentication: {}, images: {}, liveTvSources: {},
   }));
   const server = createServer(application.handler);
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -90,6 +90,15 @@ test('the offline API reference uses the live route table and combines both logi
   assert.equal(schemas.BaseItemDto.properties?.RunTimeTicks.format, 'int64');
   assert.equal(schemas.UserConfiguration.properties?.ResumeRewindSeconds.type, 'integer');
   assert.equal(schemas.LibraryOptions.properties?.MinResumePct.type, 'integer');
+  assert.equal(schemas.LibraryOptions.properties?.ExcludeFromSearch.type, 'boolean');
+  assert.equal(schemas.UserPolicy.properties?.IsTagBlockingModeInclusive.type, 'boolean');
+  assert.equal(schemas.DeleteInfo.properties?.Paths.items?.type, 'string');
+  for (const path of ['/LiveTv/TunerHosts', '/LiveTv/ListingProviders']) {
+    assert.equal(spec.paths[path].get.responses['200'].content?.['application/json'].schema.type, 'array');
+    assert.ok(spec.paths[path + '/Delete'].post.responses['204']);
+  }
+  assert.ok(spec.paths['/Items/Delete'].post.responses['204']);
+  assert.ok(spec.paths['/Items/{itemId}/Images/{imageType}/Delete'].post.responses['204']);
   const image = spec.paths['/Items/{itemId}/Images/{imageType}/{imageIndex}'].get;
   assert.equal(image.responses['200'].content?.['application/octet-stream'].schema.format, 'binary');
   assert.equal(image.parameters.find(entry => entry.name === 'imageType')?.schema.$ref, '#/components/schemas/ImageType');
