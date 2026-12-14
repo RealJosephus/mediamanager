@@ -2,7 +2,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { EOL } from 'node:os';
 import { mediaTokenParameter } from '../core/authorization.js';
-import { negotiateSource, universalAudioHlsCopyContainer } from './profile.js';
+import { negotiateSource, originalContainer, universalAudioHlsCopyContainer } from './profile.js';
 import { decodeSubtitle, convertSubtitle } from './subtitles.js';
 import { normalizeSubtitleBytes } from './subtitle-charset.js';
 import { isExternalSubtitleFallback, isPgsFormat, isVobSubFormat, subtitleInputFormat } from './subtitle-source.js';
@@ -189,7 +189,7 @@ function embyOriginal(source: PlaybackSourcePayload, item: PlaybackItem, auth: P
     || source.LiveStreamId || source.RequiresOpening || source.IsInfiniteStream || item.Type === 'LiveTvChannel'
     || source.VideoType === 'Dvd' || source.VideoType === 'BluRay' || !['File', 'Http'].includes(source.Protocol ?? '')
     || !auth.IsAuthenticated || auth.IsApiKey || !auth.Token) return source;
-  const container = source.Container?.toLowerCase().split(',').map(name => name.trim()).find(name => /^[a-z0-9][a-z0-9_-]*$/u.test(name));
+  const container = originalContainer(source)?.toLowerCase();
   const extension = container === 'm4v' ? 'mp4' : container;
   const parameters = new URLSearchParams({ Static: 'true', mediaSourceId: source.Id });
   if (auth.DeviceId) parameters.set('deviceId', auth.DeviceId);
