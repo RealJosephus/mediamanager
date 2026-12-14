@@ -122,6 +122,29 @@ test('postgres: user DTO defaults match the real pinned Jellyfin HTTP response',
     assert.equal(sessions.countUserSessions(created.Id), 0);
   });
 
+  test('postgres: Emby profile confirmation expires and follows the original login, address and password', async t => {
+    const { users, authentication, setTime } = await fixture(t);
+    const created = await users.createUser({ Name: 'Profile', Password: 'profile password' });
+    const web = { ...client, Client: 'Emby Web' };
+    const login = async () => (await authentication.login({ Username: created.Name, Pw: 'profile password' }, web, network)).AccessToken;
+    const user = requireFixture(await users.getUser(created.Id), 'persisted test user');
+    const direct = await authentication.authenticateDirect(created.Id, web);
+    assert.equal(authentication.consumePasswordLogin(direct.AccessToken, user, network.remoteEndPoint), false);
+    assert.equal(authentication.consumePasswordLogin(await login(), user, '127.0.0.2'), false);
+    const expired = await login();
+    setTime('2026-09-26T01:07:03.123Z');
+    assert.equal(authentication.consumePasswordLogin(expired, user, network.remoteEndPoint), false);
+    const rotated = await login(), current = await login();
+    assert.equal(authentication.consumePasswordLogin(rotated, user, network.remoteEndPoint), false);
+    assert.equal(authentication.consumePasswordLogin(current, user, network.remoteEndPoint), true);
+    assert.equal(authentication.consumePasswordLogin(current, user, network.remoteEndPoint), false);
+    const stale = await login();
+    await users.changePassword(created.Id, 'updated password');
+    const updated = requireFixture(await users.getUser(created.Id), 'updated user');
+    assert.equal(authentication.consumePasswordLogin(stale, updated, network.remoteEndPoint), false);
+    await authentication.logout(stale);
+  });
+
   test('postgres: login keeps native token rotation commit boundaries under SQL failures', async t => {
     const errors: unknown[] = [];
     const { database, users, authentication } = await fixture(t, {
