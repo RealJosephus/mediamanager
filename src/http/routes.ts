@@ -258,11 +258,13 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   add('GET', '/Users/Query', context => users.queryUsers(embyListOptions(context.query), {
     isHidden: boolean(context, 'isHidden'), isDisabled: boolean(context, 'isDisabled'),
   }), { policy: 'RequiresElevation' });
+  // Built-in user capabilities are represented by UserPolicy. No optional feature providers are installed.
+  add('GET', '/Features', () => [], { policy: 'RequiresElevation' });
   add('POST', '/Users/New', async context => {
     const body = validateUserBody('create', context.body);
     requireMember(body, 'Name');
-    return users.createUser(body);
-  }, { policy: 'RequiresElevation', body: true });
+    return userResponse(context, users.createUser(body));
+  }, { policy: 'RequiresElevation', body: true, allowForm: 'emby' });
   add('POST', '/Users/{userId}/Policy', async context => {
     const body = validateUserBody('policy', context.body);
     await users.updatePolicy(guid(context, 'userId'), body, { currentToken: context.auth.Token });
@@ -317,7 +319,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const user = await users.getUser(guid(context, 'userId'));
     return user ? userResponse(context, users.getUserDto(user)) : new HttpResult(404, 'User not found');
   }, { policy: 'IgnoreParentalControl' });
-  add('DELETE', '/Users/{userId}', async context => {
+  for (const [method, path] of [['DELETE', '/Users/{userId}'], ['POST', '/Users/{userId}/Delete']] as const) add(method, path, async context => {
     const id = guid(context, 'userId');
     const deleted = await users.deleteUser(id, { allowMissing: true, beforeDelete: async user => {
       await authentication.revokeUserTokens(id);
@@ -833,8 +835,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       for (const additional of session.AdditionalUsers) await userData.setPlayed(additional.UserId, itemId, set, { datePlayed });
       return dto;
     });
-    if (embyDelete) continue;
-    add(method, ['/UserItems/{itemId}/Rating', '/Users/{userId}/Items/{itemId}/Rating'], async context => userData.setLikes((await requestUser(context)).Id, guid(context, 'itemId', ''), method === 'DELETE' ? null : boolean(context, 'likes', null)));
+    add(method, embyDelete ? ['/Users/{userId}/Items/{itemId}/Rating/Delete'] : ['/UserItems/{itemId}/Rating', '/Users/{userId}/Items/{itemId}/Rating'],
+      async context => userData.setLikes((await requestUser(context)).Id, guid(context, 'itemId', ''), set ? boolean(context, 'likes', null) : null));
   }
 
   add('GET', '/Sessions', context => {

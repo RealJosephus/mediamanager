@@ -106,7 +106,7 @@ async function setup(t: import('node:test').TestContext, { writable = true, save
   const key = await runtime.apiKeys.create('Item edit test');
   await runtime.start();
   const origin = `http://127.0.0.1:${runtime.networkHost.listeners.find(listener => listener.scheme === 'http')!.port}`;
-  const post = (id: string, json: string, token: string | null = login.AccessToken) => fetch(`${origin}/Items/${id}`, { method: 'POST',
+  const post = (id: string, json: string, token: string | null = login.AccessToken, prefix = '') => fetch(`${origin}${prefix}/Items/${id}`, { method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `MediaBrowser Client="ItemEditTest", Device="Test", DeviceId="item-edit-device", Version="1", Token="${token}"` } : {}) }, body: json });
   return { runtime, database, adapter, vfs, user, post, login, readerLogin, key, errors, instanceRoot, configurationDirectoryPath, systemXml, origin };
 }
@@ -114,6 +114,19 @@ async function setup(t: import('node:test').TestContext, { writable = true, save
 {
   const dialect = 'postgres';
   const options = { skip: !process.env.MEDIAMANAGER_TEST_POSTGRES };
+  test('Emby accepts an empty optional 3D format without relaxing native metadata validation', options, async t => {
+    const { post, database } = await setup(t);
+    const edit = '{"Name":"2D","Overview":"Edited in Emby","Video3DFormat":""}';
+    assert.equal((await post(ids.movie, edit)).status, 400);
+    assert.equal((await post(ids.movie, edit.replace(':""}', ':"unsupported"}'), undefined, '/emby')).status, 400);
+    assert.equal((await post(ids.movie, edit.replace(':""}', ':"MVC"}'), undefined, '/emby')).status, 204);
+    const [stereo] = await database.rows('BaseItems', { where: { Id: ids.movie } });
+    assert.match(stereo.Data!, /"Video3DFormat"/u);
+    assert.equal((await post(ids.movie, edit, undefined, '/emby')).status, 204);
+    const [item] = await database.rows('BaseItems', { where: { Id: ids.movie } });
+    assert.equal(item.Overview, 'Edited in Emby');
+    assert.doesNotMatch(item.Data!, /"Video3DFormat"/u);
+  });
   test(`${dialect}: metadata HTTP edits preserve precision, relations, sidecars and elevation`, options, async t => {
     const { runtime, database, vfs, post, readerLogin, key } = await setup(t);
     const events: MetadataItemEvent [] = []; runtime.metadataUpdates.on('ItemUpdated', event => events.push(event));

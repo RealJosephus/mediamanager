@@ -135,6 +135,13 @@ export function registerLibraryStructureRoutes(add: RouteRegistrar, services: Li
     libraryMediaFolders(library, scanHost(), libraryOptionsStore, queryInput, signal), {
     policy: 'RequiresElevation', bindQuery: bindHidden,
   });
+  add('GET', '/Library/SelectableMediaFolders', async ({ queryInput, signal }) => {
+    const folders = await libraryMediaFolders(library, scanHost(), libraryOptionsStore, queryInput, signal);
+    return folders.Items.map(folder => {
+      if (!folder || typeof folder !== 'object') throw new TypeError('Expected a media folder DTO.');
+      return { ...folder, IsUserAccessConfigurable: true, SubFolders: [] };
+    });
+  }, { policy: 'RequiresElevation', bindQuery: bindHidden });
   add('GET', '/Libraries/AvailableOptions', ({ query, queryInput, signal }) => {
     const options = { collectionType: queryValue(query, 'libraryContentType'), newLibrary: queryInput, signal };
     return availableLibraryOptions(services, options);
@@ -149,7 +156,7 @@ export function registerLibraryStructureRoutes(add: RouteRegistrar, services: Li
     return noContent();
   }, { policy, body: true, optionalBody: true, bindBody: bindDto('AddVirtualFolderDto', true), bodyType: dto('AddVirtualFolderDto'),
     bindQuery: bindAddFolder });
-  add('DELETE', prefix, async context => {
+  for (const [method, route] of [['DELETE', prefix], ['POST', prefix + '/Delete']] as const) add(method, route, async context => {
     const { name, refresh } = bindings({ name: () => nameValue(context.query, 'name', { required: true }), refresh: () => refreshValue(context.query) });
     await service().removeVirtualFolder(name, refresh); return noContent();
   }, { policy });
@@ -163,7 +170,7 @@ export function registerLibraryStructureRoutes(add: RouteRegistrar, services: Li
   add<string, StructureModels['UpdateMediaPathRequestDto']>('POST', prefix + '/Paths/Update', async context => {
     await service().updateMediaPath(context.body.Name, context.body.PathInfo); return noContent();
   }, { policy, body: true, bindBody: bindDto('UpdateMediaPathRequestDto'), bodyParameter: 'mediaPathRequestDto', bodyType: dto('UpdateMediaPathRequestDto') });
-  add('DELETE', prefix + '/Paths', async context => {
+  for (const [method, route] of [['DELETE', prefix + '/Paths'], ['POST', prefix + '/Paths/Delete']] as const) add(method, route, async context => {
     const { name, path, refresh } = bindings({ name: () => nameValue(context.query, 'name', { required: true }),
       path: () => nameValue(context.query, 'path', { required: true }), refresh: () => refreshValue(context.query) });
     await service().removeMediaPathAndRefresh(name, path, refresh); return noContent();

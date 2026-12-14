@@ -18,6 +18,7 @@ export interface JsonModelReadContext {
 
 export interface ModelRuleOptions {
   nullable?: boolean;
+  emptyStringAsNull?: boolean;
   nullAsDefault?: unknown;
   allowString?: boolean;
   preserveEmptyGuid?: boolean;
@@ -98,7 +99,7 @@ export function bindJsonModel(body: unknown,
       throw error;
     };
     if (value === null && !node.properties && !node.items && Object.hasOwn(rule, 'nullAsDefault')) return structuredClone(rule.nullAsDefault);
-    if (value === null && !node.properties && !node.items || value === '' && nestedNullable) {
+    if (value === null && !node.properties && !node.items || value === '' && (nestedNullable || rule.emptyStringAsNull)) {
       if (rule.nullable) return null;
       return failure();
     }
