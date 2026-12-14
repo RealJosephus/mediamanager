@@ -24,6 +24,7 @@ type LibraryItemTypeOptionInput = {
 };
 export interface LibraryMediaPath { Path: string | null }
 export type NativeLibraryOptions = ResumeOptions & Record<BooleanField, boolean> & Record<ArrayField, (string | null)[] | null> & {
+  ExcludeFromSearch?: boolean;
   AutomaticRefreshIntervalDays: number;
   PreferredMetadataLanguage: string | null;
   MetadataCountryCode: string | null;
@@ -134,7 +135,7 @@ export function deserializeLibraryOptions(xml: string) {
   if (root.name !== 'LibraryOptions' || root.namespaces.xmlns) throw new Error('Missing LibraryOptions root.');
   const value = fields(root);
   const result = defaultLibraryOptions();
-  for (const name of booleanFields) if (Object.hasOwn(value, name)) {
+  for (const name of [...booleanFields, 'ExcludeFromSearch'] as const) if (Object.hasOwn(value, name)) {
     const text = scalar(value[name])?.trim();
     if (text === undefined || !['true', 'false', '1', '0'].includes(text)) throw new Error(`Invalid library option Boolean ${name}.`);
     result[name] = ['true', '1'].includes(text);

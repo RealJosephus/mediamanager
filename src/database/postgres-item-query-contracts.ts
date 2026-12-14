@@ -134,6 +134,7 @@ export interface ItemQueryOptions {
   nameAccessTypes?: readonly string[];
   requireRelatedNameAccess?: boolean;
   searchScores?: readonly { id: string; score: number }[] | null;
+  excludedSearchRoots?: readonly string[];
   searchCollation?: { schema: string; name: string } | null;
   resumableMode?: 'repository' | 'memory';
   excludeVersionFamilyIds?: readonly unknown[];

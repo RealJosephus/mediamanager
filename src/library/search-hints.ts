@@ -25,10 +25,10 @@ export type SearchHintInput = Partial<Record<(typeof namedTypes)[number][0] | (t
   limit?: number;
   startIndex?: number;
 };
-type SearchHintAccess = Pick<ItemQueryOptions, 'userId' | 'visibility' | 'playlistSharing'>;
+type SearchHintAccess = Pick<ItemQueryOptions, 'userId' | 'visibility' | 'playlistSharing' | 'excludedSearchRoots'>;
 
 export function buildSearchHintsPlan(db: PostgresDatabase, input: SearchHintInput,
-  { userId, visibility, playlistSharing = null }: SearchHintAccess) {
+  { userId, visibility, excludedSearchRoots, playlistSharing = null }: SearchHintAccess) {
   const include = new Set(input.includeItemTypes), exclude = new Set([...input.excludeItemTypes, 'Year', 'Folder', 'CollectionFolder']);
   const inferTypes = input.includeMedia === false && include.size === 0;
   for (const [option, types] of namedTypes) {
@@ -45,7 +45,7 @@ export function buildSearchHintsPlan(db: PostgresDatabase, input: SearchHintInpu
   const limit = input.limit ?? (artistOnly ? undefined : 100), startIndex = Math.max(0, input.startIndex ?? 0);
   const candidates = buildPostgresSearchProviderPlan(db, {
     searchterm: input.searchTerm, includeitemtypes: providerTypes, excludeitemtypes: [...exclude], mediatypes: input.mediaTypes,
-  }, { userId, visibility, playlistSharing, nameAccessTypes, parentId: input.parentId, limit: input.limit ?? 100 });
+  }, { userId, visibility, excludedSearchRoots, playlistSharing, nameAccessTypes, parentId: input.parentId, limit: input.limit ?? 100 });
   if (!candidates) return null;
 
   const query: PostgresItemQuery = { includeitemtypes: artistOnly ? [] : [...include], excludeitemtypes: [...exclude], mediatypes: input.mediaTypes };

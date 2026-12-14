@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { DomainStore } from '../../src/database/domain-store.js';
 import { tableDefinition } from '../../src/database/model.js';
 import { LibraryService } from '../../src/library/index.js';
+import type { LibraryOptionsMap } from '../../src/library/options.js';
 import { parseQuery } from '../../src/library/query.js';
 import { dateText, dateTicks, cleanValue } from '../../src/library/records.js';
 import { stringifyNativeJson } from '../../src/core/json.js';
@@ -40,8 +41,8 @@ async function seed(db: PostgresDatabase) {
   await db.insert('UserData', { ...emptyRow('UserData'), UserId: ids.user, ItemId: ids.movie, CustomDataKey: ids.movie.toLowerCase(), PlaybackPositionTicks: 9007199254740991n, IsFavorite: true, PlayCount: 2 });
   await db.insert('UserData', { ...emptyRow('UserData'), UserId: ids.user, ItemId: ids.other, CustomDataKey: ids.other.toLowerCase(), Played: true, PlayCount: 1 });
 }
-async function service(db: PostgresDatabase) {
-  const library = new LibraryService({fileSystem: testFileSystem, store: new DomainStore<PostgresDatabase>(db), serverId: 'library-test', programDataPath: 'D:\\native-state',
+async function service(db: PostgresDatabase, libraryOptions: LibraryOptionsMap = {}) {
+  const library = new LibraryService({fileSystem: testFileSystem, store: new DomainStore<PostgresDatabase>(db), serverId: 'library-test', programDataPath: 'D:\\native-state', libraryOptions,
     userRoot: item(ids.root, 'UserRootFolder', 'Media Folders') });
   await attachLibraryNavigation(library); return library;
 }
@@ -89,6 +90,29 @@ test('library queries enforce visibility before counting and preserve native pre
   const library = await service(db);
   try { await seed(db); await assertions(library); }
   finally { await closeLibraryNavigation(library); }
+});
+
+test('excluding a library removes search hits, hints and category totals without blocking browsing',
+  { skip: !process.env.MEDIAMANAGER_TEST_POSTGRES }, async t => {
+  const db = await createPostgresTestDatabase(t, 'library_search_exclusion');
+  const settings = { ExcludeFromSearch: false };
+  const library = await service(db, new Map([[ids.collection.replaceAll('-', '').toLowerCase(), settings]]));
+  try {
+    await seed(db);
+    const query = new URLSearchParams({ SearchTerm: 'Alpha', Recursive: 'true', IncludeItemTypes: 'Movie', Limit: '1' });
+    const search = () => library.queryItems(query, { user, embyClient: true });
+    const hints = () => library.querySearchHints({ searchTerm: 'Alpha', includeItemTypes: ['Movie'], excludeItemTypes: [] }, { user });
+    assert.equal((await search()).TotalRecordCount, 1);
+    assert.equal((await hints()).TotalRecordCount, 1);
+    settings.ExcludeFromSearch = true;
+    assert.equal((await search()).TotalRecordCount, 0);
+    assert.equal((await hints()).TotalRecordCount, 0);
+    assert.equal((await library.queryItemTypes(query, { user }, { startIndex: 0, descending: false })).TotalRecordCount, 0);
+    assert.equal((await library.queryItems({ IncludeItemTypes: 'Movie' }, { user })).TotalRecordCount, 4);
+    assert.equal((await library.getItemRecord(ids.movie, { user })).Id, ids.movie);
+    settings.ExcludeFromSearch = false;
+    assert.equal((await search()).TotalRecordCount, 1);
+  } finally { await closeLibraryNavigation(library); }
 });
 
 test('cold folder queries ignore unavailable plugin entities before count and paging',

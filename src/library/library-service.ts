@@ -1275,6 +1275,20 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       .filter(hasStringId).map(id => [idKey(id), id])).values()];
   }
 
+  #excludedSearchRoots(state: LibraryQueryState, user: LibraryUser | null | undefined) {
+    const options = this.options.libraryOptions;
+    const folders = state.items.filter(item => item.Type === 'CollectionFolder');
+    const excluded = new Set(folders.filter(({ Id }) => (options instanceof Map
+      ? options.get(idKey(Id)) ?? options.get(Id) : options[idKey(Id)] ?? options[Id])?.ExcludeFromSearch));
+    if (!excluded.size) return [];
+    // A physical folder can back several libraries. Keep a hit if the user
+    // also has a searchable route to it, without widening their access.
+    const included = folders.filter(folder => !excluded.has(folder) && visibleLibrary(folder, user, options));
+    const shared = new Set(this.#postgresPhysicalIds(included, state).map(idKey));
+    const physical = this.#postgresPhysicalIds([...excluded], state).filter(id => !shared.has(idKey(id)));
+    return [...physical, ...[...excluded].map(folder => folder.Id)];
+  }
+
   #rootFolderProjection(source?: Pick<RetainedRootSource, 'pathPlan'>): ItemQuerySql {
     if (!source) return Object.freeze({ text: `SELECT NULL::bigint AS "Ordinal",NULL::uuid AS "SlotKey",NULL::bytea AS "Id",NULL::bytea AS "NativeType",
       NULL::bytea AS "Path",NULL::bytea[] AS "PhysicalLocations",NULL::bytea AS "PreferredCountry",NULL::bytea[] AS "Tags" WHERE FALSE`, values: Object.freeze([]) });
@@ -2282,11 +2296,12 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   querySearchHints(input: SearchHintInput, { user = null, signal }: UserRequestOptions = {}) {
     return this.#runWithStates(async db => {
       const navigationRows = await loadPostgresNavigationRows(db, input.parentId);
-      const navigation = user ? await this.load(db, user, { includeUserData: false, baseRows: navigationRows }) : null;
-      const visibility = user && navigation ? await this.#postgresUserViewVisibility(navigation, user) : undefined;
+      const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows });
+      const visibility = user ? await this.#postgresUserViewVisibility(navigation, user) : undefined;
       const plan = buildSearchHintsPlan(db, input, {
         userId: user?.Id,
         visibility,
+        excludedSearchRoots: this.#excludedSearchRoots(navigation, user),
         playlistSharing: this.#playlistSharingOption(user),
       });
       const SearchHints: Awaited<ReturnType<typeof projectSearchHints>> = [];
@@ -3310,6 +3325,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       && !excludedTypes.has(nameType.toLowerCase()));
     let searchScores: Awaited<ReturnType<typeof queryPostgresBuiltInSearch>> | undefined;
     let searchCollation: Awaited<ReturnType<typeof resolvePostgresSearchCollation>> | undefined;
+    // Apply the same exclusions before the provider's limit and on the
+    // repository fallback when no provider returned matches.
+    const excludedSearchRoots = clrTrim(query.searchterm ?? '') ? this.#excludedSearchRoots(navigation, user) : undefined;
     if (!fromUserViewChildren && clrTrim(query.searchterm ?? '')) {
       try {
         // SearchQueryAccessFilter configures the user's named views before
@@ -3323,6 +3341,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           userId: user?.Id,
           parentId: searchParentId,
           visibility: baseVisibility,
+          excludedSearchRoots,
           nameAccessTypes: nonemptyId(searchParentId) ? explicitNameTypes
             : providerNameTypes.length ? providerNameTypes : explicitNameTypes,
         });
@@ -3558,6 +3577,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const postgresQueryOptions: ItemQueryOptions & { countByType?: false } = {
       signal,
       scope,
+      excludedSearchRoots,
       userId: user?.Id,
       includeOwnedItems: repositoryQuery && (query.ishd !== undefined || query.is4k !== undefined || query.is3d !== undefined
         || Boolean(query.videotypes?.length || query.hassubtitles !== undefined || query.audiolanguages?.length || query.subtitlelanguages?.length)),

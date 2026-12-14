@@ -215,6 +215,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   nameAccessTypes = [],
   requireRelatedNameAccess = false,
   searchScores = null,
+  excludedSearchRoots = [],
   searchCollation = null,
   resumableMode = 'repository',
   excludeVersionFamilyIds = [],
@@ -791,6 +792,10 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   if (scope.childParentIds) predicates.push(`${normalizedId('COALESCE(i."SeasonId", i."ParentId")')} = ANY(${bindIdArray(scope.childParentIds, 'scope.childParentIds')})`);
   if (scope.ancestorId != null) predicates.push(`EXISTS (SELECT 1 FROM ${ancestors} a WHERE ${nativeTextSql(database.schemaName).guidLower("a.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND ${normalizedId('a."ParentItemId"')} = ${bind(idKey(scope.ancestorId))})`);
   if (scope.ancestorIds) predicates.push(`EXISTS (SELECT 1 FROM ${ancestors} a WHERE ${nativeTextSql(database.schemaName).guidLower("a.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND ${normalizedId('a."ParentItemId"')} = ANY(${bindIdArray(scope.ancestorIds, 'scope.ancestorIds')}))`);
+  if (excludedSearchRoots.length) {
+    const excluded = bindIdArray(excludedSearchRoots, 'excludedSearchRoots');
+    predicates.push(`NOT (${normalizedId('i."Id"')} = ANY(${excluded}) OR COALESCE(${normalizedId('i."TopParentId"')} = ANY(${excluded}), FALSE))`);
+  }
   if (scope.topParentIds) {
     const scopedTopParents = bindIdArray(scope.topParentIds, 'scope.topParentIds');
     const nameExemption = nameAccessTypes.length
