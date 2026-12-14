@@ -16,6 +16,16 @@ test('UserView query parsing ignores unbound IsFolder, keeps Filters=IsFolder, a
   assert.deepEqual(parseQuery({ ImageTypes: '99' }), { imagetypes: ['99'] });
 });
 
+test('Jellyfin item filters and media types accept their numeric enum values and spaces in lists', () => {
+  for (const [value, name] of Object.entries({ 1: 'IsFolder', 2: 'IsNotFolder', 3: 'IsUnplayed', 4: 'IsPlayed',
+    5: 'IsFavorite', 7: 'IsResumable', 8: 'Likes', 9: 'Dislikes', 10: 'IsFavoriteOrLikes' })) {
+    assert.deepEqual(parseQuery(new URLSearchParams({ Filters: value })), parseQuery({ Filters: name }));
+  }
+  assert.deepEqual(parseQuery({ Filters: '5, IsPlayed', MediaTypes: '1, 2,3,4' }),
+    parseQuery({ Filters: 'IsFavorite,IsPlayed', MediaTypes: 'Video,Audio,Photo,Book' }));
+  assert.throws(() => parseQuery({ Filters: '3, IsPlayed' }), /Conflicting filters/);
+});
+
 test('PostgreSQL UserView memory-filter SQL enforces direct image rows, favorite/resume predicates, and lazy selector checks', () => {
   const imagePlan = buildPostgresItemPageQuery(mockDb, parseQuery({ ImageTypes: '0,Backdrop' }), {
     memoryUserViewFilter: true,

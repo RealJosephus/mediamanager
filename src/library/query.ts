@@ -9,9 +9,12 @@ import { compareOrderValues, sortMemoryItems } from './memory-sort.js';
 import type { MemorySortContext, MemorySortItem, OrderValue, SortUserData } from './memory-sort.js';
 import { randomBytes } from 'node:crypto';
 import { parseXGuid } from '../users/native.js';
+import { enumValues } from './native-item-schema.js';
 import { failureProperty } from '../core/operation-failure.js';
 import type { SeriesReferenceItem } from './series-reference.js';
 
+export const itemFilterNames = ['', 'IsFolder', 'IsNotFolder', 'IsUnplayed', 'IsPlayed', 'IsFavorite', '',
+  'IsResumable', 'Likes', 'Dislikes', 'IsFavoriteOrLikes'];
 const arrays = {
   includeitemtypes: ',', excludeitemtypes: ',', ids: ',', excludeitemids: ',', mediatypes: ',', fields: ',', filters: ',',
   years: ',', locationtypes: ',', excludelocationtypes: ',',
@@ -326,6 +329,13 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
       } else if (key === 'ids' || key === 'excludeitemids') {
         query[key] ??= [];
         (rawIds[key] ??= []).push(...items);
+      } else if (key === 'filters' || key === 'mediatypes') {
+        const names = key === 'filters' ? itemFilterNames : enumValues.MediaType;
+        const normalized = stringItems(items).map(value => {
+          const token = clrTrim(value), index = int32Value(token);
+          return index === undefined ? token : names[index] || token;
+        });
+        query[key] = [...query[key] ?? [], ...normalized];
       } else if (embyClient && (key === 'includeitemtypes' || key === 'excludeitemtypes')) {
         // The search client feeds public category names from ItemTypes back into Items.
         const kinds = stringItems(items).map(name => {

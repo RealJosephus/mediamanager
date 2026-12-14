@@ -18,7 +18,7 @@ import { enumName, generalCommands, mediaTypes, itemKinds } from '../sessions/bi
 import { AUTHENTICATION_PROVIDER, PASSWORD_RESET_PROVIDER } from '../users/native.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { itemFields, itemImageTypes, type DtoQuery } from '../library/dto.js';
-import { parseQuery } from '../library/query.js';
+import { itemFilterNames, parseQuery } from '../library/query.js';
 import { embyTextResponse } from './client-protocol.js';
 import { controllerItemFields } from './item-fields.js';
 import { registerChannelItemRoutes } from './channel-item-routes.js';
@@ -113,8 +113,6 @@ const itemSortNames = ['Default', 'AiredEpisodeOrder', 'Album', 'AlbumArtist', '
   'CommunityRating', 'ProductionYear', 'PlayCount', 'CriticRating', 'IsFolder', 'IsUnplayed', 'IsPlayed',
   'SeriesSortName', 'VideoBitRate', 'AirTime', 'Studio', 'IsFavoriteOrLiked', 'DateLastContentAdded',
   'SeriesDatePlayed', 'ParentIndexNumber', 'IndexNumber'];
-const itemFilterNames = ['', 'IsFolder', 'IsNotFolder', 'IsUnplayed', 'IsPlayed', 'IsFavorite', '',
-  'IsResumable', 'Likes', 'Dislikes', 'IsFavoriteOrLikes'];
 export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteServices) {
   const { authentication, users, devices, library, channels, liveTv, playlists, sessions, userData, hls, metadata, onError } = services;
   const query = (context: QueryContext, name: string) => queryValue(context.query, name);
@@ -654,10 +652,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       const namedQuery: ReturnType<typeof parseQuery> & { mediatypes?: string[] } = parseQuery(filterQuery, { allowNegativePaging: true });
       input.namedQuery = namedQuery;
       if (artist) {
-        const filterNames = ['None', 'IsFolder', 'IsNotFolder', 'IsUnplayed', 'IsPlayed', 'IsFavorite', 'Unused',
-          'IsResumable', 'Likes', 'Dislikes', 'IsFavoriteOrLikes'];
-        const filters = commaEnums(context, 'filters', filterNames).map(String)
-          .filter(name => !['None', 'Unused'].includes(name) && filterNames.includes(name));
+        const filters = commaEnums(context, 'filters', itemFilterNames).map(String)
+          .filter(name => name && itemFilterNames.includes(name));
         Object.assign(namedQuery, parseQuery({ filters }, { allowNegativePaging: true }));
         namedQuery.mediatypes = commaEnums(context, 'mediaTypes', mediaTypes).map(String);
         const values = [...context.query].filter(([key]) => key.toLowerCase() === 'years').map(([, value]) => value);

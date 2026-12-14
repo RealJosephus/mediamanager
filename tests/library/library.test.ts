@@ -58,6 +58,9 @@ async function assertions(library: LibraryService) {
   assert.equal(fixtureValue(observationVariants(favorites.Items[0]), "UserData", "PlaybackPositionTicks"), 9007199254740991n);
   const unplayed = await library.queryItems({ IncludeItemTypes: 'Movie', Filters: 'IsUnplayed', SortBy: 'SortName' }, { user });
   assert.equal(unplayed.Items.some(item => item.Name === 'Beta Film'), false);
+  const numeric = await library.queryItems({ IncludeItemTypes: 'Movie', Filters: '3', MediaTypes: '1', SortBy: 'SortName' }, { user });
+  assert.deepEqual(numeric.Items.map(item => item.Id), unplayed.Items.map(item => item.Id));
+  assert.equal(numeric.TotalRecordCount, unplayed.TotalRecordCount);
   const disabled = await library.queryItems({ IncludeItemTypes: 'Movie', EnableUserData: false, EnableImages: false, EnableTotalRecordCount: false }, { user });
   assert.equal(disabled.TotalRecordCount, 4);
   assert.equal('UserData' in disabled.Items[0], false);
