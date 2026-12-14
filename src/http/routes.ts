@@ -257,9 +257,10 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     return userResponse(context, authentication.login({ Username: user.Username, Pw: pw }, context.auth, { remoteEndPoint: context.remoteEndPoint }));
   }, { public: true });
   add('GET', '/Users/Me', context => context.auth.User ? userResponse(context, users.getUserDto(context.auth.User)) : new HttpResult(400));
-  add('GET', '/Users', context => users.listUsers({ isHidden: boolean(context, 'isHidden'), isDisabled: boolean(context, 'isDisabled'), remoteEndPoint: context.remoteEndPoint }));
+  add('GET', '/Users', context => users.listUsers({ emby: context.embyClient, isHidden: boolean(context, 'isHidden'),
+    isDisabled: boolean(context, 'isDisabled'), remoteEndPoint: context.remoteEndPoint }));
   add('GET', '/Users/Query', context => users.queryUsers(embyListOptions(context.query), {
-    isHidden: boolean(context, 'isHidden'), isDisabled: boolean(context, 'isDisabled'),
+    emby: context.embyClient, isHidden: boolean(context, 'isHidden'), isDisabled: boolean(context, 'isDisabled'),
   }), { policy: 'RequiresElevation' });
   // Built-in user capabilities are represented by UserPolicy. No optional feature providers are installed.
   add('GET', '/Features', () => [], { policy: 'RequiresElevation' });

@@ -14,7 +14,7 @@ import { AUTHENTICATION_PROVIDER, PASSWORD_RESET_PROVIDER, permissionNames, pref
   domainError, upperInvariant, nativeGuid, wireGuid, nativeDate, wireDate, enumValue, enumName, equalsIgnoreCase,
   defaultPermissions, defaultConfiguration, defaultPolicy, normalizeMembers, validateUsername, matchesUsernamePattern, scheduleAllowed } from './native.js';
 import { isDefaultLocalNetwork } from './network.js';
-import { readEmbyPreferences, writeEmbyPreferences, type EmbyPreferences } from './emby-preferences.js';
+import { readEmbyPreferenceList, readEmbyPreferences, writeEmbyPreferences, type EmbyPreferences } from './emby-preferences.js';
 import { copyPlaybackData } from './user-data-copy.js';
 import { copyHomeSections } from './emby-home-sections.js';
 import { clrTrim } from '../metadata/whitespace.js';
@@ -24,6 +24,7 @@ import type { UserConfiguration, UserPermission, UserPolicy, UserPreference } fr
 import type { UserDatabase, UserImageRow, UserRelations, UserRow, UserSnapshot, UserStore } from './user-contracts.js';
 
 interface UserListOptions {
+  emby?: boolean;
   isHidden?: boolean | null;
   isDisabled?: boolean | null;
   publicOnly?: boolean;
@@ -459,7 +460,14 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
       || !this.getDeviceCapabilities(deviceId).SupportsPersistentIdentifier;
   }
 
-  async listUsers({ isHidden, isDisabled, publicOnly = false, deviceId, remoteEndPoint,
+  async #userListDtos(database: UserDatabase, users: UserSnapshot[], emby: boolean) {
+    const dtos = users.map(user => this.getUserDto(user));
+    if (!emby) return dtos;
+    const settings = await readEmbyPreferenceList(database, users.map(user => user.Id));
+    return dtos.map((dto, i) => ({ ...dto, Configuration: { ...dto.Configuration, ...settings[i] } }));
+  }
+
+  async listUsers({ isHidden, isDisabled, publicOnly = false, deviceId, remoteEndPoint, emby = false,
     startupWizardCompleted = true }: UserListOptions = {}) {
     return this.store.run(async database => {
       const enforcePublicAccess = publicOnly && startupWizardCompleted;
@@ -485,15 +493,15 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
             || (!this.isLocalNetwork(remoteEndPoint) && !user.Policy.EnableRemoteAccess))) continue;
         result.push(user);
       }
-      return result.map(user => this.getUserDto(user));
+      return this.#userListDtos(database, result, emby && !publicOnly);
     });
   }
 
-  async queryUsers(page: UserPage, filters: Pick<UserListOptions, 'isHidden' | 'isDisabled'>) {
+  async queryUsers(page: UserPage, filters: Pick<UserListOptions, 'isHidden' | 'isDisabled' | 'emby'>) {
     return this.store.run(async database => {
       const { ids, total } = await candidateUserIds(database, { ...filters, page, culture: this.configurationOptions.getCulture?.() ?? 'en-US' });
       const users = await this.loadUsers(database, ids);
-      return { Items: users.map(user => this.getUserDto(user)), TotalRecordCount: total };
+      return { Items: await this.#userListDtos(database, users, Boolean(filters.emby)), TotalRecordCount: total };
     });
   }
 

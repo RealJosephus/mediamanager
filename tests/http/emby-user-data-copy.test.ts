@@ -229,10 +229,10 @@ test('Emby user copy preserves SQL histories, replaces settings and sends each c
     const target = await runtime!.users.createUser({ Name: 'Target copy reader', Password: targetPassword });
     const unrelated = await runtime!.users.createUser({ Name: 'Unrelated copy reader', Password: randomUUID() });
     const sourceId = nativeGuid(source.Id), targetId = nativeGuid(target.Id), unrelatedId = nativeGuid(unrelated.Id);
-    const request = async (route: string, { method = 'GET', body, token = adminToken }: { method?: string; body?: { ToUserIds: string[]; CopyOptions: string[]; }; token?: string | null } = {}) => {
-      const response = await fetch(`http://127.0.0.1:${runtime!.networkHost.listeners.find((listener) => listener.scheme === 'http')!.port}/media/emby${route}${body === undefined ? '' : '?reqformat=json'}`, {
+    const request = async (route: string, { method = 'GET', body, token = adminToken, emby = true }: { method?: string; body?: { ToUserIds: string[]; CopyOptions: string[]; }; token?: string | null; emby?: boolean } = {}) => {
+      const response = await fetch(`http://127.0.0.1:${runtime!.networkHost.listeners.find((listener) => listener.scheme === 'http')!.port}/media${emby ? '/emby' : ''}${route}${body === undefined ? '' : '?reqformat=json'}`, {
         method, headers: { Accept: 'application/json', 'Content-Type': 'text/plain',
-          Authorization: `Emby Client="Emby Web", Token="${token ?? ''}"` },
+          Authorization: `${emby ? 'Emby Client="Emby Web"' : 'MediaBrowser Client="Jellyfin Web"'}, Token="${token ?? ''}"` },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
       const text = await response.text();
@@ -275,7 +275,8 @@ test('Emby user copy preserves SQL histories, replaces settings and sends each c
     const sourceUser = requireFixture(await runtime!.users.getUser(source.Id), 'persisted test user');
     await runtime!.users.updateConfiguration(source.Id, { ...sourceUser.Configuration,
       AudioLanguagePreference: native('update-reader-configuration')!.requestBody!.AudioLanguagePreference,
-      SubtitleLanguagePreference: native('update-reader-configuration')!.requestBody!.SubtitleLanguagePreference });
+      SubtitleLanguagePreference: native('update-reader-configuration')!.requestBody!.SubtitleLanguagePreference },
+      { emby: { IntroSkipMode: 'ShowButton', ResumeRewindSeconds: 15 } });
     assert.equal((await post({ ToUserIds: [target.Id], CopyOptions: ['userconfiguration'] })).status, native('copy-user-settings')!.status);
     assert.deepEqual(await runtime!.displayPreferences.getUserSettings(target.Id), settings);
     assert.deepEqual(await runtime!.displayPreferences.getUserSettings(source.Id), settings);
@@ -294,9 +295,20 @@ test('Emby user copy preserves SQL histories, replaces settings and sends each c
     const configurationMessage = await waitMessage(emby, 'UserConfigurationUpdated');
     const wireUser = await request(`/Users/${target.Id}`);
     assert.equal(wireUser.status, 200);
+    assert.equal(wireUser.body.Configuration.IntroSkipMode, 'ShowButton');
+    assert.equal(wireUser.body.Configuration.ResumeRewindSeconds, 15);
     assert.equal(configurationMessage!.Data!.Id, target.Id);
     assert.deepEqual(configurationMessage!.Data!.Configuration, wireUser.body.Configuration);
-    assert.deepEqual((await waitMessage(jellyfin, 'UserUpdated'))!.Data!.Configuration, wireUser.body.Configuration);
+    for (const list of [(await request('/Users')).body, (await request('/Users/Query')).body.Items]) {
+      const find = (id: string) => list.find((user: { Id: string }) => user.Id === id).Configuration;
+      assert.deepEqual(find(target.Id), wireUser.body.Configuration);
+      assert.equal(find(unrelated.Id).ResumeRewindSeconds, 0);
+    }
+    const jellyfinUser = await request(`/Users/${target.Id}`, { emby: false, token: jellyfin.token });
+    assert.equal(jellyfinUser.status, 200);
+    assert.ok(!Object.hasOwn(jellyfinUser.body.Configuration, 'IntroSkipMode'));
+    assert.ok(!Object.hasOwn(jellyfinUser.body.Configuration, 'ResumeRewindSeconds'));
+    assert.deepEqual((await waitMessage(jellyfin, 'UserUpdated'))!.Data!.Configuration, jellyfinUser.body.Configuration);
     assert.equal(emby.messages.some(message => message.MessageType === 'UserUpdated'), false);
     assert.equal(jellyfin.messages.some(message => message.MessageType === 'UserConfigurationUpdated'), false);
     const itemIds = Array.from({ length: 3 }, () => nativeGuid(randomUUID()));
@@ -350,7 +362,9 @@ test('Emby user copy preserves SQL histories, replaces settings and sends each c
     assert.equal(policy.RemoteClientBitrateLimit, observationVariants(native('target-policy-after-copy')!.bodyJson)!.Policy!.RemoteClientBitrateLimit);
     const wirePolicy = await request(`/Users/${target.Id}`);
     assert.equal(wirePolicy.status, 200);
-    assert.deepEqual((await waitMessage(emby, 'UserPolicyUpdated'))!.Data!.Policy, wirePolicy.body.Policy);
+    const policyMessage = (await waitMessage(emby, 'UserPolicyUpdated'))!.Data!;
+    assert.deepEqual(policyMessage.Policy, wirePolicy.body.Policy);
+    assert.deepEqual(policyMessage.Configuration, wirePolicy.body.Configuration);
     assert.deepEqual((await waitMessage(jellyfin, 'UserUpdated', (message) => requireFixture(message.Data, "Data").Policy.RemoteClientBitrateLimit === policy.RemoteClientBitrateLimit))!.Data!.Policy, wirePolicy.body.Policy);
     assert.equal(jellyfin.messages.some(message => message.MessageType === 'UserPolicyUpdated'), false);
     assert.equal((await post({ ToUserIds: [target.Id], CopyOptions: [] })).status, native('copy-with-empty-options')!.status);
@@ -366,6 +380,7 @@ test('Emby user copy preserves SQL histories, replaces settings and sends each c
     database = await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema: schemaName });
     phase = 'cold-reopen';
     await open();
+    assert.deepEqual(await runtime!.users.embyPreferences(target.Id), { IntroSkipMode: 'ShowButton', ResumeRewindSeconds: 15 });
     assert.deepEqual(await runtime!.displayPreferences.getUserSettings(target.Id), settings);
     assert.deepEqual(requireFixture(await runtime!.users.getUser(target.Id), 'persisted test user').Policy, policy);
     assert.deepEqual(await database.rows('UserData', { where: { UserId: targetId } }), targetRows);
