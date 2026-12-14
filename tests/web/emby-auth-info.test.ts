@@ -283,7 +283,7 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     report.steps.push('search-and-item-types', 'detail-playback-info');
     for (const [selector, resource, field] of [['.btnUserRating', 'FavoriteItems', 'IsFavorite'], ['.btnPlaystate', 'PlayedItems', 'Played']] as const) {
       for (const enable of [true, false]) {
-        const [change] = await Promise.all([responseFor(new RegExp(`/${resource}/[^/]+${enable ? '' : '/Delete'}$`, 'iu')),
+        const [change]: [Response, void] = await Promise.all([responseFor(new RegExp(`/${resource}/[^/]+${enable ? '' : '/Delete'}$`, 'iu')),
           page.locator(selector + ':visible').first().click()]);
         assert.equal(change.status(), 200);
         assert.equal((await fixture.savedUserData(movieId))[0][field], enable);
