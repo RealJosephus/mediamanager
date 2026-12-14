@@ -440,8 +440,8 @@ test('Emby programme grouping and list membership run before PostgreSQL counts a
   const [movie, list, other, early, late, standalone] = Array.from({ length: 6 }, () => randomUUID().toUpperCase());
   await postgres.insertBatch('BaseItems', [
     item(movie, 'Movies.Movie'), item(list, 'Playlists.Playlist'), item(other, 'Movies.BoxSet'),
-    item(early, 'LiveTvProgram', { ExternalSeriesId: 'schedule', StartDate: '2026-01-01 01:00:00' }),
-    item(late, 'LiveTvProgram', { ExternalSeriesId: 'schedule', StartDate: '2026-01-01 02:00:00' }),
+    item(early, 'LiveTvProgram', { ExternalSeriesId: 'schedule', StartDate: '2026-01-01 01:00:00', EndDate: '2026-01-01 02:00:00' }),
+    item(late, 'LiveTvProgram', { ExternalSeriesId: 'schedule', StartDate: '2099-01-01 02:00:00', EndDate: '2099-01-01 03:00:00' }),
     item(standalone, 'LiveTvProgram'),
   ]);
   await postgres.insert('LinkedChildren', { ParentId: list, ChildId: movie, ChildType: 0, SortOrder: 0 });
@@ -449,12 +449,14 @@ test('Emby programme grouping and list membership run before PostgreSQL counts a
   const selected = await queryPostgresItemPage(postgres, membership);
   assert.equal(selected.total, 1);
   assert.equal(selected.rows[0].Id, list);
-  const programmes = { includeitemtypes: ['LiveTvProgram'], groupprogramsbyseries: true };
+  const programmes = parseQuery({ IncludeItemTypes: 'Program', GroupProgramsBySeries: 'true' }, { embyClient: true });
   const grouped = await queryPostgresItemPage(postgres, programmes);
   assert.equal(grouped.total, 2);
   assert.deepEqual(grouped.rows.map(row => row.Id).sort(), [standalone, early].sort());
   assert.equal((await queryPostgresItemPage(postgres, { ...programmes, limit: 1 })).total, 2);
   assert.equal((await queryPostgresItemPage(postgres, { ...programmes, groupprogramsbyseries: false })).total, 3);
+  const upcoming = parseQuery({ IncludeItemTypes: 'Program', GroupProgramsBySeries: 'true', HasAired: 'false' }, { embyClient: true });
+  assert.deepEqual((await queryPostgresItemPage(postgres, upcoming)).rows.map(row => row.Id), [late]);
 });
 
 test('real PostgreSQL counts beyond the last repository page without executing its item ordering', {

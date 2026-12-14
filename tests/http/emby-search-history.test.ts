@@ -175,6 +175,10 @@ test('Emby search history uses the current user and SQL filters, survives copyin
   const types = await request(`/ItemTypes?userId=${source.Id}&${webQuery}`);
   assert.equal(types.status, 200);
   assert.deepEqual(types.body, { Items: [{ Name: 'Audio', Count: 3 }], TotalRecordCount: 1 });
+  const beyond = await request(`/ItemTypes?userId=${source.Id}&${webQuery.replace('StartIndex=0', 'StartIndex=1')}`);
+  assert.deepEqual(beyond.body, { Items: [], TotalRecordCount: 1 });
+  const unknown = await request(`/ItemTypes?userId=${source.Id}&Recursive=true&SearchTerm=missing-search-term`);
+  assert.deepEqual(unknown.body, { Items: [], TotalRecordCount: 0 });
   assert.equal((await request(`/Users/${source.Id}/Items?Recursive=true&ListItemIds=${ids.a}&IncludeItemTypes=Playlist,BoxSet`)).status, 200);
   compare(await query(), 'initial-history');
   assert.equal((await mark([ids.a])).status, native('mark-first')!.status);

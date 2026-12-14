@@ -1767,18 +1767,19 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const filters = new URLSearchParams([...input].filter(([key]) => !/^(?:limit|startindex|sortby|sortorder)$/i.test(key)));
     const result = { Items: [] as { Name: string; Count: number }[], TotalRecordCount: 0 };
     await this.#queryItems(filters, { user, signal, isApiKey, embyClient: true }, async (db, plan) => {
-      const type = nativeTextSql(db.schemaName).projection('item."Type"');
+      const type = `substring(${nativeTextSql(db.schemaName).projection('item."Type"')} from '[^.]+$')`;
       const parameters = [...plan.values, page.startIndex, page.limit ?? null];
       const direction = page.descending ? 'DESC' : 'ASC';
       const rows = await db.client.query<{ name: string | null; hits: number; total: number }>(`WITH matches AS (${plan.text}),
-        counts AS (SELECT substring(${type} from '[^.]+$') AS name, count(*)::int AS hits
+        counts AS (SELECT CASE ${type} WHEN 'LiveTvProgram' THEN 'Program' WHEN 'LiveTvChannel' THEN 'TvChannel'
+            WHEN 'PlaylistsFolder' THEN 'ManualPlaylistsFolder' ELSE ${type} END AS name, count(*)::int AS hits
           FROM matches JOIN "BaseItems" item ON item."Id" = matches."Id" GROUP BY 1)
         SELECT name, hits, total FROM (SELECT count(*)::int AS total FROM counts) totals
         LEFT JOIN (SELECT * FROM counts ORDER BY name ${direction} OFFSET $${parameters.length - 1} LIMIT $${parameters.length}) page ON true
         ORDER BY name ${direction}`, parameters);
       for (const { name, hits, total } of rows.rows) {
         result.TotalRecordCount = total;
-        if (name) result.Items.push({ Name: name === 'LiveTvProgram' ? 'Program' : name === 'LiveTvChannel' ? 'TvChannel' : name, Count: hits });
+        if (name) result.Items.push({ Name: name, Count: hits });
       }
     });
     return result;
