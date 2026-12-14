@@ -463,7 +463,7 @@ export function negotiateSource<Source extends NegotiationSource>(source: Source
   const eligible = !exceeded
     && (!video || source.VideoType !== 'Dvd' && source.VideoType !== 'BluRay' && !containsContainer('hls,applehttp,dash', source.Container));
   let mask = exceeded ? reasons.ContainerBitrateExceedsLimit : 0;
-  let compatible;
+  let compatible: { entry: DirectPlayProfile; audio?: NegotiationStream } | undefined;
   if (eligible) {
     const candidates = audioCandidates(source, audio, options.AudioStreamIndex);
     const analyzed = profiles.map((entry, index) => {

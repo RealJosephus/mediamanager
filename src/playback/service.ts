@@ -733,14 +733,17 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     if (liveId && source.FallbackMaxStreamingBitrate != null && options.VideoBitRate != null) {
       options.VideoBitRate = Math.min(options.VideoBitRate, source.FallbackMaxStreamingBitrate);
     }
+    // Keyframe and preview rows belong to library GUIDs. A provider ID
+    // still identifies the stream, but has no corresponding database row.
+    const sourceItemId = !liveId && source.Id && /^[\da-f]{32}$/u.test(sourceIdKey(source.Id)) ? guid(source.Id) : undefined;
     let keyframeRequest: { itemId: string; extract: boolean } | undefined;
-    if ((kind === 'main' || kind === 'segment') && !liveId && options.MediaSourceId?.trim()
+    if ((kind === 'main' || kind === 'segment') && sourceItemId && options.MediaSourceId?.trim()
       && mediaStreams<PlaybackStream | null>(source, 'some').some(stream => hasStreamType(stream, 'Video'))) {
       const encoding = hls.getEncodingOptions();
       const allowed = encoding?.AllowOnDemandMetadataBasedKeyframeExtractionForExtensions ?? ['mkv'];
       const extension = path.win32.extname(source.Path ?? '').slice(1).toLowerCase();
       if (extension && allowed.some(value => extension.toLowerCase() === String(value).replace(/^\.+/, '').toLowerCase())) {
-        keyframeRequest = { itemId: guid(source.Id), extract: kind === 'main' && extension === 'mkv' };
+        keyframeRequest = { itemId: sourceItemId, extract: kind === 'main' && extension === 'mkv' };
       }
     }
     return new BinaryResult(async (request, response) => {
@@ -768,8 +771,8 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
             }
           }
         }
-        if (kind === 'master' && request.method !== 'HEAD' && options.EnableTrickplay && !liveId) {
-          options.TrickplayResolutions = await readTrickplayResolutions(this.library.store, source.Id, { signal: controller.signal });
+        if (kind === 'master' && request.method !== 'HEAD' && options.EnableTrickplay && sourceItemId) {
+          options.TrickplayResolutions = await readTrickplayResolutions(this.library.store, sourceItemId, { signal: controller.signal });
         }
         if (kind === 'segment') await hls.segment(source, this.accessPath({ Id: source.Id, Path: source.Path }), options, options.SegmentIndex, request, response, { signal: controller.signal });
         else await this.#hlsPlaylist(source, kind, options).send(request, response);
