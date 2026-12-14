@@ -52,6 +52,7 @@ import { registerClientLogRoutes } from './client-log-routes.js';
 import { registerPluginRoutes } from './plugin-routes.js';
 import { serverFriendlyName } from '../configuration.js';
 import { applyCors } from './cors.js';
+import { HttpMetrics } from './metrics.js';
 import { failureProperty } from '../core/operation-failure.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AuthorizationInfo } from '../core/authorization.js';
@@ -298,6 +299,7 @@ export async function createApplication(services?: ApplicationServices) {
       for (const route of registered) { const index=routes.indexOf(route); if(index>=0)routes.splice(index,1); }
     };
   });
+  const metrics = services.configuration.EnableMetrics === true ? new HttpMetrics() : undefined;
   let closing = false;
   let activeRequests = 0;
   let idle: PromiseWithResolvers<void> | undefined;
@@ -324,6 +326,7 @@ export async function createApplication(services?: ApplicationServices) {
     let disconnect: AbortController | undefined;
     if (closing) { response.writeHead(503); response.end(); return; }
     activeRequests++;
+    const record = metrics?.begin(request.method);
     const written = Promise.withResolvers<void>();
     // At the transport boundary Node validates raw body bytes, status and
     // error values itself, including values supplied by plugin handlers.
@@ -339,9 +342,10 @@ export async function createApplication(services?: ApplicationServices) {
       pendingResponses.delete(response);
       if (!pendingResponses.size) clearTimeout(transportDeadline);
       if (!response.writableFinished) disconnect?.abort();
+      record?.(response.writableFinished ? response.statusCode : 499);
       written.resolve();
     };
-    if (response.writableFinished || response.destroyed) written.resolve();
+    if (response.writableFinished || response.destroyed) responseComplete();
     else {
       pendingResponses.add(response);
       response.once('finish', responseComplete);
@@ -395,6 +399,16 @@ export async function createApplication(services?: ApplicationServices) {
           response.end(localization.text('StartupEmbyServerIsLoading'));
           return true;
         };
+        if (metrics && /^\/metrics\/?$/iu.test(applicationPath)) {
+          if (blocked()) { send(new HttpResult(503)); return; }
+          if (startupBlocked()) return;
+          if (request.method !== 'GET' && request.method !== 'HEAD') {
+            response.setHeader('Allow', 'GET, HEAD'); send(new HttpResult(405)); return;
+          }
+          response.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store' });
+          response.end(request.method === 'HEAD' ? undefined : metrics.render());
+          return;
+        }
         if (/^\/health\/?$/iu.test(applicationPath)) {
           if (blocked()) { send(new HttpResult(503)); return; }
           if (startupBlocked()) return;

@@ -20,6 +20,38 @@ import { createTestRuntime } from '../helpers/runtime.ts';
 import { nativeGuid } from '../../src/users/native.js';
 import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestConnectionString } from '../database/postgres-fixture.ts';
 
+test('Prometheus collection follows the startup setting and never labels requests with user input', async t => {
+  for (const enabled of [false, true]) {
+    const configuration = { IsStartupWizardCompleted: true, EnableMetrics: enabled };
+    const application = await createApplication(testDouble<import('../../src/http/application.js').ApplicationServices>({
+      baseUrl: '/media', configuration, authentication: { authenticate: async () => ({}) },
+    }));
+    const server = createServer(application.handler);
+    server.listen(0, '127.0.0.1'); await once(server, 'listening');
+    t.after(async () => { application.beginClose(); await application.drainRequests(); await new Promise<Error | undefined>(resolve => server.close(resolve)); });
+    const origin = `http://127.0.0.1:${listeningPort(server)}`;
+    configuration.EnableMetrics = !enabled;
+    const endpoint = origin + '/media/metrics';
+    assert.equal((await fetch(origin + '/metrics', { redirect: 'manual' })).status, 302);
+    assert.equal((await fetch(origin + '/media/private-name?api_key=private-token')).status, 404);
+    const response = await fetch(endpoint);
+    assert.equal(response.status, enabled ? 200 : 404);
+    if (!enabled) continue;
+    assert.match(response.headers.get('content-type') ?? '', /^text\/plain; version=0\.0\.4/u);
+    const body = await response.text();
+    assert.match(body, /^# HELP http_requests_in_progress /mu);
+    assert.match(body, /^http_requests_received_total\{method="GET",code="404"\} 1$/mu);
+    assert.match(body, /^http_request_duration_seconds_bucket\{le="\+Inf"\} 2$/mu);
+    assert.match(body, /^http_request_duration_seconds_count 2$/mu);
+    assert.match(body, /^process_resident_memory_bytes [1-9]\d+$/mu);
+    assert.doesNotMatch(body, /private-name|private-token/u);
+    const head = await fetch(endpoint, { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(await head.text(), '');
+    assert.equal((await fetch(endpoint, { method: 'POST' })).status, 405);
+  }
+});
+
 test('the configured Web entry redirects GET and HEAD only to the operator-supplied client URL', async t => {
   const client = 'https://web.example/client/index.html?theme=dark#login';
   const application = await createApplication(testDouble<NonNullable<import('../../src/http/application.js').ApplicationServices>>({ baseUrl: '/media', webClientUrl: client,
