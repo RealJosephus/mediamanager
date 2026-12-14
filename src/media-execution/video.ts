@@ -27,6 +27,8 @@ export interface VideoStreamRequest extends VideoDimensions {
 }
 
 export interface VideoEncodingOptions extends HardwareEncodingOptions {
+  EnableIntelLowPowerH264HwEncoder?: boolean;
+  EnableIntelLowPowerHevcHwEncoder?: boolean;
   AllowAv1Encoding?: boolean;
   AllowHevcEncoding?: boolean;
   DeinterlaceMethod?: string | null;
@@ -79,6 +81,7 @@ export interface VideoPlan {
   crfDefault?: number;
   realFrameRate?: number | null;
   vaapiDriver?: string | null;
+  intelLowPower?: boolean;
 }
 
 type VideoFilter = string | undefined;
@@ -713,11 +716,14 @@ export function videoStreamPlan(video: Omit<VideoStream, 'Index' | 'Type'>, sour
   const initialSurface = selected.inputArgs.includes('-hwaccel_output_format') ? selected.decoder.surface ?? null : null;
   const outputSurface = finalVideoSurface(initialSurface, filters, encoder);
   const crf = codec === 'hevc' ? configuration.H265Crf : configuration.H264Crf;
+  const intel = encoder.endsWith('_qsv') || (encoder.endsWith('_vaapi') && ['iHD', 'i965'].includes(capabilities.vaapiDriver ?? ''));
+  const lowPower = intel && ((codec === 'h264' && configuration.EnableIntelLowPowerH264HwEncoder)
+    || (codec === 'hevc' && configuration.EnableIntelLowPowerHevcHwEncoder));
   return { codec, encoder, ...dimensions(video, resized), frameRate: requestedRate ?? rate, requestedRate, bitrate, profile,
     level, requestedLevel, filters, hardware: selected, outputSurface,
     hardwareSize: (selected.decoder.surface || outputSurface) ? fixedHardwareSize(video, resized) : undefined,
     preset: configuration.EncoderPreset, crf, crfDefault: codec === 'hevc' ? 28 : 23, realFrameRate: video.RealFrameRate,
-    vaapiDriver: capabilities.vaapiDriver };
+    vaapiDriver: capabilities.vaapiDriver, ...(lowPower && { intelLowPower: true }) };
 }
 
 export function videoArguments(plan: VideoPlan, { hls = false, event = false, segmentLength, version }: {
@@ -725,6 +731,7 @@ export function videoArguments(plan: VideoPlan, { hls = false, event = false, se
 } = {}) {
   const args = ['-codec:v:0', plan.encoder];
   if (plan.encoder === 'copy') return args;
+  if (plan.intelLowPower) args.push('-low_power', '1');
   const configured = ['veryslow', 'slower', 'slow', 'medium', 'fast', 'faster', 'veryfast', 'superfast', 'ultrafast'];
   const preset = plan.preset ?? (hls && !event ? 'veryfast' : 'superfast');
   const presetIndex = configured.indexOf(preset);

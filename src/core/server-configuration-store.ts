@@ -74,6 +74,7 @@ export interface ServerConfigurationValues extends ConfigurationValues {
   LibraryScanFanoutConcurrency?: number | null;
   QuickConnectAvailable?: boolean | null;
   MinResumePct?: number;
+  ParallelImageEncodingLimit?: number;
   MaxResumePct?: number;
   MinResumeDurationSeconds?: number;
   MinAudiobookResume?: number;

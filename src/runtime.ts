@@ -1,5 +1,5 @@
 import { configuredTunerOrigins } from './core/live-tv-configuration-store.js';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { PluginHost } from './plugins/host.js';
 import { IntroProviderManager } from './library/intro-providers.js';
 import { MediaSegmentService, embyMarkerProviderName, introSkipperProviderName, readProjectedSegmentFlags } from './library/media-segment-service.js';
@@ -574,7 +574,9 @@ export async function createRuntime(options: RuntimeOptions) {
   if (trickplay) rollback.push(() => trickplay.close());
   rollback.push(() => { playback.beginClose(); return playback.drainSubtitlePreparations(); });
   const { cachePath: imageCachePath, ...imageProcessorOptions } = imageOptions;
+  const imageLimit = currentConfiguration().ParallelImageEncodingLimit ?? 0;
   const imageProcessor = new ImageProcessor({ fileSystem,
+    parallelLimit: imageLimit > 0 ? imageLimit : availableParallelism(),
     withStorageGeneration: storage.withGeneration,
     get storageCacheKey() { return storage.configurationHash; },
     get cachePath() { return imageCachePath ?? (applicationPaths.cachePath && path.join(applicationPaths.cachePath, 'images')); },

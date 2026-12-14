@@ -9,7 +9,7 @@ import { defaultConfiguration, parseConfigurationXml } from '../../src/core/conf
 import { discoverMediaCapabilities } from '../../src/media-execution/capabilities.js';
 import { captureMediaProcess } from '../../src/media-execution/process.js';
 import { videoHardware, type VideoCapabilities, type VideoStream } from '../../src/media-execution/video-hardware.js';
-import { videoStreamPlan, type VideoEncodingOptions, type VideoStreamRequest } from '../../src/media-execution/video.js';
+import { videoArguments, videoStreamPlan, type VideoEncodingOptions, type VideoStreamRequest } from '../../src/media-execution/video.js';
 import { recordOracle } from '../../tools/validation/oracle.ts';
 import { validationExecutable, validationOutputRoot } from '../../tools/validation/paths.ts';
 
@@ -30,6 +30,27 @@ const capabilities = {
 };
 const hdr10 = { Codec: 'hevc', Profile: 'Main 10', BitDepth: 10, PixelFormat: 'yuv420p10le',
   ColorPrimaries: 'bt2020', ColorSpace: 'bt2020nc', ColorTransfer: 'smpte2084' };
+
+test('Intel low-power flags apply only to the configured output codec and supported hardware encoder', () => {
+  for (const codec of ['h264', 'hevc']) {
+    for (const [type, vaapiDriver, intel] of [['qsv', null, true], ['vaapi', 'iHD', true], ['vaapi', 'i965', true],
+      ['vaapi', 'amd', false], ['vaapi', null, false], ['nvenc', null, false]] as const) {
+      for (const enabledCodec of [codec, codec === 'h264' ? 'hevc' : 'h264', 'none']) {
+        const encoder = codec + '_' + type;
+        const configuration = { ...defaultConfiguration('encoding'), HardwareAccelerationType: type, EnableHardwareEncoding: true,
+          AllowHevcEncoding: true, EnableIntelLowPowerH264HwEncoder: enabledCodec === 'h264',
+          EnableIntelLowPowerHevcHwEncoder: enabledCodec === 'hevc' };
+        const plan = videoStreamPlan({ ...defaultVideo, Codec: 'vp9' }, { VideoType: 'VideoFile' },
+          { VideoCodec: codec }, [codec], { configuration, capabilities: { vaapiDriver, encoders: [encoder] } });
+        assert.ok(plan);
+        assert.equal(plan.encoder, encoder);
+        const args = videoArguments(plan), index = args.indexOf('-low_power');
+        assert.equal(index >= 0, intel && enabledCodec === codec);
+        if (index >= 0) assert.equal(args[index + 1], '1');
+      }
+    }
+  }
+});
 type NativeVideoCapabilities = {
   [Field in keyof VideoCapabilities as Capitalize<Field>]: VideoCapabilities[Field];
 };
