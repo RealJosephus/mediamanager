@@ -94,6 +94,12 @@ test('the offline API reference uses the live route table and combines both logi
   assert.ok(stream.security.some(option => 'EmbyApiKey' in option));
   assert.equal(stream.responses['206'].content?.['application/octet-stream'].schema.format, 'binary');
   assert.ok(stream.responses['416']);
+  const original = spec.paths['/Videos/{itemId}/original.{container}'];
+  assert.ok(original.get.security.some(option => 'EmbyApiKey' in option));
+  assert.ok(original.get.security.every(option => Object.keys(option).length > 0));
+  assert.equal(original.get.responses['206'].content?.['application/octet-stream'].schema.format, 'binary');
+  assert.equal(original.head.responses['206'].content, undefined);
+  assert.ok(spec.paths['/Videos/{itemId}/original'].get.responses['416']);
   assert.equal(schemas.UserConfiguration.properties?.ResumeRewindSeconds.type, 'integer');
   assert.equal(schemas.LibraryOptions.properties?.MinResumePct.type, 'integer');
   assert.equal(schemas.LibraryOptions.properties?.ExcludeFromSearch.type, 'boolean');

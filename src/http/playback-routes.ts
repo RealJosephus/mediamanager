@@ -216,6 +216,12 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
   const delivery = (context: PlaybackQueryContext) => bindStreamDelivery(query(context, 'streamDelivery'),
     query(context, 'mkvWindow'), query(context, 'mkvTracks'), query(context, 'mkvLayout'));
   for (const method of ['GET', 'HEAD']) {
+    // Emby 4.9 also supplies /original[.ext] without a Static parameter.
+    // It is an authenticated playback request, including for alternate versions.
+    add(method, ['/Videos/{itemId}/original', '/Videos/{itemId}/original.{container}'], async context =>
+      playback.file(itemId(context), { user: await user(context), authenticated: context.auth.IsAuthenticated, playback: true,
+        mediaSourceId: query(context, 'mediaSourceId'), streamOptions: { MediaType: 'Video', Container: context.params.container },
+        signal: context.signal, delivery: delivery(context) }), { corsExposeHeaders: streamHeaders, abortOnDisconnect: true });
     add(method, '/Items/{itemId}/File', context => playback.file(itemId(context), { user: context.auth.User,
       signal: context.signal, delivery: delivery(context) }), { corsExposeHeaders: streamHeaders, abortOnDisconnect: true });
     add(method, '/Items/{itemId}/Download', context => playback.download(itemId(context), { user: context.auth.User,
