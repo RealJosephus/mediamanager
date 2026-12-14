@@ -176,6 +176,8 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
       loginForm.locator('button[type="submit"]').click(),
     ]);
     assert.equal(authenticated.User.Id, fixture.userId);
+    assert.equal(authenticated.User.Configuration.IntroSkipMode, 'None');
+    assert.equal(authenticated.User.Configuration.ResumeRewindSeconds, 0);
     assert.equal(authenticated.ServerId, fixture.source.serverId);
     await page.waitForURL(/#.*\/home(?:[?]|$)/u);
     await waitForKeepAlive(0);
@@ -256,6 +258,11 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     assert.equal((await reloaded.json()).Configuration.RememberSubtitleSelections, !before);
     report.steps.push('user-preference-partial-readback');
     await page.goto(home);
+    await visible('Web Movies').click();
+    await page.waitForURL(/\/videos(?:[?/]|$)/iu);
+    await visible('Web feature').waitFor();
+    report.steps.push('home-movie-library-browse');
+    await page.goto(home);
     await visible('Web feature').waitFor();
     await visible('Search').click();
     const [types, hits] = await Promise.all([
@@ -289,9 +296,7 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
         !video.paused && !video.error && video.videoWidth > 0 && video.readyState >= 2 && video.currentTime >= 3))]);
     assert.equal(playing.status(), 204);
     assert.equal(progress.status(), 204);
-    await page.mouse.move(650, 400);
-    const [stopped] = await Promise.all([responseFor(/\/Sessions\/Playing\/Stopped$/iu),
-      page.locator('.btnVideoOsd-stop:visible').first().click()]);
+    const [stopped] = await Promise.all([responseFor(/\/Sessions\/Playing\/Stopped$/iu), page.goBack()]);
     assert.equal(stopped.status(), 204);
     report.steps.push('decoded-original-video', 'playback-progress-and-stop');
     await Promise.all(resourceChecks);

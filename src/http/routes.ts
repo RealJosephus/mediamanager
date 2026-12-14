@@ -2,6 +2,7 @@ import { HttpResult, BindingError, noContent, notFound, badRequest, httpError, m
   queryValue, booleanValue, integerValue, guidValue } from './binding.js';
 import { validateUserBody } from './user-binding.js';
 import { embyListOptions } from './emby-list.js';
+import { embyLibraryItem, embyLibraryPage, embyPreferencePatch, embyUserResponse } from './emby-dto.js';
 import { parsePlayedDate } from './date-binding.js';
 import { parseInvariantDate } from '../core/invariant-date-parse.js';
 import { failureProperty } from '../core/operation-failure.js';
@@ -88,7 +89,7 @@ export interface DomainRouteServices {
     logout(token: string | null | undefined): unknown;
   };
   users: Pick<UserService, 'getUser' | 'getUserDto' | 'listUsers' | 'queryUsers' | 'createUser' | 'updatePolicy' | 'updateConfiguration'
-    | 'updateUser' | 'authenticateUser' | 'changePassword' | 'deleteUser'>;
+    | 'updateUser' | 'authenticateUser' | 'changePassword' | 'deleteUser' | 'embyPreferences'>;
   devices: Pick<DeviceService, 'list' | 'info' | 'options' | 'updateOptions' | 'delete'>;
   library: DomainLibrary;
   channels: Pick<ChannelService, 'getChannels' | 'getAllChannelFeatures' | 'getChannelFeatures'>
@@ -240,17 +241,19 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
 
   add('GET', '/Users/Public', context => users.listUsers({ publicOnly: true, startupWizardCompleted: Boolean(services.configuration.IsStartupWizardCompleted),
     deviceId: context.auth.IsAuthenticated ? context.auth.DeviceId : undefined, remoteEndPoint: context.remoteEndPoint }), { public: true });
+  const userResponse = async (context: UserContext, value: unknown) =>
+    context.embyClient ? embyUserResponse(await value, users) : value;
   add('POST', '/Users/AuthenticateByName', context => {
-    return authentication.login(validateUserBody('login', context.body), context.auth, { remoteEndPoint: context.remoteEndPoint });
+    return userResponse(context, authentication.login(validateUserBody('login', context.body), context.auth, { remoteEndPoint: context.remoteEndPoint }));
   }, { public: true, body: true, allowForm: true });
   add('POST', '/Users/{userId}/Authenticate', async context => {
     const user = await users.getUser(guid(context, 'userId'));
     if (!user) return new HttpResult(404, 'User not found');
     const pw = query(context, 'pw');
     if (!pw) throw new BindingError('pw', 'The pw field is required.');
-    return authentication.login({ Username: user.Username, Pw: pw }, context.auth, { remoteEndPoint: context.remoteEndPoint });
+    return userResponse(context, authentication.login({ Username: user.Username, Pw: pw }, context.auth, { remoteEndPoint: context.remoteEndPoint }));
   }, { public: true });
-  add('GET', '/Users/Me', context => context.auth.User ? users.getUserDto(context.auth.User) : new HttpResult(400));
+  add('GET', '/Users/Me', context => context.auth.User ? userResponse(context, users.getUserDto(context.auth.User)) : new HttpResult(400));
   add('GET', '/Users', context => users.listUsers({ isHidden: boolean(context, 'isHidden'), isDisabled: boolean(context, 'isDisabled'), remoteEndPoint: context.remoteEndPoint }));
   add('GET', '/Users/Query', context => users.queryUsers(embyListOptions(context.query), {
     isHidden: boolean(context, 'isHidden'), isDisabled: boolean(context, 'isDisabled'),
@@ -267,14 +270,15 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   }, { policy: 'RequiresElevation', body: true });
   add('POST', ['/Users/Configuration', '/Users/{userId}/Configuration'], async context => {
     const body = validateUserBody('configuration', context.body);
-    await users.updateConfiguration((await updateTarget(context, 'User configuration update not allowed')).Id, body);
+    await users.updateConfiguration((await updateTarget(context, 'User configuration update not allowed')).Id, body, {
+      emby: context.embyClient ? embyPreferencePatch(context.body, body, false) : undefined,
+    });
     return noContent();
   }, { body: true });
   add('POST', '/Users/{userId}/Configuration/Partial', async context => {
     const user = await updateTarget(context, 'User configuration update not allowed');
     const body = validateUserBody('configuration', context.body);
-    if (!Object.keys(body).length && Object.keys(context.body).length) return badRequest();
-    await users.updateConfiguration(user.Id, body, { partial: true });
+    await users.updateConfiguration(user.Id, body, { partial: true, emby: embyPreferencePatch(context.body, body, true) });
     return noContent();
   }, { body: true });
   add('POST', '/Users/{userId}/TrackSelections/{type}/Delete', async context => {
@@ -311,7 +315,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   }, { body: true });
   add('GET', '/Users/{userId}', async context => {
     const user = await users.getUser(guid(context, 'userId'));
-    return user ? users.getUserDto(user) : new HttpResult(404, 'User not found');
+    return user ? userResponse(context, users.getUserDto(user)) : new HttpResult(404, 'User not found');
   }, { policy: 'IgnoreParentalControl' });
   add('DELETE', '/Users/{userId}', async context => {
     const id = guid(context, 'userId');
@@ -356,6 +360,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       if (context.embyClient) {
         delete result.StartIndex;
         if (boolean(context, 'enableTotalRecordCount') === false) result.TotalRecordCount = 0;
+        return embyLibraryPage(result);
       }
       return result;
     } catch (error) {
@@ -694,8 +699,11 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const resumeQuery = bindItemFields(context, publicItemQueryEntries(context.query, { resumeItems: true }));
     return library.queryResumeItems(resumeQuery, { user, activeItemIds });
   });
-  add('GET', ['/UserViews', '/Users/{userId}/Views'], async context => library.getViews({ includeHidden: boolean(context, 'includeHidden', false),
-    includeExternalContent: boolean(context, 'includeExternalContent'), presetViews: bindUserViewPresets(context.query) }, { user: await requestUser(context) }));
+  add('GET', ['/UserViews', '/Users/{userId}/Views'], async context => {
+    const page = await library.getViews({ includeHidden: boolean(context, 'includeHidden', false),
+      includeExternalContent: boolean(context, 'includeExternalContent'), presetViews: bindUserViewPresets(context.query) }, { user: await requestUser(context) });
+    return context.embyClient ? embyLibraryPage(page) : page;
+  });
   add('GET', ['/UserViews/GroupingOptions', '/Users/{userId}/GroupingOptions'], async context => {
     const userId = optionalRequestUserId(context);
     if (!userId || /^0{32}$/.test(userId)) throw httpError(400, 'Error processing request.');
@@ -746,7 +754,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
           if (context.request.aborted || context.request.socket.destroyed || context.signal?.aborted) abort();
           const item = await library.getItemRecord(itemId, { user });
           await refreshItemDetail(item, { metadata, signal: cancelled.signal, clock: library.clock, onError });
-          return await library.getItem(itemId, { user });
+          const dto = await library.getItem(itemId, { user });
+          return context.embyClient ? embyLibraryItem(dto) : dto;
         } finally {
           context.request.removeListener('aborted', abort);
           context.request.socket.removeListener('close', abort);

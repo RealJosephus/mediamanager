@@ -200,11 +200,25 @@ test('Emby user patches preserve omitted fields and password forms keep the orig
   const path = `/emby/Users/${user.Id}`;
   const post = (route: string, body: Record<string, unknown>) => request(route, { method: 'POST', token, body });
   const patch = path + '/Configuration/Partial';
+  type Preferences = { Configuration: { IntroSkipMode: string; ResumeRewindSeconds: number; EnableNextEpisodeAutoPlay: boolean } };
+  const preferences = async () => (await request<Preferences>('/emby/Users/Me', { token })).data.Configuration;
+  assert.equal((await preferences()).IntroSkipMode, 'None');
+  assert.equal((await preferences()).ResumeRewindSeconds, 0);
+  assert.equal((await post(patch, { ResumeRewindSeconds: '15', EnableNextEpisodeAutoPlay: true })).status, 204);
+  assert.equal((await post(patch, { IntroSkipMode: 'ShowButton' })).status, 204);
+  for (const invalid of [{ ResumeRewindSeconds: -1 }, { IntroSkipMode: 'invalid' }, { Unsupported: true }]) {
+    assert.equal((await post(patch, { EnableNextEpisodeAutoPlay: false, ...invalid })).status, 400);
+  }
+  assert.equal((await preferences()).EnableNextEpisodeAutoPlay, true);
   assert.equal((await post(path + '/Configuration', { AudioLanguagePreference: 'pt-br', SubtitleLanguagePreference: 'zh-cn',
     SubtitleMode: 'Always', OrderedViews: ['1'.repeat(32)] })).status, 204);
   assert.equal((await post(patch, { RememberSubtitleSelections: false })).status, 204);
   assert.equal((await post(patch, { EnableNextEpisodeAutoPlay: false })).status, 204);
   const current = (await request('/Users/Me', { token })).data.Configuration;
+  assert.ok(!Object.hasOwn(current, 'IntroSkipMode'));
+  const saved = (await request<Preferences>(path, { token })).data.Configuration;
+  assert.equal(saved.IntroSkipMode, 'ShowButton');
+  assert.equal(saved.ResumeRewindSeconds, 15);
   assert.equal(current.RememberSubtitleSelections, false);
   assert.equal(current.EnableNextEpisodeAutoPlay, false);
   assert.equal(current.AudioLanguagePreference, 'pt-br');
