@@ -101,6 +101,13 @@ export function registerCollectionRoutes(add: RouteRegistrar, { collections, lib
     });
   }, { policy: 'CollectionManagement' });
 
+  // The registration order also determines the native 405 Allow header.
+  for (const [method, route] of [['DELETE', '/Collections/{collectionId}/Items'], ['POST', '/Collections/{collectionId}/Items/Delete']] as const) {
+    add(method, route, async context => {
+      await service().remove(guidValue(context.params.collectionId, 'collectionId'), commaGuidValues(context.query, 'ids'));
+      return noContent();
+    }, { policy: 'CollectionManagement' });
+  }
   add('POST', '/Collections/{collectionId}/Items', async context => {
     const input = embyListMembers(context.body, context.embyClient);
     if (input?.userId && input.userId !== context.auth.UserId && !context.auth.IsAdministrator) throw httpError(403, 'Forbidden');
@@ -108,10 +115,4 @@ export function registerCollectionRoutes(add: RouteRegistrar, { collections, lib
     const count = await service().add(id, input?.ids ?? commaGuidValues(context.query, 'ids'));
     return input ? { ItemAddedCount: count } : noContent();
   }, { policy: 'CollectionManagement', body: true, optionalBody: true });
-  for (const [method, route] of [['DELETE', '/Collections/{collectionId}/Items'], ['POST', '/Collections/{collectionId}/Items/Delete']] as const) {
-    add(method, route, async context => {
-      await service().remove(guidValue(context.params.collectionId, 'collectionId'), commaGuidValues(context.query, 'ids'));
-      return noContent();
-    }, { policy: 'CollectionManagement' });
-  }
 }

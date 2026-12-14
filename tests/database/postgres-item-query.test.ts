@@ -461,6 +461,10 @@ test('Emby programme grouping and list membership run before PostgreSQL counts a
   }
   assert.equal((await queryPostgresItemPage(postgres, editable, { userId: reader })).total, 0);
   assert.equal((await queryPostgresItemPage(postgres, { ...editable, canedititems: false }, { userId: reader })).total, 2);
+  const collections = parseQuery(new URLSearchParams('Recursive=true&IncludeItemTypes=Boxset&SortBy=SortName&Fields=PrimaryImageAspectRatio&EnableUserData=false&CanEditItems=true&Limit=30'), { embyClient: true });
+  const managed = await queryPostgresItemPage(postgres, collections, { userId: owner, canManageCollections: true });
+  assert.deepEqual(managed.rows.map(row => row.Id), [other]);
+  assert.equal((await queryPostgresItemPage(postgres, collections, { userId: owner })).total, 0);
   const programmes = parseQuery({ IncludeItemTypes: 'Program', GroupProgramsBySeries: 'true' }, { embyClient: true });
   const grouped = await queryPostgresItemPage(postgres, programmes);
   assert.equal(grouped.total, 2);

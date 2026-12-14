@@ -329,6 +329,7 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
         // The search client feeds public category names from ItemTypes back into Items.
         const kinds = stringItems(items).map(name => {
           switch (name.toLowerCase()) {
+            case 'boxset': return 'BoxSet';
             case 'program': return 'LiveTvProgram';
             case 'tvchannel': return 'LiveTvChannel';
             case 'manualplaylistsfolder': return 'PlaylistsFolder';
