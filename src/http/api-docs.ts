@@ -1,36 +1,45 @@
 import type { RegisteredRoute } from './application.js';
+import { apiContract, ApiModels, apiResponses, type ApiSchema } from './api-models.js';
 
 type Route = Pick<RegisteredRoute, 'method' | 'path' | 'names' | 'body' | 'bodyType' | 'optionalBody'
   | 'allowForm' | 'isPublic' | 'policy' | 'isAdmitted'>;
 
-function operation(route: Route) {
+function operation(route: Route, models: ApiModels) {
+  const contract = apiContract(route.method, route.path);
+  const bodySchema = contract.body ? models.schema(contract.body) : {};
+  const query = Object.entries(contract.query ?? {}).map(([name, type]) => {
+    const schema = models.schema(type);
+    return { name, in: 'query', required: contract.required?.includes(name) ?? false, schema,
+      ...(schema.type === 'array' && { style: 'form', explode: false }) };
+  });
   const anonymous = route.isPublic === true;
   const conditional = typeof route.isPublic === 'function';
   const policies = typeof route.policy === 'function' ? ['Conditional'] : [route.policy].flat();
   const content = {
-    'application/json': { schema: {} },
+    'application/json': { schema: bodySchema },
     ...(route.allowForm ? { 'application/x-www-form-urlencoded': {
-      schema: { type: 'object', additionalProperties: { type: 'string' } },
+      schema: contract.body ? bodySchema : { type: 'object', additionalProperties: { type: 'string' } },
       ...(route.allowForm === 'emby' ? { 'x-client': 'Emby' } : {}),
     } } : {}),
   };
   return {
     tags: [route.path.split('/')[1] || 'System'],
     summary: route.method + ' ' + route.path,
-    parameters: route.names.map(name => ({ name, in: 'path', required: true, schema: { type: 'string' } })),
+    parameters: [...route.names.map(name => ({ name, in: 'path', required: true, schema: { type: 'string' } })), ...query],
     security: anonymous ? [] : conditional ? [{}, { MediaBrowser: [] }] : [{ MediaBrowser: [] }],
     'x-authorization-policies': anonymous ? [] : policies,
     ...(route.body ? { requestBody: { required: !route.optionalBody, description: route.bodyType, content } } : {}),
-    responses: { default: { description: 'HTTP response from the server.' } },
+    responses: apiResponses(contract, models, route.method === 'HEAD'),
   };
 }
 
 export function apiDocument(routes: readonly Route[], version: string, baseUrl: string, metrics: boolean) {
+  const models = new ApiModels();
   const paths: Record<string, Record<string, ReturnType<typeof operation>>> = {};
   const append = (route: Route) => {
     if (route.isAdmitted?.() === false) return;
     const methods = paths[route.path] ??= {};
-    methods[route.method.toLowerCase()] = operation(route);
+    methods[route.method.toLowerCase()] = operation(route, models);
   };
   for (const route of routes) append(route);
   for (const path of metrics ? ['/health', '/metrics'] : ['/health']) {
@@ -39,9 +48,9 @@ export function apiDocument(routes: readonly Route[], version: string, baseUrl: 
   }
   return {
     openapi: '3.0.3',
-    info: { title: 'MediaManager API', version, description: 'Registered routes, path parameters, request formats and access policies. Query and response models are not included.' },
+    info: { title: 'MediaManager API', version, description: 'Live routes with Jellyfin query parameters and data models. Client extensions and plugin responses may include additional fields.' },
     servers: [{ url: baseUrl || '/' }],
-    components: { securitySchemes: { MediaBrowser: { type: 'apiKey', in: 'header', name: 'Authorization',
+    components: { schemas: models.schemas, securitySchemes: { MediaBrowser: { type: 'apiKey', in: 'header', name: 'Authorization',
       description: 'MediaBrowser Token="your access token"' } } },
     paths,
   };
@@ -49,6 +58,11 @@ export function apiDocument(routes: readonly Route[], version: string, baseUrl: 
 
 function escapeHtml(text: string) {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+}
+
+function typeName(schema: ApiSchema): string {
+  if (schema.items) return typeName(schema.items) + '[]';
+  return schema.$ref?.split('/').at(-1) ?? schema.format ?? schema.type ?? 'any';
 }
 
 // Both conventional entry points work offline without sending the server URL to a hosted renderer.
@@ -60,8 +74,15 @@ export function apiReference(document: ReturnType<typeof apiDocument>, expanded:
       const access = item.security.length === 0 ? 'Public' : item.security.length > 1 ? 'Conditional' : item['x-authorization-policies'].join(', ');
       const body = item.requestBody;
       const formats = body ? Object.keys(body.content).join(', ') : '';
+      const parameters = item.parameters.filter(field => field.in === 'query')
+        .map(field => escapeHtml(field.name + (field.required ? '' : '?') + ' · ' + typeName(field.schema))).join(', ');
+      const responses = Object.entries(item.responses).map(([code, value]) => {
+        const content = Object.values(value.content ?? {})[0];
+        return escapeHtml(code + (content ? ' · ' + typeName(content.schema) : ''));
+      }).join(', ');
       rows.push(`<details${expanded ? ' open' : ''}><summary><code>${escapeHtml(item.summary)}</code></summary>
-<p>Access · ${escapeHtml(access)}</p>${body ? `<p>${body.required ? 'Required' : 'Optional'} body · ${formats} ${escapeHtml(body.description ?? '')}</p>` : ''}</details>`);
+<p>Access · ${escapeHtml(access)}</p>${body ? `<p>${body.required ? 'Required' : 'Optional'} body · ${formats} ${escapeHtml(body.description ?? typeName(body.content['application/json'].schema))}</p>` : ''}
+${parameters ? `<p>Query · ${parameters}</p>` : ''}<p>Responses · ${responses}</p></details>`);
       groups.set(group, rows);
     }
   }
