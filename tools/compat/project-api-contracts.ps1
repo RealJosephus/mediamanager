@@ -30,6 +30,7 @@ function Add-ControllerOperations($controller) {
         if (!$actions.Count) { continue }
         $entry = [ordered]@{}
         $query = [ordered]@{}
+        $pathTypes = @{}
         $required = @()
         foreach ($parameter in $method.ParameterList.Parameters) {
             $attributes = $parameter.AttributeLists.ToString()
@@ -37,6 +38,8 @@ function Add-ControllerOperations($controller) {
                 $name = $parameter.Identifier.ValueText
                 $query[$name] = Get-ApiTypeName $parameter.Type
                 if ($attributes -match '\bRequired\b') { $required += $name }
+            } elseif ($attributes -match '\bFromRoute\b') {
+                $pathTypes[$parameter.Identifier.ValueText] = Get-ApiTypeName $parameter.Type
             } elseif ($attributes -match '\bFromBody\b') {
                 $entry.body = Get-ApiTypeName $parameter.Type
             }
@@ -67,7 +70,15 @@ function Add-ControllerOperations($controller) {
                 if ($key -eq 'POST /users/authenticatebyname' -and !$entry.body) { continue }
                 throw "Duplicate operation $key"
             }
-            $routes[$key] = $entry
+            # A single action may declare several routes, each with a different
+            # subset or ordering of parameters. Server template names can differ.
+            $operation = [ordered]@{}
+            foreach ($name in $entry.Keys) { $operation[$name] = $entry[$name] }
+            $slots = @([regex]::Matches($path, '\{(\w+)[^}]*\}') | ForEach-Object {
+                $pathTypes[$_.Groups[1].Value] ?? 'string'
+            })
+            if ($slots.Count) { $operation.path = $slots }
+            $routes[$key] = $operation
         }
     }
 }

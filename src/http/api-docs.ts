@@ -24,8 +24,10 @@ function operation(route: Route, models: ApiModels) {
   };
   return {
     tags: [route.path.split('/')[1] || 'System'],
+    operationId: route.method.toLowerCase() + route.path.replace(/\{(\w+)\}/gu, 'by_$1').replace(/\W+/gu, '_'),
     summary: route.method + ' ' + route.path,
-    parameters: [...route.names.map(name => ({ name, in: 'path', required: true, schema: { type: 'string' } })), ...query],
+    parameters: [...route.names.map((name, index) => ({ name, in: 'path', required: true,
+      schema: models.schema(contract.path?.[index] ?? 'string') })), ...query],
     security: anonymous ? [] : conditional ? [{}, { MediaBrowser: [] }] : [{ MediaBrowser: [] }],
     'x-authorization-policies': anonymous ? [] : policies,
     ...(route.body ? { requestBody: { required: !route.optionalBody, description: route.bodyType, content } } : {}),

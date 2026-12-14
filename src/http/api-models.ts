@@ -9,6 +9,7 @@ interface Model {
   base?: string;
 }
 interface Contract {
+  path?: string[];
   query?: Record<string, string>;
   required?: string[];
   body?: string;
@@ -36,8 +37,25 @@ const models: Record<string, Model> = {
   PlaylistAdditionInfo: { fields: { ContainsDuplicates: 'bool', ItemCount: 'int' } },
   IntroSkipMode: { values: ['None', 'ShowButton', 'AutoSkip'] },
   SelectableMediaFolder: { fields: { Id: 'Guid', Name: 'string', IsUserAccessConfigurable: 'bool', SubFolders: 'object[]' } },
+  UserCopyOption: { values: ['userpolicy', 'userconfiguration', 'userdata'] },
+  UserCopyOptionInfo: { fields: { Id: 'UserCopyOption', Name: 'string' } },
+  UserCopyOptions: { fields: { DataOptions: 'UserCopyOptionInfo[]' } },
+  UserDataCopy: { fields: { ToUserIds: 'Guid[]', CopyOptions: 'UserCopyOption[]' } },
+  SearchedItems: { fields: { Ids: 'Guid[]' } },
+  ItemTypeCount: { fields: { Name: 'string', Count: 'int' } },
+  HomeSectionChange: { fields: { Ids: 'string[]', NewIndex: 'int' } },
+  HomeQuery: { fields: { StudioIds: 'string[]', TagIds: 'string[]', GenreIds: 'string[]', CollectionTypes: 'string[]',
+    IsFavorite: 'bool?', IsPlayed: 'bool?', IsMovie: 'bool?', IsSeries: 'bool?', IsSports: 'bool?', IsNews: 'bool?',
+    IsRepeat: 'bool?', IsResumable: 'bool?' } },
+  HomeSectionText: { fields: { Id: 'string', Name: 'string', Text: 'string', Level: 'string' } },
+  HomeSection: { fields: { Id: 'string', UserId: 'string', Name: 'string', CustomName: 'string', Subtitle: 'string',
+    SectionType: 'string', CollectionType: 'string', DisplayMode: 'string', ViewType: 'string', ImageType: 'string',
+    ParentId: 'string', SortBy: 'string', SortOrder: 'string', PremiumFeature: 'string', PremiumMessage: 'string',
+    ItemTypes: 'string[]', ExcludedFolders: 'string[]', Monitor: 'string[]', CardSizeOffset: 'int', RefreshInterval: 'int?',
+    IncludeNextUpInResume: 'bool', ScrollDirection: 'string', Query: 'HomeQuery', TextInfo: 'HomeSectionText' } },
 };
 const extraFields: Record<string, Record<string, string>> = {
+  CreateUserByName: { CopyFromUserId: 'Guid', UserCopyOptions: 'UserCopyOption[]' },
   BaseItemDto: { Subviews: 'string[]' },
   ChapterInfo: { MarkerType: 'string' },
   SystemInfo: { HttpServerPortNumber: 'int', HttpsPortNumber: 'int' },
@@ -100,6 +118,14 @@ const extra: Record<string, Contract> = {
   'GET /library/selectablemediafolders': { result: 'SelectableMediaFolder[]', query: { isHidden: 'bool' } },
   'GET /library/virtualfolders/query': { result: 'QueryResult<VirtualFolderInfo>', query: paging },
   'GET /users/query': { result: 'QueryResult<UserDto>', query: { ...paging, isDisabled: 'bool', isHidden: 'bool' } },
+  'GET /users/copydataoptions': { result: 'UserCopyOptions' },
+  'POST /users/{}/copydata': { body: 'UserDataCopy', status: ['204'] },
+  'POST /users/{}/searcheditems': { body: 'SearchedItems', status: ['204'] },
+  'GET /itemtypes': { result: 'QueryResult<ItemTypeCount>', query: { ...native['GET /items'].query, ...paging } },
+  'GET /users/{}/homesections': { query: { isEditMode: 'bool', displayMode: 'string' }, result: 'HomeSection[]' },
+  'POST /users/{}/homesections': { body: 'HomeSection', status: ['204'] },
+  'POST /users/{}/homesections/move': { body: 'HomeSectionChange', status: ['204'] },
+  'POST /users/{}/homesections/delete': { body: 'HomeSectionChange', status: ['204'] },
   'GET /system/logs/query': { result: 'QueryResult<LogFile>', query: paging },
   'GET /playlists/{}/addtoplaylistinfo': { result: 'PlaylistAdditionInfo', query: { ids: 'Guid[]', userId: 'Guid' } },
   'POST /users/{}/configuration/partial': { body: 'UserConfiguration', status: ['204'] },
@@ -114,7 +140,7 @@ export function apiContract(method: string, path: string): Contract {
   const shape = path.toLowerCase().replace(/\{\w+\}/gu, '{}');
   const key = method + ' ' + shape;
   const contract = native[key] ?? extra[key];
-  if (method === 'POST' && shape.endsWith('/delete')) return native['DELETE ' + shape.slice(0, -7)] ?? { status: ['204'] };
+  if (method === 'POST' && shape.endsWith('/delete')) return contract ?? native['DELETE ' + shape.slice(0, -7)] ?? { status: ['204'] };
   if (method === 'HEAD') return native[key] ?? apiContract('GET', path);
   if (method === 'GET' && (shape === '/items' || shape === '/users/{}/items')) {
     return { ...contract, query: { ...contract.query, canEditItems: 'bool', listItemIds: 'Guid[]', wasSearched: 'bool' } };

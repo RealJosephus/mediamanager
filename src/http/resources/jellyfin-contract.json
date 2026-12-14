@@ -44,6 +44,9 @@
     "DELETE /auth/keys/{}": {
       "status": [
         "204"
+      ],
+      "path": [
+        "string"
       ]
     },
     "GET /artists": {
@@ -133,6 +136,9 @@
       "result": "BaseItemDto",
       "status": [
         "200"
+      ],
+      "path": [
+        "string"
       ]
     },
     "GET /audio/{}/stream": {
@@ -189,6 +195,9 @@
       "binary": true,
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "HEAD /audio/{}/stream": {
@@ -245,6 +254,9 @@
       "binary": true,
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /audio/{}/stream.{}": {
@@ -300,6 +312,10 @@
       "binary": true,
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid",
+        "string"
       ]
     },
     "HEAD /audio/{}/stream.{}": {
@@ -355,6 +371,10 @@
       "binary": true,
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid",
+        "string"
       ]
     },
     "POST /backup/create": {
@@ -430,7 +450,10 @@
       ]
     },
     "GET /channels/{}/features": {
-      "result": "ChannelFeatures"
+      "result": "ChannelFeatures",
+      "path": [
+        "Guid"
+      ]
     },
     "GET /channels/{}/items": {
       "query": {
@@ -443,7 +466,10 @@
         "sortBy": "ItemSortBy[]",
         "fields": "ItemFields[]"
       },
-      "result": "QueryResult<BaseItemDto>"
+      "result": "QueryResult<BaseItemDto>",
+      "path": [
+        "Guid"
+      ]
     },
     "GET /channels/items/latest": {
       "query": {
@@ -485,6 +511,9 @@
       ],
       "status": [
         "204"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "DELETE /collections/{}/items": {
@@ -496,6 +525,9 @@
       ],
       "status": [
         "204"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /system/configuration": {
@@ -669,6 +701,9 @@
       "result": "DisplayPreferencesDto",
       "status": [
         "200"
+      ],
+      "path": [
+        "string"
       ]
     },
     "POST /displaypreferences/{}": {
@@ -682,6 +717,9 @@
       ],
       "status": [
         "204"
+      ],
+      "path": [
+        "string"
       ]
     },
     "GET /videos/{}/live.m3u8": {
@@ -741,6 +779,9 @@
       },
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /videos/{}/master.m3u8": {
@@ -803,6 +844,9 @@
       ],
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "HEAD /videos/{}/master.m3u8": {
@@ -865,6 +909,9 @@
       ],
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /audio/{}/master.m3u8": {
@@ -924,6 +971,9 @@
       ],
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "HEAD /audio/{}/master.m3u8": {
@@ -983,6 +1033,9 @@
       ],
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /videos/{}/main.m3u8": {
@@ -1040,6 +1093,9 @@
       },
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /audio/{}/main.m3u8": {
@@ -1095,6 +1151,9 @@
       },
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /videos/{}/hls1/{}/{}.{}": {
@@ -1159,6 +1218,12 @@
       "binary": true,
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid",
+        "string",
+        "int",
+        "string"
       ]
     },
     "GET /audio/{}/hls1/{}/{}.{}": {
@@ -1221,6 +1286,12 @@
       "binary": true,
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid",
+        "string",
+        "int",
+        "string"
       ]
     },
     "GET /environment/directorycontents": {
@@ -1331,23 +1402,38 @@
       "result": "BaseItemDto",
       "status": [
         "200"
+      ],
+      "path": [
+        "string"
       ]
     },
     "GET /audio/{}/hls/{}/stream.mp3": {
       "binary": true,
       "status": [
         "200"
+      ],
+      "path": [
+        "string",
+        "string"
       ]
     },
     "GET /audio/{}/hls/{}/stream.aac": {
       "binary": true,
       "status": [
         "200"
+      ],
+      "path": [
+        "string",
+        "string"
       ]
     },
     "GET /videos/{}/hls/{}/stream.m3u8": {
       "status": [
         "200"
+      ],
+      "path": [
+        "string",
+        "string"
       ]
     },
     "DELETE /videos/activeencodings": {
@@ -1368,6 +1454,12 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "string",
+        "string",
+        "string"
       ]
     },
     "POST /userimage": {
@@ -1386,6 +1478,10 @@
         "204",
         "400",
         "403"
+      ],
+      "path": [
+        "Guid",
+        "ImageType"
       ]
     },
     "POST /users/{}/images/{}/{}": {
@@ -1393,6 +1489,11 @@
         "204",
         "400",
         "403"
+      ],
+      "path": [
+        "Guid",
+        "ImageType",
+        "int"
       ]
     },
     "DELETE /userimage": {
@@ -1411,12 +1512,21 @@
       "status": [
         "204",
         "403"
+      ],
+      "path": [
+        "Guid",
+        "ImageType"
       ]
     },
     "DELETE /users/{}/images/{}/{}": {
       "status": [
         "204",
         "403"
+      ],
+      "path": [
+        "Guid",
+        "ImageType",
+        "int"
       ]
     },
     "DELETE /items/{}/images/{}": {
@@ -1426,12 +1536,21 @@
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "ImageType"
       ]
     },
     "DELETE /items/{}/images/{}/{}": {
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "ImageType",
+        "int"
       ]
     },
     "POST /items/{}/images/{}": {
@@ -1439,6 +1558,10 @@
         "204",
         "400",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "ImageType"
       ]
     },
     "POST /items/{}/images/{}/{}": {
@@ -1446,6 +1569,11 @@
         "204",
         "400",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "ImageType",
+        "int"
       ]
     },
     "POST /items/{}/images/{}/{}/index": {
@@ -1458,6 +1586,11 @@
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "ImageType",
+        "int"
       ]
     },
     "GET /items/{}/images": {
@@ -1465,6 +1598,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /items/{}/images/{}": {
@@ -1489,6 +1625,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "ImageType"
       ]
     },
     "HEAD /items/{}/images/{}": {
@@ -1513,6 +1653,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "ImageType"
       ]
     },
     "GET /items/{}/images/{}/{}": {
@@ -1536,6 +1680,11 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "ImageType",
+        "int"
       ]
     },
     "HEAD /items/{}/images/{}/{}": {
@@ -1559,6 +1708,11 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "ImageType",
+        "int"
       ]
     },
     "GET /items/{}/images/{}/{}/{}/{}/{}/{}/{}/{}": {
@@ -1576,6 +1730,17 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "ImageType",
+        "int",
+        "string",
+        "ImageFormat",
+        "int",
+        "int",
+        "double",
+        "int"
       ]
     },
     "HEAD /items/{}/images/{}/{}/{}/{}/{}/{}/{}/{}": {
@@ -1593,6 +1758,17 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "ImageType",
+        "int",
+        "string",
+        "ImageFormat",
+        "int",
+        "int",
+        "double",
+        "int"
       ]
     },
     "GET /artists/{}/images/{}/{}": {
@@ -1616,6 +1792,11 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "ImageType",
+        "int"
       ]
     },
     "HEAD /artists/{}/images/{}/{}": {
@@ -1639,6 +1820,11 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "ImageType",
+        "int"
       ]
     },
     "GET /genres/{}/images/{}": {
@@ -1663,6 +1849,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "ImageType"
       ]
     },
     "HEAD /genres/{}/images/{}": {
@@ -1687,6 +1877,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "ImageType"
       ]
     },
     "GET /genres/{}/images/{}/{}": {
@@ -1710,6 +1904,11 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "ImageType",
+        "int"
       ]
     },
     "HEAD /genres/{}/images/{}/{}": {
@@ -1733,6 +1932,11 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "ImageType",
+        "int"
       ]
     },
     "GET /musicgenres/{}/images/{}": {
@@ -1757,6 +1961,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "ImageType"
       ]
     },
     "HEAD /musicgenres/{}/images/{}": {
@@ -1781,6 +1989,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "ImageType"
       ]
     },
     "GET /musicgenres/{}/images/{}/{}": {
@@ -1804,6 +2016,11 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "ImageType",
+        "int"
       ]
     },
     "HEAD /musicgenres/{}/images/{}/{}": {
@@ -1827,6 +2044,11 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "ImageType",
+        "int"
       ]
     },
     "GET /persons/{}/images/{}": {
@@ -1851,6 +2073,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "ImageType"
       ]
     },
     "HEAD /persons/{}/images/{}": {
@@ -1875,6 +2101,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "ImageType"
       ]
     },
     "GET /persons/{}/images/{}/{}": {
@@ -1898,6 +2128,11 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "ImageType",
+        "int"
       ]
     },
     "HEAD /persons/{}/images/{}/{}": {
@@ -1921,6 +2156,11 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "ImageType",
+        "int"
       ]
     },
     "GET /studios/{}/images/{}": {
@@ -1945,6 +2185,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "ImageType"
       ]
     },
     "HEAD /studios/{}/images/{}": {
@@ -1969,6 +2213,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "ImageType"
       ]
     },
     "GET /studios/{}/images/{}/{}": {
@@ -1992,6 +2240,11 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "ImageType",
+        "int"
       ]
     },
     "HEAD /studios/{}/images/{}/{}": {
@@ -2015,6 +2268,11 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "ImageType",
+        "int"
       ]
     },
     "GET /userimage": {
@@ -2065,6 +2323,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "ImageType"
       ]
     },
     "HEAD /users/{}/images/{}": {
@@ -2089,6 +2351,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "ImageType"
       ]
     },
     "GET /users/{}/images/{}/{}": {
@@ -2112,6 +2378,11 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "ImageType",
+        "int"
       ]
     },
     "HEAD /users/{}/images/{}/{}": {
@@ -2135,6 +2406,11 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "ImageType",
+        "int"
       ]
     },
     "GET /branding/splashscreen": {
@@ -2173,6 +2449,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /albums/{}/instantmix": {
@@ -2189,6 +2468,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /playlists/{}/instantmix": {
@@ -2205,6 +2487,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /musicgenres/{}/instantmix": {
@@ -2220,6 +2505,9 @@
       "result": "QueryResult<BaseItemDto>",
       "status": [
         "200"
+      ],
+      "path": [
+        "string"
       ]
     },
     "GET /artists/{}/instantmix": {
@@ -2236,6 +2524,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /items/{}/instantmix": {
@@ -2252,6 +2543,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /artists/instantmix": {
@@ -2299,6 +2593,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /items/remotesearch/movie": {
@@ -2345,6 +2642,9 @@
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /items/{}/refresh": {
@@ -2358,6 +2658,9 @@
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /items/{}": {
@@ -2365,6 +2668,9 @@
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /items/{}/metadataeditor": {
@@ -2372,6 +2678,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /items/{}/contenttype": {
@@ -2381,6 +2690,9 @@
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /items": {
@@ -2569,6 +2881,9 @@
       "result": "QueryResult<BaseItemDto>",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /useritems/resume": {
@@ -2614,6 +2929,9 @@
       "result": "QueryResult<BaseItemDto>",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /useritems/{}/userdata": {
@@ -2624,6 +2942,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /users/{}/items/{}/userdata": {
@@ -2631,6 +2952,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "Guid"
       ]
     },
     "POST /useritems/{}/userdata": {
@@ -2642,6 +2967,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /users/{}/items/{}/userdata": {
@@ -2650,6 +2978,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "Guid"
       ]
     },
     "GET /items/{}/file": {
@@ -2657,6 +2989,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /items/{}/themesongs": {
@@ -2670,6 +3005,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /items/{}/themevideos": {
@@ -2683,6 +3021,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /items/{}/thememedia": {
@@ -2695,6 +3036,9 @@
       "result": "AllThemeMediaResult",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /library/refresh": {
@@ -2707,6 +3051,9 @@
         "204",
         "401",
         "404"
+      ],
+      "path": [
+        "string"
       ]
     },
     "DELETE /items": {
@@ -2737,6 +3084,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /library/physicalpaths": {
@@ -2799,6 +3149,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /items/{}/collections": {
@@ -2812,6 +3165,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /artists/{}/similar": {
@@ -2824,6 +3180,9 @@
       "result": "QueryResult<BaseItemDto>",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /items/{}/similar": {
@@ -2836,6 +3195,9 @@
       "result": "QueryResult<BaseItemDto>",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /albums/{}/similar": {
@@ -2848,6 +3210,9 @@
       "result": "QueryResult<BaseItemDto>",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /shows/{}/similar": {
@@ -2860,6 +3225,9 @@
       "result": "QueryResult<BaseItemDto>",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /movies/{}/similar": {
@@ -2872,6 +3240,9 @@
       "result": "QueryResult<BaseItemDto>",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /trailers/{}/similar": {
@@ -2884,6 +3255,9 @@
       "result": "QueryResult<BaseItemDto>",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /libraries/availableoptions": {
@@ -3011,6 +3385,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /livetv/recordings": {
@@ -3088,17 +3465,26 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /livetv/tuners/{}/reset": {
       "status": [
         "204"
+      ],
+      "path": [
+        "string"
       ]
     },
     "GET /livetv/timers/{}": {
       "result": "TimerInfoDto",
       "status": [
         "200"
+      ],
+      "path": [
+        "string"
       ]
     },
     "GET /livetv/timers/defaults": {
@@ -3197,23 +3583,35 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string"
       ]
     },
     "DELETE /livetv/recordings/{}": {
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "DELETE /livetv/timers/{}": {
       "status": [
         "204"
+      ],
+      "path": [
+        "string"
       ]
     },
     "POST /livetv/timers/{}": {
       "body": "TimerInfoDto",
       "status": [
         "204"
+      ],
+      "path": [
+        "string"
       ]
     },
     "POST /livetv/timers": {
@@ -3227,6 +3625,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string"
       ]
     },
     "GET /livetv/seriestimers": {
@@ -3242,12 +3643,18 @@
     "DELETE /livetv/seriestimers/{}": {
       "status": [
         "204"
+      ],
+      "path": [
+        "string"
       ]
     },
     "POST /livetv/seriestimers/{}": {
       "body": "SeriesTimerInfoDto",
       "status": [
         "204"
+      ],
+      "path": [
+        "string"
       ]
     },
     "POST /livetv/seriestimers": {
@@ -3366,6 +3773,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string"
       ]
     },
     "GET /livetv/livestreamfiles/{}/stream.{}": {
@@ -3373,6 +3783,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string",
+        "string"
       ]
     },
     "GET /localization/cultures": {
@@ -3404,6 +3818,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /audio/{}/lyrics": {
@@ -3418,12 +3835,18 @@
         "200",
         "400",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "DELETE /audio/{}/lyrics": {
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /audio/{}/remotesearch/lyrics": {
@@ -3431,6 +3854,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /audio/{}/remotesearch/lyrics/{}": {
@@ -3438,6 +3864,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "string"
       ]
     },
     "GET /providers/lyrics/{}": {
@@ -3445,6 +3875,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string"
       ]
     },
     "GET /items/{}/playbackinfo": {
@@ -3455,6 +3888,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /items/{}/playbackinfo": {
@@ -3479,6 +3915,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /livestreams/open": {
@@ -3530,6 +3969,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /movies/recommendations": {
@@ -3572,6 +4014,9 @@
       "result": "BaseItemDto",
       "status": [
         "200"
+      ],
+      "path": [
+        "string"
       ]
     },
     "GET /packages/{}": {
@@ -3581,6 +4026,9 @@
       "result": "PackageInfo",
       "status": [
         "200"
+      ],
+      "path": [
+        "string"
       ]
     },
     "GET /packages": {
@@ -3598,11 +4046,17 @@
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "string"
       ]
     },
     "DELETE /packages/installing/{}": {
       "status": [
         "204"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /repositories": {
@@ -3651,6 +4105,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string"
       ]
     },
     "POST /playlists": {
@@ -3672,6 +4129,9 @@
         "204",
         "403",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /playlists/{}": {
@@ -3679,6 +4139,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /playlists/{}/users": {
@@ -3687,6 +4150,9 @@
         "200",
         "403",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /playlists/{}/users/{}": {
@@ -3695,6 +4161,10 @@
         "200",
         "403",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "Guid"
       ]
     },
     "POST /playlists/{}/users/{}": {
@@ -3703,6 +4173,10 @@
         "204",
         "403",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "Guid"
       ]
     },
     "DELETE /playlists/{}/users/{}": {
@@ -3710,6 +4184,10 @@
         "204",
         "403",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "Guid"
       ]
     },
     "POST /playlists/{}/items": {
@@ -3722,6 +4200,9 @@
         "204",
         "403",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /playlists/{}/items/{}/move/{}": {
@@ -3729,6 +4210,11 @@
         "204",
         "403",
         "404"
+      ],
+      "path": [
+        "string",
+        "string",
+        "int"
       ]
     },
     "DELETE /playlists/{}/items": {
@@ -3739,6 +4225,9 @@
         "204",
         "403",
         "404"
+      ],
+      "path": [
+        "string"
       ]
     },
     "GET /playlists/{}/items": {
@@ -3757,6 +4246,9 @@
         "200",
         "403",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /userplayeditems/{}": {
@@ -3768,6 +4260,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /users/{}/playeditems/{}": {
@@ -3778,6 +4273,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "Guid"
       ]
     },
     "DELETE /userplayeditems/{}": {
@@ -3788,6 +4287,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "DELETE /users/{}/playeditems/{}": {
@@ -3795,6 +4297,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "Guid"
       ]
     },
     "POST /sessions/playing": {
@@ -3838,6 +4344,9 @@
       },
       "status": [
         "204"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /users/{}/playingitems/{}": {
@@ -3852,6 +4361,10 @@
       },
       "status": [
         "204"
+      ],
+      "path": [
+        "Guid",
+        "Guid"
       ]
     },
     "POST /playingitems/{}/progress": {
@@ -3870,6 +4383,9 @@
       },
       "status": [
         "204"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /users/{}/playingitems/{}/progress": {
@@ -3888,6 +4404,10 @@
       },
       "status": [
         "204"
+      ],
+      "path": [
+        "Guid",
+        "Guid"
       ]
     },
     "DELETE /playingitems/{}": {
@@ -3900,6 +4420,9 @@
       },
       "status": [
         "204"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "DELETE /users/{}/playingitems/{}": {
@@ -3912,6 +4435,10 @@
       },
       "status": [
         "204"
+      ],
+      "path": [
+        "Guid",
+        "Guid"
       ]
     },
     "GET /plugins": {
@@ -3924,24 +4451,39 @@
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "Version"
       ]
     },
     "POST /plugins/{}/{}/disable": {
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "Version"
       ]
     },
     "DELETE /plugins/{}/{}": {
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "Version"
       ]
     },
     "DELETE /plugins/{}": {
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /plugins/{}/configuration": {
@@ -3949,12 +4491,18 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /plugins/{}/configuration": {
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /plugins/{}/{}/image": {
@@ -3962,6 +4510,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "Version"
       ]
     },
     "POST /plugins/{}/manifest": {
@@ -3969,6 +4521,9 @@
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /quickconnect/enabled": {
@@ -4023,6 +4578,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /items/{}/remoteimages/providers": {
@@ -4030,6 +4588,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /items/{}/remoteimages/download": {
@@ -4043,6 +4604,9 @@
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /scheduledtasks": {
@@ -4060,18 +4624,27 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "string"
       ]
     },
     "POST /scheduledtasks/running/{}": {
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "string"
       ]
     },
     "DELETE /scheduledtasks/running/{}": {
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "string"
       ]
     },
     "POST /scheduledtasks/{}/triggers": {
@@ -4079,6 +4652,9 @@
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "string"
       ]
     },
     "GET /search/hints": {
@@ -4134,6 +4710,9 @@
       ],
       "status": [
         "204"
+      ],
+      "path": [
+        "string"
       ]
     },
     "POST /sessions/{}/playing": {
@@ -4152,6 +4731,9 @@
       ],
       "status": [
         "204"
+      ],
+      "path": [
+        "string"
       ]
     },
     "POST /sessions/{}/playing/{}": {
@@ -4161,38 +4743,64 @@
       },
       "status": [
         "204"
+      ],
+      "path": [
+        "string",
+        "PlaystateCommand"
       ]
     },
     "POST /sessions/{}/system/{}": {
       "status": [
         "204"
+      ],
+      "path": [
+        "string",
+        "GeneralCommandType"
       ]
     },
     "POST /sessions/{}/command/{}": {
       "status": [
         "204"
+      ],
+      "path": [
+        "string",
+        "GeneralCommandType"
       ]
     },
     "POST /sessions/{}/command": {
       "body": "GeneralCommand",
       "status": [
         "204"
+      ],
+      "path": [
+        "string"
       ]
     },
     "POST /sessions/{}/message": {
       "body": "MessageCommand",
       "status": [
         "204"
+      ],
+      "path": [
+        "string"
       ]
     },
     "POST /sessions/{}/user/{}": {
       "status": [
         "204"
+      ],
+      "path": [
+        "string",
+        "Guid"
       ]
     },
     "DELETE /sessions/{}/user/{}": {
       "status": [
         "204"
+      ],
+      "path": [
+        "string",
+        "Guid"
       ]
     },
     "POST /sessions/capabilities": {
@@ -4318,12 +4926,19 @@
       "result": "BaseItemDto",
       "status": [
         "200"
+      ],
+      "path": [
+        "string"
       ]
     },
     "DELETE /videos/{}/subtitles/{}": {
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "int"
       ]
     },
     "GET /items/{}/remotesearch/subtitles/{}": {
@@ -4334,18 +4949,29 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "string"
       ]
     },
     "POST /items/{}/remotesearch/subtitles/{}": {
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "string"
       ]
     },
     "GET /providers/subtitles/subtitles/{}": {
       "binary": true,
       "status": [
         "200"
+      ],
+      "path": [
+        "string"
       ]
     },
     "GET /videos/{}/{}/subtitles/{}/stream.{}": {
@@ -4363,6 +4989,12 @@
       "binary": true,
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid",
+        "string",
+        "int",
+        "string"
       ]
     },
     "GET /videos/{}/{}/subtitles/{}/{}/stream.{}": {
@@ -4380,6 +5012,13 @@
       "binary": true,
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid",
+        "string",
+        "int",
+        "long",
+        "string"
       ]
     },
     "GET /videos/{}/{}/subtitles/{}/subtitles.m3u8": {
@@ -4393,6 +5032,11 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "string",
+        "int"
       ]
     },
     "POST /videos/{}/subtitles": {
@@ -4400,6 +5044,9 @@
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /fallbackfont/fonts": {
@@ -4412,6 +5059,9 @@
       "binary": true,
       "status": [
         "200"
+      ],
+      "path": [
+        "string"
       ]
     },
     "GET /videos/{}/{}/audios/{}/stream.{}": {
@@ -4419,6 +5069,12 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "string",
+        "int",
+        "string"
       ]
     },
     "GET /items/suggestions": {
@@ -4446,6 +5102,9 @@
       "result": "QueryResult<BaseItemDto>",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /syncplay/new": {
@@ -4477,6 +5136,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /syncplay/setnewqueue": {
@@ -4757,6 +5419,10 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "int"
       ]
     },
     "GET /videos/{}/trickplay/{}/{}.jpg": {
@@ -4767,6 +5433,11 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "int",
+        "int"
       ]
     },
     "GET /shows/nextup": {
@@ -4829,6 +5500,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /shows/{}/seasons": {
@@ -4847,6 +5521,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /audio/{}/universal": {
@@ -4874,6 +5551,9 @@
         "200",
         "302",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "HEAD /audio/{}/universal": {
@@ -4901,6 +5581,9 @@
         "200",
         "302",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /users": {
@@ -4924,12 +5607,18 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "DELETE /users/{}": {
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /users/{}/authenticate": {
@@ -4944,6 +5633,9 @@
         "200",
         "403",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /users/authenticatebyname": {
@@ -4977,6 +5669,9 @@
         "204",
         "403",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /users": {
@@ -4996,6 +5691,9 @@
         "204",
         "400",
         "403"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /users/{}/policy": {
@@ -5004,6 +5702,9 @@
         "204",
         "400",
         "403"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /users/configuration": {
@@ -5021,6 +5722,9 @@
       "status": [
         "204",
         "403"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /users/new": {
@@ -5058,12 +5762,19 @@
       "result": "BaseItemDto",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /users/{}/items/{}": {
       "result": "BaseItemDto",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid",
+        "Guid"
       ]
     },
     "GET /items/root": {
@@ -5079,6 +5790,9 @@
       "result": "BaseItemDto",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /items/{}/intros": {
@@ -5088,12 +5802,19 @@
       "result": "QueryResult<BaseItemDto>",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /users/{}/items/{}/intros": {
       "result": "QueryResult<BaseItemDto>",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid",
+        "Guid"
       ]
     },
     "POST /userfavoriteitems/{}": {
@@ -5103,12 +5824,19 @@
       "result": "UserItemDataDto",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /users/{}/favoriteitems/{}": {
       "result": "UserItemDataDto",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid",
+        "Guid"
       ]
     },
     "DELETE /userfavoriteitems/{}": {
@@ -5118,12 +5846,19 @@
       "result": "UserItemDataDto",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "DELETE /users/{}/favoriteitems/{}": {
       "result": "UserItemDataDto",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid",
+        "Guid"
       ]
     },
     "DELETE /useritems/{}/rating": {
@@ -5133,12 +5868,19 @@
       "result": "UserItemDataDto?",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "DELETE /users/{}/items/{}/rating": {
       "result": "UserItemDataDto?",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid",
+        "Guid"
       ]
     },
     "POST /useritems/{}/rating": {
@@ -5149,6 +5891,9 @@
       "result": "UserItemDataDto?",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /users/{}/items/{}/rating": {
@@ -5158,6 +5903,10 @@
       "result": "UserItemDataDto?",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid",
+        "Guid"
       ]
     },
     "GET /items/{}/localtrailers": {
@@ -5167,12 +5916,19 @@
       "result": "IEnumerable<BaseItemDto>",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /users/{}/items/{}/localtrailers": {
       "result": "IEnumerable<BaseItemDto>",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid",
+        "Guid"
       ]
     },
     "GET /items/{}/specialfeatures": {
@@ -5182,12 +5938,19 @@
       "result": "IEnumerable<BaseItemDto>",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /users/{}/items/{}/specialfeatures": {
       "result": "IEnumerable<BaseItemDto>",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid",
+        "Guid"
       ]
     },
     "GET /items/latest": {
@@ -5225,6 +5988,9 @@
       "result": "IEnumerable<BaseItemDto>",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /userviews": {
@@ -5248,6 +6014,9 @@
       "result": "QueryResult<BaseItemDto>",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /userviews/groupingoptions": {
@@ -5265,6 +6034,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /videos/{}/{}/attachments/{}": {
@@ -5272,6 +6044,11 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "Guid",
+        "string",
+        "int"
       ]
     },
     "GET /videos/{}/additionalparts": {
@@ -5281,12 +6058,18 @@
       "result": "QueryResult<BaseItemDto>",
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "DELETE /videos/{}/alternatesources": {
       "status": [
         "204",
         "404"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "POST /videos/mergeversions": {
@@ -5357,6 +6140,9 @@
       "binary": true,
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "HEAD /videos/{}/stream": {
@@ -5415,6 +6201,9 @@
       "binary": true,
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid"
       ]
     },
     "GET /videos/{}/stream.{}": {
@@ -5472,6 +6261,10 @@
       "binary": true,
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid",
+        "string"
       ]
     },
     "HEAD /videos/{}/stream.{}": {
@@ -5529,6 +6322,10 @@
       "binary": true,
       "status": [
         "200"
+      ],
+      "path": [
+        "Guid",
+        "string"
       ]
     },
     "GET /years": {
@@ -5562,6 +6359,9 @@
       "status": [
         "200",
         "404"
+      ],
+      "path": [
+        "int"
       ]
     },
     "GET /tmdb/clientconfiguration": {
@@ -7117,19 +7917,18 @@
         "PlayShuffle"
       ]
     },
-    "GeneralCommand": {
-      "fields": {
-        "Name": "GeneralCommandType",
-        "ControllingUserId": "Guid",
-        "Arguments": "Dictionary<string,string>"
-      }
-    },
-    "MessageCommand": {
-      "fields": {
-        "Header": "string",
-        "Text": "string",
-        "TimeoutMs": "long?"
-      }
+    "PlaystateCommand": {
+      "values": [
+        "Stop",
+        "Pause",
+        "Unpause",
+        "NextTrack",
+        "PreviousTrack",
+        "Seek",
+        "Rewind",
+        "FastForward",
+        "PlayPause"
+      ]
     },
     "GeneralCommandType": {
       "values": [
@@ -7177,6 +7976,20 @@
         "SetMaxStreamingBitrate",
         "SetPlaybackOrder"
       ]
+    },
+    "GeneralCommand": {
+      "fields": {
+        "Name": "GeneralCommandType",
+        "ControllingUserId": "Guid",
+        "Arguments": "Dictionary<string,string>"
+      }
+    },
+    "MessageCommand": {
+      "fields": {
+        "Header": "string",
+        "Text": "string",
+        "TimeoutMs": "long?"
+      }
     },
     "ClientCapabilitiesDto": {
       "fields": {
