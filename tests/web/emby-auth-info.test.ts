@@ -235,13 +235,23 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     const settings = await fixture.application.displayPreferences.getUserSettings(fixture.userId);
     assert.equal(settings.get('enableAutoFolderJumpThrough'), String(!initial));
     report.steps.push('visible-display-setting-save', 'postgres-setting-readback');
-    const settingsSocketCount = report.sockets.length;
-    await page.reload();
+    // The form mounts before hydration and background traffic can continue
+    // while it is usable. Observe this reload's account and socket instead.
+    const reloadSettings = async () => {
+      const previous = report.sockets.length;
+      const [response] = await Promise.all([page!.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.origin === fixture!.origin && response.request().method() === 'GET'
+          && url.pathname.toLowerCase() === '/emby/usersettings/' + fixture!.userId.toLowerCase();
+      }), page!.reload()]);
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+      await waitForKeepAlive(previous);
+    };
+    await reloadSettings();
     await toggle.waitFor({ state: 'visible' });
-    await waitForKeepAlive(settingsSocketCount);
-    // The form is mounted before Emby finishes its asynchronous refresh.
-    // Leaving during that refresh aborts the client's own view controller.
-    await page.waitForLoadState('networkidle');
+    await page.waitForFunction(expected =>
+      document.querySelector<HTMLInputElement>('input[data-settingmethod="enableAutoFolderJumpThrough"]')?.checked === expected, !initial);
     assert.equal(await toggle.isChecked(), !initial);
     report.steps.push('setting-reload-readback');
     await page.screenshot({ path: path.join(output, 'settings.png'), fullPage: true });
@@ -267,7 +277,11 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     await returnHome();
     await page.locator('.headerSettingsButton:visible').click();
     await visible('App Settings').click();
-    await visible('Playback').click();
+    // Both the application and personal settings contain a Playback button.
+    const personal = page.locator('.view:visible .navDrawerItemsContainer:visible')
+      .filter({ has: page.getByText('Subtitles', { exact: true }) });
+    await personal.getByText('Playback', { exact: true }).click();
+    await page.waitForURL(/\/settings\/playback\.html(?:[?]|$)/iu);
     const rewind = page.locator('.selectResumeRewind:visible'), intro = page.locator('.selectIntroSkip:visible');
     const selectPreference = async (control: typeof rewind, value: string) => {
       const [saved] = await Promise.all([responseFor(/\/Configuration\/Partial$/iu), control.selectOption(value)]);
@@ -275,10 +289,9 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     };
     await selectPreference(rewind, '15');
     await selectPreference(intro, 'ShowButton');
-    await page.reload();
+    await reloadSettings();
     await page.waitForFunction(() => document.querySelector<HTMLSelectElement>('.selectResumeRewind')?.value === '15'
       && document.querySelector<HTMLSelectElement>('.selectIntroSkip')?.value === 'ShowButton');
-    await page.waitForLoadState('networkidle');
     await selectPreference(intro, 'None');
     report.steps.push('rewind-intro-save-and-reload');
     await returnHome();
