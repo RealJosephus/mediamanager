@@ -52,6 +52,7 @@ interface CodecProfile {
 }
 
 interface SubtitleProfile {
+  Protocol?: string | null;
   Format?: string | null;
   Language?: string | null;
   Container?: string | null;
@@ -174,7 +175,8 @@ const reasonNames = ['ContainerNotSupported', 'VideoCodecNotSupported', 'AudioCo
   'ContainerBitrateExceedsLimit', 'VideoBitrateNotSupported', 'AudioBitrateNotSupported', 'UnknownVideoStreamInfo', 'UnknownAudioStreamInfo', 'DirectPlayError',
   'VideoRangeTypeNotSupported', 'VideoCodecTagNotSupported', 'StreamCountExceedsLimit', 'VideoRotationNotSupported'];
 const reasons = Object.fromEntries(reasonNames.map((name, index) => [name, 1 << index]));
-const conditionReasons: Readonly<Record<string, string | undefined>> = { AudioBitrate: 'AudioBitrateNotSupported', AudioChannels: 'AudioChannelsNotSupported', AudioProfile: 'AudioProfileNotSupported',
+const conditionReasons: Readonly<Record<string, string | undefined>> = { ExtendedVideoSubType: 'VideoRangeTypeNotSupported',
+  AudioBitrate: 'AudioBitrateNotSupported', AudioChannels: 'AudioChannelsNotSupported', AudioProfile: 'AudioProfileNotSupported',
   AudioSampleRate: 'AudioSampleRateNotSupported', Height: 'VideoResolutionNotSupported', Width: 'VideoResolutionNotSupported', IsAnamorphic: 'AnamorphicVideoNotSupported',
   IsInterlaced: 'InterlacedVideoNotSupported', IsSecondaryAudio: 'SecondaryAudioNotSupported', NumStreams: 'StreamCountExceedsLimit', RefFrames: 'RefFramesNotSupported',
   VideoBitDepth: 'VideoBitDepthNotSupported', AudioBitDepth: 'AudioBitDepthNotSupported', VideoBitrate: 'VideoBitrateNotSupported', VideoCodecTag: 'VideoCodecTagNotSupported',
@@ -233,6 +235,10 @@ export function conditionSatisfied(condition: ProfileCondition, value: unknown) 
   if (value == null || value === '' || property === 'VideoRangeType' && value === 'Unknown') return !get(condition, 'IsRequired', true);
   const operation = enumName(get(condition, 'Condition', 'Equals'), conditionTypes);
   const expected = get(condition, 'Value', '');
+  if (property === 'ExtendedVideoSubType') {
+    const matches = String(expected).split('|').some(part => equal(part.trim(), value));
+    return operation === 'NotEquals' ? !matches : (operation === 'Equals' || operation === 'EqualsAny') && matches;
+  }
   if (property === 'VideoRangeType' && value === 'HDR10Plus' && operation !== 'NotEquals' && conditionSatisfied(condition, 'HDR10')) return true;
   if (property === 'VideoRangeType' || property === 'VideoTimestamp') {
     const names = property === 'VideoRangeType' ? rangeTypes : timestampTypes;
@@ -282,6 +288,8 @@ function properties(source: NegotiationSource, stream: NegotiationStream | undef
     AudioBitDepth: stream?.BitDepth, ...(type === 'VideoAudio' ? { AudioProfile: stream?.Profile, IsSecondaryAudio: stream && !stream.IsExternal ? mediaStreams(source, 'find').find(s => hasStreamType(s, 'Audio') && !s.IsExternal)?.Index !== stream.Index : false } : {}) };
   const streams = mediaStreams(source, 'length');
   return { Width: stream?.Width, Height: stream?.Height, VideoBitDepth: stream?.BitDepth, VideoBitrate: stream?.BitRate, VideoProfile: stream?.Profile,
+    ExtendedVideoSubType: stream?.DvProfile == null ? undefined
+      : `DoviProfile${stream.DvProfile}${stream.DvBlSignalCompatibilityId ?? 0}`,
     VideoRangeType: stream ? stream.VideoRangeType ?? videoColorRange(stream)[1] : undefined, VideoLevel: stream?.Level, VideoFramerate: (stream?.AverageFrameRate != null && stream.AverageFrameRate < 1000 ? stream.AverageFrameRate : stream?.RealFrameRate) ?? 0,
     PacketLength: stream?.PacketLength, VideoTimestamp: stream ? source.Timestamp : 'None', IsAnamorphic: stream?.IsAnamorphic, IsInterlaced: stream?.IsInterlaced,
     IsAvc: stream?.IsAVC, RefFrames: stream?.RefFrames, NumStreams: streams.length, NumVideoStreams: streams.filter(s => hasStreamType(s, 'Video')).length,
@@ -342,6 +350,12 @@ export function subtitleProfile(source: NegotiationSource, stream: NegotiationSt
   const profiles = get(profile, 'SubtitleProfiles', []).filter(entry => !get(entry, 'Language') || containsContainer(get(entry, 'Language'), stream.Language || 'und'));
   const exact = (entry: SubtitleProfile) => equal(get(entry, 'Format'), stream.Codec);
   const transcode = options.PlayMethod === 'Transcode';
+  // In-band CEA captions survive original video delivery, not arbitrary subtitle conversion.
+  if (!transcode && !stream.IsExternal && /^eia_(608|708)$/i.test(stream.Codec ?? '')
+    && profiles.some(entry => get(entry, 'Method') === 'VideoSideData' && exact(entry)
+      && (!entry.Protocol || equal(entry.Protocol, source.Container) || equal(entry.Protocol, source.TranscodingSubProtocol)))) {
+    return { Method: 'Embed', Format: stream.Codec };
+  }
   const canEmbed = transcode ? !equal(options.TranscodingSubProtocol, 'hls')
     && !containsContainer('ts,mpegts,mp4', container, false) && containsContainer('mkv,matroska', container, false) : !stream.IsExternal;
   if (canEmbed) {

@@ -1,4 +1,5 @@
-import { playbackBodySchema, playbackFields, playbackDeviceProfileRule } from './playback-binding.js';
+import { playbackBodySchema, playbackFields, playbackDeviceProfileRule, withEmbyDeviceProfile } from './playback-binding.js';
+import type { RouteBindingContext } from './route-contracts.js';
 import { bindJsonModel, validateJsonModel, type JsonModelObject, type JsonModelObjectRule,
   type JsonModelRule, type JsonModelSchema } from './json-model-binding.js';
 import { BindingError, queryValue, booleanValue, integerValue, guidValue, type QueryValues } from './binding.js';
@@ -16,7 +17,9 @@ const fields: Readonly<Record<string, JsonModelRule>> = { ...Object.fromEntries(
 const root = { type: 'object', nullable: true, clrType: reference, reference } satisfies JsonModelObjectRule;
 const schema = { definitions: { ...playbackBodySchema.definitions, [reference]: { fields, defaults: { DirectPlayProtocols: [] }, required: ['DirectPlayProtocols'] } } } satisfies JsonModelSchema;
 
-export function bindOpenLiveStreamBody(body: unknown, source?: string | null) {
+const embySchema = withEmbyDeviceProfile(schema);
+export function bindOpenLiveStreamBody(body: unknown, source?: string | null, context?: RouteBindingContext) {
+  if (context?.embyClient) return validateJsonModel(bindJsonModel(body, { schema: embySchema, root, source }), { schema: embySchema, root });
   return validateJsonModel(bindJsonModel(body, { schema, root, source }), { schema, root });
 }
 
