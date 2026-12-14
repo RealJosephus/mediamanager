@@ -248,6 +248,16 @@ test('library resume limits survive restart and affect only play state in the se
   assert.equal(await play(state.additionalPath, 4, 400, 24), 240000000n);
   assert.equal((await save({ MinResumePct: null })).status, 204);
   assert.equal(await play(state.mediaPath, 5, 400, 24), 240000000n);
+  const updateMinimum = (MinResumePct: number) => state.request('/emby/System/Configuration/Partial', { body: { MinResumePct } });
+  assert.equal((await updateMinimum(1)).status, 204);
+  const page = await state.request('/emby/Library/VirtualFolders', { method: 'GET' });
+  const effective = fixtureObject(fixtureRows(page.body).find(folder => folder.Name === 'Movies'), 'LibraryOptions');
+  assert.equal(effective.MinResumePct, 1);
+  assert.equal((await save({ ...effective, MinResumePct: '1' })).status, 204);
+  assert.equal(await play(state.mediaPath, 6, 90, 4), 40000000n);
+  assert.equal((await updateMinimum(8)).status, 204);
+  assert.equal(await play(state.mediaPath, 7, 90, 4), 0n);
+  assert.equal(await play(state.mediaPath, 8, 90, 9), 90000000n);
 });
 
 test('postgres: top-level scan removes a library whose configuration directory became a regular file', enabled, async t => {
