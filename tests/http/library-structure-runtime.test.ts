@@ -126,6 +126,41 @@ test('postgres: library structure HTTP preserves options, shortcuts, deferred re
   assert.match(await fs.readFile(path.join(state.configurationDirectoryPath, 'system.xml'), 'utf8'), /preserved/);
 });
 
+test('Emby Access replaces imported folder exclusions with an explicit selection and limits the actual user views', enabled, async t => {
+  const state = await setup(t);
+  assert.equal((await state.create('Movies')).status, 204);
+  assert.equal((await state.request('/Library/VirtualFolders?name=Other&collectionType=movies',
+    { body: { LibraryOptions: { PathInfos: [{ Path: state.additionalPath }] } } })).status, 204);
+  const selectable = await state.request('/emby/Library/SelectableMediaFolders?IsHidden=false', { method: 'GET' });
+  assert.equal(selectable.status, 200);
+  const folders = fixtureRows(selectable.body);
+  const movies = fixtureString(folders.find(folder => folder.Name === 'Movies'), 'Id');
+  const other = fixtureString(folders.find(folder => folder.Name === 'Other'), 'Id');
+  const source = await state.runtime.users.createUser({ Name: 'Restricted' });
+  const post = (id: string, body: object) => state.request('/emby/Users/' + id + '/Policy', { body });
+  const views = async (id: string) => {
+    const response = await state.request('/emby/Users/' + id + '/Views', { method: 'GET' });
+    assert.equal(response.status, 200);
+    return fixtureRows(response.body, 'Items').map(view => view.Id).filter(id => id === movies || id === other);
+  };
+  assert.equal((await post(source.Id, { ...source.Policy, BlockedMediaFolders: [movies] })).status, 204);
+  assert.deepEqual(await views(source.Id), [other]);
+  const copy = await state.request('/emby/Users/New', { body: { Name: 'Restricted Copy',
+    CopyFromUserId: source.Id, UserCopyOptions: ['userpolicy'] } });
+  assert.equal(copy.status, 200);
+  const id = fixtureString(copy.body, 'Id'), policy = fixtureObject(copy.body, 'Policy');
+  assert.deepEqual(policy.BlockedMediaFolders, [movies]);
+  assert.deepEqual(await views(id), [other]);
+  assert.equal((await post(id, { ...policy, EnableAllFolders: false, EnabledFolders: [movies],
+    BlockedMediaFolders: null, ExcludedSubFolders: [] })).status, 204);
+  await state.reopen();
+  const profile = await state.request('/emby/Users/' + id, { method: 'GET' });
+  assert.deepEqual(fixtureValue(profile.body, 'Policy', 'EnabledFolders'), [movies]);
+  assert.deepEqual(fixtureValue(profile.body, 'Policy', 'BlockedMediaFolders'), []);
+  assert.deepEqual(await views(id), [movies]);
+  assert.deepEqual(await views(source.Id), [other]);
+});
+
 test('library resume limits survive restart and affect only play state in the selected library', enabled, async t => {
   const state = await setup(t);
   assert.equal((await state.create('Movies')).status, 204);
