@@ -206,6 +206,7 @@ test('scheduled task start acknowledges registered background work and cancellat
     await completedFinally.cancel.promise;
     assert.equal((await fetch(`${application.origin}/ScheduledTasks/Running/missing`, { method: 'POST' })).status, 404);
     assert.equal((await fetch(`${application.origin}/ScheduledTasks/Running/missing`, { method: 'DELETE' })).status, 404);
+    assert.equal((await fetch(`${application.origin}/emby/ScheduledTasks/Running/missing/Delete`, { method: 'POST' })).status, 404);
   } finally {
     completion.resolve({
       Id: taskId, Name: task.Name, Key: task.Key, Status: 'Completed',
@@ -234,6 +235,7 @@ test('scheduled task routes require elevation and report missing task configurat
     assert.equal((await fetch(`${reader.origin}/ScheduledTasks`)).status, 403);
     assert.equal((await fetch(`${reader.origin}/ScheduledTasks/${taskId}`)).status, 403);
     assert.equal((await fetch(`${reader.origin}/ScheduledTasks/Running/${taskId}`, { method: 'POST' })).status, 403);
+    assert.equal((await fetch(`${reader.origin}/emby/ScheduledTasks/Running/${taskId}/Delete`, { method: 'POST' })).status, 403);
     assert.equal((await fetch(`${reader.origin}/ScheduledTasks/${taskId}/Triggers`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '[]'
     })).status, 403);

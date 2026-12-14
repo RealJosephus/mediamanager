@@ -80,6 +80,9 @@ test('postgres: library structure HTTP preserves options, shortcuts, deferred re
   assert.equal(fixtureValue(page.body, 'TotalRecordCount'), 1);
   assert.equal(fixtureValue(page.body, 'Items', 0, 'Name'), 'Movies');
   const original = (await state.list())[0]; assert.ok(fixtureValue(original, "ItemId")); assert.equal(original.CollectionType, 'movies');
+  const selectable = await state.request('/emby/Library/SelectableMediaFolders?IsHidden=false', { method: 'GET' });
+  assert.equal(selectable.status, 200);
+  assert.ok(fixtureRows(selectable.body).some(folder => folder.Name === 'Movies' && folder.Id === original.ItemId));
   assert.equal((await state.request('/Library/VirtualFolders/Paths', { body: { Name: 'Movies', Path: 'ignored', PathInfo: { Path: state.additionalPath } } })).status, 204);
   const options = fixtureObject((await state.list())[0], 'LibraryOptions');
   assert.deepEqual(fixtureValue(options, "PathInfos"), [{ Path: state.mediaPath }, { Path: state.additionalPath }]);
@@ -114,6 +117,9 @@ test('postgres: library structure HTTP preserves options, shortcuts, deferred re
   await state.runtime.libraryScanLifecycle!.validateTopLibraryFolders({ removeRoot: true });
   assert.deepEqual(fixtureValue((await state.list())[0], "LibraryOptions"), requested);
   assert.equal((await state.request('/Library/VirtualFolders?name=' + encodeURIComponent(finalName), { method: 'DELETE' })).status, 204);
+  assert.equal((await state.request('/emby/Library/VirtualFolders?name=Disposable&refreshLibrary=false')).status, 204);
+  assert.equal((await state.request('/emby/Library/VirtualFolders/Delete?name=Disposable&refreshLibrary=false')).status, 204);
+  assert.ok(!(await state.list()).some(folder => folder.Name === 'Disposable'));
   assert.deepEqual(await state.list(), []);
   assert.equal((await state.adapter.stat('/Movies/Present.txt')).kind, 'file'); assert.equal((await state.adapter.stat('/Additional/Present.txt')).kind, 'file');
   assert.match(await fs.readFile(path.join(state.configurationDirectoryPath, 'system.xml'), 'utf8'), /preserved/);

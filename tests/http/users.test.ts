@@ -237,6 +237,29 @@ test('Emby user patches preserve omitted fields and password forms keep the orig
   assert.equal((await signIn('next & secret')).status, 200);
 });
 
+test('Emby user forms, capability discovery and revocations retain admin authorization', async t => {
+  const { request, adminToken } = await setup(t);
+  const form = { method: 'POST', contentType: 'application/x-www-form-urlencoded; charset=UTF-8', body: 'Name=Web+Reader' };
+  assert.equal((await request('/Users/New', { ...form, token: adminToken })).status, 415);
+  const created = await request<TestedUser>('/emby/Users/New', { ...form, token: adminToken });
+  assert.equal(created.status, 200);
+  assert.equal(created.data.Name, 'Web Reader');
+  assert.equal(created.data.Policy.EnableMediaPlayback, true);
+  const profile = '/emby/Features?FeatureType=User';
+  assert.deepEqual((await request(profile, { token: adminToken })).data, []);
+  const login = await request('/Users/AuthenticateByName', { method: 'POST', body: { Username: created.data.Name, Pw: '' } });
+  const token = login.data.AccessToken;
+  assert.equal((await request(profile, { token })).status, 403);
+  const remove = `/emby/Users/${created.data.Id}/Delete`;
+  assert.equal((await request(remove, { method: 'POST', token })).status, 403);
+  assert.equal((await request(remove, { method: 'POST', token: adminToken })).status, 204);
+  assert.equal((await request('/Users/Me', { token })).status, 401);
+  await request('/Auth/Keys?app=Disposable', { method: 'POST', token: adminToken });
+  const key = (await request('/Auth/Keys', { token: adminToken })).data.Items[0].AccessToken;
+  assert.equal((await request(`/emby/Auth/Keys/${key}/Delete`, { method: 'POST', token: adminToken })).status, 204);
+  assert.equal((await request('/Users', { token: key })).status, 401);
+});
+
 test('Emby dashboard lists require elevation and count matches before paging', async t => {
   const { request, runtime, adminToken } = await setup(t);
   const reader = await runtime.users.createUser({ Name: 'Reader', Password: 'reader password' });

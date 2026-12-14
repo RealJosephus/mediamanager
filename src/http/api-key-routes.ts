@@ -17,7 +17,7 @@ export function registerApiKeyRoutes(add: RouteRegistrar, { apiKeys }: { apiKeys
   const policy = 'RequiresElevation';
   add('GET', '/Auth/Keys', () => apiKeys.list(), { policy });
   add('POST', '/Auth/Keys', async context => apiKeyDto(await apiKeys.create(context.queryInput)), { policy, bindQuery: bindApplication });
-  add('DELETE', '/Auth/Keys/{key}', async context => {
+  for (const [method, path] of [['DELETE', '/Auth/Keys/{key}'], ['POST', '/Auth/Keys/{key}/Delete']] as const) add(method, path, async context => {
     await apiKeys.revoke(context.queryInput);
     return noContent();
   }, { policy, bindQuery: bindKey });

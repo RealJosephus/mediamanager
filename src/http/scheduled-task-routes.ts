@@ -53,7 +53,7 @@ export function registerScheduledTaskRoutes(add: RouteRegistrar, { tasks, onErro
     return noContent();
   }, { policy: 'RequiresElevation' });
 
-  add('DELETE', '/ScheduledTasks/Running/{taskId}', context => {
+  for (const [method, path] of [['DELETE', '/ScheduledTasks/Running/{taskId}'], ['POST', '/ScheduledTasks/Running/{taskId}/Delete']] as const) add(method, path, context => {
     const manager = required();
     if (!manager.has(context.params.taskId)) return notFound();
     let cancellation;

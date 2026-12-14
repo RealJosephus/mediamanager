@@ -136,6 +136,9 @@ test('real runtime HTTP binds session bodies and user data without losing Int64 
     assert.equal((await call(`/Users/${second.Id}/FavoriteItems/${itemId}`, { token, method: 'POST' })).status, 403);
     const userRoute = `/emby/Users/${first.Id}`;
     const post = (route: string) => call(route, { token, method: 'POST' });
+    const rating = `${userRoute}/Items/${itemId}/Rating`;
+    await post(rating + '?Likes=true');
+    assert.equal('Likes' in fixtureObject((await post(rating + '/Delete')).body), false);
     assert.equal((await post(`/emby/Users/${second.Id}/FavoriteItems/${itemId}/Delete`)).status, 403);
     assert.equal((await post(`/emby/Users/${second.Id}/TrackSelections/audio/Delete`)).status, 403);
     for (const [action, field] of [['FavoriteItems', 'IsFavorite'], ['PlayedItems', 'Played']] as const) {
