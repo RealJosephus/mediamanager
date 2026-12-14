@@ -159,7 +159,7 @@ export class LiveTvSourcesService {
   }
 
   getTunerHosts() {
-    return this.#run(false, async access => {
+    return this.#run(false, async (access: SourceRead) => {
       const tuners = (await access.getConfiguration())?.TunerHosts ?? [];
       return tuners.filter(tuner => tuner != null).map(tuner => ({
         Id: tuner.Id, Type: tuner.Type, FriendlyName: tuner.FriendlyName, Url: tuner.Url,
@@ -168,7 +168,7 @@ export class LiveTvSourcesService {
   }
 
   getListingProviders() {
-    return this.#run(false, async access => {
+    return this.#run(false, async (access: SourceRead) => {
       const providers = (await access.getConfiguration())?.ListingProviders ?? [];
       // The Web setup list uses references to tuners, never provider credentials.
       return providers.filter(provider => provider != null).map(provider => ({
