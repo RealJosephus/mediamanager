@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { readAuthorization } from '../core/authorization.js';
 import type { AuthorizationInfo } from '../core/authorization.js';
@@ -122,6 +122,17 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
   declare readonly logger: NonNullable<AuthenticationOptions<Database, User, Dto>['logger']>;
   declare syncPlay?: { isUserActive(userId: string): boolean };
   #loginTails = new Map<string, Promise<unknown>>();
+  #passwordLogins = new Map<string, { expires: number; stamp: string }>();
+
+  #passwordStamp(user: AuthenticatedUser, remote?: string | null) {
+    return createHash('sha256').update(JSON.stringify([user.Id, user.Password, remote])).digest('hex');
+  }
+
+  consumePasswordLogin(token: string, user: AuthenticatedUser, remote?: string | null) {
+    const login = this.#passwordLogins.get(token);
+    this.#passwordLogins.delete(token);
+    return Boolean(login && login.expires > this.now().getTime() && login.stamp === this.#passwordStamp(user, remote));
+  }
   constructor({ store, users, sessions, activities, serverId, serverName = 'MediaManager', serverVersion = '13.0.0',
     enableLegacyAuthorization = false, isLocalNetwork = isDefaultLocalNetwork, now = () => new Date(),
     logger = { error() {} } }: Partial<AuthenticationOptions<Database, User, Dto>> = {}) {
@@ -274,7 +285,18 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
       if (!current || current.Policy.IsDisabled || current.Password !== user.Password) {
         throw domainError(401, 'Invalid username or password entered.');
       }
-      return this.#createSession(current, client, { remoteEndPoint, responseUser: user });
+      const session = await this.#createSession(current, client, { remoteEndPoint, responseUser: user });
+      // Emby Web hides its current-password field. Only a recent password login
+      // can substitute for it, once, on the same connection identity and credential.
+      if (client.Client.toLowerCase() === 'emby web' && input.Pw && current.Password) {
+        const now = this.now().getTime();
+        for (const [token, login] of this.#passwordLogins) {
+          if (login.expires > now && this.#passwordLogins.size < 1024) break;
+          this.#passwordLogins.delete(token);
+        }
+        this.#passwordLogins.set(session.AccessToken, { expires: now + 300_000, stamp: this.#passwordStamp(current, remoteEndPoint) });
+      }
+      return session;
     });
   }
 
@@ -367,6 +389,7 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
     this.#notifyTokenRevoked(token);
   }
   #notifyTokenRevoked(token: string) {
+    this.#passwordLogins.delete(token);
     const failures: unknown[] = [];
     for (const listener of this.rawListeners('TokenRevoked')) {
       try { listener.call(this, token); } catch (error) { failures.push(error); }
