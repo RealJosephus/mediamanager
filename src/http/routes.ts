@@ -346,7 +346,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
 
   add('GET', '/ItemTypes', async context => library.queryItemTypes(itemQuery(context), {
     user: await requestUser(context, { required: false, currentEmbyUser: true }), isApiKey: context.auth.IsApiKey, signal: context.signal,
-  }, embyListOptions(context.query)));
+  }, embyListOptions(context.query)), { abortOnDisconnect: true });
   add('GET', ['/Items', '/Users/{userId}/Items'], async context => {
     try {
       const result = await library.queryItems(itemQuery(context), {

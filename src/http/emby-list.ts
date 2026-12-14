@@ -3,7 +3,8 @@ import { BindingError, integerValue, queryValue, type QueryValues } from './bind
 export function embyListOptions(query: QueryValues) {
   const startIndex = integerValue(queryValue(query, 'startIndex'), 'startIndex', 0);
   const limit = integerValue(queryValue(query, 'limit'), 'limit');
-  if (startIndex < 0 || (limit != null && limit < 0)) throw new BindingError('limit', 'Page bounds must be non-negative.');
+  if (startIndex < 0) throw new BindingError('startIndex', 'The start index must be non-negative.');
+  if (limit != null && limit < 0) throw new BindingError('limit', 'The limit must be non-negative.');
   return { startIndex, limit, searchTerm: queryValue(query, 'searchTerm')?.trim(),
     sortBy: queryValue(query, 'sortBy')?.split(',')[0].toLowerCase(),
     descending: queryValue(query, 'sortOrder')?.split(',')[0].toLowerCase() === 'descending' };
@@ -12,7 +13,7 @@ export function embyListOptions(query: QueryValues) {
 // Virtual folders and logs are already enumerated from the filesystem by their owners.
 export function embyFilePage<Item extends { Name: string }>(query: QueryValues, items: Item[]) {
   const { startIndex, limit, searchTerm, sortBy, descending } = embyListOptions(query);
-  const found = searchTerm ? items.filter(item => item.Name.toLowerCase().includes(searchTerm.toLowerCase())) : items;
+  const found = searchTerm ? items.filter(item => item.Name.toLowerCase().includes(searchTerm.toLowerCase())) : [...items];
   if (sortBy) {
     const key = sortBy === 'datemodified' ? 'DateModified' : sortBy === 'datecreated' ? 'DateCreated' : 'Name';
     const value = (item: Item) => String(Reflect.get(item, key) ?? item.Name);

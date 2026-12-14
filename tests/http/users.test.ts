@@ -238,6 +238,9 @@ test('Emby dashboard lists require elevation and count matches before paging', a
   assert.deepEqual(first.data.Items.map(user => user.Name), ['Reader']);
   const beyond = await request<Page>('/emby/Users/Query?SearchTerm=ead&StartIndex=1', options);
   assert.deepEqual(beyond.data, { Items: [], TotalRecordCount: 1 });
+  const invalid = await request<BindingProblem>('/emby/Users/Query?StartIndex=-1', options);
+  assert.equal(invalid.status, 400);
+  assert.ok(invalid.data.errors.startIndex);
   const logs = await request<Page>('/emby/System/Logs/Query?Limit=0', options);
   assert.equal(logs.status, 200);
   assert.deepEqual(logs.data.Items, []);
