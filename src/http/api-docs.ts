@@ -14,6 +14,9 @@ function operation(route: Route, models: ApiModels) {
   });
   const anonymous = route.isPublic === true;
   const conditional = typeof route.isPublic === 'function';
+  const media = route.path.endsWith('/PlaybackInfo')
+    || (route.method === 'GET' || route.method === 'HEAD') && /^\/(?:Videos|Audio)\/\{[^}]+\}\//iu.test(route.path);
+  const authentication = [{ MediaBrowser: [] }, ...(media ? [{ EmbyToken: [] }, { ApiKey: [] }, { EmbyApiKey: [] }, { EmbyQueryToken: [] }] : [])];
   const policies = typeof route.policy === 'function' ? ['Conditional'] : [route.policy].flat();
   const content = {
     'application/json': { schema: bodySchema },
@@ -28,7 +31,7 @@ function operation(route: Route, models: ApiModels) {
     summary: route.method + ' ' + route.path,
     parameters: [...route.names.map((name, index) => ({ name, in: 'path', required: true,
       schema: models.schema(contract.path?.[index] ?? 'string') })), ...query],
-    security: anonymous ? [] : conditional ? [{}, { MediaBrowser: [] }] : [{ MediaBrowser: [] }],
+    security: anonymous ? [] : conditional ? [{}, ...authentication] : authentication,
     'x-authorization-policies': anonymous ? [] : policies,
     ...(route.body ? { requestBody: { required: !route.optionalBody, description: route.bodyType, content } } : {}),
     responses: apiResponses(contract, models, route.method === 'HEAD'),
@@ -52,8 +55,13 @@ export function apiDocument(routes: readonly Route[], version: string, baseUrl: 
     openapi: '3.0.3',
     info: { title: 'MediaManager API', version, description: 'Live routes with Jellyfin query parameters and data models. Client extensions and plugin responses may include additional fields.' },
     servers: [{ url: baseUrl || '/' }],
-    components: { schemas: models.schemas, securitySchemes: { MediaBrowser: { type: 'apiKey', in: 'header', name: 'Authorization',
-      description: 'MediaBrowser Token="your access token"' } } },
+    components: { schemas: models.schemas, securitySchemes: {
+      MediaBrowser: { type: 'apiKey', in: 'header', name: 'Authorization', description: 'MediaBrowser Token="your access token"' },
+      EmbyToken: { type: 'apiKey', in: 'header', name: 'X-Emby-Token' },
+      EmbyQueryToken: { type: 'apiKey', in: 'query', name: 'X-Emby-Token' },
+      ApiKey: { type: 'apiKey', in: 'query', name: 'ApiKey', description: 'Jellyfin media URL access token.' },
+      EmbyApiKey: { type: 'apiKey', in: 'query', name: 'api_key', description: 'Emby media URL access token.' },
+    } },
     paths,
   };
 }
