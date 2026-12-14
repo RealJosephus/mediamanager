@@ -39,6 +39,7 @@ const models: Record<string, Model> = {
 };
 const extraFields: Record<string, Record<string, string>> = {
   BaseItemDto: { Subviews: 'string[]' },
+  ChapterInfo: { MarkerType: 'string' },
   SystemInfo: { HttpServerPortNumber: 'int', HttpsPortNumber: 'int' },
   UserConfiguration: { IntroSkipMode: 'IntroSkipMode', ResumeRewindSeconds: 'int' },
   LibraryOptions: { MinResumePct: 'int?', MaxResumePct: 'int?', MinResumeDurationSeconds: 'int?' },

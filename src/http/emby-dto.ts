@@ -2,6 +2,8 @@ import { BindingError, guidValue, member, type ParsedRequestBody } from './bindi
 import { userDataCopyOptions } from '../users/user-data-copy.js';
 import { skipModes, type EmbyPreferences } from '../users/emby-preferences.js';
 import type { UserService } from '../users/user-service.js';
+import type { UserSnapshot } from '../users/user-contracts.js';
+import type { SegmentReader } from './media-segment-routes.js';
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   value != null && typeof value === 'object' && !Array.isArray(value);
@@ -34,6 +36,35 @@ export function embyLibraryItem(value: unknown): unknown {
 
 export function embyLibraryPage(value: unknown) {
   return isObject(value) && Array.isArray(value.Items) ? { ...value, Items: value.Items.map(embyLibraryItem) } : value;
+}
+
+const ticks = (value: unknown) => typeof value === 'bigint' ? value
+  : typeof value === 'number' && Number.isSafeInteger(value) ? BigInt(value) : undefined;
+
+// Emby Web reads timed boundaries from Chapters. Use the same user and
+// provider selection as /MediaSegments, including disabled library providers.
+export async function embyItemDetail(value: unknown, segments: SegmentReader | undefined,
+  user: UserSnapshot | null, signal: AbortSignal) {
+  if (!segments || !isObject(value) || typeof value.Id !== 'string' || !Array.isArray(value.MediaSources)
+    || !value.MediaSources.some(source => isObject(source) && source.HasSegments === true)) return embyLibraryItem(value);
+  const chapters: { time: bigint; chapter: unknown }[] = [];
+  if (Array.isArray(value.Chapters)) for (const chapter of value.Chapters) {
+    chapters.push({ time: isObject(chapter) ? ticks(chapter.StartPositionTicks) ?? 0n : 0n, chapter });
+  }
+  const initial = chapters.length;
+  await segments.read(value.Id, { user, signal, includeSegmentTypes: [1, 4, 5], async consume(_metadata, pages) {
+    for await (const page of pages) for (const row of page) {
+      if (!isObject(row)) continue;
+      const marker = row.Type === 'Intro' ? 'Intro' : row.Type === 'Outro' ? 'Credits' : row.Type === 'Commercial' ? 'Commercials' : null;
+      const start = ticks(row.StartTicks), end = ticks(row.EndTicks);
+      if (!marker || start == null || start < 0n || end == null || end <= start) continue;
+      chapters.push({ time: start, chapter: { StartPositionTicks: start, MarkerType: marker + 'Start' } },
+        { time: end, chapter: { StartPositionTicks: end, MarkerType: marker + 'End' } });
+    }
+  } });
+  if (chapters.length === initial) return value;
+  chapters.sort((a, b) => a.time < b.time ? -1 : a.time > b.time ? 1 : 0);
+  return { ...value, Chapters: chapters.map(entry => entry.chapter) };
 }
 
 export async function embyUserResponse(value: unknown, users: Pick<UserService, 'embyPreferences'>) {

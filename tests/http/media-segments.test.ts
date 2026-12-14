@@ -20,6 +20,7 @@ import { BinaryResult } from '../../src/http/binary-result.js';
 import type { RouteContext, RouteHandler } from '../../src/http/route-contracts.js';
 import type { SegmentLibrary } from '../../src/library/media-segment-service.js';
 import { registerMediaSegmentRoutes } from '../../src/http/media-segment-routes.js';
+import { embyItemDetail } from '../../src/http/emby-dto.js';
 import { DomainStore } from '../../src/database/domain-store.js';
 import { SqliteDatabase } from '../../src/database/sqlite.js';
 import { AuthenticationService } from '../../src/users/authentication-service.js';
@@ -225,6 +226,27 @@ test('MediaSegments uses actual MVC and Native EF rows with bounded PG HTTP deli
   await writeFile(path.join(output, 'report.json'), stringifyNativeJson(report)!);
   if (cleanup.length) throw new AggregateError(failed ? [primary, ...cleanup] : cleanup, 'Media segment differential cleanup failed.', failed ? { cause: primary } : undefined);
   if (failed) throw primary;
+});
+
+test('Emby chapter markers retain original chapters, provider selection and 64-bit ticks', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
+}, async t => {
+  const database = await createPostgresTestDatabase(t, 'emby_chapter_markers');
+  const control = { sample: { disabled: ['Secondary'] } };
+  const app = await application(database, control, []);
+  t.after(() => app.close());
+  const end = 9007199254740993n;
+  for (const [provider, type] of [['Control Primary', 5], ['Secondary', 4]] as const) {
+    await database.insert('MediaSegments', { Id: nativeGuid(randomUUID()), ItemId: nativeGuid(itemId),
+      SegmentProviderId: mediaSegmentProviderId(provider), Type: type, StartTicks: 1n, EndTicks: end });
+  }
+  const existing = { Name: 'Opening', StartPositionTicks: 2n };
+  const dto = { Id: itemId, MediaSources: [{ HasSegments: true }], Chapters: [existing] };
+  const detail = await embyItemDetail(dto, app.segments, null, new AbortController().signal);
+  assert.deepEqual(fixtureValue(detail, 'Chapters'), [
+    { StartPositionTicks: 1n, MarkerType: 'IntroStart' }, existing, { StartPositionTicks: end, MarkerType: 'IntroEnd' },
+  ]);
+  assert.deepEqual(dto.Chapters, [existing]);
 });
 
 test('media segment cursor failures release real PG resources and the same HTTP consumer recovers', {

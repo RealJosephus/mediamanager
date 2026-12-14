@@ -258,6 +258,22 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
     assert.equal((await reloaded.json()).Configuration.RememberSubtitleSelections, !before);
     report.steps.push('user-preference-partial-readback');
     await page.goto(home);
+    await page.locator('.headerSettingsButton:visible').click();
+    await visible('App Settings').click();
+    await visible('Playback').click();
+    const rewind = page.locator('.selectResumeRewind:visible'), intro = page.locator('.selectIntroSkip:visible');
+    const selectPreference = async (control: typeof rewind, value: string) => {
+      const [saved] = await Promise.all([responseFor(/\/Configuration\/Partial$/iu), control.selectOption(value)]);
+      assert.equal(saved.status(), 204);
+    };
+    await selectPreference(rewind, '15');
+    await selectPreference(intro, 'ShowButton');
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector<HTMLSelectElement>('.selectResumeRewind')?.value === '15'
+      && document.querySelector<HTMLSelectElement>('.selectIntroSkip')?.value === 'ShowButton');
+    await selectPreference(intro, 'None');
+    report.steps.push('rewind-intro-save-and-reload');
+    await page.goto(home);
     await visible('Web Movies').click();
     await page.waitForURL(/\/videos(?:[?/]|$)/iu);
     await visible('Web feature').waitFor();
@@ -296,9 +312,21 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
         !video.paused && !video.error && video.videoWidth > 0 && video.readyState >= 2 && video.currentTime >= 3))]);
     assert.equal(playing.status(), 204);
     assert.equal(progress.status(), 204);
+    await page.locator('video').first().evaluate((element: HTMLVideoElement) => { element.currentTime = 35; });
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('video')).some(video =>
+      !video.paused && video.readyState >= 2 && video.currentTime >= 36));
     const [stopped] = await Promise.all([responseFor(/\/Sessions\/Playing\/Stopped$/iu), page.goBack()]);
     assert.equal(stopped.status(), 204);
     report.steps.push('decoded-original-video', 'playback-progress-and-stop');
+    const position = Number((await fixture.savedUserData(movieId))[0].PlaybackPositionTicks) / 10_000_000;
+    assert.ok(position >= 34 && position < 60, `Expected saved progress near the seek position, received ${position}`);
+    const [resumed] = await Promise.all([responseFor(/\/Sessions\/Playing$/iu), page.locator('.btnResume:visible').first().click()]);
+    assert.equal(resumed.status(), 204);
+    await page.waitForFunction(expected => Array.from(document.querySelectorAll('video')).some(video =>
+      !video.paused && video.readyState >= 2 && video.videoWidth > 0 && Math.abs(video.currentTime - expected) < 3), position - 15);
+    const [secondStop] = await Promise.all([responseFor(/\/Sessions\/Playing\/Stopped$/iu), page.goBack()]);
+    assert.equal(secondStop.status(), 204);
+    report.steps.push('decoded-resume-with-fifteen-second-rewind');
     const newPassword = randomUUID();
     fixture.secrets.add(newPassword);
     const profile = new URL(home);

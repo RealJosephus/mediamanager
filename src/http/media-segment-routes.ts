@@ -54,7 +54,7 @@ export function bindMediaSegmentQuery(query: QueryValues, params: RouteParameter
   return { itemId, includeSegmentTypes: supplied ? types : null };
 }
 
-interface SegmentReader {
+export interface SegmentReader {
   read(itemId: string | undefined, options: {
     user?: RouteAuthentication['User'];
     includeSegmentTypes?: readonly number[] | null;
