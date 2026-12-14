@@ -485,7 +485,8 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     for (const source of sources) if (source.Protocol === 'File') source.Path = substitutePath(source.Path, this.configuration.PathSubstitutions);
     for (const source of sources) this.#publishedLivePath(source, request);
     if (posted && options.AutoOpenLiveStream === true) {
-      const source = selectedId ? sources.find(value => sourceKey(value) === selectedId) : sources[0];
+      // Opening the tuner requires an exact ID match.
+      const source = selectedId ? sources.find(value => value.Id === options.MediaSourceId) : sources[0];
       if (source?.RequiresOpening && !source.LiveStreamId?.trim()) {
         const opened = await this.openLiveStream({ ...options, OpenToken: source.OpenToken, ItemId: itemId, PlaySessionId: result.PlaySessionId },
           { user, auth, embyClient, remoteEndPoint, request, signal });
