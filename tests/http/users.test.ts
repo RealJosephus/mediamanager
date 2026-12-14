@@ -12,7 +12,7 @@ import { PostgresDatabase } from '../../src/database/postgres.js';
 import { createTestRuntime } from '../helpers/runtime.ts';
 import { nativeGuid } from '../../src/users/native.js';
 import { UserService } from '../../src/users/user-service.js';
-import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestConnectionString } from '../database/postgres-fixture.ts';
+import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestConnectionString, postgresTestRow } from '../database/postgres-fixture.ts';
 
 interface UserRequestOptions {
   method?: string;
@@ -44,7 +44,8 @@ async function setup(t: import('node:test').TestContext) {
   database = await createPostgresTestDatabase(null, 'http_users');
   runtime = await createTestRuntime({ database,
     configuration: { IsStartupWizardCompleted: true, UICulture: 'en-US', CastReceiverApplications: [{ Id: 'F007D354' }] },
-    serverId: '123456781234123412341234567890ab', serverName: 'Isolated Test', programDataPath, metadataPath: path.join(programDataPath, 'metadata') });
+    serverId: '123456781234123412341234567890ab', serverName: 'Isolated Test', programDataPath, metadataPath: path.join(programDataPath, 'metadata'),
+    imageOptions: { userImagePath: path.join(programDataPath, 'users') } });
   const admin = await runtime.users.createUser({ Name: 'Administrator', Password: 'admin password' });
   await runtime.users.updatePolicy(admin.Id, { ...admin.Policy, IsAdministrator: true, IsHidden: false });
   const base = `http://127.0.0.1:${runtime.networkHost.listeners.find(listener => listener.scheme === 'http')!.port}`;
@@ -68,6 +69,43 @@ async function setup(t: import('node:test').TestContext) {
   assert.equal(login.status, 200);
   return { runtime, request, admin, adminToken: login.data.AccessToken };
 }
+
+test('Emby previews and deletes only authorized playlists, profile images and artwork', async t => {
+  const { runtime, request, admin, adminToken } = await setup(t);
+  const owner = await runtime.users.createUser({ Name: 'Owner', Password: 'password' });
+  const login = await request('/Users/AuthenticateByName', { method: 'POST', body: { Username: 'Owner', Pw: 'password' } });
+  assert.equal(login.status, 200);
+  const user = { token: login.data.AccessToken }, elevated = { token: adminToken, device: 'admin-device' };
+  const administrator = requireFixture(await runtime.users.getUser(admin.Id), 'administrator');
+  const movie = nativeGuid('21212121212121212121212121212121');
+  await runtime.store.transaction(db => db.insert('BaseItems', postgresTestRow('BaseItems', {
+    Id: movie, Name: 'Keep', Type: 'MediaBrowser.Controller.Entities.Movies.Movie', Path: 'Z:\\Media\\Keep.mkv',
+    MediaType: 'Video', IsMovie: true, Data: '{}',
+  })));
+  const playlist = await runtime.playlists!.create({ name: 'Temporary', ids: [movie], user: administrator, isPublic: true });
+  assert.equal((await runtime.playlists!.get(playlist.Id, { user: administrator })).ItemIds.length, 1);
+  const item = '/emby/Items/' + playlist.Id, remove = '/emby/Items/Delete?Ids=' + playlist.Id;
+  assert.equal((await request(item + '/DeleteInfo', user)).status, 401);
+  assert.equal((await request(remove, { ...user, method: 'POST' })).status, 401);
+  const preview = await request(item + '/DeleteInfo', elevated);
+  assert.equal(preview.status, 200);
+  assert.deepEqual(preview.data, { Paths: [] });
+  const picture = (await readFile(new URL('../images/fixtures/processor/single.png', import.meta.url))).toString('base64');
+  const profile = '/emby/Users/' + owner.Id + '/Images/Primary';
+  const poster = item + '/Images/Primary';
+  for (const [url, auth] of [[profile, user], [poster, elevated]] as const) {
+    assert.equal((await request(url, { ...auth, method: 'POST', body: picture, contentType: 'image/png' })).status, 204, url);
+    assert.equal((await request(url, auth)).status, 200, url);
+    assert.equal((await request(url + '/Delete', { ...auth, method: 'POST' })).status, 204, url);
+    assert.equal((await request(url, auth)).status, 404, url);
+  }
+  assert.equal((await request(poster + '/0/Delete', { ...user, method: 'POST' })).status, 403);
+  assert.equal((await request('/emby/Users/' + admin.Id + '/Images/Primary/Delete', { ...user, method: 'POST' })).status, 403);
+  assert.equal((await request(remove, { ...elevated, method: 'POST' })).status, 204);
+  assert.equal((await request(item + '/DeleteInfo', elevated)).status, 404);
+  await assert.rejects(runtime.playlists!.get(playlist.Id, { user: administrator }), error => failureProperty(error, 'status') === 404);
+  assert.ok(await runtime.library.itemCreation!.getItemById(movie));
+});
 
 test('HTTP user deletion revokes tokens, transfers ownership and preserves the removed private Playlist source', async t => {
   const { runtime, request, admin, adminToken } = await setup(t);

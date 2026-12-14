@@ -110,13 +110,13 @@ function imageMutation(context: ImageBindingContext, { deleteImage = false, reor
   return options;
 }
 
-function profileMutationUser(context: Pick<RouteContext, 'params' | 'query' | 'request'> & {
+function profileMutationUser(context: Pick<RouteContext, 'params' | 'query'> & {
   auth: { UserId?: string | null; User?: { Id: string } | null; IsAdministrator?: boolean };
-}) {
+}, deleting = false) {
   const { params, query, auth } = context;
   const explicitId = guid(params.userId ?? queryValue(query, 'userId'), 'userId');
   if (params.imageType !== undefined) enumeration(params.imageType, 'imageType', imageTypes);
-  number(params.index ?? (params.userId && context.request.method === 'DELETE' ? queryValue(query, 'index') : undefined), 'index');
+  number(params.index ?? (params.userId && deleting ? queryValue(query, 'index') : undefined), 'index');
   const id = explicitId && wireGuid(explicitId);
   if (!id || /^0+$/.test(id)) return auth.UserId ?? auth.User?.Id ?? '00000000-0000-0000-0000-000000000000';
   if (!auth.IsAdministrator && id !== auth.UserId) throw httpError(403, 'Forbidden');
@@ -151,7 +151,7 @@ export function registerImageRoutes(add: RouteRegistrar, { images }: { images?: 
     await images.uploadItem(imageMutation(context), context, signal => imageUpload(context.request, signal));
     return noContent();
   }), elevation);
-  add('DELETE', itemPaths, context => handled(async () => {
+  for (const method of ['DELETE', 'POST'] as const) add(method, method === 'POST' ? itemPaths.map(path => path + '/Delete') : itemPaths, context => handled(async () => {
     await images.deleteItem(imageMutation(context, { deleteImage: true }), context);
     return noContent();
   }), elevation);
@@ -164,8 +164,8 @@ export function registerImageRoutes(add: RouteRegistrar, { images }: { images?: 
     await images.updateProfile(profileMutationUser(context), context, signal => imageUpload(context.request, signal));
     return noContent();
   }));
-  add('DELETE', userPaths, context => handled(async () => {
-    await images.updateProfile(profileMutationUser(context), context);
+  for (const method of ['DELETE', 'POST'] as const) add(method, method === 'POST' ? userPaths.slice(1).map(path => path + '/Delete') : userPaths, context => handled(async () => {
+    await images.updateProfile(profileMutationUser(context, true), context);
     return noContent();
   }));
   const remotePath = '/Items/{itemId}/RemoteImages';

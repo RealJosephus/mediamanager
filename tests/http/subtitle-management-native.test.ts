@@ -254,6 +254,14 @@ test('Native and Node upload and remove external subtitles through real storage 
     const ownedFetch = (route: string, method = 'GET') => fetch(nodeOrigin + route, { method,
       headers: { Authorization: authorization + ', Token="' + current.accessToken + '"' },
       signal: AbortSignal.any([t.signal, AbortSignal.timeout(30000)]) });
+    const [remaining] = (await database.rows('MediaStreamInfos', { where })).filter(row => row.StreamType === 2 && row.IsExternal);
+    const remove = `/emby/Videos/${idKey(movieId)}/Subtitles/${remaining.StreamIndex}/Delete?MediaSourceId=`;
+    assert.equal((await ownedFetch(remove + md5Guid('other source'), 'POST')).status, 404);
+    assert.equal(sha(await readFile(destinations[1])), sha(secondary));
+    assert.equal((await ownedFetch(remove + idKey(movieId), 'POST')).status, 204);
+    await assert.rejects(readFile(destinations[1]), { code: 'ENOENT' });
+    assert.equal((await database.rows('MediaStreamInfos', { where })).some(row => row.StreamType === 2 && row.IsExternal), false);
+    assert.equal(sha(await readFile(filename)), sha(video));
     const found = await ownedFetch(providerBase + 'jpn?isPerfectMatch=true');
     (fixtureValue(report, "provider") as { searchStatus: number }).searchStatus = found.status;
     assert.equal(found.status, 200);
