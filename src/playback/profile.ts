@@ -171,6 +171,22 @@ export function containsContainer(profile: string | null | undefined, value: str
   return negative ? !matched : matched;
 }
 
+// ffprobe can identify one input as e.g. mov,mp4,m4a,3gp,3g2,mj2.
+// StreamBuilder takes the first format supported by the matching profile.
+// For Emby original URLs prefer the real extension among those formats.
+export function originalContainer(source: Pick<NegotiationSource, 'Path' | 'Container'>, profile?: DirectPlayProfile, preferExtension = true) {
+  const allowed = profile && get(profile, 'Container');
+  const formats = source.Container?.split(',').map(name => name.trim())
+    .filter(name => /^[a-z0-9][a-z0-9_-]*$/iu.test(name) && containsContainer(allowed, name));
+  if (!formats?.length) return;
+  if (preferExtension && formats.length > 1) {
+    const extension = source.Path?.split(/[?#]/u, 1)[0].match(/\.([a-z0-9_-]+)$/iu)?.[1].toLowerCase();
+    const match = formats.find(name => name.toLowerCase() === (extension === 'm4v' ? 'mp4' : extension));
+    if (match) return match;
+  }
+  return formats[0];
+}
+
 const reasonNames = ['ContainerNotSupported', 'VideoCodecNotSupported', 'AudioCodecNotSupported', 'SubtitleCodecNotSupported', 'AudioIsExternal', 'SecondaryAudioNotSupported',
   'VideoProfileNotSupported', 'VideoLevelNotSupported', 'VideoResolutionNotSupported', 'VideoBitDepthNotSupported', 'VideoFramerateNotSupported', 'RefFramesNotSupported',
   'AnamorphicVideoNotSupported', 'InterlacedVideoNotSupported', 'AudioChannelsNotSupported', 'AudioProfileNotSupported', 'AudioSampleRateNotSupported', 'AudioBitDepthNotSupported',
@@ -477,6 +493,9 @@ export function negotiateSource<Source extends NegotiationSource>(source: Source
       mask |= failed?.failed || reasons.DirectPlayError;
       if (!video && !analyzed.some(entry => !(entry.failed & reasons.ContainerNotSupported))) mask |= reasons.VideoCodecNotSupported;
     }
+  }
+  if (compatible && (video || options.embyClient) && source.Container?.includes(',')) {
+    source.Container = originalContainer(source, compatible.entry, options.embyClient === true) ?? source.Container;
   }
   const directPlay = Boolean(compatible && options.EnableDirectPlay !== false && source.SupportsDirectPlay);
   const streamAllowed = options.EnableDirectStream !== false && source.SupportsDirectStream !== false
