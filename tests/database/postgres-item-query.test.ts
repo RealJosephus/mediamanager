@@ -433,6 +433,30 @@ test('PostgreSQL item query decodes only the selected page and preserves SQL ord
   assert.equal(result.startIndex, 4);
 });
 
+test('Emby programme grouping and list membership run before PostgreSQL counts and limits', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
+}, async t => {
+  const postgres = await createPostgresTestDatabase(t, 'emby_list_queries');
+  const [movie, list, other, early, late, standalone] = Array.from({ length: 6 }, () => randomUUID().toUpperCase());
+  await postgres.insertBatch('BaseItems', [
+    item(movie, 'Movies.Movie'), item(list, 'Playlists.Playlist'), item(other, 'Movies.BoxSet'),
+    item(early, 'LiveTvProgram', { ExternalSeriesId: 'schedule', StartDate: '2026-01-01 01:00:00' }),
+    item(late, 'LiveTvProgram', { ExternalSeriesId: 'schedule', StartDate: '2026-01-01 02:00:00' }),
+    item(standalone, 'LiveTvProgram'),
+  ]);
+  await postgres.insert('LinkedChildren', { ParentId: list, ChildId: movie, ChildType: 0, SortOrder: 0 });
+  const membership = parseQuery({ ListItemIds: movie, IncludeItemTypes: 'Playlist,BoxSet', Limit: 1 }, { embyClient: true });
+  const selected = await queryPostgresItemPage(postgres, membership);
+  assert.equal(selected.total, 1);
+  assert.equal(selected.rows[0].Id, list);
+  const programmes = { includeitemtypes: ['LiveTvProgram'], groupprogramsbyseries: true };
+  const grouped = await queryPostgresItemPage(postgres, programmes);
+  assert.equal(grouped.total, 2);
+  assert.deepEqual(grouped.rows.map(row => row.Id).sort(), [standalone, early].sort());
+  assert.equal((await queryPostgresItemPage(postgres, { ...programmes, limit: 1 })).total, 2);
+  assert.equal((await queryPostgresItemPage(postgres, { ...programmes, groupprogramsbyseries: false })).total, 3);
+});
+
 test('real PostgreSQL counts beyond the last repository page without executing its item ordering', {
   skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
 }, async t => {

@@ -6,9 +6,9 @@ type ItemQueryFlag = 'islocked' | 'isseries' | 'isfolder' | 'ismovie' | 'isairin
   | 'hassubtitles' | 'enabletotalrecordcount' | 'enableimages' | 'enableuserdata' | 'recursive'
   | 'collapseboxsetitems' | 'isplayed' | 'isunaired' | 'isplaceholder' | 'issports' | 'isnews' | 'iskids'
   | 'ishd' | 'is4k' | 'hasofficialrating' | 'hasparentalrating' | 'hasthemesong' | 'hasthemevideo'
-  | 'hasspecialfeature' | 'hastrailer' | 'wassearched';
+  | 'hasspecialfeature' | 'hastrailer' | 'wassearched' | 'groupprogramsbyseries';
 
-type ItemQueryList = 'ids' | 'excludeitemids' | 'includeitemtypes' | 'excludeitemtypes' | 'mediatypes'
+type ItemQueryList = 'ids' | 'listitemids' | 'excludeitemids' | 'includeitemtypes' | 'excludeitemtypes' | 'mediatypes'
   | 'channelids' | 'albumids' | 'audiolanguages' | 'subtitlelanguages' | 'fields'
   | 'officialratings' | 'personids' | 'persontypes' | 'artistids' | 'artistcleannames' | 'albumartistids'
   | 'contributingartistids' | 'excludeartistids' | 'genreids' | 'studioids' | 'studionames' | 'studiocleannames';

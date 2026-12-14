@@ -22,7 +22,7 @@ const requestPath = (value: string | URL) => {
   return { origin: url.origin, path: url.pathname, queryKeys: [...new Set(url.searchParams.keys())].sort() };
 };
 
-test('unmodified hosted Emby Web discovers, authenticates, reads info and reconnects with the native legacy switch disabled', {
+test('unmodified hosted Emby Web reconnects, saves preferences, searches and decodes video with legacy authorization disabled', {
   skip: !enabled, timeout: 240000,
 }, async () => {
   const output = path.join(validationOutputRoot(), `emby-auth-info-${randomUUID()}`);
@@ -61,7 +61,7 @@ test('unmodified hosted Emby Web discovers, authenticates, reads info and reconn
     const externalInputs = new Map(web.receipt.externalResources.flatMap((resource) => [[fixtureValue(resource, "url"), resource], [fixtureValue(resource, "resolvedUrl"), resource]]));
     report.client = { origin: web.receipt.origin, version: web.receipt.version,
       runtimeManifest: web.receipt.runtimeManifest.sha256, declaredChecksumDifferences: web.receipt.declaredChecksumDifferences };
-    fixture = await createWebServerFixture({ legacyAuthorization: false });
+    fixture = await createWebServerFixture({ legacyAuthorization: false, populated: true, resumePlayback: true });
     report.source = fixture.source;
     // This auth/info consumer uses a regular user without live TV access. Live
     // TV provider/channel behavior has a separate, still unverified contract.
@@ -215,6 +215,7 @@ test('unmodified hosted Emby Web discovers, authenticates, reads info and reconn
     await waitForKeepAlive(socketCount);
     assert.equal(await page.locator('.txtUserName:visible').count(), 0);
     report.steps.push('stored-token-info-readback', 'authenticated-reload-and-websocket-reconnect');
+    const home = page.url();
     await page.locator('.headerSettingsButton:visible').click();
     await page.getByText('App Settings', { exact: true }).filter({ visible: true }).click();
     await page.locator('.view:visible').getByText('Display', { exact: true }).click();
@@ -238,6 +239,54 @@ test('unmodified hosted Emby Web discovers, authenticates, reads info and reconn
     assert.equal(await toggle.isChecked(), !initial);
     report.steps.push('setting-reload-readback');
     await page.screenshot({ path: path.join(output, 'settings.png'), fullPage: true });
+    const responseFor = (path: RegExp, method = 'POST') => page!.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === fixture!.origin && response.request().method() === method && path.test(url.pathname);
+    });
+    const visible = (text: string) => page!.getByText(text, { exact: true }).filter({ visible: true }).first();
+    await page.goto(home);
+    await page.locator('.headerSettingsButton:visible').click();
+    await visible('App Settings').click();
+    await visible('Subtitles').click();
+    const remember = page.locator('.chkRememberSubtitles:visible'), before = await remember.isChecked();
+    const [partial] = await Promise.all([responseFor(/\/Configuration\/Partial$/iu), remember.locator('..').click()]);
+    assert.equal(partial.status(), 204);
+    const reloaded = await fixture.administratorRequest(`/Users/${fixture.userId}`);
+    assert.equal((await reloaded.json()).Configuration.RememberSubtitleSelections, !before);
+    report.steps.push('user-preference-partial-readback');
+    await page.goto(home);
+    await visible('Web feature').waitFor();
+    await visible('Search').click();
+    const [types, hits] = await Promise.all([
+      responseFor(/\/ItemTypes$/iu, 'GET'),
+      page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.origin === fixture!.origin && /\/Items$/iu.test(url.pathname) && url.searchParams.get('SearchTerm') === 'Web feature';
+      }),
+      page.locator('.searchfields-txtSearch:visible').first().fill('Web feature'),
+    ]);
+    assert.equal(types.status(), 200);
+    assert.equal(hits.status(), 200);
+    assert.ok((await types.json()).Items.some((item: { Name: string }) => item.Name === 'Movie'));
+    const [details] = await Promise.all([responseFor(/\/PlaybackInfo$/iu), visible('Web feature').click()]);
+    assert.equal(details.status(), 200);
+    assert.ok((await details.json()).MediaSources.length);
+    const movieId = new URL(details.url()).pathname.split('/').at(-2);
+    report.steps.push('search-and-item-types', 'detail-playback-info');
+    for (const [selector, resource, field] of [['.btnUserRating', 'FavoriteItems', 'IsFavorite'], ['.btnPlaystate', 'PlayedItems', 'Played']] as const) {
+      for (const enable of [true, false]) {
+        const [response] = await Promise.all([responseFor(new RegExp(`/${resource}/[^/]+${enable ? '' : '/Delete'}$`, 'iu')),
+          page.locator(selector + ':visible').first().click()]);
+        assert.equal(response.status(), 200);
+        assert.equal((await fixture.savedUserData(movieId))[0][field], enable);
+      }
+    }
+    report.steps.push('favorite-watched-set-and-undo');
+    const [playing] = await Promise.all([responseFor(/\/Sessions\/Playing$/iu), page.locator('.btnMainPlay:visible').first().click(),
+      page.waitForFunction(() => Array.from(document.querySelectorAll('video')).some(video =>
+        !video.paused && !video.error && video.videoWidth > 0 && video.readyState >= 2 && video.currentTime >= 3))]);
+    assert.equal(playing.status(), 204);
+    report.steps.push('decoded-original-video');
     await Promise.all(resourceChecks);
     assert.deepEqual(report.infoErrors, []);
     assert.deepEqual(report.externalScriptErrors, []);

@@ -1761,6 +1761,29 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return this.#queryItems<never>(input, { user, isApiKey, fromUserViewChildren, embyClient, signal }, true);
   }
 
+  async queryItemTypes(input: URLSearchParams, { user, signal, isApiKey }: ItemQueryRequestOptions,
+    page: { startIndex: number; limit?: number; descending: boolean }) {
+    // The Web search tabs describe all visible hits, even if the first page contains one type.
+    const filters = new URLSearchParams([...input].filter(([key]) => !/^(?:limit|startindex|sortby|sortorder)$/i.test(key)));
+    const result = { Items: [] as { Name: string; Count: number }[], TotalRecordCount: 0 };
+    await this.#queryItems(filters, { user, signal, isApiKey, embyClient: true }, async (db, plan) => {
+      const type = nativeTextSql(db.schemaName).projection('item."Type"');
+      const parameters = [...plan.values, page.startIndex, page.limit ?? null];
+      const direction = page.descending ? 'DESC' : 'ASC';
+      const rows = await db.client.query<{ name: string | null; hits: number; total: number }>(`WITH matches AS (${plan.text}),
+        counts AS (SELECT substring(${type} from '[^.]+$') AS name, count(*)::int AS hits
+          FROM matches JOIN "BaseItems" item ON item."Id" = matches."Id" GROUP BY 1)
+        SELECT name, hits, total FROM (SELECT count(*)::int AS total FROM counts) totals
+        LEFT JOIN (SELECT * FROM counts ORDER BY name ${direction} OFFSET $${parameters.length - 1} LIMIT $${parameters.length}) page ON true
+        ORDER BY name ${direction}`, parameters);
+      for (const { name, hits, total } of rows.rows) {
+        result.TotalRecordCount = total;
+        if (name) result.Items.push({ Name: name === 'LiveTvProgram' ? 'Program' : name === 'LiveTvChannel' ? 'TvChannel' : name, Count: hits });
+      }
+    });
+    return result;
+  }
+
   async queryRecommendedPrograms(input: LiveTvItemsInput = {}, { user = null }: UserQueryOptions = {}) {
     return this.#queryLiveTvPrograms(input, { user, recommended: true });
   }
