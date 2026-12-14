@@ -10,6 +10,7 @@ import path from 'node:path';
 import { inspect } from 'node:util';
 import { ScheduledTaskWorker, type ScheduledTaskResult } from '../../src/tasks/refresh-library-task.js';
 import { ScheduledTaskManager } from '../../src/tasks/scheduled-task-manager.js';
+import { MediaSegmentExtractionTaskWorker, RefreshChannelsTaskWorker, refreshChannelsTaskId, segmentExtractionTaskId } from '../../src/tasks/provider-tasks.js';
 import { createTestApplication } from '../helpers/application.ts';
 
 const taskId = '7738148ffcd07979c7ceb148e06b3aed';
@@ -43,6 +44,45 @@ async function fixture({ tasks, administrator = true, onError = () => {} }: { ta
     close: () => new Promise<void>((resolve, reject) => application.server.close(error => error ? reject(error) : resolve()))
   };
 }
+
+test('the dashboard runs active segment providers and changes channel task visibility with the inventory', async () => {
+  const manager = new ScheduledTaskManager();
+  const application = await fixture({ tasks: manager });
+  let channelsInstalled = false, channelRuns = 0;
+  const calls: string[] = [], progress: number[] = [];
+  try {
+    await manager.register({ create: options => new MediaSegmentExtractionTaskWorker({ ...options, providers: () => [
+      { name: 'Existing segments only' },
+      { name: 'Chapters', extractMissing({ reportProgress }) { calls.push('chapters'); reportProgress(50); } },
+      { name: 'Credits', extractMissing({ reportProgress }) { calls.push('credits'); reportProgress(50); } },
+    ] }) });
+    await manager.register({ create: options => new RefreshChannelsTaskWorker({ ...options, channels: {
+      hasProviders: () => channelsInstalled,
+      async refreshChannels({ signal }) { signal.throwIfAborted(); channelRuns++; },
+    } }) });
+    const url = application.origin + '/ScheduledTasks/';
+    const scan = await (await fetch(url + segmentExtractionTaskId)).json();
+    assert.equal(scan.Key, 'TaskExtractMediaSegments');
+    assert.equal(scan.Name, 'Media Segment Scan');
+    assert.equal(scan.Category, 'Library');
+    assert.deepEqual(scan.Triggers, [{ Type: 'IntervalTrigger', IntervalTicks: 432000000000 }]);
+    manager.on('progress', event => { if (event.Progress != null) progress.push(event.Progress); });
+    const completed = once(manager, 'completed');
+    assert.equal((await fetch(url + 'Running/' + segmentExtractionTaskId, { method: 'POST' })).status, 204);
+    assert.equal((await completed)[0].Result.Status, 'Completed');
+    assert.deepEqual(calls, ['chapters', 'credits']);
+    assert.ok(progress.includes(25) && progress.includes(75) && progress.includes(100));
+    const channel = await manager.get(refreshChannelsTaskId);
+    assert.equal(channel?.Key, 'RefreshInternetChannels');
+    assert.equal(channel?.IsHidden, true);
+    assert.deepEqual(channel?.Triggers, [{ Type: 'IntervalTrigger', IntervalTicks: 864000000000n }]);
+    assert.ok(!(await manager.list({ isHidden: false })).some(item => item.Id === refreshChannelsTaskId));
+    channelsInstalled = true;
+    assert.equal((await manager.get(refreshChannelsTaskId))?.IsHidden, false);
+    await manager.execute(refreshChannelsTaskId);
+    assert.equal(channelRuns, 1);
+  } finally { await application.close(); await manager.close(); }
+});
 
 test('scheduled task routes expose complete task DTOs and bind native filters', async () => {
   const filters: unknown[] = [];

@@ -26,6 +26,7 @@ import type { MetadataExtension } from '../metadata/registry.js';
 import type { SubtitleExtension } from '../playback/remote-subtitles.js';
 import type { StorageExtension } from '../storage-bootstrap.js';
 import type { ScheduledTaskManager } from '../tasks/scheduled-task-manager.js';
+import type { SegmentProvider } from '../tasks/provider-tasks.js';
 import type { ChannelProvider, LiveTvExtensionKind, OwnedLiveTvStream } from './live-tv-contract.js';
 import type { LiveTvListingsProvider } from './listings-provider-types.js';
 import type { LiveTvTunerLease, LiveTvTunerProvider } from './tuner-provider-types.js';
@@ -52,7 +53,7 @@ const detachedProviders: Readonly<Partial<Record<WrapKind, {
   subtitle: { positions: subtitleSignalPositions, copy: copySubtitleProviderResult },
 };
 const signals: SignalPositions = { getMetadata:1, search:1, fetch:1, hasChanged:1, save:1, prepareSave:1, validateSave:1, preflight:1,
-  getImages:1, getImage:1, getImageResponse:1, getIntros:1, getReferences:2, run:0, enrich:1, handle:0, create:1 };
+  getImages:1, getImage:1, getImageResponse:1, getIntros:1, getReferences:2, run:0, extractMissing:0, enrich:1, handle:0, create:1 };
 const storageSignals: SignalPositions = {stat:1,getSpace:1,listPage:1,openRead:1,openReadSnapshot:1,openResponse:1,write:2,mkdir:1,delete:1,rename:2,health:0,fileStat:1,openFile:2,watch:1};
 
 const callFunction = (() => {}).call;
@@ -405,7 +406,7 @@ class PluginScope {
 type PluginExtensions = Record<Exclude<PluginExtensionKind, 'route' | 'storage' | 'subtitle' | 'lyric' | 'task' | 'metadata' | 'intro' | 'mediaSegment' | 'listings' | 'tuner' | 'channel'>, PluginFields> & {
   metadata: MetadataExtension;
   intro: IntroProvider & PluginFields;
-  mediaSegment: { name: string } & PluginFields;
+  mediaSegment: SegmentProvider & PluginFields;
   route: RouteExtension;
   storage: StorageExtension;
   subtitle: SubtitleExtension;
@@ -740,6 +741,7 @@ export class PluginHost {
         if(isExtensionKind(entry,'metadata'))validateMetadataExtension(entry.value);
         if(kind==='intro'&&typeof fields(value).getIntros!=='function')throw new TypeError('An intro provider requires getIntros.');
         if(kind==='mediaSegment' && (typeof value.name!=='string' || !value.name.trim()))throw new TypeError('A media segment provider requires a name.');
+        if(kind==='mediaSegment' && value.extractMissing!==undefined && typeof value.extractMissing!=='function')throw new TypeError('A media segment extractor must be callable.');
         if(kind==='lyric')validateLyricExtension(value);
         if(kind==='subtitle')validateSubtitleExtension(value);
         if(isLiveTvExtensionKind(kind))validateLiveTvExtension(kind,value);

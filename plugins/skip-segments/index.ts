@@ -226,7 +226,17 @@ export async function activate(context: PluginActivationContext) {
     const mediaSegments = capabilities.mediaSegments;
     const mediaAnalysis = capabilities.mediaAnalysis;
     if (!mediaSegments) return;
-    await context.register('mediaSegment', { name });
+    // The global segment scan and this provider's existing task share the same analysis cache.
+    let tail = Promise.resolve();
+    const extractMissing = (operation: SegmentAnalysisOperation) => {
+      const work = tail.then(() => {
+        operation.signal.throwIfAborted();
+        return scanSegments({ stateStore: context.stateStore, mediaSegments, mediaAnalysis, onAnalysisError: context.logger.warn }, operation);
+      });
+      tail = work.catch(() => {});
+      return work;
+    };
+    await context.register('mediaSegment', { name, extractMissing });
     if (
       mediaAnalysis?.canReadPublishedIntroSkipper &&
       (await mediaSegments.hasPublishedProvider('Intro Skipper'))
@@ -245,8 +255,7 @@ export async function activate(context: PluginActivationContext) {
             category: 'Library',
             defaultTriggers: [{ Type: 'DailyTrigger', TimeOfDayTicks: 108000000000n }],
           },
-          run: (operation: SegmentAnalysisOperation) =>
-            scanSegments({ stateStore: context.stateStore, mediaSegments, mediaAnalysis, onAnalysisError: context.logger.warn }, operation),
+          run: extractMissing,
         };
         return new ScheduledTaskWorker(workerOptions);
       },
