@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { BackupRejection } from './backup-rejection.js';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { BackupRollback, collectRetiredRestores, restoreOperationId, retireRestoreDirectory, verifyRestoreVolume } from './backup-rollback.js';
@@ -151,15 +152,15 @@ export class SystemBackups {
   #checkVersions(manifest: BackupManifest) {
     const archived = parseConfigurationVersion(manifest.ServerVersion)?.split('.').map(Number);
     const running = parseConfigurationVersion(this.serverVersion)?.split('.').map(Number);
-    if (!archived || !running) throw failure(422, 'Invalid backup or server version.');
+    if (!archived || !running) throw new BackupRejection('invalid_version', 'Invalid backup or server version.');
     for (const [index, part] of archived.entries()) {
       // System.Version orders an omitted build or revision before zero.
       const current = running[index] ?? -1;
-      if (part > current) throw failure(422, 'This backup requires a newer server version.');
+      if (part > current) throw new BackupRejection('newer_server_required', 'This backup requires a newer server version.');
       if (part < current) break;
     }
     if (parseConfigurationVersion(manifest.BackupEngineVersion) !== backupEngineVersion) {
-      throw failure(422, 'Unsupported backup engine version.');
+      throw new BackupRejection('unsupported_engine', 'Unsupported backup engine version.');
     }
   }
 
@@ -171,7 +172,7 @@ export class SystemBackups {
       || failureProperty(descriptor, 'serverId') !== this.serverId
       || options.Metadata && failureProperty(descriptor, 'metadataPath') !== this.paths.metadataPath
       || !Array.isArray(rawFiles)) {
-      throw failure(422, 'This backup is incompatible with the active instance or its metadata root.');
+      throw new BackupRejection('incompatible_instance', 'This backup is incompatible with the active instance or its metadata root.');
     }
     const roots = backupRoots(this.paths, options);
     const payloads = new Map<string, string>(), destinations = new Map<string, BackupTarget>(), seenLocalDestinations = new Set<string>();
@@ -180,7 +181,7 @@ export class SystemBackups {
       const key = failureProperty(raw, 'key'), size = failureProperty(raw, 'size'), sha256 = failureProperty(raw, 'sha256');
       if (typeof key !== 'string' || payloads.has(key) || typeof size !== 'number' || !Number.isSafeInteger(size)
         || size < 0 || typeof sha256 !== 'string' || !fileDigest.test(sha256)) {
-        throw failure(422, 'Invalid backup file inventory.');
+        throw new BackupRejection('invalid_inventory', 'Invalid backup file inventory.');
       }
       const file: BackupFile = { key, size, sha256 };
       files.push(file);
@@ -190,32 +191,32 @@ export class SystemBackups {
         ? storageDefinitionTarget(this.storageConfigurationPath) : backupDestination(roots, key);
       const storageBinding = failureProperty(raw, 'storageBinding');
       if (!target.local && (typeof storageBinding !== 'string' || !fileDigest.test(storageBinding))) {
-        throw failure(422, 'This backup does not identify the original storage volume for ' + key + '.');
+        throw new BackupRejection('missing_volume_identity', 'This backup does not identify the original storage volume for ' + key + '.');
       }
       if (key !== storageDefinitionKey && target.local
         && !path.relative(foldLocalPath(path, this.storageConfigurationPath), foldLocalPath(path, target.filename))) {
-        throw failure(422, 'The selected storage configuration appears twice in the backup.');
+        throw new BackupRejection('duplicate_configuration', 'The selected storage configuration appears twice in the backup.');
       }
       const mode = failureProperty(raw, 'mode'), mtimeMs = failureProperty(raw, 'mtimeMs');
       if ((mode !== undefined && (!target.local || typeof mode !== 'number' || !Number.isInteger(mode) || mode < 0 || mode > 0o777))
         || (mtimeMs !== undefined && (!target.local || typeof mtimeMs !== 'number'
           || !Number.isFinite(mtimeMs) || !Number.isFinite(new Date(mtimeMs).getTime())))) {
-        throw failure(422, 'Invalid backup file attributes.');
+        throw new BackupRejection('invalid_attributes', 'Invalid backup file attributes.');
       }
       const modified = failureProperty(raw, 'modified');
       if (modified !== undefined && (target.local || typeof modified !== 'string'
         || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/u.test(modified) || !Number.isFinite(Date.parse(modified)))) {
-        throw failure(422, 'Invalid backup modification time.');
+        throw new BackupRejection('invalid_modification_time', 'Invalid backup modification time.');
       }
       if (target.local) {
         const folded = foldLocalPath(path, target.filename);
         if (seenLocalDestinations.has(folded)) {
-          throw failure(422, 'The backup contains case-colliding local paths for ' + key + '.');
+          throw new BackupRejection('path_collision', 'The backup contains case-colliding local paths for ' + key + '.');
         }
         seenLocalDestinations.add(folded);
       }
       if (pathsOverlap(target.api, this.directory, target.filename)) {
-        throw failure(422, 'A backup entry overlaps the backup directory.');
+        throw new BackupRejection('backup_directory_overlap', 'A backup entry overlaps the backup directory.');
       }
       file.mode = mode;
       file.mtimeMs = mtimeMs;
@@ -223,9 +224,9 @@ export class SystemBackups {
       if (typeof storageBinding === 'string') file.storageBinding = storageBinding;
       destinations.set(key, target);
     }
-    if (options.Database && !payloads.has('Database/catalog.json')) throw failure(422, 'The database catalog is missing.');
+    if (options.Database && !payloads.has('Database/catalog.json')) throw new BackupRejection('missing_database_catalog', 'The database catalog is missing.');
     const storageDefinition = files.find(file => file.key === storageDefinitionKey);
-    if (!storageDefinition) throw failure(422, 'The archived storage definition is missing.');
+    if (!storageDefinition) throw new BackupRejection('missing_storage_definition', 'The archived storage definition is missing.');
     return { files, payloads, destinations, storageDefinition };
   }
 
@@ -257,7 +258,7 @@ export class SystemBackups {
   async stageRestore(value: unknown, lifecycle?: LifecycleControl | null) {
     const filename = this.archivePath(value);
     const manifest = await this.manifest(value);
-    if (!manifest) throw failure(422, 'Invalid backup archive.');
+    if (!manifest) throw new BackupRejection('invalid_archive', 'Invalid backup archive.');
     this.#checkVersions(manifest);
     if (!lifecycle) throw failure(503, 'The application has no lifecycle owner.');
     const reservation = lifecycle.admit('restart');
@@ -269,7 +270,7 @@ export class SystemBackups {
       stage = prepared;
       await withBackupArchive(filename, async archive => {
         const current = publicManifest(filename, archive.json('manifest.json'));
-        if (!archive.directory.has('mediamanager.json')) throw failure(422, 'Unsupported backup database format.');
+        if (!archive.directory.has('mediamanager.json')) throw new BackupRejection('unsupported_database', 'Unsupported backup database format.');
         const descriptor = archive.json('mediamanager.json');
         const plan = this.#plan(prepared, current, descriptor);
         await stageBackupArchive(archive, prepared, plan.files);

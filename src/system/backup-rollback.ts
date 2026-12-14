@@ -1,4 +1,5 @@
 import { createReadStream } from 'node:fs';
+import { BackupRejection } from './backup-rejection.js';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -95,9 +96,9 @@ export async function verifyRestoreVolume(getBinding: RestoreBinding | undefined
     if (!getBinding) throw new TypeError('A storage volume binding is required.');
     actual = await getBinding(filename);
   }
-  catch (cause) { throw Object.assign(new Error('The archived volume is unavailable for ' + key + '.', { cause }), { status: 422 }); }
+  catch (cause) { throw new BackupRejection('unavailable_volume', 'The archived volume is unavailable for ' + key + '.', { cause }); }
   if (!expected || actual !== expected) {
-    throw Object.assign(new Error('The original storage volume does not match ' + key + '.'), { status: 422 });
+    throw new BackupRejection('volume_mismatch', 'The original storage volume does not match ' + key + '.');
   }
 }
 
