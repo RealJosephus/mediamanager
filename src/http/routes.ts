@@ -271,7 +271,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   }, { policy: 'RequiresElevation', body: true, allowForm: 'emby' });
   add('POST', '/Users/{userId}/Policy', async context => {
     const body = validateUserBody('policy', context.body);
-    await users.updatePolicy(guid(context, 'userId'), body, { currentToken: context.auth.Token });
+    await users.updatePolicy(guid(context, 'userId'), body, { currentToken: context.auth.Token, emby: context.embyClient });
     return noContent();
   }, { policy: 'RequiresElevation', body: true });
   add('POST', ['/Users/Configuration', '/Users/{userId}/Configuration'], async context => {

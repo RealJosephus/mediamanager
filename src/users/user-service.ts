@@ -150,6 +150,8 @@ async function creationState(database: UserDatabase, normalizedUsername: string)
 }
 
 interface CreationTemplate { source: string; policy: boolean; configuration: boolean; data: boolean }
+const blockedAccessPreferences = ['BlockedChannels', 'BlockedMediaFolders'] as const;
+interface PolicyUpdateOptions { currentToken?: string | null; emby?: boolean }
 
 async function insertUser(database: UserDatabase, name: string, permissions = defaultPermissions(), template?: CreationTemplate) {
   const state = await creationState(database, upperInvariant(name));
@@ -171,7 +173,7 @@ async function insertUser(database: UserDatabase, name: string, permissions = de
     if (template.policy) {
       fields.push('MaxParentalRatingScore', 'MaxParentalRatingSubScore', 'EnableUserPreferenceAccess',
         'RemoteClientBitrateLimit', 'LoginAttemptsBeforeLockout', 'MaxActiveSessions', 'SyncPlayAccess');
-      for (const key of policyPreferences) kinds.add(preferenceNames.indexOf(key));
+      for (const key of [...policyPreferences, ...blockedAccessPreferences]) kinds.add(preferenceNames.indexOf(key));
       for (const entry of await database.rows('Permissions', { where: { UserId: original.Id } })) {
         const key = permissionNames[entry.Kind];
         if (key && key !== 'IsAdministrator') permissions[key] = entry.Value;
@@ -415,7 +417,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
       MaxActiveSessions: user.MaxActiveSessions, SyncPlayAccess: enumName(user.SyncPlayAccess, syncPlayModes),
       AccessSchedules: user.AccessSchedules.map(row => ({ Id: row.Id, UserId: wireGuid(row.UserId),
         DayOfWeek: enumName(row.DayOfWeek, days), StartHour: row.StartHour, EndHour: row.EndHour })) });
-    for (const name of [...policyPreferences, 'BlockedChannels', 'BlockedMediaFolders'] as const) {
+    for (const name of [...policyPreferences, ...blockedAccessPreferences] as const) {
       if (name === 'BlockUnratedItems') policy[name] = this.getPreference(user, name);
       else policy[name] = this.getPreference(user, name);
     }
@@ -665,11 +667,11 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     this.emit('UserUpdated', updated);
   }
 
-  async updatePolicy(id: unknown, request: unknown, { currentToken = null }: { currentToken?: string | null } = {}) {
-    return this.store.serializeUserAdministration(() => this.#updatePolicy(id, request, currentToken));
+  async updatePolicy(id: unknown, request: unknown, options: PolicyUpdateOptions = {}) {
+    return this.store.serializeUserAdministration(() => this.#updatePolicy(id, request, options));
   }
 
-  async #updatePolicy(id: unknown, request: unknown, currentToken: string | null) {
+  async #updatePolicy(id: unknown, request: unknown, { currentToken = null, emby }: PolicyUpdateOptions) {
     const policy = normalizeMembers(request, defaultPolicy());
     for (const key of ['AuthenticationProviderId', 'PasswordResetProviderId'] as const) {
       const value = policy[key];
@@ -706,6 +708,11 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
       await database.deleteWhere('AccessSchedules', { UserId: user.Id });
       await database.insertBatch('AccessSchedules', accessSchedules);
       for (const name of policyPreferences) await this.setPreference(database, user, name, policy[name] ?? (name === 'BlockUnratedItems' ? [] : null));
+      // Emby Access sends null when switching from an imported blocklist to
+      // an explicit selection. Jellyfin treats both legacy lists as read-only.
+      if (emby && request && typeof request === 'object') for (const name of blockedAccessPreferences) {
+        if (Object.hasOwn(request, name)) await this.setPreference(database, user, name, policy[name] ?? []);
+      }
       return { user: await this.loadUser(database, id), revoke: policy.IsDisabled && !user.Policy.IsDisabled };
     });
     if (result.revoke) await this.authentication?.revokeUserTokens(id, currentToken);
