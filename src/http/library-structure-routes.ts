@@ -28,6 +28,7 @@ const optionFields: Record<string, JsonModelRule> = Object.fromEntries(Object.en
 optionFields.PathInfos = array(object('MediaPathInfo'));
 optionFields.TypeOptions = array(object('TypeOptions'));
 for (const key of resumeFields) optionFields[key] = { ...integer, nullable: true };
+optionFields.ExcludeFromSearch = { type: 'boolean', clrType: 'System.Boolean' };
 optionFields.AllowEmbeddedSubtitles = enumeration('MediaBrowser.Model.Configuration.EmbeddedSubtitleOptions', ['AllowAll', 'AllowText', 'AllowImage', 'AllowNone']);
 const typeArrays = ['MetadataFetchers', 'MetadataFetcherOrder', 'ImageFetchers', 'ImageFetcherOrder', 'SimilarItemProviders', 'SimilarItemProviderOrder'];
 const dto = (name: string) => 'Jellyfin.Api.Models.LibraryStructureDto.' + name;

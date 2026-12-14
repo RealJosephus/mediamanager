@@ -17,7 +17,7 @@ type CollationDatabase = Pick<PostgresDatabase, 'client' | 'dialect' | 'connecti
 type Culture = string | readonly string[] | null | undefined;
 type CatalogCollation = { Schema: string; Name: string; Locale: string; Rules: string | null;
   Encoding: number; Version: string | null; Owner: string; ActualVersion: string };
-type SearchScope = Pick<ItemPageOptions, 'userId' | 'visibility' | 'playlistSharing' | 'nameAccessTypes' | 'signal'>
+type SearchScope = Pick<ItemPageOptions, 'userId' | 'visibility' | 'playlistSharing' | 'nameAccessTypes' | 'signal' | 'excludedSearchRoots'>
   & { parentId?: string | null; limit?: number };
 export interface SearchCollationScope {
   readonly schema: string;
@@ -142,20 +142,21 @@ export async function queryPostgresBuiltInSearch(database: SearchDatabase, query
   userId,
   parentId,
   visibility,
+  excludedSearchRoots,
   nameAccessTypes = [],
   signal,
 }: SearchScope = {}) {
   signal?.throwIfAborted();
   // ItemsController passes Limit * 3 using Int32 arithmetic.
   const limit = query.limit == null ? 100 : Math.imul(query.limit, 3);
-  const plan = buildPostgresSearchProviderPlan(database, query, { userId, parentId, visibility, nameAccessTypes, limit });
+  const plan = buildPostgresSearchProviderPlan(database, query, { userId, parentId, visibility, excludedSearchRoots, nameAccessTypes, limit });
   if (!plan) return new Map<string, number>();
   const result = await database.client.query<{ Id: Buffer; Score: number }>({ ...plan, signal });
   return new Map(result.rows.map(row => [idKey(decodeNativeTextBytes(row.Id)), Number(row.Score)]));
 }
 
 export function buildPostgresSearchProviderPlan(database: Pick<SearchDatabase, 'dialect' | 'schemaName'>, query: PostgresItemQuery, {
-  userId, parentId, visibility, playlistSharing = null, nameAccessTypes = [], limit = 100,
+  userId, parentId, visibility, excludedSearchRoots, playlistSharing = null, nameAccessTypes = [], limit = 100,
 }: SearchScope = {}) {
   if (database?.dialect !== 'postgres') {
     throw new TypeError('PostgreSQL search-provider queries require a PostgreSQL database.');
@@ -174,6 +175,7 @@ export function buildPostgresSearchProviderPlan(database: Pick<SearchDatabase, '
   };
   const candidatePlan = buildPostgresItemPageQuery(database, providerQuery, {
     scope: nonemptyId(parentId) ? { parentOrAncestorId: parentId } : {},
+    excludedSearchRoots,
     userId,
     includeOwnedItems: userId == null,
     // A user suppresses an alternate whenever its primary is in the same

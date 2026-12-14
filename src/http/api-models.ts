@@ -65,7 +65,7 @@ const extraFields: Record<string, Record<string, string>> = {
   SystemInfo: { HttpServerPortNumber: 'int', HttpsPortNumber: 'int' },
   UserConfiguration: { IntroSkipMode: 'IntroSkipMode', ResumeRewindSeconds: 'int' },
   UserPolicy: { IsTagBlockingModeInclusive: 'bool', AllowTagOrRating: 'bool' },
-  LibraryOptions: { MinResumePct: 'int?', MaxResumePct: 'int?', MinResumeDurationSeconds: 'int?' },
+  LibraryOptions: { MinResumePct: 'int?', MaxResumePct: 'int?', MinResumeDurationSeconds: 'int?', ExcludeFromSearch: 'bool' },
 };
 const scalars: Record<string, ApiSchema> = {
   int: { type: 'integer', format: 'int32' }, long: { type: 'integer', format: 'int64' },

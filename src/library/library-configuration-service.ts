@@ -565,6 +565,7 @@ export class LibraryConfigurationService {
       const options = propertyOwner(requested, 'PathInfos');
       // The Web editor always sends true for this flag, even on dismiss. It has no control for it.
       if (embyWeb) options.EnableInternetProviders = current.EnableInternetProviders;
+      if (!Object.hasOwn(options, 'ExcludeFromSearch') && current.ExcludeFromSearch) options.ExcludeFromSearch = true;
       // Emby reads the effective values and echoes them on every save. Only
       // promote a previously inherited field when its value actually changed.
       const inherited = { ...resumeDefaults, ...resumeOverrides(this.configuration) };

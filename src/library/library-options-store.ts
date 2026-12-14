@@ -42,6 +42,7 @@ function cloneOptions(options: LibraryOptions) {
   const { TypeOptions, ...settings } = options;
   const clone = copyNonNull(defaultLibraryOptions(), settings);
   Object.assign(clone, resumeOverrides(settings));
+  if (settings.ExcludeFromSearch) clone.ExcludeFromSearch = true;
   clone.PathInfos = clone.PathInfos.map(info => info === null ? null : copyNonNull<LibraryMediaPath>({ Path: '' }, info));
   clone.TypeOptions = (TypeOptions ?? []).map(type => {
     if (type === null) return null;
@@ -102,6 +103,7 @@ export function serializeLibraryOptions(options: NativeLibraryOptions) {
       } else scalar(name, name === 'AllowEmbeddedSubtitles' ? enumValue(options.AllowEmbeddedSubtitles, embeddedSubtitles) : value);
     }
     for (const key of resumeFields) if (options[key] != null) scalar(key, options[key]);
+    if (options.ExcludeFromSearch) scalar('ExcludeFromSearch', true);
   } catch (error) { failure = error; }
   while (stack.length) close();
   return { bytes: Buffer.from(xml + '\n'), failure };

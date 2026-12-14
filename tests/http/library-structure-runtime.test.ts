@@ -182,8 +182,9 @@ test('Emby Web closing or editing a library keeps inherited resume settings and 
   assert.equal(displayed.MinResumePct, 5);
   const echo = { ...displayed, MinResumePct: '5', MaxResumePct: '90', MinResumeDurationSeconds: '300', EnableInternetProviders: true };
   await save(echo);
-  await save({ ...echo, EnableEmbeddedTitles: true });
+  await save({ ...echo, EnableEmbeddedTitles: true, ExcludeFromSearch: true });
   const saved = await native();
+  assert.equal(saved.ExcludeFromSearch, true);
   assert.equal(saved.EnableInternetProviders, false);
   assert.equal(saved.EnableEmbeddedTitles, true);
   assert.equal(saved.MaxResumePct, 90);
@@ -197,6 +198,13 @@ test('Emby Web closing or editing a library keeps inherited resume settings and 
   const changed = await native();
   assert.equal(changed.MinResumePct, 7);
   assert.ok(!Object.hasOwn(changed, 'MaxResumePct'));
+  const { ExcludeFromSearch, ...olderClient } = changed;
+  assert.equal(ExcludeFromSearch, true);
+  await save(olderClient, false);
+  await state.reopen();
+  assert.equal((await read()).ExcludeFromSearch, true);
+  await save({ ...await read(), ExcludeFromSearch: false });
+  assert.ok(!(await native()).ExcludeFromSearch);
 });
 
 test('library resume limits survive restart and affect only play state in the selected library', enabled, async t => {
