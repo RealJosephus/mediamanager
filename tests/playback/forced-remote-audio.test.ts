@@ -29,7 +29,8 @@ test('Emby channel playback keeps opaque version IDs and signed upstream ranges 
   const target = '/redirect?sig=a%2Bb%2fc&expires=123';
   const video = { ...reference.sources[0].source, Id: 'source-1', Protocol: 'Http', Path: upstream.origin + target,
     IsRemote: true, SupportsDirectPlay: false, SupportsDirectStream: true };
-  await writeFile(cache, JSON.stringify([video, { ...video, Id: 'source1', Container: 'M4V', Path: upstream.origin + '/missing' }]));
+  await writeFile(cache, JSON.stringify([video, { ...video, Id: 'source1', Container: 'M4V', Path: upstream.origin + '/missing' },
+    { ...video, Id: 'provider-mkv', Path: upstream.origin + '/edition.mkv' }]));
   await runtime.storage.bindPath({ identityRoot: upstream.origin, instanceId: 'http:http', style: 'uri',
     capabilities: {}, returnAccess: 'Controlled video source.' });
   const route = `/emby/Items/${id}/PlaybackInfo?MediaSourceId=`;
@@ -57,12 +58,44 @@ test('Emby channel playback keeps opaque version IDs and signed upstream ranges 
   const disabled = await request(route + 'source1&EnableDirectStream=false', { token: reader });
   assert.equal(disabled.body.MediaSources[0].SupportsDirectStream, false);
   assert.equal(disabled.body.MediaSources[0].DirectStreamUrl, undefined);
+  // Neither the preview query on master nor the MKV keyframe lookup on
+  // main/segment may parse the provider's source identifier as a GUID.
+  const retry = await request(route + 'provider-mkv&EnableDirectPlay=false&EnableDirectStream=false&AudioStreamIndex=2', {
+    method: 'POST', token: reader, body: { DeviceProfile: { TranscodingProfiles: [{
+      Type: 'Video', Protocol: 'hls', Context: 'Streaming', Container: 'ts', VideoCodec: 'h264', AudioCodec: 'aac', SegmentLength: 3,
+    }] } } });
+  assert.equal(retry.status, 200);
+  const [selected] = retry.body.MediaSources;
+  assert.equal(selected.Id, 'provider-mkv');
+  assert.equal(selected.DefaultAudioStreamIndex, 2);
+  assert.ok(selected.TranscodingUrl?.includes('/master.m3u8?'));
+  let address: URL = new URL('/emby' + selected.TranscodingUrl, 'http://fixture.invalid');
+  for (const stage of ['master', 'main', 'segment']) {
+    assert.equal(address.searchParams.get('MediaSourceId'), selected.Id, stage);
+    assert.ok(address.searchParams.get('api_key') === reader);
+    const response = await request(address.pathname + address.search, { token: null, accept: '*/*' });
+    assert.equal(response.status, 200, stage);
+    if (stage === 'segment') {
+      assert.equal(response.bytes[0], 0x47, 'The first transport stream packet must have a sync byte.');
+      break;
+    }
+    const text = response.bytes.toString();
+    assert.doesNotMatch(text, /#EXT-X-IMAGE-STREAM-INF/u);
+    const next = text.split(/\r?\n/u).find(line => line && !line.startsWith('#'));
+    assert.ok(next, stage);
+    address = new URL(next, address);
+  }
+  assert.ok(upstream.events.slice(2).some(event => (event as { target: string }).target === '/edition.mkv'));
+  assert.ok(!JSON.stringify(upstream.events).includes(reader));
+  const stop = `/emby/Videos/ActiveEncodings?deviceId=metadata-http-reader&playSessionId=${retry.body.PlaySessionId}`;
+  assert.equal((await request(stop, { method: 'DELETE', token: reader })).status, 204);
+  const reads = upstream.events.length;
   const account = (await request('/Users/Me', { token: reader })).body;
   assert.equal((await request('/Users/' + account.Id + '/Policy', { method: 'POST',
     body: { ...account.Policy, ForceRemoteSourceTranscoding: true } })).status, 204);
   assert.equal((await request(url, { token: null, accept: '*/*' })).status, 403);
   assert.equal((await request(route + 'source-1', { token: reader })).body.MediaSources[0].DirectStreamUrl, undefined);
-  assert.equal(upstream.events.length, 2);
+  assert.equal(upstream.events.length, reads);
 });
 
 test('a signed-in listener can use forced remote transcoding through PlaybackInfo, Universal Audio and HLS', { timeout: 120000 }, async t => {
