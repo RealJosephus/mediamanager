@@ -140,6 +140,7 @@ for (const baseUrl of ['', '/media']) test(`Jellyfin and Emby auth/info coexist 
     const origin = `http://127.0.0.1:${runtime.networkHost.listeners.find(listener => listener.scheme === 'http')!.port}`;
     const request = async (route: string, { method = 'GET', headers = {}, body }: { method?: string; headers?: {}; body?: string } = {}) => {
       const response = await fetch(`${origin}${baseUrl}${route}`, { method, headers, body });
+      assert.match(response.headers.get('x-response-time-ms') ?? '', /^\d+(?:\.\d+)?$/u);
       const text = await response.text();
       return { status: response.status, type: response.headers.get('content-type'), text,
         body: text && response.headers.get('content-type')?.includes('json') ? JSON.parse(text) : null };
@@ -190,7 +191,9 @@ for (const baseUrl of ['', '/media']) test(`Jellyfin and Emby auth/info coexist 
     const embyInfo = await request(`/emby/System/Info?${fields}`);
     assert.equal(nativeInfo.status, 200); assert.equal(embyInfo.status, 200);
     assert.equal(nativeInfo.body.Version, '13.0.0');
-    assert.deepEqual(embyInfo.body, { ...nativeInfo.body, Version: '4.9.5.0' });
+    assert.ok(!Object.hasOwn(nativeInfo.body, 'HttpServerPortNumber'));
+    assert.deepEqual(embyInfo.body, { ...nativeInfo.body, Version: '4.9.5.0',
+      HttpServerPortNumber: Number(new URL(origin).port), HttpsPortNumber: runtime.networkHost.httpsPort });
     assert.equal(embyInfo.body.ServerName, configuration.ServerName);
     assert.equal(embyInfo.body.ProductName, 'MediaManager');
     assert.equal(embyInfo.body.LocalAddress, `${origin}${baseUrl}`);

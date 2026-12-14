@@ -138,7 +138,8 @@ export type ApplicationServices = Omit<ApplicationRequestServices, 'authenticati
   publicAddress?: string | null;
   webClientUrl?: string | null;
   network?: Pick<NetworkService, 'getRequestInfo' | 'isInLocalNetwork' | 'shouldAllowServerAccess'>;
-  networkHost?: Pick<NetworkHost, 'hasPendingRestart' | 'httpPort' | 'coreStartupHasCompleted' | 'httpsRedirect'>;
+  networkHost?: Pick<NetworkHost, 'hasPendingRestart' | 'httpPort' | 'coreStartupHasCompleted' | 'httpsRedirect'>
+    & Partial<Pick<NetworkHost, 'httpsPort' | 'listeners'>>;
   encodingPaths?: Pick<EncodingPaths, 'getTranscodePath'>;
   localization?: Localization;
   plugins?: ApplicationPluginRoutes;
@@ -216,7 +217,10 @@ export async function createApplication(services?: ApplicationServices) {
   const configurationPages = registerClientConfigurationPages(add, services);
   // SystemController.GetSystemInfo permits session validation outside parental
   // schedules. Its SystemManager DTO reports the current application's state.
+  const listenerPort = (scheme: 'http' | 'https') => services.networkHost?.listeners?.find(listener => listener.scheme === scheme)?.port
+    ?? (scheme === 'http' ? services.networkHost?.httpPort ?? 8096 : services.networkHost?.httpsPort ?? 8920);
   add('GET', '/System/Info', async context => ({ ...publicSystemInfo(context),
+    ...(context.embyClient && { HttpServerPortNumber: listenerPort('http'), HttpsPortNumber: listenerPort('https') }),
     // These legacy SystemInfo properties have fixed defaults in the native DTO.
     CanSelfRestart: true, SystemArchitecture: 'X64', OperatingSystem: '', OperatingSystemDisplayName: '',
     HasUpdateAvailable: false, EncoderLocation: 'System', CanLaunchWebBrowser: false,
@@ -323,6 +327,13 @@ export async function createApplication(services?: ApplicationServices) {
   };
   const runInContext = services.runWithContext ?? (<Result>(operation: () => Result) => operation());
   const handler = async (request: IncomingMessage, response: ServerResponse) => {
+    const started = performance.now();
+    const writeHead = response.writeHead;
+    // Both implicit headers (write/end) and streaming routes commit here.
+    response.writeHead = function (...args: unknown[]) {
+      if (!response.headersSent) response.setHeader('X-Response-Time-ms', (performance.now() - started).toFixed(4));
+      return Reflect.apply(writeHead, response, args);
+    };
     let phase = 'admission';
     let disconnect: AbortController | undefined;
     if (closing) { response.writeHead(503); response.end(); return; }
