@@ -71,7 +71,7 @@ test('System Info supports real client reconnection and native setup/parental-co
     assert.equal(info.WebPath, undefined);
     assert.equal(info.LogPath, path.join(root, 'log'));
     assert.deepEqual((await request('/System/Info/Public')).body, Object.fromEntries(
-      ['LocalAddress', 'ServerName', 'Version', 'ProductName', 'Id', 'StartupWizardCompleted'].map(key => [key, info[key]] as const)));
+      ['LocalAddress', 'ServerName', 'Version', 'ProductName', 'OperatingSystem', 'Id', 'StartupWizardCompleted'].map(key => [key, info[key]] as const)));
 
     // Keep a real administrator so disabling the ordinary user remains a valid
     // user-management operation. The browser signs in as the ordinary user.

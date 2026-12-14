@@ -134,6 +134,7 @@ for (const baseUrl of ['', '/media']) test(`Jellyfin and Emby auth/info coexist 
       assert.equal(publicInfo.status, 200);
       assert.equal(publicInfo.body.Id, runtime.serverId);
       assert.equal(publicInfo.body.ServerName, configuration.ServerName);
+      assert.equal(publicInfo.body.OperatingSystem, '');
       assert.equal(publicInfo.body.Version, prefix ? '4.9.5.0' : '13.0.0');
       assert.equal((await request(`${prefix}/System/Info/Public`, { headers: jellyfin() })).body.Version, '13.0.0');
       const anonymous = await request(`${prefix}/System/Info`, { headers: { Accept: 'application/json' } });
