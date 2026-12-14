@@ -7,6 +7,18 @@ export interface EmbyPreferences {
   ResumeRewindSeconds: number;
 }
 
+// Emby Web edits one tag list with a mode selector. Leave mixed Jellyfin
+// policies intact so saving an unrelated field preserves both restrictions.
+export function embyUserFields<T extends { Configuration: object; Policy?: unknown }>(user: T, preferences: EmbyPreferences) {
+  const policy = user.Policy;
+  const result = { ...user, Configuration: { ...user.Configuration, ...preferences } };
+  if (policy && typeof policy === 'object' && 'AllowedTags' in policy && Array.isArray(policy.AllowedTags)
+    && policy.AllowedTags.length && 'BlockedTags' in policy && Array.isArray(policy.BlockedTags) && !policy.BlockedTags.length) {
+    return { ...result, Policy: { ...policy, BlockedTags: policy.AllowedTags, AllowedTags: [], IsTagBlockingModeInclusive: true } };
+  }
+  return result;
+}
+
 // Keep server-owned preferences separate from the replaceable UserSettings dictionary.
 const scope = { ItemId: '00000000-0000-0000-0000-000000000000', Client: 'emby-userconfiguration' };
 

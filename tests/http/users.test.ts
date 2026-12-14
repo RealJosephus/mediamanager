@@ -237,6 +237,42 @@ test('Emby user patches preserve omitted fields and password forms keep the orig
   assert.equal((await signIn('next & secret')).status, 200);
 });
 
+test('Emby parental controls round-trip inclusive tags without reversing native restrictions', async t => {
+  const { runtime, request, adminToken } = await setup(t);
+  const reader = await runtime.users.createUser({ Name: 'TagReader' });
+  const path = `/Users/${reader.Id}`;
+  type Policy = TestedUser['Policy'] & { IsTagBlockingModeInclusive?: boolean };
+  const read = async (prefix = '') => (await request<{ Policy: Policy }>(prefix + path, { token: adminToken })).data.Policy;
+  const save = async (fields: Record<string, unknown>, prefix = '/emby') =>
+    (await request(prefix + path + '/Policy', { method: 'POST', token: adminToken, body: { ...reader.Policy, ...fields } })).status;
+  const fields = { BlockedTags: ['Family'], IsTagBlockingModeInclusive: true, AllowTagOrRating: false };
+  assert.equal(await save(fields), 204);
+  assert.deepEqual((await read()).AllowedTags, ['Family']);
+  assert.deepEqual((await read()).BlockedTags, []);
+  const projected = await read('/emby');
+  assert.equal(projected.IsTagBlockingModeInclusive, true);
+  assert.deepEqual(projected.BlockedTags, ['Family']);
+  assert.deepEqual(projected.AllowedTags, []);
+  const list = (await request<{ Items: TestedUser[] }>('/emby/Users/Query', { token: adminToken })).data.Items;
+  assert.deepEqual(list.find(user => user.Id === reader.Id)?.Policy, projected);
+  assert.equal(await save({ ...projected, EnableContentDownloading: false }), 204);
+  assert.deepEqual((await read()).AllowedTags, ['Family']);
+  assert.equal(await save({ ...fields, IsTagBlockingModeInclusive: 'false' }), 400);
+  assert.equal(await save({ ...fields, AllowTagOrRating: true, MaxParentalRating: 10 }), 400);
+  assert.deepEqual((await read()).AllowedTags, ['Family']);
+  assert.equal(await save({ ...projected, IsTagBlockingModeInclusive: false }), 204);
+  assert.deepEqual((await read()).AllowedTags, []);
+  assert.deepEqual((await read()).BlockedTags, ['Family']);
+  assert.equal(await save({ ...fields, AllowedTags: ['Kids'] }, ''), 204);
+  const mixed = await read('/emby');
+  assert.deepEqual(mixed.AllowedTags, ['Kids']);
+  assert.deepEqual(mixed.BlockedTags, ['Family']);
+  assert.equal(await save({ ...mixed }), 204);
+  assert.equal(await save({ ...mixed, IsTagBlockingModeInclusive: true }), 400);
+  assert.deepEqual((await read()).AllowedTags, ['Kids']);
+  assert.deepEqual((await read()).BlockedTags, ['Family']);
+});
+
 test('Emby user forms, capability discovery and revocations retain admin authorization', async t => {
   const { request, adminToken } = await setup(t);
   const form = { method: 'POST', contentType: 'application/x-www-form-urlencoded; charset=UTF-8', body: 'Name=Web+Reader' };

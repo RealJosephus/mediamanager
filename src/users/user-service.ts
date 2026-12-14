@@ -14,7 +14,7 @@ import { AUTHENTICATION_PROVIDER, PASSWORD_RESET_PROVIDER, permissionNames, pref
   domainError, upperInvariant, nativeGuid, wireGuid, nativeDate, wireDate, enumValue, enumName, equalsIgnoreCase,
   defaultPermissions, defaultConfiguration, defaultPolicy, normalizeMembers, validateUsername, matchesUsernamePattern, scheduleAllowed } from './native.js';
 import { isDefaultLocalNetwork } from './network.js';
-import { readEmbyPreferenceList, readEmbyPreferences, writeEmbyPreferences, type EmbyPreferences } from './emby-preferences.js';
+import { embyUserFields, readEmbyPreferenceList, readEmbyPreferences, writeEmbyPreferences, type EmbyPreferences } from './emby-preferences.js';
 import { copyPlaybackData } from './user-data-copy.js';
 import { copyHomeSections } from './emby-home-sections.js';
 import { clrTrim } from '../metadata/whitespace.js';
@@ -464,7 +464,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     const dtos = users.map(user => this.getUserDto(user));
     if (!emby) return dtos;
     const settings = await readEmbyPreferenceList(database, users.map(user => user.Id));
-    return dtos.map((dto, i) => ({ ...dto, Configuration: { ...dto.Configuration, ...settings[i] } }));
+    return dtos.map((dto, i) => embyUserFields(dto, settings[i]!));
   }
 
   async listUsers({ isHidden, isDisabled, publicOnly = false, deviceId, remoteEndPoint, emby = false,

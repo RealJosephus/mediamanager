@@ -60,6 +60,7 @@ const extraFields: Record<string, Record<string, string>> = {
   ChapterInfo: { MarkerType: 'string' },
   SystemInfo: { HttpServerPortNumber: 'int', HttpsPortNumber: 'int' },
   UserConfiguration: { IntroSkipMode: 'IntroSkipMode', ResumeRewindSeconds: 'int' },
+  UserPolicy: { IsTagBlockingModeInclusive: 'bool', AllowTagOrRating: 'bool' },
   LibraryOptions: { MinResumePct: 'int?', MaxResumePct: 'int?', MinResumeDurationSeconds: 'int?' },
 };
 const scalars: Record<string, ApiSchema> = {

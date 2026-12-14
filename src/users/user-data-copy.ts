@@ -3,7 +3,7 @@ import { quoteIdentifier as q, tableDefinition } from '../database/model.js';
 import { nativeGuid, domainError, permissionNames } from './native.js';
 import { searchHistoryClient, searchHistoryKey } from '../sessions/search-history.js';
 import { copyHomeSections } from './emby-home-sections.js';
-import { readEmbyPreferences, writeEmbyPreferences, type EmbyPreferences } from './emby-preferences.js';
+import { embyUserFields, readEmbyPreferences, writeEmbyPreferences, type EmbyPreferences } from './emby-preferences.js';
 import type { DisplayPreferencesService } from './display-preferences-service.js';
 import type { SessionService } from '../sessions/service.js';
 import type { UserDatabase, UserSnapshot, UserStore } from './user-contracts.js';
@@ -118,7 +118,7 @@ export async function copyUserData({ store, users, displayPreferences, sessions,
   // Network delivery cannot retain the database writer lock or reverse a
   // committed copy. Earlier successful targets still receive their updates.
   for (const { target, data, type, preferences } of notifications) try {
-    const embyMessage = { type, data: { ...data, Configuration: { ...data.Configuration, ...preferences } } };
+    const embyMessage = { type, data: embyUserFields(data, preferences) };
     await sessions.sendMessageToUserSessions([target], 'UserUpdated', data, { embyMessage });
   } catch (error) { try { onError(error); } catch {} }
   if (failed) throw failure;
