@@ -17,7 +17,7 @@ import { captureSectionItems } from './emby-section-items-scenario.mts';
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Official reference capture requires an isolated CI runner.');
 const scenario = process.env.MEDIAMANAGER_EMBY_CAPTURE_SCENARIO || 'user-copy';
-assert.ok(['user-copy', 'search-history', 'search-order', 'home-sections', 'home-model', 'section-items'].includes(scenario));
+assert.ok(['user-copy', 'search-history', 'search-order', 'home-sections', 'home-model', 'section-items', 'transcoding'].includes(scenario));
 const root = await realpath(process.env.MEDIAMANAGER_EMBY_REFERENCE_ROOT!);
 const temporary = await realpath(process.env.RUNNER_TEMP!);
 assert.equal(path.dirname(root), temporary);
@@ -243,7 +243,31 @@ try {
     await delay(500);
   }
   await call('actual-library-options', '/Library/VirtualFolders/Query');
-  if (scenario.startsWith('search-') || scenario.startsWith('home-') || scenario === 'section-items') {
+  if (scenario === 'transcoding') {
+    // The dashboard waits for the encoder before it reads the codec catalog.
+    const deadline = Date.now() + 60_000;
+    for (let attempt = 1; ; attempt++) {
+      const initialization = await call('encoder-initialization-' + attempt, '/Encoding/ToneMapOptions');
+      if (initialization.status !== 503 || Date.now() >= deadline) break;
+      await delay(1000);
+    }
+    const pages = {
+      encoding: '/System/Configuration/encoding',
+      codecs: '/Encoding/CodecInformation/Video',
+      defaults: '/Encoding/CodecConfiguration/Defaults',
+      accelerations: '/Encoding/HardwareAccelerations',
+      tone: '/Encoding/ToneMapOptions',
+      toneEditor: '/Encoding/FullToneMapOptions',
+      softwareEncoder: '/Encoding/CodecParameters?CodecId=V-E-libx264&ParameterContext=Playback',
+    };
+    for (const [label, route] of Object.entries(pages)) {
+      const administrator = await call('admin-' + label, route);
+      if (label === 'encoding') requiredBody(administrator);
+      await call('reader-' + label, route, { token });
+      await call('anonymous-' + label, route, { token: null });
+    }
+    await stop();
+  } else if (scenario.startsWith('search-') || scenario.startsWith('home-') || scenario === 'section-items') {
     const capture = scenario === 'section-items' ? captureSectionItems : scenario === 'home-model' ? captureHomeModel : scenario === 'home-sections' ? captureHomeSections
       : scenario === 'search-order' ? captureSearchOrder : captureSearchHistory;
     await capture({ call, reader, other, token, otherToken: otherLogin.AccessToken,
