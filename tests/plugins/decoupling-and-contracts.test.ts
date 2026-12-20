@@ -71,7 +71,7 @@ test('the global segment scan and the provider schedule serialize access to the 
   const recorded = new Map<string, object>();
   await activateSegments(testDouble<Context>({
     onReady: callback => ready.resolve(callback),
-    register: async (kind, extension) => { recorded.set(kind, extension); },
+    register: async (kind: string, extension: object) => { recorded.set(kind, extension); },
     stateStore: { keys: async () => [] }, logger: { warn() {} },
   }));
   let active = 0, peak = 0, scans = 0;

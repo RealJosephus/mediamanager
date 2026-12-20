@@ -11,12 +11,12 @@ export function embyListOptions(query: QueryValues) {
 }
 
 // Virtual folders and logs are already enumerated from the filesystem by their owners.
-export function embyFilePage<Item extends { Name: string }>(query: QueryValues, items: Item[]) {
+export function embyFilePage<Item extends { Name: string; DateCreated?: unknown; DateModified?: unknown }>(query: QueryValues, items: Item[]) {
   const { startIndex, limit, searchTerm, sortBy, descending } = embyListOptions(query);
   const found = searchTerm ? items.filter(item => item.Name.toLowerCase().includes(searchTerm.toLowerCase())) : [...items];
   if (sortBy) {
     const key = sortBy === 'datemodified' ? 'DateModified' : sortBy === 'datecreated' ? 'DateCreated' : 'Name';
-    const value = (item: Item) => String(Reflect.get(item, key) ?? item.Name);
+    const value = (item: Item) => String(item[key] ?? item.Name);
     found.sort((a, b) => (descending ? -1 : 1) * value(a).localeCompare(value(b)));
   }
   return { Items: found.slice(startIndex, limit == null ? undefined : startIndex + limit), TotalRecordCount: found.length };

@@ -55,7 +55,7 @@ import { applyCors } from './cors.js';
 import { HttpMetrics } from './metrics.js';
 import { apiDocument, apiReference } from './api-docs.js';
 import { failureProperty } from '../core/operation-failure.js';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { IncomingMessage, OutgoingHttpHeader, OutgoingHttpHeaders, ServerResponse } from 'node:http';
 import type { AuthorizationInfo } from '../core/authorization.js';
 import type { Localization } from '../core/i18n.js';
 import type { EncodingPaths } from '../core/encoding-paths.js';
@@ -326,11 +326,14 @@ export async function createApplication(services?: ApplicationServices) {
   const runInContext = services.runWithContext ?? (<Result>(operation: () => Result) => operation());
   const handler = async (request: IncomingMessage, response: ServerResponse) => {
     const started = performance.now();
-    const writeHead = response.writeHead;
+    const writeHead = response.writeHead.bind(response);
+    type ResponseHeaders = OutgoingHttpHeaders | OutgoingHttpHeader[];
     // Both implicit headers (write/end) and streaming routes commit here.
-    response.writeHead = function (...args: unknown[]) {
+    response.writeHead = function (status: number, messageOrHeaders?: string | ResponseHeaders, headers?: ResponseHeaders) {
       if (!response.headersSent) response.setHeader('X-Response-Time-ms', (performance.now() - started).toFixed(4));
-      return Reflect.apply(writeHead, response, args);
+      return typeof messageOrHeaders === 'string' || messageOrHeaders === undefined
+        ? writeHead(status, messageOrHeaders, headers)
+        : writeHead(status, messageOrHeaders);
     };
     let phase = 'admission';
     let disconnect: AbortController | undefined;
