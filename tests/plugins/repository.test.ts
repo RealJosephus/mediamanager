@@ -172,6 +172,8 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   await writeFile(path.join(source.path, 'index.js'), entry);
   assert.equal((await localInstall()).status, 204);
   assert.deepEqual(host.get('example').configuration, { retained: true });
+  assert.equal(host.get('example').enabled, false);
+  assert.equal((await request('POST', base + '/1.2.3/Enable')).status, 204);
   const cache = '/Plugins/example/Cache?installedDigest=' + review.digest + '&enabled=true';
   assert.equal((await request('DELETE', cache, undefined, 'viewer')).status, 403);
   assert.equal((await request('DELETE', cache)).status, 204);
