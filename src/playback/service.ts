@@ -91,7 +91,7 @@ interface PlaybackDependencies<Library extends PlaybackLibrary = PlaybackLibrary
   getNetworkConfiguration?(): { BaseUrl?: string | null };
   getSmartApiUrl?(request: IncomingMessage): string;
   serverVersion?: string;
-  streamProxy?: ReturnType<typeof readStreamProxy>;
+  getStreamProxy?: () => ReturnType<typeof readStreamProxy>;
   isLocalNetwork?(address: string | null | undefined): boolean;
   probe?: PlaybackProbe;
   extraction?: Pick<ExtractionService, 'supportsSubtitle' | 'subtitle' | 'attachment'>;
@@ -255,7 +255,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
   #subtitlePreparations = new Set<Promise<unknown>>();
 
   declare readonly library: Library;
-  declare readonly streamProxy?: ReturnType<typeof readStreamProxy>;
+  declare readonly getStreamProxy?: () => ReturnType<typeof readStreamProxy>;
   declare readonly vfs?: Storage;
   declare readonly identityMap?: PlaybackDependencies['identityMap'];
   declare readonly sidecarIdentityMap?: PlaybackDependencies['sidecarIdentityMap'];
@@ -293,9 +293,9 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const { library, vfs, identityMap, sidecarIdentityMap = identityMap, sessions, activities, configuration = {}, getEncodingOptions,
       getNetworkConfiguration = () => ({ BaseUrl: '' }),
       getSmartApiUrl = request => `${request.socket && 'encrypted' in request.socket && request.socket.encrypted ? 'https' : 'http'}://${request.headers.host}`,
-      serverVersion = '13.0.0', streamProxy, isLocalNetwork, probe, extraction, remux, hls, keyframes, getLiveTvMediaSources, getLiveStreams } = options;
+      serverVersion = '13.0.0', getStreamProxy, isLocalNetwork, probe, extraction, remux, hls, keyframes, getLiveTvMediaSources, getLiveStreams } = options;
     if (typeof getEncodingOptions !== 'function') throw new TypeError('Playback requires current encoding configuration.');
-    Object.assign(this, { library, vfs, identityMap, sidecarIdentityMap, sessions, activities, getEncodingOptions, getNetworkConfiguration, getSmartApiUrl, serverVersion, streamProxy, isLocalNetwork, probe, extraction, remux, hls, getLiveTvMediaSources, getLiveStreams });
+    Object.assign(this, { library, vfs, identityMap, sidecarIdentityMap, sessions, activities, getEncodingOptions, getNetworkConfiguration, getSmartApiUrl, serverVersion, getStreamProxy, isLocalNetwork, probe, extraction, remux, hls, getLiveTvMediaSources, getLiveStreams });
     Object.defineProperty(this, 'configuration', { get() { const { configuration: current = configuration } = options; return current; } });
     this.keyframes = keyframes ?? (library?.store && vfs ? new MatroskaKeyframeService({
       store: library.store, vfs, onError: error => hls?.onError?.(error),
@@ -608,7 +608,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
         const contentType = getMimeType(source.Path ? new URL(source.Path).pathname : undefined);
         const extraHeaders = source.RequiredHttpHeaders instanceof Map
           ? Object.fromEntries(source.RequiredHttpHeaders) : source.RequiredHttpHeaders;
-        return negotiateStreamDelivery(storage, access, contentType, delivery, original, this.streamProxy,
+        return negotiateStreamDelivery(storage, access, contentType, delivery, original, this.getStreamProxy?.(),
           { signal, extraHeaders, requestHeaders: remoteStaticRequestHeaders(source.RequiredHttpHeaders, this.serverVersion) });
       }
       if (source && source.Protocol !== 'File') throw httpError(400, `Input protocol ${source.Protocol} cannot be streamed statically`);
@@ -621,7 +621,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const storage = this.#mediaStorage(), access = this.accessPath(file), contentType = getMimeType(file.Path);
     const original = vfsStreamResult(storage, access, { contentType, includeEntityTag: !playback || Boolean(delivery),
       filename: filename && item.Path != null ? path.win32.basename(item.Path).replaceAll('"', '') : undefined });
-    return delivery ? negotiateStreamDelivery(storage, access, contentType, delivery, original, this.streamProxy, { signal }) : original;
+    return delivery ? negotiateStreamDelivery(storage, access, contentType, delivery, original, this.getStreamProxy?.(), { signal }) : original;
   }
 
   async download(itemId: ItemId, { user, auth = {}, recordActivity = true }:

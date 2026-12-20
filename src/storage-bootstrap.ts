@@ -10,6 +10,7 @@ import { isMountCaseInsensitive } from './storage/vfs.js';
 import { assertPortableMountStorageConfiguration } from './storage/portable-mount-contract.js';
 import { isWithin, joinPath, normalizePath } from './storage/paths.js';
 import { parseSourceUri } from './storage/uri.js';
+import { streamProxyProfiles } from './playback/stream-proxy.js';
 import { failureProperty, operationFailure, withCleanup } from './core/operation-failure.js';
 import type { BigIntStats, Stats } from 'node:fs';
 import type {
@@ -30,6 +31,7 @@ export interface StorageConfiguration {
   prefixes: ConfiguredPrefix[];
   bindings?: { itemId: string; accessPath: string }[];
   ignorePrefixes?: ConfiguredPrefix[];
+  streamProxy?: string;
 }
 
 type PathBinding = Omit<ConfiguredPrefix, 'accessRoot'> & {
@@ -111,7 +113,7 @@ const fields = (value: unknown, keys: readonly string[]): value is Configuration
   object(value) && Object.keys(value).every(key => keys.includes(key));
 const writeCapabilities = ['create', 'replace', 'mkdir', 'delete', 'rename', 'atomicReplace', 'conditionalWrite'] as const;
 function validate(configuration: unknown): asserts configuration is StorageConfiguration {
-  if (!fields(configuration, ['instances','mounts','prefixes','bindings','ignorePrefixes'])) {
+  if (!fields(configuration, ['instances','mounts','prefixes','bindings','ignorePrefixes','streamProxy'])) {
     throw new TypeError('Storage configuration requires instances, mounts and prefixes arrays.');
   }
   const { instances, mounts, prefixes, bindings, ignorePrefixes } = configuration;
@@ -318,6 +320,7 @@ async function buildStorage(definition: unknown, { extensions, extensionAdmissio
     return token;
   };
   validate(definition);
+  const proxy = streamProxyProfiles(environment ?? {}, definition.streamProxy);
   const registry = new StorageRegistry(), unavailable: { id: string; type: string; error: unknown }[] = [];
   const instanceAdmissions = new Map(definition.instances.map(instance => [instance.id, extensionAdmissions?.get(instance.type)]));
   const isInstanceAdmitted = (id: string) => instanceAdmissions.get(id)?.isAdmitted() !== false;
@@ -347,7 +350,7 @@ async function buildStorage(definition: unknown, { extensions, extensionAdmissio
     }
     const { vfs, identityMap, metadataIdentityMap, ignoreIdentityMap, contract } =
       storageNamespace(definition, registry, portableMountContract, isInstanceAdmitted);
-    const owner = { registry, vfs, identityMap, metadataIdentityMap, ignoreIdentityMap, unavailable, isInstanceAdmitted, revision: randomUUID(),
+    const owner = { registry, vfs, identityMap, metadataIdentityMap, ignoreIdentityMap, unavailable, isInstanceAdmitted, proxy, revision: randomUUID(),
       portableMountContract: contract, definition, configurationHash: createHash('sha256').update(JSON.stringify(definition)).digest('hex'),
       users: new Set<Promise<void>>(), reads: new Set<Promise<void>>(), io: new Set<Promise<void>>() };
     const openReader = openPinnedRead && ((filename: string, options?: StorageReadOptions) => openPinnedRead(owner, 'openRead', filename, options));
@@ -552,7 +555,13 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
         writes: available ? writeCapabilities.filter(name => mount.capabilities[name]) : [],
         streamDelivery: clone(declaration.streamDelivery ?? []) };
     });
-    return { revision: owner.revision, mounts };
+    return { revision: owner.revision, mounts, streamProxy: clone(owner.proxy.status) };
+  };
+  const checkProxy = async (id: string, revision: string, signal: AbortSignal) => {
+    const owner = requireRevision(revision);
+    const result = await owner.proxy.check(id, AbortSignal.any([signal, readerShutdown.signal]));
+    requireRevision(revision);
+    return { revision, id, result };
   };
   const checkMount = async (path: string, revision: string, signal: AbortSignal) => {
     const owner = requireRevision(revision);
@@ -751,12 +760,18 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
         } catch (error) { if (failureProperty(error, 'code') !== 'not-found') throw error; return null; }
       },
       get configurationHash() { return activeOwner().configurationHash; },
-      deliveryStatus, checkMount,
+      deliveryStatus, checkMount, checkProxy, getStreamProxy: () => activeOwner().proxy.active(),
       updateDelivery: (input: unknown) => enqueue(async admissions => {
-        if (!fields(input, ['revision', 'mounts']) || typeof input.revision !== 'string'
-          || !Array.isArray(input.mounts) || !input.mounts.length) throw new TypeError('Expected a storage revision and mount changes.');
+        if (!fields(input, ['revision', 'mounts', 'streamProxy']) || typeof input.revision !== 'string'
+          || !Array.isArray(input.mounts) || (!input.mounts.length && input.streamProxy === undefined))
+          throw new TypeError('Expected a storage revision and delivery changes.');
         // Check inside the same queue that publishes replacements, including plugin lifecycle changes.
         const next = clone(requireRevision(input.revision).definition);
+        if (input.streamProxy !== undefined) {
+          if (typeof input.streamProxy !== 'string') throw new TypeError('Choose a configured stream proxy.');
+          if (input.streamProxy === 'default') delete next.streamProxy;
+          else next.streamProxy = input.streamProxy;
+        }
         const remaining = new Map(next.mounts.map(mount => [normalizePath(mount.path), mount]));
         for (const edit of input.mounts as unknown[]) {
           if (!fields(edit, ['path', 'streamDelivery']) || typeof edit.path !== 'string' || !Array.isArray(edit.streamDelivery))

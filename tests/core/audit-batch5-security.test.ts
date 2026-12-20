@@ -155,6 +155,7 @@ test('S-7: /Storage/Configuration redacts inline secrets on GET and restores sen
         status: () => [],
         deliveryStatus: () => ({ revision: 'initial', mounts: [] }),
         checkMount: () => assert.fail('Unexpected mount check'),
+        checkProxy: () => assert.fail('Unexpected proxy check'),
         updateDelivery: () => assert.fail('Unexpected delivery update'),
         bindPath: () => structuredClone(stored),
       },

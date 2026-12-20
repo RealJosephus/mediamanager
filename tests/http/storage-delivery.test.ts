@@ -4,6 +4,47 @@ import { createMetadataHttpFixture } from '../helpers/metadata-http-fixture.ts';
 
 export const requiredValidationServices = ['postgres'];
 
+test('only elevated users can inspect or change provisioned stream proxies with a current storage revision', async t => {
+  const secret = 'fixture-proxy-key-never-returned';
+  const { runtime, request, reader } = await createMetadataHttpFixture(t, { environment: {
+    ...process.env, MEDIAMANAGER_STREAM_PROXY_EDGE_URL: 'https://proxy.example/edge/',
+    MEDIAMANAGER_STREAM_PROXY_EDGE_SIGNING_SECRET: secret,
+  } });
+  const status = '/Storage/Status', config = '/Storage/Configuration';
+  const { revision, streamProxy } = (await request(status)).body.delivery;
+  assert.equal(streamProxy.selected, 'default');
+  assert.ok(streamProxy.profiles.some((entry: { id: string }) => entry.id === 'EDGE'));
+  const mounts = [{ path: '/fixture-media', streamDelivery: [{ pathPrefix: '/', mode: 'redirect-proxy' }] }];
+  const check = (id: string) => status + '?' + new URLSearchParams({ checkProxy: id, revision });
+  const edit = (streamProxy: unknown, token?: string | null) => request(config, {
+    method: 'PATCH', body: { revision, mounts, streamProxy }, ...(token !== undefined && { token }),
+  });
+  for (const token of [null, reader]) {
+    const expected = token ? 403 : 401;
+    assert.equal((await request(status, { token })).status, expected);
+    assert.equal((await request(check('EDGE'), { token })).status, expected);
+    assert.equal((await edit('EDGE', token)).status, expected);
+  }
+  const before = runtime.storage.configuration();
+  for (const invalid of ['missing', 'https://proxy.example/', 'PATH', null, { signingSecret: secret }]) {
+    assert.equal((await edit(invalid)).status, 400);
+    assert.deepEqual(runtime.storage.configuration(), before);
+    assert.equal(runtime.storage.deliveryStatus().revision, revision);
+  }
+  assert.equal((await request(check('unlisted'))).status, 400);
+  assert.equal((await request(check('EDGE') + '&checkMount=/fixture-media')).status, 400);
+  assert.equal((await request(check('EDGE') + '&CheckProxy=EDGE')).status, 400);
+  const saved = await edit('EDGE');
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.streamProxy.selected, 'EDGE');
+  assert.equal((await request(check('EDGE'))).status, 409);
+  assert.equal((await edit('disabled')).status, 409);
+  assert.equal(runtime.storage.getStreamProxy()?.url, 'https://proxy.example/edge/');
+  for (const value of [streamProxy, saved.body, (await request(status)).body, (await request(config)).body]) {
+    assert.ok(!JSON.stringify(value).includes(secret));
+  }
+});
+
 test('elevated storage checks and conditional delivery edits stay within configured mounts', async t => {
   const { runtime, request, reader, programDataPath } = await createMetadataHttpFixture(t);
   const path = '/fixture-media', config = '/Storage/Configuration';

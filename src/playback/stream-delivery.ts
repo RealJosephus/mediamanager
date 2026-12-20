@@ -5,6 +5,8 @@ import { BinaryResult, binaryStreamResult, isEntityTag } from '../http/binary-re
 import { BindingError, httpError, type QueryValues } from '../http/binding.js';
 import type { StorageResponseHandle, StorageResponseOptions, StorageStreamSource } from '../storage/contracts.js';
 import type { StorageStreamMode, VirtualFileSystem } from '../storage/vfs.js';
+import { validStreamUrl, type ProxyCredentials } from './stream-proxy.js';
+export { readStreamProxy } from './stream-proxy.js';
 
 export const deliveryResponseHeaders = [
   'X-Stream-Strip-Mode', 'X-Stream-Stripped-Bytes', 'X-Stream-Raw-Bytes', 'X-Stream-Keep-Tracks', 'X-Stream-Window-Range',
@@ -45,28 +47,6 @@ export function bindStreamDelivery(route?: string, window?: string, tracks?: str
     throw new BindingError('mkvTracks', 'Expected comma-separated Matroska track numbers from 1 to 255.');
   }
   return { route, window: { start, end, tracks: [...new Set(keep.map(Number))], ...(layout === 'sparse' && { layout }) } };
-}
-
-interface ProxyCredentials {
-  url: string;
-  signingSecret: string;
-  sealingSecret?: string;
-}
-
-export function readStreamProxy(environment: Readonly<Record<string, string | undefined>>): ProxyCredentials | undefined {
-  const url = environment.MEDIAMANAGER_STREAM_PROXY_URL;
-  if (!url) return;
-  const address = new URL(url);
-  const signingSecret = environment.MEDIAMANAGER_STREAM_PROXY_SIGNING_SECRET;
-  const sealingSecret = environment.MEDIAMANAGER_STREAM_PROXY_SEALING_SECRET || undefined;
-  if (!validStreamUrl(address) || address.search || !signingSecret || signingSecret.length < 16 || sealingSecret && sealingSecret.length < 16) {
-    throw new TypeError('Invalid stream proxy URL or signing/sealing secret.');
-  }
-  return { url: address.href, signingSecret, sealingSecret };
-}
-
-function validStreamUrl(url: URL) {
-  return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password && !url.hash;
 }
 
 function modeHeaders(mode: StorageStreamMode) {

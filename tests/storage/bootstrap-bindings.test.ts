@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { LocalAdapter } from '../../plugins/local/adapter.js';
@@ -80,6 +80,48 @@ test('mount checks follow a live generation and rebinding preserves rules only f
   await rm(path.join(directory, 'other'), { recursive: true });
   const checked = await reopened.checkMount('/disk', reopened.deliveryStatus().revision, t.signal);
   assert.equal(checked.result, 'not-found');
+});
+
+test('proxy changes stay with the admitted mount generation and persist only the approved identifier', async t => {
+  const directory = await fixtureDirectory(t), filename = path.join(directory, 'storage.json');
+  await writeFile(filename, JSON.stringify({ instances: [], mounts: [], prefixes: [] }));
+  const environment = {
+    MEDIAMANAGER_STREAM_PROXY_URL: 'https://origin.example',
+    MEDIAMANAGER_STREAM_PROXY_SIGNING_SECRET: 'original-signing-key',
+    MEDIAMANAGER_STREAM_PROXY_EDGE_URL: 'https://edge.example/proxy/',
+    MEDIAMANAGER_STREAM_PROXY_EDGE_SIGNING_SECRET: 'alternate-signing-key',
+    MEDIAMANAGER_STREAM_PROXY_EDGE_SEALING_SECRET: 'alternate-sealing-key',
+  };
+  const storage = await openStorageFixture(t, filename, { environment });
+  const { revision, streamProxy } = storage.deliveryStatus();
+  assert.deepEqual(streamProxy.profiles, [
+    { id: 'default', url: 'https://origin.example/', signingSecretRef: 'MEDIAMANAGER_STREAM_PROXY_SIGNING_SECRET',
+      sealingSecretRef: 'MEDIAMANAGER_STREAM_PROXY_SIGNING_SECRET' },
+    { id: 'EDGE', url: 'https://edge.example/proxy/', signingSecretRef: 'MEDIAMANAGER_STREAM_PROXY_EDGE_SIGNING_SECRET',
+      sealingSecretRef: 'MEDIAMANAGER_STREAM_PROXY_EDGE_SEALING_SECRET' },
+  ]);
+  const previous = storage.getStreamProxy();
+  assert.equal(previous?.url, 'https://origin.example/');
+  await storage.withGeneration(async () => {
+    const result = await storage.updateDelivery({ revision, mounts: [], streamProxy: 'EDGE' });
+    assert.equal(result.streamProxy.selected, 'EDGE');
+    assert.equal(storage.getStreamProxy(), previous);
+  });
+  assert.equal(storage.getStreamProxy()?.sealingSecret, 'alternate-sealing-key');
+  const saved = await readFile(filename, 'utf8');
+  assert.equal(JSON.parse(saved).streamProxy, 'EDGE');
+  assert.ok(!saved.includes('key') && !saved.includes('example'));
+  await storage.close();
+  const reopened = await openStorageFixture(t, filename, { environment });
+  assert.equal(reopened.getStreamProxy()?.url, 'https://edge.example/proxy/');
+  const off = await reopened.updateDelivery({ revision: reopened.deliveryStatus().revision, mounts: [], streamProxy: 'disabled' });
+  assert.equal(reopened.getStreamProxy(), undefined);
+  await reopened.updateDelivery({ revision: off.revision, mounts: [], streamProxy: 'default' });
+  assert.deepEqual(reopened.getStreamProxy(), previous);
+  assert.equal(Object.hasOwn(reopened.configuration(), 'streamProxy'), false);
+  for (const streamProxy of ['UNKNOWN', { url: 'https://other.example' }]) {
+    await assert.rejects(reopened.configure({ ...reopened.configuration(), streamProxy }), TypeError);
+  }
 });
 
 test('narrowing the HTTPS default persists across a restart', async t => {

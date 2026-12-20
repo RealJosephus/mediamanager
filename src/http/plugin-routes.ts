@@ -25,6 +25,7 @@ interface PluginStorage {
   status(): unknown;
   deliveryStatus(): unknown;
   checkMount(path: string, revision: string, signal: AbortSignal): unknown;
+  checkProxy(id: string, revision: string, signal: AbortSignal): unknown;
   updateDelivery(input: unknown): unknown;
   bindPath(value: unknown): unknown;
 }
@@ -158,11 +159,13 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     add('POST','/Storage/Configuration',protect(async context=>redactStorageConfiguration(await storage.configure(restoreStorageSecrets(context.body, storage.configuration())))),body);
     add('GET','/Storage/Types',protect(()=>storage.types()),options);
     add('GET', '/Storage/Status', protect(({ query, signal }) => {
-      const path = queryValue(query, 'checkMount'), revision = queryValue(query, 'revision');
-      if (path === undefined && revision === undefined) return { instances: storage.status(), application: storageReadiness,
+      const path = queryValue(query, 'checkMount'), id = queryValue(query, 'checkProxy'), revision = queryValue(query, 'revision');
+      if (path === undefined && id === undefined && revision === undefined) return { instances: storage.status(), application: storageReadiness,
         portableMountContract: storage.portableMountContract, delivery: storage.deliveryStatus() };
-      if (!path || !revision || [...query.keys()].filter(key => /^(?:checkMount|revision)$/iu.test(key)).length !== 2)
-        throw new TypeError('Expected a mount path and storage revision.');
+      if (!revision || [...query.keys()].filter(key => /^(?:checkMount|checkProxy|revision)$/iu.test(key)).length !== 2)
+        throw new TypeError('Expected one check and a storage revision.');
+      if (id) return storageOperation(() => storage.checkProxy(id, revision, signal));
+      if (!path) throw new TypeError('Expected a mount path.');
       return storageOperation(() => storage.checkMount(path, revision, signal));
     }), { ...options, abortOnDisconnect: true });
     add('PATCH', '/Storage/Configuration', protect(context => storageOperation(() => storage.updateDelivery(context.body))), body);

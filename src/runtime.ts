@@ -34,7 +34,6 @@ import { createCoreLocalization } from './core/i18n.js';
 import { itemLibraryOptions, loadLibraryOptions, createVirtualPathExpander } from './library/options.js';
 import { resumeFields, resumeOverrides } from './core/resume-options.js';
 import { PlaybackService } from './playback/service.js';
-import { readStreamProxy } from './playback/stream-delivery.js';
 import { LiveStreamsService } from './playback/live-streams.js';
 import { LiveStreamProbe } from './playback/live-stream-probe.js';
 import { probeRaw } from './storage/ffprobe.js';
@@ -565,7 +564,7 @@ export async function createRuntime(options: RuntimeOptions) {
   sessions.playbackJobs = remux?.jobs;
   let liveTvMediaSources: LiveTvMediaSources | undefined, liveStreams: LiveStreamsService | undefined, liveStreamProbe: LiveStreamProbe | undefined;
   const playback = new PlaybackService({ library, vfs, identityMap, sidecarIdentityMap, sessions, activities, get configuration() { return currentConfiguration(); }, getEncodingOptions, getNetworkConfiguration, getSmartApiUrl, serverVersion, isLocalNetwork, probe, extraction, remux, hls,
-    streamProxy: readStreamProxy(environment ?? {}),
+    getStreamProxy: storage.getStreamProxy,
     getLiveTvMediaSources: () => liveTvMediaSources, getLiveStreams: () => liveStreams });
   const chapterImages = probe && applicationPaths.metadataPath && new ChapterImages({ playback, probe, fileSystem, applicationPaths,
     getConfiguration: currentConfiguration, onError });

@@ -70,7 +70,11 @@ async function startTmdbFixture<Result>(signal: AbortSignal, onConfiguration?: (
   return { origin, requests, poster, close: () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) };
 }
 
-export async function createMetadataHttpFixture(t: import('node:test').TestContext, { onTmdbConfiguration, systemLifecycle }: { onTmdbConfiguration?: (response: ServerResponse) => unknown; systemLifecycle?: RuntimeOptions['systemLifecycle'] } = {}) {
+export async function createMetadataHttpFixture(t: import('node:test').TestContext, { onTmdbConfiguration, systemLifecycle, environment }: {
+  onTmdbConfiguration?: (response: ServerResponse) => unknown;
+  systemLifecycle?: RuntimeOptions['systemLifecycle'];
+  environment?: RuntimeOptions['environment'];
+} = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'mm-metadata-http-'));
   let upstream: Awaited<ReturnType<typeof startTmdbFixture>>;
   let database: Awaited<ReturnType<typeof createPostgresTestDatabase>>;
@@ -105,7 +109,7 @@ export async function createMetadataHttpFixture(t: import('node:test').TestConte
       purpose: 'library', returnAccess: 'isolated identification media' }],
   }));
   const errors: unknown[] = [];
-  runtime = await createTestRuntime({ database, programDataPath, configurationDirectoryPath: config, storageConfiguration, systemLifecycle, serverId: 'metadata-http',
+  runtime = await createTestRuntime({ database, programDataPath, configurationDirectoryPath: config, storageConfiguration, systemLifecycle, environment, serverId: 'metadata-http',
     configuration: { UICulture: 'en-US', IsStartupWizardCompleted: true, PreferredMetadataLanguage: 'fr', MetadataCountryCode: 'FR',
       MetadataOptions: [{ ItemType: 'Movie', DisabledImageFetchers: ['TheMovieDb'], MetadataFetcherOrder: ['TheMovieDb'] }] },
     imageOptions: { allowPrivateAddresses: true },
