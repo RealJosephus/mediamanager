@@ -98,7 +98,7 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
     await new Promise<Error | undefined>(resolve => app.server.close(resolve));
   });
   const origin = 'http://127.0.0.1:' + listeningPort(app.server);
-  const request = (method: string, route: string, body?: unknown, role = 'admin', headers?: { 'x-emby-client': string; } | { accept: string; }) => fetch(origin + route, {
+  const request = (method: string, route: string, body?: unknown, role = 'admin', headers?: Record<string, string>) => fetch(origin + route, {
     method, headers: { ...(role && { 'x-role': role }), ...(body !== undefined && { 'content-type': 'application/json' }), ...headers },
     ...(body !== undefined && { body: JSON.stringify(body) }),
   });
@@ -108,14 +108,19 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal((await request('POST', '/Repositories', feeds)).status, 204);
   assert.deepEqual(await (await request('GET', '/Repositories')).json(), feeds);
   assert.deepEqual(parseConfigurationXml(await readFile(store.filename), 'server')!.PluginRepositories, feeds);
-  const reviewed = await (await request('GET', '/Repositories?includeRevision=true')).json();
-  assert.deepEqual(reviewed.Configuration, feeds);
-  assert.match(reviewed.Revision, /^[a-f0-9]{64}$/u);
-  assert.equal((await request('GET', '/Repositories?includeRevision=true', undefined, 'viewer')).status, 403);
-  assert.equal((await request('POST', '/Repositories?configurationRevision=bad', [])).status, 400);
-  const conditional = '/Repositories?configurationRevision=' + reviewed.Revision;
-  const writes = await Promise.all(['One', 'Two'].map(Name => request('POST', conditional, [{ ...feeds[0], Name }])));
-  assert.deepEqual(writes.map(r => r.status).sort(), [204, 409]);
+  const reviewed = await request('GET', '/Repositories', undefined, 'admin', { Origin: 'https://player.example' });
+  assert.deepEqual(await reviewed.json(), feeds);
+  const tag = reviewed.headers.get('etag');
+  assert.ok(tag);
+  assert.match(tag, /^"[a-f0-9]{64}"$/u);
+  assert.equal(reviewed.headers.get('access-control-expose-headers'), 'ETag');
+  assert.equal((await request('GET', '/Repositories', undefined, 'viewer')).status, 403);
+  assert.equal((await request('GET', '/Repositories', undefined, 'admin', { 'If-None-Match': 'W/' + tag })).status, 304);
+  assert.equal((await request('POST', '/Repositories', [], 'admin', { 'If-Match': 'bad' })).status, 400);
+  assert.equal((await request('POST', '/Repositories', [], 'admin', { 'If-Match': 'W/' + tag })).status, 412);
+  const writes = await Promise.all(['One', 'Two'].map(Name => request('POST', '/Repositories', [{ ...feeds[0], Name }],
+    'admin', { 'If-Match': '"older,tag", ' + tag })));
+  assert.deepEqual(writes.map(r => r.status).sort(), [204, 412]);
   const winner = [{ ...feeds[0], Name: writes[0].status === 204 ? 'One' : 'Two' }];
   assert.deepEqual(await (await request('GET', '/Repositories')).json(), winner);
   assert.deepEqual(parseConfigurationXml(await readFile(store.filename), 'server')!.PluginRepositories, winner);

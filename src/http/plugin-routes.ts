@@ -204,11 +204,12 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     plugins.catalog.cancel(guidValue(context.params.packageId,'packageId'), installationId(context));
     return noContent();
   }),options);
-  add('GET','/Repositories',protect(context => configurationSnapshot(context, 'repositories', repositories())),options);
+  add('GET','/Repositories',protect(context => configurationSnapshot(context, 'repositories', repositories())),
+    { ...options, corsExposeHeaders: ['ETag'] });
   add('POST','/Repositories',protect(async (context: RouteContext<PluginRepositoryConfiguration[], undefined>)=>{
     if (!configurationStore) throw httpError(503,'Server configuration persistence is unavailable.');
     await configurationStore.updatePluginRepositories(context.body,
-      configurationCheck(context.query, 'repositories', (current: ServerConfigurationValues) => current.PluginRepositories ?? []));
+      configurationCheck(context.request, 'repositories', (current: ServerConfigurationValues) => current.PluginRepositories ?? []));
     return noContent();
   }),{...body,bodyParameter:'repositoryInfos',bindBody:bindRepositories});
   const setVersionEnabled = (enabled: boolean) => protect(async (context: RouteContext) => {

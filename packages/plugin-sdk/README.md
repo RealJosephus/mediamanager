@@ -73,7 +73,7 @@ An administrator can request `GET /Plugins/{pluginId}/Configuration?includeRevis
 
 For version-specific enable, disable and uninstall operations, pass both `installedDigest` and `enabled` from the reviewed `NodePackage` in the query. The host checks both inside the plugin queue, including when a package was replaced without changing its version.
 
-Administrators can request `?includeRevision=true` on native reads of `/Repositories`, `/System/Configuration` and its named settings pages. Merge edits into the returned `Configuration` and post the complete document to the same route with `?configurationRevision={Revision}`. The server compares the selected document in the write queue. HTTP 409 means another writer changed it. Read it again before submitting further edits.
+Native administrator reads of `/Repositories`, `/System/Configuration` and its named settings pages return an `ETag` header. Merge edits into the returned document and post it to the same route with that tag in `If-Match`. The server compares the selected document in the write queue. HTTP 412 means the selected version no longer matches. Read it again before submitting further edits.
 
 To cancel only your own installation attempt, supply the package's `assemblyGuid` and a fresh nonempty GUID as `installationId` when posting to `/Packages/Installed/{name}`. Send that same `installationId` on `DELETE /Packages/Installing/{packageId}`, where the path contains the package GUID. HTTP 409 on the cancellation means the selected attempt is no longer active. The install response determines whether the operation completed before cancellation.
 

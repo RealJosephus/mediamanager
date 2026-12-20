@@ -1,4 +1,4 @@
-import { HttpResult, httpError, noContent, queryValue, type QueryValues } from './binding.js';
+import { HttpResult, httpError, noContent } from './binding.js';
 import { configurationCheck, configurationSnapshot } from './configuration-revision.js';
 import { embyConfiguration, saveEmbyConfiguration } from './emby-configuration.js';
 import { codecDefaults, codecEditor, embyEncodingConfiguration, embyEncodingUpdate, toneEditor, toneOptions,
@@ -11,7 +11,7 @@ import { namedConfigurationRoots, type NamedConfigurationStore } from '../core/n
 import type { ConfigurationValues } from '../core/configuration-contract.js';
 import type { LiveTvConfigurationAccess } from '../core/live-tv-configuration-store.js';
 import type { ServerConfigurationStore } from '../core/server-configuration-store.js';
-import type { RouteBindingContext, RouteRegistrar } from './route-contracts.js';
+import type { RouteBindingContext, RouteContext, RouteRegistrar } from './route-contracts.js';
 
 interface ConfigurationRouteServices {
   configuration: Readonly<ConfigurationValues>;
@@ -39,21 +39,21 @@ export function registerConfigurationRoutes(add: RouteRegistrar, services: Confi
     pending = result.catch(() => {});
     return result;
   }
-  function rejectEmbyCondition(query: QueryValues) {
-    if (queryValue(query, 'configurationRevision') !== undefined) throw httpError(400, 'Configuration revisions require the native representation.');
+  function rejectEmbyCondition(request: RouteContext['request']) {
+    if (request.headers['if-match'] !== undefined) throw new HttpResult(412);
   }
   add('GET', '/System/Configuration', async context => configurationSnapshot(context, 'server',
     context.embyClient && (context.auth.IsAdministrator || context.auth.IsApiKey)
-      ? await embyConfiguration(services) : serverConfigurationDto(services.configuration)));
+      ? await embyConfiguration(services) : serverConfigurationDto(services.configuration)), { corsExposeHeaders: ['ETag'] });
   const bindServer = configurationRequest(bindServerConfiguration);
   add<'/System/Configuration', ReturnType<typeof bindServer>>('POST', '/System/Configuration', async context => {
     const request = context.body;
     if (request.emby) {
-      rejectEmbyCondition(context.query);
+      rejectEmbyCondition(context.request);
       await serialize(() => saveEmbyConfiguration(services, request.value, false));
     } else {
       if (!configurationStore) throw httpError(503, 'Server configuration persistence is unavailable.');
-      const check = configurationCheck(context.query, 'server', serverConfigurationDto);
+      const check = configurationCheck(context.request, 'server', serverConfigurationDto);
       await serialize(() => configurationStore.replaceConfiguration(request.value, check));
     }
     return noContent();
@@ -61,16 +61,16 @@ export function registerConfigurationRoutes(add: RouteRegistrar, services: Confi
     bodyType: 'MediaBrowser.Model.Configuration.ServerConfigurationDto',
     bindBody: bindServer });
   add('POST', '/System/Configuration/Partial', async context => {
-    rejectEmbyCondition(context.query);
+    rejectEmbyCondition(context.request);
     await serialize(() => saveEmbyConfiguration(services, context.body, true));
     return noContent();
   }, { policy: elevated, body: true });
   add('GET', '/System/Configuration/MetadataOptions/Default', defaultMetadataOptions, { policy: elevated });
   if (liveTv) {
     add('GET', '/System/Configuration/LiveTv', async context => configurationSnapshot(context, 'livetv', await liveTv.getConfiguration()),
-      { policy: context => context.embyClient ? elevated : 'Default' });
+      { policy: context => context.embyClient ? elevated : 'Default', corsExposeHeaders: ['ETag'] });
     add('POST', '/System/Configuration/LiveTv', async context => {
-      await liveTv.saveConfiguration(context.body, 'livetv', configurationCheck(context.query, 'livetv', value => value));
+      await liveTv.saveConfiguration(context.body, 'livetv', configurationCheck(context.request, 'livetv', value => value));
       return noContent();
     }, { policy: elevated, body: true, bodyParameter: 'configuration',
       bodyType: 'MediaBrowser.Model.LiveTv.LiveTvOptionsDto', bindBody: bindLiveTvConfiguration });
@@ -105,21 +105,21 @@ export function registerConfigurationRoutes(add: RouteRegistrar, services: Confi
     }
     for (const key of namedConfigurationRoots) {
       const route = '/System/Configuration/' + key;
-      const precondition = (query: QueryValues) => configurationCheck(query, key,
+      const precondition = (request: RouteContext['request']) => configurationCheck(request, key,
         (current: ConfigurationValues | null) => current && namedConfigurationDto(key, current));
       add('GET', route, async context => {
         const configuration = await namedConfiguration.getConfiguration(key);
         if (configuration == null) throw new TypeError('Expected a named configuration object.');
         return configurationSnapshot(context, key, key === 'encoding' && context.embyClient
           ? embyEncodingConfiguration(configuration, encoder?.capabilities ?? {}) : namedConfigurationDto(key, configuration));
-      }, { policy: context => key === 'encoding' && context.embyClient ? elevated : 'Default' });
+      }, { policy: context => key === 'encoding' && context.embyClient ? elevated : 'Default', corsExposeHeaders: ['ETag'] });
       if (key === 'encoding') {
         const model = namedConfigurationBody(key);
         const bindEncoding = configurationRequest(model.bindBody);
-        add<typeof route, ReturnType<typeof bindEncoding>>('POST', route, async ({ body, query }) => {
+        add<typeof route, ReturnType<typeof bindEncoding>>('POST', route, async ({ body, request }) => {
           await serialize(async () => {
-            if (!body.emby) return namedConfiguration.saveConfiguration(key, body.value, precondition(query));
-            rejectEmbyCondition(query);
+            if (!body.emby) return namedConfiguration.saveConfiguration(key, body.value, precondition(request));
+            rejectEmbyCondition(request);
             const current = await encoding();
             await namedConfiguration.saveConfiguration(key, embyEncodingUpdate(current, body.value, encoder?.capabilities ?? {}));
           });
@@ -127,8 +127,8 @@ export function registerConfigurationRoutes(add: RouteRegistrar, services: Confi
         }, { policy: elevated, ...model, bindBody: bindEncoding });
         continue;
       }
-      add('POST', route, async ({ body, query }) => {
-        const save = () => namedConfiguration.saveConfiguration(key, body, precondition(query));
+      add('POST', route, async ({ body, request }) => {
+        const save = () => namedConfiguration.saveConfiguration(key, body, precondition(request));
         if (key === 'network') await serialize(save);
         else await save();
         return noContent();

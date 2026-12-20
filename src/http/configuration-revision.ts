@@ -1,27 +1,46 @@
 import { createHash } from 'node:crypto';
 import { stringifyNativeJson } from '../core/json.js';
-import { booleanValue, httpError, queryValue, type QueryValues } from './binding.js';
+import { HttpResult } from './binding.js';
+import { jsonProfile } from './json-profile.js';
 import type { RouteContext } from './route-contracts.js';
+
+type Request = RouteContext['request'];
 
 // Use the same projection on both sides of the write queue. Native DTOs
 // include Int64 values that cannot safely pass through JSON.stringify.
-function revision(scope: string, value: unknown) {
-  return createHash('sha256').update(stringifyNativeJson([scope, value])!).digest('hex');
+function entityTag(request: Request, scope: string, value: unknown) {
+  const camel = jsonProfile(request.headers.accept ?? '') === 'CamelCase';
+  return '"' + createHash('sha256').update(stringifyNativeJson([scope, value], { camel })!).digest('hex') + '"';
 }
 
-export function configurationSnapshot({ auth, query, embyClient }: Pick<RouteContext, 'auth' | 'query' | 'embyClient'>,
+// Entity tags are quoted opaque values and may themselves contain commas.
+function matches(header: string, tag: string, weak = false) {
+  if (header.trim() === '*') return true;
+  const token = /[ \t]*((?:W\/)?"[\x21\x23-\x7e\x80-\xff]*")[ \t]*(?:,|$)/y;
+  let matched = false;
+  if (!header) throw new HttpResult(400);
+  while (token.lastIndex < header.length) {
+    const item = token.exec(header);
+    if (!item) throw new HttpResult(400);
+    if (item[1] === tag || weak && item[1] === 'W/' + tag) matched = true;
+  }
+  return matched;
+}
+
+export function configurationSnapshot({ auth, request, embyClient }: Pick<RouteContext, 'auth' | 'request' | 'embyClient'>,
   scope: string, value: unknown) {
-  if (!booleanValue(queryValue(query, 'includeRevision'), 'includeRevision', false)) return value;
-  if (!(auth.IsAdministrator || auth.IsApiKey)) throw httpError(403, 'Administrator access is required.');
-  if (embyClient) throw httpError(400, 'Configuration revisions require the native representation.');
-  return { Configuration: value, Revision: revision(scope, value) };
+  if (embyClient || !(auth.IsAdministrator || auth.IsApiKey)) return value;
+  const headers = { ETag: entityTag(request, scope, value), 'Cache-Control': 'private, no-cache' };
+  const required = request.headers['if-match'], cached = request.headers['if-none-match'];
+  if (required !== undefined && !matches(required, headers.ETag)) return new HttpResult(412);
+  if (cached !== undefined && matches(cached, headers.ETag, true)) return new HttpResult(304, undefined, { headers });
+  return new HttpResult(200, value, { headers });
 }
 
-export function configurationCheck<T>(query: QueryValues, scope: string, project: (current: T) => unknown) {
-  const expected = queryValue(query, 'configurationRevision');
+export function configurationCheck<T>(request: Request, scope: string, project: (current: T) => unknown) {
+  const expected = request.headers['if-match'];
   if (expected === undefined) return;
-  if (!/^[a-f0-9]{64}$/u.test(expected)) throw httpError(400, 'A valid configuration revision is required.');
   return (current: T) => {
-    if (revision(scope, project(current)) !== expected) throw httpError(409, 'Configuration has changed.');
+    if (!matches(expected, entityTag(request, scope, project(current)))) throw new HttpResult(412);
   };
 }
