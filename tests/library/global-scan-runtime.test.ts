@@ -18,6 +18,7 @@ import { StorageRegistry, VirtualFileSystem, IdentityAccessMap } from '../../src
 import { MemoryStorageAdapter } from '../../src/storage/testing/memory-adapter.js';
 import { StorageError } from '../../src/storage/errors.js';
 import { knownAncestorIgnoreIdentityMap } from './ignore-namespace-fixture.ts';
+import { captureUnreadableBranch } from './global-scan-preservation.ts';
 import { idKey, dateText } from '../../src/library/records.js';
 import { getNewItemId } from '../../src/core/identity.js';
 import { deserializeNativeItemData } from '../../src/library/native-item-data.js';
@@ -266,6 +267,7 @@ for (const input of scenarios) test(`postgres: same-platform actual global scan 
   assert.ok(sample, input.Name);
   const start = Date.now();
   const f = await setup(t, sample);
+  const retained = await captureUnreadableBranch(input.Name, f.database, sample.nativeMediaRoot);
   const exception = (await f.run() as { name: unknown; code: unknown; message: unknown });
   const end = Date.now();
   const rows = await f.database.rows('BaseItems');
@@ -284,11 +286,13 @@ for (const input of scenarios) test(`postgres: same-platform actual global scan 
   const sourceDirectory = await stat(path.join(f.programRoot, 'data', 'playlists'), { bigint: true });
   assert.equal(dateText(playlist!.DateCreated), dateText(nativeDateFromUnixNanoseconds(sourceDirectory.birthtimeNs)));
   assert.equal(dateText(playlist!.DateModified), dateText(nativeDateFromUnixNanoseconds(sourceDirectory.mtimeNs)));
-  assert.deepEqual(columns(rows, f.context, { window: { start, end } }), columns(sample.columns,
+  const comparable = retained ? retained.verifyItems(rows, sample.columns) : rows;
+  assert.deepEqual(columns(comparable, f.context, { window: { start, end } }), columns(sample.columns,
     { programRoot: sample.nativeProgramDataPath, mediaRoot: sample.nativeMediaRoot },
     { window: sample.window }));
   for (const [table, expected] of Object.entries(sample.relations)) {
-    const actual = await f.database.rows(table);
+    const all = await f.database.rows(table);
+    const actual = retained && table === 'AncestorIds' ? retained.verifyAncestors(all) : all;
     const key = (row: ArrayLike<unknown> | { [s: string]: unknown; }) => JSON.stringify(Object.entries(row).sort(([a], [b]) => a.localeCompare(b)));
     const canonical = (entries: import('../../src/database/postgres-contracts.js').PostgresRow[]) => (entries.map((row) => rewrite(row, f.context)) as Array<ArrayLike<unknown> | { [s: string]: unknown; }>).sort((a: ArrayLike<unknown> | { [s: string]: unknown; }, b: ArrayLike<unknown> | { [s: string]: unknown; }) => key(a).localeCompare(key(b)));
     assert.deepEqual(canonical(actual), canonical((expected as import('../../src/database/postgres-contracts.js').PostgresRow[])), table);
