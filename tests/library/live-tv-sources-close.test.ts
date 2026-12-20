@@ -16,6 +16,44 @@ import { PluginHost } from '../../src/plugins/host.js';
 const failureFields = (error: Error) => ({ message: error?.message, code: failureProperty(error, 'code') ?? null,
   status: failureProperty(error, 'status') ?? failureProperty(error, 'statusCode') ?? null });
 
+test('a concurrent configuration save wins while an installed tuner is validating a conditional edit', { timeout: 30000 }, async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mm-conditional-tuner-'));
+  const configurationDirectoryPath = path.join(root, 'config'), filename = path.join(configurationDirectoryPath, 'livetv.xml');
+  const liveTv = new LiveTvService({ configurationDirectoryPath });
+  const entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  const plugins = await PluginHost.open({ directory: path.join(root, 'plugins'), preinstalled: false,
+    options: { 'source-controls': { tuners: [{ name: 'Conditional tuner', type: 'controlled' }], listings: [],
+      async invoke(_kind: string, method: string) {
+        assert.equal(method, 'validate');
+        entered.resolve(); await finish.promise;
+      } } } });
+  let checks = 0, refreshes = 0;
+  const sources = new LiveTvSourcesService({ liveTv, plugins, refreshGuide() { refreshes++; } });
+  try {
+    await plugins.install(await buildLiveTvFixturePackage(new URL('./fixtures/live-tv-sources/plugin/', import.meta.url), root));
+    const initial = { ...liveTvConfigurationReader.defaultConfiguration('livetv'), GuideDays: 2, TunerHosts: [] };
+    await liveTv.saveConfiguration(initial);
+    const conflict = new Error('Changed during validation');
+    const rejected = assert.rejects(sources.saveTunerHost({ Type: 'controlled' }, { check(current) {
+      checks++;
+      if (current?.GuideDays !== 2) throw conflict;
+    } }), error => error === conflict);
+    await entered.promise;
+    const updated = { ...initial, GuideDays: 5 };
+    await liveTv.saveConfiguration(updated);
+    const persisted = await fs.readFile(filename);
+    finish.resolve(); await rejected;
+    assert.equal(checks, 2);
+    assert.equal(refreshes, 0);
+    assert.deepEqual(initial.TunerHosts, []);
+    assert.deepEqual(await liveTv.getConfiguration(), updated);
+    assert.deepEqual(await fs.readFile(filename), persisted);
+  } finally {
+    finish.resolve(); await sources.close(); await liveTv.close(); await plugins.close();
+    await fs.rm(root, { force: true, recursive: true });
+  }
+});
+
 for (const observer of [false, true]) for (const validationFails of [false, true]) {
   test(`admitted source validation ${validationFails ? 'failure' : 'success'} drains close ${observer ? 'with' : 'without'} a recording-folder observer`, {
     timeout: 15000,

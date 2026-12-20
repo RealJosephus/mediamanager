@@ -114,6 +114,21 @@ test('configuration controller combines user remote access and elevation through
     const saved = await request(route, { token });
     assert.notEqual(saved.etag, read.etag);
     for (const [field, expected] of Object.entries(changes)) assert.equal(saved.body[field], expected);
+    if (route === '/System/Configuration/livetv') {
+      for (const [action, method, body] of [
+        ['TunerHosts', 'POST', { Type: 'unknown' }],
+        ['ListingProviders', 'POST', { Type: 'unknown' }],
+        ['ChannelMappings', 'POST', { ProviderId: 'stale', TunerChannelId: 'first', ProviderChannelId: 'second' }],
+        ['TunerHosts?id=stale', 'DELETE', undefined],
+        ['ListingProviders?id=stale', 'DELETE', undefined],
+        ['TunerHosts/Delete?id=stale', 'POST', undefined],
+        ['ListingProviders/Delete?id=stale', 'POST', undefined],
+      ] as const) {
+        assert.equal((await request('/LiveTv/' + action, { method, token, match, body })).status, 412, action);
+      }
+      assert.deepEqual((await request(route, { token })).body, saved.body);
+      assert.deepEqual(await snapshot(), persisted);
+    }
   }
   assert.deepEqual(report.errors, []);
 });

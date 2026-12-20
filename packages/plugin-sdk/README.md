@@ -75,6 +75,8 @@ For version-specific enable, disable and uninstall operations, pass both `instal
 
 Native administrator reads of `/Repositories`, `/System/Configuration` and its named settings pages return an `ETag` header. Merge edits into the returned document and post it to the same route with that tag in `If-Match`. The server compares the selected document in the write queue. HTTP 412 means the selected version no longer matches. Read it again before submitting further edits.
 
+For tuner, listings and channel mapping changes, use the tag from `GET /System/Configuration/livetv` on the individual `/LiveTv/TunerHosts`, `/LiveTv/ListingProviders` or `/LiveTv/ChannelMappings` request. The server checks the tag before validation and again before publishing the edit. The same condition applies to source deletion. Repeating an identical channel assignment toggles the mapping off, so reload the effective mapping after an interrupted request.
+
 To cancel only your own installation attempt, supply the package's `assemblyGuid` and a fresh nonempty GUID as `installationId` when posting to `/Packages/Installed/{name}`. Send that same `installationId` on `DELETE /Packages/Installing/{packageId}`, where the path contains the package GUID. HTTP 409 on the cancellation means the selected attempt is no longer active. The install response determines whether the operation completed before cancellation.
 
 ### Live TV guide setup

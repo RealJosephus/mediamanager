@@ -4,7 +4,7 @@ import { clrTrim } from '../metadata/whitespace.js';
 import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { libraryError } from './records.js';
 import { failureProperty } from '../core/operation-failure.js';
-import type { LiveTvChannelMapping, LiveTvConfigurationStore, LiveTvListingsConfiguration } from '../core/live-tv-configuration-store.js';
+import type { LiveTvChannelMapping, LiveTvCheck, LiveTvConfigurationStore, LiveTvListingsConfiguration } from '../core/live-tv-configuration-store.js';
 import type { PluginHost } from '../plugins/host.js';
 import type { ListingsDate, ListingsRequest, LiveTvListingsProvider } from '../plugins/listings-provider-types.js';
 import type { LiveTvTunerChannel, LiveTvTunerProvider, TunerHostInfo, TunerRequest } from '../plugins/tuner-provider-types.js';
@@ -143,6 +143,22 @@ export class LiveTvSourcesService {
     return mutation ? this.#owned(this.liveTv.admitMutation(), operation) : this.#owned(this.liveTv.admitRead(), operation);
   }
 
+  #edit<Result>(check: LiveTvCheck | undefined, edit: (access: SourceMutation) => Work<Result>) {
+    if (!check) return this.#run(true, edit);
+    return this.#run(true, async (access: SourceMutation) => {
+      // Check before invoking a provider. Work on an isolated copy until the
+      // same precondition succeeds inside the serialized configuration save.
+      const current = await access.getConfiguration();
+      check(current);
+      const draft = structuredClone(current);
+      return edit({
+        ...access,
+        getConfiguration: async () => draft,
+        saveConfiguration: configuration => access.saveConfiguration(configuration, 'livetv', check),
+      });
+    });
+  }
+
   #owned<Result, Access extends SourceRead>(access: Access, operation: (access: Access) => Work<Result>): Promise<Result> {
     const task = Promise.resolve().then(() => operation(access)).finally(() => access.release());
     this.#operations.add(task);
@@ -187,8 +203,8 @@ export class LiveTvSourcesService {
     });
   }
 
-  saveTunerHost(input: Partial<TunerHostInfo> | null | undefined, { dataSourceChanged = true }: { dataSourceChanged?: boolean } = {}) {
-    return this.#run(true, async (access: SourceMutation) => {
+  saveTunerHost(input: Partial<TunerHostInfo> | null | undefined, { dataSourceChanged = true, check }: { dataSourceChanged?: boolean; check?: LiveTvCheck } = {}) {
+    return this.#edit(check, async (access: SourceMutation) => {
       const info = cloneTuner(input);
       const provider = this.#tuners().find(provider => equals(provider.type, info.Type));
       if (!provider) throw missing(info.Type);
@@ -204,8 +220,8 @@ export class LiveTvSourcesService {
     });
   }
 
-  deleteTunerHost(id: Text = null) {
-    return this.#run(true, async (access: SourceMutation) => {
+  deleteTunerHost(id: Text = null, check?: LiveTvCheck) {
+    return this.#edit(check, async (access: SourceMutation) => {
       const configuration = (await access.getConfiguration())!;
       const removed = sequence(configuration.TunerHosts).filter(tuner => equals(tuner!.Id, id));
       configuration.TunerHosts = sequence(configuration.TunerHosts).filter(tuner => !equals(tuner!.Id, id));
@@ -271,8 +287,8 @@ export class LiveTvSourcesService {
   }
 
   saveListingProvider(info: LiveTvListingsConfiguration | null | undefined,
-    { validateLogin = false, validateListings = false }: { validateLogin?: boolean; validateListings?: boolean } = {}) {
-    return this.#run(true, async (access: SourceMutation) => {
+    { validateLogin = false, validateListings = false, check }: { validateLogin?: boolean; validateListings?: boolean; check?: LiveTvCheck } = {}) {
+    return this.#edit(check, async (access: SourceMutation) => {
       if (info == null) throw libraryError(400, "Value cannot be null. (Parameter 'info')");
       await this.#provider(info.Type).validate(info, validateLogin, validateListings);
       const configuration = (await access.getConfiguration())!;
@@ -312,8 +328,8 @@ export class LiveTvSourcesService {
     });
   }
 
-  deleteListingsProvider(id: Text = null) {
-    return this.#run(true, async (access: SourceMutation) => {
+  deleteListingsProvider(id: Text = null, check?: LiveTvCheck) {
+    return this.#edit(check, async (access: SourceMutation) => {
       const configuration = (await access.getConfiguration())!;
       const removed = sequence(configuration.ListingProviders).filter(provider => equals(provider!.Id, id));
       configuration.ListingProviders = sequence(configuration.ListingProviders).filter(provider => !equals(provider!.Id, id));
@@ -439,8 +455,8 @@ export class LiveTvSourcesService {
     });
   }
 
-  setChannelMapping(providerId: Text, tunerChannelId: Text, providerChannelId: Text) {
-    return this.#run(true, async (access: SourceMutation) => {
+  setChannelMapping(providerId: Text, tunerChannelId: Text, providerChannelId: Text, check?: LiveTvCheck) {
+    return this.#edit(check, async (access: SourceMutation) => {
       const configuration = (await access.getConfiguration())!;
       const info = first(configuration.ListingProviders, provider => equals(provider!.Id, providerId))!;
       const exists = sequence(info.ChannelMappings).some(mapping => equals(mapping!.Name, tunerChannelId) && equals(mapping!.Value, providerChannelId));

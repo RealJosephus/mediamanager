@@ -47,7 +47,7 @@ export interface LiveTvConfiguration extends ConfigurationValues {
 }
 
 export type LiveTvConfigurationValue = LiveTvConfiguration | null;
-type LiveTvCheck = (current: LiveTvConfigurationValue) => void;
+export type LiveTvCheck = (current: LiveTvConfigurationValue) => void;
 export type TunerProviderOrigins = (hostType?: string | null) => readonly string[];
 export function configuredTunerOrigins(configuration: LiveTvConfigurationValue, hostId?: string | null, providerPrivateOrigins?: TunerProviderOrigins) {
   const origins = new Set<string>();
