@@ -43,6 +43,41 @@ for (const childFirst of [true, false]) for (const [parentSensitive, childSensit
   });
 }
 
+test('mount checks follow a live generation and rebinding preserves rules only for the same source', async t => {
+  const directory = await fixtureDirectory(t), filename = path.join(directory, 'storage.json');
+  await mkdir(path.join(directory, 'other'));
+  await writeFile(filename, JSON.stringify({
+    instances: [{ id: 'disk', type: 'local', config: { root: directory, writable: true } }],
+    mounts: [{ path: '/disk', instanceId: 'disk', capabilities: {}, streamDelivery: [{ pathPrefix: '/', mode: 'redirect-302' }] }],
+    prefixes: [{ identityRoot: '/films', accessRoot: '/disk', style: 'posix', caseSensitive: false, returnAccess: 'Original root' }],
+  }));
+  const storage = await openStorageFixture(t, filename);
+  const { mounts, revision } = storage.deliveryStatus();
+  const mount = mounts.find(entry => entry.path === '/disk')!;
+  assert.equal(mount.caseSensitive, false);
+  assert.deepEqual(mount.writes, []);
+  const reader = storage.vfs.resolve('/disk').adapter;
+  const entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  const stat = reader.stat.bind(reader);
+  reader.stat = async (...args) => { entered.resolve(); await finish.promise; return stat(...args); };
+  const pending = storage.checkMount('/disk', revision, t.signal);
+  const binding = { identityRoot: '/films', style: 'posix', instanceId: 'disk', capabilities: { create: true },
+    returnAccess: 'Original root' } as const;
+  try { await entered.promise; await storage.bindPath(binding); }
+  finally { finish.resolve(); }
+  await assert.rejects(pending, { code: 'version-changed' });
+  const current = storage.deliveryStatus().mounts.find(entry => entry.path === '/disk')!;
+  assert.deepEqual(current.writes, ['create']);
+  assert.deepEqual(current.streamDelivery, mount.streamDelivery);
+  await storage.bindPath({ ...binding, root: '/other' });
+  assert.deepEqual(storage.deliveryStatus().mounts.find(entry => entry.path === '/disk')!.streamDelivery, []);
+  await storage.close();
+  const reopened = await openStorageFixture(t, filename);
+  await rm(path.join(directory, 'other'), { recursive: true });
+  const checked = await reopened.checkMount('/disk', reopened.deliveryStatus().revision, t.signal);
+  assert.equal(checked.result, 'not-found');
+});
+
 test('narrowing the HTTPS default persists across a restart', async t => {
   const directory = await fixtureDirectory(t), filename = path.join(directory, 'storage.json');
   const storage = await openStorageFixture(t, filename);

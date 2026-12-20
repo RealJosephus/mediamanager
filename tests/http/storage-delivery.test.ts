@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createMetadataHttpFixture } from '../helpers/metadata-http-fixture.ts';
+
+export const requiredValidationServices = ['postgres'];
+
+test('elevated storage checks and conditional delivery edits stay within configured mounts', async t => {
+  const { runtime, request, reader, programDataPath } = await createMetadataHttpFixture(t);
+  const path = '/fixture-media', config = '/Storage/Configuration';
+  const original = runtime.storage.configuration();
+  const status = await request('/Storage/Status');
+  assert.equal(status.status, 200);
+  const { revision, mounts } = status.body.delivery;
+  assert.ok(revision);
+  assert.ok(!JSON.stringify(status.body.delivery).includes(JSON.stringify(programDataPath).slice(1, -1)));
+  assert.deepEqual(mounts.find((mount: { path: string }) => mount.path === path).writes,
+    ['create', 'replace', 'mkdir', 'delete', 'rename']);
+  const check = (target: string) => '/Storage/Status?' + new URLSearchParams({ checkMount: target, revision });
+  const changes = [{ path, streamDelivery: [{ pathPrefix: '/Rare', mode: 'redirect-proxy' }] }];
+  const edit = (value: unknown) => request(config, { method: 'PATCH', body: { revision, mounts: value } });
+  for (const token of [null, reader]) {
+    const expected = token ? 403 : 401;
+    assert.equal((await request(check(path), { token })).status, expected);
+    assert.equal((await request(config, { token, method: 'PATCH', body: { revision, mounts: changes } })).status, expected);
+  }
+  assert.deepEqual((await request(check(path))).body, { revision, path, result: 'directory' });
+  assert.equal((await request(check(path + '/Initial.m2ts'))).status, 400);
+  assert.equal((await request(check(path) + '&CheckMount=/other')).status, 400);
+  for (const invalid of [[], [...changes, ...changes], [{ ...changes[0], capabilities: { delete: false } }],
+    [...changes, { path: '/other', streamDelivery: [] }], [{ path, streamDelivery: [{ mode: 'server', pathPrefix: '/../' }] }],
+    [{ path, streamDelivery: [{ mode: 'unknown', pathPrefix: '/' }] }]]) {
+    assert.equal((await edit(invalid)).status, 400);
+    assert.deepEqual(runtime.storage.configuration(), original);
+    assert.equal(runtime.storage.deliveryStatus().revision, revision);
+  }
+  const responses = await Promise.all([edit(changes), edit(changes)]);
+  assert.deepEqual(responses.map(response => response.status).sort(), [200, 409]);
+  const committed = responses.find(response => response.status === 200)!.body;
+  assert.notEqual(committed.revision, revision);
+  assert.deepEqual(committed, (await request('/Storage/Status')).body.delivery);
+  assert.equal((await request(check(path))).status, 409);
+  assert.equal((await edit([{ path, streamDelivery: [] }])).status, 409);
+  original.mounts.find(mount => mount.path === path)!.streamDelivery = [{ pathPrefix: '/Rare', mode: 'redirect-proxy' }];
+  assert.deepEqual(runtime.storage.configuration(), original);
+  assert.equal((await runtime.storage.vfs.resolveStreamDelivery(path + '/Rare/movie')).mode, 'redirect-proxy');
+  assert.equal((await runtime.storage.vfs.resolveStreamDelivery(path + '/Rarest/movie')).mode, 'server');
+});

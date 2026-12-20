@@ -153,7 +153,10 @@ test('S-7: /Storage/Configuration redacts inline secrets on GET and restores sen
         configure: value => { stored = structuredClone(value as Record<string, unknown>); return structuredClone(stored); },
         types: () => [],
         status: () => [],
-        bindPath: () => {},
+        deliveryStatus: () => ({ revision: 'initial', mounts: [] }),
+        checkMount: () => assert.fail('Unexpected mount check'),
+        updateDelivery: () => assert.fail('Unexpected delivery update'),
+        bindPath: () => structuredClone(stored),
       },
     },
   );
@@ -168,6 +171,8 @@ test('S-7: /Storage/Configuration redacts inline secrets on GET and restores sen
   assert.equal(updated.instances[0].config.password, '[REDACTED]');
   assert.equal((stored.instances as Array<{ config: Record<string, string> }>)[0].config.password, 'super-secret-password');
   assert.equal((stored.instances as Array<{ config: Record<string, string> }>)[0].config.baseUrl, 'https://dav2.example');
+  const bound = await routes.get('POST /Storage/Bindings')!({ body: {} });
+  assert.deepEqual(bound, updated);
 });
 
 test('S-7: VirtualFileSystem prevents mutating read-only child mount via case-aliased path on case-insensitive hosts', async () => {

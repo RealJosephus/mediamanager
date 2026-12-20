@@ -13,7 +13,7 @@ import type {
 const mountCapabilitySet = new Set<string>(mountCapabilityNames);
 const hostCaseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
 
-function isMountCaseInsensitive(mount: Pick<StorageMountDefinition, 'caseSensitive'> | undefined): boolean {
+export function isMountCaseInsensitive(mount: Pick<StorageMountDefinition, 'caseSensitive'> | undefined): boolean {
   return mount?.caseSensitive === undefined ? hostCaseInsensitive : !mount.caseSensitive;
 }
 

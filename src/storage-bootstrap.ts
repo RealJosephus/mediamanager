@@ -5,7 +5,8 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { StorageRegistry, VirtualFileSystem, IdentityAccessMap } from './storage/index.js';
 import { StorageFileSystem } from './storage/files.js';
-import { StorageError } from './storage/errors.js';
+import { StorageError, waitForStorageRead } from './storage/errors.js';
+import { isMountCaseInsensitive } from './storage/vfs.js';
 import { assertPortableMountStorageConfiguration } from './storage/portable-mount-contract.js';
 import { isWithin, joinPath, normalizePath } from './storage/paths.js';
 import { parseSourceUri } from './storage/uri.js';
@@ -36,6 +37,13 @@ type PathBinding = Omit<ConfiguredPrefix, 'accessRoot'> & {
   root?: string;
   capabilities: MountCapabilityDeclaration;
 };
+
+// Changing permissions must not reset routing, but never carry a redirect across a change of source.
+function reboundMount(path: string, value: PathBinding, before?: ConfiguredMount): ConfiguredMount {
+  const { instanceId, root = '/', capabilities } = value;
+  const same = before?.instanceId === instanceId && normalizePath(before.root ?? '/') === normalizePath(root);
+  return { path, instanceId, root, capabilities, ...(same && before.streamDelivery && { streamDelivery: before.streamDelivery }) };
+}
 
 export interface StorageExtension {
   type: string;
@@ -339,7 +347,7 @@ async function buildStorage(definition: unknown, { extensions, extensionAdmissio
     }
     const { vfs, identityMap, metadataIdentityMap, ignoreIdentityMap, contract } =
       storageNamespace(definition, registry, portableMountContract, isInstanceAdmitted);
-    const owner = { registry, vfs, identityMap, metadataIdentityMap, ignoreIdentityMap, unavailable, isInstanceAdmitted,
+    const owner = { registry, vfs, identityMap, metadataIdentityMap, ignoreIdentityMap, unavailable, isInstanceAdmitted, revision: randomUUID(),
       portableMountContract: contract, definition, configurationHash: createHash('sha256').update(JSON.stringify(definition)).digest('hex'),
       users: new Set<Promise<void>>(), reads: new Set<Promise<void>>(), io: new Set<Promise<void>>() };
     const openReader = openPinnedRead && ((filename: string, options?: StorageReadOptions) => openPinnedRead(owner, 'openRead', filename, options));
@@ -529,6 +537,45 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
   }
   const withGeneration = <Result>(operation: () => Result) => runOnGeneration('users', operation);
   const withIo = <Result>(operation: () => Result) => runOnGeneration('io', operation);
+  const requireRevision = (revision: string) => {
+    const owner = currentOwner();
+    if (owner.revision !== revision) throw new StorageError('version-changed', 'The storage configuration has changed.');
+    return owner;
+  };
+  // Only declared mounts are editable. A projected child is owned by its source mount.
+  const deliveryStatus = () => {
+    const owner = currentOwner();
+    const mounts = owner.definition.mounts.map(declaration => {
+      const { mount } = owner.vfs.resolveMount(declaration.path);
+      const available = owner.isInstanceAdmitted(mount.instanceId) && owner.registry.hasInstance(mount.instanceId);
+      return { path: mount.path, instanceId: mount.instanceId, available, caseSensitive: !isMountCaseInsensitive(mount),
+        writes: available ? writeCapabilities.filter(name => mount.capabilities[name]) : [],
+        streamDelivery: clone(declaration.streamDelivery ?? []) };
+    });
+    return { revision: owner.revision, mounts };
+  };
+  const checkMount = async (path: string, revision: string, signal: AbortSignal) => {
+    const owner = requireRevision(revision);
+    if (!owner.definition.mounts.some(mount => normalizePath(mount.path) === path))
+      throw new TypeError('Choose a configured mount.');
+    const deadline = AbortSignal.timeout(10_000);
+    const combined = AbortSignal.any([signal, deadline, readerShutdown.signal]);
+    // Keep an uncooperative adapter pinned to its own generation until its read settles.
+    const operation = operations.exit(() => withIo(() => owner.vfs.stat(path, { signal: combined })));
+    let result: string;
+    try {
+      const entry = await waitForStorageRead(operation, combined, () => new StorageError('cancelled', 'Mount check cancelled.'));
+      result = entry.kind === 'directory' || entry.kind === 'file' ? entry.kind : 'invalid-response';
+    } catch (error) {
+      signal.throwIfAborted();
+      readerShutdown.signal.throwIfAborted();
+      const code = failureProperty(error, 'code');
+      result = deadline.aborted ? 'timeout' : typeof code === 'string' && ['not-found', 'permission-denied',
+        'authentication-required', 'not-supported', 'timeout', 'rate-limited', 'invalid-response'].includes(code) ? code : 'unavailable';
+    }
+    requireRevision(revision);
+    return { revision, path, result };
+  };
   const retainGeneration = () => {
     if (closed) throw closedStorage();
     const owner = activeOwner(), { fileSystem, mediaFileSystem } = owner;
@@ -704,6 +751,24 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
         } catch (error) { if (failureProperty(error, 'code') !== 'not-found') throw error; return null; }
       },
       get configurationHash() { return activeOwner().configurationHash; },
+      deliveryStatus, checkMount,
+      updateDelivery: (input: unknown) => enqueue(async admissions => {
+        if (!fields(input, ['revision', 'mounts']) || typeof input.revision !== 'string'
+          || !Array.isArray(input.mounts) || !input.mounts.length) throw new TypeError('Expected a storage revision and mount changes.');
+        // Check inside the same queue that publishes replacements, including plugin lifecycle changes.
+        const next = clone(requireRevision(input.revision).definition);
+        const remaining = new Map(next.mounts.map(mount => [normalizePath(mount.path), mount]));
+        for (const edit of input.mounts as unknown[]) {
+          if (!fields(edit, ['path', 'streamDelivery']) || typeof edit.path !== 'string' || !Array.isArray(edit.streamDelivery))
+            throw new TypeError('Expected a mount path and delivery rules.');
+          const mount = remaining.get(edit.path);
+          if (!mount) throw new TypeError('Each configured mount may be updated once.');
+          remaining.delete(edit.path);
+          mount.streamDelivery = clone(edit.streamDelivery);
+        }
+        await change(next, true, undefined, true, { admissions });
+        return deliveryStatus();
+      }, { admit: true }),
       get portableMountContract() { return currentOwner().portableMountContract; },
        configuration:()=>clone(configuration),
        types:()=>[...extensions.keys()].filter(type => extensionAdmissions.get(type)?.isAdmitted() !== false),
@@ -732,8 +797,9 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
           next.prefixes = next.prefixes.filter(prefix=>prefix!==existing);
           next.prefixes.push({identityRoot:value.identityRoot,accessRoot,style:'uri',caseSensitive:value.caseSensitive,
             returnAccess:value.returnAccess,purpose:value.purpose});
-          next.mounts = next.mounts.filter(mount=>mount.path!==accessRoot);
-          next.mounts.push({path:accessRoot,instanceId:value.instanceId,root:value.root??'/',capabilities:value.capabilities});
+          const previous = next.mounts.find(mount => normalizePath(mount.path) === normalizePath(accessRoot));
+          next.mounts = next.mounts.filter(mount => mount !== previous);
+          next.mounts.push(reboundMount(accessRoot, value, previous));
           return change(next, true, undefined, true, { admissions });
         }
         let accessRoot = existing?.accessRoot;
@@ -775,7 +841,7 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
         next.mounts = next.mounts.filter(mount=>normalizePath(mount.path)!==normalizedAccessRoot);
         if (!inherited) next.prefixes.push({identityRoot:value.identityRoot,accessRoot,style:value.style,caseSensitive,
           returnAccess:value.returnAccess,purpose:value.purpose});
-        next.mounts.push({path:accessRoot,instanceId:value.instanceId,root:value.root??'/',capabilities:value.capabilities,
+        next.mounts.push({...reboundMount(accessRoot, value, previousMount),
           ...(inherited && caseSensitive !== undefined ? { caseSensitive } : {})});
         return change(next, true, undefined, true, { admissions });
       }, { admit: true }),

@@ -3,6 +3,7 @@ import { BinaryResult } from './binary-result.js';
 import { bindPluginRepositories } from './server-configuration-binding.js';
 import { parseConfigurationVersion } from '../core/configuration-xml.js';
 import { failureProperty } from '../core/operation-failure.js';
+import { StorageError } from '../storage/errors.js';
 import type { PluginRepositoryConfiguration, ServerConfigurationStore, ServerConfigurationValues } from '../core/server-configuration-store.js';
 import type { PluginHost } from '../plugins/host.js';
 import type { ParsedRequestBody } from './binding.js';
@@ -21,6 +22,9 @@ interface PluginStorage {
   configure(value: unknown): unknown;
   types(): unknown;
   status(): unknown;
+  deliveryStatus(): unknown;
+  checkMount(path: string, revision: string, signal: AbortSignal): unknown;
+  updateDelivery(input: unknown): unknown;
   bindPath(value: unknown): unknown;
 }
 interface PluginRouteServices {
@@ -119,6 +123,15 @@ function restoreStorageSecrets(incoming: unknown, existing: unknown): unknown {
   return next;
 }
 
+async function storageOperation(operation: () => unknown) {
+  try { return await operation(); }
+  catch (error) {
+    if (error instanceof StorageError && error.code === 'version-changed') throw httpError(409, 'Reload the storage configuration.');
+    if (error instanceof StorageError && error.code === 'invalid-path') throw httpError(400, 'Invalid storage path.');
+    throw error;
+  }
+}
+
 export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteServices) {
   const { plugins, storage, storageReadiness, configurationStore } = services;
   if (!plugins) return;
@@ -127,10 +140,16 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     add('GET','/Storage/Configuration',protect(()=>redactStorageConfiguration(storage.configuration())),options);
     add('POST','/Storage/Configuration',protect(async context=>redactStorageConfiguration(await storage.configure(restoreStorageSecrets(context.body, storage.configuration())))),body);
     add('GET','/Storage/Types',protect(()=>storage.types()),options);
-    add('GET', '/Storage/Status', protect(() => ({
-      instances: storage.status(), application: storageReadiness, portableMountContract: storage.portableMountContract,
-    })), options);
-    add('POST','/Storage/Bindings',protect(context=>storage.bindPath(context.body)),body);
+    add('GET', '/Storage/Status', protect(({ query, signal }) => {
+      const path = queryValue(query, 'checkMount'), revision = queryValue(query, 'revision');
+      if (path === undefined && revision === undefined) return { instances: storage.status(), application: storageReadiness,
+        portableMountContract: storage.portableMountContract, delivery: storage.deliveryStatus() };
+      if (!path || !revision || [...query.keys()].filter(key => /^(?:checkMount|revision)$/iu.test(key)).length !== 2)
+        throw new TypeError('Expected a mount path and storage revision.');
+      return storageOperation(() => storage.checkMount(path, revision, signal));
+    }), { ...options, abortOnDisconnect: true });
+    add('PATCH', '/Storage/Configuration', protect(context => storageOperation(() => storage.updateDelivery(context.body))), body);
+    add('POST','/Storage/Bindings',protect(async context=>redactStorageConfiguration(await storage.bindPath(context.body))),body);
   }
   const repositories = () => configurationStore?.configuration.PluginRepositories ?? services.configuration?.PluginRepositories ?? [];
   const packageId = (context: Pick<RouteContext, 'query'>) => {
