@@ -554,6 +554,41 @@ test('HTTP user data honors preference policy and session queries reject another
   assert.equal((await request('/Sessions?controllableByUserId=00000000000000000000000000000000', { token })).status, 200);
 });
 
+test('Jellyfin public item lists bind repeated values, ignore unbound filters and keep Emby queries separate', async t => {
+  const { runtime, request, admin, adminToken } = await setup(t);
+  const movie = nativeGuid('34343434343434343434343434343434');
+  await runtime.store.transaction(db => db.insert('BaseItems', postgresTestRow('BaseItems', {
+    Id: movie, Type: 'MediaBrowser.Controller.Entities.Movies.Movie', Name: 'Query Movie', ProductionYear: 2026,
+    MediaType: 'Video', IsMovie: true, Path: 'Z:\\Media\\Query.mkv', PresentationUniqueKey: movie, Data: '{}',
+    CriticRating: 50, CommunityRating: 5, DateCreated: '2026-09-26 00:00:00', DateModified: '2026-09-26 00:00:00',
+  })));
+  const get = (url: string) => request<{ Items: { Name: string }[]; TotalRecordCount: number }>(url, { token: adminToken });
+  for (const route of ['/Items', '/Users/' + admin.Id + '/Items']) {
+    const base = route + '?Recursive=true&Ids=bad,' + movie + '&ExcludeItemIds=bad&';
+    for (const [parameters, match] of [
+      ['Filters=0,6,IsNotFavorite&MediaTypes=1&IncludeItemTypes=13', true],
+      ['Filters=IsPlayed,Unknown', false],
+      ['Filters=IsPlayed,IsUnplayed&FILTERS=IsFavorite', false],
+      ['IncludeItemTypes=Movie,Series&includeItemTypes=Audio', false],
+      ['Years=2025&YEARS=2026&LocationTypes=0', true],
+      ['Years=%26h7ea', true],
+      ['MinCriticRating=60', true],
+      ['MinCommunityRating=6', false],
+    ] as const) {
+      const { status, data } = await get(base + parameters);
+      assert.equal(status, 200, parameters);
+      assert.equal(data.TotalRecordCount, Number(match), parameters);
+      assert.deepEqual(data.Items.map(item => item.Name), match ? ['Query Movie'] : [], parameters);
+    }
+    for (const invalid of ['Years=2026,bad', 'Years=2026,2025&years=2024', 'Years=2147483648', 'Filters=IsPlayed,IsUnplayed']) {
+      assert.equal((await get(base + invalid)).status, 400, invalid);
+    }
+  }
+  const emby = await get('/emby/Items?Recursive=true&Ids=' + movie + '&MinCriticRating=60');
+  assert.equal(emby.status, 200);
+  assert.equal(emby.data.TotalRecordCount, 0);
+});
+
 test('HTTP item queries reject an explicit nonexistent user instead of dropping its permission context', async t => {
   const { request, adminToken } = await setup(t);
   const result = await request('/Items?userId=11111111111111111111111111111111&Recursive=true', { token: adminToken });

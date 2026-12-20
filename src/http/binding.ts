@@ -120,6 +120,20 @@ export function commaGuidValues(query: QueryValues, name: string) {
   }
   return result;
 }
+
+// Int32Converter wraps a malformed value in ArgumentException. Unlike a bad
+// Guid, it stops collection binding before the action can process any years.
+export function commaInt32Values(query: QueryValues, name: string) {
+  return commaStringValues(query, name).map(value => {
+    const hex = /^(?:0x|#|&h)([0-9a-f]+)$/iu.exec(value);
+    const number = hex ? BigInt('0x' + hex[1]) : /^[+-]?\d+$/u.test(value) ? BigInt(value) : null;
+    if (number === null || (hex ? number > 0xffffffffn : number < -2147483648n || number > 2147483647n)) {
+      throw httpError(400, 'Error processing request.');
+    }
+    return Number(BigInt.asIntN(32, number));
+  });
+}
+
 export function member<Value>(object: Readonly<Record<string, Value>>, name: string): Value | undefined;
 export function member(object: object, name: string): unknown;
 export function member(object: object, name: string): unknown {

@@ -3207,12 +3207,12 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const query = resolveOfficialRatingRanges(parseQuery(input, { allowNegativePaging: true, embyClient }), this.options.configuration);
     const searchSignal = clrTrim(query.searchterm ?? '') ? signal : undefined;
     return this.#runWithStates(db => this.#queryItemsPostgres(db, query,
-      { user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, project, signal: searchSignal }),
+      { user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, project, signal: searchSignal }),
     { signal: searchSignal, channelViews: Boolean(user), channelItems: project === true && requestsItemField(query, 'CanDelete') });
   }
   async #queryItemsPostgres<Result>(db: PostgresDatabase,
     query: ReturnType<typeof resolveOfficialRatingRanges> & Pick<PostgresItemQuery, 'artistcleannames'>, {
-    user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, project, signal,
+    user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, project, signal,
   }: ItemQueryExecutionOptions<Result>) {
     let ownedSearchCollation: Awaited<ReturnType<typeof resolvePostgresSearchCollation>> | undefined;
     let folderLinks: Awaited<ReturnType<typeof createPostgresFolderLinksQuery>> | undefined;
@@ -3602,6 +3602,12 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       visibility,
     };
     let pageQuery: PostgresItemQuery = query;
+    // The designated Jellyfin repository does not apply the critic threshold.
+    // Keep it for UserViewBuilder's in-memory filter and for Emby requests.
+    if (repositoryQuery && !embyClient && query.mincriticrating !== undefined) {
+      pageQuery = { ...query };
+      delete pageQuery.mincriticrating;
+    }
     let folderLinkPlan: Awaited<ReturnType<NonNullable<typeof folderLinks>['prepare']>> | undefined;
     if (folderLinks) {
       folderLinkPlan = await folderLinks.prepare(query, postgresQueryOptions, {

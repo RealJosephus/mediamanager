@@ -1,5 +1,5 @@
 import { HttpResult, BindingError, noContent, notFound, badRequest, httpError, member, requireMember,
-  queryValue, booleanValue, integerValue, guidValue } from './binding.js';
+  queryValue, booleanValue, integerValue, guidValue, commaStringValues, commaGuidValues, commaInt32Values } from './binding.js';
 import { validateUserBody } from './user-binding.js';
 import { embyListOptions } from './emby-list.js';
 import { embyCreationTemplate, embyItemDetail, embyLibraryPage, embyPreferencePatch, embyUserResponse } from './emby-dto.js';
@@ -131,18 +131,11 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   function guid(context: ParameterContext, name: string, fallback?: unknown) {
     return guidValue(context.params[name] ?? query(context, name), name, fallback);
   }
-  const commaValues = (context: QueryContext, name: string) => {
-    const values = [...context.query].filter(([key]) => key.toLowerCase() === name.toLowerCase()).map(([, value]) => value);
-    return values.length > 1 ? values : values[0]?.split(',').filter(Boolean) ?? [];
-  };
-  const commaEnums = <Name extends string>(context: QueryContext, name: string, names: readonly Name[]) => commaValues(context, name).flatMap(value => {
-    try { return [enumName(value.trim(), names)]; }
+  const commaEnums = <Name extends string>(context: { query: QueryValues }, name: string, names: readonly Name[]) => commaStringValues(context.query, name).flatMap(value => {
+    try { return [enumName(value, names)]; }
     catch { return []; }
   });
-  const commaGuids = (context: QueryContext, name: string) => commaValues(context, name).flatMap(value => {
-    try { return [guidValue(value.trim(), name)]; }
-    catch { return []; }
-  });
+  const commaGuids = (context: QueryContext, name: string) => commaGuidValues(context.query, name);
   const namedDetailName = (context: ParameterContext, parameterName: string) => {
     const name = context.params.name;
     if (name == null || !clrTrim(name)) throw new BindingError(parameterName, `The ${parameterName} field is required.`);
@@ -153,16 +146,35 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     'hasnointernalsubtitletrackwithlanguage', 'hasnoexternalsubtitletrackwithlanguage',
     'haschapterimages',
   ]);
-  const bindItemFields = (context: QueryContext, input: QueryValues) => {
-    // CommaDelimitedCollectionModelBinder drops unknown enum names. The DTO
-    // layer must only see fields the controller actually bound.
-    const entries = [...input].filter(([name]) => name.toLowerCase() !== 'fields');
-    const result = new URLSearchParams(entries.map(([name, value]): [string, string] => [name, value]));
-    const fields = commaEnums(context, 'fields', controllerItemFields).filter(value => typeof value === 'string');
-    if (fields.length) result.set('fields', fields.join(','));
+  const locations = ['FileSystem', 'Remote', 'Virtual', 'Offline'];
+  const itemEnums = new Map([
+    ['includeitemtypes', itemKinds], ['excludeitemtypes', itemKinds], ['mediatypes', mediaTypes],
+    ['locationtypes', locations], ['excludelocationtypes', locations], ['enableimagetypes', itemImageTypes],
+    ['filters', itemFilterNames],
+  ]);
+  const bindItemCollections = (context: Pick<UserContext, 'embyClient'>, input: QueryValues) => {
+    // Convert repeated occurrences as distinct values before serializing the
+    // typed list. Splitting each occurrence first changes the enum operation.
+    const query = [...input];
+    const result = new URLSearchParams();
+    const bound = new Set<string>();
+    for (const [name, value] of query) {
+      const key = name.toLowerCase();
+      const names = key === 'fields' ? controllerItemFields : !context.embyClient && itemEnums.get(key);
+      if (!names && (context.embyClient || !['ids', 'excludeitemids', 'years'].includes(key))) {
+        result.append(name, value);
+        continue;
+      }
+      if (bound.has(key)) continue;
+      bound.add(key);
+      const values = names ? commaEnums({ query }, key, names).filter(entry =>
+        (key !== 'fields' && key !== 'filters') || typeof entry === 'string' && entry !== '')
+        : key === 'years' ? commaInt32Values(query, key) : commaGuidValues(query, key);
+      if (values.length) result.set(key, values.join(','));
+    }
     return result;
   };
-  const itemQuery = (context: Pick<UserContext, 'query' | 'params' | 'embyClient'>) => bindItemFields(context, publicItemQueryEntries(context.query, {
+  const itemQuery = (context: Pick<UserContext, 'query' | 'params' | 'embyClient'>) => bindItemCollections(context, publicItemQueryEntries(context.query, {
     userScoped: Boolean(context.params.userId), embyClient: context.embyClient,
   }).filter(([name]) => {
     const key = name.toLowerCase();
@@ -625,7 +637,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       ...controllerDtoOptions(context), startIndex: integer(context, 'startIndex'), limit: integer(context, 'limit'),
       searchTerm: query(context, 'searchTerm'), nameStartsWith: query(context, 'nameStartsWith'),
       nameLessThan: query(context, 'nameLessThan'), nameStartsWithOrGreater: query(context, 'nameStartsWithOrGreater'),
-      personTypes: commaValues(context, 'personTypes').map(clrTrim), excludePersonTypes: commaValues(context, 'excludePersonTypes').map(clrTrim),
+      personTypes: commaStringValues(context.query, 'personTypes'), excludePersonTypes: commaStringValues(context.query, 'excludePersonTypes'),
       parentId: guid(context, 'parentId'), appearsInItemId: guid(context, 'appearsInItemId'),
     };
     const favorite = commaEnums(context, 'filters', itemFilterNames).includes('IsFavorite');
@@ -656,14 +668,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
           .filter(name => name && itemFilterNames.includes(name));
         Object.assign(namedQuery, parseQuery({ filters }, { allowNegativePaging: true }));
         namedQuery.mediatypes = commaEnums(context, 'mediaTypes', mediaTypes).map(String);
-        const values = [...context.query].filter(([key]) => key.toLowerCase() === 'years').map(([, value]) => value);
-        namedQuery.years = (values.length > 1 ? values : values[0]?.split(',').filter(Boolean) ?? []).map(value => {
-          try {
-            const year = integerValue(value, 'years');
-            if (year !== undefined) return year;
-          } catch { /* Int32Converter wraps invalid values outside the binder's FormatException catch. */ }
-          throw httpError(400, 'Error processing request.');
-        });
+        namedQuery.years = commaInt32Values(context.query, 'years');
       }
     } catch (error) {
       if (error instanceof BindingError) throw error;
@@ -710,7 +715,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
           return item != null && typeof item === 'object' && 'Id' in item ? item.Id : undefined;
         }).filter(Boolean);
     }
-    const resumeQuery = bindItemFields(context, publicItemQueryEntries(context.query, { resumeItems: true }));
+    const resumeQuery = bindItemCollections(context, publicItemQueryEntries(context.query, { resumeItems: true }));
     return library.queryResumeItems(resumeQuery, { user, activeItemIds });
   });
   add('GET', ['/UserViews', '/Users/{userId}/Views'], async context => {

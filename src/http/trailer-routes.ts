@@ -1,4 +1,4 @@
-import { BindingError, booleanValue, guidValue, httpError } from './binding.js';
+import { BindingError, booleanValue, commaInt32Values, guidValue } from './binding.js';
 import { parseInvariantDate } from '../core/invariant-date-parse.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import type { QueryValues } from './binding.js';
@@ -16,14 +16,7 @@ const guids = ['userId', 'adjacentTo', 'parentId'];
 export function bindTrailerQuery(query: QueryValues) {
   // A collection conversion failure escapes MVC model-state handling even
   // though the action never consumes the successfully bound collection.
-  const years = [...query].filter(([name]) => name.toLowerCase() === 'years').map(([, value]) => value);
-  for (const entry of years.length > 1 ? years : years[0]?.split(',').filter(value => value !== '') ?? []) {
-    const value = clrTrim(entry), hex = /^(?:0x|#|&h)([0-9a-f]+)$/iu.exec(value);
-    const number = hex ? BigInt('0x' + hex[1]) : /^[+-]?\d+$/u.test(value) ? BigInt(value) : null;
-    if (number === null || (hex ? number > 0xffffffffn : number < -2147483648n || number > 2147483647n)) {
-      throw httpError(400, 'Error processing request.');
-    }
-  }
+  commaInt32Values(query, 'years');
   const errors: Record<string, string[]> = {};
   const bind = (names: readonly string[], valid: (value: string) => boolean) => {
     for (const name of names) {
