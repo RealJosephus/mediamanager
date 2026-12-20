@@ -40,7 +40,7 @@ Place `package.json` at the root of the ZIP and omit the `scripts` field. Includ
 
 ## Dashboard pages
 
-Register a public static page from the plugin entry. The server supplies the plugin GUID and serves the resource at `GET /web/ConfigurationPage?name=ExampleSettings`. Jellyfin Web discovers the page through `GET /web/ConfigurationPages` and matches its `PluginId` to the installed plugin. Register the main HTML page first, before scripts and styles.
+Register a public static page from the plugin entry. The server supplies the same stable `context.guid` as the catalog's `guid`, the installed plugin's `Id` and the page's `PluginId`. Use `context.id` for the package identifier and `context.guid` for HTTP configuration calls. Jellyfin Web discovers the page through `GET /web/ConfigurationPages` and loads `GET /web/ConfigurationPage?name=ExampleSettings`. Register the main HTML page first, before scripts and styles.
 
 ```js
 import { readFile } from 'node:fs/promises'
@@ -52,10 +52,18 @@ export async function activate(context) {
     enableInMainMenu: true,
     menuIcon: 'settings',
     isMainConfigPage: true,
-    content: await readFile(new URL('./settings.html', import.meta.url), 'utf8')
+    content: (await readFile(new URL('./settings.html', import.meta.url), 'utf8'))
+      .replace('{{pluginGuid}}', context.guid)
+  })
+  await context.register('configurationPage', {
+    name: 'ExampleSettings.js',
+    contentType: 'application/javascript',
+    content: await readFile(new URL('./settings.js', import.meta.url), 'utf8')
   })
 }
 ```
+
+In `settings.html`, use a page container such as `<div data-role="page" data-controller="__plugin/ExampleSettings.js" data-plugin="{{pluginGuid}}"></div>`. Export a default controller class from `settings.js`. Its constructor receives the page element and route parameters. Read settings on `viewshow` with `ApiClient.getPluginConfiguration(view.dataset.plugin)`. Save the edited object with `ApiClient.updatePluginConfiguration(view.dataset.plugin, value)`. Bundle the controller in a single module for isolated clients.
 
 The `PluginConfigurationPage` type is exported from `@mediamanager/plugin-sdk/plugin-context`. The default content type is `text/html`. Set `contentType` explicitly for JavaScript or CSS. Each resource must have a unique case-insensitive name, including pages attached to older GET route registrations. Names are reserved during activation and released on failure, disable, replacement or uninstall. Resources become visible only after successful activation.
 

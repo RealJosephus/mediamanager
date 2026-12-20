@@ -25,7 +25,7 @@ const manifest = { name: '@example/example', version: '1.2.3', type: 'module', d
   mediamanager: { id: 'example', name: 'Example', entry: 'index.js', imagePath: 'icon.png', targetAbi: '13.0.0.0' } };
 const icon = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB', 'base64');
 const entry = `export async function activate(context) {
-  const page = { name: 'RepositorySettings', content: '<div data-role="page">Example</div>', enableInMainMenu: true };
+  const page = { name: 'RepositorySettings', content: '<div data-role="page" data-plugin="' + context.guid + '">Example</div>', enableInMainMenu: true };
   await context.register('configurationPage', page);
   page.name = 'ChangedAfterRegistration';
 }`;
@@ -124,7 +124,7 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   const [page] = await (await request('GET', '/web/ConfigurationPages?enableInMainMenu=true')).json();
   assert.deepEqual([page.PluginId, page.Name, page.DisplayName], [installed.Id, 'RepositorySettings', 'Example']);
   const resource = '/web/ConfigurationPage?name=' + page.Name;
-  assert.equal(await (await request('GET', resource, undefined, '')).text(), '<div data-role="page">Example</div>');
+  assert.equal(await (await request('GET', resource, undefined, '')).text(), '<div data-role="page" data-plugin="' + installed.Id + '">Example</div>');
   assert.equal((await request('POST', base+'/1.2.4/Disable')).status, 404);
   assert.equal((await request('POST', base+'/1.2.3.0/Disable')).status, 404);
   assert.equal((await request('POST', base+'/1.2.3/Disable')).status, 204);

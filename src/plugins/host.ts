@@ -730,7 +730,7 @@ export class PluginHost {
       }
       return this.paths.programDataPath ? path.join(this.paths.programDataPath, 'plugins', 'configurations', filename) : null;
     };
-    const context={id,paths:this.paths,dataPath,cachePath,stateStore,readLegacyPluginConfiguration,getConfiguration,options:this.options[id]??{},
+    const context={id,guid:pluginGuid(id),paths:this.paths,dataPath,cachePath,stateStore,readLegacyPluginConfiguration,getConfiguration,options:this.options[id]??{},
       signal:scope.controller.signal,own:(dispose: Disposer)=>{if(typeof dispose!=='function')throw new TypeError('A disposer is required.');scope.own(dispose);},
       run:<T>(operation: (signal: AbortSignal) => T)=>{if(!scope.active)throw error(503,'The plugin is stopped.');return scope.track(Promise.resolve().then(()=>operation(scope.controller.signal)));},
       onReady:(callback: (capabilities: PluginCapabilities) => unknown)=>{

@@ -247,6 +247,8 @@ export interface PluginConfigurationPage {
 
 export interface PluginActivationContext<Options = Record<string, unknown>> {
   readonly id: string;
+  /** Stable public identity used by the package catalog, dashboard and configuration APIs. */
+  readonly guid: string;
   readonly paths: { readonly cachePath?: string | null; readonly programDataPath?: string | null };
   readonly dataPath: string;
   readonly cachePath: string;

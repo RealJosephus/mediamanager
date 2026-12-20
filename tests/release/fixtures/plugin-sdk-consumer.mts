@@ -9,7 +9,8 @@ const binding = createConfigurationBinding({
 }) satisfies ConfigurationBinding<{ enabled: boolean }, boolean, Promise<number>>;
 
 export async function activate(context: PluginActivationContext) {
-  const page = { name: 'ExampleSettings', content: '<div data-role="page">Settings</div>' } satisfies PluginConfigurationPage;
+  const guid: string = context.guid;
+  const page = { name: 'ExampleSettings', content: '<div data-role="page" data-plugin="' + guid + '">Settings</div>' } satisfies PluginConfigurationPage;
   await context.register('configurationPage', page);
   // @ts-expect-error Dashboard resources are public static text, never arbitrary binaries.
   await context.register('configurationPage', { ...page, content: Uint8Array.of(42) });
