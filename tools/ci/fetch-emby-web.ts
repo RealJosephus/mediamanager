@@ -21,6 +21,7 @@ interface CaptureProgress {
   version?: string;
   catalogEntries?: number;
   bootstrapModules?: { source: string; resources: string[] };
+  editorModules?: { source: string; resources: string[] };
   externalResources?: (HostedFile & { resolvedUrl: string })[];
   finished?: string;
 }
@@ -176,6 +177,28 @@ export async function captureHostedEmbyWeb(environment: NodeJS.ProcessEnv, reque
       const resources = [...paths].filter(relative => !files.has(relative));
       for (const relative of resources) await capture(relative);
       receipt.bootstrapModules = { source: 'app.js', resources };
+    }
+
+    // The hosted dashboard also loads dependencies omitted from precacheConfig.
+    // Follow only known same-origin editor imports and never execute client code here.
+    const editorPath = 'modules/genericedit/genericedit.js';
+    for (const source of ['transcoding/codeceditor.js', 'transcoding/tonemappingtab.js']) {
+      if (!files.has(source)) continue;
+      const code = await readFile(hostedEmbyMember(runtime, source), 'utf8');
+      if (!code.includes('/' + editorPath)) continue;
+      const editor = (await capture(editorPath)).toString('utf8');
+      const resources = [editorPath];
+      for (const [reference, relative] of [
+        ['../common/arrayhelper.js', 'modules/common/arrayhelper.js'],
+        ['css!legacy/dashboard.css', 'legacy/dashboard.css'],
+        ['css!modules/genericedit/genericedit.css', 'modules/genericedit/genericedit.css'],
+      ]) {
+        if (!editor.includes(reference)) continue;
+        await capture(relative);
+        resources.push(relative);
+      }
+      receipt.editorModules = { source, resources };
+      break;
     }
 
     // Freeze the Cast scripts used by the fixed Chromium browser. The real

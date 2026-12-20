@@ -50,10 +50,11 @@ export async function embyWebInputs(environment = process.env) {
   if (files.size !== manifest.files.length || !files.has('index.html') || !files.has('serviceworker.js')) {
     throw new Error('Emby Web resource membership is incomplete.');
   }
-  const bootstrap = receipt.bootstrapModules;
-  if (bootstrap && (!isJsonObject(bootstrap) || typeof bootstrap.source !== 'string' || !files.has(bootstrap.source) || !Array.isArray(bootstrap.resources)
-    || bootstrap.resources.some((relative: unknown) => typeof relative !== 'string' || !files.has(relative)))) {
-    throw new Error('Emby Web startup dependencies are incomplete.');
+  for (const [name, group] of [['startup', receipt.bootstrapModules], ['editor', receipt.editorModules]] as const) {
+    if (group && (!isJsonObject(group) || typeof group.source !== 'string' || !files.has(group.source) || !Array.isArray(group.resources)
+      || group.resources.some((relative: unknown) => typeof relative !== 'string' || !files.has(relative)))) {
+      throw new Error(`Emby Web ${name} dependencies are incomplete.`);
+    }
   }
   const tree = await describeFile(runtime);
   if (!tree.available || tree.kind !== 'directory' || !tree.entriesSha256) throw new Error('Emby Web runtime is missing.');

@@ -53,6 +53,33 @@ function hostedRequest(assets: ReadonlyMap<string, string>, replace: (name: stri
   return { request, requests };
 }
 
+test('hosted Emby binds the dashboard editor omitted by the worker to its same-run resource manifest', async t => {
+  const { environment, receipt } = await fixture(t);
+  const assets = publication('27.1.0');
+  const source = 'transcoding/codeceditor.js', module = 'modules/genericedit/genericedit.js';
+  const entries = [[source, 'define(["./../' + module + '"])'], ['modules/common/arrayhelper.js', 'define([])']];
+  const catalog = entries.map(([name, body]) => [name, createHash('md5').update(body).digest('hex')]);
+  assets.set('serviceworker.js', 'const precacheConfig = ' + JSON.stringify(catalog) + ';');
+  for (const [name, body] of entries) assets.set(name, body);
+  assets.set(module, 'define(["./../common/arrayhelper.js","https://example.invalid/unrelated.js"]);' +
+    'require(["css!legacy/dashboard.css","css!modules/genericedit/genericedit.css"]);');
+  assets.set('legacy/dashboard.css', '.dashboard{}');
+  assets.set('modules/genericedit/genericedit.css', '.editor{}');
+  const { request, requests } = hostedRequest(assets);
+  await captureHostedEmbyWeb(environment, request);
+  const supplied = await embyWebInputs(environment);
+  const resources = [module, 'modules/common/arrayhelper.js', 'legacy/dashboard.css', 'modules/genericedit/genericedit.css'];
+  assert.deepEqual(supplied.receipt.editorModules, { source, resources });
+  for (const dependency of resources) {
+    assert.equal(requests.filter(url => url === 'https://app.emby.media/' + dependency).length, 1);
+  }
+  await writeFile(receipt, JSON.stringify({ ...supplied.receipt, editorModules: { source, resources: ['missing.css'] } }));
+  await assert.rejects(embyWebInputs(environment), /editor dependencies are incomplete/u);
+  await writeFile(receipt, JSON.stringify(supplied.receipt));
+  await writeFile(path.join(supplied.runtime, module), 'changed');
+  await assert.rejects(embyWebInputs(environment), /missing or changed/u);
+});
+
 test('hosted Emby captures the current entry, catalog and linked resources on each run', async t => {
   for (const [version, extra] of [['27.1.0', false], ['28.0.5', true]] as const) {
     const { environment, receipt } = await fixture(t);
