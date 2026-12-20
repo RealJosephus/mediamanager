@@ -99,8 +99,8 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   });
   const origin = 'http://127.0.0.1:' + listeningPort(app.server);
   const request = (method: string, route: string, body?: unknown, role = 'admin', headers?: { 'x-emby-client': string; } | { accept: string; }) => fetch(origin + route, {
-    method, headers: { ...(role && { 'x-role': role }), ...(body && { 'content-type': 'application/json' }), ...headers },
-    ...(body && { body: JSON.stringify(body) }),
+    method, headers: { ...(role && { 'x-role': role }), ...(body !== undefined && { 'content-type': 'application/json' }), ...headers },
+    ...(body !== undefined && { body: JSON.stringify(body) }),
   });
   const feeds = [{ Name: 'Test packages', Url: pathToFileURL(repository).href, Enabled: true }];
   assert.equal((await request('GET', '/Packages', undefined, '')).status, 401);
