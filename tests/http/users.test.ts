@@ -3,7 +3,7 @@ import type { PostgresQueryArguments } from '../../src/database/postgres-contrac
 import { failureProperty } from '../../src/core/operation-failure.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { tableDefinition } from '../../src/database/model.js';
@@ -42,7 +42,8 @@ async function setup(t: import('node:test').TestContext) {
     }
   });
   database = await createPostgresTestDatabase(null, 'http_users');
-  runtime = await createTestRuntime({ database,
+  const logDirectoryPath = path.join(programDataPath, 'log');
+  runtime = await createTestRuntime({ database, logDirectoryPath,
     configuration: { IsStartupWizardCompleted: true, UICulture: 'en-US', CastReceiverApplications: [{ Id: 'F007D354' }] },
     serverId: '123456781234123412341234567890ab', serverName: 'Isolated Test', programDataPath, metadataPath: path.join(programDataPath, 'metadata'),
     imageOptions: { userImagePath: path.join(programDataPath, 'users') } });
@@ -67,7 +68,7 @@ async function setup(t: import('node:test').TestContext) {
   }
   const login = await request('/Users/AuthenticateByName', { method: 'POST', body: { Username: 'Administrator', Pw: 'admin password' }, device: 'admin-device' });
   assert.equal(login.status, 200);
-  return { runtime, request, admin, adminToken: login.data.AccessToken };
+  return { runtime, request, admin, adminToken: login.data.AccessToken, logDirectoryPath };
 }
 
 test('Emby previews and deletes only authorized playlists, profile images and artwork', async t => {
@@ -385,6 +386,35 @@ test('Emby new-user templates copy selected options without sharing credentials 
   assert.equal((await runtime.users.getUser(copied.data.Id))?.Password, null);
   const preferencesOnly = await create('Another copy', 'userconfiguration');
   assert.equal(preferencesOnly.data.Policy.EnableRemoteAccess, true);
+});
+
+test('Emby log viewers page exact UTF-8 lines and download only elevated, selected files', async t => {
+  const { request, runtime, adminToken, logDirectoryPath } = await setup(t);
+  const reader = await runtime.users.createUser({ Name: 'Reader', Password: 'reader password' });
+  const login = await request('/Users/AuthenticateByName', { method: 'POST', body: { Username: reader.Name, Pw: 'reader password' } });
+  const file = 'Test & server.LOG', route = '/emby/System/Logs/' + encodeURIComponent(file);
+  const contents = 'x'.repeat(65535) + '\r\n' + 'y'.repeat(65534) + '測試\n\n' +
+    'https://test:private@host/Items?api_key=private\r\n/Auth/Keys/private/Delete\nlast';
+  await writeFile(path.join(logDirectoryPath, file), contents);
+  await writeFile(path.join(logDirectoryPath, 'sensitive.xml'), 'not a log');
+  const options = { token: adminToken };
+  for (const suffix of ['', '/Lines']) {
+    assert.equal((await request(route + suffix, { token: login.data.AccessToken })).status, 403);
+    assert.equal((await request('/emby/System/Logs/sensitive.xml' + suffix, options)).status, 404);
+  }
+  const raw = await request(route + '?SetFilename=true', options);
+  assert.equal(raw.data, contents);
+  assert.match(raw.headers.get('content-disposition') ?? '', /attachment/);
+  assert.equal((await request('/System/Logs/Log?name=' + encodeURIComponent(file), options)).data, contents);
+  const sanitized = await request<string>(route + '?Sanitize=true', options);
+  assert.doesNotMatch(sanitized.data, /private/);
+  assert.match(sanitized.data, /測試\n\n/);
+  const lines = await request(route + '/Lines?StartIndex=2&Limit=2&Sanitize=true', options);
+  assert.deepEqual(lines.data, { Items: ['', 'https://[host]/Items?api_key=[redacted]'], TotalRecordCount: 6 });
+  const camel = await request(route + '/Lines?StartIndex=5', { ...options, headers: { Accept: 'application/json; profile="CamelCase"' } });
+  assert.deepEqual(camel.data, { items: ['last'], totalRecordCount: 6 });
+  assert.deepEqual((await request(route + '/Lines?Limit=0', options)).data, { Items: [], TotalRecordCount: 6 });
+  assert.equal((await request(route + '/Lines?StartIndex=-1', options)).status, 400);
 });
 
 test('Emby dashboard lists require elevation and count matches before paging', async t => {
