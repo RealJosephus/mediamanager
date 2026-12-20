@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { failureProperty, withCleanup } from '../core/operation-failure.js';
@@ -969,21 +969,50 @@ export class PluginHost {
       return await this.#change(id,this.#record(staged,old?.enabled??true,old),signal);
     }finally{await this.#collectPackages();}
   }
-  configure(id: string, configuration: unknown) {return this.#enqueue(async()=>{
+  configurationSnapshot(id: string) {
+    const record = this.#required(id);
+    const Configuration = clone(this.#binding(id, record).getCurrent());
+    const PackageDigest = record.package.digest, Enabled = record.enabled;
+    const serialized = JSON.stringify([id, PackageDigest, Enabled, Configuration],
+      (_, value: unknown) => typeof value === 'bigint' ? JSON.rawJSON(String(value)) : value);
+    const Revision = createHash('sha256').update(serialized).digest('hex');
+    return { Configuration, PackageDigest, Enabled, Revision };
+  }
+  configure(id: string, configuration: unknown, revision?: string) {return this.#enqueue(async()=>{
     const record=this.#required(id);if(!object(configuration))throw error(400,'Plugin configuration must be an object.');
     const binding=this.#binding(id,record);
+    const check = () => {
+      if (revision !== undefined && this.configurationSnapshot(id).Revision !== revision)
+        throw error(409, 'The plugin or its settings changed.');
+    };
+    check();
     if(record.configurationKey!==undefined) {
       const module=await this.#packageModule(record);
       const value={...fields(binding.getCurrent()),...configuration};
       await callMember(module,'validateConfiguration',[value],true);
+      // Named configuration may also be edited outside the plugin queue.
+      check();
       await binding.save(value);
       await this.#notify(id);
       return this.get(id);
     }
     return binding.save(configuration);
   });}
-  setEnabled(id: string, enabled: unknown, version?: string | null) {return this.#enqueue(async()=>{if(typeof enabled!=='boolean')throw error(400,'Enabled must be a boolean.');return this.#change(id,{...this.#required(id,version),enabled});});}
-  uninstall(id: string, version?: string | null) {return this.#enqueue(async()=>{const old=this.#required(id,version);return this.#change(id,{...old,package:null,enabled:false});});}
+  setEnabled(id: string, enabled: unknown, version?: string | null, expected?: InstalledSelection) {
+    return this.#enqueue(async () => {
+      if (typeof enabled !== 'boolean') throw error(400, 'Enabled must be a boolean.');
+      const current = this.#required(id, version);
+      if (expected) this.#checkSelection(current, expected);
+      return this.#change(id, { ...current, enabled });
+    });
+  }
+  uninstall(id: string, version?: string | null, expected?: InstalledSelection) {
+    return this.#enqueue(async () => {
+      const current = this.#required(id, version);
+      if (expected) this.#checkSelection(current, expected);
+      return this.#change(id, { ...current, package: null, enabled: false });
+    });
+  }
   async #notify(id: string) {for (const listener of this.#listeners) try { await listener(this.get(id)); } catch (e) { this.onError(e); }}
   clearCache(id: string | undefined, expected?: InstalledSelection) {return this.#enqueue(async()=>{
     if(id===undefined)throw error(404,'Plugin is not installed.');

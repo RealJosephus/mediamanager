@@ -29,7 +29,7 @@ interface PluginStorage {
 }
 interface PluginRouteServices {
   plugins?: Pick<PluginHost, 'catalog' | 'list' | 'nativeList' | 'get' | 'installedByGuid' | 'setEnabled'
-    | 'uninstall' | 'manifest' | 'image' | 'inspectDirectory' | 'install' | 'configure' | 'update' | 'clearCache'>;
+    | 'uninstall' | 'manifest' | 'image' | 'inspectDirectory' | 'install' | 'configurationSnapshot' | 'configure' | 'update' | 'clearCache'>;
   storage?: PluginStorage;
   storageReadiness?: unknown;
   configuration?: ServerConfigurationValues;
@@ -46,6 +46,12 @@ function checksum(value: unknown) {
 function installedSelection(digest: unknown, enabled: unknown) {
   if (typeof enabled !== 'boolean') throw httpError(400, 'The installed plugin state is required.');
   return { digest: checksum(digest), enabled };
+}
+
+function selectedInstallation({ query }: Pick<RouteContext, 'query'>) {
+  const digest = queryValue(query, 'installedDigest'), enabled = queryValue(query, 'enabled');
+  if (digest === undefined && enabled === undefined) return;
+  return installedSelection(digest, booleanValue(enabled, 'enabled'));
 }
 
 function protect<Context extends RouteContext>(handler: (context: Context) => unknown) {
@@ -198,14 +204,14 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
   }),{...body,bodyParameter:'repositoryInfos',bindBody:bindRepositories});
   const setVersionEnabled = (enabled: boolean) => protect(async (context: RouteContext) => {
     const version = packageVersion(context.params.version);
-    await plugins.setEnabled(installed(context,version),enabled,version);
+    await plugins.setEnabled(installed(context,version),enabled,version,selectedInstallation(context));
     return noContent();
   });
   add('POST','/Plugins/{pluginId}/{version}/Enable',setVersionEnabled(true),options);
   add('POST','/Plugins/{pluginId}/{version}/Disable',setVersionEnabled(false),options);
   add('DELETE','/Plugins/{pluginId}/{version}',protect(async context=>{
     const version = packageVersion(context.params.version);
-    await plugins.uninstall(installed(context,version),version);
+    await plugins.uninstall(installed(context,version),version,selectedInstallation(context));
     return noContent();
   }),options);
   add('POST','/Plugins/{pluginId}/Manifest',protect(context=>plugins.manifest(installed(context))),options);
@@ -227,9 +233,14 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     await plugins.install(context.body.path, { review: { checksum: checksum(context.body.checksum), serverVersion: services.serverVersion } });
     return noContent();
   }),body);
-  add('GET','/Plugins/{pluginId}/Configuration',protect((context: PluginRouteContext) => plugins.get(installed(context)).configuration),options);
+  add('GET','/Plugins/{pluginId}/Configuration',protect((context: PluginRouteContext) => {
+    const id = installed(context);
+    return booleanValue(queryValue(context.query, 'includeRevision'), 'includeRevision', false)
+      ? plugins.configurationSnapshot(id) : plugins.get(id).configuration;
+  }),options);
   add('POST','/Plugins/{pluginId}/Configuration',protect(async (context: PluginRouteContext<ParsedRequestBody>)=>{
-    await plugins.configure(installed(context),context.body);
+    const revision = queryValue(context.query, 'configurationRevision');
+    await plugins.configure(installed(context),context.body,revision === undefined ? undefined : checksum(revision));
     return noContent();
   }),body);
   add('POST','/Plugins/{pluginId}/Update',protect(async (context: PluginRouteContext<ParsedRequestBody>)=>{
@@ -242,13 +253,13 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     return noContent();
   }),body);
   add('DELETE','/Plugins/{pluginId}',protect(async (context: PluginRouteContext)=>{
-    await plugins.uninstall(installed(context));
+    await plugins.uninstall(installed(context), undefined, selectedInstallation(context));
     return noContent();
   }),options);
   add('DELETE','/Plugins/{pluginId}/Cache',protect(async context=>{
-    const digest = queryValue(context.query, 'installedDigest'), enabled = queryValue(context.query, 'enabled');
-    if (digest === undefined && enabled === undefined) return plugins.clearCache(context.params.pluginId);
-    await plugins.clearCache(context.params.pluginId, installedSelection(digest, booleanValue(enabled, 'enabled')));
+    const expected = selectedInstallation(context);
+    if (!expected) return plugins.clearCache(context.params.pluginId);
+    await plugins.clearCache(context.params.pluginId, expected);
     return noContent();
   }),options);
 }

@@ -148,6 +148,27 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal((await request('POST', base+'/1.2.3/Enable')).status, 204);
   assert.equal((await request('POST', base+'/Configuration', { retained: true })).status, 204);
   assert.deepEqual(await (await request('GET', base+'/Configuration')).json(), { retained: true });
+  const editor = base + '/Configuration?includeRevision=true';
+  assert.equal((await request('GET', editor, undefined, 'viewer')).status, 403);
+  const snapshot = await (await request('GET', editor)).json();
+  assert.deepEqual(snapshot.Configuration, { retained: true });
+  assert.equal(snapshot.PackageDigest, detail.NodePackage.digest);
+  assert.equal(snapshot.Enabled, true);
+  assert.match(snapshot.Revision, /^[a-f0-9]{64}$/u);
+  const save = (revision: string, value: object) => request('POST', base + '/Configuration?configurationRevision=' + revision, value);
+  assert.equal((await save('bad', {})).status, 400);
+  const edits = await Promise.all(['first', 'second'].map(entry => save(snapshot.Revision, { entry })));
+  assert.deepEqual(edits.map(response => response.status).sort(), [204, 409]);
+  const edited = await (await request('GET', editor)).json();
+  assert.deepEqual(edited.Configuration, { entry: edits[0].status === 204 ? 'first' : 'second' });
+  assert.equal((await save(edited.Revision, { retained: true })).status, 204);
+  const selection = '?installedDigest=' + detail.NodePackage.digest + '&enabled=true';
+  assert.equal((await request('POST', base + '/1.2.3/Disable?enabled=true')).status, 400);
+  assert.equal((await request('POST', base + '/1.2.3/Disable' + selection)).status, 204);
+  assert.equal((await save(snapshot.Revision, {})).status, 409);
+  assert.equal((await request('DELETE', base + '/1.2.3' + selection)).status, 409);
+  assert.equal((await request('POST', base + '/1.2.3/Enable?installedDigest=' + '0'.repeat(64) + '&enabled=false')).status, 409);
+  assert.equal((await request('POST', base + '/1.2.3/Enable?installedDigest=' + detail.NodePackage.digest + '&enabled=false')).status, 204);
   assert.equal((await request('GET', '/Plugins/example/Configuration')).status, 400);
   assert.equal((await request('GET', '/Plugins/example')).status, 405);
   assert.equal((await request('DELETE', base+'/1.2.3')).status, 204);
@@ -179,6 +200,7 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal((await request('DELETE', cache)).status, 204);
   assert.equal((await request('POST', base + '/1.2.3/Disable')).status, 204);
   assert.equal((await request('DELETE', cache)).status, 409);
+  const previous = await (await request('GET', editor)).json();
   const candidate = { ...manifest, version: '1.2.4', mediamanager: { ...manifest.mediamanager, targetAbi: '99.0.0' } };
   const replace = (checksum: string, enabled: boolean) => request('POST', '/Plugins/example/Update',
     { ...source, checksum, installedDigest: review.digest, enabled });
@@ -193,6 +215,8 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal((await replace(update.digest, false)).status, 204);
   assert.equal((await replace(update.digest, false)).status, 409);
   assert.equal(host.get('example').version, '1.2.4');
+  assert.equal((await save(previous.Revision, {})).status, 409);
+  assert.equal((await request('DELETE', base + '/1.2.4?installedDigest=' + review.digest + '&enabled=false')).status, 409);
   assert.equal(host.get('example').enabled, false);
   assert.deepEqual(host.get('example').configuration, { retained: true });
 });

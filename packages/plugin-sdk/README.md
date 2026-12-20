@@ -69,6 +69,10 @@ The `PluginConfigurationPage` type is exported from `@mediamanager/plugin-sdk/pl
 
 Keep credentials and private settings out of all page resources. Read and save configuration through the authenticated administrator endpoints `GET` and `POST /Plugins/{pluginId}/Configuration`. Emby menu flags affect discovery only.
 
+An administrator can request `GET /Plugins/{pluginId}/Configuration?includeRevision=true` to receive `Configuration`, `PackageDigest`, `Enabled` and `Revision`. Keep that revision private to the editor. Before saving, re-read the settings and check that the package digest and enabled state still match. Merge nonconflicting edits into the latest configuration and send that object to `POST /Plugins/{pluginId}/Configuration?configurationRevision={revision}` using the latest revision. HTTP 409 requires a fresh review. Requests without these parameters retain the original configuration format.
+
+For version-specific enable, disable and uninstall operations, pass both `installedDigest` and `enabled` from the reviewed `NodePackage` in the query. The host checks both inside the plugin queue, including when a package was replaced without changing its version.
+
 ### Live TV guide setup
 
 A listings provider can register an HTML page and an AMD controller for the Emby Web setup wizard. Use `context.register('configurationPage', ...)` with `resourceOnly: true` on both resources to keep them out of the general settings list. Reference the controller from the page with `data-controller="__plugin/your-controller.js"`. Set `setupPage` on the `listings` extension to the exact registered HTML name. The host resolves the active provider and page under the same plugin owner. Deactivation withdraws both the editor and its entry in `GET /LiveTv/ListingProviders/Available`.
