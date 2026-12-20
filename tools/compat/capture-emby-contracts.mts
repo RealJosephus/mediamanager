@@ -246,10 +246,12 @@ try {
   if (scenario === 'live-sources') {
     const playlist = path.join(instance, 'test.m3u'), guide = path.join(instance, 'test.xml');
     await writeFile(playlist, '#EXTM3U\n#EXTINF:-1 tvg-id="a1" tvg-chno="1",Local channel\nhttp://127.0.0.1:1/original.ts\n');
-    await writeFile(guide, '<tv><channel id="a1"><display-name>Local channel</display-name></channel></tv>');
+    await writeFile(guide, '<tv><channel id="a1"><display-name>Local channel</display-name></channel>' +
+      '<channel id="a2"><display-name>Alternate guide</display-name></channel></tv>');
     const discovery = {
       types: '/LiveTv/TunerHosts/Types', tuner: '/LiveTv/TunerHosts/Default/m3u', unknown: '/LiveTv/TunerHosts/Default/unknown',
       providers: '/LiveTv/ListingProviders/Available?Country=US', guide: '/LiveTv/ListingProviders/Default',
+      available: '/LiveTv/ListingProviders/Available',
       config: '/System/Configuration/livetv', tuners: '/LiveTv/TunerHosts', guides: '/LiveTv/ListingProviders',
     };
     for (const [label, route] of Object.entries(discovery)) {
@@ -265,6 +267,35 @@ try {
     });
     for (const [label, route] of [['config', discovery.config], ['tuners', discovery.tuners], ['guides', discovery.guides]]) {
       await call('saved-' + label, route);
+    }
+    if (listing.bodyJson?.Id) {
+      const providerId = listing.bodyJson.Id;
+      const channels = '/LiveTv/Manage/Channels?SortBy=DefaultChannelOrder&SortOrder=Ascending&StartIndex=0&Limit=10';
+      const mapping = '/LiveTv/ChannelMappingOptions?ProviderId=' + encodeURIComponent(providerId);
+      for (const [key, route] of [['managed', channels], ['mapping', mapping]]) {
+        await call('reader-' + key, route, { token });
+        await call('anonymous-' + key, route, { token: null });
+      }
+      const deadline = Date.now() + 30000;
+      for (let attempt = 1; ; attempt++) {
+        const page = await call<{ Items?: { Id: string; ManagementId?: string }[] }>('managed-' + attempt, channels);
+        const channel = page.bodyJson?.Items?.[0];
+        if (channel?.ManagementId) {
+          const item = discovery.guides + '?ChannelId=' + encodeURIComponent(channel.Id);
+          await call('providers-by-channel', item);
+          await call('initial-mapping', mapping);
+          for (const [label, providerChannelId] of [['change', 'a2'], ['repeat', 'a2'], ['original', 'a1']]) {
+            await call(label + '-mapping', '/LiveTv/ChannelMappings', { method: 'POST', form: true,
+              body: { providerId, tunerChannelId: channel.ManagementId, providerChannelId } });
+            await call(label + '-after-mapping', mapping);
+            await call(label + '-after-config', discovery.config);
+            await call(label + '-after-managed', channels);
+          }
+          break;
+        }
+        if (page.status !== 200 || Date.now() >= deadline) { await call('initial-mapping', mapping); break; }
+        await delay(1000);
+      }
     }
     for (const [route, id] of [[discovery.guides, listing.bodyJson?.Id], [discovery.tuners, tuner.bodyJson?.Id]] as const) {
       if (id) await call('remove-' + route.split('/').at(-1), route + '/Delete?Id=' + encodeURIComponent(id), { method: 'POST' });
