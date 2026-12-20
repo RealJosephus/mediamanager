@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import type { PluginActivationContext, PluginConfigurationPage } from '@mediamanager/plugin-sdk/plugin-context';
 import { createConfigurationBinding, type ConfigurationBinding } from '@mediamanager/plugin-sdk/configuration';
 import { StorageError, StorageErrorCode, waitForStorageRead } from '@mediamanager/plugin-sdk/storage/errors';
 
@@ -6,6 +7,13 @@ const binding = createConfigurationBinding({
   getCurrent: () => ({ enabled: true }),
   save: async (enabled: boolean) => Number(enabled),
 }) satisfies ConfigurationBinding<{ enabled: boolean }, boolean, Promise<number>>;
+
+export async function activate(context: PluginActivationContext) {
+  const page = { name: 'ExampleSettings', content: '<div data-role="page">Settings</div>' } satisfies PluginConfigurationPage;
+  await context.register('configurationPage', page);
+  // @ts-expect-error Dashboard resources are public static text, never arbitrary binaries.
+  await context.register('configurationPage', { ...page, content: Uint8Array.of(42) });
+}
 
 // @ts-expect-error The save callback accepts a boolean from the plugin host.
 binding.save satisfies (value: string) => Promise<number>;

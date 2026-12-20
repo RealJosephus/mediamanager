@@ -56,14 +56,15 @@ test('actual route plugins publish configuration pages with client permissions a
   const publicPage: typeof initialPublicPage & { contentType?: never } = initialPublicPage;
   const adminPage = { name: 'AdminPage', enableInMainMenu: true, menuSection: 'server',
     content: 'export const page = "actual configuration script";', contentType: 'application/javascript' };
-  const packageDirectory = async (id: string, pages: unknown, fail = false) => {
+  const packageDirectory = async (id: string, pages: unknown, fail = false, standalone = false) => {
     const directory = path.join(root, id);
     await mkdir(directory);
     await writeFile(path.join(directory, 'package.json'), JSON.stringify({ name: '@test/' + id, version: '0.1.0',
       type: 'module', mediamanager: { id, name: 'Controlled client pages', entry: 'index.js' } }));
     await writeFile(path.join(directory, 'index.js'), `export async function activate(context) {
       for (const [index, configurationPage] of ${JSON.stringify(pages)}.entries()) {
-        await context.register('route', { method: 'GET', path: '/PagePlugin/${id}/' + index,
+        if (${standalone}) await context.register('configurationPage', configurationPage);
+        else await context.register('route', { method: 'GET', path: '/PagePlugin/${id}/' + index,
           handle: () => ({ active: true }), configurationPage });
       }
       await context.register('metadata', { id: context.id, name: 'Controlled metadata', providers: [] });
@@ -137,4 +138,31 @@ test('actual route plugins publish configuration pages with client permissions a
   assert.deepEqual((await request('/web/ConfigurationPages', admin)).body, [publicPage, adminPage].map(expected));
   await runtime.plugins.uninstall('client-pages');
   assert.equal((await request('/web/ConfigurationPage?name=ReaderPage')).status, 404);
+  const standalone = (id: string, pages: unknown, fail = false) => packageDirectory(id, pages, fail, true);
+  await assert.rejects(runtime.plugins.install(await standalone('wrong-resource',
+    [{ ...publicPage, contentType: 'application/octet-stream' }])), /Invalid or conflicting/);
+  await assert.rejects(runtime.plugins.install(await standalone('broken-settings', [publicPage], true)),
+    /Controlled page activation failure/);
+  assert.deepEqual((await request('/web/ConfigurationPages', admin)).body, []);
+  await runtime.plugins.install(await standalone('settings-only', [publicPage, adminPage]));
+  const settingsId = pluginGuid('settings-only');
+  const resource = '/web/ConfigurationPage?name=AdminPage&pluginId=' + settingsId;
+  assert.deepEqual((await request('/web/ConfigurationPages', admin)).body,
+    [publicPage, adminPage].map(page => ({ ...expected(page), PluginId: settingsId })));
+  assert.equal((await request('/PagePlugin/settings-only/0', admin)).status, 404);
+  assert.equal((await request(resource)).text, adminPage.content);
+  assert.equal((await request(resource, undefined, 'HEAD')).headers.get('content-type'), 'application/javascript; charset=utf-8');
+  await assert.rejects(runtime.plugins.install(await packageDirectory('legacy-conflict', [adminPage])), /conflicting/);
+  const configuration = '/Plugins/' + settingsId + '/Configuration';
+  assert.equal((await request(configuration, reader)).status, 403);
+  assert.equal((await fetch(origin + configuration, { method: 'POST', headers: { ...admin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ limit: 24 }) })).status, 204);
+  assert.deepEqual((await request(configuration, admin)).body, { limit: 24 });
+  assert.equal((await request(resource)).text, adminPage.content);
+  await runtime.plugins.setEnabled('settings-only', false);
+  assert.equal((await request(resource)).status, 404);
+  await runtime.plugins.setEnabled('settings-only', true);
+  assert.equal((await request(resource)).text, adminPage.content);
+  await runtime.plugins.uninstall('settings-only');
+  assert.equal((await request(resource)).status, 404);
 });

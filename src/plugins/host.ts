@@ -12,7 +12,8 @@ import { isLiveTvExtensionKind, liveTvSignalPositions, validateLiveTvExtension, 
 import { inspectPackage, stagePackage, stageInstalledPackage, stageInspectedPackage, verifyRelease, installedImage, imageType, maxPluginPackageBytes, physicalDirectory, officialPackagesPath, validPluginId, nativePluginVersion } from './package.js';
 import { PluginCatalog, pluginGuid, pluginManifest } from './repository.js';
 import { createConfigurationBinding } from '../core/plugin-configuration.js';
-import { buildPluginCapabilities, type PluginCapabilities } from './plugin-context.js';
+import { buildPluginCapabilities, type PluginCapabilities, type PluginConfigurationPage } from './plugin-context.js';
+import { PluginPageRegistry } from './configuration-pages.js';
 import { FilePluginStateStore } from './plugin-state-store.js';
 import { lyricSignalPositions, validateLyricExtension, copyLyricProviderResult } from '../lyrics/contract.js';
 import { subtitleSignalPositions, validateSubtitleExtension, copySubtitleProviderResult } from '../playback/remote-subtitles.js';
@@ -39,7 +40,7 @@ type SignalPositions = Readonly<Partial<Record<PropertyKey, number>>>;
 type WrapKind = PluginExtensionKind | 'adapter' | 'resource';
 type PluginExtensionKind = typeof extensionKinds[number];
 type LiveSharing = NonNullable<OwnedLiveTvStream['sharing']>;
-const extensionKinds = ['metadata','similar','intro','mediaSegment','storage','task','route','context','tuner','listings','channel','lyric','subtitle'] as const;
+const extensionKinds = ['metadata','similar','intro','mediaSegment','storage','task','route','configurationPage','context','tuner','listings','channel','lyric','subtitle'] as const;
 const kinds: ReadonlySet<unknown> = new Set(extensionKinds);
 const error = (status: number, message: string) => Object.assign(new Error(message),{status,statusCode:status});
 const object = (value: unknown): value is PluginFields => value !== null && typeof value==='object' && !Array.isArray(value);
@@ -408,6 +409,7 @@ type PluginExtensions = Record<Exclude<PluginExtensionKind, 'route' | 'storage' 
   intro: IntroProvider & PluginFields;
   mediaSegment: SegmentProvider & PluginFields;
   route: RouteExtension;
+  configurationPage: PluginConfigurationPage;
   storage: StorageExtension;
   subtitle: SubtitleExtension;
   lyric: LyricExtension;
@@ -550,6 +552,7 @@ export class PluginHost {
   #closed=false;
   #services: PluginCapabilities | undefined;
   #sinks=new Map<PluginExtensionKind, ExtensionSink>();
+  #pages=new PluginPageRegistry();
   #listeners=new Set<(description: PluginDescription) => unknown>();
   #images=new Map<StoredPluginPackageDescriptor, Buffer>();
   #imageBytes=0;
@@ -649,6 +652,7 @@ export class PluginHost {
     return createConfigurationBinding({getCurrent:()=>record.configuration,
       save:configuration=>this.#change(id,{...record,configuration:clone(configuration)})});
   }
+  configurationPages() { return this.#pages.published(); }
   entries<Kind extends LiveTvExtensionKind>(kind: Kind): HostedLiveTv[Kind][];
   entries<Kind extends PluginExtensionKind>(kind: Kind): PluginExtensions[Kind][];
   entries(kind: PluginExtensionKind): object[] {
@@ -747,9 +751,20 @@ export class PluginHost {
         if(isLiveTvExtensionKind(kind))validateLiveTvExtension(kind,value);
         const wrapped=scope.wrap(value,kind);
         entry.value=wrapped;
-        const install=this.#sinks.get(kind);
-        if(install)await this.#installExtension(active,entry,install,true);
-        else active.entries.push(entry);
+        const page = kind === 'configurationPage' ? value : kind === 'route' ? fields(value).configurationPage : undefined;
+        if (page !== undefined && kind === 'route' && fields(value).method !== 'GET') {
+          throw new TypeError('Invalid or conflicting plugin configuration page.');
+        }
+        const removePage = page === undefined ? undefined : this.#pages.register(id, page, scope.admission.isAdmitted);
+        try {
+          const install=this.#sinks.get(kind);
+          if(install)await this.#installExtension(active,entry,install,true);
+          else active.entries.push(entry);
+          if (removePage) scope.own(removePage);
+        } catch (failure) {
+          removePage?.();
+          throw failure;
+        }
         if (!scope.active) throw error(503,'The plugin is stopped.');
         return wrapped;
       }};

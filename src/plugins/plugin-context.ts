@@ -232,6 +232,19 @@ export interface PluginCapabilities {
   readonly serverVersion?: string;
 }
 
+/** Public static dashboard resource. Keep private settings behind authenticated APIs. */
+export interface PluginConfigurationPage {
+  readonly name: string;
+  readonly content: string;
+  readonly contentType?: 'text/html' | 'application/javascript' | 'application/x-javascript' | 'text/css';
+  readonly displayName?: string | null;
+  readonly menuSection?: string | null;
+  readonly menuIcon?: string | null;
+  readonly enableInMainMenu?: boolean;
+  readonly enableInUserMenu?: boolean;
+  readonly isMainConfigPage?: boolean;
+}
+
 export interface PluginActivationContext<Options = Record<string, unknown>> {
   readonly id: string;
   readonly paths: { readonly cachePath?: string | null; readonly programDataPath?: string | null };
@@ -246,7 +259,7 @@ export interface PluginActivationContext<Options = Record<string, unknown>> {
   own(dispose: () => unknown): void;
   run<T>(operation: (signal: AbortSignal) => T): Promise<T>;
   onReady(callback: (capabilities: PluginCapabilities) => unknown): void;
-  register(kind: string, extension: object): Promise<unknown>;
+  register<Kind extends string>(kind: Kind, extension: Kind extends 'configurationPage' ? PluginConfigurationPage : object): Promise<unknown>;
 }
 
 /**

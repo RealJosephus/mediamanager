@@ -24,7 +24,12 @@ import { pluginFixture } from './fixture.ts';
 const manifest = { name: '@example/example', version: '1.2.3', type: 'module', description: 'Repository example',
   mediamanager: { id: 'example', name: 'Example', entry: 'index.js', imagePath: 'icon.png', targetAbi: '13.0.0.0' } };
 const icon = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB', 'base64');
-const files = { 'package.json': Buffer.from(JSON.stringify(manifest)), 'index.js': Buffer.from('export async function activate() { return {}; }'), 'icon.png': icon };
+const entry = `export async function activate(context) {
+  const page = { name: 'RepositorySettings', content: '<div data-role="page">Example</div>', enableInMainMenu: true };
+  await context.register('configurationPage', page);
+  page.name = 'ChangedAfterRegistration';
+}`;
+const files = { 'package.json': Buffer.from(JSON.stringify(manifest)), 'index.js': Buffer.from(entry), 'icon.png': icon };
 
 async function zipPackage() {
   const zip = new yazl.ZipFile(), body = buffer(zip.outputStream);
@@ -42,6 +47,10 @@ test('an installed package without an optional image reports its verified state 
   await fixture.host.close();
   const host = await fixture.reopen(), [plugin] = host.nativeList();
   assert.deepEqual([plugin.Status,plugin.HasImage], ['Active',false]);
+  assert.deepEqual(host.configurationPages().map(page => [page.owner, page.name]), [['example', 'RepositorySettings']]);
+  await writeFile(path.join(source, 'index.js'), entry.replace(/}$/, "throw new Error('Rejected upgrade'); }"));
+  await assert.rejects(host.update('example', source), /Rejected upgrade/u);
+  assert.deepEqual(host.configurationPages().map(page => page.name), ['RepositorySettings']);
   assert.equal(host.manifest('example').imagePath, null);
   await assert.rejects(host.image('example', '1.2.3'), { status: 404 });
   const state = JSON.parse(await readFile(path.join(host.directory, 'state.json'), 'utf8'));
@@ -112,9 +121,14 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal(Object.hasOwn(installed,'id'), false);
   assert.deepEqual([installed.Id, installed.Name, installed.Version, installed.Status, installed.HasImage],
     [pkg.guid, 'Example', '1.2.3', 'Active', true]);
+  const [page] = await (await request('GET', '/web/ConfigurationPages?enableInMainMenu=true')).json();
+  assert.deepEqual([page.PluginId, page.Name, page.DisplayName], [installed.Id, 'RepositorySettings', 'Example']);
+  const resource = '/web/ConfigurationPage?name=' + page.Name;
+  assert.equal(await (await request('GET', resource, undefined, '')).text(), '<div data-role="page">Example</div>');
   assert.equal((await request('POST', base+'/1.2.4/Disable')).status, 404);
   assert.equal((await request('POST', base+'/1.2.3.0/Disable')).status, 404);
   assert.equal((await request('POST', base+'/1.2.3/Disable')).status, 204);
+  assert.equal((await request('GET', resource, undefined, '')).status, 404);
   const info = await (await request('POST', base+'/Manifest')).json();
   assert.deepEqual(Object.keys(info).sort(), ['assemblies','autoUpdate','category','changelog','description','guid',
     'imagePath','name','overview','owner','status','targetAbi','timestamp','version']);
@@ -184,4 +198,6 @@ test('an explicitly declared remote Node archive is verified, cancellable, and i
   release.checksum = digest;
   await host.catalog.install([repository], { name: 'Example' });
   assert.equal(host.get('example').status, 'active');
+  assert.deepEqual(host.configurationPages().map(page => page.name), ['RepositorySettings']);
+  assert.deepEqual(host.entries('route'), []);
 });

@@ -8,6 +8,8 @@ The bundled `@mediamanager/server-runtime` contains the server sources and the J
 
 ## Publish a plugin
 
+Only install plugins whose publisher and code you trust. Installed modules run in the server process with its operating system permissions. Repository checks validate the downloaded package and its identity. They do not sandbox its code.
+
 Set `mediamanager.entry` in the package's top-level `package.json`. The entry module exports `activate(context)`.
 
 `context` provides the plugin's `id`, `dataPath`, `cachePath`, `stateStore` (an atomic plugin-scoped key-value store), `getConfiguration()`, `own(dispose)`, `run(operation)`, `register(kind, extension)`, `logger`, and `onReady(capabilities => ...)` for subscribing to narrowed host domain capabilities (`liveTv`, `fileSystem`, `metadataFiles`, `library`, `users`, `userData`, `mediaSegments`, `mediaAnalysis`, `configuration`, `serverVersion`) once the host finishes startup. Plugins must not access internal server storage or database connections directly.
@@ -35,6 +37,29 @@ Use three numeric version components, as in `1.2.3`. Each must fit a signed 32-b
 ```
 
 Place `package.json` at the root of the ZIP and omit the `scripts` field. Include only regular files and directories. Exclude `node_modules`, hidden entries and links. ZIP entries may be stored uncompressed or compressed with Deflate. The archive can contain up to 4,096 entries. The ZIP file and its total uncompressed contents are each limited to 32 MiB.
+
+## Dashboard pages
+
+Register a public static page from the plugin entry. The server supplies the plugin GUID and serves the resource at `GET /web/ConfigurationPage?name=ExampleSettings`. Jellyfin Web discovers the page through `GET /web/ConfigurationPages` and matches its `PluginId` to the installed plugin. Register the main HTML page first, before scripts and styles.
+
+```js
+import { readFile } from 'node:fs/promises'
+
+export async function activate(context) {
+  await context.register('configurationPage', {
+    name: 'ExampleSettings',
+    displayName: 'Example settings',
+    enableInMainMenu: true,
+    menuIcon: 'settings',
+    isMainConfigPage: true,
+    content: await readFile(new URL('./settings.html', import.meta.url), 'utf8')
+  })
+}
+```
+
+The `PluginConfigurationPage` type is exported from `@mediamanager/plugin-sdk/plugin-context`. The default content type is `text/html`. Set `contentType` explicitly for JavaScript or CSS. Each resource must have a unique case-insensitive name, including pages attached to older GET route registrations. Names are reserved during activation and released on failure, disable, replacement or uninstall. Resources become visible only after successful activation.
+
+Keep credentials and private settings out of all page resources. Read and save configuration through the authenticated administrator endpoints `GET` and `POST /Plugins/{pluginId}/Configuration`. Emby menu flags affect discovery only.
 
 The catalog identifies Node packages by `mediamanager.id` and skips entries that contain only Jellyfin .NET metadata. The installer checks that the package ID and version match the repository entry. To specify a minimum server version, set `targetAbi` (for example, `13.0.0.0`) in the repository's version object and in the package's `mediamanager` object.
 
