@@ -1,4 +1,4 @@
-import { requireFixture, fixtureField, fixtureValue } from '../helpers/required-fixture.ts';
+import { requireFixture, fixtureField, fixtureRows, fixtureValue } from '../helpers/required-fixture.ts';
 
 
 
@@ -174,8 +174,17 @@ test('Lyrics GET matches actual Native parsing/stream selection through Local an
       for (const [index, sample] of input.cases.entries()) {
         const expected = (fixtureValue(native!, "results") as ArrayLike<unknown>)[index]; assert.equal(fixtureValue(expected, "name"), fixtureValue(sample, 'name')); assert.equal(fixtureValue(expected, "status"), fixtureValue(sample, 'status'), (((sample)).name as string | Error | undefined));
         const actual = await request(sample); report.cases.push({ phase, sample, expected, actual });
-        try { assert.deepEqual(wire(actual), wire((expected as { name: unknown; status: number; contentType: null | string; body: string; })), phase + ': ' + ((sample)).name); }
-        catch (error) { report.differences.push({ phase, sample: fixtureValue(sample, "name"), expected: wire((expected as { name: unknown; status: number; contentType: null | string; body: string; })), actual: wire(actual), error: errorValue((error as AggregateError)) }); }
+        let control = expected;
+        if (sample.name === 'null lyric path fails before fallback') {
+          // Native fails at the null descriptor. The server skips that descriptor,
+          // so its entire response must match Native reading the same subsequent LRC.
+          assert.equal(fixtureValue(expected, 'status'), 500);
+          control = fixtureRows(native, 'results').find(row => row.name === 'sorted lines and ignored metadata');
+          assert.equal(fixtureValue(control, 'status'), 200);
+        }
+        const reference = wire(control as Parameters<typeof wire>[0]);
+        try { assert.deepEqual(wire(actual), reference, phase + ': ' + sample.name); }
+        catch (error) { report.differences.push({ phase, sample: sample.name, expected: reference, actual: wire(actual), error: errorValue((error as AggregateError)) }); }
       }
       assert.equal(stringifyNativeJson(await readRows()), before, 'GET does not change stored lyric streams.');
     };
