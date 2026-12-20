@@ -246,8 +246,12 @@ try {
   if (scenario === 'live-sources') {
     const playlist = path.join(instance, 'test.m3u'), guide = path.join(instance, 'test.xml');
     await writeFile(playlist, '#EXTM3U\n#EXTINF:-1 tvg-id="a1" tvg-chno="1",Local channel\nhttp://127.0.0.1:1/original.ts\n');
-    await writeFile(guide, '<tv><channel id="a1"><display-name>Local channel</display-name></channel>' +
-      '<channel id="a2"><display-name>Alternate guide</display-name></channel></tv>');
+    const now = Date.now();
+    const stamp = (offset: number) => new Date(now + offset).toISOString().replace(/\D/gu, '').slice(0, 14) + ' +0000';
+    await writeFile(guide, '<?xml version="1.0" encoding="UTF-8"?><tv><channel id="a1"><display-name>Local channel</display-name></channel>' +
+      '<channel id="a2"><display-name>Alternate guide</display-name></channel>' +
+      ['a1', 'a2'].map(id => '<programme start="' + stamp(-600000) + '" stop="' + stamp(3600000) +
+        '" channel="' + id + '"><title>Controlled programme ' + id + '</title></programme>').join('') + '</tv>');
     const discovery = {
       types: '/LiveTv/TunerHosts/Types', tuner: '/LiveTv/TunerHosts/Default/m3u', unknown: '/LiveTv/TunerHosts/Default/unknown',
       providers: '/LiveTv/ListingProviders/Available?Country=US', guide: '/LiveTv/ListingProviders/Default',
@@ -270,6 +274,11 @@ try {
     }
     if (listing.bodyJson?.Id) {
       const providerId = listing.bodyJson.Id;
+      const tasks = await call<Array<{ Id: string; Key: string; State: string }>>('guide-tasks', '/ScheduledTasks');
+      const refresh = tasks.bodyJson?.find(task => task.Key === 'RefreshGuide');
+      if (refresh?.State === 'Idle') {
+        await call('guide-refresh', '/ScheduledTasks/Running/' + encodeURIComponent(refresh.Id), { method: 'POST' });
+      }
       const channels = '/LiveTv/Manage/Channels?SortBy=DefaultChannelOrder&SortOrder=Ascending&StartIndex=0&Limit=10';
       const mapping = '/LiveTv/ChannelMappingOptions?ProviderId=' + encodeURIComponent(providerId);
       for (const [key, route] of [['managed', channels], ['mapping', mapping]]) {
@@ -296,6 +305,8 @@ try {
         if (page.status !== 200 || Date.now() >= deadline) { await call('initial-mapping', mapping); break; }
         await delay(1000);
       }
+      if (refresh) await call('guide-refresh-result', '/ScheduledTasks/' + encodeURIComponent(refresh.Id));
+      await call('channels-after-refresh', '/LiveTv/Channels?Limit=10');
     }
     for (const [route, id] of [[discovery.guides, listing.bodyJson?.Id], [discovery.tuners, tuner.bodyJson?.Id]] as const) {
       if (id) await call('remove-' + route.split('/').at(-1), route + '/Delete?Id=' + encodeURIComponent(id), { method: 'POST' });
