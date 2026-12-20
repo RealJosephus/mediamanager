@@ -76,10 +76,12 @@ function providerContext(input: { files: string[] }, sample: PlaylistProviderSam
     .filter(collection => !ignored.has(collection.type))
     .flatMap(collection => collection.roots.map(root => path.join(mediaRoot, ...root.split('/')))))];
   const calls: Array<{ method: string; path?: null | string; isFolder?: unknown }> = [] as Array<{ method: string; } | { method: string; path: string | null; isFolder: unknown; }>;
-  return { itemPath, calls, context: { localRoot: stateRoot, localPath: itemPath,
+  const probes: (string | null)[] = [];
+  return { itemPath, calls, probes, context: { localRoot: stateRoot, localPath: itemPath,
     async playlistLibraryRoots() { calls.push({ method: 'GetUserRootFolder' }); return roots; },
     async playlistFileExists(filename: string | null | undefined) {
       if (filename == null) return false;
+      probes.push(tokenize(filename, stateRoot));
       try { return (await stat(filename)).isFile(); }
       catch (error) { if (['ENOENT', 'ENOTDIR', 'EINVAL'].includes((failureProperty(error, 'code') as string))) return false; throw error; }
     },
@@ -99,9 +101,9 @@ async function observeProvider(input: { files: string[]; }, sample: PlaylistProv
     result = await provider.getMetadata({ Path: harness.itemPath }, harness.context);
     return { failed: false as const, result: { HasMetadata: result.HasMetadata,
       item: await projectPlaylist(result.Item, stateRoot, linkedChildren), stored: mapperResult(result.Item, stateRoot) },
-    calls: harness.calls };
+    calls: harness.calls, probes: harness.probes };
   } catch (error) {
-    return { failed: true as const, result: null, error: { name: failureProperty(error, 'name'), message: failureProperty(error, 'message'), code: failureProperty(error, 'code') }, calls: harness.calls };
+    return { failed: true as const, result: null, error: { name: failureProperty(error, 'name'), message: failureProperty(error, 'message'), code: failureProperty(error, 'code') }, calls: harness.calls, probes: harness.probes };
   } finally { if (result) releaseNativeItemLinks(result.Item); await linkedChildren.flushReleases(); }
 }
 
@@ -120,11 +122,28 @@ test('playlist containing-folder state distinguishes a file from an extension-sh
   setNativePlaylistFileState(item, true); assert.equal(nativeContainingFolderPath(item), 'Z:\\Library\\lists');
 });
 
-test('current Native playlist readers match all original, layout and current absolute-path inputs', { skip: !enabled }, async t => {
+test('current Native playlist readers preserve metadata and enforce authorized library roots', { skip: !enabled }, async t => {
   const current = await currentPlaylistItems(), relation = await relationFixture(t);
   for (const [index, sample] of current.input.providerCases.entries()) await t.test(sample.name, async () => {
     const expected = current.native.results[index];
     const actual = await observeProvider(current.input, sample, expected.root, relation);
+    if (sample.name === 'm3u-root-prefix-not-containment') {
+      // SEC-6. Native accepts LibraryToo as a prefix match for Library. Compare the
+      // full native projection after granting that root and verify the denied read separately.
+      const authorized = await observeProvider(current.input, { ...sample,
+        collections: [{ type: 'music', roots: ['Library', 'LibraryToo'] }] }, expected.root, relation);
+      await current.recordComparison({ phase: 'provider', name: sample.name, actual, authorized, expected });
+      assert.deepEqual(expected.result.item.links, [{ id: fixtureId(8), path: null, type: 'Manual' }]);
+      assertProvider(authorized, expected, sample.name + ' with both roots');
+      assert.deepEqual(authorized.calls, [{ method: 'GetUserRootFolder' },
+        { method: 'FindByPath', path: '$STATE/media/LibraryToo/Prefix.mp3', isFolder: null }]);
+      assert.deepEqual(authorized.probes, ['$STATE/media/LibraryToo/Prefix.mp3']);
+      assert.deepEqual(actual.calls, [{ method: 'GetUserRootFolder' }]);
+      assert.deepEqual(actual.probes, []);
+      assertProvider(actual, { ...expected, result: { ...expected.result, HasMetadata: false,
+        item: { ...expected.result.item, links: [] } } }, sample.name + ' with only Library');
+      return;
+    }
     await current.recordComparison({ phase: 'provider', name: sample.name, actual, expected });
     assertProvider(actual, expected, sample.name);
     if (sample.name === 'm3u-current-absolute-and-missing-db') {

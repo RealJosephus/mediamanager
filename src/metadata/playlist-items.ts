@@ -192,8 +192,12 @@ export function makeNativeAbsolutePath(folderPath: string | null | undefined, fi
 
 async function resolvePlaylistPath(itemPath: string | null | undefined, playlistPath: string | null, roots: readonly string[], context: PlaylistPathContext) {
   let candidate = makeNativeAbsolutePath(nativeDirectoryName(playlistPath, { windows: windowsPath(playlistPath) }), itemPath);
-  if (!await context.playlistFileExists(candidate)) {
-    if (candidate == null) return nullReference();
+  if (candidate == null) return nullReference();
+  const exists = (filename: string) => {
+    const key = ordinalIgnoreCaseKey(filename);
+    return roots.some(root => isWithinPlaylistRoot(key, root)) && context.playlistFileExists(filename);
+  };
+  if (!await exists(candidate)) {
     let found = false;
     for (const form of ['NFC', 'NFD']) {
       let normalized;
@@ -201,24 +205,21 @@ async function resolvePlaylistPath(itemPath: string | null | undefined, playlist
         if (candidate.normalize(form) === candidate) continue;
         normalized = candidate.normalize(form);
       } catch { return null; }
-      if (await context.playlistFileExists(normalized)) { candidate = normalized; found = true; break; }
+      if (await exists(normalized)) { candidate = normalized; found = true; break; }
     }
     if (!found) return null;
   }
-  if (candidate == null) return nullReference();
-  const candidateKey = ordinalIgnoreCaseKey(candidate);
-  if (!roots.some(root => isWithinPlaylistRoot(candidateKey, root))) return null;
   const found = await context.findMetadataItemByPath(candidate, null);
   return found ? { ItemId: found.Id, Type: 'Manual' as const } : null;
 }
 
 export function isWithinPlaylistRoot(candidateKey: string, root: string) {
-  const rootKey = ordinalIgnoreCaseKey(root).replace(/[\\/]+$/u, '');
-  if (!rootKey) return candidateKey.startsWith('/') || candidateKey.startsWith('\\');
-  if (candidateKey === rootKey) return true;
-  if (!candidateKey.startsWith(rootKey)) return false;
-  const boundary = candidateKey[rootKey.length];
-  return boundary === '/' || boundary === '\\';
+  const api = windowsPath(root) ? path.win32 : path.posix;
+  if (!api.isAbsolute(root) || !api.isAbsolute(candidateKey) || windowsPath(candidateKey) !== windowsPath(root)) return false;
+  const rootKey = api.normalize(ordinalIgnoreCaseKey(root));
+  const candidate = api.normalize(candidateKey);
+  const prefix = rootKey.endsWith(api.sep) ? rootKey : rootKey + api.sep;
+  return candidate === rootKey || candidate + api.sep === rootKey || candidate.startsWith(prefix);
 }
 
 function hasPlaylistPathContext(context: PlaylistProviderContext): context is PlaylistProviderContext & PlaylistPathContext {

@@ -405,7 +405,12 @@ test('SEC-6: playlist path boundary rejects sibling prefix roots and SyncPlayGro
   assert.equal(isWithinPlaylistRoot(ordinalIgnoreCaseKey('/media/song.mp3'), '/media'), true);
   assert.equal(isWithinPlaylistRoot(ordinalIgnoreCaseKey('/media/sub/song.mp3'), '/media/'), true);
   assert.equal(isWithinPlaylistRoot(ordinalIgnoreCaseKey('/media-secret/private.mp3'), '/media'), false);
+  assert.equal(isWithinPlaylistRoot(ordinalIgnoreCaseKey('/media/../other/private.mp3'), '/media'), false);
+  assert.equal(isWithinPlaylistRoot(ordinalIgnoreCaseKey('/media\\other/file.mp3'), '/media'), false);
+  assert.equal(isWithinPlaylistRoot(ordinalIgnoreCaseKey('/media/file.mp3'), ''), false);
   assert.equal(isWithinPlaylistRoot(ordinalIgnoreCaseKey('D:\\Media\\song.mp3'), 'D:\\Media'), true);
+  assert.equal(isWithinPlaylistRoot(ordinalIgnoreCaseKey('D:/Media/song.mp3'), 'D:\\Media\\'), true);
+  assert.equal(isWithinPlaylistRoot(ordinalIgnoreCaseKey('D:/Media/../Other/song.mp3'), 'D:\\Media'), false);
   assert.equal(isWithinPlaylistRoot(ordinalIgnoreCaseKey('D:\\Media-Secret\\private.mp3'), 'D:\\Media'), false);
   assert.equal(isWithinPlaylistRoot(ordinalIgnoreCaseKey('/anything.mp3'), '/'), true);
 
