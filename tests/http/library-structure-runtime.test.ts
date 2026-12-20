@@ -51,13 +51,15 @@ async function setup(t: import('node:test').TestContext) {
   };
   await open();
   headers = { Authorization: `MediaBrowser Token="${(await runtime!.apiKeys.create('Library structure HTTP')).AccessToken}"` };
-  const request = async (suffix: string, { method = 'POST', body, authHeaders = headers, language = 'zh-CN' }: { method?: string; body?: unknown; authHeaders?: Record<string, string>; language?: string } = {}) => {
-    const response = await fetch(origin + suffix, { method, headers: { ...authHeaders, 'Accept-Language': language, Accept: 'application/json', ...(body !== undefined && { 'Content-Type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const request = async (suffix: string, { method = 'POST', body, authHeaders = headers, language = 'zh-CN', conditions }: {
+    method?: string; body?: unknown; authHeaders?: Record<string, string>; language?: string; conditions?: Record<string, string>;
+  } = {}) => {
+    const response = await fetch(origin + suffix, { method, headers: { ...authHeaders, ...conditions, 'Accept-Language': language, Accept: 'application/json', ...(body !== undefined && { 'Content-Type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) });
     const text = await response.text();
     let value: LosslessJsonValue = text;
     try { value = parseLosslessJson(text); }
     catch (error) { if (!(error instanceof SyntaxError)) throw error; }
-    return { status: response.status, body: value, language: response.headers.get('content-language') };
+    return { status: response.status, body: value, language: response.headers.get('content-language'), tag: response.headers.get('etag') };
   };
   const list = async () => {
     const response = await request('/Library/VirtualFolders', { method: 'GET' });
@@ -72,6 +74,50 @@ async function setup(t: import('node:test').TestContext) {
       database = await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema }); await open();
     } };
 }
+
+test('postgres: a library review protects options, paths and folder changes in the same queue', enabled, async t => {
+  const state = await setup(t);
+  const path = '/Library/VirtualFolders', review = path + '?includeRefreshState=false';
+  assert.equal((await state.create('Movies')).status, 204);
+  const initial = await state.request(review, { method: 'GET' });
+  assert.equal(initial.status, 200);
+  assert.ok(initial.tag);
+  assert.equal((await state.request(review, { method: 'GET', conditions: { 'If-None-Match': initial.tag } })).status, 304);
+  const folder = fixtureRows(initial.body)[0]!;
+  assert.ok(folder.ItemId);
+  assert.equal(folder.RefreshStatus ?? null, null);
+  const current = (await state.list())[0]!;
+  assert.ok(current.RefreshStatus);
+  const options = fixtureObject(folder, 'LibraryOptions');
+  const conditions = { 'If-Match': initial.tag };
+  const languages = ['de', 'fr'];
+  const writes = await Promise.all(languages.map(PreferredMetadataLanguage => state.request(path + '/LibraryOptions', {
+    conditions, body: { Id: folder.ItemId, LibraryOptions: { ...options, PreferredMetadataLanguage } },
+  })));
+  assert.deepEqual(writes.map(result => result.status).sort(), [204, 412]);
+  const saved = await state.request(review, { method: 'GET' });
+  assert.ok(saved.tag && saved.tag !== initial.tag);
+  assert.equal(fixtureValue(saved.body, 0, 'LibraryOptions', 'PreferredMetadataLanguage'), languages[writes.findIndex(result => result.status === 204)]);
+  const media = { Name: 'Movies', PathInfo: { Path: state.additionalPath } };
+  for (const [suffix, method, body] of [
+    ['?name=Movies&collectionType=movies', 'POST', { LibraryOptions: options }],
+    ['/Name?name=Movies&newName=Other', 'POST', undefined],
+    ['/Paths', 'POST', media],
+    ['/Paths/Update', 'POST', media],
+    ['/Paths?name=Movies&path=' + encodeURIComponent(state.mediaPath), 'DELETE', undefined],
+    ['?name=Movies', 'DELETE', undefined],
+  ] as const) {
+    assert.equal((await state.request(path + suffix, { conditions, method, body })).status, 412, suffix);
+  }
+  assert.deepEqual((await state.request(review, { method: 'GET' })).body, saved.body);
+  assert.equal((await state.request(path + '/Paths', { conditions: { 'If-Match': saved.tag }, body: media })).status, 204);
+  assert.deepEqual(fixtureValue((await state.list())[0], 'LibraryOptions', 'PathInfos'), [{ Path: state.mediaPath }, { Path: state.additionalPath }]);
+  const updated = await state.request(review, { method: 'GET' });
+  assert.ok(updated.tag && updated.tag !== saved.tag);
+  assert.equal((await state.request(path + '?name=Movies', { conditions: { 'If-Match': saved.tag }, method: 'DELETE' })).status, 412);
+  await state.reopen();
+  assert.deepEqual((await state.request(review, { method: 'GET' })).body, updated.body);
+});
 
 test('postgres: library structure HTTP preserves options, shortcuts, deferred rename identity, media and restart', enabled, async t => {
   const state = await setup(t);

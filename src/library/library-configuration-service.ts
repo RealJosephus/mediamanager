@@ -47,6 +47,7 @@ type ConfigurationFileSystem = Pick<StorageFileSystem, 'stat' | 'lstat' | 'realp
 type ConfigurationOptionStore = Pick<LibraryOptionsStore, 'get' | 'bind' | 'save' | 'clear' | 'expandPath' | 'reversePath'>;
 type ConfigurationEntry = { pending: number; released: boolean; completion: Promise<void> };
 type ConfigurationOperation<Result> = () => Promise<Result>;
+type StructureCheck = (current: readonly VirtualFolder[]) => void;
 interface MetadataDrainAdmission {
   run<Result>(operation: () => Result): Result;
   release(): void;
@@ -182,6 +183,15 @@ export class LibraryConfigurationService {
   }
   #append<Result>(operation: ConfigurationOperation<Result>): Promise<Result> {
     const result = this.#tail.then(operation); this.#tail = result.catch(() => {}); return result;
+  }
+  #change<Result>(check: StructureCheck | undefined, operation: ConfigurationOperation<Result>) {
+    if (!check) return this.#enqueue(operation);
+    // Read again inside this operation's queue slot, before stopping the
+    // monitor or touching files. Scan progress is not part of this document.
+    return this.#enqueue(async () => {
+      check(await this.#getVirtualFolders(false));
+      return operation();
+    });
   }
   admitOperation(): LibraryConfigurationAdmission {
     if (this.#closed) throw libraryError(503, 'Library configuration is closing.');
@@ -395,8 +405,8 @@ export class LibraryConfigurationService {
       if (generation === this.#monitorGeneration) await this.monitor.start();
     }
   }
-  addVirtualFolder(name: unknown, collectionType: CollectionTypeOption | null, options: LibraryOptions, refreshLibrary = false) {
-    return this.#enqueue(() => this.#addVirtualFolder(name, collectionType, options, refreshLibrary));
+  addVirtualFolder(name: unknown, collectionType: CollectionTypeOption | null, options: LibraryOptions, refreshLibrary = false, check?: StructureCheck) {
+    return this.#change(check, () => this.#addVirtualFolder(name, collectionType, options, refreshLibrary));
   }
   async #addVirtualFolder(requestedName: unknown, collectionType: CollectionTypeOption | null, options: LibraryOptions, refreshLibrary: boolean) {
     const invalid = invalidResumeField(options, this.configuration);
@@ -445,8 +455,8 @@ export class LibraryConfigurationService {
     await this.#syncLibraryOptionsToLocations(directory, options);
     await this.optionsStore.save(directory, options);
   }
-  addMediaPathFromRequest(request: LibraryMediaPathRequest, refreshLibrary = false) {
-    return this.#enqueue(async () => {
+  addMediaPathFromRequest(request: LibraryMediaPathRequest, refreshLibrary = false, check?: StructureCheck) {
+    return this.#change(check, async () => {
       const generation = await this.#stopMonitor();
       try {
         const info = request.PathInfo ?? (request.Path != null ? { Path: request.Path } : null);
@@ -455,8 +465,8 @@ export class LibraryConfigurationService {
       } finally { this.#finishPathChange(refreshLibrary, generation); }
     });
   }
-  updateMediaPath(name: unknown, info: unknown) {
-    return this.#enqueue(async () => {
+  updateMediaPath(name: unknown, info: unknown, check?: StructureCheck) {
+    return this.#change(check, async () => {
       if (info == null) throw libraryError(400, 'A media path is required.');
       const directory = await this.#virtualDirectory(name), options = await this.optionsStore.get(directory);
       // The native manager only uses the supplied value for its null gate.
@@ -481,8 +491,8 @@ export class LibraryConfigurationService {
     options.PathInfos = propertyOwner(options.PathInfos, 'filter').filter(info => propertyOwner(info, 'Path').Path !== mediaPath);
     await this.optionsStore.save(directory, options);
   }
-  removeMediaPathAndRefresh(name: unknown, mediaPath: unknown, refreshLibrary = false) {
-    return this.#enqueue(async () => {
+  removeMediaPathAndRefresh(name: unknown, mediaPath: unknown, refreshLibrary = false, check?: StructureCheck) {
+    return this.#change(check, async () => {
       if (typeof name !== 'string' || clrTrim(name) === '' || typeof mediaPath !== 'string' || clrTrim(mediaPath) === '') {
         throw libraryError(400, 'The library name and media path are required.');
       }
@@ -491,8 +501,8 @@ export class LibraryConfigurationService {
       finally { this.#finishPathChange(refreshLibrary, generation); }
     });
   }
-  renameVirtualFolder(name: unknown, newName: unknown, refreshLibrary = false) {
-    return this.#enqueue(async () => {
+  renameVirtualFolder(name: unknown, newName: unknown, refreshLibrary = false, check?: StructureCheck) {
+    return this.#change(check, async () => {
       if (typeof name !== 'string' || clrTrim(name) === '' || typeof newName !== 'string' || clrTrim(newName) === '') {
         throw libraryError(400, 'The current and new library names are required.');
       }
@@ -556,8 +566,8 @@ export class LibraryConfigurationService {
       return { status: 204 };
     });
   }
-  updateLibraryOptions(id: unknown, requested: LibraryOptions | null, { emby = false, embyWeb = false } = {}) {
-    return this.#enqueue(() => this.host.withCollectionFolder(id, async item => {
+  updateLibraryOptions(id: unknown, requested: LibraryOptions | null, { emby = false, embyWeb = false } = {}, check?: StructureCheck) {
+    return this.#change(check, () => this.host.withCollectionFolder(id, async item => {
       if (!item) return false;
       const directory = await this.#statePath(propertyOwner(item.Path, 'Path')), current = await this.optionsStore.bind(item.Id, directory);
       // Keep the initial options during shortcut creation. Duplicate new paths
@@ -584,8 +594,8 @@ export class LibraryConfigurationService {
       return true;
     }));
   }
-  removeVirtualFolder(name: unknown, refreshLibrary = false) {
-    return this.#enqueue(() => this.#removeVirtualFolder(name, refreshLibrary));
+  removeVirtualFolder(name: unknown, refreshLibrary = false, check?: StructureCheck) {
+    return this.#change(check, () => this.#removeVirtualFolder(name, refreshLibrary));
   }
   async #removeVirtualFolder(name: unknown, refreshLibrary: boolean) {
     if (typeof name !== 'string' || clrTrim(name) === '') throw libraryError(400, 'The library name is required.');

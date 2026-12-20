@@ -2,6 +2,7 @@ import { BindingError, HttpResult, booleanValue, noContent, notFound, httpError,
 import { bindJsonModel, validateJsonModel, type JsonModelObjectRule,
   type JsonModelRule, type JsonModelSchema } from './json-model-binding.js';
 import { registerLibraryNotificationRoutes } from './library-notification-routes.js';
+import { configurationCheck, configurationSnapshot } from './configuration-revision.js';
 import { embyFilePage } from './emby-list.js';
 import { defaultLibraryOptions } from '../library/options.js';
 import { resumeDefaults, resumeFields, resumeOverrides } from '../core/resume-options.js';
@@ -14,7 +15,7 @@ import type { LibraryOptionsInspectionServices } from '../library/available-libr
 import { libraryMediaFolders, libraryPhysicalPaths } from '../library/postgres-library-folders.js';
 import { clrTrim, clrWhitespace } from '../metadata/whitespace.js';
 import type { QueryValues } from './binding.js';
-import type { RouteRegistrar } from './route-contracts.js';
+import type { RouteContext, RouteRegistrar } from './route-contracts.js';
 
 const text = { type: 'string', clrType: 'System.String', nullable: true } satisfies JsonModelRule;
 const integer = { type: 'integer', clrType: 'System.Int32' } satisfies JsonModelRule;
@@ -155,38 +156,44 @@ export function registerLibraryStructureRoutes(add: RouteRegistrar, services: Li
     const inherited = { ...resumeDefaults, ...resumeOverrides(services.configuration) };
     return rows.map(row => row.LibraryOptions ? { ...row, LibraryOptions: { ...inherited, ...row.LibraryOptions } } : row);
   };
-  add('GET', prefix, context => folders(context.embyClient), { policy });
+  const check = ({ request }: Pick<RouteContext, 'request'>) => configurationCheck(request, prefix, rows => rows);
+  add('GET', prefix, async context => {
+    if (context.embyClient || booleanValue(queryValue(context.query, 'includeRefreshState'), 'includeRefreshState', true)) {
+      return folders(context.embyClient);
+    }
+    return configurationSnapshot(context, prefix, await service().getVirtualFolders(false));
+  }, { policy, corsExposeHeaders: ['ETag'] });
   add('GET', prefix + '/Query', async ({ query }) => embyFilePage(query, await folders(true)), { policy: 'RequiresElevation' });
   add<typeof prefix, StructureModels['AddVirtualFolderDto'] | null | undefined, ReturnType<typeof bindAddFolder>>('POST', prefix, async context => {
     const { name, refresh } = context.queryInput;
     const options = context.body?.LibraryOptions ?? defaultLibraryOptions(), paths = pathValues(context.query);
     if (paths.length) options.PathInfos = paths.map(Path => ({ Path }));
-    await service().addVirtualFolder(name, parseCollectionTypeOption(queryValue(context.query, 'collectionType')), options, refresh);
+    await service().addVirtualFolder(name, parseCollectionTypeOption(queryValue(context.query, 'collectionType')), options, refresh, check(context));
     return noContent();
   }, { policy, body: true, optionalBody: true, bindBody: bindDto('AddVirtualFolderDto', true), bodyType: dto('AddVirtualFolderDto'),
     bindQuery: bindAddFolder });
   for (const [method, route] of [['DELETE', prefix], ['POST', prefix + '/Delete']] as const) add(method, route, async context => {
     const { name, refresh } = bindings({ name: () => nameValue(context.query, 'name', { required: true }), refresh: () => refreshValue(context.query) });
-    await service().removeVirtualFolder(name, refresh); return noContent();
+    await service().removeVirtualFolder(name, refresh, check(context)); return noContent();
   }, { policy });
   add('POST', prefix + '/Name', async context => {
-    const result = await service().renameVirtualFolder(nameValue(context.query, 'name'), nameValue(context.query, 'newName'), refreshValue(context.query));
+    const result = await service().renameVirtualFolder(nameValue(context.query, 'name'), nameValue(context.query, 'newName'), refreshValue(context.query), check(context));
     return new HttpResult(result.status, result.body);
   }, { policy });
   add<string, StructureModels['MediaPathDto'], ReturnType<typeof refreshValue>>('POST', prefix + '/Paths', async context => {
-    await service().addMediaPathFromRequest(context.body, context.queryInput); return noContent();
+    await service().addMediaPathFromRequest(context.body, context.queryInput, check(context)); return noContent();
   }, { policy, body: true, bindBody: bindDto('MediaPathDto'), bodyParameter: 'mediaPathDto', bodyType: dto('MediaPathDto'), bindQuery: refreshValue });
   add<string, StructureModels['UpdateMediaPathRequestDto']>('POST', prefix + '/Paths/Update', async context => {
-    await service().updateMediaPath(context.body.Name, context.body.PathInfo); return noContent();
+    await service().updateMediaPath(context.body.Name, context.body.PathInfo, check(context)); return noContent();
   }, { policy, body: true, bindBody: bindDto('UpdateMediaPathRequestDto'), bodyParameter: 'mediaPathRequestDto', bodyType: dto('UpdateMediaPathRequestDto') });
   for (const [method, route] of [['DELETE', prefix + '/Paths'], ['POST', prefix + '/Paths/Delete']] as const) add(method, route, async context => {
     const { name, path, refresh } = bindings({ name: () => nameValue(context.query, 'name', { required: true }),
       path: () => nameValue(context.query, 'path', { required: true }), refresh: () => refreshValue(context.query) });
-    await service().removeMediaPathAndRefresh(name, path, refresh); return noContent();
+    await service().removeMediaPathAndRefresh(name, path, refresh, check(context)); return noContent();
   }, { policy });
   add<string, StructureModels['UpdateLibraryOptionsDto']>('POST', prefix + '/LibraryOptions', async context => {
     return await service().updateLibraryOptions(context.body.Id, context.body.LibraryOptions, {
       emby: context.embyClient, embyWeb: context.embyClient && context.auth.Client?.toLowerCase() === 'emby web',
-    }) ? noContent() : notFound();
+    }, check(context)) ? noContent() : notFound();
   }, { policy, body: true, bindBody: bindDto('UpdateLibraryOptionsDto'), bodyParameter: 'request', bodyType: dto('UpdateLibraryOptionsDto') });
 }
