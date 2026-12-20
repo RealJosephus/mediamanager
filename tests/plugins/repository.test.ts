@@ -176,6 +176,10 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal((await (await request('GET','/Plugins?includeUninstalled=true')).json())[0].id, 'example');
   assert.equal((await request('POST', base+'/Manifest')).status, 404);
   assert.equal((await request('DELETE', '/Packages/Installing/'+pkg.guid)).status, 204);
+  const attempt = '1'.repeat(32);
+  assert.equal((await request('DELETE', '/Packages/Installing/' + pkg.guid + '?installationId=bad')).status, 400);
+  assert.equal((await request('DELETE', '/Packages/Installing/' + pkg.guid + '?installationId=' + attempt)).status, 409);
+  assert.equal((await request('POST', '/Packages/Installed/Example?installationId=' + attempt)).status, 400);
   assert.equal((await request('POST', '/Repositories', [{ ...feeds[0], Enabled: false }])).status, 204);
   assert.deepEqual(await (await request('GET','/Packages')).json(), []);
   const source = { path: path.join(repository, 'example') };
@@ -256,9 +260,14 @@ test('an explicitly declared remote Node archive is verified, cancellable, and i
   lookup = undefined;
   assert.deepEqual(host.list(), []);
   hold = true;
-  const cancelled = host.catalog.install([repository], { name: 'Example', guid });
-  await started.promise; host.catalog.cancel(guid);
+  const installationId = '2'.repeat(32);
+  const cancelled = host.catalog.install([repository], { name: 'Example', guid, installationId });
+  await started.promise;
+  assert.throws(() => host.catalog.cancel(guid, '1'.repeat(32)), { status: 409 });
+  await assert.rejects(host.catalog.install([repository], { name: 'Example', guid }), /already in progress/u);
+  host.catalog.cancel(guid, installationId);
   await assert.rejects(cancelled, /cancelled/u);
+  assert.throws(() => host.catalog.cancel(guid, installationId), { status: 409 });
   assert.deepEqual(host.list(), []);
   hold = false;
   const digest = release.checksum;

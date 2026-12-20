@@ -25,6 +25,7 @@ type RepositoryLocation = PluginRepository & { Url: string };
 export interface PluginInstallSelection {
   name?: string | null;
   guid?: string | null;
+  installationId?: string;
   version?: string | null;
   repositoryUrl?: string | null;
   checksum?: string;
@@ -216,7 +217,7 @@ async function inspectArchive(bytes: Buffer, signal: AbortSignal) {
 }
 
 export class PluginCatalog {
-  #running = new Map<string, { controller: AbortController; operation: Promise<void> }>();
+  #running = new Map<string, { controller: AbortController; operation: Promise<void>; installationId?: string }>();
   #nameLookups = new Map<Set<string>, Promise<CatalogEntry>>();
   #lifetime = new AbortController();
   declare readonly host: CatalogHost;
@@ -251,9 +252,10 @@ export class PluginCatalog {
     }
     return [...packages.values()].map(pkg => ({ ...pkg, versions: pkg.versions.sort((a, b) => descending(a.version, b.version)) }));
   }
-  async install(repositories: PluginRepositories, { name, guid, version, repositoryUrl, checksum, serverVersion = '13.0.0' }: PluginInstallSelection,
+  async install(repositories: PluginRepositories, { name, guid, installationId, version, repositoryUrl, checksum, serverVersion = '13.0.0' }: PluginInstallSelection,
     signal: AbortSignal = new AbortController().signal) {
     this.#lifetime.signal.throwIfAborted();
+    if (installationId && !guid) throw failure(400, 'A scoped installation requires a package GUID.');
     const matches = (entry: CatalogEntry) => {
       if (guid) return entry.info.guid === guid;
       if (name == null) throw new TypeError(`Cannot read properties of ${name} (reading 'toLowerCase')`);
@@ -304,11 +306,19 @@ export class PluginCatalog {
         throw failure(400, 'The downloaded Node plugin requires an incompatible server version.');
       await this.host.installRelease(inspected, admitted);
     })();
-    this.#running.set(key, { controller, operation });
+    this.#running.set(key, { controller, operation, installationId });
     try { await operation; } finally { this.#running.delete(key); }
   }
-  cancel(id: string | undefined) {
+  cancel(id: string | undefined, installationId?: string) {
     if (id === undefined) return;
+    if (installationId) {
+      // An old browser tab must never cancel a later install of the same
+      // package, or an unrelated by-name lookup that has not resolved yet.
+      const current = this.#running.get(id);
+      if (current?.installationId !== installationId) throw failure(409, 'This installation is no longer active.');
+      current.controller.abort(cancelledInstallation());
+      return;
+    }
     this.#running.get(id)?.controller.abort(cancelledInstallation());
     for (const cancellations of this.#nameLookups.keys()) cancellations.add(id);
   }

@@ -173,6 +173,13 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     return id === '00000000000000000000000000000000' ? undefined : id;
   };
   const installed = (context: Pick<RouteContext, 'params'>, version?: string | null) => plugins.installedByGuid(guidValue(context.params.pluginId, 'pluginId'), version);
+  const installationId = (context: Pick<RouteContext, 'query'>) => {
+    const raw = queryValue(context.query, 'installationId');
+    if (raw === undefined) return;
+    const id = guidValue(raw, 'installationId');
+    if (!id || /^0+$/.test(id)) throw httpError(400, 'A nonempty installation ID is required.');
+    return id;
+  };
   add('GET', '/Plugins', protect(context => booleanValue(queryValue(context.query, 'includeUninstalled'), 'includeUninstalled', false)
     ? plugins.list() : plugins.nativeList(booleanValue(queryValue(context.query, 'includeNodeDetails'), 'includeNodeDetails', false))), options);
   add('GET','/Packages',protect(context=>plugins.catalog.list(repositories(),context.signal,services.serverVersion)),options);
@@ -185,7 +192,7 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
   }),options);
   add('POST','/Packages/Installed/{name}',protect(async context=>{
     const reviewed = queryValue(context.query, 'checksum');
-    await plugins.catalog.install(repositories(), { name: context.params.name, guid: packageId(context),
+    await plugins.catalog.install(repositories(), { name: context.params.name, guid: packageId(context), installationId: installationId(context),
       version: packageVersion(queryValue(context.query,'version')), repositoryUrl: queryValue(context.query,'repositoryUrl'),
       ...(reviewed !== undefined && { checksum: checksum(reviewed) }),
       serverVersion: services.serverVersion },
@@ -193,7 +200,7 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     return noContent();
   }),{...options,abortOnDisconnect:true});
   add('DELETE','/Packages/Installing/{packageId}',protect(context=>{
-    plugins.catalog.cancel(guidValue(context.params.packageId,'packageId'));
+    plugins.catalog.cancel(guidValue(context.params.packageId,'packageId'), installationId(context));
     return noContent();
   }),options);
   add('GET','/Repositories',protect(repositories),options);
