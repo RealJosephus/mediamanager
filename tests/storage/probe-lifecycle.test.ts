@@ -150,8 +150,37 @@ async function fixture(t: import('node:test').TestContext, _backend = 'postgres'
   host = new MetadataRefreshHost({ registry, store, linkedChildren, vfs, loadContext, probe: service, now: () => date });
   (host.updates as WritableTestDouble<typeof host.updates>).library = library;
 
-  return { database, store, adapter, vfs, service, registry, host, loadContext, library };
+  return { database, store, adapter, vfs, identityMap, service, registry, host, loadContext, library };
 }
+
+test('a shortcut probes only its explicitly mapped HTTP subtree and never retries a failed mapping directly', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
+}, async t => {
+  const { identityMap, vfs, service } = await fixture(t);
+  const root = 'http://127.0.0.1:5244/media', target = root + '/original.wav?variant=1';
+  vfs.mount({ path: '/mapped', instanceId: 'fixture', root: '/', capabilities: { create: true, delete: true } });
+  identityMap.addPrefix({ identityRoot: 'http:', style: 'uri', accessRoot: '/public', returnAccess: 'Public HTTP sources' });
+  identityMap.addPrefix({ identityRoot: root, style: 'uri', accessRoot: '/mapped', returnAccess: 'Controlled original bytes' });
+  const mapped = identityMap.resolveExplicitUri(target);
+  assert.equal(mapped, '/mapped/' + encodeURIComponent(target));
+  assert.equal(identityMap.resolveExplicitUri(root + '-other/original.wav'), undefined);
+  assert.equal(identityMap.resolveExplicitUri('http://127.0.0.1:5245/media/original.wav'), undefined);
+  await vfs.write(mapped, wave());
+  const remote: string[] = [];
+  (service as WritableTestDouble<typeof service>).probeRemote = async url => {
+    remote.push(url); throw new Error('Public probe boundary');
+  };
+  const read = (ShortcutPath: string) => service.readMediaInfo({ item: {
+    Id: id, Type: 'Movie', Path: 'Z:\\media\\sample.strm', IsShortcut: true, ShortcutPath,
+  } });
+  const info = await read(target);
+  assert.equal(info.MediaStreams[0].Codec, 'pcm_s16le');
+  await vfs.delete(mapped);
+  await assert.rejects(read(target));
+  assert.deepEqual(remote, []);
+  await assert.rejects(read(root + '-other/original.wav'), /Public probe boundary/u);
+  assert.deepEqual(remote, [root + '-other/original.wav']);
+});
 
 test('a cold audio refresh honors stored UTC offsets and the native timestamp tolerance', {
   skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,

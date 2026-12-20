@@ -136,14 +136,26 @@ export class IdentityAccessMap {
       .sort((a, b) => b.canonicalRoot.length - a.canonicalRoot.length);
   }
 
+  #uriMapping(identityPath: string) {
+    parseSourceUri(identityPath);
+    return this.#prefixes.filter(item => item.style === 'uri' && sourceUriWithin(identityPath, item.identityRoot, item.caseSensitive))
+      .sort((left, right) => right.canonicalRoot.length - left.canonicalRoot.length)[0];
+  }
+
+  /** Resolve only administrator-mapped origins or subtrees. Scheme defaults
+   * remain public remote sources, with no implied private network access. */
+  resolveExplicitUri(identityPath: string): string | undefined {
+    const mapping = this.#uriMapping(identityPath);
+    if (!mapping || !parseSourceUri(mapping.identityRoot, { prefix: true }).origin) return undefined;
+    return joinPath(mapping.accessRoot, sourceUriPath(identityPath));
+  }
+
   resolve({ itemId, identityPath, style = identityPathStyle(identityPath) }: IdentityReference): string {
     const binding = itemId ? this.#bindings.get(bindingKey(itemId)) : undefined;
     if (binding !== undefined) return binding;
     if (style === 'uri') {
       if (identityPath == null) throw new StorageError('invalid-path', 'The identity path is invalid.');
-      parseSourceUri(identityPath);
-      const mapping = this.#prefixes.filter(item => item.style === 'uri' && sourceUriWithin(identityPath, item.identityRoot, item.caseSensitive))
-        .sort((left, right) => right.canonicalRoot.length - left.canonicalRoot.length)[0];
+      const mapping = this.#uriMapping(identityPath);
       if (!mapping) throw new StorageError('not-found', 'No access mapping resolves the source URI.');
       return joinPath(mapping.accessRoot, sourceUriPath(identityPath));
     }

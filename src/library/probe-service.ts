@@ -129,7 +129,7 @@ type RemoteProbe = (...args: Parameters<typeof probeRemoteRaw>) => Promise<Probe
 interface ProbeServiceOptions {
   store: MetadataStore;
   vfs: VirtualFileSystem;
-  identityMap: Pick<IdentityAccessMap, 'resolve'>;
+  identityMap: Pick<IdentityAccessMap, 'resolve'> & Partial<Pick<IdentityAccessMap, 'resolveExplicitUri'>>;
   openBookArchive?: BookArchiveService['openArchive'];
   bridge?: Pick<ProbeReadBridge, 'lease' | 'leaseBuffer' | 'close'>;
   mediaEncoder: MediaEncoder;
@@ -256,6 +256,16 @@ export class ProbeService {
 
   supportsMetadata(item: Pick<ProbeItem, 'Type'>) { return supportsProbeMetadata(item); }
 
+  async #probeShortcut(target: string, options: ProbeReadOptions) {
+    const access = /^https?:/iu.test(target) ? this.identityMap.resolveExplicitUri?.(target) : undefined;
+    if (!access) return this.probeRemote(target, options);
+    // Keep adapter authorization, redirect checks and byte reads on the same
+    // mapped source as playback. A mapped failure must not retry the raw URL.
+    const result = await this.probe(this.bridge, access, options);
+    if (!result) throw new StorageError('io', 'The mapped shortcut returned no probe result.');
+    return result;
+  }
+
   async readMediaInfo(loaded: ProbeInput) {
     this.#lifetime.signal.throwIfAborted();
     const work = (async () => {
@@ -264,7 +274,7 @@ export class ProbeService {
       // Episode.BeforeMetadataRefresh reads its current static media source;
       // FetchShortcutInfo runs later in the ordinary probe provider.
       if (probeIsVideo(item) && item.IsShortcut && /^(?:https?|rtsp|rtp):/iu.test(item.ShortcutPath ?? '')) {
-        const result = await this.probeRemote(item.ShortcutPath!, options);
+        const result = await this.#probeShortcut(item.ShortcutPath!, options);
         return normalizeProbe(result.raw, { path: item.ShortcutPath, isAudio: false });
       }
       const virtualPath = loaded.context?.accessPath ?? this.identityMap.resolve({ itemId: item.Id, identityPath: item.Path,
@@ -533,7 +543,7 @@ export class ProbeService {
       }
     } else {
       const result = shortcut && (!enableRemoteContentProbe || !shortcutPath) ? null
-        : shortcut ? await this.probeRemote(shortcutPath!, probeOptions) : await this.probe(this.bridge, virtualPath, probeOptions);
+        : shortcut ? await this.#probeShortcut(shortcutPath!, probeOptions) : await this.probe(this.bridge, virtualPath, probeOptions);
       info = result ? normalizeProbe(result.raw, { path: identityPath, isAudio: item.MediaType === 'Audio' }) : null;
     }
     if (!shortcut && item.MediaType === 'Video' && ordinaryVideoTypes.has(videoType)
