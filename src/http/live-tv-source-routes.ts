@@ -7,9 +7,11 @@ import { clrTrim } from '../metadata/whitespace.js';
 import type { LiveTvTunerService } from '../library/live-tv-tuner-service.js';
 import type { QueryValues } from './binding.js';
 import type { RouteRegistrar } from './route-contracts.js';
+import type { PluginHost } from '../plugins/host.js';
 
 interface LiveTvSourceRouteServices {
-  liveTvSources?: Pick<LiveTvSourcesService, 'saveTunerHost' | 'getTunerHosts' | 'getListingProviders' | 'getTunerHostTypes' | 'discoverTuners'
+  plugins?: Pick<PluginHost, 'listingSetupPages'>;
+  liveTvSources?: Pick<LiveTvSourcesService, 'saveTunerHost' | 'getTunerHosts' | 'getListingProviders' | 'getTunerHostTypes' | 'getDefaultTunerHost' | 'discoverTuners'
     | 'saveListingProvider' | 'getCountries' | 'setChannelMapping'> & {
       deleteTunerHost(id?: string | null): unknown;
       deleteListingsProvider(id?: string | null): unknown;
@@ -19,13 +21,30 @@ interface LiveTvSourceRouteServices {
   liveTvTuners?: Pick<LiveTvTunerService, 'resetTuner'>;
 }
 
-export function registerLiveTvSourceRoutes(add: RouteRegistrar, { liveTvSources, liveTvTuners }: LiveTvSourceRouteServices) {
+export function registerLiveTvSourceRoutes(add: RouteRegistrar, { liveTvSources, liveTvTuners, plugins }: LiveTvSourceRouteServices) {
   if (!liveTvSources) return;
   const elevated = { policy: 'RequiresElevation' }, access = { policy: 'LiveTvAccess' };
   const query = (context: { query: QueryValues }, name: string) => queryValue(context.query, name);
   const nullable = (context: { query: QueryValues }, name: string) => { const value = query(context, name); return value == null || clrTrim(value) === '' ? null : value; };
   add('GET', '/LiveTv/TunerHosts', () => liveTvSources.getTunerHosts(), elevated);
-  add('GET', '/LiveTv/ListingProviders', () => liveTvSources.getListingProviders(), elevated);
+  const setup = () => {
+    const available = new Map<string, { Id: string; Name: string; SetupUrl: string }>();
+    for (const [key, { type, name, page }] of plugins?.listingSetupPages() ?? []) {
+      // The Web picker inserts the name and ID directly into option markup.
+      if (!/^[a-z0-9._-]+$/iu.test(type) || /[<>&"]/u.test(name)) continue;
+      available.set(key, { Id: type, Name: name, SetupUrl: 'configurationpage?name=' + encodeURIComponent(page) });
+    }
+    return available;
+  };
+  add('GET', '/LiveTv/ListingProviders/Available', () => [...setup().values()], elevated);
+  add('GET', '/LiveTv/ListingProviders', async () => {
+    const rows = await liveTvSources.getListingProviders(), pages = setup();
+    return rows.map(row => {
+      const editor = row.Type && pages.get(row.Type.toLowerCase());
+      return editor ? { ...row, Name: editor.Name, SetupUrl: editor.SetupUrl } : row;
+    });
+  }, elevated);
+  add('GET', '/LiveTv/TunerHosts/Default/{type}', context => liveTvSources.getDefaultTunerHost(context.params.type), elevated);
   add('POST', '/LiveTv/TunerHosts', context => liveTvSources.saveTunerHost(context.body), {
     ...elevated, body: true, bindBody: bindTunerHostInfo, bodyParameter: 'tunerHostInfo',
   });

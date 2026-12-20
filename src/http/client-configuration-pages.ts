@@ -27,7 +27,9 @@ export function registerClientConfigurationPages(add: RouteRegistrar, { plugins 
     }
     // The Emby compatibility route exposes menu metadata to authenticated
     // readers. Configuration changes are authorized by the plugin's API.
-    return activePages().filter(page => (main === undefined || page.enableInMainMenu === main)
+    const name = context.embyClient ? queryValue(context.query, 'name') : undefined;
+    return activePages().filter(page => (name ? ordinalIgnoreCaseEquals(page.name, name) : !page.resourceOnly)
+      && (main === undefined || page.enableInMainMenu === main)
       && (userMenu === undefined || page.enableInUserMenu === userMenu))
       .map(page => {
         const ownerName = page.displayName?.trim() ? page.displayName : plugins?.manifest(page.owner).name;

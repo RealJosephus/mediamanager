@@ -653,6 +653,27 @@ export class PluginHost {
       save:configuration=>this.#change(id,{...record,configuration:clone(configuration)})});
   }
   configurationPages() { return this.#pages.published(); }
+  listingSetupPages() {
+    const pages = this.configurationPages();
+    const result = new Map<string, { type: string; name: string; page: string }>();
+    const seen = new Set<string>();
+    for (const active of this.#active.values()) {
+      if (!active.scope.admitted) continue;
+      for (const entry of active.entries) {
+        if (!isExtensionKind(entry, 'listings')) continue;
+        const { type, name, setupPage } = entry.value;
+        const key = type.toLowerCase();
+        // The listings service resolves the first active provider of each type.
+        // A later registration cannot attach an editor to that provider.
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (typeof setupPage !== 'string' || !pages.some(page => page.owner === active.id
+          && page.name === setupPage && page.contentType === 'text/html')) continue;
+        result.set(key, { type, name, page: setupPage });
+      }
+    }
+    return result;
+  }
   entries<Kind extends LiveTvExtensionKind>(kind: Kind): HostedLiveTv[Kind][];
   entries<Kind extends PluginExtensionKind>(kind: Kind): PluginExtensions[Kind][];
   entries(kind: PluginExtensionKind): object[] {

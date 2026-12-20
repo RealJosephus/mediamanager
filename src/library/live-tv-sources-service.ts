@@ -187,6 +187,14 @@ export class LiveTvSourcesService {
     });
   }
 
+  getDefaultTunerHost(type: string) {
+    return this.#run(false, () => {
+      const provider = this.#tuners().find(tuner => equals(tuner.type, type));
+      if (!provider) throw missing(type);
+      return cloneTuner({ Type: provider.type });
+    });
+  }
+
   saveTunerHost(input: Partial<TunerHostInfo> | null | undefined, { dataSourceChanged = true }: { dataSourceChanged?: boolean } = {}) {
     return this.#run(true, async (access: SourceMutation) => {
       const info = cloneTuner(input);

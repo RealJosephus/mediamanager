@@ -57,19 +57,23 @@ test('hosted Emby binds the dashboard editor omitted by the worker to its same-r
   const { environment, receipt } = await fixture(t);
   const assets = publication('27.1.0');
   const source = 'transcoding/codeceditor.js', module = 'modules/genericedit/genericedit.js';
-  const entries = [[source, 'define(["./../' + module + '"])'], ['modules/common/arrayhelper.js', 'define([])']];
+  const view = 'modules/viewmanager/viewmanager.js';
+  const entries = [[source, 'define(["./../' + module + '"])'], ['modules/common/arrayhelper.js', 'define([])'],
+    [view, 'Emby.importModule("./legacy/dashboard.js");require(["css!legacy/dashboard.css"])']];
   const catalog = entries.map(([name, body]) => [name, createHash('md5').update(body).digest('hex')]);
   assets.set('serviceworker.js', 'const precacheConfig = ' + JSON.stringify(catalog) + ';');
   for (const [name, body] of entries) assets.set(name, body);
   assets.set(module, 'define(["./../common/arrayhelper.js","https://example.invalid/unrelated.js"]);' +
     'require(["css!legacy/dashboard.css","css!modules/genericedit/genericedit.css"]);');
   assets.set('legacy/dashboard.css', '.dashboard{}');
+  assets.set('legacy/dashboard.js', 'define([])');
   assets.set('modules/genericedit/genericedit.css', '.editor{}');
   const { request, requests } = hostedRequest(assets);
   await captureHostedEmbyWeb(environment, request);
   const supplied = await embyWebInputs(environment);
   const resources = [module, 'modules/common/arrayhelper.js', 'legacy/dashboard.css', 'modules/genericedit/genericedit.css'];
   assert.deepEqual(supplied.receipt.editorModules, { source, resources });
+  assert.deepEqual(supplied.receipt.pluginModules, { source: view, resources: ['legacy/dashboard.js', 'legacy/dashboard.css'] });
   for (const dependency of resources) {
     assert.equal(requests.filter(url => url === 'https://app.emby.media/' + dependency).length, 1);
   }

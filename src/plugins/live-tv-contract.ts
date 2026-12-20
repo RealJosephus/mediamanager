@@ -109,6 +109,9 @@ export function validateLiveTvExtension<Extension>(kind: unknown, extension: Ext
     throw new TypeError('A Live TV extension requires a known kind and nonempty type and name.');
   }
   const methods = liveTvSignalPositions[kind];
+  if (kind === 'listings' && extension.setupPage !== undefined && !text(extension.setupPage)) {
+    throw new TypeError('A listing setup page must be a nonempty resource name.');
+  }
   for (const method of required[kind]) if (typeof extension[method] !== 'function') {
     throw new TypeError(`The ${kind} extension requires ${method}.`);
   }

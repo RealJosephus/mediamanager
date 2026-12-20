@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { createXmlTvListingsProvider, xmlTvCacheFile } from './provider.js';
+import { controller, setup } from './setup.js';
 import type { XmlTvFileSystem, XmlTvOptions, XmlTvSource } from './provider.js';
 import type { ListingsActivationContext } from '@mediamanager/plugin-sdk/live-tv/listings-provider-types';
 import type { PluginMetadataFilesCapability } from '@mediamanager/plugin-sdk/plugin-context';
@@ -67,6 +68,8 @@ export async function activate(context: XmlTvContext) {
       source: { value: source },
     });
     provider = createXmlTvListingsProvider(options);
+    await context.register('configurationPage', setup);
+    await context.register('configurationPage', controller);
     await context.register('listings', provider);
   });
   return { configuration: {}, fields: {}, close: () => provider?.close() };

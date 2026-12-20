@@ -58,7 +58,8 @@ export function registerConfigurationRoutes(add: RouteRegistrar, services: Confi
   }, { policy: elevated, body: true });
   add('GET', '/System/Configuration/MetadataOptions/Default', defaultMetadataOptions, { policy: elevated });
   if (liveTv) {
-    add('GET', '/System/Configuration/LiveTv', () => liveTv.getConfiguration());
+    add('GET', '/System/Configuration/LiveTv', () => liveTv.getConfiguration(),
+      { policy: context => context.embyClient ? elevated : 'Default' });
     add('POST', '/System/Configuration/LiveTv', async context => {
       await liveTv.saveConfiguration(context.body);
       return noContent();

@@ -243,6 +243,8 @@ export interface PluginConfigurationPage {
   readonly enableInMainMenu?: boolean;
   readonly enableInUserMenu?: boolean;
   readonly isMainConfigPage?: boolean;
+  /** Public resource used by a dedicated editor, omitted from the general dashboard list. */
+  readonly resourceOnly?: boolean;
 }
 
 export interface PluginActivationContext<Options = Record<string, unknown>> {

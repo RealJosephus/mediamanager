@@ -24,6 +24,51 @@ const requestPath = (value: string | URL) => {
 
 type WebFixture = Awaited<ReturnType<typeof createWebServerFixture>>;
 
+async function verifyGuideEditor(page: Page, fixture: WebFixture, output: string) {
+  const response = await fixture.administratorRequest('/emby/LiveTv/ListingProviders/Available?Country=US');
+  assert.equal(response.status, 200);
+  const [provider] = await response.json();
+  assert.equal(provider.Id, 'xmltv');
+  const folder = path.dirname(fixture.media!.item!.Path);
+  const filename = path.join(folder, 'test-guide.xml');
+  await writeFile(filename, '<tv><channel id="local"><display-name>Local channel</display-name></channel></tv>');
+  const url = new URL(page.url());
+  url.hash = '!/' + provider.SetupUrl + '&country=US&serverId=' + fixture.source.serverId;
+  const editor = page.locator('.xmltv-setup:visible');
+  const prefix = editor.locator('input[name="prefix"]:enabled');
+  const location = editor.locator('input[name="location"]:enabled');
+  const save = async (label: string) => {
+    await prefix.fill(label);
+    const [submission] = await Promise.all([
+      page.waitForResponse(item => {
+        const target = new URL(item.url());
+        return target.origin === fixture.origin && target.pathname.toLowerCase() === '/emby/livetv/listingproviders'
+          && item.request().method() === 'POST';
+      }),
+      editor.locator('button[type="submit"]').click(),
+    ]);
+    assert.equal(submission.status(), 200);
+    await editor.getByText('Guide saved.', { exact: true }).waitFor();
+    assert.equal(await location.inputValue(), '');
+    const config = await (await fixture.administratorRequest('/System/Configuration/LiveTv')).json();
+    assert.equal(config.ListingProviders.length, 1);
+    const [actual] = config.ListingProviders;
+    assert.equal(actual.Path, filename);
+    assert.equal(actual.MoviePrefix, label);
+    return actual.Id;
+  };
+  await page.goto(url.href);
+  await location.fill(filename);
+  const id = await save('Movie');
+  assert.match(id, /^[a-f0-9]{32}$/iu);
+  url.hash += '&id=' + id;
+  await page.goto(url.href);
+  await page.reload();
+  assert.equal(await prefix.inputValue(), 'Movie');
+  assert.equal(await save('Film'), id);
+  await page.screenshot({ path: path.join(output, 'guide-editor.png'), fullPage: true });
+}
+
 async function verifyTranscoding(page: Page, fixture: WebFixture, output: string) {
   const configuration = '/System/Configuration/encoding';
   const nativeSettings = async () => {
@@ -74,7 +119,7 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
   skip: !enabled, timeout: 240000,
 }, () => runEmbyWeb(false));
 
-test('unmodified hosted Emby Web opens transcoding, submits the administrator form and reloads the same gain', {
+test('unmodified hosted Emby Web saves transcoding settings and creates and edits an XMLTV guide', {
   skip: !enabled, timeout: 240000,
 }, () => runEmbyWeb(true));
 
@@ -202,6 +247,16 @@ async function runEmbyWeb(administrator: boolean) {
       if (response.request().resourceType() !== 'script' || new URL(response.url()).origin === client!.origin) return;
       resourceChecks.push((async () => {
         const scriptUrl = new URL(response.url());
+        if (scriptUrl.origin === fixture!.origin && scriptUrl.pathname.toLowerCase() === '/emby/web/configurationpage') {
+          const resource = fixture!.application.plugins.configurationPages().find(page => page.owner === 'xmltv'
+            && page.name === 'xmltv-setup.js' && page.name === scriptUrl.searchParams.get('name'));
+          assert.ok(resource, 'Expected the active guide provider controller.');
+          assert.equal(response.status(), 200);
+          const bytes = await response.body();
+          assert.deepEqual(bytes, Buffer.from(resource.content));
+          report.externalScripts.push({ url: scriptUrl.pathname, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+          return;
+        }
         const expected = externalInputs.get(response.url())
           ?? (scriptUrl.protocol === 'http:' && scriptUrl.hostname === 'www.gstatic.com'
             ? externalInputs.get(`https://${scriptUrl.host}${scriptUrl.pathname}${scriptUrl.search}`)
@@ -303,6 +358,9 @@ async function runEmbyWeb(administrator: boolean) {
       await waitForView();
       await verifyTranscoding(page, fixture, output);
       report.steps.push('transcoding-editor', 'native-configuration-readback', 'transcoding-reload');
+      await waitForView();
+      await verifyGuideEditor(page, fixture, output);
+      report.steps.push('xmltv-setup', 'xmltv-reopen', 'xmltv-update-and-native-readback');
     } else {
       const home = page.url();
       await page.locator('.headerSettingsButton:visible').click();

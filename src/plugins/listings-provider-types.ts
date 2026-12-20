@@ -22,6 +22,8 @@ type Work<Result> = Result | PromiseLike<Result>;
 export interface LiveTvListingsProvider {
   type: string;
   name: string;
+  /** Name of this provider's own registered HTML resource for the Emby setup wizard. */
+  readonly setupPage?: string;
   readonly programEtagPrefix?: string;
   validate(info: ListingsProviderInfo, validateLogin: boolean, validateListings: boolean, options?: ListingsRequest): Work<unknown>;
   getChannels(info: ListingsProviderInfo, options?: ListingsRequest): Work<readonly GuideChannelInfo[]>;
@@ -42,7 +44,8 @@ export interface ListingsActivationContext<Options, Provider> {
   own?(dispose: () => unknown): unknown;
   onReady?(callback: (capabilities: PluginCapabilities) => unknown): void;
   register(kind: 'listings', extension: Provider): unknown;
+  register(kind: 'configurationPage', extension: PluginConfigurationPage): unknown;
 }
 import type { GuideChannelInfo } from '../library/live-tv-guide-channel.js';
 import type { GuideProgramInfo } from '../library/live-tv-guide-program.js';
-import type { PluginCapabilities } from './plugin-context.js';
+import type { PluginCapabilities, PluginConfigurationPage } from './plugin-context.js';

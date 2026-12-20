@@ -51,6 +51,36 @@ test('actual route plugins publish configuration pages with client permissions a
   assert.equal((await request('/web/ConfigurationPages', emby)).status, 403);
   assert.deepEqual((await request('/web/ConfigurationPages', admin)).body, []);
   assert.deepEqual((await request('/emby/web/ConfigurationPages?EnableInUserMenu=true', emby)).body, []);
+  const wizard = '/emby/LiveTv/ListingProviders/Available?Country=US';
+  const liveConfiguration = '/emby/System/Configuration/LiveTv';
+  const operator = auth(adminToken, 'Emby Web');
+  assert.equal((await request(liveConfiguration, reader)).status, 200);
+  assert.equal((await request(liveConfiguration, emby)).status, 403);
+  assert.equal((await request(liveConfiguration, operator)).status, 200);
+  const defaults = '/emby/LiveTv/TunerHosts/Default/m3u';
+  for (const route of [wizard, defaults]) {
+    assert.equal((await request(route)).status, 401);
+    assert.equal((await request(route, emby)).status, 403);
+  }
+  const tuner = (await request(defaults, operator)).body;
+  assert.equal(tuner.Type, 'm3u');
+  assert.equal(tuner.TunerCount, 0);
+  assert.equal(tuner.AllowHWTranscoding, true);
+  const available = [{ Id: 'xmltv', Name: 'XmlTV', SetupUrl: 'configurationpage?name=xmltv' }];
+  assert.deepEqual((await request(wizard, operator)).body, available);
+  assert.deepEqual((await request('/emby/web/ConfigurationPages', operator)).body, []);
+  const owner = pluginGuid('xmltv');
+  assert.equal((await request('/emby/web/ConfigurationPages?Name=XMLTV', operator)).body[0].PluginId, owner);
+  const xmltv = '/emby/web/ConfigurationPage?name=xmltv&pluginId=' + owner;
+  const controller = '/emby/web/ConfigurationPage?name=xmltv-setup.js&pluginId=' + owner;
+  assert.match((await request(xmltv)).text, /__plugin\/xmltv-setup\.js/u);
+  assert.equal((await request(controller)).headers.get('content-type'), 'application/javascript; charset=utf-8');
+  await runtime.plugins.setEnabled('xmltv', false);
+  assert.deepEqual((await request(wizard, operator)).body, []);
+  assert.equal((await request(xmltv)).status, 404);
+  assert.equal((await request(controller)).status, 404);
+  await runtime.plugins.setEnabled('xmltv', true);
+  assert.deepEqual((await request(wizard, operator)).body, available);
   const initialPublicPage = { name: 'ReaderPage', displayName: 'Reader settings', enableInUserMenu: true, isMainConfigPage: true,
     menuIcon: 'settings', content: '<!doctype html><title>Reader 設定</title><main>Actual plugin page</main>' };
   const publicPage: typeof initialPublicPage & { contentType?: never } = initialPublicPage;
@@ -141,6 +171,8 @@ test('actual route plugins publish configuration pages with client permissions a
   const standalone = (id: string, pages: unknown, fail = false) => packageDirectory(id, pages, fail, true);
   await assert.rejects(runtime.plugins.install(await standalone('wrong-resource',
     [{ ...publicPage, contentType: 'application/octet-stream' }])), /Invalid or conflicting/);
+  await assert.rejects(runtime.plugins.install(await standalone('conflicting-visibility',
+    [{ ...publicPage, resourceOnly: true }])), /Invalid or conflicting/);
   await assert.rejects(runtime.plugins.install(await standalone('broken-settings', [publicPage], true)),
     /Controlled page activation failure/);
   assert.deepEqual((await request('/web/ConfigurationPages', admin)).body, []);

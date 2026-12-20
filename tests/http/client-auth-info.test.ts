@@ -105,6 +105,8 @@ test('the offline API reference uses the live route table and combines both logi
   assert.equal(schemas.LibraryOptions.properties?.ExcludeFromSearch.type, 'boolean');
   assert.equal(schemas.UserPolicy.properties?.IsTagBlockingModeInclusive.type, 'boolean');
   assert.equal(schemas.DeleteInfo.properties?.Paths.items?.type, 'string');
+  assert.equal(spec.paths['/LiveTv/ListingProviders/Available'].get.responses['200'].content?.['application/json'].schema.type, 'array');
+  assert.ok(spec.paths['/LiveTv/TunerHosts/Default/{type}'].get.responses['404']);
   for (const path of ['/LiveTv/TunerHosts', '/LiveTv/ListingProviders']) {
     assert.equal(spec.paths[path].get.responses['200'].content?.['application/json'].schema.type, 'array');
     assert.ok(spec.paths[path + '/Delete'].post.responses['204']);

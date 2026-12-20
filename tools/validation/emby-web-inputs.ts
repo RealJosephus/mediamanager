@@ -50,7 +50,8 @@ export async function embyWebInputs(environment = process.env) {
   if (files.size !== manifest.files.length || !files.has('index.html') || !files.has('serviceworker.js')) {
     throw new Error('Emby Web resource membership is incomplete.');
   }
-  for (const [name, group] of [['startup', receipt.bootstrapModules], ['editor', receipt.editorModules]] as const) {
+  for (const [name, group] of [['startup', receipt.bootstrapModules], ['editor', receipt.editorModules],
+    ['plugin', receipt.pluginModules]] as const) {
     if (group && (!isJsonObject(group) || typeof group.source !== 'string' || !files.has(group.source) || !Array.isArray(group.resources)
       || group.resources.some((relative: unknown) => typeof relative !== 'string' || !files.has(relative)))) {
       throw new Error(`Emby Web ${name} dependencies are incomplete.`);

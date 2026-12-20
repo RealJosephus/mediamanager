@@ -94,6 +94,8 @@ test('production source routes queue the real guide task through official mapped
     const [listedProvider] = await (await request('/emby/LiveTv/ListingProviders')).json();
     assert.equal(listedProvider.Id, listing.Id);
     assert.equal(listedProvider.Path, listing.Path);
+    assert.equal(listedProvider.Name, 'XmlTV');
+    assert.equal(listedProvider.SetupUrl, 'configurationpage?name=xmltv');
     assert.deepEqual(listedProvider.EnabledTuners, listing.EnabledTuners);
     assert.equal(Object.hasOwn(listedProvider, 'Password'), false);
     const deadline = Date.now() + 60000;

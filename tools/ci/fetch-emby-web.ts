@@ -22,6 +22,7 @@ interface CaptureProgress {
   catalogEntries?: number;
   bootstrapModules?: { source: string; resources: string[] };
   editorModules?: { source: string; resources: string[] };
+  pluginModules?: { source: string; resources: string[] };
   externalResources?: (HostedFile & { resolvedUrl: string })[];
   finished?: string;
 }
@@ -199,6 +200,14 @@ export async function captureHostedEmbyWeb(environment: NodeJS.ProcessEnv, reque
       }
       receipt.editorModules = { source, resources };
       break;
+    }
+
+    const viewManager = 'modules/viewmanager/viewmanager.js';
+    if (files.has(viewManager)) {
+      const code = await readFile(hostedEmbyMember(runtime, viewManager), 'utf8');
+      const resources = ['legacy/dashboard.js', 'legacy/dashboard.css'].filter(resource => code.includes(resource));
+      for (const resource of resources) await capture(resource);
+      receipt.pluginModules = { source: viewManager, resources };
     }
 
     // Freeze the Cast scripts used by the fixed Chromium browser. The real

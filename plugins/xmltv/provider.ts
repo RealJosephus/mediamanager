@@ -439,7 +439,7 @@ export function createXmlTvListingsProvider(pathOptions: XmlTvOptions = {}) {
     combined.throwIfAborted();
     return index.channels(language(info), combined);
   };
-  return Object.freeze({ type: 'xmltv', name: 'XmlTV', programEtagPrefix: 'xmltv-sha256-v1:', get cachePath() { return getCachePath(); },
+  return Object.freeze({ type: 'xmltv', name: 'XmlTV', setupPage: 'xmltv', programEtagPrefix: 'xmltv-sha256-v1:', get cachePath() { return getCachePath(); },
     invalidateCache(id: string | null | undefined, { signal }: ListingsRequest = {}) {
       return invoke(() => {
         let filename: string;

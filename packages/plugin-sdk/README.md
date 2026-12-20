@@ -69,6 +69,12 @@ The `PluginConfigurationPage` type is exported from `@mediamanager/plugin-sdk/pl
 
 Keep credentials and private settings out of all page resources. Read and save configuration through the authenticated administrator endpoints `GET` and `POST /Plugins/{pluginId}/Configuration`. Emby menu flags affect discovery only.
 
+### Live TV guide setup
+
+A listings provider can register an HTML page and an AMD controller for the Emby Web setup wizard. Use `context.register('configurationPage', ...)` with `resourceOnly: true` on both resources to keep them out of the general settings list. Reference the controller from the page with `data-controller="__plugin/your-controller.js"`. Set `setupPage` on the `listings` extension to the exact registered HTML name. The host resolves the active provider and page under the same plugin owner. Deactivation withdraws both the editor and its entry in `GET /LiveTv/ListingProviders/Available`.
+
+The resources are public. Use the current administrator session to load settings and save one provider through `POST /LiveTv/ListingProviders?ValidateListings=true`. Keep unrelated tuners and existing channel mappings intact. See the [XMLTV editor](../../plugins/xmltv/setup.ts) for the complete lifecycle.
+
 The catalog identifies Node packages by `mediamanager.id` and skips entries that contain only Jellyfin .NET metadata. The installer checks that the package ID and version match the repository entry. To specify a minimum server version, set `targetAbi` (for example, `13.0.0.0`) in the repository's version object and in the package's `mediamanager` object.
 
 ## Manage repositories and plugins
