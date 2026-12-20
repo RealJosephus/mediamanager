@@ -1,5 +1,8 @@
-import { httpError, noContent } from './binding.js';
+import { HttpResult, httpError, noContent } from './binding.js';
 import { embyConfiguration, saveEmbyConfiguration } from './emby-configuration.js';
+import { codecDefaults, codecEditor, embyEncodingConfiguration, embyEncodingUpdate, toneEditor, toneOptions,
+  updateCodec, updateTone, videoCodecs } from './emby-encoding.js';
+import type { VideoCapabilities } from '../media-execution/video-hardware.js';
 import { bindLiveTvConfiguration } from './live-tv-configuration-binding.js';
 import { bindServerConfiguration, defaultMetadataOptions, serverConfigurationDto } from './server-configuration-binding.js';
 import { namedConfigurationBody, namedConfigurationDto } from './named-configuration-binding.js';
@@ -13,6 +16,7 @@ interface ConfigurationRouteServices {
   configuration: Readonly<ConfigurationValues>;
   configurationStore?: Pick<ServerConfigurationStore, 'replaceConfiguration'>;
   liveTv?: LiveTvConfigurationAccess;
+  mediaEncoder?: { readonly ready: boolean; readonly capabilities: VideoCapabilities };
   namedConfiguration?: Pick<NamedConfigurationStore, 'getConfiguration' | 'saveConfiguration'>;
 }
 
@@ -60,13 +64,55 @@ export function registerConfigurationRoutes(add: RouteRegistrar, services: Confi
       bodyType: 'MediaBrowser.Model.LiveTv.LiveTvOptionsDto', bindBody: bindLiveTvConfiguration });
   }
   if (namedConfiguration) {
+    const encoder = services.mediaEncoder;
+    const capabilities = () => {
+      if (!encoder?.ready) throw new HttpResult(503, 'The media encoder is not ready.');
+      return encoder.capabilities;
+    };
+    const encoding = async () => {
+      const current = await namedConfiguration.getConfiguration('encoding');
+      if (!current) throw new HttpResult(503, 'Encoding configuration is unavailable.');
+      return current;
+    };
+    const readScreens = {
+      'CodecInformation/Video': videoCodecs, 'CodecConfiguration/Defaults': codecDefaults,
+      ToneMapOptions: toneOptions, FullToneMapOptions: toneEditor, CodecParameters: codecEditor,
+    };
+    for (const [name, render] of Object.entries(readScreens)) {
+      add('GET', '/Encoding/' + name, async ({ query }) => render(await encoding(), capabilities(), query), { policy: elevated });
+    }
+    for (const name of ['CodecParameters', 'FullToneMapOptions']) {
+      add('POST', '/Encoding/' + name, async ({ query, body }) => {
+        await serialize(async () => {
+          const current = await encoding(), caps = capabilities();
+          const next = name === 'CodecParameters' ? updateCodec(current, caps, query, body) : updateTone(current, caps, body);
+          await namedConfiguration.saveConfiguration('encoding', next);
+        });
+        return noContent();
+      }, { policy: elevated, body: true });
+    }
     for (const key of namedConfigurationRoots) {
       const route = '/System/Configuration/' + key;
-      add('GET', route, async () => {
+      add('GET', route, async context => {
         const configuration = await namedConfiguration.getConfiguration(key);
         if (configuration == null) throw new TypeError('Expected a named configuration object.');
+        if (key === 'encoding' && context.embyClient) return embyEncodingConfiguration(configuration, encoder?.capabilities ?? {});
         return namedConfigurationDto(key, configuration);
-      });
+      }, { policy: context => key === 'encoding' && context.embyClient ? elevated : 'Default' });
+      if (key === 'encoding') {
+        const model = namedConfigurationBody(key);
+        add('POST', route, async ({ body }) => {
+          await serialize(async () => {
+            if (!body.emby) return namedConfiguration.saveConfiguration(key, body.value);
+            const current = await encoding();
+            await namedConfiguration.saveConfiguration(key, embyEncodingUpdate(current, body.value, encoder?.capabilities ?? {}));
+          });
+          return noContent();
+        }, { policy: elevated, ...model, bindBody: (body, source, context) => context.embyClient
+          ? { emby: true as const, value: body }
+          : { emby: false as const, value: model.bindBody(body, source) } });
+        continue;
+      }
       add('POST', route, async ({ body }) => {
         if (key === 'network') await serialize(() => namedConfiguration.saveConfiguration(key, body));
         else await namedConfiguration.saveConfiguration(key, body);

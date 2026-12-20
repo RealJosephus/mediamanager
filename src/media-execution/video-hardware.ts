@@ -130,6 +130,15 @@ function videotoolboxSurfaces(caps: VideoCapabilities, version?: string | null) 
 export const videotoolboxPreferredPipeline = (caps: VideoCapabilities, version?: string | null) => supports(caps, 'hwaccels', 'videotoolbox')
   && allFilters(caps, 'alphasrc') && videotoolboxSurfaces(caps, version);
 
+export function toneMappingCapabilities(type: string | undefined, caps: VideoCapabilities) {
+  const openCl = openclAvailable(caps) && allFilters(caps, 'tonemap_opencl');
+  const hardware = type === 'nvenc' ? cudaAvailable(caps) && allFilters(caps, 'tonemap_cuda')
+    : type === 'videotoolbox' ? videotoolboxPreferredPipeline(caps, caps.version)
+    : type === 'rkmpp' ? rkmppPreferredPipeline(caps) && openCl
+    : (type === 'qsv' || type === 'amf' || type === 'vaapi') && openCl;
+  return { software: allFilters(caps, 'tonemapx'), hardware, openCl };
+}
+
 export function videoEncoder(value: unknown, videoType: string | number | null | undefined, options: HardwareEncodingOptions = {}, caps: VideoCapabilities = {}) {
   const codec = canonicalCodec(value) || 'copy', type = options.HardwareAccelerationType;
   if (videoType === 'VideoFile' && options.EnableHardwareEncoding && type && hardwareTypes.has(type)) {

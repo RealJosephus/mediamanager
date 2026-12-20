@@ -726,15 +726,16 @@ export function videoStreamPlan(video: Omit<VideoStream, 'Index' | 'Type'>, sour
     vaapiDriver: capabilities.vaapiDriver, ...(lowPower && { intelLowPower: true }) };
 }
 
+export const videoEncoderPresets = Object.freeze(['veryslow', 'slower', 'slow', 'medium', 'fast', 'faster', 'veryfast', 'superfast', 'ultrafast']);
+
 export function videoArguments(plan: VideoPlan, { hls = false, event = false, segmentLength, version }: {
   hls?: boolean; event?: boolean; segmentLength?: number; version?: string | null;
 } = {}) {
   const args = ['-codec:v:0', plan.encoder];
   if (plan.encoder === 'copy') return args;
   if (plan.intelLowPower) args.push('-low_power', '1');
-  const configured = ['veryslow', 'slower', 'slow', 'medium', 'fast', 'faster', 'veryfast', 'superfast', 'ultrafast'];
   const preset = plan.preset ?? (hls && !event ? 'veryfast' : 'superfast');
-  const presetIndex = configured.indexOf(preset);
+  const presetIndex = videoEncoderPresets.indexOf(preset);
   if (plan.encoder === 'libx264' || plan.encoder === 'libx265') {
     const crf = Number(plan.crf);
     args.push('-preset', presetIndex < 0 ? 'veryfast' : preset, '-crf', String(crf >= 0 && crf <= 51 ? plan.crf : plan.crfDefault));
