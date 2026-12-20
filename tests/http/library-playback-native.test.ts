@@ -319,6 +319,8 @@ test('existing playback assets, date ticks, counts and search hints match the de
       'Jellyfin.Api/Controllers/SubtitleController.cs', 'Emby.Server.Implementations/Library/MediaSourceManager.cs',
       'Jellyfin.Api/Controllers/TrickplayController.cs',
       'Jellyfin.Server.Implementations/Trickplay/TrickplayManager.cs', 'Jellyfin.Api/Controllers/ItemsController.cs',
+      'Jellyfin.Api/ModelBinders/CommaDelimitedCollectionModelBinder.cs', 'MediaBrowser.Model/Querying/ItemFilter.cs',
+      'MediaBrowser.Controller/Entities/InternalItemsQuery.cs', 'Jellyfin.Server.Implementations/Item/BaseItemRepository.QueryBuilding.cs',
       'Jellyfin.Api/Controllers/LibraryController.cs', 'Jellyfin.Server.Implementations/Item/ItemCountService.cs',
       'Jellyfin.Api/Controllers/SearchController.cs', 'Emby.Server.Implementations/Library/Search/SearchManager.cs',
       'Emby.Server.Implementations/Library/Search/SqlSearchProvider.cs',
@@ -357,6 +359,15 @@ test('existing playback assets, date ticks, counts and search hints match the de
     const externalAudio = (item: string, source: string, stream: number) => `/Videos/${item}/${source}/Audios/${stream}/Stream.aac`;
     const trickplay = `/Videos/${ids[0]}/Trickplay/320`;
     const datePath = '/Items?Recursive=true&EnableImages=false&EnableUserData=false&SortBy=SortName&Ids=' + ids.join(',');
+    // Single and repeated parameters follow different paths in the MVC collection binder.
+    // Keep an invalid ID list independent of the positive ID filter used by the other cases.
+    const itemQueries = [
+      'minCriticRating=1', ...Array.from({ length: 11 }, (_, i) => 'filters=' + i),
+      'mediaTypes=1', 'filters=IsNotFavorite', 'filters=IsPlayed,Unknown',
+      'filters=IsPlayed,IsUnplayed&filters=IsFavorite', 'filters=IsFavorite,%20IsPlayed',
+      'ids=bad', 'excludeItemIds=bad', 'years=2026,bad', 'includeItemTypes=Movie,Series&includeItemTypes=Audio',
+    ];
+    const folderPath = '/Items?Recursive=true&EnableImages=false&EnableUserData=false&SortBy=SortName&ParentId=' + idKey(fixture.folderId);
     const tunerService = md5Guid('Jellyfin.LiveTv.DefaultLiveTvService');
     const tunerReset = (tuner: string) => '/LiveTv/Tuners/' + tuner + '/Reset';
     const samples = [
@@ -381,6 +392,11 @@ test('existing playback assets, date ticks, counts and search hints match the de
       { name: 'associated artist hint', route: '/Search/Hints?SearchTerm=Related%20Musician&IncludeItemTypes=MusicArtist', apiKey: true, status: 200 },
       { name: 'detached artist hint', route: '/Search/Hints?SearchTerm=Detached%20Musician&IncludeItemTypes=MusicArtist', apiKey: true, status: 200 },
       { name: 'required hint term', route: '/Search/Hints', status: 400 },
+      ...['', '/Users/' + idKey(current.userId)].flatMap(prefix => itemQueries.map(query => ({
+        name: (prefix ? 'user items ' : 'items ') + query,
+        route: prefix + (query === 'ids=bad' ? folderPath : datePath) + '&' + query,
+        status: query === 'years=2026,bad' ? 400 : 200,
+      }))),
       ...['MinPremiereDate', 'MaxPremiereDate', 'MinDateLastSaved', 'MinDateLastSavedForUser'].map(name => ({
         name, route: datePath + '&' + name + '=' + encodeURIComponent('2026-10-01T08:00:00.1234567+08:00'), status: 200,
       })),
@@ -470,6 +486,13 @@ test('existing playback assets, date ticks, counts and search hints match the de
     const observed = (name: string) => comparable(report.cases.find(entry => entry.sample.name === name)!.native).body;
     assert.equal((observed('global counts')! as { AudioBookCount: number }).AudioBookCount, 1);
     assert.equal((observed('specified favorite counts')! as { MovieCount: number }).MovieCount, 1);
+    for (const prefix of ['items ', 'user items ']) {
+      const all = observed(prefix + 'filters=0') as { Items: { Id: string }[] };
+      assert.deepEqual(all.Items.map(item => item.Id).sort(), [...ids].sort());
+      assert.deepEqual(observed(prefix + 'minCriticRating=1'), all);
+      assert.deepEqual(observed(prefix + 'mediaTypes=1'), all);
+      assert.ok((observed(prefix + 'ids=bad') as { TotalRecordCount: number }).TotalRecordCount > 0);
+    }
     assert.equal((observed('global hints')! as { SearchHints: { length: number } }).SearchHints.length, 4);
     assert.equal((observed('current user hints')! as { SearchHints: { length: number } }).SearchHints.length, 4);
     assert.equal((observed('parented hints')! as { SearchHints: { length: number } }).SearchHints.length, 4);
