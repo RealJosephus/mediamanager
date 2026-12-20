@@ -11,12 +11,12 @@ export function resumeOverrides(options?: ResumeOptions | null) {
   return result;
 }
 
-export function invalidResumeField(options: ResumeOptions, global?: ResumeOptions) {
+export function invalidResumeField(options: ResumeOptions, serverOptions?: ResumeOptions) {
   for (const key of resumeFields) {
     const value = options[key];
     if (value != null && (!Number.isInteger(value) || value < 0 || value > (key === 'MinResumeDurationSeconds' ? 2147483647 : 100))) return key;
   }
   if ((options.MinResumePct != null || options.MaxResumePct != null)
-    && (options.MinResumePct ?? global?.MinResumePct ?? resumeDefaults.MinResumePct)
-      > (options.MaxResumePct ?? global?.MaxResumePct ?? resumeDefaults.MaxResumePct)) return 'MinResumePct';
+    && (options.MinResumePct ?? serverOptions?.MinResumePct ?? resumeDefaults.MinResumePct)
+      > (options.MaxResumePct ?? serverOptions?.MaxResumePct ?? resumeDefaults.MaxResumePct)) return 'MinResumePct';
 }
