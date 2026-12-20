@@ -8,6 +8,7 @@ import { testDouble } from '../helpers/test-double.ts';
 import { failureProperty } from '../../src/core/operation-failure.js';
 
 import assert from 'node:assert/strict';
+import { renameSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -385,6 +386,38 @@ test('elevated Backup routes create, list and read genuine archives with selecta
   await writeFile(path.join(runtime.applicationPaths.dataPath!, 'backups', 'invalid.zip'), 'not a ZIP archive');
   assert.equal((await request('/Backup/Manifest?path=invalid.zip')).status, 204);
   assert.equal((await request('/Backup')).body.length, 2);
+});
+
+test('a reviewed backup cannot be replaced under the same name before or during restart admission', async t => {
+  const { runtime, request } = await createMetadataHttpFixture(t);
+  const backups = runtime.backups!;
+  const { Path } = await backups.create({ Database: false, Metadata: false, Subtitles: false, Trickplay: false });
+  const ArchiveFileName = path.basename(Path);
+  const get = () => request('/Backup/Manifest?includeRevision=true&path=' + encodeURIComponent(ArchiveFileName));
+  const { ArchiveRevision } = (await get()).body;
+  assert.match(ArchiveRevision, /^[a-f0-9]{64}$/u);
+  assert.equal((await request('/Backup?includeRevision=true')).body[0].ArchiveRevision, ArchiveRevision);
+  assert.equal(Object.hasOwn((await request('/Backup')).body[0], 'ArchiveRevision'), false);
+  const restore = (revision: string) => request('/Backup/Restore', { method: 'POST', body: { ArchiveFileName, ArchiveRevision: revision } });
+  assert.equal((await restore('invalid')).status, 400);
+  const clone = Path + '.replacement';
+  await writeFile(clone, await readFile(Path));
+  const cancel = t.mock.fn();
+  await assert.rejects(backups.stageRestore(ArchiveFileName, testDouble<import('../../src/system/lifecycle.js').LifecycleControl>({
+    admit() {
+      renameSync(clone, Path);
+      return { cancel, commit: () => assert.fail('A replaced file must not start a restore.') };
+    },
+  }), ArchiveRevision), { status: 409 });
+  assert.equal(cancel.mock.callCount(), 1);
+  assert.notEqual((await get()).body.ArchiveRevision, ArchiveRevision);
+  assert.equal((await restore(ArchiveRevision)).status, 409);
+  await assert.rejects(stat(backups.pending), { code: 'ENOENT' });
+  const latest = (await get()).body.ArchiveRevision;
+  await backups.stageRestore(ArchiveFileName, testDouble<import('../../src/system/lifecycle.js').LifecycleControl>({
+    admit: () => ({ cancel, commit: () => assert.fail('Only prepare the selected archive.') }),
+  }), latest);
+  assert.ok((await stat(path.join(backups.pending, 'request.json'))).isFile());
 });
 
 test('restore checks server and engine versions before restart admission and again before cold writes', async t => {

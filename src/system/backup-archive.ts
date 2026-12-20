@@ -42,6 +42,8 @@ export interface BackupFile extends BackupFileAttributes {
 export type SaveBackupPayload = (key: string, stream: StorageBytes, attributes?: BackupFileAttributes) => Promise<number>;
 
 export interface BackupArchive {
+  revision: string;
+  currentRevision(): Promise<string>;
   directory: ReadonlyMap<string, ZipArchiveEntry>;
   json(key: string, max?: number): unknown;
   stream(entry: ZipArchiveEntry): Readable;
@@ -51,7 +53,13 @@ export async function withBackupArchive<Result>(filename: string, operation: (ar
   if (!(await fs.lstat(filename)).isFile()) throw new Error('A regular backup archive is required.');
   const file = await fs.open(filename, 'r');
   try {
-    const { size } = await file.stat();
+    // Identify the open file, including replacement under the same name. The
+    // staged inventory still verifies every payload's content separately.
+    const revisionOf = (info: import('node:fs').BigIntStats) => createHash('sha256')
+      .update([info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join('/')).digest('hex');
+    const info = await file.stat({ bigint: true });
+    const size = Number(info.size);
+    if (!info.isFile() || !Number.isSafeInteger(size)) throw new Error('Invalid backup archive file.');
     const { entries } = readZipDirectory(file.fd, size);
     const directory = new Map(entries.map(entry => [entry.key, entry]));
     if (directory.size !== entries.length) throw new Error('A backup archive has duplicate entries.');
@@ -81,7 +89,8 @@ export async function withBackupArchive<Result>(filename: string, operation: (ar
       const source = Readable.from(compressed());
       return entry.method === 8 ? source.compose(createInflateRaw()) : source;
     }
-    return await operation({ directory, json, stream });
+    return await operation({ directory, json, stream, revision: revisionOf(info),
+      currentRevision: async () => revisionOf(await file.stat({ bigint: true })) });
   } finally { await file.close(); }
 }
 

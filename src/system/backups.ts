@@ -83,9 +83,14 @@ export class SystemBackups {
     return path.join(this.directory, name);
   }
 
-  async manifest(value: unknown) {
+  async manifest(value: unknown, includeRevision = false) {
     const filename = this.archivePath(value);
-    try { return await withBackupArchive(filename, archive => publicManifest(filename, archive.json('manifest.json'))); }
+    try {
+      return await withBackupArchive(filename, archive => ({
+        ...publicManifest(filename, archive.json('manifest.json')),
+        ...(includeRevision && { ArchiveRevision: archive.revision }),
+      }));
+    }
     catch (error) {
       const code = failureProperty(error, 'code');
       if (code === 'ENOENT') throw failure(404, 'Backup archive not found.');
@@ -94,14 +99,14 @@ export class SystemBackups {
     }
   }
 
-  async list() {
+  async list(includeRevision = false) {
     let entries;
     try { entries = await fs.readdir(this.directory, { withFileTypes: true }); }
     catch (error) { if (failureProperty(error, 'code') === 'ENOENT') return []; throw error; }
     const result = [];
     for (const entry of entries.filter(entry => entry.isFile() && /\.zip$/iu.test(entry.name))) {
       let manifest;
-      try { manifest = await this.manifest(entry.name); }
+      try { manifest = await this.manifest(entry.name, includeRevision); }
       catch (error) { if (failureProperty(error, 'status') === 404) continue; throw error; }
       if (manifest) result.push(manifest);
     }
@@ -255,10 +260,14 @@ export class SystemBackups {
     });
   }
 
-  async stageRestore(value: unknown, lifecycle?: LifecycleControl | null) {
+  async stageRestore(value: unknown, lifecycle?: LifecycleControl | null, revision?: string) {
     const filename = this.archivePath(value);
-    const manifest = await this.manifest(value);
+    const manifest = await this.manifest(value, revision !== undefined);
     if (!manifest) throw new BackupRejection('invalid_archive', 'Invalid backup archive.');
+    const checkRevision = (actual?: string) => {
+      if (revision !== undefined && revision !== actual) throw failure(409, 'The selected backup archive changed.');
+    };
+    checkRevision(manifest.ArchiveRevision);
     this.#checkVersions(manifest);
     if (!lifecycle) throw failure(503, 'The application has no lifecycle owner.');
     const reservation = lifecycle.admit('restart');
@@ -269,11 +278,13 @@ export class SystemBackups {
       const prepared = await fs.mkdtemp(path.join(this.directory, '.prepare-'));
       stage = prepared;
       await withBackupArchive(filename, async archive => {
+        checkRevision(archive.revision);
         const current = publicManifest(filename, archive.json('manifest.json'));
         if (!archive.directory.has('mediamanager.json')) throw new BackupRejection('unsupported_database', 'Unsupported backup database format.');
         const descriptor = archive.json('mediamanager.json');
         const plan = this.#plan(prepared, current, descriptor);
         await stageBackupArchive(archive, prepared, plan.files);
+        if (revision !== undefined) checkRevision(await archive.currentRevision());
         await this.#withRestoreFiles(plan, () => {});
         if (current.Options.Database) {
           const catalog: unknown = JSON.parse(await fs.readFile(stagedPath(plan, 'Database/catalog.json'), 'utf8'));

@@ -1,4 +1,4 @@
-import { BindingError, HttpResult, httpError, member, noContent, queryValue, requireMember } from './binding.js';
+import { BindingError, HttpResult, booleanValue, httpError, member, noContent, queryValue, requireMember } from './binding.js';
 import { BackupRejection } from '../system/backup-rejection.js';
 import { lifecycleResponse } from './system-lifecycle-routes.js';
 import type { LifecycleControl } from '../system/lifecycle.js';
@@ -22,10 +22,11 @@ export function registerBackupRoutes(add: RouteRegistrar, services: BackupRouteS
     if (!services.backups) throw httpError(503, 'The application has no backup directory.');
     return services.backups;
   };
-  add('GET', '/Backup', () => backups().list(), { policy });
+  add('GET', '/Backup', ({ query }) => backups().list(
+    booleanValue(queryValue(query, 'includeRevision'), 'includeRevision', false)), { policy });
   add('GET', '/Backup/Manifest', async ({ query }) => {
     const name = requireMember({ path: queryValue(query, 'path') }, 'path');
-    return await backups().manifest(name) ?? noContent();
+    return await backups().manifest(name, booleanValue(queryValue(query, 'includeRevision'), 'includeRevision', false)) ?? noContent();
   }, { policy });
   add('POST', '/Backup/Create', ({ body }) => {
     const options = { Database: true, Metadata: false, Subtitles: false, Trickplay: false };
@@ -38,7 +39,10 @@ export function registerBackupRoutes(add: RouteRegistrar, services: BackupRouteS
     return backups().create(options).catch(rejectBackup);
   }, { policy, body: true, optionalBody: true });
   add('POST', '/Backup/Restore', async ({ body }) => {
-    const reservation = await backups().stageRestore(requireMember(body, 'ArchiveFileName'), services.systemLifecycle).catch(rejectBackup);
+    const revision = member(body, 'ArchiveRevision');
+    if (revision !== undefined && (typeof revision !== 'string' || !/^[a-f0-9]{64}$/u.test(revision)))
+      throw new BindingError('ArchiveRevision', 'A backup archive revision is required.');
+    const reservation = await backups().stageRestore(requireMember(body, 'ArchiveFileName'), services.systemLifecycle, revision).catch(rejectBackup);
     return lifecycleResponse(reservation, { durable: true });
   }, { policy, body: true });
 }
