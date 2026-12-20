@@ -366,13 +366,12 @@ export class ChannelService {
           }
         }
         const externalFolderId = parent.Type === 'Channel' ? null : parent.ExternalId;
-        const result = await this.#cache().get(provider, user, externalFolderId);
         if (!nonemptyId(query.ParentId)) query.ParentId = owner.Id;
         // Keep the channel ownership boundary on both stale cleanup and item
         // queries so non-channel library records can never enter the selection.
         query.ChannelIds = [owner.Id]; query.GroupByPresentationUniqueKey = false;
-        if (result !== null) {
-          try {
+        await this.#cache().get(provider, user, externalFolderId, {
+          materialize: async result => {
             if (result.Items == null) throw libraryError(500, 'Object reference not set to an instance of an object.');
             const ids = [];
             for (const info of result.Items) ids.push((await materializeChannelItem(info, { provider, channel: owner, parent,
@@ -383,12 +382,8 @@ export class ChannelService {
               GroupByPresentationUniqueKey: false,
             };
             await this.library.deleteStaleChannelItems(staleQuery, ids, { user, parent, channelId: owner.Id, channelAccess });
-          } catch (error) {
-            try { await this.#cache().invalidate(provider, user, externalFolderId); }
-            catch (cleanupError) { try { void Promise.resolve(this.onError(cleanupError, 'Error invalidating channel cache file')).catch(() => {}); } catch { /* Best effort. */ } }
-            throw error;
-          }
-        }
+          },
+        });
         if (project === false) return this.library.queryChannelItems(query, { user, channelAccess, project });
         if (typeof project === 'function') return this.library.queryChannelItems(query, { user, channelAccess, project });
         return this.library.queryChannelItems(query, { user, channelAccess, project: true });

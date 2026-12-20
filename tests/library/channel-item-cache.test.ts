@@ -54,6 +54,38 @@ test('Channel cache serializes admitted fetches, cancels a waiter and drains its
   } finally { proceed.resolve(); await Promise.allSettled([first, waiter, same, closing]); await cache?.close(); await remove(root); }
 });
 
+test('Channel cache waits for catalog publication and retries rejected work on the original key', { timeout: 90000 }, async () => {
+  const cachePath = await mkdtemp(path.join(os.tmpdir(), 'channel-publish-'));
+  const channelId = 'ce100000000000000000000000000003', dataVersion = 'one';
+  const filename = channelDataCachePath({ cachePath, channelId, dataVersion });
+  const cache = new ChannelItemCache({ cachePath, fileSystem: testFileSystem, getChannelId: () => channelId });
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const failure = new Error('Rejected catalog write');
+  let fetches = 0, keys = 0, commits = 0;
+  const provider = { name: 'Controlled', dataVersion, getCacheKey() { keys++; return ''; },
+    async getChannelItems() { fetches++; return { Items: [] }; } };
+  try {
+    const first = cache.get(provider, null, null, { async materialize() {
+      entered.resolve(); await release.promise; throw failure;
+    } });
+    const rejected = assert.rejects(first, error => error === failure);
+    await within(entered.promise);
+    const next = cache.get(provider, null, null, { async materialize() {
+      await assert.rejects(readFile(filename), { code: 'ENOENT' });
+      commits++;
+    } });
+    void next.catch(() => {});
+    await assert.rejects(readFile(filename), { code: 'ENOENT' });
+    assert.equal(fetches, 1);
+    release.resolve();
+    await rejected;
+    assert.deepEqual((await within(next))!.Items, []);
+    assert.equal(await cache.get(provider, null, null, { async materialize() { assert.fail('Unexpected replay'); } }), null);
+    assert.deepEqual({ keys, fetches, commits }, { keys: 3, fetches: 2, commits: 1 });
+    assert.deepEqual(JSON.parse(await readFile(filename, 'utf8')), { Items: [] });
+  } finally { release.resolve(); await cache.close(); await remove(cachePath); }
+});
+
 test('Channel provider binding preserves explicit null source collections until the native materializer consumes them', () => {
   assert.equal(channelItemProviderResult(null), null);
   assert.equal(channelItemProviderResult({ Items: null })!.Items, null);

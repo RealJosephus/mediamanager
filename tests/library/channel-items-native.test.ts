@@ -20,7 +20,17 @@ const enabled = process.env.MEDIAMANAGER_JELLYFIN_DLL && process.env.MEDIAMANAGE
 test('actual Channel Items and Latest preserve cache, repository selection and sequential effects', { skip: !enabled, timeout: 900000 }, async t => {
   const output = path.join(validationOutputRoot(), 'channel-items-' + randomUUID());
   const privateRoot = path.join(output, 'private'); await mkdir(privateRoot, { recursive: true });
-  const input = makeInput(), bytes = Buffer.from(JSON.stringify(input)); const inputFile = path.join(output, 'input.json'); await writeFile(inputFile, bytes);
+  const input = makeInput();
+  // Keep the original Native observations. Also run the same providers through
+  // a complete refresh before paging, or a cache miss on retry after failure.
+  const controls = input.cases.filter(sample => sample.control).map(sample => {
+    const steps = [...sample.steps];
+    if (sample.control === 'full-refresh') steps.splice(2, 0, steps[0]);
+    else steps.splice(1, 0, { kind: 'expire' });
+    return { ...sample, name: sample.name + ' control', steps };
+  });
+  const bytes = Buffer.from(JSON.stringify({ ...input, cases: [...input.cases, ...controls] }));
+  const inputFile = path.join(output, 'input.json'); await writeFile(inputFile, bytes);
   const initialReport = { comparisons: [] as Array<{ name: string; observations: unknown; expected: unknown } | { name: string; result: unknown; channelsClosed: unknown; libraryClosed: unknown }>, differences: [] as Array<{ name: string; actual: unknown; expected: unknown; error: ReturnType<typeof errorRecord> }>, hardFailures: [] as Array<{ name: string; error: { type: unknown; status: {}; Message: unknown; StackTrace: unknown; }; }>, cleanup: {} as { referenceVerified?: boolean; private?: boolean; errors?: unknown }, componentAcceptance: false, phaseAcceptance: false, releaseAcceptance: false,
     boundary: { native: ['actual ChannelManager cache/materializer/Items/Latest', 'actual LibraryManager', 'actual EF SQLite repository/typed mapper', 'actual DtoService'],
       node: ['PluginHost/SDK', 'real PostgreSQL selections/temporary snapshots', 'ItemCreationService/repository updates/deletion', 'typed DTO/source cache'],
@@ -50,6 +60,13 @@ test('actual Channel Items and Latest preserve cache, repository selection and s
     }
     for (const [index, sample] of input.cases.entries()) await run(sample.name, async () => {
       const expected = (fixtureValue(native!, "results") as unknown[])[index]; assert.equal(fixtureValue(expected, "name"), sample.name); assert.equal(fixtureValue(expected, "steps", "length"), sample.steps.length);
+      const control = sample.control ? fixtureRows(native, 'results').find(row => row.name === sample.name + ' control') : undefined;
+      if (sample.control) {
+        assert.ok(control);
+        assert.equal(fixtureArray(control, 'steps').length, sample.steps.length + 1);
+        if (sample.control === 'retry') assert.equal(fixtureValue(control, 'steps', 1, 'action', 'value'), true);
+        else assert.equal(fixtureValue(control, 'steps', 2, 'action', 'value', 'TotalRecordCount'), 1);
+      }
       const fixture = await openScenario(sample, (expected as Parameters<typeof openScenario>[1]), path.join(privateRoot, 'node-' + index));
       try {
         const observations = [];
@@ -65,12 +82,27 @@ test('actual Channel Items and Latest preserve cache, repository selection and s
             assert.equal(items.length, 2); assert.ok(items.some(item => item.Name === 'Retained ordinary media'));
           }
           const actual = await fixture.step(step);
-          compare(sample.name + ':' + stepIndex + ': actual action', projectChannelAction(comparable(actual.action), fixture.root), projectChannelAction(comparable(nativeAction), fixtureString(expected, 'root')));
+          const retry = sample.control === 'retry';
+          const refreshed = sample.control === 'full-refresh' && stepIndex >= 2;
+          const useControl = refreshed || (retry && stepIndex === 1);
+          const reference = useControl ? control! : expected;
+          const referenceStep = useControl ? fixtureRows(control, 'steps')[stepIndex + 1] : nativeStep;
+          const referenceAction = fixtureObject(referenceStep, 'action');
+          if (refreshed) {
+            assert.equal(fixtureValue(nativeAction, 'value', 'TotalRecordCount'), 2);
+            assert.equal(fixtureValue(referenceAction, 'value', 'TotalRecordCount'), 1);
+          }
+          if (retry) {
+            assert.equal(fixtureValue(referenceAction, 'failure', 'status'), 500);
+            assert.equal(fixtureArray(nativeStep, 'cacheFiles').length, 1);
+            assert.deepEqual(actual.cacheFiles, []);
+          }
+          compare(sample.name + ':' + stepIndex + ': actual action', projectChannelAction(comparable(actual.action), fixture.root), projectChannelAction(comparable(referenceAction), fixtureString(reference, 'root')));
           for (const field of (['persisted', 'warm'] as const)) compare(sample.name + ':' + stepIndex + ': ' + field,
-            projectChannelEntitySummaries((actual[field] as { Path: string; }[]), fixture.root), projectChannelEntitySummaries(fixtureRows(nativeStep, field), fixtureString(expected, 'root')));
-          for (const field of (['calls', 'queue'] as const)) compare(sample.name + ':' + stepIndex + ': ' + field, actual[field], nativeStep[field]);
+            projectChannelEntitySummaries((actual[field] as { Path: string; }[]), fixture.root), projectChannelEntitySummaries(fixtureRows(referenceStep, field), fixtureString(reference, 'root')));
+          for (const field of (['calls', 'queue'] as const)) compare(sample.name + ':' + stepIndex + ': ' + field, actual[field], (retry ? referenceStep : nativeStep)[field]);
           for (const field of (['cacheFiles', 'mediaFiles'] as const)) compare(sample.name + ':' + stepIndex + ': ' + field,
-            cacheObservation(actual[field]), cacheObservation(fixtureRows(nativeStep, field) as Parameters<typeof cacheObservation>[0]));
+            cacheObservation(actual[field]), retry && field === 'cacheFiles' ? [] : cacheObservation(fixtureRows(referenceStep, field) as Parameters<typeof cacheObservation>[0]));
           if (step.kind === 'items' || step.kind === 'latest') {
             assert.ok(actual.calls.filter(value => (value as Record<string, unknown>).kind === 'items').every(value => (value as Record<string, unknown>).SortBy === null && (value as Record<string, unknown>).SortDescending === false && (value as Record<string, unknown>).StartIndex === null && (value as Record<string, unknown>).Limit === null));
           }

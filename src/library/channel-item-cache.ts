@@ -12,6 +12,7 @@ import type { ChannelItemResult } from './channel-item-data.js';
 type Text = string | null | undefined;
 type ChannelCacheProvider = Pick<ChannelProvider, 'name' | 'dataVersion' | 'getCacheKey' | 'getChannelItems'>;
 type ChannelCacheUser = { Id: string };
+type CacheReadOptions = { signal?: AbortSignal; materialize?(result: ChannelItemResult): Promise<void> };
 type ChannelCacheOptions = { cachePath: string; fileSystem: ImageAssetFileSystem; getChannelId(provider: ChannelCacheProvider): string;
   now?(): bigint; onError?(error: unknown, message: string): unknown };
 interface ChannelCachePath {
@@ -64,9 +65,9 @@ export class ChannelItemCache {
   }
   get cachePath() { return this.pathOptions.cachePath; }
   get(provider: ChannelCacheProvider, user: ChannelCacheUser | null | undefined, externalFolderId: Text,
-    { signal }: { signal?: AbortSignal } = {}) {
+    options: CacheReadOptions = {}) {
     if (this.#closing) return Promise.reject(libraryError(503, 'Channel item cache is closing.'));
-    const pending = Promise.resolve().then(() => this.#get(provider, user, externalFolderId, signal)); this.#operations.add(pending);
+    const pending = Promise.resolve().then(() => this.#get(provider, user, externalFolderId, options)); this.#operations.add(pending);
     const done = () => this.#operations.delete(pending); void pending.then(done, done); return pending;
   }
   async #fresh(assets: MetadataImageAssets, filename: string, signal?: AbortSignal) {
@@ -89,7 +90,7 @@ export class ChannelItemCache {
     }
   }
   async #get(provider: ChannelCacheProvider, user: ChannelCacheUser | null | undefined, externalFolderId: Text,
-    signal?: AbortSignal): Promise<ChannelItemResult | null> {
+    { signal, materialize }: CacheReadOptions): Promise<ChannelItemResult | null> {
     const cachePath = this.cachePath, assets = new MetadataImageAssets({ fileSystem: this.fileSystem, stateRoots: [cachePath] });
     const userId = user ? dtoId(user.Id) : null;
     const userCacheKey = provider.getCacheKey ? await provider.getCacheKey(userId) : '';
@@ -104,19 +105,21 @@ export class ChannelItemCache {
       const result = channelItemProviderResult(await provider.getChannelItems({ UserId: userId ?? '0'.repeat(32), FolderId: externalFolderId,
         StartIndex: null, Limit: null, SortBy: null, SortDescending: false }, { signal }));
       if (result == null) throw libraryError(500, 'Channel returned a null result from GetChannelItems');
-      try { await assets.write(filename, writeChannelItemResult(result), { atomic: true }); }
-      catch (error) { try { void Promise.resolve(this.onError(error, 'Error writing to channel cache file: ' + filename)).catch(() => {}); } catch { /* Native logging does not replace the provider result. */ } }
+      // Capture the original DTO before materialization mutates it. A fresh cache
+      // promises that the catalog is ready, including deletion of stale items.
+      const report = (error: unknown) => {
+        try { void Promise.resolve(this.onError(error, 'Error writing to channel cache file: ' + filename)).catch(() => {}); }
+        catch { /* Native logging does not replace the provider result. */ }
+      };
+      let bytes: Buffer | undefined;
+      try { bytes = writeChannelItemResult(result); } catch (error) { report(error); }
+      await materialize?.(result);
+      if (bytes) {
+        try { await assets.write(filename, bytes, { atomic: true }); }
+        catch (error) { report(error); }
+      }
       return result;
     } finally { completion.resolve(); }
-  }
-  async invalidate(provider: ChannelCacheProvider, user: ChannelCacheUser | null | undefined, externalFolderId: Text): Promise<void> {
-    const cachePath = this.cachePath, assets = new MetadataImageAssets({ fileSystem: this.fileSystem, stateRoots: [cachePath] });
-    const userId = user ? dtoId(user.Id) : null;
-    const userCacheKey = provider.getCacheKey ? await provider.getCacheKey(userId) : '';
-    const filename = channelDataCachePath({ cachePath, channelId: this.getChannelId(provider), dataVersion: provider.dataVersion,
-      userCacheKey, externalFolderId });
-    try { await assets.delete(filename); }
-    catch (error) { if (!ioError(error)) throw error; }
   }
   close() {
     return this.#closing ??= (async () => { while (this.#operations.size) await Promise.allSettled([...this.#operations]); await this.#tail; })();
