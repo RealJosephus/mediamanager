@@ -40,7 +40,8 @@ export function registerConfigurationRoutes(add: RouteRegistrar, services: Confi
   }
   add('GET', '/System/Configuration', context => context.embyClient && (context.auth.IsAdministrator || context.auth.IsApiKey)
     ? embyConfiguration(services) : serverConfigurationDto(services.configuration));
-  add('POST', '/System/Configuration', async context => {
+  const bindServer = configurationRequest(bindServerConfiguration);
+  add<'/System/Configuration', ReturnType<typeof bindServer>>('POST', '/System/Configuration', async context => {
     const request = context.body;
     if (request.emby) await serialize(() => saveEmbyConfiguration(services, request.value, false));
     else {
@@ -50,7 +51,7 @@ export function registerConfigurationRoutes(add: RouteRegistrar, services: Confi
     return noContent();
   }, { policy: elevated, body: true, bodyParameter: 'configuration',
     bodyType: 'MediaBrowser.Model.Configuration.ServerConfigurationDto',
-    bindBody: configurationRequest(bindServerConfiguration) });
+    bindBody: bindServer });
   add('POST', '/System/Configuration/Partial', async context => {
     await serialize(() => saveEmbyConfiguration(services, context.body, true));
     return noContent();
@@ -102,14 +103,15 @@ export function registerConfigurationRoutes(add: RouteRegistrar, services: Confi
       }, { policy: context => key === 'encoding' && context.embyClient ? elevated : 'Default' });
       if (key === 'encoding') {
         const model = namedConfigurationBody(key);
-        add('POST', route, async ({ body }) => {
+        const bindEncoding = configurationRequest(model.bindBody);
+        add<typeof route, ReturnType<typeof bindEncoding>>('POST', route, async ({ body }) => {
           await serialize(async () => {
             if (!body.emby) return namedConfiguration.saveConfiguration(key, body.value);
             const current = await encoding();
             await namedConfiguration.saveConfiguration(key, embyEncodingUpdate(current, body.value, encoder?.capabilities ?? {}));
           });
           return noContent();
-        }, { policy: elevated, ...model, bindBody: configurationRequest(model.bindBody) });
+        }, { policy: elevated, ...model, bindBody: bindEncoding });
         continue;
       }
       add('POST', route, async ({ body }) => {
