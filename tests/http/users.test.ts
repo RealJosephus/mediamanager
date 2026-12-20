@@ -71,6 +71,54 @@ async function setup(t: import('node:test').TestContext) {
   return { runtime, request, admin, adminToken: login.data.AccessToken, logDirectoryPath };
 }
 
+test('administrator edits round trip stored permissions and reject stale account documents', async t => {
+  const { runtime, request, adminToken } = await setup(t);
+  const created = await runtime.users.createUser({ Name: 'Viewer' });
+  const login = await request('/Users/AuthenticateByName', { method: 'POST', body: { Username: created.Name, Pw: '' } });
+  assert.equal(login.status, 200);
+  const base = '/Users/' + created.Id;
+  const reader = { token: login.data.AccessToken }, elevated = { token: adminToken, device: 'admin-device' };
+  type Snapshot = TestedUser & { Revisions: { Policy: string; Configuration: string } };
+  const read = async () => {
+    const result = await request<Snapshot>(base + '/Administration', elevated);
+    assert.equal(result.status, 200);
+    return result.data;
+  };
+  assert.equal((await request(base + '/Administration')).status, 401);
+  assert.equal((await request(base + '/Administration', reader)).status, 403);
+  const before = await read();
+  const folder = '11111111111111111111111111111111', channel = '22222222222222222222222222222222';
+  const policy = { ...before.Policy, EnableLyricManagement: true, BlockedMediaFolders: [folder], BlockedChannels: [channel] };
+  const save = (part: 'Policy' | 'Configuration', revision: string, body: Record<string, unknown>) =>
+    request(base + '/' + part + '?administrationRevision=' + revision, { ...elevated, method: 'POST', body });
+  assert.equal((await save('Policy', 'invalid', policy)).status, 400);
+  assert.equal((await save('Policy', before.Revisions.Configuration, policy)).status, 409);
+  assert.equal((await save('Policy', before.Revisions.Policy, policy)).status, 204);
+  const changed = await read();
+  assert.equal(changed.Policy.EnableLyricManagement, true);
+  assert.deepEqual(changed.Policy.BlockedMediaFolders, [folder]);
+  assert.deepEqual(changed.Policy.BlockedChannels, [channel]);
+  assert.notEqual(changed.Revisions.Policy, before.Revisions.Policy);
+  assert.equal(changed.Revisions.Configuration, before.Revisions.Configuration);
+  const native = (await request<TestedUser>(base, elevated)).data;
+  assert.equal(Object.hasOwn(native, 'Revisions'), false);
+  assert.equal(native.Policy.EnableLyricManagement, false);
+  assert.equal((await save('Policy', before.Revisions.Policy, { ...before.Policy })).status, 409);
+  const settings = { ...before.Configuration, AudioLanguagePreference: 'fra' };
+  assert.equal((await request(base + '/Configuration?administrationRevision=' + before.Revisions.Configuration,
+    { ...reader, method: 'POST', body: settings })).status, 403);
+  assert.equal((await save('Configuration', before.Revisions.Configuration, settings)).status, 204);
+  assert.equal((await save('Configuration', before.Revisions.Configuration, { ...before.Configuration })).status, 409);
+  assert.equal((await read()).Configuration.AudioLanguagePreference, 'fra');
+  const writes = await Promise.all([1, 2].map(limit => save('Policy', changed.Revisions.Policy,
+    { ...changed.Policy, MaxActiveSessions: limit, BlockedMediaFolders: [], BlockedChannels: [] })));
+  assert.deepEqual(writes.map(result => result.status).sort(), [204, 409]);
+  const latest = await read();
+  assert.equal(latest.Policy.EnableLyricManagement, true);
+  assert.deepEqual(latest.Policy.BlockedMediaFolders, []);
+  assert.deepEqual(latest.Policy.BlockedChannels, []);
+});
+
 test('Emby previews and deletes only authorized playlists, profile images and artwork', async t => {
   const { runtime, request, admin, adminToken } = await setup(t);
   const owner = await runtime.users.createUser({ Name: 'Owner', Password: 'password' });

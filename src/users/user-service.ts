@@ -1,6 +1,6 @@
 import { nativeTextBytes, decodeNativeTextBytes, nativeTextOrdinalIgnoreCaseKey } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { userInfo } from 'node:os';
 import { EventEmitter } from 'node:events';
 import { isDeepStrictEqual } from 'node:util';
@@ -152,7 +152,12 @@ async function creationState(database: UserDatabase, normalizedUsername: string)
 
 interface CreationTemplate { source: string; policy: boolean; configuration: boolean; data: boolean }
 const blockedAccessPreferences = ['BlockedChannels', 'BlockedMediaFolders'] as const;
-interface PolicyUpdateOptions { currentToken?: string | null; emby?: boolean }
+interface PolicyUpdateOptions { currentToken?: string | null; emby?: boolean; revision?: string }
+
+function administrationRevision(user: UserSnapshot, part: 'Policy' | 'Configuration', values: UserConfiguration | UserPolicy) {
+  // Login activity must not invalidate an unrelated settings form.
+  return createHash('sha256').update(JSON.stringify([user.Id, user.Username, part, values])).digest('hex');
+}
 
 async function insertUser(database: UserDatabase, name: string, permissions = defaultPermissions(), template?: CreationTemplate) {
   const state = await creationState(database, upperInvariant(name));
@@ -406,11 +411,11 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     return entries;
   }
 
-  getPolicy(user: UserWithRelations): UserPolicy {
+  getPolicy(user: UserWithRelations, stored = false): UserPolicy {
     const policy = defaultPolicy();
     for (const name of permissionNames) policy[name] = user.Permissions.find(row => row.Kind === permissionNames.indexOf(name))?.Value ?? false;
     // UserManager.GetUserDto leaves this field at its default even when the permission is enabled.
-    policy.EnableLyricManagement = false;
+    if (!stored) policy.EnableLyricManagement = false;
     Object.assign(policy, { MaxParentalRating: user.MaxParentalRatingScore, MaxParentalSubRating: user.MaxParentalRatingSubScore,
       EnableUserPreferenceAccess: user.EnableUserPreferenceAccess, RemoteClientBitrateLimit: user.RemoteClientBitrateLimit ?? 0,
       AuthenticationProviderId: user.AuthenticationProviderId, PasswordResetProviderId: user.PasswordResetProviderId,
@@ -442,11 +447,16 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     };
   }
 
-  getUserDto(user: UserSnapshot | null | undefined) {
+  getUserDto(user: UserSnapshot | null | undefined, administration = false) {
     if (!user) throw domainError(404, 'User not found');
+    const Policy = administration ? this.getPolicy(user, true) : user.Policy;
+    const Configuration = this.getConfiguration(user);
     return { Name: user.Username, ServerId: this.serverId, Id: wireGuid(user.Id), PrimaryImageTag: this.primaryImageTag(user), HasPassword: true, HasConfiguredPassword: true, HasConfiguredEasyPassword: false,
     EnableAutoLogin: user.EnableAutoLogin, LastLoginDate: wireDate(user.LastLoginDate), LastActivityDate: wireDate(user.LastActivityDate),
-    Configuration: this.getConfiguration(user), Policy: user.Policy };
+    Configuration, Policy, ...(administration && { Revisions: {
+      Policy: administrationRevision(user, 'Policy', Policy),
+      Configuration: administrationRevision(user, 'Configuration', Configuration),
+    } }) };
   }
 
   primaryImageTag(user: UserSnapshot | null | undefined) {
@@ -643,12 +653,14 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     return this.store.run(database => readEmbyPreferences(database, id));
   }
 
-  async updateConfiguration(id: unknown, request: unknown, { partial = false, emby }: {
-    partial?: boolean; emby?: Partial<EmbyPreferences>;
+  async updateConfiguration(id: unknown, request: unknown, { partial = false, emby, revision }: {
+    partial?: boolean; emby?: Partial<EmbyPreferences>; revision?: string;
   } = {}) {
     return this.store.transaction(async database => {
       const user = await this.loadUser(database, id);
       if (!user) throw domainError(404, 'User not found');
+      if (revision !== undefined && revision !== administrationRevision(user, 'Configuration', this.getConfiguration(user)))
+        throw domainError(409, 'The account settings changed.');
       await this.#applyConfiguration(database, user, request, partial);
       if (emby) await writeEmbyPreferences(database, user.Id, emby);
     });
@@ -679,7 +691,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     return this.store.serializeUserAdministration(() => this.#updatePolicy(id, request, options));
   }
 
-  async #updatePolicy(id: unknown, request: unknown, { currentToken = null, emby }: PolicyUpdateOptions) {
+  async #updatePolicy(id: unknown, request: unknown, { currentToken = null, emby, revision }: PolicyUpdateOptions) {
     const policy = normalizeMembers(request, defaultPolicy());
     for (const key of ['AuthenticationProviderId', 'PasswordResetProviderId'] as const) {
       const value = policy[key];
@@ -688,6 +700,8 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     const result = await this.store.transaction(async database => {
       const user = await this.loadUser(database, id);
       if (!user) throw domainError(404, 'User not found');
+      if (revision !== undefined && revision !== administrationRevision(user, 'Policy', this.getPolicy(user, true)))
+        throw domainError(409, 'The account permissions changed.');
       const administrators = await database.rows('Permissions', {
         where: { Kind: permissionNames.indexOf('IsAdministrator'), Value: true }, columns: ['Id'], limit: 2
       });
@@ -718,7 +732,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
       for (const name of policyPreferences) await this.setPreference(database, user, name, policy[name] ?? (name === 'BlockUnratedItems' ? [] : null));
       // Emby Access sends null when switching from an imported blocklist to
       // an explicit selection. Jellyfin treats both legacy lists as read-only.
-      if (emby && request && typeof request === 'object') for (const name of blockedAccessPreferences) {
+      if ((emby || revision !== undefined) && request && typeof request === 'object') for (const name of blockedAccessPreferences) {
         if (Object.hasOwn(request, name)) await this.setPreference(database, user, name, policy[name] ?? []);
       }
       return { user: await this.loadUser(database, id), revoke: policy.IsDisabled && !user.Policy.IsDisabled };

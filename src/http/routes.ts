@@ -280,14 +280,27 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const template = context.embyClient ? embyCreationTemplate(context.body) : undefined;
     return userResponse(context, users.createUser(body, template));
   }, { policy: 'RequiresElevation', body: true, allowForm: 'emby' });
+  function administrationRevision(context: UserContext) {
+    const revision = query(context, 'administrationRevision');
+    if (revision === undefined) return;
+    if (!context.auth.IsAdministrator) throw httpError(403, 'Forbidden');
+    if (!/^[a-f0-9]{64}$/u.test(revision)) throw new BindingError('administrationRevision', 'Invalid account revision.');
+    return revision;
+  }
+  add('GET', '/Users/{userId}/Administration', async context => {
+    const user = await users.getUser(guid(context, 'userId'));
+    return users.getUserDto(user, true);
+  }, { policy: 'RequiresElevation' });
   add('POST', '/Users/{userId}/Policy', async context => {
     const body = validateUserBody('policy', context.body, context.embyClient);
-    await users.updatePolicy(guid(context, 'userId'), body, { currentToken: context.auth.Token, emby: context.embyClient });
+    await users.updatePolicy(guid(context, 'userId'), body, { currentToken: context.auth.Token, emby: context.embyClient,
+      revision: administrationRevision(context) });
     return noContent();
   }, { policy: 'RequiresElevation', body: true });
   add('POST', ['/Users/Configuration', '/Users/{userId}/Configuration'], async context => {
     const body = validateUserBody('configuration', context.body);
     await users.updateConfiguration((await updateTarget(context, 'User configuration update not allowed')).Id, body, {
+      revision: administrationRevision(context),
       emby: context.embyClient ? embyPreferencePatch(context.body, body, false) : undefined,
     });
     return noContent();
