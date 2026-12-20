@@ -666,13 +666,17 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     });
   }
 
-  async updateUser(id: unknown, request: unknown) {
+  async updateUser(id: unknown, request: unknown, revision?: string) {
     const dto = normalizeMembers(request, { Name: null, Configuration: defaultConfiguration() });
     const name = dto.Name;
     validateUsername(name);
     const updated = await this.store.transaction(async database => {
       let user = await this.loadUser(database, id);
       if (!user) throw domainError(404, 'User not found');
+      // The native rename DTO also replaces preferences. Check both the old
+      // name and the current settings before changing either in this transaction.
+      if (revision !== undefined && revision !== administrationRevision(user, 'Configuration', this.getConfiguration(user)))
+        throw domainError(409, 'The account settings changed.');
       if (name !== user.Username) {
         const userId = user.Id;
         if ((await database.rows('Users', {

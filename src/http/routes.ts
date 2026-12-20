@@ -347,7 +347,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   }, { body: true, allowForm: 'emby' });
   add('POST', ['/Users', '/Users/{userId}'], async context => {
     const body = validateUserBody('update', context.body);
-    await users.updateUser((await updateTarget(context, 'User update not allowed.')).Id, body);
+    await users.updateUser((await updateTarget(context, 'User update not allowed.')).Id, body, administrationRevision(context));
     return noContent();
   }, { body: true });
   add('GET', '/Users/{userId}', async context => {

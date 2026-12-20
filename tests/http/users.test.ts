@@ -128,6 +128,19 @@ test('administrator edits round trip stored permissions and reject stale account
   assert.equal(latest.Policy.EnableLyricManagement, true);
   assert.deepEqual(latest.Policy.BlockedMediaFolders, []);
   assert.deepEqual(latest.Policy.BlockedChannels, []);
+  const rename = (snapshot: Snapshot, Name: string, auth = elevated) =>
+    request(base + '?administrationRevision=' + snapshot.Revisions.Configuration,
+      { ...auth, method: 'POST', body: { Id: snapshot.Id, Name, Configuration: snapshot.Configuration, Policy: snapshot.Policy } });
+  assert.equal((await rename(updated, 'Stale name')).status, 409);
+  assert.equal((await read()).Name, created.Name);
+  assert.equal((await rename(latest, 'Renamed', { ...reader, device: 'http-device' })).status, 403);
+  assert.equal((await rename(latest, 'Renamed')).status, 204);
+  assert.equal((await rename(latest, 'Other name')).status, 409);
+  const renamed = await read();
+  assert.equal(renamed.Name, 'Renamed');
+  assert.deepEqual(renamed.Configuration, latest.Configuration);
+  assert.deepEqual(renamed.Policy, latest.Policy);
+  assert.equal((await save('Policy', latest.Revisions.Policy, { ...latest.Policy })).status, 409);
 });
 
 test('Emby previews and deletes only authorized playlists, profile images and artwork', async t => {
