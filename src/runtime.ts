@@ -819,7 +819,7 @@ export async function createRuntime(options: RuntimeOptions) {
     });
     rollback.push(() => countries.close());
     await countries.initialize();
-    const sources = liveTvSources = new LiveTvSourcesService({ liveTv, plugins, fileSystem, get cachePath() { return applicationPaths.cachePath; }, onError,
+    const sources = liveTvSources = new LiveTvSourcesService({ liveTv, plugins, onError,
       getCulture: () => localization.context.culture,
       refreshGuide: () => { void tasks.cancelIfRunningAndQueue(refreshGuideTaskId).catch(error => {
         if (failureProperty(error, 'code') !== 'cancelled') onError?.(error);

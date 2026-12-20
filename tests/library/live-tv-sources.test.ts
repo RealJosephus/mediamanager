@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { buildLiveTvFixturePackage } from '../helpers/live-tv-plugin-package.ts';
+import type { ControlledCache } from './fixtures/live-tv-sources/plugin/index.mts';
 import { createHash, randomUUID } from 'node:crypto';
 import { recordOracle } from '../../tools/validation/oracle.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
@@ -34,6 +35,17 @@ function errorDiagnostic(error: unknown, seen = new Set()): unknown {
 }
 const tunerId = 'a9500000000000000000000000000001', listingId = 'a9500000000000000000000000000002';
 const channel = { Id: 'T1', Name: 'A-B channel', Number: '3', TunerChannelId: 'I42.json.schedulesdirect.org', TunerHostId: tunerId };
+
+async function installCacheProviders(root: string, cache: ControlledCache) {
+  const plugins = await PluginHost.open({ directory: path.join(root, 'plugins'), preinstalled: false,
+    options: { 'source-controls': { cache, tuners: [{ name: 'Controlled tuner', type: 'controlled' }],
+      listings: [{ name: 'Controlled listings', type: 'controlled' }],
+      invoke() { throw new Error('Cache cleanup must not read the upstream source.'); } } } });
+  try {
+    await plugins.install(await buildLiveTvFixturePackage(new URL('./fixtures/live-tv-sources/plugin/', import.meta.url), root));
+    return plugins;
+  } catch (error) { await plugins.close(); throw error; }
+}
 
 interface SourceOperation {
   name: string;
@@ -218,7 +230,9 @@ test('source managers match actual native validation, mapping, cache and failure
       };
       try {
         plugins = await PluginHost.open({ directory: path.join(root, 'plugins'), preinstalled: false,
-          options: { 'source-controls': { tuners: input.tuners, listings: input.listings, invoke(kind: unknown, method: unknown, definition: { type: unknown; channelsFailure: unknown; channels: unknown; discoveryFailure: unknown; devices: unknown[] }, args: Array<{ FriendlyName: string; Username: string; Id: unknown; signal: unknown }>) {
+          options: { 'source-controls': { tuners: input.tuners, listings: input.listings,
+            cache: { root: () => cachePath, stat: fs.stat, unlink: fs.unlink },
+            invoke(kind: unknown, method: unknown, definition: { type: unknown; channelsFailure: unknown; channels: unknown; discoveryFailure: unknown; devices: unknown[] }, args: Array<{ FriendlyName: string; Username: string; Id: unknown; signal: unknown }>) {
             assert.ok(args.at(-1)!.signal instanceof AbortSignal, 'Installed source methods receive the formal plugin cancellation scope.');
             const type = definition.type;
             if (kind === 'tuner' && method === 'validate') {
@@ -256,7 +270,7 @@ test('source managers match actual native validation, mapping, cache and failure
         } } });
         await liveTv.saveConfiguration(liveTvOptions(sample.configuration));
         liveTv.on('updating', ({ configuration }) => trace('save', configuration));
-        service = new LiveTvSourcesService({ liveTv, plugins, fileSystem: fs, cachePath,
+        service = new LiveTvSourcesService({ liveTv, plugins,
           refreshGuide: () => { trace('refresh'); if (operation.failure === 'refresh') throw new Error('Controlled refresh failure.'); },
           onError: diagnostic('sources') });
         const resolve = (value: string | null | undefined) => typeof value === 'string' && value.startsWith('@') ? bindings[value.slice(1)] : value;
@@ -372,15 +386,19 @@ test('source cache deletion uses filesystem codes and preserves the already save
     const diagnostics: Array<{ phase: string; error: { code: unknown } }> = [];
     let phase = 'operation', refreshes = 0, faultObserved = false, service: InstanceType<typeof LiveTvSourcesService> | undefined;
     const failed = () => { faultObserved = true; throw Object.assign(new Error('Controlled cache operation failure.'), { code }); };
+    const plugins = await installCacheProviders(root, {
+      root: () => cachePath,
+      async stat(filename) {
+        if (filename === target && stage === 'stat') failed();
+        return fs.stat(filename);
+      },
+      async unlink(filename) {
+        if (filename === target && stage === 'unlink') failed();
+        return fs.unlink(filename);
+      },
+    });
     try {
-      service = new LiveTvSourcesService({ liveTv, plugins: { entries: () => [] }, cachePath,
-        fileSystem: testDouble<NonNullable<NonNullable<ConstructorParameters<typeof LiveTvSourcesService>[0]>["fileSystem"]>>({ ...fs, async stat(filename: string) {
-          if (filename === target && stage === 'stat') failed();
-          return fs.stat(filename);
-        }, async unlink(filename) {
-          if (filename === target && stage === 'unlink') failed();
-          return fs.unlink(filename);
-        } }), refreshGuide: async () => { refreshes++; },
+      service = new LiveTvSourcesService({ liveTv, plugins, refreshGuide: async () => { refreshes++; },
         onError: error => diagnostics.push({ phase, error: (errorDiagnostic(error) as { code: unknown; }) }) });
       const pending = kind === 'tuner' ? service.deleteTunerHost(tunerId) : service.deleteListingsProvider(listingId);
       if (rejects) await assert.rejects(pending, error => {
@@ -398,7 +416,7 @@ test('source cache deletion uses filesystem codes and preserves the already save
       t.diagnostic(JSON.stringify({ name, kind, stage, code, rejects, refreshes, savedConfiguration: expected,
         cacheBytes: await fs.readFile(target, 'utf8'), resourcesClosed: true, diagnostics, unclassified }));
       assert.deepEqual(unclassified, [], 'Only the actual controlled cache failure is an admitted diagnostic.');
-    } finally { await Promise.allSettled([service?.close(), liveTv.close()]); }
+    } finally { await Promise.allSettled([service?.close(), liveTv.close()]); await plugins.close(); }
   });
 });
 
@@ -414,7 +432,7 @@ test('provider metadata failures consume semantic support codes and retain chann
       admitMutation() { throw new Error('Unexpected mutation admission.'); },
     }, plugins: testDouble<NonNullable<NonNullable<ConstructorParameters<typeof LiveTvSourcesService>[0]>["plugins"]>>({ entries: kind => kind === 'listings' ? [{ type: 'controlled', async getChannels() {
       calls++; throw Object.assign(new Error('Controlled provider metadata failure.'), { code });
-    } }] : [] }), fileSystem: fs, cachePath: path.resolve('isolated-source-metadata-cache'), refreshGuide: async () => {},
+    } }] : [] }), refreshGuide: async () => {},
     onError: error => diagnostics.push({ phase, error: (errorDiagnostic(error) as { code: string; }) }) });
     try {
       await service.addProviderMetadata(channels);
@@ -441,13 +459,13 @@ test('source cache cleanup follows the active root and retains old tuner and XML
   await fs.writeFile(path.join(first, previousTuner + '_channels'), 'first-root cleanup');
   const liveTv = new LiveTvService({ configurationDirectoryPath: directory });
   let cachePath = first, service: InstanceType<typeof LiveTvSourcesService> | undefined;
+  const plugins = await installCacheProviders(root, { root: () => cachePath, stat: fs.stat, unlink: fs.unlink });
   try {
     await liveTv.saveConfiguration(liveTvOptions({
       TunerHosts: [{ Id: previousTuner, Type: 'controlled' }, { Id: tunerId, Type: 'controlled' }],
       ListingProviders: [{ Id: listingId, Type: 'controlled' }],
     }));
-    service = new LiveTvSourcesService({ liveTv, plugins: { entries: () => [] }, fileSystem: fs,
-      get cachePath() { return cachePath; }, refreshGuide: async () => {} });
+    service = new LiveTvSourcesService({ liveTv, plugins, refreshGuide: async () => {} });
     await service.deleteTunerHost(previousTuner);
     await assert.rejects(fs.stat(path.join(first, previousTuner + '_channels')), { code: 'ENOENT' });
     cachePath = second;
@@ -462,5 +480,5 @@ test('source cache cleanup follows the active root and retains old tuner and XML
     await service.close(); await liveTv.close();
     assert.deepEqual(await readConfigurationFile(path.join(directory, 'livetv.xml'), 'livetv', { reader: liveTvConfigurationReader }), configuration);
     await assert.rejects(service.getTunerHostTypes(), { status: 503 });
-  } finally { await Promise.allSettled([service?.close(), liveTv.close()]); }
+  } finally { await Promise.allSettled([service?.close(), liveTv.close()]); await plugins.close(); }
 });

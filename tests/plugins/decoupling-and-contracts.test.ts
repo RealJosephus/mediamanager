@@ -164,14 +164,11 @@ test('LiveTvSourcesService delegates country discovery and tuner cache deletion 
   const sources = new LiveTvSourcesService({
     liveTv,
     plugins,
-    fileSystem: testDouble<SourcesOptions['fileSystem']>({
-      stat: async () => { throw new Error('host must not touch plugin cache directly'); },
-      unlink: async () => { throw new Error('host must not unlink plugin cache directly'); },
-    }),
-    cachePath: path.resolve('cache-dir'),
     refreshGuide: async () => {},
   });
 
+  assert.equal('fileSystem' in sources, false);
+  assert.equal('cachePath' in sources, false);
   await assert.rejects(sources.getCountries(), { status: 503 });
   activeListings = [{ type: 'schedulesdirect', name: 'Schedules Direct', getCountries: async () => Buffer.from('{"US":[]}') }];
   assert.equal((await sources.getCountries()).toString('utf8'), '{"US":[]}');

@@ -1,4 +1,3 @@
-import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import model from '../core/resources/live-tv-configuration-model.json' with { type: 'json' };
 import { clrTrim } from '../metadata/whitespace.js';
@@ -9,7 +8,6 @@ import type { LiveTvChannelMapping, LiveTvConfigurationStore, LiveTvListingsConf
 import type { PluginHost } from '../plugins/host.js';
 import type { ListingsDate, ListingsRequest, LiveTvListingsProvider } from '../plugins/listings-provider-types.js';
 import type { LiveTvTunerChannel, LiveTvTunerProvider, TunerHostInfo, TunerRequest } from '../plugins/tuner-provider-types.js';
-import type { StorageFileSystem } from '../storage/files.js';
 import type { GuideChannelInfo } from './live-tv-guide-channel.js';
 
 export type Work<Result> = Result | PromiseLike<Result>;
@@ -25,8 +23,6 @@ type ListingsSelection = { info: LiveTvListingsConfiguration; provider: LiveTvLi
 interface SourceOptions {
   liveTv: Pick<LiveTvConfigurationStore, 'admitRead' | 'admitMutation'>;
   plugins: Pick<PluginHost, 'entries'>;
-  fileSystem: Pick<StorageFileSystem, 'stat' | 'unlink'>;
-  cachePath: string;
   refreshGuide(): Work<unknown>;
   getCulture?(): string;
   newId?(): string;
@@ -123,24 +119,20 @@ export class LiveTvSourcesService {
 
   declare readonly liveTv: SourceOptions['liveTv'];
   declare readonly plugins: SourceOptions['plugins'];
-  declare readonly fileSystem: SourceOptions['fileSystem'];
   declare readonly refreshGuide: SourceOptions['refreshGuide'];
   declare readonly getCulture: NonNullable<SourceOptions['getCulture']>;
   declare readonly newId: NonNullable<SourceOptions['newId']>;
   declare readonly onError: NonNullable<SourceOptions['onError']>;
-  declare readonly pathOptions: SourceOptions;
 
   constructor(options: Partial<SourceOptions> = {}) {
-    const { liveTv, plugins, fileSystem, cachePath, refreshGuide,
+    const { liveTv, plugins, refreshGuide,
       getCulture = () => 'en-US', newId = () => randomUUID().replaceAll('-', ''), onError = () => {} } = options;
     if (typeof liveTv?.admitMutation !== 'function' || typeof liveTv?.admitRead !== 'function'
-      || typeof plugins?.entries !== 'function' || typeof refreshGuide !== 'function' || typeof getCulture !== 'function'
-      || typeof fileSystem?.unlink !== 'function' || !path.isAbsolute(cachePath ?? '')) {
-      throw new TypeError('Live TV sources require configuration admission, plugins, mapped caches and guide refresh.');
+      || typeof plugins?.entries !== 'function' || typeof refreshGuide !== 'function' || typeof getCulture !== 'function') {
+      throw new TypeError('Live TV sources require configuration admission, plugins and guide refresh.');
     }
-    Object.assign(this, { liveTv, plugins, fileSystem, refreshGuide, getCulture, newId, onError, pathOptions: options });
+    Object.assign(this, { liveTv, plugins, refreshGuide, getCulture, newId, onError });
   }
-  get cachePath() { return this.pathOptions.cachePath; }
 
   #report(error: unknown) { try { void Promise.resolve(this.onError(error)).catch(() => {}); } catch { /* Provider errors are diagnostic. */ } }
   #tuners() { return this.plugins.entries('tuner').filter(tuner => tuner.isSupported !== false); }

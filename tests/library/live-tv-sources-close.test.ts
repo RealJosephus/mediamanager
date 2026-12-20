@@ -21,8 +21,8 @@ for (const observer of [false, true]) for (const validationFails of [false, true
     timeout: 15000,
   }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mm-source-close-'));
-    const configurationDirectoryPath = path.join(root, 'config'), cachePath = path.join(root, 'cache'), dataPath = path.join(root, 'data');
-    await fs.mkdir(configurationDirectoryPath); await fs.mkdir(cachePath); await fs.mkdir(dataPath);
+    const configurationDirectoryPath = path.join(root, 'config'), dataPath = path.join(root, 'data');
+    await fs.mkdir(configurationDirectoryPath); await fs.mkdir(dataPath);
     const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     const validationFailure = new Error('Controlled provider validation failure.');
     let liveTv: InstanceType<typeof LiveTvService>, plugins: Awaited<ReturnType<typeof PluginHost.open>>, sources: InstanceType<typeof LiveTvSourcesService>, recordingFolders: InstanceType<typeof LiveTvRecordingFolders> | undefined, admissionClosed = false, opens = 0, closes = 0, pending: ReturnType<typeof sources.saveTunerHost>;
@@ -65,7 +65,7 @@ for (const observer of [false, true]) for (const validationFails of [false, true
           else return [];
         } } } });
     await plugins.install(await buildLiveTvFixturePackage(new URL('./fixtures/live-tv-sources/plugin/', import.meta.url), root));
-    sources = new LiveTvSourcesService({ liveTv, plugins, fileSystem: fs, cachePath,
+    sources = new LiveTvSourcesService({ liveTv, plugins,
       refreshGuide: () => { counts.refreshes++; } });
     pending = sources.saveTunerHost({ Type: 'controlled', FriendlyName: 'Admitted tuner' });
     const outcome = Promise.allSettled([pending]);

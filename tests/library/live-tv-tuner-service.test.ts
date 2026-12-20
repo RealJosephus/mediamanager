@@ -67,8 +67,8 @@ function fixture() {
 }
 
 async function open<Value>(root: string, tuners: Value, invoke: unknown, configuration: ReturnType<typeof fixture>['configuration'] = fixture().configuration) {
-  const configurationDirectoryPath = path.join(root, 'config'), cachePath = path.join(root, 'cache');
-  await fs.mkdir(root, { recursive: true }); await fs.mkdir(configurationDirectoryPath); await fs.mkdir(cachePath);
+  const configurationDirectoryPath = path.join(root, 'config');
+  await fs.mkdir(root, { recursive: true }); await fs.mkdir(configurationDirectoryPath);
   let plugins: Awaited<ReturnType<typeof PluginHost.open>>, liveTv: InstanceType<typeof LiveTvService>, sources: InstanceType<typeof LiveTvSourcesService>, service: InstanceType<typeof LiveTvTunerService>;
   const close = async () => {
     const failures = [];
@@ -81,7 +81,7 @@ async function open<Value>(root: string, tuners: Value, invoke: unknown, configu
     await plugins.install(await buildLiveTvFixturePackage(plugin, root));
     liveTv = new LiveTvService({ configurationDirectoryPath });
     await liveTv.saveConfiguration(liveTvOptions(configuration));
-    sources = new LiveTvSourcesService({ liveTv, plugins, fileSystem: fs, cachePath, refreshGuide() { throw new Error('Reader operations cannot queue guide refresh.'); } });
+    sources = new LiveTvSourcesService({ liveTv, plugins, refreshGuide() { throw new Error('Reader operations cannot queue guide refresh.'); } });
     service = new LiveTvTunerService({ plugins, sources });
     return { service, sources, liveTv, plugins, close };
   } catch (error) { await close(); throw error; }

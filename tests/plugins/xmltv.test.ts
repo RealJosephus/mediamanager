@@ -293,7 +293,7 @@ test('updating or deleting an XMLTV listing invalidates its custom ID at the act
   const configuration = { ListingProviders: [original] }, refreshed: string[] = [];
   const access = () => ({ async getConfiguration() { return configuration; }, async saveConfiguration() { saved.resolve(); }, release() {} });
   const sources = new LiveTvSourcesService({ liveTv: { admitRead: access, admitMutation: access },
-    plugins: testDouble<NonNullable<NonNullable<ConstructorParameters<typeof LiveTvSourcesService>[0]>["plugins"]>>({ entries: () => [provider] }), fileSystem: fs, cachePath: path.join(root, 'server-cache'),
+    plugins: testDouble<NonNullable<NonNullable<ConstructorParameters<typeof LiveTvSourcesService>[0]>["plugins"]>>({ entries: () => [provider] }),
     async refreshGuide() {
       for (const info of configuration.ListingProviders) refreshed.push((await provider.getChannels(info))[0].Name);
     } });
