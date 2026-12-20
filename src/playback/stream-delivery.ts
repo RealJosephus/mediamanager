@@ -2,7 +2,7 @@ import { Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream, ReadableWritablePair as NodeStreamPair } from 'node:stream/web';
 import { buildSignedProxyUrl, createMatroskaStripStream, matchesMediaValidator, mediaModificationDate, mediaRangeLength } from '@mediamanager/proxy';
 import { BinaryResult, binaryStreamResult, isEntityTag } from '../http/binary-result.js';
-import { BindingError, httpError } from '../http/binding.js';
+import { BindingError, httpError, type QueryValues } from '../http/binding.js';
 import type { StorageResponseHandle, StorageResponseOptions, StorageStreamSource } from '../storage/contracts.js';
 import type { StorageStreamMode, VirtualFileSystem } from '../storage/vfs.js';
 
@@ -16,8 +16,22 @@ export interface StreamDeliverySelection {
   window?: { start: number; end: number; tracks: number[]; layout?: 'sparse' };
 }
 
+export function bindStreamDeliveryQuery(query: QueryValues, range: string | undefined) {
+  const fields = new Map<string, string>();
+  for (const [name, value] of query) {
+    const key = name.toLowerCase();
+    if (!['streamdelivery', 'mkvwindow', 'mkvtracks', 'mkvlayout'].includes(key)) continue;
+    if (fields.has(key)) throw new BindingError(name, 'Specify each stream delivery parameter only once.');
+    fields.set(key, value);
+  }
+  if (fields.has('mkvwindow') && range !== undefined) {
+    throw new BindingError('mkvWindow', 'Request either an original byte range or a Cluster window.');
+  }
+  return bindStreamDelivery(fields.get('streamdelivery'), fields.get('mkvwindow'), fields.get('mkvtracks'), fields.get('mkvlayout'));
+}
+
 export function bindStreamDelivery(route?: string, window?: string, tracks?: string, layout?: string): StreamDeliverySelection | undefined {
-  if (route === undefined) return;
+  if (route === undefined && window === undefined && tracks === undefined && layout === undefined) return;
   if (route !== 'auto' && route !== 'server' && route !== 'proxy') throw new BindingError('streamDelivery', 'Invalid stream delivery route.');
   if (layout !== undefined && (layout !== 'sparse' || !window)) throw new BindingError('mkvLayout', 'Expected a sparse Cluster window.');
   if (window === undefined && tracks === undefined) return { route };

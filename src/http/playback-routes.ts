@@ -7,7 +7,7 @@ import type { UserService } from '../users/user-service.js';
 import type { QueryValues } from './binding.js';
 import type { RouteContext, RouteParameters, RouteRegistrar } from './route-contracts.js';
 import type { PlaybackAccess, PlaybackService } from '../playback/service.js';
-import { bindStreamDelivery, deliveryResponseHeaders } from '../playback/stream-delivery.js';
+import { bindStreamDeliveryQuery, deliveryResponseHeaders } from '../playback/stream-delivery.js';
 
 export function longValue(value: unknown, name: string): bigint | undefined;
 export function longValue<Default>(value: unknown, name: string, fallback: Default): bigint | Default;
@@ -213,8 +213,8 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
     context.params.mediaSourceId, integerValue(context.params.index,'index'), { user: context.auth.User }), { public:true });
   const fileResponseHeaders = ['Content-Range', 'Accept-Ranges', 'Content-Length', 'ETag'];
   const streamHeaders = [...fileResponseHeaders, ...deliveryResponseHeaders];
-  const delivery = (context: PlaybackQueryContext) => bindStreamDelivery(query(context, 'streamDelivery'),
-    query(context, 'mkvWindow'), query(context, 'mkvTracks'), query(context, 'mkvLayout'));
+  const delivery = (context: Pick<RouteContext, 'query' | 'request'>) =>
+    bindStreamDeliveryQuery(context.query, context.request.headers.range);
   for (const method of ['GET', 'HEAD']) {
     // Emby 4.9 also supplies /original[.ext] without a Static parameter.
     // It is an authenticated playback request, including for alternate versions.

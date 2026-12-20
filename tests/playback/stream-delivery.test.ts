@@ -7,7 +7,8 @@ import test, { type TestContext } from 'node:test';
 import { createProxyFetchHandler, stripMatroskaClusterBuffer } from '@mediamanager/proxy';
 import { AListAdapter } from '../../plugins/alist/adapter.js';
 import { vfsStreamResult } from '../../src/http/binary-result.js';
-import { bindStreamDelivery, negotiateStreamDelivery, readStreamProxy } from '../../src/playback/stream-delivery.js';
+import { bindStreamDelivery, bindStreamDeliveryQuery, negotiateStreamDelivery, readStreamProxy } from '../../src/playback/stream-delivery.js';
+import { BindingError } from '../../src/http/binding.js';
 import { StorageRegistry, VirtualFileSystem } from '../../src/storage/index.js';
 import { listeningPort } from '../helpers/listening-port.ts';
 
@@ -20,6 +21,22 @@ async function listen(t: TestContext, server: Server) {
   });
   return `http://127.0.0.1:${listeningPort(server)}`;
 }
+
+test('a stream request selects exactly one representation before opening storage or redirecting', () => {
+  const bind = (query: string, range?: string) => bindStreamDeliveryQuery(new URLSearchParams(query), range);
+  const compact = 'streamDelivery=auto&mkvWindow=8-40&mkvTracks=1,3';
+  assert.equal(bind('static=true&tag=a&tag=b', 'bytes=8-40'), undefined);
+  assert.deepEqual(bind('streamDelivery=server', 'bytes=8-40'), { route: 'server' });
+  assert.deepEqual(bind(compact + '&MkvLayout=sparse'), {
+    route: 'auto', window: { start: 8, end: 40, tracks: [1, 3], layout: 'sparse' },
+  });
+  for (const invalid of ['mkvWindow=8-40&mkvTracks=1', 'mkvLayout=sparse', 'mkvTracks=1',
+    compact + '&mkvWindow=9-41', compact + '&MkvTracks=2', compact + '&StreamDelivery=server',
+    compact + '&mkvLayout=sparse&MKVLAYOUT=sparse', compact + ',x', compact + ',0', compact + ',256']) {
+    assert.throws(() => bind(invalid), BindingError);
+  }
+  for (const suffix of ['', '&mkvLayout=sparse']) assert.throws(() => bind(compact + suffix, 'bytes=8-40'), BindingError);
+});
 
 test('VFS stream policy serves all four routes, refreshes direct URLs and keeps legacy byte offsets', async t => {
   const payload = Buffer.from([0xe7, 0x81, 0x00, 0xa3, 0x85, 0x81, 0x00, 0x00, 0x80, 0x24,
