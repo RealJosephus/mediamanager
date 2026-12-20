@@ -417,9 +417,16 @@ async function runEmbyWeb(administrator: boolean) {
       await page.locator('.headerSettingsButton:visible').click();
       await visible('App Settings').click();
       await visible('Subtitles').click();
-      const remember = page.locator('.chkRememberSubtitles:visible'), before = await remember.isChecked();
+      // The unmodified form mounts an unchecked input, then loads the user's
+      // configuration. Act only once the visible switch shows the login value.
+      const before = authenticated.User.Configuration.RememberSubtitleSelections;
+      assert.equal(before, true);
+      const remember = page.locator('.chkRememberSubtitles:visible');
+      await page.locator('.chkRememberSubtitles:visible:checked').waitFor();
       const [partial] = await Promise.all([responseFor(/\/Configuration\/Partial$/iu), remember.locator('..').click()]);
       assert.equal(partial.status(), 204);
+      assert.equal(partial.request().postDataJSON().RememberSubtitleSelections, !before);
+      assert.equal(await remember.isChecked(), !before);
       const reloaded = await fixture.administratorRequest(`/Users/${fixture.userId}`);
       assert.equal((await reloaded.json()).Configuration.RememberSubtitleSelections, !before);
       report.steps.push('user-preference-partial-readback');
