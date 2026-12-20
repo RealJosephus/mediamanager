@@ -354,8 +354,37 @@ test('production host serves Native certificate A and preserves redirect, captur
     assert.equal(host.httpPort, httpPort); assert.equal(host.httpsPort, httpsPort); assert.equal(host.listenWithHttps, true);
     assert.equal((await wire(state, https, '/a/System/Ping')).status, 200);
     const oldInfo = await wire(state, https, '/a/System/Info'); assert.equal((oldInfo.json! as Record<string, unknown>).WebSocketPortNumber, httpPort);
+    assert.equal(fixtureField(oldInfo.json, 'HasPendingRestart'), false);
     assert.equal((await wire(state, http, rawPath)).headers!.location, redirect.headers!.location);
   } catch (error) { report.failure = namedError(error); throw error; }
+}));
+
+test('a valid port change schedules a restart without rebinding the current HTTP listener', settings, nativeCallback(async t => {
+  const [httpPort, httpsPort, nextPort] = await ports();
+  const state = await fixture(t, 'accepted-port-change', httpPort, httpsPort);
+  const nativeCase = 'ports-change-saves-authorization-before-pending';
+  await state.host.start(state.application);
+  state.host.completeStartup();
+  const https = requireFixture(state.host.listeners.find(entry => entry.scheme === 'https'), 'original HTTPS listener');
+  const before = await state.snapshot('before-port-change');
+  assert.equal(before.HasPendingRestart, false);
+  const saved = await wire(state, https, '/a/System/Configuration/network', {
+    body: { ...before.configuration, InternalHttpPort: nextPort },
+  });
+  const after = await state.snapshot('accepted-port-change');
+  assert.equal(saved.status, 204);
+  assert.equal(after.HasPendingRestart, true);
+  assert.equal(after.files['system.xml'].value.IsPortAuthorized, false);
+  assert.equal(after.files['network.xml'].value.InternalHttpPort, nextPort);
+  for (const reference of [state.captured.native, state.captured.repeat]) {
+    const sample = requireFixture(reference.cases.find(row => row.name === nativeCase), 'native port change');
+    assert.equal(after.HasPendingRestart, sample.steps[0].state.HasPendingRestart);
+    assert.equal(after.system.IsPortAuthorized, sample.steps[0].state.system.IsPortAuthorized);
+  }
+  const info = await wire(state, https, '/a/System/Info');
+  assert.equal(info.status, 200);
+  assert.equal(fixtureField(info.json, 'WebSocketPortNumber'), httpPort);
+  assert.equal(fixtureField(info.json, 'HasPendingRestart'), true);
 }));
 
 test('internal callback URLs keep using the real listener after HTTPS is enabled at runtime', settings, nativeCallback(async (t) => {

@@ -261,7 +261,8 @@ export class NetworkHost {
       && (network.InternalHttpPort !== this.#httpPort || network.InternalHttpsPort !== this.#httpsPort) && system.IsPortAuthorized) {
       system.IsPortAuthorized = false;
       await this.configurationStore?.saveConfiguration();
-      this.#pendingRestart = true;
+      // ApplicationHost persists the port change first, but publishes the
+      // restart notification only after the certificate check succeeds.
       restart = true;
     }
     if (nonempty(network.CertificatePath) && network.CertificatePath !== this.#certificatePath) {
