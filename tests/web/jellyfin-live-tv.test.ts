@@ -18,6 +18,7 @@ import { validationOutputRoot } from '../../tools/validation/paths.ts';
 import { md5Guid } from '../../src/core/identity.js';
 import { stringifyNativeJson } from '../../src/core/json.js';
 import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservationPolicy, serveWebClient } from './web-fixture.ts';
+import { startupProbes } from './fixtures/restart/network-probes.mts';
 import { configureLiveTv, descriptorSnapshot, location, mediaRows, observeProductionUpgrades, prepareOriginal, savedChannelData, serveOriginal, sha256, until } from './fixtures/live-tv/scenario.mts';
 import { declareFileTestResource } from '../helpers/file-test-resource.ts';
 
@@ -119,13 +120,15 @@ test('designated Jellyfin Web browses official M3U live TV and opens, decodes, s
     await context.grantPermissions(['notifications'], { origin: client.origin }); page = await context.newPage(); page.setDefaultTimeout(45000);
     report.browser.userAgent = await page.evaluate(() => navigator.userAgent);
     page.on('pageerror', error => report.pageErrors.push({ at: new Date().toISOString(), message: error.message, stack: error.stack }));
-    page.on('console', message => { if (message.type() === 'error') report.consoleErrors.push({ at: new Date().toISOString(), text: message.text() }); });
+    const probes = startupProbes(fixture.origin);
+    page.on('console', message => { if (message.type() === 'error') report.consoleErrors.push(probes.consoleError(message)); });
     page.on('requestfailed', request => report.requests.push({ ...location(request.url()), at: new Date().toISOString(), method: request.method(), type: request.resourceType(), failure: request.failure()?.errorText }));
     page.on('response', response => {
       const request = response.request();
       const info: ReturnType<typeof location> & { at: string; method: string; type: string; status: number; contentType: string | null; contentLength: string | null; contentRange: string | null; responseBody?: string; responseReadError?: string } = { ...location(response.url()), at: new Date().toISOString(), method: request.method(), type: request.resourceType(), status: response.status(),
         contentType: response.headers()['content-type'] ?? null, contentLength: response.headers()['content-length'] ?? null, contentRange: response.headers()['content-range'] ?? null };
       report.requests.push(info);
+      probes.observe(info, response);
       if (info.origin === fixture!.origin && (info.path.startsWith('/LiveTv/') || /\/Items\/[^/]+(?:\/PlaybackInfo)?$/iu.test(info.path)
         || /\/LiveStreams\//iu.test(info.path) || /\/Sessions\/Playing/iu.test(info.path))) {
         const pending = response.text().then(text => { info.responseBody = text; }).catch(error => { info.responseReadError = error.message; });
@@ -262,10 +265,11 @@ test('designated Jellyfin Web browses official M3U live TV and opens, decodes, s
     await until(() => report.webSockets, sockets => sockets.some((socket) => socket.hasToken && socket.received.some((frame) => fixtureField(frame.value, 'MessageType') === 'UserDataChanged')), 'real client UserDataChanged notification');
     await transition('production-restart', async () => {
       const previous = fixture!.application.networkHost.listeners;
-      await fixture!.restart();
+      await probes.duringRestart(() => fixture!.restart());
       assert.ok(previous.every((entry) => !entry.server.listening));
       for (const entry of fixture!.application.networkHost.listeners) upgradeSockets!.attach(entry.server, 'reopened-production-server');
     }); await mark('same-production-entry-reopened');
+    await probes.verifyRecovery(page.request);
     const policySource = 'src/utils/query/queryClient.ts', policyBytes = await readFile(path.join(web.root, 'source', policySource));
     const freshness = /const MAX_STALENESS = (\d+) \* 1000;/u.exec(policyBytes.toString('utf8')); assert.ok(freshness);
     const waitingSince = Date.now(), declaredMs = Number(freshness[1]) * 1000;
@@ -286,8 +290,8 @@ test('designated Jellyfin Web browses official M3U live TV and opens, decodes, s
       fixture,
       client,
       pageErrors: report.pageErrors,
-      consoleErrors: report.consoleErrors,
-      requests: report.requests,
+      consoleErrors: report.consoleErrors.filter(probes.unverified),
+      requests: report.requests.filter(probes.unverified),
       transitions: report.transitions,
       allowOfflineRestart: true,
       ...jellyfinWebObservationPolicy(client, fixture, {

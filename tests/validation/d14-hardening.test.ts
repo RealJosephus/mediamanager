@@ -12,6 +12,7 @@ import { filterEvidenceJson, redactPlainText } from '../../tools/compat/filter-r
 import { relocateDatabaseText, relocateFileContent, relocatePathString } from '../../tools/compat/relocate-paths.ts';
 import { extractCSharpMethod } from '../../tools/compat/csharp-extract.ts';
 import { assertWebObservationsClean } from '../web/web-observations.ts';
+import { isNetworkProbe } from '../web/fixtures/restart/network-probes.mts';
 import { responseContract } from '../library/item-filter-http-scenario.ts';
 
 test('D14-01: structuredDiff distinguishes arrays from objects and detects extra array elements', () => {
@@ -190,6 +191,10 @@ test('D14-10: assertWebObservationsClean rejects runtime, client, page, console,
   const afterRestart = '2026-01-01T00:00:20.000Z';
   assert.doesNotThrow(() => assertWebObservationsClean({ ...restart, consoleErrors: [consoleError], requests: [request] }));
   assert.throws(() => assertWebObservationsClean({
+    ...restart, requests: [{ origin: fixture.origin, path: '/System/Endpoint', at: consoleError.at, status: 503 }],
+    allowedHttpError: () => true,
+  }), /5xx/u);
+  assert.throws(() => assertWebObservationsClean({
     ...restart, consoleErrors: [{ ...consoleError, text: 'Unexpected application error' }],
   }), /console errors/u);
   assert.throws(() => assertWebObservationsClean({
@@ -204,6 +209,18 @@ test('D14-10: assertWebObservationsClean rejects runtime, client, page, console,
   assert.throws(() => assertWebObservationsClean({
     ...restart, requests: [{ ...request, origin: client.origin }],
   }), /request failures/u);
+});
+
+test('only the exact Jellyfin Web bitrate probes can be checked for startup recovery', () => {
+  const origin = 'http://127.0.0.1:8096';
+  const matches = (path: string, method = 'GET') => isNetworkProbe(origin, method, new URL(path, origin));
+  assert.ok(matches('/System/Endpoint'));
+  for (const size of [500000, 1000000, 3000000]) assert.ok(matches('/Playback/BitrateTest?Size=' + size));
+  assert.equal(matches('/System/Endpoint', 'POST'), false);
+  for (const path of ['http://127.0.0.1:8097/System/Endpoint', '/System/Endpoint?extra=1', '/System/Info',
+    '/Playback/BitrateTest', '/Playback/BitrateTest?Size=500000&Size=1', '/Playback/BitrateTest?Size=1']) {
+    assert.equal(matches(path), false, path);
+  }
 });
 
 test('D14-11: responseContract detail mode preserves ProblemDetails on 4xx/5xx responses', () => {

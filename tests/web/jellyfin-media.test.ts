@@ -15,6 +15,7 @@ import { browserInputs } from '../../tools/validation/browser-inputs.ts';
 import { jellyfinWebInputs } from '../../tools/validation/jellyfin-web-inputs.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
 import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservationPolicy, serveWebClient } from './web-fixture.ts';
+import { startupProbes } from './fixtures/restart/network-probes.mts';
 
 const enabled = process.env.MEDIAMANAGER_JELLYFIN_WEB_ROOT && process.env.MEDIAMANAGER_BROWSER_EXECUTABLE
   && process.env.MEDIAMANAGER_TEST_CURRENT_NATIVE_SQLITE && process.env.MEDIAMANAGER_TEST_POSTGRES;
@@ -77,8 +78,13 @@ test('designated Jellyfin Web retains favorites, watched state and a playlist af
     page = await context.newPage();
     page.setDefaultTimeout(30000);
     page.on('pageerror', error => report.pageErrors.push({ at: new Date().toISOString(), message: error.message, stack: error.stack }));
-    page.on('console', message => { if (message.type() === 'error') report.consoleErrors.push({ at: new Date().toISOString(), text: message.text() }); });
-    page.on('response', response => report.requests.push({ at: new Date().toISOString(), ...requestPath(response.url()), method: response.request().method(), status: response.status() }));
+    const probes = startupProbes(fixture.origin);
+    page.on('console', message => { if (message.type() === 'error') report.consoleErrors.push(probes.consoleError(message)); });
+    page.on('response', response => {
+      const info = { at: new Date().toISOString(), ...requestPath(response.url()), method: response.request().method(), status: response.status() };
+      report.requests.push(info);
+      probes.observe(info, response);
+    });
     page.on('requestfailed', request => report.requests.push({ at: new Date().toISOString(), ...requestPath(request.url()), method: request.method(), failure: request.failure()?.errorText }));
     page.on('websocket', socket => {
       const url = new URL(socket.url());
@@ -215,8 +221,9 @@ test('designated Jellyfin Web retains favorites, watched state and a playlist af
     report.steps.push('playlist-created-in-ui', 'playlist-member-visible', 'playlist-server-readback');
     await page.screenshot({ path: path.join(output, 'playlist.png'), fullPage: true });
 
-    await transition('production-restart', () => fixture!.restart({ separateProcess: true }));
+    await transition('production-restart', () => probes.duringRestart(() => fixture!.restart({ separateProcess: true })));
     report.steps.push('separate-production-process-started');
+    await probes.verifyRecovery(page.request);
     const cacheSource = 'src/utils/query/queryClient.ts';
     const cachePolicy = await readFile(path.join(web.root, 'source', cacheSource), 'utf8');
     const staleTime = /const MAX_STALENESS = (\d+) \* 1000;/u.exec(cachePolicy);
@@ -297,8 +304,8 @@ test('designated Jellyfin Web retains favorites, watched state and a playlist af
       fixture,
       client,
       pageErrors: report.pageErrors,
-      consoleErrors: report.consoleErrors,
-      requests: report.requests,
+      consoleErrors: report.consoleErrors.filter(probes.unverified),
+      requests: report.requests.filter(probes.unverified),
       transitions: report.transitions,
       allowOfflineRestart: true,
       ...jellyfinWebObservationPolicy(client, fixture),
