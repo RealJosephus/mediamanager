@@ -98,7 +98,7 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
     await new Promise<Error | undefined>(resolve => app.server.close(resolve));
   });
   const origin = 'http://127.0.0.1:' + listeningPort(app.server);
-  const request = (method: string, route: string, body?: undefined | { Name: string; Url: string; Enabled: boolean; }[] | { retained: boolean; } | { Enabled: boolean; Name: string; Url: string; }[], role = 'admin', headers?: { 'x-emby-client': string; } | { accept: string; }) => fetch(origin + route, {
+  const request = (method: string, route: string, body?: unknown, role = 'admin', headers?: { 'x-emby-client': string; } | { accept: string; }) => fetch(origin + route, {
     method, headers: { ...(role && { 'x-role': role }), ...(body && { 'content-type': 'application/json' }), ...headers },
     ...(body && { body: JSON.stringify(body) }),
   });
@@ -113,12 +113,20 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal(pkg.versions[0].version, '1.2.3');
   assert.equal((await request('GET', '/Packages/other?assemblyGuid='+pkg.guid)).status, 200);
   assert.equal((await request('POST', '/Packages/Installed/Example?version=1.2.4')).status, 404);
-  assert.equal((await request('POST', '/Packages/Installed/Example?version=1.2.3&repositoryUrl='+encodeURIComponent(feeds[0].Url))).status, 204);
+  const select = '/Packages/Installed/Example?version=1.2.3&repositoryUrl=' + encodeURIComponent(feeds[0].Url) + '&checksum=';
+  assert.equal((await request('POST', select + 'bad')).status, 400);
+  assert.equal((await request('POST', select + '0'.repeat(64))).status, 409);
+  assert.deepEqual(host.nativeList(), []);
+  assert.equal((await request('POST', select + pkg.versions[0].checksum)).status, 204);
   const base = '/Plugins/' + pkg.guid;
   const namedClient = await (await request('GET', '/Plugins', undefined, 'admin', { 'x-emby-client': 'MediaManager CLI' })).json();
   assert.deepEqual(namedClient, await (await request('GET', '/Plugins')).json());
   const [installed] = await (await request('GET', '/Plugins')).json();
   assert.equal(Object.hasOwn(installed,'id'), false);
+  assert.equal(Object.hasOwn(installed, 'NodePackage'), false);
+  const [detail] = await (await request('GET', '/Plugins?includeNodeDetails=true')).json();
+  assert.deepEqual(detail.NodePackage, { id: 'example', version: '1.2.3', digest: pkg.versions[0].checksum, enabled: true });
+  assert.equal(Object.hasOwn(detail, 'configuration'), false);
   assert.deepEqual([installed.Id, installed.Name, installed.Version, installed.Status, installed.HasImage],
     [pkg.guid, 'Example', '1.2.3', 'Active', true]);
   const [page] = await (await request('GET', '/web/ConfigurationPages?enableInMainMenu=true')).json();
@@ -149,6 +157,42 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal((await request('DELETE', '/Packages/Installing/'+pkg.guid)).status, 204);
   assert.equal((await request('POST', '/Repositories', [{ ...feeds[0], Enabled: false }])).status, 204);
   assert.deepEqual(await (await request('GET','/Packages')).json(), []);
+  const source = { path: path.join(repository, 'example') };
+  const inspect = () => request('POST', '/Plugins/Inspect', source);
+  assert.equal((await request('POST', '/Plugins/Inspect', source, 'viewer')).status, 403);
+  const review = await (await inspect()).json();
+  assert.equal(review.compatible, true);
+  assert.equal(review.digest, pkg.versions[0].checksum);
+  assert.equal(review.guid, pkg.guid);
+  assert.deepEqual(host.nativeList(), []);
+  const localInstall = () => request('POST', '/Plugins/Install', { ...source, checksum: review.digest });
+  await writeFile(path.join(source.path, 'index.js'), 'throw Error("Unreviewed module must not execute");');
+  assert.equal((await localInstall()).status, 409);
+  assert.deepEqual(host.nativeList(), []);
+  await writeFile(path.join(source.path, 'index.js'), entry);
+  assert.equal((await localInstall()).status, 204);
+  assert.deepEqual(host.get('example').configuration, { retained: true });
+  const cache = '/Plugins/example/Cache?installedDigest=' + review.digest + '&enabled=true';
+  assert.equal((await request('DELETE', cache, undefined, 'viewer')).status, 403);
+  assert.equal((await request('DELETE', cache)).status, 204);
+  assert.equal((await request('POST', base + '/1.2.3/Disable')).status, 204);
+  assert.equal((await request('DELETE', cache)).status, 409);
+  const candidate = { ...manifest, version: '1.2.4', mediamanager: { ...manifest.mediamanager, targetAbi: '99.0.0' } };
+  const replace = (checksum: string, enabled: boolean) => request('POST', '/Plugins/example/Update',
+    { ...source, checksum, installedDigest: review.digest, enabled });
+  await writeFile(path.join(source.path, 'package.json'), JSON.stringify(candidate));
+  const incompatible = await (await inspect()).json();
+  assert.equal(incompatible.compatible, false);
+  assert.equal((await replace(incompatible.digest, false)).status, 400);
+  candidate.mediamanager.targetAbi = '13.0.0';
+  await writeFile(path.join(source.path, 'package.json'), JSON.stringify(candidate));
+  const update = await (await inspect()).json();
+  assert.equal((await replace(update.digest, true)).status, 409);
+  assert.equal((await replace(update.digest, false)).status, 204);
+  assert.equal((await replace(update.digest, false)).status, 409);
+  assert.equal(host.get('example').version, '1.2.4');
+  assert.equal(host.get('example').enabled, false);
+  assert.deepEqual(host.get('example').configuration, { retained: true });
 });
 
 test('an explicitly declared remote Node archive is verified, cancellable, and installed by its package identity', async t => {

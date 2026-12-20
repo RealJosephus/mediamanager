@@ -29,7 +29,7 @@ interface PluginStorage {
 }
 interface PluginRouteServices {
   plugins?: Pick<PluginHost, 'catalog' | 'list' | 'nativeList' | 'get' | 'installedByGuid' | 'setEnabled'
-    | 'uninstall' | 'manifest' | 'image' | 'install' | 'configure' | 'update' | 'clearCache'>;
+    | 'uninstall' | 'manifest' | 'image' | 'inspectDirectory' | 'install' | 'configure' | 'update' | 'clearCache'>;
   storage?: PluginStorage;
   storageReadiness?: unknown;
   configuration?: ServerConfigurationValues;
@@ -37,6 +37,16 @@ interface PluginRouteServices {
   serverVersion?: string;
 }
 type PluginRouteContext<Body = undefined> = RouteContext<Body, undefined, RouteParameters & { pluginId: string }>;
+
+function checksum(value: unknown) {
+  if (typeof value !== 'string' || !/^[a-f0-9]{64}$/u.test(value)) throw httpError(400, 'A plugin SHA-256 digest is required.');
+  return value;
+}
+
+function installedSelection(digest: unknown, enabled: unknown) {
+  if (typeof enabled !== 'boolean') throw httpError(400, 'The installed plugin state is required.');
+  return { digest: checksum(digest), enabled };
+}
 
 function protect<Context extends RouteContext>(handler: (context: Context) => unknown) {
   return async (context: Context) => {
@@ -158,7 +168,7 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
   };
   const installed = (context: Pick<RouteContext, 'params'>, version?: string | null) => plugins.installedByGuid(guidValue(context.params.pluginId, 'pluginId'), version);
   add('GET', '/Plugins', protect(context => booleanValue(queryValue(context.query, 'includeUninstalled'), 'includeUninstalled', false)
-    ? plugins.list() : plugins.nativeList()), options);
+    ? plugins.list() : plugins.nativeList(booleanValue(queryValue(context.query, 'includeNodeDetails'), 'includeNodeDetails', false))), options);
   add('GET','/Packages',protect(context=>plugins.catalog.list(repositories(),context.signal,services.serverVersion)),options);
   add('GET','/Packages/{name}',protect(async (context: RouteContext<undefined, undefined, RouteParameters & { name: string }>)=>{
     const guid = packageId(context), name = context.params.name.toLowerCase();
@@ -168,8 +178,10 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     return found;
   }),options);
   add('POST','/Packages/Installed/{name}',protect(async context=>{
+    const reviewed = queryValue(context.query, 'checksum');
     await plugins.catalog.install(repositories(), { name: context.params.name, guid: packageId(context),
       version: packageVersion(queryValue(context.query,'version')), repositoryUrl: queryValue(context.query,'repositoryUrl'),
+      ...(reviewed !== undefined && { checksum: checksum(reviewed) }),
       serverVersion: services.serverVersion },
     context.signal);
     return noContent();
@@ -205,22 +217,38 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
       return BinaryResult.bytes(bytes,contentType).send(request,response);
     });
   }),{public:true});
-  add('POST','/Plugins/Install',protect((context: RouteContext<ParsedRequestBody, undefined>)=>{
-    if(typeof context.body?.path!=='string')throw httpError(400,'A plugin package directory is required.');
-    return plugins.install(context.body.path);
+  add('POST', '/Plugins/Inspect', protect((context: RouteContext<ParsedRequestBody, undefined>) => {
+    if (typeof context.body?.path !== 'string' || !context.body.path.trim()) throw httpError(400, 'A plugin package directory is required.');
+    return plugins.inspectDirectory(context.body.path, services.serverVersion);
+  }), body);
+  add('POST','/Plugins/Install',protect(async (context: RouteContext<ParsedRequestBody, undefined>)=>{
+    if(typeof context.body?.path!=='string' || !context.body.path.trim())throw httpError(400,'A plugin package directory is required.');
+    if (context.body.checksum === undefined) return plugins.install(context.body.path);
+    await plugins.install(context.body.path, { review: { checksum: checksum(context.body.checksum), serverVersion: services.serverVersion } });
+    return noContent();
   }),body);
   add('GET','/Plugins/{pluginId}/Configuration',protect((context: PluginRouteContext) => plugins.get(installed(context)).configuration),options);
   add('POST','/Plugins/{pluginId}/Configuration',protect(async (context: PluginRouteContext<ParsedRequestBody>)=>{
     await plugins.configure(installed(context),context.body);
     return noContent();
   }),body);
-  add('POST','/Plugins/{pluginId}/Update',protect((context: PluginRouteContext<ParsedRequestBody>)=>{
-    if(typeof context.body?.path!=='string')throw httpError(400,'A plugin package directory is required.');
-    return plugins.update(context.params.pluginId,context.body.path);
+  add('POST','/Plugins/{pluginId}/Update',protect(async (context: PluginRouteContext<ParsedRequestBody>)=>{
+    if(typeof context.body?.path!=='string' || !context.body.path.trim())throw httpError(400,'A plugin package directory is required.');
+    const { path, installedDigest, enabled } = context.body;
+    if (context.body.checksum === undefined && installedDigest === undefined && enabled === undefined)
+      return plugins.update(context.params.pluginId, path);
+    await plugins.update(context.params.pluginId, path, { checksum: checksum(context.body.checksum),
+      installed: installedSelection(installedDigest, enabled), serverVersion: services.serverVersion });
+    return noContent();
   }),body);
   add('DELETE','/Plugins/{pluginId}',protect(async (context: PluginRouteContext)=>{
     await plugins.uninstall(installed(context));
     return noContent();
   }),options);
-  add('DELETE','/Plugins/{pluginId}/Cache',protect(context=>plugins.clearCache(context.params.pluginId)),options);
+  add('DELETE','/Plugins/{pluginId}/Cache',protect(async context=>{
+    const digest = queryValue(context.query, 'installedDigest'), enabled = queryValue(context.query, 'enabled');
+    if (digest === undefined && enabled === undefined) return plugins.clearCache(context.params.pluginId);
+    await plugins.clearCache(context.params.pluginId, installedSelection(digest, booleanValue(enabled, 'enabled')));
+    return noContent();
+  }),options);
 }

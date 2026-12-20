@@ -27,6 +27,7 @@ export interface PluginInstallSelection {
   guid?: string | null;
   version?: string | null;
   repositoryUrl?: string | null;
+  checksum?: string;
   serverVersion?: string;
 }
 
@@ -80,7 +81,7 @@ function descending(a: string, b: string) {
   }
   return 0;
 }
-function compatible(targetAbi: unknown, serverVersion: string) {
+export function compatiblePluginAbi(targetAbi: unknown, serverVersion = '13.0.0') {
   if (!targetAbi) return true;
   const target = parseConfigurationVersion(targetAbi);
   return target !== null && descending(target, serverVersion) >= 0;
@@ -239,7 +240,7 @@ export class PluginCatalog {
         for (const item of found) results.push(item);
       } catch (error) { signal.throwIfAborted(); this.host.onError(error); }
     }
-    return results.filter(entry => compatible(entry.version.targetAbi, serverVersion));
+    return results.filter(entry => compatiblePluginAbi(entry.version.targetAbi, serverVersion));
   }
   async list(repositories: PluginRepositories, signal: AbortSignal = new AbortController().signal, serverVersion = '13.0.0') {
     const packages = new Map<string, CatalogPackage>();
@@ -250,7 +251,7 @@ export class PluginCatalog {
     }
     return [...packages.values()].map(pkg => ({ ...pkg, versions: pkg.versions.sort((a, b) => descending(a.version, b.version)) }));
   }
-  async install(repositories: PluginRepositories, { name, guid, version, repositoryUrl, serverVersion = '13.0.0' }: PluginInstallSelection,
+  async install(repositories: PluginRepositories, { name, guid, version, repositoryUrl, checksum, serverVersion = '13.0.0' }: PluginInstallSelection,
     signal: AbortSignal = new AbortController().signal) {
     this.#lifetime.signal.throwIfAborted();
     const matches = (entry: CatalogEntry) => {
@@ -259,10 +260,13 @@ export class PluginCatalog {
       return entry.info.name.toLowerCase() === name.toLowerCase();
     };
     const find = async (current: AbortSignal) => {
-      const selected = (await this.#entries(repositories, current, serverVersion)).filter(entry =>
+      const candidates = (await this.#entries(repositories, current, serverVersion)).filter(entry =>
         matches(entry)
         && (!version || entry.version.version === version) && (!repositoryUrl || entry.version.repositoryUrl === repositoryUrl))
-        .sort((a, b) => descending(a.version.version, b.version.version))[0];
+        .sort((a, b) => descending(a.version.version, b.version.version));
+      const selected = candidates[0];
+      if (checksum !== undefined && (candidates.length !== 1 || selected?.version.checksum !== checksum))
+        throw failure(409, 'The reviewed plugin release is no longer available or unique.');
       if (!selected) throw failure(404, 'Compatible Node plugin package not found.');
       return selected;
     };
@@ -296,7 +300,7 @@ export class PluginCatalog {
       admitted.throwIfAborted();
       if (inspected.manifest.mediamanager.id !== selected.id || inspected.manifest.version !== release.version)
         throw failure(400, 'The downloaded Node plugin identity or version differs from the repository.');
-      if (!compatible(inspected.manifest.mediamanager.targetAbi, serverVersion))
+      if (!compatiblePluginAbi(inspected.manifest.mediamanager.targetAbi, serverVersion))
         throw failure(400, 'The downloaded Node plugin requires an incompatible server version.');
       await this.host.installRelease(inspected, admitted);
     })();

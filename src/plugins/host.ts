@@ -10,7 +10,7 @@ import { acquireOperationLease } from '../migration/operation-lease.js';
 import { isLiveTvExtensionKind, liveTvSignalPositions, validateLiveTvExtension, validateLiveTvResult, validateLiveTvStreamRequest,
   validateOwnedLiveTvStream } from './live-tv-contract.js';
 import { inspectPackage, stagePackage, stageInstalledPackage, stageInspectedPackage, verifyRelease, installedImage, imageType, maxPluginPackageBytes, physicalDirectory, officialPackagesPath, validPluginId, nativePluginVersion } from './package.js';
-import { PluginCatalog, pluginGuid, pluginManifest } from './repository.js';
+import { compatiblePluginAbi, PluginCatalog, pluginGuid, pluginManifest } from './repository.js';
 import { createConfigurationBinding } from '../core/plugin-configuration.js';
 import { buildPluginCapabilities, type PluginCapabilities, type PluginConfigurationPage } from './plugin-context.js';
 import { PluginPageRegistry } from './configuration-pages.js';
@@ -504,6 +504,8 @@ export interface PluginHostOptions extends PluginHostPaths {
 }
 export type OpenPluginHost = PluginHost & { directory: string; temporary: boolean };
 type InstallPluginOptions = { update?: boolean; expectedId?: string; replace?: boolean; signal?: AbortSignal };
+type InstalledSelection = { digest: string; enabled: boolean };
+type DirectorySelection = { checksum: string; installed?: InstalledSelection; serverVersion?: string };
 
 function isOpenHost(host: PluginHost): host is OpenPluginHost {
   return typeof host.directory === 'string' && typeof host.temporary === 'boolean';
@@ -835,10 +837,12 @@ export class PluginHost {
     const nativeStatus = { active: 'Active', disabled: 'Disabled', failed: 'Malfunctioned', unavailable: 'NotSupported', uninstalled: undefined }[status];
     return pluginManifest(record.package.manifest, nativeStatus, record.package.hasImage);
   }
-  nativeList() {
+  nativeList(includeNodeDetails = false) {
     return Object.entries(this.#state.plugins).filter(([,record]) => record.package).map(([id]) => {
       const manifest = this.manifest(id);
+      const record = this.#required(id);
       return { Name: manifest.name, Version: nativePluginVersion(manifest.version),
+        ...(includeNodeDetails && { NodePackage: { id, version: manifest.version, digest: record.package.digest, enabled: record.enabled } }),
         ConfigurationFileName: null, Description: manifest.description, Id: manifest.guid, CanUninstall: true,
         HasImage: Boolean(manifest.imagePath), Status: manifest.status };
     }).sort((a, b) => Number(callMember(a.Name,'localeCompare',[b.Name])));
@@ -925,9 +929,32 @@ export class PluginHost {
     await this.#notify(id);
     return this.get(id);
   }
-  update(id: string, source: string) {return this.install(source,{update:true,id});}
-  install(source: string, {update=false,id:expectedId}: {update?: boolean; id?: string}={}) {return this.#enqueue(async()=>
-    this.#install(await stagePackage(source,this.#openedDirectory()),{update,expectedId}));}
+  async inspectDirectory(source: string, serverVersion?: string) {
+    // Review package data without importing code or allocating an installation.
+    const { manifest, digest, hasImage } = await inspectPackage(source);
+    const { guid, name, version, owner, targetAbi } = pluginManifest(manifest, undefined, hasImage);
+    return { id: manifest.mediamanager.id, guid, name, version, owner, targetAbi, digest,
+      compatible: compatiblePluginAbi(manifest.mediamanager.targetAbi, serverVersion) };
+  }
+  #checkSelection(record: InstalledPluginRecord, expected: InstalledSelection) {
+    if (expected.digest !== record.package.digest || expected.enabled !== record.enabled)
+      throw error(409, 'The installed plugin changed.');
+  }
+  update(id: string, source: string, review?: DirectorySelection) {return this.install(source,{update:true,id,review});}
+  install(source: string, {update=false,id:expectedId,review}: {update?: boolean; id?: string; review?: DirectorySelection}={}) {
+    return this.#enqueue(async () => {
+      if (!review) return this.#install(await stagePackage(source, this.#openedDirectory()), { update, expectedId });
+      if (update) {
+        if (!expectedId || !review.installed) throw error(400, 'An installed plugin selection is required.');
+        this.#checkSelection(this.#required(expectedId), review.installed);
+      }
+      const inspected = await inspectPackage(source);
+      if (inspected.digest !== review.checksum) throw error(409, 'The reviewed package changed.');
+      if (!compatiblePluginAbi(inspected.manifest.mediamanager.targetAbi, review.serverVersion))
+        throw error(400, 'The plugin requires an incompatible server version.');
+      return this.#install(await stageInspectedPackage(inspected, this.#openedDirectory()), { update, expectedId });
+    });
+  }
   installRelease(inspected: InspectedPluginPackage, signal: AbortSignal) { return this.#enqueue(async () => {
     signal.throwIfAborted();
     return this.#install(await stageInspectedPackage(inspected, this.#openedDirectory()), { replace: true, signal });
@@ -958,9 +985,10 @@ export class PluginHost {
   setEnabled(id: string, enabled: unknown, version?: string | null) {return this.#enqueue(async()=>{if(typeof enabled!=='boolean')throw error(400,'Enabled must be a boolean.');return this.#change(id,{...this.#required(id,version),enabled});});}
   uninstall(id: string, version?: string | null) {return this.#enqueue(async()=>{const old=this.#required(id,version);return this.#change(id,{...old,package:null,enabled:false});});}
   async #notify(id: string) {for (const listener of this.#listeners) try { await listener(this.get(id)); } catch (e) { this.onError(e); }}
-  clearCache(id: string | undefined) {return this.#enqueue(async()=>{
+  clearCache(id: string | undefined, expected?: InstalledSelection) {return this.#enqueue(async()=>{
     if(id===undefined)throw error(404,'Plugin is not installed.');
     const record=this.#required(id),failures: unknown[]=[];
+    if (expected) this.#checkSelection(record, expected);
     try {
       await this.#stop(id);
       const module = await this.#packageModule(record);
