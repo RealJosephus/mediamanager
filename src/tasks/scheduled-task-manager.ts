@@ -159,7 +159,9 @@ export class ScheduledTaskManager extends EventEmitter<ScheduledTaskEvents> {
   queueScheduled(id: unknown, options?: ScheduledTaskExecutionOptions) { return this.#required(id).queueScheduled(options); }
   cancelIfRunningAndQueue(id: unknown, options?: ScheduledTaskExecutionOptions) { return this.#required(id).cancelIfRunningAndQueue(options); }
   cancel(id: unknown) { return this.#required(id).cancel(); }
-  updateTriggers(id: unknown, triggers: unknown) { return this.#required(id).updateTriggers(triggers); }
+  updateTriggers(id: unknown, triggers: unknown, check?: (current: ScheduledTaskInfo) => void) {
+    return this.#required(id).updateTriggers(triggers, check);
+  }
   initialize() { this.initialized = true; return Promise.all(this.#workers.map(worker => worker.initialize())).then(() => undefined); }
 
   cancelForShutdown() {

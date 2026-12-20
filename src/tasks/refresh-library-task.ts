@@ -322,17 +322,25 @@ export class ScheduledTaskWorker extends EventEmitter<ScheduledTaskEvents> {
     this.#initialized = true;
   }
 
-  updateTriggers(value: unknown) {
+  updateTriggers(value: unknown, check?: (current: ScheduledTaskInfo) => void) {
     if (this.#executionClosed) return Promise.reject(taskError(503, 'closed', 'Scheduled task execution is closed.'));
     if (reentrant(this)) return Promise.reject(reentrantError('Scheduled task trigger updating'));
-    const operation = this.#triggerUpdateTail.then(() => this.#updateTriggers(value));
+    const operation = this.#triggerUpdateTail.then(() => this.#updateTriggers(value, check));
     this.#triggerUpdateTail = operation.catch(() => {});
     return operation;
   }
 
-  async #updateTriggers(value: unknown) {
+  async #updateTriggers(value: unknown, check?: (current: ScheduledTaskInfo) => void) {
     await this.initialize();
     if (this.#executionClosed) throw taskError(503, 'closed', 'Scheduled task execution is closed.');
+    if (check) {
+      // Reconstruct the same DTO as GET in the serialized update. A visibility
+      // provider must not be able to wait on this update from inside its read.
+      const context = { owner: this, active: true, parent: activeParent() };
+      try { await taskContext.run(context, async () => check(await this.info())); }
+      finally { context.active = false; }
+      if (this.#executionClosed) throw taskError(503, 'closed', 'Scheduled task execution is closed.');
+    }
     const triggers = normalizeTaskTriggers(value);
     const previous = this.#triggers;
     await this.#store?.saveTriggers(cloneTaskTriggers(triggers));

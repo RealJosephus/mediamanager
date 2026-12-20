@@ -110,6 +110,43 @@ test('scheduled task routes expose complete task DTOs and bind native filters', 
   }
 });
 
+test('one reviewed task permits a single trigger replacement and distinguishes adjacent Int64 limits', async () => {
+  const manager = new ScheduledTaskManager();
+  const application = await fixture({ tasks: manager });
+  const url = application.origin + '/ScheduledTasks/' + taskId;
+  const save = (tag: string, value: bigint) => fetch(url + '/Triggers', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'If-Match': tag },
+    body: '[{"Type":"StartupTrigger","MaxRuntimeTicks":' + value + '}]',
+  });
+  try {
+    await manager.initialize();
+    const first = await fetch(url);
+    const tag = first.headers.get('etag');
+    assert.ok(tag);
+    assert.equal((await first.json()).Id, taskId);
+    assert.equal((await fetch(url, { headers: { 'If-None-Match': tag } })).status, 304);
+    const limits = [9223372036854775806n, 9223372036854775807n] as const;
+    const results = await Promise.all(limits.map(limit => save(tag, limit)));
+    assert.deepEqual(results.map(result => result.status).sort(), [204, 412]);
+    const winner = results[0]!.status === 204 ? 0 : 1;
+    const current = await fetch(url);
+    const currentTag = current.headers.get('etag');
+    assert.ok(currentTag && currentTag !== tag);
+    assert.ok((await current.text()).includes('"MaxRuntimeTicks":' + limits[winner]));
+    const next = limits[winner === 0 ? 1 : 0];
+    assert.equal((await save('W/' + currentTag, next)).status, 412);
+    assert.deepEqual((await manager.get(taskId))!.Triggers, [{ Type: 'StartupTrigger', MaxRuntimeTicks: limits[winner] }]);
+    assert.equal((await save(currentTag, next)).status, 204);
+    const latest = await fetch(url);
+    assert.notEqual(latest.headers.get('etag'), currentTag);
+    assert.ok((await latest.text()).includes('"MaxRuntimeTicks":' + next));
+    assert.equal((await save(currentTag, limits[winner])).status, 412);
+  } finally {
+    await application.close();
+    await manager.close();
+  }
+});
+
 test('plugin tasks use case-insensitive GUIDs for registration and every HTTP operation', { timeout: 10000 }, async t => {
   const programDataPath = await mkdtemp(path.join(os.tmpdir(), 'mm-plugin-task-case-'));
   t.after(() => rm(programDataPath, { recursive: true, force: true }));

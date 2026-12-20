@@ -1,6 +1,7 @@
 import { booleanValue, httpError, noContent, notFound, queryValue } from './binding.js';
 import { bindTaskTriggerInfos } from '../tasks/scheduled-task-binding.js';
 import { failureProperty } from '../core/operation-failure.js';
+import { configurationCheck, configurationSnapshot } from './configuration-revision.js';
 import type { ScheduledTaskManager } from '../tasks/scheduled-task-manager.js';
 import type { QueryValues } from './binding.js';
 import type { RouteRegistrar } from './route-contracts.js';
@@ -34,9 +35,10 @@ export function registerScheduledTaskRoutes(add: RouteRegistrar, { tasks, onErro
     isEnabled: filter(context, 'isEnabled')
   }), { policy: 'RequiresElevation' });
 
-  add('GET', '/ScheduledTasks/{taskId}', async context => await required().get(context.params.taskId) ?? notFound(), {
-    policy: 'RequiresElevation'
-  });
+  add('GET', '/ScheduledTasks/{taskId}', async context => {
+    const task = await required().get(context.params.taskId);
+    return task ? configurationSnapshot(context, 'scheduled-task', task) : notFound();
+  }, { policy: 'RequiresElevation', corsExposeHeaders: ['ETag'] });
 
   add('POST', '/ScheduledTasks/Running/{taskId}', context => {
     const manager = required();
@@ -74,7 +76,7 @@ export function registerScheduledTaskRoutes(add: RouteRegistrar, { tasks, onErro
   add('POST', '/ScheduledTasks/{taskId}/Triggers', async context => {
     const manager = required();
     if (!manager.has(context.params.taskId)) return notFound();
-    await manager.updateTriggers(context.params.taskId, context.body);
+    await manager.updateTriggers(context.params.taskId, context.body, configurationCheck(context.request, 'scheduled-task', task => task));
     return noContent();
   }, { policy: 'RequiresElevation', body: true, bindBody: triggerBody, bodyParameter: 'triggerInfos' });
 }
