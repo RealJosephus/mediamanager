@@ -287,10 +287,6 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     if (!/^[a-f0-9]{64}$/u.test(revision)) throw new BindingError('administrationRevision', 'Invalid account revision.');
     return revision;
   }
-  add('GET', '/Users/{userId}/Administration', async context => {
-    const user = await users.getUser(guid(context, 'userId'));
-    return users.getUserDto(user, true);
-  }, { policy: 'RequiresElevation' });
   add('POST', '/Users/{userId}/Policy', async context => {
     const body = validateUserBody('policy', context.body, context.embyClient);
     await users.updatePolicy(guid(context, 'userId'), body, { currentToken: context.auth.Token, emby: context.embyClient,
@@ -355,8 +351,10 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     return noContent();
   }, { body: true });
   add('GET', '/Users/{userId}', async context => {
+    const revisions = boolean(context, 'includeRevisions', false);
+    if (revisions && !context.auth.IsAdministrator) throw httpError(403, 'Forbidden');
     const user = await users.getUser(guid(context, 'userId'));
-    return user ? userResponse(context, users.getUserDto(user)) : new HttpResult(404, 'User not found');
+    return user ? userResponse(context, users.getUserDto(user, revisions)) : new HttpResult(404, 'User not found');
   }, { policy: 'IgnoreParentalControl' });
   for (const [method, path] of [['DELETE', '/Users/{userId}'], ['POST', '/Users/{userId}/Delete']] as const) add(method, path, async context => {
     const id = guid(context, 'userId');

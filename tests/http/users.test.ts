@@ -77,15 +77,17 @@ test('administrator edits round trip stored permissions and reject stale account
   const login = await request('/Users/AuthenticateByName', { method: 'POST', body: { Username: created.Name, Pw: '' } });
   assert.equal(login.status, 200);
   const base = '/Users/' + created.Id;
+  const edited = base + '?includeRevisions=true';
   const reader = { token: login.data.AccessToken }, elevated = { token: adminToken, device: 'admin-device' };
   type Snapshot = TestedUser & { Revisions: { Policy: string; Configuration: string } };
   const read = async () => {
-    const result = await request<Snapshot>(base + '/Administration', elevated);
+    const result = await request<Snapshot>(edited, elevated);
     assert.equal(result.status, 200);
     return result.data;
   };
-  assert.equal((await request(base + '/Administration')).status, 401);
-  assert.equal((await request(base + '/Administration', reader)).status, 403);
+  assert.equal((await request(edited)).status, 401);
+  assert.equal((await request(edited, reader)).status, 403);
+  assert.equal((await request(base + '?includeRevisions=bad', elevated)).status, 400);
   const before = await read();
   const folder = '11111111111111111111111111111111', channel = '22222222222222222222222222222222';
   const policy = { ...before.Policy, EnableLyricManagement: true, BlockedMediaFolders: [folder], BlockedChannels: [channel] };
@@ -103,6 +105,10 @@ test('administrator edits round trip stored permissions and reject stale account
   const native = (await request<TestedUser>(base, elevated)).data;
   assert.equal(Object.hasOwn(native, 'Revisions'), false);
   assert.equal(native.Policy.EnableLyricManagement, false);
+  const ordinary = await request<TestedUser>(base + '?includeRevisions=false', reader);
+  assert.equal(ordinary.status, 200);
+  assert.equal(Object.hasOwn(ordinary.data, 'Revisions'), false);
+  assert.equal(ordinary.data.Policy.EnableLyricManagement, false);
   assert.equal((await save('Policy', before.Revisions.Policy, { ...before.Policy })).status, 409);
   const settings = { ...before.Configuration, AudioLanguagePreference: 'fra' };
   assert.equal((await request(base + '/Configuration?administrationRevision=' + before.Revisions.Configuration,
@@ -110,6 +116,11 @@ test('administrator edits round trip stored permissions and reject stale account
   assert.equal((await save('Configuration', before.Revisions.Configuration, settings)).status, 204);
   assert.equal((await save('Configuration', before.Revisions.Configuration, { ...before.Configuration })).status, 409);
   assert.equal((await read()).Configuration.AudioLanguagePreference, 'fra');
+  const updated = await read();
+  const simultaneous = await Promise.all(['eng', 'ita'].map(language => save('Configuration',
+    updated.Revisions.Configuration, { ...updated.Configuration, AudioLanguagePreference: language })));
+  assert.deepEqual(simultaneous.map(result => result.status).sort(), [204, 409]);
+  assert.equal((await read()).Configuration.AudioLanguagePreference, simultaneous[0]!.status === 204 ? 'eng' : 'ita');
   const writes = await Promise.all([1, 2].map(limit => save('Policy', changed.Revisions.Policy,
     { ...changed.Policy, MaxActiveSessions: limit, BlockedMediaFolders: [], BlockedChannels: [] })));
   assert.deepEqual(writes.map(result => result.status).sort(), [204, 409]);
