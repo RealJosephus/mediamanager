@@ -832,35 +832,60 @@ test('an offline restore volume retains its original while independent host file
 });
 
 for (const mode of [0o444, 0o400] as const) {
-  test(`DATA-3/CI-03: non-root POSIX forward restore and rollback succeed for read-only 0${mode.toString(8)} host files`, {
-    skip: process.platform === 'win32',
-  }, async t => {
+  test(`DATA-3/CI-03: restore and rollback respect host protections for read-only 0${mode.toString(8)} files`, async t => {
     const { runtime } = await createMetadataHttpFixture(t);
     const backups = runtime.backups!;
     const targetFile = path.join(backups.paths.configurationDirectoryPath!, `readonly-${mode.toString(8)}.json`);
     await writeFile(targetFile, 'archived-readonly-content');
     await chmod(targetFile, mode);
+    const permissions = async () => (await stat(targetFile)).mode & 0o777;
+    assert.equal((await permissions()) & 0o222, 0);
 
     const archive = await backups.create({ Database: false, Metadata: false, Subtitles: false, Trickplay: false });
+    let cancellations = 0;
+    const stage = () => backups.stageRestore(archive.Path, {
+      closing: false,
+      admit: () => ({ commit() { assert.fail('Unexpected restart'); }, cancel() { cancellations++; } }),
+    });
 
-    // Forward restore over an absent target creates the file with its read-only mode intact.
+    // POSIX permissions travel with the archive. Windows uses a destination
+    // attribute and must not clear it to make an existing file replaceable.
     await rm(targetFile, { force: true });
-    await backups.stageRestore(archive.Path, testDouble<import('../../src/system/lifecycle.js').LifecycleControl>({
-      admit: () => testDouble<Readonly<{ commit(): void; cancel(): void }>>({ cancel() {} }),
-    }));
+    await stage();
     await assert.rejects(backups.restorePending(), BackupRestored);
     assert.equal(await readFile(targetFile, 'utf8'), 'archived-readonly-content');
-    assert.equal((await stat(targetFile)).mode & 0o777, mode);
+    if (process.platform === 'win32') assert.ok((await permissions()) & 0o200);
+    else assert.equal(await permissions(), mode);
 
-    // Replace with a distinct original read-only file, inject a transaction failure,
-    // and verify rollback restores both original bytes and original read-only mode,
-    // and removes the rollback journal cleanly.
     await rm(targetFile, { force: true });
     await writeFile(targetFile, 'original-readonly-content');
-    await chmod(targetFile, mode);
-    await backups.stageRestore(archive.Path, testDouble<import('../../src/system/lifecycle.js').LifecycleControl>({
-      admit: () => testDouble<Readonly<{ commit(): void; cancel(): void }>>({ cancel() {} }),
-    }));
+    const writable = await permissions();
+    if (process.platform === 'win32') {
+      const rejection = { status: 422, reason: 'host_file_unavailable' };
+      const beforeAdmission = mode === 0o444;
+      if (!beforeAdmission) await stage();
+      await chmod(targetFile, mode);
+      if (beforeAdmission) {
+        await assert.rejects(stage(), rejection);
+        assert.equal(cancellations, 1);
+        await assert.rejects(stat(backups.pending), { code: 'ENOENT' });
+      } else {
+        await assert.rejects(backups.restorePending(), rejection);
+        assert.equal(cancellations, 0);
+        assert.ok((await stat(path.join(backups.pending, 'request.json'))).isFile());
+      }
+      assert.equal(await readFile(targetFile, 'utf8'), 'original-readonly-content');
+      assert.equal((await permissions()) & 0o222, 0);
+      await assert.rejects(stat(path.join(backups.pending, 'rollback')), { code: 'ENOENT' });
+      await chmod(targetFile, writable);
+      if (beforeAdmission) await stage();
+    } else {
+      await chmod(targetFile, mode);
+      await stage();
+    }
+
+    // Roll back after publication, check the original file and retry the
+    // pending operation with the real transaction owner.
     let injected = false;
     const interrupted = new SystemBackups(testDouble<NonNullable<ConstructorParameters<typeof SystemBackups>[0]>>({
       ...backups,
@@ -878,7 +903,11 @@ for (const mode of [0o444, 0o400] as const) {
     }));
     await assert.rejects(interrupted.restorePending(), /Injected failure after read-only file publication/u);
     assert.equal(await readFile(targetFile, 'utf8'), 'original-readonly-content');
-    assert.equal((await stat(targetFile)).mode & 0o777, mode);
+    assert.equal(await permissions(), process.platform === 'win32' ? writable : mode);
     await assert.rejects(stat(path.join(backups.pending, 'rollback')), { code: 'ENOENT' });
+    await assert.rejects(backups.restorePending(), BackupRestored);
+    assert.equal(await readFile(targetFile, 'utf8'), 'archived-readonly-content');
+    assert.equal(await permissions(), process.platform === 'win32' ? writable : mode);
+    await assert.rejects(stat(backups.pending), { code: 'ENOENT' });
   });
 }
