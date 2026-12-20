@@ -56,14 +56,18 @@ test('mount checks follow a live generation and rebinding preserves rules only f
   const mount = mounts.find(entry => entry.path === '/disk')!;
   assert.equal(mount.caseSensitive, false);
   assert.deepEqual(mount.writes, []);
-  const reader = storage.vfs.resolve('/disk').adapter;
-  const entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
-  const stat = reader.stat.bind(reader);
-  reader.stat = async (...args) => { entered.resolve(); await finish.promise; return stat(...args); };
+  // Hold a real read on this generation. Plugin adapters expose their own scoped methods.
+  const stat = storage.vfs.stat, finish = Promise.withResolvers<void>();
+  let entered = false;
+  storage.vfs.stat = async (...args) => {
+    entered = true;
+    const [entry] = await Promise.all([stat(...args), finish.promise]);
+    return entry;
+  };
   const pending = storage.checkMount('/disk', revision, t.signal);
   const binding = { identityRoot: '/films', style: 'posix', instanceId: 'disk', capabilities: { create: true },
     returnAccess: 'Original root' } as const;
-  try { await entered.promise; await storage.bindPath(binding); }
+  try { assert.equal(entered, true); await storage.bindPath(binding); }
   finally { finish.resolve(); }
   await assert.rejects(pending, { code: 'version-changed' });
   const current = storage.deliveryStatus().mounts.find(entry => entry.path === '/disk')!;
