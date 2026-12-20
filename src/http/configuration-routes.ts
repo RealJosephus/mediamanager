@@ -20,9 +20,10 @@ interface ConfigurationRouteServices {
   namedConfiguration?: Pick<NamedConfigurationStore, 'getConfiguration' | 'saveConfiguration'>;
 }
 
-function configurationRequest(body: unknown, source: string, { embyClient }: RouteBindingContext) {
-  return embyClient ? { emby: true as const, value: body }
-    : { emby: false as const, value: bindServerConfiguration(body, source) };
+function configurationRequest<T>(bindNative: (body: unknown, source: string) => T) {
+  return (body: unknown, source: string, { embyClient }: RouteBindingContext) => embyClient
+    ? { emby: true as const, value: body }
+    : { emby: false as const, value: bindNative(body, source) };
 }
 
 export function registerConfigurationRoutes(add: RouteRegistrar, services: ConfigurationRouteServices) {
@@ -49,7 +50,7 @@ export function registerConfigurationRoutes(add: RouteRegistrar, services: Confi
     return noContent();
   }, { policy: elevated, body: true, bodyParameter: 'configuration',
     bodyType: 'MediaBrowser.Model.Configuration.ServerConfigurationDto',
-    bindBody: configurationRequest });
+    bindBody: configurationRequest(bindServerConfiguration) });
   add('POST', '/System/Configuration/Partial', async context => {
     await serialize(() => saveEmbyConfiguration(services, context.body, true));
     return noContent();
@@ -108,9 +109,7 @@ export function registerConfigurationRoutes(add: RouteRegistrar, services: Confi
             await namedConfiguration.saveConfiguration(key, embyEncodingUpdate(current, body.value, encoder?.capabilities ?? {}));
           });
           return noContent();
-        }, { policy: elevated, ...model, bindBody: (body, source, context) => context.embyClient
-          ? { emby: true as const, value: body }
-          : { emby: false as const, value: model.bindBody(body, source) } });
+        }, { policy: elevated, ...model, bindBody: configurationRequest(model.bindBody) });
         continue;
       }
       add('POST', route, async ({ body }) => {
