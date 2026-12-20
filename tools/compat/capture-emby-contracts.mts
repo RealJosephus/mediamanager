@@ -17,7 +17,7 @@ import { captureSectionItems } from './emby-section-items-scenario.mts';
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Official reference capture requires an isolated CI runner.');
 const scenario = process.env.MEDIAMANAGER_EMBY_CAPTURE_SCENARIO || 'user-copy';
-assert.ok(['user-copy', 'search-history', 'search-order', 'home-sections', 'home-model', 'section-items', 'transcoding'].includes(scenario));
+assert.ok(['user-copy', 'search-history', 'search-order', 'home-sections', 'home-model', 'section-items', 'transcoding', 'live-sources'].includes(scenario));
 const root = await realpath(process.env.MEDIAMANAGER_EMBY_REFERENCE_ROOT!);
 const temporary = await realpath(process.env.RUNNER_TEMP!);
 assert.equal(path.dirname(root), temporary);
@@ -243,7 +243,35 @@ try {
     await delay(500);
   }
   await call('actual-library-options', '/Library/VirtualFolders/Query');
-  if (scenario === 'transcoding') {
+  if (scenario === 'live-sources') {
+    const playlist = path.join(instance, 'test.m3u'), guide = path.join(instance, 'test.xml');
+    await writeFile(playlist, '#EXTM3U\n#EXTINF:-1 tvg-id="a1" tvg-chno="1",Local channel\nhttp://127.0.0.1:1/original.ts\n');
+    await writeFile(guide, '<tv><channel id="a1"><display-name>Local channel</display-name></channel></tv>');
+    const discovery = {
+      types: '/LiveTv/TunerHosts/Types', tuner: '/LiveTv/TunerHosts/Default/m3u', unknown: '/LiveTv/TunerHosts/Default/unknown',
+      providers: '/LiveTv/ListingProviders/Available?Country=US', guide: '/LiveTv/ListingProviders/Default',
+      config: '/System/Configuration/livetv', tuners: '/LiveTv/TunerHosts', guides: '/LiveTv/ListingProviders',
+    };
+    for (const [label, route] of Object.entries(discovery)) {
+      await call('admin-' + label, route);
+      await call('reader-' + label, route, { token });
+      await call('anonymous-' + label, route, { token: null });
+    }
+    const tuner = await call<{ Id?: string }>('add-tuner', discovery.tuners, {
+      method: 'POST', body: { Type: 'm3u', Url: playlist, FriendlyName: 'Local playlist', TunerCount: 2 },
+    });
+    const listing = await call<{ Id?: string }>('add-guide', discovery.guides + '?ValidateListings=true', {
+      method: 'POST', body: { Type: 'xmltv', Path: guide, EnableAllTuners: true },
+    });
+    for (const [label, route] of [['config', discovery.config], ['tuners', discovery.tuners], ['guides', discovery.guides]]) {
+      await call('saved-' + label, route);
+    }
+    for (const [route, id] of [[discovery.guides, listing.bodyJson?.Id], [discovery.tuners, tuner.bodyJson?.Id]] as const) {
+      if (id) await call('remove-' + route.split('/').at(-1), route + '/Delete?Id=' + encodeURIComponent(id), { method: 'POST' });
+    }
+    await call('after-removal', discovery.config);
+    await stop();
+  } else if (scenario === 'transcoding') {
     // The dashboard waits for the encoder before it reads the codec catalog.
     const deadline = Date.now() + 60_000;
     for (let attempt = 1; ; attempt++) {

@@ -15,6 +15,7 @@ on:
           - home-model
           - section-items
           - transcoding
+          - live-sources
 
 permissions:
   contents: read
