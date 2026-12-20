@@ -194,11 +194,12 @@ export class NamedConfigurationStore extends EventEmitter<NamedConfigurationEven
     return current;
   }
 
-  saveConfiguration(key: string, configuration: EncodingPathValues) {
+  saveConfiguration(key: string, configuration: EncodingPathValues, check?: (current: NamedConfigurationValue) => void) {
     return this.#enqueue(async () => {
       const root = namedConfigurationRoot(key);
       if (!root) throw Object.assign(new Error('No configuration factory is registered for ' + key + '.'), { code: 'configuration-factory-not-found' });
       if (configuration == null) throw new TypeError('A named configuration value is required.');
+      if (check) check(await this.#ensureCurrent(key, root));
       if (root === 'network') networkConfigurationBaseUrl(configuration);
       if (root === 'encoding') {
         const current = await this.#ensureCurrent(key, root);

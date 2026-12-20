@@ -47,6 +47,7 @@ export interface LiveTvConfiguration extends ConfigurationValues {
 }
 
 export type LiveTvConfigurationValue = LiveTvConfiguration | null;
+type LiveTvCheck = (current: LiveTvConfigurationValue) => void;
 export type TunerProviderOrigins = (hostType?: string | null) => readonly string[];
 export function configuredTunerOrigins(configuration: LiveTvConfigurationValue, hostId?: string | null, providerPrivateOrigins?: TunerProviderOrigins) {
   const origins = new Set<string>();
@@ -83,7 +84,7 @@ interface LiveTvConfigurationEvents {
 
 export interface LiveTvConfigurationAccess {
   getConfiguration(key?: string): Promise<LiveTvConfigurationValue>;
-  saveConfiguration(configuration: LiveTvConfigurationValue, key?: string): Promise<void>;
+  saveConfiguration(configuration: LiveTvConfigurationValue, key?: string, check?: LiveTvCheck): Promise<void>;
 }
 
 export interface LiveTvSaveReservation {
@@ -201,7 +202,7 @@ export class LiveTvConfigurationStore extends EventEmitter<LiveTvConfigurationEv
     this.#operationWork.add(completion.promise);
     return Object.freeze({
       getConfiguration: (key = 'livetv') => this.#getConfiguration(key, scope),
-      saveConfiguration: (configuration: LiveTvConfigurationValue, key = 'livetv') => this.#saveConfiguration(configuration, key, scope),
+      saveConfiguration: (configuration: LiveTvConfigurationValue, key = 'livetv', check?: LiveTvCheck) => this.#saveConfiguration(configuration, key, scope, check),
       release: () => {
         if (!scope.active) return;
         scope.active = false;
@@ -237,7 +238,7 @@ export class LiveTvConfigurationStore extends EventEmitter<LiveTvConfigurationEv
     catch (error) { this.#report(error); return null; }
     const scope: ObserverScope = { active: true, observer: binding, reservation, access: Object.freeze({
       getConfiguration: (key = 'livetv') => this.#getConfiguration(key, scope),
-      saveConfiguration: (configuration: LiveTvConfigurationValue, key = 'livetv') => this.#saveConfiguration(configuration, key, scope),
+      saveConfiguration: (configuration: LiveTvConfigurationValue, key = 'livetv', check?: LiveTvCheck) => this.#saveConfiguration(configuration, key, scope, check),
     }) };
     this.#consumerWork.add(reservation.completion);
     const finished = () => { scope.active = false; this.#consumerWork.delete(reservation.completion); };
@@ -266,15 +267,22 @@ export class LiveTvConfigurationStore extends EventEmitter<LiveTvConfigurationEv
     return operation;
   }
 
-  saveConfiguration(configuration: LiveTvConfigurationValue, key = 'livetv') { return this.#saveConfiguration(configuration, key); }
+  saveConfiguration(configuration: LiveTvConfigurationValue, key = 'livetv', check?: LiveTvCheck) {
+    return this.#saveConfiguration(configuration, key, undefined, check);
+  }
 
-  #saveConfiguration(configuration: LiveTvConfigurationValue, key: string, scope?: OperationScope): Promise<void> {
+  #saveConfiguration(configuration: LiveTvConfigurationValue, key: string, scope?: OperationScope,
+    check?: LiveTvCheck): Promise<void> {
     if (this.#unavailable(scope)) return Promise.reject(this.#closedError());
     const binding = scope ? scope.observer : this.#saveObserver?.active ? this.#saveObserver : null;
     const consumer = binding ? this.#reserveObserver(binding, scope) : null;
+    // Queue any initial load ahead of this save, then observe earlier queued
+    // replacements inside the save. A read queued from inside would deadlock.
+    const initial = check && this.#getConfiguration(key, scope);
     const operation = this.#tail.then(async () => {
       let saved = false;
       try {
+        if (check) check(await (this.#configurations.get(key) ?? initial!));
         const filename = this.#filename(key);
         this.emit('updating', { key, configuration });
         this.#configurations.set(key, Promise.resolve(configuration));

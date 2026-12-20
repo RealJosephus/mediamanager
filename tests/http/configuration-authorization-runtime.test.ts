@@ -92,6 +92,23 @@ test('configuration controller combines user remote access and elevation through
   for (const [index, route] of routes.entries()) {
     assert.equal((await request(route, { token: readerLogin.body.AccessToken, remote: true, actor: 'reader' })).status, 200);
     assert.equal((await request(route, { method: 'POST', token: readerLogin.body.AccessToken, remote: true, actor: 'reader', body: configurations[index] })).status, 403);
+    assert.equal((await request(route + '?includeRevision=true', { token: readerLogin.body.AccessToken, actor: 'reader' })).status, 403);
+    const read = await request(route + '?includeRevision=true', { token: key, actor: 'api-key' });
+    assert.equal(read.status, 200);
+    assert.match(read.body.Revision, /^[a-f0-9]{64}$/u);
+    assert.deepEqual(read.body.Configuration, (await request(route, { token })).body);
+    const changes = index === 0 ? { ServerName: 'Family room' }
+      : index === 1 ? { UseFileCreationTimeForDateAdded: !read.body.Configuration.UseFileCreationTimeForDateAdded }
+        : index === 2 ? { GuideDays: 11 } : { CustomCss: 'body { color: red; }' };
+    const conditional = route + '?configurationRevision=' + read.body.Revision;
+    const next = { ...read.body.Configuration, ...changes };
+    assert.equal((await request(conditional, { token, method: 'POST', body: next })).status, 204);
+    const persisted = await snapshot();
+    assert.equal((await request(conditional, { token, method: 'POST', body: read.body.Configuration })).status, 409);
+    assert.deepEqual(await snapshot(), persisted);
+    const saved = await request(route + '?includeRevision=true', { token });
+    assert.notEqual(saved.body.Revision, read.body.Revision);
+    for (const [field, expected] of Object.entries(changes)) assert.equal(saved.body.Configuration[field], expected);
   }
   assert.deepEqual(report.errors, []);
 });

@@ -1,4 +1,5 @@
-import { HttpResult, httpError, noContent } from './binding.js';
+import { HttpResult, httpError, noContent, queryValue, type QueryValues } from './binding.js';
+import { configurationCheck, configurationSnapshot } from './configuration-revision.js';
 import { embyConfiguration, saveEmbyConfiguration } from './emby-configuration.js';
 import { codecDefaults, codecEditor, embyEncodingConfiguration, embyEncodingUpdate, toneEditor, toneOptions,
   updateCodec, updateTone, videoCodecs } from './emby-encoding.js';
@@ -38,30 +39,38 @@ export function registerConfigurationRoutes(add: RouteRegistrar, services: Confi
     pending = result.catch(() => {});
     return result;
   }
-  add('GET', '/System/Configuration', context => context.embyClient && (context.auth.IsAdministrator || context.auth.IsApiKey)
-    ? embyConfiguration(services) : serverConfigurationDto(services.configuration));
+  function rejectEmbyCondition(query: QueryValues) {
+    if (queryValue(query, 'configurationRevision') !== undefined) throw httpError(400, 'Configuration revisions require the native representation.');
+  }
+  add('GET', '/System/Configuration', async context => configurationSnapshot(context, 'server',
+    context.embyClient && (context.auth.IsAdministrator || context.auth.IsApiKey)
+      ? await embyConfiguration(services) : serverConfigurationDto(services.configuration)));
   const bindServer = configurationRequest(bindServerConfiguration);
   add<'/System/Configuration', ReturnType<typeof bindServer>>('POST', '/System/Configuration', async context => {
     const request = context.body;
-    if (request.emby) await serialize(() => saveEmbyConfiguration(services, request.value, false));
-    else {
+    if (request.emby) {
+      rejectEmbyCondition(context.query);
+      await serialize(() => saveEmbyConfiguration(services, request.value, false));
+    } else {
       if (!configurationStore) throw httpError(503, 'Server configuration persistence is unavailable.');
-      await serialize(() => configurationStore.replaceConfiguration(request.value));
+      const check = configurationCheck(context.query, 'server', serverConfigurationDto);
+      await serialize(() => configurationStore.replaceConfiguration(request.value, check));
     }
     return noContent();
   }, { policy: elevated, body: true, bodyParameter: 'configuration',
     bodyType: 'MediaBrowser.Model.Configuration.ServerConfigurationDto',
     bindBody: bindServer });
   add('POST', '/System/Configuration/Partial', async context => {
+    rejectEmbyCondition(context.query);
     await serialize(() => saveEmbyConfiguration(services, context.body, true));
     return noContent();
   }, { policy: elevated, body: true });
   add('GET', '/System/Configuration/MetadataOptions/Default', defaultMetadataOptions, { policy: elevated });
   if (liveTv) {
-    add('GET', '/System/Configuration/LiveTv', () => liveTv.getConfiguration(),
+    add('GET', '/System/Configuration/LiveTv', async context => configurationSnapshot(context, 'livetv', await liveTv.getConfiguration()),
       { policy: context => context.embyClient ? elevated : 'Default' });
     add('POST', '/System/Configuration/LiveTv', async context => {
-      await liveTv.saveConfiguration(context.body);
+      await liveTv.saveConfiguration(context.body, 'livetv', configurationCheck(context.query, 'livetv', value => value));
       return noContent();
     }, { policy: elevated, body: true, bodyParameter: 'configuration',
       bodyType: 'MediaBrowser.Model.LiveTv.LiveTvOptionsDto', bindBody: bindLiveTvConfiguration });
@@ -96,18 +105,21 @@ export function registerConfigurationRoutes(add: RouteRegistrar, services: Confi
     }
     for (const key of namedConfigurationRoots) {
       const route = '/System/Configuration/' + key;
+      const precondition = (query: QueryValues) => configurationCheck(query, key,
+        (current: ConfigurationValues | null) => current && namedConfigurationDto(key, current));
       add('GET', route, async context => {
         const configuration = await namedConfiguration.getConfiguration(key);
         if (configuration == null) throw new TypeError('Expected a named configuration object.');
-        if (key === 'encoding' && context.embyClient) return embyEncodingConfiguration(configuration, encoder?.capabilities ?? {});
-        return namedConfigurationDto(key, configuration);
+        return configurationSnapshot(context, key, key === 'encoding' && context.embyClient
+          ? embyEncodingConfiguration(configuration, encoder?.capabilities ?? {}) : namedConfigurationDto(key, configuration));
       }, { policy: context => key === 'encoding' && context.embyClient ? elevated : 'Default' });
       if (key === 'encoding') {
         const model = namedConfigurationBody(key);
         const bindEncoding = configurationRequest(model.bindBody);
-        add<typeof route, ReturnType<typeof bindEncoding>>('POST', route, async ({ body }) => {
+        add<typeof route, ReturnType<typeof bindEncoding>>('POST', route, async ({ body, query }) => {
           await serialize(async () => {
-            if (!body.emby) return namedConfiguration.saveConfiguration(key, body.value);
+            if (!body.emby) return namedConfiguration.saveConfiguration(key, body.value, precondition(query));
+            rejectEmbyCondition(query);
             const current = await encoding();
             await namedConfiguration.saveConfiguration(key, embyEncodingUpdate(current, body.value, encoder?.capabilities ?? {}));
           });
@@ -115,9 +127,10 @@ export function registerConfigurationRoutes(add: RouteRegistrar, services: Confi
         }, { policy: elevated, ...model, bindBody: bindEncoding });
         continue;
       }
-      add('POST', route, async ({ body }) => {
-        if (key === 'network') await serialize(() => namedConfiguration.saveConfiguration(key, body));
-        else await namedConfiguration.saveConfiguration(key, body);
+      add('POST', route, async ({ body, query }) => {
+        const save = () => namedConfiguration.saveConfiguration(key, body, precondition(query));
+        if (key === 'network') await serialize(save);
+        else await save();
         return noContent();
       }, { policy: elevated, ...namedConfigurationBody(key) });
     }

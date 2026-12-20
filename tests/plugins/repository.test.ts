@@ -108,6 +108,18 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal((await request('POST', '/Repositories', feeds)).status, 204);
   assert.deepEqual(await (await request('GET', '/Repositories')).json(), feeds);
   assert.deepEqual(parseConfigurationXml(await readFile(store.filename), 'server')!.PluginRepositories, feeds);
+  const reviewed = await (await request('GET', '/Repositories?includeRevision=true')).json();
+  assert.deepEqual(reviewed.Configuration, feeds);
+  assert.match(reviewed.Revision, /^[a-f0-9]{64}$/u);
+  assert.equal((await request('GET', '/Repositories?includeRevision=true', undefined, 'viewer')).status, 403);
+  assert.equal((await request('POST', '/Repositories?configurationRevision=bad', [])).status, 400);
+  const conditional = '/Repositories?configurationRevision=' + reviewed.Revision;
+  const writes = await Promise.all(['One', 'Two'].map(Name => request('POST', conditional, [{ ...feeds[0], Name }])));
+  assert.deepEqual(writes.map(r => r.status).sort(), [204, 409]);
+  const winner = [{ ...feeds[0], Name: writes[0].status === 204 ? 'One' : 'Two' }];
+  assert.deepEqual(await (await request('GET', '/Repositories')).json(), winner);
+  assert.deepEqual(parseConfigurationXml(await readFile(store.filename), 'server')!.PluginRepositories, winner);
+  assert.equal((await request('POST', '/Repositories', feeds)).status, 204);
   const [pkg] = await (await request('GET', '/Packages')).json();
   assert.equal(pkg.name, 'Example'); assert.match(pkg.guid, /^[0-9a-f]{32}$/u);
   assert.equal(pkg.versions[0].version, '1.2.3');

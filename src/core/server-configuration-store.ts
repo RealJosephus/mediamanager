@@ -143,9 +143,10 @@ export class ServerConfigurationStore extends EventEmitter<ServerConfigurationEv
     }, false).catch(error => { this.#initialization = undefined; throw error; });
   }
 
-  replaceConfiguration(value: ServerConfigurationValues) {
+  replaceConfiguration(value: ServerConfigurationValues, check?: (current: ServerConfigurationValues) => void) {
     return this.#enqueue(async () => {
       if (!value) throw new TypeError('A server configuration is required.');
+      check?.(this.configuration);
       configurationVersionAliases(value);
       await this.paths.validateMetadata(this.configuration, value);
       this.#updating(value);
@@ -164,8 +165,10 @@ export class ServerConfigurationStore extends EventEmitter<ServerConfigurationEv
     });
   }
 
-  updatePluginRepositories(repositories: (PluginRepositoryConfiguration | null)[] | null) {
+  updatePluginRepositories(repositories: (PluginRepositoryConfiguration | null)[] | null,
+    check?: (current: ServerConfigurationValues) => void) {
     return this.#enqueue(async () => {
+      check?.(this.configuration);
       const PluginRepositories = structuredClone(repositories);
       await this.#save('system.xml', 'server', { ...this.configuration, PluginRepositories });
       this.configuration.PluginRepositories = PluginRepositories;
