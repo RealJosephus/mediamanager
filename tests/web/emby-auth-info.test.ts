@@ -1,6 +1,7 @@
 import { fixtureValue } from '../helpers/required-fixture.ts';
-
-
+import { declareFileTestResource } from '../helpers/file-test-resource.ts';
+import { waitForTaskCompletion } from '../helpers/wait-for-reviewed-scan.ts';
+import { refreshGuideTaskId } from '../../src/tasks/refresh-guide-task.js';
 import { failureProperty } from '../../src/core/operation-failure.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,6 +18,7 @@ import { assertWebObservationsClean, createWebServerFixture, serveWebClient } fr
 
 const enabled = process.env.MEDIAMANAGER_EMBY_WEB_ROOT && process.env.MEDIAMANAGER_BROWSER_EXECUTABLE
   && process.env.MEDIAMANAGER_TEST_CURRENT_NATIVE_SQLITE && process.env.MEDIAMANAGER_TEST_POSTGRES;
+const discovery = declareFileTestResource('hdhomerun-discovery-65001', { enabled: Boolean(enabled) });
 const requestPath = (value: string | URL) => {
   const url = new URL(value);
   return { origin: url.origin, path: url.pathname, queryKeys: [...new Set(url.searchParams.keys())].sort() };
@@ -39,15 +41,25 @@ async function verifyGuideEditor(page: Page, fixture: WebFixture, output: string
   const location = editor.locator('input[name="location"]:enabled');
   const save = async (label: string) => {
     await prefix.fill(label);
-    const [submission] = await Promise.all([
-      page.waitForResponse(item => {
-        const target = new URL(item.url());
-        return target.origin === fixture.origin && target.pathname.toLowerCase() === '/emby/livetv/listingproviders'
-          && item.request().method() === 'POST';
-      }),
-      editor.locator('button[type="submit"]').click(),
-    ]);
-    assert.equal(submission.status(), 200);
+    // Both saves queue a scan of all active tuners. Observe each one to completion
+    // before editing again, otherwise the new scan cancels its predecessor.
+    const watch = new AbortController();
+    try {
+      const [completion] = await Promise.all([
+        waitForTaskCompletion(fixture.application.tasks, refreshGuideTaskId, {
+          signal: AbortSignal.any([watch.signal, AbortSignal.timeout(60000)]),
+        }),
+        page.waitForResponse(item => {
+          const target = new URL(item.url());
+          return target.origin === fixture.origin && target.pathname.toLowerCase() === '/emby/livetv/listingproviders'
+            && item.request().method() === 'POST';
+        }).then(response => assert.equal(response.status(), 200)),
+        editor.locator('button[type="submit"]').click(),
+      ]);
+      assert.ok(completion, 'The guide editor must trigger a guide refresh.');
+      const [{ Result }] = completion;
+      assert.equal(Result.Status, 'Completed', Result.ErrorMessage);
+    } finally { watch.abort(); }
     await editor.getByText('Guide saved.', { exact: true }).waitFor();
     assert.equal(await location.inputValue(), '');
     const config = await (await fixture.administratorRequest('/System/Configuration/LiveTv')).json();
@@ -121,7 +133,7 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
 
 test('unmodified hosted Emby Web saves transcoding settings and creates and edits an XMLTV guide', {
   skip: !enabled, timeout: 240000,
-}, () => runEmbyWeb(true));
+}, t => discovery.run(() => runEmbyWeb(true), { signal: t.signal }));
 
 async function runEmbyWeb(administrator: boolean) {
   const output = path.join(validationOutputRoot(), `emby-${administrator ? 'transcoding' : 'auth-info'}-${randomUUID()}`);
