@@ -100,7 +100,7 @@ function matchesSource(ifRange: StorageResponseOptions['ifRange'], tag: unknown,
 }
 
 async function openClusterWindow(
-  storage: DeliveryStorage, path: string, window: Window, options: StorageResponseOptions,
+  storage: DeliveryStorage, path: string, window: Window, options: StorageResponseOptions, headOnly: boolean,
 ): Promise<StorageResponseHandle> {
   const handle = await storage.openResponse(path, { ...options, rangeHeader: `bytes=${window.start}-${window.end}` });
   try {
@@ -115,16 +115,20 @@ async function openClusterWindow(
       || handle.contentLength != null && Number(handle.contentLength) !== windowLength) {
       throw httpError(502, 'The storage source did not return the requested Cluster byte window.');
     }
-    const raw = Readable.from(handle.stream, { objectMode: false, signal: options.signal });
-    const filter = createMatroskaStripStream({ keepTracks: window.tracks, windowLength, preserveOffsets: window.layout === 'sparse' }).stream;
-    const transformed = (Readable.toWeb(raw) as NodeReadableStream<Uint8Array>)
-      .pipeThrough(filter as unknown as NodeStreamPair<Uint8Array, Uint8Array>);
-    const stream = Readable.fromWeb(transformed, { signal: options.signal });
-    return { statusCode: 200, headers: { ...modeHeaders('server'), 'X-Stream-Raw-Bytes': String(windowLength),
+    const headers = { ...modeHeaders('server'), 'X-Stream-Raw-Bytes': String(windowLength),
       ...(isEntityTag(sourceTag) ? { 'X-Stream-Source-ETag': sourceTag } : {}),
       ...(sourceModified ? { 'X-Stream-Source-Last-Modified': sourceModified } : {}),
       ...(window.layout && { 'X-Stream-Window-Layout': window.layout }),
-      'X-Stream-Keep-Tracks': window.tracks.join(','), 'X-Stream-Window-Range': contentRange }, stream,
+      'X-Stream-Keep-Tracks': window.tracks.join(','), 'X-Stream-Window-Range': contentRange };
+    if (headOnly) return { statusCode: 200, headers, stream: [], close: () => handle.close() };
+    const filter = createMatroskaStripStream({ keepTracks: window.tracks, windowLength, preserveOffsets: window.layout === 'sparse' }).stream;
+    const raw = Readable.from(handle.stream, { objectMode: false, signal: options.signal });
+    // The Web adapter counts chunks by default. Do not treat the Node byte
+    // watermark as permission to queue thousands of VFS reads on a slow client.
+    const source = Readable.toWeb(raw, { strategy: { highWaterMark: 1 } }) as NodeReadableStream<Uint8Array>;
+    const transformed = source.pipeThrough(filter as unknown as NodeStreamPair<Uint8Array, Uint8Array>);
+    const stream = Readable.fromWeb(transformed, { signal: options.signal });
+    return { statusCode: 200, headers, stream,
       async close() { try { stream.destroy(); raw.destroy(); } finally { await handle.close(); } } };
   } catch (error) {
     await handle.close();
@@ -132,8 +136,11 @@ async function openClusterWindow(
   }
 }
 
-function serverResult(storage: DeliveryStorage, path: string, window: Window | undefined, contentType: string | null, original: DeliveryResult) {
-  if (window) return binaryStreamResult(options => openClusterWindow(storage, path, window, options), { contentType });
+function serverResult(storage: DeliveryStorage, path: string, window: Window | undefined, contentType: string | null,
+  original: DeliveryResult, requestHeaders: StorageResponseOptions['requestHeaders']) {
+  if (window) return new BinaryResult((request, response) => binaryStreamResult(
+    options => openClusterWindow(storage, path, window, options, request.method === 'HEAD'),
+    { contentType, requestHeaders }).send(request, response));
   return new BinaryResult(async (request, response) => {
     for (const [name, value] of Object.entries(modeHeaders('server'))) response.setHeader(name, value);
     response.setHeader('X-Stream-Stripped-Bytes', '0');
@@ -171,8 +178,9 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
       // A proxy can be deployed independently of this server. Validate its response
       // before committing the client to a particular representation or file offset.
       const contentLength = !window && upstream.status === 206
-        ? mediaRangeLength(options.rangeHeader, headers.get('If-Range'), upstream.headers) : undefined;
+        ? mediaRangeLength(options.rangeHeader, headers.get('If-Range'), upstream.headers, { requireTotal: true }) : undefined;
       if ((upstream.headers.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity'
+        || upstream.headers.get('x-stream-strip-mode') !== 'server-proxy'
         || upstream.headers.get('x-stream-window-layout') !== (window?.layout ?? null)
         || !window && (upstream.headers.has('x-stream-window-range') || upstream.headers.has('x-stream-keep-tracks')
           || upstream.headers.has('x-stream-source-etag') || upstream.headers.has('x-stream-source-last-modified')
@@ -193,7 +201,7 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
       const forwarded = { ...Object.fromEntries([...upstream.headers].filter(([key]) =>
         ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified',
           ...deliveryResponseHeaders.map(name => name.toLowerCase())].includes(key) && key !== 'x-stream-strip-mode')),
-      ...modeHeaders('proxy-via-server') };
+      ...(contentLength !== undefined && { 'content-length': String(contentLength) }), ...modeHeaders('proxy-via-server') };
       const stream = upstream.body && Readable.fromWeb(upstream.body as unknown as NodeReadableStream, { signal: options.signal });
       return { statusCode: upstream.status, headers: forwarded, contentLength, stream: stream || [], close() { stream?.destroy(); } };
     }, { contentType });
@@ -207,13 +215,14 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
 
 export async function negotiateStreamDelivery(storage: DeliveryStorage, path: string, contentType: string | null,
   selection: StreamDeliverySelection, original: DeliveryResult, proxy: ProxyCredentials | undefined,
-  { signal, extraHeaders }: { signal?: AbortSignal; extraHeaders?: Readonly<Record<string, string>> | null } = {},
+  { signal, extraHeaders, requestHeaders }: { signal?: AbortSignal; extraHeaders?: Readonly<Record<string, string>> | null;
+    requestHeaders?: StorageResponseOptions['requestHeaders'] } = {},
 ): Promise<DeliveryResult> {
   const { window } = selection;
   if (window && contentType !== 'video/x-matroska' && contentType !== 'audio/x-matroska') {
     throw httpError(400, 'Cluster windows are available for Matroska media.');
   }
-  const server = serverResult(storage, path, window, contentType, original);
+  const server = serverResult(storage, path, window, contentType, original, requestHeaders);
   if (selection.route === 'server') return server;
   let delivery: Awaited<ReturnType<VirtualFileSystem['resolveStreamDelivery']>> | undefined;
   try { delivery = await storage.resolveStreamDelivery?.(path, { signal }); }

@@ -7,10 +7,12 @@ import test, { type TestContext } from 'node:test';
 import { createProxyFetchHandler, stripMatroskaClusterBuffer } from '@mediamanager/proxy';
 import { AListAdapter } from '../../plugins/alist/adapter.js';
 import { vfsStreamResult } from '../../src/http/binary-result.js';
+import { remoteStaticRequestHeaders, remoteStaticStreamResult } from '../../src/playback/remote-static.js';
 import { bindStreamDelivery, bindStreamDeliveryQuery, negotiateStreamDelivery, readStreamProxy } from '../../src/playback/stream-delivery.js';
 import { BindingError } from '../../src/http/binding.js';
 import { StorageRegistry, VirtualFileSystem } from '../../src/storage/index.js';
 import { listeningPort } from '../helpers/listening-port.ts';
+import { openHttpStorage } from '../storage/http-fixture.ts';
 
 async function listen(t: TestContext, server: Server) {
   server.listen(0, '127.0.0.1');
@@ -36,6 +38,50 @@ test('a stream request selects exactly one representation before opening storage
     assert.throws(() => bind(invalid), BindingError);
   }
   for (const suffix of ['', '&mkvLayout=sparse']) assert.throws(() => bind(compact + suffix, 'bytes=8-40'), BindingError);
+});
+
+test('HTTP Cluster reads use the original source user agent and HEAD releases the lease without pulling media', async t => {
+  const bytes = Buffer.from([0x1f, 0x43, 0xb6, 0x75, 0x8a, 0xe7, 0x81, 0, 0xa3, 0x85, 0x81, 0, 0, 0x80, 66]);
+  const end = bytes.length - 1;
+  const requests: unknown[] = [];
+  const origin = await listen(t, createServer((request, response) => {
+    requests.push([request.headers['user-agent'], request.headers.range, request.headers['if-range'], request.headers.authorization]);
+    response.writeHead(206, { 'Content-Range': `bytes 0-${end}/${bytes.length}`, 'Content-Length': bytes.length, ETag: '"current"' }).end(bytes);
+  }));
+  const storage = await openHttpStorage();
+  t.after(() => storage.close());
+  const path = storage.access(origin + '/movie.mkv');
+  const source = new Map([['User-Agent', 'PrivateMediaClient/1'], ['Authorization', 'private-client-only']]);
+  let pulls = 0, closes = 0;
+  const reader: Pick<VirtualFileSystem, 'openResponse'> = {
+    async openResponse(path, options) {
+      const handle = await storage.vfs.openResponse(path, options);
+      return { ...handle, stream: (async function* () { pulls++; yield* handle.stream; })(),
+        async close() { closes++; await handle.close(); } };
+    },
+  };
+  const original = remoteStaticStreamResult(reader, path, { headers: source, includeEntityTag: true });
+  const app = await listen(t, createServer(async (req, res) => {
+    try {
+      const selection = req.url === '/raw' ? undefined : bindStreamDelivery('server', '0-' + end, '1');
+      const result = selection ? await negotiateStreamDelivery(reader, path, 'video/x-matroska', selection, original, undefined,
+        { requestHeaders: remoteStaticRequestHeaders(source) }) : original;
+      await result.send(req, res);
+    } catch (error) { res.destroy(error instanceof Error ? error : undefined); }
+  }));
+  const headers = { 'If-Range': '"current"' };
+  const head = await fetch(app + '/window', { method: 'HEAD', headers });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('x-stream-source-etag'), '"current"');
+  assert.equal(head.headers.has('content-length'), false);
+  assert.equal(pulls, 0);
+  const raw = await fetch(app + '/raw', { headers: { ...headers, Range: 'bytes=0-' + end } });
+  assert.deepEqual(Buffer.from(await raw.arrayBuffer()), bytes);
+  const filtered = await fetch(app + '/window', { headers });
+  assert.deepEqual(Buffer.from(await filtered.arrayBuffer()), Buffer.from(stripMatroskaClusterBuffer(bytes, [1]).output));
+  assert.equal(pulls, 2);
+  assert.equal(closes, 3);
+  assert.deepEqual(requests, Array(3).fill(['PrivateMediaClient/1', 'bytes=0-' + end, '"current"', undefined]));
 });
 
 test('VFS stream policy serves all four routes, refreshes direct URLs and keeps legacy byte offsets', async t => {
@@ -78,7 +124,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   let staleDate = false;
   let wrongLayout = false;
   let unknownTotal = false;
-  let rawFault: 'offset' | 'edition' | 'length' | 'encoding' | 'ignored' | 'shorter' | undefined;
+  let rawFault: 'offset' | 'edition' | 'length' | 'encoding' | 'ignored' | 'shorter' | 'unknown' | 'mode' | 'chunked' | undefined;
   const proxy = await listen(t, createServer(async (req, res) => {
     proxyReads++;
     try {
@@ -107,6 +153,9 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
         else forwarded['x-stream-window-layout'] = 'sparse';
       }
       if (rawFault === 'offset') forwarded['content-range'] = 'bytes 0-4/' + bytes.length;
+      if (rawFault === 'unknown') forwarded['content-range'] = 'bytes 5-9/*';
+      if (rawFault === 'mode') forwarded['x-stream-strip-mode'] = 'client-proxy';
+      if (rawFault === 'chunked') delete forwarded['content-length'];
       if (rawFault === 'edition') forwarded.etag = '"another-file"';
       if (rawFault === 'length') forwarded['content-length'] = '4';
       if (rawFault === 'encoding') forwarded['content-encoding'] = 'gzip';
@@ -224,14 +273,15 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
     assert.deepEqual(Buffer.from(await result.arrayBuffer()), layout ? sparse : stripped);
   }
   wrongLayout = false;
-  for (const fault of [undefined, 'offset', 'edition', 'length', 'encoding', 'ignored', 'shorter'] as const) {
+  for (const fault of [undefined, 'offset', 'edition', 'length', 'encoding', 'ignored', 'shorter', 'unknown', 'mode', 'chunked'] as const) {
     rawFault = fault;
     for (const method of ['GET', 'HEAD']) {
       const slice = await fetch(app + '/media/remote/movie.mkv?delivery=auto', {
         method, headers: { Range: 'bytes=5-9', 'If-Range': '"fixture"' },
       });
       assert.equal(slice.status, 206, method + ' ' + fault);
-      assert.equal(slice.headers.get('x-stream-strip-mode'), fault ? 'server' : 'proxy-via-server');
+      assert.equal(slice.headers.get('x-stream-strip-mode'), fault && fault !== 'chunked' ? 'server' : 'proxy-via-server');
+      assert.equal(slice.headers.get('content-length'), '5');
       assert.equal(slice.headers.get('content-range'), 'bytes 5-9/' + bytes.length);
       assert.equal(slice.headers.get('etag'), '"fixture"', method + ' ' + fault);
       assert.deepEqual(Buffer.from(await slice.arrayBuffer()), method === 'HEAD' ? Buffer.alloc(0) : bytes.subarray(5, 10));

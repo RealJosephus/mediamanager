@@ -9,7 +9,7 @@ import { isExternalSubtitleFallback, isPgsFormat, isVobSubFormat, subtitleInputF
 import { identityPathStyle } from '../storage/uri.js';
 import { HttpResult, httpError, notFound } from '../http/binding.js';
 import { vfsStreamResult, BinaryResult } from '../http/binary-result.js';
-import { remoteStaticStreamResult } from './remote-static.js';
+import { remoteStaticRequestHeaders, remoteStaticStreamResult } from './remote-static.js';
 import { negotiateStreamDelivery, type StreamDeliverySelection, type readStreamProxy } from './stream-delivery.js';
 import { StorageError, checkAbort } from '../storage/errors.js';
 import { defaultVttTimestampMapMpegts, masterPlaylist, mainPlaylist, storedKeyframeData, subtitlePlaylist } from './hls.js';
@@ -609,7 +609,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
         const extraHeaders = source.RequiredHttpHeaders instanceof Map
           ? Object.fromEntries(source.RequiredHttpHeaders) : source.RequiredHttpHeaders;
         return negotiateStreamDelivery(storage, access, contentType, delivery, original, this.streamProxy,
-          { signal, extraHeaders });
+          { signal, extraHeaders, requestHeaders: remoteStaticRequestHeaders(source.RequiredHttpHeaders, this.serverVersion) });
       }
       if (source && source.Protocol !== 'File') throw httpError(400, `Input protocol ${source.Protocol} cannot be streamed statically`);
       if (streamOptions?.MediaType === 'Video' && source && (source.VideoType === 'Dvd' || source.VideoType === 'BluRay')) {

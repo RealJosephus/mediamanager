@@ -12,12 +12,16 @@ interface StaticStreamOptions {
   includeEntityTag?: boolean;
 }
 
+export function remoteStaticRequestHeaders(headers: StaticStreamOptions['headers'], serverVersion = '13.0.0') {
+  const userAgent = headers?.get?.('User-Agent') ?? headers?.['User-Agent'] ?? headers?.['user-agent'];
+  return { 'User-Agent': userAgent || `Jellyfin-Server/${serverVersion}` };
+}
+
 /** HTTP media delivery uses the same owned storage response as raw subtitles. */
 export function remoteStaticStreamResult(vfs: Parameters<typeof vfsStreamResult>[0], accessPath: string,
-  { headers = {}, serverVersion = '13.0.0', contentType = 'application/octet-stream', filename, includeEntityTag }: StaticStreamOptions = {}) {
-  const userAgent = headers?.get?.('User-Agent') ?? headers?.['User-Agent'] ?? headers?.['user-agent'];
+  { headers, serverVersion, contentType = 'application/octet-stream', filename, includeEntityTag }: StaticStreamOptions = {}) {
   const result = vfsStreamResult(vfs, accessPath, { contentType, filename, includeEntityTag, preserveErrorHeaders: ['accept-ranges'],
-    requestHeaders: { 'User-Agent': userAgent || `Jellyfin-Server/${serverVersion}` } });
+    requestHeaders: remoteStaticRequestHeaders(headers, serverVersion) });
   return new BinaryResult(async (request, response) => {
     try { await result.send(request, response); }
     catch (error) {
