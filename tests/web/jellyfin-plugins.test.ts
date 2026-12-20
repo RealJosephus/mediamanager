@@ -59,10 +59,13 @@ test('Jellyfin Web installs a third-party Node package and saves its own control
   });
   const catalog = await fixture.administratorRequest('/Packages');
   assert.equal(catalog.status, 200);
-  const [pkg] = await catalog.json();
-  assert.equal(pkg.name, name);
-  assert.equal(pkg.versions[0].version, version);
-  const pluginId: string = pkg.guid;
+  const packages: Array<{ name: string; guid: string; versions: Array<{ version: string; repositoryUrl: string }> }> =
+    await catalog.json();
+  const matches = packages.filter(pkg => pkg.name === name
+    && pkg.versions.some(release => release.version === version && release.repositoryUrl === repositoryUrl));
+  assert.equal(matches.length, 1);
+  const pluginId = matches[0].guid;
+  assert.ok(pluginId);
   const responseFor = (method: string, pathname: string) => page.waitForResponse(response => {
     const url = new URL(response.url());
     return url.origin === fixture.origin && url.pathname.toLowerCase() === pathname.toLowerCase()
@@ -70,7 +73,9 @@ test('Jellyfin Web installs a third-party Node package and saves its own control
   });
   const settings = '/Plugins/' + pluginId + '/Configuration';
   await page.goto(client.origin + '/index.html#/dashboard/plugins/' + pluginId + '?name=' + name);
-  const install = page.getByRole('button', { name: 'Install', exact: true });
+  const details = page.locator('#addPluginPage');
+  await details.getByRole('heading', { name, exact: true }).waitFor();
+  const install = details.getByRole('button', { name: 'Install', exact: true });
   await install.first().click();
   const confirm = page.locator('[role="dialog"],[role="alertdialog"]').filter({ hasText: 'Confirm Plugin Installation' });
   await confirm.waitFor();
@@ -86,7 +91,7 @@ test('Jellyfin Web installs a third-party Node package and saves its own control
   const seeded = await fixture.administratorRequest(settings, { method: 'POST', body: { title: 'Weekend', retained: 17 } });
   assert.equal(seeded.status, 204);
   const [opened] = await Promise.all([
-    responseFor('GET', settings), page.getByRole('link', { name: 'Settings', exact: true }).click(),
+    responseFor('GET', settings), details.getByRole('link', { name: 'Settings', exact: true }).click(),
   ]);
   assert.equal(opened.status(), 200);
   const field = page.getByLabel('List title', { exact: true });
