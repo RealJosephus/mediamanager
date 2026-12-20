@@ -2,7 +2,7 @@
 import { failureProperty } from '../../src/core/operation-failure.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rename, symlink, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, open, readdir, readFile, rename, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -140,9 +140,19 @@ test('failed build writes and replacements preserve the previous output and remo
   assert.equal(await readFile(path.join(output, 'keep'), 'utf8'), 'previous');
 });
 
-if (process.platform === 'win32') test('build output waits for a briefly shared Windows destination', async t => {
+test('build output replaces a destination held by a reader according to native sharing semantics', async t => {
   const directory = await fixture(t), output = path.join(directory, 'output');
   await writeFile(output, 'previous');
+  if (process.platform !== 'win32') {
+    const reader = await open(output, 'r');
+    try {
+      await writeBuildOutput(output, 'next');
+      assert.equal(await reader.readFile('utf8'), 'previous');
+      assert.equal(await readFile(output, 'utf8'), 'next');
+      assert.deepEqual(await readdir(directory), ['output']);
+    } finally { await reader.close(); }
+    return;
+  }
   const { default: koffi } = await import('koffi');
   const kernel = koffi.load('kernel32.dll');
   const createFile = kernel.func('intptr_t __stdcall CreateFileW(str16 name, uint32_t access, uint32_t share, void *security, uint32_t disposition, uint32_t flags, void *templateFile)');

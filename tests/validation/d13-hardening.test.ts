@@ -256,19 +256,29 @@ test('D13B-09 / D14-05: relocateFileContent preserves valid JSON escaping, segme
   assert.equal(relocatePathString(from.replaceAll('\\', '/') + '/sub', from, to), to.replaceAll('\\', '/') + '/sub');
 });
 
-if (process.platform !== 'win32') test('validation file identities reject Unix sockets and their containing input tree', async t => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'mm-socket-'));
-  const filename = path.join(directory, 'input.sock');
+test('validation file identities reject Unix sockets or external Windows junctions and their containing input tree', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mm-input-'));
+  const directory = path.join(root, 'tree');
+  const filename = path.join(directory, 'entry');
   const server = createServer();
   t.after(async () => {
     if (server.listening) await new Promise<Error | undefined>(resolve => server.close(resolve));
-    await rm(directory, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   });
-  await new Promise<void>((resolve, reject) => server.once('error', reject).listen(filename, resolve));
-  const file = await describeFile(filename);
+  await mkdir(directory);
+  if (process.platform === 'win32') {
+    const target = path.join(root, 'outside');
+    await mkdir(target);
+    await writeFile(path.join(target, 'input.txt'), 'outside');
+    await symlink(target, filename, 'junction');
+  } else {
+    await new Promise<void>((resolve, reject) => server.once('error', reject).listen(filename, resolve));
+  }
+  const file = await describeFile(filename, { containedLinks: directory });
   assert.equal(file.available, false);
-  assert.equal(fixtureValue(file, "errorCode"), 'UNSUPPORTED_INPUT_TYPE');
+  assert.equal(fixtureValue(file, 'errorCode'), process.platform === 'win32' ? 'UNSUPPORTED_INPUT_LINK' : 'UNSUPPORTED_INPUT_TYPE');
   assert.equal((await describeFile(directory)).available, false);
+  assert.equal((await describeFile(directory, { containedLinks: directory })).available, false);
 });
 
 test('D13B-11: the syntax checker runs from another cwd and checks tool sources alongside JavaScript', async t => {
