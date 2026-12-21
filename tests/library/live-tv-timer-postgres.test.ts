@@ -6,6 +6,8 @@ import type { TimerIdentity } from '../../src/library/live-tv-timers-service.js'
 
 import type { BinaryLike } from 'node:crypto';
 import { testDouble } from '../helpers/test-double.ts';
+import { createTestApplication } from '../helpers/application.ts';
+import { listeningPort } from '../helpers/listening-port.ts';
 import type { Server } from 'node:http';
 import type { WritableTestDouble } from '../helpers/test-double.ts';
 import { failureProperty } from '../../src/core/operation-failure.js';
@@ -28,6 +30,7 @@ import { initializeLiveTvState } from '../../src/database/live-tv-state-import.j
 import { quoteIdentifier as q } from '../../src/database/model.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { createApplication } from '../../src/http/application.js';
+import { AuthenticationService } from '../../src/users/authentication-service.js';
 import { LiveTvDvr } from '../../src/library/live-tv-dvr.js';
 import { decodeLiveTvDocument, liveTvStateKey, type LiveTvTimer } from '../../src/library/live-tv-state.js';
 import { LiveTvTimersService } from '../../src/library/live-tv-timers-service.js';
@@ -596,6 +599,94 @@ test('series refresh batches PostgreSQL work while retaining the saved order and
         return [md5Guid(ruleId + programId), programId, [1, 6].includes(index) ? 'Cancelled' : 'New', ruleId];
       }));
   } finally { await navigation.close(); }
+});
+
+test('conditional DVR writes on independent HTTP servers compare the locked timer and publish only one winner', {
+  skip: !postgresTestConnectionString,
+}, async t => {
+  const common = { Name: 'Studio', ChannelId: 'station', StartDate: '2034-05-01T10:00:00Z', EndDate: '2034-05-01T10:45:00Z',
+    PrePaddingSeconds: 30, PostPaddingSeconds: 60, Opaque: { unchanged: true } };
+  const fixture = await timerFixture(t, 'live_tv_timer_revision', {
+    timers: JSON.stringify([{ ...common, Id: 'one', Status: 'New' }, { ...common, Id: 'other', Status: 'New' }]),
+    seriesTimers: JSON.stringify([{ ...common, Id: 'series', SeriesId: 'show', Days: ['Monday', 'Friday'],
+      RecordAnyTime: true, RecordAnyChannel: false, RecordNewOnly: true, SkipEpisodesInLibrary: true }]),
+  });
+  const applications: Awaited<ReturnType<typeof createTestApplication>>[] = [];
+  const authorization = new AuthenticationService({
+    store: testDouble<import('../../src/database/query-contracts.js').PostgresStore<import('../../src/users/device-contracts.js').DeviceDatabase>>({}),
+    users: testDouble<NonNullable<NonNullable<ConstructorParameters<typeof AuthenticationService>[0]>['users']>>({}),
+    serverId: 'live-tv-timer-postgres',
+  });
+  const listen = async (service: LiveTvTimersService) => {
+    service.dvr = { isActive: () => false, syncTimers() {} };
+    const editable = service as WritableTestDouble<LiveTvTimersService>;
+    editable.resolveRecordingTimer = () => ({ ChannelId: 'station', SeriesId: 'show' });
+    editable.visitRecordingSeriesPrograms = async () => {};
+    const app = await createTestApplication({ liveTvTimers: service, configuration: { IsStartupWizardCompleted: true },
+      authentication: { authorize: authorization.authorize.bind(authorization),
+        authenticate: async () => ({ IsAuthenticated: true, IsApiKey: false, IsAdministrator: false, UserId: 'a'.repeat(32),
+          User: { Id: 'a'.repeat(32), Policy: { EnableLiveTvAccess: true, EnableLiveTvManagement: true,
+            EnableRemoteAccess: true, IsAdministrator: false, BlockUnratedItems: [] } } }) } });
+    applications.push(app);
+    await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve));
+    return 'http://127.0.0.1:' + listeningPort(app.server);
+  };
+  try {
+    const left = await listen(fixture.primaryService), right = await listen(fixture.secondaryService);
+    const initial = (await savedState(fixture.primaryDatabase)).value;
+    for (const [kind, endpoint, filename] of [
+      ['timers', 'Timers', fixture.timerFile], ['seriesTimers', 'SeriesTimers', fixture.seriesFile],
+    ] as const) {
+      const id = initial[kind].rows[0].internalId;
+      const route = '/LiveTv/' + endpoint + '/' + id;
+      const get = async (origin: string) => {
+        const response = await fetch(origin + route);
+        assert.equal(response.status, 200);
+        const tag = requireFixture(response.headers.get('etag'), 'strong timer revision');
+        assert.match(tag, /^"[0-9a-f]{64}"$/u);
+        return { tag, dto: await response.json() as { Id: string; ExternalId: string; PrePaddingSeconds: number } };
+      };
+      const { tag, dto } = await get(left);
+      assert.equal((await get(right)).tag, tag);
+      assert.equal((await fetch(right + route, { headers: { 'If-None-Match': 'W/' + tag } })).status, 304);
+      const write = async (origin: string, match: string, body?: object) => {
+        const response = await fetch(origin + route, { method: body ? 'POST' : 'DELETE',
+          headers: { 'Content-Type': 'application/json', 'If-Match': match },
+          ...(body && { body: JSON.stringify(body) }) });
+        await response.arrayBuffer();
+        return response.status;
+      };
+      assert.equal(await write(left, 'W/' + tag, dto), 412);
+      assert.equal(await write(left, 'bad', dto), 400);
+      assert.equal(await write(left, tag, { ...dto, ExternalId: 'other' }), 412);
+      assert.equal(await write(right, tag, { ...dto, Id: '0'.repeat(32) }), 412);
+      const results = await bounded(Promise.all([write(left, tag, { ...dto, PrePaddingSeconds: 77 }),
+        write(right, '"old,revision", ' + tag, { ...dto, PrePaddingSeconds: 99 })]));
+      assert.deepEqual([...results].sort(), [204, 412]);
+      const winner = await get(right);
+      assert.notEqual(winner.tag, tag);
+      assert.equal(winner.dto.PrePaddingSeconds, results[0] === 204 ? 77 : 99);
+      assert.equal(await write(left, tag), 412);
+      const { bytes } = await assertSourceMatchesFile(fixture.primaryDatabase, kind, filename);
+      const rows = JSON.parse(bytes.toString('utf8'));
+      assert.equal(rows[0].PrePaddingSeconds, winner.dto.PrePaddingSeconds);
+      assert.deepEqual(rows[0].Opaque, common.Opaque);
+      if (kind === 'timers') assert.equal(rows[1].PrePaddingSeconds, 30);
+      else assert.deepEqual(rows[0].Days, ['Monday', 'Friday']);
+      assert.equal(await write(left, winner.tag), 204);
+      assert.equal(await write(right, '*'), 412);
+      const remaining = await assertSourceMatchesFile(fixture.primaryDatabase, kind, filename);
+      assert.equal(JSON.parse(remaining.bytes.toString('utf8')).length, kind === 'timers' ? 1 : 0);
+    }
+  } finally {
+    for (const app of applications) {
+      app.beginClose();
+      await new Promise<void>((resolve, reject) => {
+        app.server.close(error => error ? reject(error) : resolve()); app.server.closeAllConnections();
+      });
+      await app.drainRequests();
+    }
+  }
 });
 
 test('independent PostgreSQL stores serialize timer cancellations and publish the complete winning source', {

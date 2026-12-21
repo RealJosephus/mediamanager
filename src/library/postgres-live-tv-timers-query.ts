@@ -16,12 +16,12 @@ export interface LiveTvTimerQuery {
   sortBy?: string | null;
   sortOrder?: string | number | null;
 }
-type QueryWindow = { offset?: number; limit?: number; id?: string };
+type QueryWindow = { offset?: number; limit?: number; id?: string; lockedTarget?: boolean };
 type LiveTvTimerPageRow = { total: string | number | bigint; fault: boolean; invalid_format: boolean; value: LiveTvIndexRow | null; requested: boolean | null };
 
 /** SQL owns every timer predicate, stable order, count and result window. */
 export async function queryPostgresLiveTvTimerPage(database: PostgresDatabase, kind: LiveTvStateKind, query: LiveTvTimerQuery = {},
-  { offset = 0, limit = 128, id }: QueryWindow = {}) {
+  { offset = 0, limit = 128, id, lockedTarget = false }: QueryWindow = {}) {
   if (!['timers', 'seriesTimers'].includes(kind) || !Number.isSafeInteger(offset) || offset < 0
     || !Number.isSafeInteger(limit) || limit < 1 || limit > 128) throw new TypeError('Invalid Live TV timer query.');
   const table = `${q(database.controlSchema)}.state`, sql = nativeTextSql(database.schemaName);
@@ -37,12 +37,14 @@ export async function queryPostgresLiveTvTimerPage(database: PostgresDatabase, k
   // GetTimer filters by ID. GetSeriesTimer first projects the complete ordered
   // result, including errors on subsequent pages, then takes the first match.
   const matchesId = id === undefined ? 'TRUE' : `lower(entry.value->>'internalId') = lower(${bind(id)}::text)`;
-  if (!series && id !== undefined) predicates.push(matchesId);
+  // Conditional writes only need the locked target. Its identity must be unique,
+  // so they do not sort or project every unrelated rule while holding the lock.
+  if ((!series || lockedTarget) && id !== undefined) predicates.push(matchesId);
   const requested = series ? matchesId : 'TRUE';
   let collation: Awaited<ReturnType<typeof resolvePostgresSearchCollation>> | undefined, primaryError: unknown;
   try {
     let order = `entry.value->>'startDate' COLLATE "C" ASC, entry.ordinal`;
-    if (series) {
+    if (series && !lockedTarget) {
       collation = await resolvePostgresSearchCollation(database, 'und', { numeric: true });
       const name = `replace(replace(${sql.projection("decode(entry.value->>'name', 'hex')")}, chr(1) || '0', ''), chr(1) || '1', '')`;
       const descending = query.sortOrder === 'Descending';

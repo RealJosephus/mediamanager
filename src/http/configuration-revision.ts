@@ -30,6 +30,11 @@ function matches(header: string, tag: string, weak = false) {
 export function configurationSnapshot({ auth, request, embyClient }: Pick<RouteContext, 'auth' | 'request' | 'embyClient'>,
   scope: string, value: unknown, state: unknown = value) {
   if (embyClient || !(auth.IsAdministrator || auth.IsApiKey)) return value;
+  return resourceSnapshot(request, scope, value, state);
+}
+
+/** Call only after the resource-specific access check has succeeded. */
+export function resourceSnapshot(request: Request, scope: string, value: unknown, state: unknown = value) {
   const headers = { ETag: entityTag(request, scope, state), 'Cache-Control': 'private, no-cache' };
   const required = request.headers['if-match'], cached = request.headers['if-none-match'];
   if (required !== undefined && !matches(required, headers.ETag)) return new HttpResult(412);

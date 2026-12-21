@@ -45,7 +45,8 @@ type StateSnapshot = Record<string, unknown>;
 type TimerStore = Pick<DomainStore<PostgresDatabase>, 'run' | 'serializeWrites' | 'runBackgroundSession'>;
 type SourceEdits = { remove?: ReadonlySet<number>; changes?: ReadonlyMap<number, object>; append?: readonly object[] };
 type TimerMutation = { document: StateSnapshot; files: Map<LiveTvStateKind, Buffer>; events: TimerEvent[] };
-type TimerMutationPlan = (document: unknown) => Work<TimerMutation | null>;
+type TimerMutationPlan = (document: unknown, database: PostgresDatabase) => Work<TimerMutation | null>;
+type TimerCondition = { id: string; check(current: TimerDto): void };
 type SeriesPlanOptions = Pick<Parameters<typeof planSeriesEpisodes>[3], 'adopt' | 'updateSettings' | 'deleteInvalid'>;
 type TimerDto = Record<string, unknown> & {
   Id: string; ExternalId: string | null; Type: 'Timer' | 'SeriesTimer'; ExternalSeriesTimerId?: string | null;
@@ -303,8 +304,30 @@ export class LiveTvTimersService {
   getSeriesTimers(query: LiveTvTimerQuery = {}) { return this.#read('seriesTimers', query); }
   getSeriesTimer(id: string) { return this.#read('seriesTimers', {}, { id, scalar: true }); }
 
-  cancelTimer(id: string) { return this.#mutate(document => planTimerCancellation(document, id)); }
-  cancelSeriesTimer(id: string) { return this.#mutate(document => planSeriesTimerCancellation(document, id)); }
+  cancelTimer(id: string, condition?: TimerCondition) {
+    return this.#mutate(async (document, database) => {
+      if (condition) await this.#checkLocked(database, 'timers', condition, id);
+      return planTimerCancellation(document, id);
+    });
+  }
+  cancelSeriesTimer(id: string, condition?: TimerCondition) {
+    return this.#mutate(async (document, database) => {
+      if (condition) await this.#checkLocked(database, 'seriesTimers', condition, id);
+      return planSeriesTimerCancellation(document, id);
+    });
+  }
+
+  async #checkLocked(database: PostgresDatabase, kind: LiveTvStateKind, condition: TimerCondition, internal: Text,
+    update?: { external: Text }) {
+    const page = await queryPostgresLiveTvTimerPage(database, kind, {}, { id: condition.id, limit: 1, lockedTarget: true });
+    const row = page.total === 1 && page.rows[0]?.value;
+    if (!row || nonblank(internal) && !ordinalIgnoreCaseEquals(row.internalId, internal)
+      || update && (!nonblank(update.external) || !ordinalIgnoreCaseEquals(text(row.id) ?? '', update.external))) {
+      throw libraryError(412, 'The Live TV timer no longer matches the requested revision.');
+    }
+    const [current] = await this.#projectPage(database, kind, [row]);
+    condition.check(current!);
+  }
 
   async createTimer(input: LiveTvTimerBody | null | undefined) {
     this.#assertRecorder(input!.ServiceName);
@@ -331,11 +354,12 @@ export class LiveTvTimersService {
     });
   }
 
-  async updateTimer(dto: LiveTvTimerBody | null | undefined) {
+  async updateTimer(dto: LiveTvTimerBody | null | undefined, condition?: TimerCondition) {
     this.#assertRecorder(dto!.ServiceName);
     const existingTimer = !nonblank(dto!.ExternalId) && nonblank(dto!.Id) ? await this.getTimer(dto!.Id) : null;
     const id = dto!.ExternalId || existingTimer?.ExternalId;
-    return this.#mutate(document => {
+    return this.#mutate(async (document, database) => {
+      if (condition) await this.#checkLocked(database, 'timers', condition, dto!.Id, { external: id });
       const index = timerRows(document).findIndex(row => row && nonblank(id) && ordinalIgnoreCaseEquals(stateText(stateRecord(row).id), id));
       if (index < 0) throw libraryError(404, 'The Live TV timer was not found.');
       if (this.dvr!.isActive(id)) return { document: stateRecord(document), files: new Map(), events: [] };
@@ -358,12 +382,13 @@ export class LiveTvTimersService {
     });
   }
 
-  async updateSeriesTimer(dto: LiveTvTimerBody | null | undefined) {
+  async updateSeriesTimer(dto: LiveTvTimerBody | null | undefined, condition?: TimerCondition) {
     this.#assertRecorder(dto!.ServiceName);
     const previous = !nonblank(dto!.ExternalId) && nonblank(dto!.Id) ? await this.getSeriesTimer(dto!.Id) : null;
     const id = dto!.ExternalId || previous?.ExternalId;
     const updated = select(await this.#seriesFromDto(dto!), seriesTimerSettings);
-    return this.#mutate(async document => {
+    return this.#mutate(async (document, database) => {
+      if (condition) await this.#checkLocked(database, 'seriesTimers', condition, dto!.Id, { external: id });
       const existing = recordingEntries(document, 'seriesTimers');
       const index = existing.findIndex(series => series && nonblank(id) && ordinalIgnoreCaseEquals(series.Id, id));
       if (index < 0) return null;
@@ -520,7 +545,7 @@ export class LiveTvTimersService {
             try { document = JSON.parse(selected.rows[0].value); }
             catch (error) { throw stateFailure('The authoritative Live TV state is invalid.', error); }
             if (stateRecord(document).version !== liveTvStateVersion) throw stateFailure('Unsupported Live TV state format.');
-            const planned = await plan(document);
+            const planned = await plan(document, database);
             if (!planned) return null;
             plannedResult = planned;
             sourcesChanged = !sameSources(document, planned.document);

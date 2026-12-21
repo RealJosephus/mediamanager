@@ -2,8 +2,9 @@ import { BindingError, booleanValue, httpError, noContent, notFound, queryValue 
 import { enumName } from '../sessions/binding.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { bindLiveTvTimerBody, type LiveTvTimerKind } from './live-tv-timer-binding.js';
+import { configurationCheck, resourceSnapshot } from './configuration-revision.js';
 import type { LiveTvTimersService } from '../library/live-tv-timers-service.js';
-import type { RouteParameters, RouteRegistrar } from './route-contracts.js';
+import type { RouteContext, RouteParameters, RouteRegistrar } from './route-contracts.js';
 
 const timerId = (context: { params: RouteParameters }) => {
   const value = context.params.timerId;
@@ -14,6 +15,15 @@ const timerId = (context: { params: RouteParameters }) => {
 type LiveTvTimerRouteService = Pick<LiveTvTimersService, 'getTimers' | 'getNewTimerDefaults' | 'getTimer' | 'getSeriesTimers'
   | 'getSeriesTimer' | 'cancelTimer' | 'cancelSeriesTimer' | 'createTimer' | 'updateTimer' | 'createSeriesTimer' | 'updateSeriesTimer'>
   & { dvr?: object | null };
+
+function snapshot(context: RouteContext, kind: LiveTvTimerKind, value: unknown) {
+  return context.embyClient || value == null ? value : resourceSnapshot(context.request, kind, value);
+}
+
+function condition(context: RouteContext, kind: LiveTvTimerKind, id: string) {
+  const check = !context.embyClient && configurationCheck(context.request, kind, value => value);
+  return check ? { id, check } : undefined;
+}
 
 export function registerLiveTvTimerRoutes(add: RouteRegistrar, { liveTvTimers }: { liveTvTimers?: LiveTvTimerRouteService }) {
   if (!liveTvTimers) return;
@@ -28,20 +38,24 @@ export function registerLiveTvTimerRoutes(add: RouteRegistrar, { liveTvTimers }:
     isScheduled: booleanValue(queryValue(context.query, 'isScheduled'), 'isScheduled'),
   }), options);
   add('GET', '/LiveTv/Timers/Defaults', context => liveTvTimers.getNewTimerDefaults(queryValue(context.query, 'programId')), options);
-  add('GET', '/LiveTv/Timers/{timerId}', context => liveTvTimers.getTimer(timerId(context)), options);
+  add('GET', '/LiveTv/Timers/{timerId}', async context =>
+    snapshot(context, 'timer', await liveTvTimers.getTimer(timerId(context))), options);
   add('GET', '/LiveTv/SeriesTimers', context => {
     let sortOrder: 'Ascending' | 'Descending' | number | undefined;
     try { sortOrder = enumName(queryValue(context.query, 'sortOrder'), ['Ascending', 'Descending'] as const); }
     catch { /* Nullable enum binding ignores unrecognized values. */ }
     return liveTvTimers.getSeriesTimers({ sortBy: queryValue(context.query, 'sortBy'), sortOrder: sortOrder ?? 'Ascending' });
   }, options);
-  add('GET', '/LiveTv/SeriesTimers/{timerId}', async context => await liveTvTimers.getSeriesTimer(timerId(context)) ?? notFound(), options);
+  add('GET', '/LiveTv/SeriesTimers/{timerId}', async context =>
+    snapshot(context, 'seriesTimer', await liveTvTimers.getSeriesTimer(timerId(context))) ?? notFound(), options);
   add('DELETE', '/LiveTv/Timers/{timerId}', async context => {
-    if (!await liveTvTimers.cancelTimer(timerId(context))) throw httpError(404, 'The Live TV timer was not found.');
+    const id = timerId(context);
+    if (!await liveTvTimers.cancelTimer(id, condition(context, 'timer', id))) throw httpError(404, 'The Live TV timer was not found.');
     return noContent();
   }, management);
   add('DELETE', '/LiveTv/SeriesTimers/{timerId}', async context => {
-    if (!await liveTvTimers.cancelSeriesTimer(timerId(context))) throw httpError(404, 'The Live TV series timer was not found.');
+    const id = timerId(context);
+    if (!await liveTvTimers.cancelSeriesTimer(id, condition(context, 'seriesTimer', id))) throw httpError(404, 'The Live TV series timer was not found.');
     return noContent();
   }, management);
   add('POST', '/LiveTv/Timers', async context => {
@@ -50,9 +64,9 @@ export function registerLiveTvTimerRoutes(add: RouteRegistrar, { liveTvTimers }:
   },
     body('timer', 'timerInfo', 'MediaBrowser.Model.LiveTv.TimerInfoDto'));
   add('POST', '/LiveTv/Timers/{timerId}', async context => {
-    timerId(context);
+    const id = timerId(context);
     if (!liveTvTimers.dvr) return unavailable('timer update');
-    await liveTvTimers.updateTimer(context.body); return noContent();
+    await liveTvTimers.updateTimer(context.body, condition(context, 'timer', id)); return noContent();
   },
     body('timer', 'timerInfo', 'MediaBrowser.Model.LiveTv.TimerInfoDto'));
   add('POST', '/LiveTv/SeriesTimers', async context => {
@@ -61,9 +75,9 @@ export function registerLiveTvTimerRoutes(add: RouteRegistrar, { liveTvTimers }:
   },
     body('seriesTimer', 'seriesTimerInfo', 'MediaBrowser.Model.LiveTv.SeriesTimerInfoDto'));
   add('POST', '/LiveTv/SeriesTimers/{timerId}', async context => {
-    timerId(context);
+    const id = timerId(context);
     if (!liveTvTimers.dvr) return unavailable('series timer update');
-    await liveTvTimers.updateSeriesTimer(context.body); return noContent();
+    await liveTvTimers.updateSeriesTimer(context.body, condition(context, 'seriesTimer', id)); return noContent();
   },
     body('seriesTimer', 'seriesTimerInfo', 'MediaBrowser.Model.LiveTv.SeriesTimerInfoDto'));
 }
