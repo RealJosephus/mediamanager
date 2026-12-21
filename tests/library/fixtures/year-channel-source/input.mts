@@ -32,10 +32,12 @@ export function makeInput() {
       years('recursive provider miss deletes stale direct children and retains descendants', { Recursive: true, IncludeItemTypes: ['Movie'] }),
       years('retained root folder remains readable', { Recursive: false }),
     ] },
-    { name: 'late materializer failure retains the real cache and committed item prefix', providers: [provider({ root: [result(
-      media('first', 2020), media('bad', 2021, { Genres: null }))] })], steps: [
+    { name: 'late materializer failure retains the committed prefix and a repaired provider can recover', providers: [provider({ root: [
+      result(media('first', 2020), media('bad', 2021, { Genres: null })), result(media('first', 2020))] })], steps: [
       years('failed source returns empty years', { Recursive: false }),
-      years('cache hit exposes the earlier committed prefix', { Recursive: false }),
+      years('next read returns the committed prefix', { Recursive: false }),
+      { name: 'expire both caches after recovery', kind: 'expire' },
+      years('refresh converges on the complete repaired response', { Recursive: false }),
     ] },
     { name: 'malformed cache source is contained and a null cache can recover', providers: [provider({ root: [result(media('recovered', 2024))] })], steps: [
       { name: 'write malformed provider cache', kind: 'cache', provider: 'Only', content: '{broken' },
