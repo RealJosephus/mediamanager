@@ -94,6 +94,17 @@ test('actual Channel CanDelete, DTO overloads and LibraryManager external deleti
         if (sample.controller) {
           const route = fixtureValue(sample, "batch") ? '/Items?Ids=' + targetId + ',' + missingId : (fixtureValue(sample, "recordingController") ? '/LiveTv/Recordings/' : '/Items/') + targetId;
           wire = await fixture.http(async (base, errors) => {
+            if (fixtureValue(sample, "recordingController")) {
+              const before = await fixture.state();
+              const outside = await fetch(base + route, { method: 'DELETE' });
+              await outside.text();
+              assert.equal(outside.status, 404);
+              await fixture.drainEvents();
+              assert.deepEqual(await fixture.state(), before);
+              assert.deepEqual(fixture.calls, []);
+              assert.deepEqual(fixture.providerConsumerCalls, []);
+              await fixture.publishRecordingRoot();
+            }
             const response = await fetch(base + route, { method: 'DELETE' }), body = await response.text();
             return { status: response.status, body, errors: [...errors] };
           });

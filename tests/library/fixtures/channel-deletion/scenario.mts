@@ -32,6 +32,7 @@ import { MetadataImageAssets } from '../../../../src/metadata/image-assets.js';
 import { internalImagePath } from '../../../../src/metadata/image-paths.js';
 import { ChannelService } from '../../../../src/library/channel-service.js';
 import { LiveTvRecordingsService } from '../../../../src/library/live-tv-recordings-service.js';
+import { LiveTvConfigurationStore, liveTvConfigurationReader } from '../../../../src/core/live-tv-configuration-store.js';
 import { PluginHost } from '../../../../src/plugins/host.js';
 import { dtoOptions, projectItem } from '../../../../src/library/dto.js';
 import { canDeleteItem } from '../../../../src/library/delete-permission.js';
@@ -83,6 +84,7 @@ export interface ChannelDeletionSeed {
 
 export async function openScenario(sample: { policy?: string; active?: boolean; warmName?: string; type: string; user?: boolean; deleteFromExternalProvider?: boolean; userRequest?: boolean; recordingController?: boolean }, expected: ChannelDeletionSeed, root: string, { permission, deleting }: { permission?: unknown; deleting?: unknown } = {}) {
   let database: Awaited<ReturnType<typeof createPostgresTestDatabase>>, store: DomainStore<PostgresDatabase>, links: InstanceType<typeof PostgresLinkedChildrenStore>, library: InstanceType<typeof LibraryService>, items: ItemCreationService, metadata: MetadataRefreshHost<ContextLoader>, plugins: Awaited<ReturnType<typeof PluginHost.open>>, channels: ChannelService, closing;
+  const liveTv = new LiveTvConfigurationStore({ configurationDirectoryPath: root });
   type DeletionState = { source: boolean; internalMetadata: boolean; externalMetadata: boolean; row: boolean; cached: boolean };
   const calls: Array<{ kind: string; id?: string; ids?: string[]; parentId?: string | null; state?: DeletionState }> = [], diagnostics: unknown[] = [], eventReads: Array<Promise<void>> = [], providerFailures: Array<{ error: ReturnType<typeof errorRecord>; entryUrl: string | URL; consumerIndex: number }> = [], providerConsumerCalls: Array<{ id: string; externalId: undefined | null | string; StackTrace: undefined | string }> = [];
   const drainEvents = async () => {
@@ -93,7 +95,7 @@ export async function openScenario(sample: { policy?: string; active?: boolean; 
     const failures: unknown[] = [], attempt = async (action: () => unknown) => { try { await action(); } catch (error) { failures.push(error); } };
     const pending = channels?.close(); metadata?.cancel(); await attempt(() => pending);
     await attempt(drainEvents);
-    for (const action of [() => metadata?.close(), () => items?.close(), () => library?.close(), () => plugins?.close(),
+    for (const action of [() => liveTv.close(), () => metadata?.close(), () => items?.close(), () => library?.close(), () => plugins?.close(),
       () => links?.flushReleases(), () => links?.close(), () => store?.close(), () => dropPostgresTestDatabase(database)]) await attempt(action);
     if (failures.length) throw new AggregateError(failures, 'Channel deletion owners failed to close.');
   })();
@@ -178,6 +180,9 @@ export async function openScenario(sample: { policy?: string; active?: boolean; 
     return { database, store, links, library, items, metadata, plugins, channels, target, parent, user, calls, diagnostics, state, released, close,
       providerFailures, providerConsumerCalls, providerDirectory: path.join(root, 'host', 'packages'), providerSourceHash: hash(Buffer.from(packageCode)),
       drainEvents,
+      publishRecordingRoot: () => liveTv.saveConfiguration({
+        ...liveTvConfigurationReader.defaultConfiguration('livetv'), RecordingPath: path.dirname(source),
+      }),
       async permissions() {
         const operation = channels.admitOperation(), currentUser = sample.user ? user : null;
         try {
@@ -201,7 +206,7 @@ export async function openScenario(sample: { policy?: string; active?: boolean; 
         authentication.authenticate = async request => fixtureAuthentication(authentication, request, {
           IsAuthenticated: true, IsAdministrator: true, IsApiKey: !userRequest && sample.recordingController !== true,
           UserId: userRequest || sample.recordingController ? user.Id : '0'.repeat(32), User: userRequest || sample.recordingController ? user : null });
-        const liveTvRecordings = new LiveTvRecordingsService({ liveTv: { admitRead: () => { throw new Error('Configuration reads are outside this deletion action.'); } }, library, mediaAssets: assets, dataPath });
+        const liveTvRecordings = new LiveTvRecordingsService({ liveTv, library, mediaAssets: assets, dataPath });
         const errors: Array<ReturnType<typeof errorRecord>> = []; const app = await createTestApplication({ configuration: { IsStartupWizardCompleted: true }, authentication, library, channels, liveTvRecordings, users: { getUser: async () => user }, onError: error => errors.push(errorRecord(error!)) });
         try {
           await new Promise<void>((resolve, reject) => { const failed = (error: unknown) => reject(error); app.server.once('error', failed);
