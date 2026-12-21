@@ -9,7 +9,7 @@ import { MetadataItemChangedError } from '../metadata/metadata-baseline.js';
 import { defaultLibraryOptions } from './options.js';
 import { nativeDateFromUnixNanoseconds, nativeGuid } from '../users/native.js';
 import { libraryError, mapRecord } from './records.js';
-import { newNativeItemEntity } from './native-item-entity.js';
+import { newNativeItemEntity, publishNativeItemLinks } from './native-item-entity.js';
 import { updateLiveItemRepository } from './live-item-repository.js';
 import { queryPostgresItemPage } from '../database/postgres-item-query.js';
 import { quoteIdentifier } from '../database/model.js';
@@ -91,7 +91,7 @@ export interface CollectionServiceOptions {
   dataPath: string;
   localization?: CollectionLocalization;
   fileSystem?: StorageFileSystem;
-  linkedChildren: CollectionMutationHost['linkedChildren'] & Pick<PostgresLinkedChildrenStore, 'retain' | 'page'>;
+  linkedChildren: CollectionMutationHost['linkedChildren'] & Pick<PostgresLinkedChildrenStore, 'load' | 'retain' | 'page'>;
   updateRepository?: CollectionMutationHost['updateRepository'];
   findByPath?: CollectionMutationHost['findByPath'];
   onError?(error: unknown): unknown;
@@ -174,7 +174,7 @@ export class CollectionService extends EventEmitter {
       || typeof host.withCachedChildren !== 'function'
       || typeof libraryConfiguration?.admitOperation !== 'function'
       || typeof itemCreation.retainItem !== 'function' || typeof itemCreation.withItem !== 'function'
-      || !linkedChildren || (['createFromSession', 'plan', 'recordResolution', 'retain', 'page', 'release', 'flushReleases'] as const)
+      || !linkedChildren || (['load', 'createFromSession', 'plan', 'recordResolution', 'retain', 'page', 'release', 'flushReleases'] as const)
         .some(name => typeof linkedChildren?.[name] !== 'function')
       || !path.isAbsolute(programDataPath ?? '') || !path.isAbsolute(dataPath ?? '')) {
       throw new TypeError('Collection management requires live persistence, metadata, library configuration and absolute instance paths.');
@@ -360,9 +360,16 @@ export class CollectionService extends EventEmitter {
   }
 
   #withCollection<Result>(id: string | undefined, action: 'add' | 'remove', operation: (item: NativeItemEntity) => Work<Result>) {
-    return this.itemCreation.withItem(nativeGuid(id), collection => {
+    return this.itemCreation.withItem(nativeGuid(id), async collection => {
       if (collection?.Type !== 'BoxSet') throw libraryError(400, action === 'add'
         ? `No collection exists with the supplied collectionId ${id}` : 'No collection exists with the supplied Id');
+      // Scans can register a folder whose members have never been requested.
+      // Keep explicitly loaded empty, null and duplicate-bearing relations intact.
+      if (!collection.LinkedChildrenLoaded) await this.store.run(async session => {
+        const loaded = await this.linkedChildren.load(session, collection.Id);
+        if (!collection.LinkedChildrenLoaded) publishNativeItemLinks(collection, loaded);
+        else await this.linkedChildren.release(loaded, { session });
+      });
       return operation(collection);
     });
   }

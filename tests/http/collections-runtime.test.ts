@@ -120,6 +120,32 @@ test('postgres: shutdown during a library refresh releases the user root loaded 
   }
 });
 
+test('Emby membership edits rehydrate an unloaded cached collection and retain unrelated members', enabled, async t => {
+  const state = await setup(t);
+  const create = async () => {
+    const response = await state.request('/emby/Collections?Name=Rehydration');
+    assert.equal(response.status, 200);
+    const cached = await state.runtime.itemCreation!.getItemById(response.body.Id);
+    assert.ok(cached);
+    assert.equal(cached.LinkedChildrenLoaded, false);
+    return cached;
+  };
+  const first = await create();
+  const items = '/emby/Collections/' + idKey(first.Id) + '/Items';
+  assert.equal((await state.request(items + '?Ids=' + movieIds[0])).status, 204);
+  const second = await create();
+  assert.equal(second.Id, first.Id);
+  assert.deepEqual(await state.links(first.Id), [idKey(movieIds[0])]);
+  assert.equal((await state.request(items + '?Ids=' + movieIds[1])).status, 204);
+  assert.deepEqual(await state.links(first.Id), movieIds.map(idKey));
+  assert.deepEqual(await readTestLinkIds(second), movieIds.map(idKey));
+  const third = await create();
+  assert.equal((await state.request(items + '/Delete?Ids=' + movieIds[0])).status, 204);
+  assert.deepEqual(await state.links(first.Id), [idKey(movieIds[1])]);
+  assert.deepEqual(await readTestLinkIds(third), [idKey(movieIds[1])]);
+  assert.deepEqual(state.errors, []);
+});
+
 test('rapid collection edits retain the last membership after the background queue drains', enabled, async t => {
   const state = await setup(t, { refresh: true });
   // The real refresh checks .ignore above the generated collection. Give it
@@ -136,6 +162,7 @@ test('rapid collection edits retain the last membership after the background que
   assert.equal(created.status, 200);
   const id = created.body.Id, items = `/Collections/${id}/Items?ids=`;
   assert.equal((await state.request(items + movieIds[0], { method: 'DELETE' })).status, 204);
+  assert.deepEqual(await state.links((await state.runtime.itemCreation!.getItemById(id))!.Id), []);
   assert.equal((await state.request(items + movieIds[1])).status, 204);
   await state.runtime.metadata!.drain();
   const collection = await state.runtime.itemCreation!.getItemById(id);
