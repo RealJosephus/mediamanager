@@ -27,7 +27,7 @@ import type { ItemCreationService } from './item-creation-service.js';
 import type { LibraryConfigurationAdmission } from './library-configuration-service.js';
 import type { createMetadataContextLoader, LibraryMetadataContext } from './metadata-context.js';
 import type { NativeItemEntity, NativeItemLease } from './native-item-entity-contracts.js';
-import type { PostgresLinkedChildrenStore } from './postgres-linked-children.js';
+import { isLinkedChildrenHandle, type PostgresLinkedChildrenStore } from './postgres-linked-children.js';
 
 type Work<Result> = Result | PromiseLike<Result>;
 type CollectionMutationHost = Parameters<typeof addCollectionMembers>[0];
@@ -368,7 +368,7 @@ export class CollectionService extends EventEmitter {
       if (!collection.LinkedChildrenLoaded) await this.store.run(async session => {
         const loaded = await this.linkedChildren.load(session, collection.Id);
         if (!collection.LinkedChildrenLoaded) publishNativeItemLinks(collection, loaded);
-        else await this.linkedChildren.release(loaded, { session });
+        else if (isLinkedChildrenHandle(loaded)) await this.linkedChildren.release(loaded, { session });
       });
       return operation(collection);
     });
