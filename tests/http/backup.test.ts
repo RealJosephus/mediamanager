@@ -393,12 +393,12 @@ test('a reviewed backup cannot be replaced under the same name before or during 
   const backups = runtime.backups!;
   const { Path } = await backups.create({ Database: false, Metadata: false, Subtitles: false, Trickplay: false });
   const ArchiveFileName = path.basename(Path);
-  const get = () => request('/Backup/Manifest?includeRevision=true&path=' + encodeURIComponent(ArchiveFileName));
-  const { ArchiveRevision } = (await get()).body;
-  assert.match(ArchiveRevision, /^[a-f0-9]{64}$/u);
-  assert.equal((await request('/Backup?includeRevision=true')).body[0].ArchiveRevision, ArchiveRevision);
-  assert.equal(Object.hasOwn((await request('/Backup')).body[0], 'ArchiveRevision'), false);
-  const restore = (revision: string) => request('/Backup/Restore', { method: 'POST', body: { ArchiveFileName, ArchiveRevision: revision } });
+  const list = await request('/Backup');
+  const tag = list.headers.get('etag');
+  assert.ok(tag);
+  assert.deepEqual(list.body, [(await request('/Backup/Manifest?path=' + encodeURIComponent(ArchiveFileName))).body]);
+  assert.equal((await request('/Backup', { headers: { 'If-None-Match': tag } })).status, 304);
+  const restore = (expected: string) => request('/Backup/Restore', { method: 'POST', headers: { 'If-Match': expected }, body: { ArchiveFileName } });
   assert.equal((await restore('invalid')).status, 400);
   const clone = Path + '.replacement';
   await writeFile(clone, await readFile(Path));
@@ -408,15 +408,14 @@ test('a reviewed backup cannot be replaced under the same name before or during 
       renameSync(clone, Path);
       return { cancel, commit: () => assert.fail('A replaced file must not start a restore.') };
     },
-  }), ArchiveRevision), { status: 409 });
+  })), { status: 412 });
   assert.equal(cancel.mock.callCount(), 1);
-  assert.notEqual((await get()).body.ArchiveRevision, ArchiveRevision);
-  assert.equal((await restore(ArchiveRevision)).status, 409);
+  assert.notEqual((await request('/Backup')).headers.get('etag'), tag);
+  assert.equal((await restore(tag)).status, 412);
   await assert.rejects(stat(backups.pending), { code: 'ENOENT' });
-  const latest = (await get()).body.ArchiveRevision;
   await backups.stageRestore(ArchiveFileName, testDouble<import('../../src/system/lifecycle.js').LifecycleControl>({
     admit: () => ({ cancel, commit: () => assert.fail('Only prepare the selected archive.') }),
-  }), latest);
+  }));
   assert.ok((await stat(path.join(backups.pending, 'request.json'))).isFile());
 });
 

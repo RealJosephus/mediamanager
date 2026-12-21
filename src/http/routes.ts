@@ -1,3 +1,4 @@
+import { configurationCheck, configurationSnapshot } from './configuration-revision.js';
 import { HttpResult, BindingError, noContent, notFound, badRequest, httpError, member, requireMember,
   queryValue, booleanValue, integerValue, guidValue, commaStringValues, commaGuidValues, commaInt32Values } from './binding.js';
 import { validateUserBody } from './user-binding.js';
@@ -280,23 +281,20 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const template = context.embyClient ? embyCreationTemplate(context.body) : undefined;
     return userResponse(context, users.createUser(body, template));
   }, { policy: 'RequiresElevation', body: true, allowForm: 'emby' });
-  function administrationRevision(context: UserContext) {
-    const revision = query(context, 'administrationRevision');
-    if (revision === undefined) return;
-    if (!context.auth.IsAdministrator) throw httpError(403, 'Forbidden');
-    if (!/^[a-f0-9]{64}$/u.test(revision)) throw new BindingError('administrationRevision', 'Invalid account revision.');
-    return revision;
+  function accountCheck(context: Pick<RouteContext, 'auth' | 'request'>) {
+    return configurationCheck(context.request, 'user', (user: UserSnapshot) => users.getUserDto(user, context.auth.IsAdministrator));
   }
   add('POST', '/Users/{userId}/Policy', async context => {
     const body = validateUserBody('policy', context.body, context.embyClient);
-    await users.updatePolicy(guid(context, 'userId'), body, { currentToken: context.auth.Token, emby: context.embyClient,
-      revision: administrationRevision(context) });
+    await users.updatePolicy(guid(context, 'userId'), body, { currentToken: context.auth.Token,
+      editBlockedAccess: context.embyClient || context.auth.IsAdministrator,
+      check: accountCheck(context) });
     return noContent();
   }, { policy: 'RequiresElevation', body: true });
   add('POST', ['/Users/Configuration', '/Users/{userId}/Configuration'], async context => {
     const body = validateUserBody('configuration', context.body);
     await users.updateConfiguration((await updateTarget(context, 'User configuration update not allowed')).Id, body, {
-      revision: administrationRevision(context),
+      check: accountCheck(context),
       emby: context.embyClient ? embyPreferencePatch(context.body, body, false) : undefined,
     });
     return noContent();
@@ -347,15 +345,15 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   }, { body: true, allowForm: 'emby' });
   add('POST', ['/Users', '/Users/{userId}'], async context => {
     const body = validateUserBody('update', context.body);
-    await users.updateUser((await updateTarget(context, 'User update not allowed.')).Id, body, administrationRevision(context));
+    await users.updateUser((await updateTarget(context, 'User update not allowed.')).Id, body, accountCheck(context));
     return noContent();
   }, { body: true });
   add('GET', '/Users/{userId}', async context => {
-    const revisions = boolean(context, 'includeRevisions', false);
-    if (revisions && !context.auth.IsAdministrator) throw httpError(403, 'Forbidden');
     const user = await users.getUser(guid(context, 'userId'));
-    return user ? userResponse(context, users.getUserDto(user, revisions)) : new HttpResult(404, 'User not found');
-  }, { policy: 'IgnoreParentalControl' });
+    if (!user) return new HttpResult(404, 'User not found');
+    if (context.embyClient) return userResponse(context, users.getUserDto(user));
+    return configurationSnapshot(context, 'user', users.getUserDto(user, context.auth.IsAdministrator));
+  }, { policy: 'IgnoreParentalControl', corsExposeHeaders: ['ETag'] });
   for (const [method, path] of [['DELETE', '/Users/{userId}'], ['POST', '/Users/{userId}/Delete']] as const) add(method, path, async context => {
     const id = guid(context, 'userId');
     const deleted = await users.deleteUser(id, { allowMissing: true, beforeDelete: async user => {

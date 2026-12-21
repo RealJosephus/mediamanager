@@ -39,7 +39,7 @@ async function request(route: string, method = 'GET', body?: unknown) {
 const encoded = encodeURIComponent(id ?? '');
 let method = 'GET', route, body;
 switch (action) {
-  case 'list': case 'show': route = '/Plugins?includeUninstalled=true'; break;
+  case 'list': case 'show': route = '/Plugins'; break;
   case 'install': method = 'POST'; route = '/Plugins/Install'; body = { path: id }; break;
   case 'update': method = 'POST'; route = `/Plugins/${encoded}/Update`; body = { path: argument }; break;
   case 'configure': method = 'POST'; route = `/Plugins/${pluginGuid(id)}/Configuration`; body = JSON.parse(await readFile(argument, 'utf8')); break;
@@ -63,11 +63,12 @@ switch (action) {
 }
 const text = await request(route, method, body);
 if (action === 'show') {
-  const profiles = JSON.parse(text) as { id: string }[];
-  const profile = profiles.find(entry => entry.id === id);
+  const profiles = JSON.parse(text) as { Id: string }[];
+  const guid = pluginGuid(id);
+  const profile = profiles.find(entry => entry.Id === guid);
   if (!profile) throw new Error('Plugin not found: ' + id);
   console.log(JSON.stringify(profile, null, 2));
-} else if (text) {
+} else if (method === 'GET' && text) {
   try { console.log(JSON.stringify(JSON.parse(text), null, 2)); }
   catch { console.log(text); }
 }

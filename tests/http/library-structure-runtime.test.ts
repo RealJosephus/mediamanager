@@ -77,17 +77,15 @@ async function setup(t: import('node:test').TestContext) {
 
 test('postgres: a library review protects options, paths and folder changes in the same queue', enabled, async t => {
   const state = await setup(t);
-  const path = '/Library/VirtualFolders', review = path + '?includeRefreshState=false';
+  const path = '/Library/VirtualFolders';
   assert.equal((await state.create('Movies')).status, 204);
-  const initial = await state.request(review, { method: 'GET' });
+  const initial = await state.request(path, { method: 'GET' });
   assert.equal(initial.status, 200);
   assert.ok(initial.tag);
-  assert.equal((await state.request(review, { method: 'GET', conditions: { 'If-None-Match': initial.tag } })).status, 304);
+  assert.equal((await state.request(path, { method: 'GET', conditions: { 'If-None-Match': initial.tag } })).status, 304);
   const folder = fixtureRows(initial.body)[0]!;
   assert.ok(folder.ItemId);
-  assert.equal(folder.RefreshStatus ?? null, null);
-  const current = (await state.list())[0]!;
-  assert.ok(current.RefreshStatus);
+  assert.ok(folder.RefreshStatus);
   const options = fixtureObject(folder, 'LibraryOptions');
   const conditions = { 'If-Match': initial.tag };
   const languages = ['de', 'fr'];
@@ -95,7 +93,7 @@ test('postgres: a library review protects options, paths and folder changes in t
     conditions, body: { Id: folder.ItemId, LibraryOptions: { ...options, PreferredMetadataLanguage } },
   })));
   assert.deepEqual(writes.map(result => result.status).sort(), [204, 412]);
-  const saved = await state.request(review, { method: 'GET' });
+  const saved = await state.request(path, { method: 'GET' });
   assert.ok(saved.tag && saved.tag !== initial.tag);
   assert.equal(fixtureValue(saved.body, 0, 'LibraryOptions', 'PreferredMetadataLanguage'), languages[writes.findIndex(result => result.status === 204)]);
   const media = { Name: 'Movies', PathInfo: { Path: state.additionalPath } };
@@ -109,14 +107,14 @@ test('postgres: a library review protects options, paths and folder changes in t
   ] as const) {
     assert.equal((await state.request(path + suffix, { conditions, method, body })).status, 412, suffix);
   }
-  assert.deepEqual((await state.request(review, { method: 'GET' })).body, saved.body);
+  assert.deepEqual((await state.request(path, { method: 'GET' })).body, saved.body);
   assert.equal((await state.request(path + '/Paths', { conditions: { 'If-Match': saved.tag }, body: media })).status, 204);
   assert.deepEqual(fixtureValue((await state.list())[0], 'LibraryOptions', 'PathInfos'), [{ Path: state.mediaPath }, { Path: state.additionalPath }]);
-  const updated = await state.request(review, { method: 'GET' });
+  const updated = await state.request(path, { method: 'GET' });
   assert.ok(updated.tag && updated.tag !== saved.tag);
   assert.equal((await state.request(path + '?name=Movies', { conditions: { 'If-Match': saved.tag }, method: 'DELETE' })).status, 412);
   await state.reopen();
-  assert.deepEqual((await state.request(review, { method: 'GET' })).body, updated.body);
+  assert.deepEqual((await state.request(path, { method: 'GET' })).body, updated.body);
 });
 
 test('postgres: library structure HTTP preserves options, shortcuts, deferred rename identity, media and restart', enabled, async t => {

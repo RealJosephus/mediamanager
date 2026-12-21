@@ -1,4 +1,4 @@
-import { BindingError, booleanValue, guidValue, httpError, noContent, queryValue } from './binding.js';
+import { BindingError, HttpResult, booleanValue, guidValue, httpError, noContent, queryValue } from './binding.js';
 import { BinaryResult } from './binary-result.js';
 import { bindPluginRepositories } from './server-configuration-binding.js';
 import { configurationCheck, configurationSnapshot } from './configuration-revision.js';
@@ -30,7 +30,7 @@ interface PluginStorage {
   bindPath(value: unknown): unknown;
 }
 interface PluginRouteServices {
-  plugins?: Pick<PluginHost, 'catalog' | 'list' | 'nativeList' | 'get' | 'installedByGuid' | 'setEnabled'
+  plugins?: Pick<PluginHost, 'catalog' | 'nativeList' | 'installedByGuid' | 'setEnabled'
     | 'uninstall' | 'manifest' | 'image' | 'inspectDirectory' | 'install' | 'configurationSnapshot' | 'configure' | 'update' | 'clearCache'>;
   storage?: PluginStorage;
   storageReadiness?: unknown;
@@ -78,69 +78,6 @@ function bindRepositories(body: unknown, source: string) {
   return repositories;
 }
 
-const redactedSecret = '[REDACTED]';
-const secretConfigKey = /(?:^|[_-])(?:password|passwd|secret|token|apikey|authorization|privatekey)$/iu;
-
-function redactConfigObject(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(redactConfigObject);
-  if (!value || typeof value !== 'object') return value;
-  const output: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (secretConfigKey.test(key) && typeof entry === 'string' && entry.length > 0) output[key] = redactedSecret;
-    else output[key] = redactConfigObject(entry);
-  }
-  return output;
-}
-
-function redactStorageConfiguration(configuration: unknown): unknown {
-  if (!configuration || typeof configuration !== 'object') return configuration;
-  const record = structuredClone(configuration) as Record<string, unknown>;
-  if (Array.isArray(record.instances)) {
-    record.instances = record.instances.map(instance => {
-      if (!instance || typeof instance !== 'object') return instance;
-      const item = instance as Record<string, unknown>;
-      return { ...item, ...(item.config !== undefined ? { config: redactConfigObject(item.config) } : {}) };
-    });
-  }
-  return record;
-}
-
-function restoreConfigSecrets(incoming: unknown, existing: unknown): unknown {
-  if (Array.isArray(incoming)) return incoming.map((entry, index) => restoreConfigSecrets(entry, Array.isArray(existing) ? existing[index] : undefined));
-  if (!incoming || typeof incoming !== 'object') return incoming;
-  const current = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing as Record<string, unknown> : null;
-  const output: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(incoming)) {
-    if (secretConfigKey.test(key) && entry === redactedSecret && current && typeof current[key] === 'string') {
-      output[key] = current[key];
-    } else {
-      output[key] = restoreConfigSecrets(entry, current?.[key]);
-    }
-  }
-  return output;
-}
-
-function restoreStorageSecrets(incoming: unknown, existing: unknown): unknown {
-  if (!incoming || typeof incoming !== 'object' || !existing || typeof existing !== 'object') return incoming;
-  const next = structuredClone(incoming) as Record<string, unknown>;
-  const prev = existing as Record<string, unknown>;
-  if (!Array.isArray(next.instances) || !Array.isArray(prev.instances)) return next;
-  const byId = new Map<string, Record<string, unknown>>();
-  for (const item of prev.instances) {
-    if (item && typeof item === 'object' && typeof (item as Record<string, unknown>).id === 'string') {
-      byId.set((item as Record<string, unknown>).id as string, item as Record<string, unknown>);
-    }
-  }
-  next.instances = next.instances.map(instance => {
-    if (!instance || typeof instance !== 'object') return instance;
-    const item = instance as Record<string, unknown>;
-    const previous = typeof item.id === 'string' ? byId.get(item.id) : undefined;
-    if (!previous || item.config === undefined) return item;
-    return { ...item, config: restoreConfigSecrets(item.config, previous.config) };
-  });
-  return next;
-}
-
 async function storageOperation(operation: () => unknown) {
   try { return await operation(); }
   catch (error) {
@@ -155,8 +92,9 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
   if (!plugins) return;
   const options={policy:'RequiresElevation'}, body={...options,body:true as const};
   if (storage) {
-    add('GET','/Storage/Configuration',protect(()=>redactStorageConfiguration(storage.configuration())),options);
-    add('POST','/Storage/Configuration',protect(async context=>redactStorageConfiguration(await storage.configure(restoreStorageSecrets(context.body, storage.configuration())))),body);
+    const settings = async (value: unknown) => new HttpResult(200, await value, { headers: { 'Cache-Control': 'private, no-store' } });
+    add('GET', '/Storage/Configuration', protect(() => settings(storage.configuration())), options);
+    add('POST', '/Storage/Configuration', protect(context => settings(storage.configure(context.body))), body);
     add('GET','/Storage/Types',protect(()=>storage.types()),options);
     add('GET', '/Storage/Status', protect(({ query, signal }) => {
       const path = queryValue(query, 'checkMount'), id = queryValue(query, 'checkProxy'), revision = queryValue(query, 'revision');
@@ -169,7 +107,7 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
       return storageOperation(() => storage.checkMount(path, revision, signal));
     }), { ...options, abortOnDisconnect: true });
     add('PATCH', '/Storage/Configuration', protect(context => storageOperation(() => storage.updateDelivery(context.body))), body);
-    add('POST','/Storage/Bindings',protect(async context=>redactStorageConfiguration(await storage.bindPath(context.body))),body);
+    add('POST', '/Storage/Bindings', protect(context => settings(storage.bindPath(context.body))), body);
   }
   const repositories = () => configurationStore?.configuration.PluginRepositories ?? services.configuration?.PluginRepositories ?? [];
   const packageId = (context: Pick<RouteContext, 'query'>) => {
@@ -184,8 +122,7 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     if (!id || /^0+$/.test(id)) throw httpError(400, 'A nonempty installation ID is required.');
     return id;
   };
-  add('GET', '/Plugins', protect(context => booleanValue(queryValue(context.query, 'includeUninstalled'), 'includeUninstalled', false)
-    ? plugins.list() : plugins.nativeList(booleanValue(queryValue(context.query, 'includeNodeDetails'), 'includeNodeDetails', false))), options);
+  add('GET', '/Plugins', protect(context => plugins.nativeList(booleanValue(queryValue(context.query, 'includeNodeDetails'), 'includeNodeDetails', false))), options);
   add('GET','/Packages',protect(context=>plugins.catalog.list(repositories(),context.signal,services.serverVersion)),options);
   add('GET','/Packages/{name}',protect(async (context: RouteContext<undefined, undefined, RouteParameters & { name: string }>)=>{
     const guid = packageId(context), name = context.params.name.toLowerCase();
@@ -248,12 +185,12 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
   }),body);
   add('GET','/Plugins/{pluginId}/Configuration',protect((context: PluginRouteContext) => {
     const id = installed(context);
-    return booleanValue(queryValue(context.query, 'includeRevision'), 'includeRevision', false)
-      ? plugins.configurationSnapshot(id) : plugins.get(id).configuration;
-  }),options);
+    const state = plugins.configurationSnapshot(id);
+    return configurationSnapshot(context, 'plugin/' + id, state.configuration, state);
+  }), { ...options, corsExposeHeaders: ['ETag'] });
   add('POST','/Plugins/{pluginId}/Configuration',protect(async (context: PluginRouteContext<ParsedRequestBody>)=>{
-    const revision = queryValue(context.query, 'configurationRevision');
-    await plugins.configure(installed(context),context.body,revision === undefined ? undefined : checksum(revision));
+    const id = installed(context);
+    await plugins.configure(id, context.body, configurationCheck(context.request, 'plugin/' + id, current => current));
     return noContent();
   }),body);
   add('POST','/Plugins/{pluginId}/Update',protect(async (context: PluginRouteContext<ParsedRequestBody>)=>{

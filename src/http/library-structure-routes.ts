@@ -158,10 +158,7 @@ export function registerLibraryStructureRoutes(add: RouteRegistrar, services: Li
   };
   const check = ({ request }: Pick<RouteContext, 'request'>) => configurationCheck(request, prefix, rows => rows);
   add('GET', prefix, async context => {
-    if (context.embyClient || booleanValue(queryValue(context.query, 'includeRefreshState'), 'includeRefreshState', true)) {
-      return folders(context.embyClient);
-    }
-    return configurationSnapshot(context, prefix, await service().getVirtualFolders(false));
+    return configurationSnapshot(context, prefix, await folders(context.embyClient));
   }, { policy, corsExposeHeaders: ['ETag'] });
   add('GET', prefix + '/Query', async ({ query }) => embyFilePage(query, await folders(true)), { policy: 'RequiresElevation' });
   add<typeof prefix, StructureModels['AddVirtualFolderDto'] | null | undefined, ReturnType<typeof bindAddFolder>>('POST', prefix, async context => {

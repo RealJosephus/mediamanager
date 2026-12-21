@@ -120,7 +120,6 @@ export interface RouteExtension {
   handle(context: RouteContext): unknown;
   policy?: RoutePolicy | null;
   body?: unknown;
-  configurationPage?: unknown;
 }
 interface PluginAdmission { isAdmitted(): boolean }
 interface ApplicationPluginRoutes {

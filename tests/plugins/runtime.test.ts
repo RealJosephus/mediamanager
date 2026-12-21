@@ -214,13 +214,16 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
  };
  const activation = (id: string, enabled: boolean) => pluginActivationPath(id, runtime!.plugins.get(id).version, enabled);
  assert.equal((await request('GET','/Plugins',undefined,false,{failureStatus:401})).status,401);
- const listed=await request('GET','/Plugins?includeUninstalled=true');const listedBody=await listed.text();
+ const listed=await request('GET','/Plugins');const listedBody=await listed.text();
  assert.equal(listed.status,200,listedBody);assert.ok(listedBody,JSON.stringify(errors.map(error=>failureProperty(error, 'message'))));
- assert.deepEqual(JSON.parse(listedBody).map((value: { id: unknown })=>value.id).sort(),['alist','hdhomerun','http','local','m3u','nfo','schedules-direct','skip-segments','tmdb','webdav','xmltv']);
- const command=await new Promise<{ stdout: string; stderr: string }>((resolve,reject)=>execFile(process.execPath,['tools/plugins.ts','list'],{windowsHide:true,
-   env:{...process.env,MEDIAMANAGER_URL:`http://127.0.0.1:${runtime.networkHost.listeners.find((entry)=>entry.scheme==='http')!.port}`,MEDIAMANAGER_ADMIN_TOKEN:apiKey}},
-   (error,stdout,stderr)=>error?reject(error):resolve({stdout,stderr})));
- assert.deepEqual(JSON.parse(command.stdout).map((value: { id: unknown })=>value.id).sort(),['alist','hdhomerun','http','local','m3u','nfo','schedules-direct','skip-segments','tmdb','webdav','xmltv']);
+ assert.deepEqual(JSON.parse(listedBody).map((value: { Id: string })=>value.Id).sort(),['alist','hdhomerun','http','local','m3u','nfo','schedules-direct','skip-segments','tmdb','webdav','xmltv'].map(pluginGuid).sort());
+ const cli = (...args: string[]) => new Promise<string>((resolve,reject)=>execFile(process.execPath,['tools/plugins.ts', ...args],{windowsHide:true,
+   env:{...process.env,MEDIAMANAGER_URL:`http://127.0.0.1:${runtime!.networkHost.listeners.find((entry)=>entry.scheme==='http')!.port}`,MEDIAMANAGER_ADMIN_TOKEN:apiKey}},
+   (error,stdout)=>error?reject(error):resolve(stdout)));
+ const output = await cli('list');
+ assert.deepEqual(JSON.parse(output), JSON.parse(listedBody));
+ assert.doesNotMatch(output, /"(?:effective)?configuration":/iu);
+ assert.deepEqual(JSON.parse(await cli('show', 'tmdb')), JSON.parse(output).find((row: { Id: string }) => row.Id === pluginGuid('tmdb')));
  const ordinary=await runtime!.users.createUser({Name:'Plugin reader'});
  const login=await runtime!.authentication.login({Username:'Plugin reader',Pw:''},{Client:'test',Device:'test',DeviceId:'reader',Version:'1'});
  assert.equal((await request('GET','/Plugins',undefined,true,{token:login.AccessToken,failureStatus:403})).status,403);
@@ -335,8 +338,8 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
  const invalidGroup=await request('GET','/SyncPlay/FixtureRouteKey',undefined,true,{token:login.AccessToken});
  assert.deepEqual(await invalidGroup.json(),{path:'/{section}/FixtureRouteKey',params:{section:'SyncPlay'}});
  assert.equal((await request('GET','/SyncPlay/'+missingGroup,undefined,true,{token:login.AccessToken,failureStatus:404})).status,404);
- assert.equal((await request('GET','/Plugins?includeUninstalled=true',undefined,true,{token:login.AccessToken,failureStatus:403})).status,403);
- assert.ok((await (await request('GET','/Plugins?includeUninstalled=true')).json()).some((profile: { id: string }) => profile.id === 'fixture'));
+ assert.equal((await request('GET','/Plugins',undefined,true,{token:login.AccessToken,failureStatus:403})).status,403);
+ assert.ok((await (await request('GET','/Plugins')).json()).some((profile: { Id: string }) => profile.Id === pluginGuid('fixture')));
  assert.equal((await request('POST','/Plugins/'+pluginGuid('fixture')+'/Configuration',{message:'persisted'})).status,204);
  assert.equal((await (await request('GET','/Fixture/Echo')).json()).message,'persisted');
  const beforeFailedUpdate=runtime!.plugins.get('fixture');

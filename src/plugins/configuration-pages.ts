@@ -11,7 +11,6 @@ export interface PublishedPage extends PluginConfigurationPage {
 }
 
 // Reserve names during activation, but publish only after the owner commits.
-// Both standalone pages and older route-attached pages share this namespace.
 export class PluginPageRegistry {
   #pages = new Map<PublishedPage, () => boolean>();
 

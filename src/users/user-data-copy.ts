@@ -100,7 +100,7 @@ export async function copyUserData({ store, users, displayPreferences, sessions,
         await store.run(database => loadUser(database, target));
         // Disabling a user can wait for login and session cleanup. Those
         // operations must be able to acquire their own connection and write lock.
-        await users.updatePolicy(target, policy, { emby: true });
+        await users.updatePolicy(target, policy, { editBlockedAccess: true });
         notifications.push({ target, data: users.getUserDto(await users.getUser(target)), type: 'UserPolicyUpdated',
           preferences: await store.run(database => readEmbyPreferences(database, target)) });
         if (copyConfiguration || copyData) {

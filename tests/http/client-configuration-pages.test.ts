@@ -71,8 +71,8 @@ test('actual route plugins publish configuration pages with client permissions a
   assert.deepEqual((await request('/emby/web/ConfigurationPages', operator)).body, []);
   const owner = pluginGuid('xmltv');
   assert.equal((await request('/emby/web/ConfigurationPages?Name=XMLTV', operator)).body[0].PluginId, owner);
-  const xmltv = '/emby/web/ConfigurationPage?name=xmltv&pluginId=' + owner;
-  const controller = '/emby/web/ConfigurationPage?name=xmltv-setup.js&pluginId=' + owner;
+  const xmltv = '/emby/web/ConfigurationPage?name=xmltv';
+  const controller = '/emby/web/ConfigurationPage?name=xmltv-setup.js';
   assert.match((await request(xmltv)).text, /__plugin\/xmltv-setup\.js/u);
   assert.equal((await request(controller)).headers.get('content-type'), 'application/javascript; charset=utf-8');
   await runtime.plugins.setEnabled('xmltv', false);
@@ -86,16 +86,16 @@ test('actual route plugins publish configuration pages with client permissions a
   const publicPage: typeof initialPublicPage & { contentType?: never } = initialPublicPage;
   const adminPage = { name: 'AdminPage', enableInMainMenu: true, menuSection: 'server',
     content: 'export const page = "actual configuration script";', contentType: 'application/javascript' };
-  const packageDirectory = async (id: string, pages: unknown, fail = false, standalone = false) => {
+  const packageDirectory = async (id: string, pages: unknown, fail = false, withRoute = false) => {
     const directory = path.join(root, id);
     await mkdir(directory);
     await writeFile(path.join(directory, 'package.json'), JSON.stringify({ name: '@test/' + id, version: '0.1.0',
       type: 'module', mediamanager: { id, name: 'Controlled client pages', entry: 'index.js' } }));
     await writeFile(path.join(directory, 'index.js'), `export async function activate(context) {
       for (const [index, configurationPage] of ${JSON.stringify(pages)}.entries()) {
-        if (${standalone}) await context.register('configurationPage', configurationPage);
-        else await context.register('route', { method: 'GET', path: '/PagePlugin/${id}/' + index,
-          handle: () => ({ active: true }), configurationPage });
+        await context.register('configurationPage', configurationPage);
+        if (${withRoute}) await context.register('route', { method: 'GET', path: '/PagePlugin/${id}/' + index,
+          handle: () => ({ active: true }) });
       }
       await context.register('metadata', { id: context.id, name: 'Controlled metadata', providers: [] });
       await context.options.afterRegister?.();
@@ -103,7 +103,7 @@ test('actual route plugins publish configuration pages with client permissions a
     }`);
     return directory;
   };
-  await runtime.plugins.install(await packageDirectory('client-pages', [publicPage, adminPage]));
+  await runtime.plugins.install(await packageDirectory('client-pages', [publicPage, adminPage], false, true));
   const expected = (page: { name: string; enableInMainMenu?: boolean; menuSection?: string; menuIcon?: string; displayName?: string }) => ({ Name: page.name, EnableInMainMenu: page.enableInMainMenu ?? false,
     ...(page.menuSection && { MenuSection: page.menuSection }), ...(page.menuIcon && { MenuIcon: page.menuIcon }),
     DisplayName: page.displayName ?? 'Controlled client pages', PluginId: pluginGuid('client-pages') });
@@ -131,8 +131,6 @@ test('actual route plugins publish configuration pages with client permissions a
     [embyPage(publicPage)]);
   for (const page of [publicPage, adminPage]) {
     const route = '/web/ConfigurationPage?name=' + page.name.toLowerCase();
-    assert.equal((await request(route + '&pluginId=' + pluginGuid('client-pages'))).text, page.content);
-    assert.equal((await request(route + '&pluginId=' + pluginGuid('other-pages'))).status, 404);
     const response = await request(route);
     assert.equal(response.status, 200); assert.equal(response.text, page.content);
     assert.equal(response.headers.get('content-type'), (page.contentType ?? 'text/html') + '; charset=utf-8');
@@ -168,23 +166,22 @@ test('actual route plugins publish configuration pages with client permissions a
   assert.deepEqual((await request('/web/ConfigurationPages', admin)).body, [publicPage, adminPage].map(expected));
   await runtime.plugins.uninstall('client-pages');
   assert.equal((await request('/web/ConfigurationPage?name=ReaderPage')).status, 404);
-  const standalone = (id: string, pages: unknown, fail = false) => packageDirectory(id, pages, fail, true);
-  await assert.rejects(runtime.plugins.install(await standalone('wrong-resource',
+  await assert.rejects(runtime.plugins.install(await packageDirectory('wrong-resource',
     [{ ...publicPage, contentType: 'application/octet-stream' }])), /Invalid or conflicting/);
-  await assert.rejects(runtime.plugins.install(await standalone('conflicting-visibility',
+  await assert.rejects(runtime.plugins.install(await packageDirectory('conflicting-visibility',
     [{ ...publicPage, resourceOnly: true }])), /Invalid or conflicting/);
-  await assert.rejects(runtime.plugins.install(await standalone('broken-settings', [publicPage], true)),
+  await assert.rejects(runtime.plugins.install(await packageDirectory('broken-settings', [publicPage], true)),
     /Controlled page activation failure/);
   assert.deepEqual((await request('/web/ConfigurationPages', admin)).body, []);
-  await runtime.plugins.install(await standalone('settings-only', [publicPage, adminPage]));
+  await runtime.plugins.install(await packageDirectory('settings-only', [publicPage, adminPage]));
   const settingsId = pluginGuid('settings-only');
-  const resource = '/web/ConfigurationPage?name=AdminPage&pluginId=' + settingsId;
+  const resource = '/web/ConfigurationPage?name=AdminPage';
   assert.deepEqual((await request('/web/ConfigurationPages', admin)).body,
     [publicPage, adminPage].map(page => ({ ...expected(page), PluginId: settingsId })));
   assert.equal((await request('/PagePlugin/settings-only/0', admin)).status, 404);
   assert.equal((await request(resource)).text, adminPage.content);
   assert.equal((await request(resource, undefined, 'HEAD')).headers.get('content-type'), 'application/javascript; charset=utf-8');
-  await assert.rejects(runtime.plugins.install(await packageDirectory('legacy-conflict', [adminPage])), /conflicting/);
+  await assert.rejects(runtime.plugins.install(await packageDirectory('page-name-conflict', [adminPage])), /conflicting/);
   const configuration = '/Plugins/' + settingsId + '/Configuration';
   assert.equal((await request(configuration, reader)).status, 403);
   assert.equal((await fetch(origin + configuration, { method: 'POST', headers: { ...admin, 'Content-Type': 'application/json' },

@@ -28,9 +28,9 @@ function matches(header: string, tag: string, weak = false) {
 }
 
 export function configurationSnapshot({ auth, request, embyClient }: Pick<RouteContext, 'auth' | 'request' | 'embyClient'>,
-  scope: string, value: unknown) {
+  scope: string, value: unknown, state: unknown = value) {
   if (embyClient || !(auth.IsAdministrator || auth.IsApiKey)) return value;
-  const headers = { ETag: entityTag(request, scope, value), 'Cache-Control': 'private, no-cache' };
+  const headers = { ETag: entityTag(request, scope, state), 'Cache-Control': 'private, no-cache' };
   const required = request.headers['if-match'], cached = request.headers['if-none-match'];
   if (required !== undefined && !matches(required, headers.ETag)) return new HttpResult(412);
   if (cached !== undefined && matches(cached, headers.ETag, true)) return new HttpResult(304, undefined, { headers });

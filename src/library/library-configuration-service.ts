@@ -187,9 +187,9 @@ export class LibraryConfigurationService {
   #change<Result>(check: StructureCheck | undefined, operation: ConfigurationOperation<Result>) {
     if (!check) return this.#enqueue(operation);
     // Read again inside this operation's queue slot, before stopping the
-    // monitor or touching files. Scan progress is not part of this document.
+    // monitor or touching files. Match the complete VirtualFolders response.
     return this.#enqueue(async () => {
-      check(await this.#getVirtualFolders(false));
+      check(await this.#getVirtualFolders(true));
       return operation();
     });
   }

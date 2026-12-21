@@ -371,6 +371,10 @@ test('third-party packages install, configure, stop, resume, update bytes, retai
   await fixture.host.uninstall('fixture');assert.equal(fixture.host.get('fixture').status,'uninstalled');
   await fixture.reopen();assert.equal(fixture.host.get('fixture').installed,false);
   assert.equal((fixture.host.get('fixture').configuration as Record<string, unknown>).message,'configured');
+  const summary = fixture.host.list().find(row => row.id === 'fixture')!;
+  assert.equal(summary.installed, false);
+  assert.equal(Object.hasOwn(summary, 'configuration'), false);
+  assert.equal(Object.hasOwn(summary, 'effectiveConfiguration'), false);
   await fixture.host.install(source);await fixture.host.setEnabled('fixture',true);
   assert.equal((await metadataProvider(fixture.host).getMetadata({Type:'Movie'})).Item.Name,'configured');
   assert.ok((await fs.readFile(data,'utf8')).includes('close replacement'));

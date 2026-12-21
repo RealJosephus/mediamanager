@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { failureProperty, withCleanup } from '../core/operation-failure.js';
@@ -774,11 +774,8 @@ export class PluginHost {
         if(isLiveTvExtensionKind(kind))validateLiveTvExtension(kind,value);
         const wrapped=scope.wrap(value,kind);
         entry.value=wrapped;
-        const page = kind === 'configurationPage' ? value : kind === 'route' ? fields(value).configurationPage : undefined;
-        if (page !== undefined && kind === 'route' && fields(value).method !== 'GET') {
-          throw new TypeError('Invalid or conflicting plugin configuration page.');
-        }
-        const removePage = page === undefined ? undefined : this.#pages.register(id, page, scope.admission.isAdmitted);
+        const removePage = kind === 'configurationPage'
+          ? this.#pages.register(id, value, scope.admission.isAdmitted) : undefined;
         try {
           const install=this.#sinks.get(kind);
           if(install)await this.#installExtension(active,entry,install,true);
@@ -816,6 +813,16 @@ export class PluginHost {
     if (!record.package) return 'uninstalled';
     return record.enabled ? 'unavailable' : 'disabled';
   }
+  #summary(id: string, record: PluginRecord) {
+    const active = this.#active.get(id);
+    return {
+      id, name: record.package?.manifest.mediamanager.name ?? id,
+      version: record.package?.manifest.version ?? null, digest: record.package?.digest ?? null,
+      installed: Boolean(record.package), enabled: record.enabled, status: this.#status(id, record),
+      extensions: active?.scope.admitted ? active.entries.map(entry => entry.kind) : [],
+    };
+  }
+  list() { return Object.entries(this.#state.plugins).map(([id, record]) => this.#summary(id, record)); }
   #describe(id: string, record: PluginRecord): PluginDescription {
     let binding: PluginConfigurationBinding | null=null, bindingError: unknown=null;
     try{binding=this.#binding(id,record);}catch(e){bindingError=failureMessage(e);}
@@ -824,14 +831,9 @@ export class PluginHost {
     const module=fields(active?.module);
     const effective=module.configuration!==undefined?clone(module.configuration):current;
     const fieldDefinitions=module.fields!==undefined?clone(module.fields):binding?clone(binding.fields):{};
-    const status=this.#status(id,record);
     const failure=this.#failures.get(id)??(record.package&&record.enabled?bindingError:null);
-    return {id,name:record.package?.manifest.mediamanager.name??id,
-      version:record.package?.manifest.version??null,digest:record.package?.digest??null,installed:Boolean(record.package),enabled:record.enabled,
-      status,error:failure,configuration:current,effectiveConfiguration:effective,fields:fieldDefinitions,
-      extensions:active?.entries.map(e=>e.kind)??[]};
+    return { ...this.#summary(id, record), error: failure, configuration: current, effectiveConfiguration: effective, fields: fieldDefinitions };
   }
-  list() {return Object.entries(this.#state.plugins).map(([id,record])=>this.#describe(id,record));}
   manifest(id: string) {
     const record = this.#required(id), status = this.#status(id,record);
     const nativeStatus = { active: 'Active', disabled: 'Disabled', failed: 'Malfunctioned', unavailable: 'NotSupported', uninstalled: undefined }[status];
@@ -971,27 +973,18 @@ export class PluginHost {
   }
   configurationSnapshot(id: string) {
     const record = this.#required(id);
-    const Configuration = clone(this.#binding(id, record).getCurrent());
-    const PackageDigest = record.package.digest, Enabled = record.enabled;
-    const serialized = JSON.stringify([id, PackageDigest, Enabled, Configuration],
-      (_, value: unknown) => typeof value === 'bigint' ? JSON.rawJSON(String(value)) : value);
-    const Revision = createHash('sha256').update(serialized).digest('hex');
-    return { Configuration, PackageDigest, Enabled, Revision };
+    return { configuration: clone(this.#binding(id, record).getCurrent()), digest: record.package.digest, enabled: record.enabled };
   }
-  configure(id: string, configuration: unknown, revision?: string) {return this.#enqueue(async()=>{
+  configure(id: string, configuration: unknown, check?: (current: ReturnType<PluginHost['configurationSnapshot']>) => void) {return this.#enqueue(async()=>{
     const record=this.#required(id);if(!object(configuration))throw error(400,'Plugin configuration must be an object.');
     const binding=this.#binding(id,record);
-    const check = () => {
-      if (revision !== undefined && this.configurationSnapshot(id).Revision !== revision)
-        throw error(409, 'The plugin or its settings changed.');
-    };
-    check();
+    check?.(this.configurationSnapshot(id));
     if(record.configurationKey!==undefined) {
       const module=await this.#packageModule(record);
       const value={...fields(binding.getCurrent()),...configuration};
       await callMember(module,'validateConfiguration',[value],true);
       // Named configuration may also be edited outside the plugin queue.
-      check();
+      check?.(this.configurationSnapshot(id));
       await binding.save(value);
       await this.#notify(id);
       return this.get(id);

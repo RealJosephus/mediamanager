@@ -1,4 +1,5 @@
-import { BindingError, HttpResult, booleanValue, httpError, member, noContent, queryValue, requireMember } from './binding.js';
+import { BindingError, HttpResult, httpError, member, noContent, queryValue, requireMember } from './binding.js';
+import { configurationCheck, configurationSnapshot } from './configuration-revision.js';
 import { BackupRejection } from '../system/backup-rejection.js';
 import { lifecycleResponse } from './system-lifecycle-routes.js';
 import type { LifecycleControl } from '../system/lifecycle.js';
@@ -22,11 +23,13 @@ export function registerBackupRoutes(add: RouteRegistrar, services: BackupRouteS
     if (!services.backups) throw httpError(503, 'The application has no backup directory.');
     return services.backups;
   };
-  add('GET', '/Backup', ({ query }) => backups().list(
-    booleanValue(queryValue(query, 'includeRevision'), 'includeRevision', false)), { policy });
+  add('GET', '/Backup', async context => {
+    const archives = await backups().list();
+    return configurationSnapshot(context, 'backup', archives.map(row => row.manifest), archives);
+  }, { policy, corsExposeHeaders: ['ETag'] });
   add('GET', '/Backup/Manifest', async ({ query }) => {
     const name = requireMember({ path: queryValue(query, 'path') }, 'path');
-    return await backups().manifest(name, booleanValue(queryValue(query, 'includeRevision'), 'includeRevision', false)) ?? noContent();
+    return (await backups().manifest(name))?.manifest ?? noContent();
   }, { policy });
   add('POST', '/Backup/Create', ({ body }) => {
     const options = { Database: true, Metadata: false, Subtitles: false, Trickplay: false };
@@ -38,11 +41,9 @@ export function registerBackupRoutes(add: RouteRegistrar, services: BackupRouteS
     if (services.libraryScanLifecycle?.isScanRunning) throw httpError(409, 'A library scan is in progress.');
     return backups().create(options).catch(rejectBackup);
   }, { policy, body: true, optionalBody: true });
-  add('POST', '/Backup/Restore', async ({ body }) => {
-    const revision = member(body, 'ArchiveRevision');
-    if (revision !== undefined && (typeof revision !== 'string' || !/^[a-f0-9]{64}$/u.test(revision)))
-      throw new BindingError('ArchiveRevision', 'A backup archive revision is required.');
-    const reservation = await backups().stageRestore(requireMember(body, 'ArchiveFileName'), services.systemLifecycle, revision).catch(rejectBackup);
+  add('POST', '/Backup/Restore', async ({ body, request }) => {
+    const reservation = await backups().stageRestore(requireMember(body, 'ArchiveFileName'), services.systemLifecycle,
+      configurationCheck(request, 'backup', archives => archives)).catch(rejectBackup);
     return lifecycleResponse(reservation, { durable: true });
   }, { policy, body: true });
 }
