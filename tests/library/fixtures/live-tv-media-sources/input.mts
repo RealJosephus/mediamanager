@@ -70,6 +70,7 @@ export function makeInput() {
       sample('OriginalLanguage chooses actual source-list position for original audio', [source('original', { MediaStreams: tracks })],
         { item: { OriginalLanguage: 'zho' }, user: user({ AudioLanguagePreference: 'OriginalLanguage' }) }),
       ...Array.from({ length: 8 }, (_, bits) => sample('video playback permissions ' + bits, [
+        source('open-first', { SupportsDirectStream: false, RequiresOpening: true, MediaStreams: tracks }),
         source('playlist', { Path: 'http://input.invalid/source.M3U8', MediaStreams: tracks }),
         source('udp', { Path: 'udp://239.0.0.1:1234', Protocol: 'Udp', MediaStreams: tracks }),
         source('file', { Path: 'Z:\\Retained\input.ts', Protocol: 'File', MediaStreams: tracks })], { user: user({}, bits) })),

@@ -43,6 +43,11 @@ test('saved timer SQL, DTOs, complete series evaluation and defaults match actua
     { name: 'full timer result spans pages', operation: 'timers' },
     { name: 'target cannot skip a later page fault', operation: 'seriesTimer', id: '@series:series-0' },
   ] });
+  input.cases.push({ name: 'paged-series-detail', timers: [], seriesTimers: Array.from({ length: 129 }, (_, index) =>
+    ({ Id: 'detail-' + index, Name: 'Detail ' + index.toString().padStart(3, '0') })), requests: [
+    { name: 'match after the page boundary', operation: 'seriesTimer', id: '@series:detail-128' },
+    { name: 'missing after all pages', operation: 'seriesTimer', id: '@series:missing' },
+  ] });
   const inputFile = path.join(output, 'input.json'), inputBytes = Buffer.from(JSON.stringify(input));
   await writeFile(inputFile, inputBytes, { flag: 'wx' });
   let database: Awaited<ReturnType<typeof createPostgresTestDatabase>> | undefined, store: DomainStore<PostgresDatabase> | undefined, failure;

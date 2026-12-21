@@ -4645,7 +4645,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           if (item.MediaType === 'Audio') source.SupportsTranscoding = readerPolicy(user).EnableAudioPlaybackTranscoding;
           else if (item.MediaType === 'Video') {
             source.SupportsTranscoding = readerPolicy(user).EnableVideoPlaybackTranscoding;
-            if (source.SupportsDirectStream) source.SupportsDirectStream = Boolean(readerPolicy(user).EnablePlaybackRemuxing);
+            // MediaSourceManager reports the viewer's remux permission here.
+            // The opened tuner input and device profile decide actual delivery.
+            source.SupportsDirectStream = readerPolicy(user).EnablePlaybackRemuxing === true;
           }
         }
         sources.push(source);

@@ -34,8 +34,11 @@ export async function queryPostgresLiveTvTimerPage(database: PostgresDatabase, k
     if (query.channelId != null) predicates.push(`entry.value->>'channelInternalId' = ${bind(query.channelId)}`);
     if (query.seriesTimerId != null) predicates.push(`entry.value->>'seriesTimerInternalId' = ${bind(query.seriesTimerId)}`);
   }
-  if (id !== undefined) predicates.push(`lower(entry.value->>'internalId') = lower(${bind(id)}::text)`);
-  const requested = 'TRUE';
+  // GetTimer filters by ID. GetSeriesTimer first projects the complete ordered
+  // result, including errors on subsequent pages, then takes the first match.
+  const matchesId = id === undefined ? 'TRUE' : `lower(entry.value->>'internalId') = lower(${bind(id)}::text)`;
+  if (!series && id !== undefined) predicates.push(matchesId);
+  const requested = series ? matchesId : 'TRUE';
   let collation: Awaited<ReturnType<typeof resolvePostgresSearchCollation>> | undefined, primaryError: unknown;
   try {
     let order = `entry.value->>'startDate' COLLATE "C" ASC, entry.ordinal`;
