@@ -71,6 +71,44 @@ async function setup(t: import('node:test').TestContext) {
   return { runtime, request, admin, adminToken: login.data.AccessToken, logDirectoryPath };
 }
 
+test('Jellyfin policy replacement preserves both block lists unless an account revision matches', async t => {
+  const { runtime, request, adminToken } = await setup(t);
+  const viewer = await runtime.users.createUser({ Name: 'Library reader' });
+  const base = '/Users/' + viewer.Id;
+  const elevated = { token: adminToken, device: 'admin-device' };
+  const read = async () => {
+    const response = await request<TestedUser>(base, elevated);
+    assert.equal(response.status, 200);
+    const tag = response.headers.get('etag');
+    assert.ok(tag);
+    return { policy: response.data.Policy, tag };
+  };
+  const write = (body: Record<string, unknown>, tag?: string) => request(base + '/Policy',
+    { ...elevated, method: 'POST', body, headers: tag ? { 'If-Match': tag } : {} });
+  const folder = '11111111111111111111111111111111', channel = '22222222222222222222222222222222';
+  const original = await read();
+  const lists = { BlockedMediaFolders: [folder], BlockedChannels: [channel] };
+  assert.equal((await write({ ...original.policy, ...lists, MaxActiveSessions: 2 })).status, 204);
+  const unchanged = await read();
+  assert.equal(unchanged.policy.MaxActiveSessions, 2);
+  assert.deepEqual(unchanged.policy.BlockedMediaFolders, []);
+  assert.deepEqual(unchanged.policy.BlockedChannels, []);
+  assert.equal((await write({ ...unchanged.policy, ...lists }, 'W/' + unchanged.tag)).status, 412);
+  assert.equal((await write({ ...unchanged.policy, ...lists }, unchanged.tag)).status, 204);
+  const restricted = await read();
+  assert.deepEqual(restricted.policy.BlockedMediaFolders, [folder]);
+  assert.deepEqual(restricted.policy.BlockedChannels, [channel]);
+  for (const tag of [undefined, '*']) {
+    const limit = tag ? 4 : 3;
+    assert.equal((await write({ ...restricted.policy, MaxActiveSessions: limit,
+      BlockedMediaFolders: [], BlockedChannels: null }, tag)).status, 204);
+    const current = await read();
+    assert.equal(current.policy.MaxActiveSessions, limit);
+    assert.deepEqual(current.policy.BlockedMediaFolders, [folder]);
+    assert.deepEqual(current.policy.BlockedChannels, [channel]);
+  }
+});
+
 test('administrator edits round trip stored permissions and reject stale account documents', async t => {
   const { runtime, request, adminToken } = await setup(t);
   const created = await runtime.users.createUser({ Name: 'Viewer' });

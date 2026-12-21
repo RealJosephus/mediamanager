@@ -286,9 +286,12 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   }
   add('POST', '/Users/{userId}/Policy', async context => {
     const body = validateUserBody('policy', context.body, context.embyClient);
+    // Jellyfin returns both block lists but its policy writer leaves them alone.
+    // Editing them requires Emby's policy contract or a matching account revision.
+    const check = accountCheck(context);
     await users.updatePolicy(guid(context, 'userId'), body, { currentToken: context.auth.Token,
-      editBlockedAccess: context.embyClient || context.auth.IsAdministrator,
-      check: accountCheck(context) });
+      editBlockedAccess: context.embyClient || (check !== undefined && context.request.headers['if-match']?.trim() !== '*'),
+      check });
     return noContent();
   }, { policy: 'RequiresElevation', body: true });
   add('POST', ['/Users/Configuration', '/Users/{userId}/Configuration'], async context => {
