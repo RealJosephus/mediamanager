@@ -8,7 +8,7 @@ export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNat
 test('Jellyfin Web creates a restricted viewer, edits their profile and opens the allowed library as that viewer', {
   timeout: 300000,
 }, async t => {
-  const { fixture, client, page, signIn, check } = await administrator(t, undefined, true);
+  const { fixture, client, page, signIn, waitForQueryExpiry, check } = await administrator(t, undefined, true);
   const media = fixture.media;
   assert.ok(media?.item);
   const post = (path: RegExp) => page.waitForResponse(response => {
@@ -75,7 +75,11 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
     assert.deepEqual(saved.request().postDataJSON()[key], value, key);
     assert.deepEqual(persisted.Policy[key], value, key);
   }
-  const viewer = await signIn(editedName, password, id);
+  const { page: viewer, views: initial } = await signIn(editedName, password, id);
+  assert.ok(initial);
+  assert.equal(initial.status(), 200);
+  const before = await initial.json();
+  assert.ok(Array.isArray(before.Items) && before.Items.some(view => view.Name === media.libraryName));
   await viewer.locator('#indexPage a[aria-label="' + media.libraryName + '"]').click();
   const card = viewer.locator('.page:not(.hide) .card[data-id="' + media.item.Id + '"] .cardText a[title="' + media.name + '"]').first();
   await card.click();
@@ -96,6 +100,16 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   assert.equal(revoked.status(), 204);
   assert.deepEqual(revoked.request().postDataJSON().EnabledFolders, []);
   assert.equal(revoked.request().postDataJSON().BlockedMediaFolders, null);
+  // Replay the viewer's original authenticated request immediately. The Web
+  // client also persists query results across reloads while they are fresh.
+  const headers = Object.fromEntries(Object.entries(await initial.request().allHeaders()).filter(([name]) =>
+    /^(?:authorization|x-emby-authorization|x-emby-token|x-mediabrowser-token)$/iu.test(name)));
+  assert.ok(Object.keys(headers).length > 0);
+  const immediate = await viewer.request.get(initial.url(), { headers, maxRedirects: 0 });
+  assert.equal(immediate.status(), 200);
+  const after = await immediate.json();
+  assert.ok(Array.isArray(after.Items) && after.Items.every(view => view.Id !== folderId && view.Name !== media.libraryName));
+  const cacheReadback = await waitForQueryExpiry();
   const [views] = await Promise.all([
     viewer.waitForResponse(response => new URL(response.url()).origin === fixture.origin
       && /\/(?:UserViews|Users\/[^/]+\/Views)$/iu.test(new URL(response.url()).pathname) && response.request().method() === 'GET'),
@@ -106,6 +120,7 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   assert.ok(Array.isArray(Items));
   assert.ok(Items.every(view => view.Id !== folderId && view.Name !== media.libraryName));
   await viewer.locator('#indexPage').waitFor({ state: 'visible' });
+  await viewer.locator('#indexPage a[aria-label="' + media.libraryName + '"]').waitFor({ state: 'hidden' });
   assert.equal(await viewer.locator('#indexPage a[aria-label="' + media.libraryName + '"]').count(), 0);
-  check({ created: id, policy: expected, detail, movie: media.item.Id, remainingViews: Items.length });
+  check({ created: id, policy: expected, detail, movie: media.item.Id, cacheReadback, remainingViews: Items.length });
 });

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import type { TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { browserInputs } from '../../../../tools/validation/browser-inputs.ts';
 import { jellyfinWebInputs } from '../../../../tools/validation/jellyfin-web-inputs.ts';
@@ -54,8 +57,10 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     if (await manual.isVisible()) await manual.click();
     await page.locator('#txtManualName').fill(username);
     await page.locator('#txtManualPassword').fill(password);
-    const [auth] = await Promise.all([
+    const [auth, views] = await Promise.all([
       page.waitForResponse(r => new URL(r.url()).origin === fixture.origin && /\/Users\/AuthenticateByName$/iu.test(new URL(r.url()).pathname)),
+      isAdministrator ? undefined : page.waitForResponse(r => new URL(r.url()).origin === fixture.origin
+        && /\/(?:UserViews|Users\/[^/]+\/Views)$/iu.test(new URL(r.url()).pathname) && r.request().method() === 'GET'),
       page.locator('.manualLoginForm button[type="submit"]').click(),
     ]);
     assert.equal(auth.status(), 200);
@@ -65,10 +70,19 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     assert.equal(login.User.Policy.IsAdministrator, isAdministrator);
     await page.waitForURL(/#\/home(?:[?]|$)/u);
     await page.locator('#indexPage').waitFor({ state: 'visible' });
-    return page;
+    return { page, views };
   }
-  const page = await signIn(fixture.username, fixture.password, fixture.userId, true);
-  return { fixture, client, page, responses, signIn, check(details: Record<string, unknown>) {
+  async function waitForQueryExpiry() {
+    const policy = await readFile(path.join(web.root, 'source/src/utils/query/queryClient.ts'), 'utf8');
+    const freshness = /const MAX_STALENESS = (\d+) \* 1000;/u.exec(policy);
+    assert.ok(freshness);
+    const declaredMs = Number(freshness[1]) * 1000;
+    const since = Date.now();
+    await delay(declaredMs + 1000, undefined, { signal: t.signal });
+    return { declaredMs, waitedMs: Date.now() - since };
+  }
+  const { page } = await signIn(fixture.username, fixture.password, fixture.userId, true);
+  return { fixture, client, page, responses, signIn, waitForQueryExpiry, check(details: Record<string, unknown>) {
     t.diagnostic(JSON.stringify({ source: web.receipt.sourceHead, browser: browser.version(),
       page: new URL(page.url()).hash, responses, ...details }));
     assertWebObservationsClean({
