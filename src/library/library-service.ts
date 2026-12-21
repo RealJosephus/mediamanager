@@ -1421,7 +1421,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         if (!nonemptyId(item.ChannelId)) throw libraryError(400, 'Guid cannot be empty.');
         const channel = state.byId.get(idKey(item.ChannelId));
         if (channel?.Type !== 'Channel') throw libraryError(500, 'The source channel is unavailable.');
-        if (!await this.#postgresStandaloneVisible(db, channel, user, state,
+        // A Channel is its own source. Rechecking that root would require
+        // leaf allow-list tags even when it is only a navigation parent.
+        if (channel !== item && !await this.#postgresStandaloneVisible(db, channel, user, state,
           { checkStandaloneParents: false, resolveCollectionFolders })) return false;
       } else {
         const last = parents.at(-1);

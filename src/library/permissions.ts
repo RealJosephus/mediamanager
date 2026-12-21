@@ -223,7 +223,7 @@ export function visibleItem(item: RatedItem, user: LibraryAccessUser | null | un
     if (!nonemptyId(item.ChannelId)) throw libraryError(400, 'Guid cannot be empty.');
     const channel = state.byId.get(idKey(item.ChannelId));
     if (channel?.Type !== 'Channel') throw libraryError(500, 'The source channel is unavailable.');
-    if (!visibleItem(channel, user, state, {
+    if (channel !== item && !visibleItem(channel, user, state, {
       libraryOptions, configuration, programDataPath, dataPath, query: false, checkStandaloneParents: false,
     })) return false;
   }

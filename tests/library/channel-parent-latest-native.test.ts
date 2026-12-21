@@ -84,7 +84,15 @@ test('Channel parent Items/Latest matches current Native refresh, user filtering
             assert.equal(observationVariants(sample.steps[stepIndex + 1]).name, 'persisted allowed tags retain two ungrouped episodes');
             assert.deepEqual((fixtureValue(original.action, "value") as Array<Record<string, unknown>>)[0].Tags, ['BlockedContainer']);
           }
-          compare(sample.name + ':' + stepIndex + ': public result', projectChannelAction(comparable(actual.action), fixture.root),
+          if (step.name === 'explicit parent remains selected without enabled channels') {
+            // Native still resolves an explicit disabled parent. The host must
+            // deny it before any provider access and restore normal reads later.
+            assert.equal(observationVariants(sample.steps[stepIndex + 2]).name, 'channel permission restored');
+            assert.deepEqual(original.action, expected.steps[stepIndex + 2].action);
+            assert.equal(fixtureValue(original.action, 'value', 'length'), 1);
+            assert.deepEqual(actual.action, { value: [] });
+            assert.deepEqual(actual.calls, observations[stepIndex - 1].calls);
+          } else compare(sample.name + ':' + stepIndex + ': public result', projectChannelAction(comparable(actual.action), fixture.root),
             projectChannelAction(comparable(publicReference!), expected.root));
           compare(sample.name + ':' + stepIndex + ': persisted music/video/channel values', projectChannelEntitySummaries((actual.persisted as { Path: string; }[]), fixture.root), projectChannelEntitySummaries((fixtureValue(original, "persisted") as Array<{ Path: string; }>), expected.root));
           compare(sample.name + ':' + stepIndex + ': provider reads', providerReads((actual.calls as Array<{ kind: string; }>)), providerReads((fixtureValue(original, "calls") as Array<{ kind: string; }>)));
