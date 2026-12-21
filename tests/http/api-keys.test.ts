@@ -1,4 +1,3 @@
-import { EMPTY_ID, idKey } from '../../src/library/records.js';
 import { testDouble } from '../helpers/test-double.ts';
 import type { ObservationVariants } from '../helpers/observation-variants.ts';
 import { failureProperty } from '../../src/core/operation-failure.js';
@@ -9,7 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import { createTestApplication } from '../helpers/application.ts';
+import { createTestApplication, fixtureAuthentication } from '../helpers/application.ts';
 import { DomainStore } from '../../src/database/domain-store.js';
 import { AuthenticationService, ApiKeyService } from '../../src/users/index.js';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
@@ -55,8 +54,16 @@ for (const sample of input) test('postgres: native API-key HTTP, state and failu
     releases.push(() => database.client.query('DROP TRIGGER controlled_failure ON "ApiKeys"'));
   }
   const authentication = new AuthenticationService({ store, users: testDouble<NonNullable<NonNullable<ConstructorParameters<typeof AuthenticationService>[0]>["users"]>>({}), serverId: 'api-key-http' });
-  authentication.authenticate = async request => ({ ...authentication.read(request), User: null, UserId: idKey(EMPTY_ID), IsAuthenticated: sample.identity !== 'anonymous',
-    IsAdministrator: !sample.identity || ['admin', 'api'].includes(sample.identity), IsApiKey: sample.identity === 'api' });
+  authentication.authenticate = async request => {
+    const identity = sample.identity ?? 'admin';
+    const admin = identity === 'admin';
+    const account = admin || identity === 'regular';
+    const id = 'a4d20000000000000000000000000001';
+    return fixtureAuthentication(authentication, request, {
+      IsAuthenticated: identity !== 'anonymous', IsAdministrator: admin || identity === 'api', IsApiKey: identity === 'api',
+      ...(account && { UserId: id, User: { Id: id, Policy: { IsAdministrator: admin, IsDisabled: false } } }),
+    });
+  };
   app = await createTestApplication({ configuration: { IsStartupWizardCompleted: true }, authentication, apiKeys, onError: error => errors.push(failureProperty(error, 'message')) });
   await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve));
   const snapshots = () => store.run(database => database.rows('ApiKeys'));

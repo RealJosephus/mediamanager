@@ -14,10 +14,10 @@ export async function createTestApplication(services?: TestDoubleInput<Applicati
 }
 
 /** Keep request parsing and authorization on the real service while controlling the test identity. */
-export function fixtureAuthentication(authentication: { read: typeof readAuthorization },
+export function fixtureAuthentication<User extends AuthenticatedUser = AuthenticatedUser>(authentication: { read: typeof readAuthorization },
   request: Parameters<typeof readAuthorization>[0],
   identity: Pick<RequestAuthentication, 'IsAuthenticated'> & Partial<Pick<RequestAuthentication, 'IsAdministrator' | 'IsApiKey' | 'UserId'>>
-    & { User?: TestDoubleInput<AuthenticatedUser> | null }): RequestAuthentication {
-  const User = identity.User == null ? identity.User : testDouble<AuthenticatedUser>(identity.User);
+    & { User?: TestDoubleInput<NoInfer<User>> | null }): RequestAuthentication<User> {
+  const User = identity.User === undefined ? undefined : identity.User === null ? null : testDouble<User>(identity.User);
   return { ...authentication.read(request), UserId: '0'.repeat(32), IsApiKey: false, IsAdministrator: false, ...identity, User };
 }

@@ -3,7 +3,8 @@ import { fixtureNumber, fixtureString, requireFixture } from '../../../helpers/r
 import { testDouble } from '../../../helpers/test-double.ts';
 import { failureProperty } from '../../../../src/core/operation-failure.js';
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
-import type { RouteOptions, RouteParameters, RoutePolicy, RouteRegistrar } from '../../../../src/http/route-contracts.js';
+import type { RouteOptions, RoutePolicyContext, RouteRegistrar } from '../../../../src/http/route-contracts.js';
+import type { UserSnapshot } from '../../../../src/users/user-contracts.js';
 import { fixtureAuthentication } from '../../../helpers/application.ts';
 import { listeningPort } from '../../../helpers/listening-port.ts';
 import { createServer, request as httpRequest } from 'node:http';
@@ -28,9 +29,8 @@ export async function networkComponentHost({ directory, interfaces, initial = {}
   const first = Object.assign(defaultConfiguration('network'), initial); await store.saveConfiguration('network', first);
   const baseUrl = fixtureString(first, 'BaseUrl'), configuration = defaultConfiguration('server');
   configuration.IsStartupWizardCompleted = true;
-  type RegisteredRouteOptions = Pick<RouteOptions<unknown, unknown>, 'body' | 'bodyDocument' | 'bindBody' | 'bodyType' | 'bodyParameter' | 'constraints'>
-    & { policy?: RoutePolicy };
-  type RouteInput = { request: IncomingMessage; params: RouteParameters; body: unknown };
+  type RegisteredRouteOptions = Pick<RouteOptions<unknown, unknown>, 'body' | 'bodyDocument' | 'bindBody' | 'bodyType' | 'bodyParameter' | 'constraints' | 'policy'>;
+  type RouteInput = RoutePolicyContext & { body: unknown };
   type RegisteredRoute = RegisteredRouteOptions & { method: string; run: (input: RouteInput) => unknown; names: string[]; pattern: RegExp };
   const failures: Array<{ owner: unknown; phase: string; method: string | undefined; path: string | undefined; error: unknown }> = [];
   const pending = new Set<Promise<void>>(), routes: RegisteredRoute[] = [];
@@ -56,7 +56,7 @@ export async function networkComponentHost({ directory, interfaces, initial = {}
   registerConfigurationRoutes(add, { configuration, namedConfiguration: store }); registerStartupRoutes(add, { startup });
   const identity = (request: IncomingMessage) => {
     const name = request.headers['x-identity'] ?? 'admin', authenticated = !['anonymous', 'invalid'].includes((name as string));
-    return fixtureAuthentication(authorization, request, {
+    return fixtureAuthentication<UserSnapshot>(authorization, request, {
       IsAuthenticated: authenticated, IsAdministrator: authenticated && name !== 'regular', IsApiKey: name === 'apiKey',
       UserId: 'f82b0000000000000000000000000001', User: { Id: 'f82b0000000000000000000000000001',
         Policy: { EnableRemoteAccess: true, IsAdministrator: name !== 'regular' }, AccessSchedules: [] }
@@ -94,7 +94,12 @@ export async function networkComponentHost({ directory, interfaces, initial = {}
         if (!selected) { send(new HttpResult(404)); return; }
         const { route, params } = selected, info = network.getRequestInfo(request);
         phase = 'authorization';
-        try { authorization.authorize(identity(request), { policy: route.policy ?? 'Default', startupWizardCompleted: true, remoteEndPoint: info.remoteEndPoint }); }
+        const context = { request, params, auth: identity(request), embyPath: false, embyClient: false,
+          url: new URL(request.url ?? '/', 'http://127.0.0.1') };
+        try {
+          const policy = typeof route.policy === 'function' ? route.policy(context) : route.policy ?? 'Default';
+          authorization.authorize(context.auth, { policy, startupWizardCompleted: true, remoteEndPoint: info.remoteEndPoint });
+        }
         catch (error) { if (![401, 403].includes((failureProperty(error, 'status') as number))) throw error; send(new HttpResult((failureProperty(error, 'status') as number))); return; }
         phase = 'ip';
         if (!requestIsLocal(info) && !network.shouldAllowServerAccess(info.remoteEndPoint)) { send(new HttpResult(503)); return; }
@@ -112,7 +117,7 @@ export async function networkComponentHost({ directory, interfaces, initial = {}
             throw error;
           }
         }
-        phase = 'action'; send(await route.run({ request, params, body }));
+        phase = 'action'; send(await route.run({ ...context, body }));
       } catch (error) {
         if (error instanceof HttpResult) { send(error); return; }
         if (error instanceof BindingError) {
