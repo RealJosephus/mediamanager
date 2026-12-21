@@ -165,7 +165,7 @@ test('a shortcut probes only its explicitly mapped HTTP subtree and never retrie
   assert.equal(mapped, '/mapped/' + encodeURIComponent(target));
   assert.equal(identityMap.resolveExplicitUri(root + '-other/original.wav'), undefined);
   assert.equal(identityMap.resolveExplicitUri('http://127.0.0.1:5245/media/original.wav'), undefined);
-  await vfs.write(mapped, wave());
+  await vfs.write(mapped, wave(), { overwrite: false });
   const remote: string[] = [];
   (service as WritableTestDouble<typeof service>).probeRemote = async url => {
     remote.push(url); throw new Error('Public probe boundary');

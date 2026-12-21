@@ -1,7 +1,6 @@
 
 import { testDouble } from '../helpers/test-double.ts';
 import { failureProperty } from '../../src/core/operation-failure.js';
-import type { ChannelItemResult } from '../../src/library/channel-item-data.js';
 import type { NativeItemEntity } from '../../src/library/native-item-entity-contracts.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,7 +23,7 @@ async function remove(root: string) {
   if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) throw new Error('Channel cache cleanup escaped its owner.');
   await rm(target, { recursive: true, force: true });
 }
-async function within(promise: Promise<unknown> | Promise<void> | Promise<ChannelItemResult | null>) {
+async function within<T>(promise: Promise<T>) {
   let timer: NodeJS.Timeout | undefined; try { return await Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Channel cache owner did not drain.')), 30000); })]); }
   finally { clearTimeout(timer); }
 }
@@ -47,7 +46,7 @@ test('Channel cache serializes admitted fetches, cancels a waiter and drains its
     same = cache.get(provider, null, null); void same.catch(() => {});
     let closed = false; closing = cache.close().then(() => { closed = true; });
     await assert.rejects(cache.get(provider, null, null), { status: 503 }); assert.equal(closed, false); assert.equal(calls, 1);
-    proceed.resolve(); assert.deepEqual(((await within(first)) as Record<string, unknown>).Items, []); assert.equal(await within(same), null);
+    proceed.resolve(); assert.deepEqual((await within(first))?.Items, []); assert.equal(await within(same), null);
     await within(closing); assert.equal(closed, true); assert.equal(calls, 1);
     const file = channelDataCachePath({ cachePath, channelId: id, dataVersion: 'one' });
     assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { Items: [] });
@@ -79,7 +78,7 @@ test('Channel cache waits for catalog publication and retries rejected work on t
     assert.equal(fetches, 1);
     release.resolve();
     await rejected;
-    assert.deepEqual((await within(next))!.Items, []);
+    assert.deepEqual((await within(next))?.Items, []);
     assert.equal(await cache.get(provider, null, null, { async materialize() { assert.fail('Unexpected replay'); } }), null);
     assert.deepEqual({ keys, fetches, commits }, { keys: 3, fetches: 2, commits: 1 });
     assert.deepEqual(JSON.parse(await readFile(filename, 'utf8')), { Items: [] });
