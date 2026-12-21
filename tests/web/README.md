@@ -10,6 +10,7 @@ gh workflow run ci.yml --ref main -f platform=all -f native_reference=true -f na
 
 | Client scenario | Evidence to check |
 | --- | --- |
+| Account administration | Create a viewer in Jellyfin Web, select a single library, rename the viewer and change download, transcoding, bitrate and session limits. Compare both profile requests with a fresh server read. Sign in from a new browser context and open a scanned film as the viewer. [User test](jellyfin-users.test.ts) |
 | Jellyfin login and preferences | Follow the server redirect, sign in, save a preference, read the PostgreSQL row and reload after the client cache expires. Verify Brazilian Portuguese audio and Simplified Chinese subtitles, then select Traditional Chinese and reload. [Preference test](jellyfin-web.test.ts) |
 | Library edits and restart | Favorite a scanned movie, mark it watched and add it to a playlist. After a fresh process starts on the same origin and the TTL expires, reopen both views in the same tab. Check playlist membership, complete UserData rows and the authenticated WebSocket. [Library test](jellyfin-media.test.ts) |
 | DirectPlay and resume | Decode H.264/AAC, stop through the player and read the saved ticks. Resume must negotiate that position and decode past it. The fixture sets the resume range to 1–90% with a 30-second minimum duration. [Playback test](jellyfin-playback.test.ts) |

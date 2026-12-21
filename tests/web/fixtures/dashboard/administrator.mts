@@ -7,9 +7,9 @@ import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservat
 
 type Fixture = Awaited<ReturnType<typeof createWebServerFixture>>;
 
-export async function administrator(t: TestContext, prepare?: (fixture: Fixture) => Promise<void>) {
+export async function administrator(t: TestContext, prepare?: (fixture: Fixture) => Promise<void>, populated = false) {
   const supply = await browserInputs(), web = await jellyfinWebInputs();
-  const fixture = await createWebServerFixture({ signal: t.signal });
+  const fixture = await createWebServerFixture({ signal: t.signal, populated });
   let clientHandle: Awaited<ReturnType<typeof serveWebClient>> | undefined;
   let browserHandle: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   t.after(async () => {
@@ -25,40 +25,50 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   await prepare?.(fixture);
   const client = clientHandle = await serveWebClient(web.runtime);
   const browser = browserHandle = await chromium.launch({ headless: true, executablePath: supply.executable });
-  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
-  page.setDefaultTimeout(40000);
   const responses: Array<{ path: string; method: string; status: number }> = [];
   const requests: Array<{ origin: string; path: string; method: string; failure?: string; status?: number }> = [];
   const pageErrors: Array<{ message: string; stack?: string }> = [], consoleErrors: string[] = [];
-  page.on('pageerror', error => pageErrors.push({ message: error.message, stack: error.stack }));
-  page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()); });
-  page.on('requestfailed', request => {
-    const url = new URL(request.url());
-    requests.push({ origin: url.origin, path: url.pathname, method: request.method(), failure: request.failure()?.errorText });
-  });
-  page.on('response', response => {
-    const url = new URL(response.url());
-    const observation = { path: url.pathname, method: response.request().method(), status: response.status() };
-    requests.push({ origin: url.origin, ...observation });
-    if (url.origin === fixture.origin && /\/(?:Backup|Packages|Plugins|web\/ConfigurationPages?)(?:\/|$)/iu.test(url.pathname)) {
-      responses.push(observation);
-    }
-  });
-  await page.goto(client.origin + '/index.html');
-  await page.locator('#selectServerPage .btnAddServer').click();
-  await page.locator('#txtServerHost').fill(fixture.origin);
-  await page.locator('.addServerForm button[type="submit"]').click();
-  await page.locator('#txtManualName').fill(fixture.username);
-  await page.locator('#txtManualPassword').fill(fixture.password);
-  const [auth] = await Promise.all([
-    page.waitForResponse(r => new URL(r.url()).origin === fixture.origin && /\/Users\/AuthenticateByName$/iu.test(new URL(r.url()).pathname)),
-    page.locator('.manualLoginForm button[type="submit"]').click(),
-  ]);
-  assert.equal(auth.status(), 200);
-  assert.equal((await auth.json()).User.Policy.IsAdministrator, true);
-  await page.waitForURL(/#\/home(?:[?]|$)/u);
-  await page.locator('#indexPage').waitFor({ state: 'visible' });
-  return { fixture, client, page, responses, check(details: Record<string, unknown>) {
+  async function signIn(username: string, password: string, id: string, isAdministrator = false) {
+    const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
+    page.setDefaultTimeout(40000);
+    page.on('pageerror', error => pageErrors.push({ message: error.message, stack: error.stack }));
+    page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()); });
+    page.on('requestfailed', request => {
+      const url = new URL(request.url());
+      requests.push({ origin: url.origin, path: url.pathname, method: request.method(), failure: request.failure()?.errorText });
+    });
+    page.on('response', response => {
+      const url = new URL(response.url());
+      const observation = { path: url.pathname, method: response.request().method(), status: response.status() };
+      requests.push({ origin: url.origin, ...observation });
+      if (url.origin === fixture.origin && /\/(?:Backup|Packages|Plugins|Users|Library|web\/ConfigurationPages?)(?:\/|$)/iu.test(url.pathname)) {
+        responses.push(observation);
+      }
+    });
+    await page.goto(client.origin + '/index.html');
+    await page.locator('#selectServerPage .btnAddServer').click();
+    await page.locator('#txtServerHost').fill(fixture.origin);
+    await page.locator('.addServerForm button[type="submit"]').click();
+    const manual = page.locator('.btnManual:visible');
+    await page.locator('#txtManualName:visible').or(manual).first().waitFor();
+    if (await manual.isVisible()) await manual.click();
+    await page.locator('#txtManualName').fill(username);
+    await page.locator('#txtManualPassword').fill(password);
+    const [auth] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).origin === fixture.origin && /\/Users\/AuthenticateByName$/iu.test(new URL(r.url()).pathname)),
+      page.locator('.manualLoginForm button[type="submit"]').click(),
+    ]);
+    assert.equal(auth.status(), 200);
+    const login = await auth.json();
+    fixture.secrets.add(login.AccessToken);
+    assert.equal(login.User.Id, id);
+    assert.equal(login.User.Policy.IsAdministrator, isAdministrator);
+    await page.waitForURL(/#\/home(?:[?]|$)/u);
+    await page.locator('#indexPage').waitFor({ state: 'visible' });
+    return page;
+  }
+  const page = await signIn(fixture.username, fixture.password, fixture.userId, true);
+  return { fixture, client, page, responses, signIn, check(details: Record<string, unknown>) {
     t.diagnostic(JSON.stringify({ source: web.receipt.sourceHead, browser: browser.version(),
       page: new URL(page.url()).hash, responses, ...details }));
     assertWebObservationsClean({
