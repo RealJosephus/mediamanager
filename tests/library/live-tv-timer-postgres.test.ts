@@ -55,7 +55,7 @@ function timerFromInput(value: Partial<LiveTvTimer>) {
   return requireFixture(entries[0], 'decoded recording timer');
 }
 
-async function bounded(promise: Promise<unknown> | Promise<void> | Promise<[boolean, boolean]> | Promise<boolean>, timeoutMs = 10_000) {
+async function bounded<T>(promise: Promise<T>, timeoutMs = 10_000) {
   const controller = new AbortController();
   try {
     return await Promise.race([
