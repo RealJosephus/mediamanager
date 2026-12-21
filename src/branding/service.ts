@@ -70,7 +70,11 @@ export class BrandingService {
     task.then(() => this.#active.delete(task), () => this.#active.delete(task));
     return task;
   }
-  updateOptions(options: Partial<BrandingOptions>) { return this.#mutate(() => this.configurationStore.save(options)); }
+  updateOptions(options: Partial<BrandingOptions>, check?: (current: ReturnType<BrandingService['getOptions']>) => void) {
+    return this.#mutate(() => this.configurationStore.save(options, {
+      check: () => check?.(this.getOptions({ includeLocation: true })),
+    }));
+  }
   async #exists(filename: string) {
     if (!imagePathApi(filename).isAbsolute(filename) || filename.includes('\0')) return false;
     try { return (await this.assets.stat(filename, { signal: this.#lifetime.signal })).kind === 'file'; }

@@ -80,6 +80,47 @@ test('postgres: branding uses real admin authentication, instance images, config
   await assert.rejects(readFile(custom!), { code: 'ENOENT' }); assert.deepEqual(await readFile(path.join(state.dataPath, 'splashscreen.png')), bytes);
 });
 
+test('postgres: branding revisions cover the stored image and serialize competing admin edits', { skip: !postgresTestConnectionString }, async t => {
+  const state = await setup(t), origin = state.getOrigin(), url = origin + '/System/Configuration/Branding';
+  const { headers } = state;
+  const read = async () => {
+    const response = await fetch(url, { headers });
+    assert.equal(response.status, 200);
+    const tag = response.headers.get('etag');
+    assert.ok(tag);
+    return { tag, body: await response.json() as { LoginDisclaimer: string | null; SplashscreenLocation: string | null } };
+  };
+  const write = async (match: string, value: string) => {
+    const response = await fetch(url, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json', 'If-Match': match },
+      body: JSON.stringify({ LoginDisclaimer: value, SplashscreenLocation: 'ignored.png' }) });
+    await response.arrayBuffer();
+    return response.status;
+  };
+  const first = await read();
+  assert.equal((await fetch(url, { method: 'HEAD', headers })).headers.get('etag'), first.tag);
+  assert.equal((await fetch(url, { headers: { ...headers, 'If-None-Match': first.tag } })).status, 304);
+  assert.equal((await fetch(origin + '/Branding/Configuration', { method: 'HEAD', headers })).headers.get('etag'), null);
+  const uploaded = await fetch(origin + '/Branding/Splashscreen', { method: 'POST', headers: { ...headers, 'Content-Type': 'image/png' },
+    body: (await readFile(source)).toString('base64') });
+  assert.equal(uploaded.status, 204);
+  const second = await read();
+  assert.notEqual(first.tag, second.tag);
+  assert.equal(second.body.SplashscreenLocation, path.join(state.dataPath, 'splashscreen-upload.png'));
+  const filename = path.join(state.configurationDirectoryPath, 'branding.xml'), before = await readFile(filename);
+  assert.equal(await write(first.tag, 'Old image'), 412);
+  assert.equal(await write('W/' + second.tag, 'Weak tag'), 412);
+  assert.deepEqual(await readFile(filename), before);
+  assert.deepEqual(await read(), second);
+  const edits = ['First editor', 'Second editor'];
+  const statuses = await Promise.all(edits.map(value => write(second.tag, value)));
+  assert.deepEqual([...statuses].sort(), [204, 412]);
+  const saved = await read();
+  assert.equal(saved.body.LoginDisclaimer, edits[statuses.indexOf(204)]);
+  assert.equal(saved.body.SplashscreenLocation, second.body.SplashscreenLocation);
+  await state.reopen();
+  assert.equal(state.runtime.branding.getOptions().LoginDisclaimer, saved.body.LoginDisclaimer);
+});
+
 test('postgres: branding reads configured network images through VFS and rejects an unmapped host image', { skip: !postgresTestConnectionString }, async t => {
   const state = await setup(t, { network: true }), origin = state.getOrigin(), bytes = await readFile(source);
   await state.vfs!.write('/branding/custom.png', bytes);

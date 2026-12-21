@@ -129,9 +129,10 @@ export class BrandingConfigurationStore extends EventEmitter<BrandingUpdates> {
     if (this.options === null) throw new TypeError('Cannot convert undefined or null to object');
     return Object.assign(this.options, changes);
   }
-  save(changes: Partial<BrandingOptions>, { publishAsset }: { publishAsset?: () => unknown } = {}) {
+  save(changes: Partial<BrandingOptions>, { publishAsset, check }: { publishAsset?: () => unknown; check?: () => void } = {}) {
     if (this.#closed) return Promise.reject(Object.assign(new Error('Branding configuration is closing.'), { status: 503 }));
     const operation = this.#tail.then(async () => {
+      check?.();
       if (publishAsset) {
         if (!this.filename) throw Object.assign(new Error('Native configuration storage is unavailable.'), { status: 501 });
         const options = { ...this.options, ...changes };

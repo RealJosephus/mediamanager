@@ -1,4 +1,5 @@
 import { BindingError, noContent } from './binding.js';
+import { configurationCheck, configurationSnapshot } from './configuration-revision.js';
 import { bindJsonModel, type JsonModelRule, type JsonModelSchema } from './json-model-binding.js';
 import { bindSplashscreenOptions } from './image-routes.js';
 import { BinaryResult } from './binary-result.js';
@@ -27,10 +28,13 @@ export function registerBrandingRoutes(add: RouteRegistrar,
       return BinaryResult.bytes(bytes, 'text/css; charset=utf-8', { knownLength: bytes.length === 0 });
     }, { public: true });
     add(method, '/Branding/Splashscreen', context => branding.splashscreen(bindSplashscreenOptions(context), context), { public: true });
-    add(method, '/System/Configuration/Branding', () => branding.getOptions({ includeLocation: true }));
+    add(method, '/System/Configuration/Branding', context =>
+      configurationSnapshot(context, 'branding', branding.getOptions({ includeLocation: true })), { corsExposeHeaders: ['ETag'] });
   }
-  add('POST', '/System/Configuration/Branding', async context => { await branding.updateOptions(context.body); return noContent(); },
-    { policy: ['Default', 'RequiresElevation'], body: true, bindBody: bindOptions, bodyParameter: 'configuration', bodyType: 'MediaBrowser.Model.Branding.BrandingOptionsDto' });
+  add('POST', '/System/Configuration/Branding', async context => {
+    await branding.updateOptions(context.body, configurationCheck(context.request, 'branding', current => current));
+    return noContent();
+  }, { policy: ['Default', 'RequiresElevation'], body: true, bindBody: bindOptions, bodyParameter: 'configuration', bodyType: 'MediaBrowser.Model.Branding.BrandingOptionsDto' });
   add('POST', '/Branding/Splashscreen', context => branding.upload(context.request), { policy: 'RequiresElevation' });
   add('DELETE', '/Branding/Splashscreen', () => branding.deleteSplashscreen(), { policy: 'RequiresElevation' });
 }
