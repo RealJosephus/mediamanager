@@ -2915,6 +2915,39 @@
       }
     },
     {
+      "name": "filters2 explicit disabled library",
+      "action": "filters2",
+      "query": "ParentId=80200000-0000-0000-0000-000000000006&IncludeItemTypes=Movie",
+      "scope": [],
+      "endpoints": [
+        "items"
+      ],
+      "omitScope": true,
+      "configuration": {
+        "GroupedFolders": [
+          "80200000-0000-0000-0000-000000000004",
+          "80200000-0000-0000-0000-000000000006",
+          "80200000-0000-0000-0000-000000000008",
+          "80200000-0000-0000-0000-000000000010",
+          "80200000-0000-0000-0000-000000000012"
+        ],
+        "LatestItemsExcludes": [],
+        "HidePlayedInLatest": false
+      },
+      "policy": {
+        "EnableAllFolders": false,
+        "EnabledFolders": [
+          "80200000-0000-0000-0000-000000000004"
+        ],
+        "BlockedMediaFolders": [],
+        "AllowedTags": [],
+        "BlockedTags": [],
+        "MaxParentalRating": null,
+        "MaxParentalSubRating": null,
+        "BlockUnratedItems": []
+      }
+    },
+    {
       "name": "filters2 default movies",
       "action": "filters2",
       "query": "IncludeItemTypes=Movie",

@@ -86,7 +86,7 @@ const scenarios: Readonly<Record<string, RecordingScenario | undefined>> = {
   },
   'item-filters-http': {
     fixture: 'tests/library/fixtures/item-filters-http/input.json',
-    expectedCases: 81,
+    expectedCases: 82,
     responseFacets: true,
     libraryTypeMarkers: true,
     menuLifecycle: false,

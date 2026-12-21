@@ -25,7 +25,7 @@ const dialect = 'postgres';
 const columns = tableDefinition('BaseItems').columns;
 const cases = candidateCasesFromTrackedInput(fixture);
 
-test(`${dialect}: Filters and Filters2 match 81 current native full HTTP responses`, {
+test(`${dialect}: compare 82 full Filters and Filters2 responses and enforce library visibility`, {
   skip: !process.env.MEDIAMANAGER_TEST_POSTGRES || !process.env.MEDIAMANAGER_TEST_NATIVE_INSTANCE, timeout: 300000,
 }, nativeCallback(async (t, port) => {
   const { http, stages, readCaseStages, summary, root: nativeEvidenceRoot } = await currentUserViewScenario('item-filters-http', fixtureBytes, { signal: t.signal, port });
@@ -107,7 +107,16 @@ test(`${dialect}: Filters and Filters2 match 81 current native full HTTP respons
         assert.equal(endpoint.endpoint, native.endpoint);
         assert.equal(endpoint.response!.status, native.response.status);
         assert.equal(endpoint.response!.contentType, native.response.contentType);
-        if (native.response.status < 400 || native.response.bodyJson !== undefined) assert.deepEqual(projectProblemTrace(endpoint.response!.body, endpoint.response!.status), projectProblemTrace(native.response.bodyJson, native.response.status));
+        if (item.name === 'filters explicit disabled library' || item.name === 'filters2 explicit disabled library') {
+          // SEC-3: explicit collection IDs cannot expose facets from disabled libraries.
+          const modern = item.name === 'filters2 explicit disabled library';
+          assert.equal(native.response.status, 200);
+          assert.deepEqual(native.response.bodyJson, { OfficialRatings: ['TV-MA'], Tags: ['Neutral'], Years: [1999],
+            Genres: modern ? [{ Name: 'Action', Id: '85000000000000000000000000000001' }] : ['Action'],
+            ...(modern && { AudioLanguages: [{ Name: 'Spanish (spa)', Value: 'spa' }], SubtitleLanguages: [] }) });
+          assert.deepEqual(endpoint.response!.body, { Genres: [], Tags: [], OfficialRatings: [], Years: [],
+            ...(modern && { AudioLanguages: [], SubtitleLanguages: [] }) });
+        } else if (native.response.status < 400 || native.response.bodyJson !== undefined) assert.deepEqual(projectProblemTrace(endpoint.response!.body, endpoint.response!.status), projectProblemTrace(native.response.bodyJson, native.response.status));
         else assert.equal(endpoint.response!.bodyText, native.response.bodyText);
       } catch (error) { differences.push({ name: item.name, endpoint: endpoint.endpoint, message: failureProperty(error, 'message') }); }
     }
@@ -121,6 +130,7 @@ test(`${dialect}: Filters and Filters2 match 81 current native full HTTP respons
       passed: differences.length === 0, phaseAcceptance: false, dialect, responses: http.records.length,
       comparedFields: 'Complete legacy and modern facet JSON, including names, ids, years, ratings, tags and language labels; status, content type, exact errors and unchanged media/UserData/filesystem.',
       normalization: 'Only root ProblemDetails traceId is projected, retaining presence/type and nested values. Successful facet values, identities, array order, language labels, empty values, tags and business state remain literal.',
+      visibility: 'Both explicit disabled-library responses have separate literal assertions for Jellyfin facets and MediaManager empty arrays.',
       native: summary, differences,
     }), { flag: 'wx' });
   }

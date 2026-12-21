@@ -2397,7 +2397,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return this.#runWithStates(async db => {
       const context = await this.#filterQueryContext(db, user,
         bypassParent ? { ...input, parentId: undefined } : input, legacy);
-      if (context.empty) return { Genres: [], Tags: [], OfficialRatings: [], Years: [] };
+      if (context.empty) return { Genres: [], Tags: [], OfficialRatings: [], Years: [],
+        ...(!legacy && { AudioLanguages: [], SubtitleLanguages: [] }) };
       const query: PostgresItemQuery = { includeitemtypes: types };
       if (legacy) query.mediatypes = input.mediaTypes ?? [];
       else for (const [source, target] of facetClassification) {
