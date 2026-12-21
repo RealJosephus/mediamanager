@@ -152,15 +152,31 @@ export function binaryStreamResult(openResponse: OpenBinarySource, {
       }
       if (filename) setHeader('Content-Disposition', contentDisposition(filename));
       if (request.method === 'HEAD') { response.end(); return; }
-      let written = 0n;
-      for await (const chunk of handle.stream) {
+      const declared = response.getHeader('Content-Length');
+      const framed = declared !== undefined && ![204, 205, 304].includes(response.statusCode);
+      if (framed && (Array.isArray(declared) || !/^\d+$/u.test(String(declared))
+        || handle.contentLength != null && BigInt(String(declared)) !== BigInt(handle.contentLength))) {
+        throw new StorageError('invalid-response', 'The media stream has conflicting length metadata.');
+      }
+      const length = handle.contentLength == null ? framed ? BigInt(String(declared)) : null : BigInt(handle.contentLength);
+      let written = 0n, last: Uint8Array | undefined;
+      for await (let chunk of handle.stream) {
         checkAbort(controller.signal);
+        if (!chunk.byteLength) continue;
         written += BigInt(chunk.byteLength);
-        if (handle.contentLength != null && written > BigInt(handle.contentLength)) throw new StorageError('invalid-response', 'The media stream exceeded its declared length.');
+        if (length !== null && written > length) throw new StorageError('invalid-response', 'The media stream exceeded its declared length.');
+        // A Content-Length reader can commit as soon as the last byte arrives.
+        // Let the source confirm EOF before making that byte observable.
+        if (written === length) {
+          last = Uint8Array.of(chunk[chunk.byteLength - 1]);
+          if (chunk.byteLength === 1) continue;
+          chunk = chunk.subarray(0, -1);
+        }
         if (!response.write(chunk)) await once(response, 'drain', { signal: controller.signal });
       }
-      if (handle.contentLength != null && written !== BigInt(handle.contentLength)) throw new StorageError('invalid-response', 'The media stream was truncated.');
-      response.end();
+      checkAbort(controller.signal);
+      if (length !== null && written !== length) throw new StorageError('invalid-response', 'The media stream was truncated.');
+      response.end(last);
     } catch (error) {
       failed = true; primary = error;
       if (response.headersSent || controller.signal.aborted) { response.destroy(); abort(); }

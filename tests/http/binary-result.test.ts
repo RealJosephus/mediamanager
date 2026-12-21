@@ -62,6 +62,13 @@ async function fixture(t: import('node:test').TestContext) {
         for await (const chunk of handle.stream) {
           // Pull actual local-file bytes before failing the public iterator.
           if (selected.position === 'first') throw selected.readFailure;
+          if (selected.position === 'trailing' || selected.position === 'extra') {
+            yield chunk;
+            yield new Uint8Array();
+            await selected.readRelease;
+            if (selected.position === 'extra') { yield Uint8Array.of(0xff); return; }
+            throw selected.readFailure;
+          }
           yield chunk.subarray(0, 1);
           await selected.readRelease;
           if (selected.position === 'abort' && !options!.signal!.aborted) await once(options!.signal!, 'abort');
@@ -250,6 +257,40 @@ test('published binary failures and caller abort keep the destroy contract while
     }
     await owned.verifyRecovered();
   });
+});
+
+test('whole and partial binary responses cannot finish before EOF on the selected file', { timeout: 30000 }, async t => {
+  const owned = await fixture(t);
+  for (const position of ['trailing', 'extra']) for (const partial of [false, true]) {
+    const readRelease = Promise.withResolvers<void>();
+    owned.setFaults({ failRead: true, position, readRelease: readRelease.promise, readFailure: new Error('Late read failure') });
+    const expected = partial ? payload.subarray(2, 5) : payload;
+    try {
+      const response = await fetch(owned.url, { headers: partial ? { Range: 'bytes=2-4' } : {}, signal: t.signal });
+      assert.equal(response.status, partial ? 206 : 200);
+      assert.equal(response.headers.get('Content-Length'), String(expected.length));
+      const reader = response.body!.getReader();
+      let received = Buffer.alloc(0);
+      while (received.length < expected.length - 1) {
+        const chunk = await reader.read();
+        assert.ok(!chunk.done);
+        received = Buffer.concat([received, chunk.value]);
+      }
+      assert.deepEqual(received, expected.subarray(0, -1));
+      const disconnected = assert.rejects(reader.read(), /terminated|aborted|closed|reset/i);
+      readRelease.resolve();
+      await disconnected;
+      t.signal.throwIfAborted();
+    } finally {
+      readRelease.resolve();
+      await owned.application.drainRequests();
+    }
+    await owned.verifyRecovered();
+  }
+  const single = await owned.request({ range: 'bytes=2-2' });
+  assert.equal(single.status, 206);
+  assert.deepEqual(single.bytes, payload.subarray(2, 3));
+  await owned.closeStorage();
 });
 
 test('a published binary read failure closes the client before a held source cleanup completes', { timeout: 30000 }, async t => {

@@ -160,6 +160,7 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
       const contentLength = !window && upstream.status === 206
         ? mediaRangeLength(options.rangeHeader, headers.get('If-Range'), upstream.headers, { requireTotal: true }) : undefined;
       if ((upstream.headers.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity'
+        || /(?:^|,)\s*multipart\//iu.test(upstream.headers.get('content-type') ?? '')
         || upstream.headers.get('x-stream-strip-mode') !== 'server-proxy'
         || upstream.headers.get('x-stream-window-layout') !== (window?.layout ?? null)
         || !window && (upstream.headers.has('x-stream-window-range') || upstream.headers.has('x-stream-keep-tracks')

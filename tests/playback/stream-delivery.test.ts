@@ -124,7 +124,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   let staleDate = false;
   let wrongLayout = false;
   let unknownTotal = false;
-  let rawFault: 'offset' | 'edition' | 'length' | 'encoding' | 'ignored' | 'shorter' | 'unknown' | 'mode' | 'chunked' | undefined;
+  let rawFault: 'offset' | 'edition' | 'length' | 'encoding' | 'ignored' | 'shorter' | 'unknown' | 'mode' | 'multipart' | 'chunked' | undefined;
   const proxy = await listen(t, createServer(async (req, res) => {
     proxyReads++;
     try {
@@ -155,6 +155,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       if (rawFault === 'offset') forwarded['content-range'] = 'bytes 0-4/' + bytes.length;
       if (rawFault === 'unknown') forwarded['content-range'] = 'bytes 5-9/*';
       if (rawFault === 'mode') forwarded['x-stream-strip-mode'] = 'client-proxy';
+      if (rawFault === 'multipart') forwarded['content-type'] = 'multipart/byteranges; boundary=part';
       if (rawFault === 'chunked') delete forwarded['content-length'];
       if (rawFault === 'edition') forwarded.etag = '"another-file"';
       if (rawFault === 'length') forwarded['content-length'] = '4';
@@ -273,7 +274,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
     assert.deepEqual(Buffer.from(await result.arrayBuffer()), layout ? sparse : stripped);
   }
   wrongLayout = false;
-  for (const fault of [undefined, 'offset', 'edition', 'length', 'encoding', 'ignored', 'shorter', 'unknown', 'mode', 'chunked'] as const) {
+  for (const fault of [undefined, 'offset', 'edition', 'length', 'encoding', 'ignored', 'shorter', 'unknown', 'mode', 'multipart', 'chunked'] as const) {
     rawFault = fault;
     for (const method of ['GET', 'HEAD']) {
       const slice = await fetch(app + '/media/remote/movie.mkv?delivery=auto', {
