@@ -375,6 +375,15 @@ async function runEmbyWeb(administrator: boolean) {
       report.steps.push('xmltv-setup', 'xmltv-reopen', 'xmltv-update-and-native-readback');
     } else {
       const home = page.url();
+      const visible = (text: string) => page!.getByText(text, { exact: true }).filter({ visible: true }).first();
+      // The socket reconnects before the home controller finishes routing.
+      // Its last navigation can discard the first settings click after reload.
+      const homeReady = async () => {
+        await visible('Web feature').waitFor();
+        await waitForView();
+      };
+      await homeReady();
+      report.steps.push('reconnected-home-media');
       await page.locator('.headerSettingsButton:visible').click();
       await page.getByText('App Settings', { exact: true }).filter({ visible: true }).click();
       await page.locator('.view:visible').getByText('Display', { exact: true }).click();
@@ -418,12 +427,10 @@ async function runEmbyWeb(administrator: boolean) {
         const url = new URL(response.url());
         return url.origin === fixture!.origin && response.request().method() === method && path.test(url.pathname);
       });
-      const visible = (text: string) => page!.getByText(text, { exact: true }).filter({ visible: true }).first();
       const returnHome = async () => {
         await waitForView();
         await page!.goto(home);
-        await visible('Web feature').waitFor();
-        await waitForView();
+        await homeReady();
       };
       await returnHome();
       await page.locator('.headerSettingsButton:visible').click();
