@@ -20,8 +20,8 @@ provider execution. `IProviderManager.SaveImage` is a declared controlled
 boundary: it uses a real HttpClient against the test's loopback HTTP server,
 writes the returned PNG, and attaches it through native SetImagePath. The native
 repository save is a declared trace-only boundary; it opens no business DB and
-does not claim to exercise native ImageSaver or the SQLite repository. HTTP 403,
-404 and 500 responses are real. The selected cases cover strict 100ns EndDate,
+does not claim to exercise native ImageSaver or the SQLite repository. HTTP 401,
+403, 404, 429 and 500 responses are real. The selected cases cover strict 100ns EndDate,
 null EndDate, filtering before ID distinctness, repeated slots, the unusual SD
 All predicate (including empty/local/SD/mixed images), its worker and per-image
 rechecks, alternative URL retry, per-image failure continuation, fixed image index

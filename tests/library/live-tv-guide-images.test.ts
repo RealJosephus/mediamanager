@@ -61,6 +61,9 @@ function samples(origin: string) {
     { name: '403 and 404 retry URL alternatives and failures retain images', limits: [false], items: [
       program(12, [image('Primary', url('403') + '|' + url('404') + '|' + url('fallback')), image('Thumb', url('404') + '|' + url('403')),
         image('Logo', url('500') + '|' + url('must-not-retry')), image('Art', url('later-success'))])] },
+    { name: 'rate limits and authentication failures stop the current image only', limits: [false], items: [
+      program(19, [image('Primary', url('404') + '|' + url('429') + '|' + url('skip-rate-limited')),
+        image('Logo', url('401') + '|' + url('skip-unauthorized')), image('Thumb', url('after-rejections'))])] },
     { name: 'Schedules Direct JSON rejection tries the next image URL', limits: [false], items: [
       program(17, [image('Primary', sdUrl('200?sd=5002') + '|' + url('json-fallback'))])] },
     { name: 'exhausted fallback reports the last Schedules Direct status and code', limits: [false], items: [
@@ -78,7 +81,7 @@ async function httpFixture(t: import('node:test').TestContext, hold?: { entered:
   const server = createServer(async (request, response) => {
     responses.add(response); response.on('close', () => responses.delete(response)); requests.push(request.url);
     if (hold && request.url === '/held') { hold.entered.resolve(); await hold.release.promise; }
-    const uri = new URL(request.url!, 'http://127.0.0.1'), status = /^\/(200|403|404|500)$/u.exec(uri.pathname)?.[1];
+    const uri = new URL(request.url!, 'http://127.0.0.1'), status = /^\/(200|401|403|404|429|500)$/u.exec(uri.pathname)?.[1];
     const sdCode = uri.searchParams.get('sd');
     if (sdCode !== null) {
       response.writeHead(Number(status ?? 200), { 'content-type': 'application/json' });

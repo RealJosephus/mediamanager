@@ -206,13 +206,9 @@ export class LiveTvGuideImages {
         if (failureProperty(error, 'name') === 'AbortError' || failureProperty(error, 'code') === 'cancelled') {
           throw error;
         }
-        const urls = image.Path!.split('|');
-        const code = failureProperty(error, 'code');
-        if (urls.length > 1 && (code === 'http-error' || code === 'unavailable' || code === 'timeout' || error instanceof TypeError)) {
-          lastHttpError = error;
-          continue;
-        }
-        if (code === 'http-error') {
+        // LibraryManager only advances to an alternative for a forbidden or
+        // missing image. Preserve all other errors for the provider callback.
+        if (failureProperty(error, 'code') === 'http-error') {
           const status = failureProperty(error, 'status');
           if (status === 403 || status === 404) {
             lastHttpError = error;
