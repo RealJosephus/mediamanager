@@ -18,6 +18,11 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   timeout: 300000,
 }, async t => {
   const { fixture, client, page, signIn, waitForQueryExpiry, check } = await administrator(t, undefined, true);
+  // The legacy horizontal scroller schedules its initial scroll calculation
+  // on the next animation frame. Let the visible row paint before replacing
+  // the route, since disconnecting it also releases its scroll handler.
+  const painted = (tab: typeof page) => tab.evaluate(() =>
+    new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   const media = fixture.media;
   assert.ok(media?.item);
   const post = (path: RegExp) => page.waitForResponse(response => {
@@ -27,6 +32,7 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   const password = randomUUID();
   fixture.secrets.add(password);
   const createdName = 'Household', editedName = 'Living room';
+  await painted(page);
   await page.goto(client.origin + '/index.html#/dashboard/users');
   await page.locator('#btnAddUser').click();
   const form = page.locator('#newUserPage');
@@ -85,22 +91,35 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
     assert.deepEqual(persisted.Policy[key], value, key);
   }
   const { page: viewer, views: initial } = await signIn(editedName, password, id);
+  let step = 'viewer home';
+  viewer.on('pageerror', () => t.diagnostic('Viewer page error during ' + step));
   assert.ok(initial);
   assert.equal(initial.status(), 200);
   const before = namedItems((await initial.json()).Items);
   assert.ok(before.some(view => view.Name === media.libraryName));
-  await viewer.locator('#indexPage a[aria-label="' + media.libraryName + '"]').click();
+  const homeLibrary = viewer.locator('#indexPage a[aria-label="' + media.libraryName + '"]');
+  await homeLibrary.waitFor();
+  await painted(viewer);
+  step = 'open library';
+  await homeLibrary.click();
   const card = viewer.locator('.page:not(.hide) .card[data-id="' + media.item.Id + '"] .cardText a[title="' + media.name + '"]').first();
+  await card.waitFor();
+  await painted(viewer);
+  step = 'open movie';
   await card.click();
   await viewer.locator('.page:not(.hide) .nameContainer').filter({ hasText: media.name }).first().waitFor();
   const detail = new URL(viewer.url()).hash;
+  await painted(viewer);
+  step = 'return from movie';
   await viewer.goto(client.origin + '/index.html#/home');
-  await viewer.locator('#indexPage a[aria-label="' + media.libraryName + '"]').waitFor();
+  await homeLibrary.waitFor();
   const movieId = media.item.Id;
   const search = async (term: string, visible: boolean) => {
     // Home uses the modern toolbar. Its Search link opens the legacy
     // search page, whose own header button stays hidden in this layout.
     const entry = viewer.getByRole('link', { name: 'Search', exact: true });
+    await painted(viewer);
+    step = visible ? 'search before revocation' : 'search after revocation';
     await entry.click();
     await viewer.waitForURL(/#\/search(?:[?]|$)/u);
     const searchPage = viewer.locator('#searchPage');
@@ -124,11 +143,13 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
       await searchPage.locator('.noItemsMessage').filter({ hasText: term }).first().waitFor({ state: 'visible' });
       assert.equal(await cards.count(), 0);
     }
+    await painted(viewer);
     return found.length;
   };
   const searchBefore = await search('feature', true);
+  step = 'return from search';
   await viewer.goto(client.origin + '/index.html#/home');
-  await viewer.locator('#indexPage a[aria-label="' + media.libraryName + '"]').waitFor();
+  await homeLibrary.waitFor();
 
   // The access tab uses the legacy API client and sends null block lists.
   // Its write must revoke this library in the already authenticated viewer.
@@ -152,6 +173,7 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   const after = namedItems((await immediate.json()).Items);
   assert.ok(after.every(view => view.Id !== folderId && view.Name !== media.libraryName));
   const cacheReadback = await waitForQueryExpiry();
+  step = 'reload after revocation';
   const [views] = await Promise.all([
     viewer.waitForResponse(response => new URL(response.url()).origin === fixture.origin
       && /\/(?:UserViews|Users\/[^/]+\/Views)$/iu.test(new URL(response.url()).pathname) && response.request().method() === 'GET'),
