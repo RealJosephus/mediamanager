@@ -113,7 +113,7 @@ test(`${dialect}: compare 82 full Filters and Filters2 responses and enforce lib
           assert.equal(native.response.status, 200);
           assert.deepEqual(native.response.bodyJson, { OfficialRatings: ['TV-MA'], Tags: ['Neutral'], Years: [1999],
             Genres: modern ? [{ Name: 'Action', Id: '85000000000000000000000000000001' }] : ['Action'],
-            ...(modern && { AudioLanguages: [{ Name: 'Spanish (spa)', Value: 'spa' }], SubtitleLanguages: [] }) });
+            ...(modern && { AudioLanguages: [{ Name: 'Spanish; Castilian (spa)', Value: 'spa' }], SubtitleLanguages: [] }) });
           assert.deepEqual(endpoint.response!.body, { Genres: [], Tags: [], OfficialRatings: [], Years: [],
             ...(modern && { AudioLanguages: [], SubtitleLanguages: [] }) });
         } else if (native.response.status < 400 || native.response.bodyJson !== undefined) assert.deepEqual(projectProblemTrace(endpoint.response!.body, endpoint.response!.status), projectProblemTrace(native.response.bodyJson, native.response.status));
