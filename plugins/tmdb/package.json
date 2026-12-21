@@ -21,7 +21,7 @@
       { "id": "ImportMissingEpisodes", "label": "Import missing episodes", "kind": "switch" },
       { "id": "ImportSpecials", "label": "Import specials", "kind": "switch" },
       { "id": "EnabledMissingEpisodeLibraries", "label": "Libraries for missing episodes", "kind": "json", "shape": "array",
-        "nullable": true, "description": "Enter a JSON array of library IDs." },
+        "nullable": true, "editor": "media-folders" },
       { "id": "MissingEpisodeRefreshIntervalDays", "label": "Missing episode refresh interval in days", "kind": "number", "integer": true, "min": -2147483648, "max": 2147483647 },
       { "id": "UpcomingEpisodeGracePeriodDays", "label": "Upcoming episode grace period in days", "kind": "number", "integer": true, "min": -2147483648, "max": 2147483647 },
       { "id": "MaxCastMembers", "label": "Maximum cast members", "kind": "number", "integer": true, "min": -2147483648, "max": 2147483647 },

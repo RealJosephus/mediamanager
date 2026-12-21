@@ -1,14 +1,16 @@
 import { isDeepStrictEqual } from 'node:util';
 
-type Choice = { readonly value: string; readonly label: string };
-type Setting = { readonly id: string; readonly label: string; readonly description?: string };
+type Copy = string | Readonly<Record<string, string> & { 'en-US': string }>;
+type Choice = { readonly value: string; readonly label: Copy };
+type Setting = { readonly id: string; readonly label: Copy; readonly description?: Copy };
 
 /** Package-owned editor declarations. Values and defaults belong to the plugin. */
 export type PluginSetting = Setting & (
   | { readonly kind: 'text'; readonly multiline?: boolean; readonly nullable?: boolean }
   | { readonly kind: 'secret'; readonly nullable?: boolean }
   | { readonly kind: 'switch' }
-  | { readonly kind: 'json'; readonly shape: 'array' | 'object'; readonly nullable?: boolean }
+  | { readonly kind: 'json'; readonly shape: 'object'; readonly nullable?: boolean }
+  | { readonly kind: 'json'; readonly shape: 'array'; readonly nullable?: boolean; readonly editor?: 'media-folders' | 'http-origins' }
   | { readonly kind: 'number'; readonly integer?: boolean; readonly min?: number; readonly max?: number }
   | { readonly kind: 'select' | 'multiselect'; readonly options: readonly Choice[] }
 );
@@ -19,9 +21,16 @@ function record(value: unknown): value is Record<string, unknown> {
 const text = (value: unknown): value is string => typeof value === 'string' && Boolean(value.trim());
 const keys = (value: Record<string, unknown>, allowed: readonly string[]) => Object.keys(value).every(key => allowed.includes(key));
 
+function validCopy(value: unknown) {
+  if (text(value)) return true;
+  if (!record(value) || !Object.hasOwn(value, 'en-US') || !Object.values(value).every(text)) return false;
+  try { return Object.keys(value).every(tag => Intl.getCanonicalLocales(tag)[0] === tag); }
+  catch { return false; }
+}
+
 function validField(field: Record<string, unknown>) {
   const common = ['id', 'label', 'kind', 'description'];
-  if (!text(field.label) || field.description !== undefined && !text(field.description)) return false;
+  if (!validCopy(field.label) || field.description !== undefined && !validCopy(field.description)) return false;
   switch (field.kind) {
     case 'text':
       return keys(field, [...common, 'multiline', 'nullable'])
@@ -29,7 +38,8 @@ function validField(field: Record<string, unknown>) {
     case 'switch': return keys(field, common);
     case 'secret': return keys(field, [...common, 'nullable']) && (field.nullable === undefined || typeof field.nullable === 'boolean');
     case 'json':
-      return keys(field, [...common, 'shape', 'nullable']) && (field.shape === 'array' || field.shape === 'object')
+      return keys(field, [...common, 'shape', 'nullable', 'editor']) && (field.shape === 'array' || field.shape === 'object')
+        && (field.editor === undefined || field.shape === 'array' && (field.editor === 'media-folders' || field.editor === 'http-origins'))
         && (field.nullable === undefined || typeof field.nullable === 'boolean');
     case 'number':
       return keys(field, [...common, 'integer', 'min', 'max'])
@@ -40,7 +50,7 @@ function validField(field: Record<string, unknown>) {
       if (!keys(field, [...common, 'options']) || !Array.isArray(field.options) || !field.options.length) return false;
       const choices = new Set<string>();
       for (const option of field.options) {
-        if (!record(option) || !keys(option, ['value', 'label']) || !text(option.value) || !text(option.label)
+        if (!record(option) || !keys(option, ['value', 'label']) || !text(option.value) || !validCopy(option.label)
           || choices.has(option.value)) return false;
         choices.add(option.value);
       }
@@ -67,7 +77,14 @@ function validValue(field: PluginSetting, value: unknown): boolean {
   switch (field.kind) {
     case 'text': case 'secret': return typeof value === 'string' || field.nullable === true && value === null;
     case 'switch': return typeof value === 'boolean';
-    case 'json': return value === null ? field.nullable === true : field.shape === 'array' ? Array.isArray(value) : record(value);
+    case 'json': {
+      if (value === null) return field.nullable === true;
+      if (field.shape === 'object') return record(value);
+      if (!Array.isArray(value)) return false;
+      if (field.editor === 'http-origins') return value.every(validHttpOrigin);
+      if (field.editor === 'media-folders') return value.every(id => id === null || typeof id === 'string');
+      return true;
+    }
     case 'number': return typeof value === 'number' && Number.isFinite(value) && (!field.integer || Number.isSafeInteger(value))
       && (field.min === undefined || value >= field.min) && (field.max === undefined || value <= field.max);
     case 'select': return field.options.some(option => option.value === value);
@@ -76,6 +93,14 @@ function validValue(field: PluginSetting, value: unknown): boolean {
       return Array.isArray(value) && value.every(entry => typeof entry === 'string' && choices.delete(entry));
     }
   }
+}
+
+function validHttpOrigin(value: unknown) {
+  if (typeof value !== 'string' || !/^https?:\/\/[^/\\@?#\s]+\/?$/iu.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return !!url.hostname && !url.username && !url.password && url.pathname === '/' && !url.search && !url.hash;
+  } catch { return false; }
 }
 
 /** The module may also contain runtime-only state. Only declared keys can supply defaults. */

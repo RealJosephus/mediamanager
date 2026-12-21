@@ -10,7 +10,7 @@
     "entry": "index.js",
     "settings": [
       { "id": "allowedPrivateOrigins", "label": "Allowed private origins", "kind": "json", "shape": "array", "nullable": true,
-        "description": "Enter a JSON array of trusted HTTP or HTTPS origins without paths or credentials." }
+        "editor": "http-origins", "description": "Enter one trusted HTTP or HTTPS origin per line, without paths or credentials." }
     ]
   },
   "dependencies": { "@mediamanager/plugin-sdk": "0.1.0" }
