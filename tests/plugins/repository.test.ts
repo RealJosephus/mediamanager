@@ -117,7 +117,7 @@ test('a package can publish a typed editor without publishing settings values or
     { id: 'Sites', label: 'Sites', kind: 'multiselect', options },
     { id: 'Layout', label: 'Layout', kind: 'json', shape: 'object' },
   ];
-  const defaults = { Active: true, Pass: 'initial-secret', Note: null, Limit: 2, Site: 'e', Sites: ['w'], Layout: { compact: false } };
+  const defaults = { Active: true, Pass: 'initial-secret', Note: null, Limit: 2, Site: 'e', Sites: ['w'], Layout: { compact: false, Missing: null } };
   const writeManifest = (settings: unknown) => writeFile(path.join(directory, 'package.json'), JSON.stringify({
     name: '@example/preferences', version: '1.0.0', type: 'module',
     mediamanager: { id: 'preferences', name: 'Preferences', entry: 'index.js', settings },
@@ -142,10 +142,8 @@ test('a package can publish a typed editor without publishing settings values or
   assert.deepEqual(row.NodePackage.settings, fields);
   assert.doesNotMatch(JSON.stringify(row), /initial-secret|module-private/);
   const endpoint = '/Plugins/' + ordinary.Id + '/Configuration';
-  const selection = '?installedDigest=' + row.NodePackage.digest + '&enabled=true';
-  assert.equal((await request('GET', endpoint + selection, undefined, 'viewer')).status, 403);
-  assert.equal((await request('GET', endpoint + '?enabled=true')).status, 400);
-  const initial = await request('GET', endpoint + selection);
+  assert.equal((await request('GET', endpoint, undefined, 'viewer')).status, 403);
+  const initial = await request('GET', endpoint);
   const etag = initial.headers.get('etag')!;
   assert.ok(etag);
   assert.deepEqual(await initial.json(), defaults);
@@ -165,10 +163,11 @@ test('a package can publish a typed editor without publishing settings values or
   assert.equal((await save({ Limit: 3 })).status, 412);
   await writeEntry({ Limit: 1 });
   await assert.rejects(host.install(directory, { update: true }), /Missing active plugin setting/);
-  assert.deepEqual(await (await request('GET', endpoint + selection)).json(), { ...defaults, ...overrides });
+  const restored = await request('GET', endpoint);
+  assert.deepEqual(await restored.json(), { ...defaults, ...overrides });
   await writeEntry({ ...defaults, Limit: 5 });
   await host.install(directory, { update: true });
-  assert.equal((await request('GET', endpoint + selection)).status, 409);
+  assert.equal((await request('GET', endpoint, undefined, 'admin', { 'If-Match': restored.headers.get('etag')! })).status, 412);
   const updated = { ...defaults, ...overrides, Limit: 5 };
   assert.deepEqual(await (await request('GET', endpoint)).json(), updated);
   await host.setEnabled('preferences', false);

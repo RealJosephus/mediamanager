@@ -983,9 +983,8 @@ export class PluginHost {
       return await this.#change(id,this.#record(staged,old?.enabled??true,old),signal);
     }finally{await this.#collectPackages();}
   }
-  configurationSnapshot(id: string, expected?: InstalledSelection) {
+  configurationSnapshot(id: string) {
     const record = this.#required(id);
-    if (expected) this.#checkSelection(record, expected);
     const stored = this.#binding(id, record).getCurrent(), settings = record.package.manifest.mediamanager.settings;
     const active = this.#active.get(id);
     const configuration = settings ? pluginSettingsDocument(settings, stored,

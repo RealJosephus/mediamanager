@@ -10,6 +10,19 @@ import type { PluginHost } from '../plugins/host.js';
 import type { ParsedRequestBody } from './binding.js';
 import type { RouteContext, RouteParameters, RouteRegistrar } from './route-contracts.js';
 
+// Package schemas name dictionary keys, including nullable entries. Preserve
+// their spelling and nulls in the response and in both entity tag projections.
+function settingsValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(settingsValue);
+  if (value === null || typeof value !== 'object') return value;
+  return new Map(Object.entries(value).map(([key, entry]) => [key, settingsValue(entry)]));
+}
+
+function pluginRevision(snapshot: ReturnType<PluginHost['configurationSnapshot']>) {
+  return 'stored' in snapshot ? { ...snapshot, configuration: settingsValue(snapshot.configuration),
+    stored: settingsValue(snapshot.stored) } : snapshot;
+}
+
 function packageVersion(value: string | undefined) {
   if (!value) return undefined;
   const parsed = parseConfigurationVersion(value);
@@ -185,12 +198,12 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
   }),body);
   add('GET','/Plugins/{pluginId}/Configuration',protect((context: PluginRouteContext) => {
     const id = installed(context);
-    const state = plugins.configurationSnapshot(id, selectedInstallation(context));
+    const state = pluginRevision(plugins.configurationSnapshot(id));
     return configurationSnapshot(context, 'plugin/' + id, state.configuration, state);
   }), { ...options, corsExposeHeaders: ['ETag'] });
   add('POST','/Plugins/{pluginId}/Configuration',protect(async (context: PluginRouteContext<ParsedRequestBody>)=>{
     const id = installed(context);
-    await plugins.configure(id, context.body, configurationCheck(context.request, 'plugin/' + id, current => current));
+    await plugins.configure(id, context.body, configurationCheck(context.request, 'plugin/' + id, pluginRevision));
     return noContent();
   }),body);
   add('POST','/Plugins/{pluginId}/Update',protect(async (context: PluginRouteContext<ParsedRequestBody>)=>{
