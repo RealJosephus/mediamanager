@@ -3,9 +3,11 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { failureProperty } from '../core/operation-failure.js';
+import { validatePluginSettings, type PluginSetting } from './settings.js';
 
 interface StoredPluginDeclaration extends Readonly<Record<string, unknown>> {
   id: string;
+  settings?: readonly PluginSetting[];
 }
 
 export interface PluginDeclaration extends StoredPluginDeclaration {
@@ -122,6 +124,7 @@ function validateManifest(manifest: Readonly<Record<string, unknown>>, files: re
     || declaration.entry.split('/').includes('..') || declaration.entry.startsWith('/')
     || !files.some(file=>file.name===declaration.entry)) throw new TypeError('Invalid Node plugin manifest.');
   if (declaration.defaultEnabled !== undefined && typeof declaration.defaultEnabled !== 'boolean') throw new TypeError('defaultEnabled must be a boolean.');
+  validatePluginSettings(declaration.settings);
   if (manifest.scripts || Object.keys(manifest.dependencies ?? {}).some(name=>!['@mediamanager/plugin-sdk','fast-xml-parser'].includes(name))) {
     throw new TypeError('Plugin dependencies must be bundled; install scripts are not supported.');
   }

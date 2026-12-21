@@ -98,3 +98,37 @@ The catalog identifies Node packages by `mediamanager.id` and skips entries that
 | Enable, disable or uninstall a plugin | Use the plugin's GUID and version with `POST /Plugins/{pluginId}/{version}/Enable`, `POST /Plugins/{pluginId}/{version}/Disable` or `DELETE /Plugins/{pluginId}/{version}`. |
 
 After a conflict (HTTP 409), reload the installed list and review the package again. You can also manage packages from local directories by slug. Run `npm run plugins -- list` to see the extended list. [Plugin CLI](../../tools/plugins.ts)
+
+## Publishing a settings editor
+
+Declare an optional nonempty `mediamanager.settings` array in the package manifest. This example uses a switch, an integer and a masked credential.
+
+```json
+{
+  "id": "downloads",
+  "name": "Downloads",
+  "entry": "index.js",
+  "settings": [
+    { "id": "Enabled", "label": "Download artwork", "kind": "switch" },
+    { "id": "Parallel", "label": "Concurrent downloads", "kind": "number", "integer": true, "min": 1, "max": 8 },
+    { "id": "Credential", "label": "Access code", "kind": "secret" }
+  ]
+}
+```
+
+The `PluginSetting` type is exported from `@mediamanager/plugin-sdk/plugin-context`. Each field needs a unique identifier beginning with a letter, a label and a kind. A description is optional. Identifiers may also contain digits, underscores and hyphens. The host rejects duplicate identifiers, `constructor`, `prototype`, unknown field attributes and invalid bounds or choices during package inspection.
+
+Use `text` for strings, optionally with `multiline`. Use `switch` for booleans and `number` for finite values with optional `integer`, `min` and `max`. Both `select` and `multiselect` require a nonempty `options` list of unique string values paired with labels. The latter saves an array of distinct values. Use `json` with `shape` set to `array` or `object` for structured values. Set `nullable` on text, secret or JSON fields to accept null.
+
+Provide defaults in your activation result and validate application-specific constraints in `validateConfiguration`. For example, the following module exposes the three settings above.
+
+```js
+export function activate(context) {
+  const configuration = { Enabled: true, Parallel: 2, Credential: '', ...context.getConfiguration() };
+  return { configuration };
+}
+```
+
+Every declared field must have a valid value when active. Only declared keys contribute inherited defaults to the configuration response. Disabling a package leaves its stored settings available. The editor can display inherited values again after activation. In a full document update, echoed inherited values remain inherited so future defaults still apply.
+
+An administrator can obtain the field declarations from `GET /Plugins?includeNodeDetails=true` under `NodePackage.settings`. Keep credentials and defaults out of these public package declarations. Read the current document at `GET /Plugins/{pluginId}/Configuration?installedDigest={digest}&enabled={enabled}` with the selected package's digest and enabled state. Preserve any extra stored properties when editing. Submit the document to `POST /Plugins/{pluginId}/Configuration` with its strong ETag in `If-Match`. Reload and reconcile the draft after a 412. A secret field masks input in the editor. Its value is still available to authorized administrators through the configuration endpoint, so protect the connection and redact logs.

@@ -185,7 +185,7 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
   }),body);
   add('GET','/Plugins/{pluginId}/Configuration',protect((context: PluginRouteContext) => {
     const id = installed(context);
-    const state = plugins.configurationSnapshot(id);
+    const state = plugins.configurationSnapshot(id, selectedInstallation(context));
     return configurationSnapshot(context, 'plugin/' + id, state.configuration, state);
   }), { ...options, corsExposeHeaders: ['ETag'] });
   add('POST','/Plugins/{pluginId}/Configuration',protect(async (context: PluginRouteContext<ParsedRequestBody>)=>{

@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { failureProperty, withCleanup } from '../core/operation-failure.js';
 import { validateMetadataExtension } from '../metadata/registry.js';
+import { pluginSettingsDocument, pluginSettingOverrides } from './settings.js';
 import { acquireOperationLease } from '../migration/operation-lease.js';
 import { isLiveTvExtensionKind, liveTvSignalPositions, validateLiveTvExtension, validateLiveTvResult, validateLiveTvStreamRequest,
   validateOwnedLiveTvStream } from './live-tv-contract.js';
@@ -796,6 +797,13 @@ export class PluginHost {
       await callMember(module,'validateConfiguration',()=>[clone(binding.getCurrent())],true);
       active.module=await callMember(module,'activate',[Object.freeze(context)])??{};
       if(fields(active.module).close)scope.own(()=>callMember(active.module,'close',[]));
+      const settings = record.package.manifest.mediamanager.settings;
+      if (settings) {
+        const document = pluginSettingsDocument(settings, binding.getCurrent(), fields(active.module).configuration);
+        for (const field of settings) if (!Object.hasOwn(document, field.id)) {
+          throw new TypeError('Missing active plugin setting: ' + field.id);
+        }
+      }
       if(this.#services)await this.#runReady(active,this.#services);
       if (admit) { scope.admit(); this.#failures.delete(id); }
     }catch(e){await this.#stop(id).catch(cleanup=>this.onError(cleanup));throw e;}
@@ -843,8 +851,10 @@ export class PluginHost {
     return Object.entries(this.#state.plugins).filter(([,record]) => record.package).map(([id]) => {
       const manifest = this.manifest(id);
       const record = this.#required(id);
+      const settings = record.package.manifest.mediamanager.settings;
       return { Name: manifest.name, Version: nativePluginVersion(manifest.version),
-        ...(includeNodeDetails && { NodePackage: { id, version: manifest.version, digest: record.package.digest, enabled: record.enabled } }),
+        ...(includeNodeDetails && { NodePackage: { id, version: manifest.version, digest: record.package.digest, enabled: record.enabled,
+          ...(settings && { settings: structuredClone(settings) }) } }),
         ConfigurationFileName: null, Description: manifest.description, Id: manifest.guid, CanUninstall: true,
         HasImage: Boolean(manifest.imagePath), Status: manifest.status };
     }).sort((a, b) => Number(callMember(a.Name,'localeCompare',[b.Name])));
@@ -909,6 +919,8 @@ export class PluginHost {
       || JSON.stringify(next.configuration) !== JSON.stringify(previous?.configuration))) {
       const module=await this.#packageModule(next);
       if(typeof fields(module).activate!=='function')throw new TypeError('Plugin entry must export activate(context).');
+      const settings = next.package.manifest.mediamanager.settings;
+      if (settings) pluginSettingsDocument(settings, this.#binding(id, next).getCurrent());
       await callMember(module,'validateConfiguration',()=>[clone(this.#binding(id,next).getCurrent())],true);
     }
     const directory=this.#openedDirectory();
@@ -971,17 +983,26 @@ export class PluginHost {
       return await this.#change(id,this.#record(staged,old?.enabled??true,old),signal);
     }finally{await this.#collectPackages();}
   }
-  configurationSnapshot(id: string) {
+  configurationSnapshot(id: string, expected?: InstalledSelection) {
     const record = this.#required(id);
-    return { configuration: clone(this.#binding(id, record).getCurrent()), digest: record.package.digest, enabled: record.enabled };
+    if (expected) this.#checkSelection(record, expected);
+    const stored = this.#binding(id, record).getCurrent(), settings = record.package.manifest.mediamanager.settings;
+    const active = this.#active.get(id);
+    const configuration = settings ? pluginSettingsDocument(settings, stored,
+      active?.scope.admitted ? fields(active.module).configuration : undefined) : stored;
+    return { configuration: clone(configuration), digest: record.package.digest, enabled: record.enabled,
+      ...(settings && { stored: clone(stored) }) };
   }
   configure(id: string, configuration: unknown, check?: (current: ReturnType<PluginHost['configurationSnapshot']>) => void) {return this.#enqueue(async()=>{
     const record=this.#required(id);if(!object(configuration))throw error(400,'Plugin configuration must be an object.');
     const binding=this.#binding(id,record);
-    check?.(this.configurationSnapshot(id));
+    const snapshot = this.configurationSnapshot(id);
+    check?.(snapshot);
+    const settings = record.package.manifest.mediamanager.settings;
+    const changes = settings ? pluginSettingOverrides(settings, binding.getCurrent(), snapshot.configuration, configuration) : configuration;
     if(record.configurationKey!==undefined) {
       const module=await this.#packageModule(record);
-      const value={...fields(binding.getCurrent()),...configuration};
+      const value={...fields(binding.getCurrent()),...changes};
       await callMember(module,'validateConfiguration',[value],true);
       // Named configuration may also be edited outside the plugin queue.
       check?.(this.configurationSnapshot(id));
@@ -989,7 +1010,7 @@ export class PluginHost {
       await this.#notify(id);
       return this.get(id);
     }
-    return binding.save(configuration);
+    return binding.save(changes);
   });}
   setEnabled(id: string, enabled: unknown, version?: string | null, expected?: InstalledSelection) {
     return this.#enqueue(async () => {

@@ -70,10 +70,8 @@ test('local repository URLs resolve host files without treating a remote share a
   }
 });
 
-test('Jellyfin repository and plugin HTTP actions persist, authenticate and operate on the selected Node release', async t => {
-  const { root, host } = await pluginFixture(t), repository = path.join(root, 'repository');
-  await mkdir(path.join(repository, 'example'), { recursive: true });
-  for (const [name, bytes] of Object.entries(files)) await writeFile(path.join(repository, 'example', name), bytes);
+async function pluginHttpFixture(t: import('node:test').TestContext) {
+  const fixture = await pluginFixture(t), { root, host } = fixture;
   const configuration = defaultConfiguration('server');
   configuration.IsStartupWizardCompleted = true;
   const storage = await localStateStorage(root);
@@ -102,6 +100,89 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
     method, headers: { ...(role && { 'x-role': role }), ...(body !== undefined && { 'content-type': 'application/json' }), ...headers },
     ...(body !== undefined && { body: JSON.stringify(body) }),
   });
+  return { request, store, root, host, reopen: fixture.reopen };
+}
+
+test('a package can publish a typed editor without publishing settings values or overriding inherited defaults', async t => {
+  const { root, host, request, reopen } = await pluginHttpFixture(t);
+  const directory = path.join(root, 'preferences');
+  await mkdir(directory);
+  const options = [{ label: 'East', value: 'e' }, { label: 'West', value: 'w' }];
+  const fields = [
+    { id: 'Active', label: 'Schedule downloads', kind: 'switch' },
+    { id: 'Pass', label: 'Access code', kind: 'secret' },
+    { id: 'Note', label: 'Details', kind: 'text', multiline: true, nullable: true },
+    { id: 'Limit', label: 'Count', kind: 'number', min: 1, max: 6, integer: true },
+    { id: 'Site', label: 'Default site', kind: 'select', options },
+    { id: 'Sites', label: 'Sites', kind: 'multiselect', options },
+    { id: 'Layout', label: 'Layout', kind: 'json', shape: 'object' },
+  ];
+  const defaults = { Active: true, Pass: 'initial-secret', Note: null, Limit: 2, Site: 'e', Sites: ['w'], Layout: { compact: false } };
+  const writeManifest = (settings: unknown) => writeFile(path.join(directory, 'package.json'), JSON.stringify({
+    name: '@example/preferences', version: '1.0.0', type: 'module',
+    mediamanager: { id: 'preferences', name: 'Preferences', entry: 'index.js', settings },
+  }));
+  const writeEntry = (configuration: object) => writeFile(path.join(directory, 'index.js'),
+    'export function activate(context) { return { configuration: { ...' + JSON.stringify(configuration) +
+    ', ...context.getConfiguration(), internal: "module-private" } }; }');
+  await writeEntry(defaults);
+  const inspect = () => request('POST', '/Plugins/Inspect', { path: directory });
+  for (const invalid of [[], [fields[0], fields[0]], [{ ...fields[1], defaultValue: 'secret' }],
+    [{ ...fields[1], id: '__proto__' }], [{ ...fields[1], id: 'constructor' }], [{ ...fields[2], multiline: 'yes' }],
+    [{ ...fields[3], min: 7 }], [{ ...fields[4], options: [options[0], options[0]] }], [{ ...fields[6], shape: 'code' }]]) {
+    await writeManifest(invalid);
+    assert.equal((await inspect()).status, 400);
+  }
+  await writeManifest(fields);
+  await host.install(directory);
+  const details = '/Plugins?includeNodeDetails=true';
+  const [ordinary] = await (await request('GET', '/Plugins')).json();
+  assert.ok(!Object.hasOwn(ordinary, 'NodePackage'));
+  const [row] = await (await request('GET', details)).json();
+  assert.deepEqual(row.NodePackage.settings, fields);
+  assert.doesNotMatch(JSON.stringify(row), /initial-secret|module-private/);
+  const endpoint = '/Plugins/' + ordinary.Id + '/Configuration';
+  const selection = '?installedDigest=' + row.NodePackage.digest + '&enabled=true';
+  assert.equal((await request('GET', endpoint + selection, undefined, 'viewer')).status, 403);
+  assert.equal((await request('GET', endpoint + '?enabled=true')).status, 400);
+  const initial = await request('GET', endpoint + selection);
+  const etag = initial.headers.get('etag')!;
+  assert.ok(etag);
+  assert.deepEqual(await initial.json(), defaults);
+  const save = (changes: object) => request('POST', endpoint, { ...defaults, ...changes }, 'admin', { 'If-Match': etag });
+  for (const invalid of [{ Active: 1 }, { Limit: 1.5 }, { Limit: 0 }, { Limit: 7 }, { Site: 'x' },
+    { Sites: ['e', 'e'] }, { Sites: ['x'] }, { Layout: [] }, { Pass: ['redacted-value'] }, { Note: false }]) {
+    const response = await save(invalid);
+    assert.equal(response.status, 400);
+    assert.doesNotMatch(await response.text(), /redacted-value|initial-secret/);
+  }
+  assert.deepEqual(host.get('preferences').configuration, {});
+  const overrides = { Active: false, Pass: 'replacement', Sites: ['e', 'w'], privateExtension: 3 };
+  assert.equal((await save(overrides)).status, 204);
+  assert.deepEqual(host.get('preferences').configuration, overrides);
+  assert.deepEqual(await (await request('GET', endpoint)).json(), { ...defaults, ...overrides });
+  assert.doesNotMatch(await (await request('GET', details)).text(), /replacement|privateExtension/);
+  assert.equal((await save({ Limit: 3 })).status, 412);
+  await writeEntry({ Limit: 1 });
+  await assert.rejects(host.install(directory, { update: true }), /Missing active plugin setting/);
+  assert.deepEqual(await (await request('GET', endpoint + selection)).json(), { ...defaults, ...overrides });
+  await writeEntry({ ...defaults, Limit: 5 });
+  await host.install(directory, { update: true });
+  assert.equal((await request('GET', endpoint + selection)).status, 409);
+  const updated = { ...defaults, ...overrides, Limit: 5 };
+  assert.deepEqual(await (await request('GET', endpoint)).json(), updated);
+  await host.setEnabled('preferences', false);
+  assert.deepEqual(await (await request('GET', endpoint)).json(), overrides);
+  await host.setEnabled('preferences', true);
+  const restarted = await reopen();
+  assert.deepEqual(restarted.configurationSnapshot('preferences').configuration, updated);
+  assert.deepEqual(restarted.get('preferences').configuration, overrides);
+});
+
+test('Jellyfin repository and plugin HTTP actions persist, authenticate and operate on the selected Node release', async t => {
+  const { root, host, store, request } = await pluginHttpFixture(t), repository = path.join(root, 'repository');
+  await mkdir(path.join(repository, 'example'), { recursive: true });
+  for (const [name, bytes] of Object.entries(files)) await writeFile(path.join(repository, 'example', name), bytes);
   const feeds = [{ Name: 'Test packages', Url: pathToFileURL(repository).href, Enabled: true }];
   assert.equal((await request('GET', '/Packages', undefined, '')).status, 401);
   assert.equal((await request('POST', '/Repositories', feeds, 'viewer')).status, 403);
