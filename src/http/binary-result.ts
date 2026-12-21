@@ -52,6 +52,7 @@ interface BinaryStreamOptions {
   preserveErrorHeaders?: readonly string[];
   physicalFile?: boolean;
   includeEntityTag?: boolean;
+  includeSourceDate?: boolean;
   ranges?: boolean;
   attachment?: boolean;
 }
@@ -87,7 +88,8 @@ export function vfsStreamResult(vfs: { openResponse(accessPath: string, options:
 }
 
 export function binaryStreamResult(openResponse: OpenBinarySource, {
-  contentType, filename, requestHeaders, preserveErrorHeaders = [], physicalFile = false, includeEntityTag = false, ranges = true, attachment = false,
+  contentType, filename, requestHeaders, preserveErrorHeaders = [], physicalFile = false, includeEntityTag = false,
+  includeSourceDate = true, ranges = true, attachment = false,
 }: BinaryStreamOptions = {}) {
   return new BinaryResult(async (request, response) => {
     const controller = new AbortController();
@@ -132,6 +134,7 @@ export function binaryStreamResult(openResponse: OpenBinarySource, {
       }
       let upstreamType = false;
       for (const [name, value] of Object.entries(handle.headers)) {
+        if (!includeSourceDate && name.toLowerCase() === 'last-modified') continue;
         if (!ranges && ['accept-ranges', 'content-range'].includes(name.toLowerCase())) continue;
         if (name.toLowerCase() === 'content-type') upstreamType = true;
         setHeader(name, value);

@@ -874,9 +874,11 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     if (!requestedFormat || rawPgs) {
       if (!stream.Path) throw httpError(404, 'Subtitle stream file not found.');
       const accessPath = this.#sidecarPath(stream.Path), contentType = getMimeType(stream.Path);
+      // The raw subtitle proxy forwards ranges but does not publish the
+      // origin's validator. Media and download responses keep their dates.
       return /^https?:\/\//iu.test(stream.Path)
-        ? remoteStaticStreamResult(this.#mediaStorage(), accessPath, { serverVersion: this.serverVersion, contentType })
-        : vfsStreamResult(this.#mediaStorage(), accessPath, { contentType });
+        ? remoteStaticStreamResult(this.#mediaStorage(), accessPath, { serverVersion: this.serverVersion, contentType, includeSourceDate: false })
+        : vfsStreamResult(this.#mediaStorage(), accessPath, { contentType, includeSourceDate: false });
     }
     const embedded = !stream.IsExternal || /\.mks$/i.test(stream.Path ?? '');
     const textFallback = isExternalSubtitleFallback(stream);

@@ -184,6 +184,8 @@ test('current Native HTTP subtitle identities deliver raw responses, formatted t
     assert.equal(actual.status, expected.status, label + ': actual delivered status');
     assert.equal(actual.headers['content-type'], expected.headers['content-type'], label + ': actual delivered MIME');
     if (action.op === 'raw') {
+      assert.equal(actual.headers['last-modified'], undefined, label + ': raw subtitle proxy omits the origin date');
+      assert.equal(actual.headers.etag, undefined, label + ': raw subtitle proxy omits the origin tag');
       assert.deepEqual(rawHeaders(actual.headers), rawHeaders(expected.headers), label + ': selected raw response headers');
       assert.equal(actual.base64, expected.base64, label + ': complete original or declared partial bytes');
     } else if (actual.status === 200 && generatedSrt) {

@@ -10,6 +10,7 @@ interface StaticStreamOptions {
   contentType?: string | null;
   filename?: string | null;
   includeEntityTag?: boolean;
+  includeSourceDate?: boolean;
 }
 
 export function remoteStaticRequestHeaders(headers: StaticStreamOptions['headers'], serverVersion = '13.0.0') {
@@ -19,8 +20,8 @@ export function remoteStaticRequestHeaders(headers: StaticStreamOptions['headers
 
 /** HTTP media delivery uses the same owned storage response as raw subtitles. */
 export function remoteStaticStreamResult(vfs: Parameters<typeof vfsStreamResult>[0], accessPath: string,
-  { headers, serverVersion, contentType = 'application/octet-stream', filename, includeEntityTag }: StaticStreamOptions = {}) {
-  const result = vfsStreamResult(vfs, accessPath, { contentType, filename, includeEntityTag, preserveErrorHeaders: ['accept-ranges'],
+  { headers, serverVersion, contentType = 'application/octet-stream', filename, includeEntityTag, includeSourceDate }: StaticStreamOptions = {}) {
+  const result = vfsStreamResult(vfs, accessPath, { contentType, filename, includeEntityTag, includeSourceDate, preserveErrorHeaders: ['accept-ranges'],
     requestHeaders: remoteStaticRequestHeaders(headers, serverVersion) });
   return new BinaryResult(async (request, response) => {
     try { await result.send(request, response); }
