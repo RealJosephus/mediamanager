@@ -33,6 +33,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   const pageErrors: Array<{ message: string; stack?: string }> = [], consoleErrors: string[] = [];
   async function signIn(username: string, password: string, id: string, isAdministrator = false) {
     const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
+    if (populated) await page.context().grantPermissions(['notifications'], { origin: client.origin });
     page.setDefaultTimeout(40000);
     page.on('pageerror', error => pageErrors.push({ message: error.message, stack: error.stack }));
     page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()); });

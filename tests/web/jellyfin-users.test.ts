@@ -5,6 +5,15 @@ import { administrator } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
+function namedItems(items: unknown): { Id: string; Name: string }[] {
+  assert.ok(Array.isArray(items));
+  for (const view of items) {
+    assert.equal(typeof view?.Id, 'string');
+    assert.equal(typeof view?.Name, 'string');
+  }
+  return items;
+}
+
 test('Jellyfin Web creates a restricted viewer, edits their profile and opens the allowed library as that viewer', {
   timeout: 300000,
 }, async t => {
@@ -78,13 +87,42 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   const { page: viewer, views: initial } = await signIn(editedName, password, id);
   assert.ok(initial);
   assert.equal(initial.status(), 200);
-  const before = await initial.json();
-  assert.ok(Array.isArray(before.Items) && before.Items.some(view => view.Name === media.libraryName));
+  const before = namedItems((await initial.json()).Items);
+  assert.ok(before.some(view => view.Name === media.libraryName));
   await viewer.locator('#indexPage a[aria-label="' + media.libraryName + '"]').click();
   const card = viewer.locator('.page:not(.hide) .card[data-id="' + media.item.Id + '"] .cardText a[title="' + media.name + '"]').first();
   await card.click();
   await viewer.locator('.page:not(.hide) .nameContainer').filter({ hasText: media.name }).first().waitFor();
   const detail = new URL(viewer.url()).hash;
+  await viewer.goto(client.origin + '/index.html#/home');
+  await viewer.locator('#indexPage a[aria-label="' + media.libraryName + '"]').waitFor();
+  const movieId = media.item.Id;
+  const search = async (term: string, visible: boolean) => {
+    await viewer.locator('.headerSearchButton:visible').first().click();
+    const searchPage = viewer.locator('#searchPage');
+    const [result] = await Promise.all([
+      viewer.waitForResponse(response => {
+        const url = new URL(response.url());
+        if (url.origin !== fixture.origin || !/\/Items$/iu.test(url.pathname) || response.request().method() !== 'GET') return false;
+        const params = new Map(Array.from(url.searchParams, ([key, value]) => [key.toLowerCase(), value] as const));
+        return params.get('searchterm') === term && params.get('limit') === '800';
+      }),
+      searchPage.locator('.searchfields-txtSearch').fill(term),
+    ]);
+    assert.equal(result.status(), 200);
+    const found = namedItems((await result.json()).Items);
+    const cards = searchPage.locator('.card[data-id="' + movieId + '"]');
+    if (visible) {
+      assert.ok(found.some(row => row.Id === movieId && row.Name === media.name));
+      await cards.first().waitFor({ state: 'visible' });
+    } else {
+      assert.deepEqual(found, []);
+      await searchPage.locator('.noItemsMessage').filter({ hasText: term }).first().waitFor({ state: 'visible' });
+      assert.equal(await cards.count(), 0);
+    }
+    return found.length;
+  };
+  const searchBefore = await search('feature', true);
   await viewer.goto(client.origin + '/index.html#/home');
   await viewer.locator('#indexPage a[aria-label="' + media.libraryName + '"]').waitFor();
 
@@ -107,8 +145,8 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   assert.ok(Object.keys(headers).length > 0);
   const immediate = await viewer.request.get(initial.url(), { headers, maxRedirects: 0 });
   assert.equal(immediate.status(), 200);
-  const after = await immediate.json();
-  assert.ok(Array.isArray(after.Items) && after.Items.every(view => view.Id !== folderId && view.Name !== media.libraryName));
+  const after = namedItems((await immediate.json()).Items);
+  assert.ok(after.every(view => view.Id !== folderId && view.Name !== media.libraryName));
   const cacheReadback = await waitForQueryExpiry();
   const [views] = await Promise.all([
     viewer.waitForResponse(response => new URL(response.url()).origin === fixture.origin
@@ -116,11 +154,12 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
     viewer.reload(),
   ]);
   assert.equal(views.status(), 200);
-  const { Items } = await views.json();
-  assert.ok(Array.isArray(Items));
-  assert.ok(Items.every(view => view.Id !== folderId && view.Name !== media.libraryName));
+  const remaining = namedItems((await views.json()).Items);
+  assert.ok(remaining.every(view => view.Id !== folderId && view.Name !== media.libraryName));
   await viewer.locator('#indexPage').waitFor({ state: 'visible' });
   await viewer.locator('#indexPage a[aria-label="' + media.libraryName + '"]').waitFor({ state: 'hidden' });
   assert.equal(await viewer.locator('#indexPage a[aria-label="' + media.libraryName + '"]').count(), 0);
-  check({ created: id, policy: expected, detail, movie: media.item.Id, cacheReadback, remainingViews: Items.length });
+  const searchAfter = await search('feature', false);
+  check({ created: id, policy: expected, detail, movie: movieId, cacheReadback, remainingViews: remaining.length,
+    searchBefore, searchAfter });
 });
