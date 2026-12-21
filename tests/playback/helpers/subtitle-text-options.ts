@@ -6,6 +6,6 @@ export interface SubtitleTextOptions {
     conversions: ReadonlyArray<{ name: string; source: string; format: string; start: string; end: string; copy: boolean }>;
   };
   fixtureFiles?: readonly URL[];
-  generatedBodyProjection?: (text: string, format: string) => unknown;
+  generatedBodyProjection?: (text: string, format: string, writer: 'native' | 'node') => unknown;
   readGeneratedBody?: (text: string, format: string) => string | undefined;
 }

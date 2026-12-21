@@ -286,7 +286,8 @@ export async function runSubtitleTextScenario(t: import('node:test').TestContext
       const nativeText = fixtureString(native, 'text');
       if (source.format === sample.format) assert.equal(observation.bytes, native.bytes, observation.name + ': original format bytes');
       else if (sample.format === 'json') assert.deepEqual(cues(text), cues(nativeText), observation.name + ': complete cue text, timing and markup');
-      else assert.deepEqual(generatedBodyProjection(text, sample.format), generatedBodyProjection(nativeText, sample.format), observation.name + ': complete generated subtitle lines');
+      else assert.deepEqual(generatedBodyProjection(text, sample.format, 'node'), generatedBodyProjection(nativeText, sample.format, 'native'),
+        observation.name + ': complete generated subtitle lines');
       const nativeReaderFailed = sample.format === 'json' ? false : Boolean(native.readerError);
       assert.equal(Boolean(read.error), nativeReaderFailed, observation.name + ': actual Native reader outcome');
       if (!read.error) {

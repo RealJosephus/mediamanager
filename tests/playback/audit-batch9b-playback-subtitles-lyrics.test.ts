@@ -34,6 +34,10 @@ test('§5.6: SAMI rejects overflowing 19-digit millisecond timestamps, subtitles
 
   const ttmlDefault = writeTtmlSubtitle([{ Id: '1', Text: 'Hi', StartPositionTicks: 0n, EndPositionTicks: 10_000_000n }], []);
   assert.match(ttmlDefault, /<body style="s0">/u);
+  const ttmlNamed = writeTtmlSubtitle([{ Id: '1', Text: 'Hi', StartPositionTicks: 0n, EndPositionTicks: 10_000_000n }],
+    [{ name: 'CustomStyle' }, { name: 's0', fontname: 'Arial' }]);
+  assert.match(ttmlNamed, /<style xml:id="s0" tts:fontFamily="Arial"/u);
+  assert.match(ttmlNamed, /<body style="s0">/u);
 });
 
 test('§5.6: HLS masterPlaylist omits negative-bitrate adaptive variants for low-bitrate streams', () => {

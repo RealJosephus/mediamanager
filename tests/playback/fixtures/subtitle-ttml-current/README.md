@@ -17,8 +17,10 @@ structure also compares namespaces, elements, attributes, styles, regions and
 mixed text. Only XML line endings, attribute order, namespace-prefix spelling,
 empty-element spelling and whitespace-only nodes between elements are projected
 unless `xml:space="preserve"` applies. Text-bearing nodes keep all their spaces.
-Actual reader
-results must independently agree before this generated-file allowance passes.
+When the ASS style table has no `s0`, the native writer emits a dangling
+`body style="s0"` reference. The comparison requires that exact attribute on
+the native side and its absence on the Node side. If the table defines `s0`,
+both writers must reference it. Reader results must independently agree.
 Original-format bodies and stored source bytes remain exact.
 
 The fixture shares the isolated real HTTP input host, charset reader, source
