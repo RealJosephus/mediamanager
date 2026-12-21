@@ -98,7 +98,11 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   await viewer.locator('#indexPage a[aria-label="' + media.libraryName + '"]').waitFor();
   const movieId = media.item.Id;
   const search = async (term: string, visible: boolean) => {
-    await viewer.locator('.headerSearchButton:visible').first().click();
+    // Home uses the modern toolbar. Its Search link opens the legacy
+    // search page, whose own header button stays hidden in this layout.
+    const entry = viewer.getByRole('link', { name: 'Search', exact: true });
+    await entry.click();
+    await viewer.waitForURL(/#\/search(?:[?]|$)/u);
     const searchPage = viewer.locator('#searchPage');
     const [result] = await Promise.all([
       viewer.waitForResponse(response => {
