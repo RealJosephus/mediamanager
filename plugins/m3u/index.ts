@@ -30,4 +30,5 @@ export async function activate(context: TunerActivationContext<M3uTunerOptions, 
   context.own(() => tuner.close());
   await context.register('tuner', tuner);
   context.onReady?.(capabilities => tuner.connect(capabilities as M3uTunerServices));
+  return { configuration: { allowedPrivateOrigins: privateOrigins(configuration) } };
 }

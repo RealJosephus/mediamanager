@@ -10,7 +10,31 @@
   "mediamanager": {
     "id": "tmdb",
     "name": "TheMovieDb",
-    "entry": "index.js"
+    "entry": "index.js",
+    "settings": [
+      { "id": "TmdbApiKey", "label": "TMDB API key", "kind": "secret", "nullable": true },
+      { "id": "IncludeAdult", "label": "Include adult titles", "kind": "switch" },
+      { "id": "ExcludeTagsSeries", "label": "Exclude series tags", "kind": "switch" },
+      { "id": "ExcludeTagsMovies", "label": "Exclude movie tags", "kind": "switch" },
+      { "id": "ImportSeasonName", "label": "Import season names", "kind": "switch" },
+      { "id": "ImportUnairedEpisodes", "label": "Import unaired episodes", "kind": "switch" },
+      { "id": "ImportMissingEpisodes", "label": "Import missing episodes", "kind": "switch" },
+      { "id": "ImportSpecials", "label": "Import specials", "kind": "switch" },
+      { "id": "EnabledMissingEpisodeLibraries", "label": "Libraries for missing episodes", "kind": "json", "shape": "array",
+        "nullable": true, "description": "Enter a JSON array of library IDs." },
+      { "id": "MissingEpisodeRefreshIntervalDays", "label": "Missing episode refresh interval in days", "kind": "number", "integer": true, "min": -2147483648, "max": 2147483647 },
+      { "id": "UpcomingEpisodeGracePeriodDays", "label": "Upcoming episode grace period in days", "kind": "number", "integer": true, "min": -2147483648, "max": 2147483647 },
+      { "id": "MaxCastMembers", "label": "Maximum cast members", "kind": "number", "integer": true, "min": -2147483648, "max": 2147483647 },
+      { "id": "MaxCrewMembers", "label": "Maximum crew members", "kind": "number", "integer": true, "min": -2147483648, "max": 2147483647 },
+      { "id": "HideMissingCastMembers", "label": "Hide missing cast members", "kind": "switch" },
+      { "id": "HideMissingCrewMembers", "label": "Hide missing crew members", "kind": "switch" },
+      { "id": "PosterSize", "label": "Poster size", "kind": "text", "nullable": true },
+      { "id": "BackdropSize", "label": "Backdrop size", "kind": "text", "nullable": true },
+      { "id": "LogoSize", "label": "Logo size", "kind": "text", "nullable": true },
+      { "id": "ProfileSize", "label": "Profile size", "kind": "text", "nullable": true },
+      { "id": "StillSize", "label": "Still image size", "kind": "text", "nullable": true },
+      { "id": "SimilarItemsCacheDays", "label": "Similar item cache lifetime in days", "kind": "number", "integer": true, "min": -2147483648, "max": 2147483647 }
+    ]
   },
   "dependencies": {
     "@mediamanager/plugin-sdk": "0.1.0"

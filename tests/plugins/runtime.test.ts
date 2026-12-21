@@ -223,6 +223,17 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
  const output = await cli('list');
  assert.deepEqual(JSON.parse(output), JSON.parse(listedBody));
  assert.doesNotMatch(output, /"(?:effective)?configuration":/iu);
+ const defaultsResponse=await request('GET','/Plugins/'+pluginGuid('tmdb')+'/Configuration');
+ assert.equal(defaultsResponse.status,200);assert.ok(defaultsResponse.headers.get('etag'));
+ const defaults=await defaultsResponse.json();
+ assert.deepEqual(defaults,runtime!.plugins.get('tmdb').effectiveConfiguration);
+ assert.equal(defaults.MaxCastMembers,15);
+ assert.deepEqual(defaults.EnabledMissingEpisodeLibraries,[]);
+ assert.deepEqual(await (await request('GET','/Plugins/'+pluginGuid('m3u')+'/Configuration')).json(),{allowedPrivateOrigins:[]});
+ const detailed=await (await request('GET','/Plugins?includeNodeDetails=true')).json();
+ const tmdbFields=detailed.find((plugin: { Id: string })=>plugin.Id===pluginGuid('tmdb')).NodePackage.settings;
+ assert.deepEqual(tmdbFields.map((field: { id: string })=>field.id).sort(),Object.keys(defaults).sort());
+ assert.equal(tmdbFields.find((field: { id: string })=>field.id==='TmdbApiKey').kind,'secret');
  assert.deepEqual(JSON.parse(await cli('show', 'tmdb')), JSON.parse(output).find((row: { Id: string }) => row.Id === pluginGuid('tmdb')));
  const ordinary=await runtime!.users.createUser({Name:'Plugin reader'});
  const login=await runtime!.authentication.login({Username:'Plugin reader',Pw:''},{Client:'test',Device:'test',DeviceId:'reader',Version:'1'});
