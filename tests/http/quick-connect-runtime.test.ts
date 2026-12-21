@@ -136,10 +136,18 @@ test('postgres: Quick Connect token insertion failure preserves logout and reque
   assert.equal((await approve()).status, 200);
   const result = await state.request('/Users/AuthenticateWithQuickConnect', { method: 'POST', body: { Secret: initiated.Secret } });
   assert.equal(result.status, 200);
-  await state.runtime.authentication.logout(result.body.AccessToken);
-  const repeated = await state.request('/Users/AuthenticateWithQuickConnect', { method: 'POST', body: { Secret: initiated.Secret } });
+  const redeem = () => state.request('/Users/AuthenticateWithQuickConnect', { method: 'POST', body: { Secret: initiated.Secret } });
+  const repeated = await redeem();
+  assert.equal(repeated.status, 200);
   assert.deepEqual(repeated.body, result.body, 'stored authentication results are not regenerated or consumed');
+  assert.equal((await state.request('/Sessions/Logout', { method: 'POST', token: result.body.AccessToken })).status, 204);
+  const revoked = await redeem();
+  assert.equal(revoked.status, 404);
+  assert.ok(!revoked.text.includes(result.body.AccessToken));
+  assert.equal((await state.request('/QuickConnect/Connect?secret=' + initiated.Secret)).status, 404);
+  assert.equal((await approve()).status, 404);
   assert.equal((await state.request('/Users/Me', { token: repeated.body.AccessToken })).status, 401);
+  assert.deepEqual(await state.database.rows('Devices', { where: { UserId: nativeGuid(id) } }), []);
 });
 
 test('postgres: runtime closure drains admitted Quick Connect authentication before closing its database dependencies', { ...enabled, timeout: 120_000 }, async t => {

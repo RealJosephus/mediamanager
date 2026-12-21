@@ -451,7 +451,20 @@ test('same-run full Native session and playback loggers match fresh PostgreSQL H
       assert.equal(session, undefined);
       const remainingOnDevice = fixtureRows(listed.json).filter(value =>
         typeof value.DeviceId === 'string' && value.DeviceId.toLowerCase() === identityOwner.id.toLowerCase());
-      assert.deepEqual(remainingOnDevice, [], 'Real logout must end every session on the actual device.');
+      // Native logout ends all sessions on the device. Here a separate API
+      // key using the same device ID keeps its own session (SEC-5).
+      const api = actor('api');
+      if (side.label === 'node' && identityOwner.id === api.id) {
+        assert.ok(api.sessionId);
+        assert.deepEqual(remainingOnDevice.map(row => row.Id), [api.sessionId]);
+        const independent = sessionFor(remainingOnDevice, api);
+        assert.ok(independent);
+        assert.equal(independent.Client, api.client);
+        assert.equal(independent.DeviceName, api.name);
+        assert.equal(idKey(independent.UserId), emptyId);
+      } else {
+        assert.deepEqual(remainingOnDevice, []);
+      }
       assert.deepEqual(await readNativeRows(target()!, 'Devices', { where: { AccessToken: identityOwner.token } }), []);
       const invalidated = await request('/Users/Me', { actor: identity }); observation.auxiliary.push(invalidated);
       assert.equal(invalidated.status, 401);
@@ -486,6 +499,9 @@ test('same-run full Native session and playback loggers match fresh PostgreSQL H
           && String(value.PlayState?.PositionTicks) === String(body!.PositionTicks) && value.PlayState?.IsPaused === true;
         return idKey(value.UserId) === idKey(base.users.primary!.id);
       }), label + ': the real Sessions consumer must receive the actual committed session/playback state.');
+      if (expectEnded && side.label === 'node' && identityOwner.id === actor('api').id) {
+        assert.equal(sessionFor(observation.sessionFrame.message.Data, actor('api'))?.Id, actor('api').sessionId);
+      }
       if (!expectEnded) assert.equal(sessionFor(observation.sessionFrame.message.Data, identityOwner)!.Client,
         identityOwner.client ?? input.client, 'The Sessions event retains the actual authenticated client identity.');
       if (phase) assert.deepEqual(observation.sessionFrame.userData, afterUserData,
