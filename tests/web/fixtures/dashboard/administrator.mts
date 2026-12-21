@@ -3,14 +3,15 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { chromium } from 'playwright';
+import { chromium, type Page } from 'playwright';
 import { browserInputs } from '../../../../tools/validation/browser-inputs.ts';
 import { jellyfinWebInputs } from '../../../../tools/validation/jellyfin-web-inputs.ts';
 import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservationPolicy, serveWebClient } from '../../web-fixture.ts';
 
 type Fixture = Awaited<ReturnType<typeof createWebServerFixture>>;
 
-export async function administrator(t: TestContext, prepare?: (fixture: Fixture) => Promise<void>, populated = false) {
+export async function administrator(t: TestContext, prepare?: (fixture: Fixture) => Promise<void>, populated = false,
+  observe?: (page: Page, id: string) => void) {
   const supply = await browserInputs(), web = await jellyfinWebInputs();
   const fixture = await createWebServerFixture({ signal: t.signal, populated });
   let clientHandle: Awaited<ReturnType<typeof serveWebClient>> | undefined;
@@ -33,6 +34,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   const pageErrors: Array<{ message: string; stack?: string }> = [], consoleErrors: string[] = [];
   async function signIn(username: string, password: string, id: string, isAdministrator = false) {
     const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
+    observe?.(page, id);
     if (populated) await page.context().grantPermissions(['notifications'], { origin: client.origin });
     page.setDefaultTimeout(40000);
     page.on('pageerror', error => pageErrors.push({ message: error.message, stack: error.stack }));
