@@ -144,7 +144,7 @@ export async function serveWebClient(root: string) {
     }) };
 }
 
-export type WebLibrary = boolean | 'photos' | 'collections' | 'series';
+export type WebLibrary = boolean | 'photos' | 'collections' | 'series' | 'concert';
 
 /** Import the current native database, then use the production entry and public APIs. */
 export async function createWebServerFixture({ populated = false, audioFixture, resumePlayback = false,
@@ -201,6 +201,9 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
     const mediaRoot = path.join(directory, 'media');
     const style = process.platform === 'win32' ? 'windows' : 'posix';
     let media: WebMedia | undefined, mountContract = supplied.receipt.mountContract;
+    if (populated === 'concert') {
+      audioFixture = new URL('../playback/fixtures/flac-copy-current/assets/upstream/subset/60 - mono audio.flac', import.meta.url);
+    }
     if (audioFixture) {
       await mkdir(mediaRoot);
       const name = 'Universal Audio Fixture.flac', filename = path.join(mediaRoot, name);
@@ -208,6 +211,11 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       const bytes = await readFile(filename);
       media = { name, libraryName: 'Universal Audio', filename,
         files: { [name]: { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } } };
+      if (populated === 'concert') {
+        const second = 'Evening Overture.flac';
+        await copyFile(audioFixture, path.join(mediaRoot, second));
+        media.files[second] = media.files[name];
+      }
     } else if (populated === 'photos') {
       const name = 'Coastal walks', album = path.join(mediaRoot, name);
       await mkdir(album, { recursive: true });
@@ -351,8 +359,9 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
         : '/Items?IncludeItemTypes=Movie&Recursive=true&Fields=MediaSources,Overview,Path');
       assert.equal(discovered.status, 200);
       const items = (await discovered.json()).Items;
-      assert.equal(items.length, populated === 'collections' ? 2 : 1);
-      media.item = populated === 'collections' ? items.find((item: { Name: string }) => item.Name === media!.name) : items[0];
+      assert.equal(items.length, populated === 'collections' || populated === 'concert' ? 2 : 1);
+      media.item = populated === 'collections' ? items.find((item: { Name: string }) => item.Name === media!.name)
+        : populated === 'concert' ? items.find((item: { Path: string }) => item.Path === media!.filename) : items[0];
       if (audioFixture) assert.equal(fixtureValue(media, "item", "Path"), media.filename);
       else if (populated === 'photos') {
         assert.equal(media.item?.Name, media.name);

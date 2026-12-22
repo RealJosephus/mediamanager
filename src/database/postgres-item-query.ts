@@ -230,6 +230,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   repositoryFolderPlayback = resumableMode === 'repository',
   memoryUserViewFilter = false,
   nativeItemsPlan = null,
+  playlistMembers = null,
   itemIdsPlan = null,
   genreIdsPlan = null,
   playedFolderScope = null,
@@ -406,7 +407,21 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
         WHERE projected."Id" = visibility_key."Id" OFFSET 0
       ) visibility_value ON TRUE)`;
   let sourceExpansion = '';
-  if (scope.sourceChildren != null) {
+  if (playlistMembers !== null) {
+    if (resumableMode !== 'memory' || scope.sourceChildren != null || nativeItemsPlan !== null ||
+        typeof playlistMembers?.text !== 'string' || !playlistMembers.text.trim() || !Array.isArray(playlistMembers.values)) {
+      throw new TypeError('Playlist children require a distinct relational source.');
+    }
+    // Folder.GetChildren builds a dictionary by media ID in link order.
+    // A repeat keeps the first position, even after filtering or paging.
+    const offset = values.length;
+    const visible = playlistMembers.text.replace(/\$(\d+)\b/gu, (_, index: string) => '$' + (Number(index) + offset));
+    values.push(...playlistMembers.values);
+    sourceExpansion = `JOIN (
+      SELECT member."Id" AS "ItemId", min(member."__SortOrder") AS "Ordinal", 0 AS "ParentOrdinal"
+      FROM (${visible}) member GROUP BY member."Id"
+    ) source_child ON source_child."ItemId" = i."Id"`;
+  } else if (scope.sourceChildren != null) {
     if (!Array.isArray(scope.sourceChildren) || scope.sourceChildren.some((source: ChildSourceGroup) => !source
       || typeof source.key !== 'string' || !Array.isArray(source.parentIds)
       || source.parentIds.some((id: unknown) => typeof id !== 'string'))) throw new TypeError('Invalid child source groups.');
@@ -2206,7 +2221,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
       // Folder.GetCachedChildren starts from the repository's binary SortName
       // sequence. In-memory comparers are stable, so it remains the final
       // semantic tie-break after request and optional BoxSet display ordering.
-      if (scope.sourceChildren != null) order.push('i."__source_ordinal" ASC', 'i."__source_parent_ordinal" ASC');
+      if (sourceExpansion) order.push('i."__source_ordinal" ASC', 'i."__source_parent_ordinal" ASC');
       order.push(memorySourceOrder === 'occurrence'
         ? nativeItemsPlan && collapseTypes !== null ? 'i."__collapse_ordinal" ASC' : 'i."__SourceOrdinal" ASC'
         : 'i."SortName" ASC NULLS FIRST');
@@ -2258,7 +2273,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
           }
         }
       }
-      if (scope.sourceChildren != null) memoryInsertionSourceOrder.push('memory_source."__source_ordinal" ASC', 'memory_source."__source_parent_ordinal" ASC');
+      if (sourceExpansion) memoryInsertionSourceOrder.push('memory_source."__source_ordinal" ASC', 'memory_source."__source_parent_ordinal" ASC');
       memoryInsertionSourceOrder.push(memorySourceOrder === 'occurrence'
         ? nativeItemsPlan && collapseTypes !== null ? 'memory_source."__collapse_ordinal" ASC' : 'memory_source."__SourceOrdinal" ASC'
         : 'memory_source."SortName" ASC NULLS FIRST');
@@ -2282,7 +2297,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   const ctes = [
     ...relationalCtes,
     ...(boundedBoxMembership?.ctes(predicates.filter((_predicate, index) => index !== boundedBoxMembership.visibilityPredicateIndex)) ?? []),
-    `filtered AS (\n  SELECT i.*${scope.sourceChildren != null ? ', source_child."Ordinal" AS "__source_ordinal", source_child."ParentOrdinal" AS "__source_parent_ordinal"' : ''}\n  FROM ${primaryItems} i\n  ${sourceExpansion}\n  WHERE ${predicates.join('\n    AND ')}\n)`,
+    `filtered AS (\n  SELECT i.*${sourceExpansion ? ', source_child."Ordinal" AS "__source_ordinal", source_child."ParentOrdinal" AS "__source_parent_ordinal"' : ''}\n  FROM ${primaryItems} i\n  ${sourceExpansion}\n  WHERE ${predicates.join('\n    AND ')}\n)`,
   ];
   const groupResults = groupByPresentationKey || query.groupprogramsbyseries;
   if (groupResults) {
@@ -2336,7 +2351,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
       WHERE NOT (${eligible}) OR (${eligible} AND ${leafType('candidate')} <> 'BoxSet' AND NOT ${containing})
       UNION SELECT "ParentId" FROM collapse_memberships
     )`);
-    const sourceOrderJoin = scope.sourceChildren == null ? '' : `LEFT JOIN LATERAL (
+    const sourceOrderJoin = !sourceExpansion ? '' : `LEFT JOIN LATERAL (
       SELECT candidate."__source_ordinal", candidate."__source_parent_ordinal" FROM precollapsed candidate
       WHERE candidate."Id" = item."Id" OR EXISTS (
         SELECT 1 FROM collapse_memberships relation WHERE relation."ChildId" = candidate."Id" AND relation."ParentId" = item."Id")

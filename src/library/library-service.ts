@@ -96,7 +96,7 @@ import { filterPostgresSimilarAccessRows, hasPostgresVisibleArtistRelation, loca
   queryPostgresMovieSimilarRows,
   resolvePostgresRemoteSimilarRows } from './postgres-similar-items-query.js';
 import { queryPostgresUserViewMenuPage, nativeUserViewFilterQuery } from './postgres-user-view-menu-query.js';
-import { buildPostgresPlaylistVisibility, isManagedPlaylistPath, queryPostgresPlaylistAccess,
+import { buildPostgresPlaylistMembers, buildPostgresPlaylistVisibility, isManagedPlaylistPath, queryPostgresPlaylistAccess,
   queryPostgresPlaylistAccessBatch } from './postgres-playlist-query.js';
 import { createMetadataChildren } from './metadata-children.js';
 import { queryProviderItemsBatch, queryProviderSeriesMaintenanceBatch } from './provider-maintenance-query.js';
@@ -3505,6 +3505,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
 
     const folderChildrenSource = !repositoryQuery && !recursive && parent !== undefined
       && (parent.Type === 'Folder' || parent.Type === 'CollectionFolder');
+    const playlistMembers = !playlist && !repositoryQuery && parent?.Type === 'Playlist' && user
+      ? buildPostgresPlaylistMembers(db, parent.Id,
+        buildPostgresPlaylistVisibility(navigationRows, user, this.options.libraryOptions)) : null;
     const linkedParentTypes = parent?.Type === 'BoxSet' || parent?.Type === 'Playlist'
       ? await queryPostgresLinkTypes(db, [parent.Id])
       : new Map();
@@ -3547,7 +3550,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         scope.linkedTopParentIds = visibleTopParents;
       }
     } else if (parent?.Type === 'Playlist') {
-      scope = { linkedParentId: parent.Id };
+      scope = playlistMembers ? {} : { linkedParentId: parent.Id };
     } else if (parent) scope = recursive ? { ancestorId: parent.Id }
       : folderChildrenSource ? {} : { parentId: parent.Id };
     if (dispatch.linkedChildAncestorIds.length) {
@@ -3612,6 +3615,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const postgresQueryOptions: ItemQueryOptions & { countByType?: false } = {
       signal,
       scope,
+      playlistMembers,
       excludedSearchRoots,
       userId: user?.Id,
       includeOwnedItems: repositoryQuery && (query.ishd !== undefined || query.is4k !== undefined || query.is3d !== undefined

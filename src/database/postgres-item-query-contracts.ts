@@ -149,6 +149,8 @@ export interface ItemQueryOptions {
   repositoryFolderPlayback?: boolean;
   memoryUserViewFilter?: boolean;
   nativeItemsPlan?: (ItemQuerySql & { repository?: ItemQuerySql }) | null;
+  /** Visible linked occurrences for Folder.GetChildren's first-position order. */
+  playlistMembers?: ItemQuerySql | null;
   itemIdsPlan?: ItemQuerySql | null;
   genreIdsPlan?: (ItemQuerySql & { emptyMatchesAll: boolean }) | null;
   playedFolderScope?: ({ played: true; displayMissingEpisodes: boolean; now: string }

@@ -449,6 +449,18 @@ test('postgres playlist pages hydrate bounded members and lifecycle changes pers
     assert.deepEqual(direct.Items.map(item => item.PlaylistItemId), handles);
     const legacy = await playlists.getItems(shared.Id, { user: owner });
     assert.deepEqual(legacy.Items.map(item => item.PlaylistItemId), keys(100, 1, 2, 1, 101));
+    const children = (user: typeof owner, filters: Record<string, string | number | boolean> = {}) => library.queryItems({
+      ParentId: shared.Id, EnableImages: false, EnableUserData: false, CollapseBoxSetItems: false, ...filters,
+    }, { user });
+    const playable = await children(owner);
+    assert.equal(playable.TotalRecordCount, 4);
+    assert.deepEqual(playable.Items.map(item => item.Id), keys(100, 1, 2, 101));
+    assert.ok(playable.Items.every(item => !('PlaylistItemId' in item) && !('ListItemEntryId' in item)));
+    const sorted = await children(owner, { SortBy: 'SortName', SortOrder: 'Ascending' });
+    assert.deepEqual(sorted.Items.map(item => item.Id), keys(1, 100, 101, 2));
+    const visiblePage = await children(restrictedEditor, { StartIndex: 1, Limit: 2 });
+    assert.equal(visiblePage.TotalRecordCount, 3);
+    assert.deepEqual(visiblePage.Items.map(item => item.Id), keys(1, 101));
     const masked = await list(restrictedEditor, { StartIndex: 1, Limit: 2 });
     assert.equal(masked.TotalRecordCount, 4);
     assert.deepEqual(masked.Items.map(handle), [handles[1], handles[3]]);
@@ -465,6 +477,7 @@ test('postgres playlist pages hydrate bounded members and lifecycle changes pers
     assert.deepEqual(await stored(), keys(100, 1, 2, 1, 101));
     await playlists.move(shared.Id, handles[3], 0, writable);
     assert.deepEqual(await stored(), keys(1, 100, 1, 2, 101));
+    assert.deepEqual((await children(owner)).Items.map(item => item.Id), keys(1, 100, 2, 101));
     await assert.rejects(playlists.remove(shared.Id, [handles[4]], writable), denied(409));
     await playlists.move(shared.Id, handle((await list(restrictedEditor)).Items[0]), 3, writable);
     assert.deepEqual(await stored(), keys(100, 1, 2, 101, 1));

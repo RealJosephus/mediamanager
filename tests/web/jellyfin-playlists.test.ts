@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { administrator } from './fixtures/dashboard/administrator.mts';
+
+export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
+
+interface Song { Id: string; Name: string; RunTimeTicks: number; PlaylistItemId?: string }
+interface PlayReport {
+  ItemId: string; PlaylistItemId: string; PositionTicks: number;
+  NowPlayingQueue: Array<{ Id: string; PlaylistItemId: string }>;
+}
+
+function parameter(url: URL, name: string) {
+  return [...url.searchParams].find(([key]) => key.toLowerCase() === name)?.[1];
+}
+
+test('Jellyfin Web plays a saved playlist in member order through the ordinary items endpoint', {
+  timeout: 240000,
+}, async t => {
+  const name = 'Evening programme';
+  let step = 'scan music and create playlist', playlistId = '';
+  const calls: Array<{ path: string; status: number; parent?: string; item?: string }> = [];
+  const order: Song[] = [];
+  t.after(() => t.diagnostic(JSON.stringify({ step, playlistId, order: order.map(row => row.Id), calls })));
+  const { fixture, page, check } = await administrator(t, async server => {
+    const tracks = await server.administratorRequest('/Items?Recursive=true&IncludeItemTypes=Audio&Fields=MediaSources');
+    assert.equal(tracks.status, 200);
+    const songs: Song[] = (await tracks.json()).Items;
+    assert.equal(songs.length, 2);
+    const [first, second] = songs;
+    assert.ok(first && second && first.Id !== second.Id);
+    assert.ok(songs.every(song => Number(song.RunTimeTicks) > 50_000_000));
+    // Reverse the repository order, then repeat the opener. Editing exposes
+    // all three links. Folder playback keeps one row per distinct song.
+    order.push(second, first, second);
+    const created = await server.administratorRequest('/Playlists', { method: 'POST',
+      body: { Name: name, MediaType: 'Audio', UserId: server.userId, Ids: order.map(row => row.Id), IsPublic: false } });
+    assert.equal(created.status, 200);
+    playlistId = (await created.json()).Id;
+    assert.match(playlistId, /^[a-f0-9]{32}$/iu);
+  }, 'concert', tab => tab.on('response', response => {
+    const url = new URL(response.url()), request = response.request();
+    if (request.method() !== 'OPTIONS' && /^\/(?:Playlists\/|Sessions\/Playing|Audio\/|(?:Users\/[^/]+\/)?Items(?:\/|$))/iu.test(url.pathname)) {
+      calls.push({ path: url.pathname, status: response.status(), parent: parameter(url, 'parentid'),
+        item: request.method() === 'POST' && /^\/Sessions\/Playing/iu.test(url.pathname) ? request.postDataJSON()?.ItemId : undefined });
+    }
+  }));
+  const paint = () => page.evaluate(() =>
+    new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const delivered = (path: string, method = 'GET', match = (_url: URL) => true) =>
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === fixture.origin && url.pathname.toLowerCase() === path.toLowerCase()
+        && response.request().method() === method && match(url);
+    });
+
+  step = 'open playlist in the music library';
+  const music = page.locator('#indexPage a[aria-label="Universal Audio"]');
+  await music.waitFor();
+  await paint();
+  await music.click();
+  await page.locator('button[aria-controls="library-view-menu"]').click();
+  await page.getByRole('menuitem', { name: 'Playlists', exact: true }).click();
+  const link = page.locator('.card[data-id="' + playlistId + '"]:visible .cardText a').first();
+  await link.waitFor();
+  await paint();
+  const [members] = await Promise.all([delivered('/Playlists/' + playlistId + '/Items'), link.click()]);
+  assert.equal(members.status(), 200);
+  const links: Song[] = (await members.json()).Items;
+  assert.deepEqual(links.map(row => row.Id), order.map(row => row.Id));
+  assert.deepEqual(links.map(row => row.PlaylistItemId), order.map(row => row.Id));
+  const details = page.locator('#itemDetailPage:visible');
+  await details.locator('.nameContainer').filter({ hasText: name }).waitFor();
+  await details.locator('#childrenContent .listItem').nth(2).waitFor();
+  await paint();
+
+  step = 'play the parent as a queue';
+  const ready = (id: string) => page.waitForFunction(expected => {
+    const audio = document.querySelector<HTMLAudioElement>('audio.mediaPlayerAudio');
+    return !!audio?.currentSrc && !audio.error && audio.readyState >= 2 && !audio.paused && audio.currentTime > 0
+      && new URL(audio.currentSrc).pathname.toLowerCase() === expected;
+  }, '/audio/' + id.toLowerCase() + '/universal');
+  const [children, start] = await Promise.all([
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === fixture.origin && /\/Items$/iu.test(url.pathname)
+        && response.request().method() === 'GET' && parameter(url, 'parentid') === playlistId;
+    }),
+    delivered('/Sessions/Playing', 'POST'),
+    details.locator('.btnPlay:visible').click(),
+  ]);
+  assert.equal(children.status(), 200);
+  const expected = order.slice(0, 2).map(row => row.Id);
+  const songs: Song[] = (await children.json()).Items;
+  assert.deepEqual(songs.map(row => row.Id), expected);
+  const queue = (start.request().postDataJSON() as PlayReport).NowPlayingQueue;
+  assert.deepEqual(queue.map(row => row.Id), expected);
+  assert.equal(new Set(queue.map(row => row.PlaylistItemId)).size, 2);
+  let current = start;
+  for (const [index, song] of songs.entries()) {
+    step = 'decode and finish track ' + (index + 1);
+    assert.equal(current.status(), 204);
+    const playing = current.request().postDataJSON() as PlayReport;
+    assert.equal(playing.ItemId, song.Id);
+    assert.equal(playing.PlaylistItemId, queue[index]!.PlaylistItemId);
+    const [stop, next] = await Promise.all([
+      delivered('/Sessions/Playing/Stopped', 'POST'),
+      index + 1 < songs.length ? delivered('/Sessions/Playing', 'POST') : undefined,
+      ready(song.Id),
+    ]);
+    assert.equal(stop.status(), 204);
+    const stopped = stop.request().postDataJSON() as PlayReport;
+    assert.equal(stopped.ItemId, song.Id);
+    assert.ok(stopped.PositionTicks >= Number(song.RunTimeTicks) * 0.9);
+    const saved = await fixture.savedUserData(song.Id) as Array<{ PlayCount: number; Played: boolean }>;
+    assert.ok(saved.length && saved.every(row => row.Played && row.PlayCount === 1));
+    if (next) current = next;
+  }
+  step = 'verify media requests';
+  for (const id of expected) assert.ok(calls.some(row => row.path.toLowerCase() === '/audio/' + id.toLowerCase()
+    + '/universal' && [200, 206].includes(row.status)));
+  check({ playlistId, expected, queue });
+});
