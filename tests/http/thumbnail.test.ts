@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
 import { trickplaySheet } from '../../src/playback/trickplay.js';
+import { TrickplayGeneration } from '../../src/library/trickplay-generation.js';
 import { ids, row, setupItemLibrary } from './library-media-fixture.ts';
 
 const options = { skip: !process.env.MEDIAMANAGER_TEST_POSTGRES };
@@ -121,6 +122,47 @@ test('Emby clients read the selected trickplay cells and signed CSS requests res
   assert.equal((await fetch(css(first))).status, 404);
   await adapter.write!(folder + '/0.jpg', Buffer.from('not a JPEG'));
   assert.equal((await fetch(css(other))).status, 404);
+  assert.deepEqual(errors, []);
+});
+
+test('moving a preview between program data and injected media preserves the sheet and its native HTTP identity', options, async t => {
+  const { runtime, origin, database, adapter, login, errors } = await setupItemLibrary(t, { localPreviews: true, max: 1 });
+  observe(t, errors);
+  assert.ok(runtime.probe);
+  const generator = new TrickplayGeneration({ playback: runtime.playback, probe: runtime.probe, fileSystem: runtime.fileSystem,
+    previewMediaFiles: runtime.previewMediaFiles, getConfiguration: () => runtime.configuration });
+  t.after(() => generator.close());
+  const folders = runtime.library.options.libraryOptions;
+  assert.ok(folders instanceof Map);
+  const folder = folders.get(ids.collection.replaceAll('-', ''));
+  assert.ok(folder);
+  folder.EnableTrickplayImageExtraction = true;
+  const bytes = await sheet(0, 160, 80);
+  const dir = '/movie.trickplay/80 - 2x2';
+  await adapter.mkdir!('/movie.trickplay');
+  await adapter.mkdir!(dir);
+  await adapter.write!(dir + '/0.jpg', bytes);
+  const info = { ItemId: ids.movie, ...layout, ThumbnailCount: 4 };
+  await database.insert('TrickplayInfos', info);
+  const item = await runtime.library.getItemRecord(ids.movie);
+  let from = runtime.previewMediaFiles;
+  for (const withMedia of [false, true]) {
+    const source = await trickplaySheet(runtime.library, item, info, 0);
+    assert.ok(source);
+    assert.deepEqual(await from.readFile(source.path), bytes);
+    folder.SaveTrickplayWithMedia = withMedia;
+    await generator.move(item);
+    const target = await trickplaySheet(runtime.library, item, info, 0);
+    assert.ok(target);
+    assert.equal(target.withMedia, withMedia);
+    await assert.rejects(from.readFile(source.path), { code: 'ENOENT' });
+    from = withMedia ? runtime.previewMediaFiles : runtime.fileSystem;
+    assert.deepEqual(await from.readFile(target.path), bytes);
+    const response = await fetch(origin + '/Videos/' + ids.movie + '/Trickplay/80/0.jpg',
+      { headers: { Authorization: 'MediaBrowser Client="Jellyfin Web", Token="' + login.AccessToken + '"' } });
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+  }
   assert.deepEqual(errors, []);
 });
 

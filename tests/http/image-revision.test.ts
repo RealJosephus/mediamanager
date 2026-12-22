@@ -92,9 +92,10 @@ test('the image collection revision protects positions, replacement bytes and pe
 test('a remote download checks the image review before fetching and again under the write lock', options, async t => {
   const { call, review, runtime } = await images(t, true);
   const held = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
-  const bytes = await png('blue');
+  const first = await png('blue'), second = await png('green');
   let count = 0;
-  const source = createServer((_request, response) => {
+  const source = createServer((request, response) => {
+    const bytes = request.url === '/poster.png' ? first : second;
     count++;
     held.resolve();
     void finish.promise.then(() => {
@@ -126,6 +127,21 @@ test('a remote download checks the image review before fetching and again under 
   assert.deepEqual(next.entries, []);
   assert.notEqual(next.tag, original.tag);
   assert.equal((await call(endpoint, 'POST', next.tag)).status, 204);
+  // The rejected save leaves the remote bytes in the URL cache. Reusing the
+  // download must still require the new review and publish those exact bytes.
+  const read = async () => {
+    const response = await call(path + '/Primary?format=Png');
+    assert.equal(response.status, 200);
+    return Buffer.from(await response.arrayBuffer());
+  };
+  assert.equal(count, 1);
+  assert.deepEqual(await read(), first);
+  const approved = await review();
+  const another = endpoint.replace('poster.png', 'another.png');
+  assert.equal((await call(another, 'POST', next.tag)).status, 412);
+  assert.equal(count, 1);
+  assert.equal((await call(another, 'POST', approved.tag)).status, 204);
   assert.equal(count, 2);
+  assert.deepEqual(await read(), second);
   assert.deepEqual((await review()).entries.map(entry => entry.ImageType), ['Primary']);
 });
