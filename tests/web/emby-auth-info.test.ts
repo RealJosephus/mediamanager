@@ -126,6 +126,61 @@ async function verifyTranscoding(page: Page, fixture: WebFixture, output: string
   await page.screenshot({ path: path.join(output, 'transcoding.png'), fullPage: true });
 }
 
+async function editAudioPlaylist(page: Page, fixture: WebFixture, waitForView: () => Promise<void>, steps: string[]) {
+  const song = fixture.media?.item;
+  assert.ok(song);
+  const name = 'Encore programme';
+  const created = await fixture.administratorRequest('/Playlists', { method: 'POST',
+    body: { Name: name, MediaType: 'Audio', UserId: fixture.userId, Ids: [song.Id, song.Id], IsPublic: false } });
+  assert.equal(created.status, 200);
+  const { Id: id } = await created.json();
+  assert.ok(id);
+  const members = async () => {
+    const rows = await fixture.application.store.run(db => db.rows('LinkedChildren', {
+      where: { ParentId: nativeGuid(id) }, orderBy: [{ column: 'SortOrder' }],
+    }));
+    return rows.map(row => row.ChildId);
+  };
+  assert.deepEqual(await members(), [nativeGuid(song.Id), nativeGuid(song.Id)]);
+  await waitForView();
+  await page.getByText('Playlists', { exact: true }).filter({ visible: true }).first().click();
+  const card = page.getByText(name, { exact: true }).filter({ visible: true }).first();
+  await card.waitFor();
+  await waitForView();
+  steps.push('playlist-library');
+  const [listing] = await Promise.all([page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === fixture.origin && response.request().method() === 'GET' &&
+      /\/Items$/iu.test(url.pathname) && url.searchParams.get('ParentId') === id &&
+      url.searchParams.get('SortBy') === 'ListItemOrder';
+  }), card.click()]);
+  assert.equal(listing.status(), 200);
+  const { Items } = await listing.json();
+  assert.deepEqual(Items.map((item: { Id: string }) => item.Id), [song.Id, song.Id]);
+  assert.ok(Items[0].PlaylistItemId && Items[1].PlaylistItemId);
+  assert.notEqual(Items[0].PlaylistItemId, Items[1].PlaylistItemId);
+  const tracks = page.locator('[data-monitor="PlaylistItems"]:visible');
+  const menus = tracks.locator('button[data-action="menu"]:visible');
+  await menus.nth(1).waitFor();
+  await waitForView();
+  assert.equal(await menus.count(), 2);
+  steps.push('playlist-copies');
+  await menus.nth(1).click();
+  const remove = page.getByText(/^Remove from playlist$/iu).filter({ visible: true }).first();
+  await remove.waitFor();
+  const [deleted] = await Promise.all([page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === fixture.origin && response.request().method() === 'POST' &&
+      url.pathname.toLowerCase() === '/emby/playlists/' + id.toLowerCase() + '/items/delete';
+  }), remove.click()]);
+  assert.equal(deleted.status(), 204);
+  assert.equal(new URL(deleted.url()).searchParams.get('EntryIds'), Items[1].PlaylistItemId);
+  await menus.nth(1).waitFor({ state: 'hidden' });
+  await menus.first().waitFor();
+  assert.deepEqual(await members(), [nativeGuid(song.Id)]);
+  steps.push('playlist-removed-second-copy');
+}
+
 async function playSong(page: Page, fixture: WebFixture, waitForView: () => Promise<void>, steps: string[]) {
   const media = fixture.media, song = media?.item;
   assert.ok(media && song);
@@ -169,9 +224,28 @@ async function playSong(page: Page, fixture: WebFixture, waitForView: () => Prom
   const started = start.request().postDataJSON(), stopped = stop.request().postDataJSON();
   assert.equal(started.ItemId, song.Id);
   assert.equal(stopped.ItemId, song.Id);
-  assert.equal(started.PlayMethod, 'DirectPlay');
+  // The hosted playback manager labels every audio StreamUrl as Transcode,
+  // including a universal endpoint that actually delivers the original.
+  // Check the client's receipt and the media bytes independently.
+  const url = new URL(delivery.url());
+  assert.equal(url.pathname.toLowerCase(), '/emby/audio/' + song.Id.toLowerCase() + '/universal');
+  const playSession = url.searchParams.get('PlaySessionId');
+  assert.ok(playSession);
+  assert.equal(started.PlayMethod, 'Transcode');
+  assert.equal(started.PlaySessionId, playSession);
   assert.equal(stopped.PlaySessionId, started.PlaySessionId);
   assert.ok(stopped.PositionTicks >= Number(song.RunTimeTicks) * 0.9);
+  const source = media.files[media.name]!;
+  assert.equal(Number(delivery.headers()['content-length']), source.bytes);
+  if (delivery.status() === 206) {
+    assert.equal(delivery.headers()['content-range'], `bytes 0-${source.bytes - 1}/${source.bytes}`);
+  }
+  const copy = await fetch(url, { headers: { Range: 'bytes=0-' }, redirect: 'error', signal: AbortSignal.timeout(15000) });
+  assert.equal(copy.status, 206);
+  const bytes = Buffer.from(await copy.arrayBuffer());
+  assert.equal(bytes.length, source.bytes);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), source.sha256);
+  steps.push('universal-stream-session-and-original-bytes');
   const saved = await fixture.savedUserData(song.Id) as Array<{ PlayCount: number; Played: boolean }>;
   assert.ok(saved.length && saved.every(item => item.PlayCount === 1 && item.Played));
   steps.push('original-flac-decoded', 'music-completed-and-counted');
@@ -431,6 +505,7 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music') {
     report.steps.push('stored-token-info-readback', 'authenticated-reload-and-websocket-reconnect');
     if (scenario === 'music') {
       await playSong(page, fixture, waitForView, report.steps);
+      await editAudioPlaylist(page, fixture, waitForView, report.steps);
     } else if (administrator) {
       assert.equal(authenticated.User.Policy.IsAdministrator, true);
       await waitForView();
