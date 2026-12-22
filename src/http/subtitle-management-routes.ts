@@ -190,7 +190,7 @@ export function registerSubtitleManagementRoutes(add: RouteRegistrar, services: 
     add(method, [path + suffix, '/Items/{itemId}/Subtitles' + suffix], context => withSubtitleSource(library, context, context.queryInput.itemId, async item => {
       if (!metadata || !store) throw httpError(503, 'Subtitle storage is unavailable.');
       const remove = async () => { await withStorageGeneration(() => removeStoredSubtitle(store, item, context.queryInput.index)); };
-      const review = reviewedWrite(context, context.queryInput.itemId);
+      const review = reviewedWrite(context, idKey(item.Id));
       await (review ? review.commit(remove) : remove());
       await metadata.refreshLiveItem(item, refreshOptions);
       return noContent();
@@ -213,7 +213,7 @@ export function registerSubtitleManagementRoutes(add: RouteRegistrar, services: 
     });
   }), { policy, bindQuery: bindRemoteSearch });
   add('POST', remote + '/{subtitleId}', context => withSubtitleSource(library, context, context.queryInput.itemId, async item => {
-    const review = reviewedWrite(context, context.queryInput.itemId);
+    const review = reviewedWrite(context, idKey(item.Id));
     // Keep provider I/O outside the write lock. Recheck the reviewed item
     // after the download, just before committing the new file.
     await review?.check();

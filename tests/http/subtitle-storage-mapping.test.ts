@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { md5Guid, lowerInvariant } from '../../src/core/identity.js';
+import { idKey } from '../../src/library/records.js';
 import { registerSubtitleManagementRoutes } from '../../src/http/subtitle-management-routes.js';
 import { LocalAdapter } from '../../plugins/local/adapter.js';
 import { StorageFileSystem } from '../../src/storage/files.js';
@@ -32,19 +33,27 @@ test('subtitle upload, provider download and deletion use the appropriate storag
   const item = { Id: '59000000-0000-0000-0000-000000000001', Type: 'Movie', Path: path.join(identity, 'film.mkv') };
   const folder = { Id: '59000000-0000-0000-0000-000000000002', Type: 'CollectionFolder' };
   const options = { SaveSubtitlesWithMedia: false };
+  const alternate = { ...item, Id: '59000000-0000-0000-0000-000000000003', PrimaryVersionId: item.Id, Path: path.join(identity, 'film - second.mkv') };
+  const other = { ...item, Id: '59000000-0000-0000-0000-000000000004', Path: path.join(identity, 'other.mkv') };
   const library = { options: { metadataPath: identity, libraryOptions: new Map([[folder.Id, options]] satisfies [unknown, unknown][]) },
-    getCollectionFolders: async () => [folder], withItemRecord: async <Result>(_id: unknown, _user: unknown, read: (arg: { Id: string; Type: string; Path: string; }) => Result) => read(item) };
+    getCollectionFolders: async () => [folder], withItemRecord: async <Result>(id: string, _user: unknown, read: (arg: typeof item) => Result) =>
+      read([item, alternate, other].find(row => idKey(row.Id) === idKey(id))!) };
   const provider = { name: 'Fixture provider', async getSubtitles(id: unknown) {
     assert.equal(id, 'remote');
     return { bytes: Buffer.from('downloaded subtitle'), format: 'SRT', language: 'fr' };
   } };
   let streamPath: ReturnType<typeof path.join>;
-  const errors: unknown[] = [], routes = new Map();
+  const errors: unknown[] = [], routes = new Map(), reviewed: string[] = [];
   const recordRoute = (method: string, paths: string | readonly string[], handler: (context: never) => unknown) => {
     for (const uri of typeof paths === 'string' ? [paths] : paths) routes.set(method + ' ' + uri, handler);
   };
   registerSubtitleManagementRoutes(recordRoute, {
     library, playback: { vfs, identityMap: mediaMap }, storage: { fileSystem },
+    metadataEditor: { commitReviewedEdit: async (id, _options, verify, commit) => {
+      reviewed.push(id);
+      verify({ source: id });
+      await commit();
+    } },
     metadata: { queue: async () => {}, refreshLiveItem: async () => {} },
     store: { run: async operation => operation(testDouble<import('../../src/database/postgres.js').PostgresDatabase>({ rows: async () => [{ Path: streamPath, IsExternal: true }] })) },
     plugins: { entries: () => [testDouble<import('../../src/playback/remote-subtitles.js').SubtitleExtension>(provider)] }, onError: error => errors.push(error),
@@ -82,4 +91,11 @@ test('subtitle upload, provider download and deletion use the appropriate storag
   assert.equal((await remove(deletion)).status, 204);
   await assert.rejects(read('media', sidecar), { code: 'ENOENT' });
   assert.equal(await read('metadata', english), 'uploaded subtitle');
+  const bySource = routes.get('POST /Items/{itemId}/Subtitles/{index}/Delete');
+  const select = (source: string) => ({ ...deletion, query: new URLSearchParams({ MediaSourceId: source }),
+    request: { headers: { 'if-match': '"stale"' } } });
+  assert.equal((await bySource(select(other.Id))).status, 404);
+  assert.deepEqual(reviewed, []);
+  await assert.rejects(bySource(select(alternate.Id)), { status: 412 });
+  assert.deepEqual(reviewed, [idKey(alternate.Id)]);
 });
