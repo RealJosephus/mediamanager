@@ -6,11 +6,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, type Page } from 'playwright';
 import { browserInputs } from '../../../../tools/validation/browser-inputs.ts';
 import { jellyfinWebInputs } from '../../../../tools/validation/jellyfin-web-inputs.ts';
-import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservationPolicy, serveWebClient } from '../../web-fixture.ts';
+import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservationPolicy, serveWebClient, type WebLibrary } from '../../web-fixture.ts';
 
 type Fixture = Awaited<ReturnType<typeof createWebServerFixture>>;
 
-export async function administrator(t: TestContext, prepare?: (fixture: Fixture) => Promise<void>, populated: boolean | 'photos' = false,
+export async function administrator(t: TestContext, prepare?: (fixture: Fixture) => Promise<void>, populated: WebLibrary = false,
   observe?: (page: Page, id: string) => void) {
   const supply = await browserInputs(), web = await jellyfinWebInputs();
   const fixture = await createWebServerFixture({ signal: t.signal, populated });

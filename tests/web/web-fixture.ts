@@ -144,9 +144,11 @@ export async function serveWebClient(root: string) {
     }) };
 }
 
+export type WebLibrary = boolean | 'photos' | 'collections';
+
 /** Import the current native database, then use the production entry and public APIs. */
 export async function createWebServerFixture({ populated = false, audioFixture, resumePlayback = false,
-  legacyAuthorization = true, webClientUrl, preparation = {}, signal }: { populated?: boolean | 'photos'; audioFixture?: URL; resumePlayback?: boolean; legacyAuthorization?: boolean; webClientUrl?: string; preparation?: WebPreparation; signal?: AbortSignal } = {}) {
+  legacyAuthorization = true, webClientUrl, preparation = {}, signal }: { populated?: WebLibrary; audioFixture?: URL; resumePlayback?: boolean; legacyAuthorization?: boolean; webClientUrl?: string; preparation?: WebPreparation; signal?: AbortSignal } = {}) {
   signal?.throwIfAborted();
   const supplied = await currentNativeSqliteInputs();
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'mediamanager-web-')));
@@ -228,6 +230,13 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
         files[name] = { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
       }
       media = { name: 'Web feature', libraryName: 'Web Movies', files, preparation: mediaPreparation };
+      if (populated === 'collections') {
+        const second = path.join(mediaRoot, 'Second showing (2024)');
+        await mkdir(second);
+        await copyFile(filename, path.join(second, 'Second showing (2024).mp4'));
+        await copyFile(path.join(movieDirectory, 'poster.png'), path.join(second, 'poster.png'));
+        await writeFile(path.join(second, 'movie.nfo'), '<movie><title>Second showing</title><year>2024</year><runtime>2</runtime></movie>');
+      }
     }
     if (media) {
       mountContract = { mounts: [{ mountId: 'web-media', identityRoot: mediaRoot, accessRoot: '/web-media',
@@ -321,8 +330,8 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
         : '/Items?IncludeItemTypes=Movie&Recursive=true&Fields=MediaSources,Overview,Path');
       assert.equal(discovered.status, 200);
       const items = (await discovered.json()).Items;
-      assert.equal(items.length, 1);
-      media.item = items[0];
+      assert.equal(items.length, populated === 'collections' ? 2 : 1);
+      media.item = populated === 'collections' ? items.find((item: { Name: string }) => item.Name === media!.name) : items[0];
       if (audioFixture) assert.equal(fixtureValue(media, "item", "Path"), media.filename);
       else if (populated === 'photos') {
         assert.equal(media.item?.Name, media.name);
