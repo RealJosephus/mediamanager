@@ -19,7 +19,7 @@ test('Jellyfin Web plays a saved playlist in member order through the ordinary i
 }, async t => {
   const name = 'Evening programme';
   let step = 'scan music and create playlist', playlistId = '';
-  const calls: Array<{ path: string; status: number; parent?: string; item?: string }> = [];
+  const calls: Array<{ path: string; status: number; parent?: string; item?: string; position?: number }> = [];
   const order: Song[] = [];
   t.after(() => t.diagnostic(JSON.stringify({ step, playlistId, order: order.map(row => row.Id), calls })));
   const { fixture, page, check } = await administrator(t, async server => {
@@ -41,8 +41,10 @@ test('Jellyfin Web plays a saved playlist in member order through the ordinary i
   }, 'concert', tab => tab.on('response', response => {
     const url = new URL(response.url()), request = response.request();
     if (request.method() !== 'OPTIONS' && /^\/(?:Playlists\/|Sessions\/Playing|Audio\/|(?:Users\/[^/]+\/)?Items(?:\/|$))/iu.test(url.pathname)) {
+      const report = request.method() === 'POST' && /^\/Sessions\/Playing/iu.test(url.pathname)
+        ? request.postDataJSON() as PlayReport : undefined;
       calls.push({ path: url.pathname, status: response.status(), parent: parameter(url, 'parentid'),
-        item: request.method() === 'POST' && /^\/Sessions\/Playing/iu.test(url.pathname) ? request.postDataJSON()?.ItemId : undefined });
+        item: report?.ItemId, position: report?.PositionTicks });
     }
   }));
   const paint = () => page.evaluate(() =>
@@ -75,6 +77,18 @@ test('Jellyfin Web plays a saved playlist in member order through the ordinary i
   await paint();
 
   step = 'play the parent as a queue';
+  // Capture before the player's target listener clears src. Automatic
+  // advance can also report a second stop while reusing the audio element.
+  const ended = await page.evaluateHandle(() => {
+    const finished: Array<{ path: string; time: number; duration: number }> = [];
+    document.addEventListener('ended', event => {
+      const audio = event.target;
+      if (audio instanceof HTMLAudioElement && audio.currentSrc && !audio.error) {
+        finished.push({ path: new URL(audio.currentSrc).pathname.toLowerCase(), time: audio.currentTime, duration: audio.duration });
+      }
+    }, true);
+    return finished;
+  });
   const ready = (id: string) => page.waitForFunction(expected => {
     const audio = document.querySelector<HTMLAudioElement>('audio.mediaPlayerAudio');
     return !!audio?.currentSrc && !audio.error && audio.readyState >= 2 && !audio.paused && audio.currentTime > 0
@@ -104,15 +118,26 @@ test('Jellyfin Web plays a saved playlist in member order through the ordinary i
     assert.equal(playing.ItemId, song.Id);
     assert.equal(playing.PlaylistItemId, queue[index]!.PlaylistItemId);
     const [stop, next] = await Promise.all([
-      delivered('/Sessions/Playing/Stopped', 'POST'),
+      page.waitForResponse(response => {
+        const url = new URL(response.url()), request = response.request();
+        return url.origin === fixture.origin && url.pathname.toLowerCase() === '/sessions/playing/stopped'
+          && request.method() === 'POST' && request.postDataJSON()?.ItemId === song.Id;
+      }),
       index + 1 < songs.length ? delivered('/Sessions/Playing', 'POST') : undefined,
       ready(song.Id),
     ]);
     assert.equal(stop.status(), 204);
-    const stopped = stop.request().postDataJSON() as PlayReport;
-    assert.equal(stopped.ItemId, song.Id);
-    assert.ok(stopped.PositionTicks >= Number(song.RunTimeTicks) * 0.9);
+    const finished = (await ended.jsonValue())[index];
+    const duration = Number(order[index]!.RunTimeTicks);
+    const reports = calls.filter(row => row.path.toLowerCase() === '/sessions/playing/stopped' && row.item === song.Id);
     const saved = await fixture.savedUserData(song.Id) as Array<{ PlayCount: number; Played: boolean }>;
+    t.diagnostic(JSON.stringify({ index, duration, parentDuration: song.RunTimeTicks, finished, reports,
+      saved: saved.map(({ PlayCount, Played }) => ({ PlayCount, Played })) }));
+    assert.equal(finished?.path, '/audio/' + song.Id.toLowerCase() + '/universal');
+    assert.ok(finished && Math.abs(finished.time - finished.duration) < 0.05 && Math.abs(finished.duration * 1e7 - duration) < 500_000);
+    assert.equal(Number(song.RunTimeTicks), duration);
+    assert.ok(reports.every(row => row.status === 204));
+    assert.ok(reports.some(row => Number(row.position) >= duration * 0.9));
     assert.ok(saved.length && saved.every(row => row.Played && row.PlayCount === 1));
     if (next) current = next;
   }
