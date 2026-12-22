@@ -391,7 +391,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
 
   add('GET', '/Tags', async context => library.queryTags(itemQuery(context), {
     user: await requestUser(context, { required: false, currentEmbyUser: true }), isApiKey: context.auth.IsApiKey, signal: context.signal,
-  }, { ...embyListOptions(context.query), count: boolean(context, 'enableTotalRecordCount', false),
+  }, { ...embyListOptions(context.query),
     startsWith: query(context, 'nameStartsWith'), lowerBound: query(context, 'nameStartsWithOrGreater'),
     upperBound: query(context, 'nameLessThan') }), { abortOnDisconnect: true });
   add('GET', '/ItemTypes', async context => library.queryItemTypes(itemQuery(context), {

@@ -154,7 +154,7 @@ async function setup(t: import('node:test').TestContext, { writable = true, save
     assert.ok(!Object.hasOwn(jellyfin, 'TagItems'));
     const edit = (body: object) => post(ids.movie, JSON.stringify(body), login.AccessToken, '/emby');
     assert.equal((await edit(edits)).status, 204);
-    assert.equal((await post(ids.hidden, JSON.stringify({ Name: 'Hidden', Tags: ['secret', 'Dawn private'] }), key)).status, 204);
+    assert.equal((await post(ids.hidden, JSON.stringify({ Name: 'Hidden', Tags: ['secret', 'Dawn private'] }), key.AccessToken)).status, 204);
     const movie = await get(detail);
     assert.deepEqual(movie.Genres, ['Documentary']);
     assert.deepEqual(movie.GenreItems.map((row: { Name: string }) => row.Name), movie.Genres);
@@ -164,12 +164,13 @@ async function setup(t: import('node:test').TestContext, { writable = true, save
     const path = '/Tags?SearchTerm=Dawn&IncludeItemTypes=Movie';
     assert.deepEqual(await get(path + '&Limit=1'), { Items: [country], TotalRecordCount: 0 });
     const page = path + '&EnableTotalRecordCount=true&Limit=1';
-    assert.deepEqual(await get(page + '&StartIndex=1'), { Items: [hills], TotalRecordCount: 2 });
-    assert.deepEqual(await get(page + '&StartIndex=2'), { Items: [], TotalRecordCount: 2 });
-    assert.deepEqual(await get(page + '&SortOrder=Descending'), { Items: [hills], TotalRecordCount: 2 });
+    assert.deepEqual(await get(page + '&StartIndex=1'), { Items: [hills], TotalRecordCount: 0 });
+    assert.deepEqual(await get(page + '&StartIndex=2'), { Items: [], TotalRecordCount: 0 });
+    assert.deepEqual(await get(page + '&SortOrder=Descending'), { Items: [hills], TotalRecordCount: 0 });
     assert.deepEqual((await get('/Tags?SearchTerm=HILLS')).Items, [hills]);
     const unrestricted = await get(path + '&EnableTotalRecordCount=true', readerLogin.AccessToken);
-    assert.equal(unrestricted.TotalRecordCount, 3);
+    assert.equal(unrestricted.TotalRecordCount, 0);
+    assert.deepEqual(unrestricted.Items.map((row: { Name: string }) => row.Name), ['Dawn country', 'Dawn hills', 'Dawn private']);
     const hidden = unrestricted.Items.find((entry: { Name: string }) => entry.Name === 'Dawn private');
     assert.ok(hidden);
     const byTag = '/Items?Recursive=true&IncludeItemTypes=Movie&Fields=Tags&TagIds=';

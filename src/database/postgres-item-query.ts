@@ -1058,7 +1058,8 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   if (query.tagids?.length) {
     const ids = bindIdArray(query.tagids, 'tagids');
     predicates.push(`EXISTS (SELECT 1 FROM ${itemValuesMap} link JOIN ${itemValues} tag
-      ON tag."ItemValueId" = link."ItemValueId" WHERE link."ItemId" = i."Id" AND tag."Type" = 4
+      ON ${normalizedId('tag."ItemValueId"')} = ${normalizedId('link."ItemValueId"')}
+      WHERE ${normalizedId('link."ItemId"')} = ${normalizedId('i."Id"')} AND tag."Type" = 4
       AND ${normalizedId('tag."ItemValueId"')} = ANY(${ids}))`);
   }
   const includedTags = (query.tags ?? []).filter((tag): tag is string => tag != null);

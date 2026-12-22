@@ -8,7 +8,6 @@ import type { ItemDto } from './dto-contracts.js';
 import type { EmbyTagPage } from './query.js';
 
 interface TagRow { id: Buffer; name: Buffer }
-type PageRow = { total: number; id: Buffer | null; name: Buffer | null };
 const pair = (row: TagRow) => ({ Name: decodeNativeTextBytes(row.name), Id: dtoId(decodeNativeTextBytes(row.id)) });
 
 // Emby uses linked records for tags. Resolve the real ItemValues keys once per
@@ -54,15 +53,12 @@ export async function queryEmbyTags(db: PostgresDatabase, plan: ItemQuerySql, pa
   const text = `WITH visible AS (${plan.text}), labels AS (
       SELECT DISTINCT tag."ItemValueId" AS id, tag."Value" AS name, ${clean} AS sort_name
       FROM visible
-      JOIN ${schema}."ItemValuesMap" link ON link."ItemId" = visible."Id"
-      JOIN ${schema}."ItemValues" tag ON tag."ItemValueId" = link."ItemValueId"
+      JOIN ${schema}."ItemValuesMap" link ON ${sql.guidKey('link."ItemId"')} = ${sql.guidKey('visible."Id"')}
+      JOIN ${schema}."ItemValues" tag ON ${sql.guidKey('tag."ItemValueId"')} = ${sql.guidKey('link."ItemValueId"')}
       WHERE ${conditions.join(' AND ')}
     )
-    SELECT total, id, name FROM
-      (${page.count ? 'SELECT count(*)::int AS total FROM labels' : 'SELECT 0 AS total'}) totals
-    LEFT JOIN (SELECT * FROM labels ORDER BY ${order} OFFSET ${bind(page.startIndex)} LIMIT ${bind(page.limit ?? null)}) page ON true
-    ORDER BY ${order}`;
-  const { rows } = await db.client.query<PageRow>(text, values);
-  return { Items: rows.flatMap(({ id, name }) => id && name ? [pair({ id, name })] : []),
-    TotalRecordCount: rows[0]?.total ?? 0 };
+    SELECT id, name FROM labels ORDER BY ${order} OFFSET ${bind(page.startIndex)} LIMIT ${bind(page.limit ?? null)}`;
+  const { rows } = await db.client.query<TagRow>(text, values);
+  // The 4.9.1.0 Tags endpoint always sends zero, even for EnableTotalRecordCount=true.
+  return { Items: rows.map(pair), TotalRecordCount: 0 };
 }

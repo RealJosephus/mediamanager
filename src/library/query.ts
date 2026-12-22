@@ -33,7 +33,6 @@ export interface EmbyTagPage {
   startsWith?: string;
   lowerBound?: string;
   upperBound?: string;
-  count: boolean;
 }
 
 type QueryFlag = SetMember<typeof bools> | 'wassearched' | 'canedititems' | 'groupprogramsbyseries' | 'hasaired' | 'isresumable' | 'isfolder' | 'projecttomedia' | 'likes' | 'favoriteorlikes';
