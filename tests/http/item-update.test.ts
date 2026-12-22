@@ -135,6 +135,57 @@ async function setup(t: import('node:test').TestContext, { writable = true, save
       assert.doesNotMatch(item.Data!, /"Video3DFormat"/u);
     }
   });
+  test('Emby linked names override stale lists and tag lookup pages include only visible media', options, async t => {
+    const { origin, post, login, key, readerLogin } = await setup(t, { saveLocal: false });
+    const data = (path: string, token = login.AccessToken, client = 'Emby Web') => fetch(origin + '/emby' + path,
+      { headers: { Authorization: `MediaBrowser Client="${client}", Device="Test", DeviceId="item-edit-device", Version="1", Token="${token}"` } });
+    const get = async (path: string, token?: string, client?: string) => {
+      const response = await data(path, token, client);
+      assert.equal(response.status, 200, path);
+      return response.json();
+    };
+    const detail = '/Items/' + ids.movie;
+    const edits = { Name: 'Mountain', Tags: ['Old label'], Genres: ['Adventure'],
+      TagItems: [{ Name: 'Dawn hills' }, { Name: 'Dawn country' }], GenreItems: [{ Name: 'Documentary' }] };
+    assert.equal((await post(ids.movie, JSON.stringify(edits))).status, 204);
+    const jellyfin = await get(detail, undefined, 'Jellyfin Web');
+    assert.deepEqual(jellyfin.Tags, edits.Tags);
+    assert.deepEqual(jellyfin.Genres, edits.Genres);
+    assert.ok(!Object.hasOwn(jellyfin, 'TagItems'));
+    const edit = (body: object) => post(ids.movie, JSON.stringify(body), login.AccessToken, '/emby');
+    assert.equal((await edit(edits)).status, 204);
+    assert.equal((await post(ids.hidden, JSON.stringify({ Name: 'Hidden', Tags: ['secret', 'Dawn private'] }), key)).status, 204);
+    const movie = await get(detail);
+    assert.deepEqual(movie.Genres, ['Documentary']);
+    assert.deepEqual(movie.GenreItems.map((row: { Name: string }) => row.Name), movie.Genres);
+    assert.deepEqual(movie.TagItems.map((row: { Name: string }) => row.Name), ['Dawn hills', 'Dawn country']);
+    const [hills, country] = movie.TagItems;
+    for (const tag of movie.TagItems) assert.match(tag.Id, /^[a-f0-9]{32}$/u);
+    const path = '/Tags?SearchTerm=Dawn&IncludeItemTypes=Movie';
+    assert.deepEqual(await get(path + '&Limit=1'), { Items: [country], TotalRecordCount: 0 });
+    const page = path + '&EnableTotalRecordCount=true&Limit=1';
+    assert.deepEqual(await get(page + '&StartIndex=1'), { Items: [hills], TotalRecordCount: 2 });
+    assert.deepEqual(await get(page + '&StartIndex=2'), { Items: [], TotalRecordCount: 2 });
+    assert.deepEqual(await get(page + '&SortOrder=Descending'), { Items: [hills], TotalRecordCount: 2 });
+    assert.deepEqual((await get('/Tags?SearchTerm=HILLS')).Items, [hills]);
+    const unrestricted = await get(path + '&EnableTotalRecordCount=true', readerLogin.AccessToken);
+    assert.equal(unrestricted.TotalRecordCount, 3);
+    const hidden = unrestricted.Items.find((entry: { Name: string }) => entry.Name === 'Dawn private');
+    assert.ok(hidden);
+    const byTag = '/Items?Recursive=true&IncludeItemTypes=Movie&Fields=Tags&TagIds=';
+    assert.deepEqual((await get(byTag + hidden.Id)).Items, []);
+    const found = await get(byTag + hills.Id + ',' + country.Id);
+    assert.equal(found.TotalRecordCount, 1);
+    assert.equal(found.Items[0].Id, movie.Id);
+    assert.deepEqual(found.Items[0].TagItems, movie.TagItems);
+    assert.equal((await edit({ ...edits, TagItems: [{ Id: country.Id }] })).status, 400);
+    assert.deepEqual((await get(detail)).TagItems, movie.TagItems);
+    assert.equal((await edit({ ...edits, TagItems: [], GenreItems: [] })).status, 204);
+    assert.deepEqual((await get(detail)).TagItems, []);
+    assert.deepEqual((await get(detail)).Genres, []);
+    assert.deepEqual(await get(page), { Items: [], TotalRecordCount: 0 });
+  });
+
   test(`${dialect}: item details serialize field locks by name and retain unknown enum ordinals`, options, async t => {
     const { post, origin, login, database } = await setup(t);
     const names = ['Cast', 'Genres', 'ProductionLocations', 'Studios', 'Tags', 'Name', 'Overview', 'Runtime', 'OfficialRating'];

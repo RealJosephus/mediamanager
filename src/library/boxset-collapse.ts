@@ -41,7 +41,7 @@ const nullableCriteria = [
   'islocked', 'isplaceholder', 'minindexnumber',
 ] as const;
 const collectionCriteria = [
-  'genres', 'genreids', 'imagetypes', 'personids', 'ids', 'studioids', 'videotypes', 'years', 'tags', 'officialratings',
+  'genres', 'genreids', 'imagetypes', 'personids', 'ids', 'studioids', 'videotypes', 'years', 'tags', 'tagids', 'officialratings',
 ] as const;
 const disallowedSorts = new Set(['communityrating', 'criticrating', 'runtime']);
 const allowCollapsing = (query: BoxSetCollapseQuery) => !nullableCriteria.some(key => query[key] != null)

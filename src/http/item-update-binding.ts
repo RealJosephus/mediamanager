@@ -1,7 +1,8 @@
 import resource from './resources/item-update-schema.json' with { type: 'json' };
 import { bindJsonModel, validateJsonModel } from './json-model-binding.js';
 import { readJsonModelResource } from './json-model-resource.js';
-import { BindingError } from './binding.js';
+import { BindingError, member } from './binding.js';
+import type { RouteBindingContext } from './route-contracts.js';
 import { failureProperty } from '../core/operation-failure.js';
 import { isJsonDateTime } from './json-date-time.js';
 import type { JsonModelObject } from './json-model-binding.js';
@@ -42,9 +43,25 @@ function isBoundItemEdit(value: JsonModelObject): value is JsonModelObject & Ite
     && stringDictionary(value.ProviderIds) && arrayOf(nullable(person))(value.People);
 }
 
-export function bindItemUpdate(body: unknown, source?: string | null) {
+// Emby Web submits the full item. Its editor updates the linked records, but
+// the old Genres string array can still be present on the same document.
+function bindEmbyLists(input: object, value: JsonModelObject) {
+  for (const [source, target] of [['TagItems', 'Tags'], ['GenreItems', 'Genres']] as const) {
+    const records = member(input, source);
+    if (records == null) continue;
+    if (!Array.isArray(records)) throw new BindingError(source, 'An array of linked items is required.');
+    value[target] = records.map((record, index) => {
+      const name = record && typeof record === 'object' && !Array.isArray(record) ? member(record, 'Name') : undefined;
+      if (typeof name !== 'string' || !name.trim()) throw new BindingError(`${source}[${index}].Name`, 'A name is required.');
+      return name;
+    });
+  }
+}
+
+export function bindItemUpdate(body: unknown, source?: string | null, context?: RouteBindingContext) {
   const value = bindJsonModel(body, { schema, root, source });
   if (value == null) throw new BindingError('', 'A non-empty request body is required.');
+  if (context?.embyClient && body && typeof body === 'object') bindEmbyLists(body, value);
   const validated = validateJsonModel(value, { schema, root });
   if (!isBoundItemEdit(validated)) throw new TypeError('Expected bound native item edit input.');
   return validated;

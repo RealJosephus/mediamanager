@@ -8,7 +8,7 @@ type ItemQueryFlag = 'islocked' | 'isseries' | 'isfolder' | 'ismovie' | 'isairin
   | 'ishd' | 'is4k' | 'hasofficialrating' | 'hasparentalrating' | 'hasthemesong' | 'hasthemevideo'
   | 'hasspecialfeature' | 'hastrailer' | 'wassearched' | 'canedititems' | 'groupprogramsbyseries';
 
-type ItemQueryList = 'ids' | 'listitemids' | 'excludeitemids' | 'includeitemtypes' | 'excludeitemtypes' | 'mediatypes'
+type ItemQueryList = 'ids' | 'listitemids' | 'tagids' | 'excludeitemids' | 'includeitemtypes' | 'excludeitemtypes' | 'mediatypes'
   | 'channelids' | 'albumids' | 'audiolanguages' | 'subtitlelanguages' | 'fields'
   | 'officialratings' | 'personids' | 'persontypes' | 'artistids' | 'artistcleannames' | 'albumartistids'
   | 'contributingartistids' | 'excludeartistids' | 'genreids' | 'studioids' | 'studionames' | 'studiocleannames';

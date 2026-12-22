@@ -75,7 +75,7 @@ const SUPPORTED_FILTERS = new Set<string>([
   'minparentalrating', 'maxparentalrating', 'minindexnumber', 'seriesstatuses', 'imagetypes', 'person',
   'personids', 'persontypes', 'artistids', 'artistcleannames', 'albumartistids',
   'contributingartistids', 'excludeartistids', 'genreids', 'studioids', 'studionames',
-  'studiocleannames', 'adjacentto', 'wassearched', 'listitemids', 'canedititems', 'groupprogramsbyseries'
+  'studiocleannames', 'adjacentto', 'wassearched', 'listitemids', 'tagids', 'canedititems', 'groupprogramsbyseries'
 ] satisfies (keyof PostgresItemQuery)[]);
 
 const SORT_COLUMNS = new Map(Object.entries({
@@ -1054,6 +1054,12 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
     predicates.push(genreIdsPlan.emptyMatchesAll
       ? `(NOT EXISTS (SELECT 1 FROM requested_genre_ids) OR ${relatedGenre})`
       : relatedGenre);
+  }
+  if (query.tagids?.length) {
+    const ids = bindIdArray(query.tagids, 'tagids');
+    predicates.push(`EXISTS (SELECT 1 FROM ${itemValuesMap} link JOIN ${itemValues} tag
+      ON tag."ItemValueId" = link."ItemValueId" WHERE link."ItemId" = i."Id" AND tag."Type" = 4
+      AND ${normalizedId('tag."ItemValueId"')} = ANY(${ids}))`);
   }
   const includedTags = (query.tags ?? []).filter((tag): tag is string => tag != null);
   const excludedTags: string[] = [];

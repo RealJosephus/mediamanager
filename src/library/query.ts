@@ -25,11 +25,22 @@ const integers = new Set(['startindex', 'limit', 'indexnumber', 'parentindexnumb
 const doubles = new Set(['mincommunityrating', 'mincriticrating'] as const);
 const strings = new Set(['parentid', 'userid', 'adjacentto', 'searchterm', 'namestartswith', 'namestartswithorgreater', 'namelessthan', 'minpremieredate', 'maxpremieredate', 'mindatelastsaved', 'mindatelastsavedforuser', 'minofficialrating', 'maxofficialrating', 'person'] as const);
 type SetMember<Values> = Values extends ReadonlySet<infer Value> ? Value : never;
+export interface EmbyTagPage {
+  startIndex: number;
+  limit?: number;
+  descending: boolean;
+  searchTerm?: string;
+  startsWith?: string;
+  lowerBound?: string;
+  upperBound?: string;
+  count: boolean;
+}
+
 type QueryFlag = SetMember<typeof bools> | 'wassearched' | 'canedititems' | 'groupprogramsbyseries' | 'hasaired' | 'isresumable' | 'isfolder' | 'projecttomedia' | 'likes' | 'favoriteorlikes';
 type QueryList = Exclude<keyof typeof arrays, 'years'> | 'sortby' | 'sortorder' | 'videotypes' | 'seriesstatuses'
   | 'imagetypes' | 'audiolanguages' | 'subtitlelanguages' | 'artists' | 'albums' | 'genres' | 'studios' | 'tags' | 'officialratings'
   | 'personids' | 'persontypes' | 'albumids' | 'artistids' | 'albumartistids' | 'contributingartistids' | 'excludeartistids'
-  | 'genreids' | 'studioids' | 'listitemids';
+  | 'genreids' | 'studioids' | 'listitemids' | 'tagids';
 export type ParsedItemQuery = Partial<Record<QueryFlag, boolean>> & Partial<Record<QueryList, string[]>>
   & Partial<Record<SetMember<typeof integers> | SetMember<typeof doubles>, number>> & Partial<Record<SetMember<typeof strings>, string>>
   & { years?: number[]; minparentalrating?: RatingScore; maxparentalrating?: RatingScore };
@@ -310,9 +321,9 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
     const key = name.toLowerCase();
     // Only Emby binds IsFolder directly. Jellyfin binds Filters=IsFolder.
     if (transport.has(key) || !embyClient && key === 'isfolder') continue;
-    if (embyClient && key === 'listitemids') {
+    if (embyClient && (key === 'listitemids' || key === 'tagids')) {
       const ids = queryValues(raw).flatMap(value => String(value ?? '').split(',')).map(value => value.trim()).filter(Boolean);
-      if (ids.length) (query.listitemids ??= []).push(...ids.map(guid));
+      if (ids.length) (query[key] ??= []).push(...ids.map(guid));
       continue;
     }
     if (['sortby', 'sortorder', 'videotypes', 'seriesstatus', 'imagetypes', 'audiolanguages', 'subtitlelanguages', 'albums', 'albumids', 'artists', 'artistids', 'albumartistids',

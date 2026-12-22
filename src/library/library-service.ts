@@ -13,7 +13,7 @@ import { parentChainForItem, userRootItem } from './collection-membership.js';
 import type { CollectionState } from './collection-membership.js';
 import { canDeleteItem, hasFileProtocol } from './delete-permission.js';
 import { requireNativeList } from './item-relations.js';
-import { parseQuery, resolveOfficialRatingRanges, binaryCompare } from './query.js';
+import { parseQuery, resolveOfficialRatingRanges, binaryCompare, type EmbyTagPage } from './query.js';
 import { dtoOptions, prefetchPostgresDtoRelations, projectItem, projectUserData, projectSearchHints, mediaSources } from './dto.js';
 import { sortMediaSources } from './media-versions.js';
 import { selectDefaultTracks } from './media-streams.js';
@@ -30,6 +30,7 @@ import { prepareUserRootNavigation } from './user-root-navigation.js';
 import { withPostgresCachedFolderChildren } from './postgres-cached-folder-children.js';
 import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
+import { attachEmbyTags, queryEmbyTags } from './postgres-emby-tags.js';
 import { createPostgresFolderLinksQuery } from './postgres-folder-links-query.js';
 import { createPostgresFolderCollectionCollapse } from './postgres-folder-collection-collapse.js';
 import { MetadataImageAssets } from '../metadata/image-assets.js';
@@ -1779,6 +1780,21 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
 
   async queryItems(input: RequestQuery = {}, { user = null, isApiKey = false, fromUserViewChildren = false, embyClient = false, signal }: ItemQueryRequestOptions = {}) {
     return this.#queryItems<never>(input, { user, isApiKey, fromUserViewChildren, embyClient, signal }, true);
+  }
+
+  async queryTags(input: URLSearchParams, { user, signal, isApiKey }: ItemQueryRequestOptions, page: EmbyTagPage) {
+    // Paging, search and alphabetical bounds describe tags here. Media filters
+    // and parent authorization still go through the ordinary items controller.
+    const tagOptions = new Set(['limit', 'startindex', 'sortby', 'sortorder', 'searchterm', 'fields', 'enabletotalrecordcount',
+      'namestartswith', 'namestartswithorgreater', 'namelessthan', 'recursive', 'collapseboxsetitems']);
+    const media = new URLSearchParams([...input].filter(([key]) => !tagOptions.has(key.toLowerCase())));
+    media.set('Recursive', 'true');
+    media.set('CollapseBoxSetItems', 'false');
+    let result: Awaited<ReturnType<typeof queryEmbyTags>> = { Items: [], TotalRecordCount: 0 };
+    await this.#queryItems(media, { user, signal, isApiKey, embyClient: true }, async (db, plan) => {
+      result = await queryEmbyTags(db, plan, page);
+    });
+    return result;
   }
 
   async queryItemTypes(input: URLSearchParams, { user, signal, isApiKey }: ItemQueryRequestOptions,
@@ -3750,9 +3766,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           ? await this.#filterPostgresStandalonePage(db, items, user, state, { skipRelatedNameCheck: true })
           : items;
         await this.#prefetchPostgresDtos(projectionItems, state, user, options);
+        const tagged: ItemDto[] = [];
         for (const item of projectionItems) {
           signal?.throwIfAborted();
           const dto = await projectItem(item, state, user, options, this.options);
+          if (embyClient && dto.Tags) tagged.push(dto);
           if (embyClient && item.Type === 'Playlist') dto.CanEditItems = canEditPlaylist(item, user);
           if (playlist) {
             const entry = entryIds.get(idKey(item.Id))?.shift();
@@ -3761,6 +3779,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           }
           Items.push(dto);
         }
+        if (tagged.length) await attachEmbyTags(db, tagged);
       }, [() => state.dispose({ session: db })], 'Item query page cleanup failed.');
     });
     const totalRecordCount = !project || searchScores || projectToMedia ? total : dispatch.pageResult ? Items.length
@@ -4393,6 +4412,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const options = { ...dtoOptions(parseQuery(query), true), precomputedDeleteFolders: false };
       if (['LiveTvChannel', 'LiveTvProgram'].includes(item.Type)) await this.#prefetchPostgresDtos([item], state, user, options);
       const dto = await projectItem(item, state, user, options, this.options);
+      if (embyClient) await attachEmbyTags(db, [dto]);
       if (embyClient && item.Type === 'Playlist') dto.CanEditItems = canEditPlaylist(item, user);
       return dto;
     }, { channelViews: Boolean(user && requestsItemField(query, 'ItemCounts', true)), channelItems: requestsItemField(query, 'CanDelete', true) });
