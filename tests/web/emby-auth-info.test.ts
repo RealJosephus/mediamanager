@@ -2,6 +2,7 @@ import { fixtureValue } from '../helpers/required-fixture.ts';
 import { declareFileTestResource } from '../helpers/file-test-resource.ts';
 import { waitForTaskCompletion } from '../helpers/wait-for-reviewed-scan.ts';
 import { refreshGuideTaskId } from '../../src/tasks/refresh-guide-task.js';
+import { trickplayImagesTaskId } from '../../src/tasks/trickplay-images-task.js';
 import { failureProperty } from '../../src/core/operation-failure.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -303,8 +304,11 @@ async function editMovie(page: Page, fixture: WebFixture, waitForView: () => Pro
     const choices = page.locator('.emby-input-actionsheet:visible');
     await choices.waitFor();
     if (!items.length) {
-      // Escape dismisses the underlying prompt as well. Click on its label
-      // through the suggestion backdrop, just above the focused text box.
+      // The unmodified dialog installs its backdrop handlers after showing
+      // the sheet. Escape also dismisses the prompt, so wait for the real
+      // pointer handlers before clicking above the input.
+      await page.waitForFunction(() => Array.from(document.querySelectorAll('.emby-input-actionsheet.opened'))
+        .some(sheet => typeof Reflect.get(sheet, 'boundDocumentClick') === 'function'));
       const box = await input.boundingBox();
       assert.ok(box && box.y > 10);
       await page.mouse.click(box.x + box.width / 2, box.y - 10);
@@ -407,6 +411,68 @@ test('unmodified hosted Emby Web edits movie metadata and reopens the saved fiel
   timeout: 240000,
 }, () => runEmbyWeb('metadata'));
 
+async function prepareTimeline(fixture: WebFixture) {
+  const watch = new AbortController();
+  try {
+    const [completion] = await Promise.all([
+      waitForTaskCompletion(fixture.application.tasks, trickplayImagesTaskId, {
+        signal: AbortSignal.any([watch.signal, AbortSignal.timeout(60000)]),
+      }),
+      fixture.administratorRequest('/ScheduledTasks/Running/' + trickplayImagesTaskId, { method: 'POST' })
+        .then(response => assert.equal(response.status, 204)),
+    ]);
+    assert.ok(completion);
+    const [{ Result }] = completion;
+    assert.equal(Result.Status, 'Completed', Result.ErrorMessage);
+    const item = fixture.media!.item!;
+    const detail = await fixture.administratorRequest('/emby/Users/' + fixture.userId + '/Items/' + item.Id);
+    assert.equal(detail.status, 200);
+    assert.equal((await detail.json()).HasThumbnailSet, true, 'A scheduled extraction must publish the scanned movie thumbnails');
+  } finally { watch.abort(); }
+}
+
+async function hoverTimeline(page: Page, fixture: WebFixture, movieId: string) {
+  const prefix = '/emby/items/' + movieId.toLowerCase();
+  const responseFor = (path: string) => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === fixture.origin && url.pathname.toLowerCase() === prefix + path && response.request().method() === 'GET';
+  });
+  const slider = page.locator('.videoOsdPositionSlider:visible').first();
+  const [list] = await Promise.all([responseFor('/thumbnailset'), (async () => {
+    const bounds = await page.locator('video:visible').first().boundingBox();
+    assert.ok(bounds);
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, { steps: 4 });
+    await slider.hover();
+  })()]);
+  assert.equal(list.status(), 200);
+  const manifest = await list.json() as { AspectRatio: number; Thumbnails: Array<{ ImageTag: string; PositionTicks: number }> };
+  assert.ok(manifest.AspectRatio > 0 && manifest.Thumbnails.length > 1);
+  for (const { ImageTag } of manifest.Thumbnails) fixture.secrets.add(ImageTag);
+  assert.equal(new URL(list.url()).searchParams.get('Width'), '400');
+  // The list is fetched asynchronously on the first hover. Move to a
+  // different position once it is available to render the selected frame.
+  const box = await slider.boundingBox();
+  assert.ok(box);
+  const [image] = await Promise.all([responseFor('/images/thumbnail'),
+    slider.hover({ position: { x: box.width * 0.72, y: box.height / 2 } })]);
+  assert.equal(image.status(), 200);
+  assert.match(image.headers()['content-type']!, /^image\/jpeg\b/iu);
+  const query = new URL(image.url()).searchParams;
+  const ticks = Number(query.get('PositionTicks'));
+  assert.ok(ticks > 0 && manifest.Thumbnails.some(frame => frame.PositionTicks === ticks && frame.ImageTag === query.get('tag')));
+  const bubble = page.locator('.sliderBubble.chapterThumbImageContainer:visible').first();
+  const decoded = await bubble.evaluate(async (element, expected) => {
+    const url = getComputedStyle(element).backgroundImage.match(/^url\(["']?([^"']+)["']?\)$/u)?.[1];
+    if (!url || url !== expected) return;
+    const frame = new Image();
+    frame.src = url;
+    await frame.decode();
+    return { width: frame.naturalWidth, height: frame.naturalHeight };
+  }, image.url());
+  assert.ok(decoded && decoded.width > 0 && decoded.height > 0);
+  assert.ok(Math.abs(decoded.width / decoded.height - manifest.AspectRatio) < 0.02);
+}
+
 async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'metadata') {
   const administrator = scenario === 'transcoding' || scenario === 'metadata';
   const output = path.join(validationOutputRoot(), `emby-${scenario}-${randomUUID()}`);
@@ -450,8 +516,13 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'met
       runtimeManifest: web.receipt.runtimeManifest.sha256, declaredChecksumDifferences: web.receipt.declaredChecksumDifferences };
     const audioFixture = scenario === 'music'
       ? new URL('../playback/fixtures/flac-copy-current/assets/upstream/subset/60 - mono audio.flac', import.meta.url) : undefined;
-    fixture = await createWebServerFixture({ legacyAuthorization: false, populated: true, resumePlayback: !audioFixture, audioFixture });
+    fixture = await createWebServerFixture({ legacyAuthorization: false, populated: true, resumePlayback: !audioFixture, audioFixture,
+      timeline: scenario === 'auth-info' });
     report.source = fixture.source;
+    if (scenario === 'auth-info') {
+      await prepareTimeline(fixture);
+      report.steps.push('scheduled-movie-preview-extraction');
+    }
     // The viewer and the dashboard operator each use a fresh database and a real login.
     const userResponse = await fixture.administratorRequest(`/Users/${fixture.userId}`);
     assert.equal(userResponse.status, 200);
@@ -814,6 +885,8 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'met
       assert.ok(streamRequest, 'The unmodified client must read the static original under its Emby server base.');
       for (const key of ['Static', 'mediaSourceId', 'deviceId', 'api_key', 'Tag']) assert.ok(streamRequest.queryKeys.includes(key), key);
       report.steps.push('authenticated-emby-original');
+      await hoverTimeline(page, fixture, movieId);
+      report.steps.push('decoded-seek-preview');
       await page.locator('video').first().evaluate((element: HTMLVideoElement) => { element.currentTime = 35; });
       await page.waitForFunction(() => Array.from(document.querySelectorAll('video')).some(video =>
         !video.paused && video.readyState >= 2 && video.currentTime >= 36));

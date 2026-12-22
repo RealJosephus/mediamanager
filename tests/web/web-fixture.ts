@@ -147,8 +147,8 @@ export async function serveWebClient(root: string) {
 export type WebLibrary = boolean | 'photos' | 'collections' | 'series' | 'concert';
 
 /** Import the current native database, then use the production entry and public APIs. */
-export async function createWebServerFixture({ populated = false, audioFixture, resumePlayback = false,
-  legacyAuthorization = true, webClientUrl, preparation = {}, signal }: { populated?: WebLibrary; audioFixture?: URL; resumePlayback?: boolean; legacyAuthorization?: boolean; webClientUrl?: string; preparation?: WebPreparation; signal?: AbortSignal } = {}) {
+export async function createWebServerFixture({ populated = false, audioFixture, resumePlayback = false, timeline = false,
+  legacyAuthorization = true, webClientUrl, preparation = {}, signal }: { populated?: WebLibrary; audioFixture?: URL; resumePlayback?: boolean; timeline?: boolean; legacyAuthorization?: boolean; webClientUrl?: string; preparation?: WebPreparation; signal?: AbortSignal } = {}) {
   signal?.throwIfAborted();
   const supplied = await currentNativeSqliteInputs();
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'mediamanager-web-')));
@@ -342,6 +342,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       const collectionType = audioFixture ? 'music' : populated === 'photos' ? 'homevideos' : populated === 'series' ? 'tvshows' : 'movies';
       assert.equal((await administratorRequest(`/Library/VirtualFolders?name=${encodeURIComponent(media.libraryName)}&collectionType=${collectionType}&refreshLibrary=false`, {
         method: 'POST', body: { LibraryOptions: { PathInfos: [{ Path: mediaRoot }], EnableRealtimeMonitor: false,
+          ...timeline && { EnableTrickplayImageExtraction: true, ExtractTrickplayImagesDuringLibraryScan: false },
           EnableInternetProviders: false, PreferredMetadataLanguage: 'en-US' } }
       })).status, 204);
       const completed = waitForLibraryScan(application.tasks, { signal: AbortSignal.timeout(90000) });
