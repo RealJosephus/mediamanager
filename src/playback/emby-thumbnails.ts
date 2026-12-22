@@ -14,6 +14,7 @@ export interface PreviewStore {
   library: TrickplayLibrary;
   store: Pick<PostgresStore<PostgresDatabase>, 'run'>;
   fileSystem: Pick<StorageFileSystem, 'readFile'>;
+  previewMediaFiles?: Pick<StorageFileSystem, 'readFile'>;
 }
 const group = (item: TrickplayItem) => wireGuid(nonemptyId(item.PrimaryVersionId) ? item.PrimaryVersionId : item.Id);
 
@@ -45,16 +46,17 @@ export async function previewLayout(store: PreviewStore['store'], id: string, wi
   return layouts.find(row => row.Width >= width) ?? layouts.at(-1);
 }
 
-export async function previewImage({ library, fileSystem }: PreviewStore, item: TrickplayItem, info: TrickplayInfoRow,
+export async function previewImage({ library, fileSystem, previewMediaFiles = fileSystem }: PreviewStore, item: TrickplayItem, info: TrickplayInfoRow,
   ticks: number, width: number, quality: number, signal: AbortSignal) {
   const frame = ticks / (info.Interval * 10000);
   if (!Number.isSafeInteger(frame) || frame < 0 || frame >= info.ThumbnailCount) return;
   const perSheet = info.TileWidth * info.TileHeight, relative = frame % perSheet;
-  const path = await trickplaySheet(library, item, info, Math.floor(frame / perSheet));
-  if (!path) return;
+  const sheet = await trickplaySheet(library, item, info, Math.floor(frame / perSheet));
+  if (!sheet) return;
+  const files = sheet.withMedia ? previewMediaFiles : fileSystem;
   let bytes: Buffer;
   try {
-    bytes = await fileSystem.readFile(path, { signal, maxBytes: 64 * 1024 * 1024 });
+    bytes = await files.readFile(sheet.path, { signal, maxBytes: 64 * 1024 * 1024 });
   } catch (error) {
     if ((error instanceof RangeError || missingTrickplayImage.has(failureProperty(error, 'code')))
       && !failureProperty(error, 'errors')) return;

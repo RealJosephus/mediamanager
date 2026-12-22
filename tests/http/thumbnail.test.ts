@@ -64,9 +64,10 @@ test('Emby clients read the selected trickplay cells and signed CSS requests res
   const target = await runtime.library.getItemRecord(movie);
   const folders = await runtime.library.getCollectionFolders(target);
   assert.deepEqual(folders.map(folder => folder.Id?.toLowerCase()), [ids.collection]);
-  const sheetPath = await trickplaySheet(runtime.library, target, { ...layout, ItemId: ids.movie }, 0);
-  assert.equal(sheetPath, 'Z:\\EditMedia\\movie.trickplay\\80 - 2x2\\0.jpg');
-  assert.equal(runtime.fileSystem.accessPath(sheetPath), '/media' + folder + '/0.jpg');
+  const sheetFile = await trickplaySheet(runtime.library, target, { ...layout, ItemId: ids.movie }, 0);
+  assert.ok(sheetFile?.withMedia);
+  assert.equal(sheetFile.path, 'Z:\\EditMedia\\movie.trickplay\\80 - 2x2\\0.jpg');
+  assert.equal(runtime.previewMediaFiles.accessPath(sheetFile.path), '/media' + folder + '/0.jpg');
   const readTile = () => get('/Videos/' + movie + '/Trickplay/80/0.jpg', undefined, 'Jellyfin Web');
   const tile = await readTile();
   assert.equal(tile.status, 200);

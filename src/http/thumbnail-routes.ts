@@ -48,7 +48,7 @@ function thumbnailSet(layout: TrickplayInfoRow, sign: (ticks: number) => string)
 export function registerThumbnailRoutes(add: RouteRegistrar, services: PreviewServices) {
   const { authentication, library, store, fileSystem } = services;
   if (!library || !store || !fileSystem?.readFile || !authentication.thumbnailSigner || !authentication.authenticateThumbnail) return;
-  const previews = { library, store, fileSystem };
+  const previews = { library, store, fileSystem, previewMediaFiles: services.previewMediaFiles };
   const signer = authentication.thumbnailSigner.bind(authentication);
   const authenticate = authentication.authenticateThumbnail.bind(authentication);
   add('GET', '/Items/{itemId}/ThumbnailSet', async context => {

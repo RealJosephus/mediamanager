@@ -346,11 +346,11 @@ export class StorageFileSystem<
   rename(identity: string, destination: string): Promise<void> {
     return this.#run(() => this.vfs.rename(this.accessPath(identity), this.accessPath(destination), { overwrite: true }));
   }
-  async copyFile(identity: string, destination: string): Promise<void> { return this.#run(async () => {
-    const sourcePath = this.accessPath(identity), targetPath = this.accessPath(destination);
+  async copyFile(identity: string, destination: string, destinationFiles: StorageFileSystem = this): Promise<void> { return this.#run(async () => {
+    const sourcePath = this.accessPath(identity), targetPath = destinationFiles.accessPath(destination);
     const handle = await this.vfs.openRead(sourcePath);
     await withCleanup(async () => {
-      const source = this.vfs.resolve(sourcePath), target = this.vfs.resolveFileHandle(targetPath, 'w');
+      const source = this.vfs.resolve(sourcePath), target = destinationFiles.vfs.resolveFileHandle(targetPath, 'w');
       // Opening the destination for writing would truncate an unread source.
       // Preserve same-file copies, including mount aliases and local hard links.
       if (source.adapter === target.adapter && source.path === target.path) return;
@@ -364,7 +364,7 @@ export class StorageFileSystem<
         }
         if (from.ino && from.dev != null && from.ino === to?.ino && from.dev === to?.dev) return;
       }
-      await this.vfs.write(targetPath, handle.stream, { overwrite: true, size: readSize(handle) });
+      await destinationFiles.vfs.write(targetPath, handle.stream, { overwrite: true, size: readSize(handle) });
     }, [() => handle.close()]);
   }); }
   open(identity: string, flags?: NativeFileFlags, options?: StorageFileOptions): Promise<NativeStorageFile>;

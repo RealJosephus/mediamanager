@@ -82,7 +82,8 @@ export async function trickplayPlaylist({ library, store }: { library: Trickplay
   return BinaryResult.bytes(Buffer.from(lines.join(EOL)), 'application/vnd.apple.mpegurl; charset=utf-8');
 }
 
-export async function trickplayTile({ library, store, fileSystem }: { library: TrickplayLibrary; store: TrickplayStore; fileSystem: TrickplayFileSystem },
+export async function trickplayTile({ library, store, fileSystem, previewMediaFiles = fileSystem }: {
+  library: TrickplayLibrary; store: TrickplayStore; fileSystem: TrickplayFileSystem; previewMediaFiles?: TrickplayFileSystem },
   itemId: string | undefined, width: number | undefined, index: number | undefined, { user, signal }: TrickplayRequest) {
   let item: TrickplayItem;
   try { item = await library.getItemRecord(itemId, { user }); }
@@ -90,12 +91,12 @@ export async function trickplayTile({ library, store, fileSystem }: { library: T
   const info = await readInfo(store, item.Id, width, signal);
   if (!info) return notFound();
 
-  const filename = await trickplaySheet(library, item, info, index);
-  if (!filename) return notFound();
-  const vfs = fileSystem.vfs;
+  const sheet = await trickplaySheet(library, item, info, index);
+  if (!sheet) return notFound();
+  const files = sheet.withMedia ? previewMediaFiles : fileSystem, { vfs } = files;
   let accessPath: string;
   try {
-    accessPath = fileSystem.accessPath(filename);
+    accessPath = files.accessPath(sheet.path);
     if ((await vfs.stat(accessPath, { signal })).kind !== 'file') return notFound();
   }
   catch (error) {
@@ -111,6 +112,7 @@ export async function trickplaySheet(library: TrickplayLibrary, item: TrickplayI
   const options = library.options.libraryOptions;
   const libraryOptions = !folderId ? undefined : options instanceof Map ? options.get(wireGuid(folderId)) ?? options.get(folderId)
     : options?.[folderId] ?? options?.[wireGuid(folderId)];
-  const directory = trickplayDirectory(item, library.options.dataPath, libraryOptions?.SaveTrickplayWithMedia);
-  if (directory) return imagePathApi(directory).join(directory, `${info.Width} - ${info.TileWidth}x${info.TileHeight}`, `${index}.jpg`);
+  const withMedia = !!libraryOptions?.SaveTrickplayWithMedia;
+  const directory = trickplayDirectory(item, library.options.dataPath, withMedia);
+  if (directory) return { withMedia, path: imagePathApi(directory).join(directory, `${info.Width} - ${info.TileWidth}x${info.TileHeight}`, `${index}.jpg`) };
 }

@@ -127,7 +127,7 @@ import type { ConfigurationValues, NativeEncodingConfiguration, XbmcMetadataConf
 import type { NativeNetworkConfiguration } from './core/network-configuration.js';
 import type { ProductionEnvironment } from './production-target.js';
 import type { LifecycleControl } from './system/lifecycle.js';
-import type { StorageFileSystem } from './storage/files.js';
+import { StorageFileSystem } from './storage/files.js';
 import type { IdentityAccessMap, IdentityReference } from './storage/identity-mapping.js';
 import type { VirtualFileSystem } from './storage/vfs.js';
 import type { ProbeExecutionOptions } from './storage/ffprobe.js';
@@ -305,6 +305,10 @@ export async function createRuntime(options: RuntimeOptions) {
   const identityMap = usesConfiguredStorage ? storage.identityMap : suppliedIdentityMap;
   const ignoreIdentityMap = usesConfiguredStorage ? storage.ignoreIdentityMap : suppliedIgnoreIdentityMap;
   const fileSystem = storage.fileSystem;
+  // Configured storage combines metadata overrides with the media mapping.
+  // A separately supplied media namespace is absent from that fallback.
+  const previewMediaFiles = !usesConfiguredStorage && identityMap ? new StorageFileSystem({ vfs, identityMap }) : fileSystem;
+  if (previewMediaFiles !== fileSystem) rollback.push(() => previewMediaFiles.close());
   const metadataVfs=usesConfiguredStorage?storage.metadataVfs:vfs;
   const metadataIdentityMap=usesConfiguredStorage?storage.metadataIdentityMap:identityMap;
   const storageReadiness: { ready: boolean; error: unknown } = { ready: false, error: null };
@@ -570,7 +574,7 @@ export async function createRuntime(options: RuntimeOptions) {
   const chapterImages = probe && applicationPaths.metadataPath && new ChapterImages({ playback, probe, fileSystem, applicationPaths,
     getConfiguration: currentConfiguration, onError });
   if (chapterImages) probe.chapterImages = chapterImages;
-  const trickplay = probe && dataPath && new TrickplayGeneration({ playback, probe, fileSystem, getConfiguration: currentConfiguration, onError });
+  const trickplay = probe && dataPath && new TrickplayGeneration({ playback, probe, fileSystem, previewMediaFiles, getConfiguration: currentConfiguration, onError });
   if (trickplay) rollback.push(() => trickplay.close());
   rollback.push(() => { playback.beginClose(); return playback.drainSubtitlePreparations(); });
   const { cachePath: imageCachePath, ...imageProcessorOptions } = imageOptions;
@@ -960,7 +964,7 @@ export async function createRuntime(options: RuntimeOptions) {
   const stopStorageObserver = () => { stopStorageAdmission(); stopBeforeStorageObserver(); stopAfterStorageObserver(); };
   rollback.push(stopStorageObserver);
   const baseServices = {
-    storage, storageReadiness, fileSystem, get configuration() { return currentConfiguration(); },
+    storage, storageReadiness, fileSystem, previewMediaFiles, get configuration() { return currentConfiguration(); },
     get networkConfiguration() { return getNetworkConfiguration(); }, getNetworkConfiguration, getSmartApiUrl, network, baseUrl, publicAddress,
     store, activities, users, devices, library, itemCreation, itemDeletion, unsafeItemDeletion, folderValidation, linkedChildReferences, playlists,
     topLevelValidation, libraryScanHost, libraryScanLifecycle, libraryScanner, metadataScanner, artistsPostScanTask, genresPostScanTask,
@@ -1214,6 +1218,7 @@ export async function createRuntime(options: RuntimeOptions) {
       await attempt(() => sessions.close());
       await attempt(() => plugins.close());
       await attempt(() => activities.close());
+      if (previewMediaFiles !== fileSystem) await attempt(() => previewMediaFiles.close());
       await attempt(() => storage.close());
       await attempt(() => linkedChildren.flushReleases());
       await attempt(() => linkedChildren.close());

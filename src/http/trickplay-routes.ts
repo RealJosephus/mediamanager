@@ -11,9 +11,10 @@ interface TrickplayRouteServices {
   library?: TrickplayLibrary;
   store?: Pick<PostgresStore<PostgresDatabase>, 'run'>;
   fileSystem?: Pick<StorageFileSystem, 'accessPath' | 'vfs'>;
+  previewMediaFiles?: Pick<StorageFileSystem, 'accessPath' | 'vfs'>;
 }
 
-export function registerTrickplayRoutes(add: RouteRegistrar, { library, store, fileSystem }: TrickplayRouteServices) {
+export function registerTrickplayRoutes(add: RouteRegistrar, { library, store, fileSystem, previewMediaFiles }: TrickplayRouteServices) {
   if (!library || !store || !fileSystem) return;
   const bind = (context: { query: QueryValues; params: RouteParameters }) => {
     const itemId = guidValue(context.params.itemId, 'itemId');
@@ -22,6 +23,6 @@ export function registerTrickplayRoutes(add: RouteRegistrar, { library, store, f
   };
   add('GET', '/Videos/{itemId}/Trickplay/{width}/tiles.m3u8', context => trickplayPlaylist({ library, store },
     ...bind(context), { user: context.auth.User, token: context.auth.Token, embyClient: context.embyClient, signal: context.signal }));
-  add('GET', '/Videos/{itemId}/Trickplay/{width}/{index}.jpg', context => trickplayTile({ library, store, fileSystem },
+  add('GET', '/Videos/{itemId}/Trickplay/{width}/{index}.jpg', context => trickplayTile({ library, store, fileSystem, previewMediaFiles },
     ...bind(context), integerValue(context.params.index, 'index'), { user: context.auth.User, signal: context.signal }));
 }
