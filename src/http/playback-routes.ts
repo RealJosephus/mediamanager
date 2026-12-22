@@ -1,5 +1,7 @@
 import { HttpResult, BindingError, member, queryValue, booleanValue, integerValue, guidValue, httpError } from './binding.js';
 import { validatePlaybackBody } from './playback-binding.js';
+import { embyAudioSources } from './emby-dto.js';
+import type { LyricService } from '../lyrics/service.js';
 import { bindOpenLiveStreamBody, bindOpenLiveStreamQuery, openLiveStreamOptions, bindCloseLiveStreamQuery,
   bindLiveStreamFileContainer } from './live-stream-binding.js';
 import { clrTrim } from '../metadata/whitespace.js';
@@ -171,7 +173,9 @@ function bindUniversalAudioQuery(query: QueryValues) {
 type PlaybackRouteService = Pick<PlaybackService, 'info' | 'universalAudio' | 'openLiveStream' | 'closeLiveStream' | 'liveStreamFile' | 'attachment'
   | 'file' | 'download' | 'remuxStream' | 'stopHls' | 'hlsStream' | 'externalAudio' | 'subtitleHlsPlaylist' | 'subtitle'>;
 
-export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }: { playback?: PlaybackRouteService; users: Pick<UserService, 'getUser'> }) {
+export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, lyrics }: {
+  playback?: PlaybackRouteService; users: Pick<UserService, 'getUser'>; lyrics?: Pick<LyricService, 'read'>;
+}) {
   if (!playback) return;
   const query = (context: { query: QueryValues }, name: string) => queryValue(context.query, name);
   const itemId = (context: Pick<RouteContext, 'params'>) => guidValue(context.params.itemId, 'itemId');
@@ -187,7 +191,8 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
     const options = method === 'POST' || context.embyClient ? bindPlayback(context) : {};
     const info = await playback.info(itemId(context), { ...options, auth: context.auth, user: await user(context, options.UserId),
       posted: method === 'POST', embyClient: context.embyClient, remoteEndPoint: context.remoteEndPoint, request: context.request, signal: context.signal });
-    return new HttpResult(200, info, { headers: { 'Cache-Control': 'private, no-store' } });
+    const result = context.embyClient ? embyAudioSources(info, options.SubtitleStreamIndex) : info;
+    return new HttpResult(200, result, { headers: { 'Cache-Control': 'private, no-store' } });
   }, { body: method === 'POST', optionalBody: true, bindBody: validatePlaybackBody });
   for (const method of ['GET', 'HEAD']) add(method, '/Audio/{itemId}/universal', async context => {
     const id = itemId(context), options = context.queryInput;
@@ -304,10 +309,13 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
     add('GET', route, async context => playback.subtitle(guidValue(query(context, 'itemId') ?? context.params.itemId, 'itemId'),
       query(context, 'mediaSourceId') ?? context.params.mediaSourceId, integerValue(query(context, 'index') ?? context.params.index, 'index'),
       query(context, 'format') ?? context.params.format, { user: context.auth.User,
+        readLyrics: context.embyClient && lyrics ? (id, streamIndex) =>
+          lyrics.read(id, { user: context.auth.User, streamIndex, signal: context.signal }) : undefined,
         startPositionTicks: longValue(query(context, 'startPositionTicks') ?? context.params.startPositionTicks, 'startPositionTicks', 0n),
         endPositionTicks: longValue(query(context, 'endPositionTicks'), 'endPositionTicks', 0n),
         copyTimestamps: booleanValue(query(context, 'copyTimestamps'), 'copyTimestamps', false),
         addVttTimeMap: booleanValue(query(context, 'addVttTimeMap'), 'addVttTimeMap', false),
-        vttTimestampMapMpegts: longValue(query(context, 'vttTimestampMapMpegts'), 'vttTimestampMapMpegts') }));
+        vttTimestampMapMpegts: longValue(query(context, 'vttTimestampMapMpegts'), 'vttTimestampMapMpegts') }),
+    { abortOnDisconnect: true });
   }
 }

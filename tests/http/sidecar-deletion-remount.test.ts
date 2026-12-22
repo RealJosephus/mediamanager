@@ -10,6 +10,59 @@ import { createMetadataHttpFixture, metadataMovieId } from '../helpers/metadata-
 
 export const requiredValidationServices = ['postgres'];
 
+test('Emby audio subtitle events read the selected lyric file without changing Jellyfin streams', async t => {
+  const { database, filename, request, reader } = await createMetadataHttpFixture(t);
+  const song = nativeGuid('60810000000000000000000000000061'), id = idKey(song);
+  const audio = path.join(path.dirname(filename), 'concert.flac');
+  await copyFile(new URL('../playback/fixtures/flac-copy-current/assets/upstream/subset/60%20-%20mono%20audio.flac', import.meta.url), audio);
+  await database.insert('BaseItems', postgresTestRow('BaseItems', { Id: song, Type: 'MediaBrowser.Controller.Entities.Audio.Audio',
+    Name: 'Concert', CleanName: 'Concert', SortName: 'Concert', MediaType: 'Audio', Path: audio, PresentationUniqueKey: id,
+    RunTimeTicks: 150_000_000n, Data: '{}', DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE }));
+  await database.insert('MediaStreamInfos', probeStreamRow(song, { Type: 'Audio', Index: 0, Codec: 'flac' }));
+  for (const [index, format, text] of [[3, 'lrc', '[00:01.25]Opening\n[00:01.25]Translation\n[00:06.50]Evening\n'],
+    [6, 'txt', 'Plain first\nPlain second']] as const) {
+    const file = path.join(path.dirname(audio), 'concert.' + format);
+    await writeFile(file, text);
+    await database.insert('MediaStreamInfos', probeStreamRow(song, { Type: 'Lyric', Index: index, Codec: format,
+      Language: 'eng', IsExternal: true, Path: file }));
+  }
+  const read = (path: string) => request(path, { token: reader });
+  const details = '/Items/' + id + '?Fields=MediaSources,MediaStreams';
+  const emby = await read('/emby' + details);
+  assert.equal(emby.status, 200);
+  const source = emby.body.MediaSources[0];
+  assert.equal(source.DefaultSubtitleStreamIndex, 3);
+  for (const list of [source.MediaStreams, emby.body.MediaStreams]) {
+    assert.deepEqual(list.map((row: { Type: string; Index: number }) => [row.Type, row.Index]),
+      [['Audio', 0], ['Subtitle', 3], ['Subtitle', 6]]);
+    assert.equal(list[1].IsTextSubtitleStream, true);
+    assert.equal(list[1].SupportsExternalStream, true);
+  }
+  const info = await read('/emby/Items/' + id + '/PlaybackInfo?SubtitleStreamIndex=6');
+  assert.equal(info.status, 200);
+  assert.equal(info.body.MediaSources[0].DefaultSubtitleStreamIndex, 6);
+  assert.equal(info.body.MediaSources[0].MediaStreams[2].Type, 'Subtitle');
+  const stream = '/Items/' + id + '/' + source.Id + '/Subtitles/';
+  const timed = '/emby' + stream + '3/Stream.js';
+  assert.equal((await request(timed, { token: null })).status, 401);
+  assert.equal((await read('/emby/Items/' + id + '/' + idKey(metadataMovieId) + '/Subtitles/3/Stream.js')).status, 404);
+  assert.equal((await read('/emby' + stream + '0/Stream.js')).status, 404);
+  assert.equal((await read(stream + '3/Stream.js')).status, 404);
+  assert.deepEqual((await read(timed)).body.TrackEvents, [
+    { Id: '1', Text: 'Opening', StartPositionTicks: 12500000, EndPositionTicks: 65000000 },
+    { Id: '2', Text: 'Translation', StartPositionTicks: 12500000, EndPositionTicks: 65000000 },
+    { Id: '3', Text: 'Evening', StartPositionTicks: 65000000, EndPositionTicks: 150000000 },
+  ]);
+  const window = '/emby' + stream + '3/70000000/Stream.js';
+  assert.deepEqual((await read(window)).body.TrackEvents, [{ Id: '3', Text: 'Evening', StartPositionTicks: 0, EndPositionTicks: 80000000 }]);
+  assert.equal((await read(window + '?CopyTimestamps=true')).body.TrackEvents[0].StartPositionTicks, 65000000);
+  assert.deepEqual((await read('/emby' + stream + '6/Stream.js')).body.TrackEvents,
+    [{ Id: '1', Text: 'Plain first' }, { Id: '2', Text: 'Plain second' }]);
+  const original = (await read(details)).body;
+  assert.deepEqual(original.MediaSources[0].MediaStreams.map((row: { Type: string }) => row.Type), ['Audio', 'Lyric', 'Lyric']);
+  assert.equal((await read('/Audio/' + id + '/Lyrics')).body.Lyrics[0].Text, 'Opening');
+});
+
 test('a stream-only change invalidates reviewed subtitle operations without changing the item DTO', async t => {
   const { database, filename, request } = await createMetadataHttpFixture(t);
   const id = idKey(metadataMovieId), route = '/Videos/' + id + '/Subtitles', editor = '/Items/' + id + '/MetadataEditor';

@@ -4,6 +4,9 @@ import { EOL } from 'node:os';
 import { mediaTokenParameter } from '../core/authorization.js';
 import { negotiateSource, originalContainers, universalAudioHlsCopyContainer } from './profile.js';
 import { decodeSubtitle, convertSubtitle } from './subtitles.js';
+import { embyLyricEvents } from '../lyrics/emby-events.js';
+import type { ParsedLyrics } from '../lyrics/parser.js';
+import { stringifyNativeJson } from '../core/json.js';
 import { normalizeSubtitleBytes } from './subtitle-charset.js';
 import { isExternalSubtitleFallback, isPgsFormat, isVobSubFormat, subtitleInputFormat } from './subtitle-source.js';
 import { identityPathStyle } from '../storage/uri.js';
@@ -164,6 +167,7 @@ export interface PlaybackStreamingOptions extends HlsOptions, PlaybackAccess {
 }
 type HlsRequestKind = 'event' | 'master' | 'main' | 'segment';
 export interface SubtitleRequestOptions extends PlaybackAccess {
+  readLyrics?(id: string, index: number): Promise<ParsedLyrics | null>;
   startPositionTicks?: bigint;
   endPositionTicks?: bigint;
   copyTimestamps?: boolean;
@@ -867,7 +871,16 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const source = (await this.library.getMediaSources(item.Id, { user: options.user })).find(source => sourceKey(source) === (mediaSourceId && sourceIdKey(mediaSourceId)));
     if (!source) throw httpError(404, 'Subtitle stream not found.');
     if (index != null) applySubtitleIndexDefaults(source.MediaStreams);
-    const stream = mediaStreams(source, 'find').find(entry => hasStreamType(entry, 'Subtitle') && entry.Index === index);
+    const streams = mediaStreams(source, 'find');
+    if (options.readLyrics && index != null && (item.Type === 'Audio' || item.Type === 'AudioBook') &&
+        /^(?:js|json)$/iu.test(requestedFormat ?? '') && sourceKey(source) === idKey(item.Id) &&
+        streams.some(entry => hasStreamType(entry, 'Lyric') && entry.Index === index)) {
+      const document = await options.readLyrics(item.Id, index);
+      if (!document) throw httpError(404, 'Lyrics not found.');
+      const events = embyLyricEvents(document, item.RunTimeTicks, options);
+      return BinaryResult.bytes(Buffer.from(stringifyNativeJson(events)!), getMimeType('subtitle.json'), { knownLength: false });
+    }
+    const stream = streams.find(entry => hasStreamType(entry, 'Subtitle') && entry.Index === index);
     if (!stream) throw httpError(404, 'Subtitle stream not found.');
     const sourceFormat = subtitleInputFormat(stream);
     const rawPgs = stream.IsExternal && isPgsFormat(stream.Codec) && isPgsFormat(sourceFormat) && isPgsFormat(requestedFormat);

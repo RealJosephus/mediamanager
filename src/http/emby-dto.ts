@@ -1,4 +1,5 @@
 import { BindingError, guidValue, member, type ParsedRequestBody } from './binding.js';
+import { cloneNativeValue } from '../core/json.js';
 import { userDataCopyOptions } from '../users/user-data-copy.js';
 import { embyUserFields, skipModes, type EmbyPreferences } from '../users/emby-preferences.js';
 import type { UserService } from '../users/user-service.js';
@@ -18,7 +19,40 @@ export function embyCreationTemplate(input: ParsedRequestBody) {
     data: options.includes('userdata') } : undefined;
 }
 
+// Emby Web reads the selected audio lyric from the source's subtitle index.
+// Keep native type 5 in storage and out of subtitle negotiation and deletion.
+function audioTracks(value: Record<string, unknown>, selected?: unknown) {
+  if (!Array.isArray(value.MediaStreams)) return value;
+  const lyrics = value.MediaStreams.filter(isObject).filter(track => track.Type === 'Lyric' &&
+    typeof track.Index === 'number' && Number.isSafeInteger(track.Index) && track.Index >= 0);
+  if (!lyrics.length || value.MediaStreams.some(track => isObject(track) && track.Type === 'Video')) return value;
+  const projected = cloneNativeValue(value);
+  const streams = projected.MediaStreams;
+  if (!Array.isArray(streams)) return value;
+  for (const track of streams) {
+    if (!isObject(track) || track.Type !== 'Lyric') continue;
+    track.Type = 'Subtitle';
+    track.IsExternal = true;
+    track.IsTextSubtitleStream = true;
+    track.SupportsExternalStream = true;
+    if (!track.Codec && typeof track.Path === 'string') track.Codec = /\.txt$/iu.test(track.Path) ? 'txt' : 'lrc';
+  }
+  const preferred = selected ?? value.DefaultSubtitleStreamIndex;
+  projected.DefaultSubtitleStreamIndex = selected === -1 ? -1
+    : lyrics.find(track => track.Index === preferred)?.Index ?? lyrics.find(track => track.IsDefault)?.Index ?? lyrics[0].Index;
+  return projected;
+}
+
+export function embyAudioSources(value: unknown, selected?: unknown): unknown {
+  if (!isObject(value) || !Array.isArray(value.MediaSources)) return value;
+  const sources = value.MediaSources;
+  const projected = sources.map(source => isObject(source) ? audioTracks(source, selected) : source);
+  if (projected.every((source, i) => source === sources[i])) return value;
+  return { ...value, MediaSources: projected };
+}
+
 export function embyLibraryItem(value: unknown): unknown {
+  if (isObject(value) && (value.Type === 'Audio' || value.Type === 'AudioBook')) return embyAudioSources(audioTracks(value));
   if (!isObject(value) || (value.Type !== 'CollectionFolder' && value.Type !== 'UserView')) return value;
   const kind = String(value.CollectionType ?? '').toLowerCase();
   let Subviews: string[];
@@ -62,9 +96,9 @@ export async function embyItemDetail(value: unknown, segments: SegmentReader | u
         { time: end, chapter: { StartPositionTicks: end, MarkerType: marker + 'End' } });
     }
   } });
-  if (chapters.length === initial) return value;
+  if (chapters.length === initial) return embyLibraryItem(value);
   chapters.sort((a, b) => a.time < b.time ? -1 : a.time > b.time ? 1 : 0);
-  return { ...value, Chapters: chapters.map(entry => entry.chapter) };
+  return embyLibraryItem({ ...value, Chapters: chapters.map(entry => entry.chapter) });
 }
 
 export async function embyUserResponse(value: unknown, users: Pick<UserService, 'embyPreferences'>) {

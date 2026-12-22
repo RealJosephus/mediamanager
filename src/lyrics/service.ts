@@ -169,7 +169,7 @@ export class LyricService {
     }, { signal });
   }
 
-  async read(itemId: string | undefined, { user = null, signal }: LyricProof & LyricSignalOptions = {}) {
+  async read(itemId: string | undefined, { user = null, signal, streamIndex }: LyricProof & LyricSignalOptions & { streamIndex?: number } = {}) {
     signal?.throwIfAborted();
     const selected = await this.withAudio(itemId, { user }, item => item.Id);
     if (selected === null) return null;
@@ -178,7 +178,8 @@ export class LyricService {
       const { rows } = await this.#getStore().run(database => database.client.query<LyricPathRow>({
         text: `/* lyric-read-path-page */ SELECT "Path", "StreamIndex" FROM ${q(database.schemaName)}."MediaStreamInfos"
           WHERE "ItemId"=$1::bytea AND "StreamType"=5 AND ($2::integer IS NULL OR "StreamIndex">$2)
-          ORDER BY "StreamIndex" LIMIT 128`, values: [id, after], signal,
+          AND ($3::integer IS NULL OR "StreamIndex"=$3)
+          ORDER BY "StreamIndex" LIMIT 128`, values: [id, after, streamIndex ?? null], signal,
       }), { signal });
       // The database session has been released before opening a VFS stream.
       for (const { Path } of rows) {
