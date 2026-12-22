@@ -299,7 +299,8 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users }:
       vttTimestampMapMpegts: longValue(query(context, 'vttTimestampMapMpegts'), 'vttTimestampMapMpegts'),
     });
   });
-  for (const route of ['/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/Stream.{format}', '/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/{startPositionTicks}/Stream.{format}'] as const) {
+  for (const route of ['/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/Stream.{format}', '/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/{startPositionTicks}/Stream.{format}',
+    '/Items/{itemId}/{mediaSourceId}/Subtitles/{index}/Stream.{format}', '/Items/{itemId}/{mediaSourceId}/Subtitles/{index}/{startPositionTicks}/Stream.{format}'] as const) {
     add('GET', route, async context => playback.subtitle(guidValue(query(context, 'itemId') ?? context.params.itemId, 'itemId'),
       query(context, 'mediaSourceId') ?? context.params.mediaSourceId, integerValue(query(context, 'index') ?? context.params.index, 'index'),
       query(context, 'format') ?? context.params.format, { user: context.auth.User,

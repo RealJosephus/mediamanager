@@ -237,7 +237,7 @@ test('Native and Node upload and remove external subtitles through real storage 
       '    async search(request, { signal }) {',
       '      signal.throwIfAborted();',
       '      if (request.TwoLetterISOLanguageName !== "ja" || !request.IsPerfectMatch) throw new Error("Incorrect lookup.");',
-      '      return [{ id: "matched_track", Format: "srt", Name: request.Name, ThreeLetterISOLanguageName: "jpn", IsHashMatch: true }];',
+      '      return [{ id: "matched_track", Format: "srt", Name: request.Name, ThreeLetterISOLanguageName: "jpn", IsHashMatch: true, Forced: false, HearingImpaired: false }];',
       '    },',
       '    async getSubtitles(id, { signal }) {',
       '      signal.throwIfAborted();',
@@ -270,7 +270,7 @@ test('Native and Node upload and remove external subtitles through real storage 
     const addonTrack = md5Guid('fixture subtitles') + '_matched_track';
     const [savedMovie] = await database.rows('BaseItems', { where: { Id: movieId }, columns: ['Name'] });
     assert.deepEqual(result, [{ Id: addonTrack, ProviderName: 'Fixture Subtitles', Name: savedMovie.Name,
-      Format: 'srt', ThreeLetterISOLanguageName: 'jpn', IsHashMatch: true }]);
+      Format: 'srt', ThreeLetterISOLanguageName: 'jpn', IsHashMatch: true, Forced: false, HearingImpaired: false }]);
     const preview = await ownedFetch('/Providers/Subtitles/Subtitles/' + addonTrack);
     (fixtureValue(report, "provider") as { preview: number }).preview = preview.status;
     assert.equal(preview.status, 200);
@@ -282,6 +282,31 @@ test('Native and Node upload and remove external subtitles through real storage 
     assert.equal(download.status, 204);
     (fixtureValue(report, "provider") as { sidecarSha256: string }).sidecarSha256 = sha(await readFile(path.join(media, 'Title.ja.srt')));
     assert.equal(fixtureValue(report, "provider", "sidecarSha256"), sha(primary));
+    await runtime.metadata!.drain();
+    const source = idKey(movieId), emby = '/emby' + providerBase;
+    const matches = emby + 'jpn?IsPerfectMatch=true&MediaSourceId=' + source;
+    assert.deepEqual(await (await ownedFetch(matches + '&IsForced=true')).json(), []);
+    assert.deepEqual(await (await ownedFetch(matches + '&IsHearingImpaired=false')).json(), [{
+      Id: addonTrack, ProviderName: 'Fixture Subtitles', Name: savedMovie.Name, Format: 'srt',
+      ThreeLetterISOLanguageName: 'jpn', Language: 'jpn', IsHashMatch: true, IsForced: false, IsHearingImpaired: false,
+    }]);
+    assert.equal((await ownedFetch(emby + addonTrack + '?MediaSourceId=' + md5Guid('other source'), 'POST')).status, 404);
+    const imported = await ownedFetch(emby + addonTrack + '?MediaSourceId=' + source, 'POST');
+    assert.equal(imported.status, 200);
+    const saved = path.join(media, 'Title.ja.0.srt');
+    assert.equal(sha(await readFile(saved)), sha(primary));
+    const external = (await database.rows('MediaStreamInfos', { where })).filter(row => row.StreamType === 2 && row.IsExternal);
+    assert.equal(external.length, 2);
+    const added = external.find(row => row.Path === saved);
+    assert.ok(added);
+    assert.deepEqual(await imported.json(), { NewIndex: added.StreamIndex });
+    const playback = await ownedFetch('/emby/Items/' + source + '/' + source + '/Subtitles/' + added.StreamIndex + '/Stream.srt');
+    assert.equal(playback.status, 200);
+    assert.match(await playback.text(), /First line/u);
+    const removeNew = '/emby/Items/' + source + '/Subtitles/' + added.StreamIndex + '/Delete?MediaSourceId=' + source;
+    assert.equal((await ownedFetch(removeNew, 'POST')).status, 204);
+    await assert.rejects(readFile(saved), { code: 'ENOENT' });
+    assert.equal(sha(await readFile(path.join(media, 'Title.ja.srt'))), sha(primary));
     await runtime.plugins.setEnabled(addonId, false);
     assert.deepEqual(await (await ownedFetch(providerBase + 'jpn?isPerfectMatch=true')).json(), []);
     (fixtureValue(report, "provider") as { disabled: boolean }).disabled = true;

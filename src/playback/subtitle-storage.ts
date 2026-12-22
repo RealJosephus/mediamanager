@@ -95,7 +95,7 @@ export async function saveSubtitle({ library, mediaFiles, metadataFiles, library
       await libraryMonitorHost?.invalidate(target);
       return true;
     }, [() => libraryMonitor?.reportFileSystemChangeComplete(target, false)], 'Subtitle save and monitor completion failed.');
-    if (written) return;
+    if (written) return target;
     target = api.join(folder, base + '.' + index + '.' + format);
   }
 }
@@ -105,7 +105,11 @@ export async function downloadSubtitle(destinations: SubtitleDestinations, provi
   const subtitle = await readRemoteSubtitle(providers, id, signal);
   const format = lowerInvariant(subtitle.format);
   if (!subtitleFormats.has(format)) throw new Error('Invalid subtitle format: ' + format);
-  await commit(() => saveSubtitle(destinations, item, {
-    Language: subtitle.language, IsForced: subtitle.forced, IsHearingImpaired: subtitle.hearingImpaired,
-  }, format, subtitle.bytes, signal));
+  let destination: string | undefined;
+  await commit(async () => {
+    destination = await saveSubtitle(destinations, item, {
+      Language: subtitle.language, IsForced: subtitle.forced, IsHearingImpaired: subtitle.hearingImpaired,
+    }, format, subtitle.bytes, signal);
+  });
+  return destination;
 }
