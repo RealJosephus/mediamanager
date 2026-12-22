@@ -42,18 +42,20 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   const createdName = 'Household', editedName = 'Living room';
   await homeMovie(page).waitFor();
   await painted(page);
-  // Follow the administrator's menu. Settings loads the current users and
-  // the dashboard refreshes the same query when the user list opens.
-  step = 'account settings';
-  await page.locator('button[aria-controls="app-user-menu"]').click();
+  // Verify the same administrator list in two dashboard views. The user
+  // page refreshes that query on entry and binds its buttons at mount.
+  step = 'NFO user selector';
   const users = () => page.waitForResponse(response => {
     const url = new URL(response.url());
     return url.origin === fixture.origin && /^\/Users$/iu.test(url.pathname) && response.request().method() === 'GET';
   });
-  const [accounts] = await Promise.all([users(), page.locator('#app-user-menu a[href="#/mypreferencesmenu"]').click()]);
+  const [accounts] = await Promise.all([users(), page.goto(client.origin + '/index.html#/dashboard/libraries/nfo')]);
   assert.equal(accounts.status(), 200);
   assert.ok(namedItems(await accounts.json()).some(user => user.Id === fixture.userId && user.Name === fixture.username));
-  await page.locator('#myPreferencesMenuPage a[href="#/dashboard"]').click();
+  await page.locator('#metadataNfoPage').getByRole('combobox').first().click();
+  await page.getByRole('option', { name: fixture.username, exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('listbox').waitFor({ state: 'hidden' });
   step = 'dashboard user list';
   const [list] = await Promise.all([users(), page.locator('a[href="#/dashboard/users"]:visible').first().click()]);
   assert.equal(list.status(), 200);

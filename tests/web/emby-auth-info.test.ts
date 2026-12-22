@@ -153,6 +153,8 @@ async function runEmbyWeb(administrator: boolean) {
     runtimeErrors?: unknown[];
   } = initialReport;
   const resourceChecks: Array<Promise<number | void>> = [];
+  const updates: Array<{ user: string; item: string; Played: boolean; IsFavorite: boolean }> = [];
+  const compact = (id: string) => id.replaceAll('-', '').toLowerCase();
   let fixture: Awaited<ReturnType<typeof createWebServerFixture>> | undefined, client: Awaited<ReturnType<typeof serveWebClient>> | undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined, page: Page | undefined, failure;
   const sanitize = (value: string) => {
@@ -288,6 +290,11 @@ async function runEmbyWeb(administrator: boolean) {
       socket.on('framereceived', ({ payload }) => {
         try {
           const message = JSON.parse(String(payload));
+          if (message.MessageType === 'UserDataChanged') {
+            for (const { ItemId, Played, IsFavorite } of message.Data.UserDataList) {
+              updates.push({ user: compact(message.Data.UserId), item: compact(ItemId), Played, IsFavorite });
+            }
+          }
           observation.messages.push({ MessageType: message.MessageType, ...(message.MessageType === 'ForceKeepAlive' ? { Data: message.Data } : {}) });
         } catch (error) { observation.errors.push(failureProperty(error, 'message')); }
       });
@@ -491,13 +498,26 @@ async function runEmbyWeb(administrator: boolean) {
       assert.equal(details.status(), 200);
       assert.ok((await details.json()).MediaSources.length);
       const movieId = new URL(details.url()).pathname.split('/').at(-2);
+      assert.ok(movieId && /^[\da-f-]+$/iu.test(movieId));
+      await waitForView();
       report.steps.push('search-and-item-types', 'detail-playback-info');
       for (const [selector, resource, field] of [['.btnUserRating', 'FavoriteItems', 'IsFavorite'], ['.btnPlaystate', 'PlayedItems', 'Played']] as const) {
         for (const enable of [true, false]) {
-          const [change]: [Response, void] = await Promise.all([responseFor(new RegExp(`/${resource}/[^/]+${enable ? '' : '/Delete'}$`, 'iu')),
+          const since = updates.length;
+          const [change]: [Response, void] = await Promise.all([responseFor(new RegExp(`/${resource}/${movieId}${enable ? '' : '/Delete'}$`, 'iu')),
             page.locator(selector + ':visible').first().click()]);
           assert.equal(change.status(), 200);
           assert.equal((await fixture.savedUserData(movieId))[0][field], enable);
+          // Both buttons react to a whole user data snapshot. The client also
+          // updates them optimistically, so wait for each server acknowledgement
+          // before starting an edit that the previous snapshot could overwrite.
+          const deadline = Date.now() + 30000;
+          while (!updates.slice(since).some(row => row.user === compact(fixture!.userId)
+            && row.item === compact(movieId) && row[field] === enable)) {
+            assert.ok(Date.now() < deadline, 'Missing UserDataChanged for ' + field + '=' + enable);
+            await delay(50);
+          }
+          await page.locator(selector + '[data-' + field.toLowerCase() + '="' + enable + '"]:visible').first().waitFor();
         }
       }
       report.steps.push('favorite-watched-set-and-undo');
