@@ -1,13 +1,15 @@
 import type { DtoUser } from '../../src/library/dto-contracts.js';
 import type { PostgresQueryArguments } from '../../src/database/postgres-contracts.js';
 import { testDouble } from '../helpers/test-double.ts';
+import { createTestApplication } from '../helpers/application.ts';
+import { listeningPort } from '../helpers/listening-port.ts';
 import { failureProperty } from '../../src/core/operation-failure.js';
 import { testFileSystem } from '../storage/plugin-files.ts';
 import { attachLibraryNavigation, closeLibraryNavigation } from './navigation-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
@@ -487,6 +489,78 @@ test('postgres playlist pages hydrate bounded members and lifecycle changes pers
     await playlists.remove(shared.Id, [handle(retained[0]), handle(retained[3])], writable);
     assert.deepEqual(await stored(), keys(1, 2));
     await playlists.delete(shared.Id, { user: owner });
+
+    const conditional = await playlists.create({ name: 'Weekend', user: owner, ids: [id(1), id(2), id(1)], isPublic: false,
+      users: [{ UserId: editor.Id, CanEdit: true }] });
+    let viewer = owner;
+    const app = await createTestApplication({
+      playlists, configuration: { IsStartupWizardCompleted: true },
+      authentication: {
+        authenticate: async () => ({ IsAuthenticated: true, IsAdministrator: false, IsApiKey: false,
+          UserId: idKey(viewer.Id), User: viewer }),
+        authorize() {},
+      },
+    });
+    try {
+      await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve));
+      const origin = 'http://127.0.0.1:' + listeningPort(app.server);
+      const route = '/Playlists/' + conditional.Id;
+      const snapshot = async () => {
+        const response = await fetch(origin + route);
+        assert.equal(response.status, 200);
+        const tag = response.headers.get('etag');
+        assert.ok(tag && /^"[a-f0-9]{64}"$/.test(tag));
+        return { tag, body: await response.json() as { OpenAccess: boolean; Shares: unknown[]; ItemIds: string[] } };
+      };
+      const save = async (data: object, tag?: string) => {
+        const response = await fetch(origin + route, { method: 'POST', headers: {
+          'Content-Type': 'application/json', ...(tag ? { 'If-Match': tag } : {}),
+        }, body: JSON.stringify(data) });
+        await response.arrayBuffer();
+        return response.status;
+      };
+      const original = await snapshot();
+      assert.deepEqual(original.body, { OpenAccess: false, Shares: [{ UserId: idKey(editor.Id), CanEdit: true }],
+        ItemIds: keys(1, 2, 1) });
+      assert.equal((await fetch(origin + route, { headers: { 'If-None-Match': 'W/' + original.tag } })).status, 304);
+      assert.equal(await save({ Name: 'Weak validator' }, 'W/' + original.tag), 412);
+      assert.equal(await save({ Name: 'Malformed validator' }, 'broken'), 400);
+      viewer = editor;
+      assert.equal(await save({ IsPublic: true, Users: [] }, '"stale"'), 403);
+      viewer = owner;
+      const titles = ['Morning', 'Evening'];
+      const results = await Promise.all(titles.map(Name => save({ Name }, original.tag)));
+      assert.deepEqual([...results].sort(), [204, 412]);
+      const row = async () => (await database.rows('BaseItems', { where: { Id: nativeGuid(conditional.Id) } }))[0];
+      const saved = await row();
+      assert.equal(saved.Name, titles[results.indexOf(204)]);
+      const renamed = await snapshot();
+      assert.notEqual(renamed.tag, original.tag);
+      assert.deepEqual(renamed.body, original.body);
+      const xml = path.join(saved.Path!, 'playlist.xml');
+      const sidecar = await readFile(xml);
+      assert.equal(await save({ Users: [], Ids: [], IsPublic: true }, original.tag), 412);
+      assert.deepEqual(await readFile(xml), sidecar);
+      assert.deepEqual(await snapshot(), renamed);
+      const users = [{ UserId: idKey(editor.Id), CanEdit: false }, { UserId: idKey(reader.Id), CanEdit: true }];
+      assert.equal(await save({ IsPublic: true, Users: users }, renamed.tag), 204);
+      const published = await snapshot();
+      assert.notEqual(published.tag, renamed.tag);
+      assert.deepEqual(published.body, { OpenAccess: true, Shares: users, ItemIds: keys(1, 2, 1) });
+      viewer = editor;
+      assert.equal(await save({ Name: 'Revoked' }, renamed.tag), 403);
+      viewer = owner;
+      assert.equal(await save({ Users: [] }, renamed.tag), 412);
+      assert.deepEqual(await snapshot(), published);
+      assert.equal(await save({ Ids: keys(2, 1) }), 204);
+      assert.equal(await save({ Name: 'Stale after reorder' }, published.tag), 412);
+      assert.equal((await row()).Name, saved.Name);
+      assert.deepEqual((await snapshot()).body, { ...published.body, ItemIds: keys(2, 1) });
+    } finally {
+      await new Promise<void>(resolve => app.server.close(() => resolve()));
+    }
+    await playlists.delete(conditional.Id, { user: owner });
+
     await playlists.add(created.Id, [id(1)], { user: editor, position: 1 });
     await playlists.move(created.Id, id(2).replaceAll('-', '').toLowerCase(), 0, { user: editor });
     await playlists.remove(created.Id, [id(1).replaceAll('-', '').toLowerCase()], { user: editor });

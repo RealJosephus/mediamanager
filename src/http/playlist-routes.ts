@@ -5,6 +5,7 @@ import { clrTrim } from '../metadata/whitespace.js';
 import { itemImageTypes } from '../library/dto.js';
 import { controllerItemFields } from './item-fields.js';
 import { embyListMembers } from './list-members.js';
+import { configurationCheck, resourceSnapshot } from './configuration-revision.js';
 import type { UserSnapshot } from '../users/user-contracts.js';
 import type { UserService } from '../users/user-service.js';
 import type { QueryValues } from './binding.js';
@@ -117,8 +118,8 @@ type PlaylistUser = NonNullable<RouteAuthentication['User']> | UserSnapshot;
 interface PlaylistAccess { user: PlaylistUser; embyEntries?: boolean }
 interface PlaylistRouteService {
   create(input: PlaylistAccess & { name: string; ids: readonly string[]; mediaType?: string | number | null; users: readonly PlaylistUserEntry[]; isPublic: boolean }): unknown;
-  get(id: string | undefined, options: PlaylistAccess): unknown;
-  update(id: string | undefined, options: PlaylistAccess & ReturnType<typeof updateBody>): unknown;
+  getSnapshot(id: string | undefined, options: PlaylistAccess): Promise<{ value: unknown; revision: unknown }>;
+  update(id: string | undefined, options: PlaylistAccess & ReturnType<typeof updateBody> & { check?: (revision: unknown) => void }): unknown;
   getUsers(id: string | undefined, options: PlaylistAccess): unknown;
   getUser(id: string | undefined, userId: string | undefined, options: PlaylistAccess): unknown;
   updateUser(id: string | undefined, userId: string | undefined, options: PlaylistAccess & ReturnType<typeof updateUserBody>): unknown;
@@ -158,12 +159,17 @@ export function registerPlaylistRoutes(add: RouteRegistrar, { playlists, users }
       mediaType: query.mediaType ?? body?.MediaType, users: body?.Users ?? [], isPublic: body?.IsPublic ?? false });
   }, { body: true, optionalBody: true, bindBody: bindCreateBody, bindQuery: bindCreateQuery });
 
-  add('GET', '/Playlists/{playlistId}', context => service().get(
-    guidValue(context.params.playlistId, 'playlistId'), { user: currentUser(context) }));
+  add('GET', '/Playlists/{playlistId}', async context => {
+    const id = guidValue(context.params.playlistId, 'playlistId');
+    const { value, revision } = await service().getSnapshot(id, { user: currentUser(context) });
+    return context.embyClient ? value : resourceSnapshot(context.request, 'playlist/' + id, value, revision);
+  });
 
   add('POST', '/Playlists/{playlistId}', async context => {
-    await service().update(guidValue(context.params.playlistId, 'playlistId'), {
-      user: currentUser(context), ...updateBody(context.body)
+    const id = guidValue(context.params.playlistId, 'playlistId');
+    const check = !context.embyClient && configurationCheck(context.request, 'playlist/' + id, value => value);
+    await service().update(id, {
+      user: currentUser(context), ...updateBody(context.body), ...(check ? { check } : {})
     });
     return noContent();
   }, { body: true, bodyParameter: 'updatePlaylistRequest' });

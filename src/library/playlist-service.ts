@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import { getNewItemId } from '../core/identity.js';
@@ -79,7 +79,8 @@ type PlaylistFilePlan = Awaited<ReturnType<PlaylistFileWriter['prepare']>>;
 type ExternalTarget = { kind: 'external'; plan: PlaylistFilePlan };
 type PlaylistTarget = { kind: 'managed' } | ExternalTarget;
 type UserOptions = { user?: PlaylistUser; signal?: AbortSignal };
-type PlaylistEditOptions = UserOptions & { ownerOnly?: boolean; target?: ExternalTarget };
+type PlaylistCondition = { check?: (revision: unknown) => void };
+type PlaylistEditOptions = UserOptions & PlaylistCondition & { ownerOnly?: boolean; sharing?: boolean; target?: ExternalTarget };
 type PlaylistDeleteOptions = UserOptions & { isApiKey?: boolean; channelAccess?: ChannelReadAccess;
   deleteFileLocation?: boolean; deleteFromExternalProvider?: boolean; physicalParent?: boolean; notifyParentItem?: boolean };
 export interface PlaylistChanges {
@@ -554,13 +555,15 @@ export class PlaylistService<State extends PlaylistState<State>> {
   }
 
   async #edit(id: string, user: PlaylistUser, changes: PlaylistChanges | ((playlist: OwnedPlaylist, state: State) => Work<PlaylistChanges>),
-    { signal, ownerOnly = false, target }: PlaylistEditOptions = {}) {
+    { signal, ownerOnly = false, sharing = false, target, check }: PlaylistEditOptions = {}) {
     let restore: (() => Promise<void>) | undefined;
     let committed: PlaylistCommit;
     try {
       committed = await this.store.transaction(async db => {
         const { playlist, state } = await this.#playlist(db, nativeGuid(id), user);
         if (ownerOnly ? !sameId(playlist.OwnerUserId, user!.Id) : !this.#canEdit(playlist, user)) throw libraryError(403, 'Forbidden');
+        if (sharing && !sameId(playlist.OwnerUserId, user!.Id) && !user!.Policy?.IsAdministrator) throw libraryError(403, 'Forbidden');
+        if (check) check((await this.#playlistSnapshot(db, playlist, false)).revision);
         if (target && playlist.Path !== target.plan.identityPath) throw libraryError(409, 'The playlist path changed before saving.');
         const destination = target ?? await this.#writeTarget(playlist);
         const options = typeof changes === 'function' ? await changes(playlist, state) : changes;
@@ -709,32 +712,55 @@ export class PlaylistService<State extends PlaylistState<State>> {
     });
   }
 
-  async get(id: string, { user, signal }: UserOptions = {}) {
+  // The item endpoint supplies the playlist title. Include it in the validator
+  // and stream the fixed-width identifiers to bound memory use.
+  async #playlistSnapshot(db: PostgresDatabase, playlist: OwnedPlaylist, collect: boolean) {
+    const plan = playlistStoredLinksPlan(db, playlist.Id, { resolvedOnly: true });
+    const cursor = q('playlist_get_' + randomUUID().replaceAll('-', ''));
+    const members = createHash('sha256');
+    const ItemIds: string[] = [];
+    await db.client.query({ text: `DECLARE ${cursor} NO SCROLL CURSOR FOR ${plan.text}`, values: [...plan.values] });
+    try {
+      for (;;) {
+        const { rows } = await db.client.query(`FETCH FORWARD 128 FROM ${cursor}`);
+        if (!rows.length) break;
+        for (const row of rows) {
+          const itemId = wireGuid(decodeNativeTextBytes(row.ItemId, 'runtime'));
+          members.update(itemId);
+          if (collect) ItemIds.push(itemId);
+        }
+      }
+    } finally { await db.client.query(`CLOSE ${cursor}`); }
+    const { Shares } = playlist, OpenAccess = playlist.OpenAccess === true;
+    const revision = [playlist.Id, playlist.OwnerUserId, playlist.Name, playlist.DateLastSaved,
+      Shares, OpenAccess, members.digest('hex')];
+    return { value: { Shares, OpenAccess, ItemIds }, revision };
+  }
+
+  async getSnapshot(id: string, { user, signal }: UserOptions = {}) {
     return this.store.run(async db => {
-      const result = await this.#postgresPlaylistRead(db, nativeGuid(id), user);
-      const { playlist } = result;
-      const plan=playlistStoredLinksPlan(db,playlist.Id,{resolvedOnly:true}),ItemIds=[];
-      const cursor=q('playlist_get_'+randomUUID().replaceAll('-',''));
-      await db.client.query({text:`DECLARE ${cursor} NO SCROLL CURSOR FOR ${plan.text}`,values:[...plan.values]});
-      try{for(;;){const rows=(await db.client.query(`FETCH FORWARD 128 FROM ${cursor}`)).rows;if(!rows.length)break;for(const row of rows)ItemIds.push(wireGuid(decodeNativeTextBytes(row.ItemId,'runtime')));}}
-      finally{await db.client.query(`CLOSE ${cursor}`);}
-      return { Shares: playlist.Shares, OpenAccess: playlist.OpenAccess === true,
-        ItemIds };
+      const { playlist } = await this.#postgresPlaylistRead(db, nativeGuid(id), user);
+      return this.#playlistSnapshot(db, playlist, true);
     }, { signal, readOnly: true, lockTimeoutMs: 250 });
   }
 
-  async update(id: string, { user, name, ids, users, isPublic, signal }:
-    UserOptions & { name?: unknown; ids?: unknown; users?: unknown; isPublic?: unknown } = {}) {
+  async get(id: string, options: UserOptions = {}) {
+    return (await this.getSnapshot(id, options)).value;
+  }
+
+  async update(id: string, { user, name, ids, users, isPublic, signal, check }:
+    UserOptions & PlaylistCondition & { name?: unknown; ids?: unknown; users?: unknown; isPublic?: unknown } = {}) {
     if (name != null && typeof name !== 'string') throw libraryError(400, 'Name must be a string.');
     if (ids != null && !Array.isArray(ids)) throw libraryError(400, 'Ids must be an array.');
     if (isPublic != null && typeof isPublic !== 'boolean') throw libraryError(400, 'IsPublic must be a boolean.');
     const requestedIds = ids == null ? null : ids.map(nativeGuid);
     const shares = users == null ? undefined : normalizeShares(users);
+    const sharing = shares !== undefined || isPublic != null;
     return this.#enqueue(async () => {
       const playlist = await this.store.transaction(async db => {
         const { playlist } = await this.#playlist(db, nativeGuid(id), user);
         if (!this.#canEdit(playlist, user)) throw libraryError(403, 'Forbidden');
-        if ((shares !== undefined || isPublic != null) && !sameId(playlist.OwnerUserId, user!.Id) && !user!.Policy?.IsAdministrator) {
+        if (sharing && !sameId(playlist.OwnerUserId, user!.Id) && !user!.Policy?.IsAdministrator) {
           throw libraryError(403, 'Forbidden');
         }
         return playlist;
@@ -746,16 +772,17 @@ export class PlaylistService<State extends PlaylistState<State>> {
         // The native endpoint commits and writes the empty list first, then
         // independently adds, queues ForceSave and finally edits metadata.
         if (requestedIds != null) {
-          await this.#edit(id,user,{links:this.#ownLinks(await emptyPlaylistLinks(this.linkedChildren))},{target});
+          await this.#edit(id, user, { links: this.#ownLinks(await emptyPlaylistLinks(this.linkedChildren)) },
+            { target, check, sharing });
           await this.#add(id, requestedIds, { user, target });
         }
-        await this.#edit(id, user, metadata, { target });
+        await this.#edit(id, user, metadata, { target, check: requestedIds == null ? check : undefined, sharing });
       } else {
         const expanded = requestedIds == null ? null
           : await this.#expand(requestedIds, user, { deferRelatedNameAccess: true });
         await this.#edit(id, user, expanded
           ? { ...metadata, links:expanded.links,mediaAdded:expanded.count>0n } : metadata,
-          { signal });
+          { signal, check, sharing });
       }
     });
   }

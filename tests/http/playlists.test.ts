@@ -56,7 +56,10 @@ test('playlist HTTP contract binds creation parameters and every managed playlis
   const calls: Array<unknown[]> = [];
   const playlists = {
     async create(input: unknown) { calls.push(['create', input]); return { Id: ids.playlist }; },
-    async get(id: unknown, options: unknown) { calls.push(['get', id, options]); return { Shares: [], OpenAccess: true, ItemIds: [ids.first] }; },
+    async getSnapshot(id: unknown, options: unknown) {
+      calls.push(['get', id, options]);
+      return { value: { Shares: [], OpenAccess: true, ItemIds: [ids.first] }, revision: 'v1' };
+    },
     async update(id: unknown, options: unknown) { calls.push(['update', id, options]); },
     async getUsers(id: unknown, options: unknown) { calls.push(['users', id, options]); return [{ UserId: ids.other, CanEdit: true }]; },
     async getUser(id: unknown, userId: unknown, options: unknown) { calls.push(['user', id, userId, options]); return { UserId: userId, CanEdit: true }; },
