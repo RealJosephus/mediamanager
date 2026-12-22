@@ -201,15 +201,23 @@ async function setup(t: import('node:test').TestContext, { writable = true, save
     assert.ok(xml.toString().includes(`<name>${winner} Actor</name>`));
     const credits = await database.rows('PeopleBaseItemMap', { where: { ItemId: ids.movie } });
     assert.deepEqual(credits.map(row => row.Role), [winner + ' Role']);
+    const { ItemId, PeopleId, Role } = credits[0];
     await runtime.library.store.transaction(async session => {
-      assert.equal(await session.update('PeopleBaseItemMap', { ItemId: ids.movie }, { Role: 'Independent update' }), 1n);
+      assert.equal(await session.update('PeopleBaseItemMap', { ItemId, PeopleId, Role }, { SortOrder: 17 }), 1n);
+    });
+    const reordered = await revision();
+    assert.notEqual(reordered, after);
+    assert.equal((await edit('Outdated', after)).status, 412);
+    await runtime.library.store.transaction(async session => {
+      assert.equal(await session.update('Peoples', { Id: PeopleId }, { Name: 'Independent update' }), 1n);
     });
     const changed = await revision();
-    assert.notEqual(changed, after);
-    assert.equal((await edit('Outdated', after)).status, 412);
+    assert.notEqual(changed, reordered);
+    assert.equal((await edit('Outdated', reordered)).status, 412);
     assert.equal((await post(ids.movie, '{"Name":"Stale title"}', undefined, '', initial)).status, 412);
     assert.deepEqual(await database.rows('BaseItems', { where: { Id: ids.movie } }), [item]);
-    assert.deepEqual(await database.rows('PeopleBaseItemMap', { where: { ItemId: ids.movie } }), [{ ...credits[0], Role: 'Independent update' }]);
+    assert.deepEqual(await database.rows('PeopleBaseItemMap', { where: { ItemId } }), [{ ...credits[0], SortOrder: 17 }]);
+    assert.equal((await database.rows('Peoples', { where: { Id: PeopleId } }))[0].Name, 'Independent update');
     assert.deepEqual(await read(vfs, '/media/movie.nfo'), xml);
     assert.equal((await edit('Final', initial + ', ' + changed)).status, 204);
     assert.equal((await database.rows('BaseItems', { where: { Id: ids.movie } }))[0].Name, 'Final');
