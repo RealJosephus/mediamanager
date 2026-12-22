@@ -87,6 +87,24 @@ test('Jellyfin Web marks an episode watched and starts the series queue at the n
   assert.equal((await played.json()).Played, true);
   await details.locator('button[data-id="' + one.Id + '"][data-played="true"]').waitFor();
 
+  step = 'discover a series beside the registered playlist folder';
+  const roots = await fixture.administratorRequest('/Users/' + fixture.userId + '/Items?EnableImages=false');
+  assert.equal(roots.status, 200);
+  const folders: Array<{ Id: string; Type: string }> = (await roots.json()).Items;
+  const playlists = folders.find(item => item.Type === 'ManualPlaylistsFolder');
+  assert.ok(playlists);
+  assert.ok(folders.some(item => item.Type === 'CollectionFolder'));
+  const discovery = async (parent = '') => {
+    const response = await fixture.administratorRequest('/Shows/NextUp?UserId=' + fixture.userId +
+      '&EnableTotalRecordCount=true' + (parent ? '&ParentId=' + parent : ''));
+    assert.equal(response.status, 200);
+    const queue = await response.json();
+    assert.equal(queue.TotalRecordCount, queue.Items.length);
+    return queue.Items.map((item: Episode) => item.Id);
+  };
+  assert.deepEqual(await discovery(), [two.Id]);
+  assert.deepEqual(await discovery(playlists.Id), []);
+
   // Restoring a page from the navigation stack can reuse its old cards. A
   // reload asks the server for the new list with the same signed-in profile.
   step = 'refresh series';
@@ -135,12 +153,7 @@ test('Jellyfin Web marks an episode watched and starts the series queue at the n
   assert.equal(stopped.MediaSourceId, playing.MediaSourceId);
   assert.equal(stopped.PlaySessionId, playing.PlaySessionId);
   assert.ok(stopped.PositionTicks > 0);
-  const global = await fixture.administratorRequest('/Shows/NextUp?UserId=' + fixture.userId +
-    '&EnableTotalRecordCount=true&EnableResumable=true');
-  assert.equal(global.status, 200);
-  const upcoming = await global.json();
-  assert.equal(upcoming.TotalRecordCount, 1);
-  assert.deepEqual(upcoming.Items.map((item: Episode) => item.Id), [two.Id]);
+  assert.deepEqual(await discovery(), [two.Id]);
   const watched = await fixture.savedUserData(one.Id) as Array<{ Played: boolean }>;
   assert.ok(watched.length && watched.every(row => row.Played));
   step = 'verified';

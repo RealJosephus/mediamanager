@@ -59,14 +59,19 @@ export const sortAiredEpisodes = <Episode extends AiredEpisode>(episodes: Episod
 
 export async function nextUpTopParentIds<State extends NextUpState, User extends NextUpUser>(parents: readonly NextUpParent[], state: State,
   physicalIdsFor: (folder: NextUpParent, state: State) => readonly string[] | null | undefined, user: User, library: NextUpLibrary<State, User>) {
-  // The frozen repository only consumes TopParentIds. LibraryManager's ordinary
-  // Folder/Series ancestor fallback therefore activates no series here.
-  if (!parents.every(parent => ['CollectionFolder', 'UserView'].includes(parent.Type))) return new Set<string>();
+  // LibraryManager checks ICollectionFolder, implemented by both
+  // CollectionFolder and BasePluginFolder. A PlaylistsFolder alongside
+  // physical libraries must not force the entire set into ancestor mode.
+  // Ordinary Folder/Series scopes still have no TopParentIds for discovery.
+  if (!parents.every(parent => ['CollectionFolder', 'PlaylistsFolder', 'BasePluginFolder', 'UserView'].includes(parent.Type))) {
+    return new Set<string>();
+  }
   const seen = new Set<string>();
   const visit = async (parent: NextUpParent | undefined): Promise<readonly string[]> => {
     if (!parent || seen.has(idKey(parent.Id))) return [];
     seen.add(idKey(parent.Id));
     if (parent.Type === 'CollectionFolder') return physicalIdsFor(parent, state) ?? [];
+    if (parent.Type === 'PlaylistsFolder') return [parent.Id];
     if (parent.Type === 'UserView') {
       if (ordinalIgnoreCaseEquals(parent.ViewType, 'livetv')) return [parent.Id];
       const reference = nonemptyId(parent.DisplayParentId) ? parent.DisplayParentId : parent.ParentId;
