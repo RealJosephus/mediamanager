@@ -1,6 +1,7 @@
 import { BindingError, booleanValue, guidValue, integerValue, httpError, noContent, notFound, queryValue } from './binding.js';
 import { bindJsonModel, validateJsonModel, type JsonModelObjectRule, type JsonModelRule, type JsonModelSchema } from './json-model-binding.js';
 import { decodeBase64Body } from './base64-body.js';
+import { configurationCheck } from './configuration-revision.js';
 import { failureProperty, withCleanup } from '../core/operation-failure.js';
 import { lowerInvariant } from '../core/identity.js';
 import { VIDEO_TYPES, nonemptyId } from '../library/records.js';
@@ -18,7 +19,7 @@ import type { StorageFileSystem } from '../storage/files.js';
 import type { SubtitleDestinationLibrary, SubtitleDestinationOptions } from '../playback/subtitle-storage.js';
 import type { SubtitleExtension } from '../playback/remote-subtitles.js';
 import type { QueryValues } from './binding.js';
-import type { RouteAuthentication, RouteParameters, RouteRegistrar } from './route-contracts.js';
+import type { RouteAuthentication, RouteContext, RouteParameters, RouteRegistrar } from './route-contracts.js';
 
 const dto = 'Jellyfin.Api.Models.SubtitleDtos.UploadSubtitleDto';
 const strings = ['Language', 'Format', 'Data'];
@@ -84,6 +85,11 @@ interface SubtitleRouteServices {
   store?: SubtitleStore;
   library?: SubtitleLibrary;
   metadata?: SubtitleMetadata;
+  metadataEditor?: {
+    getSnapshot?(id: string, options: { user?: RouteAuthentication['User'] }): Promise<{ revision: unknown }>;
+    commitReviewedEdit?(id: string, options: { user?: RouteAuthentication['User'] }, verify: (revision: unknown) => void,
+      commit: () => Promise<void>): Promise<void>;
+  };
   libraryMonitor?: { reportFileSystemChangeBeginning(path: string): unknown; reportFileSystemChangeComplete(path: string, changed: boolean): unknown };
   libraryMonitorHost?: { invalidate(path: string): unknown };
   onError?: SubtitleErrorHandler;
@@ -110,12 +116,31 @@ export function registerSubtitleManagementRoutes(add: RouteRegistrar, services: 
   const withStorageGeneration = services.storage?.withGeneration ?? (<Result>(operation: () => Result) => operation());
   const path = '/Videos/{itemId}/Subtitles', policy = 'SubtitleManagement';
   const providers = () => services.plugins?.entries('subtitle') ?? [];
+  function reviewedWrite(context: RouteContext, id: string | undefined) {
+    if (!id || context.embyClient || context.request?.headers['if-match'] === undefined) return;
+    const verify = configurationCheck(context.request, 'metadata/' + id, state => state);
+    if (!verify) return;
+    const options = { user: context.auth.User };
+    const editor = services.metadataEditor;
+    return {
+      async check() {
+        if (!editor?.getSnapshot) throw httpError(503, 'Subtitle revision checks are unavailable.');
+        verify((await editor.getSnapshot(id, options)).revision);
+      },
+      async commit(write: () => Promise<void>) {
+        if (!editor?.commitReviewedEdit) throw httpError(503, 'Subtitle revision checks are unavailable.');
+        await editor.commitReviewedEdit(id, options, verify, write);
+      },
+    };
+  }
   add('POST', path, context => withVisibleItem(library, context.queryInput, context.auth, async item => {
     if (!metadata) throw httpError(503, 'Subtitle storage is unavailable.');
     const upload = context.body, format = lowerInvariant(upload.Format);
     if (!subtitleFormats.has(format)) throw httpError(400, "Unsupported subtitle format: '" + upload.Format + "'");
     const bytes = decodeBase64Body(upload.Data);
-    await saveSubtitle(destinations, item, upload, format, bytes, context.signal);
+    const save = () => saveSubtitle(destinations, item, upload, format, bytes, context.signal);
+    const review = reviewedWrite(context, context.queryInput);
+    await (review ? review.commit(save) : save());
     queueRefresh(metadata, item, onError);
     return noContent();
   }, { video: true }), { policy, body: true, bindBody: bindUpload, bodyParameter: 'body', bodyType: dto, bindQuery: itemId });
@@ -125,10 +150,11 @@ export function registerSubtitleManagementRoutes(add: RouteRegistrar, services: 
       where: { ItemId: item.Id, StreamType: 2, StreamIndex: index }, limit: 1,
     }))[0]);
     if (!stream) throw new RangeError('The subtitle stream was not found.');
+    if (!stream.IsExternal) throw httpError(400, 'Only external subtitles can be deleted.');
     const streamPath = stream.Path;
     if (streamPath != null && typeof streamPath !== 'string') throw new TypeError('Expected the stored subtitle path.');
     const identity = library?.options.expandPath?.(streamPath) ?? streamPath;
-    if (!identity) throw httpError(400, 'A subtitle path is required.');
+    if (!identity || identity === item.Path) throw httpError(400, 'An external subtitle path is required.');
     const metadataPath = library?.options.metadataPath;
     const fileSystem = metadataPath && nativePathWithin(identity, internalImagePath(item, metadataPath)) ? metadataFiles : mediaFiles;
     if (!fileSystem) throw httpError(503, 'Subtitle storage is unavailable.');
@@ -150,7 +176,9 @@ export function registerSubtitleManagementRoutes(add: RouteRegistrar, services: 
         if (source && source !== context.queryInput.itemId) return notFound();
       }
       if (!metadata || !store) throw httpError(503, 'Subtitle storage is unavailable.');
-      await withStorageGeneration(() => removeStoredSubtitle(store, item, context.queryInput.index));
+      const remove = async () => { await withStorageGeneration(() => removeStoredSubtitle(store, item, context.queryInput.index)); };
+      const review = reviewedWrite(context, context.queryInput.itemId);
+      await (review ? review.commit(remove) : remove());
       await metadata.refreshLiveItem(item, refreshOptions);
       return noContent();
     }), { policy: 'RequiresElevation', bindQuery: bindDeleteIndex });
@@ -164,10 +192,17 @@ export function registerSubtitleManagementRoutes(add: RouteRegistrar, services: 
       { signal: context.signal, onError });
   }, { video: true }), { policy, bindQuery: bindRemoteSearch });
   add('POST', remote + '/{subtitleId}', context => withVisibleItem(library, context.queryInput.itemId, context.auth, async item => {
+    const review = reviewedWrite(context, context.queryInput.itemId);
+    // Keep provider I/O outside the write lock. Recheck the reviewed item
+    // after the download, just before committing the new file.
+    await review?.check();
     try {
-      await downloadSubtitle(destinations, providers(), item, context.queryInput.subtitleId, context.signal);
+      await downloadSubtitle(destinations, providers(), item, context.queryInput.subtitleId, context.signal, review?.commit);
       queueRefresh(metadata, item, onError);
-    } catch (error) { onError(error); }
+    } catch (error) {
+      if (review) throw error;
+      onError(error);
+    }
     return noContent();
   }, { video: true }), { policy, bindQuery: bindRemoteDownload });
   add('GET', '/Providers/Subtitles/Subtitles/{subtitleId}', async context => {

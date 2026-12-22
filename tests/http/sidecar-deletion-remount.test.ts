@@ -10,6 +10,40 @@ import { createMetadataHttpFixture, metadataMovieId } from '../helpers/metadata-
 
 export const requiredValidationServices = ['postgres'];
 
+test('a stream-only change invalidates reviewed subtitle operations without changing the item DTO', async t => {
+  const { database, filename, request } = await createMetadataHttpFixture(t);
+  const id = idKey(metadataMovieId), route = '/Videos/' + id + '/Subtitles', editor = '/Items/' + id + '/MetadataEditor';
+  const original = await request(editor);
+  assert.equal(original.status, 200);
+  const tag = original.headers.get('etag');
+  assert.ok(tag);
+  const headers = { 'If-Match': tag };
+  const movie = await readFile(filename), sidecar = path.join(path.dirname(filename), 'Initial.en.srt');
+  await writeFile(sidecar, '1\n00:00:01,000 --> 00:00:02,000\nOpening line\n');
+  const insert = (index: number, external: boolean) => database.insert('MediaStreamInfos', probeStreamRow(metadataMovieId, {
+    Type: 'Subtitle', Index: index, Codec: 'subrip', Language: 'eng', IsExternal: external,
+    Path: external ? sidecar : filename, IsTextSubtitleStream: true, SupportsExternalStream: true,
+  }));
+  await insert(2, false);
+  await insert(3, true);
+  const latest = await request(editor);
+  assert.deepEqual(latest.body, original.body);
+  const current = latest.headers.get('etag');
+  assert.ok(current && current !== tag);
+  assert.equal((await request(route + '/3', { method: 'DELETE', headers })).status, 412);
+  assert.equal((await request(route, { method: 'POST', headers,
+    body: { Format: 'srt', Language: 'es', Data: (await readFile(sidecar)).toString('base64') } })).status, 412);
+  const search = '/Items/' + id + '/RemoteSearch/Subtitles/unknown_id';
+  assert.equal((await request(search, { method: 'POST', headers })).status, 412);
+  assert.equal((await request(search, { method: 'POST' })).status, 204);
+  const fresh = { 'If-Match': current };
+  assert.equal((await request(route + '/2', { method: 'DELETE', headers: fresh })).status, 400);
+  assert.match(await readFile(sidecar, 'utf8'), /Opening line/u);
+  assert.equal((await request(route + '/3', { method: 'DELETE', headers: fresh })).status, 204);
+  await assert.rejects(readFile(sidecar), { code: 'ENOENT' });
+  assert.deepEqual(await readFile(filename), movie);
+});
+
 for (const type of ['Subtitle', 'Lyric']) {
   test(type + ' deletion keeps its original mount through reconfiguration', { timeout: 60000 }, async t => {
     const { database, filename, programDataPath, request, runtime } = await createMetadataHttpFixture(t);

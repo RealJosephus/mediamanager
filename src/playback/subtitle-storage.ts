@@ -101,11 +101,11 @@ export async function saveSubtitle({ library, mediaFiles, metadataFiles, library
 }
 
 export async function downloadSubtitle(destinations: SubtitleDestinations, providers: readonly SubtitleExtension[], item: SubtitleStorageItem,
-  id: string, signal?: AbortSignal) {
+  id: string, signal?: AbortSignal, commit: (save: () => Promise<void>) => Promise<void> = save => save()) {
   const subtitle = await readRemoteSubtitle(providers, id, signal);
   const format = lowerInvariant(subtitle.format);
   if (!subtitleFormats.has(format)) throw new Error('Invalid subtitle format: ' + format);
-  await saveSubtitle(destinations, item, {
+  await commit(() => saveSubtitle(destinations, item, {
     Language: subtitle.language, IsForced: subtitle.forced, IsHearingImpaired: subtitle.hearingImpaired,
-  }, format, subtitle.bytes, signal);
+  }, format, subtitle.bytes, signal));
 }

@@ -262,9 +262,14 @@ export class MetadataEditorService {
   // The condition applies to admission. The queued job runs detached and
   // observes the current library options and field locks when it executes.
   admitRefresh(itemId: string, options: EditorRequestOptions, verify: (revision: unknown) => void, submit: () => void) {
+    return this.commitReviewedEdit(itemId, options, verify, submit);
+  }
+
+  commitReviewedEdit(itemId: string, options: EditorRequestOptions, verify: (revision: unknown) => void,
+    commit: () => void | Promise<void>) {
     return this.library.store.serializeWrites(async () => {
       verify((await this.getSnapshot(itemId, options)).revision);
-      submit();
+      await commit();
     });
   }
 

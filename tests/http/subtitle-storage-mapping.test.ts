@@ -46,7 +46,7 @@ test('subtitle upload, provider download and deletion use the appropriate storag
   registerSubtitleManagementRoutes(recordRoute, {
     library, playback: { vfs, identityMap: mediaMap }, storage: { fileSystem },
     metadata: { queue: async () => {}, refreshLiveItem: async () => {} },
-    store: { run: async operation => operation(testDouble<import('../../src/database/postgres.js').PostgresDatabase>({ rows: async () => [{ Path: streamPath }] })) },
+    store: { run: async operation => operation(testDouble<import('../../src/database/postgres.js').PostgresDatabase>({ rows: async () => [{ Path: streamPath, IsExternal: true }] })) },
     plugins: { entries: () => [testDouble<import('../../src/playback/remote-subtitles.js').SubtitleExtension>(provider)] }, onError: error => errors.push(error),
   });
   const upload = routes.get('POST /Videos/{itemId}/Subtitles');
