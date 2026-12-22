@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { reconcileLiveTvStateFiles, type LiveTvProjectionFileSystem } from '../database/live-tv-state-import.js';
 import { readRecordingKeepUpTo, recordingRetentionPlan, refreshRecordingRetention } from '../database/live-tv-recording-retention.js';
-import { stageLiveTvStateFile, removeUnpublishedLiveTvStateFiles, liveTvStateFileFailure } from '../database/live-tv-state-files.js';
+import { stageLiveTvStateFile, publishLiveTvStateFile, removeUnpublishedLiveTvStateFiles, liveTvStateFileFailure } from '../database/live-tv-state-files.js';
 import { readNativeImageRows } from '../database/native-relation-order.js';
 import { decodeNativeTextBytes } from '../database/native-text.js';
 import { cloneNativeValue, stringifyNativeJson } from '../core/json.js';
@@ -556,10 +556,7 @@ export class LiveTvTimersService {
               await database.client.query({ text: `UPDATE ${table} SET value = $2 WHERE key = $1`,
                 values: [liveTvStateKey, JSON.stringify(planned.document)] });
               await refreshRecordingRetention(database, planned.files.keys());
-              for (const replacement of replacements) {
-                await this.stateFileSystem.rename(replacement.temporary, replacement.filename);
-                replacement.published = true;
-              }
+              for (const replacement of replacements) await publishLiveTvStateFile(replacement, this.stateFileSystem);
             } catch (error) { errors.push(error); }
             errors.push(...await removeUnpublishedLiveTvStateFiles(replacements, this.stateFileSystem));
             if (errors.length) throw liveTvStateFileFailure(errors);

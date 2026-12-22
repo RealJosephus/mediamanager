@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { failureProperty } from '../core/operation-failure.js';
 
 type StateFileHandle = Pick<fs.FileHandle, 'close' | 'writeFile'>;
@@ -16,6 +17,26 @@ export interface LiveTvStateFileReplacement {
   filename: string;
   temporary: string;
   published: boolean;
+}
+
+/** A Windows reader can briefly deny delete sharing on the old projection.
+ * Keep the staged bytes and the PostgreSQL writer. Only retry the atomic
+ * rename, never the mutation, recording deletion or notification. */
+export async function publishLiveTvStateFile(replacement: LiveTvStateFileReplacement,
+  fileSystem: { rename(source: string, destination: string): Promise<void> }) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fileSystem.rename(replacement.temporary, replacement.filename);
+      replacement.published = true;
+      return;
+    } catch (error) {
+      if (process.platform !== 'win32' || attempt >= 5) throw error;
+      let code: unknown;
+      try { code = failureProperty(error, 'code'); } catch { throw error; }
+      if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') throw error;
+      await delay(20 * (attempt + 1));
+    }
+  }
 }
 
 export function liveTvStateFileFailure(errors: readonly unknown[]): unknown {

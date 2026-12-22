@@ -22,6 +22,31 @@ async function fixture(t: import('node:test').TestContext) {
 
 const source = (bytes: Buffer<ArrayBuffer>) => ({ sourceHex: bytes.toString('hex'), sourceSha256: createHash('sha256').update(bytes).digest('hex') });
 
+test('reconciliation bounds replacement attempts and never unlinks the previous projection on failure', async t => {
+  const { directory, dataPath } = await fixture(t);
+  const target = path.join(directory, 'timers.json'), old = Buffer.from('[]'), bytes = Buffer.from('[{"Id":"next"}]');
+  const state = { version: 1, timers: source(bytes), seriesTimers: source(old) };
+  await fs.writeFile(target, old);
+  for (const code of ['EPERM', 'EIO']) {
+    const fault = Object.assign(new Error('Persistent publication failure.'), { code });
+    const attempts: string[] = [];
+    const fileSystem = { ...fs, async rename(temporary: string, destination: string) {
+      assert.equal(destination, target);
+      assert.deepEqual(await fs.readFile(target), old);
+      assert.deepEqual(await fs.readFile(temporary), bytes);
+      attempts.push(temporary);
+      throw fault;
+    } };
+    await assert.rejects(reconcileLiveTvStateFiles(state, { dataPath, fileSystem }), reason => reason === fault);
+    assert.equal(attempts.length, process.platform === 'win32' && code === 'EPERM' ? 6 : 1);
+    assert.equal(new Set(attempts).size, 1);
+    assert.deepEqual(await fs.readdir(directory), ['timers.json']);
+    assert.deepEqual(await fs.readFile(target), old);
+  }
+  await reconcileLiveTvStateFiles(state, { dataPath });
+  assert.deepEqual(await fs.readFile(target), bytes);
+});
+
 test('exclusive timer staging preserves a file it did not create', async t => {
   const { directory } = await fixture(t), foreignBytes = Buffer.from('foreign timer staging owner');
   let collision: fs.FileHandle | PathLike | undefined;

@@ -98,9 +98,39 @@ function fixture({ timers, seriesTimers, failRename, beforeRename, corruptHash, 
     } },
     onError: error => errors.push(error),
   });
-  return { service, files, messages, notificationAttempts, errors, get state() { return JSON.parse(state); }, timerFile: path.join('C:\\state', 'livetv', 'timers.json'),
+  return { service, files, messages, notificationAttempts, errors, get serializedWrites() { return serializedWrites; },
+    get state() { return JSON.parse(state); }, timerFile: path.join('C:\\state', 'livetv', 'timers.json'),
     seriesFile: path.join('C:\\state', 'livetv', 'seriestimers.json') };
 }
+
+test('recording retention survives a Windows sharing conflict without rerunning the database writer', async () => {
+  const removed = { Id: 'old', SeriesTimerId: 'series', Status: 'Completed', RecordingPath: '/recordings/first.ts' };
+  const retained = { ...removed, Id: 'kept', RecordingPath: '/recordings/second.ts' };
+  const source = JSON.stringify([removed, retained]);
+  const staged: { temporary: string; destination: string }[] = [];
+  const current = fixture({ timers: source, seriesTimers: '[]', beforeRename(temporary, destination) {
+    staged.push({ temporary, destination });
+    const code = ['EPERM', 'EACCES', 'EBUSY'][staged.length - 1];
+    if (code) throw Object.assign(new Error('Controlled sharing conflict.'), { code });
+  } });
+  const published = current.service.removeCompletedRecordings([removed]);
+  if (process.platform === 'win32') {
+    assert.equal(await published, true);
+    assert.equal(current.serializedWrites, 1);
+    assert.equal(staged.length, 4);
+    assert.deepEqual(JSON.parse(current.files.get(current.timerFile)!.toString()), [retained]);
+  } else {
+    await assert.rejects(published, { code: 'EPERM' });
+    assert.equal(staged.length, 1);
+    assert.equal(current.files.get(current.timerFile)!.toString(), source);
+  }
+  await current.service.close();
+  assert.ok(staged.every(row => row.temporary === staged[0].temporary && row.destination === current.timerFile));
+  assert.equal(current.files.size, 2);
+  assert.equal(current.state.timers.sourceHex, current.files.get(current.timerFile)!.toString('hex'));
+  assert.deepEqual(current.notificationAttempts, []);
+  assert.deepEqual(current.errors, []);
+});
 
 test('timer cancellation serializes linked state, removes unlinked state and publishes only non-repeated events', async () => {
   const source = '[{"Id":"linked","SeriesTimerId":"series","Status":"New","Opaque":9007199254740993123456789},'

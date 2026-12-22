@@ -6,7 +6,7 @@ import { quoteIdentifier as q } from './model.js';
 import { indexLiveTvDocument, liveTvStateKey, liveTvStateVersion } from '../library/live-tv-state.js';
 import { refreshRecordingRetention } from './live-tv-recording-retention.js';
 import type { LiveTvStateDatabase, LiveTvStateKind } from './live-tv-recording-retention.js';
-import { stageLiveTvStateFile, removeUnpublishedLiveTvStateFiles, liveTvStateFileFailure } from './live-tv-state-files.js';
+import { stageLiveTvStateFile, publishLiveTvStateFile, removeUnpublishedLiveTvStateFiles, liveTvStateFileFailure } from './live-tv-state-files.js';
 import type { LiveTvStateFileSystem } from './live-tv-state-files.js';
 
 export interface LiveTvProjectionFileSystem extends LiveTvStateFileSystem {
@@ -59,10 +59,8 @@ export async function reconcileLiveTvStateFiles(persisted: unknown, { dataPath, 
     if (current?.equals(bytes)) continue;
     const replacement = await stageLiveTvStateFile(directory, filename, bytes, fileSystem);
     const errors: unknown[] = [];
-    try {
-      await fileSystem.rename(replacement.temporary, target);
-      replacement.published = true;
-    } catch (error) { errors.push(error); }
+    try { await publishLiveTvStateFile(replacement, fileSystem); }
+    catch (error) { errors.push(error); }
     errors.push(...await removeUnpublishedLiveTvStateFiles([replacement], fileSystem));
     if (errors.length) throw liveTvStateFileFailure(errors);
   }
