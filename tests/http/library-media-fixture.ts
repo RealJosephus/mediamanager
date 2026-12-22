@@ -19,8 +19,8 @@ const blank = (table: string) => Object.fromEntries(tableDefinition(table).colum
 export const row = <Value extends object = {}>(name: string, Type: string, values: Value = {} as Value) => ({ ...blank('BaseItems'), Id: ids[name], Type: `MediaBrowser.Controller.Entities.${Type}`,
   Name: name, CleanName: name, SortName: name, Data: '{}', ...values });
 
-export async function setupItemLibrary(t: import('node:test').TestContext, { writable = true, saveLocal = true, max, localOnly = false, localPreviews = false }: {
-  writable?: boolean; saveLocal?: boolean; max?: number; localOnly?: boolean; localPreviews?: boolean;
+export async function setupItemLibrary(t: import('node:test').TestContext, { writable = true, saveLocal = true, max, localOnly = false, localPreviews = false, localImageProvider = false }: {
+  writable?: boolean; saveLocal?: boolean; max?: number; localOnly?: boolean; localPreviews?: boolean; localImageProvider?: boolean;
 } = {}) {
   const schema = `item_edit_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
   const connectionString = process.env.MEDIAMANAGER_TEST_POSTGRES;
@@ -47,6 +47,7 @@ export async function setupItemLibrary(t: import('node:test').TestContext, { wri
   const configuration = { ...parseConfigurationXml(Buffer.from(systemXml), 'server'), UICulture: 'en-US',
     MetadataCountryCode: 'US', IsStartupWizardCompleted: true, ContentTypes: [] };
   const runtime = await createRuntime({ database, programDataPath, configurationDirectoryPath, configuration,
+    imageOptions: { allowPrivateAddresses: localImageProvider },
     serverId: 'item-edit-test', vfs, identityMap, ignoreIdentityMap, libraryOptions, onError: error => errors.push(error) });
   t.after(async () => {
     const failures = [];

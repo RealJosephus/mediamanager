@@ -10,8 +10,8 @@ const png = (background: string) => sharp({ create: { background, width: 96, hei
   .png({ compressionLevel: 0 }).toBuffer();
 const path = '/Items/' + ids.movie + '/Images';
 
-async function images(t: import('node:test').TestContext) {
-  const fixture = await setupItemLibrary(t, { max: 1 });
+async function images(t: import('node:test').TestContext, localImageProvider = false) {
+  const fixture = await setupItemLibrary(t, { max: 1, localImageProvider });
   const { origin, login } = fixture;
   const call = (path: string, method = 'GET', tag?: string, image?: Buffer, token = login.AccessToken) => fetch(origin + path, {
     method, headers: { Authorization: 'MediaBrowser Client="Image manager", Token="' + token + '"',
@@ -19,7 +19,7 @@ async function images(t: import('node:test').TestContext) {
     body: image?.toString('base64'),
   });
   const review = async () => {
-    const response = await call(path);
+    const response = await call(path + '?EnableImageRevision=true');
     assert.equal(response.status, 200);
     const tag = response.headers.get('etag');
     assert.ok(tag && /^"[a-f0-9]{64}"$/u.test(tag));
@@ -48,6 +48,10 @@ test('the image collection revision protects positions, replacement bytes and pe
   const publicView = await call('/emby' + path);
   assert.equal(publicView.headers.get('etag'), null);
   assert.deepEqual(await publicView.json(), first.entries);
+  const native = await call(path);
+  assert.equal(native.headers.get('etag'), null);
+  assert.deepEqual(await native.json(), first.entries);
+  assert.equal((await call(path + '?EnableImageRevision=true', 'GET', undefined, undefined, readerLogin.AccessToken)).headers.get('etag'), null);
   assert.equal((await call(path, 'GET', first.tag)).status, 200);
   assert.equal((await call(primary, 'DELETE', empty.tag)).status, 412);
   assert.equal((await call(primary, 'POST', empty.tag, b)).status, 412);
@@ -86,7 +90,7 @@ test('the image collection revision protects positions, replacement bytes and pe
 });
 
 test('a remote download checks the image review before fetching and again under the write lock', options, async t => {
-  const { call, review, runtime } = await images(t);
+  const { call, review, runtime } = await images(t, true);
   const held = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
   const bytes = await png('blue');
   let count = 0;
