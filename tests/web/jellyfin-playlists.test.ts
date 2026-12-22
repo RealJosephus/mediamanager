@@ -132,12 +132,12 @@ test('Jellyfin Web manages timed lyrics from the selected playlist member', { ti
   check({ playlistId, itemId: song.Id, lines: lines.length }, new URL(empty.url()).pathname);
 });
 
-test('Jellyfin Web plays a saved playlist in member order through the ordinary items endpoint', {
-  timeout: 240000,
-}, async t => {
+for (const mix of [false, true]) test(mix
+  ? 'Jellyfin Web starts an instant mix at the selected song and decodes each result in server order'
+  : 'Jellyfin Web plays a saved playlist in member order through the ordinary items endpoint', { timeout: 240000 }, async t => {
   const { fixture, page, check, playlistId, order, calls, details, delivered, progress } = await openPlaylist(t);
 
-  progress('play the parent as a queue');
+  progress(mix ? 'start an instant mix from the second member' : 'play the parent as a queue');
   // Capture before the player's target listener clears src. Automatic
   // advance can also report a second stop while reusing the audio element.
   const ended = await page.evaluateHandle(() => {
@@ -155,17 +155,27 @@ test('Jellyfin Web plays a saved playlist in member order through the ordinary i
     return !!audio?.currentSrc && !audio.error && audio.readyState >= 2 && !audio.paused && audio.currentTime > 0
       && new URL(audio.currentSrc).pathname.toLowerCase() === expected;
   }, '/audio/' + id.toLowerCase() + '/universal');
+  const seed = order[1]!.Id;
+  if (mix) {
+    const row = details.locator('#childrenContent .listItem[data-id="' + seed + '"]');
+    await row.locator('button.listItemButton:has(.more_vert)').click();
+  }
   const [children, start] = await Promise.all([
-    page.waitForResponse(response => {
+    mix ? delivered('/Items/' + seed + '/InstantMix') : page.waitForResponse(response => {
       const url = new URL(response.url());
       return url.origin === fixture.origin && /\/Items$/iu.test(url.pathname)
         && response.request().method() === 'GET' && parameter(url, 'parentid') === playlistId;
     }),
     delivered('/Sessions/Playing', 'POST'),
-    details.locator('.btnPlay:visible').click(),
+    (mix ? page.locator('button[data-id="instantmix"]') : details.locator('.btnPlay:visible')).click(),
   ]);
   assert.equal(children.status(), 200);
-  const expected = order.slice(0, 2).map(row => row.Id);
+  if (mix) {
+    const request = new URL(children.url());
+    assert.equal(parameter(request, 'userid'), fixture.userId);
+    assert.equal(parameter(request, 'limit'), '200');
+  }
+  const expected = (mix ? order.slice(1) : order.slice(0, 2)).map(row => row.Id);
   const songs: Song[] = (await children.json()).Items;
   assert.deepEqual(songs.map(row => row.Id), expected);
   const queue = (start.request().postDataJSON() as PlayReport).NowPlayingQueue;
@@ -189,7 +199,7 @@ test('Jellyfin Web plays a saved playlist in member order through the ordinary i
     ]);
     assert.equal(stop.status(), 204);
     const finished = (await ended.jsonValue())[index];
-    const duration = Number(order[index]!.RunTimeTicks);
+    const duration = Number(order.find(row => row.Id === song.Id)!.RunTimeTicks);
     const reports = calls.filter(row => row.path.toLowerCase() === '/sessions/playing/stopped' && row.item === song.Id);
     const saved = await fixture.savedUserData(song.Id) as Array<{ PlayCount: number; Played: boolean }>;
     t.diagnostic(JSON.stringify({ index, duration, parentDuration: song.RunTimeTicks, finished, reports,
