@@ -17,7 +17,13 @@ function namedItems(items: unknown): { Id: string; Name: string }[] {
 test('Jellyfin Web creates a restricted viewer, edits their profile and opens the allowed library as that viewer', {
   timeout: 300000,
 }, async t => {
-  const { fixture, client, page, signIn, waitForQueryExpiry, check } = await administrator(t, undefined, true);
+  let step = 'administrator home';
+  const { fixture, client, page, signIn, waitForQueryExpiry, check } = await administrator(t, undefined, true, tab => {
+    tab.on('pageerror', () => t.diagnostic('Page error during ' + step));
+    tab.on('console', message => {
+      if (message.type() === 'error') t.diagnostic('Console error during ' + step);
+    });
+  });
   // The legacy horizontal scroller schedules its initial scroll calculation
   // on the next animation frame. Let the visible row paint before replacing
   // the route, since disconnecting it also releases its scroll handler.
@@ -25,6 +31,8 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
     new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   const media = fixture.media;
   assert.ok(media?.item);
+  const movieId = media.item.Id;
+  const homeMovie = (tab: typeof page) => tab.locator('#indexPage .card[data-id="' + movieId + '"]').first();
   const post = (path: RegExp) => page.waitForResponse(response => {
     const url = new URL(response.url());
     return url.origin === fixture.origin && response.request().method() === 'POST' && path.test(url.pathname);
@@ -32,8 +40,25 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   const password = randomUUID();
   fixture.secrets.add(password);
   const createdName = 'Household', editedName = 'Living room';
+  await homeMovie(page).waitFor();
   await painted(page);
-  await page.goto(client.origin + '/index.html#/dashboard/users');
+  // Follow the administrator's menu. Settings loads the current users and
+  // the dashboard refreshes the same query when the user list opens.
+  step = 'account settings';
+  await page.locator('button[aria-controls="app-user-menu"]').click();
+  const users = () => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === fixture.origin && /^\/Users$/iu.test(url.pathname) && response.request().method() === 'GET';
+  });
+  const [accounts] = await Promise.all([users(), page.locator('#app-user-menu a[href="#/mypreferencesmenu"]').click()]);
+  assert.equal(accounts.status(), 200);
+  assert.ok(namedItems(await accounts.json()).some(user => user.Id === fixture.userId && user.Name === fixture.username));
+  await page.locator('#myPreferencesMenuPage a[href="#/dashboard"]').click();
+  step = 'dashboard user list';
+  const [list] = await Promise.all([users(), page.locator('a[href="#/dashboard/users"]:visible').first().click()]);
+  assert.equal(list.status(), 200);
+  await page.locator('#userProfilesPage .localUsers').getByText(fixture.username, { exact: true }).waitFor();
+  step = 'create user';
   await page.locator('#btnAddUser').click();
   const form = page.locator('#newUserPage');
   const library = form.locator('label').filter({ has: page.locator('.chkFolder'), hasText: media.libraryName });
@@ -59,6 +84,7 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   assert.equal(new URL(access.url()).pathname.toLowerCase(), '/users/' + id.toLowerCase() + '/policy');
   assert.deepEqual(access.request().postDataJSON().EnabledFolders, [folderId]);
   await page.waitForURL(new RegExp('/dashboard/users/' + id + '/profile(?:[?]|$)', 'iu'));
+  step = 'user profile';
   const profile = page.locator('form.editUserProfileForm');
   await page.waitForFunction(expected => document.querySelector<HTMLInputElement>('#txtUserName')?.value === expected, createdName);
   await profile.locator('#txtUserName').fill(editedName);
@@ -90,15 +116,15 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
     assert.deepEqual(saved.request().postDataJSON()[key], value, key);
     assert.deepEqual(persisted.Policy[key], value, key);
   }
+  step = 'viewer home';
   const { page: viewer, views: initial } = await signIn(editedName, password, id);
-  let step = 'viewer home';
-  viewer.on('pageerror', () => t.diagnostic('Viewer page error during ' + step));
   assert.ok(initial);
   assert.equal(initial.status(), 200);
   const before = namedItems((await initial.json()).Items);
   assert.ok(before.some(view => view.Name === media.libraryName));
   const homeLibrary = viewer.locator('#indexPage a[aria-label="' + media.libraryName + '"]');
   await homeLibrary.waitFor();
+  await homeMovie(viewer).waitFor();
   await painted(viewer);
   step = 'open library';
   await homeLibrary.click();
@@ -113,7 +139,7 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   step = 'return from movie';
   await viewer.goto(client.origin + '/index.html#/home');
   await homeLibrary.waitFor();
-  const movieId = media.item.Id;
+  await homeMovie(viewer).waitFor();
   const search = async (term: string, visible: boolean) => {
     // Home uses the modern toolbar. Its Search link opens the legacy
     // search page, whose own header button stays hidden in this layout.
@@ -150,9 +176,12 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   step = 'return from search';
   await viewer.goto(client.origin + '/index.html#/home');
   await homeLibrary.waitFor();
+  await homeMovie(viewer).waitFor();
+  await painted(viewer);
 
   // The access tab uses the legacy API client and sends null block lists.
   // Its write must revoke this library in the already authenticated viewer.
+  step = 'revoke access';
   await page.goto(client.origin + '/index.html#/dashboard/users/' + id + '/access');
   const permissions = page.locator('form.userLibraryAccessForm');
   const allowed = permissions.locator('.chkFolder[data-id="' + folderId + '"]');
