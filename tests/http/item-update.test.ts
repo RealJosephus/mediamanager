@@ -306,6 +306,52 @@ async function setup(t: import('node:test').TestContext, { writable = true, save
     assert.equal((await database.rows('BaseItems', { where: { Id: ids.hidden } }))[0].Name, 'API key edit');
   });
 
+  test('a conditional refresh checks the visible editor revision at admission and runs off the writer connection', options, async t => {
+    const { editor, runtime, origin, database, adapter, vfs, login, readerLogin } = await setup(t, { localOnly: true, max: 1 });
+    const revision = async () => {
+      const current = await editor(ids.movie);
+      assert.equal(current.status, 200);
+      await current.arrayBuffer();
+      const tag = current.headers.get('etag');
+      assert.ok(tag);
+      return tag;
+    };
+    const refresh = (tag: string, id = ids.movie, token = login.AccessToken) => fetch(
+      origin + '/Items/' + id + '/Refresh?MetadataRefreshMode=FullRefresh&ImageRefreshMode=None', {
+        method: 'POST', headers: { Authorization: 'MediaBrowser Token="' + token + '"', 'If-Match': tag },
+      });
+    const queued = t.mock.method(runtime.metadata!, 'queue');
+    const initial = await revision();
+    assert.equal((await refresh(initial, ids.movie, readerLogin.AccessToken)).status, 403);
+    assert.equal((await refresh(initial, ids.hidden)).status, 404);
+    assert.equal((await refresh('W/' + initial)).status, 412);
+    const nfo = Buffer.from('<movie><title>Local film</title><plot>From the sidecar</plot><lockdata>true</lockdata></movie>');
+    await adapter.write!('/movie.nfo', nfo);
+    const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    const admit = runtime.metadataEditor.admitRefresh.bind(runtime.metadataEditor);
+    t.mock.method(runtime.metadataEditor, 'admitRefresh', async (...args: Parameters<typeof admit>) => {
+      entered.resolve();
+      await resume.promise;
+      return admit(...args);
+    });
+    const stale = refresh(initial);
+    try {
+      await Promise.race([entered.promise, stale.then(response => assert.fail('Unexpected response ' + response.status))]);
+      await runtime.library.store.transaction(async session => {
+        assert.equal(await session.update('BaseItems', { Id: ids.movie }, { Overview: 'Concurrent edit' }), 1n);
+      });
+    } finally { resume.resolve(); }
+    assert.equal((await stale).status, 412);
+    assert.equal(queued.mock.callCount(), 0);
+    assert.deepEqual(await read(vfs, '/media/movie.nfo'), nfo);
+    assert.equal((await refresh(await revision())).status, 204);
+    await runtime.metadata!.drain();
+    assert.equal(queued.mock.callCount(), 1);
+    const [film] = await database.rows('BaseItems', { where: { Id: ids.movie } });
+    assert.equal(film.Overview, 'From the sidecar');
+    assert.equal(film.Name, 'Local film');
+  });
+
   test(`${dialect}: editor validators cover simultaneous saves, independent credits, access and sidecars`, options, async t => {
     const { editor, post, readerLogin, database, runtime, vfs } = await setup(t, { max: 1 });
     const revision = async () => {

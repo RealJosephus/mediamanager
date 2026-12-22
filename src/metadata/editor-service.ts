@@ -38,7 +38,7 @@ type ExternalIdItem = MetadataDiscoveryItem & { IsMovie?: boolean | null };
 type EditorState = LibraryState<PostgresDatabase>;
 type ContentTypeLibrary = Parameters<typeof rootCollectionType<EditorState>>[0];
 export interface MetadataEditorLibrary extends ContentTypeLibrary {
-  store: Pick<MetadataStore, 'run'>;
+  store: Pick<MetadataStore, 'run' | 'serializeWrites'>;
   options: { externalUrlRegistry?: Pick<MetadataRegistry<ExternalIdProvider>, 'discover'> };
   load(db: PostgresDatabase, user: UserSnapshot | null, options: { includeUserData: false; baseRows: readonly object[] }): Awaitable<EditorState>;
   isItemVisible(item: NativeItemEntity, user: UserSnapshot, state: EditorState): Awaitable<boolean>;
@@ -257,6 +257,15 @@ export class MetadataEditorService {
 
   async get(itemId: string | undefined, options: EditorRequestOptions = {}) {
     return (await this.getSnapshot(itemId, options)).value;
+  }
+
+  // The condition applies to admission. The queued job runs detached and
+  // observes the current library options and field locks when it executes.
+  admitRefresh(itemId: string, options: EditorRequestOptions, verify: (revision: unknown) => void, submit: () => void) {
+    return this.library.store.serializeWrites(async () => {
+      verify((await this.getSnapshot(itemId, options)).revision);
+      submit();
+    });
   }
 
   async getSnapshot(itemId: string | undefined, { user = null }: EditorRequestOptions = {}) {

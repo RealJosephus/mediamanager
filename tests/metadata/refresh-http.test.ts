@@ -75,6 +75,21 @@ test('metadata refresh queues full image replacement and only rejects generated 
   try{assert.equal((await fetch(`${noStorage.origin}/Items/${itemId}/Refresh`,{method:'POST'})).status,501);}finally{await noStorage.close();}
 });
 
+test('only Emby refresh requests translate the preview thumbnail switch', async () => {
+  const queued: InternalRefreshOptions[] = [];
+  const app = await fixture({ trickplay: {}, validateRefresh() {},
+    async queue(id: string, options: InternalRefreshOptions) { queued.push(options); } });
+  try {
+    const request = async (prefix: string, extra = '') => fetch(app.origin + prefix + '/Items/' + itemId
+      + '/Refresh?MetadataRefreshMode=FullRefresh&ReplaceThumbnailImages=true' + extra, { method: 'POST' });
+    assert.equal((await request('')).status, 204);
+    assert.equal((await request('/emby')).status, 204);
+    assert.equal((await request('/emby', '&RegenerateTrickplay=false')).status, 204);
+    assert.deepEqual(queued.map(entry => entry.RegenerateTrickplay), [false, true, false]);
+    assert.deepEqual(app.errors, []);
+  } finally { await app.close(); }
+});
+
 test('folder refresh uses the shared metadata queue with native high priority and refresh options',async()=>{
   const queued: Array<{ id: string; options: unknown; priority: number }>=[];
   const application=await createTestApplication({configuration:{UICulture:'en-US',IsStartupWizardCompleted:true},

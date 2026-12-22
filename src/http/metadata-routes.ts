@@ -2,6 +2,7 @@ import { BindingError, noContent, notFound, queryValue, guidValue, booleanValue,
 import { enumName } from '../sessions/binding.js';
 import { refreshLibraryTaskId } from '../tasks/index.js';
 import { failureProperty } from '../core/operation-failure.js';
+import { configurationCheck } from './configuration-revision.js';
 import type { RouteAuthentication, RouteRegistrar } from './route-contracts.js';
 
 const refreshModes = ['None', 'ValidationOnly', 'Default', 'FullRefresh'] as const;
@@ -30,6 +31,10 @@ interface MetadataRouteServices {
   library: { getItemRecord(id: string, options?: { user?: RouteAuthentication['User'] }): Promise<{ Type: string }> };
   libraryScanner?: { capabilities?: { completeLibraryScan?: boolean } };
   tasks?: { cancelIfRunningAndQueue?(id: string): unknown };
+  metadataEditor?: {
+    admitRefresh?(id: string, options: { user?: RouteAuthentication['User'] }, verify: (revision: unknown) => void,
+      submit: () => void): Promise<void>;
+  };
   metadata?: {
     trickplay?: object | null;
     validateRefresh(item: { Type: string }, options: MetadataRefreshRequest): unknown;
@@ -38,7 +43,7 @@ interface MetadataRouteServices {
   onError?(error: unknown): unknown;
 }
 
-export function registerMetadataRoutes(add: RouteRegistrar, { library, libraryScanner, tasks, metadata, onError = () => {} }: MetadataRouteServices) {
+export function registerMetadataRoutes(add: RouteRegistrar, { library, libraryScanner, tasks, metadata, metadataEditor, onError = () => {} }: MetadataRouteServices) {
   const report = (error: unknown) => {
     try { void Promise.resolve(onError(error)).catch(() => {}); }
     catch { /* Background reporting cannot change the HTTP response. */ }
@@ -68,7 +73,8 @@ export function registerMetadataRoutes(add: RouteRegistrar, { library, librarySc
       ImageRefreshMode: refreshMode(query('imageRefreshMode'),'imageRefreshMode'),
       ReplaceAllMetadata: boolean('replaceAllMetadata'),
       ReplaceAllImages: boolean('replaceAllImages'),
-      RegenerateTrickplay: boolean('regenerateTrickplay'),
+      RegenerateTrickplay: boolean(context.embyClient && query('regenerateTrickplay') === undefined
+        ? 'replaceThumbnailImages' : 'regenerateTrickplay'),
       IsAutomated: false,
     };
     let item;
@@ -80,8 +86,16 @@ export function registerMetadataRoutes(add: RouteRegistrar, { library, librarySc
     if (options.RegenerateTrickplay && !metadata.trickplay) throw httpError(501,'Trickplay generation requires configured media storage.');
     metadata.validateRefresh(item,options);
     // The native endpoint acknowledges a queued operation. Runtime shutdown drains it.
-    try { void Promise.resolve(metadata.queue(itemId,options,0)).catch(report); }
-    catch (error) { report(error); }
+    const submit = () => {
+      try { void Promise.resolve(metadata.queue(itemId,options,0)).catch(report); }
+      catch (error) { report(error); }
+    };
+    const verify = !context.embyClient && configurationCheck(context.request, 'metadata/' + itemId, value => value);
+    if (verify) {
+      if (!metadataEditor?.admitRefresh) throw httpError(501, 'Conditional metadata refresh is not configured.');
+      try { await metadataEditor.admitRefresh(itemId, { user: context.auth.User }, verify, submit); }
+      catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
+    } else submit();
     return noContent();
   }, {policy:'RequiresElevation'});
 }
