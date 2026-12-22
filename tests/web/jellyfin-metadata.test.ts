@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import test from 'node:test';
 import { administrator } from './fixtures/dashboard/administrator.mts';
 
@@ -10,7 +12,7 @@ test('Jellyfin Web edits a scanned movie and reopens its saved metadata, tags an
   t.after(() => t.diagnostic(JSON.stringify({ step, calls })));
   const { fixture, page, check } = await administrator(t, undefined, 'collections', tab => tab.on('response', response => {
     const path = new URL(response.url()).pathname, method = response.request().method();
-    if (method !== 'OPTIONS' && (/\/Items\/[a-f0-9]{32}(?:\/MetadataEditor|\/ContentType)?$/iu.test(path) || response.status() >= 400)) {
+    if (method !== 'OPTIONS' && (/\/Items\/[a-f0-9]{32}(?:\/MetadataEditor|\/ContentType|\/Refresh)?$/iu.test(path) || response.status() >= 400)) {
       calls.push({ method, path, status: response.status() });
     }
   }));
@@ -50,8 +52,48 @@ test('Jellyfin Web edits a scanned movie and reopens its saved metadata, tags an
   await link.waitFor();
   await paint();
   await link.click();
+  await details.locator('.nameContainer').filter({ hasText: film.Name }).waitFor();
+  await paint();
+  step = 'add a missing tagline to the local file';
+  const filename = fixture.media?.item?.Path;
+  assert.ok(filename && path.basename(filename) === 'Web feature (2026).mp4');
+  const local = path.join(path.dirname(filename), 'movie.nfo');
+  const before = await fixture.administratorRequest('/Users/' + fixture.userId + itemPath);
+  assert.equal(before.status, 200);
+  const prior = await before.json();
+  assert.deepEqual(prior.Taglines, []);
+  const line = 'The evening crossing';
+  const xml = await readFile(local, 'utf8');
+  await writeFile(local, xml.replace('</movie>', '<tagline>' + line + '</tagline></movie>'));
+  step = 'search for missing metadata';
+  await details.locator('.btnMoreCommands').click();
+  await page.locator('button[data-id="refresh"]').click();
+  const dialog = page.locator('form:has(#selectMetadataRefreshMode):visible');
+  await dialog.locator('#selectMetadataRefreshMode').selectOption('missing');
+  await dialog.locator('.fldReplaceExistingImages').waitFor();
+  await paint();
+  const [refresh] = await Promise.all([response(itemPath + '/Refresh', 'POST'), dialog.locator('.btnSubmit').click()]);
+  assert.equal(refresh.status(), 204);
+  const options = new URL(refresh.url()).searchParams;
+  for (const [key, value] of Object.entries({ MetadataRefreshMode: 'FullRefresh', ImageRefreshMode: 'FullRefresh',
+    ReplaceAllImages: 'false', ReplaceAllMetadata: 'false', RegenerateTrickplay: 'false', Recursive: 'true' })) {
+    assert.equal(options.get(key), value, key);
+  }
+  await dialog.waitFor({ state: 'hidden' });
+  step = 'verify the completed metadata refresh';
+  await fixture.application.metadata!.drain();
+  const after = await fixture.administratorRequest('/Users/' + fixture.userId + itemPath);
+  assert.equal(after.status, 200);
+  const refreshed = await after.json();
+  assert.deepEqual(refreshed.Taglines, [line]);
+  assert.equal(refreshed.Name, prior.Name);
+  assert.equal(refreshed.Overview, prior.Overview);
+  assert.equal(refreshed.ImageTags.Primary, prior.ImageTags.Primary);
+  assert.equal(calls.filter(row => row.method === 'POST' && row.path === itemPath + '/Refresh').length, 1);
+  await page.reload();
   step = 'load editor choices';
   await edit(film.Name);
+  assert.equal(await field('txtTagline').inputValue(), line);
 
   const title = 'Harbour at Dawn', tag = 'Festival shortlist', overview = 'A ferry returns before the tide turns.';
   const fields = {
