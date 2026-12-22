@@ -9,7 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { chromium, type Page, type Request, type Response } from 'playwright';
+import { chromium, type Locator, type Page, type Request, type Response } from 'playwright';
 import { nativeGuid } from '../../src/users/native.js';
 import { browserInputs } from '../../tools/validation/browser-inputs.ts';
 import { embyWebInputs } from '../../tools/validation/emby-web-inputs.ts';
@@ -289,6 +289,35 @@ async function editMovie(page: Page, fixture: WebFixture, waitForView: () => Pro
   await page.locator('.txtSortName:visible').fill('Feature sorted');
   await page.locator('.txtCommunityRating:visible').fill('7.5');
   await page.locator('.txtTagline:visible').fill('Catch the train');
+  const tag = 'Evening express', genre = 'Railway adventure';
+  const actor = { Name: 'Morgan Meadows', Type: 'Actor', Role: 'Conductor' };
+  const search = async (input: Locator, path: string, term: string) => {
+    const [response] = await Promise.all([page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === fixture.origin && response.request().method() === 'GET'
+        && url.pathname.endsWith('/' + path) && url.searchParams.get('SearchTerm') === term;
+    }), input.fill(term)]);
+    assert.equal(response.status(), 200);
+    return (await response.json()).Items as Array<{ Id: string; Name: string }>;
+  };
+  const prompt = page.locator('.txtInput:visible');
+  const add = async (field: string, path: string, name: string) => {
+    await page.locator('.btnAddTextItem[data-field="' + field + '"]:visible').click();
+    assert.deepEqual(await search(prompt, path, name), []);
+    await page.locator('form:has(.txtInput) .btnSubmit:visible').click();
+    await prompt.waitFor({ state: 'hidden' });
+    await page.getByText(name, { exact: true }).filter({ visible: true }).first().waitFor();
+  };
+  await add('GenreItems', 'Genres', genre);
+  await add('TagItems', 'Tags', tag);
+  await page.locator('.btnAddPerson:visible').click();
+  const person = page.locator('.txtPersonName:visible');
+  assert.deepEqual(await search(person, 'Persons', actor.Name), []);
+  await page.locator('.selectPersonType:visible').selectOption(actor.Type);
+  await page.locator('.txtPersonRole:visible').fill(actor.Role);
+  await page.locator('form:has(.txtPersonName) button[type=submit]:visible').click();
+  await person.waitFor({ state: 'hidden' });
+  steps.push('movie-linked-values-entered');
   const [save] = await Promise.all([
     responseFor(new RegExp('/Items/' + movieId + '$', 'iu'), 'POST'),
     page.locator('.btnSave:visible').last().click(),
@@ -296,6 +325,9 @@ async function editMovie(page: Page, fixture: WebFixture, waitForView: () => Pro
   const payload = save.request().postDataJSON();
   assert.equal(payload.Name, name);
   assert.equal(payload.Overview.replaceAll('\r\n', '\n'), overview);
+  assert.equal(payload.GenreItems.at(-1).Name, genre);
+  assert.equal(payload.TagItems.at(-1).Name, tag);
+  assert.deepEqual(payload.People.at(-1), actor);
   const problem = save.status() === 400 ? await save.json() : undefined;
   assert.equal(save.status(), 204, JSON.stringify({ status: save.status(), fields: Object.keys(problem?.errors ?? {}),
     submitted: Object.keys(payload).sort(), locks: payload.LockedFields }));
@@ -304,11 +336,19 @@ async function editMovie(page: Page, fixture: WebFixture, waitForView: () => Pro
   assert.equal(saved.Name, name);
   assert.equal(saved.Overview.replaceAll('\r\n', '\n'), overview);
   assert.equal(saved.ForcedSortName, 'Feature sorted');
-  const expected = ['Name', 'SortName', 'CommunityRating', 'Tagline', 'Overview'];
+  assert.deepEqual(saved.Genres, [...original.Genres, genre]);
+  assert.deepEqual(saved.Tags, [...original.Tags, tag]);
+  const { Name, Type, Role } = saved.People.at(-1);
+  assert.deepEqual({ Name, Type, Role }, actor);
+  const expected = ['Name', 'SortName', 'CommunityRating', 'Tagline', 'Overview', 'Genres', 'Tags', 'Cast'];
   assert.deepEqual(payload.LockedFields.slice().sort(), [...expected].sort());
   const linked = await fixture.administratorRequest('/emby/Users/' + fixture.userId + '/Items/' + movieId);
   assert.equal(linked.status, 200);
-  assert.deepEqual((await linked.json()).LockedFields.sort(), [...expected].sort());
+  const movie = await linked.json();
+  assert.deepEqual(movie.LockedFields.sort(), [...expected].sort());
+  const storedTag = movie.TagItems.at(-1);
+  assert.match(storedTag.Id, /^[a-f0-9]{32}$/u);
+  assert.equal(storedTag.Name, tag);
   assert.equal(saved.CommunityRating, 7.5);
   assert.deepEqual(saved.Taglines, ['Catch the train']);
   assert.equal(saved.LockData, original.LockData);
@@ -325,7 +365,14 @@ async function editMovie(page: Page, fixture: WebFixture, waitForView: () => Pro
   assert.equal(await page.locator('.txtSortName:visible').inputValue(), 'Feature sorted');
   assert.equal(await page.locator('.txtTagline:visible').inputValue(), 'Catch the train');
   for (const field of expected) assert.ok(await page.locator('.chkLockedField[data-field="' + field + '"]:checked').count(), field);
+  await page.locator('.genresItemsContainer:visible').getByText(genre, { exact: true }).waitFor();
+  await page.locator('.tagsItemsContainer:visible').getByText(tag, { exact: true }).waitFor();
+  await page.getByText(actor.Name, { exact: true }).filter({ visible: true }).first().waitFor();
   steps.push('movie-metadata-reopened');
+  await page.locator('.btnAddTextItem[data-field="TagItems"]:visible').click();
+  const matches = await search(prompt, 'Tags', 'Evening');
+  assert.deepEqual(matches.map(({ Id, Name }) => ({ Id, Name })), [storedTag]);
+  steps.push('saved-tag-found-by-autocomplete');
 }
 
 test('unmodified hosted Emby Web reconnects, saves preferences, searches and decodes video with legacy authorization disabled', {
