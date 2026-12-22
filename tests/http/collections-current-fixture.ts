@@ -14,6 +14,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { deleteTranscodeFilesTaskId } from '../../src/tasks/maintenance-tasks.js';
 import { describeFile } from '../../tools/validation/inventory.ts';
 import { verifyNativeBuild } from '../../tools/validation/native-build-inputs.ts';
 import { compileOracle } from '../../tools/validation/oracle.ts';
@@ -198,6 +200,19 @@ export async function actualManagerCase(t: import('node:test').TestContext, samp
     path: path.relative(collections, item.Path!).split(path.sep).join('/'),
     links: (await readTestLinks(item))!.map(link => ({ itemId: link.ItemId == null ? null : idKey(link.ItemId),
       path: link.Path ?? null, libraryItemId: link.LibraryItemId ?? null, type: link.Type })) });
+  // The actual host runs its startup cleanup even when collection management
+  // never transcodes. Include its marker and task history in both full trees.
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const cleanup = await runtime.tasks.get(deleteTranscodeFilesTaskId);
+    assert.ok(cleanup);
+    if (cleanup.State === 'Idle' && cleanup.LastExecutionResult) {
+      assert.equal(cleanup.LastExecutionResult.Status, 'Completed');
+      break;
+    }
+    assert.ok(Date.now() < deadline, 'Startup transcode cleanup did not settle');
+    await delay(50, undefined, { signal: t.signal });
+  }
   report.before = { database: await allTables(database), files: await fileTree(root, { includeBytes: true }) };
   const originalIds = new Set(report.before.database.tables.find((table) => table.name === 'BaseItems')!.rows.map((row) => idKey(row.Id)));
   const requestPath = sample.path.replaceAll(id(1), idKey(existing.Id));
