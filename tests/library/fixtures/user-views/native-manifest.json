@@ -11,17 +11,20 @@
     "stages.json": {
       "sha256": "1b64c8f2cf64e765ee52508eedae255abeac7447960bc70e20e740798d3051a7",
       "bytes": 671071,
-      "semanticSha256": "0793d4afe3914826b2e692af56d58a95bed2d36035c2c60d5d52324172e114b2"
+      "recordedSemanticSha256": "0793d4afe3914826b2e692af56d58a95bed2d36035c2c60d5d52324172e114b2",
+      "semanticSha256": "8c9877408b6e9ec6c35968fc12b0a1b69867bf12babe760d2fc72102beb3d8c1"
     },
     "case-stages.json": {
       "sha256": "46acc38ac15c8e4f0078707d984c5819aea12f38a2005dc8b44f43914d02ae6f",
       "bytes": 40543111,
-      "semanticSha256": "f8d370932c3bf548183c9623b9b7d286e4f2ef45c2e1fdbf686237f61036dee4"
+      "recordedSemanticSha256": "f8d370932c3bf548183c9623b9b7d286e4f2ef45c2e1fdbf686237f61036dee4",
+      "semanticSha256": "03b28608a589ecefa8a8e38c1b89058e134cbd8cc4b542831890fd77be9dcfad"
     },
     "native-http.json": {
       "sha256": "73752fb4ec2f2abb0ed415d751e652d9a8516f04b8cf2310af7e10b815bc2e59",
       "bytes": 4348472,
-      "semanticSha256": "b9c37e7c0ffe9e92467b9d639e8e8952ee30b3e0a4b7d8207b74b63a64b5efc7"
+      "recordedSemanticSha256": "b9c37e7c0ffe9e92467b9d639e8e8952ee30b3e0a4b7d8207b74b63a64b5efc7",
+      "semanticSha256": "bd61ad1ef57f22ff089329f880f9a82a6a3089205a32cd0e690535786a58764e"
     },
     "server-configuration.json": {
       "sha256": "b33b9f74951a6e17918737deaf9c9c84da5ea90a3ce2ada3df78d69ebb9ef752",

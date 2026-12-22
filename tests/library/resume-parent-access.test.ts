@@ -47,7 +47,7 @@ const responseContract = (record: { body?: unknown; status: number }, native: bo
 }) });
 
 test('Resume parent fixture retains complete native errors, empty Guid and post-DTO repository counts', () => {
-  assert.equal(sha(bytes), 'd0c863d5686490a96a90a5ed6804c54dd3c1263fb39bb6324aa2d3214869add5');
+  assert.equal(sha(bytes), 'fcac918b375d5ccbb833c3f749912a20ca6698652c03fc84624fb32011c8439f');
   assert.equal(fixture.nativeVerified, true); assert.equal(fixture.phaseAcceptance, false);
   assert.equal(fixture.native.length, 17); assert.equal(fixture.actualUserAndViews.length, 6);
   assert.equal(fixture.actualConfigurationUpdates.length, 0); assert.equal(fixture.seed.BaseItems.length, 27); assert.equal(fixture.seed.UserData.length, 13);

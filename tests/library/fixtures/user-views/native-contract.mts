@@ -35,7 +35,7 @@ interface NativeProjection {
 const sha256 = (value: BinaryLike) => createHash('sha256').update(value).digest('hex');
 export async function loadUserViewsNativeContract() {
   const manifestBytes = await readFile(new URL('./native-manifest.json', import.meta.url));
-  assert.equal(sha256(manifestBytes), '3f5ba7192d276965d7d8ac522aca542308cec86349dd03eef9981d37cc261f40', 'Pinned native source/projection manifest');
+  assert.equal(sha256(manifestBytes), '8abfc3f9ccbc6d3518a2d1f4a42e335b8b71f53481785ce5484112cf84a9ddda', 'Pinned native source/projection manifest');
   const manifest: typeof import('./native-manifest.json') = JSON.parse(manifestBytes.toString('utf8'));
   assert.equal(manifest.schemaVersion, 1);
   assert.equal(manifest.projection.file, 'native-contract.json.gz');

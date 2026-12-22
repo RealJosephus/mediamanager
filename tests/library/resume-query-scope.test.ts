@@ -47,7 +47,7 @@ const responseContract = (record: { body?: unknown; status: unknown; error?: unk
 }) });
 
 test('Resume scope fixture retains complete native HTTP/state and actual LatestExcludes readbacks', () => {
-  assert.equal(sha(bytes), 'c846d39ed0d55cf3e648ea8bcb341f444abb55daa51e09c33c21798d3dfe125d');
+  assert.equal(sha(bytes), '16ee5239f819cd38ee7cd122478805171bef28529625939ee0cee119fe96e10b');
   assert.equal(fixture.nativeVerified, true); assert.equal(fixture.phaseAcceptance, false);
   assert.equal(fixture.native.length, 18); assert.equal(fixture.actualUserAndViews.length, 6);
   assert.equal(fixture.actualConfigurationUpdates.length, 2); assert.equal(fixture.seed.BaseItems.length, 27); assert.equal(fixture.seed.UserData.length, 13);

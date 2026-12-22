@@ -9685,110 +9685,112 @@
       "libraries",
       "collections"
     ],
-    "beforeSha256": "975930a57a7b9c1fe2c810d853ddb8a8f1a90c5f478581c393f40046af605b0d",
-    "afterReadsSha256": "975930a57a7b9c1fe2c810d853ddb8a8f1a90c5f478581c393f40046af605b0d",
-    "afterShutdownSha256": "975930a57a7b9c1fe2c810d853ddb8a8f1a90c5f478581c393f40046af605b0d",
+    "recordedBeforeSha256": "975930a57a7b9c1fe2c810d853ddb8a8f1a90c5f478581c393f40046af605b0d",
+    "recordedDatabaseSha256": "66a7805afcab1d7445c837f1794bd4a478c943285a6cf20cc685f20ceb3cd36a",
+    "beforeSha256": "0987cf1b91258c9bbc35fc71f96d25134c263559e33694df232556a7731815aa",
+    "afterReadsSha256": "0987cf1b91258c9bbc35fc71f96d25134c263559e33694df232556a7731815aa",
+    "afterShutdownSha256": "0987cf1b91258c9bbc35fc71f96d25134c263559e33694df232556a7731815aa",
     "endpoints": [
       {
         "name": "missing-parent",
         "endpoint": "items",
-        "databaseSha256": "66a7805afcab1d7445c837f1794bd4a478c943285a6cf20cc685f20ceb3cd36a",
+        "databaseSha256": "fdf79b661b3604d377dccd23476f4393553d2189c004dfb0fdc5e46078b6e2b5",
         "filesystemSha256": "e5b5632d7f1f5c817c582f8e7d59e4b6f93bff1ed2de387f976e9fe801e1a0f5"
       },
       {
         "name": "missing-parent",
         "endpoint": "resume",
-        "databaseSha256": "66a7805afcab1d7445c837f1794bd4a478c943285a6cf20cc685f20ceb3cd36a",
+        "databaseSha256": "fdf79b661b3604d377dccd23476f4393553d2189c004dfb0fdc5e46078b6e2b5",
         "filesystemSha256": "e5b5632d7f1f5c817c582f8e7d59e4b6f93bff1ed2de387f976e9fe801e1a0f5"
       },
       {
         "name": "missing-parent",
         "endpoint": "resume-legacy",
-        "databaseSha256": "66a7805afcab1d7445c837f1794bd4a478c943285a6cf20cc685f20ceb3cd36a",
+        "databaseSha256": "fdf79b661b3604d377dccd23476f4393553d2189c004dfb0fdc5e46078b6e2b5",
         "filesystemSha256": "e5b5632d7f1f5c817c582f8e7d59e4b6f93bff1ed2de387f976e9fe801e1a0f5"
       },
       {
         "name": "restricted-A-explicit-collection-B",
         "endpoint": "items",
-        "databaseSha256": "66a7805afcab1d7445c837f1794bd4a478c943285a6cf20cc685f20ceb3cd36a",
+        "databaseSha256": "fdf79b661b3604d377dccd23476f4393553d2189c004dfb0fdc5e46078b6e2b5",
         "filesystemSha256": "e5b5632d7f1f5c817c582f8e7d59e4b6f93bff1ed2de387f976e9fe801e1a0f5"
       },
       {
         "name": "restricted-A-explicit-collection-B",
         "endpoint": "resume",
-        "databaseSha256": "66a7805afcab1d7445c837f1794bd4a478c943285a6cf20cc685f20ceb3cd36a",
+        "databaseSha256": "fdf79b661b3604d377dccd23476f4393553d2189c004dfb0fdc5e46078b6e2b5",
         "filesystemSha256": "e5b5632d7f1f5c817c582f8e7d59e4b6f93bff1ed2de387f976e9fe801e1a0f5"
       },
       {
         "name": "restricted-A-explicit-collection-B",
         "endpoint": "resume-legacy",
-        "databaseSha256": "66a7805afcab1d7445c837f1794bd4a478c943285a6cf20cc685f20ceb3cd36a",
+        "databaseSha256": "fdf79b661b3604d377dccd23476f4393553d2189c004dfb0fdc5e46078b6e2b5",
         "filesystemSha256": "e5b5632d7f1f5c817c582f8e7d59e4b6f93bff1ed2de387f976e9fe801e1a0f5"
       },
       {
         "name": "restricted-A-explicit-physical-B",
         "endpoint": "items",
-        "databaseSha256": "66a7805afcab1d7445c837f1794bd4a478c943285a6cf20cc685f20ceb3cd36a",
+        "databaseSha256": "fdf79b661b3604d377dccd23476f4393553d2189c004dfb0fdc5e46078b6e2b5",
         "filesystemSha256": "e5b5632d7f1f5c817c582f8e7d59e4b6f93bff1ed2de387f976e9fe801e1a0f5"
       },
       {
         "name": "restricted-A-explicit-physical-B",
         "endpoint": "resume",
-        "databaseSha256": "66a7805afcab1d7445c837f1794bd4a478c943285a6cf20cc685f20ceb3cd36a",
+        "databaseSha256": "fdf79b661b3604d377dccd23476f4393553d2189c004dfb0fdc5e46078b6e2b5",
         "filesystemSha256": "e5b5632d7f1f5c817c582f8e7d59e4b6f93bff1ed2de387f976e9fe801e1a0f5"
       },
       {
         "name": "restricted-A-explicit-physical-B",
         "endpoint": "resume-legacy",
-        "databaseSha256": "66a7805afcab1d7445c837f1794bd4a478c943285a6cf20cc685f20ceb3cd36a",
+        "databaseSha256": "fdf79b661b3604d377dccd23476f4393553d2189c004dfb0fdc5e46078b6e2b5",
         "filesystemSha256": "e5b5632d7f1f5c817c582f8e7d59e4b6f93bff1ed2de387f976e9fe801e1a0f5"
       },
       {
         "name": "parent-only-blocked-physical-A",
         "endpoint": "items",
-        "databaseSha256": "66a7805afcab1d7445c837f1794bd4a478c943285a6cf20cc685f20ceb3cd36a",
+        "databaseSha256": "fdf79b661b3604d377dccd23476f4393553d2189c004dfb0fdc5e46078b6e2b5",
         "filesystemSha256": "e5b5632d7f1f5c817c582f8e7d59e4b6f93bff1ed2de387f976e9fe801e1a0f5"
       },
       {
         "name": "parent-only-blocked-physical-A",
         "endpoint": "resume",
-        "databaseSha256": "66a7805afcab1d7445c837f1794bd4a478c943285a6cf20cc685f20ceb3cd36a",
+        "databaseSha256": "fdf79b661b3604d377dccd23476f4393553d2189c004dfb0fdc5e46078b6e2b5",
         "filesystemSha256": "e5b5632d7f1f5c817c582f8e7d59e4b6f93bff1ed2de387f976e9fe801e1a0f5"
       },
       {
         "name": "parent-only-blocked-physical-A",
         "endpoint": "resume-legacy",
-        "databaseSha256": "66a7805afcab1d7445c837f1794bd4a478c943285a6cf20cc685f20ceb3cd36a",
+        "databaseSha256": "fdf79b661b3604d377dccd23476f4393553d2189c004dfb0fdc5e46078b6e2b5",
         "filesystemSha256": "e5b5632d7f1f5c817c582f8e7d59e4b6f93bff1ed2de387f976e9fe801e1a0f5"
       },
       {
         "name": "parent-only-blocked-no-count",
         "endpoint": "resume",
-        "databaseSha256": "66a7805afcab1d7445c837f1794bd4a478c943285a6cf20cc685f20ceb3cd36a",
+        "databaseSha256": "fdf79b661b3604d377dccd23476f4393553d2189c004dfb0fdc5e46078b6e2b5",
         "filesystemSha256": "e5b5632d7f1f5c817c582f8e7d59e4b6f93bff1ed2de387f976e9fe801e1a0f5"
       },
       {
         "name": "parent-only-blocked-no-count",
         "endpoint": "resume-legacy",
-        "databaseSha256": "66a7805afcab1d7445c837f1794bd4a478c943285a6cf20cc685f20ceb3cd36a",
+        "databaseSha256": "fdf79b661b3604d377dccd23476f4393553d2189c004dfb0fdc5e46078b6e2b5",
         "filesystemSha256": "e5b5632d7f1f5c817c582f8e7d59e4b6f93bff1ed2de387f976e9fe801e1a0f5"
       },
       {
         "name": "empty-parent",
         "endpoint": "items",
-        "databaseSha256": "66a7805afcab1d7445c837f1794bd4a478c943285a6cf20cc685f20ceb3cd36a",
+        "databaseSha256": "fdf79b661b3604d377dccd23476f4393553d2189c004dfb0fdc5e46078b6e2b5",
         "filesystemSha256": "e5b5632d7f1f5c817c582f8e7d59e4b6f93bff1ed2de387f976e9fe801e1a0f5"
       },
       {
         "name": "empty-parent",
         "endpoint": "resume",
-        "databaseSha256": "66a7805afcab1d7445c837f1794bd4a478c943285a6cf20cc685f20ceb3cd36a",
+        "databaseSha256": "fdf79b661b3604d377dccd23476f4393553d2189c004dfb0fdc5e46078b6e2b5",
         "filesystemSha256": "e5b5632d7f1f5c817c582f8e7d59e4b6f93bff1ed2de387f976e9fe801e1a0f5"
       },
       {
         "name": "empty-parent",
         "endpoint": "resume-legacy",
-        "databaseSha256": "66a7805afcab1d7445c837f1794bd4a478c943285a6cf20cc685f20ceb3cd36a",
+        "databaseSha256": "fdf79b661b3604d377dccd23476f4393553d2189c004dfb0fdc5e46078b6e2b5",
         "filesystemSha256": "e5b5632d7f1f5c817c582f8e7d59e4b6f93bff1ed2de387f976e9fe801e1a0f5"
       }
     ]

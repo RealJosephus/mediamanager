@@ -1,6 +1,6 @@
 {
   "inputSha256": "60560d4736eebb12c0042c79a383167fd9a0f448efbd8cb863e1c8b193033f6e",
-  "nativeSha256": "c398d6d37eacbffca9e7b5aaa61ba83593b13a49c68ab278f6e791fa1421319a",
+  "nativeSha256": "df91a0963cdaad35af20868a968042a62c191449918fcc11022bad7fa2532e37",
   "sources": [
     {
       "path": "Emby.Server.Implementations/Library/LibraryManager.cs",
