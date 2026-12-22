@@ -50,16 +50,14 @@ async function observations(origin: string, token: string, userId: string) {
 // A missing item isolates request binding from changes to the designated
 // library. Valid bodies reach the controller and return 404, invalid ones
 // fail earlier with the native model-state keys.
-async function editBinding(origin: string, token: string) {
-  const headers = { Authorization: 'MediaBrowser Token="' + token + '"', 'Content-Type': 'application/json' };
+async function editBinding(request: (path: string, options: { method: string; body: unknown }) => Promise<Response>) {
   const results: Array<{ status: number; fields: string[] }> = [];
   for (const body of [
     { Video3DFormat: '' }, { Video3DFormat: 'MVC' }, { Video3DFormat: null },
     { Video3DFormat: ' ' }, { Video3DFormat: 'not-a-format' }, { LockedFields: [''] },
     { AirsBeforeSeasonNumber: '', CommunityRating: '7.5', Height: '0', Video3DFormat: '' },
   ]) {
-    const response = await fetch(origin + '/Items/51f01010ce91440496508ae21180d8b8',
-      { method: 'POST', headers, body: JSON.stringify(body) });
+    const response = await request('/Items/51f01010ce91440496508ae21180d8b8', { method: 'POST', body });
     const problem = response.status === 400 ? await response.json() : undefined;
     results.push({ status: response.status, fields: Object.keys(problem?.errors ?? {}).sort() });
   }
@@ -85,8 +83,10 @@ test('item form binding and playlist creation match the designated server', { ti
     assert.equal(login.status, 200);
     const account = await login.json();
     await t.test('nullable enums and required enum elements follow the native item update converter', async child => {
-      const expected = await editBinding(origin, current.accessToken);
-      const observed = await editBinding(candidate!.origin, account.AccessToken);
+      const expected = await editBinding((path, { method, body }) => fetch(origin + path, { method,
+        headers: { Authorization: 'MediaBrowser Token="' + current.accessToken + '"', 'Content-Type': 'application/json' },
+        body: JSON.stringify(body) }));
+      const observed = await editBinding(candidate!.administratorRequest);
       child.diagnostic(JSON.stringify({ expected, observed }));
       assert.deepEqual(expected.map(row => row.status), [404, 404, 404, 400, 400, 400, 404]);
       assert.deepEqual(observed, expected);
