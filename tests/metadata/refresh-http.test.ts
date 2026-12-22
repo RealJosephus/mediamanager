@@ -78,7 +78,10 @@ test('metadata refresh queues full image replacement and only rejects generated 
 test('only Emby refresh requests translate the preview thumbnail switch', async () => {
   const queued: InternalRefreshOptions[] = [];
   const app = await fixture({ trickplay: {}, validateRefresh() {},
-    async queue(id: string, options: InternalRefreshOptions) { queued.push(options); } });
+    async queue(id: string, options: InternalRefreshOptions) {
+      assert.equal(id, itemId);
+      queued.push(options);
+    } });
   try {
     const request = async (prefix: string, extra = '') => fetch(app.origin + prefix + '/Items/' + itemId
       + '/Refresh?MetadataRefreshMode=FullRefresh&ReplaceThumbnailImages=true' + extra, { method: 'POST' });
