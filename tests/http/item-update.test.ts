@@ -106,9 +106,14 @@ async function setup(t: import('node:test').TestContext, { writable = true, save
   const key = await runtime.apiKeys.create('Item edit test');
   await runtime.start();
   const origin = `http://127.0.0.1:${runtime.networkHost.listeners.find(listener => listener.scheme === 'http')!.port}`;
-  const post = (id: string, json: string, token: string | null = login.AccessToken, prefix = '') => fetch(`${origin}${prefix}/Items/${id}`, { method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `MediaBrowser Client="ItemEditTest", Device="Test", DeviceId="item-edit-device", Version="1", Token="${token}"` } : {}) }, body: json });
-  return { runtime, database, adapter, vfs, user, post, login, readerLogin, key, errors, instanceRoot, configurationDirectoryPath, systemXml, origin };
+  const authorization = (token: string | null): Record<string, string> => token
+    ? { Authorization: `MediaBrowser Client="ItemEditTest", Device="Test", DeviceId="item-edit-device", Version="1", Token="${token}"` } : {};
+  const post = (id: string, json: string, token: string | null = login.AccessToken, prefix = '', tag?: string) =>
+    fetch(`${origin}${prefix}/Items/${id}`, { method: 'POST', headers: { 'Content-Type': 'application/json',
+      ...authorization(token), ...(tag === undefined ? {} : { 'If-Match': tag }) }, body: json });
+  const editor = (id: string, headers: Record<string, string> = {}, token = login.AccessToken) =>
+    fetch(`${origin}/Items/${id}/MetadataEditor`, { headers: { ...authorization(token), ...headers } });
+  return { runtime, database, adapter, vfs, user, post, editor, login, readerLogin, key, errors, instanceRoot, configurationDirectoryPath, systemXml, origin };
 }
 
 {
@@ -156,6 +161,90 @@ async function setup(t: import('node:test').TestContext, { writable = true, save
     assert.equal(events.length, 1); assert.equal(events[0].UpdateReason, 16);
     assert.equal((await post(ids.hidden, '{"Name":"API key edit"}', key.AccessToken)).status, 204);
     assert.equal((await database.rows('BaseItems', { where: { Id: ids.hidden } }))[0].Name, 'API key edit');
+  });
+
+  test(`${dialect}: editor validators cover simultaneous saves, independent credits, access and sidecars`, options, async t => {
+    const { editor, post, readerLogin, database, runtime, vfs } = await setup(t, { max: 1 });
+    const revision = async () => {
+      const response = await editor(ids.movie);
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), JSON.parse(stringifyNativeJson(await runtime.metadataEditor.get(ids.movie))!));
+      const tag = response.headers.get('etag');
+      assert.ok(tag && /^"[0-9a-f]{64}"$/.test(tag));
+      return tag;
+    };
+    const initial = await revision();
+    assert.equal((await editor(ids.movie, { 'If-None-Match': 'W/' + initial })).status, 304);
+    assert.equal((await editor(ids.movie, { 'If-Match': '"stale"' })).status, 412);
+    assert.equal((await editor(ids.movie, { 'If-Match': 'bad' }, readerLogin.AccessToken)).status, 403);
+    assert.equal((await editor(ids.hidden, { 'If-Match': initial })).status, 404);
+    const edit = (name: string, tag: string, id = ids.movie, token?: string) => post(id, JSON.stringify({
+      Name: name, People: [{ Name: name + ' Actor', Role: name + ' Role', Type: 'Actor' }],
+      ProviderIds: { Tmdb: '123' }, LockedFields: ['Tags'], Tags: [name],
+    }), token, '', tag);
+    assert.equal((await edit('Denied', 'bad', ids.movie, readerLogin.AccessToken)).status, 403);
+    assert.equal((await edit('Hidden', initial, ids.hidden)).status, 404);
+    assert.equal((await edit('Malformed', 'bad')).status, 400);
+    assert.equal((await edit('Weak', 'W/' + initial)).status, 412);
+    assert.equal(await revision(), initial);
+    const outcomes = await Promise.all(['One', 'Two'].map(async name => ({ name, status: (await edit(name, initial)).status })));
+    assert.deepEqual(outcomes.map(outcome => outcome.status).sort(), [204, 412]);
+    const winner = outcomes.find(outcome => outcome.status === 204)!.name;
+    const [item] = await database.rows('BaseItems', { where: { Id: ids.movie } });
+    assert.equal(item.Name, winner);
+    const after = await revision();
+    assert.notEqual(after, initial);
+    const xml = await read(vfs, '/media/movie.nfo');
+    assert.ok(xml.toString().includes(`<name>${winner} Actor</name>`));
+    const credits = await database.rows('PeopleBaseItemMap', { where: { ItemId: ids.movie } });
+    assert.deepEqual(credits.map(row => row.Role), [winner + ' Role']);
+    await runtime.library.store.transaction(async session => {
+      assert.equal(await session.update('PeopleBaseItemMap', { ItemId: ids.movie }, { Role: 'Independent update' }), 1n);
+    });
+    const changed = await revision();
+    assert.notEqual(changed, after);
+    assert.equal((await edit('Outdated', after)).status, 412);
+    assert.equal((await post(ids.movie, '{"Name":"Stale title"}', undefined, '', initial)).status, 412);
+    assert.deepEqual(await database.rows('BaseItems', { where: { Id: ids.movie } }), [item]);
+    assert.deepEqual(await database.rows('PeopleBaseItemMap', { where: { ItemId: ids.movie } }), [{ ...credits[0], Role: 'Independent update' }]);
+    assert.deepEqual(await read(vfs, '/media/movie.nfo'), xml);
+    assert.equal((await edit('Final', initial + ', ' + changed)).status, 204);
+    assert.equal((await database.rows('BaseItems', { where: { Id: ids.movie } }))[0].Name, 'Final');
+  });
+
+  test(`${dialect}: a conditional edit rechecks the repository after asynchronous saver validation`, options, async t => {
+    const { editor, post, runtime, vfs, database } = await setup(t, { max: 1 });
+    const registry = runtime.metadataUpdates.registry;
+    assert.ok(registry instanceof MetadataRegistry);
+    const initial = await editor(ids.movie);
+    assert.equal(initial.status, 200);
+    await initial.arrayBuffer();
+    const tag = initial.headers.get('etag');
+    assert.ok(tag);
+    const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    registry.register({ id: 'editor-revision', name: 'Conditional edit', providers: [{
+      id: 'editor-revision-saver', name: 'Nfo', kind: 'saver', itemTypes: ['Movie'],
+      isEnabledFor: () => true,
+      async validateSave() { entered.resolve(); await resume.promise; },
+      async save() { assert.fail('A conflicting edit cannot reach the saver.'); },
+    }] });
+    const edit = post(ids.movie, '{"Name":"Superseded"}', undefined, '', tag);
+    try {
+      await Promise.race([entered.promise, edit.then(response => assert.fail('Unexpected preflight response ' + response.status))]);
+      await runtime.library.store.transaction(async session => {
+        assert.equal(await session.update('BaseItems', { Id: ids.movie }, { Overview: 'New repository value' }), 1n);
+      }, { lockTimeoutMs: 4000 });
+      resume.resolve();
+      assert.equal((await edit).status, 412);
+      const [movie] = await database.rows('BaseItems', { where: { Id: ids.movie } });
+      assert.equal(movie.Name, 'movie');
+      assert.equal(movie.Overview, 'New repository value');
+      await assert.rejects(vfs.stat('/media/movie.nfo'), { code: 'not-found' });
+    } finally {
+      resume.resolve();
+      await Promise.allSettled([edit]);
+      registry.unregister('editor-revision');
+    }
   });
 
   test(`${dialect}: a held saver preflight leaves the sole request connection free and rejects a superseded edit`, options, async t => {

@@ -7,6 +7,7 @@ import { parentChainForItem } from '../library/collection-membership.js';
 import { rootCollectionType } from '../library/root-collection-type.js';
 import { loadPostgresMetadataRows } from '../library/postgres-library-query.js';
 import { clrTrim } from './whitespace.js';
+import { metadataEditRevision } from './edit-revision.js';
 import type { ContentTypeOverride, ServerConfigurationStore, ServerConfigurationValues } from '../core/server-configuration-store.js';
 import type { Localization } from '../core/i18n.js';
 import type { PostgresDatabase } from '../database/postgres.js';
@@ -254,28 +255,33 @@ export class MetadataEditorService {
       }));
   }
 
-  async get(itemId: string | undefined, { user = null }: EditorRequestOptions = {}) {
+  async get(itemId: string | undefined, options: EditorRequestOptions = {}) {
+    return (await this.getSnapshot(itemId, options)).value;
+  }
+
+  async getSnapshot(itemId: string | undefined, { user = null }: EditorRequestOptions = {}) {
     return this.library.store.run(async database => {
       const state = await this.library.load(database, user, {
         includeUserData: false,
-        baseRows: await loadPostgresMetadataRows(database, itemId),
+        baseRows: await loadPostgresMetadataRows(database, itemId, { includeChildren: false }),
       });
       try {
-      const item = state.byId.get(idKey(itemId));
-      if (!item || user && !await this.library.isItemVisible(item, user, state)) {
-        throw libraryError(404, 'Item not found.');
-      }
-      assertKnownItem(item);
-      const fields = await contentTypeFields(item, state, this.configuration, this.localization, this.library);
-      return {
-        ParentalRatingOptions: this.localizationData.parentalRatings(this.configuration.MetadataCountryCode || 'US'),
-        Countries: structuredClone(this.localizationData.countries),
-        Cultures: structuredClone(this.localizationData.cultures(this.localization.context.culture)),
-        ExternalIdInfos: this.externalIdInfos(item),
-        ContentType: fields.ContentType,
-        ContentTypeOptions: fields.ContentTypeOptions
-      };
+        const item = state.byId.get(idKey(itemId));
+        if (!item || user && !await this.library.isItemVisible(item, user, state)) {
+          throw libraryError(404, 'Item not found.');
+        }
+        assertKnownItem(item);
+        const fields = await contentTypeFields(item, state, this.configuration, this.localization, this.library);
+        const value = {
+          ParentalRatingOptions: this.localizationData.parentalRatings(this.configuration.MetadataCountryCode || 'US'),
+          Countries: structuredClone(this.localizationData.countries),
+          Cultures: structuredClone(this.localizationData.cultures(this.localization.context.culture)),
+          ExternalIdInfos: this.externalIdInfos(item),
+          ContentType: fields.ContentType,
+          ContentTypeOptions: fields.ContentTypeOptions
+        };
+        return { value, revision: [value, await metadataEditRevision(database, item.Id)] };
       } finally { await state.dispose({ session: database }); }
-    }, { readOnly: true, lockTimeoutMs: 250 });
+    }, { readOnly: true, isolation: 'repeatable-read', lockTimeoutMs: 250 });
   }
 }

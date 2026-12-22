@@ -51,18 +51,20 @@ export class MetadataEditService {
     Object.assign(this, { library, loadContext, updates, refreshes, localizationData });
   }
 
-  update(itemId: string | undefined, request: ItemMetadataEditRequest, { user = null }: { user?: UserSnapshot | null } = {}) {
+  update(itemId: string | undefined, request: ItemMetadataEditRequest,
+    { user = null, check }: { user?: UserSnapshot | null; check?: () => Promise<void> } = {}) {
     if (this.#closed) return Promise.reject(libraryError(503, 'Metadata editing is closing.'));
     let prepared: MetadataLoaded | undefined;
     const operation = withCleanup(async () => {
       // Credits keep their early write in the same writer boundary. Other
       // edits release the lookup connection before waiting on saver validation.
       if (request.People == null) {
+        await check?.();
         const target = await this.library.store.run(database => this.#target(database, itemId, user));
         prepared = await target.loadContext.call(this, target.Id, { includeChildren: false });
         await validateMetadataSaves(prepared, ItemUpdateType.MetadataEdit, target.updates.registry);
       }
-      return this.#saveEdit(itemId, request, user, prepared);
+      return this.#saveEdit(itemId, request, user, prepared, check);
     }, [() => prepared?.dispose()], 'Metadata edit preparation cleanup failed.');
     this.#pending.add(operation);
     void operation.then(() => this.#pending.delete(operation), () => this.#pending.delete(operation));
@@ -85,8 +87,12 @@ export class MetadataEditService {
     }, [() => state.dispose({ session: database })], 'Metadata edit target cleanup failed.');
   }
 
-  #saveEdit(itemId: string | undefined, request: ItemMetadataEditRequest, user: UserSnapshot | null, prepared?: MetadataLoaded) {
+  #saveEdit(itemId: string | undefined, request: ItemMetadataEditRequest, user: UserSnapshot | null,
+    prepared?: MetadataLoaded, check?: () => Promise<void>) {
     return this.library.store.serializeWrites(async database => {
+      // Re-enter the same writer after any saver preflight. The native
+      // credit update below can commit separately from the main item.
+      await check?.();
       const linkedChildren = this.library.options.linkedChildren;
       if (!linkedChildren) throw new TypeError('Metadata edits require linked children storage.');
       const cohort = await createNativeItemCohort({ linkedChildren });
