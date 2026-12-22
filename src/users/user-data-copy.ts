@@ -51,7 +51,7 @@ export async function copyPlaybackData(database: UserDatabase, sourceId: string,
 }
 
 export async function copyUserData({ store, users, displayPreferences, sessions, onError = () => {} }: UserDataCopyServices,
-  sourceId: unknown, targetIds: readonly unknown[], options: Iterable<string>
+  sourceId: unknown, targetIds: readonly unknown[], options: Iterable<string>, check?: (account: UserSnapshot) => void
 ) {
   const source = nativeGuid(sourceId), targets = [...new Set(targetIds.map(nativeGuid))];
   const selected = new Set(options);
@@ -65,14 +65,21 @@ export async function copyUserData({ store, users, displayPreferences, sessions,
     if (!user) throw domainError(500, 'Object reference not set to an instance of an object.');
     return user;
   };
-  const loadSource = async (database: UserDatabase): Promise<SourceSnapshot> => ({
-    original: await loadUser(database, source),
-    settings: copyConfiguration ? await displayPreferences.getUserSettings(source) : null,
-  });
+  const loadSource = async (database: UserDatabase): Promise<SourceSnapshot> => {
+    const original = await loadUser(database, source);
+    // Validate the entire reviewed list before starting the first copy.
+    // Ordinary Emby requests retain their original per-recipient behaviour.
+    if (check) {
+      check(original);
+      for (const id of targets) if (id !== source) check(await loadUser(database, id));
+    }
+    return { original, settings: copyConfiguration ? await displayPreferences.getUserSettings(source) : null };
+  };
   const copyTargetData = async (database: UserDatabase, target: string, { original, settings }: SourceSnapshot) => {
-    await loadUser(database, target);
+    const recipient = await loadUser(database, target);
+    if (!copyPolicy) check?.(recipient);
     if (copyConfiguration) {
-      await users.updateConfiguration(target, original.Configuration);
+      await users.updateConfiguration(target, original.Configuration, copyPolicy || !check ? undefined : { check });
       if (!settings) throw new TypeError('User settings are required when copying the user configuration.');
       await displayPreferences.updateUserSettings(target, settings);
       const preferences = await store.transaction(async database => {
@@ -100,7 +107,7 @@ export async function copyUserData({ store, users, displayPreferences, sessions,
         await store.run(database => loadUser(database, target));
         // Disabling a user can wait for login and session cleanup. Those
         // operations must be able to acquire their own connection and write lock.
-        await users.updatePolicy(target, policy, { editBlockedAccess: true });
+        await users.updatePolicy(target, policy, { editBlockedAccess: true, check });
         notifications.push({ target, data: users.getUserDto(await users.getUser(target)), type: 'UserPolicyUpdated',
           preferences: await store.run(database => readEmbyPreferences(database, target)) });
         if (copyConfiguration || copyData) {

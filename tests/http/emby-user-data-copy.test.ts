@@ -16,6 +16,7 @@ import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket } from 'ws';
 import { createTestRuntime } from '../helpers/runtime.ts';
+import { createMetadataHttpFixture } from '../helpers/metadata-http-fixture.ts';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { DomainStore } from '../../src/database/domain-store.js';
 import { nativeGuid } from '../../src/users/native.js';
@@ -27,6 +28,45 @@ import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestConne
 const bytes = await readFile(new URL('./fixtures/emby-user-data-copy/reference.json', import.meta.url));
 assert.equal(createHash('sha256').update(bytes).digest('hex'), 'fdb7fdb38d2dad2f6901c9b4a62babce0a40a4b734889111adbc798d29517df3');
 const reference: typeof import('./fixtures/emby-user-data-copy/reference.json') = JSON.parse(bytes.toString('utf8')), native = (label: string) => reference.records.find(record => record.label === label);
+
+test('a stale source or last recipient prevents a reviewed account copy from changing the first recipient', {
+  skip: !postgresTestConnectionString, timeout: 60000,
+}, async t => {
+  const { request, runtime, reader } = await createMetadataHttpFixture(t);
+  const source = await runtime.users.createUser({ Name: 'Template' });
+  const first = await runtime.users.createUser({ Name: 'One' });
+  const last = await runtime.users.createUser({ Name: 'Two' });
+  const recipients = [first.Id, last.Id];
+  const review = async (id: string) => {
+    const response = await request('/Users/' + id);
+    assert.equal(response.status, 200);
+    const etag = response.headers.get('etag');
+    assert.ok(etag);
+    return etag;
+  };
+  const copy = (tags: string[], token?: string) => request('/Users/' + source.Id + '/CopyData', {
+    method: 'POST', token, headers: { 'If-Match': tags.join(', ') },
+    body: { ToUserIds: recipients, CopyOptions: ['userconfiguration', 'userpolicy'] },
+  });
+  const original = await Promise.all([source.Id, ...recipients].map(review));
+  assert.equal((await copy(original, reader)).status, 403);
+  const language = 'fr';
+  await runtime.users.updateConfiguration(source.Id, { ...source.Configuration, AudioLanguagePreference: language });
+  await runtime.users.updatePolicy(source.Id, { ...source.Policy, RemoteClientBitrateLimit: 9800 });
+  assert.equal((await copy(original)).status, 412);
+  const reviewed = await Promise.all([source.Id, ...recipients].map(review));
+  await runtime.users.updatePolicy(last.Id, { ...last.Policy, RemoteClientBitrateLimit: 1000 });
+  assert.equal((await copy(reviewed)).status, 412);
+  assert.equal(await review(first.Id), original[1]);
+  const fresh = await Promise.all([source.Id, ...recipients].map(review));
+  assert.equal((await copy(fresh)).status, 204);
+  for (const id of recipients) {
+    const user = (await request('/Users/' + id)).body;
+    assert.equal(user.Policy.RemoteClientBitrateLimit, 9800);
+    assert.equal(user.Configuration.AudioLanguagePreference, language);
+  }
+  assert.equal((await copy(fresh)).status, 412);
+});
 
 test('policy copy reuses the administration lock for every target when the ordinary pool has one connection', {
   skip: !postgresTestConnectionString, timeout: 30000,

@@ -3,6 +3,8 @@ import { bindJsonModel, type JsonModelObjectRule, type JsonModelRule, type JsonM
 import { copyUserData, userDataCopyOptions } from '../users/user-data-copy.js';
 import { embyTextResponse } from './client-protocol.js';
 import { failureProperty } from '../core/operation-failure.js';
+import { configurationCheck } from './configuration-revision.js';
+import type { UserSnapshot } from '../users/user-contracts.js';
 import type { RouteRegistrar } from './route-contracts.js';
 
 const string = { type: 'string', clrType: 'System.String', nullable: true } satisfies JsonModelRule;
@@ -35,8 +37,12 @@ export function registerUserDataCopyRoutes(add: RouteRegistrar, services: Parame
   add('GET', '/Users/CopyDataOptions', () => ({ DataOptions: userDataCopyOptions }), { policy: 'RequiresElevation' });
   add('POST', '/Users/{userId}/CopyData', async context => {
     const body = context.body;
-    try { await copyUserData(services, guid(context.params.userId), body.ToUserIds.map(guid), body.CopyOptions.filter(option => option !== null)); }
-    catch (error) {
+    const check = context.embyClient ? undefined : configurationCheck(context.request, 'user', (account: UserSnapshot) =>
+      services.users.getUserDto(account, context.auth.IsAdministrator));
+    try {
+      await copyUserData(services, guid(context.params.userId), body.ToUserIds.map(guid),
+        body.CopyOptions.filter(option => option !== null), check);
+    } catch (error) {
       if (error instanceof HttpResult && typeof error.body === 'string') return embyTextResponse(error.status, error.body);
       const message = failureProperty(error, 'message');
       if (failureProperty(error, 'status') === 500 && typeof message === 'string') return embyTextResponse(500, message);
