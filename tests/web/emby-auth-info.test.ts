@@ -304,6 +304,11 @@ async function editMovie(page: Page, fixture: WebFixture, waitForView: () => Pro
   assert.equal(saved.Name, name);
   assert.equal(saved.Overview.replaceAll('\r\n', '\n'), overview);
   assert.equal(saved.ForcedSortName, 'Feature sorted');
+  const expected = ['Name', 'SortName', 'CommunityRating', 'Tagline', 'Overview'];
+  assert.deepEqual(payload.LockedFields.slice().sort(), [...expected].sort());
+  const linked = await fixture.administratorRequest('/emby/Users/' + fixture.userId + '/Items/' + movieId);
+  assert.equal(linked.status, 200);
+  assert.deepEqual((await linked.json()).LockedFields.sort(), [...expected].sort());
   assert.equal(saved.CommunityRating, 7.5);
   assert.deepEqual(saved.Taglines, ['Catch the train']);
   assert.equal(saved.LockData, original.LockData);
@@ -319,6 +324,7 @@ async function editMovie(page: Page, fixture: WebFixture, waitForView: () => Pro
   assert.equal(await description.inputValue(), overview);
   assert.equal(await page.locator('.txtSortName:visible').inputValue(), 'Feature sorted');
   assert.equal(await page.locator('.txtTagline:visible').inputValue(), 'Catch the train');
+  for (const field of expected) assert.ok(await page.locator('.chkLockedField[data-field="' + field + '"]:checked').count(), field);
   steps.push('movie-metadata-reopened');
 }
 

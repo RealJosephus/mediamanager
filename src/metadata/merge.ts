@@ -1,6 +1,7 @@
 import {cloneNativeItemValue} from '../library/native-item-value.js';
 import { publishNativeItemLinks } from '../library/native-item-entity.js';
 import { isValidProviderId } from './provider-ids.js';
+import { linkedFieldName } from './fields.js';
 import { removeDiacritics } from '../sessions/user-data.js';
 import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { idKey } from '../library/records.js';
@@ -128,15 +129,16 @@ export async function mergeMetadata<Target extends MetadataMergeResult>(sourceRe
   const source = sourceResult.Item, target = targetResult.Item;
   if (!source || !target) throw new TypeError('Metadata merging requires source and target items.');
   if (lockedFields === null) throw new TypeError("Cannot read properties of null (reading 'includes')");
-  const put = (key: string, absent = empty, lock?: string) => {
-    if ((!lock || !lockedFields.includes(lock)) && (replaceData || absent(target[key]))) target[key] = cloneNativeItemValue(source[key] ?? null);
+  const locks = new Set(lockedFields.map(linkedFieldName));
+  const put = (key: string, absent = empty, lock = key) => {
+    if (!locks.has(lock) && (replaceData || absent(target[key]))) target[key] = cloneNativeItemValue(source[key] ?? null);
   };
-  if (!lockedFields.includes('Name') && (replaceData || empty(target.Name)) && source.Name?.trim()) target.Name = source.Name;
+  if (!locks.has('Name') && (replaceData || empty(target.Name)) && source.Name?.trim()) target.Name = source.Name;
   for (const key of ['OriginalTitle', 'HomePageUrl', 'OriginalLanguage', 'CustomRating', 'Tagline']) put(key);
   for (const key of ['CommunityRating', 'EndDate', 'IndexNumber', 'ParentIndexNumber', 'PremiereDate', 'ProductionYear', 'CriticRating']) put(key, missing);
-  put('OfficialRating', empty, 'OfficialRating'); put('Overview', empty, 'Overview');
-  if (!lockedFields.includes('Genres') && (replaceData || !target.Genres?.length)) target.Genres = [...source.Genres ?? []];
-  if (!lockedFields.includes('Cast')) {
+  put('OfficialRating'); put('Overview');
+  if (!locks.has('Genres') && (replaceData || !target.Genres?.length)) target.Genres = [...source.Genres ?? []];
+  if (!locks.has('Cast')) {
     sourceResult.People?.forEach(cleanIds); targetResult.People?.forEach(cleanIds);
     if (replaceData || !targetResult.People?.length) {
       targetResult.People = sourceResult.People == null ? null : cloneNativeItemValue(sourceResult.People);
@@ -145,7 +147,7 @@ export async function mergeMetadata<Target extends MetadataMergeResult>(sourceRe
   }
   if (!videoTypes.has(target.Type) && !['Audio', 'AudioBook', 'Book'].includes(target.Type)) put('RunTimeTicks', missing, 'Runtime');
   for (const key of ['Studios', 'Tags', 'ProductionLocations'] as const) {
-    if (lockedFields.includes(key)) continue;
+    if (locks.has(key)) continue;
     const previous = target[key];
     target[key] = replaceData || !previous?.length ? [...source[key] ?? []] : unique([...previous, ...source[key] ?? []]);
   }
@@ -158,7 +160,7 @@ export async function mergeMetadata<Target extends MetadataMergeResult>(sourceRe
     ? [...source.AlbumArtists ?? []] : unique([...target.AlbumArtists, ...source.AlbumArtists ?? []]);
   if (videoTypes.has(target.Type) && source.Video3DFormat != null && (replaceData || target.Video3DFormat == null)) target.Video3DFormat = source.Video3DFormat;
   if (['Series', 'BoxSet'].includes(target.Type) && (replaceData || empty(target.DisplayOrder)) && source.DisplayOrder?.trim()) target.DisplayOrder = source.DisplayOrder;
-  if ((replaceData || empty(target.ForcedSortName)) && !empty(source.ForcedSortName)) target.ForcedSortName = source.ForcedSortName;
+  if (!locks.has('SortName') && (replaceData || empty(target.ForcedSortName)) && !empty(source.ForcedSortName)) target.ForcedSortName = source.ForcedSortName;
   if (mergeMetadataSettings) {
     target.IsLocked = Boolean(target.IsLocked || source.IsLocked);
     target.LockedFields = [...new Set([...target.LockedFields ?? [], ...source.LockedFields ?? []])];

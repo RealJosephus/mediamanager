@@ -265,7 +265,7 @@ export async function persistMetadataInDatabase(db: PostgresDatabase, loaded: Me
     const metadataFieldRows = [];
     for (const field of new Set(item.LockedFields ?? [])) {
       const fieldId = typeof field === 'number' ? field : metadataFields.indexOf(field);
-      if (fieldId < 0) throw new TypeError(`Unknown native metadata field: ${field}`);
+      if (typeof field === 'string' && fieldId < 0) throw new TypeError(`Unknown native metadata field: ${field}`);
       metadataFieldRows.push({ ItemId: id, Id: fieldId });
     }
     await db.insertBatch('BaseItemMetadataFields', metadataFieldRows);

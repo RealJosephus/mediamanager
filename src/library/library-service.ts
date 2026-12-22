@@ -31,6 +31,7 @@ import { withPostgresCachedFolderChildren } from './postgres-cached-folder-child
 import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { attachEmbyTags, queryEmbyTags } from './postgres-emby-tags.js';
+import { linkedFieldName } from '../metadata/fields.js';
 import { createPostgresFolderLinksQuery } from './postgres-folder-links-query.js';
 import { createPostgresFolderCollectionCollapse } from './postgres-folder-collection-collapse.js';
 import { MetadataImageAssets } from '../metadata/image-assets.js';
@@ -3770,6 +3771,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         for (const item of projectionItems) {
           signal?.throwIfAborted();
           const dto = await projectItem(item, state, user, options, this.options);
+          if (embyClient && Array.isArray(dto.LockedFields)) dto.LockedFields = dto.LockedFields.map(linkedFieldName);
           if (embyClient && dto.Tags) tagged.push(dto);
           if (embyClient && item.Type === 'Playlist') dto.CanEditItems = canEditPlaylist(item, user);
           if (playlist) {
@@ -4412,6 +4414,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const options = { ...dtoOptions(parseQuery(query), true), precomputedDeleteFolders: false };
       if (['LiveTvChannel', 'LiveTvProgram'].includes(item.Type)) await this.#prefetchPostgresDtos([item], state, user, options);
       const dto = await projectItem(item, state, user, options, this.options);
+      if (embyClient && Array.isArray(dto.LockedFields)) dto.LockedFields = dto.LockedFields.map(linkedFieldName);
       if (embyClient) await attachEmbyTags(db, [dto]);
       if (embyClient && item.Type === 'Playlist') dto.CanEditItems = canEditPlaylist(item, user);
       return dto;

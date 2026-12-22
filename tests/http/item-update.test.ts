@@ -206,6 +206,56 @@ async function setup(t: import('node:test').TestContext, { writable = true, save
     assert.deepEqual((await read('')).sort(), ['Name', 'Tags']);
   });
 
+  test('Emby movie locks survive a native edit, local metadata refresh and explicit removal', options, async t => {
+    const { origin, post, login, adapter, vfs, runtime } = await setup(t);
+    const readItem = async (prefix = '/emby') => {
+      const response = await fetch(origin + prefix + '/Items/' + ids.movie, {
+        headers: { Authorization: 'MediaBrowser Token="' + login.AccessToken + '"' },
+      });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const locked = ['Name', 'OriginalTitle', 'SortName', 'CommunityRating', 'CriticRating', 'Tagline', 'PremiereDate', 'ProductionYear'];
+    const values = { Name: 'In the hills', OriginalTitle: 'The mountain', ForcedSortName: 'Hills first', CommunityRating: 8.5,
+      CriticRating: 83, Taglines: ['On the way'], ProductionYear: 2011, PremiereDate: '2011-07-14T00:00:00Z' };
+    const save = (fields: (string | number)[], prefix = '/emby') =>
+      post(ids.movie, JSON.stringify({ ...values, LockedFields: fields }), login.AccessToken, prefix);
+    assert.equal((await save(locked, '')).status, 400);
+    assert.equal((await save(['SortName', 'Invented'])).status, 400);
+    assert.equal((await save(locked)).status, 204);
+    const native = await readItem('');
+    const nativeFields = ['Name', 0x454d0001, 0x454d0002, 0x454d0003, 0x454d0004, 0x454d0005, 0x454d0006, 0x454d0007];
+    assert.deepEqual(native.LockedFields.sort(), [...nativeFields].sort());
+    assert.equal((await save(native.LockedFields, '')).status, 204);
+    assert.deepEqual((await readItem()).LockedFields.sort(), [...locked].sort());
+    const nfo = (await read(vfs, '/media/movie.nfo')).toString();
+    assert.deepEqual(nfo.match(/<lockedfields>([^<]*)<\/lockedfields>/iu)?.[1].split('|').sort(), nativeFields.map(String).sort());
+
+    const refresh = async (text: string) => {
+      await adapter.write!('/movie.nfo', Buffer.from('<movie><title>New name</title><originaltitle>New original</originaltitle>'
+        + '<sorttitle>Sort last</sorttitle><rating>4.5</rating><criticrating>44</criticrating><tagline>New line</tagline>'
+        + '<premiered>2002-05-07</premiered><year>2002</year><plot>' + text + '</plot></movie>'));
+      await runtime.metadata!.refresh(ids.movie, { MetadataRefreshMode: 'FullRefresh', ImageRefreshMode: 'None', ReplaceAllMetadata: true });
+      const result = await readItem();
+      assert.equal(result.Overview, text);
+      return result;
+    };
+    const imported = await refresh('An unlocked plot');
+    for (const key of Object.keys(values)) assert.deepEqual(imported[key], native[key], key);
+    assert.deepEqual(imported.LockedFields.sort(), [...locked].sort());
+    assert.equal((await save([])).status, 204);
+    const free = await refresh('Refreshed again');
+    assert.deepEqual(free.LockedFields, []);
+    assert.equal(free.Name, 'New name');
+    assert.equal(free.OriginalTitle, 'New original');
+    assert.equal(free.ForcedSortName, 'Sort last');
+    assert.deepEqual(free.Taglines, ['New line']);
+    assert.equal(free.CommunityRating, 4.5);
+    assert.equal(free.CriticRating, 44);
+    assert.equal(free.ProductionYear, 2002);
+    assert.equal(free.PremiereDate.slice(0, 10), '2002-05-07');
+  });
+
   test(`${dialect}: metadata HTTP edits preserve precision, relations, sidecars and elevation`, options, async t => {
     const { runtime, database, vfs, post, readerLogin, key } = await setup(t);
     const events: MetadataItemEvent [] = []; runtime.metadataUpdates.on('ItemUpdated', event => events.push(event));

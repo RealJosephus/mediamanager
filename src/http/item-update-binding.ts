@@ -5,12 +5,24 @@ import { BindingError, member } from './binding.js';
 import type { RouteBindingContext } from './route-contracts.js';
 import { failureProperty } from '../core/operation-failure.js';
 import { isJsonDateTime } from './json-date-time.js';
-import type { JsonModelObject } from './json-model-binding.js';
+import type { JsonModelObject, JsonModelSchema } from './json-model-binding.js';
+import { linkedFieldIds, nativeFieldValue } from '../metadata/fields.js';
 import type { ItemMetadataEditRequest } from '../metadata/item-update.js';
 
 const { definitions, root } = readJsonModelResource(resource.definitions, resource.item);
 const schema = { definitions };
+const embySchema = withLinkedFieldNames(schema);
 export const itemUpdateDefinitions = definitions;
+
+function withLinkedFieldNames({ definitions }: JsonModelSchema): JsonModelSchema {
+  const definition = definitions[root.reference];
+  const locks = definition?.fields.LockedFields;
+  if (!definition || locks?.type !== 'array' || locks.item.type !== 'enum') throw new TypeError('Expected metadata field rules.');
+  const item = { ...locks.item, values: { ...locks.item.values, ...linkedFieldIds } };
+  return { definitions: { ...definitions, [root.reference]: {
+    ...definition, fields: { ...definition.fields, LockedFields: { ...locks, item } },
+  } } };
+}
 
 const stringFields = ['Name', 'ForcedSortName', 'Overview', 'OriginalTitle', 'OriginalLanguage', 'SeriesName', 'OfficialRating',
   'CustomRating', 'PreferredMetadataCountryCode', 'PreferredMetadataLanguage', 'DisplayOrder', 'AspectRatio', 'Album', 'Status', 'AirTime'] as const;
@@ -59,10 +71,12 @@ function bindEmbyLists(input: object, value: JsonModelObject) {
 }
 
 export function bindItemUpdate(body: unknown, source?: string | null, context?: RouteBindingContext) {
-  const value = bindJsonModel(body, { schema, root, source });
+  const model = context?.embyClient ? embySchema : schema;
+  const value = bindJsonModel(body, { schema: model, root, source });
   if (value == null) throw new BindingError('', 'A non-empty request body is required.');
   if (context?.embyClient && body && typeof body === 'object') bindEmbyLists(body, value);
-  const validated = validateJsonModel(value, { schema, root });
+  const validated = validateJsonModel(value, { schema: model, root });
   if (!isBoundItemEdit(validated)) throw new TypeError('Expected bound native item edit input.');
+  if (context?.embyClient && validated.LockedFields) validated.LockedFields = validated.LockedFields.map(nativeFieldValue);
   return validated;
 }
