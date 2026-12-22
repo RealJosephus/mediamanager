@@ -251,6 +251,77 @@ async function playSong(page: Page, fixture: WebFixture, waitForView: () => Prom
   steps.push('original-flac-decoded', 'music-completed-and-counted');
 }
 
+async function editMovie(page: Page, fixture: WebFixture, waitForView: () => Promise<void>, steps: string[]) {
+  const film = page.getByText('Web feature', { exact: true }).filter({ visible: true }).first();
+  await film.waitFor();
+  await waitForView();
+  const responseFor = (path: RegExp, method = 'GET') => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === fixture.origin && response.request().method() === method && path.test(url.pathname);
+  });
+  const [detail] = await Promise.all([responseFor(/\/PlaybackInfo$/iu, 'POST'), film.click()]);
+  assert.equal(detail.status(), 200);
+  const movieId = new URL(detail.url()).pathname.split('/').at(-2);
+  assert.ok(movieId && /^[\da-f-]+$/iu.test(movieId));
+  const read = async () => {
+    const current = await fixture.administratorRequest('/Users/' + fixture.userId + '/Items/' + movieId);
+    assert.equal(current.status, 200);
+    return current.json();
+  };
+  const original = await read();
+  const open = async () => {
+    await waitForView();
+    const [choices] = await Promise.all([
+      responseFor(new RegExp('/Items/' + movieId + '/MetadataEditor$', 'iu')),
+      page.locator('.btnEditMetadata:visible').first().click(),
+    ]);
+    assert.equal(choices.status(), 200);
+    assert.ok((await choices.json()).Cultures.length > 0);
+    await page.locator('.txtName:visible').waitFor();
+    await waitForView();
+  };
+  await open();
+  const title = page.locator('.txtName:visible'), description = page.locator('.txtOverview:visible');
+  assert.equal(await title.inputValue(), original.Name);
+  const name = 'Web feature revised', overview = 'A lantern in the valley.\nThe last train arrives.';
+  await title.fill(name);
+  await description.fill(overview);
+  await page.locator('.txtSortName:visible').fill('Feature sorted');
+  await page.locator('.txtCommunityRating:visible').fill('7.5');
+  await page.locator('.txtTagline:visible').fill('Catch the train');
+  const [save] = await Promise.all([
+    responseFor(new RegExp('/Items/' + movieId + '$', 'iu'), 'POST'),
+    page.locator('.btnSave:visible').last().click(),
+  ]);
+  const payload = save.request().postDataJSON();
+  assert.equal(payload.Name, name);
+  assert.equal(payload.Overview.replaceAll('\r\n', '\n'), overview);
+  const problem = save.status() === 400 ? await save.json() : undefined;
+  assert.equal(save.status(), 204, JSON.stringify({ status: save.status(), fields: Object.keys(problem?.errors ?? {}),
+    submitted: Object.keys(payload).sort(), locks: payload.LockedFields }));
+  await title.waitFor({ state: 'hidden' });
+  const saved = await read();
+  assert.equal(saved.Name, name);
+  assert.equal(saved.Overview.replaceAll('\r\n', '\n'), overview);
+  assert.equal(saved.ForcedSortName, 'Feature sorted');
+  assert.equal(saved.CommunityRating, 7.5);
+  assert.deepEqual(saved.Taglines, ['Catch the train']);
+  assert.equal(saved.LockData, original.LockData);
+  assert.equal(saved.ProductionYear, original.ProductionYear);
+  assert.deepEqual(saved.ProviderIds, original.ProviderIds);
+  assert.deepEqual(saved.Studios, original.Studios);
+  steps.push('movie-metadata-saved', 'native-item-readback');
+  await waitForView();
+  await page.reload();
+  await page.locator('.btnEditMetadata:visible').first().waitFor();
+  await open();
+  assert.equal(await title.inputValue(), name);
+  assert.equal(await description.inputValue(), overview);
+  assert.equal(await page.locator('.txtSortName:visible').inputValue(), 'Feature sorted');
+  assert.equal(await page.locator('.txtTagline:visible').inputValue(), 'Catch the train');
+  steps.push('movie-metadata-reopened');
+}
+
 test('unmodified hosted Emby Web reconnects, saves preferences, searches and decodes video with legacy authorization disabled', {
   timeout: 240000,
 }, () => runEmbyWeb('auth-info'));
@@ -263,8 +334,12 @@ test('unmodified hosted Emby Web browses songs and finishes a scanned FLAC from 
   timeout: 240000,
 }, () => runEmbyWeb('music'));
 
-async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music') {
-  const administrator = scenario === 'transcoding';
+test('unmodified hosted Emby Web edits movie metadata and reopens the saved fields', {
+  timeout: 240000,
+}, () => runEmbyWeb('metadata'));
+
+async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'metadata') {
+  const administrator = scenario === 'transcoding' || scenario === 'metadata';
   const output = path.join(validationOutputRoot(), `emby-${scenario}-${randomUUID()}`);
   await mkdir(output, { recursive: true });
   const initialReport = { steps: [] as Array<string>, requests: [] as Array<{ method: string; status: number; origin: string; path: string; queryKeys: string[]; } | { method: string; failure: string | undefined; origin: string; path: string; queryKeys: string[];  status?: never; }>, sockets: [] as Array<{ messages: Array<unknown>; errors: Array<ReturnType<typeof failureProperty> | string>; origin: string; path: string; queryKeys: string[]; }>, systemInfo: [] as Array<unknown>, capabilities: [] as Array<{ method: string; status: number; contentType: string; body: string; origin: string; path: string; queryKeys: string[];  supportedCommands?: unknown; }>, userSettings: [] as Array<{ method: string; status: number; contentType: string; body: string; origin: string; path: string; queryKeys: string[]; }>, infoErrors: [] as Array<unknown>, pageErrors: [] as Array<{ message: string; stack: string | undefined; }>, consoleErrors: [] as Array<{ text: string; origin: string; path: string }>, externalScripts: [] as Array<{ url: string; bytes: number; sha256: string; }>, externalScriptErrors: [] as Array<unknown>, cleanup: [] as Array<{ name: unknown; closed: boolean } | { name: unknown; closed: boolean; error: ReturnType<typeof failureProperty> }> };
@@ -506,6 +581,9 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music') {
     if (scenario === 'music') {
       await playSong(page, fixture, waitForView, report.steps);
       await editAudioPlaylist(page, fixture, waitForView, report.steps);
+    } else if (scenario === 'metadata') {
+      assert.equal(authenticated.User.Policy.IsAdministrator, true);
+      await editMovie(page, fixture, waitForView, report.steps);
     } else if (administrator) {
       assert.equal(authenticated.User.Policy.IsAdministrator, true);
       await waitForView();
