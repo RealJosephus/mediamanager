@@ -7,7 +7,7 @@ import { failureProperty } from '../../src/core/operation-failure.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as fileSystem from 'node:fs/promises';
-import { mkdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { VirtualFileSystem } from '../../src/storage/index.js';
 import { parseLosslessJson } from '../../src/core/json.js';

@@ -7,6 +7,16 @@ const options = { skip: !process.env.MEDIAMANAGER_TEST_POSTGRES };
 const colors = [[232, 10, 4], [4, 230, 12], [4, 17, 222], [201, 202, 7], [217, 14, 220]];
 const layout = { Width: 80, Height: 40, TileWidth: 2, TileHeight: 2, Interval: 1501, ThumbnailCount: 5, Bandwidth: 32000 };
 
+function observe(t: import('node:test').TestContext, errors: unknown[]) {
+  t.after(() => {
+    for (const error of errors) if (error instanceof Error) {
+      const code = Reflect.get(error, 'code');
+      t.diagnostic(JSON.stringify({ name: error.name, code,
+        frames: error.stack?.split('\n').filter(line => /^\s+at /u.test(line)).slice(0, 7) }));
+    }
+  });
+}
+
 function sheet(offset: number, width: number, height: number) {
   const pixels = Buffer.alloc(width * height * 3);
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
@@ -31,6 +41,7 @@ interface Frame { PositionTicks: number; ImageTag: string }
 test('Emby clients read the selected trickplay cells and signed CSS requests respect current access', options, async t => {
   const { runtime, origin, database, adapter, login, readerLogin, key, user, errors } =
     await setupItemLibrary(t, { localPreviews: true, max: 1 });
+  observe(t, errors);
   const movie = ids.movie.replaceAll('-', '');
   const get = (path: string, token = login.AccessToken, client = 'Emby Web') => fetch(origin + '/emby' + path,
     { headers: { Authorization: `MediaBrowser Client="${client}", Device="Test", DeviceId="item-edit-device", Version="1", Token="${token}"` } });
@@ -49,6 +60,9 @@ test('Emby clients read the selected trickplay cells and signed CSS requests res
   await adapter.write!(folder + '/1.jpg', await sheet(4, 80, 40));
   await database.insert('TrickplayInfos', { ItemId: ids.movie, ...layout });
   await database.insert('TrickplayInfos', { ItemId: ids.movie, ...layout, Width: 40, Height: 20, ThumbnailCount: 2 });
+  const tile = await get('/Videos/' + movie + '/Trickplay/80/0.jpg', undefined, 'Jellyfin Web');
+  assert.equal(tile.status, 200);
+  assert.deepEqual(Buffer.from(await tile.arrayBuffer()), await sheet(0, 160, 80));
   const item = await (await get(path)).json();
   assert.equal(item.HasThumbnailSet, true);
   assert.equal(Object.hasOwn(await (await get(path, undefined, 'Jellyfin Web')).json(), 'HasThumbnailSet'), false);
@@ -64,11 +78,11 @@ test('Emby clients read the selected trickplay cells and signed CSS requests res
     MediaSourceId: source, PositionTicks: String(frame.PositionTicks), tag: frame.ImageTag, maxWidth: String(width), quality: '90',
   });
   const css = (frame: Frame, source?: string, width?: number) => origin + '/emby' + image(frame, source, width);
+  await checkImage(await get(image(frames[1], movie, 48)), colors[1], 48);
   for (const [index, frame] of frames.entries()) {
     assert.ok(!frame.ImageTag.includes(login.AccessToken));
     await checkImage(await fetch(css(frame)), colors[index]);
   }
-  await checkImage(await get(image(frames[1], movie, 48)), colors[1], 48);
   await checkImage(await fetch(origin + image(frames[2])), colors[2]);
   const head = await fetch(css(frames[0]), { method: 'HEAD' });
   assert.equal(head.status, 200);
@@ -98,7 +112,8 @@ test('Emby clients read the selected trickplay cells and signed CSS requests res
 });
 
 test('Emby preview sets and images require a visible version of the requested item', options, async t => {
-  const { origin, database, adapter, login } = await setupItemLibrary(t, { localPreviews: true });
+  const { origin, database, adapter, login, errors } = await setupItemLibrary(t, { localPreviews: true });
+  observe(t, errors);
   const fixture = { Path: 'Z:\\EditMedia\\edition.mkv', ParentId: ids.folder, TopParentId: ids.folder, MediaType: 'Video' };
   await database.insert('BaseItems', row('direct', 'Movies.Movie', fixture));
   await database.insert('BaseItems', row('linked', 'Movies.Movie', { ...fixture, PrimaryVersionId: ids.movie, OwnerId: ids.movie }));
