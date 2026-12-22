@@ -1,5 +1,6 @@
 import { addCollectionMembers, removeCollectionMembers } from './postgres-collection-mutation.js';
 import { CollectionEventScope } from './collection-event-items.js';
+import { editCollection } from './collection-edit.js';
 import { nativeTextBytes } from '../database/native-text.js';
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
@@ -363,14 +364,16 @@ export class CollectionService extends EventEmitter {
     return this.itemCreation.withItem(nativeGuid(id), async collection => {
       if (collection?.Type !== 'BoxSet') throw libraryError(400, action === 'add'
         ? `No collection exists with the supplied collectionId ${id}` : 'No collection exists with the supplied Id');
-      // Scans can register a folder whose members have never been requested.
-      // Keep explicitly loaded empty, null and duplicate-bearing relations intact.
-      if (!collection.LinkedChildrenLoaded) await this.store.run(async session => {
-        const loaded = await this.linkedChildren.load(session, collection.Id);
-        if (!collection.LinkedChildrenLoaded) publishNativeItemLinks(collection, loaded);
-        else if (isLinkedChildrenHandle(loaded)) await this.linkedChildren.release(loaded, { session });
+      return editCollection(collection, async () => {
+        // Scans can register a folder whose members have never been requested.
+        // Keep explicitly loaded empty, null and duplicate-bearing relations intact.
+        if (!collection.LinkedChildrenLoaded) await this.store.run(async session => {
+          const loaded = await this.linkedChildren.load(session, collection.Id);
+          if (!collection.LinkedChildrenLoaded) publishNativeItemLinks(collection, loaded);
+          else if (isLinkedChildrenHandle(loaded)) await this.linkedChildren.release(loaded, { session });
+        });
+        return operation(collection);
       });
-      return operation(collection);
     });
   }
 

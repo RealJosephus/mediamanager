@@ -19,6 +19,7 @@ import { createMetadataChildren } from './metadata-children.js';
 import { nativeContainingFolderPath, nativeFileName, nativeFileNameWithoutExtension, nativeContainsSubPath,
   setNativePlaylistFileState } from './native-path.js';
 import { nativeItemDescriptor, acquireNativeItemLinkOwner, copyNativeItemState } from './native-item-entity.js';
+import { observeCollectionEdit } from './collection-edit.js';
 import { attachMetadataSortCache, metadataSortName } from '../metadata/sort-cache.js';
 import { probeFileChanged } from '../storage/probe-lifecycle.js';
 import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
@@ -341,6 +342,7 @@ export function createMetadataContextLoader(options: ContextLoaderOptions): Cont
   const load = (reference: LoaderReference, { draft, forItemSave = false, collectionRefresh = false,
     paths = capturePathScope() }: LibraryContextOptions = {}): Promise<LibraryMetadataContext> => {
     const owningScope = activeScope();
+    const checkEdit = collectionRefresh && draft?.Type === 'BoxSet' ? observeCollectionEdit(draft) : undefined;
     return scopeWork(owningScope, () => store.run(async db => {
     // Capture before awaiting a database session. An actual child operation can
     // pass its own current scope through lookup, creation and hydration.
@@ -436,14 +438,24 @@ export function createMetadataContextLoader(options: ContextLoaderOptions): Cont
     if (!state) throw new TypeError('The metadata context has no hydrated library state.');
     const itemState = state;
     const storedItem = state.byId.get(idKey(referenceId));
-    if (collectionReceiver && storedItem) draft = copyNativeItemState(collectionReceiver, storedItem);
+    if (collectionReceiver && storedItem) {
+      // Fetch the entire relation into the private snapshot first. Publishing
+      // the unloaded row and only then awaiting its links could expose a
+      // transient empty set or undo a concurrent removal on the live object.
+      const owner = acquireNativeItemLinkOwner(storedItem);
+      try {
+        storedItem.LinkedChildren = await linksFor('load').load(db, storedItem.Id);
+        checkEdit?.();
+        draft = copyNativeItemState(collectionReceiver, storedItem);
+      } finally { owner.release(); }
+    }
     const item: ContextItem | undefined = draft ?? storedItem;
     if (!item) throw libraryError(404, 'Metadata item not found.');
     itemOwner = acquireNativeItemLinkOwner(item);
     // A supplied live entity owns its loaded, unknown or null link branch.
     // Repository-query entities can deliberately omit links; refreshing that
     // entity must keep unknown distinct from an authoritative empty set.
-    if ((!draft || collectionReceiver) && nativeItemDescriptor(item.NativeType).family === 'folder') {
+    if (!draft && nativeItemDescriptor(item.NativeType).family === 'folder') {
       item.LinkedChildren = await linksFor('load').load(db, item.Id);
     }
     const collectionsPath = dataPath && imagePathApiForRoot(dataPath).join(dataPath, 'collections');

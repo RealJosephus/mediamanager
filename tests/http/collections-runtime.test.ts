@@ -146,6 +146,65 @@ test('Emby membership edits rehydrate an unloaded cached collection and retain u
   assert.deepEqual(state.errors, []);
 });
 
+test('a late BoxSet refresh never publishes a temporary empty list or restores removed members', {
+  ...enabled, timeout: 60000,
+}, async t => {
+  const state = await setup(t);
+  const manager = state.runtime.collections!;
+  const created = await manager.create({ Name: 'Concurrent members', ItemIdList: movieIds });
+  const current = await state.runtime.itemCreation!.getItemById(created.Id);
+  assert.ok(current?.LinkedChildrenLoaded);
+  const first = current.LinkedChildren;
+  const read = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const load = manager.linkedChildren.load.bind(manager.linkedChildren);
+  let pending = true;
+  t.mock.method(manager.linkedChildren, 'load', async (...args: Parameters<typeof load>) => {
+    const snapshot = await load(...args);
+    if (pending && idKey(args[1]) === idKey(created.Id)) {
+      pending = false;
+      read.resolve();
+      await resume.promise;
+    }
+    return snapshot;
+  });
+  const refresh = async () => manager.loadContext.withContext(current.Id, { draft: current, collectionRefresh: true },
+    loaded => readTestLinkIds(loaded.item));
+  const deadline = delay(30000, undefined, { ref: false }).then(() => { throw new Error('Membership checkpoint not reached'); });
+  const stale = refresh();
+  try {
+    await Promise.race([read.promise, stale, deadline]);
+    assert.equal(pending, false);
+    assert.equal(current.LinkedChildrenLoaded, true);
+    assert.equal(current.LinkedChildren, first);
+    const removal = await state.request('/emby/Collections/' + idKey(current.Id) + '/Items/Delete?Ids=' + movieIds[0]);
+    assert.equal(removal.status, 204);
+    assert.deepEqual(await state.links(current.Id), [idKey(movieIds[1])]);
+  } finally { resume.resolve(); }
+  await assert.rejects(stale, MetadataItemChangedError);
+  assert.deepEqual(await readTestLinkIds(current), [idKey(movieIds[1])]);
+  assert.deepEqual(await refresh(), [idKey(movieIds[1])]);
+
+  // The opposite interleaving starts reading after the edit has published
+  // its in-memory change but before the repository has committed it.
+  const publishing = Promise.withResolvers<void>(), save = Promise.withResolvers<void>();
+  const update = manager.updateRepository.bind(manager);
+  t.mock.method(manager, 'updateRepository', async (...args: Parameters<typeof update>) => {
+    publishing.resolve();
+    await save.promise;
+    return update(...args);
+  });
+  const removeLast = manager.remove(current.Id, [movieIds[1]]);
+  try {
+    await Promise.race([publishing.promise, removeLast, deadline]);
+    await assert.rejects(refresh(), MetadataItemChangedError);
+    assert.deepEqual(await readTestLinkIds(current), []);
+  } finally { save.resolve(); }
+  await removeLast;
+  assert.deepEqual(await state.links(current.Id), []);
+  assert.deepEqual(await refresh(), []);
+  assert.deepEqual(state.errors, []);
+});
+
 test('rapid collection edits retain the last membership after the background queue drains', enabled, async t => {
   const state = await setup(t, { refresh: true });
   // The real refresh checks .ignore above the generated collection. Give it
