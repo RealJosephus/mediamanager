@@ -35,7 +35,9 @@ export async function setupItemLibrary(t: import('node:test').TestContext, { wri
   const storage = new StorageRegistry(); storage.registerType('fixture', () => new MemoryStorageAdapter());
   const adapter = await storage.createInstance('fixture', 'fixture', {});
   const vfs = new VirtualFileSystem(storage);
-  vfs.mount({ path: '/media', instanceId: 'fixture', capabilities: writable ? { create: true, replace: true, delete: true, conditionalWrite: true } : {} });
+  vfs.mount({ path: '/media', instanceId: 'fixture', capabilities: writable ? {
+    create: true, replace: true, delete: true, conditionalWrite: true, mkdir: localPreviews,
+  } : {} });
   const identityMap = new IdentityAccessMap();
   identityMap.addPrefix({ identityRoot: 'Z:\\EditMedia', accessRoot: '/media', style: 'windows', returnAccess: 'isolated metadata edit fixture' });
   const ignoreIdentityMap = await knownAncestorIgnoreIdentityMap({ registry: storage, vfs, identityMap,
