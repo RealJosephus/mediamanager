@@ -1,0 +1,127 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import sharp from 'sharp';
+import { listeningPort } from '../helpers/listening-port.ts';
+import { ids, setupItemLibrary } from './library-media-fixture.ts';
+
+const options = { skip: !process.env.MEDIAMANAGER_TEST_POSTGRES, timeout: 90000 };
+const png = (background: string) => sharp({ create: { background, width: 96, height: 64, channels: 3 } })
+  .png({ compressionLevel: 0 }).toBuffer();
+const path = '/Items/' + ids.movie + '/Images';
+
+async function images(t: import('node:test').TestContext) {
+  const fixture = await setupItemLibrary(t, { max: 1 });
+  const { origin, login } = fixture;
+  const call = (path: string, method = 'GET', tag?: string, image?: Buffer, token = login.AccessToken) => fetch(origin + path, {
+    method, headers: { Authorization: 'MediaBrowser Client="Image manager", Token="' + token + '"',
+      ...tag && { 'If-Match': tag }, ...image && { 'Content-Type': 'image/png' } },
+    body: image?.toString('base64'),
+  });
+  const review = async () => {
+    const response = await call(path);
+    assert.equal(response.status, 200);
+    const tag = response.headers.get('etag');
+    assert.ok(tag && /^"[a-f0-9]{64}"$/u.test(tag));
+    return { tag, entries: await response.json() as { ImageType: string; ImageIndex?: number; Path: string }[] };
+  };
+  return { ...fixture, call, review };
+}
+
+test('the image collection revision protects positions, replacement bytes and permissions without changing native responses', options, async t => {
+  const { call, review, readerLogin, key, adapter } = await images(t);
+  const a = await png('red'), b = await png('blue'), c = await png('green');
+  assert.equal(a.length, b.length);
+  const primary = path + '/Primary', backdrop = path + '/Backdrop';
+  const empty = await review();
+  assert.deepEqual(empty.entries, []);
+  const hidden = path.replace(ids.movie, ids.hidden);
+  assert.equal((await call(hidden, 'GET', empty.tag)).status, 404);
+  assert.equal((await call(hidden, 'GET', empty.tag, undefined, key.AccessToken)).status, 412);
+  assert.equal((await call(primary, 'POST', empty.tag, a, readerLogin.AccessToken)).status, 403);
+  assert.equal((await call(primary, 'POST', 'W/' + empty.tag, a)).status, 412);
+  assert.equal((await call(primary, 'POST', empty.tag, a)).status, 204);
+  const first = await review();
+  assert.notEqual(first.tag, empty.tag);
+  assert.equal(first.entries.length, 1);
+  assert.equal(first.entries[0].ImageType, 'Primary');
+  const publicView = await call('/emby' + path);
+  assert.equal(publicView.headers.get('etag'), null);
+  assert.deepEqual(await publicView.json(), first.entries);
+  assert.equal((await call(path, 'GET', first.tag)).status, 200);
+  assert.equal((await call(primary, 'DELETE', empty.tag)).status, 412);
+  assert.equal((await call(primary, 'POST', empty.tag, b)).status, 412);
+  const read = async (target: string) => {
+    const response = await call(target + '?format=Png');
+    assert.equal(response.status, 200);
+    return Buffer.from(await response.arrayBuffer());
+  };
+  assert.deepEqual(await read(primary), a);
+
+  // The backend can replace an asset without touching its database row.
+  const local = first.entries[0].Path;
+  assert.ok(local.startsWith('Z:\\EditMedia\\'));
+  await adapter.write!('/' + local.slice(local.lastIndexOf('\\') + 1), b);
+  assert.equal((await call(primary, 'DELETE', first.tag)).status, 412);
+  const outside = await review();
+  assert.notEqual(outside.tag, first.tag);
+  assert.equal((await call(backdrop, 'POST', outside.tag, a)).status, 204);
+  const second = await review();
+  assert.equal((await call(backdrop, 'POST', second.tag, c)).status, 204);
+  const pair = await review();
+  assert.deepEqual(pair.entries.filter(entry => entry.ImageType === 'Backdrop').map(entry => entry.ImageIndex), [0, 1]);
+  const swap = backdrop + '/0/Index?newIndex=1';
+  assert.equal((await call(swap, 'POST', second.tag)).status, 412);
+  assert.equal((await call(swap, 'POST', pair.tag)).status, 204);
+  assert.deepEqual(await read(backdrop + '/0'), c);
+  assert.deepEqual(await read(backdrop + '/1'), a);
+  assert.equal((await call(backdrop + '/1/Delete', 'POST', pair.tag)).status, 412);
+  const swapped = await review();
+  assert.notEqual(swapped.tag, pair.tag);
+  assert.equal((await call(backdrop + '/1', 'DELETE', swapped.tag)).status, 204);
+  assert.equal((await call(backdrop + '/1')).status, 404);
+  assert.deepEqual(await read(backdrop + '/0'), c);
+  assert.equal((await call(primary, 'DELETE')).status, 204);
+  assert.deepEqual((await review()).entries.map(entry => entry.ImageType), ['Backdrop']);
+});
+
+test('a remote download checks the image review before fetching and again under the write lock', options, async t => {
+  const { call, review, runtime } = await images(t);
+  const held = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  const bytes = await png('blue');
+  let count = 0;
+  const source = createServer((_request, response) => {
+    count++;
+    held.resolve();
+    void finish.promise.then(() => {
+      response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': bytes.length });
+      response.end(bytes);
+    });
+  });
+  await new Promise<void>(resolve => source.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    finish.resolve();
+    source.closeAllConnections();
+    return new Promise<void>(resolve => source.close(() => resolve()));
+  });
+  const endpoint = path.replace('/Images', '/RemoteImages/Download?type=Primary&imageUrl=')
+    + encodeURIComponent('http://127.0.0.1:' + listeningPort(source) + '/poster.png');
+  const original = await review();
+  assert.equal((await call(endpoint, 'POST', '"old"')).status, 412);
+  assert.equal(count, 0);
+  const pending = call(endpoint, 'POST', original.tag);
+  try {
+    await Promise.race([held.promise, pending.then(response => assert.fail('Unexpected early response ' + response.status))]);
+    // The metadata producer has its own update queue and can commit during the fetch.
+    await runtime.library.store.transaction(async db => {
+      assert.equal(await db.update('BaseItems', { Id: ids.movie }, { DateLastSaved: '2021-01-03 00:00:00' }), 1n);
+    });
+  } finally { finish.resolve(); }
+  assert.equal((await pending).status, 412);
+  const next = await review();
+  assert.deepEqual(next.entries, []);
+  assert.notEqual(next.tag, original.tag);
+  assert.equal((await call(endpoint, 'POST', next.tag)).status, 204);
+  assert.equal(count, 2);
+  assert.deepEqual((await review()).entries.map(entry => entry.ImageType), ['Primary']);
+});

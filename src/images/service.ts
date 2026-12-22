@@ -115,7 +115,8 @@ interface ImageServiceOptions<Updates extends ImageUpdateHost = ImageUpdateHost>
   userImagePath?: string | null;
   logger?: ImageLogger;
 }
-type ImageCaller = { auth: { User?: ImageUser; IsAdministrator?: boolean }; signal?: AbortSignal };
+type ImageCaller = { auth: { User?: ImageUser; IsAdministrator?: boolean }; signal?: AbortSignal;
+  checkImageRevision?: (revision: unknown) => void };
 type ImageDeliveryContext = Pick<RouteContext, 'query'> & { auth?: { User?: ImageUser } };
 interface ImageResult {
   loaded: DeliveryState;
@@ -320,15 +321,21 @@ export class ImageService<Updates extends ImageUpdateHost = MetadataUpdateHost> 
       persistImages: updated => this.persistImages(loaded, updated),
     });
   }
-  #editItem<Source>(itemId: string | undefined, { auth, signal }: ImageCaller,
+  #editItem<Source>(itemId: string | undefined, { auth, signal, checkImageRevision }: ImageCaller,
     prepare: ((signal: AbortSignal) => Awaitable<Source>) | undefined,
     change: (loaded: LoadedImageState, context: EditableImageContext, signal: AbortSignal, source: Source | undefined) => Awaitable<boolean>) {
     return this.#track(() => this.#updateItem(itemId, signal, async activeSignal => {
-      if (prepare) await this.load(itemId, auth.User);
+      if (prepare) {
+        const initial = await this.load(itemId, auth.User);
+        if (checkImageRevision) checkImageRevision((await this.#describe(initial, initial.images, activeSignal)).revision);
+      }
       const source = prepare && await prepare(activeSignal);
       return this.store.serializeWrites(async () => {
         const loaded = await this.load(itemId, auth.User);
         const edit = async (context: EditableImageContext) => {
+          // A download can span an independent library update. Check the
+          // ordered image set again here, before touching any asset.
+          if (checkImageRevision) checkImageRevision((await this.#describe(loaded, loaded.images, activeSignal)).revision);
           if (!await change(loaded, context, activeSignal, source)) return;
           context.onImageRemoteChange = () => this.imageUpdate(loaded, context, activeSignal);
           await this.imageUpdate(loaded, context, activeSignal);
@@ -588,11 +595,14 @@ export class ImageService<Updates extends ImageUpdateHost = MetadataUpdateHost> 
     return this.result({ loaded: { item: {}, imageAssets: this.userAssets }, image: { Path: image.Path, DateModified: image.LastModified, Type: 'Profile' },
       options: { tag: options.tag, format: options.format, quality: 90 }, context });
   }
-  info(itemId: string | undefined, options: { user?: ImageUser } = {}) { return this.#track(() => this.#info(itemId, options)); }
+  async info(itemId: string | undefined, options: { user?: ImageUser } = {}) {
+    return (await this.infoSnapshot(itemId, options)).value;
+  }
+  infoSnapshot(itemId: string | undefined, options: { user?: ImageUser } = {}) { return this.#track(() => this.#info(itemId, options)); }
   async #info(itemId: string | undefined, { user }: { user?: ImageUser } = {}) {
     return this.#updateItem(itemId, this.#lifetime.signal, async signal => {
       const loaded = await this.load(itemId, user), originalImages = [...loaded.images];
-      if (!originalImages.length) return [];
+      if (!originalImages.length) return this.#describe(loaded, originalImages, signal);
       const runUpdate = async (context: EditableImageContext) => {
         context.onImageRemoteChange = () => this.imageUpdate(loaded, context, signal);
         await this.metadataImages.updateImages(context, loaded.images, { signal,
@@ -601,23 +611,33 @@ export class ImageService<Updates extends ImageUpdateHost = MetadataUpdateHost> 
       if (originalImages.some(remote)) await this.#withLoadedContext(loaded.item.Id, loaded, runUpdate);
       else await runUpdate(loaded);
       // The controller captures the original array before UpdateImagesAsync replaces it.
-      const ordered: { image: LoadedImageRow; index?: number }[] = originalImages.filter(image => !multipleImages(image.Type)).map(image => ({ image }));
-      for (const type of new Set(originalImages.filter(image => multipleImages(image.Type)).map(image => image.Type)))
-        originalImages.filter(image => image.Type === type).forEach((image, index) => ordered.push({ image, index }));
-      return Promise.all(ordered.map(async ({ image, index }) => {
-        const result: ImageSummary = { Path: image.Path, ImageIndex: index, ImageType: image.Type,
-          ImageTag: md5Guid(`${loaded.item.Path ?? ''}${dateTicks(image.DateModified)}`), Size: 0n };
-        if (!remote(image)) try {
-          result.Size = (await loaded.imageAssets.stat(image.Path)).size ?? 0n;
-          if (image.Blurhash != null) {
-            const bytes = typeof image.Blurhash === 'string' ? Buffer.from(image.Blurhash, 'utf8') : Buffer.from(image.Blurhash);
-            result.BlurHash = bytes.toString('utf8');
-          }
-          if (image.Width > 0 && image.Height > 0) { result.Width = image.Width; result.Height = image.Height; }
-        } catch (error) { this.logger.error(error); }
-        return result;
-      }));
+      return this.#describe(loaded, originalImages, signal);
     });
+  }
+  async #describe(loaded: LoadedImageState, images: readonly LoadedImageRow[], signal: AbortSignal) {
+    const ordered: { image: LoadedImageRow; index?: number }[] = images.filter(image => !multipleImages(image.Type)).map(image => ({ image }));
+    for (const type of new Set(images.filter(image => multipleImages(image.Type)).map(image => image.Type)))
+      images.filter(image => image.Type === type).forEach((image, index) => ordered.push({ image, index }));
+    const rows = await Promise.all(ordered.map(async ({ image, index }) => {
+      const result: ImageSummary = { Path: image.Path, ImageIndex: index, ImageType: image.Type,
+        ImageTag: md5Guid(`${loaded.item.Path ?? ''}${dateTicks(image.DateModified)}`), Size: 0n };
+      let identity;
+      if (!remote(image)) try {
+        const file = await loaded.imageAssets.stat(image.Path, { signal });
+        result.Size = file.size ?? 0n;
+        identity = [file.kind, file.version, file.versionReliability, file.modified instanceof Date ? file.modified.getTime() : file.modified];
+        if (image.Blurhash != null) {
+          const bytes = typeof image.Blurhash === 'string' ? Buffer.from(image.Blurhash, 'utf8') : Buffer.from(image.Blurhash);
+          result.BlurHash = bytes.toString('utf8');
+        }
+        if (image.Width > 0 && image.Height > 0) { result.Width = image.Width; result.Height = image.Height; }
+      } catch (error) { signal.throwIfAborted(); this.logger.error(error); }
+      return { result, identity: [image.Id, identity] };
+    }));
+    const value = rows.map(row => row.result);
+    // Keep storage versions and database row identifiers private. ImageTag
+    // alone may be shared by several backdrops with the same modified time.
+    return { value, revision: [loaded.item.Id, loaded.item.Path, loaded.item.DateLastSaved, value, rows.map(row => row.identity)] };
   }
   result({ loaded, image, options, context, index, dlna = true }: ImageResult) {
     return new BinaryResult((request, response) => this.#track(async () => {

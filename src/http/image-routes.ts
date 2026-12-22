@@ -1,5 +1,6 @@
 import { MIMEType } from 'node:util';
 import { decodeBase64Body } from './base64-body.js';
+import { configurationCheck, configurationSnapshot } from './configuration-revision.js';
 import { BindingError, queryValue, HttpResult, notFound, noContent, httpError, booleanValue } from './binding.js';
 import { nativeGuid, wireGuid } from '../users/native.js';
 import { enumName } from '../sessions/binding.js';
@@ -124,15 +125,17 @@ function profileMutationUser(context: Pick<RouteContext, 'params' | 'query'> & {
 }
 
 type ReadImage = (signal: AbortSignal) => ReturnType<typeof imageUpload>;
+type ItemImageWrite = RouteContext & { checkImageRevision?: (revision: unknown) => void };
 interface RemoteImageOptions { type?: string | number; startIndex?: number; limit?: number; providerName?: string; includeAllLanguages: boolean }
 interface ImageRouteService {
   info(itemId: string | undefined, options: { user?: RouteAuthentication['User'] }): unknown;
-  uploadItem(options: ImageMutationOptions, context: RouteContext, read: ReadImage): unknown;
-  deleteItem(options: ImageMutationOptions, context: RouteContext): unknown;
-  reorderItem(options: ImageMutationOptions, context: RouteContext): unknown;
+  infoSnapshot?(itemId: string | undefined, options: { user?: RouteAuthentication['User'] }): Promise<{ value: unknown; revision: unknown }>;
+  uploadItem(options: ImageMutationOptions, context: ItemImageWrite, read: ReadImage): unknown;
+  deleteItem(options: ImageMutationOptions, context: ItemImageWrite): unknown;
+  reorderItem(options: ImageMutationOptions, context: ItemImageWrite): unknown;
   updateProfile(id: string, context: RouteContext, read?: ReadImage): unknown;
   remoteImages(id: string | undefined, context: RouteContext, options?: RemoteImageOptions): unknown;
-  downloadRemoteItem(options: { itemId?: string; type: string | number; imageUrl?: string }, context: RouteContext): unknown;
+  downloadRemoteItem(options: { itemId?: string; type: string | number; imageUrl?: string }, context: ItemImageWrite): unknown;
   item(options: ImageRequestOptions, context: RouteContext): unknown;
   user(options: ImageRequestOptions, context: RouteContext): unknown;
   named(lookup: string, name: string, options: ImageRequestOptions, context: RouteContext): unknown;
@@ -145,21 +148,35 @@ export function registerImageRoutes(add: RouteRegistrar, { images }: { images?: 
     try { return await action(); }
     catch (error) { if (failureProperty(error, 'status') === 404 && failureProperty(error, 'code') === 'image-item-missing') return notFound(); throw error; }
   };
-  add('GET', '/Items/{itemId}/Images', context => handled(() => images.info(guid(context.params.itemId, 'itemId'), { user: context.auth.User })));
+  const scope = (itemId?: string) => 'images/' + itemId;
+  function writeContext(context: RouteContext): ItemImageWrite {
+    if (context.embyClient || context.request.headers['if-match'] === undefined) return context;
+    if (!images?.infoSnapshot) throw httpError(501, 'Image revisions are not available.');
+    const itemId = guid(context.params.itemId, 'itemId');
+    return { ...context, checkImageRevision: configurationCheck(context.request, scope(itemId), revision => revision) };
+  }
+  add('GET', '/Items/{itemId}/Images', context => handled(async () => {
+    const itemId = guid(context.params.itemId, 'itemId'), options = { user: context.auth.User };
+    if (context.embyClient || !images.infoSnapshot || !(context.auth.IsAdministrator || context.auth.IsApiKey)) {
+      return images.info(itemId, options);
+    }
+    const { value, revision } = await images.infoSnapshot(itemId, options);
+    return configurationSnapshot(context, scope(itemId), value, revision);
+  }));
   const itemPaths = ['/Items/{itemId}/Images/{imageType}', '/Items/{itemId}/Images/{imageType}/{imageIndex}'];
   const elevation = { policy: 'RequiresElevation' };
   add('POST', itemPaths, context => handled(async () => {
-    await images.uploadItem(imageMutation(context), context, signal => imageUpload(context.request, signal));
+    await images.uploadItem(imageMutation(context), writeContext(context), signal => imageUpload(context.request, signal));
     return noContent();
   }), elevation);
   const removeItem = (context: RouteContext) => handled(async () => {
-    await images.deleteItem(imageMutation(context, { deleteImage: true }), context);
+    await images.deleteItem(imageMutation(context, { deleteImage: true }), writeContext(context));
     return noContent();
   });
   add('DELETE', itemPaths, removeItem, elevation);
   add('POST', itemPaths.map(path => path + '/Delete'), removeItem, elevation);
   add('POST', '/Items/{itemId}/Images/{imageType}/{imageIndex}/Index', context => handled(async () => {
-    await images.reorderItem(imageMutation(context, { reorder: true }), context);
+    await images.reorderItem(imageMutation(context, { reorder: true }), writeContext(context));
     return noContent();
   }), elevation);
   const profilePaths = ['/Users/{userId}/Images/{imageType}', '/Users/{userId}/Images/{imageType}/{index}'];
@@ -188,7 +205,7 @@ export function registerImageRoutes(add: RouteRegistrar, { images }: { images?: 
   add('POST', remotePath + '/Download', context => handled(async () => {
     const type = enumeration(queryValue(context.query, 'type'), 'type', imageTypes);
     if (type === undefined) throw new BindingError('type', 'The type field is required.');
-    await images.downloadRemoteItem({ itemId: remoteItemId(context), type, imageUrl: queryValue(context.query, 'imageUrl') }, context);
+    await images.downloadRemoteItem({ itemId: remoteItemId(context), type, imageUrl: queryValue(context.query, 'imageUrl') }, writeContext(context));
     return noContent();
   }), elevation);
   for (const method of ['GET', 'HEAD']) {
