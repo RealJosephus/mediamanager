@@ -302,7 +302,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
     if (media) {
       // The controlled NFO/image consumer has no external metadata dependency.
       assert.equal((await administratorRequest(pluginActivationPath('tmdb', application.plugins.get('tmdb').version, false), { method: 'POST' })).status, 204);
-      const collectionType = audioFixture ? 'music' : populated === 'photos' ? 'photos' : 'movies';
+      const collectionType = audioFixture ? 'music' : populated === 'photos' ? 'homevideos' : 'movies';
       assert.equal((await administratorRequest(`/Library/VirtualFolders?name=${encodeURIComponent(media.libraryName)}&collectionType=${collectionType}&refreshLibrary=false`, {
         method: 'POST', body: { LibraryOptions: { PathInfos: [{ Path: mediaRoot }], EnableRealtimeMonitor: false,
           EnableInternetProviders: false, PreferredMetadataLanguage: 'en-US' } }
