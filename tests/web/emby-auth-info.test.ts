@@ -303,7 +303,11 @@ async function editMovie(page: Page, fixture: WebFixture, waitForView: () => Pro
     const choices = page.locator('.emby-input-actionsheet:visible');
     await choices.waitFor();
     if (!items.length) {
-      await page.keyboard.press('Escape');
+      // Escape dismisses the underlying prompt as well. Click on its label
+      // through the suggestion backdrop, just above the focused text box.
+      const box = await input.boundingBox();
+      assert.ok(box && box.y > 10);
+      await page.mouse.click(box.x + box.width / 2, box.y - 10);
       await choices.waitFor({ state: 'hidden' });
       assert.equal(await input.inputValue(), term);
     }
