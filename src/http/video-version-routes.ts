@@ -1,4 +1,5 @@
 import { HttpResult, commaGuidValues, guidValue, httpError, noContent, notFound } from './binding.js';
+import { reviewedMediaWrite, type MediaRevisionEditor } from './reviewed-media-write.js';
 import { failureProperty, withCleanup } from '../core/operation-failure.js';
 import { nativeTextBytes } from '../database/native-text.js';
 import { quoteIdentifier as q } from '../database/model.js';
@@ -83,6 +84,7 @@ interface VersionItemCreation extends LiveRepositoryOwner<VersionItem> {
 }
 interface VersionReferences { reroute(source: string, target: string): unknown }
 interface VideoVersionRouteServices {
+  metadataEditor?: MediaRevisionEditor;
   store?: { serializeWrites<Result>(operation: (database: PostgresDatabase) => Result | PromiseLike<Result>): Promise<Result> };
   library?: {
     getItemRecord(id: string, options?: { user?: RouteAuthentication['User'] }): Promise<{ Type: string }>;
@@ -98,7 +100,7 @@ const bindMergeIds = (query: QueryValues) => commaGuidValues(query, 'ids');
 const bindAlternateId = (_query: QueryValues, params: RouteParameters) => guidValue(params.itemId, 'itemId');
 
 export function registerVideoVersionRoutes(add: RouteRegistrar,
-  { store, library, itemCreation, metadataUpdates, loadContext, linkedChildReferences }: VideoVersionRouteServices) {
+  { store, library, itemCreation, metadataUpdates, metadataEditor, loadContext, linkedChildReferences }: VideoVersionRouteServices) {
   if (!library) return;
   const policy = 'RequiresElevation';
   const write = <Result>(context: Pick<RouteContext, 'auth'>,
@@ -139,6 +141,9 @@ export function registerVideoVersionRoutes(add: RouteRegistrar,
       const key = idKey(id);
       if (seen.has(key)) continue;
       seen.add(key);
+      // Each tag is scoped to one item. Under the same writer lock, every
+      // selected item must match a tag before we change any of the links.
+      await reviewedMediaWrite(metadataEditor, context, id)?.check();
       const item = await load(id, true);
       if (item) items.push(item);
     }
@@ -170,7 +175,8 @@ export function registerVideoVersionRoutes(add: RouteRegistrar,
     return noContent();
   }), { policy, bindQuery: bindMergeIds });
 
-  add('DELETE', '/Videos/{itemId}/AlternateSources', context => write(context, async (queries, load, { itemCreation: creation, save }) => {
+  const split = (context: RouteContext<unknown, ReturnType<typeof bindAlternateId>>) => write(context, async (queries, load, { itemCreation: creation, save }) => {
+    await reviewedMediaWrite(metadataEditor, context, context.queryInput)?.check();
     let item = await load(context.queryInput, true);
     if (item && versionLinks(item).length === 0 && item.PrimaryVersionId != null) item = await load(item.PrimaryVersionId);
     if (!item) return notFound();
@@ -188,5 +194,7 @@ export function registerVideoVersionRoutes(add: RouteRegistrar,
     setPrimaryVersion(item, null);
     await save(item);
     return noContent();
-  }), { policy, bindQuery: bindAlternateId });
+  });
+  add('DELETE', '/Videos/{itemId}/AlternateSources', split, { policy, bindQuery: bindAlternateId });
+  add('POST', '/Videos/{itemId}/AlternateSources/Delete', split, { policy, bindQuery: bindAlternateId });
 }
