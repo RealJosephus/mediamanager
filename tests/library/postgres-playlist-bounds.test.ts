@@ -526,6 +526,9 @@ test('postgres playlist pages hydrate bounded members and lifecycle changes pers
       assert.equal(await save({ Name: 'Weak validator' }, 'W/' + original.tag), 412);
       assert.equal(await save({ Name: 'Malformed validator' }, 'broken'), 400);
       viewer = editor;
+      const permission = await fetch(origin + route + '/Users/' + idKey(editor.Id));
+      assert.equal(permission.status, 200);
+      assert.deepEqual(await permission.json(), { UserId: idKey(editor.Id), CanEdit: true });
       assert.equal(await save({ IsPublic: true, Users: [] }, '"stale"'), 403);
       viewer = owner;
       const titles = ['Morning', 'Evening'];

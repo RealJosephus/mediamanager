@@ -16,6 +16,9 @@ async function observations(origin: string, token: string, userId: string) {
   const rows: Array<{ Name: unknown; MediaType: unknown; OpenAccess: unknown; Shares: unknown; ItemIds: unknown }> = [];
   for (const [query, body] of [
     ['', { Name: 'Body only', MediaType: 'Audio' }],
+    ['', { Name: 'Shared', MediaType: 'Audio', IsPublic: false,
+      Users: [{ UserId: 'aa000000-bbbb-cccc-ddee-000000000033', CanEdit: true },
+        { UserId: 'aa000000bbbbccccddee000000000044', CanEdit: false }] }],
     ['?name=Query%20only&mediaType=Audio', undefined],
     ['?name=Query%20wins&mediaType=Video', { Name: 'Body fallback', MediaType: 'Audio', IsPublic: false }],
     ['?name=%20&mediaType=invalid&ids=bad', { Name: 'Empty query fallback', MediaType: 'Video' }],
@@ -32,6 +35,13 @@ async function observations(origin: string, token: string, userId: string) {
     assert.equal(item.status, 200); assert.equal(playlist.status, 200);
     const { Name, MediaType } = await item.json();
     const { OpenAccess, Shares, ItemIds } = await playlist.json();
+    if (Name === 'Shared') {
+      const users = await fetch(origin + '/Playlists/' + Id + '/Users', { headers });
+      assert.equal(users.status, 200);
+      assert.deepEqual(await users.json(), Shares);
+      assert.deepEqual(Shares, [{ UserId: 'aa000000bbbbccccddee000000000033', CanEdit: true },
+        { UserId: 'aa000000bbbbccccddee000000000044', CanEdit: false }]);
+    }
     rows.push({ Name, MediaType, OpenAccess, Shares, ItemIds });
   }
   return rows;

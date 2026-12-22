@@ -142,13 +142,13 @@ function shareField(value: unknown, key: 'UserId' | 'CanEdit') {
 function requireShares(item: PlaylistItem): asserts item is OwnedPlaylist {
   if (!Array.isArray(item.Shares)) throw libraryError(500, 'Invalid Playlist.Shares.');
 }
+function wireShare(entry: unknown) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw libraryError(400, 'Invalid playlist user.');
+  return { UserId: wireGuid(shareField(entry, 'UserId')), CanEdit: shareField(entry, 'CanEdit') === true };
+}
 function normalizeShares(value: unknown = []) {
   if (!Array.isArray(value)) throw libraryError(400, 'Users must be an array.');
-  const entries: readonly unknown[] = value;
-  return entries.map(entry => {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw libraryError(400, 'Invalid playlist user.');
-    return { UserId: wireGuid(shareField(entry, 'UserId')), CanEdit: shareField(entry, 'CanEdit') === true };
-  });
+  return value.map(wireShare);
 }
 
 function normalizeMediaType(value: unknown) {
@@ -731,7 +731,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
         }
       }
     } finally { await db.client.query(`CLOSE ${cursor}`); }
-    const { Shares } = playlist, OpenAccess = playlist.OpenAccess === true;
+    const Shares = playlist.Shares.map(wireShare), OpenAccess = playlist.OpenAccess === true;
     const revision = [playlist.Id, playlist.OwnerUserId, playlist.Name, playlist.DateLastSaved,
       Shares, OpenAccess, members.digest('hex')];
     return { value: { Shares, OpenAccess, ItemIds }, revision };
@@ -791,7 +791,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
     return this.store.run(async db => {
       const { playlist } = await this.#postgresPlaylistRead(db, nativeGuid(id), user);
       if (!sameId(playlist.OwnerUserId, user!.Id)) throw libraryError(403, 'Forbidden');
-      return playlist.Shares;
+      return playlist.Shares.map(wireShare);
     }, { signal, readOnly: true, lockTimeoutMs: 250 });
   }
 
@@ -809,7 +809,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
         || sameId(target, user!.Id);
       if (!permitted) throw libraryError(403, 'Forbidden');
       if (!share) throw libraryError(404, 'User permissions not found');
-      return share;
+      return wireShare(share);
     }, { signal, readOnly: true, lockTimeoutMs: 250 });
   }
 
