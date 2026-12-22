@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { administrator } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
@@ -14,9 +14,7 @@ function parameter(url: URL, name: string) {
   return [...url.searchParams].find(([key]) => key.toLowerCase() === name)?.[1];
 }
 
-test('Jellyfin Web plays a saved playlist in member order through the ordinary items endpoint', {
-  timeout: 240000,
-}, async t => {
+async function openPlaylist(t: TestContext) {
   const name = 'Evening programme';
   let step = 'scan music and create playlist', playlistId = '';
   const calls: Array<{ path: string; status: number; parent?: string; item?: string; position?: number }> = [];
@@ -75,8 +73,71 @@ test('Jellyfin Web plays a saved playlist in member order through the ordinary i
   await details.locator('.nameContainer').filter({ hasText: name }).waitFor();
   await details.locator('#childrenContent .listItem').nth(2).waitFor();
   await paint();
+  return { fixture, page, check, playlistId, order, calls, details, paint, delivered,
+    progress(value: string) { step = value; } };
+}
 
-  step = 'play the parent as a queue';
+test('Jellyfin Web manages timed lyrics from the selected playlist member', { timeout: 240000 }, async t => {
+  const { fixture, page, check, playlistId, order, details, paint, delivered, progress } = await openPlaylist(t);
+  const song = order[1]!, path = '/Audio/' + song.Id + '/Lyrics';
+  const editor = page.locator('.lyricsEditorDialog:visible');
+  async function edit() {
+    const row = details.locator('#childrenContent .listItem[data-id="' + song.Id + '"]');
+    await row.waitFor();
+    await paint();
+    await row.locator('button.listItemButton:has(.more_vert)').click();
+    const [lyrics] = await Promise.all([delivered(path), page.locator('button[data-id="editlyrics"]').click()]);
+    await editor.waitFor();
+    await paint();
+    return lyrics;
+  }
+  progress('read a song without lyrics');
+  const empty = await edit();
+  assert.equal(empty.status(), 404);
+  progress('search lyrics providers');
+  const [results] = await Promise.all([
+    delivered('/Audio/' + song.Id + '/RemoteSearch/Lyrics'), editor.locator('.btnSearchLyrics').click(),
+  ]);
+  assert.equal(results.status(), 200);
+  assert.deepEqual(await results.json(), []);
+  await editor.locator('.noSearchResults').waitFor();
+  progress('upload timed lyrics');
+  await editor.locator('.btnOpenUploadMenu').click();
+  const form = page.locator('.uploadLyricsForm:visible');
+  const text = '[00:00.50]Evening begins\n[00:02.30]The train is here\n';
+  await form.locator('#uploadLyrics').setInputFiles({ name: 'evening.lrc', mimeType: 'text/plain', buffer: Buffer.from(text) });
+  await form.locator('#fldUpload').waitFor();
+  const [uploaded] = await Promise.all([delivered(path, 'POST'), form.locator('button[type="submit"]').click()]);
+  assert.equal(uploaded.status(), 200);
+  const lines = (await uploaded.json()).Lyrics as Array<{ Text: string; Start: number }>;
+  assert.deepEqual(lines.map(line => [line.Text, Number(line.Start)]), [['Evening begins', 5_000_000], ['The train is here', 23_000_000]]);
+  await form.waitFor({ state: 'hidden' });
+  await fixture.application.metadata!.drain();
+  await editor.locator('.btnCancel').click();
+  await editor.waitFor({ state: 'hidden' });
+  progress('read the uploaded times and text from a fresh page');
+  await page.reload();
+  const reopened = await edit();
+  assert.equal(reopened.status(), 200);
+  assert.deepEqual((await reopened.json()).Lyrics, lines);
+  await editor.locator('.currentLyrics').filter({ hasText: '[00:02.30] The train is here' }).waitFor();
+  progress('delete and verify the missing lyric response');
+  await editor.locator('.btnDeleteLyrics').click();
+  const [removed, missing] = await Promise.all([delivered(path, 'DELETE'), delivered(path),
+    page.locator('.btnOption.button-delete[data-id="ok"]').click()]);
+  assert.equal(removed.status(), 204);
+  assert.equal(missing.status(), 404);
+  await editor.locator('.currentLyrics').getByText(/Evening begins/u).waitFor({ state: 'hidden' });
+  assert.equal((await fixture.administratorRequest(path)).status, 404);
+  check({ playlistId, itemId: song.Id, lines: lines.length }, new URL(empty.url()).pathname);
+});
+
+test('Jellyfin Web plays a saved playlist in member order through the ordinary items endpoint', {
+  timeout: 240000,
+}, async t => {
+  const { fixture, page, check, playlistId, order, calls, details, delivered, progress } = await openPlaylist(t);
+
+  progress('play the parent as a queue');
   // Capture before the player's target listener clears src. Automatic
   // advance can also report a second stop while reusing the audio element.
   const ended = await page.evaluateHandle(() => {
@@ -112,7 +173,7 @@ test('Jellyfin Web plays a saved playlist in member order through the ordinary i
   assert.equal(new Set(queue.map(row => row.PlaylistItemId)).size, 2);
   let current = start;
   for (const [index, song] of songs.entries()) {
-    step = 'decode and finish track ' + (index + 1);
+    progress('decode and finish track ' + (index + 1));
     assert.equal(current.status(), 204);
     const playing = current.request().postDataJSON() as PlayReport;
     assert.equal(playing.ItemId, song.Id);
@@ -141,7 +202,7 @@ test('Jellyfin Web plays a saved playlist in member order through the ordinary i
     assert.ok(saved.length && saved.every(row => row.Played && row.PlayCount === 1));
     if (next) current = next;
   }
-  step = 'verify media requests';
+  progress('verify media requests');
   for (const id of expected) assert.ok(calls.some(row => row.path.toLowerCase() === '/audio/' + id.toLowerCase()
     + '/universal' && [200, 206].includes(row.status)));
   check({ playlistId, expected, queue });

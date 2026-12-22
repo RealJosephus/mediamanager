@@ -89,13 +89,16 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     return { declaredMs, waitedMs: Date.now() - since };
   }
   const { page } = await signIn(fixture.username, fixture.password, fixture.userId, true);
-  return { fixture, client, page, responses, signIn, waitForQueryExpiry, check(details: Record<string, unknown>) {
+  return { fixture, client, page, responses, signIn, waitForQueryExpiry, check(details: Record<string, unknown>,
+    expectedMissingResource?: string) {
     t.diagnostic(JSON.stringify({ source: web.receipt.sourceHead, browser: browser.version(),
       page: new URL(page.url()).hash, responses, ...details }));
     assertWebObservationsClean({
       fixture, client, pageErrors, consoleErrors, requests,
       allowedPageError: (entry: { message?: string; stack?: string }) => entry?.message === 'CancelledError' && /tanstack\.query-core/iu.test(entry?.stack ?? ''),
       ...jellyfinWebObservationPolicy(client, fixture, {
+        allowedHttpError: entry => !!expectedMissingResource && entry.origin === fixture.origin
+          && entry.method === 'GET' && entry.status === 404 && entry.path === expectedMissingResource,
         allowedConsolePatterns: [/CancelledError[\s\S]*tanstack\.query-core/iu],
       }),
     });

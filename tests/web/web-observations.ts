@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 interface ObservedRequest {
-  origin?: string; path?: string; status?: number; failure?: string; at?: string;
+  origin?: string; path?: string; method?: string; status?: number; failure?: string; at?: string;
 }
 type BrowserError = string | { text?: string; message?: string; at?: string };
 interface WebObservations<PageError = unknown> {
