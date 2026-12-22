@@ -74,10 +74,15 @@ test('Jellyfin Web edits a scanned movie and reopens its saved metadata, tags an
 
   step = 'save editor form';
   const [submitted] = await Promise.all([response(itemPath, 'POST'), form.locator('.btnSave').click()]);
+  if (submitted.status() === 400) {
+    const problem = await submitted.json();
+    t.diagnostic(JSON.stringify({ fields: Object.keys(problem.errors ?? {}), selector: submitted.request().postDataJSON().Video3DFormat }));
+  }
   assert.equal(submitted.status(), 204);
   const expected = { Id: film.Id, Name: title, OriginalTitle: 'Porto', ForcedSortName: fields.txtSortName,
     Overview: overview, Taglines: [fields.txtTagline], ProductionYear: 2021, CommunityRating: 7.5, CriticRating: 82, LockData: true };
   const posted = submitted.request().postDataJSON();
+  assert.equal(posted.Video3DFormat, '');
   assert.ok(posted.Tags.includes(tag));
   assert.equal(posted.LockData, true);
   await form.waitFor({ state: 'hidden' });

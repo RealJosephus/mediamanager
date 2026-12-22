@@ -18,7 +18,6 @@ export interface JsonModelReadContext {
 
 export interface ModelRuleOptions {
   nullable?: boolean;
-  emptyStringAsNull?: boolean;
   nullAsDefault?: unknown;
   allowString?: boolean;
   preserveEmptyGuid?: boolean;
@@ -85,7 +84,9 @@ export function bindJsonModel(body: unknown,
   }
   function convert(node: ModelToken, rule: JsonModelRule, path: string, baseOffset = 0): unknown {
     const { value } = node;
-    const nestedNullable = rule.nullable && ['boolean','integer','long','double','float','datetime'].includes(rule.type);
+    // JsonNullableStructConverter handles Nullable<TEnum> as well. A blank
+    // 3D selector in the native metadata editor sends an empty string.
+    const nestedNullable = rule.nullable && ['boolean','integer','long','double','float','datetime','enum'].includes(rule.type);
     const consumed = node.properties || node.items ? node.start + 1 : node.end;
     const failure = (message?: string, failureEnd = consumed): never => {
       const errorPath = nestedNullable ? '$' : path;
@@ -99,7 +100,7 @@ export function bindJsonModel(body: unknown,
       throw error;
     };
     if (value === null && !node.properties && !node.items && Object.hasOwn(rule, 'nullAsDefault')) return structuredClone(rule.nullAsDefault);
-    if (value === null && !node.properties && !node.items || value === '' && (nestedNullable || rule.emptyStringAsNull)) {
+    if (value === null && !node.properties && !node.items || value === '' && nestedNullable) {
       if (rule.nullable) return null;
       return failure();
     }

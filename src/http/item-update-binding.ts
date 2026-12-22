@@ -9,10 +9,6 @@ import type { ItemMetadataEditRequest } from '../metadata/item-update.js';
 
 const { definitions, root } = readJsonModelResource(resource.definitions, resource.item);
 const schema = { definitions };
-const item = definitions[root.reference];
-const embySchema = { definitions: { ...definitions, [root.reference]: { ...item, fields: {
-  ...item.fields, Video3DFormat: { ...item.fields.Video3DFormat, emptyStringAsNull: true },
-} } } };
 export const itemUpdateDefinitions = definitions;
 
 const stringFields = ['Name', 'ForcedSortName', 'Overview', 'OriginalTitle', 'OriginalLanguage', 'SeriesName', 'OfficialRating',
@@ -46,8 +42,8 @@ function isBoundItemEdit(value: JsonModelObject): value is JsonModelObject & Ite
     && stringDictionary(value.ProviderIds) && arrayOf(nullable(person))(value.People);
 }
 
-export function bindItemUpdate(body: unknown, source?: string | null, { embyClient = false } = {}) {
-  const value = bindJsonModel(body, { schema: embyClient ? embySchema : schema, root, source });
+export function bindItemUpdate(body: unknown, source?: string | null) {
+  const value = bindJsonModel(body, { schema, root, source });
   if (value == null) throw new BindingError('', 'A non-empty request body is required.');
   const validated = validateJsonModel(value, { schema, root });
   if (!isBoundItemEdit(validated)) throw new TypeError('Expected bound native item edit input.');

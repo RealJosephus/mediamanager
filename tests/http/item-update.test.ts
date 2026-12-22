@@ -119,18 +119,21 @@ async function setup(t: import('node:test').TestContext, { writable = true, save
 {
   const dialect = 'postgres';
   const options = { skip: !process.env.MEDIAMANAGER_TEST_POSTGRES };
-  test('Emby accepts an empty optional 3D format without relaxing native metadata validation', options, async t => {
+  test('Jellyfin and Emby editors can explicitly clear a previously set 3D format', options, async t => {
     const { post, database } = await setup(t);
-    const edit = '{"Name":"2D","Overview":"Edited in Emby","Video3DFormat":""}';
-    assert.equal((await post(ids.movie, edit)).status, 400);
-    assert.equal((await post(ids.movie, edit.replace(':""}', ':"unsupported"}'), undefined, '/emby')).status, 400);
-    assert.equal((await post(ids.movie, edit.replace(':""}', ':"MVC"}'), undefined, '/emby')).status, 204);
-    const [stereo] = await database.rows('BaseItems', { where: { Id: ids.movie } });
-    assert.match(stereo.Data!, /"Video3DFormat"/u);
-    assert.equal((await post(ids.movie, edit, undefined, '/emby')).status, 204);
-    const [item] = await database.rows('BaseItems', { where: { Id: ids.movie } });
-    assert.equal(item.Overview, 'Edited in Emby');
-    assert.doesNotMatch(item.Data!, /"Video3DFormat"/u);
+    for (const prefix of ['', '/emby']) {
+      const edit = (Video3DFormat: string) => post(ids.movie,
+        JSON.stringify({ Name: 'Film', Overview: 'Saved by the editor', Video3DFormat }), undefined, prefix);
+      assert.equal((await edit('MVC')).status, 204);
+      assert.equal((await edit('unsupported')).status, 400);
+      assert.equal((await edit(' ')).status, 400);
+      const [stereo] = await database.rows('BaseItems', { where: { Id: ids.movie } });
+      assert.match(stereo.Data!, /"Video3DFormat"/u);
+      assert.equal((await edit('')).status, 204);
+      const [item] = await database.rows('BaseItems', { where: { Id: ids.movie } });
+      assert.equal(item.Overview, 'Saved by the editor');
+      assert.doesNotMatch(item.Data!, /"Video3DFormat"/u);
+    }
   });
   test(`${dialect}: metadata HTTP edits preserve precision, relations, sidecars and elevation`, options, async t => {
     const { runtime, database, vfs, post, readerLogin, key } = await setup(t);
