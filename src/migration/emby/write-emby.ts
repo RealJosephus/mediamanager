@@ -211,7 +211,7 @@ function relation(db: EmbyWriterDatabase, field: string, id: string, integer: Em
   find: (id: unknown) => EmbyInteger | undefined, report: ExchangeReport, retainFieldBaseline?: RetainFieldBaseline) {
   if (field === 'LockedFields') {
     const raw = optionalSqliteText(writeStatement(db, 'SELECT LockedFields FROM MediaItems WHERE Id=?').get(integer)?.LockedFields) ?? '';
-    const privateFields = raw.split('|').filter((name) => name && !locks.includes(name));
+    const privateFields = raw.split('|').filter((name) => name && !locks.has(name));
     update(db, 'MediaItems', { LockedFields: [...relationEntries(value), ...privateFields].join('|') || null }, { Id: integer });
     return;
   }

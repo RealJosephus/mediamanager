@@ -57,6 +57,38 @@ test('Jellyfin imports reuse prepared SQLite statements across movies and relati
   assert.equal(fixture.jellyfin.prepare("SELECT count(*) AS n FROM BaseItems WHERE Overview LIKE 'Description %'").get()!.n, 24);
 });
 
+test('field locks exchange by name without erasing unrecognized native or Emby values', async t => {
+  const fixture = await exchangeFixture(t);
+  fixture.emby.prepare('INSERT INTO MediaItems(Id,guid,type,Name,LockedFields) VALUES(1,?,5,?,?)')
+    .run(toBlob(exchangeId(1)), 'Ridge walk', 'Name|CommunityRating|OriginalTitle|Tagline|PrivateMovieField');
+  const original = await stoppedEmby(fixture);
+  const step = (direction: 'import' | 'export', source: string, name: string, template?: string) =>
+    exchange(testDouble<NonNullable<Parameters<typeof exchange>[0]>>({ direction, source, output: path.join(fixture.directory, name), template }));
+  const nativeFields = (root: string) => withCatalog(root, 'jellyfin', db =>
+    db.prepare('SELECT Id FROM BaseItemMetadataFields ORDER BY Id').all().map(row => row.Id));
+  const linkedFields = (root: string) => withCatalog(root, 'emby', db =>
+    String(db.prepare('SELECT LockedFields FROM MediaItems WHERE Id=1').get()?.LockedFields).split('|').sort());
+  const imported = await step('import', original, 'initial');
+  assert.deepEqual(nativeFields(imported.output), [5, 0x454d0001, 0x454d0003, 0x454d0005]);
+  withCatalog(imported.output, 'jellyfin', db => {
+    db.prepare('DELETE FROM BaseItemMetadataFields WHERE Id=?').run(0x454d0001);
+    const add = db.prepare('INSERT INTO BaseItemMetadataFields(ItemId,Id) SELECT Id,? FROM BaseItems');
+    add.run(0x454d0002);
+    add.run(41);
+  });
+  const exported = await step('export', imported.output, 'edited', original);
+  assert.deepEqual(linkedFields(exported.output), ['CommunityRating', 'Name', 'PrivateMovieField', 'SortName', 'Tagline']);
+  const receipt = JSON.parse(await readFile(exported.report, 'utf8'));
+  assert.ok(receipt.issues.some((issue: { status: string; field: string }) =>
+    issue.status === 'origin-only' && issue.field === 'LockedFields'));
+  withCatalog(exported.output, 'emby', db => db.exec("UPDATE MediaItems SET LockedFields='CriticRating|PrivateMovieField|Tags'"));
+  const edited = await step('import', exported.output, 'replaced');
+  assert.deepEqual(nativeFields(edited.output), [4, 41, 0x454d0004]);
+  const returned = await step('export', edited.output, 'returned');
+  assert.equal(returned.conflicts, 0);
+  assert.deepEqual(linkedFields(returned.output), ['CriticRating', 'PrivateMovieField', 'Tags']);
+});
+
 test('sealed receipts carry target edits across both directions and keep divergent fields open until agreement', async t => {
   const fixture = await exchangeFixture(t);
   fixture.emby.prepare("INSERT INTO MediaItems(Id,guid,type,Name,Overview,Tagline) VALUES(1,?,5,'Movie','A','start')").run(toBlob(exchangeId(1)));

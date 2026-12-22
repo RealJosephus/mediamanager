@@ -1,6 +1,7 @@
 import { catalogMap, type CatalogStore } from './catalog-store.js';
 import type { DatabaseSync, SQLOutputValue, StatementSync } from 'node:sqlite';
 import { failureProperty } from '../../core/operation-failure.js';
+import { linkedFieldName } from '../../metadata/fields.js';
 import { nativeGuid } from '../../users/native.js';
 import { searchHistoryClient, searchHistoryKey } from '../../sessions/search-history.js';
 import { commonLibraryOptions, libraryLocations } from './libraries.js';
@@ -243,7 +244,7 @@ export function embyCatalog(db: CatalogDatabase, serverId: string, report: Excha
       .split('|')
       .filter(Boolean)
       .filter((name) => {
-        if (locks.includes(name)) return true;
+        if (locks.has(name)) return true;
         report('origin-only', 'item', id, 'LockedFields', name);
         return false;
       })
@@ -447,8 +448,9 @@ export function jellyfinCatalog(db: CatalogDatabase, report: ExchangeReport, pee
     'SELECT * FROM BaseItemMetadataFields ORDER BY ItemId,Id',
     items,
     (owner, r) => {
-      const field = locks[Number(r.Id)];
-      if (field !== undefined) owner.LockedFields.push(field);
+      const field = linkedFieldName(Number(r.Id));
+      if (typeof field === 'string') owner.LockedFields.push(field);
+      else report('origin-only', 'item', String(r.ItemId), 'LockedFields', String(r.Id));
     },
   );
   for (const [id, item] of items) {

@@ -156,12 +156,18 @@ function changeRelations(db: WriterDatabase, itemId: string, name: string, value
         insert(db, 'BaseItemProviders', { ItemId: id, ProviderId, ProviderValue });
       break;
     }
-    case 'LockedFields':
-      writeStatement(db, 'DELETE FROM BaseItemMetadataFields WHERE ItemId=? AND Id>=0 AND Id<?').run(id, locks.length);
-      for (const value of new Set(relationEntries(values ?? [])))
-        if (typeof value === 'string' && locks.includes(value))
-          insert(db, 'BaseItemMetadataFields', { ItemId: id, Id: locks.indexOf(value) });
+    case 'LockedFields': {
+      // Only replace mapped names. Native fields from another server build
+      // can occupy any gap between the shared and extended identifiers.
+      const mapped = [...locks.values()];
+      writeStatement(db, 'DELETE FROM BaseItemMetadataFields WHERE ItemId=? AND Id IN ('
+        + mapped.map(() => '?').join(',') + ')').run(id, ...mapped);
+      for (const value of new Set(relationEntries(values ?? []))) {
+        const fieldId = typeof value === 'string' ? locks.get(value) : undefined;
+        if (fieldId !== undefined) insert(db, 'BaseItemMetadataFields', { ItemId: id, Id: fieldId });
+      }
       break;
+    }
     case 'Images': {
       const old = writeStatement(db, 'SELECT * FROM BaseItemImageInfos WHERE ItemId=? ORDER BY rowid').all(id);
       remove(db, 'BaseItemImageInfos', id);

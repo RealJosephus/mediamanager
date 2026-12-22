@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { nativeGuid, nativeDateFromUnixNanoseconds } from '../../users/native.js';
 import { imageTypes } from '../../metadata/image-paths.js';
 import { nonemptyId } from '../../library/records.js';
-import { metadataFields } from '../../metadata/fields.js';
+import { linkedFieldIds, metadataFields } from '../../metadata/fields.js';
 import { tokenizeJson } from '../../core/json-tokens.js';
 import type { JsonToken } from '../../core/json-tokens.js';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
@@ -120,7 +120,10 @@ export const booleanFields = new Set([
 ]);
 export const epochTicks = 621355968000000000n;
 export const images = imageTypes;
-export const locks = metadataFields;
+export const locks: ReadonlyMap<string, number> = new Map([
+  ...metadataFields.map((name, id) => [name, id] as const),
+  ...Object.entries(linkedFieldIds),
+]);
 
 export function fromBlob(bytes: unknown, fallback?: string) {
   if (!(bytes instanceof Uint8Array) || bytes.length !== 16) {
