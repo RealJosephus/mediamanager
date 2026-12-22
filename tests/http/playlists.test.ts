@@ -139,6 +139,17 @@ test('playlist HTTP contract binds creation parameters and every managed playlis
     })).status, 204);
     assert.deepEqual(calls.shift(), ['move', ids.playlist, upperEntry, 0, { user: owner }]);
 
+    const entry = 'p' + ids.second;
+    assert.equal((await application.request(`/emby/Playlists/${ids.playlist}/Items/${entry}/Move/1`, {
+      method: 'POST'
+    })).status, 204);
+    assert.deepEqual(calls.shift(), ['move', ids.playlist, entry, 1, { user: owner, embyEntries: true }]);
+    assert.equal((await application.request(`/emby/Playlists/${ids.playlist}/Items/Delete?EntryIds=${entry},${upperEntry}`, {
+      method: 'POST'
+    })).status, 204);
+    assert.deepEqual(calls.shift(), ['remove', ids.playlist, [entry, upperEntry],
+      { user: owner, isApiKey: false, embyEntries: true }]);
+
     const items = await application.request(`/Playlists/${ids.playlist}/Items?startIndex=1&limit=2&fields=Path&enableImages=false`);
     assert.deepEqual(items, { status: 200, data: { Items: [], TotalRecordCount: 0, StartIndex: 1 } });
     assert.deepEqual(calls.shift(), ['items', ids.playlist, { user: owner, startIndex: 1, limit: 2,

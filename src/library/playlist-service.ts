@@ -7,6 +7,8 @@ import { dtoOptions as selectDtoOptions, projectItem, sortName } from './dto.js'
 import { parseQuery } from './query.js';
 import { cleanValue, idKey, libraryError, mapRecord, nonemptyId, sameId, unsupported } from './records.js';
 import { serializeLocalXml } from '../metadata/local-xml.js';
+import { canEditPlaylist } from './permissions.js';
+import { resolvePlaylistMove, resolvePlaylistRemoval } from './postgres-emby-playlist-query.js';
 import { buildPostgresPlaylistVisibility, queryPostgresDeletedUserPlaylistBatch,
   queryPostgresPlaylistAccess, queryPostgresPlaylistAccessBatch,
   queryPostgresPlaylistPage, queryPostgresPlaylistShellBatch,
@@ -316,8 +318,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
   }
 
   #canEdit(playlist: OwnedPlaylist, user: PlaylistUser) {
-    return Boolean(user && (sameId(playlist.OwnerUserId, user.Id)
-      || playlist.Shares.some(share => shareField(share, 'CanEdit') === true && sameId(shareField(share, 'UserId'), user.Id))));
+    return canEditPlaylist(playlist, user);
   }
 
   async #playlist(db: PostgresDatabase, id: string, user: PlaylistUser,
@@ -812,8 +813,8 @@ export class PlaylistService<State extends PlaylistState<State>> {
     });
   }
 
-  async getItems(id: string, { user, startIndex, limit, dtoOptions = {}, signal }:
-    UserOptions & { startIndex?: number | null; limit?: number | null; dtoOptions?: PlaylistQuery } = {}) {
+  async getItems(id: string, { user, startIndex, limit, dtoOptions = {}, embyEntries, signal }:
+    UserOptions & { startIndex?: number | null; limit?: number | null; dtoOptions?: PlaylistQuery; embyEntries?: boolean } = {}) {
     const selected = selectDtoOptions(parseQuery(dtoOptions), true);
     const channelAccess = selected.fields.has('candelete') ? this.library.channels?.admitOperation() : undefined;
     try { return await this.store.run(async db => {
@@ -822,7 +823,10 @@ export class PlaylistService<State extends PlaylistState<State>> {
       if (!(playlist.OpenAccess === true || sameId(playlist.OwnerUserId, user!.Id)
         || playlist.Shares.some(share => sameId(shareField(share, 'UserId'), user!.Id)))) throw libraryError(403, 'Forbidden');
       const Items=[];let offset=Math.max(0,startIndex??0),remaining=limit==null?Infinity:Math.max(0,limit),total=0;
-      for(;;){const page=await queryPostgresPlaylistPage(db,playlist.Id,{visibility,startIndex:offset,limit:Math.min(128,remaining)});total=page.total;
+      for (;;) {
+      const page = await queryPostgresPlaylistPage(db, playlist.Id, { visibility, startIndex: offset,
+        limit: Math.min(128, remaining), entryRevision: embyEntries ? playlist.DateLastSaved : undefined });
+      total = page.total;
       const pageRows = await loadPostgresRowsByIds(db, page.links.map(link => link.ChildId));
       const graphRows = await loadPostgresPageGraph(db, pageRows, navigationRows,{includeManualLinks:false});
       const state = await this.library.load(db, user, { includeUserData: true, baseRows: graphRows,includeLinkGraph:true, channelAccess });
@@ -833,7 +837,8 @@ export class PlaylistService<State extends PlaylistState<State>> {
           const item = state.byId.get(idKey(link.ChildId));
           if (!item) continue;
           const dto = await projectItem(item, state, user, selected, this.library.options);
-          dto.PlaylistItemId = wireGuid(link.ChildId);
+          if (link.EntryId) dto.PlaylistItemId = dto.ListItemEntryId = link.EntryId;
+          else dto.PlaylistItemId = wireGuid(link.ChildId);
           Items.push(dto);
         }
       }finally{await state.dispose();}
@@ -891,7 +896,8 @@ export class PlaylistService<State extends PlaylistState<State>> {
     return Number(count);
   }
 
-  async remove(id: string, entryIds: readonly unknown[], { user, isApiKey = false, signal }: UserOptions & { isApiKey?: boolean } = {}) {
+  async remove(id: string, entryIds: readonly unknown[], { user, isApiKey = false, embyEntries, signal }:
+    UserOptions & { isApiKey?: boolean; embyEntries?: boolean } = {}) {
     return this.#enqueue(async () => {
       let committed;
       try {
@@ -900,9 +906,15 @@ export class PlaylistService<State extends PlaylistState<State>> {
           const result = isApiKey ? await this.#playlist(db, playlistId, null, { visible: false })
             : await this.#playlist(db, playlistId, user);
           const { playlist, state } = result;
-          if (!isApiKey && !this.#canEdit(playlist, user)) throw libraryError(403, 'Forbidden');
+          if ((!isApiKey || embyEntries) && !this.#canEdit(playlist, user)) throw libraryError(403, 'Forbidden');
+          let exclusion: Parameters<typeof playlistStoredLinksPlan>[2];
+          if (embyEntries) {
+            const saved = await this.#postgresPlaylistRead(db, playlistId, user);
+            if (!canEditPlaylist(saved.playlist, user)) throw libraryError(403, 'Forbidden');
+            exclusion = { excludeSortOrders: await resolvePlaylistRemoval(db, saved.playlist, saved.visibility, entryIds) };
+          } else exclusion = { excludeChildIds: entryIds.map(String) };
           const destination = await this.#writeTarget(playlist);
-          const links=await this.#currentLinks(db,playlist.Id,{excludeChildIds:entryIds.map(String)});
+          const links = await this.#currentLinks(db, playlist.Id, exclusion);
           const externalChanges = destination.kind === 'external' ? { links } : undefined;
           const updated = externalChanges ? playlist : await this.#replaceLinks(db, playlist, links);
           const children=await this.#childrenSnapshot(db,links,{manualOnly:destination.kind!=='external'});
@@ -913,7 +925,39 @@ export class PlaylistService<State extends PlaylistState<State>> {
     });
   }
 
-  async move(id: string, entryId: unknown, newIndex: number, { user, signal }: UserOptions = {}) {
+  async #mediaMove(db: PostgresDatabase, playlist: PlaylistItem, user: PlaylistUser, currentLinks: NativeLinkSequence,
+    entryId: unknown, newIndex: number) {
+    const target = idKey(entryId);
+    const visibility=buildPostgresPlaylistVisibility(await loadPostgresNavigationRows(db),user,this.library.options.libraryOptions);
+    const writer=await this.linkedChildren.createWriter({session:db,parentId:playlist.Id});let accessible,finishing=false;
+    try{for(let startIndex=0;;){const page=await queryPostgresPlaylistPage(db,playlist.Id,{visibility,startIndex,limit:128});
+      for(const row of page.links)await writer.append({ItemId:row.ChildId,Type:Number(row.ChildType)});
+      if(page.links.length<128)break;startIndex+=page.links.length;}finishing=true;accessible=this.#ownLinks(await writer.finish());}
+    catch(error){const errors=[error];if(!finishing)try{await writer.abort();}catch(cleanup){errors.push(cleanup);}
+      throw operationFailure(errors,'Playlist move cleanup failed.');}
+    const current=this.linkedChildren.plan(currentLinks),visible=this.linkedChildren.plan(accessible);
+    const rebase=visible.text.replace(/\$(\d+)\b/gu,(_,value)=>'$'+(Number(value)+current.values.length));
+    const values=[...current.values,...visible.values,target,Math.max(newIndex-1,0)+1],targetParameter='$'+(values.length-1),priorParameter='$'+values.length;
+    type SqlOrdinal = bigint | string | number | null;
+    const positions=await this.linkedChildren.withSession(async session=>{const sql=nativeTextSql(session.schemaName);return(await session.client.query<{
+      accessible: SqlOrdinal; total: SqlOrdinal; moving: SqlOrdinal; prior: SqlOrdinal;
+    }>({text:`WITH current AS (${current.text}),visible AS (${rebase})
+      SELECT (SELECT min("Ordinal") FROM visible WHERE ${sql.guidKey('"ItemId"')}=${targetParameter}) AS accessible,
+        (SELECT count(*) FROM visible) AS total,(SELECT min("Ordinal") FROM current WHERE ${sql.guidKey('"ItemId"')}=${targetParameter}) AS moving,
+        (SELECT min("Ordinal") FROM current WHERE ${sql.guidKey('"ItemId"')}=(SELECT ${sql.guidKey('"ItemId"')} FROM visible WHERE "Ordinal"=${priorParameter}::bigint)) AS prior`,values})).rows[0];});
+    if(positions.accessible==null)return null;
+    const oldAccessibleIndex=Number(positions.accessible)-1;
+    if (newIndex >= Number(positions.total)) throw libraryError(400, 'newIndex is outside the visible playlist.');
+    if (oldAccessibleIndex === newIndex) return null;
+    const priorAllIndex=Number(positions.prior)-1;
+    const adjusted = newIndex === 0 ? Math.max(priorAllIndex - 1, 0) : priorAllIndex + 1;
+    const remaining=(await this.linkedChildren.count(currentLinks))-1n;
+    return { movingOrdinal: BigInt(positions.moving!),
+      insertionIndex: newIndex >= Number(remaining) ? remaining : BigInt(Math.min(adjusted, Number(remaining))) };
+  }
+
+  async move(id: string, entryId: unknown, newIndex: number, { user, embyEntries, signal }:
+    UserOptions & { embyEntries?: boolean } = {}) {
     return this.#enqueue(async () => {
       if (!Number.isInteger(newIndex) || newIndex < 0) throw libraryError(400, 'newIndex must be a non-negative integer.');
       let committed;
@@ -921,35 +965,16 @@ export class PlaylistService<State extends PlaylistState<State>> {
         committed = await this.#editMembership(async db => {
           const { playlist, state } = await this.#playlist(db, nativeGuid(id), user);
           if (!this.#canEdit(playlist, user)) throw libraryError(403, 'Forbidden');
-          const currentLinks=await this.#currentLinks(db,playlist.Id);
-          const target = idKey(entryId);
-          const visibility=buildPostgresPlaylistVisibility(await loadPostgresNavigationRows(db),user,this.library.options.libraryOptions);
-          const writer=await this.linkedChildren.createWriter({session:db,parentId:playlist.Id});let accessible,finishing=false;
-          try{for(let startIndex=0;;){const page=await queryPostgresPlaylistPage(db,playlist.Id,{visibility,startIndex,limit:128});
-            for(const row of page.links)await writer.append({ItemId:row.ChildId,Type:Number(row.ChildType)});
-            if(page.links.length<128)break;startIndex+=page.links.length;}finishing=true;accessible=this.#ownLinks(await writer.finish());}
-          catch(error){const errors=[error];if(!finishing)try{await writer.abort();}catch(cleanup){errors.push(cleanup);}
-            throw operationFailure(errors,'Playlist move cleanup failed.');}
-          const current=this.linkedChildren.plan(currentLinks),visible=this.linkedChildren.plan(accessible);
-          const rebase=visible.text.replace(/\$(\d+)\b/gu,(_,value)=>'$'+(Number(value)+current.values.length));
-          const values=[...current.values,...visible.values,target,Math.max(newIndex-1,0)+1],targetParameter='$'+(values.length-1),priorParameter='$'+values.length;
-          type SqlOrdinal = bigint | string | number | null;
-          const positions=await this.linkedChildren.withSession(async session=>{const sql=nativeTextSql(session.schemaName);return(await session.client.query<{
-            accessible: SqlOrdinal; total: SqlOrdinal; moving: SqlOrdinal; prior: SqlOrdinal;
-          }>({text:`WITH current AS (${current.text}),visible AS (${rebase})
-            SELECT (SELECT min("Ordinal") FROM visible WHERE ${sql.guidKey('"ItemId"')}=${targetParameter}) AS accessible,
-              (SELECT count(*) FROM visible) AS total,(SELECT min("Ordinal") FROM current WHERE ${sql.guidKey('"ItemId"')}=${targetParameter}) AS moving,
-              (SELECT min("Ordinal") FROM current WHERE ${sql.guidKey('"ItemId"')}=(SELECT ${sql.guidKey('"ItemId"')} FROM visible WHERE "Ordinal"=${priorParameter}::bigint)) AS prior`,values})).rows[0];});
-          if(positions.accessible==null)return null;
-          const oldAccessibleIndex=Number(positions.accessible)-1;
-          if (newIndex >= Number(positions.total)) throw libraryError(400, 'newIndex is outside the visible playlist.');
-          if (oldAccessibleIndex === newIndex) return null;
+          const currentLinks = await this.#currentLinks(db, playlist.Id);
+          let positions;
+          if (embyEntries) {
+            const saved = await this.#postgresPlaylistRead(db, playlist.Id, user);
+            if (!canEditPlaylist(saved.playlist, user)) throw libraryError(403, 'Forbidden');
+            positions = await resolvePlaylistMove(db, saved.playlist, saved.visibility, entryId, newIndex);
+          } else positions = await this.#mediaMove(db, playlist, user, currentLinks, entryId, newIndex);
+          if (!positions) return null;
           const destination = await this.#writeTarget(playlist);
-          const priorAllIndex=Number(positions.prior)-1;
-          const adjusted = newIndex === 0 ? Math.max(priorAllIndex - 1, 0) : priorAllIndex + 1;
-          const remaining=(await this.linkedChildren.count(currentLinks))-1n;
-          const links=this.#ownLinks(await movePlaylistLink(this.linkedChildren,currentLinks,{movingOrdinal:BigInt(positions.moving!),
-            insertionIndex:newIndex>=Number(remaining)?remaining:BigInt(Math.min(adjusted,Number(remaining)))}));
+          const links = this.#ownLinks(await movePlaylistLink(this.linkedChildren, currentLinks, positions));
           const externalChanges = destination.kind === 'external' ? { links } : undefined;
           const updated = externalChanges ? playlist : await this.#replaceLinks(db, playlist, links);
           const children=await this.#childrenSnapshot(db,links);

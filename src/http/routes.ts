@@ -53,7 +53,7 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   queryRecommendedPrograms(input: DomainQuery, options: UserOptions): unknown;
   queryLiveTvChannels(input: DomainQuery, options: UserOptions): unknown;
   queryLiveTvPrograms(input: DomainQuery, options: UserOptions): unknown;
-  getItem(id: string | undefined, options: UserOptions): unknown;
+  getItem(id: string | undefined, options: UserOptions & { embyClient?: boolean }): unknown;
   getLiveTvProgram(id: string, options: UserOptions): unknown;
   queryUpcomingEpisodes(input: DomainQuery, options: UserOptions): unknown;
   queryNextUpEpisodes(input: DomainQuery, options: UserOptions): unknown;
@@ -785,7 +785,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
           if (context.request.aborted || context.request.socket.destroyed || context.signal?.aborted) abort();
           const item = await library.getItemRecord(itemId, { user });
           await refreshItemDetail(item, { metadata, signal: cancelled.signal, clock: library.clock, onError });
-          const dto = await library.getItem(itemId, { user });
+          const dto = await library.getItem(itemId, { user, ...(context.embyClient ? { embyClient: true } : {}) });
           return context.embyClient ? await embyItemDetail(dto, services.mediaSegments, user, cancelled.signal) : dto;
         } finally {
           context.request.removeListener('aborted', abort);

@@ -7,15 +7,19 @@ import type { ItemQuerySql } from '../database/postgres-item-query-contracts.js'
 import type { NativeLinkSequence, PostgresLinkedChildrenStore } from './postgres-linked-children.js';
 
 type PlaylistLinkStore = Pick<PostgresLinkedChildrenStore, 'plan' | 'count' | 'createFromPlan'>;
-type StoredLinksOptions = { resolvedOnly?: boolean; excludeChildIds?: readonly string[] };
+type StoredLinksOptions = { resolvedOnly?: boolean; excludeChildIds?: readonly string[]; excludeSortOrders?: readonly string[] };
 const fields='"ItemId","Type","Path","LibraryItemId"';
 const offset=(plan: ItemQuerySql,size: number)=>plan.text.replace(/\$(\d+)\b/gu,(_,value: string)=>'$'+(Number(value)+size));
 export function playlistStoredLinksPlan(database: Pick<PostgresDatabase, 'schemaName'>,id: string,
-  { resolvedOnly=false, excludeChildIds=[] }: StoredLinksOptions = {}): ItemQuerySql {
+  { resolvedOnly=false, excludeChildIds=[], excludeSortOrders=[] }: StoredLinksOptions = {}): ItemQuerySql {
  const sql=nativeTextSql(database.schemaName),links=`${q(database.schemaName)}.${q('LinkedChildren')}`,items=`${q(database.schemaName)}.${q('BaseItems')}`;
  const values: unknown[]=[nativeTextBytes(id)],where=[`${sql.guidKey('link."ParentId"')}=${sql.guidKey('$1::bytea')}`];
  if(resolvedOnly)where.push(`EXISTS(SELECT 1 FROM ${items} item WHERE ${sql.guidKey('item."Id"')}=${sql.guidKey('link."ChildId"')})`);
  if(excludeChildIds.length){values.push(excludeChildIds.map(String));where.push(`(link."ChildId" IS NULL OR ${sql.guidKey('link."ChildId"')}<>ALL($2::text[]))`);}
+ if (excludeSortOrders.length) {
+   values.push(excludeSortOrders);
+   where.push(`link."SortOrder"<>ALL($${values.length}::bigint[])`);
+ }
  return {text:`SELECT row_number() OVER(ORDER BY link."SortOrder") AS "Ordinal",link."ChildId" AS "ItemId",link."ChildType"::integer AS "Type",NULL::bytea AS "Path",NULL::bytea AS "LibraryItemId"
    FROM ${links} link WHERE ${where.join(' AND ')} ORDER BY link."SortOrder"`,values};
 }

@@ -228,7 +228,7 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
   const entries: QueryEntry[] = [...(input instanceof URLSearchParams ? input.entries() : Object.entries(input))];
   const boolNames: ReadonlySet<QueryFlag> = embyClient ? new Set([...bools, 'wassearched', 'canedititems',
     'groupprogramsbyseries', 'hasaired', 'isfolder', 'projecttomedia']) : bools;
-  for (const [key, names] of [['sortby', embyClient ? [...itemSortNames, 'DateLastSearched'] : itemSortNames], ['sortorder', sortOrderNames]] as const) {
+  for (const [key, names] of [['sortby', embyClient ? [...itemSortNames, 'DateLastSearched', 'ListItemOrder'] : itemSortNames], ['sortorder', sortOrderNames]] as const) {
     const values = enumCollection(entries, key, names);
     if (values.length) query[key] = values;
   }

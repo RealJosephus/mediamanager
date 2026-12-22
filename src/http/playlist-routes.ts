@@ -114,7 +114,7 @@ function updateUserBody(body: object) {
 }
 
 type PlaylistUser = NonNullable<RouteAuthentication['User']> | UserSnapshot;
-interface PlaylistAccess { user: PlaylistUser }
+interface PlaylistAccess { user: PlaylistUser; embyEntries?: boolean }
 interface PlaylistRouteService {
   create(input: PlaylistAccess & { name: string; ids: readonly string[]; mediaType?: string | number | null; users: readonly PlaylistUserEntry[]; isPublic: boolean }): unknown;
   get(id: string | undefined, options: PlaylistAccess): unknown;
@@ -125,7 +125,7 @@ interface PlaylistRouteService {
   removeUser(id: string | undefined, userId: string | undefined, options: PlaylistAccess): unknown;
   addInfo(id: string | undefined, ids: readonly string[], options: PlaylistAccess): unknown;
   add(id: string | undefined, ids: readonly string[], options: PlaylistAccess & { position?: number; skipDuplicates?: boolean }): unknown;
-  remove(id: string | undefined, ids: readonly string[], options: { user?: RouteAuthentication['User']; isApiKey?: boolean }): unknown;
+  remove(id: string | undefined, ids: readonly string[], options: { user?: RouteAuthentication['User']; isApiKey?: boolean; embyEntries?: boolean }): unknown;
   move(id: string | undefined, itemId: string, newIndex: number | undefined, options: PlaylistAccess): unknown;
   getItems(id: string | undefined, options: PlaylistAccess & { startIndex?: number; limit?: number; dtoOptions: Record<string, string> }): unknown;
 }
@@ -203,8 +203,10 @@ export function registerPlaylistRoutes(add: RouteRegistrar, { playlists, users }
   }, { body: true, optionalBody: true });
 
   const removeItems = async (context: RouteContext) => {
-    await service().remove(guidValue(context.params.playlistId, 'playlistId'), commaStringValues(context.query, 'entryIds'), {
-      user: context.auth.User, isApiKey: context.auth.IsApiKey
+    const entries = commaStringValues(context.query, 'entryIds');
+    await service().remove(guidValue(context.params.playlistId, 'playlistId'), entries, {
+      user: context.auth.User, isApiKey: context.auth.IsApiKey,
+      ...(context.embyClient && entries.some(id => id.startsWith('p')) ? { embyEntries: true } : {}),
     });
     return noContent();
   };
@@ -213,7 +215,8 @@ export function registerPlaylistRoutes(add: RouteRegistrar, { playlists, users }
 
   add('POST', '/Playlists/{playlistId}/Items/{itemId}/Move/{newIndex}', async context => {
     await service().move(guidValue(context.params.playlistId, 'playlistId'), context.params.itemId,
-      integerValue(context.params.newIndex, 'newIndex'), { user: currentUser(context) });
+      integerValue(context.params.newIndex, 'newIndex'), { user: currentUser(context),
+        ...(context.embyClient && context.params.itemId.startsWith('p') ? { embyEntries: true } : {}) });
     return noContent();
   });
 
@@ -249,7 +252,7 @@ export function registerPlaylistRoutes(add: RouteRegistrar, { playlists, users }
       if (filtered.length && key !== undefined) dtoOptions[key] = filtered.join(',');
     }
     return service().getItems(guidValue(context.params.playlistId, 'playlistId'), {
-      user, startIndex, limit, dtoOptions
+      user, startIndex, limit, dtoOptions, ...(context.embyClient ? { embyEntries: true } : {})
     });
   });
 

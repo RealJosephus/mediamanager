@@ -381,6 +381,77 @@ test('postgres playlist pages hydrate bounded members and lifecycle changes pers
     assert.deepEqual(genericPage.Items.map((item) => item.Id), largePage.Items.map((item) => item.Id));
     assert.ok(largestBaseItemBatch <= 128, `generic playlist page returned a complete BaseItems batch of ${largestBaseItemBatch}`);
     assert.ok(hydratedLargeMemberIds.size <= 128, `generic page hydrated ${hydratedLargeMemberIds.size} playlist members`);
+    largestBaseItemBatch = 0;
+    hydratedLargeMemberIds.clear();
+    const embyPage = await observeHydration(() => library.queryItems({ ParentId: large.Id, SortBy: 'ListItemOrder',
+      StartIndex: 60, Limit: 3, EnableImages: false, EnableUserData: false }, { user: owner, embyClient: true }));
+    assert.equal(embyPage.TotalRecordCount, 140);
+    assert.deepEqual(embyPage.Items.map(item => item.Id), largePage.Items.map(item => item.Id));
+    assert.ok(largestBaseItemBatch <= 128);
+    assert.ok(hydratedLargeMemberIds.size <= 128);
+
+    const reader = account(92);
+    const shared = await playlists.create({ name: 'Occurrences', user: owner, isPublic: false,
+      users: [{ UserId: editor.Id, CanEdit: true }, { UserId: reader.Id, CanEdit: false }] });
+    const restrictedEditor = testDouble<typeof editor>({ ...editor, Policy: { ...editor.Policy, BlockedTags: ['hidden'] } });
+    await store.transaction(async db => {
+      for (const [SortOrder, child] of [[-8, 100], [-2, 1], [1, 2], [4, 1], [8, 101]]) {
+        await db.insert('LinkedChildren', { ParentId: nativeGuid(shared.Id), SortOrder, ChildId: id(child), ChildType: 0 });
+      }
+    });
+    const list = (user: typeof owner, filters: Record<string, string | number | boolean> = {}) => library.queryItems({
+      ParentId: shared.Id, SortBy: 'ListItemOrder', SortOrder: 'Ascending',
+      EnableImages: false, EnableUserData: false, ...filters,
+    }, { user, embyClient: true });
+    const detail = (user: typeof owner) => library.getItem(shared.Id, { user, embyClient: true, fields: 'Path' });
+    const stored = async () => (await database.rows('LinkedChildren', { where: { ParentId: nativeGuid(shared.Id) },
+      orderBy: [{ column: 'SortOrder' }] })).map(link => idKey(link.ChildId!));
+    const keys = (...indices: number[]) => indices.map(index => idKey(id(index)));
+    const writable = { user: restrictedEditor, embyEntries: true };
+    const readOnly = { user: reader, embyEntries: true };
+    const denied = (status: number) => (error: unknown) => failureProperty(error, 'status') === status;
+    assert.equal((await detail(owner)).CanEditItems, true);
+    assert.equal((await detail(editor)).CanEditItems, true);
+    assert.equal((await detail(reader)).CanEditItems, false);
+    assert.equal((await library.getItem(shared.Id, { user: owner, fields: 'Path' })).CanEditItems, undefined);
+    const original = await list(owner);
+    assert.equal(original.TotalRecordCount, 5);
+    assert.deepEqual(original.Items.map(item => item.Id), keys(100, 1, 2, 1, 101));
+    const handles = original.Items.map(item => {
+      assert.equal(item.PlaylistItemId, item.ListItemEntryId);
+      assert.equal(typeof item.PlaylistItemId, 'string');
+      return item.PlaylistItemId;
+    });
+    assert.equal(new Set(handles).size, 5);
+    const direct = await playlists.getItems(shared.Id, { user: owner, embyEntries: true });
+    assert.deepEqual(direct.Items.map(item => item.PlaylistItemId), handles);
+    const legacy = await playlists.getItems(shared.Id, { user: owner });
+    assert.deepEqual(legacy.Items.map(item => item.PlaylistItemId), keys(100, 1, 2, 1, 101));
+    const masked = await list(restrictedEditor, { StartIndex: 1, Limit: 2 });
+    assert.equal(masked.TotalRecordCount, 4);
+    assert.deepEqual(masked.Items.map(item => item.PlaylistItemId), [handles[1], handles[3]]);
+    const descending = await list(reader, { SortOrder: 'Descending', Limit: 2 });
+    assert.deepEqual(descending.Items.map(item => item.PlaylistItemId), [handles[4], handles[3]]);
+    const byMedia = await list(owner, { Ids: keys(1, 106).join(','), EnableTotalRecordCount: false });
+    assert.deepEqual(byMedia.Items.map(item => item.PlaylistItemId), [handles[1], handles[3]]);
+    await assert.rejects(playlists.move(shared.Id, handles[3], 0, readOnly), denied(403));
+    await assert.rejects(playlists.remove(shared.Id, [handles[3]], readOnly), denied(403));
+    await assert.rejects(playlists.move(shared.Id, handles[3], 4, writable), denied(400));
+    await assert.rejects(playlists.move(shared.Id, handles[2], 0, writable), denied(409));
+    await assert.rejects(playlists.remove(shared.Id, [handles[1], handles[2]], writable), denied(409));
+    await assert.rejects(playlists.remove(created.Id, [handles[1]], writable), denied(409));
+    assert.deepEqual(await stored(), keys(100, 1, 2, 1, 101));
+    await playlists.move(shared.Id, handles[3], 0, writable);
+    assert.deepEqual(await stored(), keys(1, 100, 1, 2, 101));
+    await assert.rejects(playlists.remove(shared.Id, [handles[4]], writable), denied(409));
+    await playlists.move(shared.Id, (await list(restrictedEditor)).Items[0].PlaylistItemId, 3, writable);
+    assert.deepEqual(await stored(), keys(100, 1, 2, 101, 1));
+    await playlists.remove(shared.Id, [(await list(owner)).Items[4].PlaylistItemId], writable);
+    assert.deepEqual(await stored(), keys(100, 1, 2, 101));
+    const retained = (await list(reader)).Items;
+    await playlists.remove(shared.Id, [retained[0].PlaylistItemId, retained[3].PlaylistItemId], writable);
+    assert.deepEqual(await stored(), keys(1, 2));
+    await playlists.delete(shared.Id, { user: owner });
     await playlists.add(created.Id, [id(1)], { user: editor, position: 1 });
     await playlists.move(created.Id, id(2).replaceAll('-', '').toLowerCase(), 0, { user: editor });
     await playlists.remove(created.Id, [id(1).replaceAll('-', '').toLowerCase()], { user: editor });

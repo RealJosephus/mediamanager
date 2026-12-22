@@ -2488,7 +2488,7 @@ async function hydrateItemPage(session: PostgresDatabase, selected: readonly Ite
       if (row) ordered.push(row);
     }
   }
-  return { rows: ordered, ...(options.nativeItemsPlan ? { slots } : {}) };
+  return { rows: ordered, ...(options.nativeItemsPlan || slots.some(row => row.slot != null) ? { slots } : {}) };
 }
 
 function executeItemSelection<Result>(database: PostgresDatabase, options: ItemQueryOptions,

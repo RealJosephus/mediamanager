@@ -53,10 +53,12 @@ export interface PlaylistVisibility {
   blockUnratedTypes: readonly (string | number)[];
   checkParentUnrated?: boolean;
 }
-type PlaylistPageOptions = { visibility?: PlaylistVisibility | null; startIndex?: number | null; limit?: number | null };
+type PlaylistPageOptions = { visibility?: PlaylistVisibility | null; startIndex?: number | null; limit?: number | null;
+  entryRevision?: string };
 type PlaylistAccessOptions = PlaylistPathOptions & { user?: LibraryAccessUser | null; visibility?: PlaylistVisibility | null };
 type SqlNumber = bigint | number | string;
-type PlaylistPageRow = { ParentId: Buffer | null; SortOrder: SqlNumber | null; ChildId: Buffer | null; ChildType: number | null; TotalRecordCount: SqlNumber };
+type PlaylistPageRow = { ParentId: Buffer | null; SortOrder: SqlNumber | null; ChildId: Buffer | null; ChildType: number | null;
+  TotalRecordCount: SqlNumber; EntryId?: string };
 type DeletedUserCandidates = { userId?: Text; playlistFolderId?: Text; afterId?: string; limit?: number };
 type DeletedUserRow = { Id: Buffer | null; OwnerUserId: string | null; OpenAccess: boolean; Shares: unknown };
 
@@ -327,30 +329,23 @@ function playlistVisibilityPredicate(database: PlaylistSqlDatabase, visibility: 
   return predicates.length ? predicates.map(predicate => `(${predicate})`).join('\n        AND ') : 'TRUE';
 }
 
-/**
- * Apply the playlist occurrence filter, stable link order, count and paging in
- * PostgreSQL. SortOrder identifies an occurrence, so duplicate ChildIds remain
- * observable exactly as stored.
- */
-export async function queryPostgresPlaylistPage(database: PostgresDatabase, playlistId: string, {
-  visibility,
-  startIndex,
-  limit,
-}: PlaylistPageOptions = {}) {
-  const offset = startIndex == null ? 0 : Math.max(0, startIndex);
-  const pageLimit = limit == null ? null : Math.max(0, limit);
+/** The same ancestry, parental policy and physical library checks govern
+ * Jellyfin pages, Emby list projections and per-occurrence mutations. */
+export function buildPostgresPlaylistMembers(database: PostgresDatabase, playlistId: string,
+  visibility?: PlaylistVisibility | null, entryRevision?: string) {
   const values: unknown[] = [];
   const bind: SqlBind = value => { values.push(value); return `$${values.length}`; };
   const parentIds = `${bind(idVariants(playlistId))}::text[]`;
   const visibilityPredicate = playlistVisibilityPredicate(database, visibility, bind);
-  let pagination = '';
-  if (pageLimit != null) {
-    pagination += ` LIMIT ${bind(pageLimit)}`;
-  }
-  if (offset) pagination += ` OFFSET ${bind(offset)}`;
+  // LinkedChildren has no persistent per-link ID. Bind a handle to the saved
+  // playlist, the exact stored position and its media. Recompute it inside
+  // the membership write lock to reject stale and cross-playlist requests.
+  const entry = entryRevision === undefined ? '' : `, 'p' || left(encode(sha256(convert_to(
+    ${bind(idKey(playlistId) + '/' + entryRevision + '/')}::text || selected."__SortOrder"::text || '/' ||
+    ${nativeTextSql(database.schemaName).guidKey('selected."__ChildId"')}, 'UTF8')), 'hex'), 32) AS "__EntryId"`;
   const baseItems = table(database, 'BaseItems');
   const links = table(database, 'LinkedChildren');
-  const result = await database.client.query<PlaylistPageRow>({
+  return {
     text: `WITH RECURSIVE selected AS (
         SELECT item.*, link."ParentId" AS "__LinkParentId", link."SortOrder" AS "__SortOrder",
           link."ChildId" AS "__ChildId", link."ChildType" AS "__ChildType"
@@ -371,16 +366,42 @@ export async function queryPostgresPlaylistPage(database: PostgresDatabase, play
         FROM ancestry
         JOIN ${baseItems} parent ON ${nativeTextSql(database.schemaName).guidLower("parent.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("ancestry.\"ParentId\"")}
         WHERE NOT ${nativeTextSql(database.schemaName).guidLower("parent.\"Id\"")} = ANY(ancestry."__Visited")
-      ), visible AS (
-        SELECT selected.* FROM selected WHERE ${visibilityPredicate}
-      ), page AS (
-        SELECT "__LinkParentId", "__SortOrder", "__ChildId", "__ChildType"
+      )
+      SELECT selected.*${entry} FROM selected WHERE ${visibilityPredicate}`,
+    values,
+  };
+}
+
+/**
+ * Apply the playlist occurrence filter, stable link order, count and paging in
+ * PostgreSQL. SortOrder identifies an occurrence, so duplicate ChildIds remain
+ * observable exactly as stored.
+ */
+export async function queryPostgresPlaylistPage(database: PostgresDatabase, playlistId: string, {
+  visibility,
+  startIndex,
+  limit,
+  entryRevision,
+}: PlaylistPageOptions = {}) {
+  const offset = startIndex == null ? 0 : Math.max(0, startIndex);
+  const pageLimit = limit == null ? null : Math.max(0, limit);
+  const { text, values } = buildPostgresPlaylistMembers(database, playlistId, visibility, entryRevision);
+  const bind: SqlBind = value => { values.push(value); return `$${values.length}`; };
+  let pagination = '';
+  if (pageLimit != null) {
+    pagination += ` LIMIT ${bind(pageLimit)}`;
+  }
+  if (offset) pagination += ` OFFSET ${bind(offset)}`;
+  const result = await database.client.query<PlaylistPageRow>({
+    text: `WITH visible AS (${text}), page AS (
+        SELECT "__LinkParentId", "__SortOrder", "__ChildId", "__ChildType"${entryRevision === undefined ? '' : ', "__EntryId"'}
         FROM visible ORDER BY "__SortOrder" ASC${pagination}
       ), total AS (
         SELECT count(*)::bigint AS "TotalRecordCount" FROM visible
       )
       SELECT page."__LinkParentId" AS "ParentId", page."__SortOrder" AS "SortOrder",
         page."__ChildId" AS "ChildId", page."__ChildType" AS "ChildType", total."TotalRecordCount"
+        ${entryRevision === undefined ? '' : ', page."__EntryId" AS "EntryId"'}
       FROM total LEFT JOIN page ON TRUE
       ORDER BY page."__SortOrder" ASC NULLS LAST`,
     values,
@@ -391,6 +412,7 @@ export async function queryPostgresPlaylistPage(database: PostgresDatabase, play
     links: result.rows.filter(row => row.ChildId != null).map(row => ({
       ParentId: decodeNativeTextBytes(row.ParentId),
       SortOrder: row.SortOrder,
+      ...(row.EntryId ? { EntryId: row.EntryId } : {}),
       ChildId: decodeNativeTextBytes(row.ChildId),
       ChildType: row.ChildType,
     })),

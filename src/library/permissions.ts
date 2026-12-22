@@ -122,6 +122,17 @@ function visibleBoxSet(item: RatedItem, user: LibraryAccessUser, policy: AccessP
   return true;
 }
 
+export function canEditPlaylist(item: PlaylistSharingItem | Readonly<Record<PropertyKey, unknown>>,
+  user?: { Id: string } | null) {
+  if (!user || !nonemptyId(user.Id)) return false;
+  if (sameId(user.Id, item.OwnerUserId)) return true;
+  if (!Array.isArray(item.Shares)) return false;
+  return item.Shares.some((share: unknown) => {
+    if (share == null) throw new TypeError(`Cannot read properties of ${share} (reading 'CanEdit')`);
+    return failureProperty(share, 'CanEdit') === true && sameId(failureProperty(share, 'UserId'), user.Id);
+  });
+}
+
 export function hasManagedPlaylistAccess(item: PlaylistSharingItem | Readonly<Record<PropertyKey, unknown>>, user: { Id: string }) {
   if (item.OpenAccess) return true;
   if (!nonemptyId(user.Id)) return false;

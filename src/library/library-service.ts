@@ -64,6 +64,8 @@ import { NativeItemJsonError } from './native-item-data.js';
 import { postgresUpcomingScope, queryPostgresSeriesSeasonPage, queryPostgresUpcomingEpisodePage } from './postgres-shows-query.js';
 import { queryPostgresNextUpPage } from './postgres-next-up-query.js';
 import { buildPostgresEmbyMediaPage, projectsContainers } from './postgres-emby-media-query.js';
+import { buildPostgresEmbyPlaylistPage } from './postgres-emby-playlist-query.js';
+import { canEditPlaylist } from './permissions.js';
 import { queryPostgresLatestItems } from './postgres-latest-items-query.js';
 import { visitPostgresRecommendedPrograms, visitPostgresPrograms, queryPostgresChannels, queryPostgresCurrentPrograms,
   queryPostgresExistingRecordingEpisodes } from './postgres-live-tv-query.js';
@@ -269,6 +271,7 @@ interface LibraryOperationScope {
 }
 type UserQueryOptions = { user?: LibraryUser | null };
 type ItemDtoRequestOptions = UserQueryOptions & Omit<DtoQuery, 'fields' | 'enableimagetypes'> & {
+  embyClient?: boolean;
   fields?: string | DtoQuery['fields'];
   enableimagetypes?: string | DtoQuery['enableimagetypes'];
   enableImages?: boolean;
@@ -3229,10 +3232,6 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }: ItemQueryExecutionOptions<Result>) {
     const projectToMedia = embyClient && query.projecttomedia === true;
     delete query.projecttomedia;
-    const expandQueue = projectToMedia && projectsContainers(query);
-    // IsFolder=false describes the queue's leaves. Applying it to the
-    // requested albums or seasons would remove them before expansion.
-    if (expandQueue && query.isfolder === false) delete query.isfolder;
     let ownedSearchCollation: Awaited<ReturnType<typeof resolvePostgresSearchCollation>> | undefined;
     let folderLinks: Awaited<ReturnType<typeof createPostgresFolderLinksQuery>> | undefined;
     let folderCollections: Awaited<ReturnType<typeof createPostgresFolderCollectionCollapse>> | undefined;
@@ -3248,6 +3247,19 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }
     const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows });
     const suppliedParent = query.parentid ? navigation.byId.get(idKey(query.parentid)) : undefined;
+    const playlist = embyClient && suppliedParent?.Type === 'Playlist' && requestedParentRow
+      ? { Id: suppliedParent.Id, DateLastSaved: dateText(requestedParentRow.DateLastSaved) ?? MIN_DATE } : undefined;
+    const expandQueue = !playlist && projectToMedia && projectsContainers(query);
+    // IsFolder=false describes the queue's leaves. Applying it to the
+    // requested albums or seasons would remove them before expansion.
+    if (expandQueue && query.isfolder === false) delete query.isfolder;
+    const listOrder = embyClient && query.sortby?.some(sort => sort.toLowerCase() === 'listitemorder');
+    const descending = query.sortorder?.[0]?.toLowerCase() === 'descending';
+    if (listOrder) {
+      if (!playlist || query.sortby?.length !== 1) throw libraryError(400, 'ListItemOrder requires a playlist.');
+      delete query.sortby;
+      delete query.sortorder;
+    }
     if (query.ids?.length || suppliedParent?.Type !== 'UserView' || collectionType(suppliedParent) !== 'tvnextup') {
       for (const key of ['startindex', 'limit'] as const) if ((query[key] ?? 0) < 0) throw libraryError(400, `${key} must not be negative.`);
     }
@@ -3499,7 +3511,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     if (folderChildrenSource) folderLinks = await createPostgresFolderLinksQuery({ session: db, library: this, item: parent, user });
     let scope: ItemQueryScope = {};
     const preauthorizedRootScope = dispatch.foldersView || isUserRoot && !recursive;
-    if (query.ids?.length) scope = {};
+    if (playlist) scope = { linkedParentId: playlist.Id };
+    else if (query.ids?.length) scope = {};
     else if (preauthorizedRootScope) {
       scope = { ids: rootFolders.map(item => item.Id) };
     } else if (parent?.Type === 'CollectionFolder') {
@@ -3570,7 +3583,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       }
     }
     const repositoryNeedsLibraryScope = isUserRoot || parent?.Type === 'UserView' || parent?.Type === 'BoxSet';
-    if (visibility && !projectToMedia && !searchProviderOrdering && repositoryQuery
+    if (visibility && !playlist && !projectToMedia && !searchProviderOrdering && repositoryQuery
       && (query.ids?.length || !repositoryNeedsLibraryScope
         && (!visibility.boxSetStandalone || parent?.Type === 'PlaylistsFolder'))) {
       // AddUserToQuery does not derive a library scope for explicit ItemIds.
@@ -3683,7 +3696,10 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         'namestartswith', 'namestartswithorgreater', 'namelessthan', 'enabletotalrecordcount']);
       pageQuery = Object.fromEntries(Object.entries(pageQuery).filter(([key]) => afterCollapseKeys.has(key)));
     }
-    const pagePlan = expandQueue
+    const pagePlan = playlist
+      ? buildPostgresEmbyPlaylistPage(db, pageQuery, postgresQueryOptions, playlist,
+        buildPostgresPlaylistVisibility(navigationRows, user, this.options.libraryOptions), descending)
+      : expandQueue
       ? buildPostgresEmbyMediaPage(db, pageQuery, postgresQueryOptions, baseVisibility)
       : buildPostgresItemPageQuery(db, pageQuery, { ...postgresQueryOptions, includeOrdinal: typeof project === 'function' });
     if (typeof project === 'function') {
@@ -3700,7 +3716,19 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const state = await this.load(db, user, { baseRows: graphRows });
       await withCleanup(async () => {
         const items: NativeItemEntity[] = [];
-        if (folderLinks) {
+        const entryIds = new Map<string, string[]>();
+        if (playlist) {
+          for (const selected of page.slots ?? []) {
+            const key = idKey(selected.id);
+            const item = state.byId.get(key);
+            if (!item) continue;
+            if (!selected.slot) throw new Error('Missing playlist entry identifier.');
+            const ids = entryIds.get(key) ?? [];
+            ids.push(selected.slot);
+            entryIds.set(key, ids);
+            items.push(item);
+          }
+        } else if (folderLinks) {
           if (!page.slots) throw new TypeError('page.slots is not iterable');
           for (const selected of page.slots) {
             if (selected.slot) await (folderCollections ?? folderLinks).withSlot(selected.slot,
@@ -3717,7 +3745,14 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         await this.#prefetchPostgresDtos(projectionItems, state, user, options);
         for (const item of projectionItems) {
           signal?.throwIfAborted();
-          Items.push(await projectItem(item, state, user, options, this.options));
+          const dto = await projectItem(item, state, user, options, this.options);
+          if (embyClient && item.Type === 'Playlist') dto.CanEditItems = canEditPlaylist(item, user);
+          if (playlist) {
+            const entry = entryIds.get(idKey(item.Id))?.shift();
+            if (!entry) throw new Error('Missing playlist entry identifier.');
+            dto.PlaylistItemId = dto.ListItemEntryId = entry;
+          }
+          Items.push(dto);
         }
       }, [() => state.dispose({ session: db })], 'Item query page cleanup failed.');
     });
@@ -4341,7 +4376,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }
 
   async getItem<Options extends ItemDtoRequestOptions>(id: unknown, options?: Options) {
-    const { user = null, ...query } = options ?? {};
+    const { user = null, embyClient = false, ...query } = options ?? {};
     const normalized = guid(id);
     return this.#runWithStates(async db => {
       const state = await this.#loadPostgresItemState(db, nonemptyId(normalized) ? [normalized] : [], user);
@@ -4350,7 +4385,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       if (!visible) throw libraryError(404, 'Item not found.');
       const options = { ...dtoOptions(parseQuery(query), true), precomputedDeleteFolders: false };
       if (['LiveTvChannel', 'LiveTvProgram'].includes(item.Type)) await this.#prefetchPostgresDtos([item], state, user, options);
-      return projectItem(item, state, user, options, this.options);
+      const dto = await projectItem(item, state, user, options, this.options);
+      if (embyClient && item.Type === 'Playlist') dto.CanEditItems = canEditPlaylist(item, user);
+      return dto;
     }, { channelViews: Boolean(user && requestsItemField(query, 'ItemCounts', true)), channelItems: requestsItemField(query, 'CanDelete', true) });
   }
 
