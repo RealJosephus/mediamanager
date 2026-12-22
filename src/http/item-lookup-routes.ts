@@ -4,6 +4,7 @@ import { remoteMetadataSearch, type RemoteLookupConfiguration, type RemoteLookup
 import { nonemptyId } from '../library/records.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { failureProperty } from '../core/operation-failure.js';
+import { reviewedMediaWrite, type MediaRevisionEditor } from './reviewed-media-write.js';
 import type { QueryValues } from './binding.js';
 import type { JsonModelObject } from './json-model-binding.js';
 import type { RouteContext, RouteParameters, RouteRegistrar } from './route-contracts.js';
@@ -15,13 +16,15 @@ function bindApplyQuery(query: QueryValues, params: RouteParameters) {
 }
 
 interface LookupMetadata extends RemoteLookupMetadata {
-  applySearchResult(itemId: string, body: JsonModelObject, options: { replaceAllImages: boolean; signal: AbortSignal }): unknown;
+  applySearchResult(itemId: string, body: JsonModelObject, options: {
+    replaceAllImages: boolean; signal: AbortSignal; verify?: () => Promise<void>;
+  }): unknown;
 }
 
 export interface ItemLookupServices {
   library?: RemoteLookupLibrary;
   metadata?: LookupMetadata;
-  metadataEditor?: { externalIdInfos(item: RemoteLookupItem): readonly { Name: unknown; Key: unknown; Type?: unknown }[] };
+  metadataEditor?: MediaRevisionEditor & { externalIdInfos(item: RemoteLookupItem): readonly { Name: unknown; Key: unknown; Type?: unknown }[] };
   configuration?: RemoteLookupConfiguration;
 }
 
@@ -49,7 +52,8 @@ export function registerItemLookupRoutes(add: RouteRegistrar, services: ItemLook
     const { itemId, replaceAllImages } = context.queryInput;
     return withItem(itemId, context, async item => {
       if (!metadata) throw httpError(501, 'Metadata identification requires configured storage.');
-      await metadata.applySearchResult(item.Id, context.body, { replaceAllImages, signal: context.signal });
+      const review = reviewedMediaWrite(metadataEditor, context, itemId);
+      await metadata.applySearchResult(item.Id, context.body, { replaceAllImages, signal: context.signal, verify: review?.check });
       return noContent();
     });
   }, { policy, body: true, bodyParameter: 'searchResult', bodyType: 'MediaBrowser.Model.Providers.RemoteSearchResult',

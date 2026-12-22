@@ -12,6 +12,32 @@ import { createMetadataHttpFixture, existingTmdbId, identifiedTmdbId, metadataMo
 
 export const requiredValidationServices = ['postgres'];
 
+test('identification validates the reviewed revision inside the per-item refresh queue', { timeout: 120000 }, async t => {
+  const { request, upstream, reader } = await createMetadataHttpFixture(t);
+  const id = idKey(metadataMovieId);
+  const editor = '/Items/' + id + '/MetadataEditor';
+  const target = '/Items/RemoteSearch/Apply/' + id + '?replaceAllImages=false';
+  const revision = (await request(editor)).headers.get('etag');
+  assert.ok(revision);
+  const apply = (tag: string, token?: string) => request(target, { method: 'POST', token, headers: { 'If-Match': tag },
+    body: { Name: 'Identified feature', ProviderIds: { Tmdb: String(identifiedTmdbId) }, SearchProviderName: 'TheMovieDb' } });
+  assert.equal((await apply('invalid', reader)).status, 403);
+  assert.equal((await apply('invalid')).status, 400);
+  assert.equal((await apply('"not-current"')).status, 412);
+  const calls = () => upstream.requests.filter(entry => entry.path === '/3/movie/' + identifiedTmdbId).length;
+  assert.equal(calls(), 0);
+  const results = await Promise.all([apply(revision), apply(revision)]);
+  assert.deepEqual(results.map(result => result.status).sort(), [204, 412]);
+  assert.ok(calls() > 0);
+  const after = calls();
+  assert.notEqual((await request(editor)).headers.get('etag'), revision);
+  assert.equal((await apply(revision)).status, 412);
+  assert.equal(calls(), after);
+  const item = (await request('/Items/' + id, { token: reader })).body;
+  assert.equal(item.Name, 'Identified feature');
+  assert.equal(item.ProviderIds.Tmdb, String(identifiedTmdbId));
+});
+
 test('removing a favorite survives identifying the movie back to its original TMDB entry', async t => {
   const { database, runtime, request, reader } = await createMetadataHttpFixture(t);
   const id = idKey(metadataMovieId), favorite = '/UserFavoriteItems/' + id;

@@ -208,7 +208,7 @@ export type InternalRefreshOptions = MetadataRefreshOptions & {
   [ownedRefreshAncestors]?: readonly string[];
   [liveSeriesParent]?: SeriesParent;
   [liveMetadataItem]?: NativeItemEntity;
-  [identifiedSearch]?: boolean;
+  [identifiedSearch]?: true | (() => Promise<void>);
   [validateCollectionLocations]?: boolean;
 };
 const snapshotFields = (snapshot: MetadataLoaded['snapshot']): Record<string, unknown> => {
@@ -449,8 +449,10 @@ export class MetadataRefreshHost<Loader extends MetadataRefreshLoader = Metadata
     if (!isNativeItemEntity(item)) throw new TypeError('Live metadata refresh requires a branded native entity.');
     return this.refresh(item, { ...options, [liveMetadataItem]: item });
   }
-  applySearchResult(itemId: string, result: MetadataSearchSelection, { replaceAllImages = true, signal }: { replaceAllImages?: boolean; signal?: AbortSignal } = {}) {
-    return this.refresh(itemId, { [identifiedSearch]: true, SearchResult: result, signal,
+  applySearchResult(itemId: string, result: MetadataSearchSelection, { replaceAllImages = true, signal, verify }: {
+    replaceAllImages?: boolean; signal?: AbortSignal; verify?: () => Promise<void>;
+  } = {}) {
+    return this.refresh(itemId, { [identifiedSearch]: verify ?? true, SearchResult: result, signal,
       MetadataRefreshMode: 'FullRefresh', ImageRefreshMode: 'FullRefresh', ReplaceAllMetadata: true,
       ReplaceAllImages: replaceAllImages, RemoveOldMetadata: true });
   }
@@ -636,6 +638,14 @@ export class MetadataRefreshHost<Loader extends MetadataRefreshLoader = Metadata
     } else loaded = applyLiveSeriesParent(await loadContext(reference,
       { draft: options[liveMetadataItem], collectionRefresh: true }), options[liveSeriesParent]);
     this.validateRefresh(loaded.item, options);
+    // The item queue may have applied a different identity while this request
+    // waited. Check after loading the persistence baseline and before mutating
+    // the live entity, running owned refreshes or invoking remote providers.
+    const verify = options[identifiedSearch];
+    if (typeof verify === 'function') {
+      await verify();
+      options[identifiedSearch] = true;
+    }
     if (imageMode === undefined) throw new TypeError('Unknown image refresh mode.');
     const liveSeries = loaded.item.Type === 'Series' && loaded.item === reference && loaded.item === options[liveMetadataItem];
     if (liveSeries) {
