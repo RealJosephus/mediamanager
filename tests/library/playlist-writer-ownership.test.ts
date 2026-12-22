@@ -118,7 +118,7 @@ test('actual PlaylistService expansion and move preserve SQL writer primary fail
         const value = await query<Row>(statement, ...args);
         if (sql.startsWith(`INSERT INTO ${temporary}`)) inputRows += value.rowCount!;
         const reading = sample.operation === 'expand' ? sql.startsWith('SELECT ') && sql.includes('"BaseItems"')
-          : sql.startsWith('WITH RECURSIVE selected AS');
+          : sql.startsWith('WITH visible AS (WITH RECURSIVE selected AS') && sql.includes('FROM total LEFT JOIN page');
         if (sample.phase === 'read' && !injected && reading) { injected = true; primary = sample.reason; throw primary; }
         return value;
       };
