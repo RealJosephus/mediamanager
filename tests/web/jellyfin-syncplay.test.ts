@@ -7,7 +7,7 @@ import { administrator } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
-type Event = { type: string; group: string; entry?: string; position?: number; item?: string };
+type Event = { type: string; group: string; entry?: string; position?: number; item?: string; state?: string; reason?: string };
 type Activity = { frames: Event[]; responses: string[] };
 const key = (id: string) => typeof id === 'string' ? id.replaceAll('-', '').toLowerCase() : '';
 
@@ -29,6 +29,7 @@ function observe(page: Page, activity: Activity) {
     } else if (frame.MessageType === 'SyncPlayGroupUpdate') {
       const current = message.Type === 'PlayQueue' ? message.Data.Playlist[message.Data.PlayingItemIndex] : undefined;
       activity.frames.push({ type: message.Type, group: key(message.GroupId),
+        ...(message.Type === 'StateUpdate' && { state: message.Data.State, reason: message.Data.Reason }),
         ...(current && { entry: key(current.PlaylistItemId), item: key(current.ItemId) }) });
     }
   }));
@@ -62,10 +63,13 @@ test('two Jellyfin Web users create, join and control a SyncPlay movie through t
   timeout: 300000,
 }, async t => {
   const traces = new Map<string, Activity>();
+  let step = 'sign in';
   const { fixture, page: owner, signIn, check } = await administrator(t, undefined, true, (page, id) => {
     const activity: Activity = { frames: [], responses: [] };
     traces.set(id, activity);
     observe(page, activity);
+    page.on('pageerror', () => t.diagnostic(JSON.stringify({ step, frames: activity.frames.slice(-4),
+      responses: activity.responses.slice(-6) })));
   });
   const media = fixture.media;
   assert.ok(media?.item);
@@ -82,7 +86,7 @@ test('two Jellyfin Web users create, join and control a SyncPlay movie through t
   const { page: member } = await signIn(guest.Name, password, guest.Id);
   const participants = [owner, member];
   const leader = traces.get(fixture.userId)!, follower = traces.get(guest.Id)!;
-  let step = 'create';
+  step = 'create';
   t.after(() => t.diagnostic(JSON.stringify({ step, leader, follower })));
 
   const response = (page: Page, path: string, method = 'POST') => page.waitForResponse(r => {
@@ -102,10 +106,10 @@ test('two Jellyfin Web users create, join and control a SyncPlay movie through t
   assert.deepEqual(group.Participants, [fixture.username]);
   const id = key(group.GroupId);
   assert.match(id, /^[\da-f]{32}$/u);
-  const frame = async (side: Activity, type: string, from = 0) => {
+  const frame = async (side: Activity, type: string, from = 0, matchFrame: (event: Event) => boolean = () => true) => {
     const deadline = Date.now() + 12000;
     do {
-      const match = side.frames.slice(from).find(event => event.group === id && event.type === type);
+      const match = side.frames.slice(from).find(event => event.group === id && event.type === type && matchFrame(event));
       if (match) return match;
       await delay(50, undefined, { signal: t.signal });
     } while (Date.now() < deadline);
@@ -159,12 +163,23 @@ test('two Jellyfin Web users create, join and control a SyncPlay movie through t
   await Promise.all([frame(leader, 'Pause', marks[0]), frame(follower, 'Pause', marks[1])]);
   const paused = await both(true, 1);
   assert.ok(Math.abs(paused[0].time - paused[1].time) < 1, JSON.stringify(paused));
+  await Promise.all([leader, follower].map((side, i) => frame(side, 'StateUpdate', marks[i],
+    event => event.state === 'Paused' && event.reason === 'Pause')));
   step = 'seek while paused';
+  marks = [leader.frames.length, follower.frames.length];
   const seek = await submit(owner, 'Seek', () => control(owner, 'btnFastForward'));
   const position = Number(seek.request().postDataJSON().PositionTicks);
   assert.ok(position > (paused[0].time + 2) * 10000000);
   const seekFrames = await Promise.all([frame(leader, 'Seek', marks[0]), frame(follower, 'Seek', marks[1])]);
   assert.ok(seekFrames.every(event => event.position === position && event.entry === entries[0].entry));
+  // Web temporarily plays and pauses during a seek. A paused element can
+  // precede the group's acknowledgement that both clients reached the cue.
+  await Promise.all([leader, follower].map(async (side, i) => {
+    await frame(side, 'StateUpdate', marks[i], event => event.state === 'Waiting' && event.reason === 'Seek');
+    await frame(side, 'Pause', marks[i], event => event.entry === entries[0].entry && event.position === position);
+    await frame(side, 'StateUpdate', marks[i], event => event.state === 'Paused' && event.reason === 'Ready');
+  }));
+  assert.equal((await info()).State, 'Paused');
   const sought = await both(true, position / 10000000 - 0.5);
   assert.ok(sought.every(video => Math.abs(video.time - position / 10000000) < 1), JSON.stringify(sought));
   step = 'resume together';
