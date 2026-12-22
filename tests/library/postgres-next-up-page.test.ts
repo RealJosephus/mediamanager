@@ -422,7 +422,13 @@ test('real PostgreSQL Next Up preserves native non-ASCII version prefix, label a
 
   const allowedLibrary = identifier('7c', 2), nextRoot = identifier('7c', 4), alternate = identifier('7c', 6);
   await db.update('BaseItems', { Id: alternate }, { TopParentId: identifier('7c', 99) });
-  const scoped = await queryPostgresNextUpPage(db, { seriesKeys: ['unicode-prefix'], userId: versionUserId,
-    enableResumable: true, versionVisibility: { topParentIds: [allowedLibrary] } });
+  const restricted = { seriesKeys: ['unicode-prefix'], userId: versionUserId,
+    enableResumable: true, visibility: { topParentIds: [allowedLibrary] } };
+  const scoped = await queryPostgresNextUpPage(db, restricted);
   assert.deepEqual(scoped.rows.map(row => row.Id), [nextRoot]);
+  assert.equal(scoped.total, 1);
+  await db.update('BaseItems', { Id: nextRoot }, { TopParentId: identifier('7c', 99) });
+  const hidden = await queryPostgresNextUpPage(db, restricted);
+  assert.deepEqual(hidden.rows, []);
+  assert.equal(hidden.total, 0);
 });

@@ -1559,4 +1559,27 @@ test('PostgreSQL: Shows Upcoming, NextUp, Episodes, Seasons and Similar preserve
   response = await fixture.request(`/Shows/${ids.series}/Episodes?SortBy=NoSuchSort&EnableImages=false`);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), defaultEpisodes);
+
+  // Both libraries have the same series. Only the second has episode 2.
+  await fixture.database.update('BaseItems', { Id: ids.otherSeries }, { PresentationUniqueKey: 'shows-api-series' });
+  for (const Id of [ids.otherSeason, ids.otherEpisode, ids.nonFolderDescendant]) {
+    await fixture.database.update('BaseItems', { Id }, { SeriesPresentationUniqueKey: 'shows-api-series' });
+  }
+  await fixture.database.update('BaseItems', { Id: ids.nonFolderDescendant }, { IndexNumber: 2 });
+  for (const Id of [ids.two, ids.alternate]) await fixture.database.update('BaseItems', { Id }, { IndexNumber: 3 });
+  const checkSharedNextUp = async (expectedId: string) => {
+    for (const selector of [`SeriesId=${ids.series}`, `ParentId=${ids.collection}`]) {
+      const page = await fixture.request(`/Shows/NextUp?${selector}&Limit=1&EnableImages=false`);
+      assert.equal(page.status, 200);
+      const result = await page.json();
+      assert.equal(result.TotalRecordCount, 1, selector);
+      assert.deepEqual(result.Items.map((entry: { Id: string }) => entry.Id), [idKey(expectedId)], selector);
+    }
+  };
+  await checkSharedNextUp(ids.nonFolderDescendant);
+  await fixture.runtime.users.updatePolicy(fixture.userId, {
+    ...requireFixture(await fixture.runtime.users.getUser(fixture.userId), 'persisted test user').Policy,
+    EnableAllFolders: false, EnabledFolders: [ids.collection],
+  });
+  await checkSharedNextUp(ids.two);
 });

@@ -269,10 +269,9 @@ export function createYearSpecialChildren<State extends SpecialYearState, User e
       if (!user) throw new TypeError('A Year Next Up view requires a user.');
       const roots = groupedMediaFolders(await library.navigationChildren(state, user), user)
         .filter(folder => collectionType(folder) === 'tvshows');
-      const { topParentIds: _top, libraryTopParentIds: _library, ...explicit } = visibility ?? {};
       return withPostgresNextUpPages(database, { userId: user.Id, seriesDiscovery: {
         topParentIds: [...await nextUpIdsFor(dispatched.Type === 'UserView' ? roots : [dispatched])], nextUpDateCutoff: MIN_DATE },
-        visibility: explicit, displaySpecialsWithinSeasons: library.options.configuration?.DisplaySpecialsWithinSeasons === true,
+        visibility, displaySpecialsWithinSeasons: library.options.configuration?.DisplaySpecialsWithinSeasons === true,
         enableTotalRecordCount: false }, async ({ pages }) => {
         for await (const page of pages) await consumeRows(page.rows, append);
       });

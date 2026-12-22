@@ -2828,9 +2828,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
 
     const topParentIds = seriesKey ? [] : [...await nextUpTopParentIds(parents, navigation,
       folder => resolvedPhysicalFolderIds(folder, navigation), user, this)];
-    const versionVisibility = await this.#postgresVisibility(navigation, user);
-    const { topParentIds: _topParentIds, libraryTopParentIds: _libraryTopParentIds,
-      ...visibility } = versionVisibility ?? {};
+    const visibility = await this.#postgresVisibility(navigation, user);
     const page = await queryPostgresNextUpPage(db, {
       ...(seriesKey ? { seriesKeys: [seriesKey] } : { seriesDiscovery: {
         topParentIds,
@@ -2838,10 +2836,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         limit: series?.Type === 'Series' ? 11 : undefined,
       } }),
       userId: user.Id,
-      // Key discovery already applies the parent/library scope. Native's
-      // episode batch deliberately permits another copy of that series key in
-      // a different library, while retaining tag/rating visibility checks.
-      visibility, versionVisibility,
+      // ParentId scopes key discovery. Rank every copy of a discovered series
+      // across the user's allowed libraries, including for an explicit series.
+      visibility,
       displaySpecialsWithinSeasons: this.options.configuration.DisplaySpecialsWithinSeasons === true,
       enableRewatching: input.enableRewatching === true,
       enableResumable: input.enableResumable !== false,
@@ -3729,13 +3726,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       : parent ? [parent] : [];
     const topParentIds = [...await nextUpTopParentIds(parents, navigation,
       (folder: PhysicalFolderProjection) => resolvedPhysicalFolderIds(folder, navigation), user, this)];
-    const versionVisibility = await this.#postgresVisibility(navigation, user);
-    const { topParentIds: _topParentIds, libraryTopParentIds: _libraryTopParentIds,
-      ...visibility } = versionVisibility ?? {};
+    const visibility = await this.#postgresVisibility(navigation, user);
     const page = await queryPostgresNextUpPage(db, {
       seriesDiscovery: { topParentIds, nextUpDateCutoff: MIN_DATE },
       userId: user.Id,
-      visibility, versionVisibility,
+      visibility,
       displaySpecialsWithinSeasons: this.options.configuration.DisplaySpecialsWithinSeasons === true,
       enableUserData: query.enableuserdata !== false,
       startIndex: query.startindex ?? 0,

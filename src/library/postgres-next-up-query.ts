@@ -24,7 +24,6 @@ export type NextUpInput = {
   seriesDiscovery?: SeriesDiscovery;
   userId?: string | null;
   visibility?: ItemVisibility | null;
-  versionVisibility?: ItemVisibility | null;
   displaySpecialsWithinSeasons?: boolean;
   enableRewatching?: boolean;
   enableResumable?: boolean;
@@ -628,7 +627,7 @@ export async function withPostgresNextUpPages<Result>(database: PostgresDatabase
 }
 
 async function queryPostgresPreferredNextUpIds(database: PostgresDatabase, entries: readonly NextUpEntry[],
-  { userId, visibility, versionVisibility = visibility }: NextUpInput) {
+  { userId, visibility }: NextUpInput) {
   if (!entries.length) return [];
   const baseItems = qualified(database, 'BaseItems');
   const links = qualified(database, 'LinkedChildren');
@@ -642,9 +641,9 @@ async function queryPostgresPreferredNextUpIds(database: PostgresDatabase, entri
   const values: unknown[] = [entries.map(entry => entry.ordinal), entries.map(entry => textValue(entry.nextId)),
     entries.map(entry => textValue(entry.lastId)), entries.map(entry => textValue(entry.playedVersionId)), ecmaWhitespaceCharacters];
   let visibleVersions = '';
-  if (versionVisibility) {
+  if (visibility) {
     const plan = buildPostgresItemPageQuery(database, { enabletotalrecordcount: false }, {
-      userId, visibility: versionVisibility, includeAlternateVersions: true, includeOwnedItems: true, includePlaceholderRows: true,
+      userId, visibility, includeAlternateVersions: true, includeOwnedItems: true, includePlaceholderRows: true,
       itemIdsPlan: { text: 'SELECT DISTINCT __source_id AS "Id" FROM source_ids', values: [] },
     });
     const offset = values.length;
