@@ -30,8 +30,7 @@ import { prepareUserRootNavigation } from './user-root-navigation.js';
 import { withPostgresCachedFolderChildren } from './postgres-cached-folder-children.js';
 import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
-import { attachEmbyTags, queryEmbyTags } from './postgres-emby-tags.js';
-import { linkedFieldName } from '../metadata/fields.js';
+import { attachEmbyMetadata, queryEmbyTags } from './postgres-emby-tags.js';
 import { createPostgresFolderLinksQuery } from './postgres-folder-links-query.js';
 import { createPostgresFolderCollectionCollapse } from './postgres-folder-collection-collapse.js';
 import { MetadataImageAssets } from '../metadata/image-assets.js';
@@ -3767,12 +3766,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           ? await this.#filterPostgresStandalonePage(db, items, user, state, { skipRelatedNameCheck: true })
           : items;
         await this.#prefetchPostgresDtos(projectionItems, state, user, options);
-        const tagged: ItemDto[] = [];
+        const linked: ItemDto[] = [];
         for (const item of projectionItems) {
           signal?.throwIfAborted();
           const dto = await projectItem(item, state, user, options, this.options);
-          if (embyClient && Array.isArray(dto.LockedFields)) dto.LockedFields = dto.LockedFields.map(linkedFieldName);
-          if (embyClient && dto.Tags) tagged.push(dto);
+          if (embyClient && (dto.LockedFields || dto.Tags)) linked.push(dto);
           if (embyClient && item.Type === 'Playlist') dto.CanEditItems = canEditPlaylist(item, user);
           if (playlist) {
             const entry = entryIds.get(idKey(item.Id))?.shift();
@@ -3781,7 +3779,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           }
           Items.push(dto);
         }
-        if (tagged.length) await attachEmbyTags(db, tagged);
+        if (linked.length) await attachEmbyMetadata(db, linked);
       }, [() => state.dispose({ session: db })], 'Item query page cleanup failed.');
     });
     const totalRecordCount = !project || searchScores || projectToMedia ? total : dispatch.pageResult ? Items.length
@@ -4414,8 +4412,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const options = { ...dtoOptions(parseQuery(query), true), precomputedDeleteFolders: false };
       if (['LiveTvChannel', 'LiveTvProgram'].includes(item.Type)) await this.#prefetchPostgresDtos([item], state, user, options);
       const dto = await projectItem(item, state, user, options, this.options);
-      if (embyClient && Array.isArray(dto.LockedFields)) dto.LockedFields = dto.LockedFields.map(linkedFieldName);
-      if (embyClient) await attachEmbyTags(db, [dto]);
+      if (embyClient) await attachEmbyMetadata(db, [dto]);
       if (embyClient && item.Type === 'Playlist') dto.CanEditItems = canEditPlaylist(item, user);
       return dto;
     }, { channelViews: Boolean(user && requestsItemField(query, 'ItemCounts', true)), channelItems: requestsItemField(query, 'CanDelete', true) });

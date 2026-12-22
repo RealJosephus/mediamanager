@@ -5,6 +5,7 @@ import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.
 import { quoteIdentifier as q } from '../database/model.js';
 import { cleanValue, dtoId } from './records.js';
 import type { ItemDto } from './dto-contracts.js';
+import { linkedFieldName } from '../metadata/fields.js';
 import type { EmbyTagPage } from './query.js';
 
 interface TagRow { id: Buffer; name: Buffer }
@@ -12,10 +13,11 @@ const pair = (row: TagRow) => ({ Name: decodeNativeTextBytes(row.name), Id: dtoI
 
 // Emby uses linked records for tags. Resolve the real ItemValues keys once per
 // visible page. Reading a DTO must not create missing relations in an imported library.
-export async function attachEmbyTags(db: PostgresDatabase, items: readonly ItemDto[]) {
+export async function attachEmbyMetadata(db: PostgresDatabase, items: readonly ItemDto[]) {
   const names = new Set<string>();
   const entries = new Map<ItemDto, string[]>();
   for (const item of items) {
+    if (item.LockedFields) item.LockedFields = item.LockedFields.map(linkedFieldName);
     if (!Array.isArray(item.Tags)) continue;
     const tags = item.Tags.filter((value): value is string => typeof value === 'string' && value.trim() !== '');
     for (const tag of tags) names.add(tag);

@@ -136,7 +136,7 @@ async function setup(t: import('node:test').TestContext, { writable = true, save
     }
   });
   test('Emby linked names override stale lists and tag lookup pages include only visible media', options, async t => {
-    const { origin, post, login, key, readerLogin } = await setup(t, { saveLocal: false });
+    const { origin, post, login, key, readerLogin, user } = await setup(t, { saveLocal: false });
     const data = (path: string, token = login.AccessToken, client = 'Emby Web') => fetch(origin + '/emby' + path,
       { headers: { Authorization: `MediaBrowser Client="${client}", Device="Test", DeviceId="item-edit-device", Version="1", Token="${token}"` } });
     const get = async (path: string, token?: string, client?: string) => {
@@ -167,7 +167,17 @@ async function setup(t: import('node:test').TestContext, { writable = true, save
     assert.deepEqual(await get(page + '&StartIndex=1'), { Items: [hills], TotalRecordCount: 0 });
     assert.deepEqual(await get(page + '&StartIndex=2'), { Items: [], TotalRecordCount: 0 });
     assert.deepEqual(await get(page + '&SortOrder=Descending'), { Items: [hills], TotalRecordCount: 0 });
-    assert.deepEqual((await get('/Tags?SearchTerm=HILLS')).Items, [hills]);
+    const variants = ['/Tags', '/Tags?IncludeItemTypes=Movie', '/Tags?UserId=' + user!.Id];
+    const matches: Record<string, string[]> = {}, expected: Record<string, string[]> = {};
+    for (const [index, root] of variants.entries()) {
+      for (const [term, result] of [['', [country, hills]], ['Dawn', [country, hills]], ['hills', [hills]], ['HILLS', [hills]]] as const) {
+        const key = index + '/' + term;
+        const url = root + (term ? (root.includes('?') ? '&' : '?') + 'SearchTerm=' + term : '');
+        matches[key] = (await get(url)).Items.map((row: { Name: string }) => row.Name);
+        expected[key] = result.map(row => row.Name);
+      }
+    }
+    assert.deepEqual(matches, expected);
     const unrestricted = await get(path + '&EnableTotalRecordCount=true', readerLogin.AccessToken);
     assert.equal(unrestricted.TotalRecordCount, 0);
     assert.deepEqual(unrestricted.Items.map((row: { Name: string }) => row.Name), ['Dawn country', 'Dawn hills', 'Dawn private']);

@@ -228,6 +228,7 @@ export interface ItemDto extends ItemImageTags, Partial<Record<ItemFlags | ItemT
   PlaylistItemId?: string;
   ListItemEntryId?: string;
   TagItems?: { Name: string; Id?: string }[];
+  LockedFields?: (string | number)[];
   CanEditItems?: boolean;
   Name?: OptionalText;
   IsFolder?: boolean;
