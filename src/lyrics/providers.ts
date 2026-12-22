@@ -6,7 +6,7 @@ import { libraryError } from '../library/records.js';
 import { lyricLibraryOptions, writeLyricBytes } from './mutations.js';
 import { maximumLyricBytes, parseLyrics } from './parser.js';
 import type { LyricExtension, LyricProviderRequest, LyricResponse } from './contract.js';
-import type { LyricItem, LyricLogger, LyricMutationService, LyricSignalOptions } from './mutations.js';
+import type { LyricItem, LyricLogger, LyricMutationService, LyricSignalOptions, LyricWriteOptions } from './mutations.js';
 import type { ParsedLyrics } from './parser.js';
 
 export interface LyricProviderService {
@@ -77,7 +77,7 @@ export async function readRemoteLyrics(service: LyricProviderService, lyricId: s
 }
 
 export async function downloadRemoteLyrics(service: LyricProviderService & LyricMutationService, item: LyricItem, lyricId: string,
-  { signal }: LyricSignalOptions = {}) {
+  { signal, commit }: LyricWriteOptions = {}) {
   signal?.throwIfAborted();
   const options = await lyricLibraryOptions(service, item), { provider, id } = selectedProvider(service, lyricId);
   if (!provider) return null;
@@ -85,6 +85,7 @@ export async function downloadRemoteLyrics(service: LyricProviderService & Lyric
   if (response === null) return null;
   const parsed = parse(response);
   if (parsed === null) return null;
-  await writeLyricBytes(service, item, response.format, response.bytes, options, { signal });
+  const save = () => writeLyricBytes(service, item, response.format, response.bytes, options, { signal });
+  await (commit ? commit(save) : save());
   return parsed;
 }

@@ -19,7 +19,7 @@ export async function metadataEditRevision(database: PostgresDatabase, itemId: s
         ${related(`SELECT sha256(record_send(field)) AS digest
           FROM ${schema}."BaseItemMetadataFields" field WHERE field."ItemId"=$1`)} AS fields,
         ${related(`SELECT sha256(record_send(track)) AS digest
-          FROM ${schema}."MediaStreamInfos" track WHERE track."ItemId"=$1 AND track."StreamType"=2`)} AS subtitles,
+          FROM ${schema}."MediaStreamInfos" track WHERE track."ItemId"=$1 AND track."StreamType" IN (2, 5)`)} AS sidecars,
         ${related(`SELECT sha256(record_send(ROW(credit.*, person."Name", person."PersonType"))) AS digest
           FROM ${schema}."PeopleBaseItemMap" credit
           LEFT JOIN ${schema}."Peoples" person ON person."Id"=credit."PeopleId" WHERE credit."ItemId"=$1`)} AS credits,

@@ -44,6 +44,38 @@ test('a stream-only change invalidates reviewed subtitle operations without chan
   assert.deepEqual(await readFile(filename), movie);
 });
 
+test('a lyric descriptor invalidates stale uploads, provider downloads and deletion on one song', async t => {
+  const { database, runtime, filename, request } = await createMetadataHttpFixture(t);
+  const song = nativeGuid('60810000000000000000000000000056'), id = idKey(song);
+  const audio = path.join(path.dirname(filename), 'evening.flac'), lyric = path.join(path.dirname(filename), 'evening.lrc');
+  await copyFile(new URL('../playback/fixtures/flac-copy-current/assets/upstream/subset/60%20-%20mono%20audio.flac', import.meta.url), audio);
+  const original = await readFile(audio);
+  await database.insert('BaseItems', postgresTestRow('BaseItems', { Id: song, Type: 'MediaBrowser.Controller.Entities.Audio.Audio',
+    Name: 'Evening', CleanName: 'Evening', SortName: 'Evening', MediaType: 'Audio', Path: audio, PresentationUniqueKey: id,
+    Data: '{}', DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE }));
+  const route = '/Audio/' + id + '/Lyrics', editor = '/Items/' + id + '/MetadataEditor';
+  const tag = (await request(editor)).headers.get('etag');
+  assert.ok(tag);
+  const headers = { 'If-Match': tag };
+  await writeFile(lyric, '[00:01.00]First line\n');
+  await database.insert('MediaStreamInfos', probeStreamRow(song, { Type: 'Lyric', Index: 3, Codec: 'lrc',
+    Language: 'eng', IsExternal: true, Path: lyric }));
+  const current = (await request(editor)).headers.get('etag');
+  assert.ok(current && current !== tag);
+  const token = (await runtime.apiKeys.create('lyric editor')).AccessToken;
+  const origin = 'http://127.0.0.1:' + runtime.networkHost.listeners.find(entry => entry.scheme === 'http')!.port;
+  const upload = await fetch(origin + route + '?fileName=evening.lrc', { method: 'POST', signal: t.signal,
+    headers: { ...headers, Authorization: 'MediaBrowser Token="' + token + '"', 'Content-Type': 'text/plain' },
+    body: '[00:01.00]Stale lyrics\n' });
+  assert.equal(upload.status, 412, await upload.text());
+  assert.equal((await request('/Audio/' + id + '/RemoteSearch/Lyrics/missing', { method: 'POST', headers })).status, 412);
+  assert.equal((await request(route, { method: 'DELETE', headers })).status, 412);
+  assert.equal(await readFile(lyric, 'utf8'), '[00:01.00]First line\n');
+  assert.equal((await request(route, { method: 'DELETE', headers: { 'If-Match': current } })).status, 204);
+  await assert.rejects(readFile(lyric), { code: 'ENOENT' });
+  assert.ok(original.equals(await readFile(audio)));
+});
+
 for (const type of ['Subtitle', 'Lyric']) {
   test(type + ' deletion keeps its original mount through reconfiguration', { timeout: 60000 }, async t => {
     const { database, filename, programDataPath, request, runtime } = await createMetadataHttpFixture(t);

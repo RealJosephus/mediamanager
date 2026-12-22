@@ -25,6 +25,9 @@ export interface LyricItem extends ImagePathItem {
   RunTimeTicks?: ExactInteger | null;
 }
 export interface LyricSignalOptions { signal?: AbortSignal }
+export interface LyricWriteOptions extends LyricSignalOptions {
+  commit?: (write: () => Promise<void>) => Promise<void>;
+}
 export interface LyricLogger { error?(error: unknown, message?: string): unknown }
 export type LyricLibrary = Parameters<typeof itemLibraryOptions<LyricItem>>[0] & {
   options: { metadataPath?: string | null };
@@ -71,7 +74,7 @@ function containedPath(root: string | null | undefined, filename: string) {
 
 /** Parse a seekable byte value once, but save its original bytes verbatim. */
 export async function saveLyricBytes(service: LyricMutationService, item: LyricItem, format: unknown, bytes: Uint8Array,
-  { signal }: LyricSignalOptions = {}) {
+  { signal, commit }: LyricWriteOptions = {}) {
   signal?.throwIfAborted();
   if (typeof format !== 'string' || !format.length) throw libraryError(400, "The value cannot be an empty string. (Parameter 'format')");
   if (/[\\/\0]/u.test(format)) throw libraryError(400, "Invalid lyric format. (Parameter 'format')");
@@ -79,7 +82,8 @@ export async function saveLyricBytes(service: LyricMutationService, item: LyricI
   const options = await lyricLibraryOptions(service, item);
   const parsed = parseLyrics('lyric.' + format, decodeNativeText(bytes));
   if (parsed === null) return null;
-  await writeLyricBytes(service, item, format, bytes, options, { signal });
+  const save = () => writeLyricBytes(service, item, format, bytes, options, { signal });
+  await (commit ? commit(save) : save());
   return parsed;
 }
 
@@ -140,7 +144,14 @@ export function queueLyricRefresh(service: LyricRefreshService, item: Pick<Lyric
 
 /** File.Delete ignores absent files, rejects directories, and stops the stream
  * sequence at the first actual error; completed deletions are not rolled back. */
-export async function deleteLyricFiles(service: LyricRemovalService, item: LyricItem, { signal }: LyricSignalOptions = {}) {
+export async function deleteLyricFiles(service: LyricRemovalService, item: LyricItem, { signal, commit }: LyricWriteOptions = {}) {
+  const remove = () => removeLyricFiles(service, item, signal);
+  await (commit ? commit(remove) : remove());
+  if (!service.metadata) throw libraryError(501, 'Metadata refresh requires configured storage.');
+  await service.metadata.refreshLiveItem(item, lyricRefreshOptions());
+}
+
+async function removeLyricFiles(service: LyricRemovalService, item: LyricItem, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const identities: string[] = [];
   await service.streamPaths(item.Id, async pages => {
@@ -175,6 +186,4 @@ export async function deleteLyricFiles(service: LyricRemovalService, item: Lyric
       await service.directoryService?.invalidate(identity);
     }
   });
-  if (!service.metadata) throw libraryError(501, 'Metadata refresh requires configured storage.');
-  await service.metadata.refreshLiveItem(item, lyricRefreshOptions());
 }

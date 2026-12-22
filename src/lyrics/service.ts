@@ -19,7 +19,7 @@ import type { IdentityAccessMap } from '../storage/identity-mapping.js';
 import type { VirtualFileSystem } from '../storage/vfs.js';
 import type { UserSnapshot } from '../users/user-contracts.js';
 import type { LyricExtension } from './contract.js';
-import type { LyricItem, LyricLibrary, LyricMutationService, LyricRefreshService, LyricSignalOptions } from './mutations.js';
+import type { LyricItem, LyricLibrary, LyricMutationService, LyricRefreshService, LyricSignalOptions, LyricWriteOptions } from './mutations.js';
 import type { LyricSearchOptions } from './providers.js';
 
 type Awaitable<Result> = Result | PromiseLike<Result>;
@@ -130,12 +130,12 @@ export class LyricService {
     return item.Type === 'Audio' || item.Type === 'AudioBook' ? await operation(item) : null;
   }
 
-  save(item: LyricItem, format: string, bytes: Uint8Array, options?: LyricSignalOptions) { return saveLyricBytes(this, item, format, bytes, options); }
-  delete(item: LyricItem, options?: LyricSignalOptions) { return deleteLyricFiles(this, item, options); }
+  save(item: LyricItem, format: string, bytes: Uint8Array, options?: LyricWriteOptions) { return saveLyricBytes(this, item, format, bytes, options); }
+  delete(item: LyricItem, options?: LyricWriteOptions) { return deleteLyricFiles(this, item, options); }
   queueRefresh(item: LyricItem) { return queueLyricRefresh(this, item); }
   search(item: LyricItem, options?: LyricSearchOptions) { return searchRemoteLyrics(this, item, options); }
   readRemote(id: string, options?: LyricSignalOptions) { return readRemoteLyrics(this, id, options); }
-  download(item: LyricItem, id: string, options?: LyricSignalOptions) { return downloadRemoteLyrics(this, item, id, options); }
+  download(item: LyricItem, id: string, options?: LyricWriteOptions) { return downloadRemoteLyrics(this, item, id, options); }
 
   // WITH HOLD freezes the Native stream selection while file operations run
   // outside the read transaction. The later real metadata refresh can write.

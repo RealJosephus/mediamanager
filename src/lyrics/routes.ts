@@ -1,6 +1,7 @@
 import { BindingError, HttpResult, badRequest, noContent, guidValue, queryValue, notFound, httpError } from '../http/binding.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { nativeFileName } from '../library/native-path.js';
+import { reviewedMediaWrite, type MediaRevisionEditor } from '../http/reviewed-media-write.js';
 import { createLyricService } from './service.js';
 import { maximumLyricBytes } from './parser.js';
 import type { RouteContext, RouteParameters, RouteRegistrar } from '../http/route-contracts.js';
@@ -9,6 +10,7 @@ import type { LyricRuntimeServices, LyricService } from './service.js';
 interface LyricQuery { itemId?: string; fileName?: string }
 type RemoteLyricQuery = LyricQuery & { lyricId: string };
 interface LyricRouteServices extends LyricRuntimeServices {
+  metadataEditor?: MediaRevisionEditor;
   lyrics?: Pick<LyricService, 'read' | 'withAudio' | 'save' | 'queueRefresh' | 'delete' | 'search' | 'download' | 'readRemote'>;
 }
 
@@ -69,21 +71,28 @@ export function registerLyricRoutes(add: RouteRegistrar, services: LyricRouteSer
       const filename = nativeFileName(context.queryInput.fileName ?? '', { windows: process.platform === 'win32' }), dot = filename.lastIndexOf('.'),
         format = dot < 0 ? '' : filename.slice(dot + 1);
       if (!format) return new HttpResult(400, 'Extension is required on filename', { text: true });
-      const uploaded = await lyrics.save(item, format, await uploadBytes(context), { signal: context.signal });
+      const review = reviewedMediaWrite(services.metadataEditor, context, context.queryInput.itemId);
+      const uploaded = await lyrics.save(item, format, await uploadBytes(context), { signal: context.signal, commit: review?.commit });
       if (uploaded === null) return badRequest();
       lyrics.queueRefresh(item); return uploaded;
     });
     return result ?? notFound();
   }, { policy, bindQuery: bindUploadLyricQuery });
   add('DELETE', '/Audio/{itemId}/Lyrics', async context => (await lyrics.withAudio(context.queryInput.itemId,
-    { user: context.auth.User }, async item => { await lyrics.delete(item, { signal: context.signal }); return noContent(); })) ?? notFound(),
+    { user: context.auth.User }, async item => {
+      const review = reviewedMediaWrite(services.metadataEditor, context, context.queryInput.itemId);
+      await lyrics.delete(item, { signal: context.signal, commit: review?.commit });
+      return noContent();
+    })) ?? notFound(),
   { policy, bindQuery: bindLyricQuery });
   add('GET', '/Audio/{itemId}/RemoteSearch/Lyrics', async context => (await lyrics.withAudio(context.queryInput.itemId,
     { user: context.auth.User }, item => lyrics.search(item, { signal: context.signal }))) ?? notFound(),
   { policy, bindQuery: bindLyricQuery, abortOnDisconnect: true });
   add('POST', '/Audio/{itemId}/RemoteSearch/Lyrics/{lyricId}', async context => (await lyrics.withAudio(context.queryInput.itemId,
     { user: context.auth.User }, async item => {
-      const result = await lyrics.download(item, context.queryInput.lyricId, { signal: context.signal });
+      const review = reviewedMediaWrite(services.metadataEditor, context, context.queryInput.itemId);
+      await review?.check();
+      const result = await lyrics.download(item, context.queryInput.lyricId, { signal: context.signal, commit: review?.commit });
       if (result !== null) lyrics.queueRefresh(item);
       return result;
     })) ?? notFound(), { policy, bindQuery: bindRemoteLyricQuery });

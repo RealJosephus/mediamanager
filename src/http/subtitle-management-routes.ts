@@ -1,7 +1,7 @@
 import { BindingError, booleanValue, guidValue, integerValue, httpError, noContent, notFound, queryValue } from './binding.js';
 import { bindJsonModel, validateJsonModel, type JsonModelObjectRule, type JsonModelRule, type JsonModelSchema } from './json-model-binding.js';
 import { decodeBase64Body } from './base64-body.js';
-import { configurationCheck } from './configuration-revision.js';
+import { reviewedMediaWrite, type MediaRevisionEditor } from './reviewed-media-write.js';
 import { withNativeFloats } from '../core/json.js';
 import { failureProperty, withCleanup } from '../core/operation-failure.js';
 import { lowerInvariant } from '../core/identity.js';
@@ -102,11 +102,7 @@ interface SubtitleRouteServices {
   store?: SubtitleStore;
   library?: SubtitleLibrary;
   metadata?: SubtitleMetadata;
-  metadataEditor?: {
-    getSnapshot?(id: string, options: { user?: RouteAuthentication['User'] }): Promise<{ revision: unknown }>;
-    commitReviewedEdit?(id: string, options: { user?: RouteAuthentication['User'] }, verify: (revision: unknown) => void,
-      commit: () => Promise<void>): Promise<void>;
-  };
+  metadataEditor?: MediaRevisionEditor;
   libraryMonitor?: { reportFileSystemChangeBeginning(path: string): unknown; reportFileSystemChangeComplete(path: string, changed: boolean): unknown };
   libraryMonitorHost?: { invalidate(path: string): unknown };
   onError?: SubtitleErrorHandler;
@@ -133,30 +129,13 @@ export function registerSubtitleManagementRoutes(add: RouteRegistrar, services: 
   const withStorageGeneration = services.storage?.withGeneration ?? (<Result>(operation: () => Result) => operation());
   const path = '/Videos/{itemId}/Subtitles', policy = 'SubtitleManagement';
   const providers = () => services.plugins?.entries('subtitle') ?? [];
-  function reviewedWrite(context: RouteContext, id: string | undefined) {
-    if (!id || context.embyClient || context.request?.headers['if-match'] === undefined) return;
-    const verify = configurationCheck(context.request, 'metadata/' + id, state => state);
-    if (!verify) return;
-    const options = { user: context.auth.User };
-    const editor = services.metadataEditor;
-    return {
-      async check() {
-        if (!editor?.getSnapshot) throw httpError(503, 'Subtitle revision checks are unavailable.');
-        verify((await editor.getSnapshot(id, options)).revision);
-      },
-      async commit(write: () => Promise<void>) {
-        if (!editor?.commitReviewedEdit) throw httpError(503, 'Subtitle revision checks are unavailable.');
-        await editor.commitReviewedEdit(id, options, verify, write);
-      },
-    };
-  }
   add('POST', path, context => withVisibleItem(library, context.queryInput, context.auth, async item => {
     if (!metadata) throw httpError(503, 'Subtitle storage is unavailable.');
     const upload = context.body, format = lowerInvariant(upload.Format);
     if (!subtitleFormats.has(format)) throw httpError(400, "Unsupported subtitle format: '" + upload.Format + "'");
     const bytes = decodeBase64Body(upload.Data);
     const save = async () => { await saveSubtitle(destinations, item, upload, format, bytes, context.signal); };
-    const review = reviewedWrite(context, context.queryInput);
+    const review = reviewedMediaWrite(services.metadataEditor, context, context.queryInput);
     await (review ? review.commit(save) : save());
     queueRefresh(metadata, item, onError);
     return noContent();
@@ -190,7 +169,7 @@ export function registerSubtitleManagementRoutes(add: RouteRegistrar, services: 
     add(method, [path + suffix, '/Items/{itemId}/Subtitles' + suffix], context => withSubtitleSource(library, context, context.queryInput.itemId, async item => {
       if (!metadata || !store) throw httpError(503, 'Subtitle storage is unavailable.');
       const remove = async () => { await withStorageGeneration(() => removeStoredSubtitle(store, item, context.queryInput.index)); };
-      const review = reviewedWrite(context, idKey(item.Id));
+      const review = reviewedMediaWrite(services.metadataEditor, context, idKey(item.Id));
       await (review ? review.commit(remove) : remove());
       await metadata.refreshLiveItem(item, refreshOptions);
       return noContent();
@@ -213,7 +192,7 @@ export function registerSubtitleManagementRoutes(add: RouteRegistrar, services: 
     });
   }), { policy, bindQuery: bindRemoteSearch });
   add('POST', remote + '/{subtitleId}', context => withSubtitleSource(library, context, context.queryInput.itemId, async item => {
-    const review = reviewedWrite(context, idKey(item.Id));
+    const review = reviewedMediaWrite(services.metadataEditor, context, idKey(item.Id));
     // Keep provider I/O outside the write lock. Recheck the reviewed item
     // after the download, just before committing the new file.
     await review?.check();
