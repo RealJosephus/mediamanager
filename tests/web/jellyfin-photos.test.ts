@@ -58,10 +58,16 @@ test('Jellyfin Web opens scanned albums and uses the permitted image route for e
     await Promise.all([card(0).waitFor(), card(1).waitFor()]);
     await paint();
     await card(0).locator('.cardOverlayContainer').click();
+    async function showControls() {
+      // The first movement only establishes the slideshow's pointer origin.
+      // The next one must move at least ten CSS pixels to reveal its controls.
+      await tab.mouse.move(640, 450);
+      await tab.mouse.move(930, 390, { steps: 6 });
+    }
     for (const [index, photo] of photos.entries()) {
       step = policy + ' ' + photo.Name;
       if (index) {
-        await tab.mouse.move(900, 420);
+        await showControls();
         await tab.locator('.btnSlideshowNext:visible').click();
       }
       const active = tab.locator('.slideshowSwiperContainer .swiper-slide-active[data-itemid="' + photo.Id + '"] img.swiper-slide-img');
@@ -83,7 +89,7 @@ test('Jellyfin Web opens scanned albums and uses the permitted image route for e
         assert.equal(createHash('sha256').update(bytes).digest('hex'), file.sha256);
       }
     }
-    await tab.mouse.move(800, 360);
+    await showControls();
     await tab.locator('.btnSlideshowExit:visible').click();
     await tab.locator('.slideshowSwiperContainer').waitFor({ state: 'detached' });
     await card(1).waitFor();
