@@ -63,6 +63,7 @@ import { loadPostgresItemGraph, loadPostgresNavigationRows, loadPostgresPageGrap
 import { NativeItemJsonError } from './native-item-data.js';
 import { postgresUpcomingScope, queryPostgresSeriesSeasonPage, queryPostgresUpcomingEpisodePage } from './postgres-shows-query.js';
 import { queryPostgresNextUpPage } from './postgres-next-up-query.js';
+import { buildPostgresEmbyMediaPage, projectsContainers } from './postgres-emby-media-query.js';
 import { queryPostgresLatestItems } from './postgres-latest-items-query.js';
 import { visitPostgresRecommendedPrograms, visitPostgresPrograms, queryPostgresChannels, queryPostgresCurrentPrograms,
   queryPostgresExistingRecordingEpisodes } from './postgres-live-tv-query.js';
@@ -3226,6 +3227,12 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     query: ReturnType<typeof resolveOfficialRatingRanges> & Pick<PostgresItemQuery, 'artistcleannames'>, {
     user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, project, signal,
   }: ItemQueryExecutionOptions<Result>) {
+    const projectToMedia = embyClient && query.projecttomedia === true;
+    delete query.projecttomedia;
+    const expandQueue = projectToMedia && projectsContainers(query);
+    // IsFolder=false describes the queue's leaves. Applying it to the
+    // requested albums or seasons would remove them before expansion.
+    if (expandQueue && query.isfolder === false) delete query.isfolder;
     let ownedSearchCollation: Awaited<ReturnType<typeof resolvePostgresSearchCollation>> | undefined;
     let folderLinks: Awaited<ReturnType<typeof createPostgresFolderLinksQuery>> | undefined;
     let folderCollections: Awaited<ReturnType<typeof createPostgresFolderCollectionCollapse>> | undefined;
@@ -3563,7 +3570,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       }
     }
     const repositoryNeedsLibraryScope = isUserRoot || parent?.Type === 'UserView' || parent?.Type === 'BoxSet';
-    if (visibility && !searchProviderOrdering && repositoryQuery
+    if (visibility && !projectToMedia && !searchProviderOrdering && repositoryQuery
       && (query.ids?.length || !repositoryNeedsLibraryScope
         && (!visibility.boxSetStandalone || parent?.Type === 'PlaylistsFolder'))) {
       // AddUserToQuery does not derive a library scope for explicit ItemIds.
@@ -3571,7 +3578,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const { topParentIds: _repositoryScope, ...directVisibility } = visibility;
       visibility = directVisibility;
     }
-    const nameAccessTypes = searchProviderOrdering
+    const nameAccessTypes = expandQueue && query.ids?.length ? [...NAME_TYPES] : searchProviderOrdering
       ? providerNameTypes.length ? providerNameTypes : explicitNameTypes
       : explicitNameTypes;
     const groupByPresentationKey = Boolean(repositoryQuery && user && !query.isresumable
@@ -3676,15 +3683,18 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         'namestartswith', 'namestartswithorgreater', 'namelessthan', 'enabletotalrecordcount']);
       pageQuery = Object.fromEntries(Object.entries(pageQuery).filter(([key]) => afterCollapseKeys.has(key)));
     }
+    const pagePlan = expandQueue
+      ? buildPostgresEmbyMediaPage(db, pageQuery, postgresQueryOptions, baseVisibility)
+      : buildPostgresItemPageQuery(db, pageQuery, { ...postgresQueryOptions, includeOrdinal: typeof project === 'function' });
     if (typeof project === 'function') {
       const owner = folderCollections ?? folderLinks;
-      return await project(db, buildPostgresItemPageQuery(db, pageQuery, { ...postgresQueryOptions, includeOrdinal: true }),
+      return await project(db, pagePlan,
         owner ? { withSlot: (slot, operation) => owner.withSlot(slot, operation) } : undefined);
     }
     const options = project ? dtoOptions(query) : null;
     if (options && user && readerPolicy(user).AllowedTags?.length) options.fields.add('tags');
     const Items: (NativeItemEntity | ItemDto)[] = [];
-    const { total, startIndex } = await visitPostgresItemPages(db, pageQuery, postgresQueryOptions, async page => {
+    const { total, startIndex } = await visitPostgresItemPlanPages(db, pagePlan, postgresQueryOptions, async page => {
       signal?.throwIfAborted();
       const graphRows = await loadPostgresPageGraph(db, page.rows, navigationRows);
       const state = await this.load(db, user, { baseRows: graphRows });
@@ -3711,7 +3721,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         }
       }, [() => state.dispose({ session: db })], 'Item query page cleanup failed.');
     });
-    const totalRecordCount = !project || searchScores ? total : dispatch.pageResult ? Items.length
+    const totalRecordCount = !project || searchScores || projectToMedia ? total : dispatch.pageResult ? Items.length
       : query.enabletotalrecordcount === false && dispatch.postFilter ? 0
         : repositoryQuery && query.enabletotalrecordcount === false ? Items.length : total;
     return { Items, TotalRecordCount: totalRecordCount, StartIndex: startIndex };

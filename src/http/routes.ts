@@ -182,7 +182,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     // These are InternalItemsQuery-only properties and are not controller
     // parameters, so ASP.NET ignores them instead of exposing a public filter.
     if (privateItemQueryNames.has(key)) return false;
-    if (!context.embyClient && key === 'wassearched') return false;
+    if (!context.embyClient && (key === 'wassearched' || key === 'projecttomedia')) return false;
     // The obsolete user-scoped action predates the two language parameters.
     return !context.params.userId || !['audiolanguages', 'subtitlelanguages'].includes(key);
   }));

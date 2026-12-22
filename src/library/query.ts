@@ -25,7 +25,7 @@ const integers = new Set(['startindex', 'limit', 'indexnumber', 'parentindexnumb
 const doubles = new Set(['mincommunityrating', 'mincriticrating'] as const);
 const strings = new Set(['parentid', 'userid', 'adjacentto', 'searchterm', 'namestartswith', 'namestartswithorgreater', 'namelessthan', 'minpremieredate', 'maxpremieredate', 'mindatelastsaved', 'mindatelastsavedforuser', 'minofficialrating', 'maxofficialrating', 'person'] as const);
 type SetMember<Values> = Values extends ReadonlySet<infer Value> ? Value : never;
-type QueryFlag = SetMember<typeof bools> | 'wassearched' | 'canedititems' | 'groupprogramsbyseries' | 'hasaired' | 'isresumable' | 'isfolder' | 'likes' | 'favoriteorlikes';
+type QueryFlag = SetMember<typeof bools> | 'wassearched' | 'canedititems' | 'groupprogramsbyseries' | 'hasaired' | 'isresumable' | 'isfolder' | 'projecttomedia' | 'likes' | 'favoriteorlikes';
 type QueryList = Exclude<keyof typeof arrays, 'years'> | 'sortby' | 'sortorder' | 'videotypes' | 'seriesstatuses'
   | 'imagetypes' | 'audiolanguages' | 'subtitlelanguages' | 'artists' | 'albums' | 'genres' | 'studios' | 'tags' | 'officialratings'
   | 'personids' | 'persontypes' | 'albumids' | 'artistids' | 'albumartistids' | 'contributingartistids' | 'excludeartistids'
@@ -54,15 +54,13 @@ const stringItems = (values: readonly unknown[]): string[] => values.map(value =
   if (typeof value !== 'string') throw new TypeError('An item query list requires string values.');
   return value;
 });
-// IsFolder is not a public ItemsController argument; ASP.NET leaves that
-// unknown query parameter unbound. Filters=IsFolder is the supported selector.
-const transport = new Set(['api_key', 'apikey', 'x-emby-token', 'x-mediabrowser-token', 'culture', 'ui-culture', 'isfolder',
+const transport = new Set(['api_key', 'apikey', 'x-emby-token', 'x-mediabrowser-token', 'culture', 'ui-culture',
   'x-emby-client', 'x-emby-device-name', 'x-emby-device-id', 'x-emby-client-version', 'x-emby-language', 'reqformat',
   'enableresumable', 'enablerewatching', 'nextupdatecutoff', 'minindexnumber']);
 const sorts = new Map(Object.entries({ Default: 'SortName', AiredEpisodeOrder: 'SortName', AlbumArtist: 'repository:AlbumArtist', Artist: 'repository:Artist', Random: 'Random', Studio: 'repository:Studio', SeriesDatePlayed: 'repository:SeriesDatePlayed', SortName: 'SortName', Name: 'CleanName', Album: 'Album', DateCreated: 'DateCreated', OfficialRating: 'InheritedParentalRatingValue', PremiereDate: 'PremiereDate', StartDate: 'StartDate', Runtime: 'RunTimeTicks', CommunityRating: 'CommunityRating', ProductionYear: 'ProductionYear', CriticRating: 'CriticRating', IsFolder: 'IsFolder', SeriesSortName: 'SeriesName', VideoBitRate: 'TotalBitrate', AirTime: 'SortName', DateLastContentAdded: 'DateLastMediaAdded', ParentIndexNumber: 'ParentIndexNumber', IndexNumber: 'IndexNumber', DatePlayed: '@LastPlayedDate', PlayCount: '@PlayCount', IsPlayed: '@Played', IsUnplayed: '@Unplayed', IsFavoriteOrLiked: '@IsFavorite' }).map(([key, value]) => [key.toLowerCase(), value]));
 const scalarNames: Readonly<Record<string, string>> = {
   recursive: 'recursive', enabletotalrecordcount: 'enableTotalRecordCount', enableimages: 'enableImages', enableuserdata: 'enableUserData',
-  collapseboxsetitems: 'collapseBoxSetItems',
+  collapseboxsetitems: 'collapseBoxSetItems', isfolder: 'isFolder', projecttomedia: 'projectToMedia',
   isfavorite: 'isFavorite', isplayed: 'isPlayed', ismissing: 'isMissing', isunaired: 'isUnaired', islocked: 'isLocked', isplaceholder: 'isPlaceHolder',
   ismovie: 'isMovie', isseries: 'isSeries', issports: 'isSports', isnews: 'isNews', iskids: 'isKids',
   is3d: 'is3D', ishd: 'isHd', is4k: 'is4K', hassubtitles: 'hasSubtitles', hasoverview: 'hasOverview',
@@ -228,7 +226,8 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
   { allowNegativePaging = false, embyClient = false } = {}): ParsedItemQuery {
   const query: ParsedItemQuery = {};
   const entries: QueryEntry[] = [...(input instanceof URLSearchParams ? input.entries() : Object.entries(input))];
-  const boolNames: ReadonlySet<QueryFlag> = embyClient ? new Set([...bools, 'wassearched', 'canedititems', 'groupprogramsbyseries', 'hasaired']) : bools;
+  const boolNames: ReadonlySet<QueryFlag> = embyClient ? new Set([...bools, 'wassearched', 'canedititems',
+    'groupprogramsbyseries', 'hasaired', 'isfolder', 'projecttomedia']) : bools;
   for (const [key, names] of [['sortby', embyClient ? [...itemSortNames, 'DateLastSearched'] : itemSortNames], ['sortorder', sortOrderNames]] as const) {
     const values = enumCollection(entries, key, names);
     if (values.length) query[key] = values;
@@ -309,7 +308,8 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
   const rawIds: Partial<Record<QueryIdList, unknown[]>> = {};
   for (const [name, raw] of entries) {
     const key = name.toLowerCase();
-    if (transport.has(key)) continue;
+    // Only Emby binds IsFolder directly. Jellyfin binds Filters=IsFolder.
+    if (transport.has(key) || !embyClient && key === 'isfolder') continue;
     if (embyClient && key === 'listitemids') {
       const ids = queryValues(raw).flatMap(value => String(value ?? '').split(',')).map(value => value.trim()).filter(Boolean);
       if (ids.length) (query.listitemids ??= []).push(...ids.map(guid));
