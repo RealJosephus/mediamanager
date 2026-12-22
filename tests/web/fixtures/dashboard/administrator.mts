@@ -10,7 +10,7 @@ import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservat
 
 type Fixture = Awaited<ReturnType<typeof createWebServerFixture>>;
 
-export async function administrator(t: TestContext, prepare?: (fixture: Fixture) => Promise<void>, populated = false,
+export async function administrator(t: TestContext, prepare?: (fixture: Fixture) => Promise<void>, populated: boolean | 'photos' = false,
   observe?: (page: Page, id: string) => void) {
   const supply = await browserInputs(), web = await jellyfinWebInputs();
   const fixture = await createWebServerFixture({ signal: t.signal, populated });

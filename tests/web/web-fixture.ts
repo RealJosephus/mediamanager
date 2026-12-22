@@ -146,7 +146,7 @@ export async function serveWebClient(root: string) {
 
 /** Import the current native database, then use the production entry and public APIs. */
 export async function createWebServerFixture({ populated = false, audioFixture, resumePlayback = false,
-  legacyAuthorization = true, webClientUrl, preparation = {}, signal }: { populated?: boolean; audioFixture?: URL; resumePlayback?: boolean; legacyAuthorization?: boolean; webClientUrl?: string; preparation?: WebPreparation; signal?: AbortSignal } = {}) {
+  legacyAuthorization = true, webClientUrl, preparation = {}, signal }: { populated?: boolean | 'photos'; audioFixture?: URL; resumePlayback?: boolean; legacyAuthorization?: boolean; webClientUrl?: string; preparation?: WebPreparation; signal?: AbortSignal } = {}) {
   signal?.throwIfAborted();
   const supplied = await currentNativeSqliteInputs();
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'mediamanager-web-')));
@@ -206,6 +206,15 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       const bytes = await readFile(filename);
       media = { name, libraryName: 'Universal Audio', filename,
         files: { [name]: { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } } };
+    } else if (populated === 'photos') {
+      const name = 'Coastal walks', album = path.join(mediaRoot, name);
+      await mkdir(album, { recursive: true });
+      media = { name, libraryName: 'Web Photos', files: {} };
+      for (const [source, file] of [['large.png', 'Aerial.png'], ['wide.png', 'Bay.png']] as const) {
+        const bytes = await readFile(new URL('../images/fixtures/processor/' + source, import.meta.url));
+        await writeFile(path.join(album, file), bytes);
+        media.files[file] = { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+      }
     } else if (populated) {
       const movieDirectory = path.join(mediaRoot, 'Web feature (2026)');
       await mkdir(movieDirectory, { recursive: true });
@@ -293,7 +302,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
     if (media) {
       // The controlled NFO/image consumer has no external metadata dependency.
       assert.equal((await administratorRequest(pluginActivationPath('tmdb', application.plugins.get('tmdb').version, false), { method: 'POST' })).status, 204);
-      const collectionType = audioFixture ? 'music' : 'movies';
+      const collectionType = audioFixture ? 'music' : populated === 'photos' ? 'photos' : 'movies';
       assert.equal((await administratorRequest(`/Library/VirtualFolders?name=${encodeURIComponent(media.libraryName)}&collectionType=${collectionType}&refreshLibrary=false`, {
         method: 'POST', body: { LibraryOptions: { PathInfos: [{ Path: mediaRoot }], EnableRealtimeMonitor: false,
           EnableInternetProviders: false, PreferredMetadataLanguage: 'en-US' } }
@@ -308,12 +317,17 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       await application.metadata!.drain();
       const discovered = await administratorRequest(audioFixture
         ? '/Items?IncludeItemTypes=Audio&Recursive=true&Fields=Path,MediaStreams'
+        : populated === 'photos' ? '/Items?IncludeItemTypes=PhotoAlbum&Recursive=true&Fields=Path,ChildCount'
         : '/Items?IncludeItemTypes=Movie&Recursive=true&Fields=MediaSources,Overview,Path');
       assert.equal(discovered.status, 200);
       const items = (await discovered.json()).Items;
       assert.equal(items.length, 1);
       media.item = items[0];
       if (audioFixture) assert.equal(fixtureValue(media, "item", "Path"), media.filename);
+      else if (populated === 'photos') {
+        assert.equal(media.item?.Name, media.name);
+        assert.equal(media.item?.ChildCount, 2);
+      }
       else {
         assert.equal(fixtureValue(media, "item", "Name"), media.name);
         assert.ok(fixtureValue(media, "item", "ImageTags", "Primary"), 'The real scan must discover the controlled local image.');
