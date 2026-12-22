@@ -53,7 +53,7 @@ export function buildPostgresEmbyMediaPage(database: PostgresDatabase, query: Po
     ),
     emby_members AS (
       SELECT r."Id", r.root_order, NULL::bigint AS link_order, r.root_order AS direct_order
-      FROM emby_roots r WHERE NOT r."IsFolder"
+      FROM emby_roots r WHERE NOT r."IsFolder" AND r.kind <> 'Playlist'
       UNION ALL
       SELECT m."Id", r.root_order, NULL, NULL
       FROM emby_roots r JOIN ${items} m ON ${key('m."ParentId"')} = r.root_key
@@ -70,7 +70,9 @@ export function buildPostgresEmbyMediaPage(database: PostgresDatabase, query: Po
       UNION ALL
       SELECT l."ChildId", r.root_order, l."SortOrder", NULL
       FROM emby_roots r JOIN ${links} l ON ${key('l."ParentId"')} = r.root_key
-      WHERE r.kind IN ('Playlist', 'BoxSet')
+      -- Emby expands collections by Id. A playlist is a queue only as a
+      -- ParentId, where repeated occurrences must keep their original order.
+      WHERE r.kind = 'BoxSet'
       UNION ALL
       SELECT m."ItemId", r.root_order, NULL, NULL
       FROM emby_roots r JOIN ${names} v ON v."CleanValue" = r."CleanName"

@@ -3265,7 +3265,10 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }
 
     let explicitParent = requestedParent(query, navigation);
-    if (explicitParent && this.itemCreation) {
+    // Sharing is committed with the playlist row. An older navigation
+    // instance can outlive both a grant and its revocation. Keep the same
+    // authorized snapshot for the parent, its entries and their handles.
+    if (explicitParent && explicitParent.Type !== 'Playlist' && this.itemCreation) {
       const current = this.itemCreation.getCachedItemById(explicitParent.Id)
         ?? (nonemptyId(query.parentid) ? await this.itemCreation.getItemById(explicitParent.Id) : null);
       if (current) explicitParent = this.adoptLiveItem(navigation, current);

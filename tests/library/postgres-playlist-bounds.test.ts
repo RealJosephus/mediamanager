@@ -410,6 +410,20 @@ test('postgres playlist pages hydrate bounded members and lifecycle changes pers
     const writable = { user: restrictedEditor, embyEntries: true };
     const readOnly = { user: reader, embyEntries: true };
     const denied = (status: number) => (error: unknown) => failureProperty(error, 'status') === status;
+    const newReader = account(93);
+    // Prime the native cache before the grant, then keep reading through
+    // the same library instance after both sharing changes.
+    assert.ok(await itemCreation.getItemById(nativeGuid(shared.Id)));
+    await assert.rejects(list(newReader), denied(401));
+    await playlists.updateUser(shared.Id, newReader.Id, { user: owner, canEdit: true });
+    assert.equal((await detail(newReader)).CanEditItems, true);
+    assert.equal((await list(newReader)).TotalRecordCount, 5);
+    await playlists.removeUser(shared.Id, newReader.Id, { user: owner });
+    await assert.rejects(detail(newReader), denied(404));
+    await assert.rejects(list(newReader), denied(401));
+    await assert.rejects(library.queryItems({ ParentId: shared.Id, Ids: id(1), SortBy: 'ListItemOrder' },
+      { user: newReader, embyClient: true }), denied(401));
+    await assert.rejects(library.queryItems({ ParentId: shared.Id }, { user: newReader }), denied(401));
     assert.equal((await detail(owner)).CanEditItems, true);
     assert.equal((await detail(editor)).CanEditItems, true);
     assert.equal((await detail(reader)).CanEditItems, false);
@@ -417,6 +431,12 @@ test('postgres playlist pages hydrate bounded members and lifecycle changes pers
     const original = await list(owner);
     assert.equal(original.TotalRecordCount, 5);
     assert.deepEqual(original.Items.map(item => item.Id), keys(100, 1, 2, 1, 101));
+    const projected = await list(owner, { ProjectToMedia: true, Recursive: true, IsFolder: false });
+    assert.deepEqual(projected.Items.map(item => item.Id), keys(100, 1, 2, 1, 101));
+    assert.equal(projected.TotalRecordCount, 5);
+    const byPlaylist = await library.queryItems({ Ids: shared.Id, ProjectToMedia: true }, { user: owner, embyClient: true });
+    assert.equal(byPlaylist.TotalRecordCount, 0);
+    assert.deepEqual(byPlaylist.Items, []);
     const handles = original.Items.map(item => {
       assert.equal(item.PlaylistItemId, item.ListItemEntryId);
       assert.equal(typeof item.PlaylistItemId, 'string');
