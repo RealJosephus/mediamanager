@@ -16,6 +16,7 @@ import { browserInputs } from '../../tools/validation/browser-inputs.ts';
 import { embyWebInputs } from '../../tools/validation/emby-web-inputs.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
 import { assertWebObservationsClean, createWebServerFixture, serveWebClient } from './web-fixture.ts';
+import { installFilmCatalog } from './fixtures/dashboard/film-catalog.mts';
 
 export const requiredValidationServices = ['browser', 'embyWeb', 'currentNativeSqlite', 'postgres'];
 const discovery = declareFileTestResource('hdhomerun-discovery-65001');
@@ -252,6 +253,61 @@ async function playSong(page: Page, fixture: WebFixture, waitForView: () => Prom
   steps.push('original-flac-decoded', 'music-completed-and-counted');
 }
 
+async function identifyMovie(page: Page, fixture: WebFixture, waitForView: () => Promise<void>, steps: string[]) {
+  const film = page.getByText('Web feature', { exact: true }).filter({ visible: true }).first();
+  await film.waitFor();
+  await waitForView();
+  const responseFor = (path: RegExp, method = 'GET') => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === fixture.origin && response.request().method() === method && path.test(url.pathname);
+  });
+  const [detail] = await Promise.all([responseFor(/\/PlaybackInfo$/iu, 'POST'), film.click()]);
+  assert.equal(detail.status(), 200);
+  const movieId = new URL(detail.url()).pathname.split('/').at(-2);
+  assert.ok(movieId && /^[\da-f-]+$/iu.test(movieId));
+  await waitForView();
+  await page.locator('.btnMoreCommands:visible').first().click();
+  const [external] = await Promise.all([responseFor(new RegExp('/Items/' + movieId + '/ExternalIdInfos$', 'iu')),
+    page.getByText('Identify', { exact: true }).filter({ visible: true }).click()]);
+  assert.equal(external.status(), 200);
+  assert.equal(new URL(external.url()).searchParams.get('IsSupportedAsIdentifier'), 'true');
+  await external.finished();
+  await waitForView();
+  steps.push('movie-identification-opened');
+  const form = page.locator('.popupIdentifyForm:visible');
+  await form.locator('.txtLookupName').fill('Chamber');
+  await form.locator('.txtLookupYear').fill('2026');
+  const [results] = await Promise.all([responseFor(/\/Items\/RemoteSearch\/Movie$/iu, 'POST'),
+    form.locator('button[type="submit"]').click()]);
+  assert.equal(results.status(), 200);
+  assert.equal(results.request().postDataJSON().ItemId, movieId);
+  const rows = await results.json();
+  assert.deepEqual(rows.map((row: { Name: string }) => row.Name), ['Matinee performance', 'Evening performance']);
+  steps.push('movie-identification-search');
+  await waitForView();
+  await page.locator('.identificationSearchResultList:visible').getByText('Evening performance', { exact: true }).first().click();
+  const options = page.locator('.identifyOptionsForm:visible');
+  await options.locator('.selectedSearchResult').filter({ hasText: 'Evening performance' }).waitFor();
+  await waitForView();
+  const [applied] = await Promise.all([responseFor(new RegExp('/Items/RemoteSearch/Apply/' + movieId + '$', 'iu'), 'POST'),
+    options.locator('button[type="submit"]').click()]);
+  assert.equal(applied.status(), 204);
+  assert.equal(new URL(applied.url()).searchParams.get('ReplaceAllImages'), 'true');
+  assert.equal(applied.request().postDataJSON().ProviderIds.Imdb, 'tt0000511');
+  await options.waitFor({ state: 'hidden' });
+  steps.push('movie-identification-applied');
+  await waitForView();
+  await page.reload();
+  await page.getByText('Evening performance', { exact: true }).filter({ visible: true }).first().waitFor();
+  const item = await fixture.administratorRequest('/Items/' + movieId);
+  assert.equal(item.status, 200);
+  const saved = await item.json();
+  assert.equal(saved.Name, 'Evening performance');
+  assert.equal(saved.ProviderIds.Imdb, 'tt0000511');
+  assert.equal(saved.Overview, 'Recorded in a chamber hall.');
+  steps.push('movie-identification-reopened');
+}
+
 async function editMovie(page: Page, fixture: WebFixture, waitForView: () => Promise<void>, steps: string[]) {
   const film = page.getByText('Web feature', { exact: true }).filter({ visible: true }).first();
   await film.waitFor();
@@ -411,6 +467,10 @@ test('unmodified hosted Emby Web edits movie metadata and reopens the saved fiel
   timeout: 240000,
 }, () => runEmbyWeb('metadata'));
 
+test('unmodified hosted Emby Web identifies a scanned film with a third-party provider', {
+  timeout: 240000,
+}, () => runEmbyWeb('identification'));
+
 async function prepareTimeline(fixture: WebFixture) {
   const watch = new AbortController();
   try {
@@ -473,8 +533,8 @@ async function hoverTimeline(page: Page, fixture: WebFixture, movieId: string) {
   assert.ok(Math.abs(decoded.width / decoded.height - manifest.AspectRatio) < 0.02);
 }
 
-async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'metadata') {
-  const administrator = scenario === 'transcoding' || scenario === 'metadata';
+async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'metadata' | 'identification') {
+  const administrator = scenario === 'transcoding' || scenario === 'metadata' || scenario === 'identification';
   const output = path.join(validationOutputRoot(), `emby-${scenario}-${randomUUID()}`);
   await mkdir(output, { recursive: true });
   const initialReport = { steps: [] as Array<string>, requests: [] as Array<{ method: string; status: number; origin: string; path: string; queryKeys: string[]; } | { method: string; failure: string | undefined; origin: string; path: string; queryKeys: string[];  status?: never; }>, sockets: [] as Array<{ messages: Array<unknown>; errors: Array<ReturnType<typeof failureProperty> | string>; origin: string; path: string; queryKeys: string[]; }>, systemInfo: [] as Array<unknown>, capabilities: [] as Array<{ method: string; status: number; contentType: string; body: string; origin: string; path: string; queryKeys: string[];  supportedCommands?: unknown; }>, userSettings: [] as Array<{ method: string; status: number; contentType: string; body: string; origin: string; path: string; queryKeys: string[]; }>, infoErrors: [] as Array<unknown>, pageErrors: [] as Array<{ message: string; stack: string | undefined; }>, consoleErrors: [] as Array<{ text: string; origin: string; path: string }>, externalScripts: [] as Array<{ url: string; bytes: number; sha256: string; }>, externalScriptErrors: [] as Array<unknown>, cleanup: [] as Array<{ name: unknown; closed: boolean } | { name: unknown; closed: boolean; error: ReturnType<typeof failureProperty> }> };
@@ -519,6 +579,7 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'met
     fixture = await createWebServerFixture({ legacyAuthorization: false, populated: true, resumePlayback: !audioFixture, audioFixture,
       timeline: scenario === 'auth-info' });
     report.source = fixture.source;
+    if (scenario === 'identification') await installFilmCatalog(fixture);
     if (scenario === 'auth-info') {
       await prepareTimeline(fixture);
       report.steps.push('scheduled-movie-preview-extraction');
@@ -721,6 +782,9 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'met
     if (scenario === 'music') {
       await playSong(page, fixture, waitForView, report.steps);
       await editAudioPlaylist(page, fixture, waitForView, report.steps);
+    } else if (scenario === 'identification') {
+      assert.equal(authenticated.User.Policy.IsAdministrator, true);
+      await identifyMovie(page, fixture, waitForView, report.steps);
     } else if (scenario === 'metadata') {
       assert.equal(authenticated.User.Policy.IsAdministrator, true);
       await editMovie(page, fixture, waitForView, report.steps);

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { administrator } from './fixtures/dashboard/administrator.mts';
+import { installFilmCatalog } from './fixtures/dashboard/film-catalog.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
@@ -11,35 +11,7 @@ test('Jellyfin Web identifies a scanned film with an independently installed met
   let step = 'install provider';
   const calls: Array<{ method: string; path: string; status: number }> = [];
   t.after(() => t.diagnostic(JSON.stringify({ step, calls })));
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'web-film-provider-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const name = 'web-film-catalog';
-  await writeFile(path.join(directory, 'package.json'), JSON.stringify({
-    name, version: '1.0.0', license: 'GPL-3.0-only', type: 'module',
-    mediamanager: { id: name, name: 'Film Catalog', entry: 'index.js' },
-  }));
-  await writeFile(path.join(directory, 'index.js'), [
-    'export async function activate(context) {',
-    '  await context.register("metadata", { id: context.id, name: "Film Catalog", providers: [{',
-    '    id: "film-catalog-movie", name: "Film Catalog", kind: "remote", itemTypes: ["Movie"],',
-    '    async search(lookup, { signal }) {',
-    '      signal.throwIfAborted();',
-    '      if (lookup.Name !== "Chamber" || lookup.Year !== 2026) return [];',
-    '      return ["Matinee", "Evening"].map((show, i) => ({ Name: show + " performance",',
-    '        ProductionYear: 2026, ProviderIds: { Imdb: "tt000051" + i } }));',
-    '    },',
-    '    async getMetadata(lookup, { signal }) {',
-    '      signal.throwIfAborted();',
-    '      if (lookup.ProviderIds.Imdb !== "tt0000511") return { HasMetadata: false };',
-    '      return { HasMetadata: true, Item: { Type: "Movie", Name: "Evening performance", ProductionYear: 2026,',
-    '        ProviderIds: { Imdb: "tt0000511" }, Overview: "Recorded in a chamber hall." } };',
-    '    },',
-    '  }] });',
-    '}',
-  ].join('\n'));
-  const { fixture, page, check } = await administrator(t, async server => {
-    assert.equal((await server.application.plugins.install(directory)).status, 'active');
-  }, 'collections', tab => tab.on('response', response => {
+  const { fixture, page, check } = await administrator(t, installFilmCatalog, 'collections', tab => tab.on('response', response => {
     const path = new URL(response.url()).pathname, method = response.request().method();
     if (method !== 'OPTIONS' && (/\/(?:ExternalIdInfos|RemoteSearch)(?:\/|$)/iu.test(path) || response.status() >= 400)) {
       calls.push({ method, path, status: response.status() });
