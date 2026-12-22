@@ -39,7 +39,9 @@ const read = async (vfs: VirtualFileSystem, pathname: string) => {
 };
 const body = (text: string | null | undefined) => bindItemUpdate(parseLosslessJson(text!), text);
 
-async function setup(t: import('node:test').TestContext, { writable = true, saveLocal = true, max }: { writable?: boolean; saveLocal?: boolean; max?: number } = {}) {
+async function setup(t: import('node:test').TestContext, { writable = true, saveLocal = true, max, localOnly = false }: {
+  writable?: boolean; saveLocal?: boolean; max?: number; localOnly?: boolean;
+} = {}) {
   const schema = `item_edit_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
   const connectionString = process.env.MEDIAMANAGER_TEST_POSTGRES;
   const database = await PostgresDatabase.open({ connectionString, schema, create: true, max });
@@ -58,7 +60,8 @@ async function setup(t: import('node:test').TestContext, { writable = true, save
   identityMap.addPrefix({ identityRoot: 'Z:\\EditMedia', accessRoot: '/media', style: 'windows', returnAccess: 'isolated metadata edit fixture' });
   const ignoreIdentityMap = await knownAncestorIgnoreIdentityMap({ registry: storage, vfs, identityMap,
     identityRoots: ['Z:\\EditMedia'], adapterType: 'fixture' });
-  const libraryOptions = new Map([[ids.collection.replaceAll('-', ''), { SaveLocalMetadata: saveLocal, MetadataSavers: ['Nfo'] }]] satisfies [unknown, unknown][]);
+  const libraryOptions = new Map([[ids.collection.replaceAll('-', ''), { SaveLocalMetadata: saveLocal, MetadataSavers: ['Nfo'],
+    ...localOnly && { TypeOptions: [{ Type: 'Movie', MetadataFetchers: ['Nfo'] }] } }]] satisfies [unknown, unknown][]);
   const errors: unknown[] = [];
   const configuration = { ...parseConfigurationXml(Buffer.from(systemXml), 'server'), UICulture: 'en-US',
     MetadataCountryCode: 'US', IsStartupWizardCompleted: true, ContentTypes: [] };
@@ -87,6 +90,7 @@ async function setup(t: import('node:test').TestContext, { writable = true, save
     Data: JSON.stringify({ PhysicalFolderIds: [ids.folder], PhysicalLocationsList: ['Z:\\EditMedia'], CollectionType: 'movies' }) }));
   await database.insert('BaseItems', row('movie', 'Movies.Movie', { Path: 'Z:\\EditMedia\\movie.mkv', ParentId: ids.folder, TopParentId: ids.folder,
     MediaType: 'Video', IsInMixedFolder: true, RunTimeTicks: 9007199254740993n, DateCreated: '2020-01-01 00:00:00',
+    ...localOnly && { DateLastRefreshed: '2020-01-02 00:00:00' },
     Data: '{"VideoType":"VideoFile","Extension":{"precision":9007199254740993}}' }));
   await database.insert('BaseItems', row('hidden', 'Movies.Movie', { Path: 'Z:\\EditMedia\\hidden.mkv', ParentId: ids.folder, TopParentId: ids.folder,
     MediaType: 'Video', Tags: 'secret', IsInMixedFolder: true }));
@@ -217,7 +221,7 @@ async function setup(t: import('node:test').TestContext, { writable = true, save
   });
 
   test('Emby movie locks survive a native edit, local metadata refresh and explicit removal', options, async t => {
-    const { origin, post, login, adapter, vfs, runtime } = await setup(t);
+    const { origin, post, login, adapter, vfs, runtime } = await setup(t, { localOnly: true });
     const readItem = async (prefix = '/emby') => {
       const response = await fetch(origin + prefix + '/Items/' + ids.movie, {
         headers: { Authorization: 'MediaBrowser Token="' + login.AccessToken + '"' },
@@ -234,6 +238,8 @@ async function setup(t: import('node:test').TestContext, { writable = true, save
     assert.equal((await save(['SortName', 'Invented'])).status, 400);
     assert.equal((await save(locked)).status, 204);
     const native = await readItem('');
+    assert.equal(native.SortName, 'hills first');
+    assert.equal((await readItem()).SortName, 'Hills first');
     const nativeFields = ['Name', 0x454d0001, 0x454d0002, 0x454d0003, 0x454d0004, 0x454d0005, 0x454d0006, 0x454d0007];
     assert.deepEqual(native.LockedFields.sort(), [...nativeFields].sort());
     assert.equal((await save(native.LockedFields, '')).status, 204);
@@ -242,12 +248,15 @@ async function setup(t: import('node:test').TestContext, { writable = true, save
     assert.deepEqual(nfo.match(/<lockedfields>([^<]*)<\/lockedfields>/iu)?.[1].split('|').sort(), nativeFields.map(String).sort());
 
     const refresh = async (text: string) => {
-      await adapter.write!('/movie.nfo', Buffer.from('<movie><title>New name</title><originaltitle>New original</originaltitle>'
+      // Replacing everything intentionally bypasses a local provider when its
+      // saver is enabled. A locked NFO makes the provider's metadata authoritative.
+      await adapter.write!('/movie.nfo', Buffer.from('<movie><lockdata>true</lockdata><title>New name</title><originaltitle>New original</originaltitle>'
         + '<sorttitle>Sort last</sorttitle><rating>4.5</rating><criticrating>44</criticrating><tagline>New line</tagline>'
         + '<premiered>2002-05-07</premiered><year>2002</year><plot>' + text + '</plot></movie>'));
-      await runtime.metadata!.refresh(ids.movie, { MetadataRefreshMode: 'FullRefresh', ImageRefreshMode: 'None', ReplaceAllMetadata: true });
+      await runtime.metadata!.refresh(ids.movie, { MetadataRefreshMode: 'FullRefresh', ImageRefreshMode: 'None' });
       const result = await readItem();
       assert.equal(result.Overview, text);
+      assert.equal(result.LockData, true);
       return result;
     };
     const imported = await refresh('An unlocked plot');
