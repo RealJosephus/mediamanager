@@ -1420,6 +1420,14 @@ test('PostgreSQL: Shows Upcoming, NextUp, Episodes, Seasons and Similar preserve
   body = await response.json(); assert.deepEqual(body.Items.map((entry: { Id: unknown }) => entry.Id), [idKey(ids.nonFolderDescendant)]);
   response = await fixture.request(`/Shows/NextUp?ParentId=${ids.liveView}&EnableImages=false&EnableUserData=false`);
   body = await response.json(); assert.deepEqual(body.Items.map((entry: { Id: unknown }) => entry.Id), [idKey(ids.liveNext)]);
+  const livePolicy = requireFixture(await fixture.runtime.users.getUser(fixture.userId), 'live viewer').Policy;
+  await fixture.runtime.users.updatePolicy(fixture.userId, { ...livePolicy, EnableLiveTvAccess: false });
+  for (const selector of [`ParentId=${ids.liveView}`, `SeriesId=${ids.liveSeries}`]) {
+    response = await fixture.request(`/Shows/NextUp?${selector}&EnableImages=false&EnableUserData=false`);
+    assert.equal(response.status, 200);
+    body = await response.json(); assert.deepEqual(body.Items, []); assert.equal(body.TotalRecordCount, 0);
+  }
+  await fixture.runtime.users.updatePolicy(fixture.userId, livePolicy);
   await fixture.runtime.users.updateConfiguration(fixture.userId,
     { ...requireFixture(await fixture.runtime.users.getUser(fixture.userId), 'persisted test user').Configuration, GroupedFolders: [ids.musicCollection] });
   response = await fixture.request(`/Shows/NextUp?ParentId=${ids.musicView}&EnableImages=false&EnableUserData=false`);

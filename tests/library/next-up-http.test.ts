@@ -203,7 +203,19 @@ test(`${dialect}: tvnextup matches 53 complete native responses, immutable endpo
       assert.equal(endpoint.endpoint, native.endpoint);
       assert.equal(endpoint.response!.status, native.response.status);
       assert.equal(endpoint.response!.contentType, native.response.contentType);
-      if (native.response.status < 400) assert.deepEqual(normalizeBody(endpoint.response!.body, actual.serverId), native.response.bodyJson);
+      if (item.name === 'denied-nonparent-library') {
+        // SEC-3: the frozen server discloses a continuation in the disabled
+        // library K because it shares a series key with allowed library T.
+        // Pin that exact discrepancy. Compare every remaining DTO in order.
+        const recorded = native.response.bodyJson!;
+        const denied = '80200000000000000000000000000133';
+        assert.equal(recorded.TotalRecordCount, 18);
+        assert.deepEqual(recorded.Items.filter(row => row.Id === denied).map(row => row.Name), ['crossScope2']);
+        const allowed = recorded.Items.filter(row => row.Id !== denied);
+        assert.equal(allowed.length, 17);
+        assert.deepEqual(normalizeBody(endpoint.response!.body, actual.serverId),
+          { ...recorded, Items: allowed, TotalRecordCount: 17 });
+      } else if (native.response.status < 400) assert.deepEqual(normalizeBody(endpoint.response!.body, actual.serverId), native.response.bodyJson);
       else assert.equal(endpoint.response!.bodyText, native.response.bodyText);
       const failures = queryOperations.filter(operation => operation.failure && operation.caseName === item.name
         && operation.endpoint === endpoint.endpoint);
@@ -249,7 +261,9 @@ test(`${dialect}: tvnextup matches 53 complete native responses, immutable endpo
       harnessSha256: sha256(await readFile(new URL('./item-filter-http-scenario.ts', import.meta.url))),
       selectorSha256: sha256(await readFile(new URL('../../src/library/next-up.js', import.meta.url))),
       comparedFields: 'Complete list JSON/status/content type/plaintext errors; every endpoint media/UserData/directory before and after; unchanged full read and actual shutdown snapshots; cleanup.',
-      normalization: 'Only isolated ServerId in successful response JSON. Candidate fixture UserId and physical paths relocate to its isolated runtime; native stored columns restored before requests. No response item/count/order/paging normalization.',
+      normalization: 'Only isolated ServerId in successful response JSON. Candidate fixture UserId and physical paths relocate to its isolated runtime. Native stored columns are restored before requests.',
+      policyDifferences: [{ name: 'denied-nonparent-library', denied: '80200000000000000000000000000133',
+        nativeCount: 18, expectedCount: 17, reason: 'SEC-3 excludes the episode in disabled library K on both Items routes.' }],
       serverConfigurationSetup: 'Equivalent candidate runtime DisplaySpecialsWithinSeasons is assigned and read back; its configuration HTTP controller is not covered.',
       native: summary, differences }), { flag: 'wx' });
   }

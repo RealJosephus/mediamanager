@@ -2829,6 +2829,18 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const topParentIds = seriesKey ? [] : [...await nextUpTopParentIds(parents, navigation,
       folder => resolvedPhysicalFolderIds(folder, navigation), user, this)];
     const visibility = await this.#postgresVisibility(navigation, user);
+    // A Live TV view is its own top parent. It has no CollectionFolder or
+    // physical library entry. Admit only the requested, authorized view.
+    const roots = seriesKey && series ? [repositoryTopParentId(series)] : topParentIds;
+    for (const id of roots) {
+      if (!nonemptyId(id)) continue;
+      const root = navigation.byId.get(idKey(id));
+      if (root?.Type !== 'UserView' || collectionType(root) !== 'livetv') continue;
+      if (!user.Policy?.EnableLiveTvAccess || nonemptyId(root.UserId) && !sameId(user.Id, root.UserId)) {
+        return { Items: [], TotalRecordCount: 0, StartIndex: input.startIndex ?? 0 };
+      }
+      if (visibility.topParentIds) visibility.topParentIds = [...visibility.topParentIds, root.Id];
+    }
     const page = await queryPostgresNextUpPage(db, {
       ...(seriesKey ? { seriesKeys: [seriesKey] } : { seriesDiscovery: {
         topParentIds,
