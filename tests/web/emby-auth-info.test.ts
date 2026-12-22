@@ -16,9 +16,8 @@ import { embyWebInputs } from '../../tools/validation/emby-web-inputs.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
 import { assertWebObservationsClean, createWebServerFixture, serveWebClient } from './web-fixture.ts';
 
-const enabled = process.env.MEDIAMANAGER_EMBY_WEB_ROOT && process.env.MEDIAMANAGER_BROWSER_EXECUTABLE
-  && process.env.MEDIAMANAGER_TEST_CURRENT_NATIVE_SQLITE && process.env.MEDIAMANAGER_TEST_POSTGRES;
-const discovery = declareFileTestResource('hdhomerun-discovery-65001', { enabled: Boolean(enabled) });
+export const requiredValidationServices = ['browser', 'embyWeb', 'currentNativeSqlite', 'postgres'];
+const discovery = declareFileTestResource('hdhomerun-discovery-65001');
 const requestPath = (value: string | URL) => {
   const url = new URL(value);
   return { origin: url.origin, path: url.pathname, queryKeys: [...new Set(url.searchParams.keys())].sort() };
@@ -127,16 +126,72 @@ async function verifyTranscoding(page: Page, fixture: WebFixture, output: string
   await page.screenshot({ path: path.join(output, 'transcoding.png'), fullPage: true });
 }
 
+async function playSong(page: Page, fixture: WebFixture, waitForView: () => Promise<void>, steps: string[]) {
+  const media = fixture.media, song = media?.item;
+  assert.ok(media && song);
+  assert.equal(media.files[media.name]?.sha256, '20539fbbd6ae28cea2b2182a4c60c6c70cbb710a136199fc83200c4e5fa00b1c');
+  assert.ok(song.MediaStreams?.some(stream => stream.Type === 'Audio' && stream.Codec === 'flac'));
+  const visible = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
+  await visible(media.libraryName).waitFor();
+  await waitForView();
+  await visible(media.libraryName).click();
+  await visible('Songs').waitFor();
+  await waitForView();
+  steps.push('music-library');
+  await visible('Songs').click();
+  const row = page.locator('.listItemBody:visible').filter({ hasText: song.Name }).first();
+  await row.waitFor();
+  await waitForView();
+  steps.push('songs-tab');
+  const api = (path: RegExp, method: string) => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === fixture.origin && response.request().method() === method && path.test(url.pathname);
+  });
+  const [delivery, start, decoded, stop] = await Promise.all([
+    api(new RegExp('/Audio/' + song.Id + '/', 'iu'), 'GET'),
+    api(/\/Sessions\/Playing$/iu, 'POST'),
+    page.waitForFunction(() => {
+      const audio = document.querySelector<HTMLAudioElement>('audio.mediaPlayerAudio');
+      if (!audio || !audio.currentSrc || audio.readyState < 2 || audio.error || audio.paused || audio.currentTime < 0.25) return false;
+      return { duration: audio.duration, path: new URL(audio.currentSrc).pathname };
+    }),
+    api(/\/Sessions\/Playing\/Stopped$/iu, 'POST'),
+    row.click(),
+  ]);
+  assert.ok([200, 206].includes(delivery.status()));
+  assert.match(delivery.headers()['content-type']!, /^audio\/flac\b/iu);
+  const frame = await decoded.jsonValue();
+  assert.ok(frame);
+  assert.equal(frame.path, new URL(delivery.url()).pathname);
+  assert.ok(Math.abs(frame.duration - Number(song.RunTimeTicks) / 10000000) < 0.1);
+  assert.equal(start.status(), 204);
+  assert.equal(stop.status(), 204);
+  const started = start.request().postDataJSON(), stopped = stop.request().postDataJSON();
+  assert.equal(started.ItemId, song.Id);
+  assert.equal(stopped.ItemId, song.Id);
+  assert.equal(started.PlayMethod, 'DirectPlay');
+  assert.equal(stopped.PlaySessionId, started.PlaySessionId);
+  assert.ok(stopped.PositionTicks >= Number(song.RunTimeTicks) * 0.9);
+  const saved = await fixture.savedUserData(song.Id) as Array<{ PlayCount: number; Played: boolean }>;
+  assert.ok(saved.length && saved.every(item => item.PlayCount === 1 && item.Played));
+  steps.push('original-flac-decoded', 'music-completed-and-counted');
+}
+
 test('unmodified hosted Emby Web reconnects, saves preferences, searches and decodes video with legacy authorization disabled', {
-  skip: !enabled, timeout: 240000,
-}, () => runEmbyWeb(false));
+  timeout: 240000,
+}, () => runEmbyWeb('auth-info'));
 
 test('unmodified hosted Emby Web saves transcoding settings and creates and edits an XMLTV guide', {
-  skip: !enabled, timeout: 240000,
-}, t => discovery.run(() => runEmbyWeb(true), { signal: t.signal }));
+  timeout: 240000,
+}, t => discovery.run(() => runEmbyWeb('transcoding'), { signal: t.signal }));
 
-async function runEmbyWeb(administrator: boolean) {
-  const output = path.join(validationOutputRoot(), `emby-${administrator ? 'transcoding' : 'auth-info'}-${randomUUID()}`);
+test('unmodified hosted Emby Web browses songs and finishes a scanned FLAC from the music library', {
+  timeout: 240000,
+}, () => runEmbyWeb('music'));
+
+async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music') {
+  const administrator = scenario === 'transcoding';
+  const output = path.join(validationOutputRoot(), `emby-${scenario}-${randomUUID()}`);
   await mkdir(output, { recursive: true });
   const initialReport = { steps: [] as Array<string>, requests: [] as Array<{ method: string; status: number; origin: string; path: string; queryKeys: string[]; } | { method: string; failure: string | undefined; origin: string; path: string; queryKeys: string[];  status?: never; }>, sockets: [] as Array<{ messages: Array<unknown>; errors: Array<ReturnType<typeof failureProperty> | string>; origin: string; path: string; queryKeys: string[]; }>, systemInfo: [] as Array<unknown>, capabilities: [] as Array<{ method: string; status: number; contentType: string; body: string; origin: string; path: string; queryKeys: string[];  supportedCommands?: unknown; }>, userSettings: [] as Array<{ method: string; status: number; contentType: string; body: string; origin: string; path: string; queryKeys: string[]; }>, infoErrors: [] as Array<unknown>, pageErrors: [] as Array<{ message: string; stack: string | undefined; }>, consoleErrors: [] as Array<{ text: string; origin: string; path: string }>, externalScripts: [] as Array<{ url: string; bytes: number; sha256: string; }>, externalScriptErrors: [] as Array<unknown>, cleanup: [] as Array<{ name: unknown; closed: boolean } | { name: unknown; closed: boolean; error: ReturnType<typeof failureProperty> }> };
   const report: typeof initialReport & {
@@ -175,7 +230,9 @@ async function runEmbyWeb(administrator: boolean) {
     const externalInputs = new Map(web.receipt.externalResources.flatMap((resource) => [[fixtureValue(resource, "url"), resource], [fixtureValue(resource, "resolvedUrl"), resource]]));
     report.client = { origin: web.receipt.origin, version: web.receipt.version,
       runtimeManifest: web.receipt.runtimeManifest.sha256, declaredChecksumDifferences: web.receipt.declaredChecksumDifferences };
-    fixture = await createWebServerFixture({ legacyAuthorization: false, populated: true, resumePlayback: true });
+    const audioFixture = scenario === 'music'
+      ? new URL('../playback/fixtures/flac-copy-current/assets/upstream/subset/60 - mono audio.flac', import.meta.url) : undefined;
+    fixture = await createWebServerFixture({ legacyAuthorization: false, populated: true, resumePlayback: !audioFixture, audioFixture });
     report.source = fixture.source;
     // The viewer and the dashboard operator each use a fresh database and a real login.
     const userResponse = await fixture.administratorRequest(`/Users/${fixture.userId}`);
@@ -372,7 +429,9 @@ async function runEmbyWeb(administrator: boolean) {
     await waitForKeepAlive(socketCount);
     assert.equal(await page.locator('.txtUserName:visible').count(), 0);
     report.steps.push('stored-token-info-readback', 'authenticated-reload-and-websocket-reconnect');
-    if (administrator) {
+    if (scenario === 'music') {
+      await playSong(page, fixture, waitForView, report.steps);
+    } else if (administrator) {
       assert.equal(authenticated.User.Policy.IsAdministrator, true);
       await waitForView();
       await verifyTranscoding(page, fixture, output);
