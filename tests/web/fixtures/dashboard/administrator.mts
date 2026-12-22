@@ -55,10 +55,14 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     await page.locator('#selectServerPage .btnAddServer').click();
     await page.locator('#txtServerHost').fill(fixture.origin);
     await page.locator('.addServerForm button[type="submit"]').click();
-    const manual = page.locator('.btnManual:visible');
-    await page.locator('#txtManualName:visible').or(manual).first().waitFor();
-    if (await manual.isVisible()) await manual.click();
-    await page.locator('#txtManualName').fill(username);
+    // The initial template shows Manual before the public-user request
+    // settles. An empty result hides that button and opens the form itself.
+    const loginPage = page.locator('#loginPage:visible');
+    const account = loginPage.locator('#divUsers button.card:visible').first();
+    const name = loginPage.locator('#txtManualName:visible');
+    await name.or(account).first().waitFor();
+    if (await account.isVisible()) await loginPage.locator('.btnManual').click();
+    await name.fill(username);
     await page.locator('#txtManualPassword').fill(password);
     const [auth, views] = await Promise.all([
       page.waitForResponse(r => new URL(r.url()).origin === fixture.origin && /\/Users\/AuthenticateByName$/iu.test(new URL(r.url()).pathname)),
