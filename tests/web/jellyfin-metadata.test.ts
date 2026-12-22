@@ -152,3 +152,92 @@ test('Jellyfin Web edits a scanned movie and reopens its saved metadata, tags an
   assert.equal(calls.filter(row => row.method === 'POST' && row.path === itemPath).length, 1);
   check({ itemId: film.Id, name: title, tag, lock: result.LockData });
 });
+
+test('Jellyfin Web searches, uploads, reopens and removes a subtitle on the scanned film', { timeout: 240000 }, async t => {
+  let step = 'sign in';
+  const calls: Array<{ method: string; path: string; status: number }> = [];
+  t.after(() => t.diagnostic(JSON.stringify({ step, calls })));
+  const { fixture, page, check } = await administrator(t, undefined, 'collections', tab => tab.on('response', response => {
+    const path = new URL(response.url()).pathname, method = response.request().method();
+    if (method !== 'OPTIONS' && (/\/Subtitles(?:\/|$)/iu.test(path) || response.status() >= 400)) {
+      calls.push({ method, path, status: response.status() });
+    }
+  }));
+  const film = fixture.media?.item;
+  assert.ok(film?.Id && film.Path);
+  const original = await readFile(film.Path);
+  const route = '/Videos/' + film.Id + '/Subtitles';
+  const editor = page.locator('.subtitleEditorDialog:visible');
+  const details = page.locator('#itemDetailPage:visible');
+  const paint = () => page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const response = (path: string, method: string) => page.waitForResponse(row => {
+    const url = new URL(row.url());
+    return url.origin === fixture.origin && row.request().method() === method && url.pathname.toLowerCase() === path.toLowerCase();
+  });
+  async function edit() {
+    await details.locator('.nameContainer').filter({ hasText: 'Web feature' }).waitFor();
+    await paint();
+    await details.locator('.btnMoreCommands').click();
+    await page.locator('button[data-id="editsubtitles"]').click();
+    await editor.locator('.pathValue').filter({ hasText: 'Web feature (2026).mp4' }).waitFor();
+    await editor.locator('#selectLanguage').selectOption('eng');
+    await paint();
+  }
+  async function tracks() {
+    const item = await fixture.administratorRequest('/Users/' + fixture.userId + '/Items/' + film!.Id);
+    assert.equal(item.status, 200);
+    const rows: Array<{ Type: string; Index: number; IsExternal: boolean; Path: string }> = (await item.json()).MediaStreams;
+    return rows.filter(row => row.Type === 'Subtitle' && row.IsExternal);
+  }
+  step = 'open subtitles';
+  const shelf = page.locator('#indexPage a[aria-label="Web Movies"]');
+  await shelf.waitFor();
+  await paint();
+  await shelf.click();
+  const link = page.locator('.page:not(.hide) .card[data-id="' + film.Id + '"] .cardText a[title="Web feature"]').first();
+  await link.waitFor();
+  await paint();
+  await link.click();
+  await edit();
+  assert.deepEqual(await tracks(), []);
+  step = 'search without a provider';
+  const [results] = await Promise.all([
+    response('/Items/' + film.Id + '/RemoteSearch/Subtitles/eng', 'GET'),
+    editor.locator('.btnSearchSubtitles').click(),
+  ]);
+  assert.equal(results.status(), 200);
+  assert.deepEqual(await results.json(), []);
+  await editor.locator('.noSearchResults').waitFor();
+  step = 'upload through the SDK';
+  await editor.locator('.btnOpenUploadMenu').click();
+  const form = page.locator('.uploadSubtitleForm:visible');
+  const buffer = Buffer.from('1\n00:00:00,000 --> 00:00:02,000\nOpening caption.\n');
+  await form.locator('#uploadSubtitle').setInputFiles({ name: 'caption.srt', mimeType: 'application/x-subrip', buffer });
+  await form.locator('#fldUpload').waitFor();
+  assert.equal(await form.locator('#selectLanguage').inputValue(), 'eng');
+  const [uploaded] = await Promise.all([response(route, 'POST'), form.locator('button[type="submit"]').click()]);
+  assert.equal(uploaded.status(), 204);
+  await form.waitFor({ state: 'hidden' });
+  await fixture.application.metadata!.drain();
+  const found = await tracks();
+  assert.equal(found.length, 1);
+  const track = found[0]!;
+  assert.deepEqual(await readFile(track.Path), buffer);
+  step = 'reopen after the queued refresh';
+  await editor.locator('.btnCancel').click();
+  await editor.waitFor({ state: 'hidden' });
+  await page.reload();
+  await edit();
+  step = 'delete the exact stream index';
+  const remove = editor.locator('.subtitleList button.btnDelete[data-index="' + track.Index + '"]');
+  await remove.click();
+  const [deleted] = await Promise.all([
+    response(route + '/' + track.Index, 'DELETE'), page.locator('.btnOption.button-delete[data-id="ok"]').click(),
+  ]);
+  assert.equal(deleted.status(), 204);
+  await remove.waitFor({ state: 'detached' });
+  assert.deepEqual(await tracks(), []);
+  await assert.rejects(readFile(track.Path), { code: 'ENOENT' });
+  assert.deepEqual(await readFile(film.Path), original);
+  check({ itemId: film.Id, index: track.Index, uploadBytes: buffer.length });
+});
