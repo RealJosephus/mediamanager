@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { metadataFieldName } from '../metadata/fields.js';
 import { md5Guid, getNewItemId, lowerInvariant } from '../core/identity.js';
 import { readUserData, userDataDto, supportsPlayed } from '../sessions/user-data.js';
 import { loadStreams, selectDefaultTracks } from './media-streams.js';
@@ -827,7 +828,7 @@ export async function projectItem<State extends ScopedDtoState<State>>(item: Dto
   if (has('Studios')) dto.Studios = item.Studios.filter(Name => Name !== '')
     .map(Name => ({ Name, Id: byNameId(state, options, 'Studio', Name) }));
   if (has('Settings')) Object.assign(dto, { LockedFields: (await relationRows(state, item, 'metadataFieldRowsByItem',
-    ItemId => state.db.rows('BaseItemMetadataFields', { where: { ItemId } }))).map(entry => entry.Id), LockData: item.IsLocked,
+    ItemId => state.db.rows('BaseItemMetadataFields', { where: { ItemId } }))).map(entry => metadataFieldName(entry.Id)), LockData: item.IsLocked,
     ForcedSortName: item.ForcedSortName, PreferredMetadataLanguage: item.PreferredMetadataLanguage, PreferredMetadataCountryCode: item.PreferredMetadataCountryCode });
   if (has('DisplayPreferencesId')) dto.DisplayPreferencesId = ['Folder', 'CollectionFolder'].includes(item.Type) ? dtoId(item.Id) : md5Guid(item.NativeType);
   if (has('Etag')) dto.Etag = md5Guid(String(dateTicks(item.DateLastSaved)));

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { nativeGuid, nativeDateFromUnixNanoseconds } from '../../users/native.js';
 import { imageTypes } from '../../metadata/image-paths.js';
 import { nonemptyId } from '../../library/records.js';
-import { metadataFields } from '../../library/metadata-context.js';
+import { metadataFields } from '../../metadata/fields.js';
 import { tokenizeJson } from '../../core/json-tokens.js';
 import type { JsonToken } from '../../core/json-tokens.js';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';

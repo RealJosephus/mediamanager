@@ -6,6 +6,7 @@ import { parseInvariantDate } from '../core/invariant-date-parse.js';
 import { parseInvariantDateExact } from '../core/invariant-date-format.js';
 import { readLocalXmlStepsStreaming } from './local-xml-stream.js';
 import { tryParseClrInt32Enum } from './clr-enum.js';
+import { metadataFields } from './fields.js';
 import { trySetProviderId } from './provider-ids.js';
 import { clrTrim } from './whitespace.js';
 import { addPerson } from './people.js';
@@ -51,7 +52,6 @@ interface LocalXmlParseOptions {
 type LocalXmlInput = Parameters<typeof readLocalXmlStepsStreaming>[0];
 
 const mediaTypes = ['Unknown', 'Video', 'Audio', 'Photo', 'Book'];
-const metadataFields = ['Cast', 'Genres', 'ProductionLocations', 'Studios', 'Tags', 'Name', 'Overview', 'Runtime', 'OfficialRating'];
 const personKinds = ['Unknown', 'Actor', 'Director', 'Composer', 'Writer', 'GuestStar', 'Producer', 'Conductor', 'Lyricist',
   'Arranger', 'Engineer', 'Mixer', 'Remixer', 'Creator', 'Artist', 'AlbumArtist', 'Author', 'Illustrator', 'Penciller',
   'Inker', 'Colorist', 'Letterer', 'CoverArtist', 'Editor', 'Translator', 'Narrator'];

@@ -1,4 +1,5 @@
 import { lowerInvariant } from '../core/identity.js';
+import { metadataFieldName } from '../metadata/fields.js';
 import { readNativeImageRows, readNativeTrailerRows } from '../database/native-relation-order.js';
 import type { NativeImageRow } from '../database/native-relation-order.js';
 import type { PostgresDatabase } from '../database/postgres.js';
@@ -333,13 +334,12 @@ export async function loadLibrary<Database extends LibraryReadDatabase>(db: Data
   const imageRowsByItem = rowsByItem(images);
   const trailerRowsByItem = rowsByItem(trailerTypes);
   const userDataRowsByItem = rowsByItem(userData);
-  const metadataNames = ['Cast', 'Genres', 'ProductionLocations', 'Studios', 'Tags', 'Name', 'Overview', 'Runtime', 'OfficialRating'];
   const trailerNames = [null, 'ComingSoonToTheaters', 'ComingSoonToDvd', 'ComingSoonToStreaming', 'Archive', 'LocalTrailer'];
   const linkOwners = items.map(acquireNativeItemLinkOwner);
   try {
   for (const item of items) {
     const itemKey = idKey(item.Id);
-    item.LockedFields = (metadataFieldRowsByItem.get(itemKey) ?? []).map(row => metadataNames[row.Id] ?? row.Id);
+    item.LockedFields = (metadataFieldRowsByItem.get(itemKey) ?? []).map(row => metadataFieldName(row.Id));
     item.UserData = userDataRowsByItem.get(itemKey);
     item.ImageInfos = (imageRowsByItem.get(itemKey) ?? []).map(row => ({ Path: expandPath(row.Path),
       Type: imageTypes[row.ImageType] ?? row.ImageType, DateModified: row.DateModified == null ? MIN_DATE : dateText(row.DateModified),

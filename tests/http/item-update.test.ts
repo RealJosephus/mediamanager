@@ -135,6 +135,25 @@ async function setup(t: import('node:test').TestContext, { writable = true, save
       assert.doesNotMatch(item.Data!, /"Video3DFormat"/u);
     }
   });
+  test(`${dialect}: item details serialize field locks by name and retain unknown enum ordinals`, options, async t => {
+    const { post, origin, login, database } = await setup(t);
+    const names = ['Cast', 'Genres', 'ProductionLocations', 'Studios', 'Tags', 'Name', 'Overview', 'Runtime', 'OfficialRating'];
+    const read = async (prefix: string) => {
+      const response = await fetch(origin + prefix + '/Items/' + ids.movie, {
+        headers: { Authorization: 'MediaBrowser Token="' + login.AccessToken + '"' },
+      });
+      assert.equal(response.status, 200);
+      return (await response.json()).LockedFields;
+    };
+    assert.equal((await post(ids.movie, JSON.stringify({ Name: 'Locked fields', LockedFields: names }))).status, 204);
+    assert.deepEqual((await read('')).sort(), [...names].sort());
+    await database.insert('BaseItemMetadataFields', { ItemId: ids.movie, Id: 41 });
+    const withUnknown = await read('/emby');
+    assert.deepEqual(withUnknown.sort(), [...names, 41].sort());
+    assert.equal((await post(ids.movie, JSON.stringify({ Name: 'Locked fields', LockedFields: ['Tags', 'Name'] }))).status, 204);
+    assert.deepEqual((await read('')).sort(), ['Name', 'Tags']);
+  });
+
   test(`${dialect}: metadata HTTP edits preserve precision, relations, sidecars and elevation`, options, async t => {
     const { runtime, database, vfs, post, readerLogin, key } = await setup(t);
     const events: MetadataItemEvent [] = []; runtime.metadataUpdates.on('ItemUpdated', event => events.push(event));

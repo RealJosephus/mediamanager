@@ -31,7 +31,7 @@ import { isNativeItemEntity, acquireNativeItemLinkOwner, publishNativeItemLinks 
 import { EMPTY_NATIVE_LINKS } from '../../src/library/postgres-linked-children.js';
 import { persistFolderLinks } from '../../src/metadata/persistence.js';
 import { postgresCleanValueFunctionName } from '../../src/database/postgres-runtime-schema.js';
-import { metadataFields } from '../../src/library/metadata-context.js';
+import { metadataFields } from '../../src/metadata/fields.js';
 import { dateText, guid, mapRecord } from '../../src/library/records.js';
 import { nativeDateFromUnixNanoseconds, nativeGuid } from '../../src/users/native.js';
 import { StorageError } from '../../src/storage/errors.js';

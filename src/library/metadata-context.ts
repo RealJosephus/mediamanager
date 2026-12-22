@@ -1,4 +1,5 @@
 import {cloneNativeItemValue} from './native-item-value.js';
+import { metadataFieldName } from '../metadata/fields.js';
 import {nativeTextBytes,decodeNativeTextBytes} from '../database/native-text.js';
 import {nativeTextSql} from '../database/native-text-sql.js';
 import { idKey, sameId, nonemptyId, libraryError, MIN_DATE, mapRecord,
@@ -216,7 +217,6 @@ function isInitializedContext(context: LibraryProviderContext): context is Initi
 const present = <Value>(value: Value | null | undefined): value is Value => value != null && value !== '';
 const samePath = <Value>(value: Value) => value;
 
-export const metadataFields = ['Cast', 'Genres', 'ProductionLocations', 'Studios', 'Tags', 'Name', 'Overview', 'Runtime', 'OfficialRating'];
 const imageTypes = ['Primary', 'Art', 'Backdrop', 'Banner', 'Logo', 'Thumb', 'Disc', 'Box', 'Screenshot', 'Menu', 'Chapter', 'BoxRear', 'Profile'];
 const stateLocalXmlTypes = new Set(['BoxSet', 'Playlist']);
 const firstText = (values: readonly (string | null | undefined)[]) => values.find(present);
@@ -533,7 +533,7 @@ export function createMetadataContextLoader(options: ContextLoaderOptions): Cont
     // entity. Preserve supplied live locks, but hydrate absent runtime locks
     // from the authoritative relation instead of assuming an empty list.
     if (!Object.hasOwn(item, 'LockedFields')) item.LockedFields =
-      (await db.rows('BaseItemMetadataFields', { where: { ItemId: item.Id } })).map(row => metadataFields[row.Id] ?? row.Id);
+      (await db.rows('BaseItemMetadataFields', { where: { ItemId: item.Id } })).map(row => metadataFieldName(row.Id));
     refreshPreferredMetadata(item);
     const resolveItemSeries = (value: NativeItemEntity): ContextItem | undefined => resolveSeries(value, itemState.byId) ?? undefined;
     const resolveItemSeason = (value: NativeItemEntity) => {

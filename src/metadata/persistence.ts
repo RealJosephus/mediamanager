@@ -3,7 +3,7 @@ import { insertNativeImageBatch, orderNativeItemBatch } from '../database/native
 import { assertMetadataBaseline } from './metadata-baseline.js';
 import { tableDefinition } from '../database/model.js';
 import { cleanValue, dateTicks, idKey, VIDEO_TYPES, EMPTY_ID } from '../library/records.js';
-import { metadataFields } from '../library/metadata-context.js';
+import { metadataFields } from './fields.js';
 import { nativeDate, userDataKeys } from '../sessions/user-data.js';
 import { lowerInvariant } from '../core/identity.js';
 import { clrTrim } from './whitespace.js';

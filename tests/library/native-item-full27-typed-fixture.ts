@@ -29,7 +29,7 @@ import {
 import { dateText, EMPTY_ID, guid, idKey, loadLibrary, mapRecord, MIN_DATE } from '../../src/library/records.js';
 import { mapNativeItemRow, saveNativeItems } from '../../src/metadata/persistence.js';
 import { imageTypes } from '../../src/metadata/image-paths.js';
-import { metadataFields } from '../../src/library/metadata-context.js';
+import { metadataFields } from '../../src/metadata/fields.js';
 import { readItemImageRows } from '../../src/library/image-order.js';
 import { readItemTrailerRows } from '../../src/library/trailer-order.js';
 import { setupChildrenFixture } from '../metadata/children-fixture.ts';
