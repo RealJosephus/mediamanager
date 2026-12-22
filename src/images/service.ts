@@ -6,7 +6,7 @@ import { HttpResult, httpError } from '../http/binding.js';
 import { parseInvariantDate } from '../core/invariant-date-parse.js';
 import { failureProperty } from '../core/operation-failure.js';
 import { dateTicks, dateText, MIN_DATE, nonemptyId, mapRecord } from '../library/records.js';
-import { MetadataImageAssets, imagePathApi, readImageMetadataBytes } from '../metadata/image-assets.js';
+import { MetadataImageAssets, imagePathApi, isPhotoOriginal, readImageMetadataBytes } from '../metadata/image-assets.js';
 import { MetadataImages } from '../metadata/images.js';
 import { MetadataUpdateHost } from '../metadata/update-host.js';
 import type { MetadataRepositoryContext, MetadataUpdateLibrary } from '../metadata/update-host.js';
@@ -364,6 +364,7 @@ export class ImageService<Updates extends ImageUpdateHost = MetadataUpdateHost> 
     return this.#editItem(itemId, context, undefined, async (loaded, metadata, signal) => {
       const image = await this.#findImage(loaded, type, index);
       if (!image) return false;
+      if (isPhotoOriginal(loaded.item, image.Path)) throw httpError(409, 'The image is the original photo.');
       if (!remote(image) && clrTrim(image.Path ?? '') !== '') {
         try { await metadata.imageAssets.delete(image.Path, { signal }); }
         catch (error) { if (failureProperty(error, 'code') !== 'not-found') throw error; }

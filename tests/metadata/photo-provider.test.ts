@@ -183,7 +183,8 @@ test('real static decoder recovers original dimensions for native tag-reader fal
 test('original photo metadata reads the scoped VFS source while preserving its native Primary identity', async t => {
   const registry = new StorageRegistry(), vfs = new VirtualFileSystem(registry), identityMap = new IdentityAccessMap();
   registry.registerType('memory', configuration => new MemoryStorageAdapter(configuration!));
-  await registry.createInstance('media', 'memory', {}); vfs.mount({ path: '/photos', instanceId: 'media', root: '/', capabilities: { create: true, replace: true } });
+  await registry.createInstance('media', 'memory', {}); vfs.mount({ path: '/photos', instanceId: 'media', root: '/',
+    capabilities: { create: true, replace: true, delete: true, rename: true } });
   identityMap.addPrefix({ identityRoot: 'Z:\\Photos', accessRoot: '/photos', style: 'windows', returnAccess: 'Photo metadata original' });
   t.after(() => registry.close());
   const bytes = await readFile(new URL('assets/combined.jpg', root)); await vfs.write('/photos/combined.jpg', bytes, { modified });
@@ -193,6 +194,17 @@ test('original photo metadata reads the scoped VFS source while preserving its n
   await provider.fetch(item, testDouble<NonNullable<Parameters<typeof provider.fetch>[1]>>({ images, imageAssets: assets }));
   assert.equal(item.CameraMake, 'XMP maker'); assert.equal(item.Name, 'XMP title'); assert.equal(item.Width, 8); assert.equal(item.Height, 6);
   assert.equal(images[0].Path, 'Z:\\Photos\\combined.jpg'); assert.equal(dateTicks(images[0].DateModified), dateTicks(modified));
+  const art = 'Z:\\Photos\\thumb.jpg', other = Buffer.from('separate thumbnail');
+  await assets.write(art, other);
+  const scoped = assets.withMetadataPath(null);
+  const denied = { code: 'permission-denied' };
+  await assert.rejects(scoped.write(images[0].Path, other), denied);
+  await assert.rejects(scoped.delete('file:///Z:/Photos/combined.jpg'), denied);
+  await assert.rejects(scoped.delete('Z:\\Photos\\COMBINED.jpg'), denied);
+  await assert.rejects(scoped.swap(art, images[0].Path), denied);
+  await assert.rejects(scoped.deleteDirectory('Z:\\Photos'), denied);
+  assert.deepEqual(await assets.read(art), other);
+  await assets.delete(art);
   assert.deepEqual(await assets.read(images[0].Path), bytes);
 });
 

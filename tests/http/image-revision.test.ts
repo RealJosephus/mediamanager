@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import sharp from 'sharp';
 import { listeningPort } from '../helpers/listening-port.ts';
-import { ids, setupItemLibrary } from './library-media-fixture.ts';
+import { ids, row, setupItemLibrary } from './library-media-fixture.ts';
 
 const options = { skip: !process.env.MEDIAMANAGER_TEST_POSTGRES, timeout: 90000 };
 const png = (background: string) => sharp({ create: { background, width: 96, height: 64, channels: 3 } })
@@ -87,6 +87,41 @@ test('the image collection revision protects positions, replacement bytes and pe
   assert.deepEqual(await read(backdrop + '/0'), c);
   assert.equal((await call(primary, 'DELETE')).status, 204);
   assert.deepEqual((await review()).entries.map(entry => entry.ImageType), ['Backdrop']);
+});
+
+test('a writable gallery keeps original photo bytes separate from removable artwork', options, async t => {
+  const { database, adapter, call, readerLogin } = await images(t);
+  const original = await png('green'), cover = await png('red');
+  const Path = 'Z:\\EditMedia\\Harbor.png', Id = ids.direct;
+  await adapter.write!('/Harbor.png', original);
+  await database.insert('BaseItems', row('direct', 'Photo', { Path, ParentId: ids.folder, TopParentId: ids.folder,
+    MediaType: 'Photo', Width: 96, Height: 64, IsInMixedFolder: true, DateCreated: '2021-01-02 00:00:00' }));
+  await database.insert('BaseItemImageInfos', { Id: ids.linked, ItemId: Id, ImageType: 0, Path,
+    Width: 96, Height: 64, Blurhash: null, DateModified: '2021-01-02 00:00:00' });
+  const listing = '/Items/' + Id + '/Images', primary = listing + '/Primary';
+  const review = async () => {
+    const response = await call(listing + '?EnableImageRevision=true');
+    assert.equal(response.status, 200);
+    const tag = response.headers.get('etag');
+    assert.ok(tag);
+    return { tag, entries: await response.json() as { Path: string }[] };
+  };
+  const before = await review();
+  assert.equal(before.entries[0].Path, Path);
+  assert.equal((await call(primary, 'DELETE', before.tag, undefined, readerLogin.AccessToken)).status, 403);
+  assert.equal((await call(primary, 'DELETE', '"stale"')).status, 412);
+  assert.equal((await call(primary, 'DELETE', before.tag)).status, 409);
+  assert.equal((await call('/emby' + primary + '/0/Delete', 'POST')).status, 409);
+  assert.deepEqual(await review(), before);
+  assert.equal((await call(primary, 'POST', before.tag, cover)).status, 204);
+  const after = await review();
+  assert.notEqual(after.tag, before.tag);
+  assert.notEqual(after.entries[0].Path, Path);
+  assert.deepEqual(Buffer.from(await (await call(primary + '?format=Png')).arrayBuffer()), cover);
+  assert.equal((await call(primary, 'DELETE', after.tag)).status, 204);
+  const file = await call('/Items/' + Id + '/File');
+  assert.equal(file.status, 200);
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), original);
 });
 
 test('a remote download checks the image review before fetching and again under the write lock', options, async t => {

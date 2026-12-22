@@ -8,6 +8,7 @@ import { conditionalReadVersion } from '../storage/read-version.js';
 import { fileURLToPath } from 'node:url';
 import { failureProperty, operationFailure, withCleanup } from '../core/operation-failure.js';
 import { dateTicks } from '../library/records.js';
+import { nativePathWithin, sameNativePath } from '../library/native-path.js';
 import { normalizeProbeFileDate } from '../storage/probe-lifecycle.js';
 import type { StorageFileStat } from '../storage/files.js';
 import type { IdentityAccessMap } from '../storage/identity-mapping.js';
@@ -51,7 +52,7 @@ type AssetRoots = readonly (string | null | undefined)[];
 export type ImageStatOptions = StorageRequest & ImageAssetLocationOptions;
 type ImageSwapOptions = ImageAssetReadOptions & StorageWriteOptions;
 interface ScopedAssets { identity: string; access: string; api: typeof path.posix }
-interface ItemImageSource { identity: string; accessPath: string }
+interface ItemImageSource { identity: string; accessPath?: string }
 interface SwapAsset {
   identity: string;
   vfs?: ImageAssetVfs;
@@ -86,6 +87,9 @@ export function imageIdentityPath(value: string) {
   const url = new URL(value);
   if (/^\/[A-Za-z]:\//.test(url.pathname)) return decodeURIComponent(url.pathname.slice(1)).replaceAll('/', '\\');
   return fileURLToPath(url);
+}
+export function isPhotoOriginal(item: ImageAssetItem, image: string | null | undefined) {
+  return item.Type === 'Photo' && !!item.Path && !!image && sameNativePath(imageIdentityPath(item.Path), imageIdentityPath(image));
 }
 const contained = (root: string, value: string) => { const relative = path.relative(root, value); return relative === '' || !relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative); };
 const errorCode = (error: unknown) => {
@@ -184,11 +188,23 @@ export class MetadataImageAssets {
   forItem(item: ImageAssetItem, accessPath?: string | null) {
     const scoped = new MetadataImageAssets(this), api = imagePathApi(item.Path);
     scoped.#options = this.#options;
+    if (item.Type === 'Photo' && item.Path) scoped.source = { identity: imageIdentityPath(item.Path), accessPath: accessPath || undefined };
     if (!item.Path || !accessPath) return scoped;
-    if (item.Type === 'Photo') scoped.source = { identity: item.Path, accessPath };
     const directory = item.IsFolder || directoryImageTypes.has(item.Type) || discImageTypes.has(item.VideoType) && !item.IsPlaceHolder;
     scoped.scope = { identity: directory ? item.Path : api.dirname(item.Path), access: directory ? accessPath : path.posix.dirname(accessPath), api };
     return scoped;
+  }
+  // The embedded photo provider also registers the media file as its Primary
+  // image. Only the library's media deletion path can remove that original.
+  #requireArtwork(location: ImageAssetLocation, recursive = false) {
+    const source = this.source;
+    if (!source) return;
+    const matches = recursive ? nativePathWithin : sameNativePath;
+    const access = location.localPath === undefined ? location.accessPath :
+      this.vfs && this.fileSystem?.vfs === this.vfs && this.fileSystem.accessPath?.(location.localPath);
+    if (matches(source.identity, location.identity) || source.accessPath && access && matches(source.accessPath, access)) {
+      throw new StorageError('permission-denied', 'An original photo cannot be modified as artwork.');
+    }
   }
   async resolve(identity: string, options?: ImageAssetLocationOptions): Promise<ImageAssetLocation> {
     return this.#resolve(identity, options, this.#roots());
@@ -201,7 +217,7 @@ export class MetadataImageAssets {
     // neither decode into a different identity nor enter the VFS identity map.
     if (literalIdentity) throw Object.assign(new Error('A literal image identity has no VFS mapping.'), { code: 'unmapped-path', path: identity });
     identity = imageIdentityPath(identity);
-    if (this.source?.identity === identity) return { identity, accessPath: this.source.accessPath };
+    if (this.source?.identity === identity && this.source.accessPath) return { identity, accessPath: this.source.accessPath };
     const target = path.isAbsolute(identity) && (process.platform !== 'win32' || path.parse(identity).root.length > 1)
       ? path.resolve(identity) : null;
     const stateRoot = target && roots.find(root => root && contained(root, target));
@@ -330,6 +346,7 @@ export class MetadataImageAssets {
   }
   async write(identity: string, bytes: Uint8Array, options: StorageWriteOptions = {}) {
     try { const roots = this.#roots(), location = await this.#resolve(identity, undefined, roots); options.signal?.throwIfAborted();
+      this.#requireArtwork(location);
       if (location.localPath !== undefined) {
         await this.#localFiles().mkdir(path.dirname(location.localPath), { recursive: true });
         await this.#resolve(identity, undefined, roots);
@@ -363,6 +380,7 @@ export class MetadataImageAssets {
     const entries: SwapAsset[] = [];
     for (const identity of [first, second]) {
       const location = await this.resolve(identity);
+      this.#requireArtwork(location);
       const vfs = location.accessPath !== undefined ? this.vfs : this.#localFiles().vfs;
       const accessPath = location.accessPath ?? (vfs && location.localPath !== undefined ? this.#localFiles().accessPath?.(location.localPath) : undefined);
       if (vfs && accessPath === undefined) throw new TypeError('The image asset access path is unavailable.');
@@ -409,6 +427,7 @@ export class MetadataImageAssets {
   }
   async delete(identity: string, options: StorageDeleteOptions = {}) {
     try { const location = await this.resolve(identity); options.signal?.throwIfAborted();
+      this.#requireArtwork(location, !!options.recursive);
       if (location.localPath !== undefined) await this.#localFiles().unlink(location.localPath);
       else await this.#virtualFiles().delete(location.accessPath, options);
     } catch (error) { throw errorCode(error); }
@@ -430,6 +449,7 @@ export class MetadataImageAssets {
   async deleteDirectory(identity: string, options: StorageDeleteOptions = {}) {
     try {
       const roots = this.#roots(), location = await this.#resolve(identity, undefined, roots); options.signal?.throwIfAborted();
+      this.#requireArtwork(location, true);
       if (location.localPath === undefined) {
         const resolved = this.#virtualFiles().resolve(location.accessPath);
         if (resolved.path === resolved.mount.root) {

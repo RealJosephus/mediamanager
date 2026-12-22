@@ -1,4 +1,4 @@
-import { imagePathApi, imageIdentityPath, readImageMetadataBytes, sameImageModification } from './image-assets.js';
+import { imagePathApi, imageIdentityPath, isPhotoOriginal, readImageMetadataBytes, sameImageModification } from './image-assets.js';
 import { isIsoBmffImageHeader } from '../images/xml-image.js';
 import { checkSvg } from '../images/processor.js';
 import { imageSavePaths, internalImagePath, multipleImages, containingImageFolder } from './image-paths.js';
@@ -496,6 +496,7 @@ export class MetadataImages {
     const media = loaded.saveLocalMetadataEnabled && loaded.item?.Path && containingImageFolder(loaded.item);
     for (const image of [...images]) {
       if (typeof image.Type !== 'string' || ![...singular, 'Backdrop'].includes(image.Type)) continue;
+      if (isPhotoOriginal(loaded.item, image.Path)) continue;
       const local = !remote(image);
       const removable = local ? belongsToFolder(image.Path, metadata) || belongsToFolder(image.Path, media)
         : loaded.saveLocalMetadataEnabled;
@@ -612,7 +613,7 @@ export class MetadataImages {
     }
     if (oldBackdrops.length && oldBackdrops.length < images.filter(image => image.Type === 'Backdrop').length) {
       for (const image of oldBackdrops) {
-        if (!remote(image)) try { await loaded.imageAssets.delete(image.Path, { signal }); }
+        if (!remote(image) && !isPhotoOriginal(item, image.Path)) try { await loaded.imageAssets.delete(image.Path, { signal }); }
         catch (error) { if (!failureIs(error, 'not-found', 'invalid-path', 'unmapped-path', 'permission-denied')) this.logger.error(error, 'Unable to delete replaced image'); }
         const index = images.indexOf(image); if (index >= 0) images.splice(index, 1);
       }
@@ -776,7 +777,7 @@ export class MetadataImages {
     const { metadataPath, imageAssets: assets } = loaded.capturePathScope({ imageAssets: loaded.imageAssets });
     const { bytes, mimeType } = image;
     if (createBeforeCopy && !(bytes instanceof Uint8Array)) throw new TypeError('An image source must contain owned bytes.');
-    let saveLocally = item.SupportsLocalMetadata && loaded.saveLocalMetadataEnabled && item.ExtraType == null && item.Type !== 'Audio';
+    let saveLocally = item.SupportsLocalMetadata && loaded.saveLocalMetadataEnabled && item.ExtraType == null && item.Type !== 'Audio' && item.Type !== 'Photo';
     if (item.Type === 'Episode' && image.Type !== 'Primary') saveLocally = false;
     if (!item.IsFileProtocol) saveLocally = item.Type === 'Season' && Boolean(loaded.series?.Path) && loaded.saveLocalMetadataEnabled;
     index ??= multipleImages(image.Type) ? images.filter(value => value.Type === image.Type).length : 0;
@@ -817,7 +818,7 @@ export class MetadataImages {
       saved.push(file);
     }
     if (old) Object.assign(old, { Path: saved[0].Path, DateModified: modified(saved[0]), Width: 0, Height: 0 }); else images.push(row(saved[0], image.Type));
-    if (!oldIsLocal || oldPath == null || saved.some(file => sameNativePath(file.Path, oldPath))) return saved;
+    if (!oldIsLocal || oldPath == null || isPhotoOriginal(item, oldPath) || saved.some(file => sameNativePath(file.Path, oldPath))) return saved;
 
     // ImageSaver reads the active metadata directory after writing the replacement.
     const cleanup = loaded.capturePathScope({ imageAssets: loaded.imageAssets });
