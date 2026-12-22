@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
+import { trickplaySheet } from '../../src/playback/trickplay.js';
 import { ids, row, setupItemLibrary } from './library-media-fixture.ts';
 
 const options = { skip: !process.env.MEDIAMANAGER_TEST_POSTGRES };
@@ -60,7 +61,14 @@ test('Emby clients read the selected trickplay cells and signed CSS requests res
   await adapter.write!(folder + '/1.jpg', await sheet(4, 80, 40));
   await database.insert('TrickplayInfos', { ItemId: ids.movie, ...layout });
   await database.insert('TrickplayInfos', { ItemId: ids.movie, ...layout, Width: 40, Height: 20, ThumbnailCount: 2 });
-  const tile = await get('/Videos/' + movie + '/Trickplay/80/0.jpg', undefined, 'Jellyfin Web');
+  const target = await runtime.library.getItemRecord(movie);
+  const folders = await runtime.library.getCollectionFolders(target);
+  assert.deepEqual(folders.map(folder => folder.Id?.toLowerCase()), [ids.collection]);
+  const sheetPath = await trickplaySheet(runtime.library, target, { ...layout, ItemId: ids.movie }, 0);
+  assert.equal(sheetPath, 'Z:\\EditMedia\\movie.trickplay\\80 - 2x2\\0.jpg');
+  assert.equal(runtime.fileSystem.accessPath(sheetPath), '/media' + folder + '/0.jpg');
+  const readTile = () => get('/Videos/' + movie + '/Trickplay/80/0.jpg', undefined, 'Jellyfin Web');
+  const tile = await readTile();
   assert.equal(tile.status, 200);
   assert.deepEqual(Buffer.from(await tile.arrayBuffer()), await sheet(0, 160, 80));
   const item = await (await get(path)).json();
@@ -104,7 +112,11 @@ test('Emby clients read the selected trickplay cells and signed CSS requests res
   await checkImage(await fetch(css(other)), colors[0]);
   await runtime.users.updatePolicy(user!.Id, { ...user!.Policy, EnableAllFolders: true });
   await checkImage(await fetch(css(first)), colors[0]);
+  await adapter.delete!(folder + '/0.jpg');
+  assert.equal((await readTile()).status, 404);
+  assert.equal((await fetch(css(first))).status, 404);
   await runtime.authentication.logout(login.AccessToken);
+  await adapter.write!(folder + '/0.jpg', await sheet(0, 160, 80));
   assert.equal((await fetch(css(first))).status, 404);
   await adapter.write!(folder + '/0.jpg', Buffer.from('not a JPEG'));
   assert.equal((await fetch(css(other))).status, 404);

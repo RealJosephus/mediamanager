@@ -37,7 +37,11 @@ type TrickplayStore = Pick<PostgresStore<PostgresDatabase>, 'run'>;
 type TrickplayFileSystem = Pick<StorageFileSystem, 'accessPath' | 'vfs'>;
 interface TrickplayRequest { user?: UserSnapshot | null; signal?: AbortSignal; token?: string | null; embyClient?: boolean }
 
-export const missingTrickplayImage: ReadonlySet<unknown> = new Set(['not-found', 'not-directory', 'permission-denied']);
+// Tile streams read the VFS directly, while individual frames use the
+// filesystem facade, which translates storage errors to native error codes.
+export const missingTrickplayImage: ReadonlySet<unknown> = new Set([
+  'not-found', 'not-directory', 'is-directory', 'permission-denied', 'ENOENT', 'ENOTDIR', 'EISDIR', 'EACCES',
+]);
 const readInfo = (store: TrickplayStore, itemId: string, width: number | undefined, signal?: AbortSignal) => store.run(async db =>
   (await db.rows('TrickplayInfos', { where: { ItemId: nativeGuid(itemId), Width: width }, limit: 1 }))[0], { signal });
 
@@ -88,8 +92,12 @@ export async function trickplayTile({ library, store, fileSystem }: { library: T
 
   const filename = await trickplaySheet(library, item, info, index);
   if (!filename) return notFound();
-  const vfs = fileSystem.vfs, accessPath = fileSystem.accessPath(filename);
-  try { if ((await vfs.stat(accessPath, { signal })).kind !== 'file') return notFound(); }
+  const vfs = fileSystem.vfs;
+  let accessPath: string;
+  try {
+    accessPath = fileSystem.accessPath(filename);
+    if ((await vfs.stat(accessPath, { signal })).kind !== 'file') return notFound();
+  }
   catch (error) {
     if (missingTrickplayImage.has(failureProperty(error, 'code')) && !failureProperty(error, 'errors')) return notFound();
     throw error;
