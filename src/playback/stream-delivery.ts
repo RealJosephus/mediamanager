@@ -1,6 +1,7 @@
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream, ReadableWritablePair as NodeStreamPair } from 'node:stream/web';
-import { buildSignedProxyUrl, createMatroskaStripStream, matchesMediaValidator, mediaModificationDate, mediaRangeLength } from '@mediamanager/proxy';
+import { buildSignedProxyUrl, createMatroskaStripStream, hasMediaTransform,
+  matchesMediaValidator, mediaModificationDate, mediaRangeLength } from '@mediamanager/proxy';
 import { BinaryResult, binaryStreamResult, isEntityTag } from '../http/binary-result.js';
 import { BindingError, httpError, type QueryValues } from '../http/binding.js';
 import type { StorageResponseHandle, StorageResponseOptions, StorageStreamSource } from '../storage/contracts.js';
@@ -165,8 +166,7 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
         || isMultipartResponse(upstream.headers.get('content-type'))
         || upstream.headers.get('x-stream-strip-mode') !== 'server-proxy'
         || upstream.headers.get('x-stream-window-layout') !== (window?.layout ?? null)
-        || !window && (upstream.headers.has('x-stream-window-range') || upstream.headers.has('x-stream-keep-tracks')
-          || upstream.headers.has('x-stream-source-etag') || upstream.headers.has('x-stream-source-last-modified')
+        || !window && (hasMediaTransform(upstream.headers)
           || upstream.status === 206 && contentLength === undefined
           || upstream.status === 200 && (options.rangeHeader || upstream.headers.has('content-range')))) {
         await upstream.body?.cancel();

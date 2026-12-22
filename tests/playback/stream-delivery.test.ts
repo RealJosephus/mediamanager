@@ -157,7 +157,9 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   let staleDate = false;
   let wrongLayout = false;
   let unknownTotal = false;
-  let rawFault: 'offset' | 'edition' | 'length' | 'encoding' | 'ignored' | 'shorter' | 'unknown' | 'mode' | 'multipart' | 'chunked' | undefined;
+  const rawFaults = [undefined, 'offset', 'edition', 'length', 'encoding', 'ignored', 'shorter', 'unknown',
+    'mode', 'multipart', 'chunked', 'stripped', 'tracks', 'before', 'retained'] as const;
+  let rawFault: typeof rawFaults[number];
   const proxy = await listen(t, createServer(async (req, res) => {
     proxyReads++;
     try {
@@ -188,6 +190,10 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       if (rawFault === 'offset') forwarded['content-range'] = 'bytes 0-4/' + bytes.length;
       if (rawFault === 'unknown') forwarded['content-range'] = 'bytes 5-9/*';
       if (rawFault === 'mode') forwarded['x-stream-strip-mode'] = 'client-proxy';
+      if (rawFault === 'stripped') forwarded['x-stream-stripped-bytes'] = '2';
+      if (rawFault === 'tracks') forwarded['x-stream-stripped-tracks'] = '3';
+      if (rawFault === 'before') forwarded['x-stream-raw-bytes'] = '8';
+      if (rawFault === 'retained') forwarded['x-stream-retained-bytes'] = '5';
       if (rawFault === 'multipart') forwarded['content-type'] = 'multipart/byteranges; boundary=part';
       if (rawFault === 'chunked') delete forwarded['content-length'];
       if (rawFault === 'edition') forwarded.etag = '"another-file"';
@@ -307,7 +313,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
     assert.deepEqual(Buffer.from(await result.arrayBuffer()), layout ? sparse : stripped);
   }
   wrongLayout = false;
-  for (const fault of [undefined, 'offset', 'edition', 'length', 'encoding', 'ignored', 'shorter', 'unknown', 'mode', 'multipart', 'chunked'] as const) {
+  for (const fault of rawFaults) {
     rawFault = fault;
     for (const method of ['GET', 'HEAD']) {
       const slice = await fetch(app + '/media/remote/movie.mkv?delivery=auto', {
