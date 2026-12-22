@@ -142,6 +142,12 @@ test('administrator edits round trip stored permissions and reject stale account
   assert.equal(ordinary.headers.get('etag'), null);
   assert.deepEqual(Object.keys(ordinary.data).sort(), Object.keys(before).filter(key => key !== 'tag').sort());
   assert.equal(ordinary.data.Policy.EnableLyricManagement, false);
+  const self = await request('/Users/Me', reader);
+  assert.equal(self.status, 200);
+  assert.equal(self.data.Id, created.Id);
+  assert.equal(self.data.Policy.EnableLyricManagement, true);
+  assert.equal(self.data.Policy.IsAdministrator, false);
+  assert.equal(self.headers.get('etag'), null);
   assert.equal((await request(base + '/Policy', { ...reader, method: 'POST', headers: { 'If-Match': changed.tag }, body: policy })).status, 403);
   assert.equal((await save('Policy', before.tag, { ...before.Policy })).status, 412);
   const settings = { ...before.Configuration, AudioLanguagePreference: 'fra' };
@@ -173,6 +179,10 @@ test('administrator edits round trip stored permissions and reject stale account
   assert.deepEqual(renamed.Configuration, latest.Configuration);
   assert.deepEqual(renamed.Policy, latest.Policy);
   assert.equal((await save('Policy', latest.tag, { ...latest.Policy })).status, 412);
+  assert.equal((await save('Policy', renamed.tag, { ...renamed.Policy, EnableLyricManagement: false })).status, 204);
+  const revoked = await request('/Users/Me', reader);
+  assert.equal(revoked.status, 200);
+  assert.equal(revoked.data.Policy.EnableLyricManagement, false);
 });
 
 test('Emby previews and deletes only authorized playlists, profile images and artwork', async t => {

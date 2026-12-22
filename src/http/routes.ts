@@ -268,7 +268,10 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     if (!pw) throw new BindingError('pw', 'The pw field is required.');
     return userResponse(context, authentication.login({ Username: user.Username, Pw: pw }, context.auth, { remoteEndPoint: context.remoteEndPoint }));
   }, { public: true });
-  add('GET', '/Users/Me', context => context.auth.User ? userResponse(context, users.getUserDto(context.auth.User)) : new HttpResult(400));
+  // An authenticated editor needs its own effective lyric grant. Directory
+  // lookups, login responses and Emby clients keep the native projection.
+  add('GET', '/Users/Me', context => context.auth.User
+    ? userResponse(context, users.getUserDto(context.auth.User, !context.embyClient)) : new HttpResult(400));
   add('GET', '/Users', context => users.listUsers({ emby: context.embyClient, isHidden: boolean(context, 'isHidden'),
     isDisabled: boolean(context, 'isDisabled'), remoteEndPoint: context.remoteEndPoint }));
   add('GET', '/Users/Query', context => users.queryUsers(embyListOptions(context.query), {
