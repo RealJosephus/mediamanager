@@ -138,7 +138,8 @@ interface ImageRouteService {
   named(lookup: string, name: string, options: ImageRequestOptions, context: RouteContext): unknown;
 }
 
-export function registerImageRoutes(add: RouteRegistrar, { images }: { images?: ImageRouteService }) {
+export function registerImageRoutes(add: RouteRegistrar, { images }: { images?: ImageRouteService },
+  thumbnail?: (context: RouteContext, tag: string) => unknown) {
   if (!images) return;
   const handled = async (action: () => unknown) => {
     try { return await action(); }
@@ -193,7 +194,13 @@ export function registerImageRoutes(add: RouteRegistrar, { images }: { images?: 
   for (const method of ['GET', 'HEAD']) {
     add(method, [...itemPaths,
       '/Items/{itemId}/Images/{imageType}/{imageIndex}/{tag}/{format}/{maxWidth}/{maxHeight}/{percentPlayed}/{unplayedCount}'],
-    context => handled(() => images.item(bindImageOptions(context), context)), { public: true });
+    context => handled(() => {
+      if (thumbnail && context.params.imageType?.toLowerCase() === 'thumbnail' && context.params.imageIndex === undefined) {
+        const tag = queryValue(context.query, 'tag');
+        if (context.embyClient || tag?.startsWith('p1.')) return thumbnail(context, tag ?? '');
+      }
+      return images.item(bindImageOptions(context), context);
+    }), { public: true });
     add(method, ['/UserImage', '/Users/{userId}/Images/{imageType}', '/Users/{userId}/Images/{imageType}/{imageIndex}'], context => {
       const options = bindImageOptions(context, { user: true });
       options.userId ??= context.auth.User?.Id;

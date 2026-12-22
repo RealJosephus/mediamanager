@@ -11,7 +11,7 @@ import type { PostgresStore } from '../database/query-contracts.js';
 import type { StorageFileSystem } from '../storage/files.js';
 import type { UserSnapshot } from '../users/user-contracts.js';
 
-interface TrickplayItem { Id: string; Type: string; Path?: string | null }
+export interface TrickplayItem { Id: string; Type: string; Path?: string | null; PrimaryVersionId?: string | null }
 interface TrickplayFolderOptions { SaveTrickplayWithMedia?: boolean }
 export interface TrickplayInfoRow {
   ItemId: string;
@@ -37,7 +37,7 @@ type TrickplayStore = Pick<PostgresStore<PostgresDatabase>, 'run'>;
 type TrickplayFileSystem = Pick<StorageFileSystem, 'accessPath' | 'vfs'>;
 interface TrickplayRequest { user?: UserSnapshot | null; signal?: AbortSignal; token?: string | null; embyClient?: boolean }
 
-const missingImage = new Set<unknown>(['not-found', 'not-directory', 'permission-denied']);
+export const missingTrickplayImage: ReadonlySet<unknown> = new Set(['not-found', 'not-directory', 'permission-denied']);
 const readInfo = (store: TrickplayStore, itemId: string, width: number | undefined, signal?: AbortSignal) => store.run(async db =>
   (await db.rows('TrickplayInfos', { where: { ItemId: nativeGuid(itemId), Width: width }, limit: 1 }))[0], { signal });
 
@@ -86,19 +86,23 @@ export async function trickplayTile({ library, store, fileSystem }: { library: T
   const info = await readInfo(store, item.Id, width, signal);
   if (!info) return notFound();
 
+  const filename = await trickplaySheet(library, item, info, index);
+  if (!filename) return notFound();
+  const vfs = fileSystem.vfs, accessPath = fileSystem.accessPath(filename);
+  try { if ((await vfs.stat(accessPath, { signal })).kind !== 'file') return notFound(); }
+  catch (error) {
+    if (missingTrickplayImage.has(failureProperty(error, 'code')) && !failureProperty(error, 'errors')) return notFound();
+    throw error;
+  }
+  return vfsStreamResult(vfs, accessPath, { contentType: 'image/jpeg', physicalFile: true, ranges: false, attachment: true });
+}
+
+export async function trickplaySheet(library: TrickplayLibrary, item: TrickplayItem, info: TrickplayInfoRow, index: number | undefined) {
   const folders = item.Type === 'CollectionFolder' ? [item] : await library.getCollectionFolders(item);
   const folderId = folders.find(folder => folder.Type === 'CollectionFolder')?.Id;
   const options = library.options.libraryOptions;
   const libraryOptions = !folderId ? undefined : options instanceof Map ? options.get(wireGuid(folderId)) ?? options.get(folderId)
     : options?.[folderId] ?? options?.[wireGuid(folderId)];
   const directory = trickplayDirectory(item, library.options.dataPath, libraryOptions?.SaveTrickplayWithMedia);
-  if (!directory) return notFound();
-  const filename = imagePathApi(directory).join(directory, `${info.Width} - ${info.TileWidth}x${info.TileHeight}`, `${index}.jpg`);
-  const vfs = fileSystem.vfs, accessPath = fileSystem.accessPath(filename);
-  try { if ((await vfs.stat(accessPath, { signal })).kind !== 'file') return notFound(); }
-  catch (error) {
-    if (missingImage.has(failureProperty(error, 'code')) && !failureProperty(error, 'errors')) return notFound();
-    throw error;
-  }
-  return vfsStreamResult(vfs, accessPath, { contentType: 'image/jpeg', physicalFile: true, ranges: false, attachment: true });
+  if (directory) return imagePathApi(directory).join(directory, `${info.Width} - ${info.TileWidth}x${info.TileHeight}`, `${index}.jpg`);
 }

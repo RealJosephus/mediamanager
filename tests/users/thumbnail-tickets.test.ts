@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ThumbnailTickets } from '../../src/users/thumbnail-tickets.js';
+
+test('a preview grant expires and stays bound to its session, viewer, frame and media version', () => {
+  const tickets = new ThumbnailTickets();
+  const auth = { Client: 'Emby', Device: 'Web', DeviceId: 'player', Version: '1', Token: 'viewer-token', IsAuthenticated: true };
+  const time = new Date('2026-12-01T00:00:00Z');
+  assert.equal(tickets.signer(auth, 'movie/version', 320, time), undefined);
+  tickets.attach(auth, 1, 'viewer');
+  const get = tickets.signer(auth, 'movie/version', 320, time)!;
+  const tag = get(1000);
+  assert.ok(tag && !tag.includes(auth.Token));
+  const read = (scope = 'movie/version', ticks = 1000) => tickets.inspect(tag, scope, ticks, time);
+  assert.equal(read()?.width, 320);
+  assert.equal(read()?.matches(auth), true);
+  assert.equal(read('movie/other')?.matches(auth), false);
+  assert.equal(read('other/version')?.matches(auth), false);
+  assert.equal(read(undefined, 2000)?.matches(auth), false);
+  assert.equal(new ThumbnailTickets().inspect(tag, 'movie/version', 1000, time)?.verify(auth.Token, 'viewer'), false);
+  assert.equal(tickets.inspect(tag, 'movie/version', 1000, new Date('2026-12-01T12:00:00Z')), undefined);
+  assert.equal(tickets.inspect(tag.replace('.320.', '.640.'), 'movie/version', 1000, time)?.matches(auth), false);
+  tickets.attach(auth, 1, 'other');
+  assert.equal(read()?.matches(auth), false);
+  tickets.attach(auth, 2, 'viewer');
+  assert.equal(read()?.matches(auth), false);
+  tickets.attach(auth, 1);
+  assert.equal(read()?.matches(auth), false);
+  tickets.attach(auth, 1, 'viewer');
+  auth.Token = 'new-token';
+  assert.equal(read()?.matches(auth), false);
+});

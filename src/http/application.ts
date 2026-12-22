@@ -10,6 +10,7 @@ import { registerLegacyHlsCacheRoutes } from './legacy-hls-cache-routes.js';
 import { registerSubtitleManagementRoutes } from './subtitle-management-routes.js';
 import { registerVideoVersionRoutes } from './video-version-routes.js';
 import { registerTrickplayRoutes } from './trickplay-routes.js';
+import { registerThumbnailRoutes } from './thumbnail-routes.js';
 import { BinaryResult } from './binary-result.js';
 import { registerClientNetworkRoutes } from './client-network-routes.js';
 import { registerClientDiscoveryRoutes } from './client-discovery-routes.js';
@@ -96,6 +97,7 @@ type ApplicationRequestServices = DomainRouteServices & Parameters<typeof regist
   & Parameters<typeof registerLyricRoutes>[1]
   & Parameters<typeof registerVideoVersionRoutes>[1]
   & Parameters<typeof registerTrickplayRoutes>[1]
+  & Parameters<typeof registerThumbnailRoutes>[1]
   & Parameters<typeof registerSessionControlRoutes>[1]
   & Parameters<typeof registerMetadataRoutes>[1]
   & Parameters<typeof registerImageRoutes>[1]
@@ -271,7 +273,7 @@ export async function createApplication(services?: ApplicationServices) {
   registerTrickplayRoutes(add, services);
   registerSessionControlRoutes(add, services);
   registerMetadataRoutes(add, services);
-  registerImageRoutes(add, services);
+  registerImageRoutes(add, services, registerThumbnailRoutes(add, services));
   registerBrandingRoutes(add, services);
   registerSyncPlayRoutes(add, services);
   registerScheduledTaskRoutes(add, services);

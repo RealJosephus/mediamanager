@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { readAuthorization } from '../core/authorization.js';
+import { ThumbnailTickets } from './thumbnail-tickets.js';
 import type { AuthorizationInfo } from '../core/authorization.js';
 import { domainError, nativeGuid, wireGuid, nativeDate, wireDate, equalsIgnoreCase, scheduleAllowed,
   normalizeMembers, permissionNames } from './native.js';
@@ -122,6 +123,7 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
   declare readonly logger: NonNullable<AuthenticationOptions<Database, User, Dto>['logger']>;
   declare syncPlay?: { isUserActive(userId: string): boolean };
   #loginTails = new Map<string, Promise<unknown>>();
+  #thumbnails = new ThumbnailTickets();
   #passwordLogins = new Map<string, { expires: number; stamp: string }>();
 
   #passwordStamp(user: AuthenticatedUser, remote?: string | null) {
@@ -164,6 +166,35 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
     return result;
   }
 
+  thumbnailSigner(auth: AuthorizationInfo, scope: string, width: number) {
+    return this.#thumbnails.signer(auth, scope, width, this.now());
+  }
+
+  async authenticateThumbnail(tag: string, scope: string, ticks: number, current: AuthorizationInfo) {
+    const ticket = this.#thumbnails.inspect(tag, scope, ticks, this.now());
+    if (!ticket) return;
+    // An explicit credential always takes precedence. Do not retry an expired
+    // or foreign credential with the original viewer's grant.
+    if (current.Token) {
+      if (!ticket.matches(current)) return;
+      return { width: ticket.width };
+    }
+    const token = await this.store.run(async database => {
+      const where = { Id: ticket.id };
+      if (ticket.apiKey) {
+        const [key] = await database.rows('ApiKeys', { where, columns: ['AccessToken'], limit: 1 });
+        if (key && ticket.verify(key.AccessToken)) return key.AccessToken;
+      } else {
+        const [device] = await database.rows('Devices', { where, columns: ['AccessToken', 'UserId'], limit: 1 });
+        if (device && ticket.verify(device.AccessToken, wireGuid(device.UserId))) return device.AccessToken;
+      }
+    }, { readOnly: true });
+    if (!token) return;
+    const auth = await this.authenticate({ query: new URLSearchParams({ ApiKey: token }) }, { skipDeviceUpdate: true });
+    if (!ticket.matches(auth)) return;
+    return { width: ticket.width, auth };
+  }
+
   #authenticateToken(database: Database, auth: RequestAuthentication<User>, token: string, writeDevice: true, skipDeviceUpdate?: boolean): Promise<RequestAuthentication<User>>;
   #authenticateToken(database: Database, auth: RequestAuthentication<User>, token: string, writeDevice: false, skipDeviceUpdate?: boolean): Promise<RequestAuthentication<User> | null>;
   async #authenticateToken(database: Database, auth: RequestAuthentication<User>, token: string, writeDevice: boolean, skipDeviceUpdate = false) {
@@ -187,13 +218,16 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
       result.User = await this.users.loadUser(database, device.UserId);
       result.UserId = result.User ? wireGuid(result.User.Id) : zeroGuid;
       result.IsAdministrator = result.User?.Policy.IsAdministrator ?? false;
+      if (result.User) this.#thumbnails.attach(result, device.Id, result.UserId);
       return result;
     }
     const key = (await database.rows('ApiKeys', { where: { AccessToken: token }, limit: 1 }))[0];
     if (!key) return auth;
-    return { ...auth, IsAuthenticated: true, IsApiKey: true, IsAdministrator: true, Client: key.Name,
+    const result = { ...auth, IsAuthenticated: true, IsApiKey: true, IsAdministrator: true, Client: key.Name,
       Token: key.AccessToken, DeviceId: empty(auth.DeviceId) ? this.serverId : auth.DeviceId,
       Device: empty(auth.Device) ? this.serverName : auth.Device, Version: empty(auth.Version) ? this.serverVersion : auth.Version };
+    this.#thumbnails.attach(result, key.Id);
+    return result;
   }
 
   checkUserAccess(user: User | null | undefined, { remoteEndPoint, ignoreParentalControl = false }: AuthorizationOptions = {}) {

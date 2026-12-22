@@ -21,6 +21,7 @@ export async function attachEmbyMetadata(db: PostgresDatabase, items: readonly I
     // of an explicit override without changing Jellyfin's normalized sort key.
     if (item.ForcedSortName && Object.hasOwn(item, 'SortName')) item.SortName = item.ForcedSortName;
     if (item.LockedFields) item.LockedFields = item.LockedFields.map(linkedFieldName);
+    if (item.Trickplay instanceof Map && item.Trickplay.size) item.HasThumbnailSet = true;
     if (!Array.isArray(item.Tags)) continue;
     const tags = item.Tags.filter((value): value is string => typeof value === 'string' && value.trim() !== '');
     for (const tag of tags) names.add(tag);
