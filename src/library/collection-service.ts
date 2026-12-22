@@ -1,6 +1,6 @@
 import { addCollectionMembers, removeCollectionMembers } from './postgres-collection-mutation.js';
 import { CollectionEventScope } from './collection-event-items.js';
-import { editCollection } from './collection-edit.js';
+import { CollectionReadInterrupted, editCollection } from './collection-edit.js';
 import { nativeTextBytes } from '../database/native-text.js';
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
@@ -288,13 +288,26 @@ export class CollectionService extends EventEmitter {
     // finish before its background worker captures a repository baseline.
     const ready = Promise.all([this.#tail, this.store.currentOperationCompletion()]);
     const id = item.Id;
-    const queued = this.metadata.queue(id, options, 0, { ready });
-    queued?.catch?.(error => {
-      // A following edit may have committed between loading the collection
-      // and saving metadata. Reopen by ID once, outside that stale context.
+    const interrupted = new WeakSet<Promise<void>>();
+    let retriedSave = false;
+    const retry = (error: unknown): Promise<unknown> => {
       if (!(error instanceof MetadataItemChangedError) || error.itemId !== id) throw error;
-      return this.metadata.queue(id, options, 0, { ready: this.#tail });
-    }).catch(error => { try { this.onError(error); } catch { /* Reporting cannot change a completed mutation. */ } });
+      let next = this.#tail;
+      if (error instanceof CollectionReadInterrupted) {
+        // The worker never obtained a snapshot. Admit it once per distinct
+        // overlapping edit after that edit has released the live receiver.
+        if (interrupted.has(error.completed)) throw error;
+        interrupted.add(error.completed);
+        next = Promise.all([next, error.completed]);
+      } else {
+        // A conflict after providers ran may cause observable work on retry.
+        if (retriedSave) throw error;
+        retriedSave = true;
+      }
+      return this.metadata.queue(id, options, 0, { ready: next }).catch(retry);
+    };
+    const queued = this.metadata.queue(id, options, 0, { ready });
+    queued?.catch?.(retry).catch(error => { try { this.onError(error); } catch { /* Reporting cannot change a completed mutation. */ } });
   }
 
   create(options: CollectionCreateOptions = {}) { return this.#enqueueWithConfiguration(admission => this.#create(options, admission)); }

@@ -9,6 +9,7 @@ import { createTestRuntime } from '../helpers/runtime.ts';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import type { ScheduledTaskResult } from '../../src/tasks/refresh-library-task.js';
 import { idKey } from '../../src/library/records.js';
+import { editCollection, observeCollectionEdit } from '../../src/library/collection-edit.js';
 import { MetadataItemChangedError } from '../../src/metadata/metadata-baseline.js';
 import { readTestLinkIds, captureTestEvent } from '../library/collection-test-consumers.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
@@ -226,6 +227,40 @@ test('rapid collection edits retain the last membership after the background que
   await state.runtime.metadata!.drain();
   const collection = await state.runtime.itemCreation!.getItemById(id);
   assert.deepEqual(await state.links(collection!.Id), [idKey(movieIds[1])]);
+  assert.deepEqual(state.errors, []);
+});
+
+test('independent edits can interrupt snapshot reads without consuming the one save retry', {
+  ...enabled, timeout: 60000,
+}, async t => {
+  const state = await setup(t);
+  const manager = state.runtime.collections!;
+  const item = await manager.create({ Name: 'Read admission', ItemIdList: movieIds });
+  const waiting = Promise.withResolvers<void>(), finished = Promise.withResolvers<void>();
+  const options = { ForceSave: true, MetadataRefreshMode: 'FullRefresh' };
+  let admitted = 0, started = 0;
+  state.runtime.metadata!.queue = async (id, current, priority, { ready } = {}) => {
+    assert.equal(id, item.Id);
+    assert.equal(current, options);
+    assert.equal(priority, 0);
+    if (++admitted === 2) waiting.resolve();
+    await ready;
+    const check = observeCollectionEdit(item);
+    ++started;
+    if (started === 2) throw new MetadataItemChangedError(item.Id);
+    if (started === 3) await editCollection(item, () => undefined);
+    check();
+    finished.resolve();
+  };
+  await editCollection(item, async () => {
+    manager.queueCollection(item, options);
+    await waiting.promise;
+    await delay(0);
+    assert.equal(started, 1, 'a retried read must wait for the overlapping edit');
+  });
+  await finished.promise;
+  assert.equal(admitted, 4);
+  assert.equal(started, 4);
   assert.deepEqual(state.errors, []);
 });
 
