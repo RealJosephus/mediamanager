@@ -36,7 +36,9 @@ Format 3 stores scheduled task history on the host filesystem used by the schedu
 
 With `randomRead: true`, an adapter can implement `openReadSnapshot(path, { signal })`. The handle has `kind: 'file'`, a `bigint` `size`, a `version`, `readAt(position, buffer)` and `close()`. Each read fills the buffer from the same open object at the given `bigint` offset or rejects a change. Optional `verify()` checks the handle before serving another range. Local holds one file descriptor.
 
-Optional `openResponse(path, { signal, rangeHeader, ifRange, requestHeaders })` returns `{ statusCode, headers, contentLength, stream, close }`, including upstream errors and their bodies. `openRead` rejects a failed read. VFS derives a 200 or 206 response for byte-only adapters. The HTTP adapter reports headers for the delivered body, drops the compressed length after decoding, and releases requests, responses, decoders and sockets on close or abort.
+Optional `openResponse(path, { signal, rangeHeader, ifRange, requestHeaders, identityEncoding })` returns `{ statusCode, headers, contentLength, stream, close }`, including upstream errors and their bodies. `openRead` rejects a failed read. VFS derives a 200 or 206 response for byte-only adapters. The HTTP adapter reports headers for the delivered body, drops the compressed length after decoding, and releases requests, responses, decoders and sockets on close or abort.
+
+For `identityEncoding: true`, request `Accept-Encoding: identity` from HTTP origins and reject encoded media before decoding. A byte window indexes the original file. A single range must contain one contiguous sequence of bytes. Use `isMultipartResponse` from `@mediamanager/plugin-sdk/storage/range` to reject multipart bodies for single ranges even if their outer length and `Content-Range` look correct.
 
 ## Watch handles
 

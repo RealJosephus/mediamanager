@@ -104,6 +104,8 @@ export interface StorageReadOptions extends StorageRequest {
 
 export interface StorageResponseOptions extends StorageRequest {
   rangeHeader?: string;
+  /** Request the original byte representation for consumers with absolute file offsets. */
+  identityEncoding?: boolean;
   ifRange?: string | string[];
   requestHeaders?: Headers | StorageHeaders;
 }

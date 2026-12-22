@@ -5,7 +5,7 @@ import type { ReadableStreamReadResult } from 'node:stream/web';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { StorageError, checkAbort, requireCapability, waitForStorageRead } from '@mediamanager/plugin-sdk/storage/errors';
 import { baseName, isWithin, normalizePath, parentPath, validateName } from '@mediamanager/plugin-sdk/storage/paths';
-import { normalizeRange, parseContentRange, rangeHeader, resolveRange, unsignedInteger } from '@mediamanager/plugin-sdk/storage/range';
+import { isMultipartResponse, normalizeRange, parseContentRange, rangeHeader, resolveRange, unsignedInteger } from '@mediamanager/plugin-sdk/storage/range';
 import type {
   AdapterListOptions, StorageAdapter, StorageCapabilities, StorageDeleteOptions, StorageDirectoryEntry,
   StorageDirectoryPage, StorageMkdirOptions, StorageReadHandle, StorageReadOptions, StorageRenameOptions,
@@ -716,7 +716,7 @@ export class WebDavAdapter implements StorageAdapter {
         }
         throw error;
       }
-      if (response.headers.has('content-encoding') && response.headers.get('content-encoding') !== 'identity') {
+      if ((response.headers.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity') {
         throw invalidResponse('WebDAV encoded a raw byte response.');
       }
       const version = entityTag(response.headers.get('etag'));
@@ -742,6 +742,7 @@ export class WebDavAdapter implements StorageAdapter {
       const contentLength = exactLength(response.headers.get('content-length'));
       if (rangeHonored) {
         if (!requestedRange) throw invalidResponse('WebDAV returned an unsolicited partial response.');
+        if (isMultipartResponse(response.headers.get('content-type'))) throw invalidResponse('WebDAV returned multiple parts for a single range.');
         const parsed = parseContentRange(response.headers.get('content-range'));
         range = { start: parsed.start, end: parsed.end };
         totalSize = parsed.totalSize;

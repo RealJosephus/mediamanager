@@ -727,6 +727,10 @@ test('WebDAV conditional reads reject unproven versions, encoding and truncated 
     }
     if (mode === 'different-etag') { response.writeHead(200, { ETag: '"v2"', 'Content-Length': '10' }); response.end('0123456789'); }
     else if (mode === 'encoded') { response.writeHead(200, { ETag: '"v1"', 'Content-Encoding': 'gzip' }); response.end('not-compressed'); }
+    else if (mode === 'multipart') {
+      response.writeHead(206, { 'Content-Range': 'bytes 0-9/10', 'Content-Length': '10', 'Content-Type': 'multipart/mixed; boundary=m' });
+      response.end('0123456789');
+    }
     else if (mode === 'truncate') { response.writeHead(200, { ETag: '"v1"', 'Content-Length': '10' }); response.end('short'); }
     else { response.writeHead(200, { 'Content-Length': '10' }); response.end('0123456789'); }
   });
@@ -738,6 +742,8 @@ test('WebDAV conditional reads reject unproven versions, encoding and truncated 
   await assert.rejects(adapter.openRead('/bytes', { ifMatch: '"v1"' }), { code: 'version-changed' });
   mode = 'encoded';
   await assert.rejects(adapter.openRead('/bytes'), { code: 'invalid-response' });
+  mode = 'multipart';
+  await assert.rejects(adapter.openRead('/bytes', { range: { start: 0 } }), { code: 'invalid-response' });
   mode = 'truncate';
   await assert.rejects(read(await adapter.openRead('/bytes')), (error) => ['invalid-response', 'unavailable'].includes((failureProperty(error, 'code') as string)));
 });

@@ -6,7 +6,7 @@ import { isUint8Array } from 'node:util/types';
 import { Transform } from 'node:stream';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { StorageError, checkAbort } from '@mediamanager/plugin-sdk/storage/errors';
-import { normalizeRange, rangeHeader, parseContentRange, resolveRange } from '@mediamanager/plugin-sdk/storage/range';
+import { isMultipartResponse, normalizeRange, rangeHeader, parseContentRange, resolveRange } from '@mediamanager/plugin-sdk/storage/range';
 import { sourceUriFromPath, sourceUriWithin } from '@mediamanager/plugin-sdk/storage/uri';
 import { approveOutboundDestination } from '@mediamanager/plugin-sdk/metadata/outbound-fetch';
 import type {
@@ -292,7 +292,7 @@ export class HttpAdapter implements StorageAdapter {
       const userAgent = header ?? requestHeaders['User-Agent'] ?? requestHeaders['user-agent'];
       const headers: Record<string, unknown> = {
         'User-Agent': userAgent || 'Jellyfin-Server/13.0.0', Accept: 'application/json; q=1.0, application/xml; q=0.9, */*; q=0.8',
-        'Accept-Encoding': 'gzip, deflate, br' };
+        'Accept-Encoding': options.identityEncoding ? 'identity' : 'gzip, deflate, br' };
       if (options.rangeHeader !== undefined) headers.Range = options.rangeHeader;
       if (options.ifRange !== undefined) headers['If-Range'] = options.ifRange;
       if (options.ifMatch !== undefined) headers['If-Match'] = options.ifMatch;
@@ -301,6 +301,13 @@ export class HttpAdapter implements StorageAdapter {
       scope.progress();
       const statusCode = upstream.statusCode;
       if (statusCode === undefined) throw new StorageError('invalid-response', 'The HTTP source did not return a status code.');
+      if (options.identityEncoding && statusCode >= 200 && statusCode < 300
+        && (upstream.headers['content-encoding'] ?? 'identity').toLowerCase() !== 'identity') {
+        throw new StorageError('invalid-response', 'The HTTP source encoded a raw byte response.');
+      }
+      if (statusCode === 206 && (options.identityEncoding || options.range) && isMultipartResponse(upstream.headersDistinct['content-type'])) {
+        throw new StorageError('invalid-response', 'The HTTP source returned multiple parts for a single range.');
+      }
       const { body, wireDecoder } = decodeContent(upstream, upstream.headers['content-encoding'], scope);
       const contentLength = wireDecoder ? null : length(upstream.headers['content-length']);
       const responseHeaders: Record<string, string> = { 'accept-ranges': upstream.headers['accept-ranges'] ?? (statusCode === 206 ? 'bytes' : 'none') };

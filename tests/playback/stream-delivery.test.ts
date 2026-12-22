@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import { Readable } from 'node:stream';
+import { gzipSync } from 'node:zlib';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import test, { type TestContext } from 'node:test';
 import { createProxyFetchHandler, stripMatroskaClusterBuffer } from '@mediamanager/proxy';
 import { AListAdapter } from '../../plugins/alist/adapter.js';
+import { failureProperty } from '../../src/core/operation-failure.js';
 import { vfsStreamResult } from '../../src/http/binary-result.js';
 import { remoteStaticRequestHeaders, remoteStaticStreamResult } from '../../src/playback/remote-static.js';
 import { bindStreamDelivery, bindStreamDeliveryQuery, negotiateStreamDelivery, readStreamProxy } from '../../src/playback/stream-delivery.js';
@@ -44,9 +46,15 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
   const bytes = Buffer.from([0x1f, 0x43, 0xb6, 0x75, 0x8a, 0xe7, 0x81, 0, 0xa3, 0x85, 0x81, 0, 0, 0x80, 66]);
   const end = bytes.length - 1;
   const requests: unknown[] = [];
+  const encodings: (string | undefined)[] = [];
+  let fault = '';
   const origin = await listen(t, createServer((request, response) => {
     requests.push([request.headers['user-agent'], request.headers.range, request.headers['if-range'], request.headers.authorization]);
-    response.writeHead(206, { 'Content-Range': `bytes 0-${end}/${bytes.length}`, 'Content-Length': bytes.length, ETag: '"current"' }).end(bytes);
+    encodings.push(request.headers['accept-encoding']?.toString());
+    const body = fault === 'encoded' ? gzipSync(bytes) : bytes;
+    if (fault === 'encoded') response.setHeader('Content-Encoding', 'gzip');
+    if (fault === 'multipart') response.setHeader('Content-Type', 'Multipart/byteranges; boundary=multi');
+    response.writeHead(206, { 'Content-Range': `Bytes 0-${end}/${bytes.length}`, 'Content-Length': body.length, ETag: '"current"' }).end(body);
   }));
   const storage = await openHttpStorage();
   t.after(() => storage.close());
@@ -56,7 +64,8 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
   const reader: Pick<VirtualFileSystem, 'openResponse'> = {
     async openResponse(path, options) {
       const handle = await storage.vfs.openResponse(path, options);
-      return { ...handle, stream: (async function* () { pulls++; yield* handle.stream; })(),
+      const headers = fault === 'adapter' ? { ...handle.headers, 'content-type': ['video/x-matroska', 'multipart/mixed'] } : handle.headers;
+      return { ...handle, headers, stream: (async function* () { pulls++; yield* handle.stream; })(),
         async close() { closes++; await handle.close(); } };
     },
   };
@@ -67,7 +76,10 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
       const result = selection ? await negotiateStreamDelivery(reader, path, 'video/x-matroska', selection, original, undefined,
         { requestHeaders: remoteStaticRequestHeaders(source) }) : original;
       await result.send(req, res);
-    } catch (error) { res.destroy(error instanceof Error ? error : undefined); }
+    } catch (error) {
+      if (failureProperty(error, 'status') === 502 && !res.headersSent) res.writeHead(502).end();
+      else res.destroy(error instanceof Error ? error : undefined);
+    }
   }));
   const headers = { 'If-Range': '"current"' };
   const head = await fetch(app + '/window', { method: 'HEAD', headers });
@@ -82,6 +94,27 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
   assert.equal(pulls, 2);
   assert.equal(closes, 3);
   assert.deepEqual(requests, Array(3).fill(['PrivateMediaClient/1', 'bytes=0-' + end, '"current"', undefined]));
+  assert.deepEqual(encodings.splice(0), ['identity', 'gzip, deflate, br', 'identity']);
+  for (fault of ['multipart', 'encoded', 'adapter']) {
+    for (const method of ['GET', 'HEAD']) {
+      const response = await fetch(app + '/window', { method, headers });
+      assert.equal(response.status, 502, fault);
+      assert.equal(response.headers.has('x-stream-window-range'), false);
+      assert.equal((await response.arrayBuffer()).byteLength, 0);
+    }
+  }
+  assert.deepEqual(encodings.splice(0), Array(6).fill('identity'));
+  assert.equal(pulls, 2);
+  assert.equal(closes, 5);
+  fault = 'multipart';
+  await assert.rejects(storage.vfs.openRead(path, { range: { start: 0, end } }), { code: 'invalid-response' });
+  fault = 'encoded';
+  const decoded = await fetch(app + '/raw', { headers: { Range: 'bytes=0-' + end } });
+  assert.equal(decoded.status, 206);
+  assert.deepEqual(Buffer.from(await decoded.arrayBuffer()), bytes);
+  assert.equal(encodings.at(-1), 'gzip, deflate, br');
+  assert.equal(pulls, 3);
+  assert.equal(closes, 6);
 });
 
 test('VFS stream policy serves all four routes, refreshes direct URLs and keeps legacy byte offsets', async t => {

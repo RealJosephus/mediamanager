@@ -8,6 +8,11 @@ export type NormalizedByteRange = SuffixRange | { start: bigint; end: bigint | n
 export type ByteRangeInput = { start: ExactInteger; end?: ExactInteger | null; suffix?: never }
   | { suffix: ExactInteger; start?: never; end?: never };
 
+export function isMultipartResponse(value: string | readonly string[] | null | undefined): boolean {
+  const type = typeof value === 'string' ? value : value?.join(',');
+  return /(?:^|,)\s*multipart\//iu.test(type ?? '');
+}
+
 export function singleRange(value?: string): ByteRange | undefined {
   if (value === undefined) return undefined;
   const match = /^bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$/i.exec(value);

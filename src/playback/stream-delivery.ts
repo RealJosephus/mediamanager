@@ -4,6 +4,7 @@ import { buildSignedProxyUrl, createMatroskaStripStream, matchesMediaValidator, 
 import { BinaryResult, binaryStreamResult, isEntityTag } from '../http/binary-result.js';
 import { BindingError, httpError, type QueryValues } from '../http/binding.js';
 import type { StorageResponseHandle, StorageResponseOptions, StorageStreamSource } from '../storage/contracts.js';
+import { isMultipartResponse } from '../storage/range.js';
 import type { StorageStreamMode, VirtualFileSystem } from '../storage/vfs.js';
 import { validStreamUrl, type ProxyCredentials } from './stream-proxy.js';
 export { readStreamProxy } from './stream-proxy.js';
@@ -65,7 +66,7 @@ type DeliveryResult = BinaryResult<Promise<void>>;
 type Window = NonNullable<StreamDeliverySelection['window']>;
 
 function matchesWindow(contentRange: unknown, window: Window) {
-  const match = typeof contentRange === 'string' && /^bytes (\d+)-(\d+)\/(\d+)$/u.exec(contentRange);
+  const match = typeof contentRange === 'string' && /^bytes (\d+)-(\d+)\/(\d+)$/iu.exec(contentRange);
   return match && Number(match[1]) === window.start && Number(match[2]) === window.end
     && BigInt(match[3]) > BigInt(window.end);
 }
@@ -82,14 +83,15 @@ function matchesSource(ifRange: StorageResponseOptions['ifRange'], tag: unknown,
 async function openClusterWindow(
   storage: DeliveryStorage, path: string, window: Window, options: StorageResponseOptions, headOnly: boolean,
 ): Promise<StorageResponseHandle> {
-  const handle = await storage.openResponse(path, { ...options, rangeHeader: `bytes=${window.start}-${window.end}` });
+  const handle = await storage.openResponse(path, { ...options, identityEncoding: true, rangeHeader: `bytes=${window.start}-${window.end}` });
   try {
     const contentRange = handle.headers['content-range'];
     const sourceTag = handle.headers.etag ?? handle.entityTag;
     const sourceModified = mediaModificationDate(handle.headers['last-modified']);
     const windowLength = window.end - window.start + 1;
     if (handle.statusCode !== 206 || typeof contentRange !== 'string' || !matchesWindow(contentRange, window)
-      || (handle.headers['content-encoding'] ?? 'identity') !== 'identity'
+      || String(handle.headers['content-encoding'] ?? 'identity').toLowerCase() !== 'identity'
+      || isMultipartResponse(handle.headers['content-type'])
       || handle.headers['content-length'] !== undefined && handle.headers['content-length'] !== String(windowLength)
       || !matchesSource(options.ifRange, sourceTag, sourceModified)
       || handle.contentLength != null && Number(handle.contentLength) !== windowLength) {
@@ -160,7 +162,7 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
       const contentLength = !window && upstream.status === 206
         ? mediaRangeLength(options.rangeHeader, headers.get('If-Range'), upstream.headers, { requireTotal: true }) : undefined;
       if ((upstream.headers.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity'
-        || /(?:^|,)\s*multipart\//iu.test(upstream.headers.get('content-type') ?? '')
+        || isMultipartResponse(upstream.headers.get('content-type'))
         || upstream.headers.get('x-stream-strip-mode') !== 'server-proxy'
         || upstream.headers.get('x-stream-window-layout') !== (window?.layout ?? null)
         || !window && (upstream.headers.has('x-stream-window-range') || upstream.headers.has('x-stream-keep-tracks')
