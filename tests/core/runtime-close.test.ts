@@ -11,6 +11,9 @@ import path from 'node:path';
 import { inspect } from 'node:util';
 import { createRuntime } from '../../src/runtime.js';
 import { createTestRuntime } from '../helpers/runtime.ts';
+import { MetadataRegistry } from '../../src/metadata/registry.js';
+import type { createUserViewDynamicImagePlugin } from '../../src/metadata/user-view-dynamic-image-provider.js';
+import type { NativeItemEntity } from '../../src/library/native-item-entity-contracts.js';
 import { validationExecutable } from '../../tools/validation/paths.ts';
 import { PluginHost } from '../../src/plugins/host.js';
 import { ProbeReadBridge } from '../../src/storage/probe-bridge.js';
@@ -326,6 +329,62 @@ test('runtime without application paths serves users without starting a library 
     await runtime.close();
     await assert.rejects(database.rows('Users'), /not open|closed/iu);
   } finally {
+    try { if (runtime) await runtime.close(); else await database.close(); }
+    finally { await dropPostgresTestDatabase(database); }
+  }
+});
+
+test('runtime cancels detached view images before a late user lookup can enter closing channel providers', {
+  skip: !postgresTestConnectionString, timeout: 60000,
+}, async t => {
+  const database = await createPostgresTestDatabase(null, 'runtime_view_close');
+  const reading = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const events: string[] = [], errors: unknown[] = [];
+  let runtime: Awaited<ReturnType<typeof createTestRuntime>> | undefined;
+  try {
+    runtime = await createTestRuntime({ database, serverId: 'runtime-view-close', configuration: { UICulture: 'en-US' },
+      onError: error => { errors.push(error); } });
+    const { users, library, channels } = runtime;
+    const user = await users.createUser({ Name: 'View owner' });
+    const views = library.userViews, { registry } = views.metadata;
+    assert.ok(registry instanceof MetadataRegistry);
+    const provider = requireFixture(registry.plugins().find(entry => entry.id === 'builtin-user-view-dynamic-images')?.providers[0],
+      'registered dynamic view images') as ReturnType<typeof createUserViewDynamicImagePlugin>['providers'][number];
+    const id = '89b291e5eb2b4d7da527b766c97a584f';
+    const getUser = users.getUser.bind(users);
+    t.mock.method(users, 'getUser', async (value: string) => {
+      const owner = await getUser(value);
+      events.push('reading');
+      reading.resolve();
+      await resume.promise;
+      return owner;
+    });
+    const closeChannels = channels.close.bind(channels);
+    t.mock.method(channels, 'close', () => {
+      events.push('channels');
+      const closing = closeChannels();
+      resume.resolve();
+      return closing;
+    });
+    const query = t.mock.method(library, 'withItemQueryPlan');
+    views.metadata.refresh = async (_reference, options) => {
+      options?.signal?.addEventListener('abort', () => events.push('cancelled'), { once: true });
+      try {
+        await provider.hasChanged({ Id: id, Type: 'UserView', ViewType: 'movies', UserId: user.Id },
+          { metadataPath: os.tmpdir(), signal: options?.signal });
+        return { changed: false, UpdateType: 0, Failures: 0 };
+      } finally { events.push('finished'); }
+    };
+    const item = testDouble<NativeItemEntity>({ Id: id });
+    views.queueRefresh(item);
+    views.queueRefresh(item);
+    await reading.promise;
+    await runtime.close();
+    assert.deepEqual(events, ['reading', 'cancelled', 'channels', 'finished']);
+    assert.equal(query.mock.callCount(), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    resume.resolve();
     try { if (runtime) await runtime.close(); else await database.close(); }
     finally { await dropPostgresTestDatabase(database); }
   }

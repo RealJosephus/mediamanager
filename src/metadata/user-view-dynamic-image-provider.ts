@@ -21,12 +21,13 @@ const remote = (image: CoverImage) => /^http/iu.test(image.Path);
 interface UserViewImageOptions {
   library: UserViewImageLibrary & { options: CoverLibraryOptions; onError(error: unknown): unknown; userViews?: { images: Pick<MetadataImages, 'saveImage'> } };
   users: Pick<UserService, 'getUser'>;
+  shutdown?: AbortSignal;
   images?: Pick<MetadataImages, 'saveImage'>;
   compose?: ComposeCover;
 }
 
 /** The provider runs the actual view query, including its native null-user failure. */
-export function createUserViewDynamicImagePlugin({ library, users, images: metadataImages, compose = composeUserViewCollage }: UserViewImageOptions) {
+export function createUserViewDynamicImagePlugin({ library, users, shutdown, images: metadataImages, compose = composeUserViewCollage }: UserViewImageOptions) {
   if (!library || !users) throw new TypeError('Dynamic UserView images require the library and users.');
   const activeMetadataPath = (context: CoverImageContext) => context.metadataPath || library.options.metadataPath
     || (library.options.programDataPath && imagePathApi(library.options.programDataPath).join(library.options.programDataPath, 'metadata'));
@@ -38,7 +39,11 @@ export function createUserViewDynamicImagePlugin({ library, users, images: metad
   const candidates = async <Result>(view: UserViewCoverItem, operation: (selected: CoverImageSelection) => Result | PromiseLike<Result>): Promise<Result> => {
     // Native GetItemsWithImages has no cancellation token. Its synchronous
     // query result/error precedes the cancellation-aware SaveImage stage.
+    // Runtime shutdown closes admission to the dependencies of both reads.
+    // Check lifetime separately from the caller's refresh token.
+    shutdown?.throwIfAborted();
     const user = nonemptyId(view.UserId) ? await users.getUser(view.UserId) : null;
+    shutdown?.throwIfAborted();
     return withUserViewImageCandidates(library, view, user, operation);
   };
   const provider = { id: 'user-view-dynamic-images', name: 'Dynamic Image Provider', kind: 'custom', itemTypes: ['UserView'],

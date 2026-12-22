@@ -222,6 +222,7 @@ export async function createRuntime(options: RuntimeOptions) {
   let logDirectoryPath = absoluteApplicationPath(initialLogDirectoryPath, 'logDirectoryPath');
   const rollback: (() => unknown)[] = [];
   let cancelMetadata: () => unknown = () => {};
+  let cancelViewRefreshes: () => void = () => {};
   let configuredStorage: RuntimeStorage | undefined;
   let closing: Promise<void> | undefined;
   try {
@@ -919,6 +920,7 @@ export async function createRuntime(options: RuntimeOptions) {
   metadataUpdates ??= images.metadataUpdates;
   const userViews = new UserViewService({ fileSystem, library, users, updates: metadataUpdates, metadata, images: metadataImages, refreshes });
   library.userViews = userViews;
+  cancelViewRefreshes = () => userViews.cancelRefreshes();
   rollback.push(() => userViews.dispose());
   const metadataEditor = new MetadataEditorService({ library, get configuration() { return currentConfiguration(); }, configurationStore, localization });
   rollback.push(() => metadataEditor.close());
@@ -1068,6 +1070,9 @@ export async function createRuntime(options: RuntimeOptions) {
       const fallbackFontsClosing = attempt(() => fallbackFonts.close());
       application.webSockets?.beginClose();
       sessions.beginClose();
+      // Stop detached view work before a user lookup can resume into a
+      // closed channel provider. Foreground navigation drains with requests.
+      cancelViewRefreshes();
       const channelsClosing = attempt(() => channels.close());
       const guideClosing = attempt(() => liveTvGuide?.close());
       // An admitted guide can still reach its token-independent image phase
@@ -1263,6 +1268,7 @@ export async function createRuntime(options: RuntimeOptions) {
     const errors = [error];
     // Late initialization may already have admitted a provider through the
     // shared scheduler. Cancel before any rollback owner waits for that work.
+    try { cancelViewRefreshes(); } catch (cancelError) { errors.push(cancelError); }
     try { cancelMetadata(); } catch (cancelError) { errors.push(cancelError); }
     for (const dispose of rollback.reverse()) {
       try { await dispose(); }

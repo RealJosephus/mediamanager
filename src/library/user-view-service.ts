@@ -123,13 +123,13 @@ export class UserViewService {
       if (!hasPluginRegistry(registry)) throw new TypeError('Dynamic user-view images require a plugin registry.');
       if (!registry.plugins().some(plugin => plugin.id === 'builtin-user-view-dynamic-images')) {
         if (typeof registry.register !== 'function') throw new TypeError('Installing dynamic user-view images requires a writable plugin registry.');
-        registry.register(createUserViewDynamicImagePlugin({ library, users }));
+        registry.register(createUserViewDynamicImagePlugin({ library, users, shutdown: this.#refreshLifetime.signal }));
       }
     }
   }
 
   queueRefresh(item: NativeItemEntity, { forceSave = true } = {}) {
-    if (this.#closing) return;
+    if (this.#refreshLifetime.signal.aborted) return;
     // ProviderManager retains every enqueue, including repeated ids. Selection
     // of unchanged providers happens inside the metadata service, not here.
     this.#refreshQueue.push({ item, forceSave, ready: this.store.currentOperationCompletion() });
@@ -137,7 +137,7 @@ export class UserViewService {
   }
 
   #startProcessing() {
-    if (this.#processing || this.#closing || !this.#refreshQueue.length) return;
+    if (this.#processing || this.#refreshLifetime.signal.aborted || !this.#refreshQueue.length) return;
     this.#processing = this.#processRefreshQueue().finally(() => {
       this.#processing = undefined;
       this.#startProcessing();
@@ -145,7 +145,7 @@ export class UserViewService {
   }
 
   async #processRefreshQueue() {
-    while (!this.#closing && this.#refreshQueue.length) {
+    while (!this.#refreshLifetime.signal.aborted && this.#refreshQueue.length) {
       // Named views all use Normal priority. CLR PriorityQueue replaces the
       // removed root with the last node; equal priorities do not sift down.
       const { item, forceSave, ready } = this.#refreshQueue[0];
@@ -158,7 +158,7 @@ export class UserViewService {
         // connection or competing with foreground admission.
         await this.store.runDetached(async () => {
           await ready;
-          if (this.#closing) return;
+          if (this.#refreshLifetime.signal.aborted) return;
           this.refreshes?.reportStarted(item);
           try {
             const refresh = () => this.metadata.refresh(item.Id, { MetadataRefreshMode: 'Default', ImageRefreshMode: 'Default',
@@ -171,8 +171,9 @@ export class UserViewService {
         });
       } catch (error) {
         // Cancellation by an individual provider is a failed refresh and must
-        // not cancel later entries. Only disposal stops this queue.
-        if (!this.#refreshLifetime.signal.aborted) {
+        // not cancel later entries. Report independent failures during drain.
+        const lifetime = this.#refreshLifetime.signal;
+        if (!lifetime.aborted || (error !== lifetime.reason && failureProperty(error, 'name') !== 'AbortError')) {
           try { this.library.onError(error); } catch { /* Background observers cannot break queue cleanup. */ }
         }
       }
@@ -362,15 +363,18 @@ export class UserViewService {
     if (this.#closing) throw Object.assign(new Error('UserView refresh scheduling is closed.'), { code: 'closed' });
   }
   close() { return this.#closePromise ??= this.#close(); }
+  cancelRefreshes() {
+    this.#refreshLifetime.abort();
+    this.#refreshQueue.length = 0;
+  }
   dispose() {
     if (this.#closing) return;
     this.#closing = true;
-    this.#refreshLifetime.abort();
+    this.cancelRefreshes();
   }
   async #close() {
     this.dispose();
     await this.drain();
-    this.#refreshQueue.length = 0;
     if (this.ownsMetadata) await this.metadata.close();
     if (this.ownsImages) { await this.images.close(); await this.images.processor.close?.(); }
   }
