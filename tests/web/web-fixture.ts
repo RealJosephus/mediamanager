@@ -144,7 +144,7 @@ export async function serveWebClient(root: string) {
     }) };
 }
 
-export type WebLibrary = boolean | 'photos' | 'collections' | 'series' | 'concert';
+export type WebLibrary = boolean | 'photos' | 'collections' | 'series' | 'concert' | 'books';
 
 /** Import the current native database, then use the production entry and public APIs. */
 export async function createWebServerFixture({ populated = false, audioFixture, resumePlayback = false, timeline = false,
@@ -216,6 +216,19 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
         await copyFile(audioFixture, path.join(mediaRoot, second));
         media.files[second] = media.files[name];
       }
+    } else if (populated === 'books') {
+      const { PDFDocument, rgb } = await import('pdf-lib');
+      const document = await PDFDocument.create();
+      for (const color of [rgb(1, 0, 0), rgb(0, 1, 0), rgb(0, 0, 1)]) {
+        const page = document.addPage([360, 480]);
+        page.drawRectangle({ width: 360, height: 480, color });
+      }
+      const name = 'Coastal Atlas', file = name + '.pdf', filename = path.join(mediaRoot, file);
+      await mkdir(mediaRoot);
+      const bytes = await document.save();
+      await writeFile(filename, bytes);
+      media = { name, libraryName: 'Web Books', filename,
+        files: { [file]: { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } } };
     } else if (populated === 'photos') {
       const name = 'Coastal walks', album = path.join(mediaRoot, name);
       await mkdir(album, { recursive: true });
@@ -339,7 +352,8 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
     if (media) {
       // The controlled NFO/image consumer has no external metadata dependency.
       assert.equal((await administratorRequest(pluginActivationPath('tmdb', application.plugins.get('tmdb').version, false), { method: 'POST' })).status, 204);
-      const collectionType = audioFixture ? 'music' : populated === 'photos' ? 'homevideos' : populated === 'series' ? 'tvshows' : 'movies';
+      const collectionType = audioFixture ? 'music' : populated === 'photos' ? 'homevideos' : populated === 'series' ? 'tvshows'
+        : populated === 'books' ? 'books' : 'movies';
       assert.equal((await administratorRequest(`/Library/VirtualFolders?name=${encodeURIComponent(media.libraryName)}&collectionType=${collectionType}&refreshLibrary=false`, {
         method: 'POST', body: { LibraryOptions: { PathInfos: [{ Path: mediaRoot }], EnableRealtimeMonitor: false,
           ...timeline && { EnableTrickplayImageExtraction: true, ExtractTrickplayImagesDuringLibraryScan: false },
@@ -355,6 +369,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       await application.metadata!.drain();
       const discovered = await administratorRequest(audioFixture
         ? '/Items?IncludeItemTypes=Audio&Recursive=true&Fields=Path,MediaStreams'
+        : populated === 'books' ? '/Items?IncludeItemTypes=Book&Recursive=true&Fields=Path'
         : populated === 'photos' ? '/Items?IncludeItemTypes=PhotoAlbum&Recursive=true&Fields=Path,ChildCount'
         : populated === 'series' ? '/Items?IncludeItemTypes=Series&Recursive=true&Fields=Path,ChildCount'
         : '/Items?IncludeItemTypes=Movie&Recursive=true&Fields=MediaSources,Overview,Path');
@@ -364,6 +379,12 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       media.item = populated === 'collections' ? items.find((item: { Name: string }) => item.Name === media!.name)
         : populated === 'concert' ? items.find((item: { Path: string }) => item.Path === media!.filename) : items[0];
       if (audioFixture) assert.equal(fixtureValue(media, "item", "Path"), media.filename);
+      else if (populated === 'books') {
+        assert.equal(media.item?.Path, media.filename);
+        assert.equal(media.item?.Name, media.name);
+        assert.equal(media.item?.MediaType, 'Book');
+        assert.equal(media.item?.RunTimeTicks, 30000);
+      }
       else if (populated === 'photos') {
         assert.equal(media.item?.Name, media.name);
         assert.equal(media.item?.ChildCount, 2);
