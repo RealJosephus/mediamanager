@@ -4,6 +4,84 @@ import { administrator } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
+test('Jellyfin Web groups two movies from multi-select, switches editions and separates them from details', {
+  timeout: 240000,
+}, async t => {
+  let step = 'read the movie library';
+  const mutations: Array<{ method: string; path: string; status: number }> = [];
+  t.after(() => t.diagnostic(JSON.stringify({ step, mutations })));
+  const { fixture, page, check } = await administrator(t, undefined, 'collections', tab => tab.on('response', response => {
+    const path = new URL(response.url()).pathname, method = response.request().method();
+    if (path.startsWith('/Videos/') && ['POST', 'DELETE'].includes(method)) mutations.push({ method, path, status: response.status() });
+  }));
+  async function movies() {
+    const response = await fixture.administratorRequest('/Items?Recursive=true&IncludeItemTypes=Movie&Fields=MediaSources&UserId=' + fixture.userId);
+    assert.equal(response.status, 200);
+    return (await response.json()).Items as Array<{ Id: string; Name: string; MediaSources: Array<{ Id: string; Type: string }> }>;
+  }
+  const items = await movies();
+  const first = items.find(row => row.Name === 'Web feature'), second = items.find(row => row.Name === 'Second showing');
+  assert.ok(first && second);
+  const ids = [first.Id, second.Id].sort();
+  const paint = () => page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const card = (id: string) => page.locator('.page:not(.hide) .card[data-id="' + id + '"]:visible').first();
+  const response = (method: string, route: string) => page.waitForResponse(row =>
+    row.request().method() === method && new URL(row.url()).pathname === route);
+  const shelf = page.locator('#indexPage a[aria-label="Web Movies"]');
+  await shelf.waitFor();
+  await paint();
+  await shelf.click();
+  step = 'select both films';
+  await card(first.Id).waitFor();
+  await card(second.Id).waitFor();
+  await paint();
+  const library = page.url();
+  await card(first.Id).hover();
+  await page.mouse.down();
+  try { await page.locator('.itemSelectionCount').filter({ hasText: /^1$/u }).waitFor(); }
+  finally { await page.mouse.up(); }
+  await card(second.Id).locator('.itemSelectionPanel').click();
+  await page.locator('.itemSelectionCount').filter({ hasText: /^2$/u }).waitFor();
+  await page.locator('.btnSelectionPanelOptions').click();
+  step = 'group the selection';
+  const [merge] = await Promise.all([response('POST', '/Videos/MergeVersions'),
+    page.locator('button[data-id="groupvideos"]').click()]);
+  assert.equal(merge.status(), 204);
+  assert.deepEqual(new URL(merge.url()).searchParams.get('Ids')?.split(',').sort(), ids);
+  await page.locator('.selectionCommandsPanel').waitFor({ state: 'detached' });
+  const grouped = await movies();
+  assert.equal(grouped.length, 1);
+  const primary = grouped[0]!;
+  assert.deepEqual(primary.MediaSources.map(source => source.Id).sort(), ids);
+  const alternate = primary.MediaSources.find(source => source.Type === 'Grouping');
+  assert.ok(alternate && alternate.Id !== primary.Id);
+  step = 'read the group and switch versions';
+  const link = card(primary.Id).locator('.cardText a[title="' + primary.Name + '"]');
+  await link.waitFor();
+  await paint();
+  await link.click();
+  const details = page.locator('#itemDetailPage:visible');
+  const selector = details.locator('.selectSource');
+  await selector.waitFor();
+  assert.deepEqual((await selector.locator('option').evaluateAll(options => options.map(row => row.getAttribute('value')))).sort(), ids);
+  await selector.selectOption(primary.Id);
+  await selector.selectOption(alternate.Id);
+  assert.equal(await selector.inputValue(), alternate.Id);
+  step = 'separate the versions';
+  await details.locator('.btnSplitVersions').click();
+  const [split] = await Promise.all([response('DELETE', '/Videos/' + primary.Id + '/AlternateSources'),
+    page.locator('.btnOption[data-id="ok"]').click()]);
+  assert.equal(split.status(), 204);
+  await details.locator('.btnSplitVersions').waitFor({ state: 'hidden' });
+  const separate = await movies();
+  assert.deepEqual(separate.map(item => item.Id).sort(), ids);
+  for (const film of separate) assert.deepEqual(film.MediaSources.map(row => row.Id), [film.Id]);
+  step = 'return to the library';
+  await page.goto(library);
+  for (const id of ids) await card(id).waitFor();
+  check({ primary: primary.Id, alternate: alternate.Id, mutations });
+});
+
 test('Jellyfin Web creates and edits a collection and follows its surviving member in both directions', {
   timeout: 240000,
 }, async t => {
