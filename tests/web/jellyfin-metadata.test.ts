@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { administrator } from './fixtures/dashboard/administrator.mts';
+
+export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
+
+test('Jellyfin Web edits a scanned movie and reopens its saved metadata, tags and lock', { timeout: 240000 }, async t => {
+  let step = 'sign in';
+  const calls: Array<{ method: string; path: string; status: number }> = [];
+  t.after(() => t.diagnostic(JSON.stringify({ step, calls })));
+  const { fixture, page, check } = await administrator(t, undefined, 'collections', tab => tab.on('response', response => {
+    const path = new URL(response.url()).pathname, method = response.request().method();
+    if (method !== 'OPTIONS' && (/\/Items\/[a-f0-9]{32}(?:\/MetadataEditor|\/ContentType)?$/iu.test(path) || response.status() >= 400)) {
+      calls.push({ method, path, status: response.status() });
+    }
+  }));
+  const items = await fixture.administratorRequest('/Items?Recursive=true&IncludeItemTypes=Movie');
+  assert.equal(items.status, 200);
+  const films: Array<{ Name: string; Id: string }> = (await items.json()).Items;
+  assert.equal(films.length, 2);
+  const film = films.find(row => row.Name === 'Web feature');
+  assert.ok(film);
+  const itemPath = '/Items/' + film.Id;
+  const details = page.locator('#itemDetailPage:visible');
+  const paint = () => page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const field = (id: string) => page.locator('.editItemMetadataForm:visible #' + id);
+  const form = page.locator('.editItemMetadataForm:visible');
+  const response = (path: string, method: string) => page.waitForResponse(row => {
+    const url = new URL(row.url());
+    return url.origin === fixture.origin && row.request().method() === method && url.pathname.toLowerCase() === path.toLowerCase();
+  });
+  async function edit(title: string) {
+    await details.locator('.nameContainer').filter({ hasText: title }).waitFor();
+    await paint();
+    await details.locator('.btnMoreCommands').click();
+    const [info] = await Promise.all([response(itemPath + '/MetadataEditor', 'GET'), page.locator('button[data-id="edit"]').click()]);
+    assert.equal(info.status(), 200);
+    const config = await info.json();
+    assert.ok(config.Cultures.length && config.Countries.length && config.ParentalRatingOptions.length);
+    await page.waitForFunction(value => document.querySelector<HTMLInputElement>('.editItemMetadataForm #txtName')?.value === value, title);
+    await paint();
+  }
+
+  step = 'open scanned item';
+  const shelf = page.locator('#indexPage a[aria-label="Web Movies"]');
+  await shelf.waitFor();
+  await paint();
+  await shelf.click();
+  const link = page.locator('.page:not(.hide) .card[data-id="' + film.Id + '"] .cardText a[title="' + film.Name + '"]').first();
+  await link.waitFor();
+  await paint();
+  await link.click();
+  step = 'load editor choices';
+  await edit(film.Name);
+
+  const title = 'Harbour at Dawn', tag = 'Festival shortlist', overview = 'A ferry returns before the tide turns.';
+  const fields = {
+    txtName: title, txtOriginalName: 'Porto', txtSortName: 'Dawn, Harbour at', txtOverview: overview,
+    txtTagline: 'Last crossing', txtProductionYear: '2021', txtCommunityRating: '7.5', txtCriticRating: '82',
+  };
+  step = 'enter metadata';
+  for (const [id, text] of Object.entries(fields)) {
+    step = 'fill ' + id;
+    await field(id).fill(text);
+  }
+  step = 'add tag and lock';
+  await form.locator('#tagsCollapsible .btnAddTextItem').click();
+  await page.locator('#txtInput:visible').fill(tag);
+  await page.locator('form:has(#txtInput) .btnSubmit:visible').click();
+  await field('listTags').getByText(tag, { exact: true }).waitFor();
+  assert.equal(await field('chkLockData').isChecked(), false);
+  await form.locator('label:has(#chkLockData)').click();
+  assert.equal(await field('chkLockData').isChecked(), true);
+
+  step = 'save editor form';
+  const [submitted] = await Promise.all([response(itemPath, 'POST'), form.locator('.btnSave').click()]);
+  assert.equal(submitted.status(), 204);
+  const expected = { Id: film.Id, Name: title, OriginalTitle: 'Porto', ForcedSortName: fields.txtSortName,
+    Overview: overview, Taglines: [fields.txtTagline], ProductionYear: 2021, CommunityRating: 7.5, CriticRating: 82, LockData: true };
+  const posted = submitted.request().postDataJSON();
+  assert.ok(posted.Tags.includes(tag));
+  assert.equal(posted.LockData, true);
+  await form.waitFor({ state: 'hidden' });
+  await fixture.application.metadata!.drain();
+
+  step = 'verify saved details and search';
+  const saved = await fixture.administratorRequest('/Users/' + fixture.userId + itemPath);
+  assert.equal(saved.status, 200);
+  const result = await saved.json();
+  for (const [name, value] of Object.entries(expected)) assert.deepEqual(result[name], value, name);
+  assert.ok(result.Tags.includes(tag));
+  const search = await fixture.administratorRequest('/Items?' + new URLSearchParams({
+    UserId: fixture.userId, Recursive: 'true', SearchTerm: 'Harbour', Tags: tag, IncludeItemTypes: 'Movie',
+  }));
+  assert.equal(search.status, 200);
+  assert.deepEqual((await search.json()).Items.map((row: { Id: string }) => row.Id), [film.Id]);
+  step = 'reopen after a fresh page load';
+  await page.reload();
+  await edit(title);
+  for (const [id, text] of Object.entries(fields)) assert.equal(await field(id).inputValue(), text, id);
+  assert.equal(await field('chkLockData').isChecked(), true);
+  await field('listTags').getByText(tag, { exact: true }).waitFor();
+  await form.locator('.btnCancel').click();
+  await form.waitFor({ state: 'hidden' });
+  assert.equal(calls.filter(row => row.method === 'POST' && row.path === itemPath).length, 1);
+  check({ itemId: film.Id, name: title, tag, lock: result.LockData });
+});
