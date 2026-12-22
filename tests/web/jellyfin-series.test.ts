@@ -101,9 +101,10 @@ test('Jellyfin Web marks an episode watched and starts the series queue at the n
 
   step = 'play the series';
   await paint();
-  const [queue, start] = await Promise.all([
+  const [queue, start, stream] = await Promise.all([
     result(prefix + '/Episodes', 'GET', url => parameter(url, 'startitemid') === two.Id),
     result('/Sessions/Playing', 'POST'),
+    result('/Videos/' + two.Id + '/stream.mp4'),
     page.waitForFunction(() => {
       const video = document.querySelector<HTMLVideoElement>('video.htmlvideoplayer');
       return video && !video.paused && !video.error && video.videoWidth > 0 && video.currentTime >= 2;
@@ -118,14 +119,28 @@ test('Jellyfin Web marks an episode watched and starts the series queue at the n
   const playing = start.request().postDataJSON();
   assert.equal(playing.ItemId, two.Id);
   assert.equal(playing.PlayMethod, 'DirectPlay');
-  assert.ok(playing.PlaySessionId);
+  assert.ok([200, 206].includes(stream.status()));
+  const delivery = new URL(stream.url());
+  assert.equal(parameter(delivery, 'static')?.toLowerCase(), 'true');
+  assert.equal(parameter(delivery, 'mediasourceid'), two.Id);
+  assert.equal(playing.MediaSourceId, two.Id);
+  // Jellyfin Web derives PlaySessionId from the delivery URL. Static
+  // direct streams can omit it, even when PlaybackInfo issued an id.
+  assert.equal(playing.PlaySessionId, parameter(delivery, 'playsessionid') ?? '');
   step = 'stop playback';
   const [stop] = await Promise.all([result('/Sessions/Playing/Stopped', 'POST'), page.goBack()]);
   assert.equal(stop.status(), 204);
   const stopped = stop.request().postDataJSON();
   assert.equal(stopped.ItemId, two.Id);
+  assert.equal(stopped.MediaSourceId, playing.MediaSourceId);
   assert.equal(stopped.PlaySessionId, playing.PlaySessionId);
   assert.ok(stopped.PositionTicks > 0);
+  const global = await fixture.administratorRequest('/Shows/NextUp?UserId=' + fixture.userId +
+    '&EnableTotalRecordCount=true&EnableResumable=true');
+  assert.equal(global.status, 200);
+  const upcoming = await global.json();
+  assert.equal(upcoming.TotalRecordCount, 1);
+  assert.deepEqual(upcoming.Items.map((item: Episode) => item.Id), [two.Id]);
   const watched = await fixture.savedUserData(one.Id) as Array<{ Played: boolean }>;
   assert.ok(watched.length && watched.every(row => row.Played));
   step = 'verified';
