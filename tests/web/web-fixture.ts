@@ -222,16 +222,20 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       await mkdir(season, { recursive: true });
       await writeFile(path.join(series, 'tvshow.nfo'), '<tvshow><title>' + name + '</title><year>2025</year></tvshow>');
       await copyFile(new URL('../images/fixtures/processor/single.png', import.meta.url), path.join(series, 'poster.png'));
-      const filename = path.join(season, name + ' S01E01.mp4');
+      // Prepare the canonical verified MP4 outside the scanned library, then
+      // name each byte-identical copy according to its season and episode.
+      const filename = path.join(directory, 'Web feature (2026).mp4');
       media = { name, libraryName: 'Web Shows', files: {},
         preparation: await prepareMovieMedia({ root: directory, filename, preparation, signal }) };
+      const digest = createHash('sha256').update(await readFile(filename)).digest('hex');
       for (const [index, title] of ['Harbour', 'Open water', 'Landfall'].entries()) {
         const base = path.join(season, name + ' S01E0' + (index + 1));
-        if (index) await copyFile(filename, base + '.mp4');
+        await copyFile(filename, base + '.mp4');
         await writeFile(base + '.nfo', '<episodedetails><title>' + title + '</title><season>1</season><episode>' +
           (index + 1) + '</episode><aired>2025-01-0' + (index + 1) + '</aired></episodedetails>');
         const data = await readFile(base + '.mp4');
-        media.files[path.basename(base) + '.mp4'] = { bytes: data.length, sha256: createHash('sha256').update(data).digest('hex') };
+        assert.equal(createHash('sha256').update(data).digest('hex'), digest);
+        media.files[path.basename(base) + '.mp4'] = { bytes: data.length, sha256: digest };
       }
     } else if (populated) {
       const movieDirectory = path.join(mediaRoot, 'Web feature (2026)');
