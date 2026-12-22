@@ -144,7 +144,7 @@ export async function serveWebClient(root: string) {
     }) };
 }
 
-export type WebLibrary = boolean | 'photos' | 'collections';
+export type WebLibrary = boolean | 'photos' | 'collections' | 'series';
 
 /** Import the current native database, then use the production entry and public APIs. */
 export async function createWebServerFixture({ populated = false, audioFixture, resumePlayback = false,
@@ -216,6 +216,22 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
         const bytes = await readFile(new URL('../images/fixtures/processor/' + source, import.meta.url));
         await writeFile(path.join(album, file), bytes);
         media.files[file] = { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+      }
+    } else if (populated === 'series') {
+      const name = 'Winter crossings', series = path.join(mediaRoot, name), season = path.join(series, 'Season 01');
+      await mkdir(season, { recursive: true });
+      await writeFile(path.join(series, 'tvshow.nfo'), '<tvshow><title>' + name + '</title><year>2025</year></tvshow>');
+      await copyFile(new URL('../images/fixtures/processor/single.png', import.meta.url), path.join(series, 'poster.png'));
+      const filename = path.join(season, name + ' S01E01.mp4');
+      media = { name, libraryName: 'Web Shows', files: {},
+        preparation: await prepareMovieMedia({ root: directory, filename, preparation, signal }) };
+      for (const [index, title] of ['Harbour', 'Open water', 'Landfall'].entries()) {
+        const base = path.join(season, name + ' S01E0' + (index + 1));
+        if (index) await copyFile(filename, base + '.mp4');
+        await writeFile(base + '.nfo', '<episodedetails><title>' + title + '</title><season>1</season><episode>' +
+          (index + 1) + '</episode><aired>2025-01-0' + (index + 1) + '</aired></episodedetails>');
+        const data = await readFile(base + '.mp4');
+        media.files[path.basename(base) + '.mp4'] = { bytes: data.length, sha256: createHash('sha256').update(data).digest('hex') };
       }
     } else if (populated) {
       const movieDirectory = path.join(mediaRoot, 'Web feature (2026)');
@@ -311,7 +327,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
     if (media) {
       // The controlled NFO/image consumer has no external metadata dependency.
       assert.equal((await administratorRequest(pluginActivationPath('tmdb', application.plugins.get('tmdb').version, false), { method: 'POST' })).status, 204);
-      const collectionType = audioFixture ? 'music' : populated === 'photos' ? 'homevideos' : 'movies';
+      const collectionType = audioFixture ? 'music' : populated === 'photos' ? 'homevideos' : populated === 'series' ? 'tvshows' : 'movies';
       assert.equal((await administratorRequest(`/Library/VirtualFolders?name=${encodeURIComponent(media.libraryName)}&collectionType=${collectionType}&refreshLibrary=false`, {
         method: 'POST', body: { LibraryOptions: { PathInfos: [{ Path: mediaRoot }], EnableRealtimeMonitor: false,
           EnableInternetProviders: false, PreferredMetadataLanguage: 'en-US' } }
@@ -327,6 +343,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       const discovered = await administratorRequest(audioFixture
         ? '/Items?IncludeItemTypes=Audio&Recursive=true&Fields=Path,MediaStreams'
         : populated === 'photos' ? '/Items?IncludeItemTypes=PhotoAlbum&Recursive=true&Fields=Path,ChildCount'
+        : populated === 'series' ? '/Items?IncludeItemTypes=Series&Recursive=true&Fields=Path,ChildCount'
         : '/Items?IncludeItemTypes=Movie&Recursive=true&Fields=MediaSources,Overview,Path');
       assert.equal(discovered.status, 200);
       const items = (await discovered.json()).Items;
