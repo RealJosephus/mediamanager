@@ -158,8 +158,10 @@ export class ServerConfigurationStore extends EventEmitter<ServerConfigurationEv
 
   saveConfiguration() { return this.#enqueue(() => this.#saveServer()); }
 
-  updateContentTypes(transform: (entries: (ContentTypeOverride | null)[]) => (ContentTypeOverride | null)[]) {
+  updateContentTypes(transform: (entries: (ContentTypeOverride | null)[]) => (ContentTypeOverride | null)[],
+    check?: () => Promise<void>) {
     return this.#enqueue(async () => {
+      if (check) await check();
       this.configuration.ContentTypes = transform(structuredClone(this.configuration.ContentTypes ?? []));
       await this.#saveServer();
     });

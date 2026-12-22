@@ -222,23 +222,30 @@ export class MetadataEditorService {
     Object.defineProperty(this, 'configuration', { get() { const { configuration: current = configuration } = options; return current; } });
   }
 
-  updateContentType(itemId: string | undefined, contentType: string | undefined, { user = null }: EditorRequestOptions = {}) {
+  updateContentType(itemId: string | undefined, contentType: string | undefined,
+    { user = null, check }: EditorRequestOptions & { check?: () => Promise<void> } = {}) {
     if (this.#closed) return Promise.reject(libraryError(503, 'Metadata editing is closing.'));
-    const operation = this.library.store.run(async database => {
+    const update = async (database: PostgresDatabase) => {
       const state = await this.library.load(database, user, {
         includeUserData: false,
         baseRows: await loadPostgresMetadataRows(database, itemId),
       });
       try {
-      const item = state.byId.get(idKey(itemId));
-      if (!item || user && !await this.library.isItemVisible(item, user, state)) throw libraryError(404, 'Item not found.');
-      assertKnownItem(item);
-      if (!this.configurationStore) throw capabilityError('Server configuration persistence is unavailable.');
-      const folder = containingFolderPath(item);
-      if (typeof folder !== 'string' || !clrTrim(folder)) return;
-      await this.configurationStore.updateContentTypes(types => editedContentTypes(types, folder, contentType));
+        const item = state.byId.get(idKey(itemId));
+        if (!item || user && !await this.library.isItemVisible(item, user, state)) throw libraryError(404, 'Item not found.');
+        assertKnownItem(item);
+        if (!this.configurationStore) throw capabilityError('Server configuration persistence is unavailable.');
+        const folder = containingFolderPath(item);
+        if (typeof folder !== 'string' || !clrTrim(folder)) {
+          if (check) await check();
+          return;
+        }
+        await this.configurationStore.updateContentTypes(types => editedContentTypes(types, folder, contentType), check);
       } finally { await state.dispose({ session: database }); }
-    });
+    };
+    // Keep the item and its containing folder stable. The optional precondition
+    // runs in the configuration queue, after any earlier system.xml replacement.
+    const operation = check ? this.library.store.serializeWrites(update) : this.library.store.run(update);
     this.#pending.add(operation);
     void operation.then(() => this.#pending.delete(operation), () => this.#pending.delete(operation));
     return operation;
@@ -294,7 +301,13 @@ export class MetadataEditorService {
           ContentType: fields.ContentType,
           ContentTypeOptions: fields.ContentTypeOptions
         };
-        return { value, revision: [value, await metadataEditRevision(database, item.Id)] };
+        // Native clients can store a custom type that does not appear in the
+        // choices. Replacing it still changes this folder's reviewed state.
+        const folder = containingFolderPath(item);
+        const overrides = folder && Array.isArray(this.configuration.ContentTypes)
+          ? this.configuration.ContentTypes.filter(entry => typeof entry?.Name === 'string' && ordinalIgnoreCaseEquals(entry.Name, folder))
+          : [];
+        return { value, revision: [value, await metadataEditRevision(database, item.Id), overrides] };
       } finally { await state.dispose({ session: database }); }
     }, { readOnly: true, isolation: 'repeatable-read', lockTimeoutMs: 250 });
   }

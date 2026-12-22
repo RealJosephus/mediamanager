@@ -529,6 +529,48 @@ const body = (text: string | null | undefined) => bindItemUpdate(parseLosslessJs
     assert.deepEqual((await readInstanceConfiguration(instanceRoot)).configuration.ContentTypes, [{ Name: 'Z:\\EditMedia', Value: 'Custom&Mixed' }]);
   });
 
+  test('reviewed folder classifications serialize with metadata and recheck pending configuration changes', options, async t => {
+    const { editor, runtime, origin, login, readerLogin, instanceRoot } = await setup(t, { max: 1 });
+    const revision = async () => {
+      const current = await editor(ids.movie);
+      assert.equal(current.status, 200);
+      await current.arrayBuffer();
+      const tag = current.headers.get('etag');
+      assert.ok(tag);
+      return tag;
+    };
+    const write = (type: string, tag: string, id = ids.movie, token = login.AccessToken) => fetch(
+      origin + '/Items/' + id + '/ContentType?ContentType=' + encodeURIComponent(type), {
+        method: 'POST', headers: { Authorization: 'MediaBrowser Token="' + token + '"', 'If-Match': tag },
+      });
+    const initial = await revision();
+    assert.equal((await write('movies', initial, ids.movie, readerLogin.AccessToken)).status, 403);
+    assert.equal((await write('movies', initial, ids.hidden)).status, 404);
+    assert.equal((await write('movies', 'W/' + initial)).status, 412);
+    const replies = await Promise.all(['movies', 'tvshows'].map(type => write(type, initial)));
+    assert.deepEqual(replies.map(row => row.status).sort(), [204, 412]);
+    const selected = replies[0]!.ok ? 'movies' : 'tvshows';
+    const stored = async () => (await readInstanceConfiguration(instanceRoot)).configuration.ContentTypes;
+    assert.deepEqual(await stored(), [{ Name: 'Z:\\EditMedia', Value: selected }]);
+    const active = await revision();
+    assert.notEqual(active, initial);
+    assert.equal((await write('', active)).status, 204);
+    assert.deepEqual(await stored(), []);
+    const fresh = await revision();
+    const store = requireFixture(runtime.configurationStore, 'initialized configuration store');
+    const update = store.updateContentTypes.bind(store);
+    // Interpose a system.xml change after the HTTP request has entered the
+    // writer. The custom value has no selectable MetadataEditor representation.
+    const moved = [{ Name: 'Z:\\EditMedia', Value: 'Custom&Mixed' }];
+    t.mock.method(store, 'updateContentTypes', async (...args: Parameters<typeof update>) => {
+      await update(() => moved);
+      return update(...args);
+    });
+    assert.equal((await write('movies', fresh)).status, 412);
+    assert.deepEqual(await stored(), moved);
+    assert.notEqual(await revision(), fresh);
+  });
+
   test(`${dialect}: configuration save failure matches native live state while preserving the old XML`, options, async t => {
     const { runtime, configurationDirectoryPath, user } = await setup(t);
     const before = await readFile(path.join(configurationDirectoryPath, 'system.xml'), 'utf8');
