@@ -96,6 +96,36 @@ test('Jellyfin Web opens scanned albums and uses the permitted image route for e
     if (!downloads) assert.equal(rows.some(row => /\/(?:Download|File)$/iu.test(new URL(row.url()).pathname)), false);
   }
   await view(page, fixture.userId, true);
+  step = 'edit the scanned photo from the album';
+  const photo = photos[0]!, item = '/Items/' + photo.Id;
+  const still = page.locator('.page:not(.hide) .card[data-id="' + photo.Id + '"]').first();
+  await still.hover();
+  await still.locator('button[data-action="menu"]:visible').first().click();
+  const response = (method: string, route: string) => page.waitForResponse(row => {
+    const url = new URL(row.url());
+    return url.origin === fixture.origin && url.pathname.toLowerCase() === route.toLowerCase() && row.request().method() === method;
+  });
+  const [choices] = await Promise.all([response('GET', item + '/MetadataEditor'), page.locator('button[data-id="edit"]').click()]);
+  assert.equal(choices.status(), 200);
+  const form = page.locator('.editItemMetadataForm:visible');
+  await page.waitForFunction(title => document.querySelector<HTMLInputElement>('.editItemMetadataForm #txtName')?.value === title, photo.Name);
+  const caption = 'The first ferry leaving the bay.';
+  await form.locator('#txtOverview').fill(caption);
+  step = 'save the caption without changing pixels';
+  const [saved] = await Promise.all([response('POST', item), form.locator('.btnSave').click()]);
+  assert.equal(saved.status(), 204);
+  assert.equal(saved.request().postDataJSON().Overview, caption);
+  await form.waitFor({ state: 'hidden' });
+  await fixture.application.metadata!.drain();
+  const read = await fixture.administratorRequest('/Users/' + fixture.userId + item);
+  assert.equal(read.status, 200);
+  const result = await read.json();
+  assert.equal(result.Overview, caption);
+  assert.equal(result.Name, photo.Name);
+  assert.equal(result.ImageTags.Primary, photo.ImageTags.Primary);
+  const original = await fixture.administratorRequest(item + '/Download');
+  assert.equal(original.status, 200);
+  assert.equal(createHash('sha256').update(Buffer.from(await original.arrayBuffer())).digest('hex'), media.files[photo.Name + '.png']!.sha256);
   step = 'create viewer';
   const password = randomUUID();
   fixture.secrets.add(password);
