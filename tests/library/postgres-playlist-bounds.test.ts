@@ -437,11 +437,13 @@ test('postgres playlist pages hydrate bounded members and lifecycle changes pers
     const byPlaylist = await library.queryItems({ Ids: shared.Id, ProjectToMedia: true }, { user: owner, embyClient: true });
     assert.equal(byPlaylist.TotalRecordCount, 0);
     assert.deepEqual(byPlaylist.Items, []);
-    const handles = original.Items.map(item => {
-      assert.equal(item.PlaylistItemId, item.ListItemEntryId);
+    const handle = (item: object) => {
+      assert.ok('PlaylistItemId' in item && 'ListItemEntryId' in item);
       assert.equal(typeof item.PlaylistItemId, 'string');
+      assert.equal(item.PlaylistItemId, item.ListItemEntryId);
       return item.PlaylistItemId;
-    });
+    };
+    const handles = original.Items.map(handle);
     assert.equal(new Set(handles).size, 5);
     const direct = await playlists.getItems(shared.Id, { user: owner, embyEntries: true });
     assert.deepEqual(direct.Items.map(item => item.PlaylistItemId), handles);
@@ -449,11 +451,11 @@ test('postgres playlist pages hydrate bounded members and lifecycle changes pers
     assert.deepEqual(legacy.Items.map(item => item.PlaylistItemId), keys(100, 1, 2, 1, 101));
     const masked = await list(restrictedEditor, { StartIndex: 1, Limit: 2 });
     assert.equal(masked.TotalRecordCount, 4);
-    assert.deepEqual(masked.Items.map(item => item.PlaylistItemId), [handles[1], handles[3]]);
+    assert.deepEqual(masked.Items.map(handle), [handles[1], handles[3]]);
     const descending = await list(reader, { SortOrder: 'Descending', Limit: 2 });
-    assert.deepEqual(descending.Items.map(item => item.PlaylistItemId), [handles[4], handles[3]]);
+    assert.deepEqual(descending.Items.map(handle), [handles[4], handles[3]]);
     const byMedia = await list(owner, { Ids: keys(1, 106).join(','), EnableTotalRecordCount: false });
-    assert.deepEqual(byMedia.Items.map(item => item.PlaylistItemId), [handles[1], handles[3]]);
+    assert.deepEqual(byMedia.Items.map(handle), [handles[1], handles[3]]);
     await assert.rejects(playlists.move(shared.Id, handles[3], 0, readOnly), denied(403));
     await assert.rejects(playlists.remove(shared.Id, [handles[3]], readOnly), denied(403));
     await assert.rejects(playlists.move(shared.Id, handles[3], 4, writable), denied(400));
@@ -464,12 +466,12 @@ test('postgres playlist pages hydrate bounded members and lifecycle changes pers
     await playlists.move(shared.Id, handles[3], 0, writable);
     assert.deepEqual(await stored(), keys(1, 100, 1, 2, 101));
     await assert.rejects(playlists.remove(shared.Id, [handles[4]], writable), denied(409));
-    await playlists.move(shared.Id, (await list(restrictedEditor)).Items[0].PlaylistItemId, 3, writable);
+    await playlists.move(shared.Id, handle((await list(restrictedEditor)).Items[0]), 3, writable);
     assert.deepEqual(await stored(), keys(100, 1, 2, 101, 1));
-    await playlists.remove(shared.Id, [(await list(owner)).Items[4].PlaylistItemId], writable);
+    await playlists.remove(shared.Id, [handle((await list(owner)).Items[4])], writable);
     assert.deepEqual(await stored(), keys(100, 1, 2, 101));
     const retained = (await list(reader)).Items;
-    await playlists.remove(shared.Id, [retained[0].PlaylistItemId, retained[3].PlaylistItemId], writable);
+    await playlists.remove(shared.Id, [handle(retained[0]), handle(retained[3])], writable);
     assert.deepEqual(await stored(), keys(1, 2));
     await playlists.delete(shared.Id, { user: owner });
     await playlists.add(created.Id, [id(1)], { user: editor, position: 1 });
