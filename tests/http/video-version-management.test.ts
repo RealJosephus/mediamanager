@@ -32,7 +32,7 @@ test('version writes check the entire selection before merging and bind splits t
     return value;
   }
   async function sources(id: string) {
-    const response = await request('/Items/' + id + '?Fields=MediaSources');
+    const response = await request('/Items/' + id + '/PlaybackInfo', { token: reader });
     assert.equal(response.status, 200);
     return response.body.MediaSources.map((row: { Id: string }) => row.Id).sort();
   }
