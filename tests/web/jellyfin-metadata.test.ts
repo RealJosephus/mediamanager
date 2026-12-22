@@ -1,10 +1,109 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { administrator } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
+
+test('Jellyfin Web identifies a scanned film with an independently installed metadata provider', { timeout: 240000 }, async t => {
+  let step = 'install provider';
+  const calls: Array<{ method: string; path: string; status: number }> = [];
+  t.after(() => t.diagnostic(JSON.stringify({ step, calls })));
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'web-film-provider-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const name = 'web-film-catalog';
+  await writeFile(path.join(directory, 'package.json'), JSON.stringify({
+    name, version: '1.0.0', license: 'GPL-3.0-only', type: 'module',
+    mediamanager: { id: name, name: 'Film Catalog', entry: 'index.js' },
+  }));
+  await writeFile(path.join(directory, 'index.js'), [
+    'export async function activate(context) {',
+    '  await context.register("metadata", { id: context.id, name: "Film Catalog", providers: [{',
+    '    id: "film-catalog-movie", name: "Film Catalog", kind: "remote", itemTypes: ["Movie"],',
+    '    async search(lookup, { signal }) {',
+    '      signal.throwIfAborted();',
+    '      if (lookup.Name !== "Chamber" || lookup.Year !== 2026) return [];',
+    '      return ["Matinee", "Evening"].map((show, i) => ({ Name: show + " performance",',
+    '        ProductionYear: 2026, ProviderIds: { Imdb: "tt000051" + i } }));',
+    '    },',
+    '    async getMetadata(lookup, { signal }) {',
+    '      signal.throwIfAborted();',
+    '      if (lookup.ProviderIds.Imdb !== "tt0000511") return { HasMetadata: false };',
+    '      return { HasMetadata: true, Item: { Type: "Movie", Name: "Evening performance", ProductionYear: 2026,',
+    '        ProviderIds: { Imdb: "tt0000511" }, Overview: "Recorded in a chamber hall." } };',
+    '    },',
+    '  }] });',
+    '}',
+  ].join('\n'));
+  const { fixture, page, check } = await administrator(t, async server => {
+    assert.equal((await server.application.plugins.install(directory)).status, 'active');
+  }, 'collections', tab => tab.on('response', response => {
+    const path = new URL(response.url()).pathname, method = response.request().method();
+    if (method !== 'OPTIONS' && (/\/(?:ExternalIdInfos|RemoteSearch)(?:\/|$)/iu.test(path) || response.status() >= 400)) {
+      calls.push({ method, path, status: response.status() });
+    }
+  }));
+  const film = fixture.media?.item;
+  assert.ok(film?.Id && film.Path);
+  const original = await readFile(film.Path);
+  const paint = () => page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const response = (path: string, method: string) => page.waitForResponse(row => {
+    const url = new URL(row.url());
+    return url.origin === fixture.origin && row.request().method() === method && url.pathname.toLowerCase() === path.toLowerCase();
+  });
+  step = 'open identification';
+  const shelf = page.locator('#indexPage a[aria-label="Web Movies"]');
+  await shelf.waitFor();
+  await paint();
+  await shelf.click();
+  const link = page.locator('.page:not(.hide) .card[data-id="' + film.Id + '"] .cardText a[title="Web feature"]').first();
+  await link.waitFor();
+  await paint();
+  await link.click();
+  const details = page.locator('#itemDetailPage:visible');
+  await details.locator('.nameContainer').filter({ hasText: 'Web feature' }).waitFor();
+  await paint();
+  await details.locator('.btnMoreCommands').click();
+  const [external] = await Promise.all([response('/Items/' + film.Id + '/ExternalIdInfos', 'GET'),
+    page.locator('button[data-id="identify"]').click()]);
+  assert.equal(external.status(), 200);
+  await external.finished();
+  await paint();
+  step = 'search';
+  const form = page.locator('.popupIdentifyForm:visible');
+  await form.locator('#txtLookupName').fill('Chamber');
+  await form.locator('#txtLookupYear').fill('2026');
+  const [results] = await Promise.all([response('/Items/RemoteSearch/Movie', 'POST'), form.locator('button[type="submit"]').click()]);
+  assert.equal(results.status(), 200);
+  assert.equal(results.request().postDataJSON().ItemId, film.Id);
+  const rows = await results.json();
+  assert.deepEqual(rows.map((row: { Name: string }) => row.Name), ['Matinee performance', 'Evening performance']);
+  step = 'apply the second result without replacing images';
+  await page.locator('.identificationSearchResultList button.card').filter({ hasText: 'Evening performance' }).click();
+  const options = page.locator('.identifyOptionsForm:visible');
+  const replace = options.locator('#chkIdentifyReplaceImages');
+  assert.ok(await replace.isChecked());
+  await options.locator('label.checkboxContainer').click();
+  assert.equal(await replace.isChecked(), false);
+  const [applied] = await Promise.all([response('/Items/RemoteSearch/Apply/' + film.Id, 'POST'),
+    options.locator('button[type="submit"]').click()]);
+  assert.equal(applied.status(), 204);
+  assert.equal(new URL(applied.url()).searchParams.get('ReplaceAllImages'), 'false');
+  assert.deepEqual(applied.request().postDataJSON(), rows[1]);
+  await options.waitFor({ state: 'detached' });
+  step = 'read the identified item';
+  await page.reload();
+  await details.locator('.nameContainer').filter({ hasText: 'Evening performance' }).waitFor();
+  const current = await fixture.administratorRequest('/Items/' + film.Id);
+  assert.equal(current.status, 200);
+  const saved = await current.json();
+  assert.equal(saved.ProviderIds.Imdb, 'tt0000511');
+  assert.equal(saved.Overview, 'Recorded in a chamber hall.');
+  assert.deepEqual(await readFile(film.Path), original);
+  check({ itemId: film.Id, matches: rows.length, chosen: saved.Name });
+});
 
 test('Jellyfin Web edits a scanned movie and reopens its saved metadata, tags and lock', { timeout: 240000 }, async t => {
   let step = 'sign in';
