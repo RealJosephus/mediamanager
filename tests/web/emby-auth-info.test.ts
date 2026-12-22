@@ -298,7 +298,16 @@ async function editMovie(page: Page, fixture: WebFixture, waitForView: () => Pro
         && url.pathname.endsWith('/' + path) && url.searchParams.get('SearchTerm') === term;
     }), input.fill(term)]);
     assert.equal(response.status(), 200);
-    return (await response.json()).Items as Array<{ Id: string; Name: string }>;
+    const items = (await response.json()).Items as Array<{ Id: string; Name: string }>;
+    // The suggestion sheet owns the backdrop even for an empty result.
+    const choices = page.locator('.emby-input-actionsheet:visible');
+    await choices.waitFor();
+    if (!items.length) {
+      await page.keyboard.press('Escape');
+      await choices.waitFor({ state: 'hidden' });
+      assert.equal(await input.inputValue(), term);
+    }
+    return items;
   };
   const prompt = page.locator('.txtInput:visible');
   const add = async (field: string, path: string, name: string) => {
@@ -372,6 +381,9 @@ async function editMovie(page: Page, fixture: WebFixture, waitForView: () => Pro
   await page.locator('.btnAddTextItem[data-field="TagItems"]:visible').click();
   const matches = await search(prompt, 'Tags', 'Evening');
   assert.deepEqual(matches.map(({ Id, Name }) => ({ Id, Name })), [storedTag]);
+  await page.locator('.emby-input-actionsheet:visible').getByText(tag, { exact: true }).click();
+  await page.locator('.emby-input-actionsheet').waitFor({ state: 'hidden' });
+  assert.equal(await prompt.inputValue(), tag);
   steps.push('saved-tag-found-by-autocomplete');
 }
 
