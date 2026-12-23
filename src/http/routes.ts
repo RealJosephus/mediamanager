@@ -1,4 +1,4 @@
-import { configurationCheck, configurationSnapshot } from './configuration-revision.js';
+import { accountRevisionCheck, configurationSnapshot } from './configuration-revision.js';
 import { HttpResult, BindingError, noContent, notFound, badRequest, httpError, member, requireMember,
   queryValue, booleanValue, integerValue, guidValue, commaStringValues, commaGuidValues, commaInt32Values } from './binding.js';
 import { validateUserBody } from './user-binding.js';
@@ -283,16 +283,13 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const body = validateUserBody('create', context.body);
     requireMember(body, 'Name');
     const template = context.embyClient ? embyCreationTemplate(context.body) : undefined;
-    return userResponse(context, users.createUser(body, template, template ? accountCheck(context) : undefined));
+    return userResponse(context, users.createUser(body, template, template ? accountRevisionCheck(context, users) : undefined));
   }, { policy: 'RequiresElevation', body: true, allowForm: 'emby' });
-  function accountCheck(context: Pick<RouteContext, 'auth' | 'request'>) {
-    return configurationCheck(context.request, 'user', (user: UserSnapshot) => users.getUserDto(user, context.auth.IsAdministrator));
-  }
   add('POST', '/Users/{userId}/Policy', async context => {
     const body = validateUserBody('policy', context.body, context.embyClient);
     // Jellyfin returns both block lists but its policy writer leaves them alone.
     // Editing them requires Emby's policy contract or a matching account revision.
-    const check = accountCheck(context);
+    const check = accountRevisionCheck(context, users);
     await users.updatePolicy(guid(context, 'userId'), body, { currentToken: context.auth.Token,
       editBlockedAccess: context.embyClient || (check !== undefined && context.request.headers['if-match']?.trim() !== '*'),
       check });
@@ -301,7 +298,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   add('POST', ['/Users/Configuration', '/Users/{userId}/Configuration'], async context => {
     const body = validateUserBody('configuration', context.body);
     await users.updateConfiguration((await updateTarget(context, 'User configuration update not allowed')).Id, body, {
-      check: accountCheck(context),
+      check: accountRevisionCheck(context, users),
       emby: context.embyClient ? embyPreferencePatch(context.body, body, false) : undefined,
     });
     return noContent();
@@ -352,7 +349,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   }, { body: true, allowForm: 'emby' });
   add('POST', ['/Users', '/Users/{userId}'], async context => {
     const body = validateUserBody('update', context.body);
-    await users.updateUser((await updateTarget(context, 'User update not allowed.')).Id, body, accountCheck(context));
+    await users.updateUser((await updateTarget(context, 'User update not allowed.')).Id, body, accountRevisionCheck(context, users));
     return noContent();
   }, { body: true });
   add('GET', '/Users/{userId}', async context => {

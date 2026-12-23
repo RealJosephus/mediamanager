@@ -116,6 +116,7 @@ interface ImageServiceOptions<Updates extends ImageUpdateHost = ImageUpdateHost>
   logger?: ImageLogger;
 }
 type ImageCaller = { auth: { User?: ImageUser; IsAdministrator?: boolean }; signal?: AbortSignal;
+  checkProfileRevision?: (user: UserSnapshot) => void;
   checkImageRevision?: (revision: unknown) => void };
 type ImageDeliveryContext = Pick<RouteContext, 'query'> & { auth?: { User?: ImageUser } };
 interface ImageResult {
@@ -422,7 +423,7 @@ export class ImageService<Updates extends ImageUpdateHost = MetadataUpdateHost> 
       return true;
     });
   }
-  updateProfile(userId: string, { auth, signal }: ImageCaller, upload?: ImageUpload) {
+  updateProfile(userId: string, { auth, signal, checkProfileRevision }: ImageCaller, upload?: ImageUpload) {
     return this.#track(() => this.#updateItem(`user:${userId}`, signal, async activeSignal => {
       const selectUser = async () => {
         const user = await this.users.getUser(userId);
@@ -431,6 +432,7 @@ export class ImageService<Updates extends ImageUpdateHost = MetadataUpdateHost> 
           const action = upload ? 'update' : 'delete';
           throw new HttpResult(403, `User is not allowed to ${action} the image.`, { text: true });
         }
+        checkProfileRevision?.(user);
         return user;
       };
       let prepared: { source: ReturnType<ImageUpload>; bytes: Buffer } | undefined;

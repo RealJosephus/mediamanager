@@ -185,6 +185,47 @@ test('administrator edits round trip stored permissions and reject stale account
   assert.equal(revoked.data.Policy.EnableLyricManagement, false);
 });
 
+test('profile image writes honor the reviewed user on both Jellyfin routes', async t => {
+  const { runtime, request, adminToken } = await setup(t);
+  const viewer = await runtime.users.createUser({ Name: 'Profile owner' });
+  const account = '/Users/' + viewer.Id, legacy = account + '/Images/Primary';
+  const image = '/UserImage?userId=' + viewer.Id;
+  const elevated = { token: adminToken, device: 'admin-device' };
+  const review = async () => {
+    const response = await request<TestedUser>(account, elevated);
+    assert.equal(response.status, 200);
+    const tag = response.headers.get('etag');
+    assert.ok(tag);
+    return { tag, image: response.data.PrimaryImageTag, user: response.data };
+  };
+  const body = (await readFile(new URL('../images/fixtures/processor/single.png', import.meta.url))).toString('base64');
+  const upload = (path: string, tag: string) => request(path, { ...elevated, method: 'POST',
+    body, contentType: 'image/png', headers: { 'If-Match': tag } });
+  const remove = (path: string, tag: string) => request(path, { ...elevated, method: 'DELETE', headers: { 'If-Match': tag } });
+  const initial = await review();
+  assert.ok(!initial.image);
+  const attempts = await Promise.all([upload(legacy, initial.tag), upload(image, initial.tag)]);
+  assert.deepEqual(attempts.map(row => row.status).sort(), [204, 412]);
+  const added = await review();
+  assert.ok(added.image);
+  assert.notEqual(added.tag, initial.tag);
+  assert.equal((await remove(image, initial.tag)).status, 412);
+  assert.equal((await request(legacy, elevated)).status, 200);
+  await runtime.users.updatePolicy(viewer.Id, { ...added.user.Policy, MaxActiveSessions: 3 });
+  assert.equal((await upload(image, added.tag)).status, 412);
+  assert.equal((await remove(legacy, added.tag)).status, 412);
+  const changed = await review();
+  assert.equal(changed.image, added.image);
+  assert.equal((await upload(legacy, changed.tag)).status, 204);
+  const replacement = await review();
+  assert.ok(replacement.image);
+  assert.notEqual(replacement.image, added.image);
+  assert.equal((await remove(image, replacement.tag)).status, 204);
+  assert.ok(!(await review()).image);
+  assert.equal((await request(legacy, elevated)).status, 404);
+  assert.equal((await remove(legacy, replacement.tag)).status, 412);
+});
+
 test('Emby previews and deletes only authorized playlists, profile images and artwork', async t => {
   const { runtime, request, admin, adminToken } = await setup(t);
   const owner = await runtime.users.createUser({ Name: 'Owner', Password: 'password' });

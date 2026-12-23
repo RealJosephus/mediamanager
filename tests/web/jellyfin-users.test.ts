@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { administrator } from './fixtures/dashboard/administrator.mts';
 
@@ -13,6 +14,49 @@ function namedItems(items: unknown): { Id: string; Name: string }[] {
   }
   return items;
 }
+
+test('Jellyfin Web uploads, reloads and removes a profile picture with the native account controls', { timeout: 180000 }, async t => {
+  const { fixture, client, page, check } = await administrator(t);
+  const id = fixture.userId;
+  const profile = client.origin + '/index.html#/userprofile?userId=' + id;
+  const account = async () => {
+    const response = await fixture.administratorRequest('/Users/' + id);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const image = (method: string) => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    if (url.origin !== fixture.origin || response.request().method() !== method) return false;
+    return /^\/UserImage$/iu.test(url.pathname) || url.pathname.toLowerCase() === '/users/' + id.toLowerCase() + '/images/primary';
+  });
+  assert.ok(!(await account()).PrimaryImageTag);
+  await page.goto(profile);
+  const add = page.locator('#userProfilePage #btnAddImage'), remove = page.locator('#userProfilePage #btnDeleteImage');
+  const [picker] = await Promise.all([page.waitForEvent('filechooser'), add.click()]);
+  const buffer = await readFile(new URL('../images/fixtures/processor/single.png', import.meta.url));
+  const [saved, shown] = await Promise.all([image('POST'), image('GET'),
+    picker.setFiles({ name: 'profile.png', mimeType: 'image/png', buffer })]);
+  assert.equal(saved.status(), 204);
+  assert.equal(shown.status(), 200);
+  await remove.waitFor();
+  const tag = (await account()).PrimaryImageTag;
+  assert.ok(tag);
+  assert.equal(new URL(shown.url()).searchParams.get('tag'), tag);
+  await page.reload();
+  await remove.waitFor();
+  const background = await page.locator('#userProfilePage #image').evaluate(element => getComputedStyle(element).backgroundImage);
+  assert.ok(background.includes(tag));
+  await remove.click();
+  const dialog = page.locator('.dialog:visible').filter({ hasText: 'Are you sure you wish to delete this image?' });
+  await dialog.waitFor();
+  assert.equal((await account()).PrimaryImageTag, tag);
+  const [removed] = await Promise.all([image('DELETE'), dialog.getByRole('button', { name: 'OK', exact: true }).click()]);
+  assert.equal(removed.status(), 204);
+  await add.waitFor();
+  assert.ok(!(await account()).PrimaryImageTag);
+  assert.equal((await fixture.administratorRequest('/UserImage?userId=' + id)).status, 404);
+  check({ id, uploaded: true, removed: true });
+});
 
 test('Jellyfin Web creates a restricted viewer, edits their profile and opens the allowed library as that viewer', {
   timeout: 300000,

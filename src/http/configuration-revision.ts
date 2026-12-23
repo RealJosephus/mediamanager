@@ -3,6 +3,8 @@ import { stringifyNativeJson } from '../core/json.js';
 import { HttpResult } from './binding.js';
 import { jsonProfile } from './json-profile.js';
 import type { RouteContext } from './route-contracts.js';
+import type { UserSnapshot } from '../users/user-contracts.js';
+import type { UserService } from '../users/user-service.js';
 
 type Request = RouteContext['request'];
 
@@ -48,4 +50,8 @@ export function configurationCheck<T>(request: Request, scope: string, project: 
   return (current: T) => {
     if (!matches(expected, entityTag(request, scope, project(current)))) throw new HttpResult(412);
   };
+}
+
+export function accountRevisionCheck(context: Pick<RouteContext, 'auth' | 'request'>, users: Pick<UserService, 'getUserDto'>) {
+  return configurationCheck(context.request, 'user', (user: UserSnapshot) => users.getUserDto(user, context.auth.IsAdministrator));
 }

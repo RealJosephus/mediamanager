@@ -1,6 +1,6 @@
 import { MIMEType } from 'node:util';
 import { decodeBase64Body } from './base64-body.js';
-import { configurationCheck, configurationSnapshot } from './configuration-revision.js';
+import { accountRevisionCheck, configurationCheck, configurationSnapshot } from './configuration-revision.js';
 import { BindingError, queryValue, HttpResult, notFound, noContent, httpError, booleanValue } from './binding.js';
 import { nativeGuid, wireGuid } from '../users/native.js';
 import { enumName } from '../sessions/binding.js';
@@ -126,6 +126,7 @@ function profileMutationUser(context: Pick<RouteContext, 'params' | 'query'> & {
 
 type ReadImage = (signal: AbortSignal) => ReturnType<typeof imageUpload>;
 type ItemImageWrite = RouteContext & { checkImageRevision?: (revision: unknown) => void };
+type ProfileImageWrite = RouteContext & { checkProfileRevision?: ReturnType<typeof accountRevisionCheck> };
 interface RemoteImageOptions { type?: string | number; startIndex?: number; limit?: number; providerName?: string; includeAllLanguages: boolean }
 interface ImageRouteService {
   info(itemId: string | undefined, options: { user?: RouteAuthentication['User'] }): unknown;
@@ -133,7 +134,7 @@ interface ImageRouteService {
   uploadItem(options: ImageMutationOptions, context: ItemImageWrite, read: ReadImage): unknown;
   deleteItem(options: ImageMutationOptions, context: ItemImageWrite): unknown;
   reorderItem(options: ImageMutationOptions, context: ItemImageWrite): unknown;
-  updateProfile(id: string, context: RouteContext, read?: ReadImage): unknown;
+  updateProfile(id: string, context: ProfileImageWrite, read?: ReadImage): unknown;
   remoteImages(id: string | undefined, context: RouteContext, options?: RemoteImageOptions): unknown;
   downloadRemoteItem(options: { itemId?: string; type: string | number; imageUrl?: string }, context: ItemImageWrite): unknown;
   item(options: ImageRequestOptions, context: RouteContext): unknown;
@@ -141,7 +142,9 @@ interface ImageRouteService {
   named(lookup: string, name: string, options: ImageRequestOptions, context: RouteContext): unknown;
 }
 
-export function registerImageRoutes(add: RouteRegistrar, { images }: { images?: ImageRouteService },
+export function registerImageRoutes(add: RouteRegistrar, { images, users }: {
+  images?: ImageRouteService; users: Parameters<typeof accountRevisionCheck>[1];
+},
   thumbnail?: (context: RouteContext, tag: string) => unknown) {
   if (!images) return;
   const handled = async (action: () => unknown) => {
@@ -183,12 +186,16 @@ export function registerImageRoutes(add: RouteRegistrar, { images }: { images?: 
   }), elevation);
   const profilePaths = ['/Users/{userId}/Images/{imageType}', '/Users/{userId}/Images/{imageType}/{index}'];
   const userPaths = ['/UserImage', ...profilePaths];
+  function profileWrite(context: RouteContext): ProfileImageWrite {
+    if (context.embyClient || context.request.headers['if-match'] === undefined) return context;
+    return { ...context, checkProfileRevision: accountRevisionCheck(context, users) };
+  }
   add('POST', userPaths, context => handled(async () => {
-    await images.updateProfile(profileMutationUser(context), context, signal => imageUpload(context.request, signal));
+    await images.updateProfile(profileMutationUser(context), profileWrite(context), signal => imageUpload(context.request, signal));
     return noContent();
   }));
   const removeProfile = (context: RouteContext) => handled(async () => {
-    await images.updateProfile(profileMutationUser(context, true), context);
+    await images.updateProfile(profileMutationUser(context, true), profileWrite(context));
     return noContent();
   });
   add('DELETE', userPaths, removeProfile);
