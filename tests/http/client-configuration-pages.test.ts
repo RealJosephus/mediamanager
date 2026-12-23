@@ -66,8 +66,21 @@ test('actual route plugins publish configuration pages with client permissions a
   assert.equal(tuner.Type, 'm3u');
   assert.equal(tuner.TunerCount, 0);
   assert.equal(tuner.AllowHWTranscoding, true);
-  const available = [{ Id: 'xmltv', Name: 'XmlTV', SetupUrl: 'configurationpage?name=xmltv' }];
-  assert.deepEqual((await request(wizard, operator)).body, available);
+  const xml = { Id: 'xmltv', Name: 'XmlTV', SetupUrl: 'configurationpage?name=xmltv' };
+  const schedules = { Id: 'SchedulesDirect', Name: 'Schedules Direct', SetupUrl: 'configurationpage?name=schedules-direct' };
+  const available = new Set([xml, schedules]);
+  assert.deepEqual(new Set((await request(wizard, operator)).body), available);
+  const account = '/emby/web/ConfigurationPage?name=schedules-direct';
+  const setupScript = account + '-setup.js';
+  assert.match((await request(account)).text, /__plugin\/schedules-direct-setup\.js/u);
+  assert.equal((await request(setupScript)).headers.get('content-type'), 'application/javascript; charset=utf-8');
+  assert.equal((await request('/emby/web/ConfigurationPages?Name=schedules-direct', operator)).body[0].PluginId,
+    pluginGuid('schedules-direct'));
+  await runtime.plugins.setEnabled('schedules-direct', false);
+  assert.deepEqual((await request(wizard, operator)).body, [xml]);
+  assert.equal((await request(account)).status, 404);
+  assert.equal((await request(setupScript)).status, 404);
+  await runtime.plugins.setEnabled('schedules-direct', true);
   assert.deepEqual((await request('/emby/web/ConfigurationPages', operator)).body, []);
   const owner = pluginGuid('xmltv');
   assert.equal((await request('/emby/web/ConfigurationPages?Name=XMLTV', operator)).body[0].PluginId, owner);
@@ -76,11 +89,11 @@ test('actual route plugins publish configuration pages with client permissions a
   assert.match((await request(xmltv)).text, /__plugin\/xmltv-setup\.js/u);
   assert.equal((await request(controller)).headers.get('content-type'), 'application/javascript; charset=utf-8');
   await runtime.plugins.setEnabled('xmltv', false);
-  assert.deepEqual((await request(wizard, operator)).body, []);
+  assert.deepEqual((await request(wizard, operator)).body, [schedules]);
   assert.equal((await request(xmltv)).status, 404);
   assert.equal((await request(controller)).status, 404);
   await runtime.plugins.setEnabled('xmltv', true);
-  assert.deepEqual((await request(wizard, operator)).body, available);
+  assert.deepEqual(new Set((await request(wizard, operator)).body), available);
   const initialPublicPage = { name: 'ReaderPage', displayName: 'Reader settings', enableInUserMenu: true, isMainConfigPage: true,
     menuIcon: 'settings', content: '<!doctype html><title>Reader 設定</title><main>Actual plugin page</main>' };
   const publicPage: typeof initialPublicPage & { contentType?: never } = initialPublicPage;

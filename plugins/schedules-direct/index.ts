@@ -1,5 +1,6 @@
 import { createSchedulesDirectProvider } from './provider.js';
 import { LiveTvCountriesClient } from './countries.js';
+import { controller, setup } from './setup.js';
 import type { SchedulesDirectOptions } from './provider.js';
 import type { ListingsActivationContext } from '@mediamanager/plugin-sdk/live-tv/listings-provider-types';
 
@@ -25,6 +26,8 @@ export async function activate(context: ListingsActivationContext<SchedulesDirec
       ...context.options, get cachePath() { return countries.cachePath; },
       fileSystem: capabilities.fileSystem, imagePolicy: countries, userAgent,
     });
+    await context.register('configurationPage', setup);
+    await context.register('configurationPage', controller);
     await context.register('listings', provider);
   });
 }

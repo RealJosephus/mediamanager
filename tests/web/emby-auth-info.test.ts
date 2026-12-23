@@ -173,12 +173,21 @@ async function createViewerFromTemplate(page: Page, fixture: WebFixture, waitFor
 async function verifyGuideEditor(page: Page, fixture: WebFixture, output: string) {
   const response = await fixture.administratorRequest('/emby/LiveTv/ListingProviders/Available?Country=US');
   assert.equal(response.status, 200);
-  const [provider] = await response.json();
-  assert.equal(provider.Id, 'xmltv');
+  const available: { Id: string; SetupUrl: string }[] = await response.json();
+  const provider = available.find(item => item.Id === 'xmltv');
+  const schedules = available.find(item => item.Id === 'SchedulesDirect');
+  assert.ok(provider && schedules);
   const folder = path.dirname(fixture.media!.item!.Path);
   const filename = path.join(folder, 'test-guide.xml');
   await writeFile(filename, '<tv><channel id="local"><display-name>Local channel</display-name></channel></tv>');
   const url = new URL(page.url());
+  url.hash = '!/' + schedules.SetupUrl + '&country=USA&serverId=' + fixture.source.serverId;
+  await page.goto(url.href);
+  const account = page.locator('.schedules-direct-setup:visible');
+  await account.locator('input[name="user"]:enabled').waitFor();
+  assert.equal(await account.locator('input[type="password"]').inputValue(), '');
+  assert.equal(await account.locator('form.search').isVisible(), false);
+  await page.screenshot({ path: path.join(output, 'guide-account.png'), fullPage: true });
   url.hash = '!/' + provider.SetupUrl + '&country=US&serverId=' + fixture.source.serverId;
   const editor = page.locator('.xmltv-setup:visible');
   const prefix = editor.locator('input[name="prefix"]:enabled');

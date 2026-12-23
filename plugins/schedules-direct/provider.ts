@@ -235,7 +235,7 @@ export function createSchedulesDirectProvider(options: SchedulesDirectOptions = 
     return { status };
   }
   return {
-    name: 'Schedules Direct', type: 'SchedulesDirect',
+    name: 'Schedules Direct', type: 'SchedulesDirect', setupPage: 'schedules-direct',
     artworkHosts: ['schedulesdirect.org'],
     artworkCredential: 'token',
     canDownloadImage(url: string) { return imagePolicy?.canDownloadImage?.(url) ?? true; },
