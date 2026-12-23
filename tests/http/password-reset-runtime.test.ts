@@ -50,6 +50,34 @@ async function setup(t: import('node:test').TestContext) {
   };
 }
 
+test('postgres: Emby Web recovery accepts form fields through the same required-field and PIN lifecycle as JSON', enabled, async t => {
+  const state = await setup(t), name = 'Owner + Friend';
+  await state.user(name);
+  const listener = state.runtime.networkHost.listeners.find(entry => entry.scheme === 'http')!;
+  const endpoint = 'http://127.0.0.1:' + listener.port + '/media/emby/Users/ForgotPassword';
+  const post = (suffix: string, fields: Record<string, string>, client = 'Emby Web') => fetch(endpoint + suffix, {
+    method: 'POST', headers: { 'X-Emby-Client': client }, body: new URLSearchParams(fields),
+  });
+  assert.equal((await post('', { EnteredUsername: name }, 'Jellyfin Web')).status, 415);
+  assert.equal((await post('', { EnteredUsername: '  ' })).status, 400);
+  assert.equal((await post('/Pin', { EnteredUsername: name })).status, 400);
+  const start = await post('', { EnteredUsername: name });
+  assert.equal(start.status, 200);
+  const { Action, PinFile } = await start.json();
+  assert.equal(Action, 'PinCode');
+  assert.equal(path.dirname(PinFile), state.program);
+  const reset = JSON.parse(await fs.readFile(PinFile, 'utf8'));
+  assert.equal(reset.UserName, name);
+  const complete = await post('/Pin', { Pin: reset.Pin });
+  assert.equal(complete.status, 200);
+  assert.deepEqual(await complete.json(), { Success: true, UsersReset: [name] });
+  await assert.rejects(fs.stat(PinFile), { code: 'ENOENT' });
+  assert.equal((await state.request('/Users/AuthenticateByName', {
+    method: 'POST', body: { Username: name, Pw: reset.Pin },
+  })).status, 200);
+  assert.deepEqual(state.errors, []);
+});
+
 test('postgres: anonymous password reset persists across runtime restart, preserves user state and authenticates the entered PIN', enabled, async t => {
   const state = await setup(t), owner = await state.user('Owner'), other = await state.user('Other'), id = nativeGuid(owner.Id);
   const token = await state.request('/Users/AuthenticateByName', { method: 'POST', body: { Username: 'Owner', Pw: password } });

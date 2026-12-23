@@ -8,7 +8,7 @@ function bodyBinding(type: string, field: string) {
   const schema = { definitions: { [type]: { defaults: { [field]: null }, required: [field], nonEmpty: [field], jsonRequired: [field],
     fields: { [field]: { type: 'string', clrType: 'System.String', nullable: true } } } } } satisfies JsonModelSchema;
   const root = { type: 'object', reference: type, clrType: 'Jellyfin.Api.Models.UserDtos.' + type } satisfies JsonModelObjectRule;
-  return { body: true as const, bodyType: root.clrType, public: true, bindBody(body: unknown, source: string) {
+  return { body: true as const, bodyType: root.clrType, public: true, allowForm: 'emby' as const, bindBody(body: unknown, source: string) {
     if (body == null) throw new BindingError('', 'A non-empty request body is required.');
     const result = bindJsonModel(body, { schema, root, source });
     try { validateJsonModel(result, { schema, root }); }
