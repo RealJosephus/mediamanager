@@ -7,10 +7,67 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import ts from 'typescript';
 import { fileIdentity, nodeCommand, npmCli } from '../release/materials.ts';
+import { openConfiguredPluginHost } from '../../tests/plugins/configuration-host.ts';
+
+async function checkPluginLifecycle(directory: string, source: string, id: string) {
+  const errors: unknown[] = [];
+  const open = async () => {
+    const host = await openConfiguredPluginHost({ directory, preinstalled: false, onError: error => errors.push(error) });
+    assert.ok(host);
+    try {
+      await host.connect({});
+      return host;
+    } catch (error) {
+      await host.close();
+      throw error;
+    }
+  };
+  let host = await open();
+  try {
+    assert.deepEqual(host.list(), []);
+    const installed = await host.install(source);
+    assert.equal(installed.id, id);
+    assert.equal(installed.status, 'active');
+    assert.equal(host.nativeList().length, 1);
+    const kinds = new Set(installed.extensions);
+    const checkRegistrations = (active: boolean) => {
+      assert.deepEqual(host.get(id).extensions, active ? installed.extensions : []);
+      for (const kind of kinds) {
+        const expected = active ? installed.extensions.filter(entry => entry === kind).length : 0;
+        assert.equal(host.entries(kind).length, expected, `${id} ${kind} registrations`);
+      }
+    };
+    checkRegistrations(true);
+    assert.equal((await host.setEnabled(id, false)).status, 'disabled');
+    checkRegistrations(false);
+    await host.close();
+    host = await open();
+    assert.equal(host.get(id).status, 'disabled');
+    checkRegistrations(false);
+    assert.equal((await host.setEnabled(id, true)).status, 'active');
+    checkRegistrations(true);
+    await host.close();
+    host = await open();
+    assert.equal(host.get(id).status, 'active');
+    assert.equal(host.get(id).digest, installed.digest);
+    checkRegistrations(true);
+    assert.equal((await host.uninstall(id)).status, 'uninstalled');
+    checkRegistrations(false);
+    await host.close();
+    host = await open();
+    assert.equal(host.get(id).installed, false);
+    assert.deepEqual(host.nativeList(), []);
+    checkRegistrations(false);
+  } finally {
+    await host.close();
+  }
+  assert.deepEqual(errors, [], `Unexpected diagnostics for ${id}`);
+}
 
 const root = await realpath(path.join(import.meta.dirname, '../..'));
 const manifest: typeof import('../../packages/plugin-sdk/package.json') = JSON.parse(await readFile(path.join(root, 'packages/plugin-sdk/package.json'), 'utf8'));
-const consumer = await mkdtemp(path.join(tmpdir(), 'mediamanager-sdk-'));
+const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'mediamanager-sdk-')));
+const consumer = path.join(scratch, 'consumer');
 const previous = 'retired-' + randomUUID();
 const retired = [
   path.join(root, 'packages/plugin-sdk', previous + '.d.ts'),
@@ -19,6 +76,7 @@ const retired = [
 ];
 const created = [];
 try {
+  await mkdir(consumer);
   for (const file of retired) {
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, file.endsWith('.json') ? '{}' : 'export * from "./removed-entry.js";\n', { flag: 'wx' });
@@ -71,9 +129,8 @@ try {
     '--verbatimModuleSyntax', '--noUncheckedSideEffectImports', 'exports.mts', 'consumer.mts'], { cwd: consumer });
   await nodeCommand(['exports.mjs'], { cwd: consumer });
 
-  // PLG-3 / CI-08: compile EVERY first-party plugin in its OWN isolated out-of-tree
-  // consumer directory with ONLY the packed SDK, @types/node, and that plugin's own
-  // declared dependencies — never exposing sibling plugins or undeclared SDK transitives.
+  // Build each plugin outside the checkout with only its declared packages and Node types.
+  // Install the emitted package into a separate host with no preinstalled plugins.
   async function collectPluginSources(directory: string, out: string[] = []): Promise<string[]> {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const full = path.join(directory, entry.name);
@@ -97,7 +154,15 @@ try {
       dependencies?: Record<string, string>;
     };
     const declaredDeps = new Set(Object.keys(pluginManifest.dependencies ?? {}));
-    const isolated = path.join(consumer, 'isolated-' + slug);
+    // Neither the compiler nor the host may resolve imports through the SDK consumer's node_modules.
+    const isolated = path.join(scratch, 'isolated-' + slug);
+    assert.ok(declaredDeps.has(manifest.name), `Missing SDK dependency in ${slug}`);
+    assert.ok(!slug.endsWith('-official'), `Unexpected plugin suffix in ${slug}`);
+    for (const dep of declaredDeps) {
+      if (dep.startsWith('@mediamanager/') && dep !== manifest.name) {
+        throw new Error(`Plugin '${slug}' depends directly on '${dep}'.`);
+      }
+    }
     const isolatedPlugin = path.join(isolated, 'plugin');
     await cp(sourcePluginDir, isolatedPlugin, {
       recursive: true,
@@ -121,7 +186,7 @@ try {
         }
         if (specifier.startsWith('node:')) continue;
         const pkg = packageName(specifier);
-        if (pkg === manifest.name || declaredDeps.has(pkg)) continue;
+        if (declaredDeps.has(pkg)) continue;
         throw new Error(`Plugin '${slug}' imports undeclared package '${specifier}' in ${path.basename(file)}.`);
       }
     }
@@ -138,9 +203,13 @@ try {
       await mkdir(path.dirname(targetDep), { recursive: true });
       await symlink(sourceDep, targetDep, linkKind);
     }
-    await nodeCommand([compiler, '--strict', '--noEmit', '--module', 'NodeNext', '--target', 'ESNext',
+    await nodeCommand([compiler, '--strict', '--module', 'NodeNext', '--target', 'ESNext',
       '--verbatimModuleSyntax', '--noUncheckedSideEffectImports', '--erasableSyntaxOnly',
       '--resolveJsonModule', '--typeRoots', './node_modules/@types', ...tsFiles], { cwd: isolated });
+    const release = path.join(scratch, 'release-' + slug);
+    await cp(isolatedPlugin, release, { recursive: true, filter: source => !source.endsWith('.ts') });
+    await checkPluginLifecycle(path.join(scratch, 'host-' + slug), release, slug);
+    console.log(`Verified standalone installation, disable, enable, restart and removal for ${slug}.`);
   }
 
   // The host and the SDK must also share class identity inside the workspace.
@@ -150,5 +219,5 @@ try {
   console.log(`Installed, rebuilt source archive, typechecked ${Object.keys(manifest.exports).length} SDK subpaths, and isolated-compiled ${pluginDirs.length} plugins (${totalPluginSources} TS sources).`);
 } finally {
   for (const file of created) await rm(file, { force: true });
-  await rm(consumer, { recursive: true, force: true });
+  await rm(scratch, { recursive: true, force: true });
 }
