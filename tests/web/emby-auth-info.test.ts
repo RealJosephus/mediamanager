@@ -7,7 +7,7 @@ import { failureProperty } from '../../src/core/operation-failure.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, type Locator, type Page, type Request, type Response } from 'playwright';
@@ -116,6 +116,58 @@ async function createViewerFromTemplate(page: Page, fixture: WebFixture, waitFor
     assert.equal(logout.status, 204);
   }
   steps.push('new-user-policy-roundtrip', 'jellyfin-account-and-favorites-readback', 'independent-viewer-logins');
+
+  await waitForView();
+  url.hash = '!/settings/profile?userId=' + viewer.Id + '&serverId=' + fixture.source.serverId;
+  await page.goto(url.href);
+  const settings = page.locator('.view:visible').filter({ has: page.locator('.newImageForm') });
+  const upload = settings.locator('.newImageForm');
+  await upload.waitFor();
+  await waitForView();
+  assert.equal((await settings.locator('.username').innerText()).trim(), name);
+  const buffer = await readFile(new URL('../images/fixtures/processor/single.png', import.meta.url));
+  const [picker] = await Promise.all([page.waitForEvent('filechooser'), upload.locator('.btnBrowse').click()]);
+  await picker.setFiles({ name: 'portrait.png', mimeType: 'image/png', buffer });
+  const preview = upload.locator('.userImageOutput img');
+  await preview.waitFor();
+  await preview.evaluate(element => (element as HTMLImageElement).decode());
+  const accountPicture = async (id: string) => {
+    const response = await fixture.administratorRequest('/Users/' + id);
+    assert.equal(response.status, 200);
+    return (await response.json()).PrimaryImageTag;
+  };
+  assert.ok(!(await accountPicture(viewer.Id)));
+  const imagePath = new RegExp('^/emby/Users/' + viewer.Id + '/Images/Primary$', 'iu');
+  const [added, loaded] = await Promise.all([
+    responseFor(imagePath, 'POST'), responseFor(imagePath), upload.locator('button[type="submit"]').click(),
+  ]);
+  assert.equal(added.status(), 204);
+  assert.equal(loaded.status(), 200);
+  const picture = settings.locator('.fldImage img');
+  await picture.waitFor();
+  await picture.evaluate(element => (element as HTMLImageElement).decode());
+  const tag = await accountPicture(viewer.Id);
+  assert.ok(tag);
+  assert.equal(new URL(loaded.url()).searchParams.get('tag'), tag);
+  assert.ok(!(await accountPicture(user.Id)));
+  steps.push('viewer-picture-submitted-and-decoded');
+  await settings.locator('.btnDeleteImage').click();
+  const confirm = page.locator('[data-id="ok"]:visible');
+  await confirm.waitFor();
+  assert.equal(await accountPicture(viewer.Id), tag);
+  const [removed] = await Promise.all([
+    page.waitForResponse(response => {
+      const { origin, pathname } = new URL(response.url());
+      const method = response.request().method();
+      return origin === fixture.origin && (method === 'DELETE' && imagePath.test(pathname)
+        || method === 'POST' && /\/Delete$/iu.test(pathname) && imagePath.test(pathname.slice(0, -7)));
+    }),
+    confirm.click(),
+  ]);
+  assert.equal(removed.status(), 204);
+  await picture.waitFor({ state: 'detached' });
+  assert.ok(!(await accountPicture(viewer.Id)));
+  steps.push('viewer-picture-removal-confirmed');
 }
 
 async function verifyGuideEditor(page: Page, fixture: WebFixture, output: string) {
