@@ -47,7 +47,7 @@ export interface RouteContext<Body = unknown, QueryInput = unknown, Parameters e
 }
 
 export type RoutePolicy = string | readonly string[];
-export interface RouteBindingContext { embyClient: boolean }
+export interface RouteBindingContext { embyClient: boolean; form?: boolean }
 export type RouteBodyBinder<Body> = (body: LosslessJsonValue, source: string, context: RouteBindingContext) => Body;
 export type RouteQueryBinder<QueryInput, Parameters extends RouteParameters = RouteParameters> = (query: URLSearchParams, params: Parameters) => QueryInput;
 export type RouteHandler<Body = unknown, QueryInput = unknown, Parameters extends RouteParameters = RouteParameters> =

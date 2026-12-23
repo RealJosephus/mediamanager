@@ -15,6 +15,36 @@ import { postgresTestConnectionString, postgresTestRow } from '../database/postg
 
 const enabled = { skip: !postgresTestConnectionString };
 
+test('postgres: Emby setup forms preserve absent settings, return the created account and keep port mapping independent', enabled, async t => {
+  const state = await setup(t);
+  function form(route: string, values: Record<string, string>, client = 'Emby Web') {
+    return fetch(state.origin + '/media/emby/Startup/' + route, { method: 'POST', headers: { 'X-Emby-Client': client }, body: new URLSearchParams(values) });
+  }
+  assert.equal((await form('Configuration', { UICulture: 'en-US' }, 'Jellyfin Web')).status, 415);
+  const query = '/Library/VirtualFolders/Query';
+  assert.equal((await state.request!(query)).status, 401);
+  assert.equal((await state.request!('/emby' + query)).status, 200);
+  assert.equal((await form('Configuration', { UICulture: 'en-US', MetadataCountryCode: 'BE' })).status, 204);
+  assert.equal((await state.request!('/Startup/User')).status, 200);
+  const name = 'Owner + Team', password = 'Test + & = password';
+  const edited = await form('User', { Name: name, Password: password });
+  assert.equal(edited.status, 200);
+  assert.deepEqual(await edited.json(), { Name: name, Password: null });
+  assert.equal((await form('User', { Name: 'Changed', Password: 'another' })).status, 403);
+  assert.equal((await form('RemoteAccess', { EnableAutomaticPortMapping: 'yes' })).status, 400);
+  assert.equal((await form('RemoteAccess', { EnableAutomaticPortMapping: 'true' })).status, 204);
+  assert.equal((await state.request!('/Startup/Complete', { method: 'POST' })).status, 204);
+  await state.reopen!();
+  assert.equal(state.runtime!.networkConfiguration.EnableRemoteAccess, true);
+  assert.equal(state.runtime!.networkConfiguration.EnableUPnP, true);
+  const token = await state.login!(name, password);
+  assert.deepEqual((await state.request!('/Startup/Configuration', { token })).body, {
+    ServerName: 'Initial', UICulture: 'en-US', MetadataCountryCode: 'BE', PreferredMetadataLanguage: 'en',
+  });
+  assert.equal((await form('Configuration', { UICulture: 'en-GB' })).status, 401);
+  assert.equal((await state.request!('/emby' + query)).status, 401);
+});
+
 test('postgres: real startup creates an administrator, configures and authenticates it, persists configuration and locks anonymous setup after completion', enabled, async t => {
   const state = await setup(t, { discovery: true }), events: string[] = [];
   for (const event of ['UserCreated', 'UserUpdated', 'UserPasswordChanged'] as const) state.runtime!.users.on(event, () => events.push(event));

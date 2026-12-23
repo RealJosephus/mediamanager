@@ -526,7 +526,7 @@ export async function createApplication(services?: ApplicationServices) {
             shutdown.signal.throwIfAborted();
             const bodyRoute = route;
             body = await readBody(request, { allowForm: route.allowForm === 'emby' ? embyClient : route.allowForm, optional: route.optionalBody,
-              bind: bodyRoute.bindBody && ((body, source) => bodyRoute.bindBody?.(body, source, { embyClient })), objectType: route.bodyType,
+              bind: bodyRoute.bindBody && ((body, source, form) => bodyRoute.bindBody?.(body, source, { embyClient, form })), objectType: route.bodyType,
               document: route.bodyDocument,
               allowTextJson: embyClient && /^json$/iu.test(queryValue(url.searchParams, 'reqformat') ?? '') });
           }

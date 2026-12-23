@@ -73,19 +73,20 @@ export class StartupService<User extends StartupUser> {
 
   updateConfiguration(input: StartupConfiguration) {
     return this.#run(() => this.#store().updateServerValues(Object.fromEntries(settingNames
-      .map(name => [name, input[name] ?? '']))));
+      .filter(name => Object.hasOwn(input, name)).map(name => [name, input[name] ?? '']))));
   }
 
   complete() {
     return this.#run(() => this.#store().updateServerValues({ IsStartupWizardCompleted: true }));
   }
 
-  updateRemoteAccess(input: { EnableRemoteAccess: boolean }) {
+  updateRemoteAccess(input: { EnableRemoteAccess?: boolean; EnableUPnP?: boolean }) {
     return this.#run(async () => {
       if (!this.namedConfiguration) throw domainError(501, 'Native configuration storage is unavailable.');
       const configuration = this.namedConfiguration.getCurrentConfiguration('network');
       if (configuration === null) throw new TypeError("Cannot set properties of null (setting 'EnableRemoteAccess')");
-      configuration.EnableRemoteAccess = input.EnableRemoteAccess;
+      if (input.EnableRemoteAccess !== undefined) configuration.EnableRemoteAccess = input.EnableRemoteAccess;
+      if (input.EnableUPnP !== undefined) configuration.EnableUPnP = input.EnableUPnP;
       await this.namedConfiguration.saveConfiguration('network', configuration);
     });
   }

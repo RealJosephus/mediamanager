@@ -18,7 +18,7 @@ export interface RequestBodyStream extends AsyncIterable<Uint8Array> {
   headers: Pick<IncomingHttpHeaders, 'content-type' | 'content-length' | 'transfer-encoding'>;
 }
 
-export type BodyBinder<Result> = (body: LosslessJsonValue, source: string) => Result;
+export type BodyBinder<Result> = (body: LosslessJsonValue, source: string, form: boolean) => Result;
 
 interface ReadBodyOptions<Result> {
   allowForm?: boolean;
@@ -233,7 +233,10 @@ export async function readBody(request: RequestBodyStream,
   }
   // Model binders parse the supplied source to retain JSON tokens and offsets.
   // A decoded form has no JSON source, so give them the decoded fields as JSON.
-  if (bind) return bind(body, type === 'application/x-www-form-urlencoded' ? JSON.stringify(body) : text);
+  if (bind) {
+    const form = type === 'application/x-www-form-urlencoded';
+    return bind(body, form ? JSON.stringify(body) : text, form);
+  }
   if (optional && body === null) return {};
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BindingError('', 'A non-empty request body is required.');
   if (type !== 'application/x-www-form-urlencoded') Object.defineProperty(body, jsonSource, { value: text });
