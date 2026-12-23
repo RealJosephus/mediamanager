@@ -47,9 +47,14 @@ async function createViewerFromTemplate(page: Page, fixture: WebFixture, waitFor
   await waitForView();
   const url = new URL(page.url());
   url.hash = '!/users/new?serverId=' + fixture.source.serverId;
-  const [options] = await Promise.all([responseFor(/\/emby\/Users\/CopyDataOptions$/iu), page.goto(url.href)]);
-  assert.equal(options.status(), 200);
+  // The hosted client builds the choices locally for a 4.9 server. Newer clients
+  // can fetch them over HTTP. Wait for the choices the administrator can use.
+  await page.goto(url.href);
   const form = page.locator('.newUserProfileForm:visible');
+  const option = (id: string) => form.locator('.chkCopyDataOption[data-id="' + id + '"]');
+  await option('userdata').waitFor({ state: 'attached' });
+  assert.deepEqual((await form.locator('.chkCopyDataOption').evaluateAll(inputs =>
+    inputs.map(input => input.getAttribute('data-id')))).sort(), ['userconfiguration', 'userdata', 'userpolicy']);
   const name = 'Fjord viewer';
   await form.locator('.txtUserName').fill(name);
   const [directory] = await Promise.all([
@@ -57,7 +62,6 @@ async function createViewerFromTemplate(page: Page, fixture: WebFixture, waitFor
   ]);
   assert.equal(directory.status(), 200);
   await page.getByText(user.Name, { exact: true }).filter({ visible: true }).click();
-  const option = (id: string) => form.locator('.chkCopyDataOption[data-id="' + id + '"]');
   await form.locator('.copyOptionsContainer:visible').waitFor();
   assert.equal(await option('userpolicy').isChecked(), true);
   assert.equal(await option('userconfiguration').isChecked(), true);

@@ -130,8 +130,18 @@ test('Jellyfin Web installs, configures, upgrades, disables, enables and removes
     await toggle.waitFor();
   }
   await publish(release, 'Reading list title');
-  await reopen();
-  await details.getByRole('button', { name: /^1\.3\.0/u }).click();
+  const [revisions] = await Promise.all([responseFor('GET', '/Packages'), reopen()]);
+  assert.equal(revisions.status(), 200);
+  const refreshed: typeof packages = await revisions.json();
+  assert.deepEqual(refreshed.find(pkg => pkg.guid === pluginId)?.versions.map(row => row.version), [release]);
+  // The MUI disclosure can include a localised date and an expand icon in its
+  // accessible name. Identify the version by the text inside the disclosure.
+  const revision = details.locator('[aria-expanded]').filter({ hasText: release });
+  await revision.waitFor().catch(async error => {
+    throw new Error('Missing published version in ' + await details.ariaSnapshot(), { cause: error });
+  });
+  if (await revision.getAttribute('aria-expanded') === 'false') await revision.click();
+  assert.equal(await revision.getAttribute('aria-expanded'), 'true');
   await install.click();
   await confirm.waitFor();
   assert.equal(fixture.application.plugins.list().find(row => row.id === 'reading-list')?.version, version);
