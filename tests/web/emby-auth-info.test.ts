@@ -29,7 +29,9 @@ type WebFixture = Awaited<ReturnType<typeof createWebServerFixture>>;
 
 async function createViewerFromTemplate(page: Page, fixture: WebFixture, waitForView: () => Promise<void>, steps: string[]) {
   const post = (path: string, body?: unknown) => fixture.administratorRequest(path, { method: 'POST', body });
-  const template = await post('/Users/New', { Name: 'Fjord template', Password: randomUUID() });
+  const password = randomUUID();
+  fixture.secrets.add(password);
+  const template = await post('/Users/New', { Name: 'Fjord template', Password: password });
   assert.equal(template.status, 200);
   const user = await template.json();
   const source = '/Users/' + user.Id;
@@ -86,11 +88,10 @@ async function createViewerFromTemplate(page: Page, fixture: WebFixture, waitFor
   await waitForView();
   assert.equal(await profile.locator('.chkIsAdmin').isChecked(), false);
   assert.equal(await profile.locator('.chkEnableLiveTvAccess').isChecked(), false);
-  for (const [id, hasPassword] of [[viewer.Id, false], [user.Id, true]] as const) {
+  for (const [id, username, credential] of [[viewer.Id, name, ''], [user.Id, user.Name, password]] as const) {
     const account = await fixture.administratorRequest('/Users/' + id);
     assert.equal(account.status, 200);
     const result = await account.json();
-    assert.equal(result.HasPassword, hasPassword);
     assert.equal(result.Policy.IsAdministrator, false);
     assert.equal(result.Policy.EnableLiveTvAccess, false);
     assert.equal(result.Policy.EnableAudioPlaybackTranscoding, false);
@@ -98,8 +99,23 @@ async function createViewerFromTemplate(page: Page, fixture: WebFixture, waitFor
     const details = await fixture.administratorRequest('/Users/' + id + '/Items/' + movie);
     assert.equal(details.status, 200);
     assert.equal((await details.json()).UserData.IsFavorite, true);
+    // The Jellyfin user DTO always advertises password support. Establish
+    // independent sessions to check the actual credentials after the copy.
+    const declaration = 'MediaBrowser Client="Emby Web", Device="Browser", DeviceId="' + randomUUID() + '", Version="26"';
+    const login = await fetch(fixture.origin + '/emby/Users/AuthenticateByName', {
+      method: 'POST', headers: { Authorization: declaration, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ Username: username, Pw: credential }),
+    });
+    assert.equal(login.status, 200);
+    const session = await login.json();
+    fixture.secrets.add(session.AccessToken);
+    assert.equal(nativeGuid(session.User.Id), nativeGuid(id));
+    const logout = await fetch(fixture.origin + '/emby/Sessions/Logout', {
+      method: 'POST', headers: { Authorization: declaration + ', Token="' + session.AccessToken + '"' },
+    });
+    assert.equal(logout.status, 204);
   }
-  steps.push('new-user-policy-roundtrip', 'jellyfin-account-and-favorites-readback');
+  steps.push('new-user-policy-roundtrip', 'jellyfin-account-and-favorites-readback', 'independent-viewer-logins');
 }
 
 async function verifyGuideEditor(page: Page, fixture: WebFixture, output: string) {
