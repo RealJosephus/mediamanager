@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { lstat, open } from 'node:fs/promises';
 import { failureProperty } from '../core/operation-failure.js';
+import { only } from './instance-settings.js';
 
 export type Credentials = Readonly<Record<string, string>>;
 export const credentialKeyPath = (filename: string) => filename + '.credentials.key';
@@ -45,11 +46,10 @@ const associatedData = (scope: readonly unknown[], name: string) => Buffer.from(
 // for every retained secret, even if a caller bypasses the administration UI.
 export async function sealCredentials(filename: string, scope: readonly unknown[], names: readonly string[], input: unknown,
   previous: Credentials = {}, sameScope = true): Promise<Credentials> {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid();
+  if (!only(input, names)) throw invalid();
   const result = { ...previous };
-  const entries = Object.entries<unknown>(input);
+  const entries = Object.entries(input);
   for (const [name, value] of entries) {
-    if (!names.includes(name)) throw invalid();
     if (value !== null) credential(value);
     delete result[name];
   }
