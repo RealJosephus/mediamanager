@@ -23,6 +23,19 @@ test('a provider owns its instance declarations and cannot publish secret defaul
   assert.equal(detached.fields[1].kind, 'secret');
 });
 
+test('storage list editors accept hosts or origins according to the provider declaration', () => {
+  const declared = (editor: string, values: unknown[]) => ({ label: 'Network', scope: ['hosts'], permissions: [], required: [],
+    fields: [{ id: 'hosts', kind: 'json', label: 'Destinations', shape: 'array', editor }], defaults: { hosts: values } });
+  for (const [editor, values] of [['http-hosts', ['Home.local', '[::1]', '127.0.0.1']], ['http-origins', ['https://nas:8080']]] as const) {
+    const config = declared(editor, [...values]);
+    assert.deepEqual(instanceSettings(config), config);
+  }
+  for (const invalid of ['', 5, null, 'user@host', 'host:80', 'https://host', 'host/path', 'host?secret', '::1', 'host\n']) {
+    assert.throws(() => instanceSettings(declared('http-hosts', [invalid])), TypeError);
+  }
+  for (const editor of ['media-folders', 'unknown']) assert.throws(() => instanceSettings(declared(editor, [])), TypeError);
+});
+
 test('reviewed mount changes preserve data, protect application paths, and reset delivery rules only on a source change', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'storage-management-'));
   t.after(() => rm(root, { force: true, recursive: true }));

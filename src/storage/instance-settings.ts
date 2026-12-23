@@ -39,7 +39,8 @@ export function instanceSettings(input: unknown): StorageInstanceSettings | unde
   validatePluginSettings(fields);
   if (!fields || typeof label !== 'string' || !label.trim()) throw invalid();
   const visible = fields.filter(field => field.kind !== 'secret').map(field => field.id);
-  if (fields.some(field => field.id === 'capabilities' || field.id.length > 80 || field.kind === 'json' && 'editor' in field
+  if (fields.some(field => field.id === 'capabilities' || field.id.length > 80
+      || field.kind === 'json' && 'editor' in field && field.editor === 'media-folders'
       || field.kind !== 'secret' && /(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key)$/iu.test(field.id))
     || !only(defaults, visible) || visible.some(id => !Object.hasOwn(defaults, id))
     || !subset(required, fields.map(field => field.id)) || !subset(scope, visible)

@@ -10,7 +10,7 @@ export type PluginSetting = Setting & (
   | { readonly kind: 'secret'; readonly nullable?: boolean }
   | { readonly kind: 'switch' }
   | { readonly kind: 'json'; readonly shape: 'object'; readonly nullable?: boolean }
-  | { readonly kind: 'json'; readonly shape: 'array'; readonly nullable?: boolean; readonly editor?: 'media-folders' | 'http-origins' }
+  | { readonly kind: 'json'; readonly shape: 'array'; readonly nullable?: boolean; readonly editor?: 'media-folders' | 'http-origins' | 'http-hosts' }
   | { readonly kind: 'number'; readonly integer?: boolean; readonly min?: number; readonly max?: number }
   | { readonly kind: 'select' | 'multiselect'; readonly options: readonly Choice[] }
 );
@@ -39,7 +39,8 @@ function validField(field: Record<string, unknown>) {
     case 'secret': return keys(field, [...common, 'nullable']) && (field.nullable === undefined || typeof field.nullable === 'boolean');
     case 'json':
       return keys(field, [...common, 'shape', 'nullable', 'editor']) && (field.shape === 'array' || field.shape === 'object')
-        && (field.editor === undefined || field.shape === 'array' && (field.editor === 'media-folders' || field.editor === 'http-origins'))
+        && (field.editor === undefined || field.shape === 'array' && (field.editor === 'media-folders'
+          || field.editor === 'http-origins' || field.editor === 'http-hosts'))
         && (field.nullable === undefined || typeof field.nullable === 'boolean');
     case 'number':
       return keys(field, [...common, 'integer', 'min', 'max'])
@@ -82,6 +83,7 @@ function validValue(field: PluginSetting, value: unknown): boolean {
       if (field.shape === 'object') return record(value);
       if (!Array.isArray(value)) return false;
       if (field.editor === 'http-origins') return value.every(validHttpOrigin);
+      if (field.editor === 'http-hosts') return value.every(validHttpHost);
       if (field.editor === 'media-folders') return value.every(id => id === null || typeof id === 'string');
       return true;
     }
@@ -93,6 +95,12 @@ function validValue(field: PluginSetting, value: unknown): boolean {
       return Array.isArray(value) && value.every(entry => typeof entry === 'string' && choices.delete(entry));
     }
   }
+}
+
+function validHttpHost(value: unknown) {
+  if (typeof value !== 'string' || !value) return false;
+  try { return new URL('http://' + value).hostname === value.toLowerCase(); }
+  catch { return false; }
 }
 
 function validHttpOrigin(value: unknown) {

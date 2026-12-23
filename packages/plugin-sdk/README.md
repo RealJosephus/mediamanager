@@ -130,7 +130,7 @@ Use `text` for strings, optionally with `multiline`. Use `switch` for booleans a
 
 Labels, option labels and descriptions accept a string or a map keyed by canonical BCP 47 locales. Include `en-US` as the fallback in each map. Keep package copy separate from host translation keys.
 
-An array can opt into a specialized editor. Set `editor` to `media-folders` for a library picker backed by the server's media folders. Each new selection saves a 32-digit hexadecimal library ID. Unrecognized existing strings and null entries survive unrelated edits. Use `http-origins` for a list of HTTP or HTTPS origins without credentials, paths, query strings or fragments. The client presents one origin per line. Both editors still exchange arrays through the regular configuration endpoint.
+An array can opt into a specialized editor. Set `editor` to `media-folders` for a library picker backed by the server's media folders. Each new selection saves a 32-digit hexadecimal library ID. Unrecognized existing strings and null entries survive unrelated edits. Use `http-origins` for a list of HTTP or HTTPS origins without credentials, paths, query strings or fragments. The client presents one origin per line. Use `http-hosts` for a list of hostnames, IPv4 addresses or bracketed IPv6 addresses. The editor accepts one host per row without credentials, ports or paths. These editors exchange arrays through the regular configuration endpoint. Storage instance declarations support the two HTTP editors. The library picker requires a catalog and is only available to package settings.
 
 Provide defaults in your activation result and validate application-specific constraints in `validateConfiguration`. For example, the following module exposes the three settings above.
 
