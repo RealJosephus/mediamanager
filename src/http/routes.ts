@@ -283,7 +283,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const body = validateUserBody('create', context.body);
     requireMember(body, 'Name');
     const template = context.embyClient ? embyCreationTemplate(context.body) : undefined;
-    return userResponse(context, users.createUser(body, template));
+    return userResponse(context, users.createUser(body, template, template ? accountCheck(context) : undefined));
   }, { policy: 'RequiresElevation', body: true, allowForm: 'emby' });
   function accountCheck(context: Pick<RouteContext, 'auth' | 'request'>) {
     return configurationCheck(context.request, 'user', (user: UserSnapshot) => users.getUserDto(user, context.auth.IsAdministrator));

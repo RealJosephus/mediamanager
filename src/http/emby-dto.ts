@@ -12,9 +12,17 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 export function embyCreationTemplate(input: ParsedRequestBody) {
   const source = guidValue(member(input, 'CopyFromUserId') ?? undefined, 'CopyFromUserId');
   const value = member(input, 'UserCopyOptions');
-  const options = typeof value === 'string' ? value.split(',').filter(Boolean) : value ?? [];
-  if (!Array.isArray(options) || options.some(option => !userDataCopyOptions.some(entry => entry.Id === option))
-    || (!source && options.length)) throw new BindingError('UserCopyOptions', 'Invalid user copy options.');
+  // The new-user form uses enum names, while the copy dialog returns
+  // lowercase identifiers. Accept both representations on creation only.
+  const raw = typeof value === 'string' ? value.split(',').filter(Boolean) : value ?? [];
+  const invalid = () => new BindingError('UserCopyOptions', 'Invalid user copy options.');
+  if (!Array.isArray(raw) || (!source && raw.length)) throw invalid();
+  const options = raw.map((entry: unknown) => {
+    if (typeof entry !== 'string') throw invalid();
+    const option = entry.trim().toLowerCase();
+    if (!userDataCopyOptions.some(choice => choice.Id === option)) throw invalid();
+    return option;
+  });
   return source ? { source, policy: options.includes('userpolicy'), configuration: options.includes('userconfiguration'),
     data: options.includes('userdata') } : undefined;
 }

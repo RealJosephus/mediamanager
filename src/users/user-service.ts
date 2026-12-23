@@ -517,7 +517,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     });
   }
 
-  async createUser(request: unknown, template?: CreationTemplate) {
+  async createUser(request: unknown, template?: CreationTemplate, checkTemplate?: (source: UserSnapshot) => void) {
     const { Name, Password } = normalizeMembers(request, { Name: null, Password: null });
     validateUsername(Name);
     if (Password !== null && (typeof Password !== 'string' || !Password.isWellFormed())) {
@@ -525,6 +525,11 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     }
     const hash = Password ? await createPasswordHash(Password) : null;
     const { created, current } = await this.store.transaction(async database => {
+      if (template && checkTemplate) {
+        const source = await this.loadUser(database, template.source);
+        if (!source) throw domainError(404, 'Source user not found.');
+        checkTemplate(source);
+      }
       const created = await this.loadUser(database, await insertUser(database, Name, defaultPermissions(), template));
       if (hash === null) return { created, current: created };
       if (!created) throw new Error('Inserted user is missing from its transaction.');

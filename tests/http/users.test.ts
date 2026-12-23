@@ -500,6 +500,43 @@ test('Emby new-user templates copy selected options without sharing credentials 
   assert.equal((await runtime.users.getUser(copied.data.Id))?.Password, null);
   const preferencesOnly = await create('Another copy', 'userconfiguration');
   assert.equal(preferencesOnly.data.Policy.EnableRemoteAccess, true);
+  const fromForm = await create('Form copy', 'UserPolicy,UserConfiguration');
+  assert.equal(fromForm.status, 200);
+  assert.equal(fromForm.data.Configuration.SubtitleLanguagePreference, 'pt-br');
+  assert.equal(fromForm.data.Policy.EnableRemoteAccess, false);
+  assert.equal(fromForm.data.Policy.IsAdministrator, false);
+});
+
+test('a reviewed user template is checked inside the creation transaction and does not change ordinary Jellyfin creation', async t => {
+  const { request, runtime, admin, adminToken } = await setup(t);
+  const review = async () => {
+    const response = await request('/Users/' + admin.Id, { token: adminToken });
+    const tag = response.headers.get('etag');
+    assert.ok(tag);
+    return tag;
+  };
+  const original = await review();
+  const body = { Name: 'New reader', CopyFromUserId: admin.Id, UserCopyOptions: ['UserConfiguration', 'UserPolicy'],
+    Password: 'reader password' };
+  const create = (tag: string) => request<TestedUser>('/emby/Users/New', { method: 'POST', token: adminToken, body,
+    headers: { 'If-Match': tag } });
+  await runtime.users.updateConfiguration(admin.Id, { SubtitleLanguagePreference: 'fr' }, { partial: true });
+  assert.equal((await create(original)).status, 412);
+  for (const invalid of [[1], [null], [['UserData']], ['UserPolicy', 'Other']]) {
+    assert.equal((await request('/emby/Users/New', { method: 'POST', token: adminToken,
+      body: { ...body, UserCopyOptions: invalid } })).status, 400);
+  }
+  const created = await create(await review());
+  assert.equal(created.status, 200);
+  assert.equal(created.data.Policy.IsAdministrator, false);
+  assert.equal(created.data.Configuration.SubtitleLanguagePreference, 'fr');
+  assert.equal(created.data.HasPassword, true);
+  assert.equal((await request('/Users/AuthenticateByName', { method: 'POST',
+    body: { Username: body.Name, Pw: body.Password } })).status, 200);
+  const ordinary = await request<TestedUser>('/Users/New', { method: 'POST', token: adminToken,
+    body: { ...body, Name: 'Ordinary reader' } });
+  assert.equal(ordinary.status, 200);
+  assert.notEqual(ordinary.data.Configuration.SubtitleLanguagePreference, 'fr');
 });
 
 test('Emby log viewers page exact UTF-8 lines and download only elevated, selected files', async t => {
