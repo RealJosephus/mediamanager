@@ -40,17 +40,20 @@ const entry = `export async function activate(context) {
   });
 }`;
 
-test('Jellyfin Web installs a third-party Node package and saves its own controller-backed settings', { timeout: 240000 }, async t => {
+test('Jellyfin Web installs, configures, upgrades, disables, enables and removes a third-party Node package', { timeout: 240000 }, async t => {
   const repository = await mkdtemp(path.join(tmpdir(), 'dashboard-repository-'));
   t.after(() => rm(repository, { recursive: true, force: true }));
   const source = path.join(repository, 'reading-list');
   await mkdir(source);
   const name = 'ReadingList', version = '1.2.3', repositoryUrl = pathToFileURL(repository).href;
-  await writeFile(path.join(source, 'package.json'), JSON.stringify({
-    name: '@example/reading-list', version, type: 'module', description: 'Organize reading lists',
-    mediamanager: { id: 'reading-list', name, entry: 'index.js' },
-  }));
-  await writeFile(path.join(source, 'index.js'), entry);
+  async function publish(release: string, label: string) {
+    await writeFile(path.join(source, 'package.json'), JSON.stringify({
+      name: '@example/reading-list', version: release, type: 'module', description: 'Organize reading lists',
+      mediamanager: { id: 'reading-list', name, entry: 'index.js' },
+    }));
+    await writeFile(path.join(source, 'index.js'), entry.replace('List title<input', label + '<input'));
+  }
+  await publish(version, 'List title');
   const { fixture, client, page, check } = await administrator(t, async server => {
     const result = await server.administratorRequest('/Repositories', {
       method: 'POST', body: [{ Name: 'Reading catalog', Url: repositoryUrl, Enabled: true }],
@@ -72,7 +75,8 @@ test('Jellyfin Web installs a third-party Node package and saves its own control
       && response.request().method() === method;
   });
   const settings = '/Plugins/' + pluginId + '/Configuration';
-  await page.goto(client.origin + '/index.html#/dashboard/plugins/' + pluginId + '?name=' + name);
+  const dashboard = client.origin + '/index.html#/dashboard/plugins/' + pluginId + '?name=' + name;
+  await page.goto(dashboard);
   const details = page.locator('#addPluginPage');
   await details.getByRole('heading', { name, exact: true }).waitFor();
   const install = details.getByRole('button', { name: 'Install', exact: true });
@@ -104,5 +108,68 @@ test('Jellyfin Web installs a third-party Node package and saves its own control
   assert.equal(updated.status(), 204);
   await page.getByText('List title saved', { exact: true }).waitFor();
   assert.deepEqual(await (await fixture.administratorRequest(settings)).json(), { title: 'Winter reading', retained: 17 });
-  check({ pluginId, version });
+  const toggle = details.getByLabel('Enable plugin', { exact: true });
+  const link = details.getByRole('link', { name: 'Settings', exact: true });
+  const release = '1.3.0';
+  const selected = '/Plugins/' + pluginId + '/' + release;
+  async function review(status: 'Active' | 'Disabled' | 'Removed') {
+    const response = await fixture.administratorRequest('/Plugins');
+    assert.equal(response.status, 200);
+    const rows: Array<{ Id: string; Status: string; Version: string }> = await response.json();
+    const plugin = rows.filter(row => row.Id === pluginId);
+    assert.deepEqual(plugin.map(row => [row.Status, row.Version]), status === 'Removed' ? [] : [[status, release]]);
+    const pages = await fixture.administratorRequest('/web/ConfigurationPages');
+    assert.equal(pages.status, 200);
+    const registered: Array<{ Name: string; PluginId: string }> = await pages.json();
+    assert.equal(registered.some(row => row.Name === name && row.PluginId === pluginId), status === 'Active');
+  }
+  async function reopen() {
+    // Load the dashboard with a new query cache while keeping this browser's session.
+    await page.goto('about:blank');
+    await page.goto(dashboard);
+    await toggle.waitFor();
+  }
+  await publish(release, 'Reading list title');
+  await reopen();
+  await details.getByRole('button', { name: /^1\.3\.0/u }).click();
+  await install.click();
+  await confirm.waitFor();
+  assert.equal(fixture.application.plugins.list().find(row => row.id === 'reading-list')?.version, version);
+  const [upgrade] = await Promise.all([
+    responseFor('POST', '/Packages/Installed/' + name), confirm.getByRole('button', { name: 'Install', exact: true }).click(),
+  ]);
+  assert.equal(upgrade.status(), 204);
+  const choice = new URL(upgrade.url()).searchParams;
+  assert.equal(choice.get('version'), release);
+  assert.equal(choice.get('assemblyGuid'), pluginId);
+  assert.equal(choice.get('repositoryUrl'), repositoryUrl);
+  await review('Active');
+  for (const enabled of [false, true]) {
+    await reopen();
+    assert.equal(await toggle.isChecked(), !enabled);
+    assert.equal(await link.count(), enabled ? 0 : 1);
+    const [changed] = await Promise.all([
+      responseFor('POST', selected + (enabled ? '/Enable' : '/Disable')), toggle.click(),
+    ]);
+    assert.equal(changed.status(), 204);
+    await review(enabled ? 'Active' : 'Disabled');
+  }
+  await reopen();
+  assert.equal(await toggle.isChecked(), true);
+  const [reloaded] = await Promise.all([responseFor('GET', settings), link.click()]);
+  assert.equal(reloaded.status(), 200);
+  await page.locator('#readingListSettings input:enabled').waitFor();
+  assert.equal(await page.getByLabel('Reading list title', { exact: true }).inputValue(), 'Winter reading');
+  assert.deepEqual(await reloaded.json(), { title: 'Winter reading', retained: 17 });
+  await reopen();
+  await details.getByRole('button', { name: 'Uninstall', exact: true }).click();
+  const removal = page.locator('[role="dialog"],[role="alertdialog"]').filter({ hasText: 'Uninstall Plugin' });
+  await removal.waitFor();
+  await review('Active');
+  const [removed] = await Promise.all([
+    responseFor('DELETE', selected), removal.getByRole('button', { name: 'Uninstall', exact: true }).click(),
+  ]);
+  assert.equal(removed.status(), 204);
+  await review('Removed');
+  check({ pluginId, version, release });
 });
