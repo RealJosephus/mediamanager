@@ -30,14 +30,28 @@ async function openMusic(t: TestContext, byGenre = false) {
     assert.ok(first && second && first.Id !== second.Id);
     assert.ok(songs.every(song => Number(song.RunTimeTicks) > 50_000_000));
     if (byGenre) {
+      step = 'edit the genre of both tracks';
       for (const song of songs) {
         const path = '/Items/' + song.Id;
         const item = await server.administratorRequest(path);
         assert.equal(item.status, 200);
+        const detail = await item.json();
         const saved = await server.administratorRequest(path, { method: 'POST',
-          body: { ...await item.json(), Genres: [genreName] } });
+          body: { ...detail, Genres: [genreName], LockedFields: [...new Set([...(detail.LockedFields ?? []), 'Genres'])] } });
         assert.equal(saved.status, 204);
+        const updated = await server.administratorRequest(path);
+        assert.equal(updated.status, 200);
+        assert.deepEqual((await updated.json()).Genres, [genreName]);
       }
+      // The named MusicGenre is created by post-scan maintenance after the track edits.
+      step = 'index the new music genre';
+      await server.refreshLibrary();
+      const indexed = await server.administratorRequest('/MusicGenres?UserId=' + server.userId + '&IncludeItemTypes=Audio');
+      assert.equal(indexed.status, 200);
+      const names: Pick<Song, 'Id' | 'Name'>[] = (await indexed.json()).Items;
+      const named = names.find(row => row.Name === genreName);
+      assert.ok(named, JSON.stringify(names.map(row => row.Name)));
+      genreId = named.Id;
       order.push(...songs);
       return;
     }
@@ -82,9 +96,9 @@ async function openMusic(t: TestContext, byGenre = false) {
     assert.equal(listed.status(), 200);
     const genres: Array<{ Name: string; Id: string; Type: string }> = (await listed.json()).Items;
     const genre = genres.find(row => row.Name === genreName);
-    assert.ok(genre);
+    assert.ok(genre, JSON.stringify(genres.map(row => [row.Type, row.Name])));
     assert.equal(genre.Type, 'MusicGenre');
-    genreId = genre.Id;
+    assert.equal(genre.Id, genreId);
     const details = page.locator('.card[data-id="' + genreId + '"]:visible').filter({ hasText: genreName }).first();
     await details.hover();
     await paint();

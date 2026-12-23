@@ -349,6 +349,17 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
         ...(response.ok ? {} : { body: await response.clone().text() }) });
       return response;
     };
+    const refreshLibrary = async () => {
+      const completed = waitForLibraryScan(application.tasks, { signal: AbortSignal.timeout(90000) });
+      assert.equal((await administratorRequest('/Library/Refresh', { method: 'POST' })).status, 204);
+      const completion = await completed;
+      assert.ok(completion, 'The fixture must observe the library scan before reading its result.');
+      const [{ Result }] = completion;
+      assert.equal(Result.Id, refreshLibraryTaskId);
+      assert.equal(Result.Status, 'Completed', Result.ErrorMessage);
+      await application.metadata!.drain();
+      return Result;
+    };
     if (media) {
       // The controlled NFO/image consumer has no external metadata dependency.
       assert.equal((await administratorRequest(pluginActivationPath('tmdb', application.plugins.get('tmdb').version, false), { method: 'POST' })).status, 204);
@@ -359,14 +370,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
           ...timeline && { EnableTrickplayImageExtraction: true, ExtractTrickplayImagesDuringLibraryScan: false },
           EnableInternetProviders: false, PreferredMetadataLanguage: 'en-US' } }
       })).status, 204);
-      const completed = waitForLibraryScan(application.tasks, { signal: AbortSignal.timeout(90000) });
-      assert.equal((await administratorRequest('/Library/Refresh', { method: 'POST' })).status, 204);
-      const completion = await completed;
-      assert.ok(completion, 'The fixture must observe the library scan before reading its result.');
-      const [{ Result }] = completion;
-      assert.equal(Result.Id, refreshLibraryTaskId);
-      assert.equal(Result.Status, 'Completed', Result.ErrorMessage);
-      await application.metadata!.drain();
+      const scan = await refreshLibrary();
       const discovered = await administratorRequest(audioFixture
         ? '/Items?IncludeItemTypes=Audio&Recursive=true&Fields=Path,MediaStreams'
         : populated === 'books' ? '/Items?IncludeItemTypes=Book&Recursive=true&Fields=Path'
@@ -393,7 +397,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
         assert.equal(fixtureValue(media, "item", "Name"), media.name);
         assert.ok(fixtureValue(media, "item", "ImageTags", "Primary"), 'The real scan must discover the controlled local image.');
       }
-      media.scan = Result;
+      media.scan = scan;
       const status = await administratorRequest('/Storage/Status');
       assert.equal(status.status, 200);
       media.storage = await status.json();
@@ -409,7 +413,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
     const user = await response.json();
     assert.equal(user.Name, username);
     return { origin, get application() { return application; }, username, password, userId: user.Id, secrets, errors, close, media,
-      administratorRequest,
+      administratorRequest, refreshLibrary,
       source: { sha256: supplied.receipt.input.sha256, serverId, mountContract, resumePolicy },
       async restart({ separateProcess = false }: { separateProcess?: boolean } = {}) {
         assert.equal(processOwner, undefined, 'The fixture has already moved to its separate production process.');
