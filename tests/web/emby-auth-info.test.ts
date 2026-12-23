@@ -27,6 +27,77 @@ const requestPath = (value: string | URL) => {
 
 type WebFixture = Awaited<ReturnType<typeof createWebServerFixture>>;
 
+async function createViewerFromTemplate(page: Page, fixture: WebFixture, waitForView: () => Promise<void>, steps: string[]) {
+  const post = (path: string, body?: unknown) => fixture.administratorRequest(path, { method: 'POST', body });
+  const template = await post('/Users/New', { Name: 'Fjord template', Password: randomUUID() });
+  assert.equal(template.status, 200);
+  const user = await template.json();
+  const source = '/Users/' + user.Id;
+  assert.equal((await post(source + '/Policy', { ...user.Policy, EnableLiveTvAccess: false, EnableAudioPlaybackTranscoding: false })).status, 204);
+  assert.equal((await post(source + '/Configuration', { ...user.Configuration, SubtitleLanguagePreference: 'pt-br' })).status, 204);
+  const movie = fixture.media!.item!.Id;
+  const favorite = await post(source + '/FavoriteItems/' + movie);
+  assert.equal(favorite.status, 200);
+  assert.equal((await favorite.json()).IsFavorite, true);
+
+  const responseFor = (path: RegExp, method = 'GET') => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === fixture.origin && path.test(url.pathname) && response.request().method() === method;
+  });
+  await waitForView();
+  const url = new URL(page.url());
+  url.hash = '!/users/new?serverId=' + fixture.source.serverId;
+  const [options] = await Promise.all([responseFor(/\/emby\/Users\/CopyDataOptions$/iu), page.goto(url.href)]);
+  assert.equal(options.status(), 200);
+  const form = page.locator('.newUserProfileForm:visible');
+  const name = 'Fjord viewer';
+  await form.locator('.txtUserName').fill(name);
+  const [directory] = await Promise.all([
+    responseFor(/\/emby\/Users\/Query$/iu), form.locator('.selectCopyFromUser').click(),
+  ]);
+  assert.equal(directory.status(), 200);
+  await page.getByText(user.Name, { exact: true }).filter({ visible: true }).click();
+  const option = (id: string) => form.locator('.chkCopyDataOption[data-id="' + id + '"]');
+  await form.locator('.copyOptionsContainer:visible').waitFor();
+  assert.equal(await option('userpolicy').isChecked(), true);
+  assert.equal(await option('userconfiguration').isChecked(), true);
+  assert.equal(await option('userdata').isChecked(), false);
+  await option('userdata').locator('..').click();
+  assert.equal(await option('userdata').isChecked(), true);
+  steps.push('selected-user-template-and-playback-data');
+  const [created, saved] = await Promise.all([
+    responseFor(/\/emby\/Users\/New$/iu, 'POST'), responseFor(/\/emby\/Users\/[^/]+\/Policy$/iu, 'POST'),
+    form.locator('button[type="submit"]').click(),
+  ]);
+  assert.equal(created.status(), 200);
+  assert.equal(saved.status(), 204);
+  const viewer = await created.json();
+  assert.equal(viewer.Name, name);
+  assert.notEqual(nativeGuid(viewer.Id), nativeGuid(user.Id));
+  assert.equal(nativeGuid(new URL(saved.url()).pathname.split('/').at(-2)), nativeGuid(viewer.Id));
+  await form.waitFor({ state: 'hidden' });
+  const profile = page.locator('.view:visible').filter({ has: page.locator('.chkEnableLiveTvAccess') });
+  await page.waitForFunction(value => [...document.querySelectorAll<HTMLInputElement>('.txtUserName')]
+    .some(input => input.getClientRects().length && input.value === value), name);
+  await waitForView();
+  assert.equal(await profile.locator('.chkIsAdmin').isChecked(), false);
+  assert.equal(await profile.locator('.chkEnableLiveTvAccess').isChecked(), false);
+  for (const [id, hasPassword] of [[viewer.Id, false], [user.Id, true]] as const) {
+    const account = await fixture.administratorRequest('/Users/' + id);
+    assert.equal(account.status, 200);
+    const result = await account.json();
+    assert.equal(result.HasPassword, hasPassword);
+    assert.equal(result.Policy.IsAdministrator, false);
+    assert.equal(result.Policy.EnableLiveTvAccess, false);
+    assert.equal(result.Policy.EnableAudioPlaybackTranscoding, false);
+    assert.equal(result.Configuration.SubtitleLanguagePreference, 'pt-br');
+    const details = await fixture.administratorRequest('/Users/' + id + '/Items/' + movie);
+    assert.equal(details.status, 200);
+    assert.equal((await details.json()).UserData.IsFavorite, true);
+  }
+  steps.push('new-user-policy-roundtrip', 'jellyfin-account-and-favorites-readback');
+}
+
 async function verifyGuideEditor(page: Page, fixture: WebFixture, output: string) {
   const response = await fixture.administratorRequest('/emby/LiveTv/ListingProviders/Available?Country=US');
   assert.equal(response.status, 200);
@@ -471,6 +542,10 @@ test('unmodified hosted Emby Web identifies a scanned film with a third-party pr
   timeout: 240000,
 }, () => runEmbyWeb('identification'));
 
+test('unmodified hosted Emby Web creates a viewer with a policy, preferences and favorites from another account', {
+  timeout: 240000,
+}, () => runEmbyWeb('users'));
+
 async function prepareTimeline(fixture: WebFixture) {
   const watch = new AbortController();
   try {
@@ -533,8 +608,8 @@ async function hoverTimeline(page: Page, fixture: WebFixture, movieId: string) {
   assert.ok(Math.abs(decoded.width / decoded.height - manifest.AspectRatio) < 0.02);
 }
 
-async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'metadata' | 'identification') {
-  const administrator = scenario === 'transcoding' || scenario === 'metadata' || scenario === 'identification';
+async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'metadata' | 'identification' | 'users') {
+  const administrator = scenario === 'transcoding' || scenario === 'metadata' || scenario === 'identification' || scenario === 'users';
   const output = path.join(validationOutputRoot(), `emby-${scenario}-${randomUUID()}`);
   await mkdir(output, { recursive: true });
   const initialReport = { steps: [] as Array<string>, requests: [] as Array<{ method: string; status: number; origin: string; path: string; queryKeys: string[]; } | { method: string; failure: string | undefined; origin: string; path: string; queryKeys: string[];  status?: never; }>, sockets: [] as Array<{ messages: Array<unknown>; errors: Array<ReturnType<typeof failureProperty> | string>; origin: string; path: string; queryKeys: string[]; }>, systemInfo: [] as Array<unknown>, capabilities: [] as Array<{ method: string; status: number; contentType: string; body: string; origin: string; path: string; queryKeys: string[];  supportedCommands?: unknown; }>, userSettings: [] as Array<{ method: string; status: number; contentType: string; body: string; origin: string; path: string; queryKeys: string[]; }>, infoErrors: [] as Array<unknown>, pageErrors: [] as Array<{ message: string; stack: string | undefined; }>, consoleErrors: [] as Array<{ text: string; origin: string; path: string }>, externalScripts: [] as Array<{ url: string; bytes: number; sha256: string; }>, externalScriptErrors: [] as Array<unknown>, cleanup: [] as Array<{ name: unknown; closed: boolean } | { name: unknown; closed: boolean; error: ReturnType<typeof failureProperty> }> };
@@ -782,6 +857,9 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'met
     if (scenario === 'music') {
       await playSong(page, fixture, waitForView, report.steps);
       await editAudioPlaylist(page, fixture, waitForView, report.steps);
+    } else if (scenario === 'users') {
+      assert.equal(authenticated.User.Policy.IsAdministrator, true);
+      await createViewerFromTemplate(page, fixture, waitForView, report.steps);
     } else if (scenario === 'identification') {
       assert.equal(authenticated.User.Policy.IsAdministrator, true);
       await identifyMovie(page, fixture, waitForView, report.steps);
