@@ -14,9 +14,10 @@ function parameter(url: URL, name: string) {
   return [...url.searchParams].find(([key]) => key.toLowerCase() === name)?.[1];
 }
 
-async function openPlaylist(t: TestContext) {
+async function openMusic(t: TestContext, byGenre = false) {
   const name = 'Evening programme';
-  let step = 'scan music and create playlist', playlistId = '';
+  const genreName = 'Chamber music';
+  let step = 'scan music and prepare the library', playlistId = '', genreId = '';
   const calls: Array<{ path: string; status: number; parent?: string; item?: string; position?: number }> = [];
   const order: Song[] = [];
   t.after(() => t.diagnostic(JSON.stringify({ step, playlistId, order: order.map(row => row.Id), calls })));
@@ -28,6 +29,18 @@ async function openPlaylist(t: TestContext) {
     const [first, second] = songs;
     assert.ok(first && second && first.Id !== second.Id);
     assert.ok(songs.every(song => Number(song.RunTimeTicks) > 50_000_000));
+    if (byGenre) {
+      for (const song of songs) {
+        const path = '/Items/' + song.Id;
+        const item = await server.administratorRequest(path);
+        assert.equal(item.status, 200);
+        const saved = await server.administratorRequest(path, { method: 'POST',
+          body: { ...await item.json(), Genres: [genreName] } });
+        assert.equal(saved.status, 204);
+      }
+      order.push(...songs);
+      return;
+    }
     // Reverse the repository order, then repeat the opener. Editing exposes
     // all three links. Folder playback keeps one row per distinct song.
     order.push(second, first, second);
@@ -54,12 +67,31 @@ async function openPlaylist(t: TestContext) {
         && response.request().method() === method && match(url);
     });
 
-  step = 'open playlist in the music library';
+  step = 'open the music library';
   const music = page.locator('#indexPage a[aria-label="Universal Audio"]');
   await music.waitFor();
   await paint();
   await music.click();
   await page.locator('button[aria-controls="library-view-menu"]').click();
+  if (byGenre) {
+    step = 'open the music genre menu';
+    const [listed] = await Promise.all([
+      delivered('/Genres', 'GET', url => !!parameter(url, 'parentid')),
+      page.getByRole('menuitem', { name: 'Genres', exact: true }).click(),
+    ]);
+    assert.equal(listed.status(), 200);
+    const genres: Array<{ Name: string; Id: string; Type: string }> = (await listed.json()).Items;
+    const genre = genres.find(row => row.Name === genreName);
+    assert.ok(genre);
+    assert.equal(genre.Type, 'MusicGenre');
+    genreId = genre.Id;
+    const details = page.locator('.card[data-id="' + genreId + '"]:visible').filter({ hasText: genreName }).first();
+    await details.hover();
+    await paint();
+    return { fixture, page, check, playlistId, genreId, order, calls, details, paint, delivered,
+      progress(value: string) { step = value; } };
+  }
+  step = 'open playlist in the music library';
   await page.getByRole('menuitem', { name: 'Playlists', exact: true }).click();
   const link = page.locator('.card[data-id="' + playlistId + '"]:visible .cardText a').first();
   await link.waitFor();
@@ -73,12 +105,12 @@ async function openPlaylist(t: TestContext) {
   await details.locator('.nameContainer').filter({ hasText: name }).waitFor();
   await details.locator('#childrenContent .listItem').nth(2).waitFor();
   await paint();
-  return { fixture, page, check, playlistId, order, calls, details, paint, delivered,
+  return { fixture, page, check, playlistId, genreId, order, calls, details, paint, delivered,
     progress(value: string) { step = value; } };
 }
 
 test('Jellyfin Web manages timed lyrics from the selected playlist member', { timeout: 240000 }, async t => {
-  const { fixture, page, check, playlistId, order, details, paint, delivered, progress } = await openPlaylist(t);
+  const { fixture, page, check, playlistId, order, details, paint, delivered, progress } = await openMusic(t);
   const song = order[1]!, path = '/Audio/' + song.Id + '/Lyrics';
   const editor = page.locator('.lyricsEditorDialog:visible');
   async function edit() {
@@ -132,12 +164,15 @@ test('Jellyfin Web manages timed lyrics from the selected playlist member', { ti
   check({ playlistId, itemId: song.Id, lines: lines.length }, new URL(empty.url()).pathname);
 });
 
-for (const mix of [false, true]) test(mix
+for (const mode of ['playlist', 'song', 'genre']) test(mode === 'genre'
+  ? 'Jellyfin Web mixes a music genre from the library and decodes each song in server order'
+  : mode === 'song'
   ? 'Jellyfin Web starts an instant mix at the selected song and decodes each result in server order'
   : 'Jellyfin Web plays a saved playlist in member order through the ordinary items endpoint', { timeout: 240000 }, async t => {
-  const { fixture, page, check, playlistId, order, calls, details, delivered, progress } = await openPlaylist(t);
+  const mix = mode !== 'playlist';
+  const { fixture, page, check, playlistId, genreId, order, calls, details, delivered, progress } = await openMusic(t, mode === 'genre');
 
-  progress(mix ? 'start an instant mix from the second member' : 'play the parent as a queue');
+  progress(mix ? 'start an instant mix from the selected ' + mode : 'play the parent as a queue');
   // Capture before the player's target listener clears src. Automatic
   // advance can also report a second stop while reusing the audio element.
   const ended = await page.evaluateHandle(() => {
@@ -155,8 +190,10 @@ for (const mix of [false, true]) test(mix
     return !!audio?.currentSrc && !audio.error && audio.readyState >= 2 && !audio.paused && audio.currentTime > 0
       && new URL(audio.currentSrc).pathname.toLowerCase() === expected;
   }, '/audio/' + id.toLowerCase() + '/universal');
-  const seed = order[1]!.Id;
-  if (mix) {
+  const seed = genreId || order[1]!.Id;
+  if (genreId) {
+    await details.locator('button[data-action="menu"]').first().click();
+  } else if (mix) {
     const row = details.locator('#childrenContent .listItem[data-id="' + seed + '"]');
     await row.locator('button.listItemButton:has(.more_vert)').click();
   }
@@ -175,8 +212,11 @@ for (const mix of [false, true]) test(mix
     assert.equal(parameter(request, 'userid'), fixture.userId);
     assert.equal(parameter(request, 'limit'), '200');
   }
-  const expected = (mix ? order.slice(1) : order.slice(0, 2)).map(row => row.Id);
   const songs: Song[] = (await children.json()).Items;
+  // A genre mix has no fixed first track. Verify the complete membership
+  // before using the returned order for queue and decoder assertions.
+  if (genreId) assert.deepEqual(songs.map(row => row.Id).sort(), order.map(row => row.Id).sort());
+  const expected = (genreId ? songs : mix ? order.slice(1) : order.slice(0, 2)).map(row => row.Id);
   assert.deepEqual(songs.map(row => row.Id), expected);
   const queue = (start.request().postDataJSON() as PlayReport).NowPlayingQueue;
   assert.deepEqual(queue.map(row => row.Id), expected);
@@ -215,5 +255,5 @@ for (const mix of [false, true]) test(mix
   progress('verify media requests');
   for (const id of expected) assert.ok(calls.some(row => row.path.toLowerCase() === '/audio/' + id.toLowerCase()
     + '/universal' && [200, 206].includes(row.status)));
-  check({ playlistId, expected, queue });
+  check({ playlistId, genreId, expected, queue });
 });
