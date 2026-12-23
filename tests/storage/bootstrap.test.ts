@@ -12,6 +12,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { credentialKeyPath, sealCredentials } from '../../src/storage/credentials.js';
 import { openStorageFixture } from './configured-fixture.ts';
 import { startProductionInstance } from '../../src/main.js';
 import { SqliteDatabase } from '../../src/database/sqlite.js';
@@ -61,16 +62,17 @@ async function setup(t: import('node:test').TestContext) {
     response.end('0123456789');
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  const configuration = { instances: [{ id: 'source', type: 'alist', config: {
-    baseUrl: `http://127.0.0.1:${listeningPort(server)}`, credentialRef: 'ISOLATED_ALIST_TOKEN', directoryPasswordRef: 'ISOLATED_DIRECTORY_PASSWORD',
-  } as { baseUrl: string; credentialRef: string; directoryPasswordRef: string; token?: typeof token } }],
+  const filename = path.join(directory, 'storage.json');
+  const baseUrl = 'http://127.0.0.1:' + listeningPort(server);
+  const credentials = await sealCredentials(filename, ['instance', 'source', 'alist', [['baseUrl', baseUrl]]],
+    ['token', 'password'], { token, password: 'isolated-directory-password' });
+  const configuration = { instances: [{ id: 'source', type: 'alist', config: { baseUrl }, credentials }],
     mounts: [{ path: '/media', instanceId: 'source', root: '/library', capabilities: {} }],
     prefixes: [{ identityRoot: 'Z:\\Isolated', accessRoot: '/media', style: 'windows', caseSensitive: false, returnAccess: 'Protocol fixture only; native return access has not been verified.' }],
     bindings: [{ itemId: mediaId, accessPath: '/media/media.wav' }] };
-  const filename = path.join(directory, 'storage.json');
   await writeFile(filename, JSON.stringify(configuration));
   t.after(async () => { server.closeAllConnections(); await new Promise<Error | undefined>(resolve => server.close(resolve)); await rm(directory, { recursive: true }); });
-  return { directory, filename, configuration, calls, environment: { ISOLATED_ALIST_TOKEN: token, ISOLATED_DIRECTORY_PASSWORD: 'isolated-directory-password' }, slow: () => { slow = true; },
+  return { directory, filename, configuration, calls, slow: () => { slow = true; },
     holdNextRead: () => (heldRead = Promise.withResolvers<void>()).resolve };
 }
 
@@ -130,28 +132,35 @@ async function setupWebDav(t: import('node:test').TestContext) {
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const origin = `http://127.0.0.1:${listeningPort(server)}`;
+  const filename = path.join(directory, 'storage.json');
+  async function instance(id: string, username: string, password: string) {
+    const baseUrl = origin + '/' + id + '/';
+    const credentials = await sealCredentials(filename, ['instance', id, 'webdav', [['baseUrl', baseUrl], ['username', username]]],
+      ['password'], { password });
+    const config: { baseUrl: string; username: string; pageSize?: number; capabilities?: Record<string, boolean> } = { baseUrl, username };
+    return { id, type: 'webdav', config, credentials };
+  }
+  const first = await instance('dav-a', 'alpha', 'alpha-secret'), second = await instance('dav-b', 'beta', 'beta-secret');
+  first.config.pageSize = 2;
+  first.config.capabilities = { create: true, replace: true };
   const configuration = {
-    instances: [
-      { id: 'dav-a', type: 'webdav', config: { baseUrl: `${origin}/dav-a/`, credentialRef: 'DAV_A_AUTH', pageSize: 2,
-        capabilities: { create: true, replace: true } } as { baseUrl: string; credentialRef: string; pageSize: number; capabilities: { create: boolean; replace: boolean; } } & { username?: string } },
-      { id: 'dav-b', type: 'webdav', config: { baseUrl: `${origin}/dav-b/`, credentialRef: 'DAV_B_AUTH' } as { baseUrl: string; credentialRef: string } & { username?: string ; capabilities?: { write: boolean; } | { create: boolean; replace: boolean; }; } },
-    ],
+    instances: [first, second],
     mounts: [
       { path: '/first', instanceId: 'dav-a', root: '/library', capabilities: { create: true } as MountCapabilityDeclaration },
       { path: '/second', instanceId: 'dav-b', root: '/archive', capabilities: {} as MountCapabilityDeclaration },
     ],
     prefixes: [], bindings: [],
   };
-  const filename = path.join(directory, 'storage.json');
   await writeFile(filename, JSON.stringify(configuration));
   t.after(async () => { server.closeAllConnections(); await new Promise<Error | undefined>(resolve => server.close(resolve)); await rm(directory, { recursive: true }); });
-  return { calls, objects, collections, origin, configuration, environment: { DAV_A_AUTH: 'Basic alpha-secret', DAV_B_AUTH: 'Basic beta-secret' }, filename,
+  return { calls, objects, collections, origin, configuration, alpha: 'Basic ' + Buffer.from('alpha:alpha-secret').toString('base64'),
+    beta: 'Basic ' + Buffer.from('beta:beta-secret').toString('base64'), filename,
     holdNextPut() { return pendingPut = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }; } };
 }
 
 test('configured VFS performs authenticated AList API requests without passing secrets to object reads', async t => {
   const fixture = await setup(t);
-  const storage = await openStorageFixture(t, fixture.filename, { environment: fixture.environment });
+  const storage = await openStorageFixture(t, fixture.filename);
   t.after(() => storage.close());
   const accessPath = storage.identityMap.resolve(testDouble<import('../../src/storage/identity-mapping.js').IdentityReference>({ itemId: mediaId.replaceAll('-', '').toUpperCase() }));
   assert.equal(accessPath, '/media/media.wav');
@@ -162,14 +171,12 @@ test('configured VFS performs authenticated AList API requests without passing s
   assert.equal(fixture.calls[0].headers.authorization, token);
   assert.equal(JSON.parse(fixture.calls[0].body).password, 'isolated-directory-password');
   for (const snapshot of [JSON.stringify(storage.configuration()), await readFile(fixture.filename, 'utf8')]) {
-    assert.ok(!snapshot.includes(token) && !snapshot.includes(fixture.environment.ISOLATED_DIRECTORY_PASSWORD));
-    assert.ok(snapshot.includes('ISOLATED_DIRECTORY_PASSWORD'));
+    assert.ok(!snapshot.includes(token) && !snapshot.includes('isolated-directory-password'));
+    assert.ok(snapshot.includes('credentials'));
   }
   const invalid = structuredClone(fixture.configuration);
-  invalid.instances[0].config.directoryPasswordRef = 'MISSING_DIRECTORY_PASSWORD';
-  await assert.rejects(storage.configure(invalid), /missing or invalid/u);
   Object.assign(invalid.instances[0].config, { password: 'inline' });
-  await assert.rejects(storage.configure(invalid), /unsupported fields/u);
+  await assert.rejects(storage.configure(invalid), /storage settings and credentials/u);
   assert.equal(fixture.calls[1].headers.authorization, undefined);
   assert.equal(fixture.calls[1].headers.cookie, undefined);
   assert.equal(JSON.stringify(storage.identityMap.exportState()).includes(token), false);
@@ -180,7 +187,6 @@ test('configured VFS performs authenticated AList API requests without passing s
 test('configured storage fails closed when runtime paths drift from PostgreSQL portable state', async t => {
   const fixture = await setup(t);
   const storage = await openStorageFixture(t, fixture.filename, {
-    environment: fixture.environment,
     portableMountContract,
   });
   assert.deepEqual(storage.portableMountContract, portableMountContract);
@@ -189,7 +195,6 @@ test('configured storage fails closed when runtime paths drift from PostgreSQL p
   fixture.configuration.prefixes[0].identityRoot = 'Y:\\Drifted';
   await writeFile(fixture.filename, JSON.stringify(fixture.configuration));
   await assert.rejects(openStorageFixture(t, fixture.filename, {
-    environment: fixture.environment,
     portableMountContract,
   }), /differ from the persisted portable VFS mount contract/u);
   assert.equal(fixture.calls.length, 0);
@@ -197,7 +202,7 @@ test('configured storage fails closed when runtime paths drift from PostgreSQL p
 
 test('open identity-path file readers retain their original storage generation', async t => {
   const fixture = await setup(t);
-  const storage = await openStorageFixture(t, fixture.filename, { environment: fixture.environment });
+  const storage = await openStorageFixture(t, fixture.filename);
   const old = storage.vfs.resolve('/media/media.wav');
   const release = fixture.holdNextRead();
   let handle: Awaited<ReturnType<typeof storage.mediaFileSystem.openRead>> | undefined;
@@ -218,7 +223,7 @@ test('open identity-path file readers retain their original storage generation',
 
 test('lazy identity streams retain their generation until consumed, destroyed or shut down', async t => {
   const fixture = await setup(t);
-  const storage = await openStorageFixture(t, fixture.filename, { environment: fixture.environment });
+  const storage = await openStorageFixture(t, fixture.filename);
   const identity = 'Z:\\Isolated\\media.wav';
   const stream = storage.mediaFileSystem.createReadStream(identity);
   const abandoned = storage.mediaFileSystem.createReadStream(identity);
@@ -237,26 +242,32 @@ test('lazy identity streams retain their generation until consumed, destroyed or
 
 test('storage keeps unavailable instances recoverable and rejects invalid configuration without exposing secrets', async t => {
   const fixture = await setup(t);
-  const environment = {};
-  const storage = await openStorageFixture(t, fixture.filename, { environment });
+  const keyFile = credentialKeyPath(fixture.filename);
+  const key = await readFile(keyFile);
+  await rm(keyFile);
+  const storage = await openStorageFixture(t, fixture.filename);
   t.after(() => storage.close());
   assert.equal(storage.status().find(instance => instance.id === 'source')!.available, false);
-  await assert.rejects(storage.configure(fixture.configuration), (error: { message: string | Array<unknown> }) => /missing or invalid/u.test((failureProperty(error, 'message') as string)) && !(failureProperty(error, 'message') as Array<unknown>).includes(token));
-  Object.assign(environment, fixture.environment);
+  assert.ok(!JSON.stringify(storage.status()).includes(token));
+  await assert.rejects(storage.configure(fixture.configuration), /storage settings and credentials/u);
+  await assert.rejects(readFile(keyFile), { code: 'ENOENT' });
+  await writeFile(keyFile, key, { mode: 0o600 });
   await storage.configure(fixture.configuration);
   assert.equal(storage.status().find(instance => instance.id === 'source')!.available, true);
-  fixture.configuration.instances[0].config.credentialRef = token + '!';
-  await assert.rejects(storage.configure(fixture.configuration), (error: { message: string | Array<unknown> }) => /credentialRef/u.test((failureProperty(error, 'message') as string)) && !(failureProperty(error, 'message') as Array<unknown>).includes(token));
-  await writeFile(fixture.filename, `{"credentialRef":"${token}", invalid}`);
+  const instance = fixture.configuration.instances[0];
+  const { token: sealedToken, password } = instance.credentials;
+  instance.credentials = { token: password, password: sealedToken };
+  await assert.rejects(storage.configure(fixture.configuration), /storage settings and credentials/u);
+  instance.credentials = { token: sealedToken, password };
+  await writeFile(fixture.filename, '{"credentials":"' + token + '", invalid}');
   await assert.rejects(openStorageFixture(t, fixture.filename), error => failureProperty(error, 'message') === 'Storage configuration contains invalid JSON.');
-  fixture.configuration.instances[0].config.credentialRef = 'ISOLATED_ALIST_TOKEN';
-  fixture.configuration.instances[0].config.token = token;
-  await assert.rejects(storage.configure(fixture.configuration), /unsupported fields/u);
+  Object.assign(instance.config, { token });
+  await assert.rejects(storage.configure(fixture.configuration), /storage settings and credentials/u);
   assert.equal(fixture.calls.length, 0);
 });
 
 test('a failed reload restores the previously published storage configuration and permits another change', async t => {
-  const fixture = await setup(t), storage = await openStorageFixture(t, fixture.filename, { environment: fixture.environment });
+  const fixture = await setup(t), storage = await openStorageFixture(t, fixture.filename);
   const previous = storage.configuration(), next = structuredClone(previous);
   next.mounts.find(mount => mount.path === '/media')!.root = '/replacement';
   const observed: string[] = [], failure = new Error('Runtime rejected the replacement.');
@@ -276,15 +287,15 @@ test('a failed reload restores the previously published storage configuration an
 
 test('configured WebDAV instances keep credentials, roots and mount capabilities independent', async t => {
   const fixture = await setupWebDav(t);
-  const storage = await openStorageFixture(t, fixture.filename, { environment: fixture.environment });
+  const storage = await openStorageFixture(t, fixture.filename);
   t.after(() => storage.close());
 
   assert.equal((await storage.vfs.stat('/first/movie.bin')).size, 4n);
   assert.equal((await storage.vfs.stat('/second/clip.bin')).size, 4n);
   assert.equal(fixture.calls[0].url, '/dav-a/library/movie.bin');
-  assert.equal(fixture.calls[0].authorization, fixture.environment.DAV_A_AUTH);
+  assert.equal(fixture.calls[0].authorization, fixture.alpha);
   assert.equal(fixture.calls[1].url, '/dav-b/archive/clip.bin');
-  assert.equal(fixture.calls[1].authorization, fixture.environment.DAV_B_AUTH);
+  assert.equal(fixture.calls[1].authorization, fixture.beta);
   assert.equal(storage.vfs.capabilities('/first/new.bin').create, true);
   assert.equal(storage.vfs.capabilities('/first/new.bin').replace, false);
   assert.equal(storage.vfs.capabilities('/second/new.bin').create, false);
@@ -293,7 +304,7 @@ test('configured WebDAV instances keep credentials, roots and mount capabilities
   await storage.vfs.write('/first/new.bin', Buffer.from('new'), { overwrite: false });
   const created = fixture.calls.slice(writeStart);
   assert.deepEqual(created.map(call => call.method), ['MKCOL', 'PUT', 'MOVE', 'DELETE']);
-  assert.ok(created.every(call => call.authorization === fixture.environment.DAV_A_AUTH));
+  assert.ok(created.every(call => call.authorization === fixture.alpha));
   assert.equal(created[2].destination, `${fixture.origin}/dav-a/library/new.bin`);
   assert.equal(created[2].overwrite, 'F');
   assert.deepEqual(fixture.objects.get('/dav-a/library/new.bin'), Buffer.from('new'));
@@ -310,7 +321,7 @@ test('configured WebDAV instances keep credentials, roots and mount capabilities
 
 test('a WebDAV write already in progress publishes to the original mount after reconfiguration', { timeout: 30000 }, async t => {
   const fixture = await setupWebDav(t);
-  const storage = await openStorageFixture(t, fixture.filename, { environment: fixture.environment });
+  const storage = await openStorageFixture(t, fixture.filename);
   const gate = fixture.holdNextPut(), bytes = Buffer.from('original mount');
   const pending = storage.vfs.write('/first/held.bin', bytes, { overwrite: false });
   try {
@@ -328,20 +339,21 @@ test('a WebDAV write already in progress publishes to the original mount after r
 
 test('WebDAV configuration rejects unsupported fields, missing credentials and mount capability elevation', async t => {
   const fixture = await setupWebDav(t);
-  const environment = { DAV_A_AUTH: fixture.environment.DAV_A_AUTH };
-  const storage = await openStorageFixture(t, fixture.filename, { environment });
+  const [first, second] = fixture.configuration.instances;
+  const original = second.credentials;
+  second.credentials = first.credentials;
+  await writeFile(fixture.filename, JSON.stringify(fixture.configuration));
+  const storage = await openStorageFixture(t, fixture.filename);
   t.after(() => storage.close());
   assert.equal(storage.status().find(instance => instance.id === 'dav-b')!.available, false);
   const configure = () => storage.configure(fixture.configuration);
-
-  await assert.rejects(configure(), /missing or invalid/u);
-  Object.assign(environment, fixture.environment);
-  fixture.configuration.instances[1].config.credentialRef = 'DAV_B_AUTH';
-  fixture.configuration.instances[0].config.username = 'legacy-user';
-  await assert.rejects(configure(), /unsupported fields/u);
-  delete fixture.configuration.instances[0].config.username;
-  fixture.configuration.instances[0].config.capabilities = { write: true };
-  await assert.rejects(configure(), /capabilities/u);
+  await assert.rejects(configure(), /storage settings and credentials/u);
+  second.credentials = original;
+  first.config.username = 'different-user';
+  await assert.rejects(configure(), /storage settings and credentials/u);
+  first.config.username = 'alpha';
+  first.config.capabilities = { write: true };
+  await assert.rejects(configure(), /storage settings and credentials/u);
   fixture.configuration.instances[0].config.capabilities = { create: true, replace: true };
   assert.ok(Reflect.deleteProperty(fixture.configuration.mounts[0], 'capabilities'));
   await assert.rejects(configure(), /capabilities object/u);
@@ -350,7 +362,7 @@ test('WebDAV configuration rejects unsupported fields, missing credentials and m
   assert.equal(fixture.calls.length, 0);
 });
 
-async function isolatedInstance(fixture: Pick<Awaited<ReturnType<typeof setup>>, 'directory' | 'environment' | 'filename'>, t: import('node:test').TestContext) {
+async function isolatedInstance(fixture: Pick<Awaited<ReturnType<typeof setup>>, 'directory' | 'filename'>, t: import('node:test').TestContext) {
   const directory = path.join(fixture.directory, 'instance');
   const databasePath = path.join(directory, 'data/data/jellyfin.db');
   await mkdir(path.dirname(databasePath), { recursive: true });
@@ -393,7 +405,7 @@ async function isolatedInstance(fixture: Pick<Awaited<ReturnType<typeof setup>>,
     database.close();
     await postgres?.close();
   }
-  return { ...fixture.environment, MEDIAMANAGER_INSTANCE: directory, MEDIAMANAGER_STORAGE: fixture.filename,
+  return { MEDIAMANAGER_INSTANCE: directory, MEDIAMANAGER_STORAGE: fixture.filename,
     MEDIAMANAGER_POSTGRES: connectionString, MEDIAMANAGER_POSTGRES_SCHEMA: schema,
     JELLYFIN_FFMPEG: validationExecutable('ffmpeg') };
 }

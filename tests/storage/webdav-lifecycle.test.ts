@@ -48,8 +48,8 @@ test('WebDAV close joins admitted credentials and actual PROPFIND responses', { 
   for (const held of ['credential', 'response']) await t.test(held, async t => {
     const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(); let requests = 0;
     const baseUrl = await server(t, (request, response) => { requests++; properties(request, response); });
-    const adapter = new WebDavAdapter({ baseUrl, credentialRef: 'owned' }, {
-      async resolveCredential() {
+    const adapter = new WebDavAdapter({ baseUrl }, {
+      async authorization() {
         if (held === 'credential') { entered.resolve(); await release.promise; }
         return 'Basic b3duZWQ6b3duZWQ=';
       },

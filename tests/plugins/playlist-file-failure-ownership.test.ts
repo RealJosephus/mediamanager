@@ -327,8 +327,8 @@ test('Playlist preflight rejects actual WebDAV absence combined with response cl
   for (const [name, reason] of falsy) await t.test(name, async t => {
     const registry = new StorageRegistry(), vfs = new VirtualFileSystem(registry), identityMap = new IdentityAccessMap();
     const requests: Array<{ method: undefined | string; path: string; status: number }> = [] as Array<{ method: string | undefined; path: string; status: number; }>; let selected = true, canceled = 0, drained = 0, statFailure: { errors: unknown[] ; code: string; } | undefined, operation: ReturnType<typeof outcome>, expectedCleanup: { cause: unknown } | undefined;
-    const adapter = new WebDavAdapter({ baseUrl: service.baseUrl, credentialRef: 'OWNED_WEBDAV', capabilities }, {
-      resolveCredential: () => service.authorization,
+    const adapter = new WebDavAdapter({ baseUrl: service.baseUrl, capabilities }, {
+      authorization: () => service.authorization,
       async fetch(url: string | URL | Request, options: undefined | RequestInit) {
         const response = await fetch(url, options);
         requests.push({ method: options!.method, path: new URL((url as string | URL)).pathname, status: response.status });

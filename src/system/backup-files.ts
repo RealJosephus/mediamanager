@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { failureProperty, withCleanup } from '../core/operation-failure.js';
 import { joinPath } from '../storage/paths.js';
+import { credentialKeyPath } from '../storage/credentials.js';
 import { identityPathStyle, parseSourceUri, sourceUriPath, sourceUriWithin } from '../storage/uri.js';
 import { nativePathWithin } from '../library/native-path.js';
 import { nativeDateFromUnixNanoseconds } from '../users/native.js';
@@ -218,7 +219,7 @@ async function visitBackupFiles(roots: readonly BackupRoot[], backupDirectory: s
         if (root.topOnly && (!entry.isFile() || !configFile(entry.name))) continue;
         if (!portableName(entry.name)) throw new Error('A backup filename cannot be represented in this archive.');
         const filename = root.api.join(directory, entry.name), key = prefix + '/' + entry.name;
-        if (same(backupDirectory, filename) || same(storageConfigurationPath, filename)
+        if (same(backupDirectory, filename) || same(storageConfigurationPath, filename) || same(credentialKeyPath(storageConfigurationPath), filename)
           || mounted.size && mounted.has(mountKey(filename))) continue;
         if (entry.isDirectory()) { await visit(filename, key); continue; }
         if (!entry.isFile()) continue;

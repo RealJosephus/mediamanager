@@ -56,8 +56,8 @@ test('AList uses API tokens only at the API origin and never follows API redirec
     if (redirectApi) { response.writeHead(307, { Location: `${target}/stolen` }); response.end(); }
     else json(response, { ...file('name'), raw_url: `${objectOrigin}/object?sign=object-only-secret` });
   });
-  const adapter = new AListAdapter({ baseUrl: api, credentialRef: 'test', password: 'directory-secret' },
-    { resolveCredential: async () => 'api-secret', fetch: fixtureFetch(api, target) });
+  const adapter = new AListAdapter({ baseUrl: api, password: 'directory-secret' },
+    { authorization: async () => 'api-secret', fetch: fixtureFetch(api, target) });
   t.after(() => adapter.close());
   assert.equal((await read(await adapter.openRead('/name'))).toString(), '0123456789');
   assert.equal(apiRequests[0].headers.authorization, 'api-secret');
@@ -370,8 +370,8 @@ test('download redirects preserve ranges but never obtain API credentials', asyn
     if (request.url === '/api/fs/get') json(response, { ...file('bytes'), raw_url: `${api}/redirect` });
     else { response.writeHead(302, { Location: `${objectOrigin}/raw` }); response.end(); }
   });
-  const adapter = new AListAdapter({ baseUrl: api, credentialRef: 'token' },
-    { resolveCredential: async () => 'api-secret', fetch: fixtureFetch(api, target) });
+  const adapter = new AListAdapter({ baseUrl: api },
+    { authorization: async () => 'api-secret', fetch: fixtureFetch(api, target) });
   t.after(() => adapter.close());
   assert.equal((await read(await adapter.openRead('/bytes', { range: { start: 0, end: 2 } }))).toString(), '012');
   assert.equal(headers!.range, 'bytes=0-2'); assert.equal(headers!.authorization, undefined);

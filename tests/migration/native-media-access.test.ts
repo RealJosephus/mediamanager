@@ -404,11 +404,11 @@ test('PostgreSQL runtime over WebDAV and AList returns SQLite exchange state to 
     try {
       registry = new StorageRegistry();
       registry.registerType('memory', () => new MemoryStorageAdapter());
-      registry.registerType('alist', (config: import('../../plugins/alist/adapter.js').AListConfiguration) => new AListAdapter(config, { resolveCredential: async () => actual.token }));
-      registry.registerType('webdav', (config: import('../../plugins/webdav/adapter.js').WebDavConfiguration) => new WebDavAdapter(config, { resolveCredential: async () => actualWebDav.authorization }));
+      registry.registerType('alist', (config: import('../../plugins/alist/adapter.js').AListConfiguration) => new AListAdapter(config, { authorization: async () => actual.token }));
+      registry.registerType('webdav', (config: import('../../plugins/webdav/adapter.js').WebDavConfiguration) => new WebDavAdapter(config, { authorization: async () => actualWebDav.authorization }));
       await registry.createInstance('return-media', storageProtocol, storageProtocol === 'webdav'
-        ? { baseUrl: actualWebDav.baseUrl, credentialRef: 'isolated', capabilities: { create: true } }
-        : { baseUrl: actual.baseUrl, credentialRef: 'isolated', capabilities: { create: true, replace: true } });
+        ? { baseUrl: actualWebDav.baseUrl, capabilities: { create: true } }
+        : { baseUrl: actual.baseUrl, capabilities: { create: true, replace: true } });
       const vfs = new VirtualFileSystem(registry); vfs.mount({ path: '/media', instanceId: 'return-media', root: candidateStorageRoot, capabilities: {} });
       vfs.mount({ path: '/sidecar-state', instanceId: 'return-media', root: returnedStorageRoot, capabilities: { create: true } });
       const identityMap = new IdentityAccessMap();

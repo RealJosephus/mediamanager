@@ -60,9 +60,9 @@ test('XML saves retain real SQL, frame upload and file cleanup failures without 
   const database = await createPostgresTestDatabase(t, 'xml_save_owner');
   const links = new PostgresLinkedChildrenStore({ database }); await links.initialize();
   const registry = new StorageRegistry(); registry.registerType('local', config => LocalAdapter.open(config));
-  registry.registerType('webdav', (config: import('../../plugins/webdav/adapter.js').WebDavConfiguration) => new WebDavAdapter(config, { resolveCredential: async () => service.authorization }));
+  registry.registerType('webdav', (config: import('../../plugins/webdav/adapter.js').WebDavConfiguration) => new WebDavAdapter(config, { authorization: async () => service.authorization }));
   await registry.createInstance('state', 'local', { root: state, writable: true });
-  await registry.createInstance('remote', 'webdav', { baseUrl: service.baseUrl, credentialRef: 'fixture', capabilities });
+  await registry.createInstance('remote', 'webdav', { baseUrl: service.baseUrl, capabilities });
   const vfs = new VirtualFileSystem(registry), identityMap = new IdentityAccessMap();
   vfs.mount({ path: '/state', instanceId: 'state', capabilities });
   vfs.mount({ path: '/remote', instanceId: 'remote', capabilities });

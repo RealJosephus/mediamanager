@@ -158,14 +158,14 @@ test('actual AList and WebDAV preserve one media identity when only the protocol
   const requests = initialRequests;
   const registry = new StorageRegistry();
   registry.registerType('alist', (config: import('../../plugins/alist/adapter.js').AListConfiguration) => new AListAdapter(config, {
-    resolveCredential: async () => alist.token,
+    authorization: async () => alist.token,
     fetch: async (url, options: undefined | RequestInit) => {
       requests.alist.push({ method: options!.method, path: new URL((url as string | URL)).pathname });
       return fetch(url, options);
     },
   }));
   registry.registerType('webdav', (config: import('../../plugins/webdav/adapter.js').WebDavConfiguration) => new WebDavAdapter(config, {
-    resolveCredential: async () => webdav.authorization,
+    authorization: async () => webdav.authorization,
     fetch: async (url, options: undefined | RequestInit) => {
       requests.webdav.push({ method: options!.method, path: new URL((url as string | URL)).pathname });
       return fetch(url, options);
@@ -174,13 +174,11 @@ test('actual AList and WebDAV preserve one media identity when only the protocol
   const writableCapabilities = { create: true, replace: true, mkdir: true, delete: true, rename: true };
   await registry.createInstance('alist', 'alist', {
     baseUrl: alist.baseUrl,
-    credentialRef: 'isolated',
     pageSize: 1,
     capabilities: writableCapabilities,
   });
   await registry.createInstance('webdav', 'webdav', {
     baseUrl: webdav.baseUrl,
-    credentialRef: 'isolated',
     pageSize: 1,
     capabilities: writableCapabilities,
   });

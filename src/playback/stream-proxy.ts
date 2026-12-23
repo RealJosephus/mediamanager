@@ -1,8 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { buildSignedProxyUrl } from '@mediamanager/proxy';
 
-type Environment = Readonly<Record<string, string | undefined>>;
-const prefix = 'MEDIAMANAGER_STREAM_PROXY_';
+import { openCredentials, sealCredentials, type Credentials } from '../storage/credentials.js';
+import { connectionId, only } from '../storage/instance-settings.js';
+
+export interface ProxyProfile {
+  id: string;
+  url: string;
+  credentials: Credentials;
+}
+
 export interface ProxyCredentials {
   url: string;
   signingSecret: string;
@@ -13,44 +20,45 @@ export function validStreamUrl(url: URL) {
   return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password && !url.hash;
 }
 
-export function readStreamProxy(environment: Environment, namespace = prefix): ProxyCredentials | undefined {
-  const url = environment[namespace + 'URL'];
-  if (!url) return;
-  const address = URL.parse(url);
-  const signingSecret = environment[namespace + 'SIGNING_SECRET'];
-  const sealingSecret = environment[namespace + 'SEALING_SECRET'] || undefined;
-  if (!address || !validStreamUrl(address) || /[?#]/u.test(address.href)
-    || !signingSecret || signingSecret.length < 16 || sealingSecret && sealingSecret.length < 16) {
-    throw new TypeError('Invalid stream proxy URL or signing/sealing secret.');
-  }
-  return { url: address.href, signingSecret, sealingSecret };
+const keys = ['signingSecret', 'sealingSecret'];
+const scope = (id: string, url: string) => ['proxy', id, url];
+
+function proxyAddress(value: unknown) {
+  const url = typeof value === 'string' && !/[?#\\\s]/u.test(value) && URL.parse(value);
+  if (!url || !validStreamUrl(url)) throw new TypeError('Invalid stream proxy URL.');
+  return url.href;
 }
 
-// Keep each approved endpoint paired with its own keys. Only the identifier
-// is persisted, so a storage edit cannot direct credentials to a different host.
-export function streamProxyProfiles(environment: Environment, selection: unknown) {
-  const names = Object.keys(environment).flatMap(name => {
-    const match = /^MEDIAMANAGER_STREAM_PROXY_([A-Z][A-Z0-9_]{0,47})_URL$/u.exec(name);
-    return match ? [match[1]] : [];
-  }).sort();
+export async function saveProxy(filename: string, id: string, address: unknown, secrets: unknown, previous?: ProxyProfile) {
+  connectionId(id);
+  const url = proxyAddress(address);
+  const credentials = await sealCredentials(filename, scope(id, url), keys, secrets, previous?.credentials, previous?.url === url);
+  return { id, url, credentials };
+}
+
+export async function streamProxyProfiles(filename: string | undefined, definitions: readonly ProxyProfile[] = [], selection: unknown = 'disabled') {
+  if (!Array.isArray(definitions)) throw new TypeError('Expected configured stream proxies.');
   const credentials = new Map<string, ProxyCredentials>();
   const profiles = [];
-  for (const id of ['default', ...names]) {
-    const namespace = id === 'default' ? prefix : prefix + id + '_';
-    const proxy = readStreamProxy(environment, namespace);
-    if (!proxy) continue;
-    credentials.set(id, Object.freeze(proxy));
-    const signingSecretRef = namespace + 'SIGNING_SECRET';
-    profiles.push({ id, url: proxy.url, signingSecretRef,
-      sealingSecretRef: proxy.sealingSecret ? namespace + 'SEALING_SECRET' : signingSecretRef });
+  for (const profile of definitions) {
+    if (!only(profile, ['id', 'url', 'credentials'])) throw new TypeError('Invalid stream proxy.');
+    const { id } = profile;
+    connectionId(id);
+    const url = proxyAddress(profile.url);
+    if (credentials.has(id) || url !== profile.url || !only(profile.credentials, keys)) throw new TypeError('Invalid stream proxy.');
+    const { signingSecret, sealingSecret } = await openCredentials(filename, scope(id, url), keys, profile.credentials as Credentials);
+    if (!signingSecret || signingSecret.length < 16 || sealingSecret && sealingSecret.length < 16) {
+      throw new TypeError('Invalid stream proxy key length.');
+    }
+    credentials.set(id, Object.freeze({ url, signingSecret, sealingSecret }));
+    profiles.push({ id, url, separateKey: !!sealingSecret });
   }
-  const selected = selection === undefined ? 'default' : selection;
-  if (typeof selected !== 'string' || (selected !== 'default' && selected !== 'disabled' && !credentials.has(selected))) {
+  if (typeof selection !== 'string' || selection !== 'disabled' && !credentials.has(selection)) {
     throw new TypeError('Choose a configured stream proxy.');
   }
   return {
-    status: { selected, profiles },
-    active: () => credentials.get(selected),
+    status: { selected: selection, profiles },
+    active: () => credentials.get(selection),
     async check(id: string, signal: AbortSignal) {
       const proxy = credentials.get(id);
       if (!proxy) throw new TypeError('Choose a configured stream proxy.');

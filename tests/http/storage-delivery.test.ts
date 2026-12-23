@@ -6,13 +6,25 @@ export const requiredValidationServices = ['postgres'];
 
 test('only elevated users can inspect or change provisioned stream proxies with a current storage revision', async t => {
   const secret = 'fixture-proxy-key-never-returned';
-  const { runtime, request, reader } = await createMetadataHttpFixture(t, { environment: {
-    ...process.env, MEDIAMANAGER_STREAM_PROXY_EDGE_URL: 'https://proxy.example/edge/',
-    MEDIAMANAGER_STREAM_PROXY_EDGE_SIGNING_SECRET: secret,
-  } });
-  const status = '/Storage/Status', config = '/Storage/Configuration';
+  const { runtime, request, reader } = await createMetadataHttpFixture(t);
+  const management = '/Storage/Management', status = '/Storage/Status', config = '/Storage/Configuration';
+  const page = await request(management);
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get('cache-control'), 'private, no-store');
+  const body = { action: 'create-proxy', id: 'EDGE', revision: page.body.revision,
+    url: 'https://proxy.example/edge/', secrets: { signingSecret: secret } };
+  for (const token of [null, reader]) {
+    const expected = token ? 403 : 401;
+    assert.equal((await request(management, { token })).status, expected);
+    assert.equal((await request(management, { token, method: 'POST', body })).status, expected);
+  }
+  const created = await request(management, { method: 'POST', body });
+  assert.equal(created.status, 200);
+  assert.equal(created.headers.get('cache-control'), 'private, no-store');
+  assert.equal(created.bytes.includes(secret), false);
+  assert.equal((await request(management, { method: 'POST', body })).status, 409);
   const { revision, streamProxy } = (await request(status)).body.delivery;
-  assert.equal(streamProxy.selected, 'default');
+  assert.equal(streamProxy.selected, 'disabled');
   assert.ok(streamProxy.profiles.some((entry: { id: string }) => entry.id === 'EDGE'));
   const mounts = [{ path: '/fixture-media', streamDelivery: [{ pathPrefix: '/', mode: 'redirect-proxy' }] }];
   const check = (id: string) => status + '?' + new URLSearchParams({ checkProxy: id, revision });

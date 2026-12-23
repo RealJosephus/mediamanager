@@ -505,8 +505,8 @@ test('WebDAV close waits for acknowledged publication cleanup and blocks late bu
     const arrived = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     let pause = true;
     const service = await writableDav(t);
-    const adapter = new WebDavAdapter({ baseUrl: service.origin + '/dav/', credentialRef: 'DAV_AUTH', capabilities: { create: true } }, {
-      resolveCredential: async () => {
+    const adapter = new WebDavAdapter({ baseUrl: service.origin + '/dav/', capabilities: { create: true } }, {
+      authorization: async () => {
         if (pause && service.files.size) { arrived.resolve(); await release.promise; }
         return 'Basic controlled';
       },
@@ -533,7 +533,7 @@ test('WebDAV has one strict configuration and a complete conservative capability
     { baseUrl: 'http://example.test/dav/', capabilities: { replace: false, conditionalWrite: true } }]) {
     assert.throws(() => Reflect.construct(WebDavAdapter, [config]), TypeError);
   }
-  assert.throws(() => new WebDavAdapter({ baseUrl: 'http://example.test/dav/', credentialRef: 'DAV_AUTH' }), TypeError);
+  assert.throws(() => Reflect.construct(WebDavAdapter, [{ baseUrl: 'http://example.test/dav/', password: 'inline' }]), TypeError);
   const adapter = new WebDavAdapter({ baseUrl: 'http://example.test/dav/', capabilities: {
     create: true, replace: true, conditionalWrite: true, mkdir: true, delete: true, rename: true,
   } });
@@ -559,8 +559,8 @@ test('WebDAV stat uses protocol metadata, fresh credentials and one-time path de
     sendXml(response, [resource(`${origin}${request.url}`, { size: '9223372036854775807', prefix: 'x' })], 'x');
   });
   let credential = 0;
-  const adapter = new WebDavAdapter({ baseUrl: `${origin}/dav/`, credentialRef: 'DAV_AUTH' }, {
-    resolveCredential: async (reference) => { assert.equal(reference, 'DAV_AUTH'); return `Basic rotated-${++credential}`; },
+  const adapter = new WebDavAdapter({ baseUrl: `${origin}/dav/` }, {
+    authorization: async ({ signal }) => { signal.throwIfAborted(); return `Basic rotated-${++credential}`; },
   });
   t.after(() => adapter.close());
   const first = await adapter.stat('/电影/%2e #.mkv');
@@ -832,8 +832,8 @@ test('WebDAV authentication, remote failures and redirects fail closed without e
     else response.writeHead(status, { 'Content-Type': 'text/plain', 'Retry-After': '5' });
     response.end('private-password-in-error');
   });
-  const adapter = new WebDavAdapter({ baseUrl: `${origin}/dav/`, credentialRef: 'DAV_AUTH' }, {
-    resolveCredential: async () => 'Basic private',
+  const adapter = new WebDavAdapter({ baseUrl: `${origin}/dav/` }, {
+    authorization: async () => 'Basic private',
   });
   t.after(() => adapter.close());
   for (const [remote, expected] of [[401, 'authentication-required'], [403, 'permission-denied'], [404, 'not-found'],
@@ -844,8 +844,8 @@ test('WebDAV authentication, remote failures and redirects fail closed without e
   }
   status = 307;
   await assert.rejects(adapter.stat('/file'), { code: 'invalid-response' });
-  const missing = new WebDavAdapter({ baseUrl: `${origin}/dav/`, credentialRef: 'DAV_AUTH' }, {
-    resolveCredential: async () => { throw new Error('secret resolver detail'); },
+  const missing = new WebDavAdapter({ baseUrl: `${origin}/dav/` }, {
+    authorization: async () => { throw new Error('secret resolver detail'); },
   });
   t.after(() => missing.close());
   await assert.rejects(missing.stat('/file'), (error) => failureProperty(error, 'code') === 'authentication-required'

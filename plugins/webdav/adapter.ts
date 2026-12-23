@@ -15,7 +15,6 @@ import type { ClosedByteRange } from '@mediamanager/plugin-sdk/storage/range';
 
 export interface WebDavConfiguration {
   baseUrl: string;
-  credentialRef?: string;
   timeoutMs?: number | null;
   pageSize?: number | null;
   maxXmlBytes?: number | null;
@@ -23,7 +22,7 @@ export interface WebDavConfiguration {
 }
 
 export interface WebDavAdapterOptions {
-  resolveCredential?(reference: string, options: { signal: AbortSignal }): unknown;
+  authorization?(options: { signal: AbortSignal }): unknown;
   fetch?(input: string | URL | Request, init?: StorageFetchRequest): Promise<Response>;
 }
 
@@ -78,7 +77,7 @@ interface UploadIterator {
 type UploadSource = { [Symbol.asyncIterator]?: () => UploadIterator; [Symbol.iterator]?: () => UploadIterator };
 
 const redirectStatuses = new Set([300, 301, 302, 303, 304, 305, 306, 307, 308]);
-const configurationKeys = new Set(['baseUrl', 'credentialRef', 'timeoutMs', 'pageSize', 'maxXmlBytes', 'capabilities']);
+const configurationKeys = new Set(['baseUrl', 'timeoutMs', 'pageSize', 'maxXmlBytes', 'capabilities']);
 const capabilityKeys = new Set(['create', 'replace', 'conditionalWrite', 'mkdir', 'delete', 'rename']);
 const propfindBody = `<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:creationdate/><d:getetag/><d:getcontenttype/></d:prop></d:propfind>`;
@@ -362,8 +361,7 @@ const expectedAbort = (error: unknown, scope: WebDavScope): boolean => {
 export class WebDavAdapter implements StorageAdapter {
   #baseUrl;
   #baseSegments;
-  #credentialRef;
-  #resolveCredential;
+  #authorization;
   #fetch;
   #timeoutMs;
   #pageSize;
@@ -376,18 +374,13 @@ export class WebDavAdapter implements StorageAdapter {
   readonly capabilities: StorageCapabilities;
 
   constructor(config: WebDavConfiguration,
-    { resolveCredential, fetch: fetchImplementation = globalThis.fetch }: WebDavAdapterOptions = {}) {
+    { authorization, fetch: fetchImplementation = globalThis.fetch }: WebDavAdapterOptions = {}) {
     if (!config || typeof config !== 'object' || Array.isArray(config)) throw new TypeError('WebDAV configuration must be an object.');
     if (Object.keys(config).some((key) => !configurationKeys.has(key))) throw new TypeError('WebDAV configuration contains unsupported fields.');
     this.#baseUrl = parseBaseUrl(config.baseUrl);
     this.#baseSegments = decodedPathSegments(this.#baseUrl, () => new TypeError('The WebDAV base URL is invalid.'));
-    this.#credentialRef = config.credentialRef;
-    if (this.#credentialRef !== undefined && (typeof this.#credentialRef !== 'string' || !this.#credentialRef)) {
-      throw new TypeError('WebDAV credentialRef must be a nonempty string.');
-    }
-    if (this.#credentialRef !== undefined && typeof resolveCredential !== 'function') throw new TypeError('A credential resolver is required.');
     if (typeof fetchImplementation !== 'function') throw new TypeError('A fetch implementation is required.');
-    this.#resolveCredential = resolveCredential;
+    this.#authorization = authorization;
     this.#fetch = fetchImplementation;
     this.#timeoutMs = config.timeoutMs ?? 30000;
     this.#pageSize = config.pageSize ?? 200;
@@ -504,9 +497,9 @@ export class WebDavAdapter implements StorageAdapter {
 
   async #headers(scope: WebDavScope, initial: ConstructorParameters<typeof Headers>[0] = {}): Promise<Headers> {
     const headers = new Headers(initial);
-    if (this.#credentialRef !== undefined && this.#resolveCredential) {
+    if (this.#authorization) {
       let credential: unknown;
-      try { credential = await this.#resolveCredential(this.#credentialRef, { signal: scope.signal }); }
+      try { credential = await this.#authorization({ signal: scope.signal }); }
       catch (error) {
         if (scope.signal.aborted || error instanceof StorageError && error.code === 'cancelled') throw error;
         throw new StorageError('authentication-required', 'WebDAV credentials are unavailable.');

@@ -2,7 +2,7 @@ import { failureProperty } from '../../../src/core/operation-failure.js';
 
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { on } from 'node:events';
 import { refreshLibraryTaskId } from '../../../src/tasks/index.js';
@@ -10,7 +10,7 @@ import { createTestRuntime } from '../../helpers/runtime.ts';
 import { createPostgresTestDatabase, dropPostgresTestDatabase } from '../../database/postgres-fixture.ts';
 import { validationOutputRoot } from '../../../tools/validation/paths.ts';
 
-export async function verifyRemoteTvScan(t: import('node:test').TestContext, vfs: { mkdir: (arg: string) => unknown; write: (arg1: string, arg2: Buffer<ArrayBuffer> | NonSharedBuffer, arg3: { overwrite: boolean; }) => unknown; resolve: (arg: string) => { path: unknown }; rename: (arg1: string, arg2: string) => unknown; delete: (arg1: string, arg2: { recursive: boolean; }) => unknown }, type: string, baseUrl?: string, credential?: string) {
+export async function verifyRemoteTvScan(t: import('node:test').TestContext, vfs: { mkdir: (arg: string) => unknown; write: (arg1: string, arg2: Buffer<ArrayBuffer> | NonSharedBuffer, arg3: { overwrite: boolean; }) => unknown; resolve: (arg: string) => { path: unknown }; rename: (arg1: string, arg2: string) => unknown; delete: (arg1: string, arg2: { recursive: boolean; }) => unknown }, type: string, baseUrl?: string, credential?: string, username?: string) {
   const output = validationOutputRoot();
   await mkdir(output, { recursive: true });
   const root = await mkdtemp(path.join(output, 'remote-tv-'));
@@ -30,21 +30,24 @@ export async function verifyRemoteTvScan(t: import('node:test').TestContext, vfs
     const episode = (n: number) => season + '/Audit Show S01E0' + n + '.mkv';
     await vfs.write(episode(1), fixture, { overwrite: false });
     const storageConfiguration = path.join(root, 'storage.json');
-    const accessRoot = '/tv-media';
-    await writeFile(storageConfiguration, JSON.stringify({
-      instances: [{ id: 'tv', type, config: { baseUrl, credentialRef: 'TV_SCAN_CREDENTIAL', pageSize: 2 } }],
-      mounts: [{ path: accessRoot, instanceId: 'tv', root: vfs.resolve('/network').path, capabilities: {} }],
-      prefixes: [{ identityRoot: 'Z:\\', accessRoot, style: 'windows', returnAccess: 'Remote TV fixture.' }],
-    }));
     const errors: unknown[] = [];
     database = await createPostgresTestDatabase(null, 'remote_tv_scan');
     runtime = await createTestRuntime({ database, programDataPath: path.join(root, 'program'), storageConfiguration,
-      environment: { ...process.env, TV_SCAN_CREDENTIAL: credential }, onError: error => errors.push(failureProperty(error, 'message')),
+      onError: error => errors.push(failureProperty(error, 'message')),
       configuration: { IsStartupWizardCompleted: true }, serverId: 'remote-tv' });
     const token = (await runtime.apiKeys.create('Remote TV scan')).AccessToken;
     const origin = 'http://127.0.0.1:' + runtime.networkHost.listeners.find(value => value.scheme === 'http')!.port;
     const request = (suffix: string, method = 'GET', body?: unknown) => fetch(origin + suffix, { method, signal: t.signal,
       headers: { 'X-Emby-Token': token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const settings = (await (await request('/Storage/Management')).json()).revision;
+    const configured = await request('/Storage/Management', 'POST', { revision: settings, action: 'create-instance', id: 'tv', type,
+      values: { baseUrl, pageSize: 2, ...(username && { username }) }, permissions: [],
+      secrets: username ? { password: credential } : { token: credential } });
+    assert.equal(configured.status, 200);
+    const mounted = await request('/Storage/Management', 'POST', { revision: (await configured.json()).revision, action: 'create-mount',
+      identityRoot: 'Z:\\', purpose: 'library', style: 'windows', returnAccess: 'Remote TV fixture.', caseSensitive: false,
+      instanceId: 'tv', root: vfs.resolve('/network').path, writes: [] });
+    assert.equal(mounted.status, 200);
     const create = await request('/Library/VirtualFolders?name=Shows&collectionType=tvshows', 'POST', {
       LibraryOptions: { PathInfos: [{ Path: identity }], TypeOptions: ['Series', 'Season', 'Episode'].map(Type => ({
         Type, MetadataFetchers: [], ImageFetchers: [] })) } });

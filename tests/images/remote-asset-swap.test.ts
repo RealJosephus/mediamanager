@@ -36,10 +36,10 @@ for (const type of ['webdav', 'alist']) test('image reorder recovers a failed pu
   });
   const capabilities = { create: true, replace: true, mkdir: true, delete: true, rename: true };
   if (webdav) registry.registerType(type, config => new WebDavAdapter(
-    config as ConstructorParameters<typeof WebDavAdapter>[0], { resolveCredential: async () => service.authorization }));
+    config as ConstructorParameters<typeof WebDavAdapter>[0], { authorization: async () => service.authorization }));
   else registry.registerType(type, config => new AListAdapter(
-    config as ConstructorParameters<typeof AListAdapter>[0], { resolveCredential: async () => service.token }));
-  const adapter = await registry.createInstance('images', type, { baseUrl: service.baseUrl, credentialRef: 'fixture', capabilities });
+    config as ConstructorParameters<typeof AListAdapter>[0], { authorization: async () => service.token }));
+  const adapter = await registry.createInstance('images', type, { baseUrl: service.baseUrl, capabilities });
   const vfs = new VirtualFileSystem(registry);
   vfs.mount({ path: '/images', instanceId: 'images', root: webdav ? '/' : '/Synthetic', capabilities });
   const identityMap = new IdentityAccessMap();

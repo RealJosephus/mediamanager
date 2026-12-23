@@ -37,8 +37,8 @@ async function setup(t: import('node:test').TestContext, { actual = false, state
   if (actual) {
     service = await startActualWebDav({ evidenceDirectory: process.env.MEDIAMANAGER_LOCAL_XML_WEBDAV_EVIDENCE });
     t.after(() => service.stop());
-    storage.registerType('webdav', (options: import('../../plugins/webdav/adapter.js').WebDavConfiguration) => new WebDavAdapter(options, { resolveCredential: async () => service.authorization }));
-    await storage.createInstance('fixture', 'webdav', { baseUrl: service.baseUrl, credentialRef: 'isolated',
+    storage.registerType('webdav', (options: import('../../plugins/webdav/adapter.js').WebDavConfiguration) => new WebDavAdapter(options, { authorization: async () => service.authorization }));
+    await storage.createInstance('fixture', 'webdav', { baseUrl: service.baseUrl,
       capabilities: { create: true, replace: true, mkdir: true } });
   } else await storage.createInstance('fixture', 'memory', {});
   await storage.createInstance('ancestors', 'memory', {});

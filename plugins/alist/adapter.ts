@@ -14,7 +14,6 @@ import type { ClosedByteRange } from '@mediamanager/plugin-sdk/storage/range';
 
 export interface AListConfiguration {
   baseUrl: string | URL;
-  credentialRef?: string | null;
   password?: string | null;
   timeoutMs?: number | null;
   pageSize?: number | null;
@@ -23,7 +22,7 @@ export interface AListConfiguration {
 }
 
 export interface AListAdapterOptions {
-  resolveCredential?(reference: string, options: { signal: AbortSignal }): unknown;
+  authorization?(options: { signal: AbortSignal }): unknown;
   fetch?(input: string | URL | Request, init?: StorageFetchRequest): Promise<Response>;
 }
 
@@ -173,8 +172,7 @@ const expectedAbort = (error: unknown, scope: AListScope): boolean => scope.sign
 
 export class AListAdapter implements Omit<StorageAdapter, 'mkdir' | 'delete' | 'rename'> {
   #baseUrl;
-  #credentialRef;
-  #resolveCredential;
+  #authorization;
   #password;
   #fetch;
   #timeoutMs;
@@ -185,13 +183,11 @@ export class AListAdapter implements Omit<StorageAdapter, 'mkdir' | 'delete' | '
   #operations = new Set<AListScope>();
   readonly capabilities: StorageCapabilities;
 
-  constructor(config: AListConfiguration, { resolveCredential, fetch: fetchImplementation = globalThis.fetch }: AListAdapterOptions = {}) {
+  constructor(config: AListConfiguration, { authorization, fetch: fetchImplementation = globalThis.fetch }: AListAdapterOptions = {}) {
     this.#baseUrl = safeUrl(config.baseUrl);
     if (this.#baseUrl.search || this.#baseUrl.hash) throw new TypeError('The AList base URL cannot contain a query or fragment.');
     this.#baseUrl.pathname = this.#baseUrl.pathname.replace(/\/*$/u, '/');
-    this.#credentialRef = config.credentialRef;
-    if (this.#credentialRef && typeof resolveCredential !== 'function') throw new TypeError('A credential resolver is required.');
-    this.#resolveCredential = resolveCredential;
+    this.#authorization = authorization;
     this.#password = config.password ?? '';
     if (typeof this.#password !== 'string' || /[\r\n\0]/u.test(this.#password)) throw new TypeError('The directory password is invalid.');
     this.#fetch = fetchImplementation;
@@ -289,9 +285,9 @@ export class AListAdapter implements Omit<StorageAdapter, 'mkdir' | 'delete' | '
     const errors: unknown[] = [];
     try {
       const headers = new Headers(request.headers);
-      if (this.#credentialRef && this.#resolveCredential) {
+      if (this.#authorization) {
         let token: unknown;
-        try { token = await this.#resolveCredential(this.#credentialRef, { signal: scope.signal }); }
+        try { token = await this.#authorization({ signal: scope.signal }); }
         catch (error) {
           if (scope.signal.aborted || error instanceof StorageError && error.code === 'cancelled') throw error;
           throw new StorageError('authentication-required', 'AList credentials are unavailable.');

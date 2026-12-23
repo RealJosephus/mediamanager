@@ -8,7 +8,6 @@ import type { StorageResponseHandle, StorageResponseOptions, StorageStreamSource
 import { isMultipartResponse, isTransformedResponse } from '../storage/range.js';
 import type { StorageStreamMode, VirtualFileSystem } from '../storage/vfs.js';
 import { validStreamUrl, type ProxyCredentials } from './stream-proxy.js';
-export { readStreamProxy } from './stream-proxy.js';
 
 export const deliveryResponseHeaders = [
   'X-Stream-Strip-Mode', 'X-Stream-Stripped-Bytes', 'X-Stream-Raw-Bytes', 'X-Stream-Keep-Tracks', 'X-Stream-Window-Range',

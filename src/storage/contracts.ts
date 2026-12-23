@@ -1,5 +1,6 @@
 import type { BigIntStats, Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
+import type { PluginSetting } from '../plugins/settings.js';
 import type { ByteRangeInput, ClosedByteRange, ExactInteger } from './range.js';
 
 export const storageCapabilityNames = Object.freeze([
@@ -169,11 +170,22 @@ export interface StorageWatchOptions extends StorageRequest {
   onError(error: unknown, state: { terminal: boolean }): unknown;
 }
 
+/** Per-instance configuration owned by the storage extension. Secret fields
+ * have no defaults and are delivered separately to the admitted factory. */
+export interface StorageInstanceSettings {
+  readonly label: string;
+  readonly fields: readonly PluginSetting[];
+  readonly defaults: Readonly<Record<string, unknown>>;
+  readonly required: readonly string[];
+  readonly scope: readonly string[];
+  readonly permissions: readonly MountCapability[];
+}
+
 export interface StorageFactoryContext extends StorageRequest {
   uriPrefixes?: readonly { identityRoot: string; caseSensitive?: boolean }[];
   capabilitiesOnly?: boolean;
   existingRootsOnly?: boolean;
-  resolveCredential?(reference: string): string;
+  readonly credentials?: Readonly<Record<string, string>>;
 }
 
 export interface StorageWriteResult {

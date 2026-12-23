@@ -173,7 +173,6 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
  const options={programDataPath:path.join(root,'state'),configurationDirectoryPath:path.join(root,'config'),
    configuration:{UICulture:'en-US',IsStartupWizardCompleted:true},serverId:'plugin-runtime',onError:report,
    mediaEncoderOptions:{startupFFmpegPath:validationExecutable('ffmpeg')},
-   environment:{ALIST_FIXTURE:alist.token,DAV_FIXTURE:dav.authorization},
    pluginOptions:{options:{tmdb:{apiKey:'controlled',baseUrl:`http://127.0.0.1:${listeningPort(tmdb)}/`},fixture:{observeConnectFailure}}}};
  const openRuntime=async (missing?: { type: string; identityPath: string; requiredApplicationPath: boolean; })=>{
   phase='opening';generation++;
@@ -242,11 +241,18 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
  assert.equal((await request('GET','/Plugins',undefined,true,{token:login.AccessToken,failureStatus:403})).status,403);
  assert.ok(ordinary.Id);
  t.diagnostic('Management authorization checked.');
- const definition=runtime!.storage.configuration();
- definition.instances.push({id:'disk',type:'local',config:{root:path.join(root,'media'),createRoot:true,writable:true}},
-   {id:'remote-a',type:'alist',config:{baseUrl:alist.baseUrl,credentialRef:'ALIST_FIXTURE',capabilities}},
-   {id:'remote-d',type:'webdav',config:{baseUrl:dav.baseUrl,credentialRef:'DAV_FIXTURE',capabilities}});
- assert.equal((await request('POST','/Storage/Configuration',definition)).status,200);
+ for (const connection of [
+   { id:'disk', type:'local', values:{ root:path.join(root,'media'), createRoot:true, writable:true }, permissions:[], secrets:{} },
+   { id:'remote-a', type:'alist', values:{ baseUrl:alist.baseUrl }, permissions:Object.keys(capabilities), secrets:{ token:alist.token } },
+   { id:'remote-d', type:'webdav', values:{ baseUrl:dav.baseUrl, username:dav.username },
+     permissions:Object.keys(capabilities), secrets:{ password:dav.password } },
+ ]) {
+   const revision = (await (await request('GET','/Storage/Management')).json()).revision;
+   const saved = await request('POST','/Storage/Management',{ action:'create-instance', revision, ...connection });
+   assert.equal(saved.status,200);
+   const document = await saved.text();
+   for (const secret of [alist.token,dav.password]) assert.ok(!document.includes(secret));
+ }
  for(const [identityRoot,instanceId,storageRoot,purpose]of [['Z:\\Library','disk','/','library'],
    ['Z:\\Library\\Family','remote-a','/Synthetic','library'],['Z:\\Library\\Series','remote-d','/Series','library'],['Z:\\Library','remote-d','/','metadata'],
    [path.join(root,'state','metadata'),'remote-a','/Synthetic/metadata','metadata']] satisfies [unknown, unknown, unknown, unknown][]){

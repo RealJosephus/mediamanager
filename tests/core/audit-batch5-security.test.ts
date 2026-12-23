@@ -136,9 +136,12 @@ test('S-5: LiveStreamsService enforces owner check when non-admin closes another
   }
 });
 
-test('S-7: elevated storage edits preserve explicit credentials when entries change order', async () => {
+test('S-7: elevated storage edits round-trip only credential presence flags when entries change order', async () => {
   let stored: Record<string, unknown> = {
-    instances: [{ id: 'dav', type: 'webdav', config: { baseUrl: 'https://dav.example', accounts: [{ id: 'a', password: 'a1' }, { id: 'b', password: 'b1' }], credentialRef: 'ENV_VAR' } }],
+    instances: [
+      { id: 'a', type: 'remote', credentials: { password: 'private-a' }, config: {} },
+      { id: 'b', type: 'remote', credentials: { token: 'private-b' }, config: {} },
+    ],
     mounts: [],
     prefixes: [],
   };
@@ -154,6 +157,8 @@ test('S-7: elevated storage edits preserve explicit credentials when entries cha
         configure: value => { stored = structuredClone(value as Record<string, unknown>); return structuredClone(stored); },
         types: () => [],
         status: () => [],
+        management: () => assert.fail('Unexpected connection list'),
+        manage: () => assert.fail('Unexpected connection edit'),
         deliveryStatus: () => ({ revision: 'initial', mounts: [] }),
         checkMount: () => assert.fail('Unexpected mount check'),
         checkProxy: () => assert.fail('Unexpected proxy check'),
@@ -167,11 +172,10 @@ test('S-7: elevated storage edits preserve explicit credentials when entries cha
   const result = await getHandler({});
   assert.ok(result instanceof HttpResult);
   assert.equal(result.headers?.['Cache-Control'], 'private, no-store');
-  const response = result.body as { instances: Array<{ config: { accounts: Array<{id: string; password: string}> } }> };
-  const accounts = response.instances[0].config.accounts;
-  assert.deepEqual(accounts, [{ id: 'a', password: 'a1' }, { id: 'b', password: 'b1' }]);
-  accounts.reverse();
-  accounts[1].password = '[REDACTED]';
+  const response = result.body as { instances: Array<{ id: string; credentials: Record<string, boolean> }> };
+  assert.deepEqual(response.instances.map(row => row.credentials), [{ password: true }, { token: true }]);
+  assert.ok(!JSON.stringify(response).includes('private-'));
+  response.instances.reverse();
   const updated = await postHandler({ body: response });
   assert.deepEqual(stored, response);
   assert.ok(updated instanceof HttpResult);

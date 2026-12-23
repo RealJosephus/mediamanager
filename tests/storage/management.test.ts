@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { openStorageFixture } from './configured-fixture.ts';
+import { instanceSettings } from '../../src/storage/instance-settings.js';
+
+test('a provider owns its instance declarations and cannot publish secret defaults, invalid scopes or unsupported permissions', () => {
+  const declaration = {
+    label: 'External storage', defaults: { origin: '' }, scope: ['origin'], required: ['origin', 'access'], permissions: ['create'],
+    fields: [{ id: 'origin', label: 'Origin', kind: 'text' }, { id: 'access', label: 'Access', kind: 'secret' }],
+  };
+  const detached = instanceSettings(declaration)!;
+  assert.deepEqual(detached, declaration);
+  for (const edit of [
+    { ...declaration, scope: ['access'] }, { ...declaration, required: ['missing'] },
+    { ...declaration, defaults: { origin: '', access: 'inline' } }, { ...declaration, permissions: ['replace', 'unsupported'] },
+    { ...declaration, permissions: ['atomicReplace'] }, { ...declaration, defaults: {} },
+    { ...declaration, fields: [{ id: 'password', label: 'Password', kind: 'text' }], defaults: { password: '' }, scope: [], required: [] },
+  ]) assert.throws(() => instanceSettings(edit), TypeError);
+  declaration.fields[1].kind = 'text';
+  assert.equal(detached.fields[1].kind, 'secret');
+});
+
+test('reviewed mount changes preserve data, protect application paths, and reset delivery rules only on a source change', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'storage-management-'));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const filename = path.join(root, 'storage.json');
+  const storage = await openStorageFixture(t, filename);
+  const edit = (body: object) => storage.manage({ ...body, revision: storage.deliveryStatus().revision });
+  const first = path.join(root, 'first'), second = path.join(root, 'second');
+  for (const directory of [first, second]) {
+    await mkdir(path.join(directory, 'films'), { recursive: true });
+    await writeFile(path.join(directory, 'films', 'movie.nfo'), path.basename(directory));
+  }
+  const connection = { action: 'create-instance', id: 'Films', type: 'local',
+    values: { root: first, writable: true }, permissions: [], secrets: {} };
+  const initial = await edit(connection);
+  const system = initial.mounts.find(row => row.purpose === 'application')!;
+  assert.equal(system.removable, false);
+  await assert.rejects(edit({ action: 'remove-mount', path: system.path }), TypeError);
+  await assert.rejects(edit({ action: 'remove-instance', id: system.instanceId }), TypeError);
+  const mount = { action: 'create-mount', identityRoot: 'E:\\View', style: 'windows', purpose: 'library', returnAccess: 'Keep E:',
+    root: '/films', instanceId: connection.id, caseSensitive: false, writes: [] };
+  const created = await edit(mount);
+  const parent = created.mounts.find(row => row.identityRoot === mount.identityRoot)!;
+  assert.equal(parent.removable, true);
+  assert.deepEqual(parent.writes, []);
+  const file = 'E:\\View\\movie.nfo';
+  assert.equal(String(await storage.mediaFileSystem.readFile(file)), 'first');
+  await assert.rejects(edit(mount), TypeError);
+  await assert.rejects(edit({ action: 'remove-instance', id: connection.id }), TypeError);
+  const change = { action: 'update-mount', path: parent.path, instanceId: connection.id,
+    root: '/films', caseSensitive: false, writes: ['create'] };
+  await assert.rejects(edit({ ...change, writes: ['conditionalWrite', 'replace'] }), TypeError);
+  const streamDelivery = [{ pathPrefix: '/', mode: 'redirect-proxy' }];
+  await storage.updateDelivery({ revision: created.revision, mounts: [{ path: parent.path, streamDelivery }] });
+  await edit(change);
+  const rules = () => storage.deliveryStatus().mounts.find(row => row.path === parent.path)!.streamDelivery;
+  assert.deepEqual(rules(), streamDelivery);
+  const nested = await edit({ ...mount, identityRoot: 'E:\\View\\Children', returnAccess: 'Keep subfolder' });
+  const child = nested.mounts.find(row => row.identityRoot === 'E:\\View\\Children')!;
+  assert.equal(child.returnAccess, 'Keep subfolder');
+  assert.equal(child.removable, true);
+  assert.equal(nested.mounts.find(row => row.path === parent.path)?.removable, false);
+  await assert.rejects(edit({ action: 'remove-mount', path: parent.path }), TypeError);
+  await edit({ ...connection, action: 'update-instance', values: { ...connection.values, root: second } });
+  assert.deepEqual(rules(), []);
+  assert.equal(String(await storage.mediaFileSystem.readFile(file)), 'second');
+  await storage.close();
+  const reopened = await openStorageFixture(t, filename);
+  const detach = (location: string) => reopened.manage({ revision: reopened.deliveryStatus().revision, action: 'remove-mount', path: location });
+  assert.equal(String(await reopened.mediaFileSystem.readFile(file)), 'second');
+  assert.equal(reopened.management().mounts.find(row => row.path === child.path)?.returnAccess, 'Keep subfolder');
+  await detach(child.path);
+  await detach(parent.path);
+  const removed = await reopened.manage({ revision: reopened.deliveryStatus().revision, action: 'remove-instance', id: connection.id });
+  assert.ok(!removed.instances.some(row => row.id === connection.id));
+  assert.equal(await readFile(path.join(second, 'films', 'movie.nfo'), 'utf8'), 'second');
+});

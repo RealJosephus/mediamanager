@@ -33,7 +33,7 @@ test('portable mount contract contains only stable Jellyfin/VFS path metadata', 
   assert.throws(() => canonicalPortableMountContract(versioned), /must contain exactly mounts/u);
   for (const extra of [
     { baseUrl: 'https://storage.invalid' },
-    { credentialRef: 'TOKEN' },
+    { credentials: { token: 'private' } },
     { backend: 'webdav' },
     { password: 'secret' },
   ]) {

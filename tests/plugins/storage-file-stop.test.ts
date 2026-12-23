@@ -70,10 +70,12 @@ test('stopping installed spool or target plugins drains actual remote files and 
           if (held) { entered.resolve(); await release.promise; }
           return response;
         } } } });
-      storage = await createConfiguredStorage(undefined, { plugins: host, environment: { WEBDAV_STOP: service.authorization } });
+      storage = await createConfiguredStorage(undefined, { plugins: host });
+      await storage.manage({ action: 'create-instance', revision: storage.deliveryStatus().revision, id: 'remote', type: 'webdav',
+        values: { baseUrl: service.baseUrl, username: service.username }, secrets: { password: service.password },
+        permissions: Object.keys(capabilities).filter(name => Reflect.get(capabilities, name)) });
       const definition = storage.configuration();
-      definition.instances.push({ id: 'remote', type: 'webdav', config: { baseUrl: service.baseUrl, credentialRef: 'WEBDAV_STOP', capabilities } },
-        { id: 'spool', type: 'local', config: { root: spoolRoot, writable: true } });
+      definition.instances.push({ id: 'spool', type: 'local', config: { root: spoolRoot, writable: true } });
       definition.mounts.push({ path: '/remote', instanceId: 'remote', root: '/' + name, capabilities },
         { path: '/spool', instanceId: 'spool', capabilities });
       definition.prefixes.push({ identityRoot: 'Z:\\Library', accessRoot: '/remote', style: 'windows', purpose: 'metadata', returnAccess: 'Retain the library identity.' },

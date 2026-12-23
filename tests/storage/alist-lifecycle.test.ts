@@ -40,8 +40,8 @@ test('AList close waits for an admitted credential or actual HTTP response and r
     const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     let requests = 0;
     const baseUrl = await server(t, (_request, response) => { requests++; json(response, { name: 'file', is_dir: false, size: 4 }); });
-    const adapter = new AListAdapter({ baseUrl, credentialRef: 'owned' }, {
-      async resolveCredential() {
+    const adapter = new AListAdapter({ baseUrl }, {
+      async authorization() {
         if (held === 'credential') { entered.resolve(); await release.promise; }
         return 'owned-token';
       },

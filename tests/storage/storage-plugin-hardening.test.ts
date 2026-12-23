@@ -368,8 +368,8 @@ test('D06-05: Blu-ray relativeLength uses full playlist duration so short multi-
 
 test('D06-07, D06-08, D06-10: AList credential sanitization, LocalAdapter health contract and POSIX colon paths', async t => {
   // D06-07: AList sanitizes credential resolver throw -> authentication-required without leaking secret cause
-  const alist = new AListAdapter({ baseUrl: 'https://alist.example.test', credentialRef: 'ALIST_SECRET' }, {
-    resolveCredential() { throw new Error('missing secret-token-value'); },
+  const alist = new AListAdapter({ baseUrl: 'https://alist.example.test' }, {
+    authorization() { throw new Error('missing secret-token-value'); },
     fetch() { throw new Error('should not fetch'); },
   });
   t.after(() => alist.close());

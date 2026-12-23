@@ -278,7 +278,7 @@ export async function createRuntime(options: RuntimeOptions) {
     configurationBindings: new Map([...(pluginOptions.configurationBindings ?? []), ['xbmcmetadata', nfoBinding]]) });
   const openStorage = async () => {
     if (!configuredStorage) {
-      const owner = await createConfiguredStorage<StorageAdmission>(storageConfiguration, { plugins, environment, portableMountContract, prepareConfiguration });
+      const owner = await createConfiguredStorage<StorageAdmission>(storageConfiguration, { plugins, portableMountContract, prepareConfiguration });
       configuredStorage = owner;
       rollback.push(() => owner.close());
     }
@@ -294,7 +294,9 @@ export async function createRuntime(options: RuntimeOptions) {
   const hasDataPath = (paths: typeof applicationPaths): paths is typeof applicationPaths & { dataPath: string } => Boolean(paths.dataPath);
   const backups = hasDataPath(applicationPaths) ? new SystemBackups({ paths: applicationPaths, openStorage, store, serverId, serverVersion,
     storageConfigurationPath: storageConfiguration ?? defaultStorageConfigurationPath(plugins.directory),
-    withRestoreStorage: (definition, operation) => withArchivedStorage(definition, { plugins, environment, portableMountContract }, operation) }) : undefined;
+    withRestoreStorage: (definition, operation) => withArchivedStorage(definition, {
+      plugins, configurationFile: storageConfiguration ?? defaultStorageConfigurationPath(plugins.directory), portableMountContract,
+    }, operation) }) : undefined;
   await backups?.restorePending();
   const storage = await openStorage();
   // Ensure plugins close before configuredStorage on late construction rollback.

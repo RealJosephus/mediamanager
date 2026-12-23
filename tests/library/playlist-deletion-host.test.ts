@@ -241,11 +241,11 @@ test('postgres: Playlist deletion uses actual WebDAV for files, directories and 
   for (const name of ['external-m3u', 'external-m3u8', 'external-pls', 'external-wpl', 'external-zpl', 'external-dot-directory', 'external-missing', 'external-source-failure']) {
     await t.test(name, async t => {
       const value = await setup(t, name), requests: Array<{ method: undefined | string; path: string }> = [] as Array<{ method: string | undefined; path: string; }>;
-      value.fixture.storage.registerType('webdav', (config: import('../../plugins/webdav/adapter.js').WebDavConfiguration) => new WebDavAdapter(config, { resolveCredential: async () => service.authorization,
+      value.fixture.storage.registerType('webdav', (config: import('../../plugins/webdav/adapter.js').WebDavConfiguration) => new WebDavAdapter(config, { authorization: async () => service.authorization,
         fetch: async (url, options: undefined | RequestInit) => { requests.push({ method: options!.method, path: new URL((url as string | URL)).pathname });
           if (name === 'external-source-failure' && options!.method === 'DELETE') return new Response('Controlled deletion failure', { status: 503 });
           return fetch(url, options); } }));
-      await value.fixture.storage.createInstance('actual-delete', 'webdav', { baseUrl: service.baseUrl, credentialRef: 'isolated-playlist-delete',
+      await value.fixture.storage.createInstance('actual-delete', 'webdav', { baseUrl: service.baseUrl,
         capabilities: { create: true, replace: true, mkdir: true, delete: true } });
       value.fixture.vfs.mount({ path: '/actual-delete', instanceId: 'actual-delete', capabilities: { create: true, replace: true, mkdir: true, delete: true } });
       const directory = '/actual-delete/' + name, remote = directory + '/' + value.sample!.filename;

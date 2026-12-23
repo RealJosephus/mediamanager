@@ -10,11 +10,14 @@ import { isMountCaseInsensitive } from './storage/vfs.js';
 import { assertPortableMountStorageConfiguration } from './storage/portable-mount-contract.js';
 import { isWithin, joinPath, normalizePath } from './storage/paths.js';
 import { parseSourceUri } from './storage/uri.js';
-import { streamProxyProfiles } from './playback/stream-proxy.js';
+import { streamProxyProfiles, type ProxyProfile } from './playback/stream-proxy.js';
+import { openCredentials, type Credentials } from './storage/credentials.js';
+import { describeConnection, instanceScope, secretNames } from './storage/instance-settings.js';
+import { managedConfiguration, managementView, restoreCredentials } from './storage/management.js';
 import { failureProperty, operationFailure, withCleanup } from './core/operation-failure.js';
 import type { BigIntStats, Stats } from 'node:fs';
 import type {
-  MountCapabilityDeclaration, StorageAdapter, StorageFactoryContext, StorageReadHandle, StorageReadOptions,
+  MountCapabilityDeclaration, StorageAdapter, StorageFactoryContext, StorageInstanceSettings, StorageReadHandle, StorageReadOptions,
   StorageReadSnapshot, StorageRenameOptions, StorageRequest, StorageResponseHandle, StorageResponseOptions
 } from './storage/contracts.js';
 import type { IdentityPrefix } from './storage/identity-mapping.js';
@@ -22,16 +25,17 @@ import type { StorageMountDefinition } from './storage/vfs.js';
 
 type StoragePurpose = 'library' | 'metadata' | 'application';
 type ConfiguredPrefix = IdentityPrefix & { purpose?: StoragePurpose };
-type ConfiguredMount = StorageMountDefinition & { caseSensitive?: boolean };
+type ConfiguredMount = StorageMountDefinition & { returnAccess?: string };
 type ConfigurationRecord = Record<string, unknown>;
 
 export interface StorageConfiguration {
-  instances: { id: string; type: string; config: ConfigurationRecord }[];
+  instances: { id: string; type: string; config: ConfigurationRecord; credentials?: Credentials }[];
   mounts: ConfiguredMount[];
   prefixes: ConfiguredPrefix[];
   bindings?: { itemId: string; accessPath: string }[];
   ignorePrefixes?: ConfiguredPrefix[];
   streamProxy?: string;
+  streamProxies?: ProxyProfile[];
 }
 
 type PathBinding = Omit<ConfiguredPrefix, 'accessRoot'> & {
@@ -49,6 +53,7 @@ function reboundMount(path: string, value: PathBinding, before?: ConfiguredMount
 
 export interface StorageExtension {
   type: string;
+  instanceSettings?: StorageInstanceSettings;
   create(config: unknown, options: StorageFactoryContext): unknown;
   defaults?: ReadonlyArray<Omit<IdentityPrefix, 'accessRoot' | 'returnAccess'> & {
     id: string;
@@ -93,7 +98,7 @@ interface PinnedRead {
 interface StorageBuildOptions {
   extensions: ReadonlyMap<string, StorageExtension>;
   extensionAdmissions?: ReadonlyMap<string, ExtensionAdmission>;
-  environment?: Readonly<Record<string, string | undefined>>;
+  configurationFile?: string;
   portableMountContract?: unknown;
   tolerateUnavailable: boolean;
   strictType?: string;
@@ -113,7 +118,7 @@ const fields = (value: unknown, keys: readonly string[]): value is Configuration
   object(value) && Object.keys(value).every(key => keys.includes(key));
 const writeCapabilities = ['create', 'replace', 'mkdir', 'delete', 'rename', 'atomicReplace', 'conditionalWrite'] as const;
 function validate(configuration: unknown): asserts configuration is StorageConfiguration {
-  if (!fields(configuration, ['instances','mounts','prefixes','bindings','ignorePrefixes','streamProxy'])) {
+  if (!fields(configuration, ['instances','mounts','prefixes','bindings','ignorePrefixes','streamProxy','streamProxies'])) {
     throw new TypeError('Storage configuration requires instances, mounts and prefixes arrays.');
   }
   const { instances, mounts, prefixes, bindings, ignorePrefixes } = configuration;
@@ -124,7 +129,8 @@ function validate(configuration: unknown): asserts configuration is StorageConfi
   const ids = new Set<unknown>();
   const instanceDefinitions: unknown[] = instances;
   for (const instance of instanceDefinitions) {
-    if (!fields(instance,['id','type','config']) || typeof instance.id !== 'string' || !instance.id || ids.has(instance.id)
+    if (!fields(instance,['id','type','config','credentials']) || typeof instance.id !== 'string' || !instance.id || ids.has(instance.id)
+      || instance.credentials !== undefined && (!object(instance.credentials) || !Object.values(instance.credentials).every(value => typeof value === 'string'))
       || typeof instance.type !== 'string' || !instance.type || !object(instance.config)) throw new TypeError('Each storage instance requires a unique id, type and configuration.');
     ids.add(instance.id);
   }
@@ -142,6 +148,7 @@ function validate(configuration: unknown): asserts configuration is StorageConfi
   const mountReferences: { instanceId: unknown; caseSensitive?: unknown }[] = mounts;
   for (const mount of mountReferences) {
     if (!ids.has(mount.instanceId)) throw new TypeError('A storage mount refers to an unknown instance.');
+    if ('returnAccess' in mount && (typeof mount.returnAccess !== 'string' || !mount.returnAccess.trim())) throw new TypeError('Invalid mount return access plan.');
     if (mount.caseSensitive !== undefined && typeof mount.caseSensitive !== 'boolean') throw new TypeError('Mount caseSensitive must be a boolean.');
   }
 }
@@ -248,8 +255,9 @@ function mountIdentityOverlays(vfs: VirtualFileSystem, declarations: readonly Co
     return best?.caseSensitive;
   };
   const publish = (definition: ConfiguredMount) => {
-    const effective = definition.caseSensitive ?? prefixSensitivity(normalizePath(definition.path));
-    return vfs.mount(effective === undefined ? definition : { ...definition, caseSensitive: effective }, { deferred: true });
+    const { returnAccess: _plan, ...mount } = definition;
+    const effective = mount.caseSensitive ?? prefixSensitivity(normalizePath(mount.path));
+    return vfs.mount(effective === undefined ? mount : { ...mount, caseSensitive: effective }, { deferred: true });
   };
   for (const mount of declarations) publish(mount);
   const occupied = new Map(mounts.map(mount=>[mount.path,mount]));
@@ -282,7 +290,8 @@ function mountIdentityOverlays(vfs: VirtualFileSystem, declarations: readonly Co
         const existing=occupied.get(mount.path);
         if (existing) {
           if(signature(existing)!==signature(mount)) throw new TypeError('Nested storage identity prefixes produce conflicting mounts at '+mount.path+'.');
-          if (mount.caseSensitive !== undefined && existing.caseSensitive === undefined) existing.caseSensitive = mount.caseSensitive;
+          if ('returnAccess' in mount && (typeof mount.returnAccess !== 'string' || !mount.returnAccess.trim())) throw new TypeError('Invalid mount return access plan.');
+    if (mount.caseSensitive !== undefined && existing.caseSensitive === undefined) existing.caseSensitive = mount.caseSensitive;
           continue;
         }
         publish(mount); occupied.set(mount.path,mount);
@@ -298,29 +307,10 @@ function binding(owner: { definition: StorageConfiguration }, resolved: { mount:
   return createHash('sha256').update(JSON.stringify([instance.type, instance.config, resolved.path])).digest('hex');
 }
 
-function lookupEnvironmentVariable(environment: StorageBuildOptions['environment'], reference: string) {
-  if (!environment || typeof environment !== 'object') return undefined;
-  if (Object.hasOwn(environment, reference)) return environment[reference];
-  if (process.platform === 'win32') {
-    const folded = reference.toUpperCase();
-    if (Object.hasOwn(environment, folded)) return environment[folded];
-    for (const [name, value] of Object.entries(environment)) {
-      if (name.toUpperCase() === folded) return value;
-    }
-  }
-  return undefined;
-}
-
-async function buildStorage(definition: unknown, { extensions, extensionAdmissions, environment, portableMountContract, tolerateUnavailable, strictType,
+async function buildStorage(definition: unknown, { extensions, extensionAdmissions, configurationFile, portableMountContract, tolerateUnavailable, strictType,
   spoolRoot, adapterOptions = {}, openPinnedRead, retainLazyStream }: StorageBuildOptions) {
-  const credential = (reference: unknown) => {
-    if (typeof reference !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(reference)) throw new TypeError('Storage credentialRef must name an environment variable.');
-    const token = lookupEnvironmentVariable(environment, reference);
-    if (typeof token !== 'string' || !token || /[\r\n\0]/u.test(token)) throw new Error('The referenced storage credential is missing or invalid.');
-    return token;
-  };
   validate(definition);
-  const proxy = streamProxyProfiles(environment ?? {}, definition.streamProxy);
+  const proxy = await streamProxyProfiles(configurationFile, definition.streamProxies, definition.streamProxy);
   const registry = new StorageRegistry(), unavailable: { id: string; type: string; error: unknown }[] = [];
   const instanceAdmissions = new Map(definition.instances.map(instance => [instance.id, extensionAdmissions?.get(instance.type)]));
   const isInstanceAdmitted = (id: string) => instanceAdmissions.get(id)?.isAdmitted() !== false;
@@ -337,15 +327,22 @@ async function buildStorage(definition: unknown, { extensions, extensionAdmissio
   }
   try {
     for (const extension of extensions.values()) registry.registerType(extension.type,
-      (config, options) => extension.create(config,{...options,resolveCredential:credential}));
+      (config, options) => extension.create(config, options));
     for (const instance of definition.instances) {
       if (!extensions.has(instance.type)) { unavailable.push({id:instance.id,type:instance.type,error:'Storage plugin is unavailable.'}); continue; }
       try {
-        if (instance.config.credentialRef !== undefined) credential(instance.config.credentialRef);
-        await registry.createInstance(instance.id, instance.type, instance.config, { ...adapterOptions, uriPrefixes: uriPrefixes.get(instance.id) });
+        const settings = extensions.get(instance.type)?.instanceSettings;
+        if (settings) describeConnection(settings, instance);
+        else if (instance.credentials) throw new TypeError('Storage credentials require a provider declaration.');
+        const credentials = settings && instance.credentials
+          ? await openCredentials(configurationFile, instanceScope(settings, instance), secretNames(settings), instance.credentials)
+          : undefined;
+        await registry.createInstance(instance.id, instance.type, clone(instance.config), { ...adapterOptions, credentials,
+          uriPrefixes: uriPrefixes.get(instance.id) });
       } catch (error) {
-        if (!tolerateUnavailable || instance.type === strictType) throw error;
-        unavailable.push({id:instance.id,type:instance.type,error:failureProperty(error, 'message')});
+        const failure = instance.credentials ? new TypeError('Check the storage settings and credentials.') : error;
+        if (!tolerateUnavailable || instance.type === strictType) throw failure;
+        unavailable.push({id:instance.id,type:instance.type,error:failureProperty(failure, 'message')});
       }
     }
     const { vfs, identityMap, metadataIdentityMap, ignoreIdentityMap, contract } =
@@ -367,19 +364,21 @@ async function buildStorage(definition: unknown, { extensions, extensionAdmissio
 }
 
 type StorageGeneration = Awaited<ReturnType<typeof buildStorage>>;
-type StorageInspectionOptions = Pick<StorageBuildOptions, 'environment'> & {
+export type StorageInspection = Pick<StorageGeneration, 'definition' | 'registry' | 'vfs' | 'identityMap' | 'metadataIdentityMap'
+  | 'portableMountContract' | 'isInstanceAdmitted' | 'proxy' | 'revision'>;
+type StorageInspectionOptions = Pick<StorageBuildOptions, 'configurationFile'> & {
   openPlugins(): Promise<StoragePluginCatalog & { close(): unknown }>;
 };
 
 export async function validateStorageConfiguration(definition: unknown, portableMountContract: unknown,
-  { openPlugins, environment }: StorageInspectionOptions) {
+  { openPlugins, configurationFile }: StorageInspectionOptions) {
   validate(definition);
   storageNamespace(definition, new StorageRegistry(), portableMountContract);
   if (!definition.mounts.length) return;
   const plugins = await openPlugins();
   await withCleanup(async () => {
     const extensions = new Map(plugins.entries('storage').map(extension => [extension.type, extension]));
-    const owner = await buildStorage(definition, { extensions, environment, portableMountContract,
+    const owner = await buildStorage(definition, { extensions, configurationFile, portableMountContract,
       tolerateUnavailable: true, adapterOptions: { existingRootsOnly: true, capabilitiesOnly: true } });
     await withCleanup(async () => {
       for (const mount of definition.mounts) {
@@ -397,11 +396,11 @@ export async function validateStorageConfiguration(definition: unknown, portable
 }
 
 // A restore opens its own adapters without publishing a live generation or initializing missing roots.
-export async function withArchivedStorage<Result>(definition: unknown, { plugins, environment = process.env, portableMountContract }:
-  Pick<StorageBuildOptions, 'environment' | 'portableMountContract'> & { plugins: StoragePluginCatalog },
+export async function withArchivedStorage<Result>(definition: unknown, { plugins, configurationFile, portableMountContract }:
+  Pick<StorageBuildOptions, 'configurationFile' | 'portableMountContract'> & { plugins: StoragePluginCatalog },
   operation: (fileSystem: StorageFileSystem, archiveBinding: ArchiveBinding) => Result): Promise<Awaited<Result>> {
   const extensions = new Map(plugins.entries('storage').map(extension => [extension.type, extension]));
-  const owner = await buildStorage(definition, { extensions, environment, portableMountContract, tolerateUnavailable: true,
+  const owner = await buildStorage(definition, { extensions, configurationFile, portableMountContract, tolerateUnavailable: true,
     adapterOptions: { existingRootsOnly: true } });
   try { return await operation(owner.fileSystem, archiveBindings(owner)); }
   finally { await closeStorage(owner); }
@@ -448,7 +447,7 @@ function archiveBindings(owner: StorageGeneration): ArchiveBinding {
   };
 }
 
-interface ConfiguredStorageOptions extends Pick<StorageBuildOptions, 'environment' | 'portableMountContract'> {
+interface ConfiguredStorageOptions extends Pick<StorageBuildOptions, 'portableMountContract'> {
   plugins?: StoragePluginHost;
   prepareConfiguration?(files: StorageFileSystem): unknown;
 }
@@ -456,7 +455,7 @@ interface ConfiguredStorageOptions extends Pick<StorageBuildOptions, 'environmen
 /** Independent identity prefixes select storage instances. Metadata and each
  * media root can use different plugins; the longest prefix wins. */
 export async function createConfiguredStorage<Admission extends StorageChangeAdmission = StorageChangeAdmission>(
-  filename: string | null | undefined, { environment = process.env, portableMountContract, plugins, prepareConfiguration }: ConfiguredStorageOptions = {}
+  filename: string | null | undefined, { portableMountContract, plugins, prepareConfiguration }: ConfiguredStorageOptions = {}
 ) {
   if (!plugins) throw new TypeError('Configured storage requires a plugin host.');
   const configurationFile = filename ?? defaultStorageConfigurationPath(plugins.directory);
@@ -470,6 +469,7 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
   };
   const activeOwner = () => operations.getStore()?.owner ?? currentOwner();
   const extensions = new Map<string, StorageExtension>(), extensionAdmissions = new Map<string, ExtensionAdmission>();
+  const admitted = () => new Map([...extensions].filter(([type]) => extensionAdmissions.get(type)?.isAdmitted() !== false));
   type Admissions = (Admission | null | undefined)[];
   type ChangeListener = (context: Admissions | undefined) => unknown;
   const listeners = new Set<ChangeListener>(), beforeListeners = new Set<ChangeListener>();
@@ -621,7 +621,7 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
   }
   const change = async (definition: unknown, save = true, strictType?: string, recover = true,
     { propagateRetireError = false, admissions }: { propagateRetireError?: boolean; admissions?: Admissions } = {}): Promise<StorageConfiguration> => {
-    const candidate = await buildStorage(definition, { extensions, extensionAdmissions, environment, portableMountContract,
+    const candidate = await buildStorage(definition, { extensions, extensionAdmissions, configurationFile, portableMountContract,
       tolerateUnavailable: initializing || !save || !recover, strictType, spoolRoot: current?.fileSystem.spoolRoot, openPinnedRead, retainLazyStream });
     try {
       if (save && !initializing) await prepareConfiguration?.(candidate.fileSystem);
@@ -761,6 +761,14 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
       },
       get configurationHash() { return activeOwner().configurationHash; },
       deliveryStatus, checkMount, checkProxy, getStreamProxy: () => activeOwner().proxy.active(),
+      management: () => managementView(currentOwner(), admitted()),
+      manage: (input: unknown) => enqueue(async admissions => {
+        if (!object(input) || typeof input.revision !== 'string') throw new TypeError('Expected a storage revision.');
+        const owner = requireRevision(input.revision);
+        const next = await managedConfiguration(configurationFile, owner, admitted(), input);
+        await change(next, true, undefined, true, { admissions });
+        return managementView(currentOwner(), admitted());
+      }, { admit: true }),
       updateDelivery: (input: unknown) => enqueue(async admissions => {
         if (!fields(input, ['revision', 'mounts', 'streamProxy']) || typeof input.revision !== 'string'
           || !Array.isArray(input.mounts) || (!input.mounts.length && input.streamProxy === undefined))
@@ -769,7 +777,7 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
         const next = clone(requireRevision(input.revision).definition);
         if (input.streamProxy !== undefined) {
           if (typeof input.streamProxy !== 'string') throw new TypeError('Choose a configured stream proxy.');
-          if (input.streamProxy === 'default') delete next.streamProxy;
+          if (input.streamProxy === 'disabled') delete next.streamProxy;
           else next.streamProxy = input.streamProxy;
         }
         const remaining = new Map(next.mounts.map(mount => [normalizePath(mount.path), mount]));
@@ -786,7 +794,7 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
       }, { admit: true }),
       get portableMountContract() { return currentOwner().portableMountContract; },
        configuration:()=>clone(configuration),
-       types:()=>[...extensions.keys()].filter(type => extensionAdmissions.get(type)?.isAdmitted() !== false),
+       types:()=>[...admitted().keys()],
       status: () => configuration.instances.map(({ id, type }) => {
         const owner = currentOwner();
         return owner.isInstanceAdmitted(id)
@@ -796,7 +804,8 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
       subscribe:(listener: ChangeListener)=>{listeners.add(listener);return()=>listeners.delete(listener);},
       subscribeBeforeChange:(listener: ChangeListener)=>{beforeListeners.add(listener);return()=>beforeListeners.delete(listener);},
       subscribeAdmission:(listener: () => Admission | null | undefined)=>{admissionListeners.add(listener);return()=>admissionListeners.delete(listener);},
-      configure:(value: unknown)=>enqueue(admissions=>change(clone(value), true, undefined, true, { admissions }), { admit: true }),
+      configure: (value: unknown, { publicInput = false } = {}) => enqueue(admissions =>
+        change(publicInput ? restoreCredentials(value, configuration) : clone(value), true, undefined, true, { admissions }), { admit: true }),
       bindPath:(value: PathBinding)=>enqueue(async admissions=>{
         if (!fields(value,['identityRoot','instanceId','root','style','caseSensitive','returnAccess','capabilities','purpose'])) throw new TypeError('Invalid storage path binding.');
         const next = clone(configuration);

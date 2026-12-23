@@ -12,6 +12,7 @@ import type { DomainStore } from '../database/domain-store.js';
 import type { PostgresDatabase } from '../database/postgres.js';
 import type { createConfiguredStorage } from '../storage-bootstrap.js';
 import type { StorageFileSystem } from '../storage/files.js';
+import { credentialKeyPath } from '../storage/credentials.js';
 import type { BackupOptions, BackupManifest, BackupFile } from './backup-archive.js';
 import type { BackupPathApi, BackupPaths, BackupTarget, RestoreBinding } from './backup-files.js';
 import type { LifecycleControl } from './lifecycle.js';
@@ -197,6 +198,9 @@ export class SystemBackups {
       const storageBinding = failureProperty(raw, 'storageBinding');
       if (!target.local && (typeof storageBinding !== 'string' || !fileDigest.test(storageBinding))) {
         throw new BackupRejection('missing_volume_identity', 'This backup does not identify the original storage volume for ' + key + '.');
+      }
+      if (!path.relative(foldLocalPath(path, credentialKeyPath(this.storageConfigurationPath)), foldLocalPath(path, target.filename))) {
+        throw new BackupRejection('invalid_destination', 'A backup cannot replace the storage credential key.');
       }
       if (key !== storageDefinitionKey && target.local
         && !path.relative(foldLocalPath(path, this.storageConfigurationPath), foldLocalPath(path, target.filename))) {

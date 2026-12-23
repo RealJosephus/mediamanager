@@ -1,10 +1,28 @@
 # Storage contract
 
-Register a factory with `context.register('storage', { type, create, defaults })`. Each adapter implements `stat`, `listPage`, `openRead`, `health` and `close`, exposes a frozen `capabilities` object, and implements the methods its write and watch capabilities enable. [Capability fields](../../../src/storage/registry.ts)
+Register a factory with `context.register('storage', { type, create, defaults, instanceSettings })`. Each adapter implements `stat`, `listPage`, `openRead`, `health` and `close`, exposes a frozen `capabilities` object, and implements the methods its write and watch capabilities enable. [Capability fields](../../../src/storage/registry.ts)
 
 ## Mounts, identity and writes
 
-Storage configuration stores credential references. For example, an AList instance can use `credentialRef` for the API token and `directoryPasswordRef` for a protected directory. Both name environment variables on the server. An adapter receives the resolved directory password only when it opens. The instance declaration rejects an inline `password` field. Changing the directory password in the environment requires reopening the instance.
+Use [StorageInstanceSettings](contracts.ts) to expose a connection editor to administrators. Declare a label, the fields, defaults for every public field, required field IDs, the public fields that determine the credential scope, and the write permissions the administrator may enable. The editor uses the same field kinds as package settings. Each secret belongs to one instance and has no default. Include all destination and account selectors in `scope`. The plugin owns protocol validation, authorization headers and the mapping from configuration to adapter capabilities.
+
+```ts
+const instanceSettings = {
+  label: 'Remote library', required: ['endpoint'], scope: ['endpoint', 'username'],
+  defaults: { endpoint: '', username: '' }, permissions: ['create', 'replace'],
+  fields: [
+    { id: 'endpoint', kind: 'text', label: 'Server URL' },
+    { id: 'username', kind: 'text', label: 'Username' },
+    { id: 'password', kind: 'secret', label: 'Password' },
+  ],
+} as const;
+```
+
+In the client, open **Storage connections** to add or edit a connection. Leave an assigned credential blank to retain it, or use its clear switch. A scope change requires re-entry or explicit removal of every assigned credential. The factory receives only its own secrets through `options.credentials`. For example, WebDAV uses a username and password. AList takes an API token and an optional folder password.
+
+The elevated `GET /Storage/Management` returns the declarations, editable instances, mount relationships, proxy addresses and a revision. The corresponding POST checks that revision in the storage write queue. The `secrets` object supplies new strings, omits unchanged keys and uses `null` to clear optional keys. Responses report only assignment. Full configuration reads and binding edits expose presence flags and never return encrypted payloads. An administrator can configure a streaming proxy with its address, signing key and optional separate encryption key. Select and check it in **Storage**.
+
+The server stores encrypted values in its storage definition. The separate file beside it, named by appending `.credentials.key`, must be accessible only to the server account. Keep a separate protected copy for disaster recovery. Server backups exclude the key. A restore on another machine needs the same key at the destination before it can reopen the original connections.
 
 A mount maps a virtual `path` to an `instanceId` and adapter `root` (default `/`). The longest matching mount wins. Each mount, including a plugin default, explicitly grants the write capabilities it needs from the instance. `atomicReplace` also requires `replace`. To accept an ISO timestamp in `write(path, bytes, { modified })`, declare `writeModified` and expose the stored value in `stat().modified`.
 

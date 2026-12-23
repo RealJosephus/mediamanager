@@ -60,10 +60,12 @@ test('configured remote library saves retain their original target and spool acr
           }
           return response;
         } } } });
-      storage = await createConfiguredStorage(undefined, { plugins: host, environment: { WEBDAV_REGRESSION: service.authorization } });
+      storage = await createConfiguredStorage(undefined, { plugins: host });
+      await storage.manage({ action: 'create-instance', revision: storage.deliveryStatus().revision, id: 'remote', type: 'webdav',
+        values: { baseUrl: service.baseUrl, username: service.username }, secrets: { password: service.password },
+        permissions: Object.keys(capabilities).filter(name => Reflect.get(capabilities, name)) });
       const definition = storage.configuration();
-      definition.instances.push({ id: 'remote', type: 'webdav', config: { baseUrl: service.baseUrl, credentialRef: 'WEBDAV_REGRESSION', capabilities } },
-        { id: 'spool', type: 'local', config: { root: spoolRoot, writable: true } });
+      definition.instances.push({ id: 'spool', type: 'local', config: { root: spoolRoot, writable: true } });
       definition.mounts.push({ path: '/remote', instanceId: 'remote', root: '/' + name + '/a', capabilities },
         { path: '/spool', instanceId: 'spool', capabilities });
       definition.prefixes.push({ identityRoot: 'Z:\\Library', accessRoot: '/remote', style: 'windows', purpose: 'metadata', returnAccess: 'The library identity is retained.' },

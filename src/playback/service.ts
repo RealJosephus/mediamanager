@@ -13,7 +13,8 @@ import { identityPathStyle } from '../storage/uri.js';
 import { HttpResult, httpError, notFound } from '../http/binding.js';
 import { vfsStreamResult, BinaryResult } from '../http/binary-result.js';
 import { remoteStaticRequestHeaders, remoteStaticStreamResult } from './remote-static.js';
-import { negotiateStreamDelivery, type StreamDeliverySelection, type readStreamProxy } from './stream-delivery.js';
+import { negotiateStreamDelivery, type StreamDeliverySelection } from './stream-delivery.js';
+import type { ProxyCredentials } from './stream-proxy.js';
 import { StorageError, checkAbort } from '../storage/errors.js';
 import { defaultVttTimestampMapMpegts, masterPlaylist, mainPlaylist, storedKeyframeData, subtitlePlaylist } from './hls.js';
 import { probeKeyframes } from '../media-execution/keyframes.js';
@@ -94,7 +95,7 @@ interface PlaybackDependencies<Library extends PlaybackLibrary = PlaybackLibrary
   getNetworkConfiguration?(): { BaseUrl?: string | null };
   getSmartApiUrl?(request: IncomingMessage): string;
   serverVersion?: string;
-  getStreamProxy?: () => ReturnType<typeof readStreamProxy>;
+  getStreamProxy?: () => ProxyCredentials | undefined;
   isLocalNetwork?(address: string | null | undefined): boolean;
   probe?: PlaybackProbe;
   extraction?: Pick<ExtractionService, 'supportsSubtitle' | 'subtitle' | 'attachment'>;
@@ -259,7 +260,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
   #subtitlePreparations = new Set<Promise<unknown>>();
 
   declare readonly library: Library;
-  declare readonly getStreamProxy?: () => ReturnType<typeof readStreamProxy>;
+  declare readonly getStreamProxy?: () => ProxyCredentials | undefined;
   declare readonly vfs?: Storage;
   declare readonly identityMap?: PlaybackDependencies['identityMap'];
   declare readonly sidecarIdentityMap?: PlaybackDependencies['sidecarIdentityMap'];

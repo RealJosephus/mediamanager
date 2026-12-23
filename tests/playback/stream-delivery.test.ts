@@ -10,7 +10,7 @@ import { AListAdapter } from '../../plugins/alist/adapter.js';
 import { failureProperty } from '../../src/core/operation-failure.js';
 import { vfsStreamResult } from '../../src/http/binary-result.js';
 import { remoteStaticRequestHeaders, remoteStaticStreamResult } from '../../src/playback/remote-static.js';
-import { bindStreamDelivery, bindStreamDeliveryQuery, negotiateStreamDelivery, readStreamProxy } from '../../src/playback/stream-delivery.js';
+import { bindStreamDelivery, bindStreamDeliveryQuery, negotiateStreamDelivery } from '../../src/playback/stream-delivery.js';
 import { BindingError } from '../../src/http/binding.js';
 import { StorageRegistry, VirtualFileSystem } from '../../src/storage/index.js';
 import { listeningPort } from '../helpers/listening-port.ts';
@@ -221,8 +221,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
     { pathPrefix: '/remote/private', mode: 'server' }, { pathPrefix: '/direct', mode: 'redirect-302' },
     { pathPrefix: '/delegated', mode: 'redirect-proxy' },
   ] });
-  const proxyConfiguration = readStreamProxy({ MEDIAMANAGER_STREAM_PROXY_URL: proxy,
-    MEDIAMANAGER_STREAM_PROXY_SIGNING_SECRET: signingSecret });
+  const proxyConfiguration = { url: proxy, signingSecret };
   const app = await listen(t, createServer(async (req, res) => {
     try {
       const { pathname, searchParams } = new URL(req.url!, 'http://localhost');

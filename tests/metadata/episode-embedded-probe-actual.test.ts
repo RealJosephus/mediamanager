@@ -40,7 +40,7 @@ for (const dialect of ['postgres']) for (const protocol of ['alist', 'webdav']) 
   t.after(() => service.stop());
   const registry = new StorageRegistry(); t.after(() => registry.close());
   const requests: Array<{ method: string; path: string; status: number }> = [] as { method: string; path: string; status: number; }[];
-  const dependencies = { resolveCredential: async () => protocol === 'alist' ? service.token : service.authorization,
+  const dependencies = { authorization: async () => protocol === 'alist' ? service.token : service.authorization,
     fetch: async (url: string | URL | Request, settings: { method: string }) => {
       const response = await fetch(url, settings);
       requests.push({ method: settings.method ?? 'GET', path: new URL((url as string | URL)).pathname, status: response.status });
@@ -48,7 +48,7 @@ for (const dialect of ['postgres']) for (const protocol of ['alist', 'webdav']) 
     } };
   if (protocol === 'alist') registry.registerType(protocol, configuration => new AListAdapter(configuration as ConstructorParameters<typeof AListAdapter>[0], dependencies));
   else registry.registerType(protocol, configuration => new WebDavAdapter(configuration as ConstructorParameters<typeof WebDavAdapter>[0], dependencies));
-  await registry.createInstance('actual', protocol, { baseUrl: service.baseUrl, credentialRef: 'isolated', capabilities: { create: true, replace: true } });
+  await registry.createInstance('actual', protocol, { baseUrl: service.baseUrl, capabilities: { create: true, replace: true } });
   const vfs = new VirtualFileSystem(registry); vfs.mount({ path: '/network', instanceId: 'actual', root: protocol === 'alist' ? '/Synthetic' : '/', capabilities: { create: true, replace: true } });
   await vfs.write(accessPath, bytes, { overwrite: false, size: BigInt(bytes.length) });
   const identityMap = new IdentityAccessMap(); identityMap.addPrefix({ identityRoot, accessRoot: '/network', style: 'windows', returnAccess: 'Isolated MP4 embedded episode fixture.' });

@@ -19,6 +19,7 @@ import { FilePluginStateStore } from './plugin-state-store.js';
 import { lyricSignalPositions, validateLyricExtension, copyLyricProviderResult } from '../lyrics/contract.js';
 import { subtitleSignalPositions, validateSubtitleExtension, copySubtitleProviderResult } from '../playback/remote-subtitles.js';
 import { storageOwnership } from '../storage/ownership.js';
+import { instanceSettings } from '../storage/instance-settings.js';
 import type { Dirent } from 'node:fs';
 import type { OperationLease } from '../migration/operation-lease.js';
 import type { RouteExtension } from '../http/application.js';
@@ -265,12 +266,14 @@ class PluginScope {
     const liveTv=isLiveTvExtensionKind(kind)?liveTvSignalPositions[kind]:undefined;
     const profileOwner=kind==='tuner'||kind==='channel';
     const rawProfiles=profileOwner?liveTvDeviceProfiles(fields(value).deviceProfiles):undefined;
+    const storageSettings=kind==='storage'?instanceSettings(fields(value).instanceSettings):undefined;
     const programEtagPrefix=kind==='listings'?fields(value).programEtagPrefix:undefined;
     let proxy: PluginFields;
     const detachedProvider = kind !== undefined && Object.hasOwn(detachedProviders,kind) ? detachedProviders[kind] : undefined;
     return proxy=new Proxy(Object.create(liveTv?null:Object.getPrototypeOf(value)),{get(_target,key){
       const target=value;
       if(profileOwner&&key==='deviceProfiles')return rawProfiles;
+      if(kind==='storage'&&key==='instanceSettings')return structuredClone(storageSettings);
       if(kind==='listings'&&key==='programEtagPrefix')return programEtagPrefix;
       if(kind==='adapter'&&key===storageOwnership)return ()=>{
         if(!scope.active||!scope.admitted)throw error(503,'The plugin is unavailable.');

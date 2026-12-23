@@ -2,7 +2,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { identityPathStyle } from '@mediamanager/plugin-sdk/storage/uri';
 import { LocalAdapter } from './adapter.js';
-import type { MountCapabilityDeclaration, StorageFactoryContext } from '@mediamanager/plugin-sdk/storage/contracts';
+import type { MountCapabilityDeclaration, StorageFactoryContext, StorageInstanceSettings } from '@mediamanager/plugin-sdk/storage/contracts';
 
 interface LocalDefault {
   id: string;
@@ -18,6 +18,7 @@ interface LocalPluginContext {
     | 'pluginStoragePath' | 'configurationDirectoryPath', string | null>>;
   register(kind: 'storage', extension: {
     type: 'local';
+    instanceSettings: StorageInstanceSettings;
     create(configuration: unknown, options?: StorageFactoryContext): Promise<LocalAdapter>;
     defaults: LocalDefault[];
   }): unknown;
@@ -37,6 +38,15 @@ export async function activate(context: LocalPluginContext): Promise<void> {
     .map(value => path.resolve(value)))];
   await context.register('storage', {
     type: 'local',
+    instanceSettings: {
+      label: 'Local folder', required: ['root'], scope: ['root'], permissions: [],
+      defaults: { root: '', createRoot: false, writable: false },
+      fields: [
+        { id: 'root', kind: 'text', label: 'Server folder' },
+        { id: 'createRoot', kind: 'switch', label: 'Create the folder if missing' },
+        { id: 'writable', kind: 'switch', label: 'Allow writes' },
+      ],
+    },
     create: (configuration, options) => LocalAdapter.open(configuration, options),
     defaults: roots.map(root => ({
       id: `application-${createHash('sha256').update(root).digest('hex').slice(0,16)}`, config: { root, createRoot: true, writable: true },

@@ -161,15 +161,14 @@ test('postgres: generic batch deletion uses actual WebDAV and preserves the seco
   const service = await startActualWebDav({ evidenceDirectory: process.env.MEDIAMANAGER_ITEM_DELETE_WEBDAV_EVIDENCE });
   t.after(() => service.stop());
   const value = await setup(t), requests: Array<{ method: undefined | string; path: string }> = [] as Array<{ method: string | undefined; path: string; }>;
-  value.fixture.storage.registerType('webdav', (config: import('../../plugins/webdav/adapter.js').WebDavConfiguration) => new WebDavAdapter(config, { resolveCredential: async () => service.authorization,
+  value.fixture.storage.registerType('webdav', (config: import('../../plugins/webdav/adapter.js').WebDavConfiguration) => new WebDavAdapter(config, { authorization: async () => service.authorization,
     fetch: async (url, options: undefined | RequestInit) => {
       const pathname = new URL((url as string | URL)).pathname;
       requests.push({ method: options!.method, path: pathname });
       if (options!.method === 'DELETE' && pathname.endsWith('/second.flac')) return new Response('Controlled second source failure', { status: 503 });
       return fetch(url, options);
     } }));
-  await value.fixture.storage.createInstance('http-delete-webdav', 'webdav', { baseUrl: service.baseUrl,
-    credentialRef: 'isolated-generic-http-delete', capabilities });
+  await value.fixture.storage.createInstance('http-delete-webdav', 'webdav', { baseUrl: service.baseUrl, capabilities });
   value.fixture.vfs.mount({ path: '/http-delete-webdav', instanceId: 'http-delete-webdav', capabilities });
   await value.fixture.vfs.mkdir('/http-delete-webdav/media');
   for (const [index, name] of ['first', 'second', 'third'].entries()) {

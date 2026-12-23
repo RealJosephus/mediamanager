@@ -61,9 +61,9 @@ test('NFO writes and rereads through the production VFS and AList adapter using 
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   baseUrl = `http://127.0.0.1:${listeningPort(server)}`;
   const registry = new StorageRegistry();
-  registry.registerType('alist', (config: import('../../plugins/alist/adapter.js').AListConfiguration) => new AListAdapter(config, { resolveCredential: async () => 'fixture-only-token' }));
-  await registry.createInstance('write', 'alist', { baseUrl, credentialRef: 'isolated', capabilities: { create: true, replace: true } });
-  await registry.createInstance('read', 'alist', { baseUrl, credentialRef: 'isolated' });
+  registry.registerType('alist', (config: import('../../plugins/alist/adapter.js').AListConfiguration) => new AListAdapter(config, { authorization: async () => 'fixture-only-token' }));
+  await registry.createInstance('write', 'alist', { baseUrl, capabilities: { create: true, replace: true } });
+  await registry.createInstance('read', 'alist', { baseUrl });
   const vfs = new VirtualFileSystem(registry);
   vfs.mount({ path: '/network', instanceId: 'write', capabilities: { create: true, replace: true } });
   vfs.mount({ path: '/readonly', instanceId: 'read', capabilities: {} });

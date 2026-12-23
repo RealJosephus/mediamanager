@@ -273,8 +273,8 @@ test('postgres: state owned extras use actual WebDAV for save and retain the sou
   t.after(() => service.stop());
   for (const type of ['playlist', 'boxset']) await t.test(type, async t => {
     const { fixture, loaded, errors: _errors } = await setup(t, type, 'new-trailer');
-    fixture.storage.registerType('webdav', (options: import('../../plugins/webdav/adapter.js').WebDavConfiguration) => new WebDavAdapter(options, { resolveCredential: async () => service.authorization }));
-    await fixture.storage.createInstance('actual-state-owned', 'webdav', { baseUrl: service.baseUrl, credentialRef: 'isolated-state-owned',
+    fixture.storage.registerType('webdav', (options: import('../../plugins/webdav/adapter.js').WebDavConfiguration) => new WebDavAdapter(options, { authorization: async () => service.authorization }));
+    await fixture.storage.createInstance('actual-state-owned', 'webdav', { baseUrl: service.baseUrl,
       capabilities: { create: true, replace: true } });
     fixture.vfs.mount({ path: '/state-owned-network', instanceId: 'actual-state-owned',
       capabilities: { create: true, replace: true } });

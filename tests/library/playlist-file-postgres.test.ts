@@ -303,14 +303,14 @@ test('external playlist writes use an actual rclone WebDAV mount and reject a re
   const storage = new StorageRegistry(), requests: Array<{ method: undefined | string; path: string }> = [] as Array<{ method: string | undefined; path: string; }>;
   let failedPut = false;
   storage.registerType('webdav', (config: import('../../plugins/webdav/adapter.js').WebDavConfiguration) => new WebDavAdapter(config, {
-    resolveCredential: async () => service.authorization,
+    authorization: async () => service.authorization,
     fetch: async (url, options: undefined | RequestInit) => {
       requests.push({ method: options!.method, path: new URL(url instanceof Request ? url.url : url).pathname });
       if (failedPut && options!.method === 'PUT') return new Response('Controlled write failure', { status: 503 });
       return fetch(url, options);
     },
   }));
-  await storage.createInstance('actual', 'webdav', { baseUrl: service.baseUrl, credentialRef: 'isolated',
+  await storage.createInstance('actual', 'webdav', { baseUrl: service.baseUrl,
     capabilities: { create: true, replace: true, mkdir: true } });
   const vfs = new VirtualFileSystem(storage);
   vfs.mount({ path: '/fixture', instanceId: 'actual', capabilities: { create: true, replace: true, mkdir: true } });

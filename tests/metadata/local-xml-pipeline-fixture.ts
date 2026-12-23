@@ -60,11 +60,11 @@ export async function runLocalXmlFailurePipeline(t: import('node:test').TestCont
   webdav = await startActualWebDav({ evidenceDirectory: path.join(evidence, 'webdav') }); services.push('webdav');
   alist = protocols.includes('alist') ? await requireFixture(startActualAList, 'AList service launcher')({ connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES, evidenceDirectory: path.join(evidence, 'alist') }) : null;
   if (alist) services.push('alist');
-  storage.registerType('webdav', (config: import('../../plugins/webdav/adapter.js').WebDavConfiguration) => new WebDavAdapter(config, { resolveCredential: async () => webdav.authorization }));
-  storage.registerType('alist', (config: import('../../plugins/alist/adapter.js').AListConfiguration) => new AListAdapter(config, { resolveCredential: async () => alist!.token }));
+  storage.registerType('webdav', (config: import('../../plugins/webdav/adapter.js').WebDavConfiguration) => new WebDavAdapter(config, { authorization: async () => webdav.authorization }));
+  storage.registerType('alist', (config: import('../../plugins/alist/adapter.js').AListConfiguration) => new AListAdapter(config, { authorization: async () => alist!.token }));
   const capabilities = { create: true, replace: true, mkdir: true };
   for (const [name, service] of [['webdav', webdav] as const, ...(alist ? [['alist', alist] as const] : [])]) await storage.createInstance(name, name,
-    { baseUrl: service.baseUrl, credentialRef: 'isolated', capabilities });
+    { baseUrl: service.baseUrl, capabilities });
   const vfs = new VirtualFileSystem(storage);
   for (const protocol of ['webdav', ...(alist ? ['alist'] : [])]) vfs.mount({ path: '/' + protocol, instanceId: protocol,
     root: protocol === 'alist' ? '/Synthetic' : '/', capabilities });

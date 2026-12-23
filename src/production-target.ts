@@ -136,7 +136,7 @@ export async function publishProductionTarget(
       if (failureProperty(error, 'code') === 'ENOENT' && target.storageConfigurationPath === null) return;
       throw error;
     }
-    await validateStorageConfiguration(JSON.parse(contents), mounts, { environment: capturedEnvironment,
+    await validateStorageConfiguration(JSON.parse(contents), mounts, { configurationFile: storageFile,
       openPlugins: () => PluginHost.open({ snapshotOf: pluginDirectory }) });
   }, () => database.close(), 'Production target verification and PostgreSQL close failed.');
   const directory = await realpath(path.dirname(requested)), destination = path.join(directory, path.basename(requested));

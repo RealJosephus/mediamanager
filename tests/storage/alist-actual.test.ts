@@ -39,14 +39,14 @@ test('actual current-source AList supports VFS byte access, network NFO and ffpr
   const service = await startActualAList({ connectionString, evidenceDirectory });
   const requests: Array<{ method: undefined | string; path: string; apiCredential: boolean; password: boolean; cookie: boolean; range: null | string; lastModified: null | string; status: number; acceptRanges: null | string; contentRange: null | string; contentLength: null | string }> = [], checks: Array<{ operation: string; path?: string; sha256?: string; size?: number; cases?: number; passed?: boolean; consistency?: string; preserved?: boolean; identicalSaveSkipped?: boolean; codec?: unknown; duration?: unknown; sourceConsistency?: string; strongVersion?: boolean; restoredModificationTime?: string; rawRequests?: number }> = [];
   const registry = new StorageRegistry();
-  registry.registerType('alist', (config: import('../../plugins/alist/adapter.js').AListConfiguration) => new AListAdapter(config, { resolveCredential: async () => service.token,
+  registry.registerType('alist', (config: import('../../plugins/alist/adapter.js').AListConfiguration) => new AListAdapter(config, { authorization: async () => service.token,
     fetch: async (url, options: undefined | RequestInit) => {
       const requestUrl = new URL((url as string | URL)); const headers = new Headers(options!.headers);
       const response = await fetch(url, options);
       requests.push({ method: options!.method, path: requestUrl.pathname, apiCredential: headers.has('authorization'), password: headers.has('password'), cookie: headers.has('cookie'), range: headers.get('range'), lastModified: headers.get('last-modified'), status: response.status, acceptRanges: response.headers.get('accept-ranges'), contentRange: response.headers.get('content-range'), contentLength: response.headers.get('content-length') });
       return response;
     } }));
-  await registry.createInstance('actual', 'alist', { baseUrl: service.baseUrl, credentialRef: 'synthetic', pageSize: 2, capabilities: { create: true, replace: true, mkdir: true, rename: true, delete: true } });
+  await registry.createInstance('actual', 'alist', { baseUrl: service.baseUrl, pageSize: 2, capabilities: { create: true, replace: true, mkdir: true, rename: true, delete: true } });
   const vfs = new VirtualFileSystem(registry); vfs.mount({ path: '/network', instanceId: 'actual', root: '/Synthetic',
     capabilities: { create: true, replace: true, mkdir: true, rename: true, delete: true } });
   const bridge = new ProbeReadBridge(vfs);

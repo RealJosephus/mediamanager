@@ -28,8 +28,8 @@ test('file missing-path recovery preserves failed real WebDAV response cleanup b
     const fileSystem = new StorageFileSystem({ vfs, identityMap });
     const requests: Array<{ method: undefined | string; path: string; status: number }> = [] as Array<{ method: string | undefined; path: string; status: number; }>;
     let selected = true, cancelled = 0, drained = 0, statFailure: { errors: Array<{ details: { status: number }; cause: undefined | null | string | number | boolean }> } | undefined, work: ReturnType<typeof outcome>, failed: Awaited<typeof work>, recovered = false;
-    const adapter = new WebDavAdapter({ baseUrl: service.baseUrl, credentialRef: 'MISSING_WEBDAV', capabilities }, {
-      resolveCredential: () => service.authorization,
+    const adapter = new WebDavAdapter({ baseUrl: service.baseUrl, capabilities }, {
+      authorization: () => service.authorization,
       async fetch(url: string | URL | Request, options: undefined | RequestInit) {
         const response = await fetch(url, options);
         requests.push({ method: options!.method, path: new URL((url as string | URL)).pathname, status: response.status });

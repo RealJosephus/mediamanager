@@ -5,6 +5,7 @@ import { configurationCheck, configurationSnapshot } from './configuration-revis
 import { parseConfigurationVersion } from '../core/configuration-xml.js';
 import { failureProperty } from '../core/operation-failure.js';
 import { StorageError } from '../storage/errors.js';
+import { publicConfiguration } from '../storage/management.js';
 import type { PluginRepositoryConfiguration, ServerConfigurationStore, ServerConfigurationValues } from '../core/server-configuration-store.js';
 import type { PluginHost } from '../plugins/host.js';
 import type { ParsedRequestBody } from './binding.js';
@@ -33,7 +34,9 @@ function packageVersion(value: string | undefined) {
 interface PluginStorage {
   readonly portableMountContract?: unknown;
   configuration(): unknown;
-  configure(value: unknown): unknown;
+  configure(value: unknown, options: { publicInput: true }): unknown;
+  management(): unknown;
+  manage(input: unknown): unknown;
   types(): unknown;
   status(): unknown;
   deliveryStatus(): unknown;
@@ -96,6 +99,9 @@ async function storageOperation(operation: () => unknown) {
   catch (error) {
     if (error instanceof StorageError && error.code === 'version-changed') throw httpError(409, 'Reload the storage configuration.');
     if (error instanceof StorageError && error.code === 'invalid-path') throw httpError(400, 'Invalid storage path.');
+    if (error instanceof StorageError && ['already-exists', 'invalid-response'].includes(error.code)) {
+      throw httpError(400, 'Invalid storage settings.');
+    }
     throw error;
   }
 }
@@ -105,9 +111,13 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
   if (!plugins) return;
   const options={policy:'RequiresElevation'}, body={...options,body:true as const};
   if (storage) {
-    const settings = async (value: unknown) => new HttpResult(200, await value, { headers: { 'Cache-Control': 'private, no-store' } });
+    const privateResult = (value: unknown) => new HttpResult(200, value, { headers: { 'Cache-Control': 'private, no-store' } });
+    const settings = async (value: unknown) => privateResult(publicConfiguration(await value));
     add('GET', '/Storage/Configuration', protect(() => settings(storage.configuration())), options);
-    add('POST', '/Storage/Configuration', protect(context => settings(storage.configure(context.body))), body);
+    add('POST', '/Storage/Configuration', protect(context => settings(storage.configure(context.body, { publicInput: true }))), body);
+    add('GET', '/Storage/Management', protect(() => privateResult(settingsValue(storage.management()))), options);
+    add('POST', '/Storage/Management', protect(async context =>
+      privateResult(settingsValue(await storageOperation(() => storage.manage(context.body))))), body);
     add('GET','/Storage/Types',protect(()=>storage.types()),options);
     add('GET', '/Storage/Status', protect(({ query, signal }) => {
       const path = queryValue(query, 'checkMount'), id = queryValue(query, 'checkProxy'), revision = queryValue(query, 'revision');

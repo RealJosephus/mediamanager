@@ -116,7 +116,7 @@ export async function startActualWebDav({ evidenceDirectory, port: requestedPort
       if (attempt === 199) throw new Error(`Actual WebDAV did not become ready: ${redact(output)}`);
       await delay(100);
     }
-    return { baseUrl, basePath, authorization, username, root, media, port, version, stop, pid: child.pid };
+    return { baseUrl, basePath, authorization, username, password, root, media, port, version, stop, pid: child.pid };
   } catch (error) {
     await stop();
     throw error;

@@ -77,7 +77,7 @@ test('actual external rclone WebDAV supports independent VFS access, writes, NFO
   let currentAuthorization = service.authorization;
   const registry = new StorageRegistry();
   registry.registerType('webdav', (config: import('../../plugins/webdav/adapter.js').WebDavConfiguration) => new WebDavAdapter(config, {
-    resolveCredential: async () => currentAuthorization,
+    authorization: async () => currentAuthorization,
     fetch: async (url, options: undefined | RequestInit) => {
       const headers = new Headers(options!.headers);
       const response = await fetch(url, options);
@@ -90,7 +90,7 @@ test('actual external rclone WebDAV supports independent VFS access, writes, NFO
       return response;
     },
   }));
-  await registry.createInstance('actual', 'webdav', { baseUrl: service.baseUrl, credentialRef: 'synthetic', pageSize: 2,
+  await registry.createInstance('actual', 'webdav', { baseUrl: service.baseUrl, pageSize: 2,
     capabilities: { create: true, replace: true, mkdir: true, rename: true, delete: true } });
   const vfs = new VirtualFileSystem(registry);
   vfs.mount({ path: '/network', instanceId: 'actual', root: '/', capabilities: {
@@ -328,13 +328,13 @@ test('actual external rclone WebDAV supports independent VFS access, writes, NFO
     await assert.rejects(vfs.stat(mediaPath), { code: 'authentication-required' });
     currentAuthorization = service.authorization;
     assert.equal((await vfs.stat(mediaPath)).kind, 'file');
-    const wrong = new WebDavAdapter({ baseUrl: service.baseUrl, credentialRef: 'wrong' }, {
-      resolveCredential: async () => 'Basic aW52YWxpZDpjcmVkZW50aWFs',
+    const wrong = new WebDavAdapter({ baseUrl: service.baseUrl }, {
+      authorization: async () => 'Basic aW52YWxpZDpjcmVkZW50aWFs',
     });
     t.after(() => wrong.close());
     await assert.rejects(wrong.stat('/'), { code: 'authentication-required' });
-    const createOnly = new WebDavAdapter({ baseUrl: service.baseUrl, credentialRef: 'synthetic',
-      capabilities: { create: true } }, { resolveCredential: async () => service.authorization });
+    const createOnly = new WebDavAdapter({ baseUrl: service.baseUrl,
+      capabilities: { create: true } }, { authorization: async () => service.authorization });
     t.after(() => createOnly.close());
     await createOnly.write('/create-only.txt', Buffer.from('created'), { overwrite: false });
     await assert.rejects(createOnly.write('/create-only.txt', Buffer.from('replace'), { overwrite: true }), { code: 'not-supported' });
@@ -359,7 +359,7 @@ test('actual external rclone WebDAV supports independent VFS access, writes, NFO
   });
 
   await t.test('weak WebDAV listings safely add ordinary music tracks to PostgreSQL', t => verifyRemoteMusicScan(t, vfs));
-  await t.test('a WebDAV TV library exposes new episodes after an ordinary refresh', t => verifyRemoteTvScan(t, vfs, 'webdav', service.baseUrl, service.authorization));
+  await t.test('a WebDAV TV library exposes new episodes after an ordinary refresh', t => verifyRemoteTvScan(t, vfs, 'webdav', service.baseUrl, service.password, service.username));
 
   await t.test('credentials stay scoped to the WebDAV origin and every protocol request is authenticated', () => {
     assert.ok(requests.length > 0);
