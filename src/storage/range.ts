@@ -1,3 +1,5 @@
+import { hasMediaTransform } from '@mediamanager/proxy';
+import type { StorageHeaders } from './contracts.js';
 import { StorageError } from './errors.js';
 
 export type ExactInteger = bigint | number | string;
@@ -11,6 +13,18 @@ export type ByteRangeInput = { start: ExactInteger; end?: ExactInteger | null; s
 export function isMultipartResponse(value: string | readonly string[] | null | undefined): boolean {
   const type = typeof value === 'string' ? value : value?.join(',');
   return /(?:^|,)\s*multipart\//iu.test(type ?? '');
+}
+
+/** Check the upstream headers before an adapter projects its public response fields.
+ * A transformed body cannot satisfy offsets in the original file. */
+export function isTransformedResponse(headers: Headers | StorageHeaders): boolean {
+  if (headers instanceof Headers) return hasMediaTransform(headers);
+  const media = new Headers();
+  for (const [name, value] of Object.entries(headers)) {
+    if (value === undefined || !name.toLowerCase().startsWith('x-stream-')) continue;
+    media.append(name, typeof value === 'string' ? value : value.join(','));
+  }
+  return hasMediaTransform(media);
 }
 
 export function singleRange(value?: string): ByteRange | undefined {

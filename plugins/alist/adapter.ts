@@ -3,7 +3,7 @@ import { finished } from 'node:stream/promises';
 import type { ReadableStreamReadResult } from 'node:stream/web';
 import { StorageError, checkAbort, requireCapability, waitForStorageRead } from '@mediamanager/plugin-sdk/storage/errors';
 import { baseName, normalizePath, parentPath, validateName } from '@mediamanager/plugin-sdk/storage/paths';
-import { isMultipartResponse, normalizeRange, parseContentRange, rangeHeader, resolveRange, unsignedInteger } from '@mediamanager/plugin-sdk/storage/range';
+import { isMultipartResponse, isTransformedResponse, normalizeRange, parseContentRange, rangeHeader, resolveRange, unsignedInteger } from '@mediamanager/plugin-sdk/storage/range';
 import { approveOutboundDestination, fetchApprovedDestination } from '@mediamanager/plugin-sdk/metadata/outbound-fetch';
 import type {
   AdapterListOptions, StorageAdapter, StorageCapabilities, StorageDeleteOptions, StorageDirectoryEntry,
@@ -465,6 +465,7 @@ export class AListAdapter implements Omit<StorageAdapter, 'mkdir' | 'delete' | '
         }
         throw error;
       }
+      if (isTransformedResponse(response.headers)) throw new StorageError('invalid-response', 'The backend returned transformed media.');
       if ((response.headers.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity') {
         throw new StorageError('invalid-response', 'The backend encoded a raw byte response.');
       }

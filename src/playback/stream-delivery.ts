@@ -5,7 +5,7 @@ import { buildSignedProxyUrl, createMatroskaStripStream, hasMediaTransform,
 import { BinaryResult, binaryStreamResult, isEntityTag } from '../http/binary-result.js';
 import { BindingError, httpError, type QueryValues } from '../http/binding.js';
 import type { StorageResponseHandle, StorageResponseOptions, StorageStreamSource } from '../storage/contracts.js';
-import { isMultipartResponse } from '../storage/range.js';
+import { isMultipartResponse, isTransformedResponse } from '../storage/range.js';
 import type { StorageStreamMode, VirtualFileSystem } from '../storage/vfs.js';
 import { validStreamUrl, type ProxyCredentials } from './stream-proxy.js';
 export { readStreamProxy } from './stream-proxy.js';
@@ -92,7 +92,7 @@ async function openClusterWindow(
     const windowLength = window.end - window.start + 1;
     if (handle.statusCode !== 206 || typeof contentRange !== 'string' || !matchesWindow(contentRange, window)
       || String(handle.headers['content-encoding'] ?? 'identity').toLowerCase() !== 'identity'
-      || isMultipartResponse(handle.headers['content-type'])
+      || isMultipartResponse(handle.headers['content-type']) || isTransformedResponse(handle.headers)
       || handle.headers['content-length'] !== undefined && handle.headers['content-length'] !== String(windowLength)
       || !matchesSource(options.ifRange, sourceTag, sourceModified)
       || handle.contentLength != null && Number(handle.contentLength) !== windowLength) {

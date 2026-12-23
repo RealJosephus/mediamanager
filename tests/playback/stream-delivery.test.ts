@@ -53,6 +53,8 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
     encodings.push(request.headers['accept-encoding']?.toString());
     const body = fault === 'encoded' ? gzipSync(bytes) : bytes;
     if (fault === 'encoded') response.setHeader('Content-Encoding', 'gzip');
+    response.setHeader('X-Stream-Stripped-Bytes', fault === 'stripped' ? '1' : '0');
+    if (fault === 'window') response.setHeader('X-Stream-Window-Layout', 'sparse');
     if (fault === 'multipart') response.setHeader('Content-Type', 'Multipart/byteranges; boundary=multi');
     response.writeHead(206, { 'Content-Range': `Bytes 0-${end}/${bytes.length}`, 'Content-Length': body.length, ETag: '"current"' }).end(body);
   }));
@@ -64,7 +66,8 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
   const reader: Pick<VirtualFileSystem, 'openResponse'> = {
     async openResponse(path, options) {
       const handle = await storage.vfs.openResponse(path, options);
-      const headers = fault === 'adapter' ? { ...handle.headers, 'content-type': ['video/x-matroska', 'multipart/mixed'] } : handle.headers;
+      const headers = fault === 'adapter' ? { ...handle.headers, 'content-type': ['video/x-matroska', 'multipart/mixed'] }
+        : fault === 'tracks' ? { ...handle.headers, 'X-Stream-Keep-Tracks': ['1', '2'] } : handle.headers;
       return { ...handle, headers, stream: (async function* () { pulls++; yield* handle.stream; })(),
         async close() { closes++; await handle.close(); } };
     },
@@ -95,7 +98,7 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
   assert.equal(closes, 3);
   assert.deepEqual(requests, Array(3).fill(['PrivateMediaClient/1', 'bytes=0-' + end, '"current"', undefined]));
   assert.deepEqual(encodings.splice(0), ['identity', 'gzip, deflate, br', 'identity']);
-  for (fault of ['multipart', 'encoded', 'adapter']) {
+  for (fault of ['multipart', 'encoded', 'adapter', 'stripped', 'window', 'tracks']) {
     for (const method of ['GET', 'HEAD']) {
       const response = await fetch(app + '/window', { method, headers });
       assert.equal(response.status, 502, fault);
@@ -103,23 +106,27 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
       assert.equal((await response.arrayBuffer()).byteLength, 0);
     }
   }
-  assert.deepEqual(encodings.splice(0), Array(6).fill('identity'));
+  assert.deepEqual(encodings.splice(0), Array(12).fill('identity'));
   assert.equal(pulls, 2);
-  assert.equal(closes, 5);
-  fault = 'multipart';
-  await assert.rejects(storage.vfs.openRead(path, { range: { start: 0, end } }), { code: 'invalid-response' });
+  assert.equal(closes, 7);
+  for (fault of ['multipart', 'stripped', 'window']) {
+    await assert.rejects(storage.vfs.openRead(path, { range: { start: 0, end } }), { code: 'invalid-response' });
+  }
   fault = 'encoded';
   const decoded = await fetch(app + '/raw', { headers: { Range: 'bytes=0-' + end } });
   assert.equal(decoded.status, 206);
   assert.deepEqual(Buffer.from(await decoded.arrayBuffer()), bytes);
   assert.equal(encodings.at(-1), 'gzip, deflate, br');
   assert.equal(pulls, 3);
-  assert.equal(closes, 6);
+  assert.equal(closes, 8);
 });
 
 test('VFS stream policy serves all four routes, refreshes direct URLs and keeps legacy byte offsets', async t => {
-  const payload = Buffer.from([0xe7, 0x81, 0x00, 0xa3, 0x85, 0x81, 0x00, 0x00, 0x80, 0x24,
-    0xa3, 0x88, 0x82, 0x00, 0x00, 0x80, 0x76, 0x77, 0x78, 0x79]);
+  // Keep Xiph and EBML frames, omit a fixed-size lace without shifting the sparse timeline.
+  const payload = Buffer.from([0xe7, 0x81, 0x00,
+    0xa3, 0x89, 0x81, 0, 0, 0x82, 1, 2, 0x24, 0x25, 0x26,
+    0xa3, 0x8b, 0x81, 0, 1, 0x86, 2, 0x82, 0xbe, 0x30, 0x31, 0x32, 0x33,
+    0xa3, 0x88, 0x82, 0, 0, 0x84, 2, 0x77, 0x78, 0x79]);
   const bytes = Buffer.concat([Buffer.from([0x1f, 0x43, 0xb6, 0x75, 0x80 | payload.length]), payload]);
   const stripped = Buffer.from(stripMatroskaClusterBuffer(bytes, [1]).output);
   const modified = 'Sun, 06 Nov 1994 08:49:37 GMT';

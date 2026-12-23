@@ -5,7 +5,7 @@ import type { ReadableStreamReadResult } from 'node:stream/web';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { StorageError, checkAbort, requireCapability, waitForStorageRead } from '@mediamanager/plugin-sdk/storage/errors';
 import { baseName, isWithin, normalizePath, parentPath, validateName } from '@mediamanager/plugin-sdk/storage/paths';
-import { isMultipartResponse, normalizeRange, parseContentRange, rangeHeader, resolveRange, unsignedInteger } from '@mediamanager/plugin-sdk/storage/range';
+import { isMultipartResponse, isTransformedResponse, normalizeRange, parseContentRange, rangeHeader, resolveRange, unsignedInteger } from '@mediamanager/plugin-sdk/storage/range';
 import type {
   AdapterListOptions, StorageAdapter, StorageCapabilities, StorageDeleteOptions, StorageDirectoryEntry,
   StorageDirectoryPage, StorageMkdirOptions, StorageReadHandle, StorageReadOptions, StorageRenameOptions,
@@ -716,6 +716,7 @@ export class WebDavAdapter implements StorageAdapter {
         }
         throw error;
       }
+      if (isTransformedResponse(response.headers)) throw invalidResponse('WebDAV returned transformed media.');
       if ((response.headers.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity') {
         throw invalidResponse('WebDAV encoded a raw byte response.');
       }

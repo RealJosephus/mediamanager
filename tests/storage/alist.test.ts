@@ -155,6 +155,10 @@ test('AList refuses unproven If-Match versions, malformed ranges and encoded raw
   await assert.rejects(adapter.openRead('/bytes', { range: { start: 0 } }), { code: 'invalid-response' });
   headers = { 'Content-Range': 'bytes 0-9/10', 'Content-Length': '10', 'Content-Type': 'Multipart/byteranges; boundary=m' };
   await assert.rejects(adapter.openRead('/bytes', { range: { start: 0 } }), { code: 'invalid-response' });
+  headers = { 'Content-Range': 'bytes 0-9/10', 'X-Stream-Source-ETag': '"v1"' };
+  await assert.rejects(adapter.openRead('/bytes', { range: { start: 0 } }), { code: 'invalid-response' });
+  headers = { 'Content-Range': 'bytes 0-9/10', 'X-Stream-Stripped-Bytes': '0' };
+  assert.equal((await read(await adapter.openRead('/bytes', { range: { start: 0 } }))).toString(), '0123456789');
   headers = { 'Content-Encoding': 'gzip' }; status = 200;
   await assert.rejects(adapter.openRead('/bytes'), { code: 'invalid-response' });
 });
