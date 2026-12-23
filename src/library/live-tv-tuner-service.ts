@@ -30,6 +30,7 @@ type TunerProgramOptions = TunerRequest & { channel?: LiveTvTunerChannel };
 type TunerOpenOptions = TunerRequest & { source?: unknown; currentLiveStreams?: readonly LiveTvConsumer[] };
 interface TunerGroup {
   originalStreamId: Text;
+  issuer?: object;
   tunerHostId: string | null;
   source: LiveTvCandidate['mediaSource'];
   input?: TunerLeaseSharing;
@@ -63,6 +64,7 @@ export class LiveTvTunerService {
   #work = new Set<Promise<unknown>>();
   #closing: Promise<void> | undefined;
   #streams: TunerGroup[] = [];
+  #selections = new WeakMap<object, { issuer: object; channelId: string; id: string; mode: LiveTvCandidate['mode'] }>();
   #owned = new WeakMap<LiveTvConsumer, { group: TunerGroup; state: LiveLeaseState }>();
   #streamTail: Promise<unknown> = Promise.resolve();
   #closeFailures: unknown[] = [];
@@ -158,7 +160,12 @@ export class LiveTvTunerService {
       for (const tuner of this.#tuners()) {
         try {
           const sources = await tuner.getChannelStreamMediaSources(channelId, { signal: combined });
-          if (sources.length) return sources;
+          if (sources.length) {
+            for (const source of sources) this.#selections.set(source, {
+              issuer: tuner, channelId, id: source.mediaSource.Id, mode: source.mode,
+            });
+            return sources;
+          }
         } catch (cause) { if (failureProperty(cause, 'code') !== 'not-implemented') throw cause; }
       }
       throw unimplemented();
@@ -308,14 +315,22 @@ export class LiveTvTunerService {
   getChannelStream(channelId: string, originalStreamId: Text, { source, currentLiveStreams, signal }: TunerOpenOptions = {}) {
     const visible = currentLiveStreams?.slice();
     return this.#run(signal, combined => this.#streamOperation(async () => {
-      combined.throwIfAborted(); validateNativeLiveTvSource(source);
+      combined.throwIfAborted();
+      const tuners = this.#tuners();
+      const selection = source && typeof source === 'object' ? this.#selections.get(source) : undefined;
+      const issuer = selection && tuners.find(tuner => tuner === selection.issuer);
+      if (selection && !issuer) throw libraryError(503, 'The selected tuner is unavailable.');
+      const selected = validateNativeLiveTvSource(source, { deviceProfiles: issuer?.deviceProfiles });
+      if (selection && (selection.channelId !== channelId || selected.mode !== selection.mode || selected.mediaSource.Id !== selection.id)) {
+        throw libraryError(400, 'The selected tuner source changed.');
+      }
       const groups = this.#visibleGroups(visible);
       const existing = originalStreamId == null || originalStreamId === '' ? null
         : groups.find(group => group.originalStreamId != null && ordinalIgnoreCaseEquals(group.originalStreamId, originalStreamId));
       // Only the first matching original identity is considered for reuse.
-      if (existing?.input?.enabled === true) return this.#retain(existing, combined);
+      if (existing?.input?.enabled === true && existing.issuer === issuer) return this.#retain(existing, combined);
       const occupiedTunerHostIds = this.#streams.map(group => group.tunerHostId);
-      for (const tuner of this.#tuners()) {
+      for (const tuner of issuer ? [issuer] : tuners) {
         let lease: LiveTvTunerLease;
         try { lease = await tuner.getChannelStream(channelId, originalStreamId, this.#snapshots(groups), { source, signal: combined, occupiedTunerHostIds }); }
         catch (cause) {
@@ -326,7 +341,7 @@ export class LiveTvTunerService {
         }
         if (combined.aborted || this.#lifetime.signal.aborted) return this.#rejectLease(lease, combined.reason ?? libraryError(503, 'Live TV tuners are closing.'));
         try {
-          const group: TunerGroup = { originalStreamId, tunerHostId: lease.tunerHostId, input: lease.sharing, source: structuredClone(lease.mediaSource),
+          const group: TunerGroup = { originalStreamId, issuer, tunerHostId: lease.tunerHostId, input: lease.sharing, source: structuredClone(lease.mediaSource),
             leases: new Set(), readers: new Set(), readLifetime: new AbortController() };
           const consumer = this;
           if (group.input) group.sharing = Object.freeze({ get enabled() { return !consumer.#lifetime.signal.aborted && consumer.#hasActiveLease(group) && group.input!.enabled; },

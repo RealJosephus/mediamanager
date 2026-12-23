@@ -8,7 +8,7 @@ import { failureProperty, withCleanup } from '../core/operation-failure.js';
 import { validateMetadataExtension } from '../metadata/registry.js';
 import { pluginSettingsDocument, pluginSettingOverrides } from './settings.js';
 import { acquireOperationLease } from '../migration/operation-lease.js';
-import { isLiveTvExtensionKind, liveTvSignalPositions, validateLiveTvExtension, validateLiveTvResult, validateLiveTvStreamRequest,
+import { isLiveTvExtensionKind, liveTvDeviceProfiles, liveTvSignalPositions, validateLiveTvExtension, validateLiveTvResult, validateLiveTvStreamRequest,
   validateOwnedLiveTvStream } from './live-tv-contract.js';
 import { inspectPackage, stagePackage, stageInstalledPackage, stageInspectedPackage, verifyRelease, installedImage, imageType, maxPluginPackageBytes, physicalDirectory, officialPackagesPath, validPluginId, nativePluginVersion } from './package.js';
 import { compatiblePluginAbi, PluginCatalog, pluginGuid, pluginManifest, type InstalledSelection } from './repository.js';
@@ -263,10 +263,13 @@ class PluginScope {
   wrap(value: object, kind?: WrapKind): object {
     const scope=this, wrappers=new Map<PropertyKey, (...args: unknown[]) => unknown>();
     const liveTv=isLiveTvExtensionKind(kind)?liveTvSignalPositions[kind]:undefined;
+    const profileOwner=kind==='tuner'||kind==='channel';
+    const rawProfiles=profileOwner?liveTvDeviceProfiles(fields(value).deviceProfiles):undefined;
     let proxy: PluginFields;
     const detachedProvider = kind !== undefined && Object.hasOwn(detachedProviders,kind) ? detachedProviders[kind] : undefined;
     return proxy=new Proxy(Object.create(liveTv?null:Object.getPrototypeOf(value)),{get(_target,key){
       const target=value;
+      if(profileOwner&&key==='deviceProfiles')return rawProfiles;
       if(kind==='adapter'&&key===storageOwnership)return ()=>{
         if(!scope.active||!scope.admitted)throw error(503,'The plugin is unavailable.');
         const owner=new PluginScope();owner.admit();
@@ -313,12 +316,10 @@ class PluginScope {
                 return scope.track(callMember(options,'download',[credential,scopedSignal(caller,signal)]));
               }};
           }
-          const rawProfiles = kind === 'tuner' && Array.isArray(fields(target).deviceProfiles)
-            ? (fields(target).deviceProfiles as readonly string[]) : undefined;
           let liveSourceId: string | undefined;
           if(key==='getChannelStream') {
             const options=fields(args[3]);
-            validateLiveTvStreamRequest(args[0],args[1],args[2],rawProfiles ? { ...options, deviceProfiles: rawProfiles } : options);
+            validateLiveTvStreamRequest(args[0],args[1],args[2],{source:options.source,deviceProfiles:rawProfiles});
             const id=fields(fields(options.source).mediaSource).Id;
             if(typeof id==='string')liveSourceId=id;
           }

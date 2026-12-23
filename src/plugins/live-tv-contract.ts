@@ -70,6 +70,7 @@ interface ChannelProviderItemsQuery {
 export interface ChannelProvider {
   type: string;
   name: string;
+  readonly deviceProfiles?: readonly string[];
   description?: string | null;
   parentalRating?: ChannelEnum | null;
   dataVersion?: string | null;
@@ -96,13 +97,19 @@ const required: Readonly<Record<LiveTvExtensionKind, readonly string[]>> = {
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 const unsupported = (message: string) => Object.assign(new Error(message), { status: 400, statusCode: 400, code: 'not-supported' });
-const encodedProfile = (value: unknown) => /^(?:heavy|mobile|internet\d*)(?:_|$)/iu.test(String(value));
-const defaultDeviceProfiles: ReadonlySet<unknown> = new Set(['heavy', 'mobile', 'internet240', 'internet360', 'internet480', 'internet540', 'internet720']);
-const validProfileName = (value: unknown): value is string => typeof value === 'string' && /^[a-z][a-z0-9-]{0,31}$/iu.test(value) && value.toLowerCase() !== 'native';
+const validProfileName = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z][A-Za-z0-9-]{0,31}$/u.test(value) && value.toLowerCase() !== 'native';
 const executableMembers = new Set(['transcode', 'openTranscoder', 'startTranscoding', 'startRecording', 'record', 'openRecording']);
 
 export function isLiveTvExtensionKind(kind: unknown): kind is LiveTvExtensionKind {
   return kind === 'tuner' || kind === 'listings' || kind === 'channel';
+}
+
+export function liveTvDeviceProfiles(value: unknown): readonly string[] | undefined {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || !value.every(validProfileName)) throw new TypeError('Invalid Live TV device profile name.');
+  const profiles = Array.from(value, name => name.toLowerCase());
+  if (new Set(profiles).size !== profiles.length) throw new TypeError('Duplicate Live TV device profile name.');
+  return Object.freeze(profiles);
 }
 
 export function validateLiveTvExtension<Extension>(kind: unknown, extension: Extension): Extension {
@@ -122,13 +129,10 @@ export function validateLiveTvExtension<Extension>(kind: unknown, extension: Ext
   if (extension.supportsRecording === true || extension.supportsTranscoding === true) {
     throw unsupported('Live TV extensions cannot advertise recording or transcoding execution.');
   }
+  if (kind === 'tuner' || kind === 'channel') liveTvDeviceProfiles(extension.deviceProfiles);
   if (kind === 'tuner') {
     if (extension.isSupported !== undefined && typeof extension.isSupported !== 'boolean') {
       throw new TypeError('A tuner support declaration must be boolean.');
-    }
-    if (extension.deviceProfiles !== undefined && (!Array.isArray(extension.deviceProfiles)
-      || extension.deviceProfiles.some(value => !validProfileName(value)))) {
-      throw new TypeError('Tuner device profiles must be valid profile names.');
     }
     if (extension.allowedPrivateOrigins !== undefined && (!Array.isArray(extension.allowedPrivateOrigins)
       || extension.allowedPrivateOrigins.some(value => typeof value !== 'string'))) {
@@ -182,21 +186,14 @@ export function validateNativeLiveTvSource(source: unknown, { requireIdentity = 
     || requireIdentity && (!text(source.mediaSource.Id) || !text(source.mediaSource.Path))) {
     throw unsupported('A Live TV source requires an identified upstream media source.');
   }
-  const allowedProfiles: ReadonlySet<unknown> = declaredProfiles
-    ? new Set(declaredProfiles.map(entry => entry.toLowerCase()))
-    : defaultDeviceProfiles;
   const media = source.mediaSource;
-  const profile = typeof source.profile === 'string' && source.profile.toLowerCase();
+  const profile = typeof source.profile === 'string' ? source.profile.toLowerCase() : undefined;
   const id = typeof media.Id === 'string' ? media.Id.toLowerCase() : '';
   const device = source.mode === 'device';
-  const matchesDeclaredProfile = (value: unknown) => declaredProfiles
-    ? declaredProfiles.some(entry => {
-      const lower = entry.toLowerCase();
-      return String(value).toLowerCase() === lower || String(value).toLowerCase().startsWith(lower + '_');
-    })
-    : encodedProfile(value);
-  if (device ? !allowedProfiles.has(profile) || !id.startsWith(profile + '_')
-    : matchesDeclaredProfile(media.Id) || source.profile !== undefined && profile !== 'native') {
+  const prefix = id.split('_', 1)[0];
+  const reserved = declaredProfiles?.some(entry => entry.toLowerCase() === prefix);
+  if (device ? !reserved || !validProfileName(profile) || prefix !== profile || id.length <= profile.length + 1
+    : reserved || source.profile !== undefined && profile !== 'native') {
     throw unsupported('The Live TV source profile does not match its upstream identity.');
   }
   if (text(media.EncoderPath) || text(media.TranscodingUrl) || text(media.TranscodingContainer)) {
@@ -229,8 +226,8 @@ export function validateLiveTvSources<Sources>(sources: Sources, deviceProfiles?
   return sources;
 }
 
-export function validateLiveTvChannelItems<Result>(result: Result): Result;
-export function validateLiveTvChannelItems(result: unknown): unknown {
+export function validateLiveTvChannelItems<Result>(result: Result, deviceProfiles?: readonly string[]): Result;
+export function validateLiveTvChannelItems(result: unknown, deviceProfiles?: readonly string[]): unknown {
   if (result == null) return result;
   if (!object(result) || result.Items != null && !Array.isArray(result.Items)) throw new TypeError('A channel item operation must return an object with a nullable Items array.');
   const items: readonly unknown[] = result.Items ?? [];
@@ -240,7 +237,7 @@ export function validateLiveTvChannelItems(result: unknown): unknown {
     if (item.MediaSources != null) {
       if (!Array.isArray(item.MediaSources)) throw new TypeError('Channel media sources must be a nullable finite array.');
       const sources: readonly unknown[] = item.MediaSources;
-      for (const source of sources) if (source != null) validateNativeLiveTvSource(source, { requireIdentity: false });
+      for (const source of sources) if (source != null) validateNativeLiveTvSource(source, { requireIdentity: false, deviceProfiles });
     }
   }
   return result;
@@ -255,7 +252,7 @@ export function validateLiveTvChannelImage<Image>(image: Image): Image {
 
 export function validateLiveTvResult<Result>(kind: unknown, method: string, result: Result, options?: { deviceProfiles?: readonly string[] }): Result {
   if (method === 'getChannelStreamMediaSources' || method === 'getChannelItemMediaInfo') return validateLiveTvSources(result, options?.deviceProfiles);
-  if (kind === 'channel' && method === 'getChannelItems') return validateLiveTvChannelItems(result);
+  if (kind === 'channel' && method === 'getChannelItems') return validateLiveTvChannelItems(result, options?.deviceProfiles);
   if (kind === 'channel' && method === 'getChannelImage') return validateLiveTvChannelImage(result);
   if (kind === 'listings' && method === 'getCountries' && !(result instanceof Uint8Array)) {
     throw new TypeError('A listings country catalogue must return owned bytes.');

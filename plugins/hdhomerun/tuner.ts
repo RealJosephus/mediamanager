@@ -9,7 +9,7 @@ import { clrTrim } from '@mediamanager/plugin-sdk/metadata/whitespace';
 import { safeOutboundFetch } from '@mediamanager/plugin-sdk/metadata/outbound-fetch';
 import { channelDefaults, parseModel, parseLineup, parseChannelCache, serializeChannelCache } from './json.js';
 import type { HdHomerunChannel, HdHomerunModel } from './json.js';
-import { advertisedDeviceProfiles, createMediaSource, getApiUrl, supportsTranscoding } from './source.js';
+import { advertisedDeviceProfiles, createMediaSource, deviceProfiles, getApiUrl, supportsTranscoding } from './source.js';
 import { discoverDevices } from './discovery.js';
 import type { DiscoverySocketFactory } from './discovery.js';
 import { openLegacyStream } from './legacy.js';
@@ -20,6 +20,7 @@ import type {
 import type { StorageFileSystem } from '@mediamanager/plugin-sdk/storage/files';
 
 const legacy = Symbol('HDHomeRun legacy channel');
+const validateSource = <Source>(source: Source) => validateNativeLiveTvSource(source, { deviceProfiles });
 
 export interface HdHomerunTunerOptions extends TunerOptions {
   discoveryAddress?: string;
@@ -135,7 +136,7 @@ function defaultTuner(url: string, model: HdHomerunModel | null): TunerHostInfo 
 
 export class HdHomerunTuner {
   type = 'hdhomerun'; name = 'HD Homerun'; isSupported = true;
-  readonly deviceProfiles = Object.freeze(['heavy', 'mobile', 'internet240', 'internet360', 'internet480', 'internet540', 'internet720']);
+  readonly deviceProfiles = deviceProfiles;
   #model = new Map<string, HdHomerunModel | null>();
   #channels = new Map<string, LineupChannel[]>();
   #inputs = new Set<HdHomerunInput>();
@@ -343,10 +344,10 @@ export class HdHomerunTuner {
     return this.#run(options, async (configuration, signal) => {
       for await (const { info, channel } of this.#matches(configuration, channelId, signal)) try {
         const model = !channel[legacy] && await this.#modelInfo(info, false, signal);
-        const source = validateNativeLiveTvSource({ mode: 'native', profile: 'native', mediaSource: createMediaSource(info, channel) });
-        if (!channel[legacy] && channel.Path) validateNativeLiveTvSource({ ...source, mediaSource: { ...source.mediaSource, Path: channel.Path } });
+        const source = validateSource({ mode: 'native', profile: 'native', mediaSource: createMediaSource(info, channel) });
+        if (!channel[legacy] && channel.Path) validateSource({ ...source, mediaSource: { ...source.mediaSource, Path: channel.Path } });
         if (!info.AllowHWTranscoding || !supportsTranscoding(model)) return [source];
-        return [...advertisedDeviceProfiles.map(profile => validateNativeLiveTvSource({ mode: 'device', profile,
+        return [...advertisedDeviceProfiles.map(profile => validateSource({ mode: 'device', profile,
           mediaSource: createMediaSource(info, channel, profile) })), source];
       } catch (cause) { if (errorFields(cause).code === 'not-supported') throw cause; this.#report(cause); }
       return [];
@@ -362,7 +363,7 @@ export class HdHomerunTuner {
   }
   getChannelStream(channelId: string, streamId: string | null | undefined, currentLiveStreams: readonly CurrentTunerStream[], options?: TunerStreamRequest) {
     return this.#run(options, async (configuration, signal) => {
-      const selected = validateNativeLiveTvSource(options?.source);
+      const selected = validateSource(options?.source);
       const requestedProfile = (streamId ?? '').split('_')[0];
       if (typeof channelId !== 'string' || !channelId) throw error('The channel identifier cannot be empty.');
       if (!/^hdhr_/iu.test(channelId)) throw error('The channel was not found.', { code: 'ENOENT', status: 404 });
@@ -382,7 +383,7 @@ export class HdHomerunTuner {
         if (!isLegacy) {
           mediaSource.Protocol = 'Http'; mediaSource.Path = selected.mode === 'device' ? channelPath + '?transcode=' + profile : channelPath;
         }
-        const source = validateNativeLiveTvSource({ mode: selected.mode, profile, mediaSource }); signal.throwIfAborted();
+        const source = validateSource({ mode: selected.mode, profile, mediaSource }); signal.throwIfAborted();
         const input: HdHomerunInput = new NativeHttpInput(upstream => isLegacy ? openLegacyStream(mediaSource.Path, channelPath, model.TunerCount, upstream)
           : this.#request(mediaSource.Path, upstream, { timed: false, deviceHost: new URL(getApiUrl(info)).hostname }), value => this.#inputs.delete(value), {
           primeFirstBytes: true,

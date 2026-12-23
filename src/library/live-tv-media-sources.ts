@@ -29,6 +29,7 @@ export type LiveTvDiscoveredSource = LiveTvMediaSource | DtoMediaSource;
 
 export interface LiveTvCandidate {
   mode: 'native' | 'device';
+  profile?: string;
   mediaSource: LiveTvMediaSource & { Id: string; Path: string; MediaStreams: LiveStreamValues[] };
 }
 

@@ -12,12 +12,13 @@ export function getApiUrl(info: Pick<TunerHostInfo, 'Url'> | null | undefined): 
 }
 export const supportsTranscoding = (model: Pick<HdHomerunModel, 'ModelNumber'> | false | null | undefined) =>
   (model === false ? '' : model?.ModelNumber ?? '').toLowerCase().includes('hdtc');
-export const advertisedDeviceProfiles = ['heavy', 'internet540', 'internet480', 'internet360', 'internet240', 'mobile'];
+export const advertisedDeviceProfiles = Object.freeze(['heavy', 'internet540', 'internet480', 'internet360', 'internet240', 'mobile']);
 const profileVideo = new Map<string, readonly [number, number, number]>([
   ['heavy', [1920, 1080, 15000000]], ['internet720', [1280, 720, 8000000]], ['internet540', [960, 540, 2500000]],
   ['internet480', [848, 480, 2000000]], ['internet360', [640, 360, 1500000]], ['internet240', [432, 240, 1000000]],
   ['mobile', [1280, 720, 2000000]],
 ]);
+export const deviceProfiles = Object.freeze([...profileVideo.keys()]);
 export function createMediaSource(info: Pick<TunerHostInfo, 'Url' | 'FallbackMaxStreamingBitrate'>,
   channel: Pick<HdHomerunChannel, 'IsHD' | 'VideoCodec' | 'AudioCodec'> & { Id: string }, profile: string | null = 'native') {
   const number = channel.Id.split('_')[1], url = getApiUrl(info), isHd = channel.IsHD ?? true;

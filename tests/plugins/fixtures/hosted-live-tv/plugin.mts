@@ -3,6 +3,7 @@ import { liveTvSignalPositions, validateLiveTvExtension, type LiveTvExtensionKin
 interface ActivationContext {
   options: {
     closed?(): unknown;
+    deviceProfiles?: readonly string[];
     invoke(kind: LiveTvExtensionKind, method: string, args: unknown[]): unknown;
   };
   own(close: () => unknown): unknown;
@@ -14,6 +15,7 @@ export async function activate(context: ActivationContext) {
   for (const kind of Object.keys(liveTvSignalPositions) as LiveTvExtensionKind[]) {
     const value: Record<string, unknown> = { type: 'controlled-' + kind, name: 'Controlled ' + kind };
     if (kind === 'listings') value.artworkHosts = ['artwork.example'];
+    else if (context.options.deviceProfiles) value.deviceProfiles = context.options.deviceProfiles;
     for (const method of Object.keys(liveTvSignalPositions[kind])) {
       value[method] = (...args: unknown[]) => context.options.invoke(kind, method, args);
     }

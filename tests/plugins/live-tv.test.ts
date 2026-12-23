@@ -10,6 +10,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { PluginHost } from '../../src/plugins/host.js';
+import { LiveTvTunerService } from '../../src/library/live-tv-tuner-service.js';
 import { liveTvSignalPositions, validateNativeLiveTvSource } from '../../src/plugins/live-tv-contract.js';
 import * as sdk from '../../packages/plugin-sdk/live-tv/contract.js';
 import { pluginFixture, readPluginEntry } from './fixture.ts';
@@ -154,6 +155,8 @@ test('Live TV registration rejects missing identities, methods and executable ca
     `{ type:'recording', name:'Forbidden', getChannels(){},getChannelStream(){},getChannelStreamMediaSources(){},discoverDevices(){},startRecording(){} }`,
     `{ type:'transcoder', name:'Forbidden', getChannels(){},getChannelStream(){},getChannelStreamMediaSources(){},discoverDevices(){},openTranscoder(){} }`,
     `{ type:'capability', name:'Forbidden', getChannels(){},getChannelStream(){},getChannelStreamMediaSources(){},discoverDevices(){},supportsRecording:true }`,
+    ...[['native'], ['mobile', 'Mobile'], ['not_valid'], ['\u212ait']].map(names =>
+      `{ type:'invalid', name:'Invalid', getChannels(){},getChannelStream(){},getChannelStreamMediaSources(){},discoverDevices(){},deviceProfiles:${JSON.stringify(names)} }`),
   ]) {
     const directory = await packageSource(fixture, `export async function activate(context){await context.register('tuner', ${expression});}`);
     await assert.rejects(fixture.host.install(directory)); assert.deepEqual(fixture.host.entries('tuner'), []);
@@ -193,7 +196,9 @@ test('caller abort and plugin disable cancel each Live TV kind at its own signal
 
 test('device profiles preserve their upstream identity and reject server encoder declarations', { timeout: 30000 }, async t => {
   let advertised: ReturnType<typeof source>, openings = 0;
-  const fixture = await pluginFixture(t, { options: { 'live-tv': { invoke: (_kind: unknown, method: unknown) => {
+  const fixture = await pluginFixture(t, { options: { 'live-tv': {
+    deviceProfiles: ['heavy', 'mobile', 'internet540', 'internet360', 'internet720'],
+    invoke: (_kind: unknown, method: unknown) => {
     if (method === 'getChannelStreamMediaSources' || method === 'getChannelItemMediaInfo') return [advertised];
     if (method === 'getChannelItems') return { Items: [{ Id: 'channel-item', MediaSources: [advertised] }] };
     if (method === 'getChannelStream') { openings++; return { ...advertised, tunerHostId: null, close() {} }; }
@@ -223,6 +228,51 @@ test('device profiles preserve their upstream identity and reject server encoder
   assert.deepEqual(await tuner.getChannelStreamMediaSources('channel', {}), [advertised]);
   const device = await tuner.getChannelStream('channel', advertised.mediaSource.Id, [], { source: advertised });
   assert.equal(device.mode, 'device'); assert.equal(device.profile, 'internet360'); await device.close();
+});
+
+test('only the issuing activation can open a declared device profile', { timeout: 30000 }, async t => {
+  const fixture = await pluginFixture(t);
+  const descriptor = { ...source({ Id: 'studio-4k_news', Path: 'http://fixture.invalid/tv?transcode=studio-4k' }),
+    mode: 'device', profile: 'Studio-4K' };
+  await fixture.host.install(await packageSource(fixture, `
+    export async function activate(context) {
+      const base = { name:'Native tuner', type:'plain', getChannels(){ return []; }, discoverDevices(){ return []; },
+        getChannelStreamMediaSources(){ return []; }, getChannelStream(){ throw Error('Wrong tuner'); } };
+      await context.register('tuner', base);
+      const deviceProfiles = ['Studio-4K'];
+      await context.register('tuner', { ...base, name:'Studio tuner', type:'studio', deviceProfiles,
+        getChannelStreamMediaSources(){ return [${JSON.stringify(descriptor)}]; },
+        getChannelStream(channel, original, current, options) {
+          return { ...options.source, tunerHostId:'studio-input', close(){} };
+        } });
+      deviceProfiles.push('injected');
+    }`));
+  const [plain, studio] = fixture.host.entries('tuner');
+  assert.equal(plain.deviceProfiles, undefined);
+  assert.deepEqual(studio.deviceProfiles, ['studio-4k']);
+  assert.equal(Object.isFrozen(studio.deviceProfiles), true);
+  const untrusted = { source: descriptor, deviceProfiles: ['studio-4k'] };
+  assert.throws(() => plain.getChannelStream('news', null, [], untrusted), { code: 'not-supported' });
+  assert.throws(() => validateNativeLiveTvSource(descriptor), { code: 'not-supported' });
+  assert.doesNotThrow(() => validateNativeLiveTvSource(source({ Id: 'mobile_news' })));
+  const service = new LiveTvTunerService({ plugins: fixture.host, sources: {
+    async addProviderMetadata() {}, async getPrograms() { return []; },
+  } });
+  try {
+    const [selected] = await service.getChannelStreamMediaSources('news');
+    const input = { source: selected, currentLiveStreams: [] };
+    const id = descriptor.mediaSource.Id;
+    await assert.rejects(service.getChannelStream('sports', id, input), { status: 400 });
+    await assert.rejects(service.getChannelStream('news', id, { ...input, source: structuredClone(selected) }), { code: 'not-supported' });
+    const lease = await service.getChannelStream('news', id, input);
+    assert.equal(lease.profile, 'Studio-4K'); assert.equal(lease.tunerHostId, 'studio-input');
+    await lease.close();
+    await fixture.host.setEnabled('live-tv', false);
+    await fixture.host.setEnabled('live-tv', true);
+    await assert.rejects(service.getChannelStream('news', id, input), { status: 503 });
+    const [fresh] = await service.getChannelStreamMediaSources('news');
+    await (await service.getChannelStream('news', id, { ...input, source: fresh })).close();
+  } finally { await service.close(); }
 });
 
 test('original stream keys pass unchanged independently of the selected native source identity', { timeout: 30000 }, async t => {
