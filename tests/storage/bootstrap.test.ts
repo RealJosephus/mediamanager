@@ -61,14 +61,16 @@ async function setup(t: import('node:test').TestContext) {
     response.end('0123456789');
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  const configuration = { instances: [{ id: 'source', type: 'alist', config: { baseUrl: `http://127.0.0.1:${listeningPort(server)}`, credentialRef: 'ISOLATED_ALIST_TOKEN', password: 'isolated-directory-password' } as { baseUrl: string; credentialRef: string; password: string } & { token?: typeof token } }],
+  const configuration = { instances: [{ id: 'source', type: 'alist', config: {
+    baseUrl: `http://127.0.0.1:${listeningPort(server)}`, credentialRef: 'ISOLATED_ALIST_TOKEN', directoryPasswordRef: 'ISOLATED_DIRECTORY_PASSWORD',
+  } as { baseUrl: string; credentialRef: string; directoryPasswordRef: string; token?: typeof token } }],
     mounts: [{ path: '/media', instanceId: 'source', root: '/library', capabilities: {} }],
     prefixes: [{ identityRoot: 'Z:\\Isolated', accessRoot: '/media', style: 'windows', caseSensitive: false, returnAccess: 'Protocol fixture only; native return access has not been verified.' }],
     bindings: [{ itemId: mediaId, accessPath: '/media/media.wav' }] };
   const filename = path.join(directory, 'storage.json');
   await writeFile(filename, JSON.stringify(configuration));
   t.after(async () => { server.closeAllConnections(); await new Promise<Error | undefined>(resolve => server.close(resolve)); await rm(directory, { recursive: true }); });
-  return { directory, filename, configuration, calls, environment: { ISOLATED_ALIST_TOKEN: token }, slow: () => { slow = true; },
+  return { directory, filename, configuration, calls, environment: { ISOLATED_ALIST_TOKEN: token, ISOLATED_DIRECTORY_PASSWORD: 'isolated-directory-password' }, slow: () => { slow = true; },
     holdNextRead: () => (heldRead = Promise.withResolvers<void>()).resolve };
 }
 
@@ -159,6 +161,15 @@ test('configured VFS performs authenticated AList API requests without passing s
   assert.equal(Buffer.concat(chunks).toString(), '2345');
   assert.equal(fixture.calls[0].headers.authorization, token);
   assert.equal(JSON.parse(fixture.calls[0].body).password, 'isolated-directory-password');
+  for (const snapshot of [JSON.stringify(storage.configuration()), await readFile(fixture.filename, 'utf8')]) {
+    assert.ok(!snapshot.includes(token) && !snapshot.includes(fixture.environment.ISOLATED_DIRECTORY_PASSWORD));
+    assert.ok(snapshot.includes('ISOLATED_DIRECTORY_PASSWORD'));
+  }
+  const invalid = structuredClone(fixture.configuration);
+  invalid.instances[0].config.directoryPasswordRef = 'MISSING_DIRECTORY_PASSWORD';
+  await assert.rejects(storage.configure(invalid), /missing or invalid/u);
+  Object.assign(invalid.instances[0].config, { password: 'inline' });
+  await assert.rejects(storage.configure(invalid), /unsupported fields/u);
   assert.equal(fixture.calls[1].headers.authorization, undefined);
   assert.equal(fixture.calls[1].headers.cookie, undefined);
   assert.equal(JSON.stringify(storage.identityMap.exportState()).includes(token), false);

@@ -4,6 +4,8 @@ Register a factory with `context.register('storage', { type, create, defaults })
 
 ## Mounts, identity and writes
 
+Storage configuration stores credential references. For example, an AList instance can use `credentialRef` for the API token and `directoryPasswordRef` for a protected directory. Both name environment variables on the server. An adapter receives the resolved directory password only when it opens. The instance declaration rejects an inline `password` field. Changing the directory password in the environment requires reopening the instance.
+
 A mount maps a virtual `path` to an `instanceId` and adapter `root` (default `/`). The longest matching mount wins. Each mount, including a plugin default, explicitly grants the write capabilities it needs from the instance. `atomicReplace` also requires `replace`. To accept an ISO timestamp in `write(path, bytes, { modified })`, declare `writeModified` and expose the stored value in `stat().modified`.
 
 On Linux, the Local adapter uses the kernel's exclusive rename operation to publish files and directories without replacing a destination. Its native storage helpers use Koffi. On 32-bit musl installations, build Koffi for the host ABI before loading these helpers.
