@@ -8,7 +8,7 @@ import type { StorageFileSystem } from '@mediamanager/plugin-sdk/storage/files';
 
 export interface SchedulesDirectImagePolicy {
   readonly tokenGeneration?: number;
-  getCountries?(): Promise<Buffer>;
+  getCountries?(signal?: AbortSignal): Promise<Buffer>;
   canDownloadImage?(url: string): boolean | PromiseLike<boolean>;
   reportImageSuccess?(url: string): unknown;
   reportImageFailure?(url: string, error: unknown): boolean | PromiseLike<boolean>;
@@ -330,7 +330,7 @@ export function createSchedulesDirectProvider(options: SchedulesDirectOptions = 
       if (typeof imagePolicy?.getCountries !== 'function') {
         throw Object.assign(new Error('Schedules Direct country discovery requires its provider client.'), { status: 503 });
       }
-      return imagePolicy.getCountries();
+      return imagePolicy.getCountries(signal);
     },
     async getPrograms(info: ListingsProviderInfo, channelId: string | null, start: ListingsDate, end: ListingsDate, { signal }: ListingsRequest = {}) {
       if (accountMetadataUntil(info.Username) > now() || await imagePolicy?.isMetadataDailyLimitActive?.()) throw new Error('The Schedules Direct daily request limit has been reached.');

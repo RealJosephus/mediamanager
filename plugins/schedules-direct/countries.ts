@@ -255,9 +255,16 @@ export class LiveTvCountriesClient {
     });
   }
 
-  getCountries() { return this.#admit(async () => { await this.#initialize(); return this.#getCountries(); }); }
+  getCountries(signal?: AbortSignal) {
+    return this.#admit(async () => {
+      signal?.throwIfAborted();
+      await this.#initialize();
+      return this.#getCountries(signal);
+    });
+  }
 
-  async #getCountries() {
+  async #getCountries(caller?: AbortSignal) {
+    caller?.throwIfAborted();
     if (this.#cache !== undefined) return Buffer.from(this.#cache);
     const filename = path.join(this.cachePath, 'sd-countries.json');
     // File.Exists suppresses filesystem observation errors and excludes dirs.
@@ -285,7 +292,8 @@ export class LiveTvCountriesClient {
     let response: CountryResponse | undefined, bytes: Buffer; const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(new DOMException('The HTTP client request timed out.', 'TimeoutError')), this.timeoutMs); timer.unref?.();
     try {
-      const signal = AbortSignal.any([timeout.signal, this.#httpLifetime.signal]);
+      const signal = AbortSignal.any([timeout.signal, this.#httpLifetime.signal, ...caller ? [caller] : []]);
+      signal.throwIfAborted();
       response = await this.fetch(this.url, { signal, headers: { Accept: 'application/json; q=1.0, application/xml; q=0.9, */*; q=0.8',
         ...(this.userAgent ? { 'User-Agent': this.userAgent } : {}) } });
       // Default HttpClient.GetAsync buffers content before EnsureSuccessStatusCode.
@@ -316,6 +324,7 @@ export class LiveTvCountriesClient {
         { code: 'http-error', httpStatus: response.status, status: 500 });
     } catch (error) {
       this.#httpLifetime.signal.throwIfAborted();
+      caller?.throwIfAborted();
       throw httpFailure(error);
     } finally { clearTimeout(timer); await response?.body?.cancel().catch(() => {}); }
     await this.fileSystem.mkdir(path.dirname(filename), { recursive: true });

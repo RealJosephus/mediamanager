@@ -114,6 +114,7 @@ function tunerMapping(channel: LiveTvTunerChannel, mappings: MappingList, epg: E
 /** Source management preserves configuration and provider failure prefixes. */
 export class LiveTvSourcesService {
   #closed = false;
+  readonly #discovery = new AbortController();
   #closing: Promise<void> | undefined;
   #operations = new Set<Promise<unknown>>();
   #epgChannels = new Map<string, { provider: WeakRef<LiveTvListingsProvider>; channels: EpgChannels }>();
@@ -502,13 +503,14 @@ export class LiveTvSourcesService {
   getCountries(type: string) {
     return this.#run(false, () => {
       const provider = this.plugins.entries('listings').find(entry => equals(entry.type, type));
-      if (provider?.getCountries) return provider.getCountries();
+      if (provider?.getCountries) return provider.getCountries({ signal: this.#discovery.signal });
       throw libraryError(503, 'Country discovery requires an active listings provider.');
     });
   }
 
   close() {
     this.#closed = true;
+    this.#discovery.abort(libraryError(503, 'Live TV source management is closing.'));
     return this.#closing ??= (async () => { while (this.#operations.size) await Promise.allSettled([...this.#operations]); this.#epgChannels.clear(); })();
   }
 }

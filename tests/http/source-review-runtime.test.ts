@@ -59,6 +59,25 @@ async function start(t: test.TestContext, { mapGuideCache = false, pluginOptions
   return { runtime, request, program, backend, cache };
 }
 
+test('server shutdown cancels country discovery before draining source and plugin work', { timeout: 30000 }, async t => {
+  const started = Promise.withResolvers<AbortSignal>();
+  const fetch: typeof globalThis.fetch = async (_, options) => {
+    const signal = options!.signal!;
+    started.resolve(signal);
+    return new Promise<never>((_, reject) => {
+      signal.throwIfAborted();
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  };
+  const { runtime, request } = await start(t, { pluginOptions: { options: { 'schedules-direct': { fetch } } } });
+  const pending = request('/LiveTv/ListingProviders/SchedulesDirect/Countries').then(response => response.status, () => 0);
+  const signal = await started.promise;
+  assert.equal(signal.aborted, false);
+  await runtime.close();
+  assert.equal(signal.aborted, true);
+  assert.ok([0, 503].includes(await pending));
+});
+
 test('XMLTV uses the current language after the public configuration update', async t => {
   const { runtime, request, program } = await start(t);
   const filename = path.join(program, 'guide.xml');
