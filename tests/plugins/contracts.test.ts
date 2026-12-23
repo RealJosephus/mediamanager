@@ -69,7 +69,7 @@ test('third-party storage uses the same instance lifecycle and rolls back an unu
  candidate.mounts[0] = { ...candidate.mounts[0], capabilities: { ...candidate.mounts[0].capabilities, create: true } };
  const publishedState=await fs.readFile(path.join(fixture.host.directory,'state.json'));
  const inspect=()=>validateStorageConfiguration(candidate,undefined,{
-   environment:{},openPlugins:()=>PluginHost.open({snapshotOf:fixture.host.directory,preinstalled:false}),
+   openPlugins:()=>PluginHost.open({snapshotOf:fixture.host.directory,preinstalled:false}),
  });
  await assert.rejects(inspect(),/capability create cannot exceed/iu);
  assert.deepEqual(await fs.readFile(path.join(fixture.host.directory,'state.json')),publishedState);
