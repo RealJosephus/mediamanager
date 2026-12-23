@@ -1,4 +1,5 @@
 import { BindingError, HttpResult, noContent, notFound } from './binding.js';
+import { configurationCheck, resourceSnapshot } from './configuration-revision.js';
 import { bindJsonModel, type JsonModelObject, type JsonModelObjectRule, type JsonModelRule, type JsonModelSchema } from './json-model-binding.js';
 import type { RouteBindingContext, RouteRegistrar } from './route-contracts.js';
 import type { StartupService } from '../users/startup-service.js';
@@ -74,9 +75,13 @@ const userBody = bodyOptions('StartupUserDto', 'startupUserDto', (value, form) =
 export function registerStartupRoutes(add: RouteRegistrar, { startup }: { startup?: StartupRouteService }) {
   if (!startup) return;
   const policy = 'FirstTimeSetupOrElevated';
-  add('GET', '/Startup/Configuration', () => startup.getConfiguration(), { policy });
-  add('POST', '/Startup/Configuration', async ({ body }) => { await startup.updateConfiguration(body); return noContent(); },
-    { policy, ...configurationBody });
+  const settings = '/Startup/Configuration';
+  add('GET', settings, async ({ request }) => resourceSnapshot(request, settings, await startup.getConfiguration()),
+    { policy, corsExposeHeaders: ['ETag'] });
+  add('POST', settings, async ({ body, request }) => {
+    await startup.updateConfiguration(body, configurationCheck(request, settings, current => current));
+    return noContent();
+  }, { policy, ...configurationBody });
   add('POST', '/Startup/RemoteAccess', async ({ body }) => { await startup.updateRemoteAccess(body); return noContent(); },
     { policy, ...remoteAccessBody });
   add('POST', '/Startup/Complete', async () => { await startup.complete(); return noContent(); }, { policy });

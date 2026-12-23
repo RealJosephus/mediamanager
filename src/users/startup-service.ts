@@ -27,7 +27,7 @@ interface StartupOptions<User extends StartupUser> {
     changePassword(id: string, password: string): unknown;
   };
   configuration: StartupConfiguration;
-  configurationStore?: { updateServerValues(values: StartupConfiguration & { IsStartupWizardCompleted?: boolean }): unknown };
+  configurationStore?: { updateServerValues(values: StartupConfiguration & { IsStartupWizardCompleted?: boolean }, check?: () => void): unknown };
   namedConfiguration?: {
     getCurrentConfiguration(key: 'network'): ConfigurationValues | null;
     saveConfiguration(key: 'network', values: ConfigurationValues): unknown;
@@ -62,18 +62,21 @@ export class StartupService<User extends StartupUser> {
     return this.configurationStore;
   }
 
-  getConfiguration() {
-    return this.#run(() => {
-      const configuration = this.options.configuration;
-      return Object.fromEntries(settingNames
-        .map(name => [name, Object.hasOwn(configuration, name) ? configuration[name]
-          : name === 'ServerName' ? '' : name === 'UICulture' ? 'en-US' : name === 'MetadataCountryCode' ? 'US' : 'en']));
-    });
+  #currentConfiguration() {
+    const configuration = this.options.configuration;
+    return Object.fromEntries(settingNames
+      .map(name => [name, Object.hasOwn(configuration, name) ? configuration[name]
+        : name === 'ServerName' ? '' : name === 'UICulture' ? 'en-US' : name === 'MetadataCountryCode' ? 'US' : 'en']));
   }
 
-  updateConfiguration(input: StartupConfiguration) {
+  getConfiguration() {
+    return this.#run(() => this.#currentConfiguration());
+  }
+
+  updateConfiguration(input: StartupConfiguration, check?: (current: StartupConfiguration) => void) {
     return this.#run(() => this.#store().updateServerValues(Object.fromEntries(settingNames
-      .filter(name => Object.hasOwn(input, name)).map(name => [name, input[name] ?? '']))));
+      .filter(name => Object.hasOwn(input, name)).map(name => [name, input[name] ?? ''])),
+      check && (() => check(this.#currentConfiguration()))));
   }
 
   complete() {

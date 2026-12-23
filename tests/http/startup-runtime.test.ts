@@ -15,6 +15,26 @@ import { postgresTestConnectionString, postgresTestRow } from '../database/postg
 
 const enabled = { skip: !postgresTestConnectionString };
 
+test('postgres: two startup editors cannot publish different configurations from one review', enabled, async t => {
+  const state = await setup(t), url = state.origin + '/media/Startup/Configuration';
+  const initial = await fetch(url), settings = await initial.json(), tag = initial.headers.get('etag');
+  assert.ok(tag);
+  assert.match(tag, /^"[a-f0-9]{64}"$/u);
+  const cached = await fetch(url, { headers: { 'If-None-Match': tag } });
+  assert.equal(cached.status, 304);
+  const names = ['First setup', 'Second setup'];
+  const results = await Promise.all(names.map(ServerName => fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'If-Match': tag },
+    body: JSON.stringify({ ...settings, ServerName }),
+  })));
+  assert.deepEqual(results.map(result => result.status).sort(), [204, 412]);
+  const winner = names[results.findIndex(result => result.status === 204)];
+  await state.reopen!();
+  const saved = await fetch(state.origin + '/media/Startup/Configuration');
+  assert.notEqual(saved.headers.get('etag'), tag);
+  assert.deepEqual(await saved.json(), { ...settings, ServerName: winner });
+});
+
 test('postgres: Emby setup forms preserve absent settings, return the created account and keep port mapping independent', enabled, async t => {
   const state = await setup(t);
   function form(route: string, values: Record<string, string>, client = 'Emby Web') {

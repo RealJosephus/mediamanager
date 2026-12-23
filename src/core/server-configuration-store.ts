@@ -178,9 +178,10 @@ export class ServerConfigurationStore extends EventEmitter<ServerConfigurationEv
     });
   }
 
-  updateServerValues(values: StartupConfigurationValues) {
+  updateServerValues(values: StartupConfigurationValues, check?: () => void) {
     if (Object.keys(values).some(name => !startupFields.has(name))) throw new TypeError('Unsupported server configuration field.');
     return this.#enqueue(async () => {
+      check?.();
       Object.assign(this.configuration, values);
       await this.#saveServer();
     });
