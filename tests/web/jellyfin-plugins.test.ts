@@ -54,7 +54,7 @@ test('Jellyfin Web installs, configures, upgrades, disables, enables and removes
     await writeFile(path.join(source, 'index.js'), entry.replace('List title<input', label + '<input'));
   }
   await publish(version, 'List title');
-  const { fixture, client, page, check } = await administrator(t, async server => {
+  const { fixture, client, page, signIn, check } = await administrator(t, async server => {
     const result = await server.administratorRequest('/Repositories', {
       method: 'POST', body: [{ Name: 'Reading catalog', Url: repositoryUrl, Enabled: true }],
     });
@@ -69,11 +69,12 @@ test('Jellyfin Web installs, configures, upgrades, disables, enables and removes
   assert.equal(matches.length, 1);
   const pluginId = matches[0].guid;
   assert.ok(pluginId);
-  const responseFor = (method: string, pathname: string) => page.waitForResponse(response => {
+  const responsesOn = (tab: typeof page) => (method: string, pathname: string) => tab.waitForResponse(response => {
     const url = new URL(response.url());
     return url.origin === fixture.origin && url.pathname.toLowerCase() === pathname.toLowerCase()
       && response.request().method() === method;
   });
+  const responseFor = responsesOn(page);
   const settings = '/Plugins/' + pluginId + '/Configuration';
   const dashboard = client.origin + '/index.html#/dashboard/plugins/' + pluginId + '?name=' + name;
   await page.goto(dashboard);
@@ -108,8 +109,6 @@ test('Jellyfin Web installs, configures, upgrades, disables, enables and removes
   assert.equal(updated.status(), 204);
   await page.getByText('List title saved', { exact: true }).waitFor();
   assert.deepEqual(await (await fixture.administratorRequest(settings)).json(), { title: 'Winter reading', retained: 17 });
-  const toggle = details.getByLabel('Enable plugin', { exact: true });
-  const link = details.getByRole('link', { name: 'Settings', exact: true });
   const release = '1.3.0';
   const selected = '/Plugins/' + pluginId + '/' + release;
   async function review(status: 'Active' | 'Disabled' | 'Removed') {
@@ -123,30 +122,37 @@ test('Jellyfin Web installs, configures, upgrades, disables, enables and removes
     const registered: Array<{ Name: string; PluginId: string }> = await pages.json();
     assert.equal(registered.some(row => row.Name === name && row.PluginId === pluginId), status === 'Active');
   }
-  async function reopen() {
-    // Load the dashboard with a new query cache while keeping this browser's session.
-    await page.goto('about:blank');
-    await page.goto(dashboard);
+  async function openFromAnotherDevice() {
+    // The catalog stays fresh for 15 minutes in Jellyfin Web's IndexedDB
+    // query cache, including across reloads. Sign in from a new profile.
+    const { page: device } = await signIn(fixture.username, fixture.password, fixture.userId, true);
+    const observed = responsesOn(device);
+    const panel = device.locator('#addPluginPage');
+    const toggle = panel.getByLabel('Enable plugin', { exact: true });
+    const link = panel.getByRole('link', { name: 'Settings', exact: true });
+    const [revisions] = await Promise.all([observed('GET', '/Packages'), device.goto(dashboard)]);
+    assert.equal(revisions.status(), 200);
+    const refreshed: typeof packages = await revisions.json();
+    assert.deepEqual(refreshed.find(pkg => pkg.guid === pluginId)?.versions.map(row => row.version), [release]);
     await toggle.waitFor();
+    return { device, panel, observed, toggle, link };
   }
   await publish(release, 'Reading list title');
-  const [revisions] = await Promise.all([responseFor('GET', '/Packages'), reopen()]);
-  assert.equal(revisions.status(), 200);
-  const refreshed: typeof packages = await revisions.json();
-  assert.deepEqual(refreshed.find(pkg => pkg.guid === pluginId)?.versions.map(row => row.version), [release]);
+  const next = await openFromAnotherDevice();
   // The MUI disclosure can include a localised date and an expand icon in its
   // accessible name. Identify the version by the text inside the disclosure.
-  const revision = details.locator('[aria-expanded]').filter({ hasText: release });
+  const revision = next.panel.locator('[aria-expanded]').filter({ hasText: release });
   await revision.waitFor().catch(async error => {
-    throw new Error('Missing published version in ' + await details.ariaSnapshot(), { cause: error });
+    throw new Error('Missing published version in ' + await next.panel.ariaSnapshot(), { cause: error });
   });
   if (await revision.getAttribute('aria-expanded') === 'false') await revision.click();
   assert.equal(await revision.getAttribute('aria-expanded'), 'true');
-  await install.click();
-  await confirm.waitFor();
+  await next.panel.getByRole('button', { name: 'Install', exact: true }).click();
+  const consent = next.device.locator('[role="dialog"],[role="alertdialog"]').filter({ hasText: 'Confirm Plugin Installation' });
+  await consent.waitFor();
   assert.equal(fixture.application.plugins.list().find(row => row.id === 'reading-list')?.version, version);
   const [upgrade] = await Promise.all([
-    responseFor('POST', '/Packages/Installed/' + name), confirm.getByRole('button', { name: 'Install', exact: true }).click(),
+    next.observed('POST', '/Packages/Installed/' + name), consent.getByRole('button', { name: 'Install', exact: true }).click(),
   ]);
   assert.equal(upgrade.status(), 204);
   const choice = new URL(upgrade.url()).searchParams;
@@ -155,29 +161,29 @@ test('Jellyfin Web installs, configures, upgrades, disables, enables and removes
   assert.equal(choice.get('repositoryUrl'), repositoryUrl);
   await review('Active');
   for (const enabled of [false, true]) {
-    await reopen();
+    const { toggle, link, observed } = await openFromAnotherDevice();
     assert.equal(await toggle.isChecked(), !enabled);
     assert.equal(await link.count(), enabled ? 0 : 1);
     const [changed] = await Promise.all([
-      responseFor('POST', selected + (enabled ? '/Enable' : '/Disable')), toggle.click(),
+      observed('POST', selected + (enabled ? '/Enable' : '/Disable')), toggle.click(),
     ]);
     assert.equal(changed.status(), 204);
     await review(enabled ? 'Active' : 'Disabled');
   }
-  await reopen();
-  assert.equal(await toggle.isChecked(), true);
-  const [reloaded] = await Promise.all([responseFor('GET', settings), link.click()]);
+  const restored = await openFromAnotherDevice();
+  assert.equal(await restored.toggle.isChecked(), true);
+  const [reloaded] = await Promise.all([restored.observed('GET', settings), restored.link.click()]);
   assert.equal(reloaded.status(), 200);
-  await page.locator('#readingListSettings input:enabled').waitFor();
-  assert.equal(await page.getByLabel('Reading list title', { exact: true }).inputValue(), 'Winter reading');
+  await restored.device.locator('#readingListSettings input:enabled').waitFor();
+  assert.equal(await restored.device.getByLabel('Reading list title', { exact: true }).inputValue(), 'Winter reading');
   assert.deepEqual(await reloaded.json(), { title: 'Winter reading', retained: 17 });
-  await reopen();
-  await details.getByRole('button', { name: 'Uninstall', exact: true }).click();
-  const removal = page.locator('[role="dialog"],[role="alertdialog"]').filter({ hasText: 'Uninstall Plugin' });
+  const last = await openFromAnotherDevice();
+  await last.panel.getByRole('button', { name: 'Uninstall', exact: true }).click();
+  const removal = last.device.locator('[role="dialog"],[role="alertdialog"]').filter({ hasText: 'Uninstall Plugin' });
   await removal.waitFor();
   await review('Active');
   const [removed] = await Promise.all([
-    responseFor('DELETE', selected), removal.getByRole('button', { name: 'Uninstall', exact: true }).click(),
+    last.observed('DELETE', selected), removal.getByRole('button', { name: 'Uninstall', exact: true }).click(),
   ]);
   assert.equal(removed.status(), 204);
   await review('Removed');
