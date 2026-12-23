@@ -10,11 +10,12 @@ import { listeningPort } from '../helpers/listening-port.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { mkdir, appendFile } from 'node:fs/promises';
+import { mkdir, appendFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { LiveTvService } from '../../src/library/live-tv-service.js';
 import { LiveTvGuideService } from '../../src/library/live-tv-guide-service.js';
 import { LiveTvTunerService } from '../../src/library/live-tv-tuner-service.js';
+import { LiveTvSourcesService } from '../../src/library/live-tv-sources-service.js';
 import { PluginHost } from '../../src/plugins/host.js';
 import { ItemDeletionService } from '../../src/library/item-deletion-service.js';
 import { ExternalDataManager } from '../../src/library/external-data.js';
@@ -225,6 +226,68 @@ test('guide persists the Schedules Direct artwork address without its session to
   assert.deepEqual(images.map(image => image.Path), [artwork]);
   await assertReleased(fixture);
 });
+
+test('only the current listings activation can skip a matching content hash in a guide refresh',
+  { skip: !enabled, timeout: 90000 }, async t => {
+    const fixture = await setup(t);
+    const directory = path.join(fixture.stateRoot, 'guide-package');
+    let prefix: string | undefined = 'station-v2:';
+    const initial = program('bulletin');
+    let current = { ...initial, Name: 'Morning bulletin', Etag: 'station-v2:a7' };
+    const plugins = await PluginHost.open({ directory: path.join(fixture.stateRoot, 'plugins'), preinstalled: false,
+      options: { station: { prefix: () => prefix, read: () => Object.freeze([Object.freeze(current)]) } } });
+    const sources = new LiveTvSourcesService({ liveTv: fixture.liveTv, plugins, refreshGuide() { throw Error('Unexpected refresh'); } });
+    t.after(async () => { try { await sources.close(); } finally { await plugins.close(); } });
+    await mkdir(directory);
+    await writeFile(path.join(directory, 'package.json'), JSON.stringify({ name: '@test/station', version: '1.0.0', type: 'module',
+      mediamanager: { id: 'station', name: 'Station listings', entry: 'index.js' } }));
+    await writeFile(path.join(directory, 'index.js'), `
+      export async function activate(context) {
+        await context.register('listings', {
+          type:'station', name:'Station listings', programEtagPrefix: context.options.prefix(),
+          validate(){}, getLineups(){return [];}, getChannels(){return [{ Id:'one' }];},
+          getPrograms(){return context.options.read();}
+        });
+      }`);
+    await plugins.install(directory);
+    fixture.configuration!.ListingProviders = [{ Type: 'station', Id: 'account', EnableAllTuners: true, ChannelMappings: [] }];
+    fixture.setChannels([channel('one')]);
+    const guide = fixture.guide as WritableTestDouble<typeof fixture.guide>;
+    const [service] = guide.services();
+    guide.sources = sources;
+    guide.services = () => [{ ...service, getPrograms(id, start, end, options) {
+      return sources.getPrograms({ Id: id }, start, end, options);
+    } }];
+    const read = async () => {
+      await fixture.refresh();
+      assert.deepEqual(fixture.errors, []);
+      const rows = await fixture.database.rows('BaseItems', { where: { Type: programType } });
+      assert.equal(rows.length, 1);
+      assert.equal(idKey(rows[0].Id), guideProgramId('bulletin_one'));
+      assert.equal(current.Id, 'bulletin');
+      assert.deepEqual(current.ProviderIds, {});
+      return rows[0].Name;
+    };
+    assert.equal(await read(), 'Morning bulletin');
+    const prior = await sources.getPrograms({ Id: 'one' }, current.StartDate, current.EndDate);
+    assert.equal(sources.programEtagPrefix(prior), prefix);
+    assert.equal(sources.programEtagPrefix([...prior]), undefined);
+    current = { ...current, Name: 'Should be skipped', Etag: 'station-v2:A7' };
+    assert.equal(await read(), 'Morning bulletin');
+    current = { ...current, Name: 'Revised bulletin', Etag: 'station-v2:b8' };
+    assert.equal(await read(), 'Revised bulletin');
+    prefix = undefined;
+    await plugins.setEnabled('station', false);
+    await plugins.setEnabled('station', true);
+    assert.equal(sources.programEtagPrefix(prior), undefined);
+    current = { ...current, Name: 'Ordinary update' };
+    assert.equal(await read(), 'Ordinary update');
+    current = { ...current, Name: 'Unrelated feed', Etag: 'xmltv-sha256-v1:abc' };
+    assert.equal(await read(), 'Unrelated feed');
+    current = { ...current, Name: 'Unrelated update' };
+    assert.equal(await read(), 'Unrelated update');
+    await assertReleased(fixture);
+  });
 
 test('guide refresh materializes all channels before programs and uses real saves, channel refresh and retained deletion', { skip: !enabled, timeout: 180000 }, async t => {
   const fixture = await setup(t), removed = await stale(fixture);

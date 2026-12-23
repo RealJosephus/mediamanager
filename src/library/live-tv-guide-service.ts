@@ -55,6 +55,7 @@ interface GuideServiceOptions {
   sources: {
     scanForTunerDeviceChanges(options: { signal: AbortSignal }): Work<unknown>;
     artworkAddress?(address: string): string;
+    programEtagPrefix?(programs: Iterable<GuideProgramInfo>): string | undefined;
   };
   library: GuideBatchLibrary & { getInternalLiveTvFolder(): Work<NativeItemEntity> };
   store: Pick<DomainStore<PostgresDatabase>, 'run' | 'transaction' | 'serializeWrites' | 'runBackgroundSession'>;
@@ -197,7 +198,8 @@ export class LiveTvGuideService {
     signal.throwIfAborted();
     const loaded = await this.loadContext(channel.Id, { draft: channel });
     try {
-      await withGuideProgramBatch({ ...this, channel, metadataChanged: async item => onMetadataChanged(item, await loaded.parentalRating(item)), now: this.now }, async batch => {
+      await withGuideProgramBatch({ ...this, channel, programEtagPrefix: this.sources.programEtagPrefix?.(programs),
+        metadataChanged: async item => onMetadataChanged(item, await loaded.parentalRating(item)), now: this.now }, async batch => {
         try {
           for (const info of programs) await batch.consume(sanitizeExternalImageUrls(info, this.sources));
           batch.seal();

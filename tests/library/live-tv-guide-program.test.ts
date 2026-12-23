@@ -12,6 +12,7 @@ import { recordOracle } from '../../tools/validation/oracle.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
 import { currentNativeReference } from '../../tools/compat/current-native-reference.ts';
 import { guideProgramId, materializeGuideProgram } from '../../src/library/live-tv-guide-program.js';
+import { xmlTvEtagPrefix } from '../../plugins/xmltv/program-etag.js';
 import { guideChannelId, materializeGuideChannel } from '../../src/library/live-tv-guide-channel.js';
 import type { NativeItemEntity } from '../../src/library/native-item-entity-contracts.js';
 import { isNativeItemEntity, newNativeItemEntity } from '../../src/library/native-item-entity.js';
@@ -164,7 +165,7 @@ test('guide programs match the actual private native materializer, live mutation
       let error: unknown = null, ratingLookups = 0;
       const before = Date.now();
       try {
-        const value = await materializeGuideProgram(info, { existing, channel, metadataChanged(item) {
+        const value = await materializeGuideProgram(info, { existing, channel, programEtagPrefix: xmlTvEtagPrefix, metadataChanged(item) {
           const rating = item.CustomRating || item.OfficialRating;
           if (rating) ratingLookups++;
           return onMetadataChanged(item, rating ? { score: 12, subScore: 3 } : null);

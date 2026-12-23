@@ -28,6 +28,10 @@ Providing `getLatestMedia` enables latest refresh. The consumer calls `getChanne
 
 For ordinary deletion, the consumer calls `canDelete` before checking user permissions, then calls `deleteItem` with the original nullable `ExternalId`. External deletion precedes local metadata and database cleanup. The plugin activation owns the admitted operation through a client disconnect. The separate Live TV management route looks up the visible item directly. Channel roots apply their own deletion permission override. A userless API key can reach the library action. [Channel deletion cases](../../../tests/library/fixtures/channel-deletion/README.md)
 
+## Program updates
+
+A listings provider can declare a nonempty `programEtagPrefix` for immutable content hashes. Include a provider namespace and algorithm version. Generate a new ETag whenever any field that affects a program changes. The guide skips an existing program only when the incoming ETag starts with the declared prefix using exact case and the complete value matches its stored ETag ignoring case. The declaration applies to batches returned by that activation. Providers with ordinary, missing or mutable ETags should omit the declaration.
+
 ## Source selection
 
 A tuner lists upstream descriptors before opening an input. Preserve native fields such as `SupportsTranscoding` and `UseMostCompatibleTranscodingProfile`. Playback negotiation projects the client's flags and delivery URLs. The server owns FFmpeg processing and DVR scheduling.

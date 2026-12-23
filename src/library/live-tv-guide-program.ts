@@ -45,7 +45,7 @@ interface GuideProgramOptions {
   channel?: Pick<NativeItemEntity, 'Id'>;
   now?: GuideClock;
   metadataChanged?: (item: NativeItemEntity) => unknown;
-  programEtagPrefixes?: readonly string[];
+  programEtagPrefix?: string;
 }
 
 const imageFields = [['Primary', 'ImageUrl'], ['Thumb', 'ThumbImageUrl'], ['Logo', 'LogoImageUrl'], ['Backdrop', 'BackdropImageUrl']] as const;
@@ -88,19 +88,18 @@ function updateImage(item: NativeItemEntity, info: GuideProgramInfo, [type, urlN
 /** GuideManager.GetProgram consumes one initialized ProgramInfo. Persistence
  * and bounded SQL ownership belong to the caller, not this field projection. */
 export async function materializeGuideProgram(info: GuideProgramInfo,
-  { existing = null, channel, now = () => new Date(), metadataChanged, programEtagPrefixes }: GuideProgramOptions = {}) {
+  { existing = null, channel, now = () => new Date(), metadataChanged, programEtagPrefix }: GuideProgramOptions = {}) {
   if (!channel || typeof metadataChanged !== 'function') {
     throw new TypeError('Guide program materialization requires its channel and metadata change callback.');
   }
   const id = guideProgramId(info.Id), isNew = existing == null;
   const item = existing ?? newNativeItemEntity(programType);
-  const etagPrefixes = programEtagPrefixes ?? ['xmltv-sha256-v1:'];
   if (isNew) {
     item.Name = info.Name;
     item.Id = id;
     item.DateCreated = new Date(now()).toISOString();
     item.DateModified = new Date(now()).toISOString();
-  } else if (!blank(info.Etag) && etagPrefixes.some(prefix => info.Etag!.startsWith(prefix))
+  } else if (programEtagPrefix && !blank(info.Etag) && info.Etag!.startsWith(programEtagPrefix)
     && equals(info.Etag, providerId(item.ProviderIds, 'ProgramEtag'))) {
     // Only listings providers that declare an immutable content-hash ETag prefix
     // skip field-by-field updates on an exact match.

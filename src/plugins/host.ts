@@ -265,11 +265,13 @@ class PluginScope {
     const liveTv=isLiveTvExtensionKind(kind)?liveTvSignalPositions[kind]:undefined;
     const profileOwner=kind==='tuner'||kind==='channel';
     const rawProfiles=profileOwner?liveTvDeviceProfiles(fields(value).deviceProfiles):undefined;
+    const programEtagPrefix=kind==='listings'?fields(value).programEtagPrefix:undefined;
     let proxy: PluginFields;
     const detachedProvider = kind !== undefined && Object.hasOwn(detachedProviders,kind) ? detachedProviders[kind] : undefined;
     return proxy=new Proxy(Object.create(liveTv?null:Object.getPrototypeOf(value)),{get(_target,key){
       const target=value;
       if(profileOwner&&key==='deviceProfiles')return rawProfiles;
+      if(kind==='listings'&&key==='programEtagPrefix')return programEtagPrefix;
       if(kind==='adapter'&&key===storageOwnership)return ()=>{
         if(!scope.active||!scope.admitted)throw error(503,'The plugin is unavailable.');
         const owner=new PluginScope();owner.admit();

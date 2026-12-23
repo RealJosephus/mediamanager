@@ -11,6 +11,7 @@ import type { PluginHost } from '../plugins/host.js';
 import type { ListingsDate, ListingsRequest, LiveTvListingsProvider } from '../plugins/listings-provider-types.js';
 import type { LiveTvTunerChannel, LiveTvTunerProvider, TunerHostInfo, TunerRequest } from '../plugins/tuner-provider-types.js';
 import type { GuideChannelInfo } from './live-tv-guide-channel.js';
+import type { GuideProgramInfo } from './live-tv-guide-program.js';
 
 export type Work<Result> = Result | PromiseLike<Result>;
 type Text = string | null | undefined;
@@ -118,6 +119,7 @@ export class LiveTvSourcesService {
   #closing: Promise<void> | undefined;
   #operations = new Set<Promise<unknown>>();
   #epgChannels = new Map<string, { provider: WeakRef<LiveTvListingsProvider>; channels: EpgChannels }>();
+  #programOwners = new WeakMap<object, WeakRef<LiveTvListingsProvider>>();
 
   declare readonly liveTv: SourceOptions['liveTv'];
   declare readonly plugins: SourceOptions['plugins'];
@@ -405,6 +407,13 @@ export class LiveTvSourcesService {
     return channels;
   }
 
+  // Only the activation that supplied this batch can opt into hash-based
+  // comparison. Keep ownership outside the imported program DTOs.
+  programEtagPrefix(programs: Iterable<GuideProgramInfo>) {
+    const owner = this.#programOwners.get(programs)?.deref();
+    if (owner && !this.#closed && this.plugins.entries('listings').some(entry => entry === owner)) return owner.programEtagPrefix;
+  }
+
   getPrograms(channel: LiveTvTunerChannel | null | undefined, startDateUtc: ListingsDate, endDateUtc: ListingsDate,
     { signal }: ListingsRequest = {}) {
     return this.#run(false, async (access: SourceRead) => {
@@ -414,11 +423,14 @@ export class LiveTvSourcesService {
         const selected = mappedChannel(channel, info.ChannelMappings, await this.#epg(provider, info, true, { signal }));
         if (!selected) continue;
         const programs = await provider.getPrograms(info, selected.Id!, startDateUtc, endDateUtc, { signal });
-        for (const program of programs) {
+        if (!programs.length) continue;
+        const batch = structuredClone(programs);
+        for (const program of batch) {
           program.ChannelId = channel.Id;
           program.Id = (program.Id ?? '') + '_' + (channel.Id ?? '');
         }
-        if (programs.length) return programs;
+        if (provider.programEtagPrefix) this.#programOwners.set(batch, new WeakRef(provider));
+        return batch;
       }
       return [];
     });

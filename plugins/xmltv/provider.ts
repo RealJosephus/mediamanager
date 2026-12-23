@@ -12,7 +12,7 @@ import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '@mediamanager/plu
 import { dateTicks } from '@mediamanager/plugin-sdk/library/records';
 import { hasXmlTvRoot, indexXmlTv } from './reader.js';
 import type { XmlTvIndex, XmlTvProgram } from './reader.js';
-import { nativeXmlTvProgramEtag } from './program-etag.js';
+import { nativeXmlTvProgramEtag, xmlTvEtagPrefix } from './program-etag.js';
 import type { ListingsProviderInfo, ListingsRequest } from '@mediamanager/plugin-sdk/live-tv/listings-provider-types';
 import type { StorageBytes, StorageReadHandle, StorageRequest, StorageStat } from '@mediamanager/plugin-sdk/storage/contracts';
 import type { ExactInteger } from '@mediamanager/plugin-sdk/storage/range';
@@ -439,7 +439,7 @@ export function createXmlTvListingsProvider(pathOptions: XmlTvOptions = {}) {
     combined.throwIfAborted();
     return index.channels(language(info), combined);
   };
-  return Object.freeze({ type: 'xmltv', name: 'XmlTV', setupPage: 'xmltv', programEtagPrefix: 'xmltv-sha256-v1:', get cachePath() { return getCachePath(); },
+  return Object.freeze({ type: 'xmltv', name: 'XmlTV', setupPage: 'xmltv', programEtagPrefix: xmlTvEtagPrefix, get cachePath() { return getCachePath(); },
     invalidateCache(id: string | null | undefined, { signal }: ListingsRequest = {}) {
       return invoke(() => {
         let filename: string;
