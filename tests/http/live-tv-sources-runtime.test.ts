@@ -87,6 +87,11 @@ test('production source routes queue the real guide task through official mapped
     assert.deepEqual(Buffer.from(await countryResponse.arrayBuffer()), countries);
     await runtime.plugins.setEnabled('schedules-direct', false);
     assert.equal((await request('/LiveTv/ListingProviders/SchedulesDirect/Countries')).status, 503);
+    // The disabled provider's request also emits a diagnostic through the HTTP error handler.
+    const unavailable = errors.filter(error => error.status === 503);
+    assert.equal(unavailable.length, 1);
+    assert.equal(unavailable[0].statusCode, 503);
+    assert.equal(unavailable[0].message, 'Country discovery requires an active listings provider.');
     const newerCountries = Buffer.from('{"Controlled":[{"fullName":"Replacement country","shortName":"CC"}]}');
     await fs.writeFile(path.join(cachePath, 'sd-countries.json'), newerCountries);
     await runtime.plugins.setEnabled('schedules-direct', true);
@@ -146,6 +151,7 @@ test('production source routes queue the real guide task through official mapped
     // an earlier Guide. Keep those diagnostics with the real Cancelled result.
     await runtime.close(); runtime = undefined;
     for (const error of errors) {
+      if (error === unavailable[0]) continue;
       assert.equal(error.code, 'cancelled'); assert.equal(error.status, 499); assert.equal(error.statusCode, 499);
       assert.equal(error.message, 'The RefreshGuide task was superseded.');
       assert.ok(executions.some(result => result!.Status === 'Cancelled'));

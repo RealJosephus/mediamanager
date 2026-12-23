@@ -8,14 +8,35 @@ import { promisify } from 'node:util';
 import ts from 'typescript';
 import { fileIdentity, nodeCommand, npmCli } from '../release/materials.ts';
 import { openConfiguredPluginHost } from '../../tests/plugins/configuration-host.ts';
+import { createConfiguredStorage } from '../../src/storage-bootstrap.js';
+import { LiveTvConfigurationStore } from '../../src/core/live-tv-configuration-store.js';
 
 async function checkPluginLifecycle(directory: string, source: string, id: string) {
   const errors: unknown[] = [];
   const open = async () => {
-    const host = await openConfiguredPluginHost({ directory, preinstalled: false, onError: error => errors.push(error) });
+    const onError = (error: unknown) => errors.push(error);
+    const configurationDirectoryPath = path.join(directory, 'config');
+    const host = await openConfiguredPluginHost({ directory, configurationDirectoryPath, preinstalled: false, onError });
     assert.ok(host);
+    // Use the ordinary host services, with no companion packages preinstalled.
+    // In particular a tuner must be able to acquire and release a Live TV read
+    // and retain a storage generation during activation and after a restart.
+    const liveTv = new LiveTvConfigurationStore({ configurationDirectoryPath, onError });
+    let storage: Awaited<ReturnType<typeof createConfiguredStorage>> | undefined;
+    const close = host.close.bind(host);
+    const release = async () => {
+      try { await close(); }
+      finally {
+        try { await liveTv.close(); }
+        finally { await storage?.close(); }
+      }
+    };
+    let closing: Promise<void> | undefined;
+    host.close = () => closing ??= release();
     try {
-      await host.connect({});
+      storage = await createConfiguredStorage(path.join(configurationDirectoryPath, 'storage.json'), { plugins: host });
+      await host.connect({ liveTv, fileSystem: storage.fileSystem,
+        metadataVfs: storage.metadataVfs, metadataIdentityMap: storage.metadataIdentityMap });
       return host;
     } catch (error) {
       await host.close();
