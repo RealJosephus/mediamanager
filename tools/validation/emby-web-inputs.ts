@@ -51,7 +51,7 @@ export async function embyWebInputs(environment = process.env) {
     throw new Error('Emby Web resource membership is incomplete.');
   }
   for (const [name, group] of [['startup', receipt.bootstrapModules], ['editor', receipt.editorModules],
-    ['plugin', receipt.pluginModules]] as const) {
+    ['plugin', receipt.pluginModules], ['wizard', receipt.wizardModules]] as const) {
     if (group && (!isJsonObject(group) || typeof group.source !== 'string' || !files.has(group.source) || !Array.isArray(group.resources)
       || group.resources.some((relative: unknown) => typeof relative !== 'string' || !files.has(relative)))) {
       throw new Error(`Emby Web ${name} dependencies are incomplete.`);

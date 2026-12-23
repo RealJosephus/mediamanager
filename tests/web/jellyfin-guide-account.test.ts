@@ -30,6 +30,8 @@ test('Jellyfin Web verifies a guide account and subscribes the same source to a 
   guide.hash = '/dashboard/livetv/guide?type=schedulesdirect';
   await page.goto(guide.href);
   const editor = page.locator('#liveTvGuideProviderPage:visible');
+  // The initial configuration read resets both inputs before it loads countries.
+  await editor.locator('#selectCountry option[value="USA"]').waitFor({ state: 'attached' });
   await editor.locator('.txtUser').fill(account);
   await editor.locator('.txtPass').fill(secret);
   const id = await submit(editor.locator('.formLogin button[type="submit"]'), 'ValidateLogin');

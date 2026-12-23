@@ -19,8 +19,8 @@ async function fixture(t: TestContext) {
   return { environment, receipt };
 }
 
-function publication(version: string, extra = false) {
-  const catalog = new Map([['app.js', extra ? "const plugins = ['./modules/reader/plugin.js'];" : 'const plugins = [];']]);
+function publication(version: string, extra = false, app?: string) {
+  const catalog = new Map([['app.js', app ?? (extra ? "const plugins = ['./modules/reader/plugin.js'];" : 'const plugins = [];')]]);
   if (extra) catalog.set('chunks/latest.js', 'const latest = true;');
   const checksums = [...catalog].map(([name, content]) => [name, createHash('md5').update(content).digest('hex')]);
   return new Map([...catalog,
@@ -82,6 +82,28 @@ test('hosted Emby binds the dashboard editor omitted by the worker to its same-r
   await writeFile(receipt, JSON.stringify(supplied.receipt));
   await writeFile(path.join(supplied.runtime, module), 'changed');
   await assert.rejects(embyWebInputs(environment), /missing or changed/u);
+});
+
+test('hosted Emby freezes registered wizard pages, shared list markup and controller styles outside the worker', async t => {
+  const { environment, receipt } = await fixture(t);
+  const assets = publication('26.0.60', false, [
+    'router.addRoute({path:"/wizard/wizarduser.html",controller:"wizard/wizarduserpage.js"})',
+    'router.addRoute({path:"/wizard/wizardlibrary.html",contentPath:"/list/list.html",controller:"wizard/wizardlibrary.js"})',
+    'router.addRoute({path:"https://other.invalid/wizard/foreign.html"})',
+  ].join(';'));
+  assets.set('wizard/wizarduser.html', '<form></form>');
+  assets.set('wizard/wizarduserpage.js', 'require(["css!wizard/wizard.css"])');
+  assets.set('wizard/wizard.css', 'form{}');
+  assets.set('list/list.html', '<div></div>');
+  assets.set('wizard/wizardlibrary.js', 'define([])');
+  const { request, requests } = hostedRequest(assets);
+  await captureHostedEmbyWeb(environment, request);
+  const supplied = await embyWebInputs(environment);
+  const resources = ['wizard/wizarduser.html', 'wizard/wizarduserpage.js', 'wizard/wizard.css', 'list/list.html', 'wizard/wizardlibrary.js'];
+  assert.deepEqual(supplied.receipt.wizardModules, { source: 'app.js', resources });
+  for (const resource of resources) assert.equal(requests.filter(url => url === 'https://app.emby.media/' + resource).length, 1);
+  await writeFile(receipt, JSON.stringify({ ...supplied.receipt, wizardModules: { source: 'app.js', resources: ['missing.html'] } }));
+  await assert.rejects(embyWebInputs(environment), /wizard dependencies are incomplete/u);
 });
 
 test('hosted Emby captures the current entry, catalog and linked resources on each run', async t => {

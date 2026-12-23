@@ -18,7 +18,15 @@ function namedItems(items: unknown): { Id: string; Name: string }[] {
 test('Jellyfin Web uploads, reloads and removes a profile picture with the native account controls', { timeout: 180000 }, async t => {
   const { fixture, client, page, check } = await administrator(t);
   const id = fixture.userId;
-  const profile = client.origin + '/index.html#/userprofile?userId=' + id;
+  const dashboard = client.origin + '/index.html#/dashboard/users/' + id + '/profile';
+  const preferences = page.locator('#usersEditPage .lnkEditUserPreferences');
+  const openPicture = async () => {
+    // Load the account through the dashboard before opening the legacy image
+    // editor. Its mount effect expects the shared user query to be populated.
+    await preferences.click();
+    await page.locator('#myPreferencesMenuPage .lnkUserProfile').click();
+    await page.waitForURL(url => url.hash === '#/userprofile?userId=' + id);
+  };
   const account = async () => {
     const response = await fixture.administratorRequest('/Users/' + id);
     assert.equal(response.status, 200);
@@ -30,7 +38,8 @@ test('Jellyfin Web uploads, reloads and removes a profile picture with the nativ
     return /^\/UserImage$/iu.test(url.pathname) || url.pathname.toLowerCase() === '/users/' + id.toLowerCase() + '/images/primary';
   });
   assert.ok(!(await account()).PrimaryImageTag);
-  await page.goto(profile);
+  await page.goto(dashboard);
+  await openPicture();
   const add = page.locator('#userProfilePage #btnAddImage'), remove = page.locator('#userProfilePage #btnDeleteImage');
   const [picker] = await Promise.all([page.waitForEvent('filechooser'), add.click()]);
   const buffer = await readFile(new URL('../images/fixtures/processor/single.png', import.meta.url));
@@ -42,7 +51,10 @@ test('Jellyfin Web uploads, reloads and removes a profile picture with the nativ
   const tag = (await account()).PrimaryImageTag;
   assert.ok(tag);
   assert.equal(new URL(shown.url()).searchParams.get('tag'), tag);
+  await page.goto(dashboard);
+  await preferences.waitFor();
   await page.reload();
+  await openPicture();
   await remove.waitFor();
   const background = await page.locator('#userProfilePage #image').evaluate(element => getComputedStyle(element).backgroundImage);
   assert.ok(background.includes(tag));

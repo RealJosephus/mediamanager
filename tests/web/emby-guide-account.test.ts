@@ -46,8 +46,10 @@ test('hosted Emby Web activates the registered guide editor and saves an account
   assert.equal(await submit(editor.locator('.lineups button[type="submit"]'), 'ValidateListings'), id);
   await editor.getByText('Guide saved.', { exact: true }).waitFor();
   url.hash += '&id=' + id;
+  // Open the saved route once from a fresh document. A hash change followed
+  // immediately by reload cancels the editor's in-flight configuration reads.
+  await page.goto('about:blank');
   await page.goto(url.href);
-  await page.reload();
   assert.equal(await lineup.inputValue(), 'LOCAL');
   assert.equal(await postal.inputValue(), '12345');
   assert.equal(await user.inputValue(), '');

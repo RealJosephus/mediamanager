@@ -118,7 +118,7 @@ async function createViewerFromTemplate(page: Page, fixture: WebFixture, waitFor
   steps.push('new-user-policy-roundtrip', 'jellyfin-account-and-favorites-readback', 'independent-viewer-logins');
 
   await waitForView();
-  url.hash = '!/settings/profile?userId=' + viewer.Id + '&serverId=' + fixture.source.serverId;
+  url.hash = '!/settings/profile.html?serverId=' + fixture.source.serverId + '&userId=' + viewer.Id;
   await page.goto(url.href);
   const settings = page.locator('.view:visible').filter({ has: page.locator('.newImageForm') });
   const upload = settings.locator('.newImageForm');
@@ -227,8 +227,8 @@ async function verifyGuideEditor(page: Page, fixture: WebFixture, output: string
   const id = await save('Movie');
   assert.match(id, /^[a-f0-9]{32}$/iu);
   url.hash += '&id=' + id;
+  await page.goto('about:blank');
   await page.goto(url.href);
-  await page.reload();
   assert.equal(await prefix.inputValue(), 'Movie');
   assert.equal(await save('Film'), id);
   await page.screenshot({ path: path.join(output, 'guide-editor.png'), fullPage: true });
@@ -825,8 +825,10 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'met
       resourceChecks.push((async () => {
         const scriptUrl = new URL(response.url());
         if (scriptUrl.origin === fixture!.origin && scriptUrl.pathname.toLowerCase() === '/emby/web/configurationpage') {
-          const resource = fixture!.application.plugins.configurationPages().find(page => page.owner === 'xmltv'
-            && page.name === 'xmltv-setup.js' && page.name === scriptUrl.searchParams.get('name'));
+          const controllers = new Map([['xmltv-setup.js', 'xmltv'], ['schedules-direct-setup.js', 'schedules-direct']]);
+          const name = scriptUrl.searchParams.get('name');
+          const resource = fixture!.application.plugins.configurationPages().find(page =>
+            page.name === name && controllers.has(page.name) && page.owner === controllers.get(page.name));
           assert.ok(resource, 'Expected the active guide provider controller.');
           assert.equal(response.status(), 200);
           const bytes = await response.body();

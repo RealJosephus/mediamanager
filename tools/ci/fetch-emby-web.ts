@@ -21,6 +21,7 @@ interface CaptureProgress {
   version?: string;
   catalogEntries?: number;
   bootstrapModules?: { source: string; resources: string[] };
+  wizardModules?: { source: string; resources: string[] };
   editorModules?: { source: string; resources: string[] };
   pluginModules?: { source: string; resources: string[] };
   externalResources?: (HostedFile & { resolvedUrl: string })[];
@@ -178,6 +179,26 @@ export async function captureHostedEmbyWeb(environment: NodeJS.ProcessEnv, reque
       const resources = [...paths].filter(relative => !files.has(relative));
       for (const relative of resources) await capture(relative);
       receipt.bootstrapModules = { source: 'app.js', resources };
+
+      // Hosted clients register server setup routes outside their offline
+      // catalog. The library step uses the shared list template. Bind the real
+      // route and controller bytes even when their basenames differ.
+      const wizard = new Set<string>();
+      for (const [route] of app.matchAll(/\.addRoute\(\s*\{[^{}]*\}/gu)) {
+        const page = /\bpath\s*:\s*["']\/(wizard\/[\w-]+\.html)["']/u.exec(route)?.[1];
+        if (!page) continue;
+        const shared = /\bcontentPath\s*:\s*["']\/(list\/list\.html)["']/u.exec(route)?.[1];
+        const controller = /\bcontroller\s*:\s*["'](wizard\/[\w-]+\.js)["']/u.exec(route)?.[1];
+        assert.ok(controller, 'Hosted wizard route has no local controller.');
+        wizard.add(shared ?? page);
+        wizard.add(controller);
+        const code = (await capture(controller)).toString('utf8');
+        if (code.includes('css!wizard/wizard.css')) wizard.add('wizard/wizard.css');
+      }
+      if (wizard.size) {
+        for (const relative of wizard) await capture(relative);
+        receipt.wizardModules = { source: 'app.js', resources: [...wizard] };
+      }
     }
 
     // The hosted dashboard also loads dependencies omitted from precacheConfig.

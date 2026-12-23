@@ -100,7 +100,8 @@ export async function accountFixture(t: TestContext, webRoot: string, hasTouch =
       page.waitForResponse(response => {
         const url = new URL(response.url());
         return url.origin === origin && /\/LiveTv\/ListingProviders$/iu.test(url.pathname)
-          && url.searchParams.get(flag) === 'true' && response.request().method() === 'POST';
+          && [...url.searchParams].some(([key, value]) => key.toLowerCase() === flag.toLowerCase() && value === 'true')
+          && response.request().method() === 'POST';
       }),
       button.click(),
     ]);

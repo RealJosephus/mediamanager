@@ -30,9 +30,15 @@ async function openMusic(t: TestContext, byGenre = false) {
     assert.ok(first && second && first.Id !== second.Id);
     assert.ok(songs.every(song => Number(song.RunTimeTicks) > 50_000_000));
     if (byGenre) {
-      step = 'edit the genre of both tracks';
-      for (const song of songs) {
-        const path = '/Items/' + song.Id;
+      // The Web genres tab requests MusicAlbum. The mix itself enumerates
+      // Audio. Exercise both scopes using the same actual scanned release.
+      step = 'edit the genre of the album and both tracks';
+      const albums = await server.administratorRequest('/Items?Recursive=true&IncludeItemTypes=MusicAlbum');
+      assert.equal(albums.status, 200);
+      const releases: Array<{ Id: string }> = (await albums.json()).Items;
+      assert.equal(releases.length, 1);
+      for (const itemId of [...songs, ...releases].map(item => item.Id)) {
+        const path = '/Items/' + itemId;
         const item = await server.administratorRequest(path);
         assert.equal(item.status, 200);
         const detail = await item.json();
@@ -52,6 +58,9 @@ async function openMusic(t: TestContext, byGenre = false) {
       const named = names.find(row => row.Name === genreName);
       assert.ok(named, JSON.stringify(names.map(row => row.Name)));
       genreId = named.Id;
+      const albumGenres = await server.administratorRequest('/MusicGenres?UserId=' + server.userId + '&IncludeItemTypes=MusicAlbum');
+      assert.equal(albumGenres.status, 200);
+      assert.ok((await albumGenres.json()).Items.some((row: { Id: string }) => row.Id === genreId));
       order.push(...songs);
       return;
     }
@@ -63,7 +72,7 @@ async function openMusic(t: TestContext, byGenre = false) {
     assert.equal(created.status, 200);
     playlistId = (await created.json()).Id;
     assert.match(playlistId, /^[a-f0-9]{32}$/iu);
-  }, 'concert', tab => tab.on('response', response => {
+  }, byGenre ? 'album' : 'concert', tab => tab.on('response', response => {
     const url = new URL(response.url()), request = response.request();
     if (request.method() !== 'OPTIONS' && /^\/(?:Playlists\/|Sessions\/Playing|Audio\/|(?:Users\/[^/]+\/)?Items(?:\/|$))/iu.test(url.pathname)) {
       const report = request.method() === 'POST' && /^\/Sessions\/Playing/iu.test(url.pathname)

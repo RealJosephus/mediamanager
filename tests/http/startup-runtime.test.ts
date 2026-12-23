@@ -49,7 +49,7 @@ test('postgres: Emby setup forms preserve absent settings, return the created ac
   const name = 'Owner + Team', password = 'Test + & = password';
   const edited = await form('User', { Name: name, Password: password });
   assert.equal(edited.status, 200);
-  assert.deepEqual(await edited.json(), { Name: name, Password: null });
+  assert.deepEqual(await edited.json(), { Name: name });
   assert.equal((await form('User', { Name: 'Changed', Password: 'another' })).status, 403);
   assert.equal((await form('RemoteAccess', { EnableAutomaticPortMapping: 'yes' })).status, 400);
   assert.equal((await form('RemoteAccess', { EnableAutomaticPortMapping: 'true' })).status, 204);

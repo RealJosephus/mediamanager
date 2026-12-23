@@ -21,7 +21,7 @@ test('Jellyfin Web sets up a fresh server under a base path and recovers the fir
     const browser = handle = await chromium.launch({ executablePath: supply.executable, headless: true });
     assert.equal(browser.version(), supply.browserVersion);
     const username = 'First owner', password = randomUUID();
-    const secrets = new Set([password]);
+    const secrets = new Set<string>([password]);
     const writes: string[] = [];
     async function addServer() {
       const fixture = { origin: state.origin! + '/media' };
@@ -109,7 +109,7 @@ test('Jellyfin Web sets up a fresh server under a base path and recovers the fir
     const started = await submit(recovery.page, '.forgotPasswordForm', '/Users/ForgotPassword', 200);
     const { Pin, PinFile } = await readRecoveryCode(started, state.root, username);
     secrets.add(Pin);
-    await recovery.page.locator('.dialog:visible').filter({ hasText: PinFile }).getByRole('button', { name: 'OK' }).click();
+    await recovery.page.locator('.dialog:visible').filter({ hasText: PinFile }).locator('button[data-id="ok"]').click();
     await recovery.page.locator('.forgotPasswordPinForm #txtPin').fill(Pin);
     const done = await submit(recovery.page, '.forgotPasswordPinForm', '/Users/ForgotPassword/Pin', 200);
     assert.deepEqual(await done.json(), { Success: true, UsersReset: [username] });

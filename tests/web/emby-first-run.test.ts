@@ -19,7 +19,7 @@ test('hosted Emby Web submits the setup forms and recovers the first account in 
     const { Id: serverId, StartupWizardCompleted } = await (await fetch(address + '/System/Info/Public')).json();
     assert.equal(StartupWizardCompleted, false);
     assert.ok(serverId);
-    // Hosted mode installs the wizard's global API client on local sign-in.
+    // The setup pages after the first step use the hosted client's current server.
     // Keep the first account untouched by authenticating a separate administrator.
     const first = await state.request!('/Startup/User');
     assert.equal(first.status, 200);
@@ -73,32 +73,35 @@ test('hosted Emby Web submits the setup forms and recovers the first account in 
     const page = await open();
     await signInHostedServer(page, address, operator, operatorPassword);
     await route(page, 'wizard/wizardstart');
-    await page.locator('.wizardStartForm #selectLocalizationLanguage').selectOption('en-US');
-    await submit(page, '.wizardStartForm', 'Startup/Configuration');
-    await page.waitForFunction(value => document.querySelector<HTMLInputElement>('.wizardUserForm #txtUsername')?.value === value, first.body.Name);
-    await page.locator('.wizardUserForm #txtUsername').fill(username);
-    await page.locator('.wizardUserForm #txtPassword').fill(password);
-    await page.locator('.wizardUserForm #txtPasswordConfirm').fill(password);
+    await page.locator('form:visible .selectLocalizationLanguage').selectOption('en-US');
+    await submit(page, 'form:has(.selectLocalizationLanguage)', 'Startup/Configuration');
+    const owner = page.locator('form:visible:has(.txtPasswordConfirm)');
+    await owner.locator('.txtUsername').waitFor();
+    await page.waitForFunction(value => Array.from(document.querySelectorAll<HTMLInputElement>('form .txtUsername'))
+      .some(input => input.getClientRects().length > 0 && input.value === value), first.body.Name);
+    await owner.locator('.txtUsername').fill(username);
+    await owner.locator('.txtPassword').fill(password);
+    await owner.locator('.txtPasswordConfirm').fill(password);
     const [library, user] = await Promise.all([
-      responseFor(page, 'Library/VirtualFolders/Query', 'GET'), submit(page, '.wizardUserForm', 'Startup/User', 200),
+      responseFor(page, 'Library/VirtualFolders/Query', 'GET'), submit(page, 'form:has(.txtPasswordConfirm)', 'Startup/User', 200),
     ]);
-    assert.deepEqual(await user.json(), { Name: username, Password: null });
+    assert.deepEqual(await user.json(), { Name: username });
     assert.equal(library.status(), 200);
     assert.deepEqual((await library.json()).Items, []);
     await page.locator('.btnWizardNext:visible').click();
-    await page.locator('.wizardSettingsForm #selectLanguage').selectOption('fr');
-    await page.locator('.wizardSettingsForm #selectCountry').selectOption('CA');
-    await submit(page, '.wizardSettingsForm:has(#selectCountry)', 'Startup/Configuration');
-    await page.locator('.wizardSettingsForm label:has(#chkEnableUpnp)').click();
-    assert.equal(await page.locator('#chkEnableUpnp').isChecked(), false);
-    await submit(page, '.wizardSettingsForm:has(#chkEnableUpnp)', 'Startup/RemoteAccess');
+    // The hosted wizard goes directly from libraries to automatic port mapping.
+    const remote = page.locator('form:visible:has(.chkEnableUpnp)');
+    await remote.locator('label:has(.chkEnableUpnp)').click();
+    assert.equal(await remote.locator('.chkEnableUpnp').isChecked(), false);
+    await submit(page, 'form:has(.chkEnableUpnp)', 'Startup/RemoteAccess');
     // Leave the third-party terms unaccepted. Completion is tested independently over HTTP.
-    await page.locator('.wizardAgreementForm:visible').waitFor();
-    assert.equal(await page.locator('.wizardAgreementForm .chkAccept').isChecked(), false);
+    const agreement = page.locator('form:visible:has(.chkAccept)');
+    await agreement.waitFor();
+    assert.equal(await agreement.locator('.chkAccept').isChecked(), false);
     await page.close();
     assert.equal((await state.request!('/System/Info/Public')).body.StartupWizardCompleted, false);
     assert.deepEqual((await state.request!('/Startup/Configuration')).body, {
-      UICulture: 'en-US', ServerName: 'Initial', MetadataCountryCode: 'CA', PreferredMetadataLanguage: 'fr',
+      UICulture: 'en-US', ServerName: 'Initial', MetadataCountryCode: 'US', PreferredMetadataLanguage: 'en',
     });
     assert.equal(state.runtime!.networkConfiguration.EnableRemoteAccess, true);
     assert.equal(state.runtime!.networkConfiguration.EnableUPnP, false);
@@ -108,15 +111,15 @@ test('hosted Emby Web submits the setup forms and recovers the first account in 
     const recovery = await open();
     await connectHostedServer(recovery, address);
     await route(recovery, 'startup/forgotpassword');
-    await recovery.locator('#txtName:visible').fill(username);
-    const started = await submit(recovery, 'form:has(#txtName)', 'Users/ForgotPassword', 200);
+    await recovery.locator('form:visible .txtName').fill(username);
+    const started = await submit(recovery, 'form:has(.txtName)', 'Users/ForgotPassword', 200);
     const { Pin, PinFile } = await readRecoveryCode(started, state.root, username);
     secrets.add(Pin);
     await recovery.locator('.dialogContentInner:visible').filter({ hasText: PinFile }).waitFor();
     await recovery.locator('.btnOption:visible').click();
     await route(recovery, 'startup/forgotpasswordpin');
-    await recovery.locator('#txtPin:visible').fill(Pin);
-    const done = await submit(recovery, 'form:has(#txtPin)', 'Users/ForgotPassword/Pin', 200);
+    await recovery.locator('form:visible .txtPin').fill(Pin);
+    const done = await submit(recovery, 'form:has(.txtPin)', 'Users/ForgotPassword/Pin', 200);
     assert.deepEqual(await done.json(), { Success: true, UsersReset: [username] });
     await recovery.locator('.dialogContentInner:visible').filter({ hasText: username }).waitFor();
     await assert.rejects(stat(PinFile), { code: 'ENOENT' });
