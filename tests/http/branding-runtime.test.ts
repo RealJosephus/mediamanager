@@ -121,11 +121,90 @@ test('postgres: branding revisions cover the stored image and serialize competin
   assert.equal(state.runtime.branding.getOptions().LoginDisclaimer, saved.body.LoginDisclaimer);
 });
 
+test('postgres: same-path splashscreen replacements invalidate pending uploads and deletes without changing the DTO',
+  { skip: !postgresTestConnectionString }, async t => {
+    const state = await setup(t), origin = state.getOrigin(), image = origin + '/Branding/Splashscreen';
+    const settings = origin + '/System/Configuration/Branding';
+    const read = async () => {
+      const response = await fetch(settings, { headers: state.headers });
+      assert.equal(response.status, 200);
+      const tag = response.headers.get('etag');
+      assert.ok(tag);
+      return { tag, body: await response.json() };
+    };
+    const change = async (version: string, bytes?: Buffer) => {
+      const response = await fetch(image, { method: bytes ? 'POST' : 'DELETE', body: bytes?.toString('base64'),
+        headers: { ...state.headers, 'Content-Type': 'image/png', 'If-Match': version } });
+      await response.arrayBuffer();
+      return response.status;
+    };
+    const first = await readFile(source);
+    const replacement = await sharp(first).resize(16, 16).png().toBuffer();
+    const empty = await read();
+    assert.equal(await change(empty.tag, first), 204);
+    const initial = await read();
+    assert.equal(await change(initial.tag, replacement), 204);
+    const current = await read();
+    assert.deepEqual(current.body, initial.body);
+    assert.notEqual(current.tag, initial.tag);
+    assert.equal(await change(initial.tag), 412);
+    assert.equal(await change(initial.tag, first), 412);
+    assert.equal(await change('W/' + current.tag), 412);
+    assert.deepEqual(await read(), current);
+    assert.deepEqual(Buffer.from(await (await fetch(image)).arrayBuffer()), replacement);
+    assert.deepEqual(await Promise.all([change(current.tag, first), change(current.tag, first)]).then(values => values.sort()), [204, 412]);
+    const final = await read();
+    assert.equal(await change(final.tag), 204);
+    assert.equal((await fetch(image)).status, 404);
+    assert.equal((await read()).tag, empty.tag);
+  });
+
+test('postgres: a concurrent file replacement survives an interrupted conditional upload',
+  { skip: !postgresTestConnectionString, timeout: 30000 }, async t => {
+    const state = await setup(t), origin = state.getOrigin();
+    const filename = path.join(state.dataPath, 'splashscreen-upload.png');
+    const initial = await readFile(source), other = await sharp(initial).resize(9, 9).png().toBuffer();
+    await writeFile(filename, initial);
+    await state.runtime.branding.configurationStore.save({ SplashscreenLocation: filename });
+    const version = (await fetch(origin + '/System/Configuration/Branding', { method: 'HEAD', headers: state.headers })).headers.get('etag');
+    assert.ok(version);
+    const reply = Promise.withResolvers<number | undefined>();
+    const upload = request(origin + '/Branding/Splashscreen', { method: 'POST',
+      headers: { ...state.headers, 'Content-Type': 'image/png', 'If-Match': version } }, response => {
+      response.resume();
+      response.on('end', () => reply.resolve(response.statusCode));
+    });
+    t.after(() => { upload.destroy(); });
+    upload.on('error', reply.reject);
+    upload.write('YWJj');
+    const deadline = performance.now() + 5000;
+    while (!(await readdir(state.dataPath)).some(name => name.startsWith('.storage-'))) {
+      assert.ok(performance.now() < deadline, 'The upload must reach its atomic staging file.');
+      await new Promise<void>(resolve => setTimeout(resolve, 10));
+    }
+    await writeFile(filename, other);
+    upload.end('ZGVm');
+    assert.equal(await reply.promise, 412);
+    assert.deepEqual(await readFile(filename), other);
+    assert.equal((await readdir(state.dataPath)).some(name => name.startsWith('.storage-')), false);
+  });
+
 test('postgres: branding reads configured network images through VFS and rejects an unmapped host image', { skip: !postgresTestConnectionString }, async t => {
   const state = await setup(t, { network: true }), origin = state.getOrigin(), bytes = await readFile(source);
   await state.vfs!.write('/branding/custom.png', bytes);
   await state.runtime.branding.configurationStore.save({ SplashscreenLocation: 'Z:\\Branding\\custom.png' });
   assert.deepEqual(Buffer.from(await (await fetch(origin + '/Branding/Splashscreen')).arrayBuffer()), bytes);
+  const tag = (await fetch(origin + '/System/Configuration/Branding', { method: 'HEAD', headers: state.headers })).headers.get('etag');
+  assert.ok(tag);
+  const other = await sharp(bytes).resize(8, 8).png().toBuffer();
+  await state.vfs!.write('/branding/custom.png', other);
+  const remove = (value: string) => fetch(origin + '/Branding/Splashscreen', { method: 'DELETE', headers: { ...state.headers, 'If-Match': value } });
+  assert.equal((await remove(tag)).status, 412);
+  assert.deepEqual(Buffer.from(await (await fetch(origin + '/Branding/Splashscreen')).arrayBuffer()), other);
+  const current = (await fetch(origin + '/System/Configuration/Branding', { method: 'HEAD', headers: state.headers })).headers.get('etag');
+  assert.ok(current);
+  assert.equal((await remove(current)).status, 204);
+  assert.equal((await fetch(origin + '/Branding/Splashscreen')).status, 404);
   const host = path.join(state.root, 'unmapped.png'); await writeFile(host, bytes);
   await state.runtime.branding.configurationStore.save({ SplashscreenLocation: host });
   await assert.rejects(state.runtime.branding.splashscreen(testDouble<NonNullable<Parameters<typeof state.runtime.branding.splashscreen>[0]>>({}), testDouble<NonNullable<Parameters<typeof state.runtime.branding.splashscreen>[1]>>({ auth: {} })), { code: 'unmapped-path' });

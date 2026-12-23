@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { HttpResult, noContent, notFound } from '../http/binding.js';
 import { MIN_DATE } from '../library/records.js';
 import { clrTrim } from '../metadata/whitespace.js';
@@ -18,10 +19,10 @@ type UploadRequest = Pick<IncomingMessage, 'headers'> & {
   iterator(options: { destroyOnReturn: false }): AsyncIterable<Uint8Array | string>;
 };
 type AssetFileSystem = Pick<StorageFileSystem, 'stat' | 'writeFile' | 'unlink'>;
-interface BrandingAssets extends Pick<MetadataImageAssets, 'stat' | 'read' | 'openRead'> {
+interface BrandingAssets extends Pick<MetadataImageAssets, 'stat' | 'read' | 'openRead' | 'vfs'> {
   fileSystem?: AssetFileSystem;
-  resolve(filename: string): PromiseLike<{ localPath?: string | null }>;
-  delete(filename: string): unknown;
+  resolve(filename: string): PromiseLike<{ localPath?: string | null; accessPath?: string }>;
+  delete(filename: string, options?: { ifMatch?: string; signal?: AbortSignal }): unknown;
 }
 interface BrandingImageDelivery {
   result(input: { loaded: { item: object; imageAssets: BrandingAssets }; image: { Path: string; DateModified: string };
@@ -34,6 +35,8 @@ interface BrandingServiceOptions {
   assets?: BrandingAssets;
   fileSystem?: ImageAssetFileSystem;
 }
+type BrandingRevision = { options: ReturnType<BrandingService['getOptions']>; imageVersion: string | null };
+type BrandingCheck = (state: BrandingRevision) => void;
 const missingAsset = (error: unknown) => {
   const code = failureProperty(error, 'code');
   return code === 'ENOENT' || code === 'not-found';
@@ -70,9 +73,38 @@ export class BrandingService {
     task.then(() => this.#active.delete(task), () => this.#active.delete(task));
     return task;
   }
-  updateOptions(options: Partial<BrandingOptions>, check?: (current: ReturnType<BrandingService['getOptions']>) => void) {
+  async #revision(): Promise<BrandingRevision> {
+    const options = this.getOptions({ includeLocation: true });
+    const filename = options.SplashscreenLocation;
+    let imageVersion: string | null = null;
+    if (filename && imagePathApi(filename).isAbsolute(filename) && !filename.includes('\0')) {
+      const signal = this.#lifetime.signal;
+      try {
+        const stat = await this.assets.stat(filename, { signal });
+        if (stat.kind === 'file') {
+          // Replacing an upload of the same type leaves every DTO field
+          // unchanged. Some virtual mounts have no reliable file identity.
+          imageVersion = stat.versionReliability === 'strong' && stat.version
+            ? 'version:' + stat.version
+            : 'content:' + createHash('sha256').update(await this.assets.read(filename, { signal })).digest('hex');
+        }
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!missingAsset(error) && failureProperty(error, 'code') !== 'ENOTDIR') imageVersion = 'unavailable';
+      }
+    }
+    return { options, imageVersion };
+  }
+  revision() { return this.#mutate(() => this.#revision()); }
+  async #checkImage(check: BrandingCheck) {
+    const state = await this.#revision();
+    check(state);
+    if (state.imageVersion === 'unavailable') throw new HttpResult(409);
+    return state.imageVersion;
+  }
+  updateOptions(options: Partial<BrandingOptions>, check?: BrandingCheck) {
     return this.#mutate(() => this.configurationStore.save(options, {
-      check: () => check?.(this.getOptions({ includeLocation: true })),
+      check: check && (async () => check(await this.#revision())),
     }));
   }
   async #exists(filename: string) {
@@ -97,7 +129,7 @@ export class BrandingService {
     return this.images.result({ loaded: { item: {}, imageAssets: this.assets }, image: { Path: filename, DateModified: MIN_DATE },
       options: { ...options, quality: 90 }, context, dlna: false });
   }
-  upload(request: UploadRequest) {
+  upload(request: UploadRequest, check?: BrandingCheck) {
     if (this.#lifetime.signal.aborted) return Promise.reject(this.#lifetime.signal.reason);
     this.#requests.add(request);
     return this.#mutate(async () => {
@@ -110,6 +142,13 @@ export class BrandingService {
       const tooLarge = () => Object.assign(new Error('Splashscreen upload too large.'), { status: 413 });
       const contentLength = Number(request.headers['content-length']);
       if (Number.isFinite(contentLength) && contentLength > maxRawUploadBytes) throw tooLarge();
+      if (check) await this.#checkImage(check);
+      let failedCheck: HttpResult | undefined;
+      const beforePublish = check && (() => this.#checkImage(check).catch(error => {
+        // A storage adapter may translate errors thrown by a byte producer.
+        if (error instanceof HttpResult) failedCheck = error;
+        throw error;
+      }));
       const signal = this.#lifetime.signal;
       async function* bounded(stream: AsyncIterable<Uint8Array | string>) {
         let rawBytes = 0;
@@ -126,6 +165,9 @@ export class BrandingService {
           if (totalBytes > maxUploadBytes) throw tooLarge();
           yield bytes;
         }
+        // The atomic writer still owns its temporary file at this point.
+        // A replacement while the client was sending data must survive.
+        if (beforePublish) await beforePublish();
       }
       const publishAsset = async () => {
         const { fileSystem } = this.assets;
@@ -144,13 +186,15 @@ export class BrandingService {
         else await this.configurationStore.save({ SplashscreenLocation: filename }, { publishAsset });
         return noContent();
       } catch (error) {
+        if (failedCheck) throw failedCheck;
         if (missingAsset(error)) Object.assign(Object(error), { status: 404 });
         throw error;
       }
     }).finally(() => this.#requests.delete(request));
   }
-  deleteSplashscreen() {
+  deleteSplashscreen(check?: BrandingCheck) {
     return this.#mutate(async () => {
+      const version = check && await this.#checkImage(check);
       const filename = this.#options('SplashscreenLocation').SplashscreenLocation;
       if (filename && await this.#exists(filename)) {
         const location = await this.assets.resolve(filename);
@@ -165,8 +209,20 @@ export class BrandingService {
             }
           }
           if (!fileSystem) throw new TypeError("Cannot read properties of undefined (reading 'unlink')");
+          if (check) await this.#checkImage(check);
           await fileSystem.unlink(location.localPath);
-        } else await this.assets.delete(filename);
+        } else {
+          if (check) await this.#checkImage(check);
+          try {
+            const conditional = version?.startsWith('version:') && location.accessPath
+              && this.assets.vfs?.capabilities(location.accessPath).conditionalWrite;
+            await this.assets.delete(filename, { signal: this.#lifetime.signal,
+              ...(conditional && version && { ifMatch: version.slice('version:'.length) }) });
+          } catch (error) {
+            if (failureProperty(error, 'code') === 'version-changed') throw new HttpResult(412);
+            throw error;
+          }
+        }
         await this.configurationStore.save({ SplashscreenLocation: null });
       }
       return noContent();
