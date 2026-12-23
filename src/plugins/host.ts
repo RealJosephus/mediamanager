@@ -11,7 +11,7 @@ import { acquireOperationLease } from '../migration/operation-lease.js';
 import { isLiveTvExtensionKind, liveTvSignalPositions, validateLiveTvExtension, validateLiveTvResult, validateLiveTvStreamRequest,
   validateOwnedLiveTvStream } from './live-tv-contract.js';
 import { inspectPackage, stagePackage, stageInstalledPackage, stageInspectedPackage, verifyRelease, installedImage, imageType, maxPluginPackageBytes, physicalDirectory, officialPackagesPath, validPluginId, nativePluginVersion } from './package.js';
-import { compatiblePluginAbi, PluginCatalog, pluginGuid, pluginManifest } from './repository.js';
+import { compatiblePluginAbi, PluginCatalog, pluginGuid, pluginManifest, type InstalledSelection } from './repository.js';
 import { createConfigurationBinding } from '../core/plugin-configuration.js';
 import { buildPluginCapabilities, type PluginCapabilities, type PluginConfigurationPage } from './plugin-context.js';
 import { PluginPageRegistry } from './configuration-pages.js';
@@ -505,7 +505,6 @@ export interface PluginHostOptions extends PluginHostPaths {
 }
 export type OpenPluginHost = PluginHost & { directory: string; temporary: boolean };
 type InstallPluginOptions = { update?: boolean; expectedId?: string; replace?: boolean; signal?: AbortSignal };
-type InstalledSelection = { digest: string; enabled: boolean };
 type DirectorySelection = { checksum: string; installed?: InstalledSelection; serverVersion?: string };
 
 function isOpenHost(host: PluginHost): host is OpenPluginHost {
@@ -969,8 +968,19 @@ export class PluginHost {
       return this.#install(await stageInspectedPackage(inspected, this.#openedDirectory()), { update, expectedId });
     });
   }
-  installRelease(inspected: InspectedPluginPackage, signal: AbortSignal) { return this.#enqueue(async () => {
+  installRelease(inspected: InspectedPluginPackage, signal: AbortSignal, installed?: InstalledSelection | null) { return this.#enqueue(async () => {
     signal.throwIfAborted();
+    // Repository lookup and download run outside the mutation queue. Recheck
+    // the reviewed installation while holding the same queue as enable/remove.
+    if (installed !== undefined) {
+      const current = this.#state.plugins[inspected.manifest.mediamanager.id];
+      if (installed === null) {
+        if (isInstalled(current)) throw error(409, 'Plugin is already installed.');
+      } else {
+        if (!isInstalled(current)) throw error(409, 'The installed plugin changed.');
+        this.#checkSelection(current, installed);
+      }
+    }
     return this.#install(await stageInspectedPackage(inspected, this.#openedDirectory()), { replace: true, signal });
   }); }
   async #install(staged: PluginPackageDescriptor, {update,expectedId,replace,signal}: InstallPluginOptions) {

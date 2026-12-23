@@ -224,6 +224,15 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal((await request('POST', select + 'bad')).status, 400);
   assert.equal((await request('POST', select + '0'.repeat(64))).status, 409);
   assert.deepEqual(host.nativeList(), []);
+  const pinned = select + pkg.versions[0].checksum + '&assemblyGuid=' + pkg.guid;
+  const pinnedUpdate = pinned + '&installedDigest=' + pkg.versions[0].checksum + '&enabled=true';
+  assert.equal((await request('POST', select + pkg.versions[0].checksum + '&installOnly=true')).status, 400);
+  assert.equal((await request('POST', pinnedUpdate + '&installOnly=true')).status, 400);
+  assert.equal((await request('POST', pinnedUpdate)).status, 409);
+  assert.equal((await request('POST', pinned + '&installOnly=true')).status, 204);
+  assert.equal((await request('POST', pinned + '&installOnly=true')).status, 409);
+  assert.equal((await request('POST', pinned + '&installedDigest=' + '0'.repeat(64) + '&enabled=true')).status, 409);
+  assert.equal((await request('POST', pinnedUpdate)).status, 204);
   assert.equal((await request('POST', select + pkg.versions[0].checksum)).status, 204);
   const base = '/Plugins/' + pkg.guid;
   const namedClient = await (await request('GET', '/Plugins', undefined, 'admin', { 'x-emby-client': 'MediaManager CLI' })).json();
@@ -273,6 +282,7 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   const selection = '?installedDigest=' + detail.NodePackage.digest + '&enabled=true';
   assert.equal((await request('POST', base + '/1.2.3/Disable?enabled=true')).status, 400);
   assert.equal((await request('POST', base + '/1.2.3/Disable' + selection)).status, 204);
+  assert.equal((await request('POST', pinnedUpdate)).status, 409);
   assert.equal((await save(settingsTag, {})).status, 412);
   assert.equal((await request('DELETE', base + '/1.2.3' + selection)).status, 409);
   assert.equal((await request('POST', base + '/1.2.3/Enable?installedDigest=' + '0'.repeat(64) + '&enabled=false')).status, 409);
@@ -282,6 +292,8 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal((await request('DELETE', base+'/1.2.3')).status, 204);
   assert.deepEqual(await (await request('GET','/Plugins', undefined, 'admin', { accept: 'application/json' })).json(), []);
   assert.equal((await request('POST', base+'/Manifest')).status, 404);
+  assert.equal((await request('POST', pinnedUpdate)).status, 409);
+  assert.deepEqual(host.nativeList(), []);
   assert.equal((await request('DELETE', '/Packages/Installing/'+pkg.guid)).status, 204);
   const attempt = '1'.repeat(32);
   assert.equal((await request('DELETE', '/Packages/Installing/' + pkg.guid + '?installationId=bad')).status, 400);

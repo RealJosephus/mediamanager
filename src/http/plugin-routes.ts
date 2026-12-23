@@ -146,9 +146,13 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
   }),options);
   add('POST','/Packages/Installed/{name}',protect(async context=>{
     const reviewed = queryValue(context.query, 'checksum');
+    const previous = selectedInstallation(context);
+    const installOnly = booleanValue(queryValue(context.query, 'installOnly'), 'installOnly', false);
+    if (installOnly && previous) throw httpError(400, 'Choose a first installation or an update.');
     await plugins.catalog.install(repositories(), { name: context.params.name, guid: packageId(context), installationId: installationId(context),
       version: packageVersion(queryValue(context.query,'version')), repositoryUrl: queryValue(context.query,'repositoryUrl'),
       ...(reviewed !== undefined && { checksum: checksum(reviewed) }),
+      installed: installOnly ? null : previous,
       serverVersion: services.serverVersion },
     context.signal);
     return noContent();

@@ -22,6 +22,7 @@ export interface PluginRepository {
 export type PluginRepositories = readonly (PluginRepository | null | undefined)[] | null | undefined;
 type RepositoryLocation = PluginRepository & { Url: string };
 
+export type InstalledSelection = { digest: string; enabled: boolean };
 export interface PluginInstallSelection {
   name?: string | null;
   guid?: string | null;
@@ -29,13 +30,15 @@ export interface PluginInstallSelection {
   version?: string | null;
   repositoryUrl?: string | null;
   checksum?: string;
+  /** null pins a first installation. Omitted for ordinary Jellyfin requests. */
+  installed?: InstalledSelection | null;
   serverVersion?: string;
 }
 
 interface CatalogHost {
   preinstalled?: string | false | null;
   onError(error: unknown): unknown;
-  installRelease(inspected: InspectedPluginPackage, signal: AbortSignal): unknown;
+  installRelease(inspected: InspectedPluginPackage, signal: AbortSignal, installed?: InstalledSelection | null): unknown;
 }
 
 interface CatalogRelease {
@@ -252,10 +255,11 @@ export class PluginCatalog {
     }
     return [...packages.values()].map(pkg => ({ ...pkg, versions: pkg.versions.sort((a, b) => descending(a.version, b.version)) }));
   }
-  async install(repositories: PluginRepositories, { name, guid, installationId, version, repositoryUrl, checksum, serverVersion = '13.0.0' }: PluginInstallSelection,
+  async install(repositories: PluginRepositories, { name, guid, installationId, version, repositoryUrl, checksum, installed, serverVersion = '13.0.0' }: PluginInstallSelection,
     signal: AbortSignal = new AbortController().signal) {
     this.#lifetime.signal.throwIfAborted();
     if (installationId && !guid) throw failure(400, 'A scoped installation requires a package GUID.');
+    if (installed !== undefined && (!guid || !checksum)) throw failure(400, 'A reviewed installation requires a package GUID and checksum.');
     const matches = (entry: CatalogEntry) => {
       if (guid) return entry.info.guid === guid;
       if (name == null) throw new TypeError(`Cannot read properties of ${name} (reading 'toLowerCase')`);
@@ -304,7 +308,7 @@ export class PluginCatalog {
         throw failure(400, 'The downloaded Node plugin identity or version differs from the repository.');
       if (!compatiblePluginAbi(inspected.manifest.mediamanager.targetAbi, serverVersion))
         throw failure(400, 'The downloaded Node plugin requires an incompatible server version.');
-      await this.host.installRelease(inspected, admitted);
+      await this.host.installRelease(inspected, admitted, installed);
     })();
     this.#running.set(key, { controller, operation, installationId });
     try { await operation; } finally { this.#running.delete(key); }
