@@ -4,6 +4,7 @@
   "type": "module",
   "license": "GPL-2.0-only",
   "dependencies": {
+    "@mediamanager/proxy": "https://codeload.github.com/RealJosephus/mediamanager-proxy/tar.gz/refs/heads/main",
     "@mediamanager/server-runtime": "0.1.0",
     "@napi-rs/canvas": "1.0.9",
     "fast-xml-parser": "^5.12.1",

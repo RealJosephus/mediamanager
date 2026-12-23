@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import type { PluginActivationContext, PluginConfigurationPage } from '@mediamanager/plugin-sdk/plugin-context';
 import { createConfigurationBinding, type ConfigurationBinding } from '@mediamanager/plugin-sdk/configuration';
 import { StorageError, StorageErrorCode, waitForStorageRead } from '@mediamanager/plugin-sdk/storage/errors';
+import { isTransformedResponse } from '@mediamanager/plugin-sdk/storage/range';
+
+assert.equal(isTransformedResponse(new Headers({ 'X-Stream-Stripped-Bytes': '0' })), false);
+assert.equal(isTransformedResponse({ 'x-stream-stripped-bytes': ['1234'] }), true);
 
 const binding = createConfigurationBinding({
   getCurrent: () => ({ enabled: true }),
