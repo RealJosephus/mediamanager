@@ -41,10 +41,19 @@ test('version writes check the entire selection before merging and bind splits t
   const split = '/Videos/' + b + '/AlternateSources';
   const emby = '/emby' + split + '/Delete';
   const method = 'POST';
+  // The first PlaybackInfo request probes each unscanned file and commits
+  // its metadata. A selection reviewed before that refresh must be stale.
+  const beforeProbe = await tag(b);
+  for (const id of [a, b, c]) assert.deepEqual(await sources(id), [id]);
   const first = await tag(a), second = await tag(b), third = await tag(c);
-  assert.equal((await request(merge, { method, headers: { 'If-Match': first + ', ' + third } })).status, 412);
-  assert.deepEqual(await sources(a), [a]);
-  assert.deepEqual(await sources(b), [b]);
+  assert.notEqual(beforeProbe, second);
+  for (const other of [beforeProbe, third]) {
+    assert.equal((await request(merge, { method, headers: { 'If-Match': first + ', ' + other } })).status, 412);
+    assert.deepEqual(await sources(a), [a]);
+    assert.deepEqual(await sources(b), [b]);
+    assert.equal(await tag(a), first);
+    assert.equal(await tag(b), second);
+  }
   const headers = { 'If-Match': first + ', ' + second };
   const writes = await Promise.all([request(merge, { method, headers }), request(merge, { method, headers })]);
   assert.deepEqual(writes.map(row => row.status).sort(), [204, 412]);
