@@ -303,6 +303,16 @@ class PluginScope {
           const position=positions[key];
           const signal=scopedSignal(position===undefined?undefined:fields(args[position]).signal,scope.controller.signal);
           signal.throwIfAborted();
+          if(kind==='listings'&&key==='downloadArtwork') {
+            const options=fields(args[2]);
+            // The download is part of this invocation, even if a provider
+            // omits its own cancellation signal or returns before awaiting it.
+            if(typeof options.download==='function')args[2]={...options,
+              download:(credential?:string,caller?:AbortSignal)=>{
+                signal.throwIfAborted();
+                return scope.track(callMember(options,'download',[credential,scopedSignal(caller,signal)]));
+              }};
+          }
           const rawProfiles = kind === 'tuner' && Array.isArray(fields(target).deviceProfiles)
             ? (fields(target).deviceProfiles as readonly string[]) : undefined;
           let liveSourceId: string | undefined;

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createSchedulesDirectProvider } from '../../plugins/schedules-direct/provider.js';
-import { LiveTvCountriesClient, removeSchedulesDirectArtworkToken } from '../../src/core/live-tv-countries.js';
+import { LiveTvCountriesClient, removeSchedulesDirectArtworkToken } from '../../plugins/schedules-direct/countries.js';
 import { compileOracle } from '../../tools/validation/oracle.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
 import { testFileSystem } from '../storage/plugin-files.ts';

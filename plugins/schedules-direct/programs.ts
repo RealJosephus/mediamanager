@@ -2,6 +2,7 @@ import { dateTicks } from '@mediamanager/plugin-sdk/library/records';
 import { fields, optionalResponseText, requiredFields, responseArray, responseIterable, responseText } from './response.js';
 import type { ResponseFields } from './response.js';
 import type { ListingsDate } from '@mediamanager/plugin-sdk/live-tv/listings-provider-types';
+import { removeSchedulesDirectArtworkToken } from './countries.js';
 import type { SchedulesDirectImagePolicy } from './provider.js';
 
 interface ScheduleProgramClient {
@@ -79,7 +80,7 @@ async function artwork(entries: unknown, { api, imagePolicy, listingId }: Schedu
     const uri = image.uri;
     if (typeof uri !== 'string' || !uri.trim()) continue;
     const absolute = /^https?:\/\//iu.test(uri);
-    let url = absolute ? uri : api + '/image/' + uri;
+    let url = removeSchedulesDirectArtworkToken(absolute ? uri : api + '/image/' + uri);
     if (url.startsWith(api + '/image/') && /^[a-f0-9]{32}$/iu.test(listingId ?? '')) {
       const location = new URL(url);
       location.hash = 'listing=' + listingId;

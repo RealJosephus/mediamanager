@@ -4,6 +4,8 @@ import { clrTrim } from '../metadata/whitespace.js';
 import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { libraryError } from './records.js';
 import { failureProperty } from '../core/operation-failure.js';
+import { nativeGuideImage, nativeTunerChannelId, withoutQueryCredential } from './live-tv-identities.js';
+import type { ArtworkDownload } from '../metadata/images.js';
 import type { LiveTvChannelMapping, LiveTvCheck, LiveTvConfigurationStore, LiveTvListingsConfiguration } from '../core/live-tv-configuration-store.js';
 import type { PluginHost } from '../plugins/host.js';
 import type { ListingsDate, ListingsRequest, LiveTvListingsProvider } from '../plugins/listings-provider-types.js';
@@ -91,8 +93,7 @@ function mappedChannel(channel: LiveTvTunerChannel, mappings: MappingList, epg: 
     if (found) return found;
   }
   if (!blank(channel.TunerChannelId)) {
-    let id = channel.TunerChannelId!;
-    if (/\.json\.schedulesdirect\.org/iu.test(id)) id = id.replace(/\.json\.schedulesdirect\.org/giu, '').replace(/^I+/u, '');
+    const id = nativeTunerChannelId(channel.TunerChannelId!);
     const found = epg!.ids.get(ordinalIgnoreCaseKey(mapped(id)));
     if (found) return found;
   }
@@ -115,7 +116,7 @@ export class LiveTvSourcesService {
   #closed = false;
   #closing: Promise<void> | undefined;
   #operations = new Set<Promise<unknown>>();
-  #epgChannels = new Map<string, EpgChannels>();
+  #epgChannels = new Map<string, { provider: WeakRef<LiveTvListingsProvider>; channels: EpgChannels }>();
 
   declare readonly liveTv: SourceOptions['liveTv'];
   declare readonly plugins: SourceOptions['plugins'];
@@ -358,25 +359,48 @@ export class LiveTvSourcesService {
     });
   }
 
-  schedulesDirectArtworkToken(signal: AbortSignal, listingId?: Text) {
-    return this.#run(false, async (access: SourceRead) => {
-      for (const { provider, info } of await this.#providers(access)) {
-        if (!equals(provider.type, 'SchedulesDirect') || !provider.artworkToken) continue;
-        if (listingId && !equals(info.Id, listingId)) continue;
-        const token = await provider.artworkToken(info, { signal });
-        if (token) return token;
-      }
-      return null;
-    });
+  artworkProvider(address: string) {
+    let host: string;
+    try { host = new URL(address.split('|', 1)[0]).hostname.toLowerCase().replace(/\.+$/u, ''); }
+    catch { return undefined; }
+    const seen = new Set<string>();
+    for (const provider of this.plugins.entries('listings')) {
+      const key = ordinalIgnoreCaseKey(provider.type);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (provider.artworkHosts?.some(name => host === name.toLowerCase() || host.endsWith('.' + name.toLowerCase()))) return provider;
+    }
+    return undefined;
+  }
+
+  artworkAddress(address: string) {
+    const credential = this.artworkProvider(address)?.artworkCredential;
+    return credential ? withoutQueryCredential(new URL(address), credential) : nativeGuideImage(address);
+  }
+
+  resolveArtwork(address: string): ArtworkDownload | undefined {
+    const provider = this.artworkProvider(address);
+    if (!provider?.downloadArtwork) {
+      const url = nativeGuideImage(address);
+      return url === address ? undefined : { url };
+    }
+    const credential = provider.artworkCredential;
+    const url = credential ? withoutQueryCredential(new URL(address), credential) : nativeGuideImage(address);
+    return { url, owner: provider, credential, read: options => this.#run(false, async (access: SourceRead) => {
+      const accounts = (await this.#providers(access)).filter(entry => entry.provider === provider)
+        .map(({ info }) => structuredClone(info));
+      return provider.downloadArtwork!(url, accounts, options);
+    }) };
   }
 
   async #epg(provider: LiveTvListingsProvider, info: LiveTvListingsConfiguration, enableCache: boolean, options: ListingsRequest): Promise<EpgChannels> {
     if (enableCache && info.Id == null) throw libraryError(400, 'Value cannot be null.');
     const key = info.Id == null ? null : ordinalIgnoreCaseKey(info.Id);
-    if (enableCache && this.#epgChannels.has(key!)) return this.#epgChannels.get(key!)!;
+    const cached = enableCache ? this.#epgChannels.get(key!) : undefined;
+    if (cached?.provider.deref() === provider) return cached.channels;
     const channels = epgChannels(await provider.getChannels(info, options));
     if (key === null) throw libraryError(400, 'Value cannot be null.');
-    this.#epgChannels.set(key, channels);
+    this.#epgChannels.set(key, { provider: new WeakRef(provider), channels });
     return channels;
   }
 
@@ -475,11 +499,11 @@ export class LiveTvSourcesService {
     });
   }
 
-  getCountries() {
+  getCountries(type: string) {
     return this.#run(false, () => {
-      const provider = this.plugins.entries('listings').find(entry => typeof entry.getCountries === 'function');
+      const provider = this.plugins.entries('listings').find(entry => equals(entry.type, type));
       if (provider?.getCountries) return provider.getCountries();
-      throw libraryError(503, 'Schedules Direct country discovery requires its listings provider plugin.');
+      throw libraryError(503, 'Country discovery requires an active listings provider.');
     });
   }
 

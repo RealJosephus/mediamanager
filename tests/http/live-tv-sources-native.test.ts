@@ -450,7 +450,8 @@ test('M3U XMLTV source management matches actual native HTTP, configuration and 
       application = await startNode(); nodeEngine.origin = 'http://127.0.0.1:' + application.networkHost.listeners.find((entry) => entry.scheme === 'http')!.port;
       report.stages.push({ name: 'node cold restart', before, after: await capture(nodeEngine) }); } };
     application = await startNode(); nodeEngine.origin = 'http://127.0.0.1:' + application.networkHost.listeners.find((entry) => entry.scheme === 'http')!.port;
-    assert.ok(application.liveTvSources && application.liveTvTuners && application.liveTvGuide && application.liveTvCountries);
+    assert.ok(application.liveTvSources && application.liveTvTuners && application.liveTvGuide);
+    assert.ok(application.plugins.entries('listings').some(provider => provider.getCountries));
     await scenario(nodeEngine);
     assert.deepEqual(canonicalRows(nodeEngine.baseline!.database), canonicalRows(nativeEngine.baseline!.database), 'Both HTTP sequences must begin with the same stopped transferred rows.');
     report.inventories = { native: nativeEngine.inventory, node: nodeEngine.inventory };

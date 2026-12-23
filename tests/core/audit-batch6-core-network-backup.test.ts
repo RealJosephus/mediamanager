@@ -6,7 +6,7 @@ import test from 'node:test';
 import { BrandingConfigurationStore } from '../../src/branding/configuration.js';
 import { parseInvariantDate } from '../../src/core/invariant-date-parse.js';
 import { LiveTvConfigurationStore } from '../../src/core/live-tv-configuration-store.js';
-import { LiveTvCountriesClient } from '../../src/core/live-tv-countries.js';
+import { LiveTvCountriesClient } from '../../plugins/schedules-direct/countries.js';
 import { compileNativeBackreferences } from '../../src/core/native-ignore-backreferences.js';
 import { NativeIgnoreRules } from '../../src/library/ignore-rules.js';
 import { requestUrl } from '../../src/network/http-request.js';

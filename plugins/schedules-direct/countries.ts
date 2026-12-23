@@ -1,19 +1,19 @@
 import path from 'node:path';
 import * as fs from 'node:fs/promises';
-import { decodeNativeText } from './native-text.js';
-import { parseInvariantDate } from './invariant-date-parse.js';
-import { failureProperty } from './operation-failure.js';
-import { clrTrim } from '../metadata/whitespace.js';
+import { decodeNativeText } from '@mediamanager/plugin-sdk/core/native-text';
+import { parseInvariantDate } from '@mediamanager/plugin-sdk/core/invariant-date-parse';
+import { fields } from './response.js';
+import { clrTrim } from '@mediamanager/plugin-sdk/metadata/whitespace';
 
 const countryUrl = 'https://json.schedulesdirect.org/20141201/available/countries';
 const nativeResponseArrayBuffer = typeof Response === 'function' ? new Response().arrayBuffer : null;
 const cacheMilliseconds = 7 * 86400000;
 const ioCodes: ReadonlySet<unknown> = new Set(['EIO', 'ENOENT', 'ENOTDIR', 'EMFILE', 'ENFILE', 'EBUSY', 'ENOSPC', 'EEXIST', 'ENAMETOOLONG', 'EROFS', 'EFBIG', 'EINVAL']);
-const io = (error: unknown) => ioCodes.has(failureProperty(error, 'code'));
+const io = (error: unknown) => ioCodes.has(fields(error).code);
 const unavailable = () => Object.assign(new Error('Live TV country discovery has closed.'), { status: 503 });
 
 function httpFailure(reason: unknown) {
-  const detail = (key: string) => failureProperty(reason, key);
+  const detail = (key: string) => fields(reason)[key];
   const error = new Error(`${detail('message') ?? 'The country discovery HTTP request failed.'}`, { cause: reason });
   return Object.assign(error,
     Object.fromEntries(['code', 'statusCode', 'errors'].filter(key => detail(key) !== undefined).map(key => [key, detail(key)])),
@@ -23,7 +23,7 @@ function httpFailure(reason: unknown) {
 
 function operationFailure(errors: readonly unknown[]): unknown {
   if (errors.length === 1) return errors[0];
-  const primary = errors[0], detail = (key: string) => failureProperty(primary, key);
+  const primary = errors[0], detail = (key: string) => fields(primary)[key];
   const failure = new AggregateError(errors, `${detail('message') ?? 'Country cache cleanup failed.'}`, { cause: primary });
   return Object.assign(failure, Object.fromEntries(['code', 'status', 'statusCode']
     .filter(key => detail(key) !== undefined).map(key => [key, detail(key)])));
@@ -224,7 +224,7 @@ export class LiveTvCountriesClient {
     return this.#admit(async () => {
       if (!isSchedulesDirectUrl(url)) return false;
       if (error == null) throw new TypeError(`Cannot read properties of ${error} (reading 'sdCode')`);
-      const code = failureProperty(error, 'sdCode');
+      const code = fields(error).sdCode;
       if (code == null) {
         if (++this.#consecutiveFailures === 10) await this.#markLimit(false);
         return false;
@@ -266,7 +266,7 @@ export class LiveTvCountriesClient {
       let modified;
       try { modified = (await this.fileSystem.stat(filename)).mtimeMs; }
       catch (error) {
-        const code = failureProperty(error, 'code');
+        const code = fields(error).code;
         if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
         modified = Date.parse('1601-01-01T00:00:00Z');
       }

@@ -85,6 +85,12 @@ A listings provider can register an HTML page and an AMD controller for the Emby
 
 The resources are public. Use the current administrator session to load settings and save one provider through `POST /LiveTv/ListingProviders?ValidateListings=true`. Keep unrelated tuners and existing channel mappings intact. See the [XMLTV editor](../../plugins/xmltv/setup.ts) for the complete lifecycle.
 
+### Guide artwork
+
+Declare `artworkHosts` as DNS names. Each includes its subdomains. The first active provider of a listings type owns its configured accounts. The host gives `downloadArtwork(url, accounts, request)` detached copies of those accounts and a single read of the original public address. Set `artworkCredential` to a query parameter name to remove previous credentials from guide entries. Supply the current value only to `request.download(value, request.signal)` over HTTPS. The host strips that value on redirects, limits response bytes, verifies image signatures and isolates cached data by activation.
+
+Return the image from `request.download` unchanged. A JSON error response supplies `status` and `json` with a 64 KiB limit. Translate it into a provider error without exposing credentials. Use `canDownloadImage`, `reportImageSuccess` and `reportImageFailure` to track quota and rejection state. A true failure result removes the rejected image from the guide. Own caches with `context.own` and release them when disabled. See the [listings contract](../../src/plugins/listings-provider-types.ts) and [Schedules Direct provider](../../plugins/schedules-direct/provider.ts).
+
 The catalog identifies Node packages by `mediamanager.id` and skips entries that contain only Jellyfin .NET metadata. The installer checks that the package ID and version match the repository entry. To specify a minimum server version, set `targetAbi` (for example, `13.0.0.0`) in the repository's version object and in the package's `mediamanager` object.
 
 ## Manage repositories and plugins

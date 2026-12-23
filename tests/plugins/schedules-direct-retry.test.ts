@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
 import { createSchedulesDirectProvider } from '../../plugins/schedules-direct/provider.js';
 import { MetadataImages } from '../../src/metadata/images.js';
+import { artworkSources } from '../helpers/listings-artwork.ts';
+import { pluginFixture } from './fixture.ts';
 
 const start = '2025-03-01T12:00:00Z', end = '2025-03-01T13:00:00Z';
 const account = { Username: 'user', Password: 'example', ListingsId: 'A' };
@@ -76,23 +79,52 @@ test('artwork leaves the renewed session token out of the guide URL', async () =
   assert.ok(typeof program.ImageUrl === 'string');
   assert.equal(new URL(program.ImageUrl).searchParams.has('token'), false);
   assert.equal(new URL(program.ImageUrl).hash, '#listing=' + listingId);
-  assert.equal(await provider.artworkToken(account), 'fixture-2');
+  await provider.downloadArtwork(program.ImageUrl, [{ ...account, Id: listingId }], {
+    async download(credential) {
+      assert.equal(credential, 'fixture-2');
+      return { bytes: Buffer.from('PNG'), mimeType: 'image/png', contentLength: 3 };
+    },
+  });
 });
 
 test('artwork authorizes only the download and keeps the configured listing identity', async t => {
   const listingId = 'c05260e9063a4d5f9a635a350424d161';
   const png = await readFile(new URL('../images/fixtures/splashscreen/assets/portrait.png', import.meta.url));
   const requested: URL[] = [];
+  const fixture = await pluginFixture(t, { options: { 'schedules-direct': {
+    fetch: async (url: string, init: RequestInit) => {
+      assert.equal(routeOf(url), '/token');
+      assert.equal(JSON.parse(String(init.body)).username, 'user');
+      return Response.json({ message: 'OK', token: 'sample-current-token' });
+    },
+  } } });
+  await fixture.host.connect({});
+  await fixture.host.install(path.resolve('plugins/schedules-direct'));
+  const sources = artworkSources(fixture.host, [
+    { ...account, Type: 'SchedulesDirect', Id: '0'.repeat(32), Username: 'other' },
+    { ...account, Type: 'SchedulesDirect', Id: listingId },
+  ]);
+  t.after(() => sources.close());
   const service = new MetadataImages({
     lookup: async () => ['93.184.216.34'],
-    schedulesDirectArtworkToken: (_signal, id) => { assert.equal(id, listingId); return 'sample-current-token'; },
+    resolveArtwork: url => sources.resolveArtwork(url),
     fetch: async url => { requested.push(new URL(url)); return new Response(png, { headers: { 'Content-Type': 'image/png' } }); }
   });
   t.after(() => service.close());
   const address = `https://json.schedulesdirect.org/20141201/image/fixture.png#listing=${listingId}`;
-  const result = await service.download(address);
+  const legacy = address.replace('#', '?ToKeN=expired&token=old#');
+  assert.equal(sources.artworkAddress(legacy), address);
+  const result = await service.download(legacy);
   assert.deepEqual(result.bytes, png);
+  assert.deepEqual((await service.download(address)).bytes, png);
   assert.equal(requested.length, 1);
   assert.equal(requested[0].searchParams.get('token'), 'sample-current-token');
   assert.equal(requested[0].hash, '');
+  assert.equal(requested[0].searchParams.size, 1);
+  await service.download(address.replace('json.', 'art.'));
+  assert.equal(requested[1].searchParams.size, 0);
+  await fixture.host.setEnabled('schedules-direct', false);
+  await service.download(legacy);
+  assert.equal(requested.length, 3);
+  assert.equal(requested[2].searchParams.size, 0);
 });

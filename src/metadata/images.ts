@@ -2,7 +2,7 @@ import { imagePathApi, imageIdentityPath, isPhotoOriginal, readImageMetadataByte
 import { isIsoBmffImageHeader } from '../images/xml-image.js';
 import { checkSvg } from '../images/processor.js';
 import { imageSavePaths, internalImagePath, multipleImages, containingImageFolder } from './image-paths.js';
-import { isSchedulesDirectUrl, removeSchedulesDirectArtworkToken, schedulesDirectArtworkUrl } from '../core/live-tv-countries.js';
+import type { ListingsArtworkRequest } from '../plugins/listings-provider-types.js';
 import { safeOutboundFetch } from './outbound-fetch.js';
 import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { clrTrim } from './whitespace.js';
@@ -92,6 +92,12 @@ interface ImageUpdateOptions<Image extends MetadataExistingImageRow> {
 }
 export interface ImageBytes { bytes: Uint8Array; mimeType: string; contentLength?: number | null }
 interface DownloadedImage extends ImageBytes { bytes: Buffer; contentLength: number | null }
+export interface ArtworkDownload {
+  url: string;
+  owner?: object;
+  credential?: string;
+  read?(request: ListingsArtworkRequest): Promise<DownloadedImage>;
+}
 interface CachedImage extends DownloadedImage { expires: number }
 interface ImageRemoteInput extends RemoteMetadataImage { Url: string }
 interface ImageRemoteSource extends ImageRemoteInput { Type: ImageKind }
@@ -136,7 +142,7 @@ interface MetadataImagesOptions {
   allowPrivateAddresses?: boolean;
   lookup?: OutboundFetchOptions['lookup'];
   validateProviderImageBytes?: boolean;
-  schedulesDirectArtworkToken?(signal: AbortSignal, listingId?: string): string | null | undefined | PromiseLike<string | null | undefined>;
+  resolveArtwork?(url: string): ArtworkDownload | undefined;
 }
 
 const same = (a: string, b: string) => ordinalIgnoreCaseKey(a) === ordinalIgnoreCaseKey(b);
@@ -345,12 +351,14 @@ export class MetadataImages {
   declare allowPrivateAddresses: boolean;
   declare lookup?: OutboundFetchOptions['lookup'];
   declare validateProviderImageBytes: boolean;
-  declare schedulesDirectArtworkToken?: MetadataImagesOptions['schedulesDirectArtworkToken'];
+  #artworkOwners = new WeakMap<object, number>();
+  #nextArtworkOwner = 0;
+  declare resolveArtwork?: MetadataImagesOptions['resolveArtwork'];
   constructor({ fetch = globalThis.fetch, now = () => Date.now(), logger = { error() {} }, processor = new ImageProcessor({ logger }), monitor,
     maxImageBytes = 50 * 1024 * 1024, maxCacheBytes = 64 * 1024 * 1024, maxCacheEntries = 256, timeoutMs = 30_000,
-    allowPrivateAddresses = false, lookup, validateProviderImageBytes = false, schedulesDirectArtworkToken }: MetadataImagesOptions = {}) {
+    allowPrivateAddresses = false, lookup, validateProviderImageBytes = false, resolveArtwork }: MetadataImagesOptions = {}) {
     Object.assign(this, { fetch, now, logger, processor, monitor, maxImageBytes, maxCacheBytes, maxCacheEntries, timeoutMs,
-      allowPrivateAddresses, lookup, validateProviderImageBytes, schedulesDirectArtworkToken });
+      allowPrivateAddresses, lookup, validateProviderImageBytes, resolveArtwork });
   }
   #runOperation<Result>(signal: AbortSignal | undefined, operation: (signal: AbortSignal) => Promise<Result>) {
     this.#lifetime.signal.throwIfAborted();
@@ -662,57 +670,106 @@ export class MetadataImages {
     return changed;
   }
   async download(url: string, signal?: AbortSignal) {
-    url = removeSchedulesDirectArtworkToken(url);
+    const source = this.resolveArtwork?.(url);
+    url = source?.url ?? url;
     let parsed;
     try { parsed = new URL(url); } catch { throw Object.assign(new Error('The image URL is invalid.'), { code: 'http-error', status: 400 }); }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       throw Object.assign(new Error(`Unsupported image URL scheme '${parsed.protocol}'.`), { code: 'http-error', status: 400 });
     }
+    // An extension from a new activation must not inherit an older download or
+    // reuse authenticated bytes from a disabled provider.
+    let key = url;
+    if (source?.owner) {
+      let generation = this.#artworkOwners.get(source.owner);
+      if (generation === undefined) this.#artworkOwners.set(source.owner, generation = ++this.#nextArtworkOwner);
+      key = generation + '\0' + url;
+    }
     signal = signal ? AbortSignal.any([signal, this.#lifetime.signal]) : this.#lifetime.signal;
     while (true) {
       signal.throwIfAborted();
-      const running = this.#requests.get(url);
+      const running = this.#requests.get(key);
       if (!running) break;
       await waitForDownload(running, signal);
     }
     this.#expireCache();
-    const cached = this.#cache.get(url); if (cached) return cached;
+    const cached = this.#cache.get(key); if (cached) return cached;
     const task = (async () => {
       const requestSignal = this.timeoutMs > 0 ? AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]) : signal;
-      let response;
-      const artworkUrl = schedulesDirectArtworkUrl(url);
-      try {
-        let token: string | null | undefined;
-        if (artworkUrl) {
-          const listingId = /^#listing=([a-f0-9]{32})$/iu.exec(artworkUrl.hash)?.[1];
-          artworkUrl.hash = '';
-          token = await this.schedulesDirectArtworkToken?.(requestSignal, listingId);
-          if (token) artworkUrl.searchParams.set('token', token);
+      let value;
+      if (source?.read) value = await this.#readArtwork(source, requestSignal);
+      else {
+        let response;
+        try {
+          response = await safeOutboundFetch(url, { fetch: this.fetch, signal: requestSignal,
+            allowPrivateAddresses: this.allowPrivateAddresses === true, lookup: this.lookup });
+        } catch (error) {
+          if (signal.aborted || failureProperty(error, 'name') === 'AbortError') throw error;
+          throw downloadFailure(error, 'http-error');
         }
-        response = await safeOutboundFetch(artworkUrl?.href ?? url, {
-          fetch: this.fetch,
-          signal: requestSignal,
-          allowPrivateAddresses: !artworkUrl && this.allowPrivateAddresses === true,
-          ...(token && { redirectUrl: target => {
-            for (const [name, value] of [...target.searchParams]) if (value === token) target.searchParams.delete(name, value);
-            return target;
-          } }),
-          lookup: this.lookup,
-        });
+        value = await this.#readResponse(response, url, requestSignal, { validateMagic: true });
       }
-      catch (error) {
-        if (signal?.aborted || failureProperty(error, 'name') === 'AbortError') throw error;
-        if (artworkUrl) {
-          const sdCode = failureProperty(error, 'sdCode');
-          throw Object.assign(new Error('Schedules Direct artwork could not be fetched.'),
-            { code: 'http-error', status: failureProperty(error, 'status') ?? 502, ...(sdCode ? { sdCode } : {}) });
-        }
-        throw downloadFailure(error, 'http-error');
-      }
-      const value = await this.#readResponse(response, url, requestSignal, { validateMagic: true });
-      const entry = { ...value, expires: this.now() + 10000 }; this.#storeCacheEntry(url, entry); this.#expireCache(); return entry;
+      const entry = { ...value, expires: this.now() + 10000 }; this.#storeCacheEntry(key, entry); this.#expireCache(); return entry;
     })();
-    this.#requests.set(url, task); try { return await task; } finally { this.#requests.delete(url); }
+    this.#requests.set(key, task); try { return await task; } finally { this.#requests.delete(key); }
+  }
+  async #readArtwork(source: ArtworkDownload, signal: AbortSignal) {
+    const lifetime = new AbortController();
+    let transfer: ReturnType<ListingsArtworkRequest['download']> | undefined;
+    const download: ListingsArtworkRequest['download'] = (credential, caller) => {
+      if (transfer || lifetime.signal.aborted) throw new Error('The artwork request has already been used.');
+      const active = AbortSignal.any([signal, lifetime.signal, ...(caller ? [caller] : [])]);
+      transfer = this.#fetchArtwork(source, active, credential);
+      return transfer;
+    };
+    try {
+      const result = await source.read!({ signal, download });
+      // Only a completed host read may enter the cache.
+      if (!transfer || result !== await transfer) throw new TypeError('Expected the downloaded artwork.');
+      signal.throwIfAborted();
+      return result;
+    } finally {
+      lifetime.abort();
+      await transfer?.catch(() => {});
+    }
+  }
+  async #fetchArtwork(source: ArtworkDownload, signal: AbortSignal, credential?: string) {
+    const address = new URL(source.url);
+    address.hash = '';
+    if (credential !== undefined) {
+      if (typeof credential !== 'string' || !credential || !source.credential || address.protocol !== 'https:') {
+        throw new TypeError('Artwork authorization requires a declared HTTPS query credential.');
+      }
+      address.searchParams.set(source.credential, credential);
+    }
+    let response;
+    try {
+      response = await safeOutboundFetch(address, {
+        fetch: this.fetch, signal, lookup: this.lookup,
+        redirectUrl: target => {
+          if (credential) for (const [name, value] of [...target.searchParams]) {
+            if (value === credential || name.toLowerCase() === source.credential!.toLowerCase()) target.searchParams.delete(name);
+          }
+          return target;
+        },
+      });
+    } catch (error) {
+      signal.throwIfAborted();
+      throw Object.assign(new Error('Guide artwork could not be fetched.'),
+        { code: 'http-error', status: failureProperty(error, 'status') ?? 502 });
+    }
+    if (!response.headers.get('content-type')?.toLowerCase().includes('json')) {
+      return this.#readResponse(response, source.url, signal, { validateMagic: true });
+    }
+    // Error envelopes are untrusted. Keep them out of the image cache and logs.
+    const limit = this.maxImageBytes > 0 ? Math.min(this.maxImageBytes, 65536) : 65536;
+    let json: unknown = null;
+    try {
+      const bytes = await readStreamWithLimit(response, limit, signal, () => new Error('Oversized artwork error.'));
+      if (bytes.length) json = JSON.parse(bytes.toString('utf8'));
+    } catch { signal.throwIfAborted(); }
+    finally { await response.body?.cancel().catch(() => {}); }
+    return { status: response.ok ? 404 : response.status, json };
   }
   async close() {
     this.#lifetime.abort(); clearTimeout(this.#cacheTimer); this.#cacheTimer = undefined; this.#cache.clear(); this.#cacheBytes = 0;
@@ -721,18 +778,6 @@ export class MetadataImages {
   async #readResponse(response: ImageProviderResponse, url: string, signal?: AbortSignal, { validateMagic = false } = {}): Promise<DownloadedImage> {
     try {
       const limit = this.maxImageBytes;
-      if (isSchedulesDirectUrl(url) && response.headers.get('content-type')?.includes('json')) {
-        const errorLimit = limit > 0 ? Math.min(limit, 65536) : 65536;
-        let result: unknown = null;
-        try {
-          const errorBytes = await readStreamWithLimit(response, errorLimit, signal,
-            () => Object.assign(new Error('Schedules Direct error payload exceeded limit.'), { code: 'http-error', status: 413 }));
-          result = errorBytes.length ? JSON.parse(errorBytes.toString('utf8')) : null;
-        } catch { result = null; }
-        throw Object.assign(new Error('Schedules Direct did not return an image.'), {
-          code: 'http-error', status: response.ok ? 404 : response.status, sdCode: failureProperty(result, 'code'),
-        });
-      }
       if (!response.ok) throw Object.assign(new Error(`Image download returned HTTP ${response.status}.`), { code: 'http-error', status: response.status });
       let mimeType = response.headers.get('content-type')?.split(';')[0];
       if (!mimeType && /\/imagecache\//i.test(url)) mimeType = 'image/png';

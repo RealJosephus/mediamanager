@@ -20,6 +20,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
 import { currentNativeReference } from '../../tools/compat/current-native-reference.ts';
 import { LiveTvGuideImages } from '../../src/library/live-tv-guide-images.js';
+import { artworkSources } from '../helpers/listings-artwork.ts';
+import { pluginFixture } from '../plugins/fixture.ts';
 import { createNativeItemCohort } from '../../src/library/native-item-cohort.js';
 import { newNativeItemEntity } from '../../src/library/native-item-entity.js';
 import { internalImagePath } from '../../src/metadata/image-paths.js';
@@ -128,6 +130,12 @@ async function setup(t: import('node:test').TestContext, sample: GuideSample,
   const updates = decorateUpdates?.(fixture.host.updates, fixture) ?? fixture.host.updates;
   fixture.host.images.allowPrivateAddresses = true;
   const images = fixture.host.images as WritableTestDouble<typeof fixture.host.images>;
+  const plugins = await pluginFixture(t);
+  await plugins.host.connect({});
+  await plugins.host.install(path.resolve('plugins/schedules-direct'));
+  const sources = artworkSources(plugins.host, []);
+  t.after(() => sources.close());
+  images.resolveArtwork = url => sources.resolveArtwork(url);
   images.lookup = async hostname => {
     assert.equal(hostname, 'guide.schedulesdirect.org');
     return ['93.184.216.34'];

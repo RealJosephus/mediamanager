@@ -17,7 +17,6 @@ import { LiveTvSourcesService } from './library/live-tv-sources-service.js';
 import { LiveTvTunerService } from './library/live-tv-tuner-service.js';
 import { LiveTvGuideService } from './library/live-tv-guide-service.js';
 import { LiveTvGuideImages } from './library/live-tv-guide-images.js';
-import { LiveTvCountriesClient } from './core/live-tv-countries.js';
 import { LiveTvMediaSources } from './library/live-tv-media-sources.js';
 import { createIntroPathResolver } from './library/intro-path-resolver.js';
 import { guid, nonemptyId, libraryError, sameId } from './library/records.js';
@@ -595,7 +594,7 @@ export async function createRuntime(options: RuntimeOptions) {
     processor: imageProcessor, logger,
     allowPrivateAddresses: imageOptions.allowPrivateAddresses === true,
     validateProviderImageBytes: true,
-    schedulesDirectArtworkToken: (signal, listingId) => liveTvSources?.schedulesDirectArtworkToken(signal, listingId),
+    resolveArtwork: url => liveTvSources?.resolveArtwork(url),
   });
   const similarItems = new SimilarItemsManager({ fileSystem, extensions: () => plugins.entries('similar'),
     get cachePath() { return metadataOptions.similarCachePath ?? applicationPaths.cachePath; },
@@ -812,17 +811,12 @@ export async function createRuntime(options: RuntimeOptions) {
   if (liveTvRecordingFolders) rollback.push(() => liveTvRecordingFolders.close());
   liveTvRecordingFolders?.start();
   let liveTvTuners: LiveTvTunerService | undefined, liveTvGuideImages: LiveTvGuideImages | undefined,
-    liveTvGuide: LiveTvGuideService | undefined, liveTvCountries: LiveTvCountriesClient | undefined,
+    liveTvGuide: LiveTvGuideService | undefined,
     guideTaskConfiguration: ReturnType<LiveTvService['admitRead']> | undefined, liveTvDvr: LiveTvDvr | undefined;
   const hasItemCreation = (service: LibraryService): service is LibraryService & { itemCreation: ItemCreationService } =>
     service.itemCreation !== undefined;
   if (liveTvRecordingFolders && hasCachePath(applicationPaths) && libraryContext && itemCreation && hasItemCreation(library)
     && itemDeletion && metadataScanner && metadataUpdates) {
-    const countries = liveTvCountries = new LiveTvCountriesClient({
-      fileSystem, get cachePath() { return applicationPaths.cachePath; }, userAgent: `MediaManager/${serverVersion}`
-    });
-    rollback.push(() => countries.close());
-    await countries.initialize();
     const sources = liveTvSources = new LiveTvSourcesService({ liveTv, plugins, onError,
       getCulture: () => localization.context.culture,
       refreshGuide: () => { void tasks.cancelIfRunningAndQueue(refreshGuideTaskId).catch(error => {
@@ -877,8 +871,10 @@ export async function createRuntime(options: RuntimeOptions) {
       rollback.push(() => dvr.close());
     }
     const guideImages = liveTvGuideImages = new LiveTvGuideImages({ store, linkedChildren, loadContext: libraryContext, itemCreation,
-      updates: metadataUpdates, images: metadataImages, canDownloadImage: url => countries.canDownloadImage(url),
-      reportImageSuccess: url => countries.reportImageSuccess(url), reportImageFailure: (url, error) => countries.reportImageFailure(url, error),
+      updates: metadataUpdates, images: metadataImages,
+      canDownloadImage: url => sources.artworkProvider(url)?.canDownloadImage?.(url) ?? true,
+      reportImageSuccess: url => sources.artworkProvider(url)?.reportImageSuccess?.(url),
+      reportImageFailure: (url, error) => sources.artworkProvider(url)?.reportImageFailure?.(url, error) ?? false,
       onError, runWorker: operation => store.runChild(() => libraryContext.withDetachedScope(operation)) });
     rollback.push(() => guideImages.close());
     const guideServices = () => [tuners];
@@ -990,7 +986,7 @@ export async function createRuntime(options: RuntimeOptions) {
     readSegmentCreditFrames: probe && ((item: SegmentItem, start: number, duration: number, signal?: AbortSignal) =>
       readCreditFrames(probe, playback.accessPath(item), start, duration, signal)),
     channels, liveTv, liveTvTimers, liveTvDvr, liveTvRecordings, liveTvRecordingFolders, liveTvSources, liveTvTuners,
-    liveTvMediaSources, liveStreams, liveStreamProbe, liveTvGuide, liveTvGuideImages, liveTvCountries, cleanDatabasePostScanTask,
+    liveTvMediaSources, liveStreams, liveStreamProbe, liveTvGuide, liveTvGuideImages, cleanDatabasePostScanTask,
     splashscreen, branding, libraryOptionsStore, libraryConfiguration, mediaStorage: { vfs, identityMap }, collections, collectionPostScanTask,
     linkedChildren, runWithContext: contextLoader && (<Result>(operation: () => Result) => contextLoader.withScope(operation)), loadContext,
     runBackground, libraryMonitor, libraryMonitorHost
@@ -1161,10 +1157,6 @@ export async function createRuntime(options: RuntimeOptions) {
         dvrClosing,
         timerMutationsClosing,
         channelsClosing,
-        attempt(async () => {
-          await Promise.allSettled([guideClosing, guideImagesClosing, sourcesClosing]);
-          await liveTvCountries?.close();
-        }),
         attempt(() => playlists?.close()),
         metadataEditorClosing,
         attempt(() => itemUpdates.close()),

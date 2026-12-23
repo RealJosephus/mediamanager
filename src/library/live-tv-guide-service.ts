@@ -7,7 +7,7 @@ import { ItemUpdateType } from '../metadata/save-manager.js';
 import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { normalizeProbeFileDate } from '../storage/probe-lifecycle.js';
 import { nativeDate } from '../sessions/user-data.js';
-import { removeSchedulesDirectArtworkToken } from '../core/live-tv-countries.js';
+import { nativeGuideImage } from './live-tv-identities.js';
 import { buildPostgresItemPageQuery } from '../database/postgres-item-query.js';
 import { createNativeItemCohort } from './native-item-cohort.js';
 import { acquireNativeItemLinkOwner } from './native-item-entity.js';
@@ -52,7 +52,10 @@ interface GuideServiceOptions {
   liveTv: Pick<LiveTvConfigurationStore, 'admitRead'>;
   services(): readonly GuideSource[];
   recordingFolders: { reconcile(): Work<void> };
-  sources: { scanForTunerDeviceChanges(options: { signal: AbortSignal }): Work<unknown> };
+  sources: {
+    scanForTunerDeviceChanges(options: { signal: AbortSignal }): Work<unknown>;
+    artworkAddress?(address: string): string;
+  };
   library: GuideBatchLibrary & { getInternalLiveTvFolder(): Work<NativeItemEntity> };
   store: Pick<DomainStore<PostgresDatabase>, 'run' | 'transaction' | 'serializeWrites' | 'runBackgroundSession'>;
   itemCreation: GuideItemCreation;
@@ -74,7 +77,7 @@ interface GuideServiceOptions {
 const time = (value: ReturnType<GuideClock>) => new Date(value instanceof Date ? value.getTime() : value);
 const offset = (value: ReturnType<GuideClock>, milliseconds: number) => new Date(time(value).getTime() + milliseconds).toISOString();
 const remoteImageFields: readonly (keyof GuideArtwork)[] = ['ImageUrl', 'ThumbImageUrl', 'LogoImageUrl', 'BackdropImageUrl'];
-function sanitizeRemoteImageUrl(value: string | null | undefined) {
+function sanitizeRemoteImageUrl(value: string | null | undefined, sources: GuideServiceOptions['sources']) {
   if (typeof value !== 'string') return value;
   const trimmed = value.trim();
   if (!trimmed) return value;
@@ -83,21 +86,21 @@ function sanitizeRemoteImageUrl(value: string | null | undefined) {
     try {
       const { protocol, username, password } = new URL(part.trim());
       if ((protocol === 'http:' || protocol === 'https:') && !username && !password) {
-        allowed.push(removeSchedulesDirectArtworkToken(part));
+        allowed.push(sources.artworkAddress?.(part) ?? nativeGuideImage(part));
       }
     } catch { /* Invalid remote image address. */ }
   }
   return allowed.length ? allowed.join('|') : null;
 }
-function sanitizeExternalImageUrls(info: GuideProgramInfo): GuideProgramInfo;
-function sanitizeExternalImageUrls(info: GuideChannelInfo | null): GuideChannelInfo | null;
-function sanitizeExternalImageUrls(info: GuideInput): GuideInput {
+function sanitizeExternalImageUrls(info: GuideProgramInfo, sources: GuideServiceOptions['sources']): GuideProgramInfo;
+function sanitizeExternalImageUrls(info: GuideChannelInfo | null, sources: GuideServiceOptions['sources']): GuideChannelInfo | null;
+function sanitizeExternalImageUrls(info: GuideInput, sources: GuideServiceOptions['sources']): GuideInput {
   if (!info || typeof info !== 'object') return info;
   let sanitized: GuideChannelInfo | GuideProgramInfo | undefined;
   const fields = /^https?:/iu.test(info.ImagePath ?? '') ? [...remoteImageFields, 'ImagePath'] as const : remoteImageFields;
   for (const field of fields) {
     if (!Object.hasOwn(info, field)) continue;
-    const next = sanitizeRemoteImageUrl(info[field]);
+    const next = sanitizeRemoteImageUrl(info[field], sources);
     if (next !== info[field]) {
       sanitized ??= { ...info };
       sanitized[field] = next;
@@ -173,7 +176,7 @@ export class LiveTvGuideService {
   }
 
   async #channel(info: GuideChannelInfo | null, serviceName: string, parent: NativeItemEntity, signal: AbortSignal) {
-    const sanitized = sanitizeExternalImageUrls(info)!;
+    const sanitized = sanitizeExternalImageUrls(info, this.sources)!;
     const existing = await this.itemCreation.getItemById(guideChannelId(serviceName, sanitized.Id));
     const result = await materializeGuideChannel(sanitized, { existing, serviceName, parent, now: this.now,
       getImageFileInfo: identity => this.#fileInfo(identity) });
@@ -196,7 +199,7 @@ export class LiveTvGuideService {
     try {
       await withGuideProgramBatch({ ...this, channel, metadataChanged: async item => onMetadataChanged(item, await loaded.parentalRating(item)), now: this.now }, async batch => {
         try {
-          for (const info of programs) await batch.consume(sanitizeExternalImageUrls(info));
+          for (const info of programs) await batch.consume(sanitizeExternalImageUrls(info, this.sources));
           batch.seal();
           await batch.saveNew({ signal });
           if (batch.counts.new) {

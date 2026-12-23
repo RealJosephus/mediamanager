@@ -13,6 +13,7 @@ export async function activate(context: ActivationContext) {
   context.own(() => context.options.closed?.());
   for (const kind of Object.keys(liveTvSignalPositions) as LiveTvExtensionKind[]) {
     const value: Record<string, unknown> = { type: 'controlled-' + kind, name: 'Controlled ' + kind };
+    if (kind === 'listings') value.artworkHosts = ['artwork.example'];
     for (const method of Object.keys(liveTvSignalPositions[kind])) {
       value[method] = (...args: unknown[]) => context.options.invoke(kind, method, args);
     }

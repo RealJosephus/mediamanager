@@ -84,6 +84,8 @@ test('installed and preinstalled Live TV extensions share SDK signatures, caller
     if (method === 'getChannelStreamMediaSources' || method === 'getChannelItemMediaInfo') return [chosen];
     if (method === 'getChannelItems') return { Items: [{ Id: 'item', MediaSources: [chosen] }], TotalRecordCount: 1 };
     if (method === 'getChannelImage') return { bytes: Buffer.from('finite image'), mimeType: 'image/png' };
+    if (method === 'downloadArtwork') return { bytes: Buffer.from('guide image'), mimeType: 'image/png', contentLength: null };
+    if (method === 'canDownloadImage' || method === 'reportImageFailure') return true;
     if (['getChannels', 'discoverDevices', 'getPrograms', 'getLineups', 'getSupportedChannelImages'].includes(method)) return [];
     if (method === 'isEnabledFor') return true;
     return { kind, method };
@@ -101,6 +103,10 @@ test('installed and preinstalled Live TV extensions share SDK signatures, caller
       ['listings', 'getPrograms', [{ Id: 'listings' }, 'channel', '2026-10-21T00:00:00.1234567Z', '2026-10-22T00:00:00.7654321Z']],
       ['listings', 'getChannels', [{ Id: 'listings' }]], ['listings', 'validate', [{ Id: 'listings' }, true, false]],
       ['listings', 'getLineups', [{ Id: 'listings' }, 'US', '90210']],
+      ['listings', 'downloadArtwork', ['https://artwork.example/cover', []]],
+      ['listings', 'canDownloadImage', ['https://artwork.example/cover']],
+      ['listings', 'reportImageSuccess', ['https://artwork.example/cover']],
+      ['listings', 'reportImageFailure', ['https://artwork.example/cover', { status: 404 }]],
       ['channel', 'getChannelFeatures', []], ['channel', 'isEnabledFor', ['user']],
       ['channel', 'getChannelItems', [{ FolderId: 'folder', StartIndex: 2, Limit: 3 }]],
       ['channel', 'getChannelImage', ['Primary']], ['channel', 'getSupportedChannelImages', []],

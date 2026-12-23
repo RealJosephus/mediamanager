@@ -2,13 +2,16 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { getSchedulePrograms } from './programs.js';
 import { fields, optionalResponseText, requiredFields, responseArray, responseText } from './response.js';
-import type { ListingsDate, ListingsProviderInfo, ListingsRequest } from '@mediamanager/plugin-sdk/live-tv/listings-provider-types';
+import { removeSchedulesDirectArtworkToken, schedulesDirectArtworkUrl } from './countries.js';
+import type { ListingsArtworkRequest, ListingsDate, ListingsProviderInfo, ListingsRequest } from '@mediamanager/plugin-sdk/live-tv/listings-provider-types';
 import type { StorageFileSystem } from '@mediamanager/plugin-sdk/storage/files';
 
 export interface SchedulesDirectImagePolicy {
   readonly tokenGeneration?: number;
   getCountries?(): Promise<Buffer>;
   canDownloadImage?(url: string): boolean | PromiseLike<boolean>;
+  reportImageSuccess?(url: string): unknown;
+  reportImageFailure?(url: string, error: unknown): boolean | PromiseLike<boolean>;
   isImageDailyLimitActive(): boolean | PromiseLike<boolean>;
   isMetadataDailyLimitActive?(): boolean | PromiseLike<boolean>;
   markImageLimit?(): unknown;
@@ -155,7 +158,7 @@ export function createSchedulesDirectProvider(options: SchedulesDirectOptions = 
       const pending = request(null, '/token', { method: 'POST', body: { username: info.Username, password }, signal: controller.signal }, account)
         .then(value => {
           const result = fields(value);
-          if (result.message !== 'OK' || !result.token) throw authError();
+          if (result.message !== 'OK' || typeof result.token !== 'string' || !result.token) throw authError();
           return result.token;
         });
       const active: PendingRequest = { pending, controller, waiters: 0, settled: false, expires: now() + 20 * 3600000 };
@@ -233,7 +236,31 @@ export function createSchedulesDirectProvider(options: SchedulesDirectOptions = 
   }
   return {
     name: 'Schedules Direct', type: 'SchedulesDirect',
-    artworkToken(info: ListingsProviderInfo, { signal }: ListingsRequest = {}) { return getToken(info, signal); },
+    artworkHosts: ['schedulesdirect.org'],
+    artworkCredential: 'token',
+    canDownloadImage(url: string) { return imagePolicy?.canDownloadImage?.(url) ?? true; },
+    reportImageSuccess(url: string) { return imagePolicy?.reportImageSuccess?.(url); },
+    reportImageFailure(url: string, error: unknown) { return imagePolicy?.reportImageFailure?.(url, error) ?? false; },
+    async downloadArtwork(url: string, accounts: readonly ListingsProviderInfo[], { signal, download }: ListingsArtworkRequest) {
+      const artwork = schedulesDirectArtworkUrl(url);
+      let token: string | undefined;
+      if (artwork) {
+        const id = /^#listing=([a-f0-9]{32})$/iu.exec(artwork.hash)?.[1];
+        if (artwork.hash && !id) throw Object.assign(new Error('Invalid artwork listing identity.'), { code: 'http-error', status: 400 });
+        for (const info of accounts) {
+          if (id && !equal(info.Id, id)) continue;
+          const current = await getToken(info, signal);
+          if (typeof current === 'string' && current) { token = current; break; }
+        }
+      }
+      const response = await download(token, signal);
+      if ('json' in response) {
+        throw Object.assign(new Error('Schedules Direct did not return an image.'), {
+          code: 'http-error', status: response.status, sdCode: fields(response.json).code,
+        });
+      }
+      return response;
+    },
     async validate(info: ListingsProviderInfo, validateLogin: boolean, validateListings: boolean, { signal }: ListingsRequest = {}) {
       offlineUntil = 0;
       loginAfterByAccount.delete(accountKey(info.Username));
@@ -293,8 +320,9 @@ export function createSchedulesDirectProvider(options: SchedulesDirectOptions = 
           ? String(channel.atscMajor ?? 0) + '.' + String(channel.atscMinor ?? 0) : responseText(selected);
         const Number = number.replace(/^0+/u, '');
         const logo = fields(station?.logo);
+        const address = optionalResponseText(logo.URL ?? logo.url);
         return { Id: channel.stationID, Name: optionalResponseText(station?.name)?.trim() ? station?.name : Number, Number,
-          CallSign: station?.callsign, ImageUrl: logo.URL ?? logo.url, ChannelType: 'TV' };
+          CallSign: station?.callsign, ImageUrl: removeSchedulesDirectArtworkToken(address), ChannelType: 'TV' };
       });
     },
     async getCountries({ signal }: ListingsRequest = {}) {

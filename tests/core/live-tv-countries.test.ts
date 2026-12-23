@@ -12,7 +12,7 @@ import os from 'node:os';
 import { createServer } from 'node:http';
 import { Worker } from 'node:worker_threads';
 import { createHash, randomUUID } from 'node:crypto';
-import { LiveTvCountriesClient } from '../../src/core/live-tv-countries.js';
+import { LiveTvCountriesClient } from '../../plugins/schedules-direct/countries.js';
 import { currentNativeReference } from '../../tools/compat/current-native-reference.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
 

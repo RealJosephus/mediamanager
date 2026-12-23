@@ -42,6 +42,7 @@ test('buildPluginCapabilities exposes narrowed domain contracts and excludes raw
     sessions: { internal: true },
     apiKeys: { secret: true },
     backups: { internal: true },
+    liveTvCountries: { internal: true },
     configuration: { PreferredMetadataLanguage: 'ja', CertificatePassword: 'secret-password' },
     serverVersion: '1.0.0',
     metadata: { refreshSeasonWithLiveSeries() {} },
@@ -53,6 +54,7 @@ test('buildPluginCapabilities exposes narrowed domain contracts and excludes raw
   assert.equal('sessions' in capabilities, false);
   assert.equal('apiKeys' in capabilities, false);
   assert.equal('backups' in capabilities, false);
+  assert.equal('liveTvCountries' in capabilities, false);
   assert.equal(capabilities.serverVersion, '1.0.0');
   assert.equal(capabilities.metadataEnabled, true);
   assert.equal('metadataVfs' in capabilities, false, 'V2-2: metadataVfs should be converged into metadataFiles');
@@ -169,9 +171,12 @@ test('LiveTvSourcesService delegates country discovery and tuner cache deletion 
 
   assert.equal('fileSystem' in sources, false);
   assert.equal('cachePath' in sources, false);
-  await assert.rejects(sources.getCountries(), { status: 503 });
-  activeListings = [{ type: 'schedulesdirect', name: 'Schedules Direct', getCountries: async () => Buffer.from('{"US":[]}') }];
-  assert.equal((await sources.getCountries()).toString('utf8'), '{"US":[]}');
+  await assert.rejects(sources.getCountries('SchedulesDirect'), { status: 503 });
+  activeListings = [{ type: 'other', name: 'Another provider', getCountries: async () => Buffer.from('{"CA":[]}') }];
+  await assert.rejects(sources.getCountries('SchedulesDirect'), { status: 503 });
+  activeListings.push({ type: 'schedulesdirect', name: 'Schedules Direct', getCountries: async () => Buffer.from('{"US":[]}') });
+  assert.equal((await sources.getCountries('SchedulesDirect')).toString('utf8'), '{"US":[]}');
+  assert.equal((await sources.getCountries('Other')).toString('utf8'), '{"CA":[]}');
 
   await sources.deleteTunerHost('11111111111111111111111111111111');
   assert.equal(deletedCacheId, '11111111111111111111111111111111');

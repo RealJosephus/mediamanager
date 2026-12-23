@@ -8,7 +8,8 @@ import type { TunerFileSystem } from './tuner-provider-types.js';
 // not public HTTP DTOs or permission to run recording/transcoding executors.
 export const liveTvSignalPositions = Object.freeze({
   tuner: Object.freeze({ getChannels: 1, getChannelListing: 1, getChannelStream: 3, getChannelStreamMediaSources: 1, discoverDevices: 1, validate: 1, deleteHostCache: 1 }),
-  listings: Object.freeze({ getPrograms: 4, validate: 3, getLineups: 3, getChannels: 1, getCountries: 0, invalidateCache: 1, artworkToken: 1 }),
+  listings: Object.freeze({ getPrograms: 4, validate: 3, getLineups: 3, getChannels: 1, getCountries: 0, invalidateCache: 1,
+    downloadArtwork: 2, canDownloadImage: 1, reportImageSuccess: 1, reportImageFailure: 2 }),
   channel: Object.freeze({ getChannelFeatures: 0, isEnabledFor: 1, getChannelItems: 1,
     getChannelImage: 1, getSupportedChannelImages: 0, getChannelItemMediaInfo: 1,
     getLatestMedia: 1, getCacheKey: 1, canDelete: 1, deleteItem: 1 }),
@@ -137,6 +138,22 @@ export function validateLiveTvExtension<Extension>(kind: unknown, extension: Ext
   if (kind === 'listings' && extension.programEtagPrefix !== undefined && !text(extension.programEtagPrefix)) {
     throw new TypeError('A listings program ETag prefix must be a nonempty string.');
   }
+  if (kind === 'listings') {
+    const hosts = extension.artworkHosts;
+    if (hosts !== undefined && (!Array.isArray(hosts) || !hosts.length || hosts.some(host =>
+      typeof host !== 'string' || host.length > 253 || !host.includes('.') ||
+      host.split('.').some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iu.test(label))))) {
+      throw new TypeError('Listings artwork hosts must be DNS names.');
+    }
+    if (hosts === undefined && [extension.downloadArtwork, extension.canDownloadImage,
+      extension.reportImageSuccess, extension.reportImageFailure].some(method => method !== undefined)) {
+      throw new TypeError('A listings artwork handler requires declared hosts.');
+    }
+    if (extension.artworkCredential !== undefined && (typeof extension.artworkCredential !== 'string'
+      || !/^[a-z0-9_.-]{1,128}$/iu.test(extension.artworkCredential) || typeof extension.downloadArtwork !== 'function')) {
+      throw new TypeError('A listings artwork credential requires a query parameter name and download handler.');
+    }
+  }
   if (kind === 'channel') {
     if (extension.supportsMediaProbe !== undefined && typeof extension.supportsMediaProbe !== 'boolean') {
       throw new TypeError('A channel media-probe marker must be boolean.');
@@ -242,6 +259,13 @@ export function validateLiveTvResult<Result>(kind: unknown, method: string, resu
   if (kind === 'channel' && method === 'getChannelImage') return validateLiveTvChannelImage(result);
   if (kind === 'listings' && method === 'getCountries' && !(result instanceof Uint8Array)) {
     throw new TypeError('A listings country catalogue must return owned bytes.');
+  }
+  if (kind === 'listings' && (method === 'canDownloadImage' || method === 'reportImageFailure') && typeof result !== 'boolean') {
+    throw new TypeError('A listings image policy must return a boolean.');
+  }
+  if (kind === 'listings' && method === 'downloadArtwork' && (!object(result) || !Buffer.isBuffer(result.bytes)
+    || !text(result.mimeType) || result.contentLength !== null && result.contentLength !== result.bytes.length)) {
+    throw new TypeError('A listings image requires owned bytes, a MIME type and a matching or absent length.');
   }
   if (method === 'getChannelListing' && (!object(result) || !Array.isArray(result.channels) || typeof result.complete !== 'boolean')) {
     throw new TypeError('A tuner channel listing requires a channels array and a complete flag.');

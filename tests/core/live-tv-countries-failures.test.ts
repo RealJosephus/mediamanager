@@ -12,7 +12,7 @@ import { once } from 'node:events';
 import { setImmediate as immediate } from 'node:timers/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { LiveTvCountriesClient } from '../../src/core/live-tv-countries.js';
+import { LiveTvCountriesClient } from '../../plugins/schedules-direct/countries.js';
 import { createTestApplication } from '../helpers/application.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
 import { errorObservation } from '../helpers/error-observation.ts';

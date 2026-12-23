@@ -89,7 +89,7 @@ export function registerLiveTvSourceRoutes(add: RouteRegistrar, { liveTvSources,
   add('GET', '/LiveTv/ListingProviders/Lineups', context => liveTvSources.getLineups({ type: nullable(context, 'type'),
     id: nullable(context, 'id'), location: nullable(context, 'location'), country: nullable(context, 'country') }), access);
   add('GET', '/LiveTv/ListingProviders/SchedulesDirect/Countries', async () => {
-    const bytes = await liveTvSources.getCountries();
+    const bytes = await liveTvSources.getCountries('SchedulesDirect');
     return BinaryResult.bytes(bytes, 'application/json');
   }, elevated);
   add('GET', '/LiveTv/ChannelMappingOptions', context => liveTvSources.getChannelMappingOptions(nullable(context, 'providerId')), elevated);

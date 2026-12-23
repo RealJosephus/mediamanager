@@ -16,6 +16,17 @@ export interface ListingsRequest {
   signal?: AbortSignal;
 }
 
+export interface ListingsArtwork {
+  bytes: Buffer;
+  mimeType: string;
+  contentLength: number | null;
+}
+
+export interface ListingsArtworkRequest extends ListingsRequest {
+  /** Read the original address once. An optional credential is sent on the first HTTPS request only. */
+  download(credential?: string, signal?: AbortSignal): Promise<ListingsArtwork | { status: number; json: unknown }>;
+}
+
 export type ListingsDate = string | number | Date;
 
 type Work<Result> = Result | PromiseLike<Result>;
@@ -32,7 +43,13 @@ export interface LiveTvListingsProvider {
   getLineups(info: ListingsProviderInfo | null, country: string | null, location: string | null, options?: ListingsRequest): Work<readonly object[]>;
   getCountries?(options?: ListingsRequest): Work<Buffer>;
   invalidateCache?(id: string, options?: ListingsRequest): Work<unknown>;
-  artworkToken?(info: ListingsProviderInfo, options?: ListingsRequest): Work<string | null | undefined>;
+  /** DNS names, including their subdomains, for this provider's guide artwork. */
+  readonly artworkHosts?: readonly string[];
+  readonly artworkCredential?: string;
+  downloadArtwork?(url: string, accounts: readonly ListingsProviderInfo[], options: ListingsArtworkRequest): Work<ListingsArtwork>;
+  canDownloadImage?(url: string, options?: ListingsRequest): Work<boolean>;
+  reportImageSuccess?(url: string, options?: ListingsRequest): Work<unknown>;
+  reportImageFailure?(url: string, error: unknown, options?: ListingsRequest): Work<boolean>;
 }
 
 export interface ListingsActivationContext<Options, Provider> {

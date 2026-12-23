@@ -62,7 +62,8 @@ test('production source routes queue the real guide task through official mapped
     runtime = await createTestRuntime(testDouble<NonNullable<Parameters<typeof createTestRuntime>[0]>>({ database, programDataPath, configuration: { IsStartupWizardCompleted: true },
       serverId: 'live-tv-runtime', onError: (error: { code: unknown; status: unknown; statusCode: unknown; message: unknown; name: unknown; stack: unknown; }) => errors.push(error) }));
     runtime.tasks.on('completed', event => { if (event.Task.Key === 'RefreshGuide') executions.push(event.Result); });
-    assert.ok(runtime.liveTvSources && runtime.liveTvTuners && runtime.liveTvGuide && runtime.liveTvGuideImages && runtime.liveTvCountries);
+    assert.ok(runtime.liveTvSources && runtime.liveTvTuners && runtime.liveTvGuide && runtime.liveTvGuideImages);
+    assert.equal('liveTvCountries' in runtime, false);
     const admin = await runtime.users.createUser({ Name: 'Guide administrator', Password: 'controlled' });
     await runtime.users.updatePolicy(admin.Id, { ...requireFixture(await runtime.users.getUser(admin.Id), 'persisted test user').Policy, IsAdministrator: true });
     const reader = await runtime.users.createUser({ Name: 'Guide reader', Password: 'controlled' });
@@ -84,6 +85,14 @@ test('production source routes queue the real guide task through official mapped
     const countryResponse = await request('/LiveTv/ListingProviders/SchedulesDirect/Countries');
     assert.equal(countryResponse.status, 200); assert.equal(countryResponse.headers.get('content-type'), 'application/json');
     assert.deepEqual(Buffer.from(await countryResponse.arrayBuffer()), countries);
+    await runtime.plugins.setEnabled('schedules-direct', false);
+    assert.equal((await request('/LiveTv/ListingProviders/SchedulesDirect/Countries')).status, 503);
+    const newerCountries = Buffer.from('{"Controlled":[{"fullName":"Replacement country","shortName":"CC"}]}');
+    await fs.writeFile(path.join(cachePath, 'sd-countries.json'), newerCountries);
+    await runtime.plugins.setEnabled('schedules-direct', true);
+    const renewed = await request('/LiveTv/ListingProviders/SchedulesDirect/Countries');
+    assert.equal(renewed.status, 200);
+    assert.deepEqual(Buffer.from(await renewed.arrayBuffer()), newerCountries);
     const listings = await request('/LiveTv/ListingProviders?validateListings=true', { method: 'POST', body: { Type: 'xmltv', Path: xml } });
     assert.equal(listings.status, 200); const listing = await listings.json(); assert.match(listing.Id, /^[0-9a-f]{32}$/u);
     const tunerResponse = await request('/LiveTv/TunerHosts', { method: 'POST', body: { Type: 'm3u', Url: playlist } });
@@ -141,7 +150,7 @@ test('production source routes queue the real guide task through official mapped
       assert.equal(error.message, 'The RefreshGuide task was superseded.');
       assert.ok(executions.some(result => result!.Status === 'Cancelled'));
     }
-    assert.deepEqual(await fs.readFile(path.join(cachePath, 'sd-countries.json')), countries);
+    assert.deepEqual(await fs.readFile(path.join(cachePath, 'sd-countries.json')), newerCountries);
     assert.ok((await fs.readFile(playlist, 'utf8')).includes('original.ts'));
   } finally {
     try { await runtime?.close(); }

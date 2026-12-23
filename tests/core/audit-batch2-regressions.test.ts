@@ -13,7 +13,7 @@ import { ImageProcessor } from '../../src/images/processor.js';
 import { nextSplashscreenImage } from '../../src/images/splashscreen.js';
 import { MetadataImageAssets } from '../../src/metadata/image-assets.js';
 import { safeOutboundFetch } from '../../src/metadata/outbound-fetch.js';
-import { LiveTvCountriesClient, isSchedulesDirectUrl } from '../../src/core/live-tv-countries.js';
+import { LiveTvCountriesClient, isSchedulesDirectUrl } from '../../plugins/schedules-direct/countries.js';
 import { validateUserBody } from '../../src/http/user-binding.js';
 import { createTestPlaybackService } from '../helpers/playback-service.ts';
 import { SystemLifecycle } from '../../src/system/lifecycle.js';

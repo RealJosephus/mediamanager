@@ -207,12 +207,6 @@ export interface PluginUserDataCapability {
 export interface PluginCapabilities {
   readonly liveTv?: TunerConfigurationService;
   readonly liveTvSources?: { clearListingsCache(type: string, remove: (id: string) => Promise<void>): Promise<void> };
-  readonly liveTvCountries?: {
-    getCountries(): Promise<Buffer>;
-    canDownloadImage(url: string): boolean;
-    reportImageSuccess(url: string): Promise<void> | void;
-    reportImageFailure(url: string, error: unknown): Promise<void> | void;
-  };
   readonly fileSystem?: StorageFileSystem;
   readonly metadataFiles?: PluginMetadataFilesCapability;
   readonly users?: PluginUsersCapability;
@@ -312,7 +306,6 @@ export function buildPluginCapabilities(raw: unknown): PluginCapabilities {
   };
   assign('liveTv', get('liveTv'));
   assign('liveTvSources', get('liveTvSources'));
-  assign('liveTvCountries', get('liveTvCountries'));
   assign('fileSystem', get('fileSystem'));
   if (metadataVfs) {
     assign('metadataFiles', Object.freeze({ vfs: metadataVfs, identityMap: metadataIdentityMap, spoolRoot }));
