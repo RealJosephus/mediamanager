@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { embyWebInputs } from '../../tools/validation/emby-web-inputs.ts';
 import { declareFileTestResource } from '../helpers/file-test-resource.ts';
+import { signInHostedServer } from './fixtures/emby-connection.mts';
 import { accountFixture } from './fixtures/live-tv/account.mts';
 
 export const requiredValidationServices = ['browser', 'embyWeb', 'postgres'];
@@ -12,20 +13,7 @@ test('hosted Emby Web activates the registered guide editor and saves an account
 }, t => discovery.run(async () => {
   const { page, origin, serverId, username, password, account, secret, submit, read, failures } =
     await accountFixture(t, (await embyWebInputs()).runtime, true);
-  await page.locator('.btnWelcomeNext').click();
-  await page.locator('.btnSkipConnect').click();
-  const host = page.locator('.txtServerHost:visible');
-  const add = page.getByText('Add Server', { exact: true }).filter({ visible: true });
-  await host.or(add).first().waitFor();
-  if (!await host.count()) await add.click();
-  await host.fill(origin + '/emby');
-  await page.locator('.txtServerPort').fill('');
-  await page.locator('.manualServerForm button[type="submit"]').click();
-  const login = page.locator('form:visible:has(.txtUserName)');
-  await login.locator('.txtUserName').fill(username);
-  await login.locator('.txtPassword').fill(password);
-  await login.locator('button[type="submit"]').click();
-  await page.waitForURL(/#.*\/home(?:[?]|$)/u);
+  await signInHostedServer(page, origin + '/emby', username, password);
 
   const entries: { Id: string; SetupUrl: string }[] = await read('/emby/LiveTv/ListingProviders/Available?Country=USA');
   const provider = entries.find(item => item.Id === 'SchedulesDirect');

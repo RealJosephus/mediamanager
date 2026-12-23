@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
-import path from 'node:path';
+import { stat } from 'node:fs/promises';
 import test from 'node:test';
 import { chromium, type Page } from 'playwright';
 import { browserInputs } from '../../tools/validation/browser-inputs.ts';
 import { jellyfinWebInputs } from '../../tools/validation/jellyfin-web-inputs.ts';
 import { freshInstance } from '../helpers/fresh-instance.ts';
+import { readRecoveryCode } from './fixtures/recovery.mts';
 import { assertWebObservationsClean, jellyfinWebObservationPolicy, serveWebClient } from './web-fixture.ts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'postgres'];
@@ -107,12 +107,7 @@ test('Jellyfin Web sets up a fresh server under a base path and recovers the fir
     await recovery.page.locator('#loginPage .btnForgotPassword').click();
     await recovery.page.locator('.forgotPasswordForm #txtName').fill(username);
     const started = await submit(recovery.page, '.forgotPasswordForm', '/Users/ForgotPassword', 200);
-    const { Action, PinFile } = await started.json();
-    assert.equal(Action, 'PinCode');
-    assert.equal(path.dirname(PinFile), path.join(state.root, 'data'));
-    assert.match(path.basename(PinFile), /^passwordreset[a-f0-9]{32}\.json$/iu);
-    const { Pin, UserName } = JSON.parse(await readFile(PinFile, 'utf8'));
-    assert.equal(UserName, username);
+    const { Pin, PinFile } = await readRecoveryCode(started, state.root, username);
     secrets.add(Pin);
     await recovery.page.locator('.dialog:visible').filter({ hasText: PinFile }).getByRole('button', { name: 'OK' }).click();
     await recovery.page.locator('.forgotPasswordPinForm #txtPin').fill(Pin);
