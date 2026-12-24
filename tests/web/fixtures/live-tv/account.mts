@@ -66,7 +66,9 @@ export async function accountFixture(t: TestContext, webRoot: string, hasTouch =
     }
   });
   database = await createPostgresTestDatabase(null, 'web_guide_account');
-  const runtime = application = await createTestRuntime({ database, serverId, programDataPath: directory,
+  // The runtime resolves config and log next to the program data directory.
+  // Both dashboards must own their own livetv.xml even on the same runner.
+  const runtime = application = await createTestRuntime({ database, serverId, programDataPath: path.join(directory, 'program'),
     configuration: { ...defaultConfiguration('server'), IsStartupWizardCompleted: true, EnableLegacyAuthorization: false },
     pluginOptions: { options: { 'schedules-direct': { fetch: service } } } });
   const user = await runtime.users.createUser({ Name: username, Password: password });
@@ -79,6 +81,7 @@ export async function accountFixture(t: TestContext, webRoot: string, hasTouch =
     assert.equal(response.status, 200);
     return response.json();
   };
+  assert.equal((await read('/System/Configuration/LiveTv')).ListingProviders.length, 0);
   const supply = await browserInputs();
   const client = clientHandle = await serveWebClient(webRoot);
   const browser = browserHandle = await chromium.launch({ executablePath: supply.executable, headless: true });
