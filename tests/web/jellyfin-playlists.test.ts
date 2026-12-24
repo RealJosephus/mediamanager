@@ -17,7 +17,7 @@ function parameter(url: URL, name: string) {
 async function openMusic(t: TestContext, byGenre = false) {
   const name = 'Evening programme';
   const genreName = 'Chamber music';
-  let step = 'scan music and prepare the library', playlistId = '', genreId = '';
+  let step = 'scan music and prepare the library', playlistId = '', genreId = '', albumId = '';
   const calls: Array<{ path: string; status: number; parent?: string; item?: string; position?: number }> = [];
   const order: Song[] = [];
   t.after(() => t.diagnostic(JSON.stringify({ step, playlistId, order: order.map(row => row.Id), calls })));
@@ -37,6 +37,7 @@ async function openMusic(t: TestContext, byGenre = false) {
       assert.equal(albums.status, 200);
       const releases: Array<{ Id: string }> = (await albums.json()).Items;
       assert.equal(releases.length, 1);
+      albumId = releases[0]!.Id;
       for (const itemId of [...songs, ...releases].map(item => item.Id)) {
         const path = '/Items/' + itemId;
         const item = await server.administratorRequest(path);
@@ -108,8 +109,19 @@ async function openMusic(t: TestContext, byGenre = false) {
     assert.ok(genre, JSON.stringify(genres.map(row => [row.Type, row.Name])));
     assert.equal(genre.Type, 'MusicGenre');
     assert.equal(genre.Id, genreId);
-    const details = page.locator('.card[data-id="' + genreId + '"]:visible').filter({ hasText: genreName }).first();
-    await details.hover();
+    // The modern Genres tab groups album cards under the genre heading.
+    // Its Instant Mix action belongs to the genre detail route.
+    const section = page.locator('.verticalSection:visible').filter({
+      has: page.getByRole('heading', { name: genreName, exact: true }),
+    });
+    await section.locator('.card[data-id="' + albumId + '"]:visible').waitFor();
+    step = 'open the listed music genre in the original detail view';
+    const url = new URL(page.url());
+    url.hash = '/details?id=' + genre.Id + '&serverId=' + fixture.source.serverId;
+    await page.goto(url.href);
+    const details = page.locator('#itemDetailPage:visible');
+    await details.locator('.nameContainer').filter({ hasText: genreName }).waitFor();
+    await details.locator('.btnInstantMix:visible').waitFor();
     await paint();
     return { fixture, page, check, playlistId, genreId, order, calls, details, paint, delivered,
       progress(value: string) { step = value; } };
@@ -214,9 +226,7 @@ for (const mode of ['playlist', 'song', 'genre']) test(mode === 'genre'
       && new URL(audio.currentSrc).pathname.toLowerCase() === expected;
   }, '/audio/' + id.toLowerCase() + '/universal');
   const seed = genreId || order[1]!.Id;
-  if (genreId) {
-    await details.locator('button[data-action="menu"]').first().click();
-  } else if (mix) {
+  if (mix && !genreId) {
     const row = details.locator('#childrenContent .listItem[data-id="' + seed + '"]');
     await row.locator('button.listItemButton:has(.more_vert)').click();
   }
@@ -227,7 +237,8 @@ for (const mode of ['playlist', 'song', 'genre']) test(mode === 'genre'
         && response.request().method() === 'GET' && parameter(url, 'parentid') === playlistId;
     }),
     delivered('/Sessions/Playing', 'POST'),
-    (mix ? page.locator('button[data-id="instantmix"]') : details.locator('.btnPlay:visible')).click(),
+    (genreId ? details.locator('.btnInstantMix:visible')
+      : mix ? page.locator('button[data-id="instantmix"]') : details.locator('.btnPlay:visible')).click(),
   ]);
   assert.equal(children.status(), 200);
   if (mix) {

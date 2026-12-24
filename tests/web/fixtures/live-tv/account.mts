@@ -86,10 +86,15 @@ export async function accountFixture(t: TestContext, webRoot: string, hasTouch =
   const page = await browser.newPage({ locale: 'en-US', hasTouch, viewport: { width: 1280, height: 900 } });
   await page.context().grantPermissions(['notifications'], { origin: client.origin });
   const failures: string[] = [];
+  const writes: string[] = [];
+  t.after(() => t.diagnostic(JSON.stringify({ writes, subscriptions })));
   page.on('pageerror', error => failures.push(error.name));
   page.on('request', request => {
-    const { search } = new URL(request.url());
+    const url = new URL(request.url()), { search } = url;
     if (search.includes(secret) || search.includes(token) || /[?&]pw=/iu.test(search)) failures.push('Credential in URL');
+    if (url.origin === origin && request.method() === 'POST' && /\/LiveTv\/ListingProviders$/iu.test(url.pathname)) {
+      writes.push([...url.searchParams.keys()].filter(key => /^validate(?:login|listings)$/iu.test(key)).join().toLowerCase());
+    }
   });
   await page.goto(client.origin + '/index.html');
   let id: string | undefined;
@@ -110,6 +115,7 @@ export async function accountFixture(t: TestContext, webRoot: string, hasTouch =
     assert.equal(completion[0].Result.Status, 'Completed', completion[0].Result.ErrorMessage);
     const saved = await result.json();
     const config = await read('/System/Configuration/LiveTv');
+    assert.deepEqual(writes, flag === 'ValidateLogin' ? ['validatelogin'] : ['validatelogin', 'validatelistings']);
     assert.equal(config.ListingProviders.length, 1);
     const [guide] = config.ListingProviders;
     assert.equal(guide.Type, 'SchedulesDirect');

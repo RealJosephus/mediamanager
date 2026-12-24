@@ -27,8 +27,11 @@ test('Jellyfin Web verifies a guide account and subscribes the same source to a 
   await page.locator('#indexPage').waitFor({ state: 'visible' });
 
   const guide = new URL(page.url());
-  guide.hash = '/dashboard/livetv/guide?type=schedulesdirect';
+  guide.hash = '/dashboard/livetv';
   await page.goto(guide.href);
+  const dashboard = page.locator('#liveTvStatusPage:visible');
+  await dashboard.getByRole('button', { name: 'Add Provider', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Schedules Direct', exact: true }).click();
   const editor = page.locator('#liveTvGuideProviderPage:visible');
   // The initial configuration read resets both inputs before it loads countries.
   await editor.locator('#selectCountry option[value="USA"]').waitFor({ state: 'attached' });
@@ -43,8 +46,11 @@ test('Jellyfin Web verifies a guide account and subscribes the same source to a 
   await editor.locator('#selectListing').selectOption({ label: 'Community' });
   assert.equal(await submit(editor.locator('.formListings button[type="submit"]'), 'ValidateListings'), id);
   await page.waitForURL(/#\/dashboard\/livetv(?:\?|$)/u);
-  guide.hash += '&id=' + id;
-  await page.goto(guide.href);
+  // The dashboard caches the pre-edit configuration. Reopen it from
+  // persistent storage and follow the link for the saved provider.
+  await dashboard.waitFor();
+  await page.reload();
+  await dashboard.locator('a[href*="&id=' + id + '"]').filter({ hasText: 'LOCAL' }).click();
   await editor.locator('#selectListing option[value="LOCAL"]').waitFor({ state: 'attached' });
   assert.equal(await editor.locator('#selectListing').inputValue(), 'LOCAL');
   assert.equal(await editor.locator('.txtPass').inputValue(), '');

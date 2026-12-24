@@ -23,6 +23,7 @@ test('Jellyfin Web sets up a fresh server under a base path and recovers the fir
     const username = 'First owner', password = randomUUID();
     const secrets = new Set<string>([password]);
     const writes: string[] = [];
+    t.after(() => t.diagnostic(JSON.stringify({ source: web.receipt.sourceHead, browser: browser.version(), writes })));
     async function addServer() {
       const fixture = { origin: state.origin! + '/media' };
       const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
@@ -104,6 +105,10 @@ test('Jellyfin Web sets up a fresh server under a base path and recovers the fir
     });
     assert.equal(state.runtime!.networkConfiguration.EnableRemoteAccess, false);
     const recovery = await addServer();
+    // The PIN controller uses the legacy ApiClient singleton, initialized
+    // from the last saved server when the application starts.
+    await recovery.page.locator('#loginPage .btnForgotPassword').waitFor();
+    await recovery.page.reload();
     await recovery.page.locator('#loginPage .btnForgotPassword').click();
     await recovery.page.locator('.forgotPasswordForm #txtName').fill(username);
     const started = await submit(recovery.page, '.forgotPasswordForm', '/Users/ForgotPassword', 200);
@@ -130,5 +135,7 @@ test('Jellyfin Web sets up a fresh server under a base path and recovers the fir
     await login.page.locator('#indexPage').waitFor();
     await login.finish();
     assert.deepEqual(state.errors, []);
-    t.diagnostic(JSON.stringify({ source: web.receipt.sourceHead, browser: browser.version(), writes }));
+    for (const route of ['/Users/ForgotPassword', '/Users/ForgotPassword/Pin']) {
+      assert.equal(writes.filter(entry => entry.toLowerCase() === '/media' + route.toLowerCase() + ' 200').length, 1);
+    }
   });
