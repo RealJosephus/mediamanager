@@ -430,7 +430,8 @@ async function playSeries(page: Page, fixture: WebFixture, waitForView: () => Pr
   steps.push('series-second-decoded-and-stopped');
 }
 
-async function playSpokenBook(page: Page, fixture: WebFixture, waitForView: () => Promise<void>, steps: string[]) {
+async function playSpokenBook(page: Page, fixture: WebFixture, waitForView: () => Promise<void>, steps: string[],
+  updates: ReadonlyArray<{ user: string; item: string; IsFavorite: boolean }>) {
   const media = fixture.media, lead = media?.item;
   assert.ok(media && lead && typeof lead.ParentId === 'string');
   const directory = lead.ParentId;
@@ -481,6 +482,23 @@ async function playSpokenBook(page: Page, fixture: WebFixture, waitForView: () =
   await page.locator('.detailResumeInfo:visible .resumeName').filter({ hasText: /Passage/u }).waitFor();
   await waitForView();
   steps.push('spoken-next-track-and-title');
+  for (const enable of [true, false]) {
+    const since = updates.length;
+    const [changed] = await Promise.all([
+      read('/Users/' + fixture.userId + '/FavoriteItems/' + parent + (enable ? '' : '/Delete'), undefined, 'POST'),
+      page.locator('.btnUserRating:visible').first().click(),
+    ]);
+    assert.equal(changed.status(), 200);
+    assert.equal((await changed.json()).IsFavorite, enable);
+    const deadline = Date.now() + 30000;
+    while (!updates.slice(since).some(row => row.item === parent && row.user === fixture.userId && row.IsFavorite === enable)) {
+      assert.ok(Date.now() < deadline, 'Missing spoken album update');
+      await delay(50);
+    }
+    await page.locator('.btnUserRating[data-isfavorite="' + enable + '"]:visible').first().waitFor();
+    assert.ok((await fixture.savedUserData(directory)).every(row => !row.IsFavorite));
+  }
+  steps.push('spoken-album-favorite-and-undo');
   const [queue, delivery, start, decoded] = await Promise.all([
     read('/AudioBooks/NextUp', url => url.searchParams.get('AlbumId') === parent),
     read('/Audio/' + second.Id + '/universal'), read('/Sessions/Playing', undefined, 'POST'),
@@ -1131,7 +1149,7 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'spo
       await playSong(page, fixture, waitForView, report.steps);
       await editAudioPlaylist(page, fixture, waitForView, report.steps);
     } else if (scenario === 'spoken') {
-      await playSpokenBook(page, fixture, waitForView, report.steps);
+      await playSpokenBook(page, fixture, waitForView, report.steps, updates);
     } else if (scenario === 'series') {
       await playSeries(page, fixture, waitForView, report.steps);
     } else if (scenario === 'users') {

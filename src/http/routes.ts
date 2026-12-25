@@ -64,7 +64,7 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
     options: { user: UserSnapshot; signal: AbortSignal; scopedResume?: boolean; partialOnly?: boolean }): PromiseLike<ItemQueryResult | null>;
   querySeriesEpisodes(input: DomainQuery, options: UserOptions & { isApiKey?: boolean }): unknown;
   querySeriesSeasons(input: DomainQuery, options: ProjectionOptions): unknown;
-  querySimilarItems(input: DomainQuery, options: ProjectionOptions & { signal: AbortSignal }): unknown;
+  querySimilarItems(input: DomainQuery, options: ProjectionOptions & { signal: AbortSignal; embyClient?: boolean }): unknown;
   queryInstantMix(input: DomainQuery, options: ProjectionOptions & { playlistOnly: boolean }): unknown;
   queryItemFilters(input: DomainQuery, options: UserOptions & { legacy?: boolean }): unknown;
   queryNamedItems(kind: string, input: DomainQuery, options: UserOptions & { autoMusicGenre?: boolean; itemValueTypes?: number[] }): unknown;
@@ -626,9 +626,12 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       controller.signal.throwIfAborted();
       const user = await optionalRequestUser(context);
       controller.signal.throwIfAborted();
-      return await library.querySimilarItems(input, { user,
+      const result = await library.querySimilarItems(input, { user, ...(context.embyClient && { embyClient: true }),
         signal: controller.signal,
         beforeProjection: () => requireSupportedDtoFields(input) });
+      if (!context.embyClient || !result || typeof result !== 'object' || !('Items' in result)) return result;
+      return embyLibraryPage({ Items: result.Items, TotalRecordCount: boolean(context, 'enableTotalRecordCount', true)
+        ? failureProperty(result, 'TotalRecordCount') : 0 });
     } catch (error) {
       if (failureProperty(error, 'showsNotFound')) return new HttpResult(404);
       throw error;

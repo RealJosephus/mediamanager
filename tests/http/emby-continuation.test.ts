@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import sharp from 'sharp';
+import { defaultUserData, hydrateItem, saveUserData } from '../../src/sessions/user-data.ts';
 import { nativeGuid, wireGuid } from '../../src/users/native.js';
 import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestRow } from '../database/postgres-fixture.ts';
 import { createTestRuntime } from '../helpers/runtime.ts';
@@ -236,15 +237,19 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   let time = Date.UTC(2026, 0, 1);
   const set = async (key: string, played = true, position = 0n, viewer = user.Id) => {
     time += 2000;
-    await database.upsert('UserData', postgresTestRow('UserData', {
-      ItemId: ids[key], UserId: nativeGuid(viewer), CustomDataKey: ids[key], Played: played, PlaybackPositionTicks: position,
+    const [row] = await database.rows('BaseItems', { where: { Id: ids[key] } });
+    const recording = await hydrateItem(database, row);
+    assert.ok(recording, key);
+    // Keep the preferred album and episode keys synchronized after a whole-book update.
+    await saveUserData(database, nativeGuid(viewer), recording, {
+      ...defaultUserData(undefined), Played: played, PlayCount: played ? 1 : 0, PlaybackPositionTicks: position,
       LastPlayedDate: played || position ? new Date(time).toISOString() : null,
-    }));
+    });
   };
   const homeCards = async (query: string, expected: string[], count = expected.length) => {
     const page = await get('Items/Resume?EnableImages=false' + query);
     assert.deepEqual(Object.keys(page).sort(), ['Items', 'TotalRecordCount']);
-    assert.equal(page.TotalRecordCount, count, query);
+    assert.equal(page.TotalRecordCount, count, query + ' expected ' + expected.join(',') + ', got ' + JSON.stringify(page));
     assert.deepEqual(page.Items.map((row: { Id: string }) => row.Id), expected.map(id), query);
     for (const row of page.Items) {
       if (row.Type === 'Audio' && row.Id !== id('single')) assert.equal(row.AlbumId, spokenId);
@@ -413,4 +418,44 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   const own = await request('/Users/' + user.Id + '/Items/' + id('b2'), token, false);
   assert.equal(own.status, 200);
   assert.equal((await own.json()).Type, 'AudioBook');
+  const similar = async (suffix = '') => {
+    const response = await request('/Items/' + spokenId + '/Similar?UserId=' + user.Id + suffix);
+    const body = await response.text();
+    assert.equal(response.status, 200, body);
+    return JSON.parse(body);
+  };
+  assert.deepEqual(await similar(), { Items: [], TotalRecordCount: 0 });
+  const artist = nativeGuid(randomUUID()), value = nativeGuid(randomUUID());
+  ids.author = artist;
+  await database.insert('BaseItems', item('author', 'Audio.MusicArtist', null, 'Unknown',
+    { Name: 'Glacier', CleanName: 'glacier', TopParentId: null }));
+  await database.insert('ItemValues', { ItemValueId: value, Type: 0, Value: 'Glacier', CleanValue: 'glacier' });
+  for (const [title, name, library] of [['sea', 'A sea voyage', 'shelf'], ['pass', 'Sunlit passes', 'shelf'],
+    ['secret', 'Private album', 'hidden']]) {
+    ids[title] = nativeGuid(randomUUID());
+    await database.insert('BaseItems', item(title, 'Folder', library, 'Unknown', { TopParentId: ids[library] }));
+    await database.insert('AncestorIds', postgresTestRow('AncestorIds', { ItemId: ids[title], ParentItemId: ids[library] }));
+    for (const number of [1, 2]) {
+      const key = title + number;
+      ids[key] = nativeGuid(randomUUID());
+      await database.insert('BaseItems', item(key, 'AudioBook', title, 'Audio', { TopParentId: ids[library],
+        Album: name, Artists: title === 'sea' ? 'Coast' : 'Glacier', Path: path.join(home, key + '.flac') }));
+      await database.insertBatch('AncestorIds', [title, library].map(parent =>
+        postgresTestRow('AncestorIds', { ItemId: ids[key], ParentItemId: ids[parent] })));
+    }
+  }
+  for (const key of ['b1', 'b2', 'pass1', 'pass2', 'secret1', 'secret2']) {
+    await database.insert('ItemValuesMap', { ItemId: ids[key], ItemValueId: value });
+  }
+  const related = await similar();
+  assert.equal(related.TotalRecordCount, 2);
+  assert.deepEqual(related.Items.map((item: { Name: string }) => item.Name), ['Sunlit passes', 'A sea voyage']);
+  const limited = await similar('&Limit=1&EnableTotalRecordCount=false');
+  assert.equal(limited.TotalRecordCount, 0);
+  assert.equal(limited.Items[0].Id, related.Items[0].Id);
+  const excluded = await similar('&ExcludeArtistIds=' + id('author'));
+  assert.equal(excluded.TotalRecordCount, 1);
+  assert.equal(excluded.Items[0].Id, related.Items[1].Id);
+  const authored = await get(shelf + '&IncludeItemTypes=MusicAlbum&ArtistIds=' + id('author'));
+  assert.deepEqual(authored.Items.map((item: { Id: string }) => item.Id).sort(), [spokenId, related.Items[0].Id].sort());
 });

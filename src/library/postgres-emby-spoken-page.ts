@@ -11,6 +11,43 @@ type Selection = {
   folders: ReadonlyMap<string, string>; visibility?: ItemVisibility;
 };
 
+// Match only credits, tags and genres of recordings admitted to the current
+// viewer. Repeating a genre on every chapter does not increase its weight.
+export function similarSpokenAlbums(db: PostgresDatabase, folder: string, limit: number, excluded: readonly string[],
+  access: { userId?: string; visibility?: ItemVisibility }): ItemPagePlan {
+  const books = embySpokenAlbumPlan(db, access);
+  const tracks = buildPostgresItemPageQuery(db, { includeitemtypes: ['AudioBook'] }, access);
+  const key = nativeTextSql(db.schemaName).guidKey;
+  const table = (name: string) => q(db.schemaName) + '.' + q(name);
+  const members = tracks.text.replace(/\$(\d+)/gu, (_, index: string) => '$' + (books.values.length + Number(index)));
+  const values = [...books.values, ...tracks.values];
+  const bind = (value: unknown) => { values.push(value); return '$' + values.length; };
+  const source = bind(idKey(folder));
+  const text = `WITH albums AS (${books.text}), visible AS (${members}),
+    attributes AS (
+      SELECT DISTINCT album."Id", tag."Type", tag."CleanValue"
+      FROM visible v JOIN ${table('BaseItems')} b ON b."Id" = v."Id"
+      JOIN albums album ON ${key('album."Id"')} = ${key('b."ParentId"')}
+      JOIN ${table('ItemValuesMap')} m ON ${key('m."ItemId"')} = ${key('b."Id"')}
+      JOIN ${table('ItemValues')} tag ON ${key('tag."ItemValueId"')} = ${key('m."ItemValueId"')}
+      WHERE tag."Type" IN (0, 1, 2, 4) AND tag."CleanValue" IS NOT NULL
+    ), excluded AS (
+      SELECT credit."Id" FROM attributes credit JOIN ${table('BaseItems')} artist
+        ON artist."CleanName" = credit."CleanValue"
+      WHERE credit."Type" IN (0, 1) AND ${key('artist."Id"')} = ANY(${bind(excluded.map(idKey))}::text[])
+    ), overlap AS (
+      SELECT candidate."Id", count(*) AS hits FROM attributes candidate JOIN attributes original
+        ON original."Type" = candidate."Type" AND original."CleanValue" = candidate."CleanValue"
+      WHERE ${key('original."Id"')} = ${source} GROUP BY candidate."Id"
+    ), ranked AS (
+      SELECT a."Id", row_number() OVER (ORDER BY o.hits DESC NULLS LAST, a.title, a."Id") AS n
+      FROM albums a LEFT JOIN overlap o ON o."Id" = a."Id"
+      WHERE ${key('a."Id"')} <> ${source} AND NOT EXISTS (SELECT 1 FROM excluded e WHERE e."Id" = a."Id")
+    ), selected AS (SELECT * FROM ranked ORDER BY n LIMIT ${bind(Math.max(0, limit))})
+    SELECT "Id", count(*) OVER () AS "TotalRecordCount" FROM selected ORDER BY n`;
+  return { text, values, startIndex: 0, limit };
+}
+
 // An Emby MusicAlbum is an additional result. Folder,MusicAlbum must be
 // able to return the same physical key twice, with distinct user data.
 // Select both sets before assigning a single order, count and page.

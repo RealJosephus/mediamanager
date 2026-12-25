@@ -33,7 +33,7 @@ import { nativeTextSql } from '../database/native-text-sql.js';
 import { attachEmbyMetadata, queryEmbyTags } from './postgres-emby-tags.js';
 import { attachEmbySpoken, authorizedSpokenFolders, embySpokenAlbumPlan, spokenFolderCandidates,
   type SpokenProjection } from './postgres-emby-spoken.js';
-import { buildSpokenPage } from './postgres-emby-spoken-page.js';
+import { buildSpokenPage, similarSpokenAlbums } from './postgres-emby-spoken-page.js';
 import { createPostgresFolderLinksQuery } from './postgres-folder-links-query.js';
 import { createPostgresFolderCollectionCollapse } from './postgres-folder-collection-collapse.js';
 import { MetadataImageAssets } from '../metadata/image-assets.js';
@@ -3088,11 +3088,14 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }, { channelItems: requestsItemField(input, 'CanDelete') });
   }
 
-  async querySimilarItems(input: SimilarDiscoveryRequest = {}, { user = null, beforeProjection = null, signal }: ProjectionRequestOptions = {}) {
+  async querySimilarItems(input: SimilarDiscoveryRequest = {}, {
+    user = null, beforeProjection = null, signal, embyClient,
+  }: ProjectionRequestOptions & { embyClient?: boolean } = {}) {
     return this.#runWithStates(db => this.#querySimilarItemsPostgres(
-      db, input, { user, beforeProjection, signal }), { channelViews: Boolean(user), channelItems: requestsItemField(input, 'CanDelete') });
+      db, input, { user, beforeProjection, signal }, embyClient), { channelViews: Boolean(user), channelItems: requestsItemField(input, 'CanDelete') });
   }
-  async #querySimilarItemsPostgres(db: PostgresDatabase, input: SimilarDiscoveryRequest, { user, beforeProjection, signal }: ProjectionRequestOptions) {
+  async #querySimilarItemsPostgres(db: PostgresDatabase, input: SimilarDiscoveryRequest,
+    { user, beforeProjection, signal }: ProjectionRequestOptions, embyClient = false) {
     const navigationRows = await loadPostgresNavigationRows(db,
       sameId(input.itemId, EMPTY_ID) ? undefined : input.itemId);
     const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows });
@@ -3115,6 +3118,34 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           visibility: await this.#postgresVisibility(navigation, user),
           signal,
         })) source = null;
+      }
+    }
+    if (!source && embyClient && input.itemId) {
+      const directory = (await this.#embyAlbumFolders(db, user, [input.itemId])).get(idKey(input.itemId));
+      if (directory) {
+        beforeProjection?.();
+        const access = { userId: user?.Id, visibility: await this.#postgresVisibility(navigation, user) };
+        const plan = similarSpokenAlbums(db, directory, input.limit ?? 50, input.excludeArtistIds ?? [], access);
+        const Items: ItemDto[] = [];
+        const options = dtoOptions(input);
+        if (user && readerPolicy(user).AllowedTags?.length) options.fields.add('tags');
+        await visitPostgresItemPlanPages(db, plan, { signal }, async page => {
+          const baseRows = await loadPostgresPageGraph(db, page.rows, navigationRows);
+          const state = await this.load(db, user, { baseRows });
+          await withCleanup(async () => {
+            const ordered = page.rows.map(row => state.byId.get(idKey(row.Id))).filter(hasItem);
+            await this.#prefetchPostgresDtos(ordered, state, user, options);
+            const spoken: SpokenProjection[] = [];
+            for (const item of ordered) {
+              signal?.throwIfAborted();
+              const dto = await projectItem(item, state, user, options, this.options);
+              spoken.push(spokenProjection(item, dto, state));
+              Items.push(dto);
+            }
+            await attachEmbySpoken(db, access, spoken, state.getDtoArtists);
+          }, [() => state.dispose({ session: db })], 'Related book page cleanup failed.');
+        });
+        return { Items, TotalRecordCount: Items.length, StartIndex: 0 };
       }
     }
     if (!source) throw Object.assign(libraryError(404, 'Item not found'), { showsNotFound: true });
