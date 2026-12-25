@@ -139,6 +139,35 @@ async function fixture(t: import('node:test').TestContext) {
   return Object.assign(state, { vfs, plugin, captureFailure, assertOriginal });
 }
 
+test('by-name artist NFO uses the instance storage namespace for reads and writes and the identity for monitoring', async t => {
+  const state = await fixture(t);
+  state.failSpoolCleanup = false;
+  const localRoot = path.join(state.root, 'metadata');
+  const localPath = path.join(localRoot, 'artists', 'Glacier');
+  await fs.mkdir(localPath, { recursive: true });
+  const filename = path.join(localPath, 'artist.nfo');
+  const artist = { Type: 'MusicArtist', Name: 'Glacier', Path: localPath, DateCreated: item.DateCreated };
+  const context = { localRoot, localPath, fileSystem: testFileSystem };
+  const plugin = state.plugin({ vfs: testFileSystem.vfs });
+  const saver = plugin.providers.find(provider => provider.id === 'ArtistNfoSaver');
+  assert.ok(saver?.kind === 'saver');
+  await saver.validateSave(artist, context);
+  assert.equal(saver.getSavePath(artist, context), testFileSystem.accessPath(filename));
+  assert.equal(saver.getMonitorPath(artist, context), filename);
+  assert.equal((await plugin.getMetadata(artist, context)).HasMetadata, false);
+  assert.equal((await saver.save(artist, context)).changed, true);
+  assert.match(await fs.readFile(filename, 'utf8'), /<title>Glacier<\/title>/u);
+  const loaded = await plugin.getMetadata(artist, context);
+  assert.ok(loaded.HasMetadata);
+  assert.equal(loaded.Item.Name, artist.Name);
+  assert.equal(await plugin.hasChanged(artist, context), true);
+  const other = { ...artist, Path: path.join(state.root, 'elsewhere') };
+  await assert.rejects(plugin.save(other, { ...context, localPath: other.Path }), /within its metadata root/u);
+  await assert.rejects(plugin.getMetadata(artist, { ...context, accessPath: '/media' }), /mapped metadata directory/u);
+  await assert.rejects(plugin.locate(artist, { localRoot, localPath }), /mapped metadata directory/u);
+  await state.assertOriginal();
+});
+
 test('create-only metadata mounts admit a new NFO and preserve the first published file', async t => {
   const state = await fixture(t);
   state.failSpoolCleanup = false;

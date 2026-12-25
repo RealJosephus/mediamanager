@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { identityPathStyle } from '@mediamanager/plugin-sdk/storage/uri';
+import type { StorageFileSystem } from '@mediamanager/plugin-sdk/storage/files';
 import type { StorageTimestamp } from '@mediamanager/plugin-sdk/storage/contracts';
 
 export interface NfoPathItem {
@@ -12,6 +13,9 @@ export interface NfoPathItem {
 
 export interface NfoPathContext {
   accessPath?: string | null;
+  localPath?: string | null;
+  localRoot?: string | null;
+  fileSystem?: Pick<StorageFileSystem, 'stat'> & Partial<Pick<StorageFileSystem, 'accessPath'>>;
   containingFolderPath?: string | null;
   seriesPath?: string | null;
   seriesSeason?: boolean;
@@ -20,7 +24,25 @@ export interface NfoPathContext {
 const discTypes: ReadonlySet<unknown> = new Set(['Dvd', 'BluRay']);
 const names: Readonly<Record<string, string | undefined>> = { Series: 'tvshow.nfo', Season: 'season.nfo', MusicAlbum: 'album.nfo', MusicArtist: 'artist.nfo' };
 
-export function nfoPaths(item: NfoPathItem, { accessPath = item.Path, containingFolderPath, seriesPath, seriesSeason = false }: NfoPathContext = {}): string[] {
+// A by-name artist belongs to instance metadata. Its native identity is not
+// a VFS path, even if it happens to start with a slash on the current system.
+function artistSidecar(item: NfoPathItem, context: NfoPathContext) {
+  const { localPath, localRoot, fileSystem } = context;
+  if (item.Type !== 'MusicArtist' || !localPath || localPath !== item.Path || !localRoot || context.accessPath != null
+    || !fileSystem?.accessPath) throw new TypeError('An instance artist requires a mapped metadata directory.');
+  const api = identityPathStyle(localRoot) === 'windows' ? path.win32 : path.posix;
+  const relative = api.relative(localRoot, localPath);
+  if (!api.isAbsolute(localRoot) || !api.isAbsolute(localPath) || !relative || relative === '..'
+    || relative.startsWith('..' + api.sep) || api.isAbsolute(relative)) {
+    throw new TypeError('The artist directory must be within its metadata root.');
+  }
+  const identity = api.join(localPath, 'artist.nfo');
+  return { identity, access: fileSystem.accessPath(identity) };
+}
+
+export function nfoPaths(item: NfoPathItem, context: NfoPathContext = {}): string[] {
+  if (context.localPath != null) return [artistSidecar(item, context).access];
+  const { accessPath = item.Path, containingFolderPath, seriesPath, seriesSeason = false } = context;
   if (!accessPath?.startsWith('/')) throw new TypeError('An absolute VFS access path is required for NFO access.');
   const containing = containingFolderPath ?? (discTypes.has(item.VideoType) && !item.IsPlaceHolder ? accessPath : path.posix.dirname(accessPath));
   const changeExtension = (value: string) => value.slice(0, value.length - path.posix.extname(value).length) + '.nfo';
@@ -39,6 +61,7 @@ export function nfoPaths(item: NfoPathItem, { accessPath = item.Path, containing
 // File access and directory monitoring use different namespaces. Keep the
 // sidecar's relative location, but report it beside the item's identity path.
 export function nfoMonitorPath(item: NfoPathItem, context: NfoPathContext = {}): string {
+  if (context.localPath != null) return artistSidecar(item, context).identity;
   const accessPath = context.accessPath ?? item.Path;
   const sidecar = nfoPaths(item, context)[0];
   if (typeof accessPath !== 'string' || typeof item.Path !== 'string') throw new TypeError('NFO monitoring requires an item identity path.');
