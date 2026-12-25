@@ -1,4 +1,4 @@
-import { accountRevisionCheck, configurationSnapshot } from './configuration-revision.js';
+import { accountRevisionCheck, configurationSnapshot, resourceSnapshot } from './configuration-revision.js';
 import { HttpResult, BindingError, noContent, notFound, badRequest, httpError, member, requireMember,
   queryValue, booleanValue, integerValue, guidValue, commaStringValues, commaGuidValues, commaInt32Values } from './binding.js';
 import { validateUserBody } from './user-binding.js';
@@ -353,10 +353,15 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     return noContent();
   }, { body: true });
   add('GET', '/Users/{userId}', async context => {
-    const user = await users.getUser(guid(context, 'userId'));
+    const id = guid(context, 'userId');
+    const user = await users.getUser(id);
     if (!user) return new HttpResult(404, 'User not found');
     if (context.embyClient) return userResponse(context, users.getUserDto(user));
-    return configurationSnapshot(context, 'user', users.getUserDto(user, context.auth.IsAdministrator));
+    const dto = users.getUserDto(user, context.auth.IsAdministrator);
+    // Profile controls may conditionally replace the viewer's own picture.
+    // Use the same non-elevated projection as accountRevisionCheck.
+    if (context.auth.UserId && id === context.auth.UserId) return resourceSnapshot(context.request, 'user', dto);
+    return configurationSnapshot(context, 'user', dto);
   }, { policy: 'IgnoreParentalControl', corsExposeHeaders: ['ETag'] });
   for (const [method, path] of [['DELETE', '/Users/{userId}'], ['POST', '/Users/{userId}/Delete']] as const) add(method, path, async context => {
     const id = guid(context, 'userId');

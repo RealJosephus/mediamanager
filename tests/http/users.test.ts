@@ -29,7 +29,8 @@ type BindingProblem = { errors: Record<string, string[]> };
 
 async function setup(t: import('node:test').TestContext) {
   const prefix = path.join(tmpdir(), 'mediamanager-http-users-');
-  const programDataPath = await mkdtemp(prefix);
+  const root = await mkdtemp(prefix);
+  const programDataPath = path.join(root, 'program');
   let database: Awaited<ReturnType<typeof createPostgresTestDatabase>>, runtime: Awaited<ReturnType<typeof createTestRuntime>>;
   t.after(async () => {
     try {
@@ -37,8 +38,8 @@ async function setup(t: import('node:test').TestContext) {
       else await database?.close();
       await dropPostgresTestDatabase(database);
     } finally {
-      assert.ok(path.resolve(programDataPath).startsWith(path.resolve(prefix)));
-      await rm(programDataPath, { recursive: true });
+      assert.ok(path.resolve(root).startsWith(path.resolve(prefix)));
+      await rm(root, { recursive: true });
     }
   });
   database = await createPostgresTestDatabase(null, 'http_users');
@@ -139,7 +140,10 @@ test('administrator edits round trip stored permissions and reject stale account
   assert.notEqual(changed.tag, before.tag);
   const ordinary = await request<TestedUser>(base, reader);
   assert.equal(ordinary.status, 200);
-  assert.equal(ordinary.headers.get('etag'), null);
+  const personalTag = ordinary.headers.get('etag');
+  assert.ok(personalTag);
+  assert.notEqual(personalTag, changed.tag);
+  assert.equal((await request(base, { ...reader, headers: { 'If-None-Match': personalTag } })).status, 304);
   assert.deepEqual(Object.keys(ordinary.data).sort(), Object.keys(before).filter(key => key !== 'tag').sort());
   assert.equal(ordinary.data.Policy.EnableLyricManagement, false);
   const self = await request('/Users/Me', reader);
@@ -183,6 +187,37 @@ test('administrator edits round trip stored permissions and reject stale account
   const revoked = await request('/Users/Me', reader);
   assert.equal(revoked.status, 200);
   assert.equal(revoked.data.Policy.EnableLyricManagement, false);
+});
+
+test('a viewer can review their own picture without acquiring a revision for another user', async t => {
+  const { runtime, request, admin } = await setup(t);
+  const viewer = await runtime.users.createUser({ Name: 'Picture owner' });
+  const login = await request('/Users/AuthenticateByName', { method: 'POST', body: { Username: viewer.Name, Pw: '' } });
+  assert.equal(login.status, 200);
+  const reader = { token: login.data.AccessToken };
+  const account = '/Users/' + viewer.Id, image = account + '/Images/Primary';
+  const review = async () => {
+    const response = await request<TestedUser>(account, reader);
+    assert.equal(response.status, 200);
+    const tag = response.headers.get('etag');
+    assert.ok(tag);
+    assert.equal(response.headers.get('cache-control'), 'private, no-cache');
+    return { tag, image: response.data.PrimaryImageTag };
+  };
+  const before = await review();
+  assert.ok(!before.image);
+  assert.equal((await request('/Users/' + admin.Id, reader)).headers.get('etag'), null);
+  const body = (await readFile(new URL('../images/fixtures/processor/single.png', import.meta.url))).toString('base64');
+  const upload = { ...reader, method: 'POST', contentType: 'image/png', body, headers: { 'If-Match': before.tag } };
+  assert.equal((await request(image, upload)).status, 204);
+  assert.equal((await request(image, upload)).status, 412);
+  const added = await review();
+  assert.ok(added.image);
+  assert.notEqual(added.tag, before.tag);
+  const remove = (tag: string) => request(image, { ...reader, method: 'DELETE', headers: { 'If-Match': tag } });
+  assert.equal((await remove(before.tag)).status, 412);
+  assert.equal((await remove(added.tag)).status, 204);
+  assert.ok(!(await review()).image);
 });
 
 test('profile image writes honor the reviewed user on both Jellyfin routes', async t => {
