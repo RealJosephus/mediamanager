@@ -90,8 +90,22 @@ export async function accountFixture(t: TestContext, webRoot: string, hasTouch =
   await page.context().grantPermissions(['notifications'], { origin: client.origin });
   const failures: string[] = [];
   const writes: string[] = [];
-  t.after(() => t.diagnostic(JSON.stringify({ writes, subscriptions })));
-  page.on('pageerror', error => failures.push(error.name));
+  const requests: string[] = [];
+  const redact = (value: string) => value.replace(/[?#][^\s)]*/gu, '').replace(/[0-9a-f-]{32,}/giu, '[id]')
+    .replaceAll(account, '[account]').replaceAll(username, '[user]');
+  const failed = (method: string, address: string, reason: string | number) => {
+    const url = new URL(address);
+    requests.push(method + ' ' + redact(url.pathname) + ' ' + reason);
+  };
+  t.after(() => t.diagnostic(JSON.stringify({ writes, subscriptions, requests })));
+  page.on('response', response => {
+    if (response.status() >= 400) failed(response.request().method(), response.url(), response.status());
+  });
+  page.on('requestfailed', request => failed(request.method(), request.url(), request.failure()?.errorText ?? 'failed'));
+  page.on('pageerror', error => {
+    const route = page.url().split('#').at(1)?.split(/[?&]/u)[0] ?? '';
+    failures.push(redact(route + ' ' + (error.stack ?? error.message)).slice(0, 1000));
+  });
   page.on('request', request => {
     const url = new URL(request.url()), { search } = url;
     if (search.includes(secret) || search.includes(token) || /[?&]pw=/iu.test(search)) failures.push('Credential in URL');

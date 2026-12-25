@@ -34,10 +34,22 @@ test('Jellyfin Web verifies a guide account and subscribes the same source to a 
   await page.getByRole('menuitem', { name: 'Schedules Direct', exact: true }).click();
   const editor = page.locator('#liveTvGuideProviderPage:visible');
   // The initial configuration read resets both inputs before it loads countries.
-  await editor.locator('#selectCountry option[value="USA"]').waitFor({ state: 'attached' });
+  const firstCountry = await editor.locator('#selectCountry option[value="USA"]').elementHandle();
   await editor.locator('.txtUser').fill(account);
   await editor.locator('.txtPass').fill(secret);
-  const id = await submit(editor.locator('.formLogin button[type="submit"]'), 'ValidateLogin');
+  // Login repopulates the editor and resets its country selection. Wait
+  // for this second response before changing any of the new form values.
+  const [id, countries] = await Promise.all([
+    submit(editor.locator('.formLogin button[type="submit"]'), 'ValidateLogin'),
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === origin && /\/SchedulesDirect\/Countries$/iu.test(url.pathname) && response.request().method() === 'GET';
+    }),
+  ]);
+  assert.equal(countries.status(), 200);
+  await page.waitForFunction(option => !option.isConnected, firstCountry);
+  await firstCountry.dispose();
+  await editor.locator('.listingsSection').waitFor();
   await editor.locator('#selectCountry').selectOption('USA');
   assert.equal(await editor.locator('#selectCountry option[value="OLD"]').count(), 0);
   assert.equal(await editor.locator('.txtPass').inputValue(), '');
