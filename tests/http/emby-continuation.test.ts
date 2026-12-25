@@ -95,7 +95,7 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
     const profile = await runtime.users.getUser(account.Id);
     assert.ok(profile);
     await runtime.users.updatePolicy(account.Id, { ...profile.Policy, IsAdministrator: false,
-      EnableAllFolders: false, EnabledFolders: account === user ? [ids.library] : [ids.library, ids.restricted] });
+      EnableLiveTvAccess: false, EnableAllFolders: false, EnabledFolders: account === user ? [ids.library] : [ids.library, ids.restricted] });
   }
   const base = 'http://127.0.0.1:' + runtime.networkHost.listeners.find(listener => listener.scheme === 'http')!.port;
   const request = (url: string, credential = token, emby = true) => fetch(base + (emby ? '/emby' : '') + url, {
@@ -109,14 +109,16 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   };
   for (const [prefix, route] of [['e', '/Shows/NextUp?SeriesId=' + id('series')],
     ['b', '/AudioBooks/NextUp?AlbumId=' + id('book')], ['t', '/AudioBooks/NextUp?AlbumId=' + id('album')]]) {
-    const verify = async (numbers: number[], count = numbers.length, query = '', credential = token) => {
-      const response = await request(route + '&EnableImages=false' + query, credential);
+    const resume = '/Users/' + user.Id + '/Items/Resume?ParentId=' + route.split('=')[1] +
+      '&IncludeItemTypes=' + (prefix === 'e' ? 'Episode' : 'Audio');
+    const verify = async (numbers: number[], count = numbers.length, query = '', credential = token, endpoint = route) => {
+      const response = await request(endpoint + '&EnableImages=false' + query, credential);
       const data = await response.text();
-      assert.equal(response.status, 200, route + query + ' ' + data);
+      assert.equal(response.status, 200, endpoint + query + ' ' + data);
       const result = JSON.parse(data);
       assert.deepEqual(Object.keys(result).sort(), ['Items', 'TotalRecordCount']);
-      assert.equal(result.TotalRecordCount, count, route + query);
-      assert.deepEqual(result.Items.map((row: { Id: string }) => row.Id), numbers.map(number => id(prefix + number)), route + query);
+      assert.equal(result.TotalRecordCount, count, endpoint + query);
+      assert.deepEqual(result.Items.map((row: { Id: string }) => row.Id), numbers.map(number => id(prefix + number)), endpoint + query);
       for (const row of result.Items) {
         assert.equal(row.Type, prefix === 'e' ? 'Episode' : 'Audio');
         if (prefix === 'b') {
@@ -130,9 +132,14 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
     };
     await set(prefix + 0);
     await verify([]);
+    await verify([], 0, '&Limit=1', token, resume);
     await set(prefix + 1);
     await verify([2, 3, 4]);
     await verify([2], 3, '&Limit=1');
+    await verify([2], 3, '&Limit=1', token, resume);
+    await verify([2], 0, '&Limit=1&EnableTotalRecordCount=false&EnableUserData=false', token, resume);
+    await verify([3, 4], 3, '&StartIndex=1&Limit=2', token, resume);
+    await verify(prefix === 'e' ? [] : [2], prefix === 'e' ? 0 : 3, '&IncludeNextUp=false&Limit=1', token, resume);
     await verify([3, 4], 3, '&StartIndex=1&Limit=2');
     await verify([], 3, '&Limit=0');
     await verify([], 3, '&StartIndex=7');
@@ -145,6 +152,8 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
     await verify([2, 3, 4], 3, '&UserId=' + other.Id);
     await set(prefix + 3, false, 4800000000n);
     const partial = await verify(prefix === 'e' ? [2, 3, 4] : [3, 4]);
+    await verify(prefix === 'e' ? [2] : [3], prefix === 'e' ? 3 : 2, '&Limit=1', token, resume);
+    await verify([3], prefix === 'e' ? 1 : 2, '&IncludeNextUp=false&Limit=1', token, resume);
     assert.equal(partial.find((row: { Id: string }) => row.Id === id(prefix + 3)).UserData.PlaybackPositionTicks, 4800000000);
     await set(prefix + 3);
     await verify(prefix === 'e' ? [2, 3, 4] : [4]);
@@ -168,6 +177,10 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   for (const path of ['/Shows/NextUp', '/AudioBooks/NextUp']) {
     assert.deepEqual(await (await request(path)).json(), { Items: [], TotalRecordCount: 0 });
   }
+  const schedule = '/LiveTv/Programs?LibrarySeriesId=' + id('series') + '&UserId=' + user.Id;
+  assert.deepEqual(await (await request(schedule)).json(), { Items: [], TotalRecordCount: 0 });
+  assert.equal((await request(schedule, token, false)).status, 403);
+  assert.equal((await request(schedule, randomUUID())).status, 401);
   for (const album of [id('film'), randomUUID()]) {
     const response = await request('/AudioBooks/NextUp?AlbumId=' + album);
     assert.equal(response.status, 500);

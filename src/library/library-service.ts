@@ -2813,7 +2813,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }
 
   async queryEmbyContinuation(kind: 'series' | 'album', id: string | null | undefined,
-    input: DiscoveryRequest & DtoQuery, { user, signal }: { user: LibraryUser; signal: AbortSignal }) {
+    input: DiscoveryRequest & DtoQuery, { user, signal, scopedResume }: { user: LibraryUser; signal: AbortSignal; scopedResume?: boolean }) {
     const empty = { Items: [] as ItemDto[], TotalRecordCount: 0 };
     if (!id || !nonemptyId(id)) return empty;
     return this.#runWithStates(async db => {
@@ -2823,6 +2823,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const graph = await loadPostgresPageGraph(db, requested, navigationRows);
       const navigation = await this.load(db, user, { includeUserData: false, baseRows: graph });
       const root = navigation.byId.get(idKey(id));
+      if (scopedResume && root && !(kind === 'series' ? root.Type === 'Series' : ['MusicAlbum', 'Folder'].includes(root.Type))) return null;
       if (!root || !(kind === 'series' ? root.Type === 'Series' : ['MusicAlbum', 'Folder'].includes(root.Type))
         || !await this.#postgresStandaloneVisible(db, root, user, navigation)) {
         return kind === 'album' ? null : empty;

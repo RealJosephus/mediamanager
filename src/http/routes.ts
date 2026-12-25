@@ -59,7 +59,7 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   queryUpcomingEpisodes(input: DomainQuery, options: UserOptions): unknown;
   queryNextUpEpisodes(input: DomainQuery, options: UserOptions): unknown;
   queryEmbyContinuation(kind: 'series' | 'album', id: string | null | undefined, input: DomainQuery,
-    options: { user: UserSnapshot; signal: AbortSignal }): PromiseLike<ItemQueryResult | null>;
+    options: { user: UserSnapshot; signal: AbortSignal; scopedResume?: boolean }): PromiseLike<ItemQueryResult | null>;
   querySeriesEpisodes(input: DomainQuery, options: UserOptions & { isApiKey?: boolean }): unknown;
   querySeriesSeasons(input: DomainQuery, options: ProjectionOptions): unknown;
   querySimilarItems(input: DomainQuery, options: ProjectionOptions & { signal: AbortSignal }): unknown;
@@ -70,7 +70,7 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   queryPeople(input: PeopleQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   getNamedItemDto(kind: string, name: string, options: UserOptions): unknown;
   queryLatestItems(input: DomainQuery, options: UserOptions): unknown;
-  queryResumeItems(input: URLSearchParams, options: UserOptions & { activeItemIds: unknown[] }): unknown;
+  queryResumeItems(input: URLSearchParams, options: UserOptions & { activeItemIds: unknown[] }): PromiseLike<ItemQueryResult>;
   getViews(input: DomainQuery, options: { user: UserSnapshot }): unknown;
   getViewGroupingOptions(user: UserSnapshot): unknown;
   getRoot(options: UserOptions): unknown;
@@ -482,6 +482,10 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
   }, { policy: 'LiveTvAccess' });
   add('GET', '/LiveTv/Programs', async context => {
+    // The series page also asks for a schedule when the account cannot use TV.
+    // No program query or library lookup is allowed for that viewer.
+    if (context.embyClient && !context.auth.IsAdministrator && !context.auth.IsApiKey && !context.auth.User?.Policy.EnableLiveTvAccess)
+      return { Items: [], TotalRecordCount: 0 };
     const input: ControllerDtoQuery = { ...controllerDtoOptions(context), channelids: commaGuids(context, 'channelIds'),
       genreids: commaGuids(context, 'genreIds'), genres: (query(context, 'genres') ?? '').split('|').filter(Boolean),
       startindex: integer(context, 'startIndex'), limit: integer(context, 'limit'),
@@ -493,7 +497,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     for (const name of ['minStartDate', 'maxStartDate', 'minEndDate', 'maxEndDate']) input[name.toLowerCase()] = dateTime(context, name, { repositoryUtc: true });
     requireSupportedDtoFields(input, 'Live TV');
     return library.queryLiveTvPrograms(input, { user: await optionalRequestUser(context) });
-  }, { policy: 'LiveTvAccess' });
+  }, { policy: context => context.embyClient ? 'Default' : 'LiveTvAccess' });
   add('POST', '/LiveTv/Programs', async context => {
     const input = context.body;
     if (input.userid && !context.auth.IsAdministrator && !context.auth.IsApiKey
@@ -742,8 +746,22 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     return library.queryLatestItems(input, { user });
   });
   add('GET', ['/UserItems/Resume', '/Users/{userId}/Items/Resume'], async context => {
-    const user = await requestUser(context);
+    const user = await requestUser(context, { currentEmbyUser: true });
     const excludeActiveSessions = boolean(context, 'excludeActiveSessions', false);
+    if (context.embyClient && !excludeActiveSessions && query(context, 'parentId')) {
+      const type = query(context, 'includeItemTypes')?.toLowerCase();
+      const kind = type === 'audio' ? 'album' : type === 'episode' && boolean(context, 'includeNextUp', true) ? 'series' : undefined;
+      if (kind) {
+        const input = { ...controllerDtoOptions(context), startIndex: integer(context, 'startIndex'), limit: integer(context, 'limit') };
+        requireSupportedDtoFields(input);
+        const page = await library.queryEmbyContinuation(kind, guid(context, 'parentId'), input,
+          { user, signal: context.signal, scopedResume: true });
+        if (page) {
+          if (boolean(context, 'enableTotalRecordCount') === false) page.TotalRecordCount = 0;
+          return embyLibraryPage(page);
+        }
+      }
+    }
     let activeItemIds: unknown[] = [];
     if (excludeActiveSessions) {
       const target = String(user.Id).replaceAll('-', '').toLowerCase();
@@ -755,8 +773,12 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
         }).filter(Boolean);
     }
     const resumeQuery = bindItemCollections(context, publicItemQueryEntries(context.query, { resumeItems: true }));
-    return library.queryResumeItems(resumeQuery, { user, activeItemIds });
-  });
+    const result = await library.queryResumeItems(resumeQuery, { user, activeItemIds });
+    if (!context.embyClient) return result;
+    delete result.StartIndex;
+    if (boolean(context, 'enableTotalRecordCount') === false) result.TotalRecordCount = 0;
+    return embyLibraryPage(result);
+  }, { abortOnDisconnect: true });
   add('GET', ['/UserViews', '/Users/{userId}/Views'], async context => {
     const page = await library.getViews({ includeHidden: boolean(context, 'includeHidden', false),
       includeExternalContent: boolean(context, 'includeExternalContent'), presetViews: bindUserViewPresets(context.query) }, { user: await requestUser(context) });
