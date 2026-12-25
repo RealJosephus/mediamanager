@@ -8,10 +8,15 @@ import { administrator } from './fixtures/dashboard/administrator.mts';
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
 type Event = { type: string; group: string; entry?: string; position?: number; item?: string; state?: string; reason?: string };
-type Activity = { frames: Event[]; responses: string[] };
+type Activity = { frames: Event[]; responses: string[]; ready: Array<{ position: number; playing: boolean }> };
 const key = (id: string) => typeof id === 'string' ? id.replaceAll('-', '').toLowerCase() : '';
 
 function observe(page: Page, activity: Activity) {
+  page.on('request', request => {
+    if (request.method() !== 'POST' || !/^\/SyncPlay\/Ready$/iu.test(new URL(request.url()).pathname)) return;
+    const body = request.postDataJSON();
+    activity.ready.push({ position: Number(body.PositionTicks), playing: body.IsPlaying });
+  });
   page.on('response', response => {
     const path = new URL(response.url()).pathname;
     if (/^\/(?:SyncPlay\/|GetUtcTime$|Sessions\/Playing|Videos\/|Items\/[^/]+\/PlaybackInfo)/iu.test(path)) {
@@ -65,10 +70,10 @@ test('two Jellyfin Web users create, join and control a SyncPlay movie through t
   const traces = new Map<string, Activity>();
   let step = 'sign in';
   const { fixture, page: owner, signIn, check } = await administrator(t, undefined, true, (page, id) => {
-    const activity: Activity = { frames: [], responses: [] };
+    const activity: Activity = { frames: [], responses: [], ready: [] };
     traces.set(id, activity);
     observe(page, activity);
-    page.on('pageerror', () => t.diagnostic(JSON.stringify({ step, frames: activity.frames.slice(-4),
+    page.on('pageerror', () => t.diagnostic(JSON.stringify({ step, ready: activity.ready.slice(-6), frames: activity.frames.slice(-4),
       responses: activity.responses.slice(-6) })));
   });
   const media = fixture.media;
@@ -145,6 +150,27 @@ test('two Jellyfin Web users create, join and control a SyncPlay movie through t
     assert.equal(report.PlayMethod, 'DirectPlay');
   }
   const both = (paused: boolean, after: number) => Promise.all(participants.map(page => picture(page, paused, after)));
+  // Jellyfin Web's schedulePause may seek again after the 500 ms player
+  // event deadline. Do not send another command while that seek or a Ready
+  // acknowledgement from either player can still refer to the old position.
+  const settledPause = async (target: number) => {
+    const deadline = Date.now() + 12000;
+    let unchangedSince = 0, last = '';
+    do {
+      const videos = await Promise.all(participants.map(page => page.locator('video.htmlvideoplayer')
+        .evaluate((video: HTMLVideoElement) => ({ time: video.currentTime, paused: video.paused,
+          ready: video.readyState, seeking: video.seeking, failed: !!video.error }))));
+      const sides = [leader, follower];
+      const stable = videos.every(v => v.paused && !v.seeking && !v.failed && v.ready >= 3 && Math.abs(v.time - target) < 0.5)
+        && sides.every(side => side.ready.length === side.responses.filter(r => /^\/SyncPlay\/Ready 204$/iu.test(r)).length);
+      const snapshot = JSON.stringify([videos, sides.map(side => [side.frames.length, side.ready.length])]);
+      if (!stable || snapshot !== last) unchangedSince = Date.now();
+      else if (Date.now() - unchangedSince > 500) return;
+      last = snapshot;
+      await delay(50, undefined, { signal: t.signal });
+    } while (Date.now() < deadline);
+    throw new Error('Unsettled SyncPlay pause during ' + step + ' at ' + target + ': ' + last);
+  };
   const decoded = await both(false, 3);
   assert.equal(decoded[0].width, decoded[1].width);
   assert.equal(decoded[0].height, decoded[1].height);
@@ -160,7 +186,9 @@ test('two Jellyfin Web users create, join and control a SyncPlay movie through t
   step = 'pause from guest';
   let marks = [leader.frames.length, follower.frames.length];
   await submit(member, 'Pause', () => control(member, 'btnPause'));
-  await Promise.all([frame(leader, 'Pause', marks[0]), frame(follower, 'Pause', marks[1])]);
+  const pauses = await Promise.all([frame(leader, 'Pause', marks[0]), frame(follower, 'Pause', marks[1])]);
+  assert.equal(pauses[0].position, pauses[1].position);
+  await settledPause(Number(pauses[0].position) / 10000000);
   const paused = await both(true, 1);
   assert.ok(Math.abs(paused[0].time - paused[1].time) < 1, JSON.stringify(paused));
   await Promise.all([leader, follower].map((side, i) => frame(side, 'StateUpdate', marks[i],
@@ -180,6 +208,7 @@ test('two Jellyfin Web users create, join and control a SyncPlay movie through t
     await frame(side, 'StateUpdate', marks[i], event => event.state === 'Paused' && event.reason === 'Ready');
   }));
   assert.equal((await info()).State, 'Paused');
+  await settledPause(position / 10000000);
   const sought = await both(true, position / 10000000 - 0.5);
   assert.ok(sought.every(video => Math.abs(video.time - position / 10000000) < 1), JSON.stringify(sought));
   step = 'resume together';
