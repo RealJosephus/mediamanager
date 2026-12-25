@@ -258,7 +258,11 @@ try {
     await writeFile(guide, '<?xml version="1.0" encoding="UTF-8"?><tv><channel id="a1"><display-name>Local channel</display-name></channel>' +
       '<channel id="a2"><display-name>Alternate guide</display-name></channel>' +
       ['a1', 'a2'].map(id => '<programme start="' + stamp(-600000) + '" stop="' + stamp(3600000) +
-        '" channel="' + id + '"><title>Controlled programme ' + id + '</title></programme>').join('') + '</tv>');
+        '" channel="' + id + '"><title>Controlled programme ' + id + '</title><category>News</category></programme>' +
+        [1, 2, 3].map(episode => '<programme start="' + stamp(episode * 3600000) + '" stop="' + stamp((episode + 1) * 3600000) +
+          '" channel="' + id + '"><title>Railway ' + id + '</title><sub-title>Report ' + episode + '</sub-title>' +
+          '<episode-num system="xmltv_ns">0.' + (episode - 1) + '.0</episode-num><category>Series</category></programme>').join('')
+      ).join('') + '</tv>');
     const discovery = {
       types: '/LiveTv/TunerHosts/Types', tuner: '/LiveTv/TunerHosts/Default/m3u', unknown: '/LiveTv/TunerHosts/Default/unknown',
       providers: '/LiveTv/ListingProviders/Available?Country=US', guide: '/LiveTv/ListingProviders/Default',
@@ -314,6 +318,19 @@ try {
       }
       if (refresh) await call('guide-refresh-result', '/ScheduledTasks/' + encodeURIComponent(refresh.Id));
       await call('channels-after-refresh', '/LiveTv/Channels?Limit=10');
+      await call('guide-window', '/LiveTv/GuideInfo', { token });
+      await call('guide-window-admin', '/LiveTv/GuideInfo');
+      const requestFields = '?UserId=' + reader.Id + '&Fields=Overview,ChannelInfo&EnableImages=false&EnableTotalRecordCount=false';
+      for (const [label, filter] of Object.entries({
+        now: 'IsAiring=true&StartIndex=0&Limit=2', news: 'IsAiring=true&IsNews=true&Limit=2',
+        later: 'IsAiring=false&HasAired=false&StartIndex=0&Limit=2',
+        second: 'IsAiring=false&HasAired=false&StartIndex=1&Limit=2',
+        type: 'IsAiring=false&HasAired=false&IsSeries=true&Limit=10',
+        film: 'IsAiring=false&HasAired=false&IsMovie=true&Limit=10',
+      })) {
+        await call('guide-suggestions-' + label, '/LiveTv/Programs/Recommended' + requestFields + '&' + filter, { token });
+        await call('guide-programs-' + label, '/LiveTv/Programs' + requestFields + '&' + filter, { token });
+      }
     }
     for (const [route, id] of [[discovery.guides, listing.bodyJson?.Id], [discovery.tuners, tuner.bodyJson?.Id]] as const) {
       if (id) await call('remove-' + route.split('/').at(-1), route + '/Delete?Id=' + encodeURIComponent(id), { method: 'POST' });
