@@ -193,6 +193,33 @@ export async function captureContinuation({ call, reader, other, token, otherTok
     await set(3);
     await queue('played-second-and-fourth');
     await home('holes', true);
+    // Consecutive requests can share a stored last-played second. Observe
+    // progress in both orders with distinct times as well as an explicit date.
+    for (const [label, order] of [['forward', [0, 2]], ['reverse', [2, 0]], ['adjacent', [1, 0]]] as const) {
+      for (const index of [0, 1, 2, 3]) await set(index, false);
+      for (const index of order) {
+        await delay(1200);
+        await set(index);
+      }
+      await queue('clock-' + label);
+      await resume('clock-' + label, '', true);
+      await call(kind + '-clock-home-' + label, secondUser + '/Items/Resume?MediaTypes=' +
+        (kind === 'Shows' ? 'Video' : 'Audio'), { token: otherToken });
+    }
+    for (const index of [0, 1, 2, 3]) await set(index, false);
+    await set(0);
+    await delay(1200);
+    await progress(2);
+    await queue('clock-partial');
+    await resume('clock-partial', '', true);
+    for (const index of [0, 2]) {
+      await call(kind + '-clock-exact-' + index, secondUser + '/PlayedItems/' + parts[index].Id +
+        '?DatePlayed=2026010' + (index + 1) + '010101', { method: 'POST', token: otherToken });
+    }
+    await queue('clock-exact');
+    for (const index of [0, 1, 2, 3]) await set(index, false);
+    await set(1);
+    await set(3);
   }
   await observe('Shows', 'SeriesId=' + seriesId, episodes);
   const tracks = await adds('audiobooks', books, ['Audio', 'AudioBook', 'MusicArtist', 'MusicAlbum']);
