@@ -6,6 +6,90 @@ import { administrator } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
+test('Jellyfin Web seeks a scanned audio book and resumes the same recording after signing in again', {
+  timeout: 240000,
+}, async t => {
+  const actions: Array<[string, number]> = [];
+  let step = 'sign in';
+  t.after(() => t.diagnostic(JSON.stringify({ step, actions })));
+  const { fixture, page, signIn, check } = await administrator(t, undefined, 'spoken', tab => tab.on('response', response => {
+    const url = new URL(response.url());
+    if (/^\/(?:Items|UserItems|Users\/[^/]+\/Items|Audio|Sessions\/Playing)(?:\/|$)/iu.test(url.pathname)) {
+      actions.push([url.pathname, response.status()]);
+    }
+  }));
+  const media = fixture.media;
+  assert.ok(media?.item && typeof media.item.ParentId === 'string');
+  const track = media.item.Id, folder = media.item.ParentId;
+  const delivery = '/audio/' + track.toLowerCase() + '/universal';
+  const route = (tab: Page, suffix: string, method = 'GET') => tab.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === fixture.origin && url.pathname.toLowerCase() === suffix.toLowerCase() && response.request().method() === method;
+  });
+  const clock = (tab: Page, minimum: number) => tab.waitForFunction(({ delivery, minimum }) => {
+    const audio = document.querySelector<HTMLAudioElement>('audio.mediaPlayerAudio');
+    return audio && audio.currentSrc && !audio.error && !audio.paused && audio.readyState >= 2 &&
+      new URL(audio.currentSrc).pathname.toLowerCase() === delivery && Math.abs(audio.duration - 1200) < 0.1 &&
+      audio.currentTime > minimum && audio.currentTime < minimum + 15;
+  }, { delivery, minimum });
+  async function play(tab: Page, saved: number) {
+    step = 'open spoken shelf at ' + saved;
+    await tab.locator('#indexPage a[aria-label="Spoken Shelf"]').click();
+    const card = (id: string) => tab.locator('.page:not(.hide) .card[data-id="' + id + '"] .cardText a:visible').first();
+    step = 'open native folder';
+    await card(folder).click();
+    step = 'open original recording';
+    const [response] = await Promise.all([route(tab, '/Items/' + track), card(track).click()]);
+    assert.equal(response.status(), 200);
+    const details = await response.json();
+    assert.equal(details.Type, 'AudioBook');
+    assert.equal(details.MediaType, 'Audio');
+    assert.equal(details.UserData.PlaybackPositionTicks, saved);
+    assert.equal(details.UserData.Played, false);
+    assert.equal(details.SupportsResume, undefined);
+    const button = tab.locator('#itemDetailPage:visible .btnPlay:visible').first();
+    await button.waitFor();
+    assert.equal(await button.getAttribute('title'), saved ? 'Resume' : 'Play');
+    step = 'decode original recording at ' + saved;
+    const [stream, started] = await Promise.all([route(tab, delivery), route(tab, '/Sessions/Playing', 'POST'),
+      clock(tab, saved / 10000000), button.click()]);
+    assert.ok([200, 206].includes(stream.status()));
+    assert.match(stream.headers()['content-type']!, /^audio\/flac\b/iu);
+    assert.equal(started.status(), 204);
+    assert.equal(started.request().postDataJSON().ItemId, track);
+    const original = await fetch(stream.url(), { headers: { Range: 'bytes=0-' }, redirect: 'error', signal: t.signal });
+    assert.equal(original.status, 206);
+    assert.equal(createHash('sha256').update(Buffer.from(await original.arrayBuffer())).digest('hex'),
+      media!.files['01 - Timberline.flac']!.sha256);
+  }
+  async function stop(tab: Page) {
+    step = 'stop and verify stored playback time';
+    const [end] = await Promise.all([route(tab, '/Sessions/Playing/Stopped', 'POST'), tab.locator('.stopButton:visible').first().click()]);
+    assert.equal(end.status(), 204);
+    const report = end.request().postDataJSON();
+    assert.equal(report.ItemId, track);
+    const rows = await fixture.savedUserData(track);
+    assert.ok(rows.length && rows.every(row => !row.Played && row.PlaybackPositionTicks === BigInt(report.PositionTicks)));
+    return Number(report.PositionTicks);
+  }
+  await play(page, 0);
+  step = 'seek past the minimum book resume threshold';
+  const slider = page.locator('.nowPlayingBarPositionSlider:visible');
+  const bounds = await slider.boundingBox();
+  assert.ok(bounds && bounds.width > 100);
+  await slider.click({ position: { x: bounds.width / 2, y: bounds.height / 2 } });
+  await clock(page, 595);
+  const saved = await stop(page);
+  assert.ok(saved > 5950000000 && saved < 6100000000);
+  step = 'fresh profile';
+  const restored = await signIn(fixture.username, fixture.password, fixture.userId, true);
+  await play(restored.page, saved);
+  await clock(restored.page, saved / 10000000 + 1);
+  assert.ok(await stop(restored.page) > saved);
+  step = 'complete';
+  check({ track, folder, saved });
+});
+
 test('Jellyfin Web turns the pages of a scanned PDF and resumes the same reader after a fresh login', {
   timeout: 240000,
 }, async t => {
