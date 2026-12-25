@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { failureProperty, withCleanup } from '../core/operation-failure.js';
+import { jpegHeaderDimensions, MAX_JPEG_INPUT_BYTES } from '../images/jpeg-codec/index.js';
+import { assertImageDimensions } from '../images/options.js';
 import { stripCanvasColorProfile } from '../images/renderer.js';
 import { extractTrickplayFrames } from '../media-execution/trickplay.js';
 import { mediaInputIndex } from '../media-execution/input.js';
@@ -68,6 +70,7 @@ interface ActiveTrickplay {
   settled: boolean;
 }
 interface TrickplayFile { name: string; isFile(): boolean }
+interface StagedLayout { folder: string; info: TrickplayInfoRow }
 
 const missingCodes: ReadonlySet<unknown> = new Set(['ENOENT', 'ENOTDIR', 'not-found', 'not-directory']);
 const copyFallbackCodes: ReadonlySet<unknown> = new Set(['EXDEV', 'ENOTSUP', 'EEXIST', 'ENOTEMPTY', 'not-supported']);
@@ -83,7 +86,7 @@ const roundEven = (value: number) => { const floor = Math.floor(value); return v
 const eligible = (item: TrickplayItem, interval: number | undefined): interval is number =>
   Number.isSafeInteger(interval) && BigInt(item.RunTimeTicks ?? 0) >= BigInt(interval!) * 10000n
   && Boolean(item.Path && !item.Path.includes('://') && !item.IsPlaceHolder && !item.IsShortcut && (!item.VideoType || item.VideoType === 'VideoFile'));
-const isTrickplayVideo = (stream: TrickplayStream | null): stream is TrickplayVideo => stream!.Type === 'Video' && !stream!.IsAttachedPic;
+const isTrickplayVideo = (stream: TrickplayStream | null): stream is TrickplayVideo => stream?.Type === 'Video' && !stream.IsAttachedPic;
 
 function abortReason(signal?: AbortSignal): unknown {
   if (signal?.reason !== undefined) return signal.reason;
@@ -113,6 +116,7 @@ export class TrickplayGeneration {
     if (this.#lifetime.signal.aborted) return Promise.reject(abortReason(this.#lifetime.signal));
     const id = nativeGuid(item.Id);
     let entry = !replace ? this.#active.get(id) : null;
+    if (entry?.controller.signal.aborted) entry = null;
     if (!entry) {
       const controller = new AbortController();
       const promise = this.#serialize(
@@ -232,8 +236,21 @@ export class TrickplayGeneration {
       const [Width, TileWidth, TileHeight] = match.slice(1).map(Number);
       if (!Width || !TileWidth || !TileHeight || known.has(Width) || ![Width, TileWidth, TileHeight].every(value => Number.isSafeInteger(value))) continue;
       const folder = api.join(directory, name);
-      const files = (await this.#tiles(fileSystem, folder, signal)).map(entry => entry.name).sort();
-      if (!files.length) continue;
+      const files = (await this.#tiles(fileSystem, folder, signal)).map(entry => entry.name);
+      const names = new Set(files);
+      if (!files.length || !files.every((_, index) => names.has(index + '.jpg'))) continue;
+      let first;
+      try {
+        assertImageDimensions(Width * TileWidth, TileHeight);
+        const bytes = await fileSystem.readFile(api.join(folder, '0.jpg'), { signal, maxBytes: MAX_JPEG_INPUT_BYTES });
+        first = jpegHeaderDimensions(bytes);
+        if (!first || first.width < Width || first.width > Width * TileWidth || !first.height) continue;
+        assertImageDimensions(first.width, Math.ceil(first.height / TileHeight) * TileHeight);
+      } catch (error) {
+        if (signal.aborted || !(error instanceof RangeError)) throw error;
+        this.onError?.(error);
+        continue;
+      }
       const capacity = TileWidth * TileHeight;
       const maximum = files.length * capacity, minimum = files.length > 1 ? (files.length - 1) * capacity + 1 : 1;
       const milliseconds = Number(runtime / 10000n);
@@ -242,7 +259,7 @@ export class TrickplayGeneration {
       const Interval = configuredInterval >= lower && configuredInterval <= upper ? configuredInterval
         : Math.min(upper, Math.max(lower, 1000 * roundEven((lower + upper) / 2000)));
       const ThumbnailCount = Math.max(minimum, Math.min(maximum, roundEven(milliseconds / Interval)));
-      const first = await loadImage(await fileSystem.readFile(api.join(folder, files[0]), { signal }));
+      if (Interval > 2147483647 || ThumbnailCount > 2147483647) continue;
       const info = { ItemId: id, Width, Height: Math.max(1, Math.ceil(first.height / TileHeight)), TileWidth, TileHeight, Interval, ThumbnailCount, Bandwidth: 0 };
       for (const file of files) {
         const size = (await fileSystem.stat(api.join(folder, file), { bigint: true })).size;
@@ -256,31 +273,37 @@ export class TrickplayGeneration {
     }
   }
 
-  async #render(fileSystem: StorageFileSystem, directory: string, id: string, item: TrickplayItem, source: TrickplaySource, video: TrickplayVideo,
-    accessPath: string, width: number, options: TrickplayConfiguration, signal: AbortSignal, imageTimeoutMs?: number) {
-    const api = imagePathApi(directory), store = this.playback.library.store;
+  async #render(fileSystem: StorageFileSystem, directory: string, id: string, source: TrickplaySource, video: TrickplayVideo,
+    accessPath: string, width: number, options: TrickplayConfiguration, signal: AbortSignal, cleanups: (() => Promise<void>)[], imageTimeoutMs?: number) {
+    const api = imagePathApi(directory);
+    assertImageDimensions(width * options.TileWidth, options.TileHeight);
     const lease = await this.probe.bridge.lease(accessPath, { signal, expiresInMs: 21660000 });
     const staged = api.join(directory, 'trickplay-' + randomUUID());
     const info = { ItemId: id, Width: width, Interval: options.Interval, TileWidth: options.TileWidth,
       TileHeight: options.TileHeight, ThumbnailCount: 0, Height: 0, Bandwidth: 0 };
-    let extracted: Awaited<ReturnType<typeof extractTrickplayFrames>> | undefined, staging: boolean | undefined;
+    let extracted: Awaited<ReturnType<typeof extractTrickplayFrames>> | undefined;
     return withCleanup(async () => {
       const selected = { ...video, Index: mediaInputIndex(source, video) };
       extracted = await extractTrickplayFrames(this.probe.mediaEncoder, lease.url, source, selected, width, options, { signal, imageTimeoutMs });
-      if (!extracted.frameCount) return;
+      if (!extracted.frameCount) throw new Error('No trickplay images were extracted.');
       const capacity = info.TileWidth * info.TileHeight;
       info.ThumbnailCount = extracted.frameCount;
       await fileSystem.mkdir(directory, { recursive: true, signal });
       await fileSystem.mkdir(staged, { signal });
-      staging = true;
+      cleanups.push(() => fileSystem.rm(staged, { recursive: true, force: true }));
       for (let start = 0; start < extracted.frameCount; start += capacity) {
         signal.throwIfAborted();
         let canvas: Canvas | undefined, context: ReturnType<Canvas['getContext']> | undefined;
         const count = Math.min(capacity, extracted.frameCount - start);
         for (let index = 0; index < count; index++) {
-          const image = await loadImage(await extracted.readFrame(start + index));
+          signal.throwIfAborted();
+          const bytes = await extracted.readFrame(start + index);
+          const size = jpegHeaderDimensions(bytes);
+          if (!size || size.width !== width || bytes.length > MAX_JPEG_INPUT_BYTES) throw new Error('Invalid trickplay frame.');
+          assertImageDimensions(width * info.TileWidth, size.height * info.TileHeight);
+          const image = await loadImage(bytes);
           info.Height ||= image.height;
-          if (image.width !== width || image.height !== info.Height) throw new Error('Trickplay frame dimensions changed.');
+          if (image.width !== width || image.height !== info.Height || image.height !== size.height) throw new Error('Trickplay frame dimensions changed.');
           if (!canvas) {
             canvas = createCanvas(width * info.TileWidth, info.Height * info.TileHeight);
             context = canvas.getContext('2d');
@@ -289,35 +312,54 @@ export class TrickplayGeneration {
           context!.drawImage(image, index % info.TileWidth * width, Math.floor(index / info.TileWidth) * info.Height);
         }
         const bytes = stripCanvasColorProfile(await canvas!.encode('jpeg', options.JpegQuality), 'Jpg');
+        if (bytes.length > MAX_JPEG_INPUT_BYTES) throw new RangeError('The trickplay sheet exceeds the JPEG input limit.');
         await fileSystem.writeFile(api.join(staged, `${start / capacity}.jpg`), bytes, { signal });
         info.Bandwidth = Math.max(info.Bandwidth, bandwidth(bytes.length, info));
       }
-      const target = api.join(directory, layoutName(info));
-      const expand = this.playback.library.options.expandPath ?? (value => value);
-      return store.serializeWrites(async database => {
-        const [row] = await database.rows('BaseItems', { where: { Id: id }, columns: ['DateModified', 'Path'] });
-        if (!row || expand(row.Path) !== expand(item.Path) || dateTicks(row.DateModified) !== dateTicks(item.DateModified)) return;
-        signal.throwIfAborted();
-        const previous = api.join(directory, 'trickplay-previous-' + randomUUID());
-        let backedUp = false;
-        try { await fileSystem.rename(target, previous); backedUp = true; }
-        catch (error) { if (!missing(error)) throw error; }
-        try {
-          await fileSystem.rename(staged, target); staging = false;
-          await database.transaction(async transaction => {
-            await transaction.delete('TrickplayInfos', { ItemId: id, Width: width });
-            await transaction.insert('TrickplayInfos', info);
-          }, { signal });
-        } catch (error) {
-          await withCleanup(() => { throw error; }, [
-            () => !staging && fileSystem.rm(target, { recursive: true, force: true }),
-            () => backedUp && fileSystem.rename(previous, target),
-          ], 'Trickplay publication failed.');
+      return { folder: staged, info };
+    }, [lease.release, () => extracted?.release()], 'Trickplay generation failed.');
+  }
+
+  // Encode outside the write queue. A replacement becomes visible only after
+  // all its resolutions have been prepared and the source is still current.
+  async #publish(fileSystem: StorageFileSystem, directory: string, id: string, item: TrickplayItem,
+    layouts: StagedLayout[], replace: boolean, signal: AbortSignal) {
+    const api = imagePathApi(directory), { store, options } = this.playback.library;
+    const expand = options.expandPath ?? (value => value);
+    return store.serializeWrites(async database => {
+      const [row] = await database.rows('BaseItems', { where: { Id: id }, columns: ['DateModified', 'Path'] });
+      if (!row || expand(row.Path) !== expand(item.Path) || dateTicks(row.DateModified) !== dateTicks(item.DateModified)) return false;
+      const restore: (() => Promise<void>)[] = [], backups: string[] = [];
+      try {
+        for (const { folder, info } of layouts) {
+          signal.throwIfAborted();
+          const target = api.join(directory, layoutName(info));
+          const previous = api.join(directory, 'trickplay-previous-' + randomUUID());
+          try {
+            await fileSystem.rename(target, previous);
+            backups.push(previous);
+            restore.unshift(() => fileSystem.rename(previous, target));
+          } catch (error) { if (!missing(error)) throw error; }
+          await fileSystem.rename(folder, target);
+          restore.unshift(() => fileSystem.rename(target, folder));
         }
-        if (backedUp) await fileSystem.rm(previous, { recursive: true, force: true });
-        return info;
-      }, { signal });
-    }, [lease.release, () => extracted?.release(), () => staging && fileSystem.rm(staged, { recursive: true, force: true })], 'Trickplay generation failed.');
+        signal.throwIfAborted();
+        await database.transaction(async transaction => {
+          if (replace) await transaction.deleteWhere('TrickplayInfos', { ItemId: id });
+          for (const { info } of layouts) {
+            if (!replace) await transaction.delete('TrickplayInfos', { ItemId: id, Width: info.Width });
+            await transaction.insert('TrickplayInfos', info);
+          }
+        }, { signal });
+      } catch (error) {
+        await withCleanup(() => { throw error; }, restore, 'Trickplay publication failed.');
+      }
+      for (const backup of backups) {
+        try { await fileSystem.rm(backup, { recursive: true, force: true }); }
+        catch (error) { this.onError?.(error); }
+      }
+      return true;
+    }, { signal });
   }
 
   async #libraryOptions(item: TrickplayItem) {
@@ -401,42 +443,54 @@ export class TrickplayGeneration {
       await this.#discover(fileSystem, alternateFiles, directory, alternate, id, runtime, options.Interval, known, signal);
     }
     if (!libraryOptions.EnableTrickplayImageExtraction && !replace && libraryOptions.SaveTrickplayWithMedia) return;
-    if (!libraryOptions.EnableTrickplayImageExtraction) {
+    if (!libraryOptions.EnableTrickplayImageExtraction && !replace) {
       await fileSystem.rm(directory, { recursive: true, force: true });
       await store.transaction(database => database.deleteWhere('TrickplayInfos', { ItemId: id }), { signal });
       known.clear();
       return;
     }
     const interval = Math.max(1000, options.Interval), { TileWidth, TileHeight } = options;
-    if (TileWidth == null || TileHeight == null || !(TileWidth > 0 && TileHeight > 0)) throw new Error('The trickplay tile dimensions are invalid.');
+    if (TileWidth == null || TileHeight == null) throw new Error('The trickplay tile dimensions are invalid.');
+    assertImageDimensions(TileWidth, TileHeight);
     const generationOptions = { ...options, Interval: interval, TileWidth, TileHeight };
     const source = (await library.getMediaSources(id)).find(value => idKey(value.Id) === idKey(id));
-    const video = source?.MediaStreams!.find(isTrickplayVideo);
+    const video = source?.MediaStreams?.find(isTrickplayVideo);
     const api = imagePathApi(item.Path!);
-    if (!video || api.basename(api.dirname(item.Path!)).toLowerCase() === 'backdrops') return;
-    if (replace) {
-      await fileSystem.rm(directory, { recursive: true, force: true });
-      await store.transaction(database => database.deleteWhere('TrickplayInfos', { ItemId: id }), { signal });
-      known.clear();
-    }
+    if (!source || !video || api.basename(api.dirname(item.Path!)).toLowerCase() === 'backdrops') return;
     const accessPath = this.playback.accessPath(item);
-    for (const requested of options.WidthResolutions ?? []) {
-      signal.throwIfAborted();
-      const width = 2 * Math.trunc(Math.min(requested, video.Width ?? requested) / 2);
-      if (width < 2) continue;
-      const info = known.get(width);
-      if (info && (await this.#entries(fileSystem, imagePathApi(directory).join(directory, layoutName(info)), signal)).length) continue;
+    const widths = new Set(options.WidthResolutions?.map(value => 2 * Math.trunc(Math.min(value, video.Width ?? value) / 2)));
+    const cleanups: (() => Promise<void>)[] = [];
+    await withCleanup(async () => {
+      const layouts: StagedLayout[] = [];
+      for (const width of widths) {
+        signal.throwIfAborted();
+        if (width < 2) continue;
+        const info = known.get(width);
+        if (!replace && info && (await this.#tiles(fileSystem, imagePathApi(directory).join(directory, layoutName(info)), signal)).length) continue;
+        try {
+          layouts.push(await this.#render(fileSystem, directory, id, source, video, accessPath, width, generationOptions, signal,
+            cleanups, configuration.ImageExtractionTimeoutMs));
+        } catch (error) {
+          if (signal.aborted) throw error;
+          this.onError?.(error);
+          if (replace) return;
+        }
+      }
+      if (!layouts.length) return;
       try {
-        const generated = await this.#render(fileSystem, directory, id, item, source!, video, accessPath, width, generationOptions, signal,
-          configuration.ImageExtractionTimeoutMs);
-        if (generated) known.set(width, generated);
-      } catch (error) { if (signal.aborted) throw error; this.onError?.(error); }
-    }
-    const expected = new Set([...known.values()].map(layoutName));
-    for (const name of await this.#entries(fileSystem, directory, signal)) {
-      if (!/^\d+ - \d+x\d+$/u.test(name) || expected.has(name)) continue;
-      try { await fileSystem.rm(imagePathApi(directory).join(directory, name), { recursive: true, force: true }); }
-      catch (error) { this.onError?.(error); }
-    }
+        if (!await this.#publish(fileSystem, directory, id, item, layouts, !!replace, signal)) return;
+      } catch (error) {
+        if (signal.aborted) throw error;
+        this.onError?.(error);
+        return;
+      }
+      const expected = new Set(layouts.map(({ info }) => layoutName(info)));
+      for (const previous of known.values()) {
+        const name = layoutName(previous);
+        if (expected.has(name) || !replace && !layouts.some(({ info }) => previous.Width === info.Width)) continue;
+        try { await fileSystem.rm(imagePathApi(directory).join(directory, name), { recursive: true, force: true }); }
+        catch (error) { this.onError?.(error); }
+      }
+    }, cleanups, 'Trickplay staging cleanup failed.');
   }
 }

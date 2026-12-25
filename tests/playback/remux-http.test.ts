@@ -19,6 +19,7 @@ import { IdentityAccessMap } from '../../src/storage/index.js';
 import { extractionFixture } from './extraction-fixture.ts';
 import { probeStreamRow } from '../../src/library/probe-service.js';
 import { TrickplayGeneration } from '../../src/library/trickplay-generation.js';
+import { trickplayDirectory } from '../../src/playback/trickplay.js';
 import { localStateStorage } from '../helpers/local-state-storage.ts';
 import reference from './fixtures/remux-reference.json' with { type: 'json' };
 import extracted from './fixtures/extraction-reference.json' with { type: 'json' };
@@ -542,11 +543,14 @@ test('external sidecar streams shifting public MediaStream indexes still decode 
 
     // 3. Trickplay generation with shifted public video index 2 must map physical 0:0.
     const trickplayStorage = await localStateStorage(state.root);
+    const previewErrors: unknown[] = [];
+    let widths = [160], tileHeight = 2;
     try {
       trickplay = new TrickplayGeneration({
         playback: runtime.playback!,
         probe: runtime.probe!,
         fileSystem: trickplayStorage.fileSystem,
+        onError: error => previewErrors.push(error),
         getConfiguration: () => ({
           TrickplayOptions: {
             EnableHwAcceleration: false,
@@ -555,9 +559,9 @@ test('external sidecar streams shifting public MediaStream indexes still decode 
             ScanBehavior: 'NonBlocking',
             ProcessPriority: 'Normal',
             Interval: 500,
-            WidthResolutions: [160],
+            WidthResolutions: widths,
             TileWidth: 2,
-            TileHeight: 2,
+            TileHeight: tileHeight,
             Qscale: 4,
             JpegQuality: 85,
             ProcessThreads: 1,
@@ -565,10 +569,50 @@ test('external sidecar streams shifting public MediaStream indexes still decode 
         }),
       });
       const record = await runtime.library.getItemRecord(itemId);
-      await trickplay.refresh(record, { replace: true, libraryOptions: { EnableTrickplayImageExtraction: true, SaveTrickplayWithMedia: false } });
+      const regenerate = { replace: true, libraryOptions: { EnableTrickplayImageExtraction: true, SaveTrickplayWithMedia: false } };
+      await trickplay.refresh(record, regenerate);
+      assert.deepEqual(previewErrors, []);
       const trickplayRows = await database.rows('TrickplayInfos', { where: { ItemId: itemId } });
       assert.equal(trickplayRows.length, 1);
       assert.ok(trickplayRows[0].ThumbnailCount > 0);
+      const files = trickplayStorage.fileSystem;
+      const folder = trickplayDirectory(record, runtime.library.options.dataPath);
+      assert.ok(folder);
+      const first = path.join(folder, '160 - 2x2', '0.jpg');
+      const original = await files.readFile(first);
+      const intact = async () => {
+        assert.deepEqual(await database!.rows('TrickplayInfos', { where: { ItemId: itemId } }), trickplayRows);
+        assert.deepEqual(await files.readdir(folder), ['160 - 2x2']);
+        assert.deepEqual(await files.readFile(first), original);
+      };
+      // The decoded height determines the full sheet size. Reject an unsafe
+      // canvas before allocating it, with the old sheet still available.
+      tileHeight = 256;
+      await trickplay.refresh(record, regenerate);
+      assert.equal(previewErrors.length, 1);
+      assert.match(String(previewErrors.pop()), /image dimensions/i);
+      await intact();
+      tileHeight = 2;
+      widths = [160, 80];
+      await database.client.query('ALTER TABLE "TrickplayInfos" ADD CONSTRAINT reject_second_sheet CHECK ("Width" <> 80)');
+      try {
+        await trickplay.refresh(record, regenerate);
+        assert.equal(previewErrors.length, 1);
+        assert.match(String(previewErrors.pop()), /reject_second_sheet/);
+        await intact();
+      } finally { await database.client.query('ALTER TABLE "TrickplayInfos" DROP CONSTRAINT reject_second_sheet'); }
+      await trickplay.refresh(record, regenerate);
+      assert.deepEqual(previewErrors, []);
+      assert.deepEqual((await files.readdir(folder)).sort(), ['160 - 2x2', '80 - 2x2']);
+      assert.deepEqual((await database.rows('TrickplayInfos', { where: { ItemId: itemId }, orderBy: [{ column: 'Width' }] }))
+        .map(row => row.Width), [80, 160]);
+      widths = [80, 81];
+      tileHeight = 3;
+      await trickplay.refresh(record, regenerate);
+      assert.deepEqual(previewErrors, []);
+      assert.deepEqual(await files.readdir(folder), ['80 - 2x3']);
+      assert.deepEqual((await database.rows('TrickplayInfos', { where: { ItemId: itemId } }))
+        .map(row => [row.Width, row.TileHeight]), [[80, 3]]);
     } finally {
       await trickplay?.close();
       trickplay = undefined;

@@ -265,6 +265,32 @@ test('D08-09: TrickplayGeneration decouples deduplicated refresh signals and abo
   await gen.close();
 });
 
+test('a preview retry never joins the cancelled operation draining for the same item', async () => {
+  const entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  let started = 0;
+  type Options = ConstructorParameters<typeof TrickplayGeneration>[0];
+  const gen = new TrickplayGeneration(testDouble<Options>({
+    playback: { library: { store: { async runDetached(operation: () => Promise<void>) {
+      if (++started === 1) { entered.resolve(); await finish.promise; }
+      return operation();
+    } } } },
+    getConfiguration: () => ({ TrickplayOptions: { Interval: 1000 } }),
+  }));
+  const item = testDouble<Parameters<typeof gen.refresh>[0]>({
+    Id: '11111111-1111-1111-1111-111111111111', Type: 'Movie', RunTimeTicks: 0n,
+  });
+  const signal = new AbortController();
+  const previous = gen.refresh(item, { signal: signal.signal });
+  await entered.promise;
+  signal.abort(new Error('old refresh'));
+  await assert.rejects(previous, /old refresh/);
+  const retry = gen.refresh(item);
+  finish.resolve();
+  await retry;
+  await gen.close();
+  assert.equal(started, 2);
+});
+
 test('D-5: TrickplayGeneration replace validates stream before clearing existing data and move populates an empty target directory', async () => {
   type Options = ConstructorParameters<typeof TrickplayGeneration>[0];
   let deletedDirs = 0;

@@ -3,7 +3,7 @@ import { MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS, assertImageDimensions } from '..
 import { failureProperty } from '../../core/operation-failure.js';
 
 const DEFAULT_DECODE_TIMEOUT_MS = 30_000;
-const MAX_JPEG_INPUT_BYTES = 64 * 1024 * 1024;
+export const MAX_JPEG_INPUT_BYTES = 64 * 1024 * 1024;
 
 export interface JpegWorkerRequest {
   bytes: Uint8Array;
@@ -36,7 +36,7 @@ function jpegScaleNumerator(scale: number) {
   for (let numerator = 8; numerator >= 2; numerator--) if (scale >= (numerator - 0.5) / 8) return numerator;
   return 1;
 }
-function jpegHeaderDimensions(bytes: Uint8Array) {
+export function jpegHeaderDimensions(bytes: Uint8Array) {
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
   let offset = 2;
   while (offset + 1 < bytes.length) {

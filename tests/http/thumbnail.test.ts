@@ -125,6 +125,37 @@ test('Emby clients read the selected trickplay cells and signed CSS requests res
   assert.deepEqual(errors, []);
 });
 
+test('discovery ignores inconsistent, incomplete and oversized preview grids without changing adjacent user files', options, async t => {
+  const { runtime, database, adapter, errors } = await setupItemLibrary(t, { localPreviews: true, max: 1 });
+  assert.ok(runtime.probe);
+  const diagnostics: unknown[] = [];
+  const generator = new TrickplayGeneration({ playback: runtime.playback, probe: runtime.probe, fileSystem: runtime.fileSystem,
+    previewMediaFiles: runtime.previewMediaFiles, getConfiguration: () => runtime.configuration,
+    onError: error => diagnostics.push(error) });
+  t.after(() => generator.close());
+  const valid = await sheet(0, 160, 80);
+  const directory = '/movie.trickplay/';
+  await adapter.mkdir!('/movie.trickplay');
+  for (const [name, number, bytes] of [
+    ['80 - 2x2', 0, valid], ['90 - 3x2', 1, valid], ['50 - 2x2', 0, valid],
+    ['20000 - 1x1', 0, valid], ['100 - 2x2', 0, Buffer.from('not a JPEG')],
+  ] as const) {
+    await adapter.mkdir!(directory + name);
+    await adapter.write!(directory + name + '/' + number + '.jpg', bytes);
+  }
+  const item = await runtime.library.getItemRecord(ids.movie);
+  await generator.refresh({ ...item, RunTimeTicks: 400000000n },
+    { libraryOptions: { EnableTrickplayImageExtraction: false, SaveTrickplayWithMedia: true } });
+  const rows = await database.rows('TrickplayInfos', { where: { ItemId: ids.movie } });
+  assert.deepEqual(rows.map(row => [row.Width, row.Height, row.TileWidth, row.TileHeight]), [[80, 40, 2, 2]]);
+  assert.equal(diagnostics.length, 1);
+  assert.match(String(diagnostics[0]), /image dimensions/i);
+  const root = 'Z:\\EditMedia\\movie.trickplay';
+  assert.equal((await runtime.previewMediaFiles.readdir(root)).length, 5);
+  assert.deepEqual(await runtime.previewMediaFiles.readFile(root + '\\20000 - 1x1\\0.jpg'), valid);
+  assert.deepEqual(errors, []);
+});
+
 test('moving a preview between program data and injected media preserves the sheet and its native HTTP identity', options, async t => {
   const { runtime, origin, database, adapter, login, errors } = await setupItemLibrary(t, { localPreviews: true, max: 1 });
   observe(t, errors);
