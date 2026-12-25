@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import declared from '../../src/http/resources/jellyfin-contract.json' with { type: 'json' };
 import type { apiDocument } from '../../src/http/api-docs.js';
+import type { apiContract } from '../../src/http/api-models.js';
 import { freshInstance } from '../helpers/fresh-instance.ts';
 
 export const requiredValidationServices = ['postgres'];
@@ -32,7 +33,7 @@ test('a default instance registers and publishes the designated Jellyfin control
     }
   }
   let parameters = 0;
-  const contracts: Record<string, { query?: object; status?: string[] }> = declared.routes;
+  const contracts: Record<string, ReturnType<typeof apiContract>> = declared.routes;
   for (const [route, contract] of Object.entries(contracts)) {
     const operation = documented.get(route);
     if (!live.has(route)) problems.push('Missing handler ' + route);
