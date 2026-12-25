@@ -36,6 +36,8 @@
     "./core/xml": "./core/xml.js",
     "./core/xml-stream": "./core/xml-stream.js",
     "./metadata/people": "./metadata/people.js",
+    "./metadata/frames": "./metadata/frames.js",
+    "./metadata/contract": "./metadata/contract.js",
     "./metadata/provider-ids": "./metadata/provider-ids.js",
     "./metadata/television": "./metadata/television.js",
     "./metadata/whitespace": "./metadata/whitespace.js",

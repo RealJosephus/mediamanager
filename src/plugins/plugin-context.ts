@@ -11,6 +11,7 @@ import type { StorageFileSystem } from '../storage/files.js';
 import type { IdentityAccessMap } from '../storage/identity-mapping.js';
 import type { VirtualFileSystem } from '../storage/vfs.js';
 import type { PluginStateStore } from './plugin-state-store.js';
+import type { PluginMediaFramesCapability } from './media-frames.js';
 import type { TunerConfigurationService } from './tuner-provider-types.js';
 
 type PluginAwaitable<T> = T | PromiseLike<T>;
@@ -214,6 +215,7 @@ export interface PluginCapabilities {
   readonly library?: PluginLibraryRepositoryCapability;
   readonly mediaSegments?: PluginMediaSegmentsCapability;
   readonly mediaAnalysis?: PluginMediaAnalysisCapability;
+  readonly mediaFrames?: PluginMediaFramesCapability;
   readonly metadata?: PluginMetadataCapability | null;
   readonly metadataEnabled?: boolean;
   readonly folderValidationEnabled?: boolean;
@@ -315,6 +317,7 @@ export function buildPluginCapabilities(raw: unknown): PluginCapabilities {
   assign('library', get('library'));
   assign('mediaSegments', get('mediaSegments'));
   assign('mediaAnalysis', mediaAnalysis);
+  assign('mediaFrames', get('mediaFrames'));
   const metadata = get('metadata');
   assign('metadata', metadata);
   assign('metadataEnabled', Boolean(metadata));

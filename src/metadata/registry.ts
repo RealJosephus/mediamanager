@@ -67,6 +67,9 @@ export function validateMetadataExtension(plugin: MetadataExtension) {
   const ids = new Set<string>();
   for (const provider of providers) {
     if (!provider.id || !provider.name || !provider.kind || !Array.isArray(provider.itemTypes)) throw new TypeError('Invalid metadata provider declaration.');
+    if (provider.defaultEnabledFor !== undefined && typeof provider.defaultEnabledFor !== 'function') {
+      throw new TypeError('A metadata provider default must be a function.');
+    }
     if (provider.kind === 'image' && provider.imageSource !== 'remote' && provider.imageSource !== 'dynamic') {
       throw new TypeError('An image provider must declare its remote or dynamic source.');
     }

@@ -14,6 +14,7 @@ import { inspectPackage, stagePackage, stageInstalledPackage, stageInspectedPack
 import { compatiblePluginAbi, PluginCatalog, pluginGuid, pluginManifest, type InstalledSelection } from './repository.js';
 import { createConfigurationBinding } from '../core/plugin-configuration.js';
 import { buildPluginCapabilities, type PluginCapabilities, type PluginConfigurationPage } from './plugin-context.js';
+import type { PluginFrameSource, PluginMediaFramesCapability } from './media-frames.js';
 import { PluginPageRegistry } from './configuration-pages.js';
 import { FilePluginStateStore } from './plugin-state-store.js';
 import { lyricSignalPositions, validateLyricExtension, copyLyricProviderResult } from '../lyrics/contract.js';
@@ -421,6 +422,41 @@ class PluginScope {
   }
 }
 
+function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScope): PluginCapabilities {
+  const frames = capabilities.mediaFrames;
+  if (!frames) return capabilities;
+  // Preserve live configuration getters. An inactive package's cache cleanup
+  // may use storage, but cannot open or retain a decoder.
+  const { mediaFrames: ignored, ...descriptors } = Object.getOwnPropertyDescriptors(capabilities);
+  const scoped = Object.defineProperties({}, descriptors);
+  if (scope) {
+    const run = <T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> =>
+      scope.track(Promise.resolve().then(async () => {
+        signal.throwIfAborted();
+        const result = await operation();
+        signal.throwIfAborted();
+        return result;
+      }));
+    const mediaFrames: PluginMediaFramesCapability = {
+      async open(itemId, caller) {
+        const signal = scopedSignal(caller, scope.controller.signal);
+        const source = await run(signal, () => frames.open(itemId, signal));
+        if (!source) return;
+        const handle: PluginFrameSource = {
+          MediaStreams: source.MediaStreams, MediaAttachments: source.MediaAttachments,
+          async extract(request, cancel) {
+            const lifetime = scopedSignal(cancel, signal);
+            return run(lifetime, () => source.extract(request, lifetime));
+          },
+        };
+        return Object.freeze(handle);
+      },
+    };
+    Object.defineProperty(scoped, 'mediaFrames', { value: Object.freeze(mediaFrames), enumerable: true });
+  }
+  return Object.freeze(scoped);
+}
+
 type PluginExtensions = Record<Exclude<PluginExtensionKind, 'route' | 'storage' | 'subtitle' | 'lyric' | 'task' | 'metadata' | 'intro' | 'mediaSegment' | 'listings' | 'tuner' | 'channel'>, PluginFields> & {
   metadata: MetadataExtension;
   intro: IntroProvider & PluginFields;
@@ -738,7 +774,8 @@ export class PluginHost {
       throw failure;
     }
   }
-  async #runReady(active: ActivePlugin, capabilities: PluginCapabilities) {
+  async #runReady(active: ActivePlugin, services: PluginCapabilities) {
+    const capabilities = scopedCapabilities(services, active.scope);
     const handlers = [...active.readyHandlers];
     for (const handler of handlers) {
       await active.scope.track(Promise.resolve().then(() => handler(capabilities)));
@@ -1061,7 +1098,8 @@ export class PluginHost {
       await this.#stop(id);
       const module = await this.#packageModule(record);
       const cachePath = path.join(this.#openedDirectory(), 'cache', id);
-      await callMember(module,'clearCache',()=>[{ paths: this.paths, cachePath, options: this.options[id] ?? {} }, this.#services],true);
+      await callMember(module,'clearCache',()=>[{ paths: this.paths, cachePath, options: this.options[id] ?? {} },
+        this.#services && scopedCapabilities(this.#services)],true);
       await fs.rm(cachePath, { recursive: true, force: true });
     } catch(e){failures.push(e);}
     if(record.enabled)try{await this.#start(id,record);}catch(e){this.#failures.set(id,failureMessage(e));failures.push(e);}

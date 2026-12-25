@@ -195,12 +195,17 @@ test('configuredTunerOrigins and availableLibraryOptions delegate policy to prov
     metadata: {
       registry: {
         discover: opts => opts?.kind === 'remote'
-          ? [{ name: 'CustomProvider', defaultEnabledFor: (type, providerKind) => providerKind === 'metadata' && type === 'Movie' }]
-          : [],
+          ? [{ name: 'CustomProvider', defaultEnabledFor: (type, providerKind) => providerKind === 'metadata' && type === 'Movie' },
+            { name: 'MusicBrainz' }]
+          : opts?.kind === 'image' ? [{ name: 'Screen Grabber' }, { name: 'Image Extractor' },
+            { name: 'CustomImage', imageSource: 'dynamic', defaultEnabledFor: (type, kind) => type === 'Movie' && kind === 'image' }] : [],
       },
     },
   }, { collectionType: 'movies', newLibrary: true });
-  assert.deepEqual(options.TypeOptions[0].MetadataFetchers, [{ Name: 'CustomProvider', DefaultEnabled: true }]);
+  assert.deepEqual(options.TypeOptions[0].MetadataFetchers, [{ Name: 'CustomProvider', DefaultEnabled: true },
+    { Name: 'MusicBrainz', DefaultEnabled: false }]);
+  assert.deepEqual(options.TypeOptions[0].ImageFetchers, [{ Name: 'Screen Grabber', DefaultEnabled: false },
+    { Name: 'Image Extractor', DefaultEnabled: false }, { Name: 'CustomImage', DefaultEnabled: true }]);
 });
 
 test('subtitle SDK exports contract types and Live TV channel image validator rejects undefined', () => {

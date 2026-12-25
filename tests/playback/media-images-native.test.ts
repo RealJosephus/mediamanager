@@ -107,6 +107,21 @@ test('library scans extract embedded audio art, video attachments and representa
     proxy = await startOwnedMediaProxy(proxySources);
     const request = client(origin);
     await startNative('native-prepare');
+    const defaults = async (send: ReturnType<typeof client>) => {
+      const entries: [string, boolean][] = [];
+      for (const [collection, type] of [['movies', 'Movie'], ['music', 'Audio']]) {
+        const options: { TypeOptions: { Type: string; ImageFetchers: { Name: string; DefaultEnabled: boolean }[] }[] } =
+          await send('/Libraries/AvailableOptions?libraryContentType=' + collection + '&isNewLibrary=true');
+        const selected = options.TypeOptions.find(row => row.Type === type);
+        assert.ok(selected);
+        for (const { Name, DefaultEnabled } of selected.ImageFetchers) {
+          if (['Image Extractor', 'Screen Grabber', 'Embedded Image Extractor'].includes(Name)) entries.push([Name, DefaultEnabled]);
+        }
+      }
+      return Object.fromEntries(entries);
+    };
+    const expectedDefaults = await defaults(request);
+    assert.deepEqual(expectedDefaults, { 'Image Extractor': true, 'Screen Grabber': true, 'Embedded Image Extractor': false });
     const tasks = await request('/ScheduledTasks'), refresh = tasks.find((value: { Key: string }) => value.Key === 'RefreshLibrary').Id;
     for (const { Id } of tasks) await request('/ScheduledTasks/' + Id + '/Triggers', { method: 'POST', body: [], status: 204 });
     for (const [name, collection, mediaPath, Type, ImageFetchers] of [
@@ -180,7 +195,14 @@ test('library scans extract embedded audio art, video attachments and representa
     const storageConfiguration = await writeLocalFixtureStorage(path.join(root, 'fixture-storage.json'), referenceRoot);
     runtime = await createTestRuntime({ ...configuration, database, storageConfiguration,
       onError: error => evidence.diagnostics.push(output.publicError(error).message) });
-    const candidates = await run(client('http://127.0.0.1:' + runtime.networkHost.listeners.find(value => value.scheme === 'http')!.port), 'node');
+    const candidate = client('http://127.0.0.1:' + runtime.networkHost.listeners.find(value => value.scheme === 'http')!.port);
+    assert.equal(runtime.plugins.get('media-images').status, 'active');
+    assert.deepEqual(await defaults(candidate), expectedDefaults);
+    await runtime.plugins.setEnabled('media-images', false);
+    assert.deepEqual(await defaults(candidate), {});
+    await runtime.plugins.setEnabled('media-images', true);
+    assert.deepEqual(await defaults(candidate), expectedDefaults);
+    const candidates = await run(candidate, 'node');
     for (const { kind, id } of candidates) {
       const [{ Path: filename }] = await runtime.store.run(db => db.rows('BaseItemImageInfos', { where: { ItemId: id, ImageType: 0 } }));
       evidence.node[kind].path = storagePath((filename as string));

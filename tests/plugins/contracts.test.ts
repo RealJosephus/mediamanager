@@ -18,6 +18,9 @@ const sourceFiles=async (directory: string)=>{
  }return files;
 };
 test('core imports no concrete official plugin and managed content has no native filesystem fallback',async()=>{
+ const packages=new Set((await fs.readdir('plugins',{withFileTypes:true})).filter(entry=>entry.isDirectory()).map(entry=>entry.name));
+ assert.ok(packages.size);
+ for(const name of packages)assert.doesNotMatch(name,/-official$/u);
  const resources=new Set(['src/library/external-urls.js','src/library/media-streams.js','src/library/user-view-labels.js',
   'src/library/live-tv-timers-service.js','src/images/jpeg-codec/worker.js']);
  for(const filename of await sourceFiles('src')){
@@ -25,7 +28,13 @@ test('core imports no concrete official plugin and managed content has no native
   const tree=parse(source,{ecmaVersion:'latest',sourceType:'module'});
   for(const node of tree.body){
    if(!(node as ObservationVariants<typeof node>).source)continue;
-   assert.doesNotMatch(((node as ObservationVariants<typeof node>).source!.value as string),/(?:^|\/)plugins\/(?:tmdb|nfo|alist|webdav|http|local|m3u|xmltv|schedules-direct)(?:\/|$)|^@mediamanager\/(?:tmdb|nfo|alist|webdav|http|local|m3u|xmltv|schedules-direct)(?:\/|$)/u,name);
+   const specifier=(node as ObservationVariants<typeof node>).source!.value as string;
+   const segments=specifier.split('/');
+   if(segments[0]==='@mediamanager')assert.equal(packages.has(segments[1]),false,name+' imports '+specifier);
+   if(specifier.startsWith('.')){
+    const resolved=path.relative('plugins',path.resolve(path.dirname(name),specifier)).split(path.sep);
+    assert.equal(packages.has(resolved[0]),false,name+' imports '+specifier);
+   }
    // Shipped resources, instance timer state and OS font configuration are
    // infrastructure inputs. Managed media and metadata still use storage.
    if(/^src\/(?:metadata|images|library)\//u.test(name)&&!resources.has(name)&&!name.startsWith('src/images/system-fonts/'))assert.doesNotMatch(((node as ObservationVariants<typeof node>).source!.value as string),/^(?:node:)?fs(?:\/|$)/u,name);

@@ -8,7 +8,7 @@ import test from 'node:test';
 import { TmdbClient } from '../../plugins/tmdb/client.js';
 import { createTmdbPlugin } from '../../plugins/tmdb/plugin.js';
 import { MetadataImages } from '../../src/metadata/images.js';
-import { createMediaImageProviders } from '../../src/metadata/media-image-providers.js';
+import { createMediaImageProviders } from '../../plugins/media-images/plugin.js';
 import { parseOpfDocument, readOpfMetadata } from '../../src/metadata/opf-reader.js';
 import { createPhotoMetadataPlugin } from '../../src/metadata/photo-provider.js';
 import { nativeTextBytes } from '../../src/database/native-text.js';
@@ -126,30 +126,32 @@ test('D10-02: audio image extractor uses atomic write and repairs corrupt/trunca
       files.set(filename, Buffer.from(bytes));
     },
   };
-  const plugin = createMediaImageProviders(testDouble<NonNullable<Parameters<typeof createMediaImageProviders>[0]>>({
-    playback: {
-      library: { getMediaSources: async id => [{ Id: id, MediaStreams: [{ Type: 'EmbeddedImage', Index: 1, Comment: 'front' }] }] },
-      accessPath: () => '/media/track.mp3',
-    },
-    probe: {
-      bridge: { lease: async () => ({ url: 'http://127.0.0.1/lease', release: async () => {} }) },
-      mediaEncoder: testDouble<import('../../src/playback/media-encoder.js').MediaEncoder<import('../../src/playback/media-encoder.js').MediaEncodingOptions>>({ ready: false }),
-    },
+  const plugin = createMediaImageProviders({
+    mediaFrames: { open: async () => ({
+      MediaStreams: [{ ordinal: 0, Type: 'EmbeddedImage', Index: 1, Comment: 'cover' },
+        { ordinal: 1, Type: 'EmbeddedImage', Index: 3, Comment: 'front' }],
+      async extract(request) {
+        extracts++;
+        assert.deepEqual(request, { kind: 'image', ordinal: 1, audio: true });
+        return { bytes: validJpeg, mimeType: 'image/jpeg' };
+      },
+    }) },
     fileSystem,
-    getConfiguration: () => ({}),
     getCachePath: () => root,
-  }));
+  });
   const extractor = plugin.providers.find(p => p.id === 'audio-image-extractor');
   const id = '10000000-0000-0000-0000-000000000001';
   const cacheFile = path.join(root, 'extracted-audio-images', '1', id.replaceAll('-', '') + '.jpg');
-  // Seed truncated/corrupt cache file -> must NOT return it; verify atomic flag used on write.
   files.set(cacheFile, Buffer.from([0xff, 0xd8, 0xff]));
-  await assert.rejects(extractor!.getImage({ Id: id, Type: 'Audio', Path: '/media/track.mp3', IsFileProtocol: true }, { signal: new AbortController().signal }));
-  // Seed valid JPEG -> returns directly from cache without invoking extract.
-  files.set(cacheFile, validJpeg);
-  const hit = await extractor!.getImage({ Id: id, Type: 'Audio', Path: '/media/track.mp3', IsFileProtocol: true }, { signal: new AbortController().signal });
+  const item = { Id: id, Type: 'Audio', Path: '/media/track.mp3', IsFileProtocol: true };
+  const repaired = await extractor!.getImage(item, { signal: t.signal });
+  assert.deepEqual(repaired!.bytes, validJpeg);
+  assert.deepEqual(writeCalls, [{ filename: cacheFile, options: { atomic: true, signal: t.signal } }]);
+  assert.deepEqual(files.get(cacheFile), validJpeg);
+  const hit = await extractor!.getImage(item, { signal: t.signal });
   assert.deepEqual(hit!.bytes, validJpeg);
-  assert.equal(extracts, 0);
+  assert.equal(extracts, 1);
+  assert.equal(writeCalls.length, 1);
 });
 
 test('D10-05: OPF reader keeps well-formed UTF-16 for surrogate/out-of-range references and bounds deep nesting', () => {

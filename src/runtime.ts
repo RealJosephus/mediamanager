@@ -72,7 +72,7 @@ import { createPhotoMetadataPlugin } from './metadata/photo-provider.js';
 import { createPhotoAlbumImagePlugin } from './metadata/photo-album-provider.js';
 import { createCollectionFolderImagePlugin } from './metadata/collection-folder-image-provider.js';
 import { createChannelDynamicImagePlugin } from './metadata/channel-dynamic-image-provider.js';
-import { createMediaImageProviders } from './metadata/media-image-providers.js';
+import { mediaFrames } from './plugins/media-frames.js';
 import { createBookOpfPlugin } from './metadata/book-opf-provider.js';
 import { createBookEpubPlugin } from './metadata/book-epub-provider.js';
 import { createBookComicPlugin } from './metadata/book-comic-provider.js';
@@ -635,8 +635,6 @@ export async function createRuntime(options: RuntimeOptions) {
       get configuration() { return currentConfiguration(); }, expandPath: library.options.expandPath, logger }));
     registry.register(createCollectionFolderImagePlugin({ library, images: metadataImages }));
     registry.register(createChannelDynamicImagePlugin({ channels }));
-    if (probe && applicationPaths.cachePath) registry.register(createMediaImageProviders({ playback, probe, fileSystem,
-      getConfiguration: currentConfiguration, getCachePath: () => applicationPaths.cachePath }));
     registry.register(createBookComicPlugin({ fileSystem, openArchive: bookArchives.openArchive, logger,
       culture: () => currentConfiguration().UICulture || 'en-US' }));
     registry.register(createBookEpubPlugin({ openArchive: bookArchives.openArchive, logger }));
@@ -1002,7 +1000,9 @@ export async function createRuntime(options: RuntimeOptions) {
     namedConfiguration, mediaEncoder, encodingPaths, fallbackFonts, applicationPaths, networkHost: listenerHost, systemLifecycle, backups
   });
   const services: typeof serverServices & { autoDiscovery?: AutoDiscoveryService } = serverServices;
-  await plugins.connect({ ...services, get configuration() { return currentConfiguration(); }, vfs, identityMap, metadataVfs, metadataIdentityMap, loadContext, seriesLifecycle, metadataImages, spoolRoot, fileSystem });
+  await plugins.connect({ ...services, get configuration() { return currentConfiguration(); }, vfs, identityMap, metadataVfs,
+    metadataIdentityMap, loadContext, seriesLifecycle, metadataImages, spoolRoot, fileSystem,
+    mediaFrames: metadata && probe && applicationPaths.cachePath ? mediaFrames({ playback, probe, getConfiguration: currentConfiguration }) : undefined });
   application = await createApplication({ ...services, get configuration() { return currentConfiguration(); },
     webClientUrl: environment?.MEDIAMANAGER_WEB_CLIENT_URL, onError });
   rollback.push(async () => { application.beginClose(); await application.drainRequests(); });

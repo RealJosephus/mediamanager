@@ -26,8 +26,6 @@ const entityTypes = new Map(nativeItemTypes.map(nativeType => [nativeType.split(
 const localSimilarityTypes = new Set(['Movie', 'Series', 'Audio', 'MusicArtist', 'MusicAlbum']);
 const videoTypes = new Set(['Movie', 'Episode', 'MusicVideo', 'Video']);
 const audioTypes = new Set(['Audio', 'AudioBook']);
-const defaultMetadataProviders = new Set(['thetvdb', 'theaudiodb', 'musicbrainz']);
-const defaultImageProviders = new Set(['thetvdb', 'screen grabber', 'theaudiodb', 'image extractor']);
 
 type MetadataTypeOptions = NonNullable<ServerConfigurationValues['MetadataOptions']>[number];
 type NamedProvider = { name?: unknown };
@@ -86,11 +84,10 @@ function fetcherEnabled(provider: SummaryProvider, name: string, type: string, g
     const configuration = globalOptions.find((value): value is NonNullable<MetadataTypeOptions> => matchesType(value, type));
     return !hasName(images ? configuration?.DisabledImageFetchers : configuration?.DisabledMetadataFetchers, name);
   }
-  if (typeof provider.defaultEnabledFor === 'function') {
-    return provider.defaultEnabledFor(type, images ? 'image' : 'metadata');
-  }
-  const known = name.toLowerCase();
-  return (images ? defaultImageProviders : defaultMetadataProviders).has(known);
+  if (!provider.defaultEnabledFor) return false;
+  const enabled = provider.defaultEnabledFor(type, images ? 'image' : 'metadata');
+  if (typeof enabled !== 'boolean') throw new TypeError('Library provider defaults must be synchronous booleans.');
+  return enabled;
 }
 
 export async function availableLibraryOptions(services: LibraryOptionsInspectionServices, { collectionType, newLibrary = false, signal }: SummaryTypeOptions = {}) {

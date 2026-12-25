@@ -38,6 +38,21 @@ Use three numeric version components, as in `1.2.3`. Each must fit a signed 32-b
 
 Place `package.json` at the root of the ZIP and omit the `scripts` field. Include only regular files and directories. Exclude `node_modules`, hidden entries and links. ZIP entries may be stored uncompressed or compressed with Deflate. The archive can contain up to 4,096 entries. The ZIP file and its total uncompressed contents are each limited to 32 MiB.
 
+## Metadata defaults and media images
+
+Import the provider and extension types from `@mediamanager/plugin-sdk/metadata/contract`. Register the extension with `context.register('metadata', extension)` from an `onReady` handler when `metadataEnabled` is true. A provider can implement `defaultEnabledFor(itemType, kind)` to return a boolean synchronously for new libraries. Undeclared providers start unchecked. Existing libraries follow their saved choices and the global metadata configuration.
+
+The optional `mediaFrames` capability exposes the types in `@mediamanager/plugin-sdk/metadata/frames`. Open a source with `await mediaFrames.open(item.Id, signal)`. A matching file version yields stream and attachment descriptors. Use the descriptor's `ordinal` to request a video frame, embedded image or attachment. Video offsets use 100 ns ticks. The host resolves the original stream index, selects the VFS input and releases its lease on success, failure and cancellation.
+
+```ts
+const source = await mediaFrames.open(item.Id, signal);
+const video = source?.MediaStreams?.find(stream => stream?.Type === 'Video');
+if (!source || !video) return null;
+return source.extract({ kind: 'video', ordinal: video.ordinal, offset: 100000000n }, signal);
+```
+
+The returned image contains `bytes` and `mimeType`. An aborted open signal also revokes subsequent extractions from that source. Disabling or replacing the plugin revokes all its frame handles and waits for pending operations to release their inputs.
+
 ## Dashboard pages
 
 Register a public static page from the plugin entry. The server supplies the same stable `context.guid` as the catalog's `guid`, the installed plugin's `Id` and the page's `PluginId`. Use `context.id` for the package identifier and `context.guid` for HTTP configuration calls. Jellyfin Web discovers the page through `GET /web/ConfigurationPages` and loads `GET /web/ConfigurationPage?name=ExampleSettings`. Register the main HTML page first, before scripts and styles.
