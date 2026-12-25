@@ -232,6 +232,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   nativeItemsPlan = null,
   playlistMembers = null,
   itemIdsPlan = null,
+  projectedType,
   genreIdsPlan = null,
   playedFolderScope = null,
   playlistSharing = null,
@@ -887,8 +888,23 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
     predicates.push(`${nativeDateKey(`i.${q(column)}`)} ${operator} ${bindDateKey(query[key])}`);
   }
   if (query.excludeitemids?.length) predicates.push(`NOT (${normalizedId('i."Id"')} = ANY(${bindIdArray(query.excludeitemids, 'excludeitemids')}))`);
-  if (query.includeitemtypes?.length) predicates.push(`${leafType('i')} = ANY(${bindTextArray(query.includeitemtypes, 'includeitemtypes')})`);
-  else if (query.excludeitemtypes?.length) predicates.push(`NOT (${leafType('i')} = ANY(${bindTextArray(query.excludeitemtypes, 'excludeitemtypes')}))`);
+  const requestedTypes = query.includeitemtypes?.length ? query.includeitemtypes : query.excludeitemtypes;
+  if (requestedTypes?.length) {
+    let type = leafType('i');
+    // A public type can describe a subset of a native type. Apply that
+    // distinction before counting, adjacent selection and pagination.
+    if (projectedType && requestedTypes.includes(projectedType.from) !== requestedTypes.includes(projectedType.to)) {
+      const { ids, from, to } = projectedType;
+      const offset = values.length;
+      const relation = ids.text.replace(/\$(\d+)/gu, (_, index: string) => `$${Number(index) + offset}`);
+      values.push(...ids.values);
+      relationalCtes.push(`projected_type_ids AS (${relation})`);
+      type = `CASE WHEN ${type} = ${bind(from)} AND i."Id" IN (SELECT "Id" FROM projected_type_ids)
+        THEN ${bind(to)}::text ELSE ${type} END`;
+    }
+    if (query.includeitemtypes?.length) predicates.push(`${type} = ANY(${bindTextArray(query.includeitemtypes, 'includeitemtypes')})`);
+    else predicates.push(`NOT (${type} = ANY(${bindTextArray(requestedTypes, 'excludeitemtypes')}))`);
+  }
   if (query.mediatypes?.length) predicates.push(`i."MediaType" = ANY(${bindNativeArray(query.mediatypes, 'mediatypes')})`);
   if (query.years?.length) {
     const years = query.years.map(value => {

@@ -71,7 +71,7 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   getNamedItemDto(kind: string, name: string, options: UserOptions): unknown;
   queryLatestItems(input: DomainQuery, options: UserOptions): unknown;
   queryResumeItems(input: URLSearchParams, options: UserOptions & { activeItemIds: unknown[] }): PromiseLike<ItemQueryResult>;
-  getViews(input: DomainQuery, options: { user: UserSnapshot }): unknown;
+  getViews(input: DomainQuery, options: { user: UserSnapshot; embyClient?: boolean }): unknown;
   getViewGroupingOptions(user: UserSnapshot): unknown;
   getRoot(options: UserOptions): unknown;
   getAncestors(id: string | undefined, options: UserOptions): unknown;
@@ -781,7 +781,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   }, { abortOnDisconnect: true });
   add('GET', ['/UserViews', '/Users/{userId}/Views'], async context => {
     const page = await library.getViews({ includeHidden: boolean(context, 'includeHidden', false),
-      includeExternalContent: boolean(context, 'includeExternalContent'), presetViews: bindUserViewPresets(context.query) }, { user: await requestUser(context) });
+      includeExternalContent: boolean(context, 'includeExternalContent'), presetViews: bindUserViewPresets(context.query) },
+      { user: await requestUser(context), ...(context.embyClient && { embyClient: true }) });
     return context.embyClient ? embyLibraryPage(page) : page;
   });
   add('GET', ['/UserViews/GroupingOptions', '/Users/{userId}/GroupingOptions'], async context => {

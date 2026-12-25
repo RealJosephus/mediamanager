@@ -152,6 +152,7 @@ export interface ItemQueryOptions {
   /** Visible linked occurrences for Folder.GetChildren's first-position order. */
   playlistMembers?: ItemQuerySql | null;
   itemIdsPlan?: ItemQuerySql | null;
+  projectedType?: { from: string; to: string; ids: ItemQuerySql };
   genreIdsPlan?: (ItemQuerySql & { emptyMatchesAll: boolean }) | null;
   playedFolderScope?: ({ played: true; displayMissingEpisodes: boolean; now: string }
     | { played: false; displayMissingEpisodes: boolean; now?: string }) | null;

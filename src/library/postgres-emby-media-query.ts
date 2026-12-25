@@ -20,7 +20,10 @@ export function projectsContainers(query: PostgresItemQuery) {
 export function buildPostgresEmbyMediaPage(database: PostgresDatabase, query: PostgresItemQuery,
   options: ItemQueryOptions & { countByType?: false }, visibility: ItemVisibility | undefined): ItemPagePlan {
   const { startindex: startIndex = 0, limit, ...roots } = query;
-  const source = buildPostgresItemPageQuery(database, roots, { ...options, includeOrdinal: true });
+  const albums = options.projectedType?.ids;
+  const source = buildPostgresItemPageQuery(database, roots, { ...options, includeOrdinal: true,
+    projectedType: options.projectedType && { ...options.projectedType,
+      ids: { text: 'SELECT "Id" FROM emby_spoken_albums', values: [] } } });
   const sql = nativeTextSql(database.schemaName);
   const items = q(database.schemaName) + '."BaseItems"';
   const links = q(database.schemaName) + '."LinkedChildren"';
@@ -38,6 +41,8 @@ export function buildPostgresEmbyMediaPage(database: PostgresDatabase, query: Po
   });
   const eligible = media.text.replace(/\$(\d+)/gu, (_, index: string) => `$${Number(index) + source.values.length}`);
   const values = [...source.values, ...media.values];
+  const spoken = albums?.text.replace(/\$(\d+)/gu, (_, index: string) => `$${Number(index) + values.length}`);
+  if (albums) values.push(...albums.values);
   const bind = (value: number) => { values.push(value); return `$${values.length}`; };
   const pageLimit = limit === undefined ? '' : ` LIMIT ${bind(limit)}`;
   const offset = startIndex ? ` OFFSET ${bind(startIndex)}` : '';
@@ -45,7 +50,7 @@ export function buildPostgresEmbyMediaPage(database: PostgresDatabase, query: Po
   // requested list first. Explicit items then follow their request order.
   const queueOrder = query.sortby?.length ? 'media_order' :
     'direct_order NULLS FIRST, root_order, link_order, media_order';
-  const text = `WITH emby_source AS (${source.text}),
+  const text = `WITH ${spoken ? `emby_spoken_albums AS (${spoken}),` : ''} emby_source AS (${source.text}),
     emby_roots AS (
       SELECT i."Id", ${key('i."Id"')} AS root_key, ${kind('i')} AS kind,
         i."CleanName", i."IsFolder", s."__ordinal" AS root_order
@@ -58,6 +63,8 @@ export function buildPostgresEmbyMediaPage(database: PostgresDatabase, query: Po
       SELECT m."Id", r.root_order, NULL, NULL
       FROM emby_roots r JOIN ${items} m ON ${key('m."ParentId"')} = r.root_key
       WHERE (r.kind = 'MusicAlbum' AND ${kind('m')} = 'Audio')
+         ${spoken ? `OR (r.kind = 'Folder' AND ${kind('m')} = 'AudioBook'
+           AND r."Id" IN (SELECT "Id" FROM emby_spoken_albums))` : ''}
          OR (r.kind = 'PhotoAlbum' AND ${kind('m')} IN ('Photo', 'Video'))
       UNION ALL
       SELECT e."Id", r.root_order, NULL, NULL

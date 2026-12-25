@@ -349,8 +349,9 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
         query[key] = [...query[key] ?? [], ...normalized];
       } else if (embyClient && (key === 'includeitemtypes' || key === 'excludeitemtypes')) {
         // The search client feeds public category names from ItemTypes back into Items.
-        const kinds = stringItems(items).map(name => {
+        const kinds = stringItems(items).flatMap(name => {
           switch (name.toLowerCase()) {
+            case 'audio': return ['Audio', 'AudioBook'];
             case 'boxset': return 'BoxSet';
             case 'program': return 'LiveTvProgram';
             case 'tvchannel': return 'LiveTvChannel';

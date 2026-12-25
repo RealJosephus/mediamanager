@@ -16,7 +16,7 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   const temp = await realpath(os.tmpdir());
   const home = await mkdtemp(path.join(temp, 'mediamanager-queue-'));
   const keys = ['root', 'library', 'folder', 'restricted', 'hidden', 'series', 'season1', 'season2', 'book', 'album', 'film',
-    'season0', 'standalone', 'before', 'after',
+    'season0', 'standalone', 'before', 'after', 'literature', 'shelf', 'single', 'paper', 'one',
     ...['e', 'b', 't'].flatMap(prefix => [0, 1, 2, 3, 4].map(number => prefix + number))];
   const ids = Object.fromEntries(keys.map(key => [key, nativeGuid(randomUUID())]));
   const id = (key: string) => wireGuid(ids[key]);
@@ -69,7 +69,7 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
     const episode = 'e' + number, book = 'b' + number, track = 't' + number;
     const folder = number ? 'folder' : 'hidden';
     parents.set(episode, ['season' + parent, 'series', folder]);
-    parents.set(book, ['book', folder]);
+    parents.set(book, ['book', number ? 'shelf' : 'hidden']);
     parents.set(track, ['album', folder]);
     const file = (key: string) => ({ RunTimeTicks: 12000000000n, Path: path.join(home, key + (key === episode ? '.mp4' : '.flac')),
       IndexNumber: number, TopParentId: ids[folder] });
@@ -77,17 +77,27 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
       item(episode, 'TV.Episode', 'season' + parent, 'Video', { ...file(episode), SeriesId: ids.series,
         SeasonId: ids['season' + parent], SeriesPresentationUniqueKey: ids.series,
         IndexNumber: parent === 1 ? number : number - 2, ParentIndexNumber: parent }),
-      item(book, 'AudioBook', 'book', 'Audio', file(book)),
+      item(book, 'AudioBook', 'book', 'Audio', { ...file(book), TopParentId: number ? ids.shelf : ids.hidden,
+        Album: 'Mountain roads' }),
       item(track, 'Audio.Audio', 'album', 'Audio', file(track)),
     ];
   });
+  parents.set('book', ['shelf']);
+  parents.set('one', ['shelf']);
+  parents.set('single', ['one', 'shelf']);
   await database.insertBatch('BaseItems', [root,
     item('library', 'CollectionFolder', 'root', 'Unknown', { TopParentId: null, Path: path.join(programDataPath, 'root', 'default', 'Queue'),
       Data: JSON.stringify({ PhysicalFolderIds: [ids.folder] }) }),
     item('restricted', 'CollectionFolder', 'root', 'Unknown', { TopParentId: null, Path: path.join(programDataPath, 'root', 'default', 'Restricted'),
       Data: JSON.stringify({ PhysicalFolderIds: [ids.hidden] }) }),
+    item('literature', 'CollectionFolder', 'root', 'Unknown', { TopParentId: null, Path: path.join(programDataPath, 'root', 'default', 'Literature'),
+      Data: JSON.stringify({ CollectionType: 'books', PhysicalFolderIds: [ids.shelf] }) }),
+    item('shelf', 'Folder', null, 'Unknown', { TopParentId: ids.shelf }),
+    item('book', 'Folder', 'shelf', 'Unknown', { TopParentId: ids.shelf }),
+    item('one', 'Folder', 'shelf', 'Unknown', { TopParentId: ids.shelf }),
+    item('single', 'AudioBook', 'one', 'Audio', { TopParentId: ids.shelf, Path: path.join(home, 'single.m4b') }),
     item('folder', 'Folder', null), item('hidden', 'Folder', null, 'Unknown', { TopParentId: ids.hidden }),
-    rootItem('series', 'TV.Series'), season(1), season(2), rootItem('book', 'Folder'),
+    rootItem('series', 'TV.Series'), season(1), season(2),
     rootItem('album', 'Audio.MusicAlbum'), item('film', 'Movies.Movie', 'folder', 'Video'), ...children,
   ]);
   await database.insertBatch('AncestorIds', [...parents].flatMap(([key, ancestors]) => ancestors.map(parent =>
@@ -96,13 +106,52 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
     const profile = await runtime.users.getUser(account.Id);
     assert.ok(profile);
     await runtime.users.updatePolicy(account.Id, { ...profile.Policy, IsAdministrator: false,
-      EnableLiveTvAccess: false, EnableAllFolders: false, EnabledFolders: account === user ? [ids.library] : [ids.library, ids.restricted] });
+      EnableLiveTvAccess: false, EnableAllFolders: false,
+      EnabledFolders: account === user ? [ids.library, ids.literature] : [ids.library, ids.literature, ids.restricted] });
   }
   const base = 'http://127.0.0.1:' + runtime.networkHost.listeners.find(listener => listener.scheme === 'http')!.port;
   const request = (url: string, credential = token, emby = true) => fetch(base + (emby ? '/emby' : '') + url, {
     signal: t.signal, headers: { Authorization: (emby ? 'Emby Client="Emby Web"' : 'MediaBrowser Client="Jellyfin Web"')
       + ', Token="' + credential + '"' },
   });
+  const get = async (path: string, emby = true) => {
+    const response = await request('/Users/' + user.Id + '/' + path, token, emby);
+    const body = await response.text();
+    assert.equal(response.status, 200, path + ' ' + body);
+    return JSON.parse(body);
+  };
+  const view = async (emby = true) => (await get('Views', emby)).Items.find((row: { Id: string }) => row.Id === id('literature'));
+  assert.equal((await view()).CollectionType, 'audiobooks');
+  assert.equal((await view(false)).CollectionType, 'books');
+  const shelf = 'Items?ParentId=' + id('literature') + '&Recursive=true&EnableImages=false';
+  const album = await get(shelf + '&IncludeItemTypes=MusicAlbum&Limit=1');
+  assert.equal(album.TotalRecordCount, 1);
+  assert.equal(album.Items[0].Id, id('book'));
+  for (const row of [album.Items[0], await get('Items/' + id('book'))]) {
+    assert.equal(row.Type, 'MusicAlbum');
+    assert.equal(row.Name, 'Mountain roads');
+    assert.equal(row.SupportsResume, true);
+    assert.equal(row.RunTimeTicks, 48000000000);
+  }
+  assert.equal((await get(shelf + '&IncludeItemTypes=MusicAlbum', false)).TotalRecordCount, 0);
+  assert.equal((await get('Items/' + id('book'), false)).Type, 'Folder');
+  const folders = await get(shelf + '&IncludeItemTypes=Folder');
+  assert.deepEqual(folders.Items.map((row: { Id: string }) => row.Id), [id('one')]);
+  const recordings = await get(shelf + '&IncludeItemTypes=Audio&SortBy=SortName');
+  assert.equal(recordings.TotalRecordCount, 5);
+  for (const row of [...recordings.Items, await get('Items/' + id('b2'))]) {
+    assert.equal(row.Type, 'Audio');
+    assert.equal(row.SupportsResume, true);
+    assert.equal(row.AlbumId, row.Id === id('single') ? undefined : id('book'));
+  }
+  const queue = await get('Items?Ids=' + id('book') + '&ProjectToMedia=true&StartIndex=1&Limit=2');
+  assert.equal(queue.TotalRecordCount, 4);
+  assert.deepEqual(queue.Items.map((row: { Id: string }) => row.Id), [id('b2'), id('b3')]);
+  const mixed = await get(shelf + '&ExcludeItemTypes=MusicAlbum,Audio');
+  assert.deepEqual(mixed.Items.map((row: { Id: string }) => row.Id), [id('one')]);
+  await database.insertBatch('BaseItems', [item('paper', 'Book', 'shelf', 'Book', {
+    TopParentId: ids.shelf, Path: path.join(home, 'paper.epub') })]);
+  assert.equal((await view()).CollectionType, 'books');
   const set = async (key: string, played = true, position = 0n, viewer = user.Id) => {
     await database.upsert('UserData', postgresTestRow('UserData', {
       ItemId: ids[key], UserId: nativeGuid(viewer), CustomDataKey: ids[key], Played: played, PlaybackPositionTicks: position,

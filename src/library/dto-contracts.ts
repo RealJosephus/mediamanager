@@ -229,6 +229,7 @@ export interface ItemDto extends ItemImageTags, Partial<Record<ItemFlags | ItemT
   ListItemEntryId?: string;
   TagItems?: { Name: string; Id?: string }[];
   HasThumbnailSet?: boolean;
+  SupportsResume?: boolean;
   LockedFields?: (string | number)[];
   CanEditItems?: boolean;
   Name?: OptionalText;

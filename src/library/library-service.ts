@@ -31,6 +31,7 @@ import { withPostgresCachedFolderChildren } from './postgres-cached-folder-child
 import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { attachEmbyMetadata, queryEmbyTags } from './postgres-emby-tags.js';
+import { attachEmbySpoken, embySpokenAlbumPlan, type SpokenProjection } from './postgres-emby-spoken.js';
 import { createPostgresFolderLinksQuery } from './postgres-folder-links-query.js';
 import { createPostgresFolderCollectionCollapse } from './postgres-folder-collection-collapse.js';
 import { MetadataImageAssets } from '../metadata/image-assets.js';
@@ -465,6 +466,14 @@ function latestUserDataDate(rows: readonly UserDataRow[], predicate: (row: UserD
     }
   }
   return latest;
+}
+
+function spokenProjection(item: NativeItemEntity, dto: ItemDto, state: LibraryState): SpokenProjection {
+  const parentId = item.ParentId;
+  if (dto.CollectionType !== 'books') return { dto, parentId };
+  const display = item.Type === 'UserView'
+    ? state.byId.get(idKey(nonemptyId(item.DisplayParentId) ? item.DisplayParentId : parentId)) : item;
+  return { dto, parentId, roots: display?.Type === 'CollectionFolder' ? resolvedPhysicalFolderIds(display, state) : [] };
 }
 
 function resolvedPhysicalFolderIds(folder: PhysicalFolderProjection, state: LibraryState) {
@@ -3691,6 +3700,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       signal,
       scope,
       playlistMembers,
+      projectedType: embyClient && (expandQueue || [...groupTypes, ...excludedTypes].some(type => type === 'musicalbum' || type === 'folder'))
+        ? { from: 'Folder', to: 'MusicAlbum', ids: embySpokenAlbumPlan(db, { userId: user?.Id, visibility: baseVisibility }) }
+        : undefined,
       excludedSearchRoots,
       userId: user?.Id,
       includeOwnedItems: repositoryQuery && (query.ishd !== undefined || query.is4k !== undefined || query.is3d !== undefined
@@ -3828,10 +3840,14 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           : items;
         await this.#prefetchPostgresDtos(projectionItems, state, user, options);
         const linked: ItemDto[] = [];
+        const spoken: SpokenProjection[] = [];
         for (const item of projectionItems) {
           signal?.throwIfAborted();
           const dto = await projectItem(item, state, user, options, this.options);
           if (embyClient && (dto.LockedFields || dto.Tags || dto.ForcedSortName)) linked.push(dto);
+          if (embyClient && (item.Type === 'Folder' || item.Type === 'AudioBook' || dto.CollectionType === 'books')) {
+            spoken.push(spokenProjection(item, dto, state));
+          }
           if (embyClient && item.Type === 'Playlist') dto.CanEditItems = canEditPlaylist(item, user);
           if (playlist) {
             const entry = entryIds.get(idKey(item.Id))?.shift();
@@ -3841,6 +3857,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           Items.push(dto);
         }
         if (linked.length) await attachEmbyMetadata(db, linked);
+        if (spoken.length) await attachEmbySpoken(db, { userId: user?.Id, visibility: baseVisibility }, spoken);
       }, [() => state.dispose({ session: db })], 'Item query page cleanup failed.');
     });
     const totalRecordCount = !project || searchScores || projectToMedia ? total : dispatch.pageResult ? Items.length
@@ -4474,6 +4491,10 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       if (['LiveTvChannel', 'LiveTvProgram'].includes(item.Type)) await this.#prefetchPostgresDtos([item], state, user, options);
       const dto = await projectItem(item, state, user, options, this.options);
       if (embyClient) await attachEmbyMetadata(db, [dto]);
+      if (embyClient && (item.Type === 'Folder' || item.Type === 'AudioBook' || dto.CollectionType === 'books')) {
+        await attachEmbySpoken(db, { userId: user?.Id, visibility: await this.#postgresVisibility(state, user) },
+          [spokenProjection(item, dto, state)]);
+      }
       if (embyClient && item.Type === 'Playlist') dto.CanEditItems = canEditPlaylist(item, user);
       return dto;
     }, { channelViews: Boolean(user && requestsItemField(query, 'ItemCounts', true)), channelItems: requestsItemField(query, 'CanDelete', true) });
@@ -4829,7 +4850,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     });
   }
 
-  async getViews(input: object = {}, { user }: UserQueryOptions = {}) {
+  async getViews(input: object = {}, { user, embyClient = false }: UserQueryOptions & { embyClient?: boolean } = {}) {
     if (!user) throw libraryError(400, 'userId is required');
     const query = Object.fromEntries(Object.entries(input).map(([key, value]) => [key.toLowerCase(), value]));
     for (const key of Object.keys(query)) if (!['includehidden', 'includeexternalcontent', 'presetviews', 'userid'].includes(key)) unsupported(`User view parameter '${key}' is not implemented.`);
@@ -4840,7 +4861,13 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const options = dtoOptions({}, true);
       await this.#prefetchPostgresDtos(items, state, user, options);
       const dtos = [];
-      for (const item of items) dtos.push(await projectItem(item, state, user, options, this.options));
+      const spoken: SpokenProjection[] = [];
+      for (const item of items) {
+        const dto = await projectItem(item, state, user, options, this.options);
+        if (embyClient && dto.CollectionType === 'books') spoken.push(spokenProjection(item, dto, state));
+        dtos.push(dto);
+      }
+      if (spoken.length) await attachEmbySpoken(db, { userId: user.Id, visibility: await this.#postgresVisibility(state, user) }, spoken);
       return { Items: dtos, TotalRecordCount: dtos.length, StartIndex: 0 };
     }, { channelViews: query.includeexternalcontent !== false });
   }
