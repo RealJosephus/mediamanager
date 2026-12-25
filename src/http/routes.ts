@@ -79,7 +79,7 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   queryItemCounts(input: DomainQuery, options: UserOptions): unknown;
   querySearchHints(input: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   queryMovieRecommendations(input: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
-  getItemRecord(id: string | undefined, options: UserOptions): PromiseLike<Parameters<typeof refreshItemDetail>[0]>;
+  getItemRecord(id: string | undefined, options: UserOptions & { embyClient?: boolean }): PromiseLike<Parameters<typeof refreshItemDetail>[0]>;
   getIntros(id: string | undefined, options: UserOptions): unknown;
   getAdditionalParts(id: string | undefined, options: UserOptions & { userRoot: boolean }): unknown;
   getLocalTrailers(id: string | undefined, options: UserOptions): unknown;
@@ -851,7 +851,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
         context.signal?.addEventListener('abort', abort, { once: true });
         try {
           if (context.request.aborted || context.request.socket.destroyed || context.signal?.aborted) abort();
-          const item = await library.getItemRecord(itemId, { user });
+          const item = await library.getItemRecord(itemId, { user, ...(context.embyClient ? { embyClient: true } : {}) });
           await refreshItemDetail(item, { metadata, signal: cancelled.signal, clock: library.clock, onError });
           const dto = await library.getItem(itemId, { user, ...(context.embyClient ? { embyClient: true } : {}) });
           return context.embyClient ? await embyItemDetail(dto, services.mediaSegments, user, cancelled.signal) : dto;

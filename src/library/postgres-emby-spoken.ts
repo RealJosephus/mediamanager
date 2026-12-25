@@ -5,13 +5,45 @@ import { buildPostgresItemPageQuery } from '../database/postgres-item-query.js';
 import type { ItemQuerySql, ItemVisibility } from '../database/postgres-item-query-contracts.js';
 import type { PostgresDatabase } from '../database/postgres.js';
 import type { DtoState, ItemDto } from './dto-contracts.js';
-import { idKey } from './records.js';
+import { guid, idKey, nonemptyId } from './records.js';
 
 type Access = { userId?: string; visibility?: ItemVisibility };
 export type SpokenProjection = { dto: ItemDto; parentId: string; roots?: readonly string[] };
 
+// A virtual album and its directory must remain separately addressable.
+// Pair the keys reversibly for indexed lookups. A key alone confers no
+// access. Native records take precedence and caller policy is checked below.
+const albumMask = 0xe7b9a4d39c804e93864eff309edcd28an;
+export function spokenAlbumKey(folder: string) {
+  return (BigInt('0x' + idKey(folder)) ^ albumMask).toString(16).padStart(32, '0');
+}
+
+export async function spokenFolderCandidates(db: PostgresDatabase, ids: readonly (string | undefined)[]) {
+  const keys = [...new Set(ids.filter(nonemptyId).map(idKey))];
+  if (!keys.length) return [];
+  const sql = nativeTextSql(db.schemaName);
+  const { rows } = await db.client.query<{ key: string; folder: boolean }>(
+    `SELECT ${sql.guidKey('"Id"')} AS key, substring(${sql.projection('"Type"')} from '[^.]+$') = 'Folder' AS folder
+       FROM ${q(db.schemaName)}."BaseItems" WHERE ${sql.guidKey('"Id"')} = ANY($1::text[])`,
+    [[...keys, ...keys.map(spokenAlbumKey)]]);
+  const records = new Map(rows.map(row => [row.key, row.folder]));
+  return keys.filter(key => !records.has(key)).map(spokenAlbumKey).filter(key => records.get(key)).map(guid);
+}
+
+export async function authorizedSpokenFolders(db: PostgresDatabase, access: Access, ids: readonly string[]) {
+  const folders = new Map<string, string>();
+  if (!ids.length) return folders;
+  const plan = embySpokenAlbumPlan(db, access, ids);
+  const { rows } = await db.client.query<{ Id: Buffer }>(plan.text, [...plan.values]);
+  for (const row of rows) {
+    const folder = guid(decodeNativeTextBytes(row.Id));
+    folders.set(spokenAlbumKey(folder), folder);
+  }
+  return folders;
+}
+
 // Jellyfin stores a single-file book as AudioBook, and keeps a directory
-// containing separate recordings as a Folder. Only promote an actual parent
+// containing separate recordings as a Folder. Only group an actual parent
 // of one multi-part book. Select parents and children under the same policy.
 export function embySpokenAlbumPlan(db: PostgresDatabase, access: Access, ids?: readonly string[]): ItemQuerySql {
   const sql = nativeTextSql(db.schemaName);
@@ -86,7 +118,11 @@ export async function attachEmbySpoken(db: PostgresDatabase, access: Access, pag
     const { dto } = source;
     const title = album.title && decodeNativeTextBytes(album.title);
     if (dto.Type === 'Folder') {
+      dto.Id = spokenAlbumKey(id);
       dto.Type = 'MusicAlbum';
+      delete dto.ParentId;
+      if (dto.UserData) dto.UserData = { ...dto.UserData, ItemId: dto.Id };
+      if (dto.CanDelete != null) dto.CanDelete = false;
       dto.SupportsResume = true;
       dto.Artists = album.artists;
       dto.ArtistItems = linked(album.artists);
@@ -96,7 +132,7 @@ export async function attachEmbySpoken(db: PostgresDatabase, access: Access, pag
       if (album.ticks != null) dto.RunTimeTicks = BigInt(album.ticks);
       if (dto.ChildCount != null) dto.ChildCount = album.parts;
     } else {
-      dto.AlbumId = id;
+      dto.AlbumId = spokenAlbumKey(id);
       if (title) dto.Album = title;
     }
   }

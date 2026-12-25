@@ -126,8 +126,13 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   const shelf = 'Items?ParentId=' + id('literature') + '&Recursive=true&EnableImages=false';
   const album = await get(shelf + '&IncludeItemTypes=MusicAlbum&Limit=1');
   assert.equal(album.TotalRecordCount, 1);
-  assert.equal(album.Items[0].Id, id('book'));
-  for (const row of [album.Items[0], await get('Items/' + id('book'))]) {
+  const spokenId = album.Items[0].Id;
+  assert.match(spokenId, /^[0-9a-f]{32}$/u);
+  assert.notEqual(spokenId, id('book'));
+  for (const row of [album.Items[0], await get('Items/' + spokenId), (await get('Items?Ids=' + spokenId)).Items[0]]) {
+    assert.equal(row.Id, spokenId);
+    assert.equal(row.ParentId, undefined);
+    if (row.UserData) assert.equal(row.UserData.ItemId, spokenId);
     assert.equal(row.Type, 'MusicAlbum');
     assert.equal(row.Name, 'Mountain roads');
     assert.equal(row.SupportsResume, true);
@@ -139,20 +144,31 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   }
   assert.equal((await get(shelf + '&IncludeItemTypes=MusicAlbum', false)).TotalRecordCount, 0);
   assert.equal((await get('Items/' + id('book'), false)).Type, 'Folder');
+  assert.equal((await get('Items/' + id('book'))).Type, 'Folder');
+  assert.equal((await request('/Users/' + user.Id + '/Items/' + spokenId, token, false)).status, 404);
   const folders = await get(shelf + '&IncludeItemTypes=Folder');
-  assert.deepEqual(folders.Items.map((row: { Id: string }) => row.Id), [id('one')]);
+  const directories = [id('shelf'), id('book'), id('one')].sort();
+  assert.deepEqual(folders.Items.map((row: { Id: string }) => row.Id).sort(), directories);
   const recordings = await get(shelf + '&IncludeItemTypes=Audio&SortBy=SortName');
   assert.equal(recordings.TotalRecordCount, 5);
   for (const row of [...recordings.Items, await get('Items/' + id('b2'))]) {
     assert.equal(row.Type, 'Audio');
     assert.equal(row.SupportsResume, true);
-    assert.equal(row.AlbumId, row.Id === id('single') ? undefined : id('book'));
+    assert.equal(row.AlbumId, row.Id === id('single') ? undefined : spokenId);
   }
-  const queue = await get('Items?Ids=' + id('book') + '&ProjectToMedia=true&StartIndex=1&Limit=2');
-  assert.equal(queue.TotalRecordCount, 4);
-  assert.deepEqual(queue.Items.map((row: { Id: string }) => row.Id), [id('b2'), id('b3')]);
+  for (const parent of [id('book'), spokenId]) {
+    const members = await get('Items?ParentId=' + parent + '&Fields=ParentId&SortBy=SortName');
+    assert.equal(members.TotalRecordCount, 4);
+    for (const member of members.Items) {
+      assert.equal(member.ParentId, id('book'));
+      assert.equal(member.AlbumId, spokenId);
+    }
+    const queue = await get('Items?Ids=' + parent + '&ProjectToMedia=true&StartIndex=1&Limit=2');
+    assert.equal(queue.TotalRecordCount, 4);
+    assert.deepEqual(queue.Items.map((row: { Id: string }) => row.Id), [id('b2'), id('b3')]);
+  }
   const mixed = await get(shelf + '&ExcludeItemTypes=MusicAlbum,Audio');
-  assert.deepEqual(mixed.Items.map((row: { Id: string }) => row.Id), [id('one')]);
+  assert.deepEqual(mixed.Items.map((row: { Id: string }) => row.Id).sort(), directories);
   await database.insertBatch('BaseItems', [item('paper', 'Book', 'shelf', 'Book', {
     TopParentId: ids.shelf, Path: path.join(home, 'paper.epub') })]);
   assert.equal((await view()).CollectionType, 'books');
@@ -170,12 +186,12 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
     assert.equal(page.TotalRecordCount, count, query);
     assert.deepEqual(page.Items.map((row: { Id: string }) => row.Id), expected.map(id), query);
     for (const row of page.Items) {
-      if (row.Type === 'Audio' && row.Id !== id('single')) assert.equal(row.AlbumId, id('book'));
+      if (row.Type === 'Audio' && row.Id !== id('single')) assert.equal(row.AlbumId, spokenId);
       assert.equal(Object.hasOwn(row, 'UserData'), !query.includes('EnableUserData=false'));
     }
   };
   for (const [prefix, route] of [['e', '/Shows/NextUp?SeriesId=' + id('series')],
-    ['b', '/AudioBooks/NextUp?AlbumId=' + id('book')], ['t', '/AudioBooks/NextUp?AlbumId=' + id('album')]]) {
+    ['b', '/AudioBooks/NextUp?AlbumId=' + spokenId], ['t', '/AudioBooks/NextUp?AlbumId=' + id('album')]]) {
     const resume = '/Users/' + user.Id + '/Items/Resume?ParentId=' + route.split('=')[1] +
       '&IncludeItemTypes=' + (prefix === 'e' ? 'Episode' : 'Audio');
     const verify = async (numbers: number[], count = numbers.length, query = '', credential = token, endpoint = route) => {
@@ -190,7 +206,7 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
         assert.equal(row.Type, prefix === 'e' ? 'Episode' : 'Audio');
         if (prefix === 'b') {
           assert.equal(row.SupportsResume, true);
-          assert.equal(row.AlbumId, id('book'));
+          assert.equal(row.AlbumId, spokenId);
         }
         if (prefix === 'e') assert.equal(row.SeriesId, id('series'));
         assert.equal(Object.hasOwn(row, 'UserData'), !query.includes('EnableUserData=false'));
@@ -326,7 +342,7 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   assert.deepEqual(await (await request(schedule)).json(), { Items: [], TotalRecordCount: 0 });
   assert.equal((await request(schedule, token, false)).status, 403);
   assert.equal((await request(schedule, randomUUID())).status, 401);
-  for (const album of [id('film'), randomUUID()]) {
+  for (const album of [id('film'), id('book'), randomUUID()]) {
     const response = await request('/AudioBooks/NextUp?AlbumId=' + album);
     assert.equal(response.status, 500);
     assert.equal(await response.text(), 'The method or operation is not implemented.');

@@ -348,7 +348,8 @@ async function playSeries(page: Page, fixture: WebFixture, waitForView: () => Pr
   const next = () => read('/Shows/NextUp', 'GET', url => url.searchParams.get('SeriesId') === series.Id);
   const resumeCard = () => read('/Users/' + fixture.userId + '/Items/Resume', 'GET', url =>
     url.searchParams.get('ParentId') === series.Id && url.searchParams.get('IncludeItemTypes') === 'Episode' &&
-    url.searchParams.get('Limit') === '1' && url.searchParams.get('EnableUserData') !== 'false');
+    url.searchParams.get('Limit') === '1' && url.searchParams.get('EnableTotalRecordCount') === 'false' &&
+    url.searchParams.get('EnableUserData') !== 'false');
   await visible('Web Shows').waitFor();
   await waitForView();
   await visible('Search').click();
@@ -406,7 +407,7 @@ async function playSeries(page: Page, fixture: WebFixture, waitForView: () => Pr
   const card = await changed.json();
   assert.equal(card.Items[0].Id, second.Id);
   assert.equal(card.Items.length, 1);
-  assert.equal(card.TotalRecordCount, 2);
+  assert.equal(card.TotalRecordCount, 0);
   await page.locator('.detailResumeInfo:visible .resumeName').filter({ hasText: second.Name }).waitFor();
   await waitForView();
   steps.push('series-second-next');
@@ -432,7 +433,7 @@ async function playSeries(page: Page, fixture: WebFixture, waitForView: () => Pr
 async function playSpokenBook(page: Page, fixture: WebFixture, waitForView: () => Promise<void>, steps: string[]) {
   const media = fixture.media, lead = media?.item;
   assert.ok(media && lead && typeof lead.ParentId === 'string');
-  const parent = lead.ParentId;
+  const directory = lead.ParentId;
   const visible = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
   const read = (suffix: string, match = (_url: URL) => true, method = 'GET') => page.waitForResponse(response => {
     const url = new URL(response.url());
@@ -451,17 +452,26 @@ async function playSpokenBook(page: Page, fixture: WebFixture, waitForView: () =
   await waitForView();
   steps.push('spoken-album-browse');
   const [detail, resume] = await Promise.all([
-    read('/Users/' + fixture.userId + '/Items/' + parent),
-    read('/Users/' + fixture.userId + '/Items/Resume', url => url.searchParams.get('ParentId') === parent &&
-      url.searchParams.get('IncludeItemTypes') === 'Audio' && url.searchParams.get('Limit') === '1'), album.click(),
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      const root = '/emby/users/' + fixture.userId.toLowerCase() + '/items/';
+      return url.origin === fixture.origin && response.request().method() === 'GET' &&
+        url.pathname.toLowerCase().startsWith(root) && /^[a-f0-9]{32}$/iu.test(url.pathname.slice(root.length));
+    }),
+    read('/Users/' + fixture.userId + '/Items/Resume', url => url.searchParams.has('ParentId') &&
+      url.searchParams.get('IncludeItemTypes') === 'Audio' && url.searchParams.get('Limit') === '1' &&
+      url.searchParams.get('EnableTotalRecordCount') === 'false'), album.click(),
   ]);
   assert.equal(detail.status(), 200);
   const title = await detail.json();
   assert.equal(title.Type, 'MusicAlbum');
+  const parent = title.Id;
+  assert.notEqual(parent, directory);
+  assert.equal(new URL(resume.url()).searchParams.get('ParentId'), parent);
   assert.equal(title.SupportsResume, true);
   assert.equal(title.Name, media.name);
   const card = await resume.json();
-  assert.equal(card.TotalRecordCount, 2);
+  assert.equal(card.TotalRecordCount, 0);
   assert.equal(card.Items.length, 1);
   const second = card.Items[0];
   assert.equal(second.AlbumId, parent);

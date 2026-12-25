@@ -31,7 +31,8 @@ import { withPostgresCachedFolderChildren } from './postgres-cached-folder-child
 import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { attachEmbyMetadata, queryEmbyTags } from './postgres-emby-tags.js';
-import { attachEmbySpoken, embySpokenAlbumPlan, type SpokenProjection } from './postgres-emby-spoken.js';
+import { attachEmbySpoken, authorizedSpokenFolders, embySpokenAlbumPlan, spokenAlbumKey, spokenFolderCandidates,
+  type SpokenProjection } from './postgres-emby-spoken.js';
 import { createPostgresFolderLinksQuery } from './postgres-folder-links-query.js';
 import { createPostgresFolderCollectionCollapse } from './postgres-folder-collection-collapse.js';
 import { MetadataImageAssets } from '../metadata/image-assets.js';
@@ -2824,6 +2825,17 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return this.#runWithStates(db => this.#queryNextUpEpisodesPostgres(db, input, user), { channelItems: requestsItemField(input, 'CanDelete') });
   }
 
+  async #embyAlbumFolders(db: PostgresDatabase, user: LibraryUser | null | undefined, ids: readonly (string | undefined)[]) {
+    const folders = await spokenFolderCandidates(db, ids);
+    if (!folders.length) return new Map<string, string>();
+    const state = await this.#loadPostgresItemState(db, folders, user, { includeUserData: false,
+      navigationRows: await loadPostgresNavigationRows(db) });
+    const candidates = folders.map(id => state.byId.get(idKey(id))).filter(hasItem);
+    const visible = await this.#filterPostgresStandalonePage(db, candidates, user, state, { checkStandaloneParents: true });
+    return authorizedSpokenFolders(db, { userId: user?.Id, visibility: await this.#postgresVisibility(state, user) },
+      visible.map(item => item.Id));
+  }
+
   async queryEmbyContinuation(kind: 'series' | 'album', id: string | null | undefined,
     input: DiscoveryRequest & DtoQuery, { user, signal, scopedResume, partialOnly }: {
       user: LibraryUser; signal: AbortSignal; scopedResume?: boolean; partialOnly?: boolean;
@@ -2832,22 +2844,20 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     if (!id || !nonemptyId(id)) return empty;
     return this.#runWithStates(async db => {
       signal.throwIfAborted();
-      const requested = await loadPostgresRowsByIds(db, [id]);
-      const navigationRows = await loadPostgresNavigationRows(db, id);
+      const directory = kind === 'album' ? (await this.#embyAlbumFolders(db, user, [id])).get(idKey(id)) : undefined;
+      const scopeId = directory ?? id;
+      const requested = await loadPostgresRowsByIds(db, [scopeId]);
+      const navigationRows = await loadPostgresNavigationRows(db, scopeId);
       const graph = await loadPostgresPageGraph(db, requested, navigationRows);
       const navigation = await this.load(db, user, { includeUserData: false, baseRows: graph });
-      const root = navigation.byId.get(idKey(id));
-      if (scopedResume && root && !(kind === 'series' ? root.Type === 'Series' : ['MusicAlbum', 'Folder'].includes(root.Type))) return null;
-      if (!root || !(kind === 'series' ? root.Type === 'Series' : ['MusicAlbum', 'Folder'].includes(root.Type))
+      const root = navigation.byId.get(idKey(scopeId));
+      const expected = kind === 'series' ? 'Series' : directory ? 'Folder' : 'MusicAlbum';
+      if (scopedResume && root && root.Type !== expected) return null;
+      if (!root || root.Type !== expected
         || !await this.#postgresStandaloneVisible(db, root, user, navigation)) {
         return kind === 'album' ? null : empty;
       }
       const visibility = await this.#postgresVisibility(navigation, user);
-      if (root.Type === 'Folder') {
-        const albums = embySpokenAlbumPlan(db, { userId: user.Id, visibility }, [root.Id]);
-        const result = await db.client.query({ text: albums.text, values: [...albums.values], signal });
-        if (!result.rows.length) return null;
-      }
       const plan = buildEmbyContinuationPage(db, kind === 'series' ? {
         kind, key: root.PresentationUniqueKey || createPresentationUniqueKey(root, { libraryOptions: this.options.libraryOptions }),
         includeSpecials: this.options.configuration.DisplaySpecialsWithinSeasons ?? true,
@@ -2869,7 +2879,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
             signal.throwIfAborted();
             const dto = await projectItem(item, state, user, options, this.options);
             if (item.Type === 'AudioBook') {
-              dto.AlbumId = dtoId(root.Id);
+              dto.AlbumId = dtoId(id);
               dto.Album ??= root.Name;
             }
             Items.push(dto);
@@ -3320,6 +3330,16 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     let folderCollections: Awaited<ReturnType<typeof createPostgresFolderCollectionCollapse>> | undefined;
     let primaryError: unknown, primaryFailed = false;
     try {
+    const spokenIds = embyClient ? await this.#embyAlbumFolders(db, user,
+      [query.parentid, ...query.ids ?? [], ...query.albumids ?? [], ...query.excludeitemids ?? []]) : new Map<string, string>();
+    const physical = (id: string) => spokenIds.get(idKey(id)) ?? id;
+    const requestedAlbums = new Set(query.ids?.filter(id => spokenIds.has(idKey(id))).map(idKey));
+    if (spokenIds.size) {
+      if (query.parentid) query.parentid = physical(query.parentid);
+      if (query.ids) query.ids = query.ids.map(physical);
+      if (query.albumids) query.albumids = query.albumids.map(physical);
+      if (query.excludeitemids) query.excludeitemids = query.excludeitemids.map(physical);
+    }
     let navigationRows = await loadPostgresNavigationRows(db, query.parentid, { signal });
     const requestedParentRow = nonemptyId(query.parentid)
       ? navigationRows.find(row => sameId(row.Id, query.parentid)) : null;
@@ -3706,11 +3726,12 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       });
     const boxSetMemoryOrder = !repositoryQuery && !recursive && !query.ids?.length
       && parent?.Type === 'BoxSet';
+    const selectAlbums = embyClient && groupTypes.includes('musicalbum') && !groupTypes.includes('folder');
     const postgresQueryOptions: ItemQueryOptions & { countByType?: false } = {
       signal,
       scope,
       playlistMembers,
-      projectedType: embyClient && (expandQueue || [...groupTypes, ...excludedTypes].some(type => type === 'musicalbum' || type === 'folder'))
+      projectedType: selectAlbums || expandQueue
         ? { from: 'Folder', to: 'MusicAlbum', ids: embySpokenAlbumPlan(db, { userId: user?.Id, visibility: baseVisibility }) }
         : undefined,
       excludedSearchRoots,
@@ -3855,7 +3876,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           signal?.throwIfAborted();
           const dto = await projectItem(item, state, user, options, this.options);
           if (embyClient && (dto.LockedFields || dto.Tags || dto.ForcedSortName)) linked.push(dto);
-          if (embyClient && (item.Type === 'Folder' || item.Type === 'AudioBook' || dto.CollectionType === 'books')) {
+          if (embyClient && (item.Type === 'Folder' && (selectAlbums || requestedAlbums.has(spokenAlbumKey(item.Id)))
+            || item.Type === 'AudioBook' || dto.CollectionType === 'books')) {
             spoken.push(spokenProjection(item, dto, state));
           }
           if (embyClient && item.Type === 'Playlist') dto.CanEditItems = canEditPlaylist(item, user);
@@ -4490,9 +4512,10 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return items.filter(item => allowed.has(idKey(item.Id)));
   }
 
-  async getItemRecord(id: unknown, { user = null }: { user?: LibraryUser | null } = {}): Promise<NativeItemEntity> {
-    const normalized = guid(id);
+  async getItemRecord(id: unknown, { user = null, embyClient = false }: { user?: LibraryUser | null; embyClient?: boolean } = {}): Promise<NativeItemEntity> {
+    const requested = guid(id);
     return this.#runWithStates(async db => {
+      const normalized = embyClient ? (await this.#embyAlbumFolders(db, user, [requested])).get(idKey(requested)) ?? requested : requested;
       const state = await this.#loadPostgresItemState(db, nonemptyId(normalized) ? [normalized] : [], user, { includeFolderStats: false });
       const item = nonemptyId(normalized) ? state.byId.get(idKey(normalized)) : state.items.find(item => item.Type === 'UserRootFolder');
       const visible = item && (!user || await this.#postgresStandaloneVisible(db, item, user, state));
@@ -4526,8 +4549,10 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
 
   async getItem<Options extends ItemDtoRequestOptions>(id: unknown, options?: Options) {
     const { user = null, embyClient = false, ...query } = options ?? {};
-    const normalized = guid(id);
+    const requested = guid(id);
     return this.#runWithStates(async db => {
+      const directory = embyClient ? (await this.#embyAlbumFolders(db, user, [requested])).get(idKey(requested)) : undefined;
+      const normalized = directory ?? requested;
       const state = await this.#loadPostgresItemState(db, nonemptyId(normalized) ? [normalized] : [], user);
       const item = nonemptyId(normalized) ? state.byId.get(idKey(normalized)) : state.items.find(item => item.Type === 'UserRootFolder');
       const visible = item && (!user || await this.#postgresStandaloneVisible(db, item, user, state));
@@ -4536,7 +4561,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       if (['LiveTvChannel', 'LiveTvProgram'].includes(item.Type)) await this.#prefetchPostgresDtos([item], state, user, options);
       const dto = await projectItem(item, state, user, options, this.options);
       if (embyClient) await attachEmbyMetadata(db, [dto]);
-      if (embyClient && (item.Type === 'Folder' || item.Type === 'AudioBook' || dto.CollectionType === 'books')) {
+      if (embyClient && (directory || item.Type === 'AudioBook' || dto.CollectionType === 'books')) {
         await attachEmbySpoken(db, { userId: user?.Id, visibility: await this.#postgresVisibility(state, user) },
           [spokenProjection(item, dto, state)], state.getDtoArtists);
       }
