@@ -323,6 +323,15 @@ export async function captureContinuation({ call, reader, other, token, otherTok
         await call('spoken-detail-' + selected, user + '/Items/' + selected, { token });
         await call('spoken-members-' + selected, user + '/Items?ParentId=' + selected + '&Fields=ParentId', { token });
         await call('spoken-projection-' + selected, user + '/Items?Ids=' + selected + '&ProjectToMedia=true', { token });
+        for (const [label, route] of Object.entries({
+          themes: 'ThemeMedia?EnableThemeSongs=true&EnableThemeVideos=true&InheritFromParent=true',
+          disabled: 'ThemeMedia?EnableThemeSongs=false&EnableThemeVideos=false&InheritFromParent=false',
+          songs: 'ThemeSongs?InheritFromParent=true', videos: 'ThemeVideos?InheritFromParent=true',
+          parents: 'Ancestors', related: 'Similar?Limit=12&EnableTotalRecordCount=false',
+        })) await call('spoken-' + label + '-' + selected, '/Items/' + selected + '/' + route + (route.includes('?') ? '&' : '?') + 'UserId=' + reader.Id, { token });
+        for (const action of ['SpecialFeatures', 'LocalTrailers']) {
+          await call('spoken-' + action + '-' + selected, user + '/Items/' + selected + '/' + action, { token });
+        }
         await call('spoken-continuation-' + selected, '/AudioBooks/NextUp?AlbumId=' + selected + '&UserId=' + reader.Id, { token });
       }
       if (parent) {
