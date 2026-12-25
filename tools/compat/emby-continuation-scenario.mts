@@ -69,6 +69,19 @@ export async function captureContinuation({ call, reader, other, token, otherTok
     reader.Id + '&Fields=' + fields, { token });
 
   async function observe(kind: string, scope: string, parts: Item[]) {
+    const home = async (label: string, second = false) => {
+      const path = (second ? '/Users/' + other.Id : user) + '/Items/Resume?';
+      const media = 'MediaTypes=' + (kind === 'Shows' ? 'Video' : 'Audio');
+      const type = 'IncludeItemTypes=' + (kind === 'Shows' ? 'Episode' : 'Audio');
+      for (const [mode, query] of Object.entries({
+        default: '', all: 'MediaTypes=Audio,Video', media, typed: type, items: type + '&' + media,
+        disabled: media + '&IncludeNextUp=false', enabled: media + '&IncludeNextUp=true',
+        parent: 'ParentId=' + scope.split('=')[1] + '&' + media,
+        untyped: 'ParentId=' + scope.split('=')[1],
+        noCount: media + '&EnableTotalRecordCount=false&EnableUserData=false',
+        after: media + '&StartIndex=1&Limit=1', none: media + '&Limit=0', exclude: media + '&ExcludeActiveSessions=true',
+      })) await call(kind + '-home-' + label + '-' + mode, path + query, { token: second ? otherToken : token });
+    };
     const base = '/' + kind + '/NextUp?';
     const route = base + scope + '&UserId=' + reader.Id;
     const next = async (label: string, suffix = '&EnableTotalRecordCount=false&ExcludeLocationTypes=Virtual&Fields=' + fields) =>
@@ -88,6 +101,7 @@ export async function captureContinuation({ call, reader, other, token, otherTok
     await next('initial-zero', '&Limit=0');
     await call(kind + '-global-initial', base + 'UserId=' + reader.Id, { token });
     await mark(0);
+    await home('first');
     await resume('first', '&Limit=1');
     await resume('first-all', '');
     await resume('first-paged', '&StartIndex=1&Limit=2');
@@ -108,10 +122,12 @@ export async function captureContinuation({ call, reader, other, token, otherTok
     await call(kind + '-other', base + scope + '&UserId=' + other.Id, { token: otherToken });
     await call(kind + '-reader-over-other', base + scope + '&UserId=' + other.Id, { token });
     await mark(2);
+    await home('gap');
     await next('after-gap');
     await mark(3);
     await next('last-played');
     await mark(1);
+    await home('complete');
     await next('all-played');
     await mark(1, false);
     await next('one-cleared');
@@ -133,10 +149,12 @@ export async function captureContinuation({ call, reader, other, token, otherTok
     await set(2, false);
     await queue('cleared-all');
     await progress(0);
+    await home('partial', true);
     await queue('resume-first');
     await call(kind + '-resume-parent', secondUser + '/Items/' + scope.split('=')[1], { token: otherToken });
     await set(0);
     await progress(2);
+    await home('third', true);
     await queue('resume-third-after-first');
     await resume('gap', '&Limit=1', true);
     await resume('gap-all', '', true);
@@ -158,10 +176,12 @@ export async function captureContinuation({ call, reader, other, token, otherTok
     await set(2, false);
     await progress(1);
     await queue('partial-second-only');
+    await home('second', true);
     await set(1);
     await queue('played-second-only');
     await set(3);
     await queue('played-second-and-fourth');
+    await home('holes', true);
   }
   await observe('Shows', 'SeriesId=' + seriesId, episodes);
   const tracks = await adds('audiobooks', books, ['Audio', 'AudioBook', 'MusicArtist', 'MusicAlbum']);
@@ -180,6 +200,19 @@ export async function captureContinuation({ call, reader, other, token, otherTok
   await observe('AudioBooks', 'AlbumId=' + albumId, tracks);
 
   const specials = path.join(series, 'Season 00');
+  const secondShow = path.join(shows, 'Summer roads (2025)', 'Season 01');
+  const secondBook = path.join(books, 'Harbour', 'Under the sails');
+  for (const directory of [secondBook, secondShow]) await mkdir(directory, { recursive: true });
+  for (const number of [1, 2, 3]) {
+    const base = path.join(secondShow, 'Summer roads S01E0' + number);
+    await copyFile(episodes[0].Path!, base + '.mp4');
+    await writeFile(base + '.nfo', '<episodedetails><title>Summer ' + number + '</title><season>1</season><episode>' +
+      number + '</episode></episodedetails>');
+    await generate(ffmpeg, ['-v', 'error', '-i', tracks[0].Path!, '-map_metadata', '-1', '-metadata', 'title=Sail ' + number,
+      '-metadata', 'album=Under the sails', '-metadata', 'track=' + number, '-metadata', 'artist=Harbour',
+      '-metadata', 'album_artist=Harbour', '-c:a', 'copy', path.join(secondBook, '0' + number + ' - Sail.flac')]);
+  }
+  await writeFile(path.join(secondShow, '..', 'tvshow.nfo'), '<tvshow><title>Summer roads</title><year>2025</year></tvshow>');
   await mkdir(specials, { recursive: true });
   for (const [index, order] of ['', '<airsbefore_season>1</airsbefore_season><airsbefore_episode>2</airsbefore_episode>',
     '<airsafter_season>1</airsafter_season>'].entries()) {
@@ -205,4 +238,28 @@ export async function captureContinuation({ call, reader, other, token, otherTok
   await call('special-season-items', user + '/Items?Recursive=true&IsFolder=false&ParentId=' + episodes[0].SeasonId +
     '&IsStandaloneSpecial=false&Fields=SpecialEpisodeNumbers', { token });
   await call('special-episodes', '/Shows/' + seriesId + '/Episodes?UserId=' + reader.Id + '&Fields=SpecialEpisodeNumbers', { token });
+  let rows: Item[] = [];
+  do {
+    const multiple = await call<Page>('home-multiple-scan', user + '/Items?Recursive=true&Fields=Path&Limit=100', { token });
+    rows = multiple.bodyJson?.Items ?? [];
+    if ([secondShow, secondBook].every(root => rows.filter(row =>
+      ['Episode', 'Audio'].includes(row.Type) && row.Path?.startsWith(root + path.sep)).length === 3)) break;
+    await delay(1000);
+  } while (Date.now() < deadline);
+  for (const [label, directory, kind, original] of [
+    ['series', secondShow, 'Episode', episodes], ['album', secondBook, 'Audio', tracks],
+  ] as const) {
+    const additions = rows.filter(row => row.Type === kind && row.Path?.startsWith(directory + path.sep))
+      .sort((a, b) => a.Path!.localeCompare(b.Path!));
+    assert.equal(additions.length, 3);
+    const media = kind === 'Episode' ? 'Video' : 'Audio';
+    await call('home-' + label + '-start', user + '/PlayedItems/' + additions[0].Id, { token, method: 'POST' });
+    await call('home-' + label + '-reopen', user + '/PlayedItems/' + original[3].Id + '/Delete', { token, method: 'POST' });
+    await call('home-' + label + '-previous', user + '/PlayedItems/' + original[2].Id, { token, method: 'POST' });
+    for (const suffix of ['', '&Limit=1', '&Limit=1&StartIndex=1', '&IncludeNextUp=false', '&EnableTotalRecordCount=false']) {
+      await call('home-' + label + '-multiple' + suffix, user + '/Items/Resume?MediaTypes=' + media + suffix, { token });
+    }
+  }
+  await call('home-multiple-all', user + '/Items/Resume?MediaTypes=Audio,Video', { token });
+  await call('home-multiple-default', user + '/Items/Resume', { token });
 }
