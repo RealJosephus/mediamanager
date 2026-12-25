@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, type Page } from 'playwright';
+import { failureProperty } from '../../../../src/core/operation-failure.js';
 import { browserInputs } from '../../../../tools/validation/browser-inputs.ts';
 import { jellyfinWebInputs } from '../../../../tools/validation/jellyfin-web-inputs.ts';
 import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservationPolicy, serveWebClient, type WebLibrary } from '../../web-fixture.ts';
@@ -23,7 +24,8 @@ export async function waitForDashboardQueryExpiry(root: string, signal: AbortSig
 export async function administrator(t: TestContext, prepare?: (fixture: Fixture) => Promise<void>, populated: WebLibrary = false,
   observe?: (page: Page, id: string) => void) {
   const supply = await browserInputs(), web = await jellyfinWebInputs();
-  const fixture = await createWebServerFixture({ signal: t.signal, populated });
+  const preparation: { runtimeErrors?: unknown[] } = {};
+  const fixture = await createWebServerFixture({ signal: t.signal, populated, preparation });
   let clientHandle: Awaited<ReturnType<typeof serveWebClient>> | undefined;
   let browserHandle: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   t.after(async () => {
@@ -93,8 +95,13 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   const { page } = await signIn(fixture.username, fixture.password, fixture.userId, true);
   return { fixture, client, page, responses, signIn, waitForQueryExpiry, check(details: Record<string, unknown>,
     expectedMissingResource?: string) {
+    const runtimeErrors = preparation.runtimeErrors?.map(entry => ({
+      phase: failureProperty(entry, 'phase'), name: failureProperty(entry, 'name'), code: failureProperty(entry, 'code'),
+      request: failureProperty(entry, 'request'), at: failureProperty(entry, 'at'),
+      frames: String(failureProperty(entry, 'stack')).split('\n').filter(line => /^\s+at /u.test(line)),
+    }));
     t.diagnostic(JSON.stringify({ source: web.receipt.sourceHead, browser: browser.version(),
-      page: new URL(page.url()).hash, responses, ...details }));
+      page: new URL(page.url()).hash, responses, runtimeErrors, ...details }));
     assertWebObservationsClean({
       fixture, client, pageErrors, consoleErrors, requests,
       allowedPageError: (entry: { message?: string; stack?: string }) => entry?.message === 'CancelledError' && /tanstack\.query-core/iu.test(entry?.stack ?? ''),
