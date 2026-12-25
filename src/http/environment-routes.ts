@@ -139,11 +139,15 @@ function bindValidatePath(value: unknown, source: string, context: RouteBindingC
 
 interface EnvironmentServices {
   fileSystem?: EnvironmentFileSystem;
+  environmentFileSystem?: EnvironmentFileSystem;
   localization?: Pick<Localization, 'context'>;
 }
 
 /** EnvironmentController directory browsing uses the configured storage namespace. */
-export function registerEnvironmentRoutes(add: RouteRegistrar, { fileSystem, localization }: EnvironmentServices) {
+export function registerEnvironmentRoutes(add: RouteRegistrar, services: EnvironmentServices) {
+  // When the caller supplies a separate media namespace, the picker must
+  // enumerate and validate that same namespace without falling back to host paths.
+  const { environmentFileSystem: fileSystem = services.fileSystem, localization } = services;
   const policy = 'FirstTimeSetupOrElevated';
   const storage = () => {
     if (!fileSystem) throw httpError(503, 'Storage is unavailable.');
