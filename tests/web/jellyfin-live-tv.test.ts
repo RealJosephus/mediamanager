@@ -184,6 +184,27 @@ test('designated Jellyfin Web browses official M3U live TV and opens, decodes, s
     await page.locator('#indexPage a[aria-label="' + (fixtureValue(liveView, "Name") as string) + '"]').click();
     await page.locator('#liveTvPage').waitFor({ state: 'visible' });
     await page.locator('button[aria-controls="library-view-menu"]').click();
+    const [guideResponse] = await Promise.all([
+      page.waitForResponse(response => {
+        const url = new URL(response.url());
+        if (url.origin !== fixture!.origin || !/\/LiveTv\/Programs$/iu.test(url.pathname)) return false;
+        const request = response.request();
+        return (url.search + (request.postData() ?? '')).toLowerCase().includes(channel.Id.toLowerCase());
+      }),
+      page.getByRole('menuitem', { name: 'Guide', exact: true }).click(),
+    ]);
+    const guide = await json(guideResponse);
+    assert.deepEqual(guide.Items.map((item: { Id: string; ChannelId: string; Name: string }) =>
+      [item.Id, item.ChannelId, item.Name]), [[channel.listing.Id, channel.Id, channel.listing.Name]]);
+    const current = page.locator('.programCell-active[data-channelid="' + channel.Id + '"][data-id="' + channel.listing.Id + '"]');
+    await current.waitFor({ state: 'visible' });
+    assert.equal(await current.getAttribute('data-type'), 'Program');
+    assert.ok((await current.locator('.guideProgramNameText').innerText()).includes(channel.listing.Name));
+    assert.equal(Date.parse((await current.getAttribute('data-startdate'))!), Date.parse(channel.listing.StartDate));
+    assert.equal(Date.parse((await current.getAttribute('data-enddate'))!), Date.parse(channel.listing.EndDate));
+    await page.screenshot({ path: path.join(output, 'guide.png') });
+    await mark('xmltv-guide-current-program-and-channel');
+    await page.locator('button[aria-controls="library-view-menu"]').click();
     const [channelResponse] = await Promise.all([api(/\/LiveTv\/Channels$/iu), page.getByRole('menuitem', { name: 'Channels', exact: true }).click()]);
     report.channelList = await json(channelResponse); assert.equal(report.channelList!.Items.length, 1); assert.equal(fixtureValue(fixtureValue(report.channelList!.Items, "0"), "Id"), fixtureField(channel, "Id"));
     const channelCard = page.locator('#liveTvPage .card[data-id="' + (fixtureValue(channel, "Id") as string) + '"] .cardText a').first();

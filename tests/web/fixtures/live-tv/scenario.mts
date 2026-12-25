@@ -235,8 +235,36 @@ export async function configureLiveTv(fixture: WebFixture, upstream: { origin: s
     if (task?.State === 'Idle' && task.LastExecutionResult?.Status === 'Failed') throw new Error('Actual Guide failed: ' + stringifyNativeJson(task));
     return { task, channels };
   }, result => result.task?.State === 'Idle' && result.task.LastExecutionResult?.Status === 'Completed' && result.channels.Items.length === 1, 'official M3U Guide channel');
-  assert.equal(result.channels.Items[0].Name, upstream.name); report.guide = result;
-  return result.channels.Items[0];
+  const channel = result.channels.Items[0];
+  assert.equal(channel.Name, upstream.name); report.guide = result;
+
+  // Wait for the tuner refresh before configuring XMLTV. Each save queues a
+  // full guide refresh and an intervening save can cancel the first task.
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  const start = new Date(now - 1800000), stop = new Date(now + 5400000);
+  const stamp = (value: Date) => value.toISOString().replace(/\D/gu, '').slice(0, 14) + ' +0000';
+  const xml = path.join(cachePath, 'web-original.xml');
+  await writeFile(xml, '<tv><channel id="web-original"><display-name>' + upstream.name + '</display-name></channel>' +
+    '<programme channel="web-original" start="' + stamp(start) + '" stop="' + stamp(stop) + '">' +
+    '<title>Coastal railway journal</title><desc>A journey along the coast.</desc><category>News</category></programme></tv>');
+  const added = await fixture.administratorRequest('/LiveTv/ListingProviders?ValidateListings=true', {
+    method: 'POST', body: { Type: 'xmltv', Path: xml, EnableAllTuners: true },
+  });
+  assert.equal(added.status, 200, await added.clone().text());
+  assert.ok((await added.json()).Id);
+  const listing = await until(async () => {
+    const task = await fixture.application.tasks.get(refreshGuideTaskId);
+    if (task?.State !== 'Idle') return;
+    if (task.LastExecutionResult?.Status === 'Failed') throw Error('XMLTV refresh failed: ' + stringifyNativeJson(task));
+    const page = await fixture.administratorRequest('/LiveTv/Programs?ChannelIds=' + channel.Id + '&IsAiring=true&EnableImages=false');
+    assert.equal(page.status, 200);
+    const items: { Id: string; Name: string; ChannelId: string; StartDate: string; EndDate: string }[] = (await page.json()).Items;
+    return items.find(item => item.ChannelId === channel.Id && item.Name === 'Coastal railway journal');
+  }, Boolean, 'XMLTV program bound to the real M3U channel');
+  assert.ok(listing);
+  assert.equal(Date.parse(listing.StartDate), start.getTime());
+  assert.equal(Date.parse(listing.EndDate), stop.getTime());
+  return { ...channel, listing };
 }
 
 export async function mediaRows(application: RunningProductionInstance) {
