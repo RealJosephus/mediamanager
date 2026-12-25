@@ -29,13 +29,14 @@ export function registerClientNetworkRoutes(add: RouteRegistrar,
     };
   });
   add('GET', '/Playback/BitrateTest', context => {
-    let length = 16;
-    // The reference returns the complete rented array, including its rounded
-    // capacity. That capacity is observable in the HTTP body and Content-Length.
+    // Jellyfin returns the entire rented array. Emby returns the requested
+    // byte count even when the size is between buffer capacities.
+    let length = context.embyClient ? context.queryInput : 16;
     while (length < context.queryInput) length *= 2;
     return new BinaryResult(async (_request, response) => {
       response.setHeader('Content-Type', 'application/octet-stream');
       response.setHeader('Content-Length', length);
+      if (context.embyClient) response.setHeader('Cache-Control', 'no-cache, no-store, no-transform, must-revalidate');
       // Bound each allocation and let pipeline own disconnect/backpressure.
       // No media encoder, database or persistent file participates in this test.
       const chunks = async function* () {

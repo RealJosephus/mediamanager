@@ -132,6 +132,23 @@ test('actual native HTTP endpoint classification and bitrate probes match the pr
     };
     const tokens = { native: await login(origin, readerName, password),
       node: await login(fixture.origin, fixture.username, fixture.password) };
+    // Captured on both Emby 4.9 and 4.10. A non-power-of-two request
+    // distinguishes their exact response from Jellyfin's rounded capacity.
+    const probe = fixture.origin + '/emby/Playback/BitrateTest?Size=';
+    const client = 'Emby Client="Emby Web", Device="Isolated", DeviceId="network-consumer", Version="1"';
+    const anonymous = await fetch(probe + 17, { headers: { 'X-Emby-Authorization': client } });
+    assert.equal(anonymous.status, 401);
+    await anonymous.arrayBuffer();
+    for (const size of [17, 131072, 524288, 1048576]) {
+      const transfer = await fetch(probe + size, { headers: {
+        'X-Emby-Authorization': client + ', Token="' + tokens.node + '"', 'X-Emby-Token': tokens.node,
+      } });
+      assert.equal(transfer.status, 200);
+      assert.equal(transfer.headers.get('content-type'), 'application/octet-stream');
+      assert.equal(transfer.headers.get('content-length'), String(size));
+      assert.equal(transfer.headers.get('cache-control'), 'no-cache, no-store, no-transform, must-revalidate');
+      assert.equal((await transfer.arrayBuffer()).byteLength, size);
+    }
     const cases: CaseInput[] = [
       { route: '/System/Endpoint' },
       { route: '/System/Endpoint', authenticated: true },
