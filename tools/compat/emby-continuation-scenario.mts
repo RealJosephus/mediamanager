@@ -57,6 +57,13 @@ export async function captureContinuation({ call, reader, other, token, otherTok
   const episodes = await adds('tvshows', shows, ['Series', 'Season', 'Episode']);
   const seriesId = episodes[0].SeriesId;
   assert.ok(seriesId);
+  const schedule = '/LiveTv/Programs?LibrarySeriesId=' + seriesId + '&UserId=' + reader.Id +
+    '&HasAired=false&EnableUserData=false&Fields=PrimaryImageAspectRatio,ChannelInfo&SortBy=StartDate&Limit=12';
+  await call('series-schedule', schedule, { token });
+  await call('series-restrict-guide', user + '/Policy', { method: 'POST', body: { ...reader.Policy, EnableLiveTvAccess: false } });
+  await call('series-restricted-schedule', schedule, { token });
+  await call('series-restricted-programs', '/LiveTv/Programs?UserId=' + reader.Id, { token });
+  await call('series-restore-guide', user + '/Policy', { method: 'POST', body: reader.Policy });
   await call('series-seasons', '/Shows/' + seriesId + '/Seasons?UserId=' + reader.Id + '&Fields=PrimaryImageAspectRatio', { token });
   await call('all-episodes', '/Shows/' + seriesId + '/Episodes?IsVirtualUnaired=false&IsMissing=false&UserId=' +
     reader.Id + '&Fields=' + fields, { token });
@@ -161,6 +168,8 @@ export async function captureContinuation({ call, reader, other, token, otherTok
   report.identities.itemNames = Object.fromEntries([...items, ...episodes, ...tracks].map(item => [item.Id, item.Name]));
   const albumId = tracks[0].AlbumId;
   await call('audio-book-views', user + '/Views', { token });
+  await call('audio-book-view-tabs', user + '/Views?IncludeHidden=true&Fields=Subviews', { token });
+  await call('audio-book-list', user + '/Items?Recursive=true&IncludeItemTypes=MusicAlbum&Fields=Overview,ParentId', { token });
   await call('audio-book-part', user + '/Items/' + tracks[0].Id, { token });
   assert.ok(albumId);
   await call('audio-book-album', user + '/Items/' + albumId, { token });
@@ -184,7 +193,7 @@ export async function captureContinuation({ call, reader, other, token, otherTok
   const deadline = Date.now() + 90000;
   while (Date.now() < deadline) {
     const result = await call<Page>('special-scan', seriesPage, { token });
-    if (result.bodyJson?.Items?.length === 7) break;
+    if (result.bodyJson?.Items?.length === 7 || result.bodyJson?.Items?.filter(row => row.Type === 'Episode').length === 7) break;
     await delay(1500);
   }
   for (const flag of ['IsSpecialEpisode=true', 'IsSpecialEpisode=false', 'IsStandaloneSpecial=true',
@@ -193,4 +202,7 @@ export async function captureContinuation({ call, reader, other, token, otherTok
     await call('special-query-' + flag, seriesPage + '&' + flag, { token });
   }
   await call('special-next', '/Shows/NextUp?SeriesId=' + seriesId + '&UserId=' + other.Id, { token: otherToken });
+  await call('special-season-items', user + '/Items?Recursive=true&IsFolder=false&ParentId=' + episodes[0].SeasonId +
+    '&IsStandaloneSpecial=false&Fields=SpecialEpisodeNumbers', { token });
+  await call('special-episodes', '/Shows/' + seriesId + '/Episodes?UserId=' + reader.Id + '&Fields=SpecialEpisodeNumbers', { token });
 }
