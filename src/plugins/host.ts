@@ -425,15 +425,17 @@ class PluginScope {
 
 function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScope): PluginCapabilities {
   const frames = capabilities.mediaFrames;
-  if (!frames && !capabilities.archives && !capabilities.imageSize) return capabilities;
+  const channelImages = capabilities.channelImages;
+  if (!frames && !capabilities.archives && !capabilities.imageSize && !channelImages) return capabilities;
   // Preserve live configuration getters. An inactive package's cache cleanup
   // may use storage, but cannot open or retain a decoder.
-  const { mediaFrames: ignored, archives: ignoredArchives, imageSize: ignoredSize, ...descriptors } = Object.getOwnPropertyDescriptors(capabilities);
+  const { mediaFrames: ignored, archives: ignoredArchives, imageSize: ignoredSize,
+    channelImages: ignoredChannelImages, ...descriptors } = Object.getOwnPropertyDescriptors(capabilities);
   const scoped = Object.defineProperties({}, descriptors);
   if (scope && capabilities.archives) Object.defineProperty(scoped, 'archives', {
     value: scopedArchives(capabilities.archives, scope), enumerable: true,
   });
-  if (scope && (frames || capabilities.imageSize)) {
+  if (scope && (frames || capabilities.imageSize || channelImages)) {
     const run = <T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> =>
       scope.track(Promise.resolve().then(async () => {
         signal.throwIfAborted();
@@ -441,6 +443,19 @@ function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScop
         signal.throwIfAborted();
         return result;
       }));
+    if (channelImages) {
+      const channel: typeof channelImages = {
+        async types(item, caller) {
+          const signal = scopedSignal(caller, scope.controller.signal);
+          return run(signal, () => channelImages.types(item, signal));
+        },
+        async read(item, type, caller) {
+          const signal = scopedSignal(caller, scope.controller.signal);
+          return run(signal, () => channelImages.read(item, type, signal));
+        },
+      };
+      Object.defineProperty(scoped, 'channelImages', { value: Object.freeze(channel), enumerable: true });
+    }
     const inspect = capabilities.imageSize;
     if (inspect) {
       const imageSize: typeof inspect = async (bytes, filename, caller) => {

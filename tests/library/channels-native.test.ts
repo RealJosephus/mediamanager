@@ -13,7 +13,8 @@ import { validationOutputRoot } from '../../tools/validation/paths.ts';
 import { parseLosslessJson, stringifyNativeJson } from '../../src/core/json.js';
 import { newNativeItemEntity } from '../../src/library/native-item-entity.js';
 import { internalImagePath } from '../../src/metadata/image-paths.js';
-import { createChannelDynamicImagePlugin } from '../../src/metadata/channel-dynamic-image-provider.js';
+import { createChannelDynamicImagePlugin } from '../../plugins/channel-images/index.js';
+import { channelImages } from '../../src/plugins/channel-images.js';
 import { makeInput } from './fixtures/channels/input.mts';
 import { hash, comparable, openScenario, observe, plain, observeHttp, removeOwnedDirectory } from './fixtures/channels/scenario.mts';
 import { errorObservation } from '../helpers/error-observation.ts';
@@ -154,7 +155,7 @@ test('installed Channel catalog, Features, Views and lazy display match actual n
       try {
         const item = newNativeItemEntity('MediaBrowser.Controller.Channels.Channel'); item.Id = item.ChannelId = (fixtureValue(expected, "id") as string); item.Name = 'Images';
         item.ImageInfos = sample.existing.map(Type => ({ Type, Path: 'controlled', Width: 64, Height: 32 }));
-        const provider = createChannelDynamicImagePlugin({ channels: fixture.channels }).providers[0];
+        const provider = createChannelDynamicImagePlugin(channelImages(fixture.channels)).providers[0];
         const supported = await provider.imageTypesFor((item as Parameters<typeof provider.imageTypesFor>[0]), {}), changed = await provider.hasChanged((item as Parameters<typeof provider.hasChanged>[0]), {}), sources: Array<{ type: string | number; sha256: string; mimeType: string; HasImage: boolean }> = [] as Array<{ type: string | number; sha256: string; mimeType: string; HasImage: true; }>;
         for (const type of supported) { const image = await provider.getImage((item as Parameters<typeof provider.getImage>[0]), { type }); sources.push({ type, sha256: hash(image!.bytes), mimeType: image!.mimeType, HasImage: true }); }
         compare(sample.name + ': supported', supported, (expected.supported as Parameters<typeof compare>[2])); compare(sample.name + ': monitor', changed, (expected.changed as Parameters<typeof compare>[2]));

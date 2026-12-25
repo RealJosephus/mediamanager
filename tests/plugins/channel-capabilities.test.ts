@@ -6,6 +6,48 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pluginFixture } from './fixture.ts';
 import { validateLiveTvExtension } from '../../src/plugins/live-tv-contract.js';
+import { channelImages } from '../../src/plugins/channel-images.js';
+import type { createChannelDynamicImagePlugin } from '../../plugins/channel-images/index.js';
+
+test('the installed channel image provider protects the channel inventory and cancels outstanding reads on disable', { timeout: 30000 }, async t => {
+  const { host } = await pluginFixture(t);
+  const started = Promise.withResolvers<void>();
+  const item = { Id: '1'.repeat(32), Name: 'Feed', ChannelId: '2'.repeat(32), ImageInfos: [{ Type: 'Primary' }], Internal: 'not forwarded' };
+  let queries = 0;
+  const images = channelImages({ async getMetadataProvider(channel) {
+    assert.deepEqual(channel, { Id: item.Id, Name: item.Name, ChannelId: item.ChannelId });
+    queries++;
+    return testDouble<import('../../src/plugins/live-tv-contract.js').ChannelProvider>({
+      getSupportedChannelImages: () => ['Primary', 'Backdrop'],
+      async getChannelImage(type: string | number | undefined, options?: { signal?: AbortSignal }) {
+        const signal = options?.signal;
+        assert.ok(signal);
+        assert.deepEqual(Object.keys(options!), ['signal']);
+        if (type === 'Primary') return { bytes: Uint8Array.of(7, 8), mimeType: 'image/png' };
+        started.resolve();
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        return null;
+      },
+    });
+  } });
+  await host.connect({ metadata: {}, channelImages: images });
+  await host.install(path.resolve('plugins/channel-images'));
+  const entry = host.entries('metadata').find(plugin => plugin.id === 'channel-images');
+  assert.ok(entry);
+  const [provider] = (entry as ReturnType<typeof createChannelDynamicImagePlugin>).providers;
+  assert.deepEqual(await provider.imageTypesFor(item), ['Primary', 'Backdrop']);
+  assert.equal(await provider.hasChanged(item), true);
+  assert.equal(await provider.hasChanged(item, { images: [...item.ImageInfos, { Type: 'Backdrop' }] }), false);
+  assert.deepEqual(await provider.getImage(item, { type: 'Primary', internal: 'not forwarded' }),
+    { bytes: Uint8Array.of(7, 8), mimeType: 'image/png' });
+  const pending = assert.rejects(provider.getImage(item, { type: 'Backdrop' }), { name: 'AbortError' });
+  await started.promise;
+  await host.setEnabled('channel-images', false);
+  await pending;
+  assert.equal(host.entries('metadata').length, 0);
+  await assert.rejects(provider.imageTypesFor(item), { name: 'AbortError' });
+  assert.equal(queries, 5);
+});
 
 test('channel marker declarations and optional methods cross the actual SDK host with owned cancellation', { timeout: 30000 }, async t => {
   const calls: Array<{ method: string; args: [unknown, { signal: AbortSignal }] }> = [], entered = Promise.withResolvers<void>(), completed = Promise.withResolvers<void>();

@@ -14,6 +14,7 @@ import type { PluginStateStore } from './plugin-state-store.js';
 import type { PluginMediaFramesCapability } from './media-frames.js';
 import type { PluginArchiveCapability } from './archives.js';
 import type { TunerConfigurationService } from './tuner-provider-types.js';
+import type { ChannelProvider } from './live-tv-contract.js';
 
 type PluginAwaitable<T> = T | PromiseLike<T>;
 
@@ -206,6 +207,17 @@ export interface PluginUserDataCapability {
   ): Promise<unknown>;
 }
 
+export interface PluginChannelReference {
+  Id: string;
+  Name?: string | null;
+  ChannelId?: string | null;
+}
+
+export interface PluginChannelImagesCapability {
+  types(item: PluginChannelReference, signal?: AbortSignal): Promise<Awaited<ReturnType<ChannelProvider['getSupportedChannelImages']>>>;
+  read(item: PluginChannelReference, type: string | number | undefined, signal?: AbortSignal): Promise<Awaited<ReturnType<ChannelProvider['getChannelImage']>>>;
+}
+
 export interface PluginCapabilities {
   readonly liveTv?: TunerConfigurationService;
   readonly liveTvSources?: { clearListingsCache(type: string, remove: (id: string) => Promise<void>): Promise<void> };
@@ -217,6 +229,7 @@ export interface PluginCapabilities {
   readonly mediaSegments?: PluginMediaSegmentsCapability;
   readonly mediaAnalysis?: PluginMediaAnalysisCapability;
   readonly mediaFrames?: PluginMediaFramesCapability;
+  readonly channelImages?: PluginChannelImagesCapability;
   /** Inspect an in-memory image. The filename is only a format hint. */
   readonly imageSize?: (bytes: Buffer, filename: string, signal?: AbortSignal) => Promise<{ Width: number; Height: number }>;
   readonly archives?: PluginArchiveCapability;
@@ -322,6 +335,7 @@ export function buildPluginCapabilities(raw: unknown): PluginCapabilities {
   assign('mediaSegments', get('mediaSegments'));
   assign('mediaAnalysis', mediaAnalysis);
   assign('mediaFrames', get('mediaFrames'));
+  assign('channelImages', get('channelImages'));
   assign('imageSize', get('imageSize'));
   assign('archives', get('archives'));
   const metadata = get('metadata');

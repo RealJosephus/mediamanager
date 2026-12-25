@@ -68,7 +68,7 @@ import { MetadataRegistry, MetadataSaveHost, MetadataRefreshHost, ProviderRefres
 import { serverFriendlyName } from './configuration.js';
 import { createPhotoAlbumImagePlugin } from './metadata/photo-album-provider.js';
 import { createCollectionFolderImagePlugin } from './metadata/collection-folder-image-provider.js';
-import { createChannelDynamicImagePlugin } from './metadata/channel-dynamic-image-provider.js';
+import { channelImages } from './plugins/channel-images.js';
 import { mediaFrames } from './plugins/media-frames.js';
 import { BookArchiveService } from './storage/archive-reader.js';
 import { CrossSourceWatchStore, deleteCrossSourceWatchStates } from './sessions/cross-source-watch.js';
@@ -625,7 +625,6 @@ export async function createRuntime(options: RuntimeOptions) {
       tempPath: applicationPaths.tempPath, images: metadataImages,
       get configuration() { return currentConfiguration(); }, expandPath: library.options.expandPath, logger }));
     registry.register(createCollectionFolderImagePlugin({ library, images: metadataImages }));
-    registry.register(createChannelDynamicImagePlugin({ channels }));
     loadContext = createMetadataContextLoader({ fileSystem, store, library, linkedChildren, spoolRoot, vfs, identityMap, metadataIdentityMap, get configuration() { return currentConfiguration(); }, contextExtensions: () => plugins.entries('context'),
       get metadataConfiguration() { return metadataOptions.metadataConfiguration ?? getMetadataConfiguration(); }, ignoreRule, externalData, logger });
     if (probe) probe.loadContext = loadContext;
@@ -989,6 +988,7 @@ export async function createRuntime(options: RuntimeOptions) {
   await plugins.connect({ ...services, get configuration() { return currentConfiguration(); }, vfs, identityMap, metadataVfs,
     metadataIdentityMap, loadContext, seriesLifecycle, metadataImages, spoolRoot, fileSystem,
     imageSize: (bytes: Buffer, filename: string, signal?: AbortSignal) => imageProcessor.getImageSize(bytes, filename, { signal }),
+    channelImages: channelImages(channels),
     archives: metadata ? { open: bookArchives.openArchive } : undefined,
     mediaFrames: metadata && probe && applicationPaths.cachePath ? mediaFrames({ playback, probe, getConfiguration: currentConfiguration }) : undefined });
   application = await createApplication({ ...services, get configuration() { return currentConfiguration(); },

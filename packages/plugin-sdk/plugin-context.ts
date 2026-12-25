@@ -1,6 +1,8 @@
 export type {
   PluginActivationContext,
   PluginCapabilities,
+  PluginChannelImagesCapability,
+  PluginChannelReference,
   PluginConfigurationPage,
   PluginLibraryRepositoryCapability,
   PluginLogger,
