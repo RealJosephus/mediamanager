@@ -281,7 +281,8 @@ export async function captureContinuation({ call, reader, other, token, otherTok
   await writeFile(path.join(secondShow, '..', 'tvshow.nfo'), '<tvshow><title>Summer roads</title><year>2024</year>' +
     '<mpaa>PG-13</mpaa><genre>Adventure</genre><genre>Travel</genre><tag>Coast</tag>' +
     '<tag>Zebra</tag><tag>Snow</tag><tag>Snow bloom</tag><tag>Alpine snow</tag><tag>Ice-Snow</tag>' +
-    '<tag>Country snowfall</tag><tag>North coast</tag><tag>Blue skies</tag></tvshow>');
+    '<tag>Country snowfall</tag><tag>North coast</tag><tag>Blue skies</tag><tag>été</tag><tag>2025</tag>' +
+    '<tag>林海雪原</tag><tag>白雪</tag><tag>雪山</tag><tag>山</tag><tag>S</tag><tag>A1</tag></tvshow>');
   await mkdir(specials, { recursive: true });
   for (const [index, order] of ['', '<airsbefore_season>1</airsbefore_season><airsbefore_episode>2</airsbefore_episode>',
     '<airsafter_season>1</airsafter_season>'].entries()) {
@@ -398,6 +399,16 @@ export async function captureContinuation({ call, reader, other, token, otherTok
         genre: 'Genres=Travel', genreId: 'GenreIds=0', year: 'Years=2025', byHeader: 'MediaTypes=Video',
         aired: 'IsAiring=false', kind: 'IsFolder=false', missing: 'HasOverview=true',
       })) await call('tagpaging-' + label, '/Tags?UserId=' + reader.Id + '&' + filter, { token });
+      for (const [label, filter] of Object.entries({
+        short: 'SearchTerm=S', one: 'SearchTerm=a', common: 'SearchTerm=n', starts: 'SearchTerm=snow%20c',
+        full: 'SearchTerm=snow%20coun', again: 'SearchTerm=snow%20sno', empty: 'SearchTerm=',
+        single: 'SearchTerm=2', digits: 'SearchTerm=20', accent: 'SearchTerm=ete', accented: 'SearchTerm=été',
+        cjk: 'SearchTerm=雪', han: 'SearchTerm=山', internal: 'SearchTerm=雪原', first: 'SearchTerm=林海',
+        offset: 'StartIndex=1&EnableTotalRecordCount=false', disabled: 'SearchTerm=snow&EnableTotalRecordCount=false',
+        disabledZero: 'Limit=0&EnableTotalRecordCount=false', end: 'StartIndex=9999', word: 'SearchTerm=north-coast',
+        and: 'SearchTerm=Blue%20ice', exclude: 'ExcludeTags=Coast', hidden: 'IsFavorite=true', missing: 'HasOverview=false',
+        group: 'IncludeItemTypes=Series&Tags=Snow', scope: 'IncludeItemTypes=Series&ExcludeItemTypes=Episode',
+      })) await call('tagterms-' + label, encodeURI('/Tags?UserId=' + reader.Id + '&' + filter).replaceAll('%2520', '%20'), { token });
       const current = await call<{ Id: string }>('labels-editor', '/Users/Me');
       for (const [label, filter] of Object.entries({
         all: '', tv: 'IncludeItemTypes=Series', sorted: 'IncludeItemTypes=Series&SortBy=SortName',
