@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import sharp from 'sharp';
 import { nativeGuid, wireGuid } from '../../src/users/native.js';
 import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestRow } from '../database/postgres-fixture.ts';
 import { createTestRuntime } from '../helpers/runtime.ts';
@@ -102,6 +103,14 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   ]);
   await database.insertBatch('AncestorIds', [...parents].flatMap(([key, ancestors]) => ancestors.map(parent =>
     postgresTestRow('AncestorIds', { ItemId: ids[key], ParentItemId: ids[parent] }))));
+  const cover = await sharp({ create: { background: 'navy', width: 96, height: 96, channels: 3 } }).png().toBuffer();
+  const coverPath = path.join(programDataPath, 'metadata', 'cover.png');
+  await mkdir(path.dirname(coverPath), { recursive: true });
+  await writeFile(coverPath, cover);
+  await database.insert('BaseItemImageInfos', postgresTestRow('BaseItemImageInfos', {
+    Id: nativeGuid(randomUUID()), ItemId: ids.book, ImageType: 0, Path: coverPath,
+    Width: 96, Height: 96, Blurhash: null, DateModified: '2021-01-02 00:00:00',
+  }));
   for (const account of [user, other]) {
     const profile = await runtime.users.getUser(account.Id);
     assert.ok(profile);
@@ -146,6 +155,16 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   assert.equal((await get('Items/' + id('book'), false)).Type, 'Folder');
   assert.equal((await get('Items/' + id('book'))).Type, 'Folder');
   assert.equal((await request('/Users/' + user.Id + '/Items/' + spokenId, token, false)).status, 404);
+  for (const selector of [spokenId, id('book')]) {
+    const images = await request('/Items/' + selector + '/Images');
+    assert.equal(images.status, 200);
+    const listing = await images.json() as { ImageType: string }[];
+    assert.deepEqual(listing.map(entry => entry.ImageType), ['Primary']);
+    const image = await request('/Items/' + selector + '/Images/Primary');
+    assert.equal(image.status, 200);
+    assert.deepEqual(Buffer.from(await image.arrayBuffer()), cover);
+  }
+  assert.equal((await request('/Items/' + spokenId + '/Images/Primary', token, false)).status, 404);
   const folders = await get(shelf + '&IncludeItemTypes=Folder');
   const directories = [id('shelf'), id('book'), id('one')].sort();
   assert.deepEqual(folders.Items.map((row: { Id: string }) => row.Id).sort(), directories);

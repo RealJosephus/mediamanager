@@ -87,7 +87,7 @@ interface ImageLoadContext {
 type NamedImageMethod = 'getArtist' | 'getGenre' | 'getMusicGenre' | 'getPerson' | 'getStudio';
 type ImageLibrary = Record<NamedImageMethod, (name: string) => Awaitable<{ Id: string } | null | undefined>> & MetadataUpdateLibrary & {
   options: { fileSystem?: ImageAssetFileSystem; configuration?: ImageGlobalOptions; expandPath?: ReturnType<typeof createVirtualPathExpander> };
-  getItemRecord(itemId: string, options: { user?: ImageUser }): Awaitable<ImageServiceItem>;
+  getItemRecord(itemId: string, options: { user?: ImageUser; embyClient?: boolean }): Awaitable<ImageServiceItem>;
 };
 type ImageServiceStore = Pick<DomainStore<PostgresDatabase>, 'run' | 'transaction' | 'serializeWrites'>;
 interface ImagePersistOptions {
@@ -118,7 +118,7 @@ interface ImageServiceOptions<Updates extends ImageUpdateHost = ImageUpdateHost>
 type ImageCaller = { auth: { User?: ImageUser; IsAdministrator?: boolean }; signal?: AbortSignal;
   checkProfileRevision?: (user: UserSnapshot) => void;
   checkImageRevision?: (revision: unknown) => void };
-type ImageDeliveryContext = Pick<RouteContext, 'query'> & { auth?: { User?: ImageUser } };
+type ImageDeliveryContext = Pick<RouteContext, 'query'> & { auth?: { User?: ImageUser }; embyClient?: boolean };
 interface ImageResult {
   loaded: DeliveryState;
   image: DeliveredImage;
@@ -237,13 +237,14 @@ export class ImageService<Updates extends ImageUpdateHost = MetadataUpdateHost> 
       void tail.finally(() => { if (this.#itemUpdates.get(key) === tail) this.#itemUpdates.delete(key); });
     }
   }
-  async load(itemId: string | undefined, user?: ImageUser): Promise<LoadedImageState> {
+  async load(itemId: string | undefined, user?: ImageUser, embyClient = false): Promise<LoadedImageState> {
     this.#lifetime.signal.throwIfAborted();
     if (!itemId || /^0+$/.test(itemId.replaceAll('-', ''))) throw Object.assign(new Error('The item ID must not be empty.'), { status: 400 });
     const metadataPath = this.metadataPath;
     const assets = new MetadataImageAssets({ fileSystem: this.assets.fileSystem, vfs: this.vfs, identityMap: this.identityMap, metadataPath });
     let item;
-    try { item = await this.library.getItemRecord(itemId, { user }); } catch (error) { if (failureProperty(error, 'status') === 404) throw missing(); throw error; }
+    try { item = await this.library.getItemRecord(itemId, { user, ...(embyClient && { embyClient }) }); }
+    catch (error) { if (failureProperty(error, 'status') === 404) throw missing(); throw error; }
     const rows = await this.store.run(db => readItemImageRows(db, item.Id));
     const ordered = rows;
     const parentRow = nonemptyId(item.ParentId) ? await this.store.run(async db => (await db.rows('BaseItems', { where: { Id: item.ParentId } }))[0]) : undefined;
@@ -586,7 +587,7 @@ export class ImageService<Updates extends ImageUpdateHost = MetadataUpdateHost> 
     return { Path: (this.library.options.expandPath ?? ((value: string) => value))(chapter.ImagePath), DateModified: dateModified, Type: type };
   }
   async #item(options: ImageRequestOptions, context: ImageDeliveryContext) {
-    const loaded = await this.load(options.itemId, context.auth?.User), index = options.imageIndex ?? 0;
+    const loaded = await this.load(options.itemId, context.auth?.User, context.embyClient), index = options.imageIndex ?? 0;
     const image = await this.#findImage(loaded, options.imageType, index);
     if (!image) return new HttpResult(404, `${loaded.item.Name} does not have an image of type ${options.imageType}`);
     return this.result({ loaded, image, options, context, index });
@@ -598,7 +599,13 @@ export class ImageService<Updates extends ImageUpdateHost = MetadataUpdateHost> 
     return this.result({ loaded: { item: {}, imageAssets: this.userAssets }, image: { Path: image.Path, DateModified: image.LastModified, Type: 'Profile' },
       options: { tag: options.tag, format: options.format, quality: 90 }, context });
   }
-  async info(itemId: string | undefined, options: { user?: ImageUser } = {}) {
+  async info(itemId: string | undefined, options: { user?: ImageUser; embyClient?: boolean } = {}) {
+    // Refresh image metadata under the physical item's existing lock. Only
+    // read routes may accept a virtual album as the artwork selector.
+    if (itemId && options.embyClient) {
+      try { itemId = (await this.library.getItemRecord(itemId, options)).Id; }
+      catch (error) { if (failureProperty(error, 'status') === 404) throw missing(); throw error; }
+    }
     return (await this.infoSnapshot(itemId, options)).value;
   }
   infoSnapshot(itemId: string | undefined, options: { user?: ImageUser } = {}) { return this.#track(() => this.#info(itemId, options)); }

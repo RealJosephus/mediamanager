@@ -129,7 +129,7 @@ type ItemImageWrite = RouteContext & { checkImageRevision?: (revision: unknown) 
 type ProfileImageWrite = RouteContext & { checkProfileRevision?: ReturnType<typeof accountRevisionCheck> };
 interface RemoteImageOptions { type?: string | number; startIndex?: number; limit?: number; providerName?: string; includeAllLanguages: boolean }
 interface ImageRouteService {
-  info(itemId: string | undefined, options: { user?: RouteAuthentication['User'] }): unknown;
+  info(itemId: string | undefined, options: { user?: RouteAuthentication['User']; embyClient?: boolean }): unknown;
   infoSnapshot?(itemId: string | undefined, options: { user?: RouteAuthentication['User'] }): Promise<{ value: unknown; revision: unknown }>;
   uploadItem(options: ImageMutationOptions, context: ItemImageWrite, read: ReadImage): unknown;
   deleteItem(options: ImageMutationOptions, context: ItemImageWrite): unknown;
@@ -163,7 +163,7 @@ export function registerImageRoutes(add: RouteRegistrar, { images, users }: {
     const review = queryValue(context.query, 'enableImageRevision')?.toLowerCase() === 'true'
       || context.request.headers['if-match'] !== undefined;
     if (!review || context.embyClient || !images.infoSnapshot || !(context.auth.IsAdministrator || context.auth.IsApiKey)) {
-      return images.info(itemId, options);
+      return images.info(itemId, context.embyClient ? { ...options, embyClient: true } : options);
     }
     const { value, revision } = await images.infoSnapshot(itemId, options);
     return configurationSnapshot(context, scope(itemId), value, revision);
