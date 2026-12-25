@@ -24,7 +24,10 @@ test('Jellyfin Web verifies a guide account and subscribes the same source to a 
   await login.locator('#txtManualPassword').fill(password);
   await login.locator('.manualLoginForm button[type="submit"]').click();
   await page.waitForURL(/#\/home(?:[?]|$)/u);
-  await page.locator('#indexPage').waitFor({ state: 'visible' });
+  // The home shell becomes visible while the toolbar and home sections
+  // still share a UserViews query. Leaving now cancels the section loader.
+  await page.locator('#indexPage #button-createLibrary, #indexPage .homeSectionsContainer .verticalSection')
+    .first().waitFor({ state: 'attached' });
 
   const guide = new URL(page.url());
   guide.hash = '/dashboard/livetv';
