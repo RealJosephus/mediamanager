@@ -20,7 +20,8 @@ export function buildEmbyResumePage(db: PostgresDatabase, query: PostgresItemQue
   { userId, scope, visibility, activeItemIds, includeNextUp }: Options): ItemPagePlan {
   const { limit, startindex: startIndex = 0, ...filters } = query;
   const types = filters.includeitemtypes ?? [], media = filters.mediatypes ?? [];
-  const episodes = includeNextUp && (media.length === 1 && media[0] === 'Video' || types.length === 1 && types[0] === 'Episode');
+  const episodes = includeNextUp && (media.length === 1 && media[0] === 'Video'
+    || types.includes('Episode') && !types.includes('Audio'));
   const books = media.includes('Audio') || types.includes('AudioBook');
   const sql = nativeTextSql(db.schemaName);
   const items = q(db.schemaName) + '."BaseItems"';

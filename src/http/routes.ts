@@ -538,7 +538,21 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   add('GET', '/AudioBooks/NextUp', context => context.embyClient ? continuation(context, 'album') : notFound(),
     { abortOnDisconnect: true });
   add('GET', '/Shows/NextUp', async context => {
-    if (context.embyClient) return continuation(context, 'series');
+    if (context.embyClient) {
+      if (query(context, 'seriesId') || !boolean(context, 'legacyNextUp', false)) return continuation(context, 'series');
+      const user = await requestUser(context, { currentEmbyUser: true });
+      const filters = bindItemCollections(context, publicItemQueryEntries(context.query, { resumeItems: true }));
+      for (const name of [...filters.keys()]) {
+        if (['includeitemtypes', 'mediatypes'].includes(name.toLowerCase())) filters.delete(name);
+      }
+      filters.set('IncludeItemTypes', 'Episode');
+      filters.set('MediaTypes', 'Video');
+      const result = await library.queryResumeItems(filters, { user, activeItemIds: [],
+        emby: { includeNextUp: true, signal: context.signal } });
+      delete result.StartIndex;
+      if (!boolean(context, 'enableTotalRecordCount', true)) result.TotalRecordCount = 0;
+      return embyLibraryPage(result);
+    }
     const input = {
       ...controllerDtoOptions(context),
       seriesId: guid(context, 'seriesId'),

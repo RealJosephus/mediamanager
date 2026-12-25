@@ -207,6 +207,15 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
     }
     await verify([2, 3, 4]);
     await verify([2], 3, '&Limit=1');
+    if (prefix === 'e') {
+      const legacy = '/Shows/NextUp?LegacyNextUp=true&UserId=' + user.Id;
+      await verify([2], 1, '', token, legacy);
+      await verify([2], 0, '&EnableTotalRecordCount=false&EnableResumable=false', token, legacy);
+      await verify([2], 1, '&ParentId=' + id('library'), token, legacy);
+      await verify([], 0, '&ParentId=' + id('literature'), token, legacy);
+      await verify([2, 3, 4], 3, '&SeriesId=' + id('series'), token, legacy);
+      await homeCards('&IncludeItemTypes=Movie,Episode', ['e2']);
+    }
     await verify([2], 3, '&Limit=1', token, resume);
     await verify([2], 0, '&Limit=1&EnableTotalRecordCount=false&EnableUserData=false', token, resume);
     await verify([3, 4], 3, '&StartIndex=1&Limit=2', token, resume);
