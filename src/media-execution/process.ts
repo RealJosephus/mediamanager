@@ -92,12 +92,6 @@ export async function captureMediaProcess(executable: string | null, args: reado
   const stop = (error: unknown) => {
     primary ??= error;
     const running = child;
-    if (priority !== undefined && running.pid !== undefined) {
-      // Some platforms require additional privileges to raise priority. The
-      // native encoder still runs the job with its inherited priority.
-      try { setPriority(running.pid, priority); }
-      catch { debug('Could not set priority %d for media process %d', priority, running.pid); }
-    }
     if (!running || running.exitCode !== null || running.signalCode !== null) return;
     try { running.kill(); } catch (error) { cleanupErrors.push(error); }
     if (!killTimer) {
@@ -113,6 +107,12 @@ export async function captureMediaProcess(executable: string | null, args: reado
     try { child = startMediaProcess(executable, args, { environment }); }
     catch (error) { throw failure('unavailable', 'The media process could not start.', error); }
     const running = child;
+    if (priority !== undefined && running.pid !== undefined) {
+      // Some platforms require additional privileges to raise priority. The
+      // native encoder still runs the job with its inherited priority.
+      try { setPriority(running.pid, priority); }
+      catch { debug('Could not set priority %d for media process %d', priority, running.pid); }
+    }
     const done = new Promise<number | null>(resolve => {
       running.once('error', error => {
         const startup = failure('unavailable', 'The media process could not start.', error);
