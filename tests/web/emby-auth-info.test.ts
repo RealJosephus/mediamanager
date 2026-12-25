@@ -892,7 +892,9 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'spo
     resources?: unknown;
     clientErrors?: unknown[];
     runtimeErrors?: unknown[];
+    runtimeDiagnostics?: unknown[];
   } = initialReport;
+  const preparation: { runtimeErrors?: unknown[] } = {};
   const resourceChecks: Array<Promise<number | void>> = [];
   const updates: Array<{ user: string; item: string; Played: boolean; IsFavorite: boolean }> = [];
   const compact = (id: string) => id.replaceAll('-', '').toLowerCase();
@@ -918,7 +920,7 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'spo
       runtimeManifest: web.receipt.runtimeManifest.sha256, declaredChecksumDifferences: web.receipt.declaredChecksumDifferences };
     const audioFixture = scenario === 'music'
       ? new URL('../playback/fixtures/flac-copy-current/assets/upstream/subset/60 - mono audio.flac', import.meta.url) : undefined;
-    fixture = await createWebServerFixture({ legacyAuthorization: false,
+    fixture = await createWebServerFixture({ legacyAuthorization: false, preparation,
       populated: scenario === 'series' || scenario === 'spoken' ? scenario : true,
       resumePlayback: !audioFixture, audioFixture,
       timeline: scenario === 'auth-info' });
@@ -1379,6 +1381,10 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'spo
     if (report.externalScriptErrors.length) failure ??= new Error(report.externalScriptErrors.join('\n'));
     report.clientErrors = client?.errors ?? [];
     report.runtimeErrors = fixture?.errors ?? [];
+    report.runtimeDiagnostics = preparation.runtimeErrors?.map(entry => ({
+      phase: failureProperty(entry, 'phase'), name: failureProperty(entry, 'name'), code: failureProperty(entry, 'code'),
+      stack: failureProperty(entry, 'stack'),
+    }));
     await writeFile(path.join(output, 'report.json'), sanitize(JSON.stringify(report, null, 2)) + '\n');
   }
   if (failure) throw new Error(sanitize((failureProperty(failure, 'message') as string)));

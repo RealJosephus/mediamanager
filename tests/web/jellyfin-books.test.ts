@@ -33,6 +33,8 @@ test('Jellyfin Web seeks a scanned audio book and resumes the same recording aft
       audio.currentTime > minimum && audio.currentTime < minimum + 15;
   }, { delivery, minimum });
   async function play(tab: Page, saved: number) {
+    // The original desktop bar hides Stop at and below its 80em breakpoint.
+    await tab.setViewportSize({ width: 1440, height: 900 });
     step = 'open spoken shelf at ' + saved;
     await tab.locator('#indexPage a[aria-label="Spoken Shelf"]').click();
     const card = (id: string) => tab.locator('.page:not(.hide) .card[data-id="' + id + '"] .cardText a:visible').first();
