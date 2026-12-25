@@ -429,6 +429,80 @@ async function playSeries(page: Page, fixture: WebFixture, waitForView: () => Pr
   steps.push('series-second-decoded-and-stopped');
 }
 
+async function playSpokenBook(page: Page, fixture: WebFixture, waitForView: () => Promise<void>, steps: string[]) {
+  const media = fixture.media, lead = media?.item;
+  assert.ok(media && lead && typeof lead.ParentId === 'string');
+  const parent = lead.ParentId;
+  const visible = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
+  const read = (suffix: string, match = (_url: URL) => true, method = 'GET') => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === fixture.origin && response.request().method() === method &&
+      url.pathname.toLowerCase() === '/emby' + suffix.toLowerCase() && match(url);
+  });
+  await visible(media.libraryName).waitFor();
+  await waitForView();
+  const watched = await fixture.administratorRequest('/Users/' + fixture.userId + '/PlayedItems/' + lead.Id, { method: 'POST' });
+  assert.equal(watched.status, 200);
+  assert.equal((await watched.json()).Played, true);
+  steps.push('spoken-first-completed');
+  await visible(media.libraryName).click();
+  const album = visible(media.name);
+  await album.waitFor();
+  await waitForView();
+  steps.push('spoken-album-browse');
+  const [detail, resume] = await Promise.all([
+    read('/Users/' + fixture.userId + '/Items/' + parent),
+    read('/Users/' + fixture.userId + '/Items/Resume', url => url.searchParams.get('ParentId') === parent &&
+      url.searchParams.get('IncludeItemTypes') === 'Audio' && url.searchParams.get('Limit') === '1'), album.click(),
+  ]);
+  assert.equal(detail.status(), 200);
+  const title = await detail.json();
+  assert.equal(title.Type, 'MusicAlbum');
+  assert.equal(title.SupportsResume, true);
+  assert.equal(title.Name, media.name);
+  const card = await resume.json();
+  assert.equal(card.TotalRecordCount, 2);
+  assert.equal(card.Items.length, 1);
+  const second = card.Items[0];
+  assert.equal(second.AlbumId, parent);
+  assert.equal(second.Type, 'Audio');
+  assert.equal(second.SupportsResume, true);
+  assert.match(second.Name, /Passage/u);
+  await page.locator('.detailResumeInfo:visible .resumeName').filter({ hasText: /Passage/u }).waitFor();
+  await waitForView();
+  steps.push('spoken-next-track-and-title');
+  const [queue, delivery, start, decoded] = await Promise.all([
+    read('/AudioBooks/NextUp', url => url.searchParams.get('AlbumId') === parent),
+    read('/Audio/' + second.Id + '/universal'), read('/Sessions/Playing', undefined, 'POST'),
+    page.waitForFunction(() => {
+      const audio = document.querySelector<HTMLAudioElement>('audio.mediaPlayerAudio');
+      if (!audio || !audio.currentSrc || audio.readyState < 2 || audio.error || audio.paused || audio.currentTime < 1) return false;
+      return { duration: audio.duration, path: new URL(audio.currentSrc).pathname };
+    }),
+    page.locator('.btnResume:visible').first().click(),
+  ]);
+  const tail = await queue.json();
+  assert.equal(tail.TotalRecordCount, 0);
+  assert.equal(tail.Items.length, 2);
+  assert.equal(tail.Items[0].Id, second.Id);
+  assert.match(tail.Items[1].Name, /Summit/u);
+  assert.equal(start.status(), 204);
+  assert.equal(start.request().postDataJSON().ItemId, second.Id);
+  assert.ok([200, 206].includes(delivery.status()));
+  const frame = await decoded.jsonValue();
+  assert.ok(frame && Math.abs(frame.duration - 1200) < 0.1);
+  assert.equal(frame.path, new URL(delivery.url()).pathname);
+  const content = await fetch(delivery.url(), { headers: { Range: 'bytes=0-' }, redirect: 'error', signal: AbortSignal.timeout(15000) });
+  assert.equal(content.status, 206);
+  const source = media.files['02 - Passage.flac']!;
+  assert.equal(createHash('sha256').update(Buffer.from(await content.arrayBuffer())).digest('hex'), source.sha256);
+  const [stop] = await Promise.all([read('/Sessions/Playing/Stopped', undefined, 'POST'),
+    page.locator('.stopButton:visible').first().click()]);
+  assert.equal(stop.status(), 204);
+  assert.equal(stop.request().postDataJSON().ItemId, second.Id);
+  steps.push('spoken-remaining-queue-decoded-and-stopped');
+}
+
 async function playSong(page: Page, fixture: WebFixture, waitForView: () => Promise<void>, steps: string[]) {
   const media = fixture.media, song = media?.item;
   assert.ok(media && song);
@@ -709,6 +783,10 @@ test('unmodified hosted Emby Web browses songs and finishes a scanned FLAC from 
   timeout: 240000,
 }, () => runEmbyWeb('music'));
 
+test('unmodified hosted Emby Web opens a spoken album and resumes the next scanned FLAC', {
+  timeout: 240000,
+}, () => runEmbyWeb('spoken'));
+
 test('unmodified hosted Emby Web opens a season, marks one episode watched and decodes the next episode', {
   timeout: 240000,
 }, () => runEmbyWeb('series'));
@@ -787,7 +865,7 @@ async function hoverTimeline(page: Page, fixture: WebFixture, movieId: string) {
   assert.ok(Math.abs(decoded.width / decoded.height - manifest.AspectRatio) < 0.02);
 }
 
-async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'series' | 'metadata' | 'identification' | 'users') {
+async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'spoken' | 'series' | 'metadata' | 'identification' | 'users') {
   const administrator = scenario === 'transcoding' || scenario === 'metadata' || scenario === 'identification' || scenario === 'users';
   const output = path.join(validationOutputRoot(), `emby-${scenario}-${randomUUID()}`);
   await mkdir(output, { recursive: true });
@@ -830,7 +908,8 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'ser
       runtimeManifest: web.receipt.runtimeManifest.sha256, declaredChecksumDifferences: web.receipt.declaredChecksumDifferences };
     const audioFixture = scenario === 'music'
       ? new URL('../playback/fixtures/flac-copy-current/assets/upstream/subset/60 - mono audio.flac', import.meta.url) : undefined;
-    fixture = await createWebServerFixture({ legacyAuthorization: false, populated: scenario === 'series' ? 'series' : true,
+    fixture = await createWebServerFixture({ legacyAuthorization: false,
+      populated: scenario === 'series' || scenario === 'spoken' ? scenario : true,
       resumePlayback: !audioFixture, audioFixture,
       timeline: scenario === 'auth-info' });
     report.source = fixture.source;
@@ -1039,6 +1118,8 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'ser
     if (scenario === 'music') {
       await playSong(page, fixture, waitForView, report.steps);
       await editAudioPlaylist(page, fixture, waitForView, report.steps);
+    } else if (scenario === 'spoken') {
+      await playSpokenBook(page, fixture, waitForView, report.steps);
     } else if (scenario === 'series') {
       await playSeries(page, fixture, waitForView, report.steps);
     } else if (scenario === 'users') {

@@ -25,6 +25,7 @@ import { refreshLibraryTaskId } from '../../src/tasks/index.js';
 import { decodeConfigurationXml } from '../../src/core/configuration-xml.js';
 import { readXml, xmlNode } from '../../src/core/xml.js';
 import { prepareMovieMedia } from './fixtures/movie-media.mts';
+import { runMediaTool, type MediaToolRun } from '../helpers/media-tool.ts';
 import { errorObservation } from '../helpers/error-observation.ts';
 export { assertWebObservationsClean, jellyfinWebObservationPolicy } from './web-observations.ts';
 
@@ -144,7 +145,7 @@ export async function serveWebClient(root: string) {
     }) };
 }
 
-export type WebLibrary = boolean | 'photos' | 'collections' | 'series' | 'concert' | 'album' | 'books';
+export type WebLibrary = boolean | 'photos' | 'collections' | 'series' | 'concert' | 'album' | 'books' | 'spoken';
 
 /** Import the current native database, then use the production entry and public APIs. */
 export async function createWebServerFixture({ populated = false, audioFixture, resumePlayback = false, timeline = false,
@@ -217,6 +218,21 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
         const second = 'Evening Overture.flac';
         await copyFile(audioFixture, path.join(tracks, second));
         media.files[second] = media.files[name];
+      }
+    } else if (populated === 'spoken') {
+      const name = 'Mountain roads', directory = path.join(mediaRoot, name), commands: MediaToolRun[] = [];
+      await mkdir(directory, { recursive: true });
+      preparation.mediaPreparation = { commands };
+      media = { name, libraryName: 'Spoken Shelf', files: {} };
+      for (const [index, title] of ['Timberline', 'Passage', 'Summit'].entries()) {
+        const file = '0' + (index + 1) + ' - ' + title + '.flac', filename = path.join(directory, file);
+        await runMediaTool('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', '-n', '-f', 'lavfi',
+          '-i', 'anullsrc=r=16000:cl=mono', '-t', '1200', '-c:a', 'flac',
+          '-metadata', 'title=' + title, '-metadata', 'album=' + name, '-metadata', 'track=' + (index + 1),
+          '-metadata', 'artist=Glacier', '-metadata', 'album_artist=Alpine Library', filename], commands, signal);
+        if (index === 0) media.filename = filename;
+        const bytes = await readFile(filename);
+        media.files[file] = { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
       }
     } else if (populated === 'books') {
       const { PDFDocument, rgb } = await import('pdf-lib');
@@ -366,7 +382,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       // The controlled NFO/image consumer has no external metadata dependency.
       assert.equal((await administratorRequest(pluginActivationPath('tmdb', application.plugins.get('tmdb').version, false), { method: 'POST' })).status, 204);
       const collectionType = audioFixture ? 'music' : populated === 'photos' ? 'homevideos' : populated === 'series' ? 'tvshows'
-        : populated === 'books' ? 'books' : 'movies';
+        : populated === 'books' || populated === 'spoken' ? 'books' : 'movies';
       assert.equal((await administratorRequest(`/Library/VirtualFolders?name=${encodeURIComponent(media.libraryName)}&collectionType=${collectionType}&refreshLibrary=false`, {
         method: 'POST', body: { LibraryOptions: { PathInfos: [{ Path: mediaRoot }], EnableRealtimeMonitor: false,
           ...timeline && { EnableTrickplayImageExtraction: true, ExtractTrickplayImagesDuringLibraryScan: false },
@@ -375,16 +391,25 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       const scan = await refreshLibrary();
       const discovered = await administratorRequest(audioFixture
         ? '/Items?IncludeItemTypes=Audio&Recursive=true&Fields=Path,MediaStreams'
+        : populated === 'spoken' ? '/Items?IncludeItemTypes=AudioBook&Recursive=true&Fields=Path,MediaStreams,ParentId&SortBy=SortName'
         : populated === 'books' ? '/Items?IncludeItemTypes=Book&Recursive=true&Fields=Path'
         : populated === 'photos' ? '/Items?IncludeItemTypes=PhotoAlbum&Recursive=true&Fields=Path,ChildCount'
         : populated === 'series' ? '/Items?IncludeItemTypes=Series&Recursive=true&Fields=Path,ChildCount'
         : '/Items?IncludeItemTypes=Movie&Recursive=true&Fields=MediaSources,Overview,Path');
       assert.equal(discovered.status, 200);
       const items = (await discovered.json()).Items;
-      assert.equal(items.length, populated === 'collections' || concert ? 2 : 1);
+      assert.equal(items.length, populated === 'spoken' ? 3 : populated === 'collections' || concert ? 2 : 1);
       media.item = populated === 'collections' ? items.find((item: { Name: string }) => item.Name === media!.name)
         : concert ? items.find((item: { Path: string }) => item.Path === media!.filename) : items[0];
-      if (audioFixture) assert.equal(fixtureValue(media, "item", "Path"), media.filename);
+      if (populated === 'spoken') {
+        const tracks: NonNullable<WebMedia['item']>[] = items;
+        media.item = tracks.find(row => row.Path === media!.filename);
+        assert.ok(media.item?.ParentId);
+        assert.ok(tracks.every(row => row.ParentId === media!.item!.ParentId && row.Type === 'AudioBook' &&
+          row.MediaStreams?.some(stream => stream.Type === 'Audio' && stream.Codec === 'flac') &&
+          Math.abs(Number(row.RunTimeTicks) / 10000000 - 1200) < 0.1));
+      }
+      else if (audioFixture) assert.equal(fixtureValue(media, "item", "Path"), media.filename);
       else if (populated === 'books') {
         assert.equal(media.item?.Path, media.filename);
         assert.equal(media.item?.Name, media.name);

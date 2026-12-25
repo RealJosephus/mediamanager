@@ -3867,7 +3867,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           Items.push(dto);
         }
         if (linked.length) await attachEmbyMetadata(db, linked);
-        if (spoken.length) await attachEmbySpoken(db, { userId: user?.Id, visibility: baseVisibility }, spoken);
+        if (spoken.length) await attachEmbySpoken(db, { userId: user?.Id, visibility: baseVisibility }, spoken, state.getDtoArtists);
       }, [() => state.dispose({ session: db })], 'Item query page cleanup failed.');
     });
     const totalRecordCount = !project || searchScores || projectToMedia ? total : dispatch.pageResult ? Items.length
@@ -4538,7 +4538,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       if (embyClient) await attachEmbyMetadata(db, [dto]);
       if (embyClient && (item.Type === 'Folder' || item.Type === 'AudioBook' || dto.CollectionType === 'books')) {
         await attachEmbySpoken(db, { userId: user?.Id, visibility: await this.#postgresVisibility(state, user) },
-          [spokenProjection(item, dto, state)]);
+          [spokenProjection(item, dto, state)], state.getDtoArtists);
       }
       if (embyClient && item.Type === 'Playlist') dto.CanEditItems = canEditPlaylist(item, user);
       return dto;

@@ -4,7 +4,7 @@ import { nativeTextSql } from '../database/native-text-sql.js';
 import { buildPostgresItemPageQuery } from '../database/postgres-item-query.js';
 import type { ItemQuerySql, ItemVisibility } from '../database/postgres-item-query-contracts.js';
 import type { PostgresDatabase } from '../database/postgres.js';
-import type { ItemDto } from './dto-contracts.js';
+import type { DtoState, ItemDto } from './dto-contracts.js';
 import { idKey } from './records.js';
 
 type Access = { userId?: string; visibility?: ItemVisibility };
@@ -24,12 +24,14 @@ export function embySpokenAlbumPlan(db: PostgresDatabase, access: Access, ids?: 
   });
   const text = `WITH candidates AS (${candidates.text}),
     visible AS (
-      SELECT i."Id", i."ParentId", i."TopParentId", i."Name", i."Album", i."RunTimeTicks",
+      SELECT i."Id", i."ParentId", i."TopParentId", i."Name", i."Album", i."RunTimeTicks", i."Artists", i."AlbumArtists",
         substring(${sql.projection('i."Type"')} from '[^.]+$') AS kind
       FROM candidates c JOIN ${items} i ON i."Id" = c."Id"
     )
     SELECT f."Id", COALESCE((array_agg(DISTINCT b."Album") FILTER (WHERE octet_length(b."Album") > 0))[1],
-      f."Name") AS title, sum(b."RunTimeTicks") AS ticks, count(*)::integer AS parts
+      f."Name") AS title, sum(b."RunTimeTicks") AS ticks, count(*)::integer AS parts,
+      array_agg(DISTINCT b."Artists") FILTER (WHERE octet_length(b."Artists") > 0) AS artists,
+      array_agg(DISTINCT b."AlbumArtists") FILTER (WHERE octet_length(b."AlbumArtists") > 0) AS authors
     FROM visible f JOIN visible b ON ${sql.guidLower('b."ParentId"')} = ${sql.guidLower('f."Id"')}
     WHERE f.kind = 'Folder' AND f."ParentId" IS NOT NULL
       AND ${sql.guidLower('f."Id"')} IS DISTINCT FROM ${sql.guidLower('f."TopParentId"')}
@@ -58,15 +60,26 @@ async function projectBookViews(db: PostgresDatabase, access: Access, views: rea
 
 // Work on an already authorized page. Do not write alternate items or
 // identifiers into the shared library, even for an Emby-only request.
-export async function attachEmbySpoken(db: PostgresDatabase, access: Access, page: readonly SpokenProjection[]) {
+export async function attachEmbySpoken(db: PostgresDatabase, access: Access, page: readonly SpokenProjection[],
+  getArtists?: DtoState['getDtoArtists']) {
   await projectBookViews(db, access, page.filter(item => item.roots?.length));
   const sources = page.filter(({ dto }) => dto.Type === 'Folder' || dto.Type === 'AudioBook');
   if (!sources.length) return;
   const key = ({ dto, parentId }: SpokenProjection) => idKey(dto.Type === 'Folder' ? dto.Id : parentId);
   const plan = embySpokenAlbumPlan(db, access, [...new Set(sources.map(key))]);
-  const { rows } = await db.client.query<{ Id: Buffer; title: Buffer | null; ticks: string | null; parts: number }>(
+  const { rows } = await db.client.query<{ Id: Buffer; title: Buffer | null; ticks: string | null; parts: number;
+    artists: Buffer[] | null; authors: Buffer[] | null }>(
     plan.text, [...plan.values]);
-  const albums = new Map(rows.map(row => [idKey(decodeNativeTextBytes(row.Id)), row]));
+  const names = (values: Buffer[] | null) => [...new Set((values ?? []).flatMap(value =>
+    decodeNativeTextBytes(value).split('|').filter(name => name.trim())))];
+  const albums = new Map(rows.map(row => [idKey(decodeNativeTextBytes(row.Id)),
+    { ...row, artists: names(row.artists), authors: names(row.authors) }]));
+  const artists = sources.some(source => source.dto.Type === 'Folder') && getArtists
+    ? await getArtists([...new Set([...albums.values()].flatMap(album => [...album.artists, ...album.authors]))]) : null;
+  const linked = (values: string[]) => values.flatMap(Name => {
+    const item = artists?.get(Name)?.[0];
+    return item ? [{ Name, Id: idKey(item.Id) }] : [];
+  });
   for (const source of sources) {
     const id = key(source), album = albums.get(id);
     if (!album) continue;
@@ -75,6 +88,10 @@ export async function attachEmbySpoken(db: PostgresDatabase, access: Access, pag
     if (dto.Type === 'Folder') {
       dto.Type = 'MusicAlbum';
       dto.SupportsResume = true;
+      dto.Artists = album.artists;
+      dto.ArtistItems = linked(album.artists);
+      dto.AlbumArtists = linked(album.authors);
+      if (album.authors.length) dto.AlbumArtist = album.authors[0];
       if (title) dto.Name = title;
       if (album.ticks != null) dto.RunTimeTicks = BigInt(album.ticks);
       if (dto.ChildCount != null) dto.ChildCount = album.parts;

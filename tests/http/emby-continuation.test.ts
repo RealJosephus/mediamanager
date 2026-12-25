@@ -78,7 +78,7 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
         SeasonId: ids['season' + parent], SeriesPresentationUniqueKey: ids.series,
         IndexNumber: parent === 1 ? number : number - 2, ParentIndexNumber: parent }),
       item(book, 'AudioBook', 'book', 'Audio', { ...file(book), TopParentId: number ? ids.shelf : ids.hidden,
-        Album: 'Mountain roads' }),
+        Album: 'Mountain roads', AlbumArtists: 'Alpine Library', Artists: number ? 'Glacier' : 'Private reader' }),
       item(track, 'Audio.Audio', 'album', 'Audio', file(track)),
     ];
   });
@@ -132,6 +132,10 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
     assert.equal(row.Name, 'Mountain roads');
     assert.equal(row.SupportsResume, true);
     assert.equal(row.RunTimeTicks, 48000000000);
+    assert.equal(row.AlbumArtist, 'Alpine Library');
+    assert.deepEqual(row.Artists, ['Glacier']);
+    assert.deepEqual(row.AlbumArtists, []);
+    assert.deepEqual(row.ArtistItems, []);
   }
   assert.equal((await get(shelf + '&IncludeItemTypes=MusicAlbum', false)).TotalRecordCount, 0);
   assert.equal((await get('Items/' + id('book'), false)).Type, 'Folder');
