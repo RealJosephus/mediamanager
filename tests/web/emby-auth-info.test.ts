@@ -335,6 +335,83 @@ async function editAudioPlaylist(page: Page, fixture: WebFixture, waitForView: (
   steps.push('playlist-removed-second-copy');
 }
 
+async function playSeries(page: Page, fixture: WebFixture, waitForView: () => Promise<void>, steps: string[]) {
+  const series = fixture.media?.item;
+  assert.ok(series);
+  const visible = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
+  const read = (suffix: string, method = 'GET', match = (_url: URL) => true) =>
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === fixture.origin && response.request().method() === method &&
+        url.pathname.toLowerCase() === '/emby' + suffix.toLowerCase() && match(url);
+    });
+  const next = () => read('/Shows/NextUp', 'GET', url => url.searchParams.get('SeriesId') === series.Id);
+  await visible('Web Shows').waitFor();
+  await waitForView();
+  await visible('Search').click();
+  await page.locator('.searchfields-txtSearch:visible').first().fill('crossings');
+  const hit = visible(series.Name);
+  await hit.waitFor();
+  await waitForView();
+  steps.push('series-search');
+  const [seasons, initial] = await Promise.all([read('/Shows/' + series.Id + '/Seasons'), next(), hit.click()]);
+  assert.equal(seasons.status(), 200);
+  assert.equal(initial.status(), 200);
+  const season = (await seasons.json()).Items[0];
+  assert.equal(season.IndexNumber, 1);
+  const lead = (await initial.json()).Items[0];
+  assert.equal(lead.Name, 'Harbour');
+  assert.equal(lead.SeriesId, series.Id);
+  assert.equal(lead.SeasonId, season.Id);
+  await waitForView();
+  const seriesPage = page.url();
+  steps.push('series-first-unplayed');
+  const [listing] = await Promise.all([read('/Shows/' + series.Id + '/Episodes', 'GET',
+    url => url.searchParams.get('SeasonId') === season.Id), visible(season.Name).click()]);
+  assert.equal(listing.status(), 200);
+  const episodes: Array<{ Name: string; Id: string; IndexNumber: number; UserData: { Played: boolean } }> =
+    (await listing.json()).Items;
+  assert.deepEqual(episodes.map(row => [row.Name, row.IndexNumber, row.UserData.Played]),
+    [['Harbour', 1, false], ['Open water', 2, false], ['Landfall', 3, false]]);
+  assert.equal(episodes[0].Id, lead.Id);
+  const first = page.locator('.trackList:visible .listItemBody').filter({ hasText: 'Harbour' }).first();
+  await first.waitFor();
+  await waitForView();
+  steps.push('series-season-episodes');
+  const [info] = await Promise.all([read('/Items/' + lead.Id + '/PlaybackInfo', 'POST'), first.click()]);
+  assert.equal(info.status(), 200);
+  await waitForView();
+  const [change] = await Promise.all([read('/Users/' + fixture.userId + '/PlayedItems/' + lead.Id, 'POST'),
+    page.locator('.btnPlaystate:visible').first().click()]);
+  assert.equal(change.status(), 200);
+  assert.equal((await change.json()).Played, true);
+  const saved = await fixture.administratorRequest('/Users/' + fixture.userId + '/Items/' + lead.Id);
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).UserData.Played, true);
+  steps.push('series-first-watched-in-both-clients');
+  const [changed] = await Promise.all([next(), page.goto(seriesPage)]);
+  assert.equal(changed.status(), 200);
+  const second = episodes[1];
+  assert.equal((await changed.json()).Items[0].Id, second.Id);
+  await page.locator('.detailResumeInfo:visible .resumeName').filter({ hasText: second.Name }).waitFor();
+  await waitForView();
+  steps.push('series-second-next');
+  const [playing, progress] = await Promise.all([
+    read('/Sessions/Playing', 'POST'), read('/Sessions/Playing/Progress', 'POST'),
+    page.locator('.btnResume:visible').first().click(),
+    page.waitForFunction(() => Array.from(document.querySelectorAll('video')).some(video =>
+      !video.paused && !video.error && video.videoWidth > 0 && video.readyState >= 2 && video.currentTime >= 3)),
+  ]);
+  for (const response of [playing, progress]) {
+    assert.equal(response.status(), 204);
+    assert.equal(response.request().postDataJSON().ItemId, second.Id);
+  }
+  const [stop] = await Promise.all([read('/Sessions/Playing/Stopped', 'POST'), page.goBack()]);
+  assert.equal(stop.status(), 204);
+  assert.equal(stop.request().postDataJSON().ItemId, second.Id);
+  steps.push('series-second-decoded-and-stopped');
+}
+
 async function playSong(page: Page, fixture: WebFixture, waitForView: () => Promise<void>, steps: string[]) {
   const media = fixture.media, song = media?.item;
   assert.ok(media && song);
@@ -615,6 +692,10 @@ test('unmodified hosted Emby Web browses songs and finishes a scanned FLAC from 
   timeout: 240000,
 }, () => runEmbyWeb('music'));
 
+test('unmodified hosted Emby Web opens a season, marks one episode watched and decodes the next episode', {
+  timeout: 240000,
+}, () => runEmbyWeb('series'));
+
 test('unmodified hosted Emby Web edits movie metadata and reopens the saved fields', {
   timeout: 240000,
 }, () => runEmbyWeb('metadata'));
@@ -689,7 +770,7 @@ async function hoverTimeline(page: Page, fixture: WebFixture, movieId: string) {
   assert.ok(Math.abs(decoded.width / decoded.height - manifest.AspectRatio) < 0.02);
 }
 
-async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'metadata' | 'identification' | 'users') {
+async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'series' | 'metadata' | 'identification' | 'users') {
   const administrator = scenario === 'transcoding' || scenario === 'metadata' || scenario === 'identification' || scenario === 'users';
   const output = path.join(validationOutputRoot(), `emby-${scenario}-${randomUUID()}`);
   await mkdir(output, { recursive: true });
@@ -732,7 +813,8 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'met
       runtimeManifest: web.receipt.runtimeManifest.sha256, declaredChecksumDifferences: web.receipt.declaredChecksumDifferences };
     const audioFixture = scenario === 'music'
       ? new URL('../playback/fixtures/flac-copy-current/assets/upstream/subset/60 - mono audio.flac', import.meta.url) : undefined;
-    fixture = await createWebServerFixture({ legacyAuthorization: false, populated: true, resumePlayback: !audioFixture, audioFixture,
+    fixture = await createWebServerFixture({ legacyAuthorization: false, populated: scenario === 'series' ? 'series' : true,
+      resumePlayback: !audioFixture, audioFixture,
       timeline: scenario === 'auth-info' });
     report.source = fixture.source;
     if (scenario === 'identification') await installFilmCatalog(fixture);
@@ -940,6 +1022,8 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'met
     if (scenario === 'music') {
       await playSong(page, fixture, waitForView, report.steps);
       await editAudioPlaylist(page, fixture, waitForView, report.steps);
+    } else if (scenario === 'series') {
+      await playSeries(page, fixture, waitForView, report.steps);
     } else if (scenario === 'users') {
       assert.equal(authenticated.User.Policy.IsAdministrator, true);
       await createViewerFromTemplate(page, fixture, waitForView, report.steps);
