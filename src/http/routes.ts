@@ -78,7 +78,7 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   getViewGroupingOptions(user: UserSnapshot): unknown;
   getRoot(options: UserOptions): unknown;
   getAncestors(id: string | undefined, options: UserOptions & { embyClient?: boolean }): unknown;
-  queryItemCounts(input: DomainQuery, options: UserOptions): unknown;
+  queryItemCounts(input: DomainQuery, options: UserOptions & { embyClient?: boolean }): unknown;
   querySearchHints(input: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   queryMovieRecommendations(input: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   getItemRecord(id: string | undefined, options: UserOptions & { embyClient?: boolean }): PromiseLike<Parameters<typeof refreshItemDetail>[0]>;
@@ -830,6 +830,9 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
   });
   add('GET', '/Items/Counts', async context => {
+    if (context.embyClient) return library.queryItemCounts({}, {
+      user: await requestUser(context, { required: false, currentEmbyUser: true }), embyClient: true,
+    });
     const isFavorite = boolean(context, 'isFavorite');
     return library.queryItemCounts({ isFavorite }, { user: await optionalRequestUser(context) });
   });

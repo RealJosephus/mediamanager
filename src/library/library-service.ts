@@ -2305,7 +2305,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return { scope, topParentIds, visibility: user ? visibility : undefined };
   }
 
-  queryItemCounts({ isFavorite }: { isFavorite?: boolean } = {}, { user = null }: UserQueryOptions = {}) {
+  queryItemCounts({ isFavorite }: { isFavorite?: boolean } = {}, { user = null, embyClient = false }: MediaOwnerOptions = {}) {
     if (!user && isFavorite !== undefined) throw libraryError(500, 'A favorite item count requires a user.');
     return this.#runWithStates(async db => {
       let visibility;
@@ -2313,7 +2313,22 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         const state = await this.load(db, user, { includeUserData: false, baseRows: await loadPostgresNavigationRows(db) });
         visibility = await this.#postgresUserViewVisibility(state, user);
       }
-      return queryPostgresLibraryCounts(db, { userId: user?.Id, isFavorite, visibility });
+      const access = { userId: user?.Id, visibility };
+      const counts = await queryPostgresLibraryCounts(db, { ...access, isFavorite });
+      if (!embyClient) return counts;
+      // The Web client sees recorded books as songs and multi-part books
+      // as albums. Use exactly the same visible parents as the shelf query.
+      const { AudioBookCount, ...categories } = counts;
+      if (AudioBookCount > 1) {
+        const albums = embySpokenAlbumPlan(db, access);
+        const { rows } = await db.client.query<{ total: number }>(
+          'SELECT count(*)::integer AS total FROM (' + albums.text + ') visible_albums', [...albums.values]);
+        categories.AlbumCount += rows[0].total;
+      }
+      categories.SongCount += AudioBookCount;
+      // Capture 51752091749. The protocol leaves the aggregate at zero
+      // even with nonempty categories. Jellyfin has no game entities.
+      return { ...categories, GameCount: 0, GameSystemCount: 0, ItemCount: 0 };
     }, { channelViews: Boolean(user) });
   }
 

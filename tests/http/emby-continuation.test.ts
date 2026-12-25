@@ -133,6 +133,27 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   const view = async (emby = true) => (await get('Views', emby)).Items.find((row: { Id: string }) => row.Id === id('literature'));
   assert.equal((await view()).CollectionType, 'audiobooks');
   assert.equal((await view(false)).CollectionType, 'books');
+  const counts = async (tail = '', credential = token, emby = true) => {
+    const response = await request('/Items/Counts' + tail, credential, emby);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const visibleCounts = await counts();
+  assert.deepEqual(visibleCounts, { MovieCount: 1, SeriesCount: 1, EpisodeCount: 4, ArtistCount: 0,
+    TrailerCount: 0, ProgramCount: 0, MusicVideoCount: 0, BoxSetCount: 0, BookCount: 0, GameCount: 0,
+    GameSystemCount: 0, SongCount: 9, AlbumCount: 2, ItemCount: 0 });
+  assert.deepEqual(await counts('?UserId=' + user.Id + '&IsFavorite=true'), visibleCounts);
+  assert.deepEqual(await counts('?UserId=' + other.Id), visibleCounts);
+  const otherCounts = await counts('', otherToken);
+  assert.equal(otherCounts.EpisodeCount, 5);
+  assert.equal(otherCounts.SongCount, 11);
+  const nativeCounts = await counts('', token, false);
+  assert.equal(nativeCounts.SongCount, 4);
+  assert.equal(nativeCounts.AudioBookCount, 5);
+  assert.equal(nativeCounts.AlbumCount, 1);
+  assert.ok(nativeCounts.ItemCount >= 10);
+  assert.equal((await counts('?IsFavorite=true', token, false)).SongCount, 0);
+  assert.equal((await request('/Items/Counts?UserId=' + other.Id, token, false)).status, 403);
   const shelf = 'Items?ParentId=' + id('literature') + '&Recursive=true&EnableImages=false';
   const album = await get(shelf + '&IncludeItemTypes=MusicAlbum&Limit=1');
   assert.equal(album.TotalRecordCount, 1);
