@@ -45,7 +45,7 @@ export async function captureContinuation({ call, reader, other, token, otherTok
     await mkdir(directory, { recursive: true });
     const base = path.join(directory, 'Winter crossings S0' + season + 'E0' + episode);
     await generate(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'color=blue:size=128x72:rate=1',
-      '-t', '6', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', base + '.mp4']);
+      '-t', '1200', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', base + '.mp4']);
     await writeFile(base + '.nfo', '<episodedetails><title>Winter ' + index + '</title><season>' + season +
       '</season><episode>' + episode + '</episode></episodedetails>');
     await generate(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono', '-t', '1200',
@@ -79,6 +79,10 @@ export async function captureContinuation({ call, reader, other, token, otherTok
     await next('after-first');
     await next('after-first-card', '&Limit=1');
     await next('after-first-page', '&StartIndex=1&Limit=2&EnableTotalRecordCount=true');
+    await next('after-first-zero', '&Limit=0');
+    await next('after-first-past', '&StartIndex=5');
+    await next('after-first-no-userdata', '&EnableUserData=false&Fields=Path,SortName');
+    await call(kind + '-after-first-parent', user + '/Items/' + scope.split('=')[1], { token });
     await call(kind + '-global', base + 'UserId=' + reader.Id, { token });
     await call(kind + '-other', base + scope + '&UserId=' + other.Id, { token: otherToken });
     await call(kind + '-reader-over-other', base + scope + '&UserId=' + other.Id, { token });
@@ -90,6 +94,38 @@ export async function captureContinuation({ call, reader, other, token, otherTok
     await next('all-played');
     await mark(1, false);
     await next('one-cleared');
+    const secondUser = '/Users/' + other.Id;
+    const queue = (label: string) => call(kind + '-' + label, base + scope + '&UserId=' + other.Id, { token: otherToken });
+    const progress = async (index: number) => {
+      const body = { ItemId: parts[index].Id, MediaSourceId: parts[index].Id, PlayMethod: 'DirectPlay',
+        CanSeek: true, IsPaused: false, PlaySessionId: '0123456789abcdef0123456789abcde' + index };
+      for (const step of ['', '/Progress', '/Stopped']) {
+        await call(kind + '-play-' + index + step, '/Sessions/Playing' + step,
+          { token: otherToken, method: 'POST', body: { ...body, PositionTicks: step ? 4800000000 : 0 } });
+      }
+      await call(kind + '-resume-item-' + index, secondUser + '/Items/' + parts[index].Id, { token: otherToken });
+    };
+    const set = (index: number, played = true) => call(kind + '-other-' + index + '-' + played,
+      secondUser + '/PlayedItems/' + parts[index].Id + (played ? '' : '/Delete'), { token: otherToken, method: 'POST' });
+    await set(2);
+    await queue('only-third-played');
+    await set(2, false);
+    await queue('cleared-all');
+    await progress(0);
+    await queue('resume-first');
+    await call(kind + '-resume-parent', secondUser + '/Items/' + scope.split('=')[1], { token: otherToken });
+    await set(0);
+    await progress(2);
+    await queue('resume-third-after-first');
+    await call(kind + '-resume-global', base + 'UserId=' + other.Id, { token: otherToken });
+    await call(kind + '-resume-global-scoped', base + 'UserId=' + other.Id + '&ParentId=' + scope.split('=')[1], { token: otherToken });
+    await set(2);
+    await set(1);
+    await queue('all-but-last');
+    await set(0, false);
+    await queue('first-cleared');
+    await set(3);
+    await queue('last-played-first-missing');
   }
   await observe('Shows', 'SeriesId=' + seriesId, episodes);
   const tracks = await adds('audiobooks', books, ['Audio', 'AudioBook', 'MusicArtist', 'MusicAlbum']);
