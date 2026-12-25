@@ -13,8 +13,13 @@ export const requiredValidationServices = ['browser', 'jellyfinWeb', 'postgres']
 
 test('Jellyfin Web sets up a fresh server under a base path and recovers the first account after restart',
   { timeout: 240000 }, async t => {
+    const startedAt = performance.now(), phases: Record<string, number> = {};
+    const mark = (phase: string) => { phases[phase] = Math.round(performance.now() - startedAt); };
+    t.after(() => t.diagnostic(JSON.stringify({ phases })));
     const state = await freshInstance(t);
+    mark('instance');
     const supply = await browserInputs(), web = await jellyfinWebInputs();
+    mark('inputs');
     const client = await serveWebClient(web.runtime);
     let handle: Awaited<ReturnType<typeof chromium.launch>> | undefined;
     t.after(async () => { try { await handle?.close(); } finally { await client.close(); } });
@@ -72,6 +77,7 @@ test('Jellyfin Web sets up a fresh server under a base path and recovers the fir
 
     assert.equal((await state.request!('/System/Info/Public')).body.StartupWizardCompleted, false);
     const wizard = await addServer(), page = wizard.page;
+    mark('wizard');
     await page.waitForFunction(() => document.querySelector<HTMLInputElement>('.wizardStartForm #txtServerName')?.value === 'Initial');
     await page.locator('.wizardStartForm #txtServerName').fill('Browser studio');
     await page.locator('.wizardStartForm #selectLocalizationLanguage').selectOption('en-US');
@@ -94,21 +100,27 @@ test('Jellyfin Web sets up a fresh server under a base path and recovers the fir
     await submit(page, '.wizardSettingsForm:has(#chkRemoteAccess)', '/Startup/RemoteAccess');
     const [completed] = await Promise.all([responseFor(page, '/Startup/Complete'), page.locator('.btnWizardNext').click()]);
     assert.equal(completed.status(), 204);
+    mark('configured');
     await wizard.finish();
+    mark('closed');
 
     await state.reopen!();
+    mark('reopened');
     assert.equal((await state.request!('/System/Info/Public')).body.StartupWizardCompleted, true);
     assert.equal((await state.request!('/Startup/Configuration')).status, 401);
     const token = await state.login!(username, password);
+    mark('authenticated');
     assert.deepEqual((await state.request!('/Startup/Configuration', { token })).body, {
       ServerName: 'Browser studio', UICulture: 'en-US', PreferredMetadataLanguage: 'fr', MetadataCountryCode: 'CA',
     });
     assert.equal(state.runtime!.networkConfiguration.EnableRemoteAccess, false);
     const recovery = await addServer();
+    mark('recovery');
     // The PIN controller uses the legacy ApiClient singleton, initialized
     // from the last saved server when the application starts.
     await recovery.page.locator('#loginPage .btnForgotPassword').waitFor();
     await recovery.page.reload();
+    mark('restored');
     await recovery.page.locator('#loginPage .btnForgotPassword').click();
     await recovery.page.locator('.forgotPasswordForm #txtName').fill(username);
     const started = await submit(recovery.page, '.forgotPasswordForm', '/Users/ForgotPassword', 200);
@@ -121,6 +133,7 @@ test('Jellyfin Web sets up a fresh server under a base path and recovers the fir
     await recovery.page.locator('.dialog:visible').filter({ hasText: username }).waitFor();
     await assert.rejects(stat(PinFile), { code: 'ENOENT' });
     await recovery.finish();
+    mark('recovered');
 
     const login = await addServer(), form = login.page.locator('#loginPage:visible');
     const account = form.locator('#divUsers button.card:visible').first(), name = form.locator('#txtManualName:visible');
@@ -134,6 +147,7 @@ test('Jellyfin Web sets up a fresh server under a base path and recovers the fir
     assert.equal(User.Policy.IsAdministrator, true);
     await login.page.locator('#indexPage').waitFor();
     await login.finish();
+    mark('verified');
     assert.deepEqual(state.errors, []);
     for (const route of ['/Users/ForgotPassword', '/Users/ForgotPassword/Pin']) {
       assert.equal(writes.filter(entry => entry.toLowerCase() === '/media' + route.toLowerCase() + ' 200').length, 1);
