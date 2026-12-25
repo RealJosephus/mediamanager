@@ -19,6 +19,7 @@ export async function captureContinuation({ call, reader, other, token, otherTok
     const response = await call('add-' + type, '/Library/VirtualFolders?name=Controlled%20' + type +
       '&collectionType=' + type + '&refreshLibrary=true', { method: 'POST', body: { LibraryOptions: {
         PathInfos: [{ Path: root }], EnableRealtimeMonitor: false, EnableInternetProviders: false, SaveLocalMetadata: false,
+        ...(type === 'audiobooks' && { EnableAudioResume: true }),
         MetadataSavers: [], TypeOptions: kinds.map(Type => ({ Type, MetadataFetchers: [], ImageFetchers: [] })),
       } } });
     assert.ok(response.status >= 200 && response.status < 300);
@@ -126,6 +127,18 @@ export async function captureContinuation({ call, reader, other, token, otherTok
     await queue('first-cleared');
     await set(3);
     await queue('last-played-first-missing');
+    await set(1, false);
+    await set(3, false);
+    await set(0);
+    await queue('third-then-first');
+    await set(0, false);
+    await set(2, false);
+    await progress(1);
+    await queue('partial-second-only');
+    await set(1);
+    await queue('played-second-only');
+    await set(3);
+    await queue('played-second-and-fourth');
   }
   await observe('Shows', 'SeriesId=' + seriesId, episodes);
   const tracks = await adds('audiobooks', books, ['Audio', 'AudioBook', 'MusicArtist', 'MusicAlbum']);
