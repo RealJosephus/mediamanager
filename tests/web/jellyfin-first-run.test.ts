@@ -98,9 +98,14 @@ test('Jellyfin Web sets up a fresh server under a base path and recovers the fir
     await page.locator('.wizardSettingsForm label:has(#chkRemoteAccess)').click();
     assert.equal(await page.locator('#chkRemoteAccess').isChecked(), false);
     await submit(page, '.wizardSettingsForm:has(#chkRemoteAccess)', '/Startup/RemoteAccess');
-    const [completed] = await Promise.all([responseFor(page, '/Startup/Complete'), page.locator('.btnWizardNext').click()]);
+    // The Web client reloads its document from the completion callback.
+    // Closing the context while Chromium swaps renderers can stall page.close().
+    const [completed] = await Promise.all([responseFor(page, '/Startup/Complete'),
+      page.waitForEvent('load'), page.locator('.btnWizardNext').click()]);
     assert.equal(completed.status(), 204);
     mark('configured');
+    await page.locator('#loginPage:visible .btnForgotPassword, #selectServerPage:visible .btnAddServer').first().waitFor();
+    mark('returnedToSignIn');
     await wizard.finish();
     mark('closed');
 
