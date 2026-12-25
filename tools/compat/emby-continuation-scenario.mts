@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -66,17 +66,30 @@ export async function captureContinuation({ call, reader, other, token, otherTok
     const route = base + scope + '&UserId=' + reader.Id;
     const next = async (label: string, suffix = '&EnableTotalRecordCount=false&ExcludeLocationTypes=Virtual&Fields=' + fields) =>
       call(kind + '-' + label, route + suffix, { token });
+    const resume = (label: string, query: string, second = false) => call(kind + '-card-' + label,
+      (second ? '/Users/' + other.Id : user) + '/Items/Resume?ParentId=' + scope.split('=')[1] +
+      '&IncludeItemTypes=' + (kind === 'Shows' ? 'Episode' : 'Audio') + query, { token: second ? otherToken : token });
     const mark = async (index: number, played = true) => {
       const response = await call(kind + '-played-' + index + '-' + played, user + '/PlayedItems/' + parts[index].Id +
         (played ? '' : '/Delete'), { token, method: 'POST' });
       assert.ok(response.status < 300);
     };
     await next('initial');
+    await resume('initial', '&Limit=1');
     await next('initial-card', '&Limit=1&Fields=PrimaryImageAspectRatio,CanDelete&ImageTypeLimit=1');
     await next('initial-page', '&StartIndex=1&Limit=2');
     await next('initial-zero', '&Limit=0');
     await call(kind + '-global-initial', base + 'UserId=' + reader.Id, { token });
     await mark(0);
+    await resume('first', '&Limit=1');
+    await resume('first-all', '');
+    await resume('first-paged', '&StartIndex=1&Limit=2');
+    await resume('first-no-count', '&Limit=1&EnableImageTypes=Primary&EnableTotalRecordCount=false&EnableUserData=false');
+    await resume('first-exclude', '&Limit=1&IncludeNextUp=false');
+    await resume('first-include', '&Limit=1&IncludeNextUp=true');
+    await call(kind + '-card-default', user + '/Items/Resume?ParentId=' + scope.split('=')[1] + '&Limit=1', { token });
+    await call(kind + '-card-unscoped', user + '/Items/Resume?Limit=20&MediaTypes=' +
+      (kind === 'Shows' ? 'Video' : 'Audio'), { token });
     await next('after-first');
     await next('after-first-card', '&Limit=1');
     await next('after-first-page', '&StartIndex=1&Limit=2&EnableTotalRecordCount=true');
@@ -118,6 +131,9 @@ export async function captureContinuation({ call, reader, other, token, otherTok
     await set(0);
     await progress(2);
     await queue('resume-third-after-first');
+    await resume('gap', '&Limit=1', true);
+    await resume('gap-all', '', true);
+    await resume('gap-exclude', '&IncludeNextUp=false&Limit=1', true);
     await call(kind + '-resume-global', base + 'UserId=' + other.Id, { token: otherToken });
     await call(kind + '-resume-global-scoped', base + 'UserId=' + other.Id + '&ParentId=' + scope.split('=')[1], { token: otherToken });
     await set(2);
@@ -153,4 +169,28 @@ export async function captureContinuation({ call, reader, other, token, otherTok
   await call('audio-book-non-album', '/AudioBooks/NextUp?AlbumId=' + items[0].Id + '&UserId=' + reader.Id, { token });
   await call('audio-book-missing-user', '/AudioBooks/NextUp?AlbumId=' + albumId, { token });
   await observe('AudioBooks', 'AlbumId=' + albumId, tracks);
+
+  const specials = path.join(series, 'Season 00');
+  await mkdir(specials, { recursive: true });
+  for (const [index, order] of ['', '<airsbefore_season>1</airsbefore_season><airsbefore_episode>2</airsbefore_episode>',
+    '<airsafter_season>1</airsafter_season>'].entries()) {
+    const base = path.join(specials, 'Winter crossings S00E0' + (index + 1));
+    await copyFile(episodes[0].Path!, base + '.mp4');
+    await writeFile(base + '.nfo', '<episodedetails><title>Special ' + (index + 1) + '</title><season>0</season><episode>' +
+      (index + 1) + '</episode>' + order + '</episodedetails>');
+  }
+  await call('special-refresh', '/Library/Refresh', { method: 'POST' });
+  const seriesPage = user + '/Items?ParentId=' + seriesId + '&IsFolder=false&Recursive=true&Fields=SpecialEpisodeNumbers';
+  const deadline = Date.now() + 90000;
+  while (Date.now() < deadline) {
+    const result = await call<Page>('special-scan', seriesPage, { token });
+    if (result.bodyJson?.Items?.length === 7) break;
+    await delay(1500);
+  }
+  for (const flag of ['IsSpecialEpisode=true', 'IsSpecialEpisode=false', 'IsStandaloneSpecial=true',
+    'IsStandaloneSpecial=false', 'IsSpecialEpisode=true&IsStandaloneSpecial=false',
+    'StartItemId=' + episodes[1].Id, 'StartItemId=99999999', 'IsStandaloneSpecial=false&StartItemId=' + episodes[2].Id + '&Limit=0']) {
+    await call('special-query-' + flag, seriesPage + '&' + flag, { token });
+  }
+  await call('special-next', '/Shows/NextUp?SeriesId=' + seriesId + '&UserId=' + other.Id, { token: otherToken });
 }
