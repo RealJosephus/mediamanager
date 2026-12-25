@@ -78,6 +78,9 @@ export async function queryEmbyTags(db: PostgresDatabase, plan: ItemQuerySql, pa
   const clean = `${sql.projection('tag."CleanValue"')} COLLATE "C"`;
   const conditions = ['tag."Type" = 4', 'tag."Value" IS NOT NULL', 'octet_length(tag."Value") > 0'];
   if (page.searchTerm) {
+    // The full-text endpoint needs two characters in the whole query.
+    // A one-letter prefix still participates alongside another word.
+    if (page.searchTerm.length < 2) return { Items: [], TotalRecordCount: 0 };
     const terms = [...new Set(cleanValue(page.searchTerm).split(' ').filter(Boolean))];
     if (!terms.length) return { Items: [], TotalRecordCount: 0 };
     // Match every word prefix, in any order. Padding the value also matches

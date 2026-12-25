@@ -74,6 +74,10 @@ test('Emby film facets page only the labels from the authorized media query', as
   assert.deepEqual(await tags('&SortBy=Name&SortOrder=Descending&Limit=2'), [10, ['Southern snow', 'Snow valley']]);
   assert.deepEqual(await tags('&NameStartsWith=S&Limit=2'), [6, names.filter((name: string) => /^s/i.test(name)).slice(0, 2)]);
   assert.deepEqual(await tags('&SearchTerm=country%20sno'), [2, ['Snow country', 'Country snowfall']]);
+  assert.deepEqual(await tags('&SearchTerm=snow%20c'), [2, ['Snow country', 'Country snowfall']]);
+  assert.deepEqual(await tags('&SearchTerm=snow%20sno&EnableTotalRecordCount=false'),
+    [7, names.filter((name: string) => /snow/i.test(name))]);
+  assert.deepEqual(await tags('&SearchTerm=S'), [0, []]);
   assert.deepEqual(await tags('&SearchTerm=ice%20sn'), [1, ['Ice-Snow']]);
   assert.deepEqual(await tags('&SearchTerm=Ice', login.AccessToken), [0, []]);
   assert.deepEqual(await tags('&SearchTerm=Sn&Limit=10', login.AccessToken), [0, names.slice(0, 5).filter((name: string) => name !== 'Alpine')]);
@@ -88,4 +92,12 @@ test('Emby film facets page only the labels from the authorized media query', as
   const filters = await legacy.json();
   assert.deepEqual(filters.OfficialRatings, ['PG']);
   assert.deepEqual(filters.Years, [2025]);
+  const updated = await post(ids.movie, JSON.stringify({ Name: 'Winter crossings',
+    Tags: ['S', '2025', 'été', '山', '林海雪原', '白雪', '雪山'] }), key.AccessToken);
+  assert.equal(updated.status, 204, await updated.text());
+  const search = (term: string) => tags('&SearchTerm=' + encodeURIComponent(term), login.AccessToken);
+  for (const term of ['S', '2', '雪', '山', '雪原']) assert.deepEqual(await search(term), [0, []]);
+  for (const term of ['ete', 'été']) assert.deepEqual(await search(term), [1, ['été']]);
+  assert.deepEqual(await search('20'), [1, ['2025']]);
+  assert.deepEqual(await search('林海'), [1, ['林海雪原']]);
 });

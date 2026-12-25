@@ -427,7 +427,7 @@ export async function captureContinuation({ call, reader, other, token, otherTok
         disabledZero: 'Limit=0&EnableTotalRecordCount=false', end: 'StartIndex=9999', word: 'SearchTerm=north-coast',
         and: 'SearchTerm=Blue%20ice', exclude: 'ExcludeTags=Coast', hidden: 'IsFavorite=true', missing: 'HasOverview=false',
         group: 'IncludeItemTypes=Series&Tags=Snow', scope: 'IncludeItemTypes=Series&ExcludeItemTypes=Episode',
-      })) await call('tagterms-' + label, encodeURI('/Tags?UserId=' + reader.Id + '&' + filter).replaceAll('%2520', '%20'), { token });
+      })) await call('tagterms-' + label, '/Tags?UserId=' + reader.Id + '&' + new URLSearchParams(filter), { token });
       const current = await call<{ Id: string }>('labels-editor', '/Users/Me');
       for (const [label, filter] of Object.entries({
         all: '', tv: 'IncludeItemTypes=Series', sorted: 'IncludeItemTypes=Series&SortBy=SortName',
