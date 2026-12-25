@@ -126,7 +126,7 @@ async function linkRows(handle: unknown) {
   if (handle === EMPTY_NATIVE_LINKS) return [];
   assert.ok(isLinkedChildrenHandle(handle));
   const rows = [];
-  for await (const page of handle.store.pages(handle)) rows.push(...page);
+  for await (const page of handle.pages()) rows.push(...page);
   return rows;
 }
 

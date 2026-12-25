@@ -1,6 +1,6 @@
 import { nativeItemDescriptor, type NativeItemDescriptor } from './native-item-schema.js';
 export { isResolverNativeItemType, nativeItemDescriptor, nativeItemTypes } from './native-item-schema.js';
-import { EMPTY_NATIVE_LINKS, isLinkedChildrenHandle as linkedChildrenBrand } from './postgres-linked-children.js';
+import { EMPTY_NATIVE_LINKS, isLinkedChildrenHandle as linkedChildrenBrand, linkResourceGraph, queueLinkRelease } from './postgres-linked-children.js';
 import { isDeepStrictEqual, types } from 'node:util';
 import { md5Guid } from '../core/identity.js';
 import { failureProperty } from '../core/operation-failure.js';
@@ -152,12 +152,13 @@ function addFolderState(item: NativeItemEntity) {
         const links = checkedEntityLinks(value);
         const state = requireFolderState(item), previous = state.linkedChildren;
         state.revisionObserver?.release();
-        if (previous !== value && isLinkedChildrenHandle(previous)) previous.store.queueRelease(previous);
+        if (previous !== value && isLinkedChildrenHandle(previous)) queueLinkRelease(previous);
         state.linkedChildren = links; state.linkedChildrenLoaded = true;
         state.linksEvicted = false;
-        if (isLinkedChildrenHandle(value) && value.store.resourceGraph) {
-          associateNativeItemResourceGraph(item, value.store.resourceGraph);
-          if (state.owners.size) attachNativeItemResourceGraph(item, value.store.resourceGraph);
+        const graph = isLinkedChildrenHandle(value) ? linkResourceGraph(value) : undefined;
+        if (graph) {
+          associateNativeItemResourceGraph(item, graph);
+          if (state.owners.size) attachNativeItemResourceGraph(item, graph);
         }
         observeFolderRevision(item,state);
       } },
@@ -538,7 +539,7 @@ function copyInternal(target: unknown, source: unknown, seen: Map<object, unknow
     const previous = targetFolder.linkedChildren;
     const links = sourceFolder.linkedChildren;
     targetFolder.linkedChildren = isLinkedChildrenHandle(links) ? links.retain() : links;
-    if (isLinkedChildrenHandle(previous)) previous.store.queueRelease(previous);
+    if (isLinkedChildrenHandle(previous)) queueLinkRelease(previous);
     targetFolder.linkedChildrenLoaded = sourceFolder.linkedChildrenLoaded;
     targetFolder.linksEvicted = false;
     observeFolderRevision(target,targetFolder);
@@ -696,7 +697,7 @@ export function publishNativeItemLinks<Item extends NativeItemEntity>(item: Item
 function clearNativeItemLinkBranch(state: FolderState) {
   state.revisionObserver?.release(); state.revisionObserver = null;
   let failure: unknown;
-  try { if (isLinkedChildrenHandle(state.linkedChildren)) state.linkedChildren.store.queueRelease(state.linkedChildren); }
+  try { if (isLinkedChildrenHandle(state.linkedChildren)) queueLinkRelease(state.linkedChildren); }
   catch (error) { failure = error; }
   state.linkedChildren = EMPTY_NATIVE_LINKS; state.linkedChildrenLoaded = false;
   state.linksEvicted = true;

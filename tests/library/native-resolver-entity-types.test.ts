@@ -136,7 +136,7 @@ async function readTestLinks(handle: unknown) {
   if (handle === EMPTY_NATIVE_LINKS) return [];
   assert.ok(isLinkedChildrenHandle(handle), 'Expected a live linked-child handle.');
   const links = [];
-  for await (const page of handle.store.pages(handle)) links.push(...page);
+  for await (const page of handle.pages()) links.push(...page);
   return links;
 }
 

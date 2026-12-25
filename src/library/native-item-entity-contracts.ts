@@ -81,7 +81,6 @@ export interface NativeItemLinkStore {
   release(handle: NativeItemLinkHandle, options?: NativeLinkScope): Promise<void>;
 }
 export interface NativeItemLinkHandle {
-  readonly store: NativeItemLinkStore;
   retain(): NativeItemLinkHandle;
   observe(listener: (handle: NativeItemLinkHandle) => void): NativeItemLease;
 }

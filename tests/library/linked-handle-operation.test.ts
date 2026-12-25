@@ -4,7 +4,7 @@ import { failureProperty } from '../../src/core/operation-failure.js';
 import type { NativeLinkSequence } from '../../src/library/postgres-linked-children.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PostgresLinkedChildrenStore, EMPTY_NATIVE_LINKS } from '../../src/library/postgres-linked-children.js';
+import { PostgresLinkedChildrenStore, EMPTY_NATIVE_LINKS, isLinkedChildrenHandle } from '../../src/library/postgres-linked-children.js';
 import { nativeTextBytes } from '../../src/database/native-text.js';
 import { createPostgresTestDatabase, dropPostgresTestDatabase } from '../database/postgres-fixture.ts';
 
@@ -49,6 +49,32 @@ async function runtime<Result>(operation: (arg: { database: import('../../src/da
       ((failureProperty(failure, 'message') ?? 'Handle operation owners failed to close.') as string), failure ? { cause: failure } : undefined);
   }
 }
+
+test('a provider-visible relation cannot expose or rebind the SQL owner or its reference counts', {
+  skip: !enabled, timeout: 90000,
+}, async () => runtime(async ({ store, create, retain, countSets }) => {
+  const links = await create(['first', 'second']);
+  assert.ok(isLinkedChildrenHandle(links));
+  assert.equal('store' in links, false);
+  assert.equal('database' in links, false);
+  assert.equal(Reflect.set(links, 'released', true), false);
+  assert.equal(Reflect.set(links.entry, 'references', 0), false);
+  assert.throws(() => Reflect.construct(links.constructor, [Symbol('linked-child owner'), store, links.entry]), TypeError);
+  const clone = retain(links);
+  assert.equal(links.entry.references, 2);
+  await links.release();
+  assert.equal(await countSets(), 1);
+  assert.ok(isLinkedChildrenHandle(clone));
+  assert.equal(await clone.count(), 2n);
+  const paths = [];
+  for await (const page of clone.pages({ limit: 1 })) {
+    paths.push(...page.map(row => row.Path));
+    break;
+  }
+  assert.deepEqual(paths, ['first']);
+  await clone.release();
+  assert.equal(await countSets(), 0);
+}));
 
 test('exact handle operation survives owner replacement and preserves the old branch mutation prefix', {
   skip: !enabled, timeout: 90000,

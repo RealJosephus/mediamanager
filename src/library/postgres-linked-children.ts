@@ -14,7 +14,7 @@ import { clrTrim } from '../metadata/whitespace.js';
 import { createNativeResourceGraph } from './native-resource-graph.js';
 import type { GraphLinkOwner } from './native-resource-graph.js';
 import type { CohortLinkStore } from './native-item-cohort.js';
-import type { NativeItemEntity, NativeItemLease, NativeItemLinkHandle, NativeLinkPin, NativeLinkSession } from './native-item-entity-contracts.js';
+import type { NativeItemEntity, NativeItemLease, NativeItemLinkHandle, NativeLinkPin, NativeLinkSession, NativeResourceGraphContract } from './native-item-entity-contracts.js';
 import { mapRecord } from './records.js';
 import { failureProperty, operationFailure as linkOperationFailure, withCleanup } from '../core/operation-failure.js';
 
@@ -47,7 +47,15 @@ type PersistOptions = {
   logger?: { warn?(message: string, ...args: unknown[]): unknown };
 };
 
-const handles = new WeakSet<object>();
+const linkKey = Symbol('linked-child owner');
+const handles = new WeakMap<object, { store: PostgresLinkedChildrenStore; entry: StagedSet; revision: bigint; released: boolean }>();
+function linkState(handle: object) {
+  const state = handles.get(handle);
+  if (!state) throw new TypeError('An owned linked-child handle is required.');
+  return state;
+}
+export function queueLinkRelease(handle: NativeItemLinkHandle) { linkState(handle).store.queueRelease(handle); }
+export function linkResourceGraph(handle: NativeItemLinkHandle): NativeResourceGraphContract | undefined { return linkState(handle).store.resourceGraph; }
 const revisionObservers = new WeakMap<LinkedChildrenHandle, Set<RevisionObserver>>();
 const pageSize = 128;
 const fields = '"Ordinal", "ItemId", "Type", "Path", "LibraryItemId"';
@@ -80,16 +88,18 @@ export const emptyLinkedChildrenPlan = () => immutablePlan(`SELECT NULL::bigint 
   0::integer AS "Type", NULL::bytea AS "Path", NULL::bytea AS "LibraryItemId" WHERE FALSE`);
 
 class LinkedChildrenHandle implements NativeItemLinkHandle {
-  store: PostgresLinkedChildrenStore;
-  entry: StagedSet;
-  revision: bigint;
-  released: boolean;
-
-  constructor(store: PostgresLinkedChildrenStore, entry: StagedSet, revision = 0n) {
-    this.store = store; this.entry = entry; this.revision = revision; this.released = false;
-    entry.references += 1; handles.add(this);
+  // The entity and its links may be observed by a metadata provider. Neither
+  // the connection owner nor mutable reference counts belong on that object.
+  constructor(key: typeof linkKey, store: PostgresLinkedChildrenStore, entry: StagedSet, revision = 0n) {
+    if (key !== linkKey) throw new TypeError('Linked-child handles are created by their owner.');
+    handles.set(this, { store, entry, revision, released: false });
+    entry.references += 1;
+    Object.freeze(this);
   }
-  retain(): LinkedChildrenHandle { return this.store.retain(this); }
+  get entry() { return Object.freeze({ ...linkState(this).entry }); }
+  get revision() { return linkState(this).revision; }
+  get released() { return linkState(this).released; }
+  retain(): LinkedChildrenHandle { return linkState(this).store.retain(this); }
   observe(listener: RevisionObserver): NativeItemLease {
     if (typeof listener !== 'function') throw new TypeError('A relation revision observer is required.');
     let observers = revisionObservers.get(this);
@@ -102,11 +112,12 @@ class LinkedChildrenHandle implements NativeItemLinkHandle {
       observers.delete(listener);
     } });
   }
-  count(options?: SessionOptions) { return this.store.count(this, options); }
-  pages(options?: PageOptions) { return this.store.pages(this, options); }
-  release(options?: SessionOptions) { return this.store.release(this, options); }
+  count() { return linkState(this).store.count(this); }
+  pages({ after, limit }: Pick<PageOptions, 'after' | 'limit'> = {}) { return linkState(this).store.pages(this, { after, limit }); }
+  release() { return linkState(this).store.release(this); }
   toJSON() { throw new TypeError('Live SQL links must be captured as an explicitly pinned state token.'); }
 }
+Object.freeze(LinkedChildrenHandle.prototype);
 
 /** One private runtime schema owns raw native sequences across pool sessions.
  * It is separate from the 31 native exchange tables. Members never reside in
@@ -284,12 +295,12 @@ export class PostgresLinkedChildrenStore implements CohortLinkStore, GraphLinkOw
   }
   check(handle: unknown): asserts handle is LinkedChildrenHandle {
     this.#active(true);
-    if (!isLinkedChildrenHandle(handle) || handle.store !== this || handle.released) throw new TypeError('A live handle from this runtime is required.');
+    if (!isLinkedChildrenHandle(handle) || linkState(handle).store !== this || handle.released) throw new TypeError('A live handle from this runtime is required.');
   }
   #handle(id: string, revision = 0n): LinkedChildrenHandle {
     let entry = this.#entries.get(id);
     if (!entry) { entry = { id, references: 0 }; this.#entries.set(id, entry); }
-    return new LinkedChildrenHandle(this, entry, revision);
+    return new LinkedChildrenHandle(linkKey, this, entry, revision);
   }
   retain(handle: LinkedChildrenHandle): LinkedChildrenHandle;
   retain(handle: unknown): NativeLinkSequence;
@@ -537,7 +548,7 @@ export class PostgresLinkedChildrenStore implements CohortLinkStore, GraphLinkOw
     { session }: SessionOptions<TransactionSession> = {}) {
     this.check(handle);
     if (typeof ordinal !== 'bigint' || ordinal <= 0n) throw new TypeError('An existing raw link ordinal is required.');
-    const old = handle.entry, observed = handle.revision;
+    const state = linkState(handle), old = state.entry, observed = state.revision;
     const changed = await this.#using(session?.inTransaction ? null : session, async database => {
       if (database.inTransaction) throw new TypeError('Live link cache resolution must commit before the repository transaction.');
       return database.transaction(async db => {
@@ -570,10 +581,10 @@ export class PostgresLinkedChildrenStore implements CohortLinkStore, GraphLinkOw
     // the old immutable revision and continues to resolve independently.
     if (changed.id !== old.id) {
       const replacement = this.#handle(changed.id, changed.revision);
-      old.references -= 1; handle.entry = replacement.entry; replacement.released = true;
+      old.references -= 1; state.entry = linkState(replacement).entry; linkState(replacement).released = true;
       await this.#collect(old, session);
     }
-    handle.revision = changed.revision;
+    state.revision = changed.revision;
     for(const observer of revisionObservers.get(handle)??[])observer(handle);
   }
   async pinState(handle: unknown, { session, scopeId, slotId }: SessionOptions & { scopeId?: string; slotId?: string }): Promise<NativeLinkPin> {
@@ -627,9 +638,10 @@ export class PostgresLinkedChildrenStore implements CohortLinkStore, GraphLinkOw
     });
   }
   #releaseReference(handle: LinkedChildrenHandle) {
-    handle.released = true; handle.entry.references -= 1;
+    const state = linkState(handle);
+    state.released = true; state.entry.references -= 1;
     this.#changed();
-    return handle.entry;
+    return state.entry;
   }
   #requestRelease(handle: LinkedChildrenHandle) {
     const state = this.#handleOperations.get(handle);
@@ -645,7 +657,7 @@ export class PostgresLinkedChildrenStore implements CohortLinkStore, GraphLinkOw
     if (!isLinkedChildrenHandle(handle) || handle.released) return;
     this.#operationContext.run(this, () => {
       this.check(handle);
-      if (this.#requestRelease(handle)) this.#pendingReleases.add(handle.entry);
+      if (this.#requestRelease(handle)) this.#pendingReleases.add(linkState(handle).entry);
     });
   }
   /** Register actual deferred resource cleanup before its entity owner exits.
@@ -676,8 +688,9 @@ export class PostgresLinkedChildrenStore implements CohortLinkStore, GraphLinkOw
       const releaseOperation = this.#lease();
       try {
         if (!this.#requestRelease(handle)) return;
-        try { await this.#collect(handle.entry, session); }
-        catch (error) { this.#pendingReleases.add(handle.entry); throw error; }
+        const { entry } = linkState(handle);
+        try { await this.#collect(entry, session); }
+        catch (error) { this.#pendingReleases.add(entry); throw error; }
       } finally { releaseOperation(); }
     });
   }
