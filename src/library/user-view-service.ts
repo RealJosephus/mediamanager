@@ -15,7 +15,6 @@ import { ItemUpdateType } from '../metadata/save-manager.js';
 import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { removeDiacritics } from '../sessions/user-data.js';
 import { MetadataImageAssets } from '../metadata/image-assets.js';
-import { createUserViewDynamicImagePlugin } from '../metadata/user-view-dynamic-image-provider.js';
 import { persistItemRelations } from './item-relations.js';
 import { cloneNativeItemEntity, copyNativeItemState, releaseNativeItemLinks, nativeItemDescriptor } from './native-item-entity.js';
 import { loadPostgresRowsByIds } from './postgres-library-query.js';
@@ -24,7 +23,6 @@ import type { PostgresDatabase } from '../database/postgres.js';
 import type { NativeItemEntity } from './native-item-entity.js';
 import type { LibraryService } from './library-service.js';
 import type { StorageFileSystem } from '../storage/files.js';
-import type { UserService } from '../users/user-service.js';
 import type { ProviderRefreshService } from '../metadata/provider-refresh-service.js';
 import type { ChannelReadAccess } from './channel-service.js';
 import type { RootNavigationItem } from './user-root-navigation.js';
@@ -35,7 +33,7 @@ type ViewMetadata = MetadataRefreshHost<ContextLoader>;
 interface UserViewOptions {
   library: LibraryService;
   fileSystem?: StorageFileSystem;
-  users?: UserService;
+  registry?: MetadataRegistry;
   updates?: MetadataUpdateHost;
   metadata?: ViewMetadata;
   images?: MetadataImages;
@@ -57,11 +55,6 @@ interface ViewQueryOptions {
   channelAccess?: ChannelReadAccess;
 }
 type QueuedView = { item: NativeItemEntity; forceSave: boolean; ready: ReturnType<LibraryService['store']['currentOperationCompletion']> };
-type PluginViewRegistry = MetadataRefreshHost['registry'] & Pick<MetadataRegistry, 'plugins'> & Partial<Pick<MetadataRegistry, 'register'>>;
-
-function hasPluginRegistry(registry: MetadataRefreshHost['registry']): registry is PluginViewRegistry {
-  return typeof failureProperty(registry, 'plugins') === 'function';
-}
 
 // The admitted root frame projects only non-folder entries to scalar records.
 function isNavigationFolder(item: RootNavigationItem): item is NativeItemEntity {
@@ -100,7 +93,7 @@ export class UserViewService {
   readonly ownsMetadata: boolean;
   readonly metadata: ViewMetadata;
 
-  constructor({ library, fileSystem = library?.options.fileSystem, users, updates, metadata, images, refreshes }: UserViewOptions) {
+  constructor({ library, fileSystem = library?.options.fileSystem, registry, updates, metadata, images, refreshes }: UserViewOptions) {
     Object.assign(this, { fileSystem, library, refreshes, store: library.store });
     const root = library.options.programDataPath;
     const pathApi = /^[A-Za-z]:[\\/]|^\\\\/.test(root ?? '') ? path.win32 : path.posix;
@@ -112,21 +105,15 @@ export class UserViewService {
     this.updates = updates ?? new MetadataUpdateHost({ store: this.store, images: this.images, library, logger,
       now: () => library.clock().toISOString() });
     this.ownsMetadata = !metadata;
-    this.metadata = metadata ?? new MetadataRefreshHost({ registry: this.updates.registry ?? new MetadataRegistry(),
+    this.metadata = metadata ?? new MetadataRefreshHost({ registry: registry ?? this.updates.registry ?? new MetadataRegistry(),
       store: this.store, linkedChildren:library.options.linkedChildren,
       loadContext: createMetadataContextLoader({ store: this.store, library, linkedChildren:library.options.linkedChildren,
         spoolRoot:library.options.spoolRoot, configuration: library.options.configuration }),
       images: this.images, updates: this.updates, supportedItemTypes: ['UserView'], logger,
       now: () => library.clock().toISOString() });
-    if (users) {
-      const { registry } = this.metadata;
-      if (!hasPluginRegistry(registry)) throw new TypeError('Dynamic user-view images require a plugin registry.');
-      if (!registry.plugins().some(plugin => plugin.id === 'builtin-user-view-dynamic-images')) {
-        if (typeof registry.register !== 'function') throw new TypeError('Installing dynamic user-view images requires a writable plugin registry.');
-        registry.register(createUserViewDynamicImagePlugin({ library, users, shutdown: this.#refreshLifetime.signal }));
-      }
-    }
   }
+
+  get refreshSignal() { return this.#refreshLifetime.signal; }
 
   queueRefresh(item: NativeItemEntity, { forceSave = true } = {}) {
     if (this.#refreshLifetime.signal.aborted) return;

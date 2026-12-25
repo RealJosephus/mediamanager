@@ -67,7 +67,7 @@ import { MetadataUpdateHost } from './metadata/update-host.js';
 import { MetadataRegistry, MetadataSaveHost, MetadataRefreshHost, ProviderRefreshService, SeriesMetadataLifecycleHost, createLocalXmlPlugin, createMetadataContextLoader, createPlaylistItemsPlugin } from './metadata/index.js';
 import { serverFriendlyName } from './configuration.js';
 import { createPhotoAlbumImagePlugin } from './metadata/photo-album-provider.js';
-import { createCollectionFolderImagePlugin } from './metadata/collection-folder-image-provider.js';
+import { folderArtwork } from './plugins/folder-artwork.js';
 import { channelImages } from './plugins/channel-images.js';
 import { mediaFrames } from './plugins/media-frames.js';
 import { BookArchiveService } from './storage/archive-reader.js';
@@ -624,7 +624,6 @@ export async function createRuntime(options: RuntimeOptions) {
       get metadataPath() { return applicationPaths.metadataPath; },
       tempPath: applicationPaths.tempPath, images: metadataImages,
       get configuration() { return currentConfiguration(); }, expandPath: library.options.expandPath, logger }));
-    registry.register(createCollectionFolderImagePlugin({ library, images: metadataImages }));
     loadContext = createMetadataContextLoader({ fileSystem, store, library, linkedChildren, spoolRoot, vfs, identityMap, metadataIdentityMap, get configuration() { return currentConfiguration(); }, contextExtensions: () => plugins.entries('context'),
       get metadataConfiguration() { return metadataOptions.metadataConfiguration ?? getMetadataConfiguration(); }, ignoreRule, externalData, logger });
     if (probe) probe.loadContext = loadContext;
@@ -903,7 +902,7 @@ export async function createRuntime(options: RuntimeOptions) {
       stateRoots: [dataPath, programDataPath && path.join(programDataPath, 'cache')].filter((value): value is string => Boolean(value)) }) });
   rollback.push(() => branding.close());
   metadataUpdates ??= images.metadataUpdates;
-  const userViews = new UserViewService({ fileSystem, library, users, updates: metadataUpdates, metadata, images: metadataImages, refreshes });
+  const userViews = new UserViewService({ fileSystem, library, registry, updates: metadataUpdates, metadata, images: metadataImages, refreshes });
   library.userViews = userViews;
   cancelViewRefreshes = () => userViews.cancelRefreshes();
   rollback.push(() => userViews.dispose());
@@ -989,6 +988,7 @@ export async function createRuntime(options: RuntimeOptions) {
     metadataIdentityMap, loadContext, seriesLifecycle, metadataImages, spoolRoot, fileSystem,
     imageSize: (bytes: Buffer, filename: string, signal?: AbortSignal) => imageProcessor.getImageSize(bytes, filename, { signal }),
     channelImages: channelImages(channels),
+    folderArtwork: folderArtwork({ library, users, images: metadataImages, shutdown: userViews.refreshSignal }),
     archives: metadata ? { open: bookArchives.openArchive } : undefined,
     mediaFrames: metadata && probe && applicationPaths.cachePath ? mediaFrames({ playback, probe, getConfiguration: currentConfiguration }) : undefined });
   application = await createApplication({ ...services, get configuration() { return currentConfiguration(); },

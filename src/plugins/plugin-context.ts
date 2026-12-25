@@ -12,6 +12,7 @@ import type { IdentityAccessMap } from '../storage/identity-mapping.js';
 import type { VirtualFileSystem } from '../storage/vfs.js';
 import type { PluginStateStore } from './plugin-state-store.js';
 import type { PluginMediaFramesCapability } from './media-frames.js';
+import type { PluginFolderArtworkCapability } from './folder-artwork.js';
 import type { PluginArchiveCapability } from './archives.js';
 import type { TunerConfigurationService } from './tuner-provider-types.js';
 import type { ChannelProvider } from './live-tv-contract.js';
@@ -230,6 +231,7 @@ export interface PluginCapabilities {
   readonly mediaAnalysis?: PluginMediaAnalysisCapability;
   readonly mediaFrames?: PluginMediaFramesCapability;
   readonly channelImages?: PluginChannelImagesCapability;
+  readonly folderArtwork?: PluginFolderArtworkCapability;
   /** Inspect an in-memory image. The filename is only a format hint. */
   readonly imageSize?: (bytes: Buffer, filename: string, signal?: AbortSignal) => Promise<{ Width: number; Height: number }>;
   readonly archives?: PluginArchiveCapability;
@@ -336,6 +338,7 @@ export function buildPluginCapabilities(raw: unknown): PluginCapabilities {
   assign('mediaAnalysis', mediaAnalysis);
   assign('mediaFrames', get('mediaFrames'));
   assign('channelImages', get('channelImages'));
+  assign('folderArtwork', get('folderArtwork'));
   assign('imageSize', get('imageSize'));
   assign('archives', get('archives'));
   const metadata = get('metadata');

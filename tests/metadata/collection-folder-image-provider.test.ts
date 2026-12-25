@@ -11,7 +11,8 @@ import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import sharp from 'sharp';
 import { createTestRuntime } from '../helpers/runtime.ts';
 import { withCollectionFolderImageCandidates } from '../../src/library/collection-folder-image-query.js';
-import { createCollectionFolderImagePlugin } from '../../src/metadata/collection-folder-image-provider.js';
+import { folderProvider } from '../../plugins/folder-images/index.js';
+import { folderArtwork, type FolderArtworkOptions } from '../../src/plugins/folder-artwork.js';
 import { internalImagePath } from '../../src/metadata/image-paths.js';
 import { ItemUpdateType } from '../../src/metadata/save-manager.js';
 import { clearFolderChildIds } from '../../src/library/folder-cache.js';
@@ -133,6 +134,13 @@ test('collection poster selection retains remote membership and uses only the fi
 
 test('the registered CollectionPoster task generates and persists a real mapped source collage once', async t => {
   const f = await fixture(t), folder = await f.createCollection(1, 'movies');
+  const registered = () => f.runtime.metadata!.registry.discover({ item: { Type: 'CollectionFolder' }, kind: 'custom' })
+    .some(provider => provider.id === 'collection-folder-images');
+  assert.equal(registered(), true);
+  await f.runtime.plugins.setEnabled('folder-images', false);
+  assert.equal(registered(), false);
+  await f.runtime.plugins.setEnabled('folder-images', true);
+  assert.equal(registered(), true);
   await f.addItem(folder, 100, 'Movies.Movie');
   await f.vfs.write('/media/source.png', await readFile(source));
   await f.addImage(100, 0, identityRoot + '\\source.png');
@@ -170,7 +178,7 @@ test('collection image aging is strictly over seven days and protects remote and
   const metadataPath = path.join(os.tmpdir(), 'collection-image-age'), now = new Date('2026-10-19T00:00:00.000Z');
   const library = { options: { metadataPath }, clock: () => now,
     withItemQueryPlan() { assert.fail('Existing artwork must not run the item query.'); } };
-  const provider = createCollectionFolderImagePlugin(testDouble<NonNullable<Parameters<typeof createCollectionFolderImagePlugin>[0]>>({ library, images: { saveImage() { assert.fail('Protected artwork must not be saved.'); } } })).providers[0];
+  const provider = folderProvider(folderArtwork(testDouble<FolderArtworkOptions>({ library, images: { saveImage() { assert.fail('Protected artwork must not be saved.'); } } })), 'CollectionFolder');
   const folder = { Id: id(1), Type: 'CollectionFolder' };
   const internal = path.join(internalImagePath(folder, metadataPath), 'poster.png');
   const images = [testDouble<NonNullable<import('../../src/metadata/cover-images.js').CoverImage>>({ Type: 'Primary', Path: internal, DateModified: '2026-10-12T00:00:00.0000000Z' })];

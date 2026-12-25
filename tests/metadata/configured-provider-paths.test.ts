@@ -8,8 +8,8 @@ import os from 'node:os';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import sharp from 'sharp';
 import { createPhotoAlbumImagePlugin } from '../../src/metadata/photo-album-provider.js';
-import { createCollectionFolderImagePlugin } from '../../src/metadata/collection-folder-image-provider.js';
-import { createUserViewDynamicImagePlugin } from '../../src/metadata/user-view-dynamic-image-provider.js';
+import { folderProvider } from '../../plugins/folder-images/index.js';
+import { folderArtwork, type FolderArtworkOptions } from '../../src/plugins/folder-artwork.js';
 import { MetadataImages } from '../../src/metadata/images.js';
 import { ImageProcessor } from '../../src/images/processor.js';
 import { ItemUpdateType } from '../../src/metadata/save-manager.js';
@@ -24,8 +24,8 @@ const save = async (filename: string, bytes: Buffer<ArrayBuffer> | string | NonS
 const item = (type: string) => ({ Id: id(5), Type: type, Name: 'Configured images', ViewType: 'movies', CollectionType: 'movies' });
 const managed = (root: string, value: { Id: string }) => path.join(root, 'library', value.Id.replaceAll('-', '').slice(0, 2), value.Id.replaceAll('-', ''), 'old.png');
 type PhotoOptions = Parameters<typeof createPhotoAlbumImagePlugin>[0];
-type CollectionOptions = Parameters<typeof createCollectionFolderImagePlugin>[0];
-type ViewOptions = Parameters<typeof createUserViewDynamicImagePlugin>[0];
+type CollectionOptions = FolderArtworkOptions;
+type ViewOptions = FolderArtworkOptions & Required<Pick<FolderArtworkOptions, 'users'>>;
 interface FixtureDependencies {
   library: TestDoubleInput<CollectionOptions['library'] & ViewOptions['library']>;
   images: TestDoubleInput<NonNullable<PhotoOptions['images'] & CollectionOptions['images'] & ViewOptions['images']>>;
@@ -41,13 +41,13 @@ const factories = {
     fileSystem: testFileSystem, vfs: testFileSystem.vfs, identityMap: testFileSystem.identityMap,
     get metadataPath() { return metadataPath(); }, tempPath,
   }).providers[0],
-  CollectionFolder: ({ library, images }: FixtureDependencies) => createCollectionFolderImagePlugin({
+  CollectionFolder: ({ library, images }: FixtureDependencies) => folderProvider(folderArtwork({
     library: testDouble<CollectionOptions['library']>(library), images: testDouble<NonNullable<CollectionOptions['images']>>(images),
-  }).providers[0],
-  UserView: ({ library, images, users }: FixtureDependencies) => createUserViewDynamicImagePlugin({
+  }), 'CollectionFolder'),
+  UserView: ({ library, images, users }: FixtureDependencies) => folderProvider(folderArtwork({
     library: testDouble<ViewOptions['library']>(library), images: testDouble<NonNullable<ViewOptions['images']>>(images),
     users: testDouble<ViewOptions['users']>(users),
-  }).providers[0],
+  }), 'UserView'),
 };
 const imageOwners = Object.keys(factories) as Array<keyof typeof factories>;
 
@@ -55,7 +55,7 @@ test('UserView skips dynamic images when the instance has no metadata root', asy
   const value = { ...item('UserView'), UserId: id(100) };
   const library = { options: { fileSystem: testFileSystem } };
   const users = { async getUser() { assert.fail('Image generation has no destination.'); } };
-  const provider = createUserViewDynamicImagePlugin(testDouble<NonNullable<Parameters<typeof createUserViewDynamicImagePlugin>[0]>>({ library, users })).providers[0];
+  const provider = folderProvider(folderArtwork(testDouble<ViewOptions>({ library, users })), 'UserView');
   const custom = { Type: 'Primary', Path: path.join(os.tmpdir(), 'custom-view.png'), DateModified: MIN_DATE };
   for (const images of [[], [custom]]) {
     assert.equal(await provider.hasChanged(value, testDouble<NonNullable<Parameters<typeof provider.hasChanged>[1]>>({ images })), false);

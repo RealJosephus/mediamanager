@@ -12,7 +12,7 @@ import { inspect } from 'node:util';
 import { createRuntime } from '../../src/runtime.js';
 import { createTestRuntime } from '../helpers/runtime.ts';
 import { MetadataRegistry } from '../../src/metadata/registry.js';
-import type { createUserViewDynamicImagePlugin } from '../../src/metadata/user-view-dynamic-image-provider.js';
+import type { folderProvider } from '../../plugins/folder-images/index.js';
 import type { NativeItemEntity } from '../../src/library/native-item-entity-contracts.js';
 import { validationExecutable } from '../../tools/validation/paths.ts';
 import { PluginHost } from '../../src/plugins/host.js';
@@ -348,8 +348,8 @@ test('runtime cancels detached view images before a late user lookup can enter c
     const user = await users.createUser({ Name: 'View owner' });
     const views = library.userViews, { registry } = views.metadata;
     assert.ok(registry instanceof MetadataRegistry);
-    const provider = requireFixture(registry.plugins().find(entry => entry.id === 'builtin-user-view-dynamic-images')?.providers[0],
-      'registered dynamic view images') as ReturnType<typeof createUserViewDynamicImagePlugin>['providers'][number];
+    const provider = requireFixture(registry.plugins().find(entry => entry.id === 'folder-images')?.providers.find(provider => provider.id === 'user-view-dynamic-images'),
+      'registered dynamic view images') as ReturnType<typeof folderProvider>;
     const id = '89b291e5eb2b4d7da527b766c97a584f';
     const getUser = users.getUser.bind(users);
     t.mock.method(users, 'getUser', async (value: string) => {

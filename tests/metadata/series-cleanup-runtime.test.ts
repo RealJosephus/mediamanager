@@ -198,7 +198,9 @@ test('postgres: actual Series cleanup promotes a linked episode and reroutes its
     onError: error => errors.push(failureProperty(error, 'stack') ?? String(error)) });
   // The native harness admits the library scheduler without starting background maintenance.
   assert.ok(!runtime.tasks.initialized);
-  for (const plugin of ['nfo', 'tmdb']) await runtime.plugins.setEnabled(plugin, false);
+  for (const plugin of runtime.plugins.list()) {
+    if (plugin.extensions.includes('metadata')) await runtime.plugins.setEnabled(plugin.id, false);
+  }
   const providers = runtime.metadata!.registry.plugins().flatMap(extension => extension.providers);
   const providerControls = { storageTypes: runtime.plugins.entries('storage').map(extension => extension.type).sort(),
     externalMetadataPlugins: runtime.plugins.entries('metadata').map(extension => extension.id),

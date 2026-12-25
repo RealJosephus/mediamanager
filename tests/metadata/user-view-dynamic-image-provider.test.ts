@@ -15,7 +15,8 @@ import { PostgresDatabase } from '../../src/database/postgres.js';
 import { DomainStore } from '../../src/database/domain-store.js';
 import { quoteIdentifier, tableDefinition } from '../../src/database/model.js';
 import { LibraryService } from '../../src/library/library-service.js';
-import { createUserViewDynamicImagePlugin } from '../../src/metadata/user-view-dynamic-image-provider.js';
+import { folderProvider } from '../../plugins/folder-images/index.js';
+import { folderArtwork, type FolderArtworkOptions } from '../../src/plugins/folder-artwork.js';
 import { ItemUpdateType } from '../../src/metadata/save-manager.js';
 import { dateTicks, idKey, MIN_DATE } from '../../src/library/records.js';
 import { internalImagePath } from '../../src/metadata/image-paths.js';
@@ -86,7 +87,7 @@ async function fixture(t: import('node:test').TestContext) {
   const user = { Id: id(100), Configuration: defaultConfiguration(),
     Policy: { ...defaultPolicy(), EnableAllFolders: true, BlockedMediaFolders: [] } };
   const users = { getUser: async (userId: unknown) => { assert.equal(idKey(userId), idKey(user.Id)); return user; } };
-  const provider = createUserViewDynamicImagePlugin({ library, users: testDouble<import('../../src/users/user-service.js').UserService>(users) }).providers[0];
+  const provider = folderProvider(folderArtwork({ library, users: testDouble<import('../../src/users/user-service.js').UserService>(users) }), 'UserView');
   const setViewType = async (ViewType: string) => {
     await database.update('BaseItems', { Id: view.Id }, { Data: JSON.stringify({ ViewType, DisplayParentId: idKey(id(3)) }) });
     // A direct fixture write has no metadata manager to publish its new live
@@ -139,7 +140,7 @@ test('a genuine local source image creates and saves a UserView thumbnail for mo
   assert.equal(await provider.hasChanged({ ...view, UserId: user.Id }, testDouble<NonNullable<Parameters<typeof provider.hasChanged>[1]>>({ images })), false);
   await setViewType('playlists');
   assert.equal(await provider.fetch({ ...view, ViewType: 'playlists' }, { images }), ItemUpdateType.ImageUpdate);
-  const production = createUserViewDynamicImagePlugin(testDouble<NonNullable<Parameters<typeof createUserViewDynamicImagePlugin>[0]>>({ library, users: { getUser: async () => user } })).providers[0];
+  const production = folderProvider(folderArtwork(testDouble<FolderArtworkOptions>({ library, users: { getUser: async () => user } })), 'UserView');
   assert.equal(await production.fetch({ ...view, Name: 'Movies 中影', ViewType: 'playlists' }, { images }), ItemUpdateType.ImageUpdate);
   assert.deepEqual(await sharp(await readFile(images[0].Path)).metadata().then(({ width, height }) => ({ width, height })), { width: 960, height: 540 });
   assert.deepEqual(await readdir(path.join(directory, 'cache', 'temp')), []);
@@ -262,7 +263,7 @@ for (const dialect of ['postgres']) {
     const Path = path.join(directory, 'metadata', 'views', idKey(view.Id));
     await mkdir(Path, { recursive: true });
     await database.update('BaseItems', { Id: view.Id }, { Path });
-    (library.userViews.metadata.registry as typeof library.userViews.metadata.registry & { register: (arg1: unknown) => unknown }).register(createUserViewDynamicImagePlugin(testDouble<NonNullable<Parameters<typeof createUserViewDynamicImagePlugin>[0]>>({ library, users: { getUser: async () => user } })));
+    (library.userViews.metadata.registry as typeof library.userViews.metadata.registry & { register: (arg1: unknown) => unknown }).register({ id: 'folder-images', name: 'Folder images', providers: [folderProvider(folderArtwork(testDouble<FolderArtworkOptions>({ library, users: { getUser: async () => user } })), 'UserView')] });
     const before = await database.rows('BaseItems'), beforeRelations = await database.rows('AncestorIds');
     const refreshOptions = { MetadataRefreshMode: 'Default', ImageRefreshMode: 'Default', ForceSave: true };
     const signal = AbortSignal.abort(Object.assign(new Error('Cancel metadata host before query'), { code: 'controlled-metadata-cancellation' }));

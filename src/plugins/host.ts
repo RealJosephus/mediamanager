@@ -426,16 +426,17 @@ class PluginScope {
 function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScope): PluginCapabilities {
   const frames = capabilities.mediaFrames;
   const channelImages = capabilities.channelImages;
-  if (!frames && !capabilities.archives && !capabilities.imageSize && !channelImages) return capabilities;
+  const folders = capabilities.folderArtwork;
+  if (!frames && !capabilities.archives && !capabilities.imageSize && !channelImages && !folders) return capabilities;
   // Preserve live configuration getters. An inactive package's cache cleanup
   // may use storage, but cannot open or retain a decoder.
   const { mediaFrames: ignored, archives: ignoredArchives, imageSize: ignoredSize,
-    channelImages: ignoredChannelImages, ...descriptors } = Object.getOwnPropertyDescriptors(capabilities);
+    channelImages: ignoredChannelImages, folderArtwork: ignoredFolders, ...descriptors } = Object.getOwnPropertyDescriptors(capabilities);
   const scoped = Object.defineProperties({}, descriptors);
   if (scope && capabilities.archives) Object.defineProperty(scoped, 'archives', {
     value: scopedArchives(capabilities.archives, scope), enumerable: true,
   });
-  if (scope && (frames || capabilities.imageSize || channelImages)) {
+  if (scope && (frames || capabilities.imageSize || channelImages || folders)) {
     const run = <T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> =>
       scope.track(Promise.resolve().then(async () => {
         signal.throwIfAborted();
@@ -443,6 +444,30 @@ function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScop
         signal.throwIfAborted();
         return result;
       }));
+    if (folders) {
+      const current = scope.controller.signal;
+      const artwork: typeof folders = {
+        get metadataPath() { current.throwIfAborted(); return folders.metadataPath; },
+        utcNow() { current.throwIfAborted(); return folders.utcNow(); },
+        async modified(path, context, root, caller) {
+          const signal = scopedSignal(caller, current);
+          return run(signal, () => folders.modified(path, context, root, signal));
+        },
+        async hasCandidates(item, caller) {
+          const signal = scopedSignal(caller, current);
+          return run(signal, () => folders.hasCandidates(item, signal));
+        },
+        async collage(item, context, root, caller) {
+          const signal = scopedSignal(caller, current);
+          return run(signal, () => folders.collage(item, context, root, signal));
+        },
+        async save(item, context, root, png, caller) {
+          const signal = scopedSignal(caller, current);
+          return run(signal, () => folders.save(item, context, root, png, signal));
+        },
+      };
+      Object.defineProperty(scoped, 'folderArtwork', { value: Object.freeze(artwork), enumerable: true });
+    }
     if (channelImages) {
       const channel: typeof channelImages = {
         async types(item, caller) {

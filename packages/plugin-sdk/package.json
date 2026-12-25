@@ -43,6 +43,7 @@
     "./core/xml-stream": "./core/xml-stream.js",
     "./metadata/people": "./metadata/people.js",
     "./metadata/frames": "./metadata/frames.js",
+    "./metadata/artwork": "./metadata/artwork.js",
     "./metadata/contract": "./metadata/contract.js",
     "./metadata/provider-ids": "./metadata/provider-ids.js",
     "./metadata/television": "./metadata/television.js",

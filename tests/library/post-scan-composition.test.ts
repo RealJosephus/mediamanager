@@ -326,10 +326,9 @@ async function compareComposition(t: import('node:test').TestContext, scenarioFi
   // Match the native host's explicit empty provider/saver lists through the
   // actual plugin lifecycle. Keep storage plugins and their application mounts.
   const storageTypes = runtime.plugins.entries('storage').map(extension => extension.type).sort();
-  for (const id of ['nfo', 'tmdb']) await runtime.plugins.setEnabled(id, false);
-  // This oracle host explicitly supplies no custom providers. The separate
-  // CollectionPoster runtime test exercises this builtin with real artwork.
-  runtime.metadata!.registry.unregister('builtin-collection-folder-images');
+  for (const plugin of runtime.plugins.list()) {
+    if (plugin.extensions.includes('metadata')) await runtime.plugins.setEnabled(plugin.id, false);
+  }
   const refreshedItemTypes = new Set(['AggregateFolder', 'UserRootFolder', 'CollectionFolder', 'Folder',
     ...byNameTypes.map(type => type.split('.').at(-1))]);
   const providerControls = {
