@@ -355,6 +355,14 @@ test('runtime external playlist repository runs XML and images before the commit
   const h = await harness(t);
   await h.reset();
   h.vfs.write = h.originalWrite;
+  const capabilities = h.vfs.capabilities.bind(h.vfs);
+  let denyXmlReplace = false, deniedXmlWrites = 0;
+  h.vfs.capabilities = filename => {
+    const granted = capabilities(filename);
+    if (!denyXmlReplace || filename !== '/fixture/lists/mix.xml') return granted;
+    deniedXmlWrites++;
+    return { ...granted, replace: false };
+  };
   const errors: unknown[] = [];
   const runtime = await createTestRuntime({ database: h.database, vfs: h.vfs, identityMap: h.identityMap,
     programDataPath: h.stateRoot, configurationDirectoryPath: path.join(h.stateRoot, 'config'),
@@ -405,14 +413,14 @@ test('runtime external playlist repository runs XML and images before the commit
     const xmlSaver = xmlPlugin.providers.find((provider: { id: string }) => provider.id === 'PlaylistXmlSaver');
     assert.ok(xmlSaver != null && 'validateSave' in xmlSaver && typeof xmlSaver.validateSave === 'function',
       'Expected an XML saver with a preflight hook.');
-    const originalValidate = xmlSaver.validateSave;
-    xmlSaver.validateSave = () => { throw new StorageError('not-supported', 'Controlled XML preflight failure'); };
+    denyXmlReplace = true;
     try {
       phases.length = 0;
       await assert.rejects(runtime.playlists!.update(playlistId, { user: testDouble<import('../../src/library/dto-contracts.js').DtoUser>(owner), ids: [id(2)] }), { code: 'not-supported' });
+      assert.ok(deniedXmlWrites > 0);
       assert.deepEqual(phases, []);
       assert.deepEqual((await h.snapshot()).links, [id(1), id(2), id(1)]);
-    } finally { xmlSaver.validateSave = originalValidate; }
+    } finally { denyXmlReplace = false; }
 
     // Image persistence is an independent phase after XML. Its failure
     // preserves the XML side effect but cannot commit BaseItems or the file.
@@ -454,5 +462,11 @@ test('runtime external playlist repository runs XML and images before the commit
     assert.equal(await bytes(h.vfs, accessPath('.m3u')), committedFile, 'ForceSave does not rewrite the external playlist file.');
     assert.ok(phases.filter((phase: { filename: string; }) => phase.filename === '/fixture/lists/mix.xml').length >= 2);
     assert.equal((await h.database.rows('BaseItems', { where: { Id: playlistId } }))[0].Path, identityPath('.m3u'));
-  } finally { queuedRefreshReady.resolve(); h.vfs.write = h.originalWrite; h.database.queryHook = null; await runtime.close(); }
+  } finally {
+    queuedRefreshReady.resolve();
+    h.vfs.write = h.originalWrite;
+    h.vfs.capabilities = capabilities;
+    h.database.queryHook = null;
+    await runtime.close();
+  }
 });
