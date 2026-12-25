@@ -325,6 +325,24 @@ export async function captureContinuation({ call, reader, other, token, otherTok
         await call('spoken-projection-' + selected, user + '/Items?Ids=' + selected + '&ProjectToMedia=true', { token });
         await call('spoken-continuation-' + selected, '/AudioBooks/NextUp?AlbumId=' + selected + '&UserId=' + reader.Id, { token });
       }
+      if (parent) {
+        const ids = albumId + ',' + parent.Id;
+        const favorite = user + '/FavoriteItems/' + albumId;
+        await call('spoken-favorite', favorite, { method: 'POST', token });
+        for (const [label, suffix] of Object.entries({
+          pair: '&Ids=' + ids, reverse: '&Ids=' + parent.Id + ',' + albumId,
+          folders: '&IncludeItemTypes=Folder,MusicAlbum', favorites: '&Filters=IsFavorite',
+          albums: '&IncludeItemTypes=MusicAlbum&Filters=IsFavorite',
+          tags: '&AlbumIds=' + albumId, directory: '&AlbumIds=' + parent.Id,
+          select: '&Ids=' + parent.Id + '&IncludeItemTypes=MusicAlbum',
+          only: '&Ids=' + albumId + '&IncludeItemTypes=Folder',
+          ignored: '&ExcludeItemIds=' + albumId + '&IncludeItemTypes=Folder',
+          similar: '&Ids=' + albumId + '&IncludeItemTypes=MusicAlbum',
+        })) await call('spoken-selection-' + label, base + '&Recursive=true' + suffix, { token });
+        await call('spoken-favorite-other', '/Users/' + other.Id + '/Items/' + albumId, { token: otherToken });
+        await call('spoken-favorite-delete', favorite + '/Delete', { method: 'POST', token });
+        await call('spoken-favorite-cleared', user + '/Items?Ids=' + ids, { token });
+      }
     }
     await call('home-view-' + type, user + '/Items/Resume?ParentId=' + row.Id + '&MediaTypes=' + media, { token });
     await call('home-view-legacy-' + type, '/Shows/NextUp?LegacyNextUp=true&UserId=' + reader.Id + '&ParentId=' + row.Id, { token });
@@ -343,5 +361,11 @@ export async function captureContinuation({ call, reader, other, token, otherTok
       pure: 'MediaTypes=Video&IncludeNextUp=false', newest: 'MediaTypes=Audio&StartIndex=1&Limit=1',
     })) await call('home-playing-' + index + '-' + mode, user + '/Items/Resume?' + query, { token });
     await call('home-playing-' + index + '-legacy', '/Shows/NextUp?LegacyNextUp=true&UserId=' + reader.Id, { token });
+  }
+  for (const state of ['played', 'unplayed']) {
+    await call('spoken-' + state, user + '/PlayedItems/' + albumId + (state === 'unplayed' ? '/Delete' : ''), { method: 'POST', token });
+    await call('spoken-' + state + '-members', user + '/Items?ParentId=' + albumId + '&Fields=ParentId', { token });
+    await call('spoken-' + state + '-summary', user + '/Items/' + albumId, { token });
+    await call('spoken-' + state + '-next', '/AudioBooks/NextUp?AlbumId=' + albumId + '&UserId=' + reader.Id, { token });
   }
 }
