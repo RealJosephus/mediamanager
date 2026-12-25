@@ -348,7 +348,7 @@ export class TrickplayGeneration {
           if (replace) await transaction.deleteWhere('TrickplayInfos', { ItemId: id });
           for (const { info } of layouts) {
             if (!replace) await transaction.delete('TrickplayInfos', { ItemId: id, Width: info.Width });
-            await transaction.insert('TrickplayInfos', info);
+            await transaction.insert('TrickplayInfos', { ...info });
           }
         }, { signal });
       } catch (error) {
