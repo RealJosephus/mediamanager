@@ -12,7 +12,11 @@ import pg from 'pg';
 import { alistBuildInputs } from '../../../tools/validation/alist-inputs.ts';
 
 /** Run an actual externally built AList with a new database and synthetic-only Local drive. */
-export async function startActualAList({ connectionString, evidenceDirectory, port: requestedPort = 0 }: { connectionString?: string; port?: number; evidenceDirectory?: string } = {}) {
+export async function startActualAList({ connectionString, evidenceDirectory, port: requestedPort = 0, webOrigin }: {
+  connectionString?: string; port?: number; evidenceDirectory?: string; webOrigin?: string;
+} = {}) {
+  if (webOrigin !== undefined && (!/^http:\/\/127\.0\.0\.1:\d+$/u.test(webOrigin)
+    || new URL(webOrigin).origin !== webOrigin || Number(new URL(webOrigin).port) < 1024)) throw new TypeError('Expected an isolated player origin.');
   await alistBuildInputs();
   const executable = path.resolve(process.env.MEDIAMANAGER_ALIST_EXECUTABLE!);
   if (!path.isAbsolute(executable)) throw new TypeError('An absolute actual AList executable path is required.');
@@ -49,7 +53,13 @@ export async function startActualAList({ connectionString, evidenceDirectory, po
     const listener = net.createServer(); listener.listen(requestedPort, '127.0.0.1'); await once(listener, 'listening');
     const port = listeningPort(listener); await new Promise<Error | undefined>(resolve => listener.close(resolve));
     const baseUrl = `http://127.0.0.1:${port}`;
-    await writeFile(path.join(data, 'config.json'), JSON.stringify({ force: true, scheme: { address: '127.0.0.1', http_port: port, https_port: -1 }, database: { type: 'postgres', dsn: endpoint.toString(), table_prefix: 'runtime_' }, log: { enable: false }, s3: { enable: false }, ftp: { enable: false }, sftp: { enable: false } }));
+    await writeFile(path.join(data, 'config.json'), JSON.stringify({
+      force: true, scheme: { address: '127.0.0.1', http_port: port, https_port: -1 },
+      database: { type: 'postgres', dsn: endpoint.toString(), table_prefix: 'runtime_' },
+      log: { enable: false }, s3: { enable: false }, ftp: { enable: false }, sftp: { enable: false },
+      ...webOrigin && { cors: { allow_origins: [webOrigin], allow_methods: ['GET', 'POST', 'HEAD', 'OPTIONS'],
+        allow_headers: ['Authorization', 'Content-Type', 'Accept', 'Range', 'If-Range'] } },
+    }));
     child = spawn(executable, ['server', '--data', data, '--log-std'], { cwd: root, windowsHide: true, env: { ...process.env, ALIST_ADMIN_PASSWORD: password }, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout!.on('data', (chunk) => { output += chunk; }); child.stderr!.on('data', (chunk) => { output += chunk; });
     let spawnError; child.on('error', error => { spawnError = error; });

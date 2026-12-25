@@ -36,7 +36,8 @@ function wave() {
 }
 
 test('actual current-source AList supports VFS byte access, network NFO and ffprobe', { skip: !executable || !connectionString ? 'Actual AList executable and isolated PostgreSQL are required.' : false }, async (t) => {
-  const service = await startActualAList({ connectionString, evidenceDirectory });
+  const webOrigin = 'http://127.0.0.1:39171';
+  const service = await startActualAList({ connectionString, evidenceDirectory, webOrigin });
   const requests: Array<{ method: undefined | string; path: string; apiCredential: boolean; password: boolean; cookie: boolean; range: null | string; lastModified: null | string; status: number; acceptRanges: null | string; contentRange: null | string; contentLength: null | string }> = [], checks: Array<{ operation: string; path?: string; sha256?: string; size?: number; cases?: number; passed?: boolean; consistency?: string; preserved?: boolean; identicalSaveSkipped?: boolean; codec?: unknown; duration?: unknown; sourceConsistency?: string; strongVersion?: boolean; restoredModificationTime?: string; rawRequests?: number }> = [];
   const registry = new StorageRegistry();
   registry.registerType('alist', (config: import('../../plugins/alist/adapter.js').AListConfiguration) => new AListAdapter(config, { authorization: async () => service.token,
@@ -55,6 +56,22 @@ test('actual current-source AList supports VFS byte access, network NFO and ffpr
     if (evidenceDirectory) {
       await mkdir(evidenceDirectory, { recursive: true });
       await writeFile(path.join(evidenceDirectory, 'actual-validation.json'), `${JSON.stringify({ service: 'current-source AList', database: 'postgres', driver: 'Local with synthetic-only root behind actual HTTP API', checks, requests, evidenceCredentials: 'redacted' }, null, 2)}\n`);
+    }
+  });
+  await t.test('browser authorization preflight allows only the configured loopback origin', async () => {
+    for (const origin of [webOrigin, 'http://127.0.0.1:39172']) {
+      const preflight = await fetch(service.baseUrl + '/api/fs/list', { method: 'OPTIONS', headers: {
+        Origin: origin, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'authorization,content-type',
+      } });
+      await preflight.body?.cancel();
+      if (origin === webOrigin) {
+        assert.equal(preflight.status, 204);
+        assert.equal(preflight.headers.get('access-control-allow-origin'), origin);
+        assert.match(preflight.headers.get('access-control-allow-headers') ?? '', /\bauthorization\b/iu);
+      } else {
+        assert.equal(preflight.status, 403);
+        assert.equal(preflight.headers.has('access-control-allow-origin'), false);
+      }
     }
   });
   const bytes = wave(); const mediaPath = '/network/中文 %2F # sample.wav';
