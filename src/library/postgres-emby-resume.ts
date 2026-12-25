@@ -74,9 +74,8 @@ export function buildEmbyResumePage(db: PostgresDatabase, query: PostgresItemQue
     ${preferredAudioData(db, user)}
     WHERE NOT i."IsVirtualItem" ${episodes ? `AND (${kind('i')} <> 'Episode' OR NOT ${standaloneSpecial(db, 'i')})` : ''}
   ), started AS (
-    SELECT title, max(last_played) AS latest,
-      CASE WHEN title LIKE 'book-%' THEN max(seq) ELSE min(seq) END AS anchor
-    FROM history WHERE finished OR partial GROUP BY title
+    SELECT DISTINCT ON (title) title, last_played AS latest, seq AS anchor
+    FROM history WHERE finished OR partial ORDER BY title, last_played DESC NULLS LAST, seq
   ), cards AS (
     SELECT DISTINCT ON (h.title) h."Id", s.latest, h.title
     FROM history h JOIN started s ON s.title = h.title

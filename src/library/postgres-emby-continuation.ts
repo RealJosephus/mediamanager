@@ -1,6 +1,6 @@
 import { quoteIdentifier as q } from '../database/model.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
-import { buildPostgresItemPageQuery } from '../database/postgres-item-query.js';
+import { buildPostgresItemPageQuery, nativeDateTextKey } from '../database/postgres-item-query.js';
 import type { ItemPagePlan, ItemVisibility } from '../database/postgres-item-query-contracts.js';
 import { postgresSignedPaddedInteger as padded } from '../database/postgres-query-expressions.js';
 import type { PostgresDatabase } from '../database/postgres.js';
@@ -57,20 +57,21 @@ export function buildEmbyContinuationPage(db: PostgresDatabase, selection: Selec
   const startIndex = Math.max(options.startIndex ?? 0, 0);
   const limit = options.limit == null ? undefined : Math.max(options.limit, 0);
   const page = (limit === undefined ? '' : ' LIMIT ' + bind(limit)) + (startIndex ? ' OFFSET ' + bind(startIndex) : '');
-  // Shows continue at the first gap following the earliest started episode.
-  // Spoken albums continue from the furthest started track. Played items
-  // after the cursor remain in the playback queue. The Items/Resume list
-  // for the same parent hides them and can request just real video positions.
+  // Both media types continue at the last played member, including when
+  // the user has gone back to an earlier chapter. Items/Resume hides
+  // completed entries after that point, while NextUp retains the full tail.
+  const date = nativeDateTextKey(sql.projection('preferred."LastPlayedDate"'));
   const filter = options.partialOnly ? ' WHERE NOT h.finished AND h.partial' : options.resume ? ' WHERE NOT h.finished' : '';
   const text = `WITH members AS (${members.text}),
     history AS (
       SELECT i."Id", m.${series ? '"Ordinal"' : '"__ordinal"'} AS seq,
-        preferred."Played" IS TRUE AS finished, preferred."PlaybackPositionTicks" > 0 AS partial
+        preferred."Played" IS TRUE AS finished, preferred."PlaybackPositionTicks" > 0 AS partial,
+        ${date} COLLATE "C" AS last_played
       FROM members m JOIN ${q(db.schemaName)}."BaseItems" i ON ${sql.guidLower('i."Id"')} = ${sql.guidLower('m."Id"')}
       ${history}
       ${series ? `WHERE NOT ${standaloneSpecial(db, 'i')}` : ''}
     ), started AS (
-      SELECT ${series ? 'min' : 'max'}(seq) AS seq FROM history WHERE finished OR partial
+      SELECT seq FROM history WHERE finished OR partial ORDER BY last_played DESC NULLS LAST, seq LIMIT 1
     ), resume AS (
       SELECT min(h.seq) AS seq FROM history h JOIN started s ON h.seq >= s.seq WHERE NOT h.finished
     ), queue AS (

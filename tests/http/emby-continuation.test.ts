@@ -10,8 +10,8 @@ import { createTestRuntime } from '../helpers/runtime.ts';
 
 export const requiredValidationServices = ['postgres'];
 
-// Observed against Emby Server 4.10.1.0, capture run 51724234561, with the
-// Web editor's EnableAudioResume setting. The two libraries share no state.
+// Emby Server 4.10.1.0, captures 51729901712 and 51730658447. Deliberately
+// separate the playback times, since rapid calls can share a stored second.
 test('Emby continuation keeps the authorized tail across seasons and spoken book tracks', { timeout: 90000 }, async t => {
   const temp = await realpath(os.tmpdir());
   const home = await mkdtemp(path.join(temp, 'mediamanager-queue-'));
@@ -156,9 +156,12 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   await database.insertBatch('BaseItems', [item('paper', 'Book', 'shelf', 'Book', {
     TopParentId: ids.shelf, Path: path.join(home, 'paper.epub') })]);
   assert.equal((await view()).CollectionType, 'books');
+  let time = Date.UTC(2026, 0, 1);
   const set = async (key: string, played = true, position = 0n, viewer = user.Id) => {
+    time += 2000;
     await database.upsert('UserData', postgresTestRow('UserData', {
       ItemId: ids[key], UserId: nativeGuid(viewer), CustomDataKey: ids[key], Played: played, PlaybackPositionTicks: position,
+      LastPlayedDate: played || position ? new Date(time).toISOString() : null,
     }));
   };
   const homeCards = async (query: string, expected: string[], count = expected.length) => {
@@ -236,21 +239,26 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
     await verify([2, 3, 4], 3, '&UserId=' + other.Id);
     await set(prefix + 3, false, 4800000000n);
     if (prefix !== 't') {
-      await homeCards(media, prefix === 'e' ? ['e2'] : ['b3']);
+      await homeCards(media, [prefix + 3]);
       await homeCards(media + '&IncludeNextUp=false', [prefix + 3]);
       await homeCards('&MediaTypes=Audio,Video', [prefix + 3]);
     }
-    const partial = await verify(prefix === 'e' ? [2, 3, 4] : [3, 4]);
-    await verify(prefix === 'e' ? [2] : [3], prefix === 'e' ? 3 : 2, '&Limit=1', token, resume);
+    const partial = await verify([3, 4]);
+    await verify([3], 2, '&Limit=1', token, resume);
     await verify([3], prefix === 'e' ? 1 : 2, '&IncludeNextUp=false&Limit=1', token, resume);
     assert.equal(partial.find((row: { Id: string }) => row.Id === id(prefix + 3)).UserData.PlaybackPositionTicks, 4800000000);
     await set(prefix + 3);
-    await verify(prefix === 'e' ? [2, 3, 4] : [4]);
-    await verify(prefix === 'e' ? [2, 4] : [4], prefix === 'e' ? 2 : 1, '', token, resume);
-    await verify(prefix === 'e' ? [2, 4] : [4], prefix === 'e' ? 2 : 1, '', token,
+    await verify([4]);
+    await verify([4], 1, '', token, resume);
+    if (prefix !== 't') await homeCards(media, [prefix + 4]);
+    await set(prefix + 1);
+    await verify([2, 3, 4]);
+    await verify([2, 4], 2, '', token, resume);
+    if (prefix !== 't') await homeCards(media, [prefix + 2]);
+    await verify([2, 4], 2, '', token,
       resume.split('&IncludeItemTypes=')[0] + '&MediaTypes=' + (prefix === 'e' ? 'Video' : 'Audio'));
     await set(prefix + 4);
-    await verify(prefix === 'e' ? [2, 3, 4] : []);
+    await verify([]);
     await set(prefix + 2);
     await verify([]);
     await set(prefix + 1, false);
