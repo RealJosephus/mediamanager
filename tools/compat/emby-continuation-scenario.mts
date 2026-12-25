@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import type { EmbyCaptureScenario, SectionItem } from './emby-section-items-scenario.mts';
+
+type Item = SectionItem & { Type: string; AlbumId?: string; SeriesId?: string; SeasonId?: string; IndexNumber?: number };
+type Page = { Items: Item[] };
+const fields = 'Chapters,ProductionYear,PremiereDate,Container';
+
+export async function captureContinuation({ call, reader, other, token, otherToken, items, instance, report }: EmbyCaptureScenario) {
+  const ffmpeg = process.env.MEDIAMANAGER_FFMPEG;
+  assert.ok(ffmpeg);
+  const generate = promisify(execFile);
+  const user = '/Users/' + reader.Id;
+  const adds = async (type: string, root: string, kinds: string[]) => {
+    const response = await call('add-' + type, '/Library/VirtualFolders?name=Controlled%20' + type +
+      '&collectionType=' + type + '&refreshLibrary=true', { method: 'POST', body: { LibraryOptions: {
+        PathInfos: [{ Path: root }], EnableRealtimeMonitor: false, EnableInternetProviders: false, SaveLocalMetadata: false,
+        MetadataSavers: [], TypeOptions: kinds.map(Type => ({ Type, MetadataFetchers: [], ImageFetchers: [] })),
+      } } });
+    assert.ok(response.status >= 200 && response.status < 300);
+    const deadline = Date.now() + 90000;
+    let indexed: Item[] = [];
+    while (Date.now() < deadline) {
+      const inventory = await call<Page>('scan-' + type, user + '/Items?Recursive=true&Fields=Path,AlbumId,SeriesId,IndexNumber&Limit=50', { token });
+      indexed = inventory.bodyJson?.Items?.filter(row => row.Path?.startsWith(root + path.sep)) ?? [];
+      if (indexed.filter(row => ['Audio', 'AudioBook', 'Episode'].includes(row.Type)).length === 4) break;
+      await delay(1000);
+    }
+    const parts = indexed.filter(row => ['Audio', 'AudioBook', 'Episode'].includes(row.Type))
+      .sort((a, b) => a.Path!.localeCompare(b.Path!));
+    assert.equal(parts.length, 4, 'Expected all files in ' + type);
+    return parts;
+  };
+
+  const shows = path.join(instance, 'series'), series = path.join(shows, 'Winter crossings (2025)');
+  const books = path.join(instance, 'audiobooks'), album = path.join(books, 'Glacier', 'Over the passes');
+  await mkdir(album, { recursive: true });
+  for (const index of [1, 2, 3, 4]) {
+    const season = index <= 2 ? 1 : 2, episode = (index - 1) % 2 + 1;
+    const directory = path.join(series, 'Season 0' + season);
+    await mkdir(directory, { recursive: true });
+    const base = path.join(directory, 'Winter crossings S0' + season + 'E0' + episode);
+    await generate(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'color=blue:size=128x72:rate=1',
+      '-t', '6', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', base + '.mp4']);
+    await writeFile(base + '.nfo', '<episodedetails><title>Winter ' + index + '</title><season>' + season +
+      '</season><episode>' + episode + '</episode></episodedetails>');
+    await generate(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono', '-t', '1200',
+      '-metadata', 'title=Pass ' + index, '-metadata', 'album=Over the passes', '-metadata', 'track=' + index,
+      '-metadata', 'artist=Glacier', '-metadata', 'album_artist=Glacier', '-c:a', 'flac', path.join(album, '0' + index + ' - Pass.flac')]);
+  }
+  await writeFile(path.join(series, 'tvshow.nfo'), '<tvshow><title>Winter crossings</title><year>2025</year></tvshow>');
+  const episodes = await adds('tvshows', shows, ['Series', 'Season', 'Episode']);
+  const seriesId = episodes[0].SeriesId;
+  assert.ok(seriesId);
+  await call('series-seasons', '/Shows/' + seriesId + '/Seasons?UserId=' + reader.Id + '&Fields=PrimaryImageAspectRatio', { token });
+  await call('all-episodes', '/Shows/' + seriesId + '/Episodes?IsVirtualUnaired=false&IsMissing=false&UserId=' +
+    reader.Id + '&Fields=' + fields, { token });
+
+  async function observe(kind: string, scope: string, parts: Item[]) {
+    const base = '/' + kind + '/NextUp?';
+    const route = base + scope + '&UserId=' + reader.Id;
+    const next = async (label: string, suffix = '&EnableTotalRecordCount=false&ExcludeLocationTypes=Virtual&Fields=' + fields) =>
+      call(kind + '-' + label, route + suffix, { token });
+    const mark = async (index: number, played = true) => {
+      const response = await call(kind + '-played-' + index + '-' + played, user + '/PlayedItems/' + parts[index].Id +
+        (played ? '' : '/Delete'), { token, method: 'POST' });
+      assert.ok(response.status < 300);
+    };
+    await next('initial');
+    await next('initial-card', '&Limit=1&Fields=PrimaryImageAspectRatio,CanDelete&ImageTypeLimit=1');
+    await next('initial-page', '&StartIndex=1&Limit=2');
+    await next('initial-zero', '&Limit=0');
+    await call(kind + '-global-initial', base + 'UserId=' + reader.Id, { token });
+    await mark(0);
+    await next('after-first');
+    await next('after-first-card', '&Limit=1');
+    await next('after-first-page', '&StartIndex=1&Limit=2&EnableTotalRecordCount=true');
+    await call(kind + '-global', base + 'UserId=' + reader.Id, { token });
+    await call(kind + '-other', base + scope + '&UserId=' + other.Id, { token: otherToken });
+    await call(kind + '-reader-over-other', base + scope + '&UserId=' + other.Id, { token });
+    await mark(2);
+    await next('after-gap');
+    await mark(3);
+    await next('last-played');
+    await mark(1);
+    await next('all-played');
+    await mark(1, false);
+    await next('one-cleared');
+  }
+  await observe('Shows', 'SeriesId=' + seriesId, episodes);
+  const tracks = await adds('audiobooks', books, ['Audio', 'AudioBook', 'MusicArtist', 'MusicAlbum']);
+  report.identities.itemNames = Object.fromEntries([...items, ...episodes, ...tracks].map(item => [item.Id, item.Name]));
+  const albumId = tracks[0].AlbumId;
+  await call('audio-book-views', user + '/Views', { token });
+  await call('audio-book-part', user + '/Items/' + tracks[0].Id, { token });
+  assert.ok(albumId);
+  await call('audio-book-album', user + '/Items/' + albumId, { token });
+  await call('audio-book-tracks', user + '/Items?ParentId=' + albumId + '&Fields=' + fields, { token });
+  await call('audio-book-missing', '/AudioBooks/NextUp?AlbumId=99999999&UserId=' + reader.Id, { token });
+  await call('audio-book-non-album', '/AudioBooks/NextUp?AlbumId=' + items[0].Id + '&UserId=' + reader.Id, { token });
+  await call('audio-book-missing-user', '/AudioBooks/NextUp?AlbumId=' + albumId, { token });
+  await observe('AudioBooks', 'AlbumId=' + albumId, tracks);
+}

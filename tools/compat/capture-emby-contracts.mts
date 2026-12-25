@@ -14,10 +14,11 @@ import { captureSearchHistory, captureSearchOrder } from './emby-search-history-
 import { captureHomeModel, captureHomeSections } from './emby-home-sections-scenario.mts';
 import type { EmbyRequestOptions, EmbyUser, SectionIdentities, SectionItem } from './emby-section-items-scenario.mts';
 import { captureSectionItems } from './emby-section-items-scenario.mts';
+import { captureContinuation } from './emby-continuation-scenario.mts';
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Official reference capture requires an isolated CI runner.');
 const scenario = process.env.MEDIAMANAGER_EMBY_CAPTURE_SCENARIO || 'user-copy';
-assert.ok(['user-copy', 'search-history', 'search-order', 'home-sections', 'home-model', 'section-items', 'transcoding', 'live-sources'].includes(scenario));
+assert.ok(['user-copy', 'search-history', 'search-order', 'home-sections', 'home-model', 'section-items', 'transcoding', 'live-sources', 'continuation'].includes(scenario));
 const root = await realpath(process.env.MEDIAMANAGER_EMBY_REFERENCE_ROOT!);
 const temporary = await realpath(process.env.RUNNER_TEMP!);
 assert.equal(path.dirname(root), temporary);
@@ -57,7 +58,8 @@ async function inventory(directory: string) {
 const archive = await describe(path.join(root, 'release.zip'));
 assert.equal(archive.sha256, input.expectedSha256);
 assert.equal(archive.bytes, input.expectedBytes);
-const scenarioProducerPath = scenario === 'section-items'
+const scenarioProducerPath = scenario === 'continuation' ? fileURLToPath(new URL('./emby-continuation-scenario.mts', import.meta.url))
+  : scenario === 'section-items'
   ? fileURLToPath(new URL('./emby-section-items-scenario.mts', import.meta.url))
   : scenario.startsWith('home-')
     ? fileURLToPath(new URL('./emby-home-sections-scenario.mts', import.meta.url))
@@ -243,7 +245,10 @@ try {
     await delay(500);
   }
   await call('actual-library-options', '/Library/VirtualFolders/Query');
-  if (scenario === 'live-sources') {
+  if (scenario === 'continuation') {
+    await captureContinuation({ call, reader, other, token, otherToken: otherLogin.AccessToken, items: libraryItems.Items,
+      report: scenarioReport, instance, restart: async () => { await stop(); launch(); await ready(); } });
+  } else if (scenario === 'live-sources') {
     const playlist = path.join(instance, 'test.m3u'), guide = path.join(instance, 'test.xml');
     await writeFile(playlist, '#EXTM3U\n#EXTINF:-1 tvg-id="a1" tvg-chno="1",Local channel\nhttp://127.0.0.1:1/original.ts\n');
     const now = Date.now();

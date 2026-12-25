@@ -16,6 +16,7 @@ on:
           - section-items
           - transcoding
           - live-sources
+          - continuation
 
 permissions:
   contents: read
@@ -53,6 +54,7 @@ jobs:
           node --check tools/compat/emby-search-history-scenario.mts
           node --check tools/compat/emby-home-sections-scenario.mts
           node --check tools/compat/emby-section-items-scenario.mts
+          node --check tools/compat/emby-continuation-scenario.mts
       - name: Fetch unchanged official release
         shell: pwsh
         run: ./tools/ci/fetch-emby-server.ps1
