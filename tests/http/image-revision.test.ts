@@ -90,7 +90,7 @@ test('the image collection revision protects positions, replacement bytes and pe
 });
 
 test('a writable gallery keeps original photo bytes separate from removable artwork', options, async t => {
-  const { database, adapter, call, readerLogin } = await images(t);
+  const { database, runtime, adapter, call, readerLogin } = await images(t);
   const original = await png('green'), cover = await png('red');
   const Path = 'Z:\\EditMedia\\Harbor.png', Id = ids.direct;
   await adapter.write!('/Harbor.png', original);
@@ -117,8 +117,24 @@ test('a writable gallery keeps original photo bytes separate from removable artw
   const after = await review();
   assert.notEqual(after.tag, before.tag);
   assert.notEqual(after.entries[0].Path, Path);
-  assert.deepEqual(Buffer.from(await (await call(primary + '?format=Png')).arrayBuffer()), cover);
+  const stored = await runtime.images.load(Id);
+  assert.equal(stored.images.length, 1);
+  const artwork = stored.images[0].Path;
+  assert.ok(artwork && artwork !== Path);
+  assert.deepEqual(await stored.imageAssets.read(artwork), cover);
+  // Jellyfin auto-orients a Photo with unknown orientation, even when
+  // serving a separate Primary. Compare its entire decoded image over HTTP.
+  const rendered = await call(primary + '?format=Png');
+  assert.equal(rendered.status, 200);
+  assert.equal(rendered.headers.get('content-type')?.split(';')[0], 'image/png');
+  const pixels = (bytes: Buffer) => sharp(bytes).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  assert.deepEqual(await pixels(Buffer.from(await rendered.arrayBuffer())), await pixels(cover));
+  const source = await call('/Items/' + Id + '/File');
+  assert.equal(source.status, 200);
+  assert.deepEqual(Buffer.from(await source.arrayBuffer()), original);
   assert.equal((await call(primary, 'DELETE', after.tag)).status, 204);
+  assert.deepEqual((await review()).entries, []);
+  await assert.rejects(stored.imageAssets.read(artwork), { code: 'not-found' });
   const file = await call('/Items/' + Id + '/File');
   assert.equal(file.status, 200);
   assert.deepEqual(Buffer.from(await file.arrayBuffer()), original);
