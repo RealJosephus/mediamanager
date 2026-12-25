@@ -94,6 +94,7 @@ import { buildSearchHintsPlan } from './search-hints.js';
 import { matchesPostgresUserViewGenre, queryPostgresUserViewGenrePage } from './postgres-user-view-genre-query.js';
 import { episodeVisibility, queryPostgresSeriesEpisodePage } from './postgres-series-episodes-query.js';
 import { buildEmbyContinuationPage } from './postgres-emby-continuation.js';
+import { buildEmbyEpisodeWindow, type EpisodeWindow } from './postgres-emby-episode-window.js';
 import { filterPostgresSimilarAccessRows, hasPostgresVisibleArtistRelation, localGenreTagSimilarQuery, queryPostgresLocalSimilarRows,
   queryPostgresMovieSimilarRows,
   resolvePostgresRemoteSimilarRows } from './postgres-similar-items-query.js';
@@ -3290,6 +3291,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }: ItemQueryExecutionOptions<Result>) {
     const projectToMedia = embyClient && query.projecttomedia === true;
     delete query.projecttomedia;
+    const episodeWindow: EpisodeWindow = { special: query.isspecialepisode, standalone: query.isstandalonespecial,
+      startItemId: query.startitemid };
+    delete query.isspecialepisode;
+    delete query.isstandalonespecial;
+    delete query.startitemid;
     let ownedSearchCollation: Awaited<ReturnType<typeof resolvePostgresSearchCollation>> | undefined;
     let folderLinks: Awaited<ReturnType<typeof createPostgresFolderLinksQuery>> | undefined;
     let folderCollections: Awaited<ReturnType<typeof createPostgresFolderCollectionCollapse>> | undefined;
@@ -3305,6 +3311,15 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }
     const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows });
     const suppliedParent = query.parentid ? navigation.byId.get(idKey(query.parentid)) : undefined;
+    const episodeSelector = episodeWindow.special !== undefined || episodeWindow.standalone !== undefined;
+    if (embyClient && suppliedParent && !query.ids?.length && (episodeSelector || query.isfolder === false ||
+      query.includeitemtypes?.length === 1 && query.includeitemtypes[0] === 'Episode')) {
+      const series = suppliedParent.Type === 'Season' ? resolveSeries(suppliedParent, navigation.byId)
+        : suppliedParent.Type === 'Series' ? suppliedParent : null;
+      if (series) episodeWindow.series = { id: series.Id, key: series.PresentationUniqueKey ||
+        createPresentationUniqueKey(series, { libraryOptions: this.options.libraryOptions }),
+        seasonId: suppliedParent.Type === 'Season' ? suppliedParent.Id : undefined };
+    }
     const playlist = embyClient && suppliedParent?.Type === 'Playlist' && requestedParentRow
       ? { Id: suppliedParent.Id, DateLastSaved: dateText(requestedParentRow.DateLastSaved) ?? MIN_DATE } : undefined;
     const expandQueue = !playlist && projectToMedia && projectsContainers(query);
@@ -3768,6 +3783,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         buildPostgresPlaylistVisibility(navigationRows, user, this.options.libraryOptions), descending)
       : expandQueue
       ? buildPostgresEmbyMediaPage(db, pageQuery, postgresQueryOptions, baseVisibility)
+      : embyClient && (episodeWindow.series || episodeSelector || episodeWindow.startItemId)
+      ? buildEmbyEpisodeWindow(db, pageQuery, postgresQueryOptions, baseVisibility, episodeWindow)
       : buildPostgresItemPageQuery(db, pageQuery, { ...postgresQueryOptions, includeOrdinal: typeof project === 'function' });
     if (typeof project === 'function') {
       const owner = folderCollections ?? folderLinks;

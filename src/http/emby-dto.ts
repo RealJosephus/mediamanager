@@ -60,6 +60,12 @@ export function embyAudioSources(value: unknown, selected?: unknown): unknown {
 }
 
 export function embyLibraryItem(value: unknown): unknown {
+  if (isObject(value) && value.Type === 'Episode' && value.ParentIndexNumber === 0) {
+    const { AirsBeforeSeasonNumber, AirsAfterSeasonNumber, AirsBeforeEpisodeNumber, ...episode } = value;
+    const season = AirsAfterSeasonNumber ?? AirsBeforeSeasonNumber;
+    return { ...episode, ...(season != null && { SortParentIndexNumber: season }),
+      ...(AirsBeforeEpisodeNumber != null && AirsAfterSeasonNumber == null && { SortIndexNumber: AirsBeforeEpisodeNumber }) };
+  }
   if (isObject(value) && (value.Type === 'Audio' || value.Type === 'AudioBook')) {
     const audio = value.Type === 'AudioBook' ? { ...value, Type: 'Audio', SupportsResume: true } : value;
     return embyAudioSources(audioTracks(audio));

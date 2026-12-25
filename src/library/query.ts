@@ -35,14 +35,15 @@ export interface EmbyTagPage {
   upperBound?: string;
 }
 
-type QueryFlag = SetMember<typeof bools> | 'wassearched' | 'canedititems' | 'groupprogramsbyseries' | 'hasaired' | 'isresumable' | 'isfolder' | 'projecttomedia' | 'likes' | 'favoriteorlikes';
+type QueryFlag = SetMember<typeof bools> | 'wassearched' | 'canedititems' | 'groupprogramsbyseries' | 'hasaired' | 'isresumable'
+  | 'isfolder' | 'projecttomedia' | 'likes' | 'favoriteorlikes' | 'isspecialepisode' | 'isstandalonespecial';
 type QueryList = Exclude<keyof typeof arrays, 'years'> | 'sortby' | 'sortorder' | 'videotypes' | 'seriesstatuses'
   | 'imagetypes' | 'audiolanguages' | 'subtitlelanguages' | 'artists' | 'albums' | 'genres' | 'studios' | 'tags' | 'officialratings'
   | 'personids' | 'persontypes' | 'albumids' | 'artistids' | 'albumartistids' | 'contributingartistids' | 'excludeartistids'
   | 'genreids' | 'studioids' | 'listitemids' | 'tagids';
 export type ParsedItemQuery = Partial<Record<QueryFlag, boolean>> & Partial<Record<QueryList, string[]>>
   & Partial<Record<SetMember<typeof integers> | SetMember<typeof doubles>, number>> & Partial<Record<SetMember<typeof strings>, string>>
-  & { years?: number[]; minparentalrating?: RatingScore; maxparentalrating?: RatingScore };
+  & { years?: number[]; minparentalrating?: RatingScore; maxparentalrating?: RatingScore; startitemid?: string };
 type QueryEntry = [name: string, value: unknown];
 const idLists = ['ids', 'excludeitemids'] as const;
 type QueryIdList = (typeof idLists)[number];
@@ -71,6 +72,7 @@ const sorts = new Map(Object.entries({ Default: 'SortName', AiredEpisodeOrder: '
 const scalarNames: Readonly<Record<string, string>> = {
   recursive: 'recursive', enabletotalrecordcount: 'enableTotalRecordCount', enableimages: 'enableImages', enableuserdata: 'enableUserData',
   collapseboxsetitems: 'collapseBoxSetItems', isfolder: 'isFolder', projecttomedia: 'projectToMedia',
+  isspecialepisode: 'isSpecialEpisode', isstandalonespecial: 'isStandaloneSpecial', startitemid: 'startItemId',
   isfavorite: 'isFavorite', isplayed: 'isPlayed', ismissing: 'isMissing', isunaired: 'isUnaired', islocked: 'isLocked', isplaceholder: 'isPlaceHolder',
   ismovie: 'isMovie', isseries: 'isSeries', issports: 'isSports', isnews: 'isNews', iskids: 'isKids',
   is3d: 'is3D', ishd: 'isHd', is4k: 'is4K', hassubtitles: 'hasSubtitles', hasoverview: 'hasOverview',
@@ -237,7 +239,7 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
   const query: ParsedItemQuery = {};
   const entries: QueryEntry[] = [...(input instanceof URLSearchParams ? input.entries() : Object.entries(input))];
   const boolNames: ReadonlySet<QueryFlag> = embyClient ? new Set([...bools, 'wassearched', 'canedititems',
-    'groupprogramsbyseries', 'hasaired', 'isfolder', 'projecttomedia']) : bools;
+    'groupprogramsbyseries', 'hasaired', 'isfolder', 'projecttomedia', 'isspecialepisode', 'isstandalonespecial']) : bools;
   for (const [key, names] of [['sortby', embyClient ? [...itemSortNames, 'DateLastSearched', 'ListItemOrder'] : itemSortNames], ['sortorder', sortOrderNames]] as const) {
     const values = enumCollection(entries, key, names);
     if (values.length) query[key] = values;
@@ -384,7 +386,7 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
       const number = Number(typeof value === 'string' ? value.trim() : value);
       if (!Number.isFinite(number)) { invalid(key); continue; }
       query[key] = number;
-    } else if (hasValue(strings, key)) {
+    } else if (hasValue(strings, key) || embyClient && key === 'startitemid') {
       if (seenScalars.has(key)) continue;
       seenScalars.add(key);
       const value = queryValues(raw)[0];
@@ -393,7 +395,7 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
     }
     else if (raw != null && raw !== '') unsupported(`Item query parameter '${name}' is not implemented.`);
   }
-  for (const key of ['parentid', 'userid', 'adjacentto'] as const) if (query[key]) {
+  for (const key of ['parentid', 'userid', 'adjacentto', 'startitemid'] as const) if (query[key]) {
     try { query[key] = guid(query[key].trim()); }
     catch { delete query[key]; invalid(key); }
   }

@@ -16,6 +16,7 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   const temp = await realpath(os.tmpdir());
   const home = await mkdtemp(path.join(temp, 'mediamanager-queue-'));
   const keys = ['root', 'library', 'folder', 'restricted', 'hidden', 'series', 'season1', 'season2', 'book', 'album', 'film',
+    'season0', 'standalone', 'before', 'after',
     ...['e', 'b', 't'].flatMap(prefix => [0, 1, 2, 3, 4].map(number => prefix + number))];
   const ids = Object.fromEntries(keys.map(key => [key, nativeGuid(randomUUID())]));
   const id = (key: string) => wireGuid(ids[key]);
@@ -177,6 +178,45 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   for (const path of ['/Shows/NextUp', '/AudioBooks/NextUp']) {
     assert.deepEqual(await (await request(path)).json(), { Items: [], TotalRecordCount: 0 });
   }
+  const specials = ['standalone', 'before', 'after'];
+  await database.insertBatch('BaseItems', [season(0), ...specials.map((key, index) =>
+    item(key, 'TV.Episode', 'season0', 'Video', { SeriesId: ids.series, SeasonId: ids.season0, ParentIndexNumber: 0,
+      SeriesPresentationUniqueKey: ids.series, IndexNumber: index + 1, Path: path.join(home, key + '.mp4'),
+      Data: JSON.stringify(index === 1 ? { AirsBeforeSeasonNumber: 1, AirsBeforeEpisodeNumber: 2 }
+        : index === 2 ? { AirsAfterSeasonNumber: 1 } : {}) }))]);
+  await database.insertBatch('AncestorIds', ['season0', ...specials].flatMap(key =>
+    (key === 'season0' ? ['series', 'folder'] : ['season0', 'series', 'folder']).map(parent =>
+      postgresTestRow('AncestorIds', { ItemId: ids[key], ParentItemId: ids[parent] }))));
+  const episodes = async (query: string, names: string[], count = names.length, parent = 'series') => {
+    const response = await request('/Users/' + user.Id + '/Items?ParentId=' + id(parent) +
+      '&IsFolder=false&Recursive=true&Fields=SpecialEpisodeNumbers&EnableImages=false&' + query);
+    const body = await response.text();
+    assert.equal(response.status, 200, query + ' ' + body);
+    const page = JSON.parse(body);
+    assert.equal(page.TotalRecordCount, count, query);
+    assert.deepEqual(page.Items.map((item: { Id: string }) => item.Id), names.map(id), query);
+    assert.equal(Object.hasOwn(page, 'StartIndex'), false);
+    return page.Items;
+  };
+  await episodes('', ['standalone', 'e1', 'before', 'e2', 'after', 'e3', 'e4']);
+  await episodes('IsSpecialEpisode=true', specials);
+  await episodes('IsSpecialEpisode=false', ['e1', 'e2', 'e3', 'e4']);
+  await episodes('IsStandaloneSpecial=true', ['standalone']);
+  const inline = await episodes('IsStandaloneSpecial=false', ['e1', 'before', 'e2', 'after', 'e3', 'e4']);
+  assert.deepEqual([inline[1].SortParentIndexNumber, inline[1].SortIndexNumber, inline[3].SortParentIndexNumber], [1, 2, 1]);
+  await episodes('IsSpecialEpisode=true&IsStandaloneSpecial=false', ['before', 'after']);
+  await episodes('IsStandaloneSpecial=false&StartIndex=1&Limit=2', ['before', 'e2'], 6);
+  await episodes('IsStandaloneSpecial=false', ['e1', 'before', 'e2', 'after'], 4, 'season1');
+  await episodes('StartItemId=' + id('e2'), [], 4);
+  await episodes('StartItemId=' + id('e3') + '&IsStandaloneSpecial=false&Limit=0', [], 2);
+  await episodes('StartItemId=' + id('e0') + '&Limit=0', []);
+  await episodes('StartItemId=' + randomUUID(), []);
+  const invalid = await request('/Items?ParentId=' + id('series') + '&IsSpecialEpisode=invalid');
+  assert.equal(invalid.status, 400);
+  await invalid.arrayBuffer();
+  await set('e1');
+  const continued = await (await request('/Shows/NextUp?SeriesId=' + id('series'))).json();
+  assert.deepEqual(continued.Items.map((item: { Id: string }) => item.Id), ['before', 'e2', 'after', 'e3', 'e4'].map(id));
   const schedule = '/LiveTv/Programs?LibrarySeriesId=' + id('series') + '&UserId=' + user.Id;
   assert.deepEqual(await (await request(schedule)).json(), { Items: [], TotalRecordCount: 0 });
   assert.equal((await request(schedule, token, false)).status, 403);

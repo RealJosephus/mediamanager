@@ -346,6 +346,9 @@ async function playSeries(page: Page, fixture: WebFixture, waitForView: () => Pr
         url.pathname.toLowerCase() === '/emby' + suffix.toLowerCase() && match(url);
     });
   const next = () => read('/Shows/NextUp', 'GET', url => url.searchParams.get('SeriesId') === series.Id);
+  const resumeCard = () => read('/Users/' + fixture.userId + '/Items/Resume', 'GET', url =>
+    url.searchParams.get('ParentId') === series.Id && url.searchParams.get('IncludeItemTypes') === 'Episode' &&
+    url.searchParams.get('Limit') === '1' && url.searchParams.get('EnableUserData') !== 'false');
   await visible('Web Shows').waitFor();
   await waitForView();
   await visible('Search').click();
@@ -354,17 +357,26 @@ async function playSeries(page: Page, fixture: WebFixture, waitForView: () => Pr
   await hit.waitFor();
   await waitForView();
   steps.push('series-search');
-  const [seasons, initial] = await Promise.all([read('/Shows/' + series.Id + '/Seasons'), next(), hit.click()]);
+  const [seasons, initial, listing, specials, schedule] = await Promise.all([
+    read('/Shows/' + series.Id + '/Seasons'), resumeCard(),
+    read('/Users/' + fixture.userId + '/Items', 'GET', url => url.searchParams.get('ParentId') === series.Id &&
+      url.searchParams.get('IsStandaloneSpecial') === 'false'),
+    read('/Users/' + fixture.userId + '/Items', 'GET', url => url.searchParams.get('ParentId') === series.Id &&
+      url.searchParams.get('IsSpecialEpisode') === 'true'),
+    read('/LiveTv/Programs', 'GET', url => url.searchParams.get('LibrarySeriesId') === series.Id), hit.click(),
+  ]);
   assert.equal(seasons.status(), 200);
   assert.equal(initial.status(), 200);
   const season = (await seasons.json()).Items[0];
   assert.equal(season.IndexNumber, 1);
+  assert.equal(specials.status(), 200);
+  assert.deepEqual((await specials.json()).Items, []);
+  assert.equal(schedule.status(), 200);
+  assert.deepEqual(await schedule.json(), { Items: [], TotalRecordCount: 0 });
   assert.deepEqual(await initial.json(), { Items: [], TotalRecordCount: 0 });
   await waitForView();
   const seriesPage = page.url();
   steps.push('series-not-started');
-  const [listing] = await Promise.all([read('/Shows/' + series.Id + '/Episodes', 'GET',
-    url => url.searchParams.get('SeasonId') === season.Id), visible(season.Name).click()]);
   assert.equal(listing.status(), 200);
   const episodes: Array<{ Name: string; Id: string; SeriesId: string; SeasonId: string; IndexNumber: number; UserData: { Played: boolean } }> =
     (await listing.json()).Items;
@@ -373,7 +385,7 @@ async function playSeries(page: Page, fixture: WebFixture, waitForView: () => Pr
   const lead = episodes[0];
   assert.equal(lead.SeriesId, series.Id);
   assert.equal(lead.SeasonId, season.Id);
-  const first = page.locator('.trackList:visible .listItemBody').filter({ hasText: 'Harbour' }).first();
+  const first = page.locator('.childrenItemsContainer:visible').getByText(/Harbour/u).filter({ visible: true }).first();
   await first.waitFor();
   await waitForView();
   steps.push('series-season-episodes');
@@ -388,7 +400,7 @@ async function playSeries(page: Page, fixture: WebFixture, waitForView: () => Pr
   assert.equal(saved.status, 200);
   assert.equal((await saved.json()).UserData.Played, true);
   steps.push('series-first-watched-readback');
-  const [changed] = await Promise.all([next(), page.goto(seriesPage)]);
+  const [changed] = await Promise.all([resumeCard(), page.goto(seriesPage)]);
   assert.equal(changed.status(), 200);
   const second = episodes[1];
   const card = await changed.json();

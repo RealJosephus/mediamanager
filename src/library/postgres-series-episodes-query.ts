@@ -68,7 +68,8 @@ function seasonKey(database: EpisodeQuerySchema, alias: string, fallbackSeriesKe
   END)`;
 }
 
-function extractedInteger(database: EpisodeQuerySchema, alias: string, property: string) {
+export function extractedInteger(database: EpisodeQuerySchema, alias: string,
+  property: 'AirsAfterSeasonNumber' | 'AirsBeforeSeasonNumber' | 'AirsBeforeEpisodeNumber') {
   const document = `${qualified(database, postgresSafeNativeItemDataFunctionName)}(${alias}."Type", ${alias}."Data")`;
   return `${nativeTextSql(database.schemaName).safeInt32(nativeTextSql(database.schemaName).fromProjection(`${document} ->> '${property}'`))}`;
 }

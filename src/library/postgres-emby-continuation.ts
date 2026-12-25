@@ -5,6 +5,7 @@ import type { ItemPagePlan, ItemVisibility } from '../database/postgres-item-que
 import { postgresSignedPaddedInteger as padded } from '../database/postgres-query-expressions.js';
 import type { PostgresDatabase } from '../database/postgres.js';
 import { preferredEpisodeDataJoin } from './postgres-next-up-query.js';
+import { standaloneSpecial } from './postgres-emby-episode-window.js';
 import { buildPostgresSeriesEpisodePageQuery, episodeVisibility } from './postgres-series-episodes-query.js';
 import { idKey } from './records.js';
 
@@ -64,6 +65,7 @@ export function buildEmbyContinuationPage(db: PostgresDatabase, selection: Selec
         preferred."Played" IS TRUE AS finished, preferred."PlaybackPositionTicks" > 0 AS partial
       FROM members m JOIN ${q(db.schemaName)}."BaseItems" i ON ${sql.guidLower('i."Id"')} = ${sql.guidLower('m."Id"')}
       ${history}
+      ${series ? `WHERE NOT ${standaloneSpecial(db, 'i')}` : ''}
     ), started AS (
       SELECT ${series ? 'min' : 'max'}(seq) AS seq FROM history WHERE finished OR partial
     ), resume AS (
