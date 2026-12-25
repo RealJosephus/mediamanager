@@ -10,7 +10,7 @@ import type { Localization } from '../core/i18n.js';
 import type { StorageFileSystem } from '../storage/files.js';
 import type { IdentityAccessMap, IdentityPrefix } from '../storage/identity-mapping.js';
 import type { QueryValues } from './binding.js';
-import type { RouteRegistrar } from './route-contracts.js';
+import type { RouteBindingContext, RouteRegistrar } from './route-contracts.js';
 
 const validatePathModel = { type: 'object', reference: 'ValidatePath', clrType: 'Jellyfin.Api.Models.EnvironmentDtos.ValidatePathDto' } satisfies JsonModelObjectRule;
 const validatePathSchema = { definitions: { ValidatePath: {
@@ -107,7 +107,26 @@ async function validateWritable(fileSystem: EnvironmentFileSystem, directory: st
   }, [() => published && target !== undefined && owner.vfs.delete(target), () => retained.close()], 'Path validation and cleanup failed.');
 }
 
-function bindValidatePath(value: unknown, source: string) {
+function directoryFields(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new BindingError('', 'A directory request is required.');
+  const fields = new Map<string, string>();
+  const supported = new Set(['path', 'includefiles', 'includedirectories', 'validatewriteable', 'validatewritable', 'isfile']);
+  for (const [name, field] of Object.entries(value)) {
+    const key = name.toLowerCase();
+    if (!supported.has(key) || field == null) continue;
+    if (typeof field !== 'string' && (key === 'path' || typeof field !== 'boolean'))
+      throw new BindingError(name, 'Invalid directory option.');
+    fields.set(key, String(field));
+  }
+  return fields;
+}
+
+function bindValidatePath(value: unknown, source: string, context: RouteBindingContext) {
+  if (context.embyClient) {
+    const fields = directoryFields(value);
+    return { Path: requiredPath(fields), IsFile: booleanValue(fields.get('isfile'), 'IsFile', null),
+      ValidateWritable: booleanValue(fields.get('validatewriteable') ?? fields.get('validatewritable'), 'ValidateWriteable', false) };
+  }
   if (value === null) throw new BindingError('', 'A non-empty request body is required.');
   const dto = bindJsonModel(value, { schema: validatePathSchema, root: validatePathModel, source });
   if (dto == null) throw new TypeError('Expected a bound path validation DTO.');
@@ -130,13 +149,12 @@ export function registerEnvironmentRoutes(add: RouteRegistrar, { fileSystem, loc
     if (!fileSystem) throw httpError(503, 'Storage is unavailable.');
     return fileSystem;
   };
-  add('GET', '/Environment/DirectoryContents', async context => {
-    const input = context.queryInput;
+  async function contents(input: ReturnType<typeof bindDirectory>, signal: AbortSignal) {
     // The designated controller treats a bare UNC server as an empty listing
     // before attempting filesystem enumeration, on every host platform.
     if (input.path.startsWith('\\\\') && input.path.lastIndexOf('\\') === 1) return [];
     let entries;
-    try { entries = await storage().readdir(input.path, { withFileTypes: true, signal: context.signal }); }
+    try { entries = await storage().readdir(input.path, { withFileTypes: true, signal }); }
     catch (error) {
       const code = () => failureProperty(error, 'code');
       const status = failureProperty(error, 'status') ?? failureProperty(error, 'statusCode')
@@ -155,7 +173,12 @@ export function registerEnvironmentRoutes(add: RouteRegistrar, { fileSystem, loc
       .map(entry => ({ Name: entry.name, Path: api.resolve(input.path, entry.name), Type: entry.isDirectory() ? 'Directory' : 'File' }));
     const compare = new Intl.Collator(localization?.context?.culture || 'en-US').compare;
     return result.sort((left, right) => compare(left.Path, right.Path));
-  }, { policy, bindQuery: bindDirectory });
+  }
+  add('GET', '/Environment/DirectoryContents', context => contents(context.queryInput, context.signal),
+    { policy, bindQuery: bindDirectory });
+  add('POST', '/Environment/DirectoryContents', context => context.embyClient
+    ? contents(bindDirectory(directoryFields(context.body)), context.signal) : notFound(),
+  { policy, body: true, allowForm: 'emby' });
 
   add('POST', '/Environment/ValidatePath', async ({ body, signal }) => {
     const { Path: identity, IsFile, ValidateWritable } = body;
@@ -167,7 +190,8 @@ export function registerEnvironmentRoutes(add: RouteRegistrar, { fileSystem, loc
       await validateWritable(fileSystem, identity, signal);
     }
     return noContent();
-  }, { policy, body: true, bodyParameter: 'validatePathDto', bodyType: validatePathModel.clrType, bindBody: bindValidatePath });
+  }, { policy, body: true, allowForm: 'emby', bodyParameter: 'validatePathDto', bodyType: validatePathModel.clrType,
+    bindBody: bindValidatePath });
 
   add('GET', '/Environment/Drives', async ({ signal }) => {
     const owner = storage();
