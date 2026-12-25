@@ -53,7 +53,8 @@ export async function captureContinuation({ call, reader, other, token, otherTok
       '-metadata', 'title=Pass ' + index, '-metadata', 'album=Over the passes', '-metadata', 'track=' + index,
       '-metadata', 'artist=Glacier', '-metadata', 'album_artist=Glacier', '-c:a', 'flac', path.join(album, '0' + index + ' - Pass.flac')]);
   }
-  await writeFile(path.join(series, 'tvshow.nfo'), '<tvshow><title>Winter crossings</title><year>2025</year></tvshow>');
+  await writeFile(path.join(series, 'tvshow.nfo'), '<tvshow><title>Winter crossings</title><year>2025</year>' +
+    '<mpaa>PG</mpaa><genre>Travel</genre><genre>Documentary</genre><tag>Alpine</tag><tag>Snow</tag></tvshow>');
   const episodes = await adds('tvshows', shows, ['Series', 'Season', 'Episode']);
   const seriesId = episodes[0].SeriesId;
   assert.ok(seriesId);
@@ -254,7 +255,8 @@ export async function captureContinuation({ call, reader, other, token, otherTok
       '-metadata', 'album=Under the sails', '-metadata', 'track=' + number, '-metadata', 'artist=Harbour',
       '-metadata', 'album_artist=Harbour', '-c:a', 'copy', path.join(secondBook, '0' + number + ' - Sail.flac')]);
   }
-  await writeFile(path.join(secondShow, '..', 'tvshow.nfo'), '<tvshow><title>Summer roads</title><year>2025</year></tvshow>');
+  await writeFile(path.join(secondShow, '..', 'tvshow.nfo'), '<tvshow><title>Summer roads</title><year>2024</year>' +
+    '<mpaa>PG-13</mpaa><genre>Adventure</genre><genre>Travel</genre><tag>Coast</tag></tvshow>');
   await mkdir(specials, { recursive: true });
   for (const [index, order] of ['', '<airsbefore_season>1</airsbefore_season><airsbefore_episode>2</airsbefore_episode>',
     '<airsafter_season>1</airsafter_season>'].entries()) {
@@ -309,6 +311,22 @@ export async function captureContinuation({ call, reader, other, token, otherTok
   for (const row of views.bodyJson!.Items) {
     const type = row.Name.replace('Controlled ', '');
     const media = type === 'tvshows' ? 'Video' : 'Audio';
+    if (type === 'tvshows') {
+      const base = '?UserId=' + reader.Id + '&ParentId=' + row.Id + '&IncludeItemTypes=Series&Recursive=true';
+      for (const endpoint of ['Items/Filters', 'Items/Filters2', 'Years', 'Genres', 'Tags', 'OfficialRatings']) {
+        await call('choices-' + endpoint.split('/').pop(), '/' + endpoint + base, { token });
+      }
+      for (const [label, filter] of Object.entries({
+        first: 'Limit=1', second: 'Limit=1&StartIndex=1', zero: 'Limit=0', empty: 'Limit=1&StartIndex=90',
+        totals: 'EnableTotalRecordCount=false', search: 'SearchTerm=13', reverse: 'SortOrder=Descending',
+      })) await call('ratings-' + label, '/OfficialRatings' + base + '&' + filter, { token });
+      for (const [label, filter] of Object.entries({
+        all: '', travel: 'Genres=Travel', genre: 'Genres=Documentary', tag: 'Tags=Alpine', year: 'Years=2024',
+        rating: 'OfficialRatings=PG', missing: 'OfficialRatings=TV-14', both: 'OfficialRatings=PG%7CPG-13',
+        genres: 'Genres=Documentary%7CAdventure', tags: 'Tags=Coast%7CSnow',
+        combined: 'Tags=Alpine&Genres=Documentary&OfficialRatings=PG&Years=2025', unknown: 'Tags=Unknown',
+      })) await call('filter-' + label, user + '/Items' + base + '&Fields=Genres,Tags,ProductionYear&' + filter, { token });
+    }
     if (type === 'audiobooks') {
       const base = user + '/Items?ParentId=' + row.Id + '&Fields=ParentId,Path,ChildCount&SortBy=SortName';
       for (const [label, suffix] of Object.entries({
