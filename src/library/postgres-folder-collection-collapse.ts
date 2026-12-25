@@ -6,7 +6,7 @@ import { failureProperty, withCleanup } from '../core/operation-failure.js';
 import { buildPostgresItemPageQuery } from '../database/postgres-item-query.js';
 import { withPostgresNativeQueryJitOff } from '../database/postgres-native-query-jit.js';
 import { nativeGuid } from '../users/native.js';
-import { makeNativeAbsolutePath } from '../metadata/playlist-items.js';
+import { makeNativeAbsolutePath } from './native-path.js';
 import { acquireNativeItemLinkOwner, publishNativeItemLinks } from './native-item-entity.js';
 import { EMPTY_ID, idKey, libraryError } from './records.js';
 import { nativeItemQueryColumns } from './postgres-native-item-query-projection.js';

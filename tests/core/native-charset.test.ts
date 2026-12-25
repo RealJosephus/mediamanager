@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { detectNativeCharset } from '../../src/core/native-charset.js';
-import { decodePlaylistText } from '../../src/metadata/playlist-items.js';
+import { decodePlaylistText } from '../../plugins/playlist-items/index.js';
 import { observeComparison, assertProjectedEqual } from '../comparison-observations.ts';
 import { recordCurrentOracleOnce } from '../helpers/current-oracle.ts';
 

@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { testFileSystem } from '../storage/plugin-files.ts';
 import { PlaylistFileWriter, preparePlaylistFile, serializePlaylistFile } from '../../src/library/playlist-file.js';
-import { parsePlaylist } from '../../src/metadata/playlist-items.js';
+import { parsePlaylist } from '../../plugins/playlist-items/index.js';
 
 const failureValue = (error: unknown): unknown => {
   const errorFields = error as Record<string, unknown> & { errors: readonly unknown[] };

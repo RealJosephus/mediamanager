@@ -1,4 +1,4 @@
-import { makeNativeAbsolutePath } from '../metadata/playlist-items.js';
+import { makeNativeAbsolutePath } from './native-path.js';
 import { nativeGuid } from '../users/native.js';
 import { nonemptyId, EMPTY_ID, idKey, libraryError } from './records.js';
 import { buildPostgresItemPageQuery, queryPostgresItemPage } from '../database/postgres-item-query.js';

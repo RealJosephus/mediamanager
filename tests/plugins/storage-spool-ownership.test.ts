@@ -11,7 +11,8 @@ import { setImmediate as immediate } from 'node:timers/promises';
 import { createConfiguredStorage } from '../../src/storage-bootstrap.js';
 import { networkXmlSpool } from '../../src/metadata/local-xml-sinks.js';
 import { preparePlaylistFile, serializePlaylistFile } from '../../src/library/playlist-file.js';
-import { parsePlaylistMemberRelation } from '../../src/metadata/playlist-member-source.js';
+import { parsePlaylistMemberRelation } from '../../plugins/playlist-items/playlist-member-source.js';
+import { memberLinks } from '../../src/plugins/member-links.js';
 import { PostgresLinkedChildrenStore } from '../../src/library/postgres-linked-children.js';
 import { createNativeItemCohort } from '../../src/library/native-item-cohort.js';
 import { newNativeItemEntity } from '../../src/library/native-item-entity.js';
@@ -125,8 +126,8 @@ test('independent XML and SQL playlist spools retain their original installed st
         expected = Buffer.from('#EXTM3U\n#EXTINF:3,First\nsong.mp3\n#EXTINF:3,Duplicate\nsong.mp3\n');
         await fs.writeFile(remote, expected); source = await storage.vfs.openRead('/remote/data.bin');
         const held = (async function* () { yield* source.stream; entered.resolve(); await release.promise; })();
-        importing = links.withSession(session => parsePlaylistMemberRelation(held, {
-          extension: '.m3u', linkedChildren: links, session, parentId, spoolRoot, fileSystem: storage.fileSystem,
+        importing = memberLinks(links).withSession(session => parsePlaylistMemberRelation(held, {
+          extension: '.m3u', session, parentId, spoolRoot, fileSystem: storage.fileSystem,
         }));
         void importing.catch(() => {}); await entered.promise;
       }

@@ -5,7 +5,7 @@ import { collectionFoldersForItem } from './collection-membership.js';
 import type { CollectionState } from './collection-membership.js';
 import { loadPostgresItemGraph } from './postgres-library-query.js';
 import { findPostgresLinkedChildByPath } from './postgres-linked-child-resolution.js';
-import { makeNativeAbsolutePath } from '../metadata/playlist-items.js';
+import { makeNativeAbsolutePath } from './native-path.js';
 import { nativeGuid } from '../users/native.js';
 import { hasFileProtocol } from './delete-permission.js';
 import { NAME_TYPES, idKey, nonemptyId, EMPTY_ID, libraryError } from './records.js';

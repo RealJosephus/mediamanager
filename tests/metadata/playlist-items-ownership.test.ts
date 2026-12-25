@@ -5,7 +5,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import { createPlaylistItemsPlugin } from '../../src/metadata/playlist-items.js';
+import { createPlaylistItemsPlugin } from '../../plugins/playlist-items/index.js';
+import { memberLinks } from '../../src/plugins/member-links.js';
 import { newNativeItemEntity, releaseNativeItemLinks } from '../../src/library/native-item-entity.js';
 import { PostgresLinkedChildrenStore } from '../../src/library/postgres-linked-children.js';
 import { StorageFileSystem } from '../../src/storage/files.js';
@@ -69,7 +70,7 @@ test('playlist provider releases parsed SQL links when PostgreSQL rejects the ne
     const session = new Proxy(options.session, { get(target, key) { return key === 'client' ? client : Reflect.get(target, key, target); } });
     return createWriter({ ...options, session });
   };
-  const provider = createPlaylistItemsPlugin({ fileSystem, linkedChildren: links, spoolRoot }).providers[0];
+  const provider = createPlaylistItemsPlugin({ fileSystem, linkedChildren: memberLinks(links), spoolRoot }).providers[0];
   const item = newNativeItemEntity('MediaBrowser.Controller.Playlists.Playlist'); Object.assign(item, { Id: playlistId, Path: playlistPath });
   const context = { localRoot: files, localPath: playlistPath,
     playlistLibraryRoots: async () => [files],
@@ -165,7 +166,7 @@ test('playlist provider releases actual SQL results when parsed relation, source
         if (selected && !injected) { injected = true; throw scenario.reason; }
       };
     }
-    const provider = createPlaylistItemsPlugin({ fileSystem, linkedChildren: links, spoolRoot }).providers[0];
+    const provider = createPlaylistItemsPlugin({ fileSystem, linkedChildren: memberLinks(links), spoolRoot }).providers[0];
     const item = newNativeItemEntity('MediaBrowser.Controller.Playlists.Playlist'); Object.assign(item, { Id: playlistId, Path: playlistPath });
     const context = { localRoot: files, localPath: playlistPath, playlistLibraryRoots: async () => [files],
       playlistFileExists: async (filename: string) => (await fileSystem.stat(filename)).isFile(),

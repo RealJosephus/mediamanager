@@ -13,7 +13,8 @@ import { LibraryService } from '../../src/library/library-service.js';
 import { createMetadataContextLoader } from '../../src/library/metadata-context.js';
 import { MetadataRegistry } from '../../src/metadata/registry.js';
 import { MetadataRefreshHost } from '../../src/metadata/refresh-host.js';
-import { createPlaylistItemsPlugin, parseM3uPlaylist } from '../../src/metadata/playlist-items.js';
+import { createPlaylistItemsPlugin, parseM3uPlaylist } from '../../plugins/playlist-items/index.js';
+import { memberLinks } from '../../src/plugins/member-links.js';
 import { preparePlaylistFile } from '../../src/library/playlist-file.js';
 import { PlaylistService } from '../../src/library/playlist-service.js';
 import { LocalAdapter } from '../../plugins/local/adapter.js';
@@ -72,7 +73,7 @@ for (const trackName of ['Rhythm & Blues.mp3', 'Rhythm &amp; Blues.mp3']) test('
     const loadContext = createMetadataContextLoader({fileSystem: testFileSystem,  store, library, linkedChildren, spoolRoot, vfs, identityMap });
     const itemCreation=new ItemCreationService({store,library,linkedChildren,loadContext});library.itemCreation=itemCreation;
     const registry = new MetadataRegistry();
-    registry.register(createPlaylistItemsPlugin({fileSystem: testFileSystem,  vfs, linkedChildren, spoolRoot }));
+    registry.register(createPlaylistItemsPlugin({fileSystem: testFileSystem,  vfs, linkedChildren: memberLinks(linkedChildren), spoolRoot }));
     const errors: unknown[] = [];
     const host = new MetadataRefreshHost(testDouble<NonNullable<ConstructorParameters<typeof MetadataRefreshHost>[0]>>({ registry, store, vfs, loadContext, linkedChildren,
       logger: { error: error => errors.push(error), warn: (error: unknown) => errors.push(error) },

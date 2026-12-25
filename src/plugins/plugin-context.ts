@@ -14,6 +14,7 @@ import type { PluginStateStore } from './plugin-state-store.js';
 import type { PluginMediaFramesCapability } from './media-frames.js';
 import type { PluginFolderArtworkCapability } from './folder-artwork.js';
 import type { PluginAlbumArtworkCapability } from './album-artwork.js';
+import type { PluginMemberLinksCapability } from './member-links.js';
 import type { PluginArchiveCapability } from './archives.js';
 import type { TunerConfigurationService } from './tuner-provider-types.js';
 import type { ChannelProvider } from './live-tv-contract.js';
@@ -135,6 +136,8 @@ export interface PluginLogger {
 }
 
 export interface PluginMetadataFilesCapability {
+  /** Read the source media via its own mapping, separate from metadata destinations. */
+  readonly media?: Pick<VirtualFileSystem, 'stat' | 'openRead'>;
   readonly vfs: Pick<VirtualFileSystem, 'stat' | 'openRead' | 'write' | 'delete' | 'mkdir' | 'resolve' | 'capabilities'>;
   readonly identityMap?: Pick<IdentityAccessMap, 'resolve'>;
   readonly spoolRoot?: string | null;
@@ -234,6 +237,7 @@ export interface PluginCapabilities {
   readonly channelImages?: PluginChannelImagesCapability;
   readonly folderArtwork?: PluginFolderArtworkCapability;
   readonly albumArtwork?: PluginAlbumArtworkCapability;
+  readonly memberLinks?: PluginMemberLinksCapability;
   /** Inspect an in-memory image. The filename is only a format hint. */
   readonly imageSize?: (bytes: Buffer, filename: string, signal?: AbortSignal) => Promise<{ Width: number; Height: number }>;
   readonly archives?: PluginArchiveCapability;
@@ -294,6 +298,7 @@ export function buildPluginCapabilities(raw: unknown): PluginCapabilities {
   const get = (key: string) => failureProperty(raw, key);
   const rawMetadataFiles = get('metadataFiles') as PluginMetadataFilesCapability | undefined;
   const metadataVfs = rawMetadataFiles?.vfs ?? get('metadataVfs') as VirtualFileSystem | undefined;
+  const mediaVfs = rawMetadataFiles?.media ?? get('vfs') as VirtualFileSystem | undefined;
   const metadataIdentityMap = rawMetadataFiles?.identityMap ?? get('metadataIdentityMap') as IdentityAccessMap | undefined;
   const spoolRoot = rawMetadataFiles?.spoolRoot !== undefined
     ? rawMetadataFiles.spoolRoot
@@ -331,7 +336,9 @@ export function buildPluginCapabilities(raw: unknown): PluginCapabilities {
   assign('liveTvSources', get('liveTvSources'));
   assign('fileSystem', get('fileSystem'));
   if (metadataVfs) {
-    assign('metadataFiles', Object.freeze({ vfs: metadataVfs, identityMap: metadataIdentityMap, spoolRoot }));
+    const media: PluginMetadataFilesCapability['media'] = mediaVfs && typeof mediaVfs.stat === 'function' && typeof mediaVfs.openRead === 'function'
+      ? Object.freeze({ stat: mediaVfs.stat.bind(mediaVfs), openRead: mediaVfs.openRead.bind(mediaVfs) }) : undefined;
+    assign('metadataFiles', Object.freeze({ vfs: metadataVfs, media, identityMap: metadataIdentityMap, spoolRoot }));
   }
   assign('users', users);
   assign('userData', rawUserData);
@@ -342,6 +349,7 @@ export function buildPluginCapabilities(raw: unknown): PluginCapabilities {
   assign('channelImages', get('channelImages'));
   assign('folderArtwork', get('folderArtwork'));
   assign('albumArtwork', get('albumArtwork'));
+  assign('memberLinks', get('memberLinks'));
   assign('imageSize', get('imageSize'));
   assign('archives', get('archives'));
   const metadata = get('metadata');

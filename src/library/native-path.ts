@@ -13,6 +13,20 @@ const videoItemTypes: ReadonlySet<unknown> = new Set(['Movie', 'Video', 'Episode
 const discTypes: ReadonlySet<unknown> = new Set(['Dvd', 'BluRay']);
 const playlistFileStates = new WeakMap<object, boolean>();
 
+export const isWindowsNativePath = (value: string | null | undefined) => /^[A-Za-z]:[\\/]|^\\\\/u.test(value ?? '');
+
+export function makeNativeAbsolutePath(folderPath: string | null | undefined, filePath: string): string;
+export function makeNativeAbsolutePath(folderPath: string | null | undefined, filePath: string | null | undefined): string | null | undefined;
+export function makeNativeAbsolutePath(folderPath: string | null | undefined, filePath: string | null | undefined) {
+  if (filePath == null || String(filePath).trim() === '') return filePath;
+  const windows = isWindowsNativePath(folderPath) || isWindowsNativePath(filePath), api = windows ? path.win32 : path.posix;
+  if (api.isAbsolute(filePath) && (!windows || filePath[0] !== '\\')) return filePath;
+  if (filePath.startsWith('\\\\')) return filePath;
+  const relative = filePath[0] === '\\' ? filePath.slice(1) : filePath;
+  try { return typeof folderPath === 'string' ? api.resolve(folderPath, relative) : filePath; }
+  catch { return filePath; }
+}
+
 function nativePathParts(value: unknown) {
   if (typeof value !== 'string' || !value) return null;
   const windows = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/u.test(value);

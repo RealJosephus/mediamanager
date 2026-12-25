@@ -8,7 +8,7 @@ import { stringifyNativeJson, parseLosslessJson, withNativeFloats } from '../../
 import { ScheduledTaskFileStore } from '../../src/tasks/scheduled-task-store.js';
 import { ServerConfigurationStore } from '../../src/core/server-configuration-store.js';
 import { readConfigurationFile } from '../../src/core/configuration-file.js';
-import { parsePlaylist } from '../../src/metadata/playlist-items.js';
+import { parsePlaylist } from '../../plugins/playlist-items/index.js';
 import { currentReaders, publicJsonBoundary, taskId, configurationValues, subtitleObservation, functionalSubtitle } from './current-readers.ts';
 import { assertProjectedEqual, observeComparison } from '../comparison-observations.ts';
 import { localStateStorage } from '../helpers/local-state-storage.ts';

@@ -1,40 +1,21 @@
 import path from 'node:path';
-import { ownStorageDirectory } from '../storage/ownership.js';
+import { ownStorageDirectory } from '@mediamanager/plugin-sdk/storage/ownership';
 import {randomUUID} from 'node:crypto';
-import {createNativeCharsetStreamDetector} from '../core/native-charset.js';
-import {nativeTextBytes,decodeNativeTextBytes} from '../database/native-text.js';
-import {quoteIdentifier as q} from '../database/model.js';
-import {clrTrim} from './whitespace.js';
-import {decodeNativeTextStream} from './native-text-stream.js';
-import {StreamCursor} from './local-xml-stream.js';
-import {XmlError} from '../core/xml.js';
-import { operationFailure } from '../core/operation-failure.js';
-import type { XmlNamespaces } from '../core/xml.js';
-import type { PostgresDatabase } from '../database/postgres.js';
-import type { NativeLinkSession } from '../library/native-item-entity-contracts.js';
-import type { StorageBytes } from '../storage/contracts.js';
-import type { StorageFileSystem } from '../storage/files.js';
-import type { ExactInteger } from '../storage/range.js';
+import {createNativeCharsetStreamDetector} from '@mediamanager/plugin-sdk/core/native-charset';
+import {clrTrim} from '@mediamanager/plugin-sdk/metadata/whitespace';
+import {decodeNativeTextStream} from '@mediamanager/plugin-sdk/metadata/native-text-stream';
+import {StreamCursor} from '@mediamanager/plugin-sdk/metadata/xml-cursor';
+import {XmlError} from '@mediamanager/plugin-sdk/core/xml';
+import { operationFailure } from '@mediamanager/plugin-sdk/core/operation-failure';
+import type { XmlNamespaces } from '@mediamanager/plugin-sdk/core/xml';
+import type { StorageBytes } from '@mediamanager/plugin-sdk/storage/contracts';
+import type { StorageFileSystem } from '@mediamanager/plugin-sdk/storage/files';
+import type { PluginMemberSession, PluginMemberWriter } from '@mediamanager/plugin-sdk/metadata/member-links';
 
-type Awaitable<Value> = Value | PromiseLike<Value>;
-export type PlaylistMemberSession = NativeLinkSession & Pick<PostgresDatabase, 'discardConnection'>;
 export type PlaylistSpoolFileSystem = Pick<StorageFileSystem, 'open' | 'createReadStream' | 'rm'> & Partial<Pick<StorageFileSystem, 'retainDirectory'>>;
-interface PlaylistMember { Type: 0 | 'Manual'; Path?: string | null; ItemId?: string }
-interface IndexedPlaylistEntry { number: ExactInteger; path: Uint8Array | null }
-export interface PlaylistMemberWriter {
-  count: bigint | number;
-  append(member: PlaylistMember): unknown;
-  finish(): unknown;
-  abort(): unknown;
-}
-export interface PlaylistMemberStore {
-  createWriter(options: { session: PlaylistMemberSession; parentId: string }): Awaitable<PlaylistMemberWriter>;
-  release(links: unknown, options: { session: PlaylistMemberSession }): unknown;
-}
 interface PlaylistMemberSourceOptions {
   extension: string;
-  linkedChildren: PlaylistMemberStore;
-  session: PlaylistMemberSession;
+  session: PluginMemberSession;
   parentId: string;
   spoolRoot?: string | null;
   fileSystem?: PlaylistSpoolFileSystem;
@@ -68,45 +49,47 @@ export function decodeM3uPath(value: string) {
   return new URLSearchParams('path=' + value.replaceAll('&', '%26')).get('path');
 }
 export const unescapePlaylistXml = (value: string | null | undefined) => value==null?value:value.replaceAll('&amp;','&').replaceAll('&apos;',"'").replaceAll('&quot;','"').replaceAll('&gt;','>').replaceAll('&lt;','<');
-async function parseText(source: AsyncIterable<string>, extension: string, session: PlaylistMemberSession,
-  writer: PlaylistMemberWriter, onDropFailure: (error: unknown) => void) {
-  const temporary=q('playlist_parse_'+randomUUID().replaceAll('-',''));
-  await session.client.query(extension==='.pls'?`CREATE TEMP TABLE ${temporary}(number bigint PRIMARY KEY,path bytea)`:`CREATE TEMP TABLE ${temporary}(name bytea PRIMARY KEY)`);
-  const errors=[];
-  try{
-    let first=true,extended=false,header=false;
-    for await(const line of lines(source)){
-      if(first){first=false;if(extension==='.pls'){header=line==='[playlist]';continue;}extended=line==='#EXTM3U';if(extended)continue;}
-      if(extension==='.pls'){
-        if(!header)continue;let prefix;if(line.startsWith('File'))prefix='File';else if(line.startsWith('Title'))prefix='Title';else if(line.startsWith('Length'))prefix='Length';else continue;
-        const equals=line.indexOf('='),contents=line.slice(equals+1);if(prefix==='Title'&&!contents)continue;
-        const raw=line.slice(prefix.length,equals),number=equals>=prefix.length&&/^[+-]?\d+$/u.test(raw)&&Number.isSafeInteger(Number(raw))?Number(raw):-1;
-        await session.client.query(`INSERT INTO ${temporary}(number,path) VALUES ($1,$2) ON CONFLICT(number) DO UPDATE SET path=${prefix==='File'?'EXCLUDED.path':`${temporary}.path`}`,[number,prefix==='File'?nativeTextBytes(contents):null]);
-      }else if(!extended){if(!line.startsWith('#'))await writer.append({Type:0,Path:line});}
-      else{
-        if(/^#EXT-X-VERSION:\d$/u.test(line))throw new SyntaxError('Playlist appears to be a HLS playlist. Use the HLS parser instead.');
-        if(/^#EXTINF:(-?\d*),(.*)$/u.test(line)||/^#(EXTALB|EXTART):(.*)$/u.test(line))continue;
-        const property=/^#(EXT.*):(.*)$/u.exec(line);
-        if(property){const result=await session.client.query(`INSERT INTO ${temporary}(name) VALUES ($1) ON CONFLICT DO NOTHING`,[nativeTextBytes(property[1])]);
-          if(!result.rowCount)throw new TypeError('An item with the same key has already been added.');continue;}
-        if(/^#(?!EXT)/u.test(line))continue;
-        await writer.append({Type:0,Path:decodeM3uPath(line)});await session.client.query(`DELETE FROM ${temporary}`);
+async function parseText(source: AsyncIterable<string>, extension: string, session: PluginMemberSession, writer: PluginMemberWriter) {
+  await session.withIndex(extension === '.pls' ? 'ordered' : 'unique', async index => {
+    let first = true, extended = false, header = false;
+    for await (const line of lines(source)) {
+      if (first) {
+        first = false;
+        if (index.kind === 'ordered') { header = line === '[playlist]'; continue; }
+        extended = line === '#EXTM3U';
+        if (extended) continue;
+      }
+      if (index.kind === 'ordered') {
+        if (!header) continue;
+        const prefix = ['File', 'Title', 'Length'].find(key => line.startsWith(key));
+        if (!prefix) continue;
+        const equals = line.indexOf('='), contents = line.slice(equals + 1);
+        if (prefix === 'Title' && !contents) continue;
+        const raw = line.slice(prefix.length, equals);
+        const position = equals >= prefix.length && /^[+-]?\d+$/u.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : -1;
+        await index.put(position, prefix === 'File' ? contents : undefined);
+      } else if (!extended) {
+        if (!line.startsWith('#')) await writer.append({ Type: 0, Path: line });
+      } else {
+        if (/^#EXT-X-VERSION:\d$/u.test(line)) throw new SyntaxError('Playlist appears to be a HLS playlist. Use the HLS parser instead.');
+        if (/^#EXTINF:(-?\d*),(.*)$/u.test(line) || /^#(EXTALB|EXTART):(.*)$/u.test(line)) continue;
+        const property = /^#(EXT.*):(.*)$/u.exec(line);
+        if (property) {
+          if (!await index.insert(property[1])) throw new TypeError('An item with the same key has already been added.');
+          continue;
+        }
+        if (/^#(?!EXT)/u.test(line)) continue;
+        await writer.append({ Type: 0, Path: decodeM3uPath(line) });
+        await index.clear();
       }
     }
-    if(first&&extension!=='.pls')throw new RangeError('Index was out of range.');
-    if(extension==='.pls')for(let after: ExactInteger | null=null;;){
-      const { rows }: { rows: IndexedPlaylistEntry[] } = await session.client.query<IndexedPlaylistEntry>(
-        `SELECT number,path FROM ${temporary} WHERE $1::bigint IS NULL OR number>$1 ORDER BY number LIMIT 128`, [after]);
-      if (!rows.length) break;
-      for (const row of rows) await writer.append({ Type: 0, Path: row.path == null ? null : decodeNativeTextBytes(row.path, 'runtime') });
-      after = rows[rows.length - 1].number;
+    if (first && index.kind !== 'ordered') throw new RangeError('Index was out of range.');
+    if (index.kind === 'ordered') {
+      for await (const value of index.values()) await writer.append({ Type: 0, Path: value });
     }
-  }catch(error){errors.push(error);}
-  try{await session.client.query(`DROP TABLE ${temporary}`);}
-  catch(error){errors.push(error);onDropFailure(error);}
-  if(errors.length)throw operationFailure(errors,'The playlist text parser failed to close.');
+  });
 }
-async function parseXml(source: AsyncIterable<string>, writer: PlaylistMemberWriter){
+async function parseXml(source: AsyncIterable<string>, writer: PluginMemberWriter){
   const cursor=new StreamCursor(source,{allowInternalDtd:true}),stack: string[]=[],namespaces: XmlNamespaces[]=[];let root=false,ended=false,head=false,wrongRoot=false;
   const errors=[];
   try{for(;;){const token=await cursor.readToken();if(token.type==='eof'){if(stack.length)throw new XmlError('Unexpected end of file.');break;}
@@ -129,14 +112,14 @@ async function parseXml(source: AsyncIterable<string>, writer: PlaylistMemberWri
 /** Freeze the bytes once for charset detection, then parse into SQL before any
  * path resolution. Whole-document parser failures therefore publish no links. */
 export async function parsePlaylistMemberRelation(source: StorageBytes, {
-  extension, linkedChildren, session, parentId, spoolRoot, fileSystem
+  extension, session, parentId, spoolRoot, fileSystem
 }: PlaylistMemberSourceOptions) {
   if(typeof spoolRoot!=='string'||!path.isAbsolute(spoolRoot))throw new TypeError('Playlist parsing requires a state-owned spool root.');
   if (!fileSystem) throw new TypeError('Playlist parsing requires storage access for the spool.');
   const owner=ownStorageDirectory(fileSystem,spoolRoot);fileSystem=owner.fileSystem;
   const filename=path.join(spoolRoot,`playlist-read-${randomUUID()}.tmp`),detector=createNativeCharsetStreamDetector();
-  let file: Awaited<ReturnType<PlaylistSpoolFileSystem['open']>> | undefined, writer: PlaylistMemberWriter | undefined;
-  let result: unknown, dropFailure: unknown, closed=false,hasShiftControls=false,finishing=false,dropFailed=false;const errors=[];
+  let file: Awaited<ReturnType<PlaylistSpoolFileSystem['open']>> | undefined, writer: PluginMemberWriter | undefined;
+  let result: unknown, closed=false,hasShiftControls=false,finishing=false;const errors=[];
   try{
     file=await fileSystem.open(filename,'wx');
     let inputBytes = 0;
@@ -149,21 +132,18 @@ export async function parsePlaylistMemberRelation(source: StorageBytes, {
     await file.close();closed=true;const detected=detector.finish().details?.[0];
     const encoding=['.wpl','.zpl'].includes(extension)?'utf-8':detected?.encoding&&detected.confidence>=Math.fround(0.5)?detected.encoding:'utf-8';
     const text=decodeNativeTextStream(fileSystem.createReadStream(filename),{encoding,hasShiftControls});
-    writer=await linkedChildren.createWriter({session,parentId});
-    if(['.wpl','.zpl'].includes(extension))await parseXml(text,writer);else await parseText(text,extension,session,writer,error=>{dropFailed=true;dropFailure=error;});
+    writer=await session.createWriter(parentId);
+    if(['.wpl','.zpl'].includes(extension))await parseXml(text,writer);else await parseText(text,extension,session,writer);
     finishing=true;result=await writer.finish();
   }catch(error){errors.push(error);if(writer&&!finishing)try{await writer.abort();}catch(error){errors.push(error);}}
   finally{
-    // Retire a connection with an uncertain parser TEMP table only after the
-    // member writer has had its own opportunity to drain and drop its table.
-    if(dropFailed)session.discardConnection(dropFailure);
     if(file&&!closed)try{await file.close();}catch(error){errors.push(error);}
     if(file)try{await fileSystem.rm(filename,{force:true});}catch(error){errors.push(error);}
     try{await owner.close();}catch(error){errors.push(error);}
   }
   // A completed SQL relation is still ours if spool cleanup prevents it from
   // reaching the caller. Release it on the same checked-out session.
-  if(errors.length&&result!==undefined)try{await linkedChildren.release(result,{session});}catch(error){errors.push(error);}
+  if(errors.length&&result!==undefined)try{await session.release(result);}catch(error){errors.push(error);}
   if(errors.length)throw operationFailure(errors,'The playlist source failed to close.');
   return result;
 }

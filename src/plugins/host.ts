@@ -16,6 +16,7 @@ import { createConfigurationBinding } from '../core/plugin-configuration.js';
 import { buildPluginCapabilities, type PluginCapabilities, type PluginConfigurationPage } from './plugin-context.js';
 import type { PluginFrameSource, PluginMediaFramesCapability } from './media-frames.js';
 import { scopedArchives } from './archives.js';
+import { scopedMemberLinks } from './member-links.js';
 import { PluginPageRegistry } from './configuration-pages.js';
 import { FilePluginStateStore } from './plugin-state-store.js';
 import { lyricSignalPositions, validateLyricExtension, copyLyricProviderResult } from '../lyrics/contract.js';
@@ -427,13 +428,16 @@ function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScop
   const frames = capabilities.mediaFrames;
   const channelImages = capabilities.channelImages;
   const folders = capabilities.folderArtwork, albums = capabilities.albumArtwork;
-  if (!frames && !capabilities.archives && !capabilities.imageSize && !channelImages && !folders && !albums) return capabilities;
+  if (!frames && !capabilities.archives && !capabilities.imageSize && !channelImages && !folders && !albums && !capabilities.memberLinks) return capabilities;
   // Preserve live configuration getters. An inactive package's cache cleanup
   // may use storage, but cannot open or retain a decoder.
   const { mediaFrames: ignored, archives: ignoredArchives, imageSize: ignoredSize,
-    channelImages: ignoredChannelImages, folderArtwork: ignoredFolders, albumArtwork: ignoredAlbums,
+    channelImages: ignoredChannelImages, folderArtwork: ignoredFolders, albumArtwork: ignoredAlbums, memberLinks: ignoredMembers,
     ...descriptors } = Object.getOwnPropertyDescriptors(capabilities);
   const scoped = Object.defineProperties({}, descriptors);
+  if (scope && capabilities.memberLinks) Object.defineProperty(scoped, 'memberLinks', {
+    value: scopedMemberLinks(capabilities.memberLinks, scope), enumerable: true,
+  });
   if (scope && capabilities.archives) Object.defineProperty(scoped, 'archives', {
     value: scopedArchives(capabilities.archives, scope), enumerable: true,
   });

@@ -1,18 +1,20 @@
+import type { PluginActivationContext } from '@mediamanager/plugin-sdk/plugin-context';
+import type { PluginMemberLinksCapability, PluginMemberWriter } from '@mediamanager/plugin-sdk/metadata/member-links';
 import path from 'node:path';
-import { detectNativeCharset } from '../core/native-charset.js';
-import { decodeNativeText, decodeNativeTextEncoding } from '../core/native-text.js';
-import { newNativeItemEntity, releaseNativeItemLinks } from '../library/native-item-entity.js';
-import { nativeDirectoryName, nativeFileName } from '../library/native-path.js';
-import { probeFileChanged } from '../storage/probe-lifecycle.js';
-import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
-import { child, readXml } from '../core/xml.js';
-import { MetadataImageAssets } from './image-assets.js';
-import { StorageError } from '../storage/errors.js';
+import { detectNativeCharset } from '@mediamanager/plugin-sdk/core/native-charset';
+import { decodeNativeText, decodeNativeTextEncoding } from '@mediamanager/plugin-sdk/core/native-text';
+import { newNativeItemEntity, releaseNativeItemLinks } from '@mediamanager/plugin-sdk/library/native-item-entity';
+import { nativeDirectoryName, nativeFileName, makeNativeAbsolutePath, isWindowsNativePath as windowsPath } from '@mediamanager/plugin-sdk/library/native-path';
+import { probeFileChanged } from '@mediamanager/plugin-sdk/storage/probe-lifecycle';
+import { ordinalIgnoreCaseKey } from '@mediamanager/plugin-sdk/storage/ordinal-comparer';
+import { child, readXml } from '@mediamanager/plugin-sdk/core/xml';
+import { MetadataImageAssets } from '@mediamanager/plugin-sdk/metadata/image-assets';
+import { StorageError } from '@mediamanager/plugin-sdk/storage/errors';
 import { decodeM3uPath, parsePlaylistMemberRelation, unescapePlaylistXml } from './playlist-member-source.js';
-import { failureProperty, operationFailure } from '../core/operation-failure.js';
-import type { ImageAssetFileSystem } from './image-assets.js';
-import type { PlaylistMemberSession, PlaylistMemberStore, PlaylistMemberWriter, PlaylistSpoolFileSystem } from './playlist-member-source.js';
-import type { VirtualFileSystem } from '../storage/vfs.js';
+import { failureProperty, operationFailure } from '@mediamanager/plugin-sdk/core/operation-failure';
+import type { ImageAssetFileSystem } from '@mediamanager/plugin-sdk/metadata/image-assets';
+import type { PlaylistSpoolFileSystem } from './playlist-member-source.js';
+import type { VirtualFileSystem } from '@mediamanager/plugin-sdk/storage/vfs';
 
 type Awaitable<Value> = Value | PromiseLike<Value>;
 interface PlaylistItem {
@@ -32,23 +34,16 @@ interface PlaylistProviderContext extends Partial<PlaylistPathContext> {
   localRoot?: string | null;
   accessPath?: string | null;
 }
-interface PlaylistStore extends PlaylistMemberStore {
-  withSession<Result>(operation: (session: PlaylistMemberSession) => Awaitable<Result>): Awaitable<Result>;
-  pages(links: unknown, options: { session: PlaylistMemberSession }): AsyncIterable<readonly { Path?: string | null }[]>;
-  flushReleases(): unknown;
-}
 interface PlaylistProviderOptions {
   fileSystem?: ImageAssetFileSystem & PlaylistSpoolFileSystem;
   vfs?: Pick<VirtualFileSystem, 'stat' | 'openRead'>;
-  linkedChildren?: PlaylistStore;
+  linkedChildren?: PluginMemberLinksCapability;
   spoolRoot?: string | null;
 }
 
 const playlistNativeType = 'MediaBrowser.Controller.Playlists.Playlist';
 export const playlistFileExtensions = Object.freeze(['.m3u', '.m3u8', '.pls', '.wpl', '.zpl']);
 const supported = new Set<string>(playlistFileExtensions);
-
-const windowsPath = (value: string | null | undefined) => /^[A-Za-z]:[\\/]|^\\\\/u.test(value ?? '');
 
 function extension(value: string | null | undefined) {
   const name = nativeFileName(value, { windows: windowsPath(value) });
@@ -178,18 +173,6 @@ export function parsePlaylist(bytes: Uint8Array, playlistExtension: string) {
   return [];
 }
 
-export function makeNativeAbsolutePath(folderPath: string | null | undefined, filePath: string): string;
-export function makeNativeAbsolutePath(folderPath: string | null | undefined, filePath: string | null | undefined): string | null | undefined;
-export function makeNativeAbsolutePath(folderPath: string | null | undefined, filePath: string | null | undefined) {
-  if (filePath == null || String(filePath).trim() === '') return filePath;
-  const windows = windowsPath(folderPath) || windowsPath(filePath), api = windows ? path.win32 : path.posix;
-  if (api.isAbsolute(filePath) && (!windows || filePath[0] !== '\\')) return filePath;
-  if (filePath.startsWith('\\\\')) return filePath;
-  const relative = filePath[0] === '\\' ? filePath.slice(1) : filePath;
-  try { return typeof folderPath === 'string' ? api.resolve(folderPath, relative) : filePath; }
-  catch { return filePath; }
-}
-
 async function resolvePlaylistPath(itemPath: string | null | undefined, playlistPath: string | null, roots: readonly string[], context: PlaylistPathContext) {
   let candidate = makeNativeAbsolutePath(nativeDirectoryName(playlistPath, { windows: windowsPath(playlistPath) }), itemPath);
   if (candidate == null) return nullReference();
@@ -261,12 +244,12 @@ export function createPlaylistItemsPlugin({ fileSystem, vfs, linkedChildren, spo
     try {
       const links = requireLinks();
       await links.withSession(async session => {
-        let parsed: unknown, writer: PlaylistMemberWriter | undefined, finishing = false;
+        let parsed: unknown, writer: PluginMemberWriter | undefined, finishing = false;
         try {
-          parsed = await parsePlaylistMemberRelation(handle.stream, { extension: itemExtension, linkedChildren: links, session,
+          parsed = await parsePlaylistMemberRelation(handle.stream, { extension: itemExtension, session,
             parentId: resultItem.Id, spoolRoot: context.spoolRoot ?? spoolRoot, fileSystem: context.fileSystem ?? fileSystem });
-          writer = await links.createWriter({ session, parentId: resultItem.Id });
-          for await (const page of links.pages(parsed, { session })) for (const row of page) {
+          writer = await session.createWriter(resultItem.Id);
+          for await (const page of session.pages(parsed)) for (const row of page) {
             const linked = await resolvePlaylistPath(row.Path, item.Path, roots, context);
             if (linked) await writer.append(linked);
           }
@@ -274,7 +257,7 @@ export function createPlaylistItemsPlugin({ fileSystem, vfs, linkedChildren, spo
         } catch (error) { errors.push(error); }
         finally {
           if (!finishing) try { await writer?.abort(); } catch (error) { errors.push(error); }
-          try { if (parsed !== undefined) await links.release(parsed, { session }); } catch (error) { errors.push(error); }
+          try { if (parsed !== undefined) await session.release(parsed); } catch (error) { errors.push(error); }
         }
       });
     } catch (error) { errors.push(error); }
@@ -305,4 +288,13 @@ export function createPlaylistItemsPlugin({ fileSystem, vfs, linkedChildren, spo
     }
   };
   return { id: 'playlist-items', name: 'Playlist Item Provider', providers: [provider], getMetadata };
+}
+
+export function activate(context: PluginActivationContext) {
+  context.onReady(async ({ metadataEnabled, fileSystem, metadataFiles, memberLinks }) => {
+    if (!metadataEnabled || !fileSystem || !memberLinks) return;
+    await context.register('metadata', createPlaylistItemsPlugin({
+      fileSystem, vfs: metadataFiles?.media, linkedChildren: memberLinks, spoolRoot: metadataFiles?.spoolRoot,
+    }));
+  });
 }

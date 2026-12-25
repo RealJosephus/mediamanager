@@ -15,7 +15,8 @@ import { PostgresLinkedChildrenStore } from '../../src/library/postgres-linked-c
 import { createPostgresTestDatabase, dropPostgresTestDatabase } from '../database/postgres-fixture.ts';
 import { nativeContainingFolderPath, setNativePlaylistFileState } from '../../src/library/native-path.js';
 import { mergeMetadata } from '../../src/metadata/merge.js';
-import { createPlaylistItemsPlugin } from '../../src/metadata/playlist-items.js';
+import { createPlaylistItemsPlugin } from '../../plugins/playlist-items/index.js';
+import { memberLinks } from '../../src/plugins/member-links.js';
 import { mapNativeItemRow } from '../../src/metadata/persistence.js';
 import { tableDefinition } from '../../src/database/model.js';
 import { parseLosslessJson } from '../../src/core/json.js';
@@ -95,7 +96,7 @@ function providerContext(input: { files: string[] }, sample: PlaylistProviderSam
 async function observeProvider(input: { files: string[]; }, sample: PlaylistProviderSample, stateRoot: string, relation: { linkedChildren: PostgresLinkedChildrenStore; spoolRoot: string; }) {
   const { linkedChildren, spoolRoot } = relation;
   const harness = providerContext(input, sample, stateRoot);
-  const provider = createPlaylistItemsPlugin({ fileSystem: testFileSystem, linkedChildren, spoolRoot }).providers[0];
+  const provider = createPlaylistItemsPlugin({ fileSystem: testFileSystem, linkedChildren: memberLinks(linkedChildren), spoolRoot }).providers[0];
   let result: Awaited<ReturnType<typeof provider.getMetadata>> | undefined;
   try {
     result = await provider.getMetadata({ Path: harness.itemPath }, harness.context);

@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import { parsePlaylistMemberRelation } from '../../src/metadata/playlist-member-source.js';
+import { parsePlaylistMemberRelation } from '../../plugins/playlist-items/playlist-member-source.js';
+import { memberLinks, withMemberSession } from '../../src/plugins/member-links.js';
 import { PostgresLinkedChildrenStore } from '../../src/library/postgres-linked-children.js';
 import { StorageFileSystem } from '../../src/storage/files.js';
 import { StorageRegistry, VirtualFileSystem, IdentityAccessMap } from '../../src/storage/index.js';
@@ -182,9 +183,9 @@ test('actual Local playlist parsers preserve PostgreSQL and reader failures whil
         return query(statement, ...args);
       };
       try {
-        const parsing = parsePlaylistMemberRelation(fileSystem.createReadStream(filename), {
-          extension: sample.extension, linkedChildren: links, session, parentId, spoolRoot, fileSystem,
-        }).then(value => { result = value; return value; });
+        const parsing = withMemberSession(links, session, importer => parsePlaylistMemberRelation(fileSystem.createReadStream(filename), {
+          extension: sample.extension, session: importer, parentId, spoolRoot, fileSystem,
+        })).then(value => { result = value; return value; });
         await assert.rejects(parsing, error => { failure = error; return true; });
       } finally { (session.client as { query: unknown }).query = query; }
     });
@@ -224,8 +225,8 @@ test('actual Local playlist parsers preserve PostgreSQL and reader failures whil
     }
     const afterFailure = await counts(); assert.deepEqual(afterFailure, { sets: 0, rows: 0, pins: 0 });
     selected = false;
-    recovered = await links.withSession(session => parsePlaylistMemberRelation(fileSystem.createReadStream(recoveryPath), {
-      extension: sample.extension, linkedChildren: links, session, parentId, spoolRoot, fileSystem,
+    recovered = await memberLinks(links).withSession(session => parsePlaylistMemberRelation(fileSystem.createReadStream(recoveryPath), {
+      extension: sample.extension, session, parentId, spoolRoot, fileSystem,
     }));
     const rows = await links.page(recovered); assert.deepEqual(rows.map(row => row.Path), ['song.mp3', 'song.mp3']);
     await links.release(recovered); recovered = undefined; await links.flushReleases();

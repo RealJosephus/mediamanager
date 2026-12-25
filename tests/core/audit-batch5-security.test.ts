@@ -407,7 +407,7 @@ test('SEC-5: shared-device revocation scopes endByDevice to the revoked user and
 });
 
 test('SEC-6: playlist path boundary rejects sibling prefix roots and SyncPlayGroup.create filters unauthorized NowPlayingQueue entries', async () => {
-  const { isWithinPlaylistRoot } = await import('../../src/metadata/playlist-items.js');
+  const { isWithinPlaylistRoot } = await import('../../plugins/playlist-items/index.js');
   const { ordinalIgnoreCaseKey } = await import('../../src/storage/ordinal-comparer.js');
   const { SyncPlayGroup } = await import('../../src/syncplay/group.js');
 

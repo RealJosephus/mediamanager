@@ -64,9 +64,10 @@ import { SplashscreenImageGenerator } from './images/splashscreen.js';
 import { MetadataImageAssets } from './metadata/image-assets.js';
 import { MetadataImages } from './metadata/images.js';
 import { MetadataUpdateHost } from './metadata/update-host.js';
-import { MetadataRegistry, MetadataSaveHost, MetadataRefreshHost, ProviderRefreshService, SeriesMetadataLifecycleHost, createLocalXmlPlugin, createMetadataContextLoader, createPlaylistItemsPlugin } from './metadata/index.js';
+import { MetadataRegistry, MetadataSaveHost, MetadataRefreshHost, ProviderRefreshService, SeriesMetadataLifecycleHost, createLocalXmlPlugin, createMetadataContextLoader } from './metadata/index.js';
 import { serverFriendlyName } from './configuration.js';
 import { albumArtwork } from './plugins/album-artwork.js';
+import { memberLinks } from './plugins/member-links.js';
 import { folderArtwork } from './plugins/folder-artwork.js';
 import { channelImages } from './plugins/channel-images.js';
 import { mediaFrames } from './plugins/media-frames.js';
@@ -619,7 +620,6 @@ export async function createRuntime(options: RuntimeOptions) {
         if (typeof getExternalIdInfo !== 'function') throw new TypeError('provider.getExternalIdInfo is not a function');
         return getExternalIdInfo.call(provider);
       }) }));
-    registry.register(createPlaylistItemsPlugin({ fileSystem, vfs, linkedChildren, spoolRoot }));
     loadContext = createMetadataContextLoader({ fileSystem, store, library, linkedChildren, spoolRoot, vfs, identityMap, metadataIdentityMap, get configuration() { return currentConfiguration(); }, contextExtensions: () => plugins.entries('context'),
       get metadataConfiguration() { return metadataOptions.metadataConfiguration ?? getMetadataConfiguration(); }, ignoreRule, externalData, logger });
     if (probe) probe.loadContext = loadContext;
@@ -984,6 +984,7 @@ export async function createRuntime(options: RuntimeOptions) {
     metadataIdentityMap, loadContext, seriesLifecycle, metadataImages, spoolRoot, fileSystem,
     imageSize: (bytes: Buffer, filename: string, signal?: AbortSignal) => imageProcessor.getImageSize(bytes, filename, { signal }),
     channelImages: channelImages(channels),
+    memberLinks: metadata ? memberLinks(linkedChildren) : undefined,
     folderArtwork: folderArtwork({ library, users, images: metadataImages, shutdown: userViews.refreshSignal }),
     albumArtwork: albumArtwork({ store, fileSystem, vfs, identityMap, metadataIdentityMap,
       get metadataPath() { return applicationPaths.metadataPath; },
