@@ -316,10 +316,15 @@ export async function captureContinuation({ call, reader, other, token, otherTok
       for (const endpoint of ['Items/Filters', 'Items/Filters2', 'Years', 'Genres', 'Tags', 'OfficialRatings']) {
         await call('choices-' + endpoint.split('/').pop(), '/' + endpoint + base, { token });
       }
-      for (const [label, filter] of Object.entries({
-        first: 'Limit=1', second: 'Limit=1&StartIndex=1', zero: 'Limit=0', empty: 'Limit=1&StartIndex=90',
-        totals: 'EnableTotalRecordCount=false', search: 'SearchTerm=13', reverse: 'SortOrder=Descending',
-      })) await call('ratings-' + label, '/OfficialRatings' + base + '&' + filter, { token });
+      for (const [facet, path] of [['ratings', 'OfficialRatings'], ['years', 'Years'], ['tags', 'Tags']]) {
+        for (const [label, filter] of Object.entries({
+          first: 'Limit=1', second: 'Limit=1&StartIndex=1', zero: 'Limit=0', empty: 'Limit=1&StartIndex=90',
+          totals: 'EnableTotalRecordCount=false', search: 'SearchTerm=13', reverse: 'SortOrder=Descending',
+          sorted: 'SortBy=SortName&SortOrder=Descending', title: 'SearchTerm=Winter', genre: 'Genres=Adventure',
+          prefix: 'NameStartsWith=P', lower: 'NameStartsWithOrGreater=Z', upper: 'NameLessThan=A',
+          played: 'IsPlayed=true', year: 'Years=2024', rating: 'OfficialRatings=PG', snow: 'Tags=Snow',
+        })) await call(facet + '-' + label, '/' + path + base + '&' + filter, { token });
+      }
       for (const [label, filter] of Object.entries({
         all: '', travel: 'Genres=Travel', genre: 'Genres=Documentary', tag: 'Tags=Alpine', year: 'Years=2024',
         rating: 'OfficialRatings=PG', missing: 'OfficialRatings=TV-14', both: 'OfficialRatings=PG%7CPG-13',
