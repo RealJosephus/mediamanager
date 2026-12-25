@@ -1,5 +1,5 @@
 import { ordinalIgnoreCaseEquals } from '@mediamanager/plugin-sdk/storage/ordinal-comparer';
-import type { MetadataExtension, MetadataProvider, ProviderIdTarget } from '@mediamanager/plugin-sdk/metadata/contract';
+import type { MetadataDiscoveryItem, MetadataExtension, MetadataProvider, ProviderIdTarget } from '@mediamanager/plugin-sdk/metadata/contract';
 
 interface ExternalUrlItem extends ProviderIdTarget {
   SeriesProviderIds?: object | null;
@@ -12,6 +12,36 @@ interface ExternalUrlProvider extends MetadataProvider {
 }
 const providerId = (item: ProviderIdTarget, key: string): unknown => Object.entries(item.ProviderIds ?? {}).find(([name]) => ordinalIgnoreCaseEquals(name, key))?.[1];
 export const defaultServer = 'https://musicbrainz.org';
+
+function identifierProviders(): MetadataProvider[] {
+  const audio = ['Audio', 'AudioBook'], album = [...audio, 'MusicAlbum'];
+  const rows: readonly [string, string, string | null, string[], ((item: MetadataDiscoveryItem & { IsMovie?: boolean | null }) => boolean)?][] = [
+    ['Comic Vine', 'ComicVine', null, ['Book']],
+    ['Comic Vine', 'ComicVine', 'Person', ['Person']],
+    ['Google Books', 'GoogleBooks', null, ['Book']],
+    ['IMDb', 'Imdb', null, ['Movie', 'MusicVideo', 'Series', 'Episode', 'Trailer', 'LiveTvProgram'],
+      item => item.Type !== 'LiveTvProgram' || item.IsMovie === true],
+    ['IMDb', 'Imdb', 'Person', ['Person']],
+    ['IMVDb', 'IMVDb', null, ['MusicVideo']],
+    ['ISBN', 'ISBN', null, ['Book']],
+    ['MusicBrainz', 'MusicBrainzAlbum', 'Album', album],
+    ['MusicBrainz', 'MusicBrainzAlbumArtist', 'AlbumArtist', audio],
+    ['MusicBrainz', 'MusicBrainzArtist', 'Artist', ['MusicArtist']],
+    ['MusicBrainz', 'MusicBrainzArtist', 'OtherArtist', album],
+    ['MusicBrainz', 'MusicBrainzRecording', 'Recording', audio],
+    ['MusicBrainz', 'MusicBrainzReleaseGroup', 'ReleaseGroup', album],
+    ['MusicBrainz', 'MusicBrainzTrack', 'Track', audio],
+    ['TheAudioDb', 'AudioDbAlbum', null, ['MusicAlbum']],
+    ['TheAudioDb', 'AudioDbArtist', 'Artist', ['MusicArtist']],
+    ['TheAudioDb', 'AudioDbAlbum', 'Album', audio],
+    ['TheAudioDb', 'AudioDbArtist', 'OtherArtist', album],
+    ['Zap2It', 'Zap2It', null, ['Series']],
+  ];
+  return rows.map(([Name, Key, Type, itemTypes, supports]) => ({
+    id: Key + (Type ?? '') + 'ExternalId', name: Name, kind: 'externalId', order: 0, itemTypes, supports,
+    getExternalIdInfo: () => ({ Name, Key, Type }),
+  }));
+}
 
 export function createExternalLinksPlugin(musicBrainzServer = defaultServer) {
   const rows = [
@@ -47,5 +77,5 @@ export function createExternalLinksPlugin(musicBrainzServer = defaultServer) {
       return id ? ['https://www.imdb.com/' + (item.Type === 'Person' ? 'name' : 'title') + '/' + id] : [];
     },
   });
-  return { id: 'external-links', name: 'External links', providers } satisfies MetadataExtension<ExternalUrlProvider>;
+  return { id: 'external-links', name: 'External links', providers: [...providers, ...identifierProviders()] } satisfies MetadataExtension;
 }

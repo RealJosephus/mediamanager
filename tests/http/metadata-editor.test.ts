@@ -122,6 +122,10 @@ test('PostgreSQL: metadata editor service and HTTP route preserve the elevated r
       { Name: 'TheMovieDb', Key: 'Tmdb', Type: 'Movie' },
       { Name: 'TheMovieDb', Key: 'TmdbCollection', Type: 'BoxSet' }
     ]);
+    await runtime.plugins.setEnabled('external-links', false);
+    assert.deepEqual((await runtime.metadataEditor.get(ids.movie, { user: adminUser })).ExternalIdInfos, direct.ExternalIdInfos.slice(1));
+    await runtime.plugins.setEnabled('external-links', true);
+    assert.deepEqual((await runtime.metadataEditor.get(ids.movie, { user: adminUser })).ExternalIdInfos, direct.ExternalIdInfos);
     assert.equal(direct.ContentType, 'tvshows');
     assert.deepEqual(direct.ContentTypeOptions, [
       { Name: 'Inherit', Value: '' }, { Name: 'Movies', Value: 'movies' }, { Name: 'Shows', Value: 'tvshows' }

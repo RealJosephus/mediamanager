@@ -69,31 +69,6 @@ const collectionTypes = new Set([
   'moviefavorites', 'moviegenres', 'moviegenre'
 ]);
 
-const supports = (...types: string[]) => (item: ExternalIdItem) => item.Type != null && types.includes(item.Type);
-const supportsAudio = (item: ExternalIdItem) => item.Type === 'Audio' || item.Type === 'AudioBook';
-const externalIds: (ExternalIdInfo & { supports(item: ExternalIdItem): boolean })[] = [
-  { Name: 'Comic Vine', Key: 'ComicVine', Type: null, supports: supports('Book') },
-  { Name: 'Comic Vine', Key: 'ComicVine', Type: 'Person', supports: supports('Person') },
-  { Name: 'Google Books', Key: 'GoogleBooks', Type: null, supports: supports('Book') },
-  { Name: 'IMDb', Key: 'Imdb', Type: null, supports: item => item.Type != null && ['Movie', 'MusicVideo', 'Series', 'Episode', 'Trailer'].includes(item.Type)
-    || item.Type === 'LiveTvProgram' && item.IsMovie === true },
-  { Name: 'IMDb', Key: 'Imdb', Type: 'Person', supports: supports('Person') },
-  { Name: 'IMVDb', Key: 'IMVDb', Type: null, supports: supports('MusicVideo') },
-  { Name: 'ISBN', Key: 'ISBN', Type: null, supports: supports('Book') },
-  { Name: 'MusicBrainz', Key: 'MusicBrainzAlbum', Type: 'Album', supports: item => supportsAudio(item) || item.Type === 'MusicAlbum' },
-  { Name: 'MusicBrainz', Key: 'MusicBrainzAlbumArtist', Type: 'AlbumArtist', supports: supportsAudio },
-  { Name: 'MusicBrainz', Key: 'MusicBrainzArtist', Type: 'Artist', supports: supports('MusicArtist') },
-  { Name: 'MusicBrainz', Key: 'MusicBrainzArtist', Type: 'OtherArtist', supports: item => supportsAudio(item) || item.Type === 'MusicAlbum' },
-  { Name: 'MusicBrainz', Key: 'MusicBrainzRecording', Type: 'Recording', supports: supportsAudio },
-  { Name: 'MusicBrainz', Key: 'MusicBrainzReleaseGroup', Type: 'ReleaseGroup', supports: item => supportsAudio(item) || item.Type === 'MusicAlbum' },
-  { Name: 'MusicBrainz', Key: 'MusicBrainzTrack', Type: 'Track', supports: supportsAudio },
-  { Name: 'TheAudioDb', Key: 'AudioDbAlbum', Type: null, supports: supports('MusicAlbum') },
-  { Name: 'TheAudioDb', Key: 'AudioDbArtist', Type: 'Artist', supports: supports('MusicArtist') },
-  { Name: 'TheAudioDb', Key: 'AudioDbAlbum', Type: 'Album', supports: supportsAudio },
-  { Name: 'TheAudioDb', Key: 'AudioDbArtist', Type: 'OtherArtist', supports: item => supportsAudio(item) || item.Type === 'MusicAlbum' },
-  { Name: 'Zap2It', Key: 'Zap2It', Type: null, supports: supports('Series') }
-];
-
 function capabilityError(message: string) {
   return libraryError(501, message);
 }
@@ -254,12 +229,10 @@ export class MetadataEditorService {
   async close() { this.#closed = true; await Promise.allSettled([...this.#pending]); }
 
   externalIdInfos(item: ExternalIdItem) {
-    return externalIds.filter(provider => provider.supports(item)).map(({ Name, Key, Type }) => ({ Name, Key, Type })).concat(
-      (this.library.options.externalUrlRegistry?.discover({ item, kind: 'externalId' }) ?? []).map(provider => {
-        const getExternalIdInfo = provider.getExternalIdInfo;
-        if (typeof getExternalIdInfo !== 'function') throw new TypeError('provider.getExternalIdInfo is not a function');
-        return getExternalIdInfo.call(provider);
-      }));
+    return (this.library.options.externalUrlRegistry?.discover({ item, kind: 'externalId' }) ?? []).map(provider => {
+      if (typeof provider.getExternalIdInfo !== 'function') throw new TypeError('provider.getExternalIdInfo is not a function');
+      return provider.getExternalIdInfo();
+    });
   }
 
   async get(itemId: string | undefined, options: EditorRequestOptions = {}) {

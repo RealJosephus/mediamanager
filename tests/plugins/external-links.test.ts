@@ -36,10 +36,21 @@ test('installed external links own their native configuration, overrides, and ad
   const urls = () => projectExternalUrls(album, state, { externalUrlRegistry });
   const albumUrls = (base: string) => [{ Name: 'MusicBrainz Album', Url: base + '/release/12345' }];
   const plugin = 'external-links';
+  const ids = (Type: string, IsMovie?: boolean) => {
+    const item = { Type, IsMovie };
+    return externalUrlRegistry.discover({ item, kind: 'externalId' }).map(provider => provider.getExternalIdInfo!());
+  };
   const first = await open();
   assert.deepEqual(projectExternalUrls(album, state), []);
   assert.deepEqual(urls(), []);
+  assert.deepEqual(ids('Book'), []);
   await first.install(path.resolve('plugins', plugin));
+  assert.deepEqual(ids('Book').map(entry => entry.Key), ['ComicVine', 'GoogleBooks', 'ISBN']);
+  assert.deepEqual(ids('LiveTvProgram', false), []);
+  assert.deepEqual(ids('LiveTvProgram', true), [{ Name: 'IMDb', Key: 'Imdb', Type: null }]);
+  assert.deepEqual(ids('Audio'), ids('AudioBook'));
+  assert.deepEqual(ids('Audio').map(entry => entry.Type),
+    ['Album', 'AlbumArtist', 'OtherArtist', 'Recording', 'ReleaseGroup', 'Track', 'Album', 'OtherArtist']);
   assert.deepEqual(urls(), albumUrls('https://music.example.test/library'));
   assert.deepEqual(first.configurationSnapshot(plugin).configuration, { MusicBrainzServer: 'https://music.example.test/library' });
   assert.equal(await readFile(filename, 'utf8'), xml);
@@ -51,11 +62,13 @@ test('installed external links own their native configuration, overrides, and ad
   assert.deepEqual(urls(), albumUrls('https://alternate.example.test/42'));
   await first.setEnabled(plugin, false);
   assert.deepEqual(urls(), []);
+  assert.deepEqual(ids('Audio'), []);
   await first.close();
   const next = await open();
   assert.deepEqual(urls(), []);
   await next.setEnabled(plugin, true);
   assert.deepEqual(urls(), albumUrls('https://alternate.example.test/42'));
+  assert.deepEqual(ids('Person').map(entry => entry.Key), ['ComicVine', 'Imdb']);
   await next.configure(plugin, { MusicBrainzServer: '' });
   assert.deepEqual(urls(), albumUrls('https://music.example.test/library'));
   await next.setEnabled(plugin, false);

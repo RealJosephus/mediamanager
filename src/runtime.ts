@@ -979,10 +979,7 @@ export async function createRuntime(options: RuntimeOptions) {
     imageSize: (bytes: Buffer, filename: string, signal?: AbortSignal) => imageProcessor.getImageSize(bytes, filename, { signal }),
     channelImages: channelImages(channels),
     memberLinks: metadata ? memberLinks(linkedChildren) : undefined,
-    externalIdInfos: (item: { Type: string }) => registry.discover({ item, kind: 'externalId' }).map(provider => {
-      if (typeof provider.getExternalIdInfo !== 'function') throw new TypeError('provider.getExternalIdInfo is not a function');
-      return provider.getExternalIdInfo();
-    }),
+    externalIdInfos: (item: { Type: string }) => metadataEditor.externalIdInfos(item),
     folderArtwork: folderArtwork({ library, users, images: metadataImages, shutdown: userViews.refreshSignal }),
     albumArtwork: albumArtwork({ store, fileSystem, vfs, identityMap, metadataIdentityMap,
       get metadataPath() { return applicationPaths.metadataPath; },
