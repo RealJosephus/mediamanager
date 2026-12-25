@@ -279,7 +279,9 @@ export async function captureContinuation({ call, reader, other, token, otherTok
       '-metadata', 'album_artist=Harbour', '-c:a', 'copy', path.join(secondBook, '0' + number + ' - Sail.flac')]);
   }
   await writeFile(path.join(secondShow, '..', 'tvshow.nfo'), '<tvshow><title>Summer roads</title><year>2024</year>' +
-    '<mpaa>PG-13</mpaa><genre>Adventure</genre><genre>Travel</genre><tag>Coast</tag></tvshow>');
+    '<mpaa>PG-13</mpaa><genre>Adventure</genre><genre>Travel</genre><tag>Coast</tag>' +
+    '<tag>Zebra</tag><tag>Snow</tag><tag>Snow bloom</tag><tag>Alpine snow</tag><tag>Ice-Snow</tag>' +
+    '<tag>Country snowfall</tag><tag>North coast</tag><tag>Blue skies</tag></tvshow>');
   await mkdir(specials, { recursive: true });
   for (const [index, order] of ['', '<airsbefore_season>1</airsbefore_season><airsbefore_episode>2</airsbefore_episode>',
     '<airsafter_season>1</airsafter_season>'].entries()) {
@@ -371,6 +373,24 @@ export async function captureContinuation({ call, reader, other, token, otherTok
         missing: 'SearchTerm=Snow&Years=2024&Limit=2', rating: 'SearchTerm=Snow&OfficialRatings=PG&Limit=2',
         genre: 'SearchTerm=Snow&Genres=Documentary&Limit=2',
       })) await call('labelquery-' + label, '/Tags?UserId=' + reader.Id + '&' + filter, { token });
+      const tags = await call<Page>('tagpaging-index', '/Tags' + base, { token });
+      const snow = tags.bodyJson?.Items.find(tag => tag.Name === 'Snow');
+      assert.ok(snow);
+      for (const [label, filter] of Object.entries({
+        any: 'SearchTerm=Snow', together: 'SearchTerm=Country%20snow', reversed: 'SearchTerm=snow%20country',
+        prefix: 'SearchTerm=sno', initial: 'SearchTerm=s', partial: 'SearchTerm=sn', anywhere: 'SearchTerm=now',
+        combined: 'SearchTerm=sno%20cou', second: 'SearchTerm=country', punctuation: 'SearchTerm=Ice%20Sno',
+        off: 'SearchTerm=snow&StartIndex=1', large: 'SearchTerm=snow&Limit=100', first: 'Limit=1',
+        empty: 'Limit=0', noCount: 'EnableTotalRecordCount=false&Limit=2', sort: 'SortOrder=Descending',
+        greater: 'NameStartsWithOrGreater=Snow', less: 'NameLessThan=Snow', equal: 'NameStartsWith=Snow',
+        ids: 'Ids=' + snow.Id, tag: 'TagIds=' + snow.Id, include: 'Tags=Snow', no: 'Tags=Missing',
+        excluded: 'ExcludeTags=Snow', played: 'IsPlayed=false', favorite: 'IsFavorite=false',
+        movies: 'IncludeItemTypes=Movie', never: 'IncludeItemTypes=Audio', noType: 'ExcludeItemTypes=Series',
+        isNotRecursive: 'Recursive=false', parent: 'ParentId=' + row.Id,
+        nested: 'ParentId=' + row.Id + '&Recursive=true', inSeries: 'ParentId=' + row.Id + '&IncludeItemTypes=Series',
+        genre: 'Genres=Travel', genreId: 'GenreIds=0', year: 'Years=2025', byHeader: 'MediaTypes=Video',
+        aired: 'IsAiring=false', kind: 'IsFolder=false', missing: 'HasOverview=true',
+      })) await call('tagpaging-' + label, '/Tags?UserId=' + reader.Id + '&' + filter, { token });
       const current = await call<{ Id: string }>('labels-editor', '/Users/Me');
       for (const [label, filter] of Object.entries({
         all: '', tv: 'IncludeItemTypes=Series', sorted: 'IncludeItemTypes=Series&SortBy=SortName',
