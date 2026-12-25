@@ -15,7 +15,7 @@ export const requiredValidationServices = ['postgres'];
 test('Emby continuation keeps the authorized tail across seasons and spoken book tracks', { timeout: 90000 }, async t => {
   const temp = await realpath(os.tmpdir());
   const home = await mkdtemp(path.join(temp, 'mediamanager-queue-'));
-  const keys = ['root', 'library', 'folder', 'hidden', 'series', 'season1', 'season2', 'book', 'album', 'film',
+  const keys = ['root', 'library', 'folder', 'restricted', 'hidden', 'series', 'season1', 'season2', 'book', 'album', 'film',
     ...['e', 'b', 't'].flatMap(prefix => [0, 1, 2, 3, 4].map(number => prefix + number))];
   const ids = Object.fromEntries(keys.map(key => [key, nativeGuid(randomUUID())]));
   const id = (key: string) => wireGuid(ids[key]);
@@ -83,6 +83,8 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   await database.insertBatch('BaseItems', [root,
     item('library', 'CollectionFolder', 'root', 'Unknown', { TopParentId: null, Path: path.join(programDataPath, 'root', 'default', 'Queue'),
       Data: JSON.stringify({ PhysicalFolderIds: [ids.folder] }) }),
+    item('restricted', 'CollectionFolder', 'root', 'Unknown', { TopParentId: null, Path: path.join(programDataPath, 'root', 'default', 'Restricted'),
+      Data: JSON.stringify({ PhysicalFolderIds: [ids.hidden] }) }),
     item('folder', 'Folder', null), item('hidden', 'Folder', null, 'Unknown', { TopParentId: ids.hidden }),
     rootItem('series', 'TV.Series'), season(1), season(2), rootItem('book', 'Folder'),
     rootItem('album', 'Audio.MusicAlbum'), item('film', 'Movies.Movie', 'folder', 'Video'), ...children,
@@ -93,16 +95,16 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
     const profile = await runtime.users.getUser(account.Id);
     assert.ok(profile);
     await runtime.users.updatePolicy(account.Id, { ...profile.Policy, IsAdministrator: false,
-      EnableAllFolders: false, EnabledFolders: [ids.library] });
+      EnableAllFolders: false, EnabledFolders: account === user ? [ids.library] : [ids.library, ids.restricted] });
   }
   const base = 'http://127.0.0.1:' + runtime.networkHost.listeners.find(listener => listener.scheme === 'http')!.port;
   const request = (url: string, credential = token, emby = true) => fetch(base + (emby ? '/emby' : '') + url, {
     signal: t.signal, headers: { Authorization: (emby ? 'Emby Client="Emby Web"' : 'MediaBrowser Client="Jellyfin Web"')
       + ', Token="' + credential + '"' },
   });
-  const set = async (key: string, played = true, position = 0n) => {
+  const set = async (key: string, played = true, position = 0n, viewer = user.Id) => {
     await database.upsert('UserData', postgresTestRow('UserData', {
-      ItemId: ids[key], UserId: nativeGuid(user.Id), CustomDataKey: ids[key], Played: played, PlaybackPositionTicks: position,
+      ItemId: ids[key], UserId: nativeGuid(viewer), CustomDataKey: ids[key], Played: played, PlaybackPositionTicks: position,
     }));
   };
   for (const [prefix, route] of [['e', '/Shows/NextUp?SeriesId=' + id('series')],
@@ -138,6 +140,9 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
     await verify([2, 3, 4], 3, '&EnableUserData=false&Fields=Path,SortName');
     await verify([2, 3, 4], 3, '&UserId=' + other.Id);
     await verify([], 0, '&UserId=' + user.Id, otherToken);
+    await set(prefix + 0, false, 4800000000n, other.Id);
+    await verify([0, 1, 2, 3, 4], 5, '', otherToken);
+    await verify([2, 3, 4], 3, '&UserId=' + other.Id);
     await set(prefix + 3, false, 4800000000n);
     const partial = await verify(prefix === 'e' ? [2, 3, 4] : [3, 4]);
     assert.equal(partial.find((row: { Id: string }) => row.Id === id(prefix + 3)).UserData.PlaybackPositionTicks, 4800000000);
