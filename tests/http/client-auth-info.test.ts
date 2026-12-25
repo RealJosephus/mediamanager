@@ -311,7 +311,9 @@ for (const baseUrl of ['', '/media']) test(`Jellyfin and Emby auth/info coexist 
       assert.equal(response.status, 200, 'Client authentication metadata must not become an item filter.');
       assert.equal(nativeResponse.status, 200);
       const expected = { ...nativeResponse.body };
-      if (action.startsWith('Items?')) delete expected.StartIndex;
+      assert.equal(expected.StartIndex, 0, 'Jellyfin includes the page origin on both item endpoints.');
+      // The captured Emby Items and Items/Resume envelopes both omit StartIndex.
+      delete expected.StartIndex;
       assert.deepEqual(response.body, expected);
     }
     for (const action of ['Items?Recursive=true', 'Items/Resume?MediaTypes=Video']) {
@@ -321,7 +323,7 @@ for (const baseUrl of ['', '/media']) test(`Jellyfin and Emby auth/info coexist 
         const unbound = await request(`/Users/${user.Id}/${action}&Fields=BasicSyncInfo,Path,UnknownClientField`, { headers });
         assert.equal(unbound.status, 200);
         const expected = { ...bound.body };
-        if (action.startsWith('Items?') && fixtureValue(headers, "X-Emby-Client")) delete expected.StartIndex;
+        if (fixtureValue(headers, 'X-Emby-Client')) delete expected.StartIndex;
         assert.deepEqual(unbound.body, expected, 'Unknown enum fields do not hide a valid requested field.');
       }
     }
