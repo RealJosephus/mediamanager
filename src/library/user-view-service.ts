@@ -113,7 +113,7 @@ export class UserViewService {
       now: () => library.clock().toISOString() });
   }
 
-  get refreshSignal() { return this.#refreshLifetime.signal; }
+  get refreshSignal(): AbortSignal { return this.#refreshLifetime.signal; }
 
   queueRefresh(item: NativeItemEntity, { forceSave = true } = {}) {
     if (this.#refreshLifetime.signal.aborted) return;
