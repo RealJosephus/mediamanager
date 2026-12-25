@@ -333,6 +333,13 @@ export async function captureContinuation({ call, reader, other, token, otherTok
   await call('home-multiple-all', user + '/Items/Resume?MediaTypes=Audio,Video', { token });
   await call('home-multiple-default', user + '/Items/Resume', { token });
   const views = await call<Page>('home-multiple-views', user + '/Views', { token });
+  for (const [label, filter] of Object.entries({
+    default: '', user: '?UserId=' + reader.Id, favorites: '?UserId=' + reader.Id + '&IsFavorite=true',
+    remaining: '?UserId=' + reader.Id + '&IsFavorite=false', other: '?UserId=' + other.Id,
+  })) {
+    await call('library-counts-' + label, '/Items/Counts' + filter, { token });
+    await call('library-admin-counts-' + label, '/Items/Counts' + filter);
+  }
   for (const row of views.bodyJson!.Items) {
     const type = row.Name.replace('Controlled ', '');
     const media = type === 'tvshows' ? 'Video' : 'Audio';
