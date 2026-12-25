@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { parseSourceUri } from '../../src/storage/uri.js';
 import { saveSubtitle } from '../../src/playback/subtitle-storage.js';
 import { videoHardware } from '../../src/media-execution/video-hardware.js';
-import { decodeBookXml, parseOpfDocument, readOpfMetadata } from '../../src/metadata/opf-reader.js';
+import { decodeBookXml, parseOpfDocument, readOpfMetadata } from '../../plugins/book-metadata/opf-reader.js';
 import { MetadataImages } from '../../src/metadata/images.js';
 import { planSeriesEpisodes } from '../../src/library/live-tv-series-schedule.js';
 import { skipperRows } from '../../src/migration/intro-skipper.js';

@@ -14,9 +14,9 @@ import { negotiateSource } from '../../src/playback/profile.js';
 import { LyricService } from '../../src/lyrics/service.js';
 import { searchRemoteLyrics } from '../../src/lyrics/providers.js';
 import { maximumTotalClientLogBytes, writeClientLog } from '../../src/system/client-log.js';
-import { createBookComicPlugin } from '../../src/metadata/book-comic-provider.js';
-import { createBookEpubPlugin } from '../../src/metadata/book-epub-provider.js';
-import { parseOpfDocument, readOpfMetadata } from '../../src/metadata/opf-reader.js';
+import { createBookComicPlugin } from '../../plugins/book-metadata/book-comic-provider.js';
+import { createBookEpubPlugin } from '../../plugins/book-metadata/book-epub-provider.js';
+import { parseOpfDocument, readOpfMetadata } from '../../plugins/book-metadata/opf-reader.js';
 import { testDouble } from '../helpers/test-double.ts';
 
 test('ArchiveService enforces worker slot cap, forwards wakeup on aborted waiter, and enforces per-read maxBytes', async t => {

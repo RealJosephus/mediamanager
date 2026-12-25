@@ -39,6 +39,17 @@ const discover = <Value extends object>(settings: Value) => runtime.metadata!.re
 test('Book provider observations bind repeated actual CoreAppHost discovery and the supplied ProviderManager', async () => {
   assert.equal((await captureBook('order')).report.independentNativeCapturesAgree, true);
   assert.deepEqual(native.observed.map((row) => row.name), input.contexts.map((row: { name: unknown }) => row.name));
+  assert.equal(runtime.plugins.get('book-metadata').status, 'active');
+  const packageProviders = () => runtime.plugins.entries('metadata').find(plugin => plugin.id === 'book-metadata')?.providers;
+  const installed = packageProviders();
+  assert.equal(installed?.length, 5);
+  const ids = new Set(installed?.map(provider => provider.id));
+  await runtime.plugins.setEnabled('book-metadata', false);
+  try {
+    assert.equal(packageProviders(), undefined);
+    assert.equal(discover({ includeDisabled: true }).some(provider => ids.has(provider.id)), false);
+  } finally { await runtime.plugins.setEnabled('book-metadata', true); }
+  assert.equal(packageProviders()?.length, 5);
   assert.deepEqual(discover({ kind: 'local' }).map((provider) => provider.name), native.exports.map((provider) => provider.Name));
 });
 

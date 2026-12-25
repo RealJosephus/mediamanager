@@ -10,9 +10,9 @@ import { readFile, mkdtemp, rm, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { gunzipSync } from 'node:zlib';
-import { parseOpfDocument, readOpfMetadata } from '../../src/metadata/opf-reader.js';
-import { createBookOpfPlugin } from '../../src/metadata/book-opf-provider.js';
-import { createBookEpubPlugin } from '../../src/metadata/book-epub-provider.js';
+import { parseOpfDocument, readOpfMetadata } from '../../plugins/book-metadata/opf-reader.js';
+import { createBookOpfPlugin } from '../../plugins/book-metadata/book-opf-provider.js';
+import { createBookEpubPlugin } from '../../plugins/book-metadata/book-epub-provider.js';
 import { BookArchiveService } from '../../src/storage/archive-reader.js';
 import { StorageRegistry, VirtualFileSystem, IdentityAccessMap } from '../../src/storage/index.js';
 import { StorageFileSystem } from '../../src/storage/files.js';
@@ -28,21 +28,21 @@ const root = new URL('assets/main/', fixtureRoot), edgeRoot = new URL('assets/ed
 const scalarRoot = new URL('assets/scalars/', fixtureRoot), resourceRoot = new URL('assets/resources/', fixtureRoot);
 const input = manifest.groups.main.input, edgeInput = manifest.groups.edges.input;
 const scalarInput = manifest.groups.scalars.input, resourceInput = manifest.groups.resources.input;
-let native: { readerResults: Array<{ name: string ; result: import('../../src/metadata/opf-reader.js').BookMetadataResult; error: unknown; }>; providerResults: Array<{ fileTimes: Array<{ path: unknown; ticks: unknown }>; name: string ;
+let native: { readerResults: Array<{ name: string ; result: import('../../plugins/book-metadata/opf-reader.js').BookMetadataResult; error: unknown; }>; providerResults: Array<{ fileTimes: Array<{ path: unknown; ticks: unknown }>; name: string ;
   requestedModifiedTicks: unknown;
   selected: null | string;
   modifiedTicks: null | string;
   changed: boolean;
   error: unknown;
-  result: import('../../src/metadata/opf-reader.js').BookMetadataResult;
+  result: import('../../plugins/book-metadata/opf-reader.js').BookMetadataResult;
 }>; epubResults: Array<{ name: string ;
   error: unknown;
-  result: import('../../src/metadata/opf-reader.js').BookMetadataResult;
+  result: import('../../plugins/book-metadata/opf-reader.js').BookMetadataResult;
   coverError: unknown;
   hasCover: unknown;
   coverSha: ReturnType<typeof hash>;
   coverFormat: unknown;
-}>; archiveResults: Array<{ name: string ; queries: Array<{ key: string | null; error: unknown }>; entries: Array<{ FullName: string | null; Length: number; }>; }>; assetFiles: Array<{ path: string | URL }> }, edgeNative: { readerResults: Array<{ name: string ; error: unknown; result: import('../../src/metadata/opf-reader.js').BookMetadataResult; }>; assetFiles: { length: unknown } }, scalarNative: { readerResults: Array<{ name: string ; error: unknown; result: import('../../src/metadata/opf-reader.js').BookMetadataResult; }>; assetFiles: { length: unknown } }, resourceNative: { results: Array<{ name: string ; error: unknown; length: unknown; sha: unknown; }>; assetFiles: { length: unknown } }, nativeCapture: Awaited<ReturnType<typeof captureCurrentNative>>;
+}>; archiveResults: Array<{ name: string ; queries: Array<{ key: string | null; error: unknown }>; entries: Array<{ FullName: string | null; Length: number; }>; }>; assetFiles: Array<{ path: string | URL }> }, edgeNative: { readerResults: Array<{ name: string ; error: unknown; result: import('../../plugins/book-metadata/opf-reader.js').BookMetadataResult; }>; assetFiles: { length: unknown } }, scalarNative: { readerResults: Array<{ name: string ; error: unknown; result: import('../../plugins/book-metadata/opf-reader.js').BookMetadataResult; }>; assetFiles: { length: unknown } }, resourceNative: { results: Array<{ name: string ; error: unknown; length: unknown; sha: unknown; }>; assetFiles: { length: unknown } }, nativeCapture: Awaited<ReturnType<typeof captureCurrentNative>>;
 before(async () => {
   nativeCapture = await captureCurrentNative();
   ({ main: native, edges: edgeNative, scalars: scalarNative, resources: resourceNative } = nativeCapture.native.groups);
@@ -87,7 +87,7 @@ test('OPF EPUB binds two current native executions, designated sources, assembli
 
 test('OPF raw XML fields, encoding, typed values, partial failures and cancellation match the actual reader', async t => {
   for (const sample of input.readers) await t.test(sample.name, async () => {
-    let result: import('../../src/metadata/opf-reader.js').BookMetadataResult | null = null, error = null; const logs: Array<{ name: unknown; message: unknown; code: unknown; status: unknown; stack: unknown; }> = [] as { name: unknown; message: unknown; code: unknown; status: unknown; stack: unknown; }[];
+    let result: import('../../plugins/book-metadata/opf-reader.js').BookMetadataResult | null = null, error = null; const logs: Array<{ name: unknown; message: unknown; code: unknown; status: unknown; stack: unknown; }> = [] as { name: unknown; message: unknown; code: unknown; status: unknown; stack: unknown; }[];
     try { result = readOpfMetadata(parseOpfDocument(await readFile(new URL(sample.file, root))), {
       signal: sample.cancelled ? AbortSignal.abort() : undefined, logger: { error: (cause: { name: unknown; message: unknown; code: unknown; status: unknown; stack: unknown; }) => logs.push(errorDetails(cause)) } }); }
     catch (cause) { error = errorDetails((cause as { name: unknown; message: unknown; code: unknown; status: unknown; stack: unknown; })); }
@@ -105,7 +105,7 @@ test('additional OPF XML observations bind both current native executions and or
 
 test('OPF XML entity markup, DTD attributes, namespaces and deeper documents match actual XmlDocument consumers', async t => {
   for (const sample of edgeInput.readers) await t.test(sample.name, async () => {
-    let result: import('../../src/metadata/opf-reader.js').BookMetadataResult | null = null, error = null; const logs: Array<{ name: unknown; message: unknown; code: unknown; status: unknown; stack: unknown; }> = [] as { name: unknown; message: unknown; code: unknown; status: unknown; stack: unknown; }[];
+    let result: import('../../plugins/book-metadata/opf-reader.js').BookMetadataResult | null = null, error = null; const logs: Array<{ name: unknown; message: unknown; code: unknown; status: unknown; stack: unknown; }> = [] as { name: unknown; message: unknown; code: unknown; status: unknown; stack: unknown; }[];
     try { result = readOpfMetadata(parseOpfDocument(await readFile(new URL(sample.file, edgeRoot))), {
       logger: { error: (cause: { name: unknown; message: unknown; code: unknown; status: unknown; stack: unknown; }) => logs.push(errorDetails(cause)) } }); }
     catch (cause) { error = errorDetails((cause as { name: unknown; message: unknown; code: unknown; status: unknown; stack: unknown; })); }
@@ -202,7 +202,7 @@ test('OPF sidecar selection and exact timestamp changes match actual native file
     } };
     const provider = createBookOpfPlugin({ fileSystem: testDouble<NonNullable<NonNullable<Parameters<typeof createBookOpfPlugin>[0]>["fileSystem"]>>(fileSystem), logger: { error: (cause: { name: unknown; message: unknown; code: unknown; status: unknown; stack: unknown; }) => logs.push(errorDetails(cause)) } }).providers[0];
     const changed = await provider.hasChanged(item, testDouble<NonNullable<Parameters<typeof provider.hasChanged>[1]>>(context));
-    let result: import('../../src/metadata/opf-reader.js').BookMetadataResult | { HasMetadata: boolean; Item: null; People: null; ResultLanguage: null; } | null = null, error = null;
+    let result: import('../../plugins/book-metadata/opf-reader.js').BookMetadataResult | { HasMetadata: boolean; Item: null; People: null; ResultLanguage: null; } | null = null, error = null;
     try { result = await provider.getMetadata(item, testDouble<NonNullable<Parameters<typeof provider.getMetadata>[1]>>({ ...context, signal: sample.cancelled ? AbortSignal.abort() : undefined })); }
     catch (cause) { error = errorDetails((cause as { name: unknown; message: unknown; code: unknown; status: unknown; stack: unknown; })); }
     const expected = native.providerResults.find((entry) => entry.name === sample.name);
@@ -220,10 +220,10 @@ test('EPUB metadata and dynamic covers use the production archive reader over ac
   const fixture = await setup(t), [provider, cover] = createBookEpubPlugin({ openArchive: fixture.archives.openArchive }).providers;
   for (const sample of input.epubs) await t.test(sample.name, async () => {
     const item = book(sample.path), signal = sample.cancelled ? AbortSignal.abort() : undefined;
-    let result: import('../../src/metadata/opf-reader.js').BookMetadataResult | { HasMetadata: boolean; Item: null; People: null; ResultLanguage: null; } | null = null, error = null, image: null | { bytes: Buffer<ArrayBufferLike>; mimeType: string; } = null, imageError: ReturnType<typeof errorDetails> | null = null;
+    let result: import('../../plugins/book-metadata/opf-reader.js').BookMetadataResult | { HasMetadata: boolean; Item: null; People: null; ResultLanguage: null; } | null = null, error = null, image: null | { bytes: Buffer<ArrayBufferLike>; mimeType: string; } = null, imageError: ReturnType<typeof errorDetails> | null = null;
     try { result = await provider.getMetadata(item, testDouble<NonNullable<Parameters<typeof provider.getMetadata>[1]>>({ ...fixture.context(item), signal })); } catch (cause) { error = errorDetails((cause as { name: unknown; message: unknown; code: unknown; status: unknown; stack: unknown; })); }
     try { image = await cover.getImage(item, testDouble<NonNullable<Parameters<typeof cover.getImage>[1]>>({ type: 'Primary', signal })); } catch (cause) { imageError = errorDetails((cause as { name: unknown; message: unknown; code: unknown; status: unknown; stack: unknown; })); }
-    const expected = (native.epubResults.find((entry) => entry.name === sample.name) as (undefined | { name: string; error: unknown; result: import('../../src/metadata/opf-reader.js').BookMetadataResult; coverError: unknown; hasCover: unknown; coverSha: ReturnType<typeof hash>; coverFormat: unknown; }) & { coverFormat: string });
+    const expected = (native.epubResults.find((entry) => entry.name === sample.name) as (undefined | { name: string; error: unknown; result: import('../../plugins/book-metadata/opf-reader.js').BookMetadataResult; coverError: unknown; hasCover: unknown; coverSha: ReturnType<typeof hash>; coverFormat: unknown; }) & { coverFormat: string });
     const spool = await readdir(fixture.directory);
     await recordCandidate('main', 'epubs', { name: sample.name, result: projection(result, true), error, coverError: imageError,
       hasCover: imageError ? null : Boolean(image), coverSha: image ? hash(image.bytes) : null, coverMime: image?.mimeType ?? null, spool });
@@ -293,7 +293,7 @@ test('controlled EPUB archive seams preserve cancellation, failure prefixes and 
     const entries = (mode === 'cancelled missing container' ? [] : ['META-INF/container.xml', 'OPS/package.opf'])
       .map(key => testDouble<import('../../src/storage/archive-contracts.js').ArchiveEntry>({ key }));
     const signal = mode.startsWith('cancelled') || mode === 'cover cancelled before open' ? AbortSignal.abort() : undefined;
-    const openArchive: import('../../src/metadata/book-epub-provider.js').BookArchiveLoader = async (_item, options) => {
+    const openArchive: import('../../plugins/book-metadata/book-epub-provider.js').BookArchiveLoader = async (_item, options) => {
       opened++; assert.equal(options?.signal, undefined); assert.equal(options?.zipOnly, true);
       return { entries, comment: Buffer.alloc(0), findEntry: name => entries.find(entry => entry.key === name) ?? null, async read(entry, options = {}) {
         reads++; assert.equal(options.signal, undefined);

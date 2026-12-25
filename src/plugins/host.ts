@@ -15,6 +15,7 @@ import { compatiblePluginAbi, PluginCatalog, pluginGuid, pluginManifest, type In
 import { createConfigurationBinding } from '../core/plugin-configuration.js';
 import { buildPluginCapabilities, type PluginCapabilities, type PluginConfigurationPage } from './plugin-context.js';
 import type { PluginFrameSource, PluginMediaFramesCapability } from './media-frames.js';
+import { scopedArchives } from './archives.js';
 import { PluginPageRegistry } from './configuration-pages.js';
 import { FilePluginStateStore } from './plugin-state-store.js';
 import { lyricSignalPositions, validateLyricExtension, copyLyricProviderResult } from '../lyrics/contract.js';
@@ -424,12 +425,15 @@ class PluginScope {
 
 function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScope): PluginCapabilities {
   const frames = capabilities.mediaFrames;
-  if (!frames) return capabilities;
+  if (!frames && !capabilities.archives) return capabilities;
   // Preserve live configuration getters. An inactive package's cache cleanup
   // may use storage, but cannot open or retain a decoder.
-  const { mediaFrames: ignored, ...descriptors } = Object.getOwnPropertyDescriptors(capabilities);
+  const { mediaFrames: ignored, archives: ignoredArchives, ...descriptors } = Object.getOwnPropertyDescriptors(capabilities);
   const scoped = Object.defineProperties({}, descriptors);
-  if (scope) {
+  if (scope && capabilities.archives) Object.defineProperty(scoped, 'archives', {
+    value: scopedArchives(capabilities.archives, scope), enumerable: true,
+  });
+  if (scope && frames) {
     const run = <T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> =>
       scope.track(Promise.resolve().then(async () => {
         signal.throwIfAborted();

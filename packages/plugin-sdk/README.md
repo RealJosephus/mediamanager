@@ -53,6 +53,22 @@ return source.extract({ kind: 'video', ordinal: video.ordinal, offset: 100000000
 
 The returned image contains `bytes` and `mimeType`. An aborted open signal also revokes subsequent extractions from that source. Disabling or replacing the plugin revokes all its frame handles and waits for pending operations to release their inputs.
 
+## Reading archive entries
+
+The optional `archives` capability opens the original media of a metadata item through the host's storage mapping. Pass the item supplied to your provider and the operation signal. Set `zipOnly` when the container format requires ZIP. The host applies its archive size, entry count, decoder time and worker limits. Import the types from `@mediamanager/plugin-sdk/storage/archives`.
+
+```ts
+const archive = await archives.open(item, { signal, zipOnly: true });
+try {
+  const entry = archive.findEntry('META-INF/container.xml');
+  if (entry) return await archive.read(entry, { signal, maxBytes: 16 * 1024 * 1024 });
+} finally {
+  await archive.close();
+}
+```
+
+Each entry belongs to a single open reader. The reader also provides `entries` in original order and a copy of the archive comment. Closing the reader is idempotent. Cancellation and plugin shutdown revoke open handles and release the underlying worker and temporary files.
+
 ## Dashboard pages
 
 Register a public static page from the plugin entry. The server supplies the same stable `context.guid` as the catalog's `guid`, the installed plugin's `Id` and the page's `PluginId`. Use `context.id` for the package identifier and `context.guid` for HTTP configuration calls. Jellyfin Web discovers the page through `GET /web/ConfigurationPages` and loads `GET /web/ConfigurationPage?name=ExampleSettings`. Register the main HTML page first, before scripts and styles.

@@ -1,12 +1,12 @@
 import path from 'node:path';
-import { withCleanup } from '../core/operation-failure.js';
-import { imagePathApi } from './image-assets.js';
+import { withCleanup } from '@mediamanager/plugin-sdk/core/operation-failure';
+import { imagePathApi } from '@mediamanager/plugin-sdk/metadata/image-assets';
 import { parseOpfDocument, readOpfMetadata, readOpfCoverPath, readEpubContentPath } from './opf-reader.js';
-import type { BookArchiveService } from '../storage/archive-reader.js';
-import type { StorageStat } from '../storage/contracts.js';
-import type { MetadataLogger } from './contracts.js';
+import type { PluginArchiveCapability } from '@mediamanager/plugin-sdk/storage/archives';
+import type { StorageStat } from '@mediamanager/plugin-sdk/storage/contracts';
+import type { MetadataLogger } from '@mediamanager/plugin-sdk/metadata/contract';
 
-export type BookArchiveLoader = BookArchiveService['openArchive'];
+export type BookArchiveLoader = PluginArchiveCapability['open'];
 export type BookProviderItem = Parameters<BookArchiveLoader>[0] & { DateLastSaved?: unknown };
 export interface BookProviderContext {
   fileSystemMetadata?(): BookFileShape | null | undefined | PromiseLike<BookFileShape | null | undefined>;
@@ -78,5 +78,5 @@ export function createBookEpubPlugin({ openArchive, logger = { error() {} } }: B
       }, [() => archive.close()], archiveCleanupMessage);
     }
   };
-  return { id: 'builtin-book-epub', name: 'Book EPUB', providers: [metadata, cover] satisfies [typeof metadata, typeof cover] };
+  return { id: 'book-epub', name: 'Book EPUB', providers: [metadata, cover] satisfies [typeof metadata, typeof cover] };
 }

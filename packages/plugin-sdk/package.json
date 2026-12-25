@@ -19,6 +19,12 @@
   "exports": {
     "./plugin-context": "./plugin-context.js",
     "./storage/contracts": "./storage/contracts.js",
+    "./storage/archives": "./storage/archives.js",
+    "./core/operation-failure": "./core/operation-failure.js",
+    "./core/format": "./core/format.js",
+    "./http/mime-types": "./http/mime-types.js",
+    "./metadata/image-assets": "./metadata/image-assets.js",
+    "./library/native-path": "./library/native-path.js",
     "./storage/errors": "./storage/errors.js",
     "./storage/files": "./storage/files.js",
     "./storage/vfs": "./storage/vfs.js",

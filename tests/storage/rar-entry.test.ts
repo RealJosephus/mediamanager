@@ -11,7 +11,7 @@ import { inspect } from 'node:util';
 import { prepareRar4Entry, readRar4Directory } from '../../src/storage/rar-entry.js';
 import { BookArchiveService } from '../../src/storage/archive-reader.js';
 import { IdentityAccessMap } from '../../src/storage/identity-mapping.js';
-import { createBookComicPlugin } from '../../src/metadata/book-comic-provider.js';
+import { createBookComicPlugin } from '../../plugins/book-metadata/book-comic-provider.js';
 import { StorageRegistry, VirtualFileSystem } from '../../src/storage/index.js';
 import { MemoryStorageAdapter } from '../../src/storage/testing/memory-adapter.js';
 import { captureCurrentRar, input, hash, recordCandidate, type NativeRarRead, type NativeRarCover, type NativeRarCatalog } from './fixtures/rar-entry-current/capture.mts';

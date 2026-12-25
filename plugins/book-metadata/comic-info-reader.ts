@@ -1,13 +1,13 @@
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
-import { newNativeItemEntity } from '../library/native-item-entity.js';
-import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
-import { addPerson } from './people.js';
-import { clrTrim } from './whitespace.js';
+import { newNativeItemEntity } from '@mediamanager/plugin-sdk/library/native-item-entity';
+import { ordinalIgnoreCaseEquals } from '@mediamanager/plugin-sdk/storage/ordinal-comparer';
+import { addPerson } from '@mediamanager/plugin-sdk/metadata/people';
+import { clrTrim } from '@mediamanager/plugin-sdk/metadata/whitespace';
 import cultureLanguages from './resources/comic-culture-language.json' with { type: 'json' };
 import { bookXmlAttributes, bookXmlEntries, decodeBookXml } from './opf-reader.js';
-import { failureProperty } from '../core/operation-failure.js';
+import { failureProperty } from '@mediamanager/plugin-sdk/core/operation-failure';
 import type { EntityDecoderOptions } from 'fast-xml-parser';
-import type { NativeItemEntity } from '../library/native-item-entity.js';
+import type { NativeItemEntity } from '@mediamanager/plugin-sdk/library/native-item-entity';
 import type { BookMetadataResult } from './opf-reader.js';
 
 interface ComicXmlNode {

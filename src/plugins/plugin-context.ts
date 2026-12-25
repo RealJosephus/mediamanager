@@ -12,6 +12,7 @@ import type { IdentityAccessMap } from '../storage/identity-mapping.js';
 import type { VirtualFileSystem } from '../storage/vfs.js';
 import type { PluginStateStore } from './plugin-state-store.js';
 import type { PluginMediaFramesCapability } from './media-frames.js';
+import type { PluginArchiveCapability } from './archives.js';
 import type { TunerConfigurationService } from './tuner-provider-types.js';
 
 type PluginAwaitable<T> = T | PromiseLike<T>;
@@ -216,6 +217,7 @@ export interface PluginCapabilities {
   readonly mediaSegments?: PluginMediaSegmentsCapability;
   readonly mediaAnalysis?: PluginMediaAnalysisCapability;
   readonly mediaFrames?: PluginMediaFramesCapability;
+  readonly archives?: PluginArchiveCapability;
   readonly metadata?: PluginMetadataCapability | null;
   readonly metadataEnabled?: boolean;
   readonly folderValidationEnabled?: boolean;
@@ -224,7 +226,7 @@ export interface PluginCapabilities {
   readonly loadContext?: PluginContextLoaderCapability;
   readonly metadataUpdates?: PluginMetadataUpdatesCapability;
   readonly metadataImages?: PluginMetadataImagesCapability;
-  readonly configuration?: { readonly PreferredMetadataLanguage?: string | null };
+  readonly configuration?: { readonly PreferredMetadataLanguage?: string | null; readonly UICulture?: string };
   readonly serverVersion?: string;
 }
 
@@ -318,6 +320,7 @@ export function buildPluginCapabilities(raw: unknown): PluginCapabilities {
   assign('mediaSegments', get('mediaSegments'));
   assign('mediaAnalysis', mediaAnalysis);
   assign('mediaFrames', get('mediaFrames'));
+  assign('archives', get('archives'));
   const metadata = get('metadata');
   assign('metadata', metadata);
   assign('metadataEnabled', Boolean(metadata));
@@ -334,8 +337,10 @@ export function buildPluginCapabilities(raw: unknown): PluginCapabilities {
       get() {
         const value = failureProperty(raw, 'configuration');
         if (!value || typeof value !== 'object') return value;
+        const culture = failureProperty(value, 'UICulture');
         return Object.freeze({
           PreferredMetadataLanguage: failureProperty(value, 'PreferredMetadataLanguage') as string | null | undefined,
+          ...(typeof culture === 'string' && { UICulture: culture }),
         });
       },
     });

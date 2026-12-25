@@ -7,9 +7,9 @@ import assert from 'node:assert/strict';
 import { readFile, mkdtemp, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { createBookComicPlugin } from '../../src/metadata/book-comic-provider.js';
-import { comicLanguage, parseComicInfoXml, readComicInfo } from '../../src/metadata/comic-info-reader.js';
-import { readComicBookInfo } from '../../src/metadata/comic-book-info-reader.js';
+import { createBookComicPlugin } from '../../plugins/book-metadata/book-comic-provider.js';
+import { comicLanguage, parseComicInfoXml, readComicInfo } from '../../plugins/book-metadata/comic-info-reader.js';
+import { readComicBookInfo } from '../../plugins/book-metadata/comic-book-info-reader.js';
 import { StorageRegistry, VirtualFileSystem, IdentityAccessMap } from '../../src/storage/index.js';
 import { StorageFileSystem } from '../../src/storage/files.js';
 import { BookArchiveService } from '../../src/storage/archive-reader.js';
@@ -130,7 +130,7 @@ test('Comic provider reads real media ZIP and independent metadata VFS in native
     const expected = native.results.find((row) => row.name === sample.name && row.provider === 'combined');
     assert.ok(expected);
     const row = await f.setup(sample, expected);
-    let changed: boolean | null = null, changeError: ReturnType<typeof errorDetails> | null = null, error = null, result: import('../../src/metadata/opf-reader.js').BookMetadataResult | { HasMetadata: false; } | null = null;
+    let changed: boolean | null = null, changeError: ReturnType<typeof errorDetails> | null = null, error = null, result: import('../../plugins/book-metadata/opf-reader.js').BookMetadataResult | { HasMetadata: false; } | null = null;
     try { changed = await row.provider.hasChanged(row.item, row.context); } catch (caught) { changeError = errorDetails((caught as { name: unknown; message: unknown; code: unknown; status: unknown; stack: unknown; })); }
     assert.equal(Boolean(changeError), Boolean(expected!.changeError)); assert.equal(changed, expected!.changed);
     row.logs.length = 0;

@@ -12,8 +12,8 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
 import { setImmediate as immediate } from 'node:timers/promises';
-import { createBookComicPlugin } from '../../src/metadata/book-comic-provider.js';
-import { createBookEpubPlugin } from '../../src/metadata/book-epub-provider.js';
+import { createBookComicPlugin } from '../../plugins/book-metadata/book-comic-provider.js';
+import { createBookEpubPlugin } from '../../plugins/book-metadata/book-epub-provider.js';
 import { BookArchiveService } from '../../src/storage/archive-reader.js';
 import { IdentityAccessMap } from '../../src/storage/identity-mapping.js';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
@@ -197,8 +197,8 @@ test('book providers keep primary failures when the actual archive spools cannot
   const [, comicCover] = createBookComicPlugin({ openArchive, logger: { error: (error, message) => logs.push({ error, message }) } }).providers;
   for (const [name, extension, bytes, run] of [
     ['epub-metadata', '.epub', epub, (item: Awaited<ReturnType<typeof current.addArchive>>) => (metadata as ObservationVariants<typeof metadata>).getMetadata!(item, { fileSystemMetadata: async () => ({ kind: 'file' }) })],
-    ['epub-cover', '.epub', epub, (item: import('../../src/metadata/book-epub-provider.js').BookProviderItem) => (cover as ObservationVariants<typeof cover>).getImage!(item)],
-    ['comic-cover', '.cbz', comic, (item: import('../../src/metadata/book-epub-provider.js').BookProviderItem) => (comicCover as ObservationVariants<typeof comicCover>).getImage!(item)],
+    ['epub-cover', '.epub', epub, (item: import('../../plugins/book-metadata/book-epub-provider.js').BookProviderItem) => (cover as ObservationVariants<typeof cover>).getImage!(item)],
+    ['comic-cover', '.cbz', comic, (item: import('../../plugins/book-metadata/book-epub-provider.js').BookProviderItem) => (comicCover as ObservationVariants<typeof comicCover>).getImage!(item)],
   ] satisfies [unknown, unknown, unknown, unknown][]) await t.test(name, async () => {
     const item = await current.addArchive(name, extension, bytes);
     const opened = current.selectWorker({ blockSpools: true });

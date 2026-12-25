@@ -8,7 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
-import { createBookEpubPlugin, type BookArchiveLoader } from '../../src/metadata/book-epub-provider.js';
+import { createBookEpubPlugin, type BookArchiveLoader } from '../../plugins/book-metadata/book-epub-provider.js';
 import { BookArchiveService } from '../../src/storage/archive-reader.js';
 import { StorageRegistry, VirtualFileSystem, IdentityAccessMap } from '../../src/storage/index.js';
 import { MemoryStorageAdapter } from '../../src/storage/testing/memory-adapter.js';
@@ -114,7 +114,7 @@ test('EPUB metadata, cover bytes, errors and archive release match actual same-p
     const metadataLogs: unknown[] = [], imageLogs: unknown[] = []; let logs = metadataLogs;
     const [provider, cover] = createBookEpubPlugin({ openArchive: fixture.archives.openArchive,
       logger: { error: (cause: { name: unknown; message: unknown; code: unknown; status: unknown; stack: unknown; }) => logs.push(errorDetails(cause)) } }).providers;
-    let result: import('../../src/metadata/opf-reader.js').BookMetadataResult | { HasMetadata: boolean; Item: null; People: null; ResultLanguage: null; } | null = null, error = null, image: null | { bytes: Buffer<ArrayBufferLike>; mimeType: string; } = null, coverError: ReturnType<typeof errorDetails> | null = null;
+    let result: import('../../plugins/book-metadata/opf-reader.js').BookMetadataResult | { HasMetadata: boolean; Item: null; People: null; ResultLanguage: null; } | null = null, error = null, image: null | { bytes: Buffer<ArrayBufferLike>; mimeType: string; } = null, coverError: ReturnType<typeof errorDetails> | null = null;
     try { result = await provider.getMetadata(item, { ...fixture.context(item), signal }); } catch (cause) { error = errorDetails((cause as { name: unknown; message: unknown; code: unknown; status: unknown; stack: unknown; })); }
     logs = imageLogs;
     const coverRequest = { type: 'Primary', signal };

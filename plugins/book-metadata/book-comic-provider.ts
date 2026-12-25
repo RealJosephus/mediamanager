@@ -1,16 +1,16 @@
-import { imagePathApi } from './image-assets.js';
-import { failureProperty, withCleanup } from '../core/operation-failure.js';
-import { nativeFileNameWithoutExtension } from '../library/native-path.js';
-import { dateTicks, MIN_DATE } from '../library/records.js';
-import { formatUtcTicks } from '../syncplay/time.js';
+import { imagePathApi } from '@mediamanager/plugin-sdk/metadata/image-assets';
+import { failureProperty, withCleanup } from '@mediamanager/plugin-sdk/core/operation-failure';
+import { nativeFileNameWithoutExtension } from '@mediamanager/plugin-sdk/library/native-path';
+import { dateTicks, MIN_DATE } from '@mediamanager/plugin-sdk/library/records';
+import { formatUtcTicks } from '@mediamanager/plugin-sdk/core/format';
 import { comicHasText, parseComicInfoXml, readComicInfo } from './comic-info-reader.js';
 import { readComicBookInfo } from './comic-book-info-reader.js';
-import type { ArchiveEntry } from '../storage/archive-contracts.js';
-import type { StorageTimestamp } from '../storage/contracts.js';
-import type { ExactInteger } from '../storage/range.js';
-import type { MetadataLogger } from './contracts.js';
+import type { ArchiveEntry } from '@mediamanager/plugin-sdk/storage/archives';
+import type { StorageTimestamp } from '@mediamanager/plugin-sdk/storage/contracts';
+import type { ExactInteger } from '@mediamanager/plugin-sdk/storage/range';
+import type { MetadataLogger } from '@mediamanager/plugin-sdk/metadata/contract';
 import type { BookArchiveLoader, BookProviderContext, BookProviderItem } from './book-epub-provider.js';
-import type { MetadataImageAssets } from './image-assets.js';
+import type { MetadataImageAssets } from '@mediamanager/plugin-sdk/metadata/image-assets';
 
 type ComicLogLevel = 'debug' | 'warn' | 'error';
 interface ComicStat {
@@ -189,5 +189,5 @@ export function createBookComicPlugin({ fileSystem, openArchive, logger = {}, cu
       }
     }
   };
-  return { id: 'builtin-book-comic', name: 'Comic Books', providers: [metadataProvider, coverProvider] satisfies [typeof metadataProvider, typeof coverProvider] };
+  return { id: 'book-comic', name: 'Comic Books', providers: [metadataProvider, coverProvider] satisfies [typeof metadataProvider, typeof coverProvider] };
 }

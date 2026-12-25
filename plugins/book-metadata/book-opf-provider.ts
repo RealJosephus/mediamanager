@@ -1,9 +1,9 @@
-import { imagePathApi } from './image-assets.js';
-import { dateTicks } from '../library/records.js';
+import { imagePathApi } from '@mediamanager/plugin-sdk/metadata/image-assets';
+import { dateTicks } from '@mediamanager/plugin-sdk/library/records';
 import { parseOpfDocument, readOpfMetadata } from './opf-reader.js';
-import { failureProperty } from '../core/operation-failure.js';
-import type { StorageFileSystem } from '../storage/files.js';
-import type { MetadataLogger } from './contracts.js';
+import { failureProperty } from '@mediamanager/plugin-sdk/core/operation-failure';
+import type { StorageFileSystem } from '@mediamanager/plugin-sdk/storage/files';
+import type { MetadataLogger } from '@mediamanager/plugin-sdk/metadata/contract';
 import type { BookProviderContext, BookProviderItem } from './book-epub-provider.js';
 
 const missing = (error: unknown) => {
@@ -47,5 +47,5 @@ export function createBookOpfPlugin({ fileSystem, logger = { error() {} } }: Boo
       }
     }
   };
-  return { id: 'builtin-book-opf', name: 'Book Open Packaging Format', providers: [provider] };
+  return { id: 'book-opf', name: 'Book Open Packaging Format', providers: [provider] };
 }

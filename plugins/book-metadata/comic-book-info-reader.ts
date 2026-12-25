@@ -1,9 +1,9 @@
-import { newNativeItemEntity } from '../library/native-item-entity.js';
-import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
-import { tryParseClrInt32Enum } from './clr-enum.js';
-import { clrTrim } from './whitespace.js';
+import { newNativeItemEntity } from '@mediamanager/plugin-sdk/library/native-item-entity';
+import { ordinalIgnoreCaseEquals } from '@mediamanager/plugin-sdk/storage/ordinal-comparer';
+import { tryParseClrInt32Enum } from '@mediamanager/plugin-sdk/metadata/clr-enum';
+import { clrTrim } from '@mediamanager/plugin-sdk/metadata/whitespace';
 import { addComicGenre, addComicPerson, comicDate, comicHasText, comicLanguage } from './comic-info-reader.js';
-import { failureProperty } from '../core/operation-failure.js';
+import { failureProperty } from '@mediamanager/plugin-sdk/core/operation-failure';
 import type { BookMetadataResult } from './opf-reader.js';
 
 const personKinds = ['Unknown', 'Actor', 'Director', 'Composer', 'Writer', 'GuestStar', 'Producer', 'Conductor', 'Lyricist',

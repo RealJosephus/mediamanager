@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile, mkdtemp, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { createBookComicPlugin } from '../../src/metadata/book-comic-provider.js';
+import { createBookComicPlugin } from '../../plugins/book-metadata/book-comic-provider.js';
 import { StorageRegistry, VirtualFileSystem, IdentityAccessMap } from '../../src/storage/index.js';
 import { BookArchiveService } from '../../src/storage/archive-reader.js';
 import { MemoryStorageAdapter } from '../../src/storage/testing/memory-adapter.js';

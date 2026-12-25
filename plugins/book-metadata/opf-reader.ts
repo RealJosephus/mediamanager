@@ -1,15 +1,15 @@
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
-import { newNativeItemEntity } from '../library/native-item-entity.js';
-import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
-import { parseInvariantDate } from '../core/invariant-date-parse.js';
-import { mimeToExtension } from '../http/mime-types.js';
-import { addPerson } from './people.js';
-import { clrTrim, clrWhitespace } from './whitespace.js';
-import { roundEven } from '../images/options.js';
-import { failureProperty } from '../core/operation-failure.js';
+import { newNativeItemEntity } from '@mediamanager/plugin-sdk/library/native-item-entity';
+import { ordinalIgnoreCaseKey } from '@mediamanager/plugin-sdk/storage/ordinal-comparer';
+import { parseInvariantDate } from '@mediamanager/plugin-sdk/core/invariant-date-parse';
+import { mimeToExtension } from '@mediamanager/plugin-sdk/http/mime-types';
+import { addPerson } from '@mediamanager/plugin-sdk/metadata/people';
+import { clrTrim, clrWhitespace } from '@mediamanager/plugin-sdk/metadata/whitespace';
+import { roundEven } from '@mediamanager/plugin-sdk/core/format';
+import { failureProperty } from '@mediamanager/plugin-sdk/core/operation-failure';
 import type { EntityDecoderOptions } from 'fast-xml-parser';
-import type { NativeItemEntity } from '../library/native-item-entity.js';
-import type { MetadataLogger, MetadataPerson } from './contracts.js';
+import type { NativeItemEntity } from '@mediamanager/plugin-sdk/library/native-item-entity';
+import type { MetadataLogger, MetadataPerson } from '@mediamanager/plugin-sdk/metadata/contract';
 
 type BookXmlEntry = Record<string, unknown>;
 type XmlNamespaceMap = Readonly<Record<string, string>>;

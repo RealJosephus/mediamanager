@@ -7,7 +7,7 @@ import type dgram from 'node:dgram';
 import { parseNfo } from '../../plugins/nfo/parser.js';
 import { readNfoSaveXml } from '../../plugins/nfo/partial-xml.js';
 import { serializeNfo } from '../../plugins/nfo/saver.js';
-import { createBookComicPlugin } from '../../src/metadata/book-comic-provider.js';
+import { createBookComicPlugin } from '../../plugins/book-metadata/book-comic-provider.js';
 import { TmdbClient } from '../../plugins/tmdb/client.js';
 import { createTmdbMissingEpisodeProvider } from '../../plugins/tmdb/missing-episodes.js';
 import { readPhotoTags } from '../../src/metadata/photo-tags.js';
