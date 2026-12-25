@@ -323,8 +323,18 @@ export async function captureContinuation({ call, reader, other, token, otherTok
           sorted: 'SortBy=SortName&SortOrder=Descending', title: 'SearchTerm=Winter', genre: 'Genres=Adventure',
           prefix: 'NameStartsWith=P', lower: 'NameStartsWithOrGreater=Z', upper: 'NameLessThan=A',
           played: 'IsPlayed=true', year: 'Years=2024', rating: 'OfficialRatings=PG', snow: 'Tags=Snow',
+          asc: 'SortBy=SortName', byName: 'SortBy=Name&SortOrder=Descending', counted: 'EnableTotalRecordCount=true',
+          noResult: 'Tags=Never', searchLabel: 'SearchTerm=Snow', contains: 'SearchTerm=now', starts: 'NameStartsWith=S',
+          matched: 'NameStartsWith=W', start: 'NameStartsWithOrGreater=S', end: 'NameLessThan=S',
+          both: 'OfficialRatings=PG&Years=2024', typed: 'TagIds=0',
         })) await call(facet + '-' + label, '/' + path + base + '&' + filter, { token });
       }
+      for (const [label, filter] of Object.entries({
+        all: '', tv: 'IncludeItemTypes=Series', sorted: 'IncludeItemTypes=Series&SortBy=SortName',
+        present: 'SearchTerm=Snow', containing: 'SearchTerm=now', scoped: 'ParentId=' + row.Id,
+        scopeSearch: 'ParentId=' + row.Id + '&SearchTerm=Snow', prefix: 'NameStartsWith=S',
+        notFound: 'SearchTerm=Water', totals: 'EnableTotalRecordCount=true',
+      })) await call('labels-' + label, '/Tags?' + filter, { token });
       for (const [label, filter] of Object.entries({
         all: '', travel: 'Genres=Travel', genre: 'Genres=Documentary', tag: 'Tags=Alpine', year: 'Years=2024',
         rating: 'OfficialRatings=PG', missing: 'OfficialRatings=TV-14', both: 'OfficialRatings=PG%7CPG-13',
