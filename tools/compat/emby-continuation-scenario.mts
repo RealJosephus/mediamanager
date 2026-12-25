@@ -76,7 +76,8 @@ export async function captureContinuation({ call, reader, other, token, otherTok
       '-metadata', 'artist=Glacier', '-metadata', 'album_artist=Glacier', '-c:a', 'flac', path.join(album, '0' + index + ' - Pass.flac')]);
   }
   await writeFile(path.join(series, 'tvshow.nfo'), '<tvshow><title>Winter crossings</title><year>2025</year>' +
-    '<mpaa>PG</mpaa><genre>Travel</genre><genre>Documentary</genre><tag>Alpine</tag><tag>Snow</tag></tvshow>');
+    '<mpaa>PG</mpaa><genre>Travel</genre><genre>Documentary</genre><tag>Alpine</tag><tag>Snow</tag>' +
+    '<tag>Snow valley</tag><tag>Snow country</tag><tag>Southern snow</tag></tvshow>');
   const episodes = await adds('tvshows', shows, ['Series', 'Season', 'Episode']);
   const seriesId = episodes[0].SeriesId;
   assert.ok(seriesId);
@@ -357,6 +358,19 @@ export async function captureContinuation({ call, reader, other, token, otherTok
         scopeSearch: 'ParentId=' + row.Id + '&SearchTerm=Snow', prefix: 'NameStartsWith=S',
         notFound: 'SearchTerm=Water', totals: 'EnableTotalRecordCount=true',
       })) await call('labels-' + label, '/Tags?' + filter, { token });
+      for (const [label, filter] of Object.entries({
+        term: 'SearchTerm=Snow', contains: 'SearchTerm=now', word: 'SearchTerm=valley',
+        starts: 'SearchTerm=Snow&StartIndex=0', offset: 'SearchTerm=Snow&StartIndex=1',
+        limited: 'SearchTerm=Snow&Limit=2', last: 'SearchTerm=Snow&Limit=2&StartIndex=1',
+        wordLimit: 'SearchTerm=valley&Limit=2', containsLimit: 'SearchTerm=now&Limit=3',
+        asc: 'SearchTerm=Snow&SortBy=SortName', desc: 'SearchTerm=Snow&SortBy=SortName&SortOrder=Descending',
+        sorted: 'SearchTerm=Snow&Limit=2&SortBy=SortName&SortOrder=Descending', counted: 'SearchTerm=Snow&EnableTotalRecordCount=true',
+        zero: 'SearchTerm=Snow&Limit=0', include: 'SearchTerm=Snow&IncludeItemTypes=Series',
+        types: 'SearchTerm=Snow&IncludeItemTypes=Series&Limit=2', name: 'NameStartsWith=S&Limit=2',
+        directory: 'SearchTerm=Snow&Limit=2&ParentId=' + row.Id + '&Recursive=true',
+        missing: 'SearchTerm=Snow&Years=2024&Limit=2', rating: 'SearchTerm=Snow&OfficialRatings=PG&Limit=2',
+        genre: 'SearchTerm=Snow&Genres=Documentary&Limit=2',
+      })) await call('labelquery-' + label, '/Tags?UserId=' + reader.Id + '&' + filter, { token });
       const current = await call<{ Id: string }>('labels-editor', '/Users/Me');
       for (const [label, filter] of Object.entries({
         all: '', tv: 'IncludeItemTypes=Series', sorted: 'IncludeItemTypes=Series&SortBy=SortName',
