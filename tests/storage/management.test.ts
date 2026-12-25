@@ -17,6 +17,7 @@ test('a provider owns its instance declarations and cannot publish secret defaul
     { ...declaration, scope: ['access'] }, { ...declaration, required: ['missing'] },
     { ...declaration, defaults: { origin: '', access: 'inline' } }, { ...declaration, permissions: ['replace', 'unsupported'] },
     { ...declaration, permissions: ['atomicReplace'] }, { ...declaration, defaults: {} },
+    { ...declaration, fields: [{ id: 'origin', label: 'Account', kind: 'text', editor: 'user' }, declaration.fields[1]] },
     { ...declaration, fields: [{ id: 'password', label: 'Password', kind: 'text' }], defaults: { password: '' }, scope: [], required: [] },
   ]) assert.throws(() => instanceSettings(edit), TypeError);
   declaration.fields[1].kind = 'text';

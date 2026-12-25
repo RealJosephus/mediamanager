@@ -11,7 +11,15 @@
     "id": "nfo",
     "name": "NFO",
     "entry": "index.js",
-    "configurationKey": "xbmcmetadata"
+    "configurationKey": "xbmcmetadata",
+    "settings": [
+      { "id": "UserId", "label": "User data in NFO files", "kind": "text", "nullable": true, "editor": "user",
+        "description": "NFO files can contain the selected account's play history, progress, ratings and favorites." },
+      { "id": "ReleaseDateFormat", "label": "Release date format", "kind": "text", "nullable": true },
+      { "id": "SaveImagePathsInNfo", "label": "Save image paths in NFO files", "kind": "switch" },
+      { "id": "EnablePathSubstitution", "label": "Apply path substitutions", "kind": "switch" },
+      { "id": "EnableExtraThumbsDuplication", "label": "Copy extra thumbnails", "kind": "switch" }
+    ]
   },
   "dependencies": {
     "@mediamanager/plugin-sdk": "0.1.0"

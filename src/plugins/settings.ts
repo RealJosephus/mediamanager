@@ -6,7 +6,7 @@ type Setting = { readonly id: string; readonly label: Copy; readonly description
 
 /** Package-owned editor declarations. Values and defaults belong to the plugin. */
 export type PluginSetting = Setting & (
-  | { readonly kind: 'text'; readonly multiline?: boolean; readonly nullable?: boolean }
+  | { readonly kind: 'text'; readonly multiline?: boolean; readonly nullable?: boolean; readonly editor?: 'user' }
   | { readonly kind: 'secret'; readonly nullable?: boolean }
   | { readonly kind: 'switch' }
   | { readonly kind: 'json'; readonly shape: 'object'; readonly nullable?: boolean }
@@ -33,7 +33,8 @@ function validField(field: Record<string, unknown>) {
   if (!validCopy(field.label) || field.description !== undefined && !validCopy(field.description)) return false;
   switch (field.kind) {
     case 'text':
-      return keys(field, [...common, 'multiline', 'nullable'])
+      return keys(field, [...common, 'multiline', 'nullable', 'editor'])
+        && (field.editor === undefined || field.editor === 'user' && !field.multiline)
         && [field.multiline, field.nullable].every(value => value === undefined || typeof value === 'boolean');
     case 'switch': return keys(field, common);
     case 'secret': return keys(field, [...common, 'nullable']) && (field.nullable === undefined || typeof field.nullable === 'boolean');
@@ -129,7 +130,12 @@ export function pluginSettingsDocument(settings: readonly PluginSetting[], saved
 export function pluginSettingOverrides(settings: readonly PluginSetting[], saved: unknown, current: unknown, input: unknown) {
   const result = pluginSettingsDocument(settings, input);
   if (!record(current) || !record(saved)) throw new TypeError('Plugin configuration must be an object.');
-  for (const { id } of settings) {
+  for (const field of settings) {
+    const { id } = field, value = result[id];
+    if (field.kind === 'text' && field.editor === 'user' && typeof value === 'string' && value !== ''
+      && value !== current[id] && !/^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/iu.test(value)) {
+      throw new TypeError('Invalid account for plugin setting: ' + id);
+    }
     if (!Object.hasOwn(saved, id) && Object.hasOwn(current, id) && isDeepStrictEqual(result[id], current[id])) delete result[id];
   }
   return result;

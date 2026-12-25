@@ -234,6 +234,10 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
  assert.equal(tmdbFields.find((field: { id: string })=>field.id==='TmdbApiKey').kind,'secret');
  assert.equal(tmdbFields.find((field: { id: string })=>field.id==='EnabledMissingEpisodeLibraries').editor,'media-folders');
  assert.equal(detailed.find((plugin: { Id: string })=>plugin.Id===pluginGuid('m3u')).NodePackage.settings[0].editor,'http-origins');
+ const nfoFields=detailed.find((plugin: { Id: string })=>plugin.Id===pluginGuid('nfo')).NodePackage.settings;
+ assert.deepEqual(nfoFields.map((field: { id: string })=>field.id),
+  ['UserId','ReleaseDateFormat','SaveImagePathsInNfo','EnablePathSubstitution','EnableExtraThumbsDuplication']);
+ assert.equal(nfoFields[0].editor,'user');
  assert.deepEqual(defaults,runtime!.plugins.get('tmdb').effectiveConfiguration);
  assert.deepEqual(JSON.parse(await cli('show', 'tmdb')), JSON.parse(output).find((row: { Id: string }) => row.Id === pluginGuid('tmdb')));
  const ordinary=await runtime!.users.createUser({Name:'Plugin reader'});

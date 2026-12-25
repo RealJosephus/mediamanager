@@ -119,9 +119,10 @@ test('a package can publish a typed editor without publishing settings values or
     { id: 'Origins', label: 'Origins', kind: 'json', shape: 'array', editor: 'http-origins' },
     { id: 'Folders', label: { 'en-US': 'Folders', 'en-GB': 'Libraries' }, description: { 'en-US': 'Choose libraries' },
       kind: 'json', shape: 'array', editor: 'media-folders', nullable: true },
+    { id: 'HistoryOwner', label: 'History owner', kind: 'text', editor: 'user', nullable: true },
   ];
   const defaults = { Active: true, Pass: 'initial-secret', Note: null, Limit: 2, Site: 'e', Sites: ['w'], Layout: { compact: false, Missing: null },
-    Origins: [], Folders: null };
+    Origins: [], Folders: null, HistoryOwner: null };
   const writeManifest = (settings: unknown) => writeFile(path.join(directory, 'package.json'), JSON.stringify({
     name: '@example/preferences', version: '1.0.0', type: 'module',
     mediamanager: { id: 'preferences', name: 'Preferences', entry: 'index.js', settings },
@@ -135,6 +136,7 @@ test('a package can publish a typed editor without publishing settings values or
     [{ ...fields[1], id: '__proto__' }], [{ ...fields[1], id: 'constructor' }], [{ ...fields[2], multiline: 'yes' }],
     [{ ...fields[3], min: 7 }], [{ ...fields[4], options: [options[0], options[0]] }], [{ ...fields[6], shape: 'code' }],
     [{ ...fields[6], editor: 'media-folders' }], [{ ...fields[7], editor: 'remote' }],
+    [{ ...fields[9], multiline: true }], [{ ...fields[7], editor: 'user' }], [{ ...fields[9], editor: 'remote' }],
     [{ ...fields[8], label: { 'en-GB': 'Folder' } }], [{ ...fields[8], description: { 'en-US': 'Title', en_us: 'Bad' } }],
     [{ ...fields[8], label: { 'en-US': 'Title', 'en-GB': '' } }]]) {
     await writeManifest(invalid);
@@ -157,6 +159,7 @@ test('a package can publish a typed editor without publishing settings values or
   const save = (changes: object) => request('POST', endpoint, { ...defaults, ...changes }, 'admin', { 'If-Match': etag });
   for (const invalid of [{ Active: 1 }, { Limit: 1.5 }, { Limit: 0 }, { Limit: 7 }, { Site: 'x' },
     { Sites: ['e', 'e'] }, { Sites: ['x'] }, { Layout: [] }, { Pass: ['redacted-value'] }, { Note: false }, { Folders: [42] },
+    { HistoryOwner: 'redacted-value' }, { HistoryOwner: 123 },
     ...[null, 1, 'http://user:redacted-value@local', 'https://local/path', 'https://local?', 'https://local#fragment',
       'http://[::1]:99999', 'file:///local', 'https://local/..'].map(value => ({ Origins: [value] }))]) {
     const response = await save(invalid);
@@ -165,7 +168,8 @@ test('a package can publish a typed editor without publishing settings values or
   }
   assert.deepEqual(host.get('preferences').configuration, {});
   const overrides = { Active: false, Pass: 'replacement', Sites: ['e', 'w'], privateExtension: 3,
-    Origins: ['https://local.example', 'http://[::1]:8000'], Folders: [null, 'unrecognized', 'f'.repeat(32)] };
+    Origins: ['https://local.example', 'http://[::1]:8000'], Folders: [null, 'unrecognized', 'f'.repeat(32)],
+    HistoryOwner: 'd'.repeat(32) };
   assert.equal((await save(overrides)).status, 204);
   assert.deepEqual(host.get('preferences').configuration, overrides);
   assert.deepEqual(await (await request('GET', endpoint)).json(), { ...defaults, ...overrides });
