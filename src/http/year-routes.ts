@@ -48,12 +48,14 @@ interface YearRouteServices {
 }
 interface YearRouteBinding {
   optionalRequestUserId(context: RouteContext): string | null | undefined;
+  embyYears(context: RouteContext): unknown;
   sortNames: readonly string[];
 }
 
 /** Register the scoped list and the independent by-name detail action. */
-export function registerYearRoutes(add: RouteRegistrar, { library, users }: YearRouteServices, { optionalRequestUserId, sortNames }: YearRouteBinding) {
+export function registerYearRoutes(add: RouteRegistrar, { library, users }: YearRouteServices, { optionalRequestUserId, embyYears, sortNames }: YearRouteBinding) {
   add('GET', '/Years', async context => {
+    if (context.embyClient) return embyYears(context);
     const input = bindList(context, sortNames), userId = optionalRequestUserId(context);
     const hasUser = Boolean(userId && !/^0{32}$/u.test(userId));
     const user = hasUser ? await users.getUser(userId) : null;

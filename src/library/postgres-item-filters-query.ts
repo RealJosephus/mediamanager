@@ -23,6 +23,35 @@ type FilterFacetRow = { Kind: TextFacet | 'Years'; Value: Buffer | null; Name: n
   | { Kind: LanguageFacet; Value: Buffer | null; Name: Buffer | null };
 type LanguageChoice = string | null | { Name: string; Value: string | null };
 
+type EmbyFilterPage = Exclude<import('./query.js').EmbyFacetPage, { facet: 'tags' }>;
+
+/** Emby lists these values as separate name-only pages. Apply the media
+ * predicates before DISTINCT, including the account's visibility plan. */
+export async function queryEmbyFilterPage(database: PostgresDatabase, plan: ItemQuerySql, page: EmbyFilterPage) {
+  const sql = nativeTextSql(database.schemaName);
+  const years = page.facet === 'years';
+  const field = years ? 'item."ProductionYear"' : 'item."OfficialRating"';
+  const present = years ? field + ' > 0' : 'octet_length(' + field + ') > 0';
+  const values = [...plan.values];
+  const start = '$' + values.push(page.startIndex);
+  const limit = '$' + values.push(page.limit ?? null);
+  const count = page.enableTotalRecordCount ? 'count(*)::integer' : '0::integer';
+  const text = `WITH visible AS (${plan.text}), choices AS (
+      SELECT DISTINCT ${field} AS value
+      FROM visible JOIN ${q(database.schemaName)}."BaseItems" item
+        ON ${sql.guidKey('item."Id"')} = ${sql.guidKey('visible."Id"')}
+      WHERE ${present}
+    ), requested AS (
+      SELECT value FROM choices ORDER BY value OFFSET ${start} LIMIT ${limit}
+    ), counts AS (SELECT ${count} AS total${page.enableTotalRecordCount ? ' FROM choices' : ''})
+    SELECT value, CASE WHEN total > ${start} THEN total ELSE 0 END AS total
+      FROM counts LEFT JOIN requested ON true ORDER BY value`;
+  const { rows } = await database.client.query<{ value: Buffer | number | null; total: number }>(text, values);
+  return { Items: rows.flatMap(({ value }) => value == null ? [] : [{
+    Name: Buffer.isBuffer(value) ? decodeNativeTextBytes(value) : String(value),
+  }]), TotalRecordCount: rows[0]?.total ?? 0 };
+}
+
 /** Aggregate facets over relational item scopes; only the final choices leave SQL. */
 export async function queryPostgresItemFilters(database: PostgresDatabase, {
   query = {}, streamQuery = query, scope = {}, userId, visibility,

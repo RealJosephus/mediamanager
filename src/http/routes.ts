@@ -20,7 +20,7 @@ import { enumName, generalCommands, mediaTypes, itemKinds } from '../sessions/bi
 import { AUTHENTICATION_PROVIDER, PASSWORD_RESET_PROVIDER } from '../users/native.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { itemFields, itemImageTypes, type DtoQuery } from '../library/dto.js';
-import { itemFilterNames, parseQuery, type EmbyTagPage } from '../library/query.js';
+import { itemFilterNames, parseQuery, type EmbyFacetPage } from '../library/query.js';
 import { embyTextResponse } from './client-protocol.js';
 import { controllerItemFields } from './item-fields.js';
 import { registerChannelItemRoutes } from './channel-item-routes.js';
@@ -51,7 +51,7 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   clock?: () => Date;
   queryItems(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; embyClient: boolean; signal: AbortSignal }): PromiseLike<ItemQueryResult>;
   queryItemTypes(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; signal: AbortSignal }, page: ReturnType<typeof embyListOptions>): PromiseLike<ItemQueryResult>;
-  queryTags(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; signal: AbortSignal }, page: EmbyTagPage): PromiseLike<ItemQueryResult>;
+  queryEmbyFacets(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; signal: AbortSignal }, page: EmbyFacetPage): PromiseLike<ItemQueryResult>;
   queryRecommendedPrograms(input: DomainQuery, options: UserOptions): unknown;
   queryLiveTvChannels(input: DomainQuery, options: UserOptions): unknown;
   queryLiveTvPrograms(input: DomainQuery, options: UserOptions): unknown;
@@ -213,7 +213,17 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const id = optionalRequestUserId(context, requestedId);
     return id && !/^0{32}$/.test(id) ? await users.getUser(id) : null;
   }
-  registerYearRoutes(add, services, { optionalRequestUserId, sortNames: itemSortNames });
+  const embyChoices = async (context: RouteContext, facet: EmbyFacetPage['facet']) => {
+    const paging = embyListOptions(context.query);
+    const page: EmbyFacetPage = facet === 'tags' ? { ...paging, facet,
+      startsWith: query(context, 'nameStartsWith'), lowerBound: query(context, 'nameStartsWithOrGreater'),
+      upperBound: query(context, 'nameLessThan') } : { ...paging, facet,
+      enableTotalRecordCount: boolean(context, 'enableTotalRecordCount', true) };
+    return library.queryEmbyFacets(itemQuery(context), {
+      user: await requestUser(context, { required: false, currentEmbyUser: true }), isApiKey: context.auth.IsApiKey, signal: context.signal,
+    }, page);
+  };
+  registerYearRoutes(add, services, { optionalRequestUserId, sortNames: itemSortNames, embyYears: context => embyChoices(context, 'years') });
   registerTrailerRoutes(add);
   registerSuggestionsRoutes(add, services, { optionalRequestUser });
   const controllerDtoOptions = (context: QueryContext, { userData = true } = {}) => {
@@ -400,11 +410,9 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     return await devices.delete(ids) ? noContent() : badRequest();
   }, { policy: 'RequiresElevation' });
 
-  add('GET', '/Tags', async context => library.queryTags(itemQuery(context), {
-    user: await requestUser(context, { required: false, currentEmbyUser: true }), isApiKey: context.auth.IsApiKey, signal: context.signal,
-  }, { ...embyListOptions(context.query),
-    startsWith: query(context, 'nameStartsWith'), lowerBound: query(context, 'nameStartsWithOrGreater'),
-    upperBound: query(context, 'nameLessThan') }), { abortOnDisconnect: true });
+  add('GET', '/Tags', context => embyChoices(context, 'tags'), { abortOnDisconnect: true });
+  add('GET', '/OfficialRatings', context => context.embyClient ? embyChoices(context, 'ratings') : notFound(),
+    { abortOnDisconnect: true });
   add('GET', '/ItemTypes', async context => library.queryItemTypes(itemQuery(context), {
     user: await requestUser(context, { required: false, currentEmbyUser: true }), isApiKey: context.auth.IsApiKey, signal: context.signal,
   }, embyListOptions(context.query)), { abortOnDisconnect: true });

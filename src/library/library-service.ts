@@ -13,7 +13,7 @@ import { parentChainForItem, userRootItem } from './collection-membership.js';
 import type { CollectionState } from './collection-membership.js';
 import { canDeleteItem, hasFileProtocol } from './delete-permission.js';
 import { requireNativeList } from './item-relations.js';
-import { parseQuery, resolveOfficialRatingRanges, binaryCompare, type EmbyTagPage } from './query.js';
+import { parseQuery, resolveOfficialRatingRanges, binaryCompare, type EmbyFacetPage } from './query.js';
 import { dtoOptions, prefetchPostgresDtoRelations, projectItem, projectUserData, projectSearchHints, mediaSources } from './dto.js';
 import { sortMediaSources } from './media-versions.js';
 import { selectDefaultTracks } from './media-streams.js';
@@ -81,7 +81,7 @@ import { visitPostgresPeople } from './postgres-people-query.js';
 import type { PeopleDiscoveryInput } from './postgres-people-query.js';
 import { visitPostgresMovieRecommendations } from './postgres-movie-recommendations.js';
 import { dtoItemCountKinds, queryPostgresDtoItemCounts, queryPostgresLibraryCounts } from './postgres-dto-item-counts-query.js';
-import { queryPostgresItemFilters } from './postgres-item-filters-query.js';
+import { queryEmbyFilterPage, queryPostgresItemFilters } from './postgres-item-filters-query.js';
 import { querySuggestions } from './suggestions.js';
 import { queryYears } from './years.js';
 import { createYearSpecialChildren } from './year-user-view-source.js';
@@ -354,7 +354,7 @@ interface InstantMixRequest extends DiscoveryRequest {
 }
 type ItemQueryRequestOptions = UserRequestOptions & {
   isApiKey?: boolean; fromUserViewChildren?: boolean; embyClient?: boolean;
-  aggregateTags?: boolean;
+  aggregateFacets?: boolean;
   playedFolderScope?: ItemQueryOptions['playedFolderScope']; checkParentAccess?: boolean;
 };
 type PageProjection<Result = unknown> = (database: PostgresDatabase, plan: ItemQuerySql,
@@ -1801,17 +1801,20 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return this.#queryItems<never>(input, { user, isApiKey, fromUserViewChildren, embyClient, signal }, true);
   }
 
-  async queryTags(input: URLSearchParams, { user, signal, isApiKey }: ItemQueryRequestOptions, page: EmbyTagPage) {
-    // Paging, search and alphabetical bounds describe tags here. Media filters
-    // and parent authorization still go through the ordinary items controller.
-    const tagOptions = new Set(['limit', 'startindex', 'sortby', 'sortorder', 'searchterm', 'fields', 'enabletotalrecordcount',
-      'namestartswith', 'namestartswithorgreater', 'namelessthan', 'recursive', 'collapseboxsetitems', 'groupprogramsbyseries']);
-    const media = new URLSearchParams([...input].filter(([key]) => !tagOptions.has(key.toLowerCase())));
+  async queryEmbyFacets(input: URLSearchParams, { user, signal, isApiKey }: ItemQueryRequestOptions, page: EmbyFacetPage) {
+    // Paging applies to the distinct choices. Only the tag endpoint uses
+    // search and alphabetical bounds on the labels themselves.
+    const controls = new Set(['limit', 'startindex', 'sortby', 'sortorder', 'fields', 'enabletotalrecordcount',
+      'recursive', 'collapseboxsetitems', 'groupprogramsbyseries']);
+    if (page.facet === 'tags') {
+      for (const key of ['searchterm', 'namestartswith', 'namestartswithorgreater', 'namelessthan']) controls.add(key);
+    }
+    const media = new URLSearchParams([...input].filter(([key]) => !controls.has(key.toLowerCase())));
     media.set('Recursive', 'true');
     media.set('CollapseBoxSetItems', 'false');
-    let result: Awaited<ReturnType<typeof queryEmbyTags>> = { Items: [], TotalRecordCount: 0 };
-    await this.#queryItems(media, { user, signal, isApiKey, embyClient: true, aggregateTags: true }, async (db, plan) => {
-      result = await queryEmbyTags(db, plan, page);
+    let result: { Items: { Name: string; Id?: string }[]; TotalRecordCount: number } = { Items: [], TotalRecordCount: 0 };
+    await this.#queryItems(media, { user, signal, isApiKey, embyClient: true, aggregateFacets: true }, async (db, plan) => {
+      result = page.facet === 'tags' ? await queryEmbyTags(db, plan, page) : await queryEmbyFilterPage(db, plan, page);
     });
     return result;
   }
@@ -3351,17 +3354,17 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
 
   async #queryItems<Result>(input: RequestQuery, {
     user = null, isApiKey = false, fromUserViewChildren = false, playedFolderScope = null, checkParentAccess = true,
-    embyClient = false, aggregateTags = false, signal,
+    embyClient = false, aggregateFacets = false, signal,
   }: ItemQueryRequestOptions, project: boolean | PageProjection<Result>) {
     const query = resolveOfficialRatingRanges(parseQuery(input, { allowNegativePaging: true, embyClient }), this.options.configuration);
-    const searchSignal = aggregateTags || clrTrim(query.searchterm ?? '') ? signal : undefined;
+    const searchSignal = aggregateFacets || clrTrim(query.searchterm ?? '') ? signal : undefined;
     return this.#runWithStates(db => this.#queryItemsPostgres(db, query,
-      { user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateTags, project, signal: searchSignal }),
+      { user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, project, signal: searchSignal }),
     { signal: searchSignal, channelViews: Boolean(user), channelItems: project === true && requestsItemField(query, 'CanDelete') });
   }
   async #queryItemsPostgres<Result>(db: PostgresDatabase,
     query: ReturnType<typeof resolveOfficialRatingRanges> & Pick<PostgresItemQuery, 'artistcleannames'>, {
-    user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateTags, project, signal,
+    user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, project, signal,
   }: ItemQueryExecutionOptions<Result>) {
     const projectToMedia = embyClient && query.projecttomedia === true;
     delete query.projecttomedia;
@@ -3768,7 +3771,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       : explicitNameTypes;
     // Tags belong to each visible item. A representative row can lack values
     // attached to another member of the same (including null) presentation key.
-    const groupByPresentationKey = Boolean(!aggregateTags && repositoryQuery && user && !query.isresumable
+    const groupByPresentationKey = Boolean(!aggregateFacets && repositoryQuery && user && !query.isresumable
       && (!groupTypes.length || groupTypes.some(type => ['episode', 'video', 'movie', 'musicvideo', 'series', 'season'].includes(type))));
     const collapse = dispatch.directRepository
       ? { active: query.collapseboxsetitems === true && !query.ids?.length && !query.searchterm?.trim(), types: [] }

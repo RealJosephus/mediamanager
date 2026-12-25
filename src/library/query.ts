@@ -25,7 +25,14 @@ const integers = new Set(['startindex', 'limit', 'indexnumber', 'parentindexnumb
 const doubles = new Set(['mincommunityrating', 'mincriticrating'] as const);
 const strings = new Set(['parentid', 'userid', 'adjacentto', 'searchterm', 'namestartswith', 'namestartswithorgreater', 'namelessthan', 'minpremieredate', 'maxpremieredate', 'mindatelastsaved', 'mindatelastsavedforuser', 'minofficialrating', 'maxofficialrating', 'person'] as const);
 type SetMember<Values> = Values extends ReadonlySet<infer Value> ? Value : never;
+export type EmbyFacetPage = EmbyTagPage | {
+  facet: 'years' | 'ratings';
+  startIndex: number;
+  limit?: number;
+  enableTotalRecordCount: boolean;
+};
 export interface EmbyTagPage {
+  facet: 'tags';
   startIndex: number;
   limit?: number;
   descending: boolean;
