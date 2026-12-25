@@ -10,6 +10,16 @@ import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservat
 
 type Fixture = Awaited<ReturnType<typeof createWebServerFixture>>;
 
+export async function waitForDashboardQueryExpiry(root: string, signal: AbortSignal) {
+  const policy = await readFile(path.join(root, 'source/src/utils/query/queryClient.ts'), 'utf8');
+  const freshness = /const MAX_STALENESS = (\d+) \* 1000;/u.exec(policy);
+  assert.ok(freshness);
+  const declaredMs = Number(freshness[1]) * 1000;
+  const since = Date.now();
+  await delay(declaredMs + 1000, undefined, { signal });
+  return { declaredMs, waitedMs: Date.now() - since };
+}
+
 export async function administrator(t: TestContext, prepare?: (fixture: Fixture) => Promise<void>, populated: WebLibrary = false,
   observe?: (page: Page, id: string) => void) {
   const supply = await browserInputs(), web = await jellyfinWebInputs();
@@ -79,15 +89,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     await page.locator('#indexPage').waitFor({ state: 'visible' });
     return { page, views };
   }
-  async function waitForQueryExpiry() {
-    const policy = await readFile(path.join(web.root, 'source/src/utils/query/queryClient.ts'), 'utf8');
-    const freshness = /const MAX_STALENESS = (\d+) \* 1000;/u.exec(policy);
-    assert.ok(freshness);
-    const declaredMs = Number(freshness[1]) * 1000;
-    const since = Date.now();
-    await delay(declaredMs + 1000, undefined, { signal: t.signal });
-    return { declaredMs, waitedMs: Date.now() - since };
-  }
+  const waitForQueryExpiry = () => waitForDashboardQueryExpiry(web.root, t.signal);
   const { page } = await signIn(fixture.username, fixture.password, fixture.userId, true);
   return { fixture, client, page, responses, signIn, waitForQueryExpiry, check(details: Record<string, unknown>,
     expectedMissingResource?: string) {
