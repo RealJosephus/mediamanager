@@ -52,6 +52,14 @@ test('runtime joins embedded Photo refresh, stored DTO, oriented HTTP image and 
   runtime = await createTestRuntime({ database, programDataPath, configurationDirectoryPath: path.join(directory, 'config'), vfs, identityMap,
     configuration: { IsStartupWizardCompleted: true, SaveLocalMetadata: true, UICulture: 'en-US' }, serverId: 'photo-runtime' });
   assert.equal(runtime.metadata!.supports('Photo'), true); assert.equal(runtime.metadata!.supports('PhotoAlbum'), true);
+  const embedded = () => runtime.metadata!.registry.discover({ item: { Type: 'Photo' }, kind: 'custom' })
+    .some(provider => provider.id === 'embedded-photo-information');
+  assert.equal(runtime.plugins.get('photo-metadata').status, 'active');
+  assert.equal(embedded(), true);
+  await runtime.plugins.setEnabled('photo-metadata', false);
+  assert.equal(embedded(), false);
+  await runtime.plugins.setEnabled('photo-metadata', true);
+  assert.equal(embedded(), true);
   const bytes = await readFile(new URL('assets/combined.jpg', fixture));
   await adapter.mkdir!('/Album'); await adapter.write!('/Album/combined.jpg', bytes, { modified: '2025-02-03T04:05:06.0000000Z' });
   await database.insert('BaseItems', postgresTestRow('BaseItems', { Id: Id(1), Type: 'MediaBrowser.Controller.Entities.PhotoAlbum',
@@ -168,7 +176,7 @@ test('configured local storage keeps nested Photo originals distinct from metada
 });
 
 test('Photo remote Primary replacement clears canonical loaded hashes through publication and PostgreSQL persistence', async t => {
-  const { createPhotoMetadataPlugin } = await import('../../src/metadata/photo-provider.js');
+  const { createPhotoMetadataPlugin } = await import('../../plugins/photo-metadata/photo-provider.js');
   const { publishNativeImageInfos } = await import('../../src/metadata/images.js');
   const { native: edge } = await currentPhotoNative('edges');
   const expected = requireFixture(edge.results.find(sample => sample.source.startsWith('https:')), 'remote photo');

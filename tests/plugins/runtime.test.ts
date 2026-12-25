@@ -215,7 +215,7 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
  assert.equal((await request('GET','/Plugins',undefined,false,{failureStatus:401})).status,401);
  const listed=await request('GET','/Plugins');const listedBody=await listed.text();
  assert.equal(listed.status,200,listedBody);assert.ok(listedBody,JSON.stringify(errors.map(error=>failureProperty(error, 'message'))));
- assert.deepEqual(JSON.parse(listedBody).map((value: { Id: string })=>value.Id).sort(),['alist','book-metadata','external-links','hdhomerun','http','local','m3u','media-images','nfo','schedules-direct','skip-segments','tmdb','webdav','xmltv'].map(pluginGuid).sort());
+ assert.deepEqual(JSON.parse(listedBody).map((value: { Id: string })=>value.Id).sort(),['alist','book-metadata','external-links','hdhomerun','http','local','m3u','media-images','nfo','photo-metadata','schedules-direct','skip-segments','tmdb','webdav','xmltv'].map(pluginGuid).sort());
  const cli = (...args: string[]) => new Promise<string>((resolve,reject)=>execFile(process.execPath,['tools/plugins.ts', ...args],{windowsHide:true,
    env:{...process.env,MEDIAMANAGER_URL:`http://127.0.0.1:${runtime!.networkHost.listeners.find((entry)=>entry.scheme==='http')!.port}`,MEDIAMANAGER_ADMIN_TOKEN:apiKey}},
    (error,stdout)=>error?reject(error):resolve(stdout)));
@@ -299,7 +299,7 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
  await database.insert('BaseItems',postgresTestRow('BaseItems',{Id:id,Type:'MediaBrowser.Controller.Entities.Movies.Movie',Name:'Retain',Path:'Z:\\Library\\Family\\movie.mkv',Data:'{"Future":{"value":"retain"}}'}));
  await database.insert('BaseItemProviders',{ItemId:id,ProviderId:'FutureProvider',ProviderValue:'retain-value'});
  const rows=await database.rows('BaseItems',{where:{Id:id}}),providers=await database.rows('BaseItemProviders',{where:{ItemId:id}});
- for(const plugin of ['tmdb','nfo','media-images','book-metadata','external-links','alist','webdav','local']){
+ for(const plugin of ['tmdb','nfo','media-images','book-metadata','external-links','photo-metadata','alist','webdav','local']){
   const missingStorage=['alist','local'].includes(plugin)?{type:plugin,identityPath:path.join(root,'state',...(plugin==='alist'?['metadata']:[])),requiredApplicationPath:plugin==='local'}:undefined;
   if(plugin==='tmdb')assert.equal((await runtime!.tasks.list()).some((task)=>task.Key==='TmdbRefreshUpcomingEpisodes'),true);
   assert.equal((await request('POST','/Plugins/'+pluginGuid(plugin)+'/Configuration',plugin==='tmdb'?{MaxCastMembers:6}:plugin==='nfo'?{SaveImagePathsInNfo:false}:{})).status,204);

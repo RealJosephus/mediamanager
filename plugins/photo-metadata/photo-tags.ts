@@ -1,11 +1,11 @@
 // TagLibSharp image-reader attribution and license: resources/photo-tags-notice.txt.
 import { inflateSync } from 'node:zlib';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
-import { calendarDateToUtc } from './calendar-date.js';
-import { clrTrim } from './whitespace.js';
-import { dateTicks } from '../library/records.js';
-import { epochTicks, formatUtcTicks } from '../syncplay/time.js';
-import { failureProperty } from '../core/operation-failure.js';
+import { calendarDateToUtc } from '@mediamanager/plugin-sdk/metadata/calendar-date';
+import { clrTrim } from '@mediamanager/plugin-sdk/metadata/whitespace';
+import { dateTicks } from '@mediamanager/plugin-sdk/library/records';
+import { epochTicks, formatUtcTicks } from '@mediamanager/plugin-sdk/core/format';
+import { failureProperty } from '@mediamanager/plugin-sdk/core/operation-failure';
 
 const namespaces = { rdf: 'http://www.w3.org/1999/02/22-rdf-syntax-ns#', dc: 'http://purl.org/dc/elements/1.1/',
   xmp: 'http://ns.adobe.com/xap/1.0/', tiff: 'http://ns.adobe.com/tiff/1.0/', exif: 'http://ns.adobe.com/exif/1.0/' };

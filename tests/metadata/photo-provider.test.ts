@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { createPhotoMetadataPlugin } from '../../src/metadata/photo-provider.js';
+import { createPhotoMetadataPlugin } from '../../plugins/photo-metadata/photo-provider.js';
 import { ImageProcessor } from '../../src/images/processor.js';
 import { MetadataImageAssets } from '../../src/metadata/image-assets.js';
 import { MetadataRegistry } from '../../src/metadata/registry.js';

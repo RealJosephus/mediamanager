@@ -217,6 +217,8 @@ export interface PluginCapabilities {
   readonly mediaSegments?: PluginMediaSegmentsCapability;
   readonly mediaAnalysis?: PluginMediaAnalysisCapability;
   readonly mediaFrames?: PluginMediaFramesCapability;
+  /** Inspect an in-memory image. The filename is only a format hint. */
+  readonly imageSize?: (bytes: Buffer, filename: string, signal?: AbortSignal) => Promise<{ Width: number; Height: number }>;
   readonly archives?: PluginArchiveCapability;
   readonly metadata?: PluginMetadataCapability | null;
   readonly metadataEnabled?: boolean;
@@ -320,6 +322,7 @@ export function buildPluginCapabilities(raw: unknown): PluginCapabilities {
   assign('mediaSegments', get('mediaSegments'));
   assign('mediaAnalysis', mediaAnalysis);
   assign('mediaFrames', get('mediaFrames'));
+  assign('imageSize', get('imageSize'));
   assign('archives', get('archives'));
   const metadata = get('metadata');
   assign('metadata', metadata);

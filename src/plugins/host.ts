@@ -425,15 +425,15 @@ class PluginScope {
 
 function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScope): PluginCapabilities {
   const frames = capabilities.mediaFrames;
-  if (!frames && !capabilities.archives) return capabilities;
+  if (!frames && !capabilities.archives && !capabilities.imageSize) return capabilities;
   // Preserve live configuration getters. An inactive package's cache cleanup
   // may use storage, but cannot open or retain a decoder.
-  const { mediaFrames: ignored, archives: ignoredArchives, ...descriptors } = Object.getOwnPropertyDescriptors(capabilities);
+  const { mediaFrames: ignored, archives: ignoredArchives, imageSize: ignoredSize, ...descriptors } = Object.getOwnPropertyDescriptors(capabilities);
   const scoped = Object.defineProperties({}, descriptors);
   if (scope && capabilities.archives) Object.defineProperty(scoped, 'archives', {
     value: scopedArchives(capabilities.archives, scope), enumerable: true,
   });
-  if (scope && frames) {
+  if (scope && (frames || capabilities.imageSize)) {
     const run = <T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> =>
       scope.track(Promise.resolve().then(async () => {
         signal.throwIfAborted();
@@ -441,6 +441,15 @@ function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScop
         signal.throwIfAborted();
         return result;
       }));
+    const inspect = capabilities.imageSize;
+    if (inspect) {
+      const imageSize: typeof inspect = async (bytes, filename, caller) => {
+        const signal = scopedSignal(caller, scope.controller.signal);
+        return run(signal, () => inspect(bytes, filename, signal));
+      };
+      Object.defineProperty(scoped, 'imageSize', { value: imageSize, enumerable: true });
+    }
+    if (!frames) return Object.freeze(scoped);
     const mediaFrames: PluginMediaFramesCapability = {
       async open(itemId, caller) {
         const signal = scopedSignal(caller, scope.controller.signal);

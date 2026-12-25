@@ -113,6 +113,48 @@ test('disable revokes retained SDK frame handles and drains late lease cleanup b
   assert.equal(opened, 1);
 });
 
+test('a provider receives a revocable in-memory image size reader without access to the image processor', async t => {
+  const captured: PluginCapabilities[] = [], started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  const { root, host } = await pluginFixture(t, { options: { consumer: {
+    observe: (capabilities: PluginCapabilities) => captured.push(capabilities),
+  } } });
+  const pkg = path.join(root, 'consumer');
+  await mkdir(pkg);
+  await writeFile(path.join(pkg, 'package.json'), JSON.stringify({ name: '@test/sizes', version: '1.0.0', type: 'module',
+    mediamanager: { id: 'consumer', name: 'Image inspector', entry: 'index.js' } }));
+  await writeFile(path.join(pkg, 'index.js'), 'export function activate(context) { context.onReady(value => context.options.observe(value)); }');
+  await host.install(pkg);
+  let count = 0;
+  const cancelled = Promise.withResolvers<void>();
+  await host.connect({ imageProcessor: { internal: true }, async imageSize(input: Buffer, hint: string, signal: AbortSignal) {
+    assert.equal(hint, 'sample.png');
+    assert.equal(input.toString(), 'bytes');
+    if (++count === 1) {
+      signal.addEventListener('abort', () => cancelled.resolve(), { once: true });
+      started.resolve();
+      await finish.promise;
+    }
+    return { Width: 17, Height: 25 };
+  } });
+  const imageSize = captured[0].imageSize;
+  assert.ok(imageSize);
+  assert.ok(!('imageProcessor' in captured[0]));
+  const rejected = assert.rejects(imageSize(Buffer.from('bytes'), 'sample.png'), { name: 'AbortError' });
+  await started.promise;
+  let stopped = false;
+  const disabled = host.setEnabled('consumer', false).then(() => { stopped = true; });
+  try {
+    await cancelled.promise;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(stopped, false);
+  } finally { finish.resolve(); }
+  await Promise.all([disabled, rejected]);
+  await host.setEnabled('consumer', true);
+  await assert.rejects(imageSize(Buffer.alloc(0), 'stale'), { name: 'AbortError' });
+  assert.deepEqual(await captured[1].imageSize?.(Buffer.from('bytes'), 'sample.png'), { Width: 17, Height: 25 });
+  assert.equal(count, 2);
+});
+
 test('the media image package installs on an empty host and owns only its extracted audio artwork', async t => {
   const cachePath = path.resolve('controlled-cache');
   const { host } = await pluginFixture(t, { cachePath });

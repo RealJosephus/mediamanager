@@ -10,7 +10,7 @@ import { serializeNfo } from '../../plugins/nfo/saver.js';
 import { createBookComicPlugin } from '../../plugins/book-metadata/book-comic-provider.js';
 import { TmdbClient } from '../../plugins/tmdb/client.js';
 import { createTmdbMissingEpisodeProvider } from '../../plugins/tmdb/missing-episodes.js';
-import { readPhotoTags } from '../../src/metadata/photo-tags.js';
+import { readPhotoTags } from '../../plugins/photo-metadata/photo-tags.js';
 import { createSchedulesDirectProvider } from '../../plugins/schedules-direct/provider.js';
 import { getSchedulePrograms } from '../../plugins/schedules-direct/programs.js';
 import { discoverDevices } from '../../plugins/hdhomerun/discovery.js';

@@ -1,13 +1,13 @@
-import { imagePathApi, maxBufferedImageBytes, readImageMetadataBytes, sameImageModification } from './image-assets.js';
+import { imagePathApi, maxBufferedImageBytes, readImageMetadataBytes, sameImageModification } from '@mediamanager/plugin-sdk/metadata/image-assets';
 import { readPhotoTags } from './photo-tags.js';
-import { clrTrim } from './whitespace.js';
-import { ItemUpdateType } from './save-manager.js';
-import { dateTicks, MIN_DATE } from '../library/records.js';
-import { failureProperty } from '../core/operation-failure.js';
-import type { ImageAssetStat, MetadataImageAssets } from './image-assets.js';
-import type { MetadataImageRow } from './images.js';
-import type { MetadataLogger } from './contracts.js';
-import type { StorageTimestamp } from '../storage/contracts.js';
+import { clrTrim } from '@mediamanager/plugin-sdk/metadata/whitespace';
+import { ItemUpdateType } from '@mediamanager/plugin-sdk/metadata/save-manager';
+import { dateTicks, MIN_DATE } from '@mediamanager/plugin-sdk/library/records';
+import { failureProperty } from '@mediamanager/plugin-sdk/core/operation-failure';
+import type { ImageAssetStat, MetadataImageAssets } from '@mediamanager/plugin-sdk/metadata/image-assets';
+import type { MetadataImageRow } from '@mediamanager/plugin-sdk/metadata/images';
+import type { MetadataLogger } from '@mediamanager/plugin-sdk/metadata/contract';
+import type { StorageTimestamp } from '@mediamanager/plugin-sdk/storage/contracts';
 
 const extensions = new Set(['.jpg', '.jpeg', '.png', '.tiff', '.cr2', '.webp', '.avif']);
 const orientations = [null, 'TopLeft', 'TopRight', 'BottomRight', 'BottomLeft', 'LeftTop', 'RightTop', 'RightBottom', 'LeftBottom'];
@@ -158,5 +158,5 @@ export function createPhotoMetadataPlugin({ imageProcessor, logger = { error() {
       }
       return ItemUpdateType.MetadataImport | ItemUpdateType.ImageUpdate;
     } };
-  return { id: 'builtin-photo-metadata', name: 'Photo Embedded Information', providers: [provider] };
+  return { id: 'photo-metadata', name: 'Photo Embedded Information', providers: [provider] };
 }

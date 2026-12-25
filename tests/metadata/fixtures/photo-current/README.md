@@ -69,7 +69,7 @@ were recovered from official commit
 All eight original SHA-256 values match (168,592 bytes total).
 `taglib-source/origins.json` retains the original declared locations, exact URLs,
 sizes and hashes. The [unchanged upstream license](https://raw.githubusercontent.com/mono/taglib-sharp/b5ae84f2e84087bf160bb0471420200dd2b5d809/COPYING)
-matches the shipped `src/metadata/resources/photo-tags-license.txt` byte for byte;
+matches the shipped `plugins/photo-metadata/resources/photo-tags-license.txt` byte for byte;
 the shipped notice and its source attributions remain bound. The original
 historical DLL/build receipts remain unavailable at their declared locations and
 are not claimed as restored by these new captures.

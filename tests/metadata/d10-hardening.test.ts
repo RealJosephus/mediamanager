@@ -10,7 +10,7 @@ import { createTmdbPlugin } from '../../plugins/tmdb/plugin.js';
 import { MetadataImages } from '../../src/metadata/images.js';
 import { createMediaImageProviders } from '../../plugins/media-images/plugin.js';
 import { parseOpfDocument, readOpfMetadata } from '../../plugins/book-metadata/opf-reader.js';
-import { createPhotoMetadataPlugin } from '../../src/metadata/photo-provider.js';
+import { createPhotoMetadataPlugin } from '../../plugins/photo-metadata/photo-provider.js';
 import { nativeTextBytes } from '../../src/database/native-text.js';
 import { assertSafeOutboundUrl, isBlockedIpAddress, safeOutboundFetch } from '../../src/metadata/outbound-fetch.js';
 

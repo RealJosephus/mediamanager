@@ -114,8 +114,8 @@
     },
     {
       "filename": "capture.mts",
-      "bytes": 13586,
-      "sha256": "b628868cb4c0bcf5ee210a8532d881d55ee79f8a27a57d3d4abe0559fe3a1071",
+      "bytes": 13596,
+      "sha256": "5e623ca65417cb4bd966c6d2e216643812f781cd7381cfcb41390f0e51b6b811",
       "role": "currentCaptureConsumer"
     },
     {
@@ -569,15 +569,15 @@
       "role": "oracleReferenceContract"
     },
     {
-      "filename": "../../../../src/metadata/resources/photo-tags-license.txt",
+      "filename": "../../../../plugins/photo-metadata/resources/photo-tags-license.txt",
       "bytes": 26432,
       "sha256": "6095e9ffa777dd22839f7801aa845b31c9ed07f3d6bf8a26dc5d2dec8ccc0ef3",
       "role": "shippedTagReaderLicense"
     },
     {
-      "filename": "../../../../src/metadata/resources/photo-tags-notice.txt",
-      "bytes": 1077,
-      "sha256": "b01844aed9c3636e2822ab8c0c90f3ad8fae7e007c27112777817c801f1cef1c",
+      "filename": "../../../../plugins/photo-metadata/resources/photo-tags-notice.txt",
+      "bytes": 1087,
+      "sha256": "3f476ee22d9e33823da057c86baedf4b86030d027cfa4fd1d60b4b49cf102000",
       "role": "shippedTagReaderNotice"
     }
   ],

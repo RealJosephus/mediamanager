@@ -66,7 +66,6 @@ import { MetadataImages } from './metadata/images.js';
 import { MetadataUpdateHost } from './metadata/update-host.js';
 import { MetadataRegistry, MetadataSaveHost, MetadataRefreshHost, ProviderRefreshService, SeriesMetadataLifecycleHost, createLocalXmlPlugin, createMetadataContextLoader, createPlaylistItemsPlugin } from './metadata/index.js';
 import { serverFriendlyName } from './configuration.js';
-import { createPhotoMetadataPlugin } from './metadata/photo-provider.js';
 import { createPhotoAlbumImagePlugin } from './metadata/photo-album-provider.js';
 import { createCollectionFolderImagePlugin } from './metadata/collection-folder-image-provider.js';
 import { createChannelDynamicImagePlugin } from './metadata/channel-dynamic-image-provider.js';
@@ -621,7 +620,6 @@ export async function createRuntime(options: RuntimeOptions) {
         return getExternalIdInfo.call(provider);
       }) }));
     registry.register(createPlaylistItemsPlugin({ fileSystem, vfs, linkedChildren, spoolRoot }));
-    registry.register(createPhotoMetadataPlugin({ imageProcessor, logger }));
     registry.register(createPhotoAlbumImagePlugin({ store, fileSystem, vfs, identityMap, metadataIdentityMap,
       get metadataPath() { return applicationPaths.metadataPath; },
       tempPath: applicationPaths.tempPath, images: metadataImages,
@@ -990,6 +988,7 @@ export async function createRuntime(options: RuntimeOptions) {
   const services: typeof serverServices & { autoDiscovery?: AutoDiscoveryService } = serverServices;
   await plugins.connect({ ...services, get configuration() { return currentConfiguration(); }, vfs, identityMap, metadataVfs,
     metadataIdentityMap, loadContext, seriesLifecycle, metadataImages, spoolRoot, fileSystem,
+    imageSize: (bytes: Buffer, filename: string, signal?: AbortSignal) => imageProcessor.getImageSize(bytes, filename, { signal }),
     archives: metadata ? { open: bookArchives.openArchive } : undefined,
     mediaFrames: metadata && probe && applicationPaths.cachePath ? mediaFrames({ playback, probe, getConfiguration: currentConfiguration }) : undefined });
   application = await createApplication({ ...services, get configuration() { return currentConfiguration(); },

@@ -135,7 +135,7 @@ async function capture(kind: PhotoKind): Promise<PhotoCapture<PhotoKind>> {
       assert.equal(bytes.length, source.bytes); assert.equal(hash(bytes), source.sha256, source.relativePath);
     }
     assert.deepEqual(await readFile(new URL('taglib-source/COPYING', root)),
-      await readFile(new URL('../../../../src/metadata/resources/photo-tags-license.txt', root)));
+      await readFile(new URL('../../../../plugins/photo-metadata/resources/photo-tags-license.txt', root)));
     let first: NativePhoto<PhotoKind> | undefined;
     for (const label of ['native-first', 'native-repeat']) {
       const directory = path.join(output, label);

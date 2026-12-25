@@ -20,7 +20,7 @@ import { composeUserViewCollage } from '../../src/images/user-view-collage.js';
 import { decodeJpegScaled } from '../../src/images/jpeg-codec/index.js';
 import { MetadataImageAssets } from '../../src/metadata/image-assets.js';
 import { MetadataImages } from '../../src/metadata/images.js';
-import { createPhotoMetadataPlugin } from '../../src/metadata/photo-provider.js';
+import { createPhotoMetadataPlugin } from '../../plugins/photo-metadata/photo-provider.js';
 import { testFileSystem } from '../storage/plugin-files.ts';
 
 test('an original image response uses the opened version after a cover replacement', async t => {

@@ -27,8 +27,8 @@ tests/http/fixtures/mime-types/README.md text eol=lf
 tests/metadata/fixtures/photo-album-cover/native.json whitespace=cr-at-eol
 tests/metadata/fixtures/photo-album-cover-paths/native.json whitespace=cr-at-eol
 tests/metadata/fixtures/photo-album-cover-paths/README.md text eol=lf
-src/metadata/resources/photo-tags-license.txt -text
-src/metadata/resources/photo-tags-notice.txt -text
+plugins/photo-metadata/resources/photo-tags-license.txt -text
+plugins/photo-metadata/resources/photo-tags-notice.txt -text
 tests/http/fixtures/shows-api/native.json whitespace=cr-at-eol
 tests/http/fixtures/quick-connect/native.json whitespace=cr-at-eol
 tests/http/fixtures/branding/Oracle.csproj -text
@@ -315,7 +315,7 @@ src/core/resources/native-charset-models.json -text whitespace=cr-at-eol
 /tests/storage/fixtures/deflate64-archives/generate.mjs text eol=lf
 /tests/storage/fixtures/deflate64-archives/LICENSE-SharpCompress.txt -text
 /tests/storage/fixtures/deflate64-archives/assets/** -text
-src/metadata/resources/comic-culture-language.json -text
+plugins/book-metadata/resources/comic-culture-language.json -text
 /tests/metadata/fixtures/book-comic/rar-directory/README.md text eol=lf
 /tests/metadata/fixtures/book-comic/rar-directory/native.json whitespace=cr-at-eol
 /tests/library/fixtures/image-type-filters/README.md text eol=lf
