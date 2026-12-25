@@ -166,6 +166,22 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
     assert.deepEqual(Buffer.from(await image.arrayBuffer()), cover);
   }
   assert.equal((await request('/Items/' + spokenId + '/Images/Primary', token, false)).status, 404);
+  // Capture 51740236105. The virtual album owns its own themes and has no physical ancestors.
+  const albumResource = async (tail: string) => {
+    const url = '/Items/' + spokenId + '/' + tail;
+    const response = await request(url);
+    const body = await response.text();
+    assert.equal(response.status, 200, tail + ' ' + body);
+    assert.equal((await request(url, token, false)).status, 404);
+    return JSON.parse(body);
+  };
+  const noTheme = { OwnerId: 0, Items: [], TotalRecordCount: 0 }, ownTheme = { ...noTheme, OwnerId: spokenId };
+  for (const tail of ['Ancestors', 'LocalTrailers', 'SpecialFeatures']) assert.deepEqual(await albumResource(tail), []);
+  for (const tail of ['ThemeSongs', 'ThemeVideos']) assert.deepEqual(await albumResource(tail + '?InheritFromParent=true'), ownTheme);
+  assert.deepEqual(await albumResource('ThemeMedia?EnableThemeSongs=true&EnableThemeVideos=true&InheritFromParent=true'),
+    { ThemeSongsResult: ownTheme, ThemeVideosResult: ownTheme, SoundtrackSongsResult: noTheme });
+  assert.deepEqual(await albumResource('ThemeMedia?EnableThemeSongs=false&EnableThemeVideos=false'),
+    { ThemeSongsResult: noTheme, ThemeVideosResult: noTheme, SoundtrackSongsResult: noTheme });
   const folders = await get(shelf + '&IncludeItemTypes=Folder');
   const directories = [id('shelf'), id('book'), id('one')].sort();
   assert.deepEqual(folders.Items.map((row: { Id: string }) => row.Id).sort(), directories);
@@ -458,4 +474,19 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   assert.equal(excluded.Items[0].Id, related.Items[1].Id);
   const authored = await get(shelf + '&IncludeItemTypes=MusicAlbum&ArtistIds=' + id('author'));
   assert.deepEqual(authored.Items.map((item: { Id: string }) => item.Id).sort(), [spokenId, related.Items[0].Id].sort());
+  ids.theme = nativeGuid(randomUUID());
+  await database.insert('BaseItems', item('theme', 'Audio.Audio', null, 'Audio', {
+    TopParentId: ids.shelf, OwnerId: ids.book, ExtraType: 8, Path: path.join(home, 'theme.flac'),
+  }));
+  const theme = await albumResource('ThemeMedia?EnableThemeSongs=true&EnableThemeVideos=false');
+  assert.equal(theme.ThemeSongsResult.OwnerId, spokenId);
+  assert.equal(theme.ThemeSongsResult.TotalRecordCount, 1);
+  assert.equal(theme.ThemeSongsResult.Items[0].Id, id('theme'));
+  assert.deepEqual(theme.ThemeVideosResult, noTheme);
+  const access = await runtime.users.getUser(user.Id);
+  assert.ok(access);
+  await runtime.users.updatePolicy(user.Id, { ...access.Policy, EnabledFolders: [ids.library] });
+  for (const tail of ['Ancestors', 'LocalTrailers', 'SpecialFeatures', 'ThemeMedia', 'ThemeMedia?EnableThemeSongs=false&EnableThemeVideos=false']) {
+    assert.equal((await request('/Items/' + spokenId + '/' + tail)).status, 404);
+  }
 });

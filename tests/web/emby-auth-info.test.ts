@@ -454,7 +454,7 @@ async function playSpokenBook(page: Page, fixture: WebFixture, waitForView: () =
   await album.waitFor();
   await waitForView();
   steps.push('spoken-album-browse');
-  const [detail, resume] = await Promise.all([
+  const [detail, resume, themes] = await Promise.all([
     page.waitForResponse(response => {
       const url = new URL(response.url());
       const root = '/emby/users/' + fixture.userId.toLowerCase() + '/items/';
@@ -463,13 +463,27 @@ async function playSpokenBook(page: Page, fixture: WebFixture, waitForView: () =
     }),
     read('/Users/' + fixture.userId + '/Items/Resume', url => url.searchParams.has('ParentId') &&
       url.searchParams.get('IncludeItemTypes') === 'Audio' && url.searchParams.get('Limit') === '1' &&
-      url.searchParams.get('EnableTotalRecordCount') === 'false'), album.click(),
+      url.searchParams.get('EnableTotalRecordCount') === 'false'),
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === fixture.origin && response.request().method() === 'GET'
+        && /^\/emby\/items\/[a-f0-9]{32}\/thememedia$/iu.test(url.pathname);
+    }), album.click(),
   ]);
   assert.equal(detail.status(), 200);
   const title = await detail.json();
   assert.equal(title.Type, 'MusicAlbum');
   const parent = title.Id;
   assert.notEqual(parent, directory);
+  const themeUrl = new URL(themes.url());
+  assert.equal(themeUrl.pathname.toLowerCase(), '/emby/items/' + parent + '/thememedia');
+  assert.equal(themes.status(), 200);
+  const result = await themes.json();
+  for (const kind of ['ThemeSongs', 'ThemeVideos']) {
+    const enabled = themeUrl.searchParams.get('Enable' + kind);
+    assert.deepEqual(result[kind + 'Result'], { OwnerId: enabled === 'false' ? 0 : parent, Items: [], TotalRecordCount: 0 });
+  }
+  steps.push('spoken-theme-media');
   assert.equal(new URL(resume.url()).searchParams.get('ParentId'), parent);
   assert.equal(title.SupportsResume, true);
   assert.equal(title.Name, media.name);

@@ -3,7 +3,7 @@ import { HttpResult, BindingError, noContent, notFound, badRequest, httpError, m
   queryValue, booleanValue, integerValue, guidValue, commaStringValues, commaGuidValues, commaInt32Values } from './binding.js';
 import { validateUserBody } from './user-binding.js';
 import { embyListOptions } from './emby-list.js';
-import { embyCreationTemplate, embyItemDetail, embyLibraryPage, embyPreferencePatch, embyUserResponse } from './emby-dto.js';
+import { embyCreationTemplate, embyItemDetail, embyLibraryPage, embyPreferencePatch, embyThemeMedia, embyUserResponse } from './emby-dto.js';
 import type { SegmentReader } from './media-segment-routes.js';
 import { parsePlayedDate } from './date-binding.js';
 import { parseInvariantDate } from '../core/invariant-date-parse.js';
@@ -77,16 +77,17 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   getViews(input: DomainQuery, options: { user: UserSnapshot; embyClient?: boolean }): unknown;
   getViewGroupingOptions(user: UserSnapshot): unknown;
   getRoot(options: UserOptions): unknown;
-  getAncestors(id: string | undefined, options: UserOptions): unknown;
+  getAncestors(id: string | undefined, options: UserOptions & { embyClient?: boolean }): unknown;
   queryItemCounts(input: DomainQuery, options: UserOptions): unknown;
   querySearchHints(input: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   queryMovieRecommendations(input: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   getItemRecord(id: string | undefined, options: UserOptions & { embyClient?: boolean }): PromiseLike<Parameters<typeof refreshItemDetail>[0]>;
   getIntros(id: string | undefined, options: UserOptions): unknown;
   getAdditionalParts(id: string | undefined, options: UserOptions & { userRoot: boolean }): unknown;
-  getLocalTrailers(id: string | undefined, options: UserOptions): unknown;
-  getSpecialFeatures(id: string | undefined, options: UserOptions): unknown;
+  getLocalTrailers(id: string | undefined, options: UserOptions & { embyClient?: boolean }): unknown;
+  getSpecialFeatures(id: string | undefined, options: UserOptions & { embyClient?: boolean }): unknown;
   getThemeMedia(id: string | undefined, options: UserOptions & { kind: 'songs' | 'videos' | 'all'; userRoot: boolean;
+    embyClient?: boolean; enableThemeSongs?: boolean; enableThemeVideos?: boolean;
     inheritFromParent: boolean; sortBy: string[]; sortOrder: string[] }): unknown;
 };
 
@@ -816,7 +817,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   });
   add('GET', ['/Items/Root', '/Users/{userId}/Items/Root'], async context => library.getRoot({ user: await requestUser(context) }));
   add('GET', '/Items/{itemId}/Ancestors', async context => {
-    try { return await library.getAncestors(guid(context, 'itemId'), { user: await optionalRequestUser(context) }); }
+    try { return await library.getAncestors(guid(context, 'itemId'), { user: await optionalRequestUser(context),
+      ...(context.embyClient && { embyClient: true }) }); }
     catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
   });
   add('GET', '/Items/Counts', async context => {
@@ -891,7 +893,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       // Both actions require a real user selector even for an API key.
       if (!userId || /^0{32}$/.test(userId)) throw httpError(400, 'Error processing request.');
       const user = await users.getUser(userId);
-      try { return await library[method](itemId, { user }); }
+      try { return await library[method](itemId, { user, ...(context.embyClient && { embyClient: true }) }); }
       catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
     });
   }
@@ -902,10 +904,15 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       if (/^0{32}$/.test(userId ?? '')) userId = context.auth.UserId;
       const user = await optionalRequestUser(context);
       try {
-        return await library.getThemeMedia(itemId, { kind, user, userRoot: Boolean(userId && !/^0{32}$/.test(userId)),
+        const page = await library.getThemeMedia(itemId, { kind, user, userRoot: Boolean(userId && !/^0{32}$/.test(userId)),
+          ...(context.embyClient && { embyClient: true, ...(kind === 'all' && {
+            enableThemeSongs: boolean(context, 'enableThemeSongs', true),
+            enableThemeVideos: boolean(context, 'enableThemeVideos', true),
+          }) }),
           inheritFromParent: boolean(context, 'inheritFromParent', false),
           sortBy: commaEnums(context, 'sortBy', itemSortNames).map(String),
           sortOrder: commaEnums(context, 'sortOrder', ['Ascending', 'Descending']).map(String) });
+        return context.embyClient ? embyThemeMedia(page) : page;
       } catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
     });
   }

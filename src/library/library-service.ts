@@ -285,8 +285,11 @@ type ItemDtoRequestOptions = UserQueryOptions & Omit<DtoQuery, 'fields' | 'enabl
   enableImages?: boolean;
   enableUserData?: boolean;
 };
-type ThemeMediaOptions = UserQueryOptions & {
+type MediaOwnerOptions = UserQueryOptions & { embyClient?: boolean };
+type ThemeMediaOptions = MediaOwnerOptions & {
   kind?: string;
+  enableThemeSongs?: boolean;
+  enableThemeVideos?: boolean;
   userRoot?: boolean;
   inheritFromParent?: boolean;
   sortBy?: readonly string[];
@@ -4690,18 +4693,19 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }, { channelItems: true });
   }
 
-  async getLocalTrailers(id: unknown, { user }: UserQueryOptions = {}) {
-    return this.#getOwnedExtras(id, user, 'trailers');
+  async getLocalTrailers(id: unknown, options: MediaOwnerOptions = {}) {
+    return this.#getOwnedExtras(id, options, 'trailers');
   }
 
-  async getSpecialFeatures(id: unknown, { user }: UserQueryOptions = {}) {
-    return this.#getOwnedExtras(id, user, 'features');
+  async getSpecialFeatures(id: unknown, options: MediaOwnerOptions = {}) {
+    return this.#getOwnedExtras(id, options, 'features');
   }
 
-  async #getOwnedExtras(id: unknown, user: LibraryUser | null | undefined, kind: 'trailers' | 'features') {
+  async #getOwnedExtras(id: unknown, { user, embyClient }: MediaOwnerOptions, kind: 'trailers' | 'features') {
     if (!user) throw libraryError(404, 'User not found.');
-    const normalized = guid(id);
+    const requested = guid(id);
     return this.#runWithStates(async db => {
+      const normalized = embyClient ? (await this.#embyAlbumFolders(db, user, [requested])).get(idKey(requested)) ?? requested : requested;
       const initial = await this.#loadPostgresItemState(db, nonemptyId(normalized) ? [normalized] : [], user);
       const owner = nonemptyId(normalized) ? initial.byId.get(idKey(normalized))
         : initial.items.find(item => item.Type === 'UserRootFolder');
@@ -4754,18 +4758,13 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   getThemeMedia(id: unknown, options: ThemeMediaOptions & { kind: 'songs' | 'videos' }): Promise<ThemeMediaPage>;
   getThemeMedia(id: unknown, options?: ThemeMediaOptions): Promise<ThemeMediaResult>;
   async getThemeMedia(id: unknown, { kind = 'all', user = null, userRoot = Boolean(user),
-    inheritFromParent = false, sortBy = [], sortOrder = [] }: ThemeMediaOptions = {}): Promise<ThemeMediaResult> {
+    inheritFromParent = false, sortBy = [], sortOrder = [], embyClient = false,
+    enableThemeSongs = true, enableThemeVideos = true }: ThemeMediaOptions = {}): Promise<ThemeMediaResult> {
     if (!['all', 'songs', 'videos'].includes(kind)) throw new TypeError('A theme media kind is required.');
-    if (kind === 'all') {
-      const options = { user, userRoot, inheritFromParent, sortBy, sortOrder };
-      return this.#runWithStates(async () => ({
-        ThemeSongsResult: await this.getThemeMedia(id, { ...options, kind: 'songs' }),
-        ThemeVideosResult: await this.getThemeMedia(id, { ...options, kind: 'videos' }),
-        SoundtrackSongsResult: { Items: [], TotalRecordCount: 0, StartIndex: 0, OwnerId: dtoId(EMPTY_ID) },
-      }), { channelItems: true });
-    }
-    const normalized = guid(id);
+    const requested = guid(id);
     return this.#runWithStates(async db => {
+      const directory = embyClient ? (await this.#embyAlbumFolders(db, user, [requested])).get(idKey(requested)) : undefined;
+      const normalized = directory ?? requested;
       const initial = await this.#loadPostgresItemState(db, nonemptyId(normalized) ? [normalized] : [], user);
       const item = nonemptyId(normalized) ? initial.byId.get(idKey(normalized))
         : initial.items.find(item => item.Type === (userRoot ? 'UserRootFolder' : 'AggregateFolder'));
@@ -4776,18 +4775,30 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         const required = sortBy.find(value => ['dateplayed', 'playcount', 'isunplayed', 'isfavoriteorliked'].includes(String(value).toLowerCase()));
         if (required !== undefined) throw libraryError(400, `Sort key '${required}' requires a user, but none was provided.`);
       }
-      const page = await queryPostgresThemeItems(db, item, { extraType: kind === 'songs' ? 8 : 9,
-        inheritFromParent, sortBy, sortOrder, userId: user?.Id,
-        visibility: await this.#postgresVisibility(initial, user), configuration: this.options.configuration,
-        ratingContext: postgresParentalRatingContext(this.options, await this.rootFolderPlan(initial)) });
-      const state = await this.#loadPostgresItemState(db, [page.ownerId, ...page.ids], user);
-      const owner = state.byId.get(idKey(page.ownerId)) ?? item;
-      const items = page.ids.map(id => state.byId.get(idKey(id))).filter(hasItem);
-      const options = dtoOptions({}, true);
-      await this.#prefetchPostgresDtos(items, state, user, options, { artistBatch: false });
-      const projected = [];
-      for (const extra of items) projected.push(await projectItem(extra, state, user, options, { ...this.options, owner }));
-      return { Items: projected, TotalRecordCount: projected.length, StartIndex: 0, OwnerId: dtoId(page.ownerId) };
+      const visibility = await this.#postgresVisibility(initial, user);
+      const ratingContext = postgresParentalRatingContext(this.options, await this.rootFolderPlan(initial));
+      const empty = (): ThemeMediaPage => ({ Items: [], TotalRecordCount: 0, StartIndex: 0, OwnerId: dtoId(EMPTY_ID) });
+      const read = async (extraType: 8 | 9): Promise<ThemeMediaPage> => {
+        // A projected album has no parent on Emby. It owns media in its
+        // directory without inheriting themes from the physical tree.
+        const page = await queryPostgresThemeItems(db, item, { extraType,
+          inheritFromParent: !directory && inheritFromParent, sortBy, sortOrder, userId: user?.Id,
+          visibility, configuration: this.options.configuration, ratingContext });
+        const state = await this.#loadPostgresItemState(db, [page.ownerId, ...page.ids], user);
+        const owner = state.byId.get(idKey(page.ownerId)) ?? item;
+        const items = page.ids.map(id => state.byId.get(idKey(id))).filter(hasItem);
+        const options = dtoOptions({}, true);
+        await this.#prefetchPostgresDtos(items, state, user, options, { artistBatch: false });
+        const projected = [];
+        for (const extra of items) projected.push(await projectItem(extra, state, user, options, { ...this.options, owner }));
+        return { Items: projected, TotalRecordCount: projected.length, StartIndex: 0, OwnerId: dtoId(directory ? requested : page.ownerId) };
+      };
+      if (kind !== 'all') return read(kind === 'songs' ? 8 : 9);
+      return {
+        ThemeSongsResult: enableThemeSongs ? await read(8) : empty(),
+        ThemeVideosResult: enableThemeVideos ? await read(9) : empty(),
+        SoundtrackSongsResult: empty(),
+      };
     }, { channelItems: true });
   }
 
@@ -4861,10 +4872,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }, { channelItems: selectedFields.some(value => value.toLowerCase() === 'candelete') });
   }
 
-  async getAncestors(id: unknown, { user = null }: UserQueryOptions = {}) {
+  async getAncestors(id: unknown, { user = null, embyClient = false }: MediaOwnerOptions = {}) {
     const normalized = guid(id);
     if (!nonemptyId(normalized)) throw libraryError(400, "Guid can't be empty (Parameter 'id')");
     return this.#runWithStates(async db => {
+      if (embyClient && (await this.#embyAlbumFolders(db, user, [normalized])).has(idKey(normalized))) return [];
       const state = await this.#loadPostgresItemState(db, [normalized], user);
       const item = state.byId.get(idKey(normalized));
       if (!item || user && !await this.#postgresStandaloneVisible(db, item, user, state)) {

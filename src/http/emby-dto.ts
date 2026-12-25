@@ -89,6 +89,17 @@ export function embyLibraryPage(value: unknown) {
   return isObject(value) && Array.isArray(value.Items) ? { ...value, Items: value.Items.map(embyLibraryItem) } : value;
 }
 
+export function embyThemeMedia(value: unknown) {
+  const project = (page: unknown) => {
+    if (!isObject(page) || !Array.isArray(page.Items)) throw new TypeError('Expected a theme media page.');
+    return { OwnerId: page.OwnerId === '0'.repeat(32) ? 0 : page.OwnerId,
+      Items: page.Items.map(embyLibraryItem), TotalRecordCount: page.TotalRecordCount };
+  };
+  if (!isObject(value) || !Object.hasOwn(value, 'ThemeSongsResult')) return project(value);
+  return { ThemeVideosResult: project(value.ThemeVideosResult), ThemeSongsResult: project(value.ThemeSongsResult),
+    SoundtrackSongsResult: project(value.SoundtrackSongsResult) };
+}
+
 const ticks = (value: unknown) => typeof value === 'bigint' ? value
   : typeof value === 'number' && Number.isSafeInteger(value) ? BigInt(value) : undefined;
 
