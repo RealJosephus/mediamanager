@@ -341,6 +341,25 @@ export async function captureContinuation({ call, reader, other, token, otherTok
     await call('library-counts-' + label, '/Items/Counts' + filter, { token });
     await call('library-admin-counts-' + label, '/Items/Counts' + filter);
   }
+  const seriesView = views.bodyJson!.Items.find(entry => entry.Name === 'Controlled tvshows');
+  assert.ok(seriesView);
+  const restricted = await call('restrict-counted-folders', user + '/Policy', { method: 'POST',
+    body: { ...reader.Policy, EnableAllFolders: false, EnabledFolders: [seriesView.Id] } });
+  assert.equal(restricted.status, 204);
+  try {
+    await call('restricted-views', user + '/Views', { token });
+    await call('restricted-items', user + '/Items?Recursive=true&Limit=100', { token });
+    for (const [label, filter] of Object.entries({
+      default: '', self: '?UserId=' + reader.Id, favorites: '?UserId=' + reader.Id + '&IsFavorite=true',
+      other: '?UserId=' + other.Id, unknown: '?UserId=99999999', invalid: '?UserId=bad',
+    })) {
+      await call('restricted-counts-' + label, '/Items/Counts' + filter, { token });
+      await call('restricted-admin-counts-' + label, '/Items/Counts' + filter);
+    }
+  } finally {
+    const restored = await call('restore-counted-folders', user + '/Policy', { method: 'POST', body: reader.Policy });
+    assert.equal(restored.status, 204);
+  }
   for (const row of views.bodyJson!.Items) {
     const type = row.Name.replace('Controlled ', '');
     const media = type === 'tvshows' ? 'Video' : 'Audio';
