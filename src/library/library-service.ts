@@ -92,7 +92,8 @@ import { createPostgresChannelItemsQuery, createPostgresStaleChannelItemQuery } 
 import { queryPostgresBuiltInSearch, resolvePostgresSearchCollation } from './postgres-search-provider.js';
 import { buildSearchHintsPlan } from './search-hints.js';
 import { matchesPostgresUserViewGenre, queryPostgresUserViewGenrePage } from './postgres-user-view-genre-query.js';
-import { queryPostgresSeriesEpisodePage } from './postgres-series-episodes-query.js';
+import { episodeVisibility, queryPostgresSeriesEpisodePage } from './postgres-series-episodes-query.js';
+import { buildEmbyContinuationPage } from './postgres-emby-continuation.js';
 import { filterPostgresSimilarAccessRows, hasPostgresVisibleArtistRelation, localGenreTagSimilarQuery, queryPostgresLocalSimilarRows,
   queryPostgresMovieSimilarRows,
   resolvePostgresRemoteSimilarRows } from './postgres-similar-items-query.js';
@@ -2811,6 +2812,53 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return this.#runWithStates(db => this.#queryNextUpEpisodesPostgres(db, input, user), { channelItems: requestsItemField(input, 'CanDelete') });
   }
 
+  async queryEmbyContinuation(kind: 'series' | 'album', id: string | null | undefined,
+    input: DiscoveryRequest & DtoQuery, { user, signal }: { user: LibraryUser; signal: AbortSignal }) {
+    const empty = { Items: [] as ItemDto[], TotalRecordCount: 0 };
+    if (!id || !nonemptyId(id)) return empty;
+    return this.#runWithStates(async db => {
+      signal.throwIfAborted();
+      const requested = await loadPostgresRowsByIds(db, [id]);
+      const navigationRows = await loadPostgresNavigationRows(db, id);
+      const graph = await loadPostgresPageGraph(db, requested, navigationRows);
+      const navigation = await this.load(db, user, { includeUserData: false, baseRows: graph });
+      const root = navigation.byId.get(idKey(id));
+      if (!root || !(kind === 'series' ? root.Type === 'Series' : ['MusicAlbum', 'Folder'].includes(root.Type))
+        || !await this.#postgresStandaloneVisible(db, root, user, navigation)) {
+        return kind === 'album' ? null : empty;
+      }
+      const visibility = await this.#postgresVisibility(navigation, user);
+      const plan = buildEmbyContinuationPage(db, kind === 'series' ? {
+        kind, key: root.PresentationUniqueKey || createPresentationUniqueKey(root, { libraryOptions: this.options.libraryOptions }),
+        includeSpecials: this.options.configuration.DisplaySpecialsWithinSeasons ?? true,
+      } : { kind, bookFolder: root.Type === 'Folder' }, {
+        id: root.Id, userId: user.Id, visibility, startIndex: input.startIndex, limit: input.limit,
+      });
+      const options = dtoOptions(input);
+      if (readerPolicy(user).AllowedTags?.length) options.fields.add('tags');
+      const Items: ItemDto[] = [];
+      const { total } = await visitPostgresItemPlanPages(db, plan, { signal }, async page => {
+        signal.throwIfAborted();
+        const baseRows = await loadPostgresPageGraph(db, page.rows, graph);
+        const state = await this.load(db, user, { baseRows });
+        await withCleanup(async () => {
+          const ordered = page.rows.map(row => state.byId.get(idKey(row.Id))).filter(hasItem);
+          await this.#prefetchPostgresDtos(ordered, state, user, options);
+          for (const item of ordered) {
+            signal.throwIfAborted();
+            const dto = await projectItem(item, state, user, options, this.options);
+            if (item.Type === 'AudioBook') {
+              dto.AlbumId = dtoId(root.Id);
+              dto.Album ??= root.Name;
+            }
+            Items.push(dto);
+          }
+        }, [() => state.dispose({ session: db })], 'Continuation page cleanup failed.');
+      });
+      return { Items, TotalRecordCount: total };
+    }, { channelItems: requestsItemField(input, 'CanDelete') });
+  }
+
   async #queryNextUpEpisodesPostgres(db: PostgresDatabase, input: NextUpDiscoveryRequest, user: LibraryUser | null | undefined) {
     if (!user) throw libraryError(400, 'Error processing request.');
     if (input.parentId !== undefined && sameId(input.parentId, EMPTY_ID)) {
@@ -2942,15 +2990,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         random: String(input.sortBy ?? '').toLowerCase() === 'random',
         startIndex: input.startIndex,
         limit: input.limit,
-        visibility: visibility && {
-          topParentIds: visibility.topParentIds,
-          libraryTopParentIds: visibility.libraryTopParentIds,
-          blockedTags: visibility.blockedTags,
-          allowedTags: visibility.allowedTags,
-          maxRating: visibility.maxRating,
-          maxSubRating: visibility.maxSubRating,
-          blockUnratedTypes: visibility.blockUnratedTypes,
-        },
+        visibility: episodeVisibility(visibility),
       });
       const graphRows = await loadPostgresPageGraph(db, page.rows, targetGraph);
       const state = await this.load(db, user, { baseRows: graphRows });

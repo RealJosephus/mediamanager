@@ -15,6 +15,11 @@ type EpisodeQuerySchema = Pick<PostgresDatabase, 'dialect' | 'schemaName'>;
 type EpisodeQueryDatabase = EpisodeQuerySchema & Pick<PostgresDatabase, 'client' | 'rows'>;
 type EpisodeVisibility = Pick<ItemVisibility, 'blockedTags' | 'allowedTags' | 'maxRating' | 'maxSubRating' | 'blockUnratedTypes'
   | 'topParentIds' | 'libraryTopParentIds'>;
+export function episodeVisibility(visibility: ItemVisibility | undefined): EpisodeVisibility | undefined {
+  if (!visibility) return;
+  const { topParentIds, libraryTopParentIds, blockedTags, allowedTags, maxRating, maxSubRating, blockUnratedTypes } = visibility;
+  return { topParentIds, libraryTopParentIds, blockedTags, allowedTags, maxRating, maxSubRating, blockUnratedTypes };
+}
 export interface SeriesEpisodeOptions {
   mode?: 'series' | 'season' | 'number';
   seriesKey?: string | null;

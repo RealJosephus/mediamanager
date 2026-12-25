@@ -149,8 +149,11 @@ function seriesReference(database: NextUpDatabase, alias: string, baseItems: str
     ORDER BY series."Id" LIMIT 1) END)`;
 }
 
-function preferredDataJoin(database: NextUpDatabase, alias: string, joinAlias: string, user: string,
-  baseItems: string, ancestors: string, providers: string, userData: string, ordinalKey: (expression: string) => string) {
+export function preferredEpisodeDataJoin(database: NextUpDatabase, alias: string, joinAlias: string, user: string) {
+  const baseItems = qualified(database, 'BaseItems'), userData = qualified(database, 'UserData');
+  const ancestors = qualified(database, 'AncestorIds'), providers = qualified(database, 'BaseItemProviders');
+  const ordinalKey = (expression: string) =>
+    `${qualified(database, postgresOrdinalIgnoreCaseKeyFunctionName)}(${expression})`;
   const series = seriesReference(database, alias, baseItems, ancestors);
   const suffix = `(${postgresSignedPaddedInteger(`${alias}."ParentIndexNumber"`, 3)} || ${postgresSignedPaddedInteger(`${alias}."IndexNumber"`, 3)})`;
   const provider = (name: string) => `(SELECT provider."ProviderValue" FROM ${providers} provider
@@ -267,10 +270,6 @@ export function buildPostgresNextUpPageQuery(database: NextUpDatabase, {
   const baseItems = qualified(database, 'BaseItems');
   const userData = qualified(database, 'UserData');
   const links = qualified(database, 'LinkedChildren');
-  const ancestors = qualified(database, 'AncestorIds');
-  const providers = qualified(database, 'BaseItemProviders');
-  const providerOrdinalKey = (expression: string) =>
-    `${qualified(database, postgresOrdinalIgnoreCaseKeyFunctionName)}(${expression})`;
   const directPlayed = (alias: string) => `(EXISTS (
     SELECT 1 FROM ${userData} direct_data
     WHERE replace(${nativeTextSql(database.schemaName).guidLower("direct_data.\"UserId\"")}, '-', '') = ${user}
@@ -314,7 +313,7 @@ export function buildPostgresNextUpPageQuery(database: NextUpDatabase, {
       SELECT eligible.*, ${directPlayed('eligible')} AS __played,
         COALESCE(preferred."Played", FALSE) AS __preferred_played
       FROM eligible
-      ${preferredDataJoin(database, 'eligible', 'preferred', user, baseItems, ancestors, providers, userData, providerOrdinalKey)}
+      ${preferredEpisodeDataJoin(database, 'eligible', 'preferred', user)}
     ), regular AS (
       SELECT * FROM episode_state WHERE "ParentIndexNumber" IS DISTINCT FROM 0
     ), last_ranked AS (
@@ -453,7 +452,7 @@ export function buildPostgresNextUpPageQuery(database: NextUpDatabase, {
     ), next_resume AS (
       SELECT version.__key_order, version.__kind, version."Id", preferred."PlaybackPositionTicks"
       FROM next_version_unique version
-      ${preferredDataJoin(database, 'version', 'preferred', user, baseItems, ancestors, providers, userData, providerOrdinalKey)}
+      ${preferredEpisodeDataJoin(database, 'version', 'preferred', user)}
     ), selections AS (
       SELECT selection.* FROM raw_selections selection
       WHERE selection.__kind = 1 OR NOT ${checkResume} OR NOT EXISTS (
@@ -501,7 +500,7 @@ export function buildPostgresNextUpPageQuery(database: NextUpDatabase, {
         row_number() OVER (PARTITION BY version.__key_order, version.__kind
           ORDER BY ${lastPreferredDate} DESC NULLS LAST, version.__version_order) AS __date_rank
       FROM last_version_unique version
-      ${preferredDataJoin(database, 'version', 'last_preferred', user, baseItems, ancestors, providers, userData, providerOrdinalKey)}
+      ${preferredEpisodeDataJoin(database, 'version', 'last_preferred', user)}
       WHERE last_preferred."LastPlayedDate" IS NOT NULL
     ), most_recent_version AS (
       SELECT * FROM last_version_dates WHERE __date_rank = 1

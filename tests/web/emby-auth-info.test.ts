@@ -359,21 +359,20 @@ async function playSeries(page: Page, fixture: WebFixture, waitForView: () => Pr
   assert.equal(initial.status(), 200);
   const season = (await seasons.json()).Items[0];
   assert.equal(season.IndexNumber, 1);
-  const lead = (await initial.json()).Items[0];
-  assert.equal(lead.Name, 'Harbour');
-  assert.equal(lead.SeriesId, series.Id);
-  assert.equal(lead.SeasonId, season.Id);
+  assert.deepEqual(await initial.json(), { Items: [], TotalRecordCount: 0 });
   await waitForView();
   const seriesPage = page.url();
-  steps.push('series-first-unplayed');
+  steps.push('series-not-started');
   const [listing] = await Promise.all([read('/Shows/' + series.Id + '/Episodes', 'GET',
     url => url.searchParams.get('SeasonId') === season.Id), visible(season.Name).click()]);
   assert.equal(listing.status(), 200);
-  const episodes: Array<{ Name: string; Id: string; IndexNumber: number; UserData: { Played: boolean } }> =
+  const episodes: Array<{ Name: string; Id: string; SeriesId: string; SeasonId: string; IndexNumber: number; UserData: { Played: boolean } }> =
     (await listing.json()).Items;
   assert.deepEqual(episodes.map(row => [row.Name, row.IndexNumber, row.UserData.Played]),
     [['Harbour', 1, false], ['Open water', 2, false], ['Landfall', 3, false]]);
-  assert.equal(episodes[0].Id, lead.Id);
+  const lead = episodes[0];
+  assert.equal(lead.SeriesId, series.Id);
+  assert.equal(lead.SeasonId, season.Id);
   const first = page.locator('.trackList:visible .listItemBody').filter({ hasText: 'Harbour' }).first();
   await first.waitFor();
   await waitForView();
@@ -388,20 +387,26 @@ async function playSeries(page: Page, fixture: WebFixture, waitForView: () => Pr
   const saved = await fixture.administratorRequest('/Users/' + fixture.userId + '/Items/' + lead.Id);
   assert.equal(saved.status, 200);
   assert.equal((await saved.json()).UserData.Played, true);
-  steps.push('series-first-watched-in-both-clients');
+  steps.push('series-first-watched-readback');
   const [changed] = await Promise.all([next(), page.goto(seriesPage)]);
   assert.equal(changed.status(), 200);
   const second = episodes[1];
-  assert.equal((await changed.json()).Items[0].Id, second.Id);
+  const card = await changed.json();
+  assert.equal(card.Items[0].Id, second.Id);
+  assert.equal(card.Items.length, 1);
+  assert.equal(card.TotalRecordCount, 2);
   await page.locator('.detailResumeInfo:visible .resumeName').filter({ hasText: second.Name }).waitFor();
   await waitForView();
   steps.push('series-second-next');
-  const [playing, progress] = await Promise.all([
-    read('/Sessions/Playing', 'POST'), read('/Sessions/Playing/Progress', 'POST'),
+  const [queue, playing, progress] = await Promise.all([
+    next(), read('/Sessions/Playing', 'POST'), read('/Sessions/Playing/Progress', 'POST'),
     page.locator('.btnResume:visible').first().click(),
     page.waitForFunction(() => Array.from(document.querySelectorAll('video')).some(video =>
       !video.paused && !video.error && video.videoWidth > 0 && video.readyState >= 2 && video.currentTime >= 3)),
   ]);
+  const remaining = await queue.json();
+  assert.equal(remaining.TotalRecordCount, 0);
+  assert.deepEqual(remaining.Items.map((item: { Id: string }) => item.Id), episodes.slice(1).map(item => item.Id));
   for (const response of [playing, progress]) {
     assert.equal(response.status(), 204);
     assert.equal(response.request().postDataJSON().ItemId, second.Id);

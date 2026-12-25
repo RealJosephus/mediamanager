@@ -58,6 +58,8 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   getLiveTvProgram(id: string, options: UserOptions): unknown;
   queryUpcomingEpisodes(input: DomainQuery, options: UserOptions): unknown;
   queryNextUpEpisodes(input: DomainQuery, options: UserOptions): unknown;
+  queryEmbyContinuation(kind: 'series' | 'album', id: string | null | undefined, input: DomainQuery,
+    options: { user: UserSnapshot; signal: AbortSignal }): PromiseLike<ItemQueryResult | null>;
   querySeriesEpisodes(input: DomainQuery, options: UserOptions & { isApiKey?: boolean }): unknown;
   querySeriesSeasons(input: DomainQuery, options: ProjectionOptions): unknown;
   querySimilarItems(input: DomainQuery, options: ProjectionOptions & { signal: AbortSignal }): unknown;
@@ -517,7 +519,21 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     requireSupportedDtoFields(input);
     return library.queryUpcomingEpisodes(input, { user });
   });
+  const continuation = async (context: RouteContext, kind: 'series' | 'album') => {
+    const id = guid(context, kind === 'series' ? 'seriesId' : 'albumId');
+    const input = { ...controllerDtoOptions(context), startIndex: integer(context, 'startIndex'), limit: integer(context, 'limit') };
+    const count = boolean(context, 'enableTotalRecordCount', true);
+    const user = await requestUser(context, { currentEmbyUser: true });
+    requireSupportedDtoFields(input);
+    const result = await library.queryEmbyContinuation(kind, id, input, { user, signal: context.signal });
+    if (!result) return embyTextResponse(500, 'The method or operation is not implemented.');
+    if (!count) result.TotalRecordCount = 0;
+    return embyLibraryPage(result);
+  };
+  add('GET', '/AudioBooks/NextUp', context => context.embyClient ? continuation(context, 'album') : notFound(),
+    { abortOnDisconnect: true });
   add('GET', '/Shows/NextUp', async context => {
+    if (context.embyClient) return continuation(context, 'series');
     const input = {
       ...controllerDtoOptions(context),
       seriesId: guid(context, 'seriesId'),
@@ -532,7 +548,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const user = await requestUser(context);
     requireSupportedDtoFields(input);
     return library.queryNextUpEpisodes(input, { user });
-  });
+  }, { abortOnDisconnect: true });
   add('GET', '/Shows/{seriesId}/Episodes', async context => {
     const input = {
       ...controllerDtoOptions(context),

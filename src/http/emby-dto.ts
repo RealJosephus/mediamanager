@@ -60,7 +60,10 @@ export function embyAudioSources(value: unknown, selected?: unknown): unknown {
 }
 
 export function embyLibraryItem(value: unknown): unknown {
-  if (isObject(value) && (value.Type === 'Audio' || value.Type === 'AudioBook')) return embyAudioSources(audioTracks(value));
+  if (isObject(value) && (value.Type === 'Audio' || value.Type === 'AudioBook')) {
+    const audio = value.Type === 'AudioBook' ? { ...value, Type: 'Audio', SupportsResume: true } : value;
+    return embyAudioSources(audioTracks(audio));
+  }
   if (!isObject(value) || (value.Type !== 'CollectionFolder' && value.Type !== 'UserView')) return value;
   const kind = String(value.CollectionType ?? '').toLowerCase();
   let Subviews: string[];
