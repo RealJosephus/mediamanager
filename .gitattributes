@@ -446,6 +446,7 @@ plugins/book-metadata/resources/comic-culture-language.json -text
 /tests/library/native-static-audio-source-evidence.ts -text
 /tests/storage/fixtures/rar-entry-current/** -text
 /tests/metadata/fixtures/photo-current/** -text
+/tests/metadata/fixtures/photo-current/capture.mts whitespace=cr-at-eol
 /tests/http/startup-current-observations.mts text eol=lf
 /tests/http/fixtures/startup/observations.mts text eol=lf
 /tests/http/password-reset-current-observations.mts text eol=lf
