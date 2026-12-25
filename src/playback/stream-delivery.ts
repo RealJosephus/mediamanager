@@ -7,6 +7,7 @@ import { BindingError, httpError, type QueryValues } from '../http/binding.js';
 import type { StorageResponseHandle, StorageResponseOptions, StorageStreamSource } from '../storage/contracts.js';
 import { isMultipartResponse, isTransformedResponse } from '../storage/range.js';
 import type { StorageStreamMode, VirtualFileSystem } from '../storage/vfs.js';
+import { proxyMedia } from './proxy-media.js';
 import { validStreamUrl, type ProxyCredentials } from './stream-proxy.js';
 
 export const deliveryResponseHeaders = [
@@ -145,16 +146,17 @@ async function delegatedUrl(proxy: ProxyCredentials, source: StorageStreamSource
 
 function proxyResult(target: string, contentType: string | null, original: DeliveryResult, window?: Window) {
   return new BinaryResult(async (request, response) => {
+    const lifetime = new AbortController();
     const tunneled = binaryStreamResult(async options => {
       const headers = new Headers();
       if (!window && options.rangeHeader) headers.set('Range', options.rangeHeader);
       if (typeof options.ifRange === 'string') headers.set('If-Range', options.ifRange);
       headers.set('Accept-Encoding', 'identity');
-      const upstream = await fetch(target, { method: request.method, headers, signal: options.signal, redirect: 'error' });
+      const signal = options.signal ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal;
+      const upstream = await fetch(target, { method: request.method, headers, signal, redirect: 'error' });
       // A stale proxy can return a well-formed 416 for a shorter version.
       // Let the mounted storage determine EOF using the original range and validator.
       if (upstream.status !== 200 && upstream.status !== 206) {
-        await upstream.body?.cancel();
         throw httpError(502, 'The stream proxy could not read the upstream media.');
       }
       // A proxy can be deployed independently of this server. Validate its response
@@ -168,27 +170,31 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
         || !window && (hasMediaTransform(upstream.headers)
           || upstream.status === 206 && contentLength === undefined
           || upstream.status === 200 && (options.rangeHeader || upstream.headers.has('content-range')))) {
-        await upstream.body?.cancel();
         throw httpError(502, 'The stream proxy did not return the requested media range.');
       }
       if (window && (upstream.status !== 200 || upstream.headers.has('content-range') || upstream.headers.has('etag')
         || upstream.headers.has('accept-ranges') || upstream.headers.has('last-modified')
+        || ['x-stream-retained-bytes', 'x-stream-stripped-tracks', 'x-stream-stripped-bytes'].some(name => upstream.headers.has(name))
         || !matchesSource(options.ifRange, upstream.headers.get('x-stream-source-etag'), upstream.headers.get('x-stream-source-last-modified'))
         || !matchesWindow(upstream.headers.get('x-stream-window-range'), window)
         || upstream.headers.get('x-stream-keep-tracks') !== window.tracks.join(',')
         || upstream.headers.get('x-stream-raw-bytes') !== String(window.end - window.start + 1))) {
-        await upstream.body?.cancel();
         throw httpError(502, 'The stream proxy did not return the selected Cluster window and tracks.');
       }
       const forwarded = { ...Object.fromEntries([...upstream.headers].filter(([key]) =>
         ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified',
           ...deliveryResponseHeaders.map(name => name.toLowerCase())].includes(key) && key !== 'x-stream-strip-mode')),
       ...(contentLength !== undefined && { 'content-length': String(contentLength) }), ...modeHeaders('proxy-via-server') };
-      const stream = upstream.body && Readable.fromWeb(upstream.body as unknown as NodeReadableStream, { signal: options.signal });
-      return { statusCode: upstream.status, headers: forwarded, contentLength, stream: stream || [], close() { stream?.destroy(); } };
+      return { statusCode: upstream.status, headers: forwarded, contentLength,
+        stream: proxyMedia(upstream, !!window), close() { lifetime.abort(); } };
     }, { contentType });
-    try { await tunneled.send(request, response); }
-    catch (error) {
+    // Give the mounted source a chance to respond inside the player's 15 s
+    // window. The opening deadline must never truncate a playing stream.
+    const opening = setTimeout(() => { if (!response.headersSent) lifetime.abort(); }, 10_000);
+    try {
+      try { await tunneled.send(request, response); }
+      finally { clearTimeout(opening); lifetime.abort(); }
+    } catch (error) {
       if (request.aborted || response.headersSent || response.destroyed) throw error;
       await original.send(request, response);
     }

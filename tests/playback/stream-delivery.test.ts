@@ -12,6 +12,7 @@ import { vfsStreamResult } from '../../src/http/binary-result.js';
 import { remoteStaticRequestHeaders, remoteStaticStreamResult } from '../../src/playback/remote-static.js';
 import { bindStreamDelivery, bindStreamDeliveryQuery, negotiateStreamDelivery } from '../../src/playback/stream-delivery.js';
 import { BindingError } from '../../src/http/binding.js';
+import { proxyMedia } from '../../src/playback/proxy-media.js';
 import { StorageRegistry, VirtualFileSystem } from '../../src/storage/index.js';
 import { listeningPort } from '../helpers/listening-port.ts';
 import { openHttpStorage } from '../storage/http-fixture.ts';
@@ -121,6 +122,95 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
   assert.equal(closes, 8);
 });
 
+test('the proxy must return an unknown-size Cluster and a payload before the response is committed', async () => {
+  const cluster = [0x1f, 0x43, 0xb6, 0x75];
+  const read = async (input: number[]) => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const byte of input) controller.enqueue(Uint8Array.of(byte));
+        controller.close();
+      },
+    });
+    const bytes = [];
+    for await (const part of proxyMedia(new Response(body), true)) bytes.push(...part);
+    return bytes;
+  };
+  for (const width of [1, 2, 4, 8]) {
+    const header = [...cluster, 0xff >>> (width - 1), ...Array<number>(width - 1).fill(0xff)];
+    const complete = [...header, 0xe7, 0x81, 0x00];
+    assert.deepEqual(await read(complete), complete);
+    for (let length = 0; length <= header.length; length++) await assert.rejects(read(header.slice(0, length)));
+  }
+  for (const bad of [[0x18, 0x53, 0x80, 0x67, 0xff], [...cluster, 0], [...cluster, 0x83], [...cluster, 0x7f, 0xfe]]) {
+    await assert.rejects(read([...bad, 0xe7, 0x81, 0x00]));
+  }
+});
+
+test('a stalled proxy falls back only before the first byte and disconnects abandoned reads', { timeout: 45000 }, async t => {
+  const pending = Promise.withResolvers<void>(), abandoned = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>(), fail = Promise.withResolvers<void>();
+  const closed = new Set<number>();
+  const upstream = await listen(t, createServer(async (req, res) => {
+    const start = Number(req.headers.range?.slice(6).split('-')[0]);
+    res.once('close', () => { closed.add(start); if (start === 20) abandoned.resolve(); });
+    if (start === 0) return;
+    res.writeHead(206, { 'Content-Range': 'bytes ' + start + '-' + (start + 4) + '/30',
+      'X-Stream-Strip-Mode': 'server-proxy', ETag: '"edge"', 'Content-Length': 5 });
+    res.flushHeaders();
+    if (start === 20) { pending.resolve(); return; }
+    if (start === 5) return;
+    res.write('p');
+    if (start === 10) { await release.promise; res.end('roxy'); }
+    if (start === 15) { await fail.promise; res.destroy(); }
+  }));
+  const fallbacks: string[] = [];
+  const storage: Pick<VirtualFileSystem, 'resolveStreamDelivery' | 'openResponse'> = {
+    async resolveStreamDelivery() {
+      return { mode: 'proxy-via-server', source: { url: 'https://storage.example/movie.mkv', redirectAllowed: false } };
+    },
+    async openResponse(_path, options) {
+      const range = options?.rangeHeader ?? '';
+      fallbacks.push(range);
+      return { statusCode: 206, headers: { 'content-range': range.replace('=', ' ') + '/30', 'content-length': '5' },
+        stream: [Buffer.from('local')], close() {} };
+    },
+  };
+  const source = await listen(t, createServer(async (req, res) => {
+    try {
+      const original = vfsStreamResult(storage, '/movie.mkv');
+      const result = await negotiateStreamDelivery(storage, '/movie.mkv', 'video/x-matroska', { route: 'auto' }, original,
+        { url: upstream, signingSecret: 'stream-delivery-fixture-signing-key' });
+      await result.send(req, res);
+    } catch { res.destroy(); }
+  }));
+  const read = (start: number, signal?: AbortSignal) =>
+    fetch(source, { signal, headers: { Range: 'bytes=' + start + '-' + (start + 4) } });
+  const playing = await read(10);
+  assert.equal(playing.headers.get('x-stream-strip-mode'), 'proxy-via-server');
+  const interrupted = await read(15);
+  assert.equal(interrupted.headers.get('etag'), '"edge"');
+  fail.resolve();
+  await assert.rejects(interrupted.arrayBuffer());
+  const controller = new AbortController();
+  const gone = read(20, controller.signal);
+  await pending.promise;
+  controller.abort();
+  await assert.rejects(gone, { name: 'AbortError' });
+  await abandoned.promise;
+  await Promise.all([0, 5].map(async start => {
+    const result = await read(start);
+    assert.equal(result.status, 206);
+    assert.equal(result.headers.get('content-range'), 'bytes ' + start + '-' + (start + 4) + '/30');
+    assert.equal(result.headers.get('x-stream-strip-mode'), 'server');
+    assert.equal(result.headers.get('etag'), null);
+    assert.equal(await result.text(), 'local');
+  }));
+  assert.deepEqual(fallbacks.sort(), ['bytes=0-4', 'bytes=5-9']);
+  assert.equal(closed.has(10), false);
+  release.resolve();
+  assert.equal(await playing.text(), 'proxy');
+});
+
 test('VFS stream policy serves all four routes, refreshes direct URLs and keeps legacy byte offsets', async t => {
   // Keep Xiph and EBML frames, omit a fixed-size lace without shifting the sparse timeline.
   const payload = Buffer.from([0xe7, 0x81, 0x00,
@@ -160,6 +250,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   const handleProxy = createProxyFetchHandler();
   let proxyReads = 0;
   let returnRawWindow = false;
+  let windowFault = '';
   let staleWindow = false;
   let staleDate = false;
   let wrongLayout = false;
@@ -187,6 +278,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       const result = await handleProxy(new Request(`http://${req.headers.host}${req.url}`, { method: req.method, headers }),
         { PROXY_SIGNING_SECRET: signingSecret, ALLOW_PRIVATE_UPSTREAM: true });
       const forwarded = Object.fromEntries(result.headers);
+      if (windowFault.startsWith('x-stream-')) forwarded[windowFault] = '1';
       if (unknownTotal) forwarded['x-stream-window-range'] = 'bytes 0-' + (bytes.length - 1) + '/*';
       if (staleWindow) forwarded['x-stream-source-etag'] = '"other-edition"';
       if (staleDate) forwarded['x-stream-source-last-modified'] = 'Sun, 06 Nov 1994 08:49:38 GMT';
@@ -207,6 +299,11 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       if (rawFault === 'length') forwarded['content-length'] = '4';
       if (rawFault === 'encoding') forwarded['content-encoding'] = 'gzip';
       res.writeHead(result.status, forwarded);
+      if (windowFault === 'body' || windowFault === 'truncated') {
+        await result.body?.cancel();
+        res.end(windowFault === 'body' ? bytes : stripped.subarray(0, 7));
+        return;
+      }
       if (result.body) Readable.fromWeb(result.body as unknown as NodeReadableStream).pipe(res);
       else res.end();
     } catch (error) { res.destroy(error instanceof Error ? error : undefined); }
@@ -260,6 +357,12 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   assert.equal(recovered.headers.get('x-stream-strip-mode'), 'server');
   assert.deepEqual(Buffer.from(await recovered.arrayBuffer()), stripped);
   returnRawWindow = false;
+  for (windowFault of ['body', 'truncated', 'x-stream-retained-bytes', 'x-stream-stripped-tracks', 'x-stream-stripped-bytes']) {
+    const result = await fetch(app + '/media/remote/movie.mkv?' + window);
+    assert.equal(result.headers.get('x-stream-strip-mode'), 'server', windowFault);
+    assert.deepEqual(Buffer.from(await result.arrayBuffer()), stripped);
+  }
+  windowFault = '';
   staleWindow = true;
   const current = await fetch(app + '/media/remote/movie.mkv?' + window, { headers: { 'If-Range': '"fixture"' } });
   assert.equal(current.headers.get('x-stream-strip-mode'), 'server');
