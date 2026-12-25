@@ -316,6 +316,6 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
         copyTimestamps: booleanValue(query(context, 'copyTimestamps'), 'copyTimestamps', false),
         addVttTimeMap: booleanValue(query(context, 'addVttTimeMap'), 'addVttTimeMap', false),
         vttTimestampMapMpegts: longValue(query(context, 'vttTimestampMapMpegts'), 'vttTimestampMapMpegts') }),
-    { abortOnDisconnect: true });
+    { abortOnDisconnect: true, corsExposeHeaders: fileResponseHeaders });
   }
 }

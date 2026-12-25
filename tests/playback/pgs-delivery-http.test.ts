@@ -60,6 +60,39 @@ test('formatted PGS routes stream the selected SUP byte range and retain embedde
     assert.equal(embedded.status, 200);
     assert.equal(embedded.contentType, full.contentType);
     assert.deepEqual(embedded.bytes, expected);
+    assert.equal(embedded.headers.get('accept-ranges'), 'bytes');
+    const tag = embedded.headers.get('etag');
+    assert.equal(tag, '"' + native.sha256 + '"');
+    const path = route + '0/Stream.' + format;
+    const slices = await Promise.all(['bytes=0-7', 'bytes=8-31', 'bytes=32-'].map(Range =>
+      request(path, { headers: { Range, 'If-Range': tag!, Origin: 'https://player.example' } })));
+    for (const [index, response] of slices.entries()) {
+      assert.equal(response.status, 206);
+      assert.equal(response.contentType, full.contentType);
+      assert.equal(response.headers.get('etag'), tag);
+      assert.equal(response.headers.get('content-length'), String(response.bytes.length));
+      assert.equal(response.headers.get('content-range'), 'bytes ' + ['0-7', '8-31', '32-' + (expected.length - 1)][index] + '/' + expected.length);
+      assert.match(response.headers.get('access-control-expose-headers') ?? '', /Content-Range, Accept-Ranges, Content-Length, ETag/i);
+    }
+    assert.deepEqual(Buffer.concat(slices.map(slice => slice.bytes)), expected);
+    for (const Range of ['bytes=-0', 'bytes=' + expected.length + '-']) {
+      const empty = await request(path, { headers: { Range } });
+      assert.equal(empty.status, 416);
+      assert.equal(empty.bytes.length, 0);
+      assert.equal(empty.headers.get('content-range'), 'bytes */' + expected.length);
+    }
+    for (const validator of ['"changed"', 'W/' + tag]) {
+      const stale = await request(path, { headers: { Range: 'bytes=0-7', 'If-Range': validator } });
+      assert.equal(stale.status, 200);
+      assert.equal(stale.headers.has('content-range'), false);
+      assert.deepEqual(stale.bytes, expected);
+    }
+    for (const Range of ['bytes=9-8', 'bytes=0-2,5-9', 'bytes=9223372036854775808-', 'bogus']) {
+      const ignored = await request(path, { headers: { Range } });
+      assert.equal(ignored.status, 200);
+      assert.deepEqual(ignored.bytes, expected);
+    }
+    assert.equal((await request(path, { token: '', headers: { Range: 'bytes=1-2' } })).status, 401);
     t.diagnostic(JSON.stringify({ format, full: full.bytes.length, range: partial.headers.get('content-range'),
       rangeSha256: createHash('sha256').update(partial.bytes).digest('hex'), embedded: embedded.bytes.length }));
   }

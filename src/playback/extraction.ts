@@ -11,6 +11,7 @@ import { StorageError } from '../storage/errors.js';
 import { createNativeCharsetStreamDetector } from '../core/native-charset.js';
 import { failureProperty } from '../core/operation-failure.js';
 import { isExternalSubtitleFallback, subtitleExtensionHint, subtitleExtractionFormat } from './subtitle-source.js';
+import { copySubtitleBytes, type GraphicalRead, type GraphicalRepresentation } from './subtitle-ranges.js';
 import type { StorageAdapter, StorageReadHandle, StorageStat } from '../storage/contracts.js';
 import type { ProbeLease } from '../storage/probe-bridge.js';
 import type { ResolvedStorageMount, VirtualFileSystem } from '../storage/vfs.js';
@@ -55,6 +56,7 @@ interface ExtractionOperation extends ExtractionArguments {
 interface ExtractionResult {
   bytes: Uint8Array;
   format?: string;
+  representation?: GraphicalRepresentation;
   consistency: 'versioned' | 'unversioned' | 'uncached' | 'persistent';
 }
 
@@ -157,7 +159,8 @@ export function buildExtractionArguments(url: string | URL, { kind, index, muxer
   if (kind !== 'subtitle' || !muxer || (!copy && (subtitleCodec !== 'srt' || muxer !== 'srt'))) {
     throw new TypeError('Subtitle extraction requires a supported copy muxer or the SRT encoder.');
   }
-  return [...common, '-i', input, '-map', `0:${index}`, '-an', '-vn', '-dn', '-c:s', subtitleCodec, '-flush_packets', '1', '-f', muxer, 'pipe:1'];
+  return [...common, '-i', input, '-map', `0:${index}`, '-an', '-vn', '-dn', '-c:s', subtitleCodec,
+    ...(muxer === 'matroska' ? ['-fflags', '+bitexact'] : []), '-flush_packets', '1', '-f', muxer, 'pipe:1'];
 }
 
 function waitFor<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -216,7 +219,8 @@ export class ExtractionService {
       && stream.SupportsExternalStream !== false;
   }
 
-  async subtitle(source: SubtitleExtractionSource, stream: ExtractableSubtitle, virtualPath: string, { signal }: { signal?: AbortSignal } = {}) {
+  async subtitle(source: SubtitleExtractionSource, stream: ExtractableSubtitle, virtualPath: string,
+    { signal, graphicalRead }: { signal?: AbortSignal; graphicalRead?: GraphicalRead } = {}) {
     if (!this.available) throw failure('unavailable', 'The ffmpeg extraction process is unavailable.');
     if (!this.supportsSubtitle(source, stream)) throw failure('not-supported', 'This subtitle requires an unsupported extraction or conversion branch.');
     const externalPath = stream.Path;
@@ -230,7 +234,7 @@ export class ExtractionService {
     if (!details) throw failure('not-supported', 'This subtitle requires an unsupported extraction or conversion branch.');
     const [format, muxer, subtitleCodec] = details;
     const discType = !stream.IsExternal && (source.VideoType === 'Dvd' || source.VideoType === 'BluRay') ? source.VideoType : undefined;
-    return this.#extract(source, stream, virtualPath, { kind: 'subtitle', format, muxer, subtitleCodec, discType, index: mediaInputIndex(source, stream), signal });
+    return this.#extract(source, stream, virtualPath, { kind: 'subtitle', format, muxer, subtitleCodec, discType, index: mediaInputIndex(source, stream), signal }, graphicalRead);
   }
 
   async attachment(source: ExtractionSource, attachment: ExtractableAttachment, virtualPath: string, { signal }: { signal?: AbortSignal } = {}) {
@@ -243,7 +247,7 @@ export class ExtractionService {
   }
 
   async #extract(source: ExtractionSource, stream: { Index?: number | null; Codec?: string | null }, virtualPath: string,
-    { signal, ...operation }: ExtractionOperation & { signal?: AbortSignal }) {
+    { signal, ...operation }: ExtractionOperation & { signal?: AbortSignal }, graphicalRead?: GraphicalRead) {
     checkAbort(signal);
     if (this.#closed) throw failure('closed', 'Media extraction is closed.');
     const resolved = this.vfs.resolve(virtualPath);
@@ -256,7 +260,11 @@ export class ExtractionService {
     const key = reliable ? createHash('sha256').update(JSON.stringify([this.#adapters.get(resolved.adapter), resolved.path, virtualPath, version,
       source.Id, source.Path, stream.Index, stream.Codec, operation])).digest('hex') : randomUUID();
     const cached = this.#cache.get(key);
-    if (cached) { this.#cache.delete(key); this.#cache.set(key, cached); return { ...cached, bytes: Buffer.from(cached.bytes) }; }
+    if (cached) {
+      this.#cache.delete(key);
+      this.#cache.set(key, cached);
+      return { ...cached, ...copySubtitleBytes(cached.bytes, cached.format, graphicalRead) };
+    }
     return this.#requestJob(key, async (ownerSignal, reportCleanupFailure) => {
       const result = await this.#perform(virtualPath, resolved, { disc, version, reliable }, operation, ownerSignal, reportCleanupFailure);
       if (reliable && !ownerSignal.aborted && !this.#closed && result.bytes.length <= this.maxCacheBytes) {
@@ -269,10 +277,10 @@ export class ExtractionService {
         this.#cache.set(key, result); this.#cacheSize += result.bytes.length;
       }
       return result;
-    }, signal);
+    }, signal, graphicalRead);
   }
 
-  async #requestJob(key: string, perform: Extract, signal?: AbortSignal): Promise<ExtractionResult> {
+  async #requestJob(key: string, perform: Extract, signal?: AbortSignal, graphicalRead?: GraphicalRead): Promise<ExtractionResult> {
     checkAbort(signal);
     if (this.#closed) throw failure('closed', 'Media extraction is closed.');
     let job = this.#jobs.get(key);
@@ -288,7 +296,7 @@ export class ExtractionService {
     job.clients++;
     try {
       const result = await waitFor(job.promise, signal);
-      return { ...result, bytes: Buffer.from(result.bytes) };
+      return { ...result, ...copySubtitleBytes(result.bytes, result.format, graphicalRead) };
     } finally {
       job.clients--;
       if (!job.clients && !job.settled) job.controller.abort(signal?.reason);

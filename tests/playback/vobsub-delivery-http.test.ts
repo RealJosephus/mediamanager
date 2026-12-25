@@ -112,6 +112,7 @@ test('PostgreSQL: authenticated PlaybackInfo DVDSub link delivers the native Mat
   const schema = `vobsub_delivery_${randomBytes(8).toString('hex')}`;
   const fixture = await extractionFixture({ '/source.mkv': mediaBytes });
   const isolatedRoot = await mkdtemp(path.join(tmpdir(), 'vobsub-delivery-'));
+  const programDataPath = path.join(isolatedRoot, 'program');
   let database: Awaited<ReturnType<typeof PostgresDatabase.open>> | undefined, runtime: Awaited<ReturnType<typeof createTestRuntime>> | undefined;
   const runtimeErrors: Array<{ name: unknown; message: unknown; status: unknown }> = [] as { name: unknown; message: unknown; status: unknown; }[], responses: Array<{ suffix: string; status: number; contentType: null | string; bytes: number; packetProjection: unknown }> = [], stages: Array<{ tables: Partial<Record<string, string[]>>; filesystem: Partial<Record<string, { exists: boolean; entries: { path: string; type: string; bytes?: number; sha256?: string; }[]; }>>; stage: string; }> = [];
   const cleanup = { runtimeClosed: false, databaseClosed: false, portReleased: false, schemasRemoved: false,
@@ -120,7 +121,7 @@ test('PostgreSQL: authenticated PlaybackInfo DVDSub link delivers the native Mat
     database = await PostgresDatabase.open({ connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES, schema, create: true });
     await seed(database);
     runtime = await createTestRuntime(testDouble<NonNullable<Parameters<typeof createTestRuntime>[0]>>({ database, configuration: { UICulture: 'en-US', IsStartupWizardCompleted: true },
-      serverId: library.serverId, programDataPath: isolatedRoot,
+      serverId: library.serverId, programDataPath,
       vfs: fixture.vfs, identityMap: fixture.identityMap, onError: (error: { name: unknown; message: unknown; status: unknown; }) => runtimeErrors.push(error) }));
     const user = await runtime.users.createUser({ Name: 'VobSubDeliveryAdmin', Password: 'isolated-vobsub-delivery-password' });
     await runtime.users.updatePolicy(user.Id, { ...library.user.Policy });
@@ -131,7 +132,7 @@ test('PostgreSQL: authenticated PlaybackInfo DVDSub link delivers the native Mat
       body: JSON.stringify({ Username: 'VobSubDeliveryAdmin', Pw: 'isolated-vobsub-delivery-password' }) });
     assert.equal(login.status, 200);
     const token = (await login.json()).AccessToken;
-    const before = await snapshot(database, isolatedRoot);
+    const before = await snapshot(database, programDataPath);
     stages.push({ stage: 'beforePlayback', ...before });
     const profile = { MaxStreamingBitrate: 10_000_000,
       DirectPlayProfiles: [{ Type: 'Video', Container: 'mkv', VideoCodec: 'h264', AudioCodec: 'aac' }],
@@ -150,13 +151,13 @@ test('PostgreSQL: authenticated PlaybackInfo DVDSub link delivers the native Mat
     const advertised = new URL(subtitle.DeliveryUrl, origin);
     assert.match(advertised.pathname, /\/Stream\.dvdsub$/u);
     assert.equal(advertised.searchParams.get('ApiKey'), token);
-    assert.deepEqual(await snapshot(database, isolatedRoot), before);
+    assert.deepEqual(await snapshot(database, programDataPath), before);
 
     const anonymous = new URL(advertised);
     anonymous.searchParams.delete('ApiKey');
     const rejected = await fetch(anonymous);
     assert.equal(rejected.status, 401);
-    assert.deepEqual(await snapshot(database, isolatedRoot), before);
+    assert.deepEqual(await snapshot(database, programDataPath), before);
     for (const suffix of ['dvdsub', 'vobsub', 'mks', 'MKS']) {
       const url = new URL(advertised);
       if (suffix !== 'dvdsub') url.pathname = url.pathname.replace('/Stream.dvdsub', '/Stream.' + suffix);
@@ -165,11 +166,23 @@ test('PostgreSQL: authenticated PlaybackInfo DVDSub link delivers the native Mat
       assert.equal(delivered.status, 200);
       assert.equal(delivered.headers.get('content-type'), 'video/x-matroska');
       assert.equal(deliveredBytes.subarray(0, 4).toString('hex'), '1a45dfa3');
+      assert.equal(delivered.headers.get('accept-ranges'), 'bytes');
+      const tag = delivered.headers.get('etag');
+      assert.equal(tag, '"' + createHash('sha256').update(deliveredBytes).digest('hex') + '"');
+      const tail = await fetch(url, { headers: { Range: 'bytes=-64', 'If-Range': tag! } });
+      assert.equal(tail.status, 206);
+      assert.equal(tail.headers.get('content-type'), 'video/x-matroska');
+      assert.equal(tail.headers.get('content-range'), `bytes ${deliveredBytes.length - 64}-${deliveredBytes.length - 1}/${deliveredBytes.length}`);
+      assert.deepEqual(Buffer.from(await tail.arrayBuffer()), deliveredBytes.subarray(-64));
+      const last = await fetch(url, { headers: { Range: `bytes=${deliveredBytes.length - 1}-${deliveredBytes.length + 200}` } });
+      assert.equal(last.status, 206);
+      assert.equal(last.headers.get('content-length'), '1');
+      assert.deepEqual(Buffer.from(await last.arrayBuffer()), deliveredBytes.subarray(-1));
       const projection = packets(deliveredBytes);
       assert.deepEqual(projection, packetProjection(nativePackets));
       responses.push({ suffix, status: delivered.status, contentType: delivered.headers.get('content-type'),
         bytes: deliveredBytes.length, packetProjection: projection });
-      const after = await snapshot(database, isolatedRoot);
+      const after = await snapshot(database, programDataPath);
       assert.deepEqual(after, before);
       stages.push({ stage: 'after-' + suffix, ...after });
     }

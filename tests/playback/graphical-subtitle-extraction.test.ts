@@ -95,6 +95,30 @@ test('actual PGS, VobSub and S_TEXT/SSA containers match the frozen extraction o
     'WEBVTT\r\n\r\n00:00:01.180 --> 00:00:06.850\r\nLike an angel with pity on nobody');
 });
 
+test('VobSub ranges are reproducible across uncached remuxes and never share mutable output', async t => {
+  const entry = reference.sources.find(value => value.name === 'vobsub.mks')!;
+  const fixture = await extractionFixture({ '/vobsub.mks': Buffer.from(entry.media, 'base64') }, { reliableVersion: false });
+  let processes = 0;
+  const extraction = new ExtractionService({ vfs: fixture.vfs, subtitleCache: fixture.createSubtitleCache(),
+    mediaEncoder: await createTestMediaEncoder(t), getEncodingOptions: () => defaultConfiguration('encoding'),
+    onProcess: () => processes++ });
+  t.after(async () => { await extraction.close(); await fixture.close(); });
+  const read = (range?: string, ifRange?: string) => extraction.subtitle(entry.source, entry.source.MediaStreams[0], '/vobsub.mks',
+    { graphicalRead: { range, ifRange } });
+  const first = await read();
+  const tag = first.representation?.tag;
+  assert.ok(tag);
+  const head = await read('bytes=0-63', tag);
+  const tail = await read('bytes=64-', tag);
+  assert.equal(processes, 3);
+  assert.equal(head.representation?.tag, tag);
+  assert.equal(tail.representation?.tag, tag);
+  assert.equal(head.bytes.length, 64);
+  assert.deepEqual(Buffer.concat([head.bytes, tail.bytes]), first.bytes);
+  head.bytes.fill(0);
+  assert.equal(Buffer.from(first.bytes).readUInt32BE(), 0x1a45dfa3);
+});
+
 test('VobSub codec links and explicit MKS serve the extracted Matroska subtitle packets', async t => {
   const entry = reference.sources.find(value => value.name === 'vobsub.mks');
   const freshSource = () => {

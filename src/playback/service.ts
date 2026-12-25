@@ -912,7 +912,24 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       try {
         let bytes: Uint8Array, inputFormat = sourceFormat;
         if (extraction && (embedded || textFallback)) {
-          const extracted = await extraction.subtitle(source, stream, accessPath, { signal: this.#subtitleOwner.signal });
+          const graphical = isPgsFormat(requested) || isVobSubFormat(requested) || requested === 'mks';
+          const extracted = await extraction.subtitle(source, stream, accessPath, { signal: this.#subtitleOwner.signal,
+            graphicalRead: graphical ? { range: request.headers.range, ifRange: request.headers['if-range'] } : undefined });
+          if (graphical && extracted.representation) {
+            checkAbort(readSignal);
+            const { interval, length, tag } = extracted.representation;
+            response.setHeader('Accept-Ranges', 'bytes');
+            response.setHeader('ETag', tag);
+            if (interval === 'unsatisfied') {
+              response.statusCode = 416;
+              response.setHeader('Content-Range', `bytes */${length}`);
+            } else if (interval) {
+              response.statusCode = 206;
+              response.setHeader('Content-Range', `bytes ${interval.first}-${interval.last}/${length}`);
+            }
+            await BinaryResult.bytes(extracted.bytes, getMimeType('subtitle.' + extracted.format)).send(request, response);
+            return;
+          }
           bytes = extracted.bytes;
           inputFormat = extracted.format;
         } else {
