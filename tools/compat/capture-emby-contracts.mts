@@ -151,14 +151,20 @@ async function call<Body = unknown>(label: string, route: string, { token = admi
     headers: { Accept: 'application/json', 'Content-Type': form ? 'application/x-www-form-urlencoded' : 'application/json',
       Authorization: `Emby Client="Compatibility research", Device="Isolated CI", DeviceId="${deviceId}", Version="1.0"${token ? `, Token="${token}"` : ''}` },
     ...(body === undefined ? {} : { body: form ? new URLSearchParams((body as undefined | string | Record<string, string> | URLSearchParams | string[][])).toString() : JSON.stringify(body) }) });
-  const bodyText = await response.text();
+  // Keep the actual byte count and HTTP metadata without publishing a
+  // multi-megabyte random payload or decoding it as text.
+  const transfer = response.ok && route.startsWith('/Playback/BitrateTest?')
+    ? { bytes: (await response.arrayBuffer()).byteLength, length: response.headers.get('content-length'),
+      encoding: response.headers.get('content-encoding'), cache: response.headers.get('cache-control') } : undefined;
+  const bodyText = transfer ? '' : await response.text();
   let bodyJson: Body | undefined;
   try { bodyJson = JSON.parse(bodyText); } catch {}
   if (bodyJson && typeof bodyJson === 'object' && 'AccessToken' in bodyJson && typeof bodyJson.AccessToken === 'string' && bodyJson.AccessToken) {
     secrets.add(bodyJson.AccessToken); tokenDevices.set(bodyJson.AccessToken, deviceId);
   }
   const record = { label, method, route, authenticated: Boolean(token), ...(body === undefined ? {} : { requestBody: body }),
-    status: response.status, contentType: response.headers.get('content-type'), bodyText, ...(bodyJson === undefined ? {} : { bodyJson }) };
+    status: response.status, contentType: response.headers.get('content-type'), bodyText,
+    ...(bodyJson === undefined ? {} : { bodyJson }), ...(transfer && { transfer }) };
   report.requests.push(record);
   return record;
 }
@@ -338,6 +344,11 @@ try {
     await call('after-removal', discovery.config);
     await stop();
   } else if (scenario === 'transcoding') {
+    await call('network-location', '/System/Endpoint', { token });
+    for (const size of [17, 131072, 524288, 1048576]) {
+      await call('network-transfer-' + size, '/Playback/BitrateTest?Size=' + size, { token });
+    }
+    await call('network-anonymous', '/Playback/BitrateTest?Size=17', { token: null });
     // The dashboard waits for the encoder before it reads the codec catalog.
     const deadline = Date.now() + 60_000;
     for (let attempt = 1; ; attempt++) {
