@@ -45,8 +45,17 @@ test('the installed channel image provider protects the channel inventory and ca
   await host.setEnabled('channel-images', false);
   await pending;
   assert.equal(host.entries('metadata').length, 0);
-  await assert.rejects(provider.imageTypesFor(item), { name: 'AbortError' });
+  // Already running reads are aborted. A call through a retired extension
+  // must be refused synchronously before any new provider work starts.
+  assert.throws(() => provider.imageTypesFor(item), { status: 503 });
   assert.equal(queries, 5);
+  await host.setEnabled('channel-images', true);
+  const replacement = host.entries('metadata').find(plugin => plugin.id === 'channel-images');
+  assert.ok(replacement && replacement !== entry);
+  const [active] = (replacement as ReturnType<typeof createChannelDynamicImagePlugin>).providers;
+  assert.deepEqual(await active.imageTypesFor(item), ['Primary', 'Backdrop']);
+  assert.throws(() => provider.imageTypesFor(item), { status: 503 });
+  assert.equal(queries, 6);
 });
 
 test('channel marker declarations and optional methods cross the actual SDK host with owned cancellation', { timeout: 30000 }, async t => {
