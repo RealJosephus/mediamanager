@@ -26,7 +26,8 @@ import type { UserService } from '../../../../src/users/user-service.js';
 import { idKey } from '../../../../src/library/records.js';
 import { stringifyNativeJson } from '../../../../src/core/json.js';
 import { newNativeItemEntity, bindNativeItemChannelAccess } from '../../../../src/library/native-item-entity.js';
-import { createChannelDynamicImagePlugin } from '../../../../src/metadata/channel-dynamic-image-provider.js';
+import { createChannelDynamicImagePlugin } from '../../../../plugins/channel-images/index.js';
+import { channelImages } from '../../../../src/plugins/channel-images.js';
 import { dtoFields, userId } from './input.mts';
 import { createTestApplication, fixtureAuthentication } from '../../../helpers/application.ts';
 import { AuthenticationService } from '../../../../src/users/authentication-service.js';
@@ -167,7 +168,7 @@ export async function openScenario(sample: { policy?: Partial<UserPolicy> & { Bl
       options: { 'channel-catalog': { providers: sample.providers, record: (value: unknown) => calls.push(value), enabled, features } }, onError: logger.error });
     await plugins.install(source);
     channels = library.channels = new ChannelService({ plugins, library, users, getMetadata: () => metadata });
-    (metadata.registry as typeof metadata.registry & { register: (arg1: unknown) => unknown }).register(createChannelDynamicImagePlugin({ channels }));
+    (metadata.registry as typeof metadata.registry & { register: (arg1: unknown) => unknown }).register(createChannelDynamicImagePlugin(channelImages(channels)));
     const originalQuery = database.client.query;
     database.client.query = async <Row extends object>(...args: PostgresQueryArguments) => { const text = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
       const values = typeof args[0] === 'string' ? args[1] : args[0]?.values;
