@@ -53,7 +53,7 @@ interface TrickplayGenerationOptions {
   probe: Pick<ProbeService, 'bridge' | 'mediaEncoder'>;
   fileSystem: StorageFileSystem;
   previewMediaFiles?: StorageFileSystem;
-  getConfiguration(): Pick<ServerConfigurationValues, 'TrickplayOptions'>;
+  getConfiguration(): Pick<ServerConfigurationValues, 'TrickplayOptions' | 'ImageExtractionTimeoutMs'>;
   onError?(error: unknown): unknown;
 }
 interface TrickplayRefreshOptions {
@@ -257,7 +257,7 @@ export class TrickplayGeneration {
   }
 
   async #render(fileSystem: StorageFileSystem, directory: string, id: string, item: TrickplayItem, source: TrickplaySource, video: TrickplayVideo,
-    accessPath: string, width: number, options: TrickplayConfiguration, signal: AbortSignal) {
+    accessPath: string, width: number, options: TrickplayConfiguration, signal: AbortSignal, imageTimeoutMs?: number) {
     const api = imagePathApi(directory), store = this.playback.library.store;
     const lease = await this.probe.bridge.lease(accessPath, { signal, expiresInMs: 21660000 });
     const staged = api.join(directory, 'trickplay-' + randomUUID());
@@ -266,7 +266,7 @@ export class TrickplayGeneration {
     let extracted: Awaited<ReturnType<typeof extractTrickplayFrames>> | undefined, staging: boolean | undefined;
     return withCleanup(async () => {
       const selected = { ...video, Index: mediaInputIndex(source, video) };
-      extracted = await extractTrickplayFrames(this.probe.mediaEncoder, lease.url, source, selected, width, options, { signal });
+      extracted = await extractTrickplayFrames(this.probe.mediaEncoder, lease.url, source, selected, width, options, { signal, imageTimeoutMs });
       if (!extracted.frameCount) return;
       const capacity = info.TileWidth * info.TileHeight;
       info.ThumbnailCount = extracted.frameCount;
@@ -385,7 +385,8 @@ export class TrickplayGeneration {
   async #refresh(item: TrickplayItem, id: string, { replace, libraryOptions, signal }: TrickplayRefreshOptions & { signal: AbortSignal }) {
     signal.throwIfAborted();
     const { library } = this.playback, { store } = library;
-    const options = { ...this.getConfiguration().TrickplayOptions };
+    const configuration = this.getConfiguration();
+    const options = { ...configuration.TrickplayOptions };
     if (!eligible(item, options.Interval)) return;
     const runtime = BigInt(item.RunTimeTicks ?? 0);
     libraryOptions ??= await this.#libraryOptions(item);
@@ -426,7 +427,8 @@ export class TrickplayGeneration {
       const info = known.get(width);
       if (info && (await this.#entries(fileSystem, imagePathApi(directory).join(directory, layoutName(info)), signal)).length) continue;
       try {
-        const generated = await this.#render(fileSystem, directory, id, item, source!, video, accessPath, width, generationOptions, signal);
+        const generated = await this.#render(fileSystem, directory, id, item, source!, video, accessPath, width, generationOptions, signal,
+          configuration.ImageExtractionTimeoutMs);
         if (generated) known.set(width, generated);
       } catch (error) { if (signal.aborted) throw error; this.onError?.(error); }
     }

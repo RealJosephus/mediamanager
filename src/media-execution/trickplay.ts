@@ -1,5 +1,5 @@
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { constants, tmpdir } from 'node:os';
 import path from 'node:path';
 import { failureProperty, operationFailure } from '../core/operation-failure.js';
 import { encoderVersionAtLeast } from '../playback/media-encoder.js';
@@ -13,7 +13,20 @@ import type { VideoStream } from './video-hardware.js';
 interface TrickplayOptions extends TrickplayVideoOptions {
   Interval: number;
   ProcessThreads?: number | null;
+  ProcessPriority?: string | number | null;
   Qscale?: number | null;
+}
+
+export function trickplayPriority(value: TrickplayOptions['ProcessPriority']) {
+  const { priority } = constants;
+  switch (value) {
+    case 'Idle': case 64: return priority.PRIORITY_LOW;
+    case 'BelowNormal': case 16384: return priority.PRIORITY_BELOW_NORMAL;
+    case 'Normal': case 32: return priority.PRIORITY_NORMAL;
+    case 'AboveNormal': case 32768: return priority.PRIORITY_ABOVE_NORMAL;
+    case 'High': case 128: return priority.PRIORITY_HIGH;
+    case 'RealTime': case 256: return priority.PRIORITY_HIGHEST;
+  }
 }
 
 type TrickplayEncoder = Pick<MediaEncoder, 'ready' | 'getEncodingOptions' | 'capabilities' | 'probeThreads'
@@ -21,7 +34,7 @@ type TrickplayEncoder = Pick<MediaEncoder, 'ready' | 'getEncodingOptions' | 'cap
 
 export async function extractTrickplayFrames(mediaEncoder: TrickplayEncoder, url: string,
   source: { VideoType?: string | number | null }, video: VideoStream & { Index: number },
-  width: number, options: TrickplayOptions, { signal }: { signal?: AbortSignal } = {}) {
+  width: number, options: TrickplayOptions, { signal, imageTimeoutMs }: { signal?: AbortSignal; imageTimeoutMs?: number } = {}) {
   if (!/^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{64}$/u.test(url)) throw new TypeError('Trickplay requires a private VFS input.');
   if (!mediaEncoder.ready) throw new StorageError('unavailable', 'The trickplay encoder is unavailable.');
   const root = path.resolve(tmpdir());
@@ -49,9 +62,22 @@ export async function extractTrickplayFrames(mediaEncoder: TrickplayEncoder, url
       else args.push('-vsync', '0');
       args.push('-f', 'image2', path.join(directory, '%08d.jpg'));
       const environment = plan.environment ? { ...(mediaEncoder.environment ?? process.env), ...plan.environment } : mediaEncoder.environment;
+      const images = async () => (await readdir(directory)).filter(name => /^\d{8}\.jpg$/u.test(name));
+      let previous = 0;
       const { exitCode } = await captureMediaProcess(mediaEncoder.encoderPath, args, { signal, environment,
-        timeoutMs: 21600000, maxOutputBytes: 1024 * 1024 });
-      const frames = (await readdir(directory)).filter(name => /^\d{8}\.jpg$/u.test(name)).sort().map(name => path.join(directory, name));
+        // The private input lease bounds the entire extraction. Inside that
+        // lease, a slow encoder stays live while it produces new images.
+        timeoutMs: 21600000, maxOutputBytes: 1024 * 1024, priority: trickplayPriority(options.ProcessPriority),
+        progress: {
+          intervalMs: imageTimeoutMs && imageTimeoutMs > 0 ? imageTimeoutMs : 20_000,
+          async advanced() {
+            const count = (await images()).length;
+            if (count <= previous) return false;
+            previous = count;
+            return true;
+          },
+        } });
+      const frames = (await images()).sort().map(name => path.join(directory, name));
       if (exitCode !== 0 || !frames.length) throw new StorageError('invalid-response', 'FFmpeg could not extract trickplay frames.');
       return { frameCount: frames.length, readFrame: (index: number) => readFile(frames[index], { signal }), release };
     } catch (error) {

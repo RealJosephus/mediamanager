@@ -39,6 +39,7 @@ export interface TrickplayConfiguration {
   JpegQuality?: number;
   Qscale?: number;
   ProcessThreads?: number;
+  ProcessPriority?: string | number;
   EnableHwAcceleration?: boolean;
   EnableHwEncoding?: boolean;
   EnableKeyFrameOnlyExtraction?: boolean;

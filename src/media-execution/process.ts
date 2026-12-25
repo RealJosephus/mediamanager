@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess, ChildProcessByStdio, StdioOptions } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
+import { setPriority } from 'node:os';
 import path from 'node:path';
+import { debuglog } from 'node:util';
 import { operationFailure } from '../core/operation-failure.js';
 import { StorageError } from '../storage/errors.js';
 
@@ -17,6 +19,8 @@ export interface MediaProcessCaptureOptions {
   signal?: AbortSignal;
   environment?: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  priority?: number;
+  progress?: { intervalMs: number; advanced(): Promise<boolean> };
   maxOutputBytes: number;
   onCleanupError?(error: unknown): unknown;
   retainStderrTail?: boolean;
@@ -25,6 +29,7 @@ export interface MediaProcessCaptureOptions {
 type PipeDescriptor = 'pipe' | 'overlapped' | null;
 type CapturedChildProcess = ChildProcessByStdio<Writable | null, Readable, Readable>;
 type MediaChildProcess = ChildProcessByStdio<Writable | null, Readable | null, Readable>;
+const debug = debuglog('mediamanager-media');
 
 export function mediaHttpHeaderArguments(headers: object | null = {}) {
   const entries = Object.entries(headers ?? {});
@@ -76,9 +81,10 @@ function redactArgs(args: readonly string[]) {
 }
 
 export async function captureMediaProcess(executable: string | null, args: readonly string[],
-  { signal, environment, timeoutMs, maxOutputBytes, onCleanupError, retainStderrTail = false }: MediaProcessCaptureOptions) {
+  { signal, environment, timeoutMs, priority, progress, maxOutputBytes, onCleanupError, retainStderrTail = false }: MediaProcessCaptureOptions) {
   checkAbort(signal);
   let child: CapturedChildProcess | undefined, timer: NodeJS.Timeout | undefined, killTimer: NodeJS.Timeout | undefined;
+  let probeTimer: NodeJS.Timeout | undefined, checking: Promise<void> | undefined;
   let primary: unknown;
   const cleanupErrors: unknown[] = [], stdout: Buffer[] = [], stderr: Buffer[] = [];
   let stdoutSize = 0, stderrSize = 0;
@@ -86,6 +92,12 @@ export async function captureMediaProcess(executable: string | null, args: reado
   const stop = (error: unknown) => {
     primary ??= error;
     const running = child;
+    if (priority !== undefined && running.pid !== undefined) {
+      // Some platforms require additional privileges to raise priority. The
+      // native encoder still runs the job with its inherited priority.
+      try { setPriority(running.pid, priority); }
+      catch { debug('Could not set priority %d for media process %d', priority, running.pid); }
+    }
     if (!running || running.exitCode !== null || running.signalCode !== null) return;
     try { running.kill(); } catch (error) { cleanupErrors.push(error); }
     if (!killTimer) {
@@ -111,6 +123,21 @@ export async function captureMediaProcess(executable: string | null, args: reado
     signal?.addEventListener('abort', onAbort, { once: true });
     if (signal?.aborted) onAbort();
     if (timeoutMs !== undefined) { timer = setTimeout(() => stop(failure('timeout', 'Media probing timed out.')), timeoutMs); timer.unref(); }
+    if (progress) {
+      const active = () => primary === undefined && running.exitCode === null && running.signalCode === null;
+      const poll = () => {
+        probeTimer = setTimeout(() => {
+          if (!active()) return;
+          checking = Promise.resolve().then(() => progress.advanced()).then(advanced => {
+            if (!active()) return;
+            if (advanced) poll();
+            else stop(failure('timeout', 'The media process stopped making progress.'));
+          }, error => { if (active()) stop(error); });
+        }, progress.intervalMs);
+        probeTimer.unref();
+      };
+      poll();
+    }
     child.stdout.on('data', (chunk: Buffer) => {
       stdoutSize += chunk.length;
       if (stdoutSize > maxOutputBytes) stop(failure('invalid-response', 'Media process output exceeded the configured limit.'));
@@ -150,7 +177,12 @@ export async function captureMediaProcess(executable: string | null, args: reado
     child.stdout.once('error', readError); child.stderr.once('error', readError);
     await done;
   } catch (error) { primary ??= error; }
-  finally { clearTimeout(timer); clearTimeout(killTimer); signal?.removeEventListener('abort', onAbort); }
+  finally {
+    clearTimeout(timer); clearTimeout(killTimer); clearTimeout(probeTimer);
+    signal?.removeEventListener('abort', onAbort);
+    // A caller may delete the output directory immediately after capture.
+    await checking;
+  }
   if (onCleanupError) for (const error of [...cleanupErrors]) {
     try { onCleanupError(error); } catch (error) { cleanupErrors.push(error); }
   }
