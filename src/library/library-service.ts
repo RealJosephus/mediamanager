@@ -31,8 +31,9 @@ import { withPostgresCachedFolderChildren } from './postgres-cached-folder-child
 import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { attachEmbyMetadata, queryEmbyTags } from './postgres-emby-tags.js';
-import { attachEmbySpoken, authorizedSpokenFolders, embySpokenAlbumPlan, spokenAlbumKey, spokenFolderCandidates,
+import { attachEmbySpoken, authorizedSpokenFolders, embySpokenAlbumPlan, spokenFolderCandidates,
   type SpokenProjection } from './postgres-emby-spoken.js';
+import { buildSpokenPage } from './postgres-emby-spoken-page.js';
 import { createPostgresFolderLinksQuery } from './postgres-folder-links-query.js';
 import { createPostgresFolderCollectionCollapse } from './postgres-folder-collection-collapse.js';
 import { MetadataImageAssets } from '../metadata/image-assets.js';
@@ -3343,12 +3344,20 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const spokenIds = embyClient ? await this.#embyAlbumFolders(db, user,
       [query.parentid, ...query.ids ?? [], ...query.albumids ?? [], ...query.excludeitemids ?? []]) : new Map<string, string>();
     const physical = (id: string) => spokenIds.get(idKey(id)) ?? id;
-    const requestedAlbums = new Set(query.ids?.filter(id => spokenIds.has(idKey(id))).map(idKey));
+    const originalIds = query.ids, originalExcluded = query.excludeitemids;
+    const requestedAlbum = originalIds?.some(id => spokenIds.has(idKey(id)));
     if (spokenIds.size) {
       if (query.parentid) query.parentid = physical(query.parentid);
-      if (query.ids) query.ids = query.ids.map(physical);
-      if (query.albumids) query.albumids = query.albumids.map(physical);
-      if (query.excludeitemids) query.excludeitemids = query.excludeitemids.map(physical);
+      if (query.ids && projectToMedia) query.ids = query.ids.map(physical);
+      if (query.excludeitemids) query.excludeitemids = query.excludeitemids.filter(id => !spokenIds.has(idKey(id)));
+    }
+    if (embyClient && query.albumids?.length) {
+      // AlbumIds accepts a real album or a virtual book album but never
+      // treats an arbitrary physical folder as an album.
+      const actual = await loadPostgresRowsByIds(db, query.albumids.filter(id => !spokenIds.has(idKey(id))));
+      const keys = new Set(actual.filter(row => row.Type?.endsWith('.MusicAlbum')).map(row => idKey(row.Id)));
+      query.albumids = query.albumids.filter(id => spokenIds.has(idKey(id)) || keys.has(idKey(id))).map(physical);
+      if (!query.albumids.length) return { Items: [], TotalRecordCount: 0, StartIndex: query.startindex ?? 0 };
     }
     let navigationRows = await loadPostgresNavigationRows(db, query.parentid, { signal });
     const requestedParentRow = nonemptyId(query.parentid)
@@ -3737,12 +3746,13 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       });
     const boxSetMemoryOrder = !repositoryQuery && !recursive && !query.ids?.length
       && parent?.Type === 'BoxSet';
-    const selectAlbums = embyClient && groupTypes.includes('musicalbum') && !groupTypes.includes('folder');
+    const selectAlbums = embyClient && !excludedTypes.has('musicalbum') && (groupTypes.includes('musicalbum')
+      || !groupTypes.length && requestedAlbum && !query.parentid);
     const postgresQueryOptions: ItemQueryOptions & { countByType?: false } = {
       signal,
       scope,
       playlistMembers,
-      projectedType: selectAlbums || expandQueue
+      projectedType: expandQueue
         ? { from: 'Folder', to: 'MusicAlbum', ids: embySpokenAlbumPlan(db, { userId: user?.Id, visibility: baseVisibility }) }
         : undefined,
       excludedSearchRoots,
@@ -3846,6 +3856,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       ? buildPostgresEmbyMediaPage(db, pageQuery, postgresQueryOptions, baseVisibility)
       : embyClient && (episodeWindow.series || episodeSelector || episodeWindow.startItemId)
       ? buildEmbyEpisodeWindow(db, pageQuery, postgresQueryOptions, baseVisibility, episodeWindow)
+      : selectAlbums
+      ? buildSpokenPage(db, pageQuery, postgresQueryOptions, { ids: originalIds, excluded: originalExcluded,
+        folders: spokenIds, visibility: baseVisibility })
       : buildPostgresItemPageQuery(db, pageQuery, { ...postgresQueryOptions, includeOrdinal: typeof project === 'function' });
     if (typeof project === 'function') {
       const owner = folderCollections ?? folderLinks;
@@ -3890,11 +3903,17 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         await this.#prefetchPostgresDtos(projectionItems, state, user, options);
         const linked: ItemDto[] = [];
         const spoken: SpokenProjection[] = [];
+        const variants = new Map<string, boolean[]>();
+        if (selectAlbums) for (const cell of page.slots ?? []) {
+          const key = idKey(cell.id), entries = variants.get(key) ?? [];
+          entries.push(cell.projection === 'MusicAlbum');
+          variants.set(key, entries);
+        }
         for (const item of projectionItems) {
           signal?.throwIfAborted();
           const dto = await projectItem(item, state, user, options, this.options);
           if (embyClient && (dto.LockedFields || dto.Tags || dto.ForcedSortName)) linked.push(dto);
-          if (embyClient && (item.Type === 'Folder' && (selectAlbums || requestedAlbums.has(spokenAlbumKey(item.Id)))
+          if (embyClient && (item.Type === 'Folder' && variants.get(idKey(item.Id))?.shift()
             || item.Type === 'AudioBook' || dto.CollectionType === 'books')) {
             spoken.push(spokenProjection(item, dto, state));
           }

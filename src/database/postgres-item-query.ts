@@ -2515,7 +2515,8 @@ function itemQueryError(error: unknown): unknown {
 }
 
 async function hydrateItemPage(session: PostgresDatabase, selected: readonly ItemSelectionRow[], options: ItemQueryOptions) {
-  const slots = selected.filter(row => row.Id != null).map(row => ({ id: decodeNativeTextBytes(row.Id), slot: row.__SlotKey }));
+  const slots = selected.filter(row => row.Id != null).map(row => ({ id: decodeNativeTextBytes(row.Id), slot: row.__SlotKey,
+    ...(row.__Projection != null && { projection: row.__Projection }) }));
   const ordered: NativeItemRow[] = [];
   for (let offset = 0; offset < slots.length; offset += itemPageSize) {
     const ids = slots.slice(offset, offset + itemPageSize).map(value => value.id);
@@ -2526,7 +2527,7 @@ async function hydrateItemPage(session: PostgresDatabase, selected: readonly Ite
       if (row) ordered.push(row);
     }
   }
-  return { rows: ordered, ...(options.nativeItemsPlan || slots.some(row => row.slot != null) ? { slots } : {}) };
+  return { rows: ordered, ...(options.nativeItemsPlan || slots.some(row => row.slot != null || row.projection != null) ? { slots } : {}) };
 }
 
 function executeItemSelection<Result>(database: PostgresDatabase, options: ItemQueryOptions,

@@ -164,7 +164,9 @@ export interface ItemQueryOptions {
 }
 
 export type ItemCountRow = { TotalRecordCount?: bigint | number | string | null };
-export type ItemSelectionRow = ItemCountRow & PostgresRow & { Id?: Uint8Array | null; __SlotKey?: string | null };
+export type ItemSelectionRow = ItemCountRow & PostgresRow & {
+  Id?: Uint8Array | null; __SlotKey?: string | null; __Projection?: string | null;
+};
 export interface ItemPageOptions<Row extends ItemCountRow = ItemSelectionRow> extends ItemQueryOptions {
   countByType?: false;
   validateSelection?: (row: Row | undefined) => void;

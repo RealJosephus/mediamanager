@@ -168,6 +168,18 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   const folders = await get(shelf + '&IncludeItemTypes=Folder');
   const directories = [id('shelf'), id('book'), id('one')].sort();
   assert.deepEqual(folders.Items.map((row: { Id: string }) => row.Id).sort(), directories);
+  const types = shelf + '&IncludeItemTypes=Folder,MusicAlbum&SortBy=SortName';
+  const paired = await get(types);
+  assert.equal(paired.TotalRecordCount, 4);
+  assert.deepEqual(paired.Items.map((row: { Id: string }) => row.Id), [id('book'), spokenId, id('one'), id('shelf')]);
+  assert.equal((await get(types + '&StartIndex=1&Limit=1')).Items[0].Id, spokenId);
+  assert.equal((await get(shelf + '&IncludeItemTypes=MusicAlbum&Ids=' + id('book'))).TotalRecordCount, 0);
+  assert.equal((await get(shelf + '&IncludeItemTypes=Folder&Ids=' + spokenId)).TotalRecordCount, 0);
+  assert.equal((await get(shelf + '&IncludeItemTypes=MusicAlbum&Ids=' + spokenId)).Items[0].Id, spokenId);
+  assert.equal((await get(shelf + '&ExcludeItemIds=' + spokenId + '&IncludeItemTypes=Folder')).TotalRecordCount, 3);
+  assert.equal((await get(shelf + '&ExcludeItemIds=' + spokenId + '&IncludeItemTypes=MusicAlbum')).TotalRecordCount, 0);
+  assert.equal((await get(shelf + '&AlbumIds=' + spokenId)).TotalRecordCount, 4);
+  assert.equal((await get(shelf + '&AlbumIds=' + id('book'))).TotalRecordCount, 0);
   const recordings = await get(shelf + '&IncludeItemTypes=Audio&SortBy=SortName');
   assert.equal(recordings.TotalRecordCount, 5);
   for (const row of [...recordings.Items, await get('Items/' + id('b2'))]) {
@@ -196,6 +208,9 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   };
   const favorite = 'FavoriteItems/' + spokenId;
   assert.equal((await change(favorite)).IsFavorite, true);
+  const favorites = types + '&Filters=IsFavorite';
+  assert.deepEqual((await get(favorites)).Items.map((row: { Id: string }) => row.Id), [spokenId]);
+  assert.equal((await get(shelf + '&Filters=IsFavorite')).TotalRecordCount, 0);
   assert.equal((await get('Items/' + spokenId)).UserData.IsFavorite, true);
   assert.equal((await get('Items/' + id('book'))).UserData.IsFavorite, false);
   assert.equal((await get('Items/' + id('book'), false)).UserData.IsFavorite, false);
@@ -205,6 +220,7 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   assert.equal((await get('Items/' + spokenId + '/UserData')).IsFavorite, true);
   assert.equal((await change('Items/' + spokenId + '/Rating/Delete')).Likes ?? null, null);
   assert.equal((await change(favorite + '/Delete')).IsFavorite, false);
+  assert.equal((await get(favorites)).TotalRecordCount, 0);
   for (const played of [true, false]) {
     const result = await change('PlayedItems/' + spokenId + (played ? '' : '/Delete'));
     assert.equal(result.Played, played);
