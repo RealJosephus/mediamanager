@@ -21,7 +21,8 @@ import { mediaSources } from '../../src/library/dto.js';
 import { mediaSourceCount, commonVersionPrefix } from '../../src/library/media-versions.js';
 import { nativePersonIdentity } from '../../src/library/identity.js';
 import { projectExternalUrls } from '../../src/library/external-urls.js';
-import { createExternalUrlRegistry } from '../../src/metadata/external-url-providers.js';
+import { MetadataRegistry } from '../../src/metadata/registry.js';
+import { createExternalLinksPlugin } from '../../plugins/external-links/providers.js';
 import { createTmdbPlugin } from '../../plugins/tmdb/plugin.js';
 import { stringifyNativeJson, withNativeFloats, cloneNativeValue } from '../../src/core/json.js';
 import { createTestRuntime } from '../helpers/runtime.ts';
@@ -79,17 +80,17 @@ async function seed(db: PostgresDatabase, entry: MediaVersionFixture) {
   }
 }
 async function compare(db: PostgresDatabase) {
-  const externalUrlRegistry = createExternalUrlRegistry();
   const tmdb = createTmdbPlugin({ client: testDouble<import('../../plugins/tmdb/client.js').TmdbClient>({}) });
-  externalUrlRegistry.register({ ...tmdb, providers: tmdb.providers.filter(provider => provider.kind === 'externalUrl') });
   for (const entry of [...input.cases, ...shortcutInput.cases]) {
+    const externalUrlRegistry = new MetadataRegistry();
+    externalUrlRegistry.register(createExternalLinksPlugin((entry as ObservationVariants<typeof entry>).musicBrainzServer));
+    externalUrlRegistry.register({ ...tmdb, providers: tmdb.providers.filter(provider => provider.kind === 'externalUrl') });
     await seed(db, entry);
     const state = await loadLibrary(db, {}, { baseRows: await db.rows('BaseItems') });
     try {
       const item = requireFixture(state.byId.get(idKey(entry.query)), entry.name);
       const expected = requireFixture([...native.results, ...shortcutNative.results].find(result => result.name === entry.name), entry.name);
-      assert.deepEqual(projectExternalUrls(item, state, { externalUrlRegistry,
-        musicBrainzServer: (entry as ObservationVariants<typeof entry>).musicBrainzServer?.replace(/\/+$/, '') }), expected.urls, entry.name + ' URLs');
+      assert.deepEqual(projectExternalUrls(item, state, { externalUrlRegistry }), expected.urls, entry.name + ' URLs');
       if (expected.sources) {
         const actual = JSON.parse(stringifyNativeJson(await mediaSources(item, state, null, {}))!);
         assert.deepEqual(actual, expected.sources, entry.name + ' native static source DTOs');

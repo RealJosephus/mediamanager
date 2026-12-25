@@ -1,0 +1,27 @@
+{
+  "name": "@mediamanager/external-links",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "GPL-2.0-only",
+  "exports": {
+    ".": "./index.js",
+    "./*": "./*"
+  },
+  "mediamanager": {
+    "id": "external-links",
+    "name": "External links",
+    "entry": "index.js",
+    "settings": [
+      {
+        "id": "MusicBrainzServer",
+        "kind": "text",
+        "label": "MusicBrainz server",
+        "description": "Use an HTTP or HTTPS base URL. Leave blank to use the imported MusicBrainz setting."
+      }
+    ]
+  },
+  "dependencies": {
+    "@mediamanager/plugin-sdk": "0.1.0",
+    "fast-xml-parser": "^5.12.1"
+  }
+}

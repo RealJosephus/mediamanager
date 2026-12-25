@@ -388,7 +388,6 @@ interface LibraryServiceOptions {
   localization?: Localization;
   liveTv?: LiveTvService;
   externalUrlRegistry?: NonNullable<Parameters<typeof import('./external-urls.js').projectExternalUrls>[2]>['externalUrlRegistry'];
-  musicBrainzServer?: string;
   logger?: LibraryLogger;
   clock?(): Date;
   onError?(error: unknown): unknown;
@@ -595,11 +594,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
 
   constructor(options: LibraryServiceOptions) {
     super();
-    let { fileSystem, store, linkedChildren, serverId, libraryOptions = {}, programDataPath, dataPath, configuration = {}, expandPath, userRoot, userRootPath, localization, liveTv, externalUrlRegistry, musicBrainzServer, logger = {}, clock = () => new Date(), onError = () => {} } = options;
+    let { fileSystem, store, linkedChildren, serverId, libraryOptions = {}, programDataPath, dataPath, configuration = {}, expandPath, userRoot, userRootPath, localization, liveTv, externalUrlRegistry, logger = {}, clock = () => new Date(), onError = () => {} } = options;
     if (!store || !serverId) throw new TypeError('LibraryService requires store and serverId.');
     expandPath ??= programDataPath ? createVirtualPathExpander({ programDataPath,
       get dataPath() { return options.dataPath; }, get metadataPath() { return options.metadataPath; } }) : undefined;
-    Object.assign(this, { store, options: { fileSystem, linkedChildren, serverId, libraryOptions, programDataPath, dataPath, get metadataPath() { return options.metadataPath; }, get configuration() { const { configuration = {} } = options; return configuration; }, expandPath, userRoot, userRootPath, localization, liveTv, externalUrlRegistry, musicBrainzServer, logger }, clock, onError });
+    Object.assign(this, { store, options: { fileSystem, linkedChildren, serverId, libraryOptions, programDataPath, dataPath, get metadataPath() { return options.metadataPath; }, get configuration() { const { configuration = {} } = options; return configuration; }, expandPath, userRoot, userRootPath, localization, liveTv, externalUrlRegistry, logger }, clock, onError });
     this.options.reversePath = identity => this.options.programDataPath
       ? createVirtualPathReverser({ programDataPath: this.options.programDataPath, dataPath: this.options.dataPath,
         metadataPath: this.options.metadataPath })(identity) : identity;

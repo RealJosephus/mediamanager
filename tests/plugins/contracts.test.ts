@@ -21,7 +21,7 @@ test('core imports no concrete official plugin and managed content has no native
  const packages=new Set((await fs.readdir('plugins',{withFileTypes:true})).filter(entry=>entry.isDirectory()).map(entry=>entry.name));
  assert.ok(packages.size);
  for(const name of packages)assert.doesNotMatch(name,/-official$/u);
- const resources=new Set(['src/library/external-urls.js','src/library/media-streams.js','src/library/user-view-labels.js',
+ const resources=new Set(['src/library/media-streams.js','src/library/user-view-labels.js',
   'src/library/live-tv-timers-service.js','src/images/jpeg-codec/worker.js']);
  for(const filename of await sourceFiles('src')){
   const name=filename.replaceAll('\\','/'),source=await fs.readFile(filename,'utf8');

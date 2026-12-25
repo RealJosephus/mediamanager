@@ -65,9 +65,7 @@ import { MetadataImageAssets } from './metadata/image-assets.js';
 import { MetadataImages } from './metadata/images.js';
 import { MetadataUpdateHost } from './metadata/update-host.js';
 import { MetadataRegistry, MetadataSaveHost, MetadataRefreshHost, ProviderRefreshService, SeriesMetadataLifecycleHost, createLocalXmlPlugin, createMetadataContextLoader, createPlaylistItemsPlugin } from './metadata/index.js';
-import { loadExternalUrlConfiguration } from './library/external-urls.js';
 import { serverFriendlyName } from './configuration.js';
-import { createBuiltinExternalUrlPlugin } from './metadata/external-url-providers.js';
 import { createPhotoMetadataPlugin } from './metadata/photo-provider.js';
 import { createPhotoAlbumImagePlugin } from './metadata/photo-album-provider.js';
 import { createCollectionFolderImagePlugin } from './metadata/collection-folder-image-provider.js';
@@ -424,10 +422,14 @@ export async function createRuntime(options: RuntimeOptions) {
   }
   const expandPath = programDataPath ? createVirtualPathExpander({ programDataPath, dataPath,
     get metadataPath() { return applicationPaths.metadataPath; } }) : undefined;
-  const externalUrlConfiguration = await loadExternalUrlConfiguration({ programDataPath, onError });
+  const registry = new MetadataRegistry();
+  await plugins.bind('metadata', (extension, _id, admission) => {
+    registry.register(extension, admission?.isAdmitted);
+    return () => registry.unregister(extension.id);
+  });
   const library = new LibraryService({ fileSystem, store, linkedChildren, serverId, programDataPath, dataPath,
     readProjectedSegmentFlags: skipperProjection ? readProjectedSegmentFlags : undefined,
-    get metadataPath() { return applicationPaths.metadataPath; }, get configuration() { return currentConfiguration(); }, libraryOptions, localization, liveTv, expandPath, logger, onError, ...externalUrlConfiguration });
+    get metadataPath() { return applicationPaths.metadataPath; }, get configuration() { return currentConfiguration(); }, libraryOptions, localization, liveTv, expandPath, logger, onError, externalUrlRegistry: registry });
   rollback.push(() => library.close());
   const channels = new ChannelService({ plugins, library, users, getMetadata: () => metadata,
     get cachePath() { return applicationPaths.cachePath; }, onError });
@@ -612,11 +614,6 @@ export async function createRuntime(options: RuntimeOptions) {
   // and deletion lifecycles before any media storage is configured. The
   // context loader separately requires VFS mappings for media-side items.
   if (programDataPath || vfs && identityMap) {
-    const registry = new MetadataRegistry();
-    await plugins.bind('metadata', (extension, _id, admission) => {
-      registry.register(extension, admission?.isAdmitted);
-      return () => registry.unregister(extension.id);
-    });
     registry.register(createLocalXmlPlugin({ fileSystem, vfs:metadataVfs, linkedChildren, spoolRoot, externalIdInfos: item => registry.discover({ item, kind: 'externalId' })
       .map(provider => {
         const getExternalIdInfo = provider.getExternalIdInfo;
@@ -624,7 +621,6 @@ export async function createRuntime(options: RuntimeOptions) {
         return getExternalIdInfo.call(provider);
       }) }));
     registry.register(createPlaylistItemsPlugin({ fileSystem, vfs, linkedChildren, spoolRoot }));
-    registry.register(createBuiltinExternalUrlPlugin());
     registry.register(createPhotoMetadataPlugin({ imageProcessor, logger }));
     registry.register(createPhotoAlbumImagePlugin({ store, fileSystem, vfs, identityMap, metadataIdentityMap,
       get metadataPath() { return applicationPaths.metadataPath; },
@@ -632,7 +628,6 @@ export async function createRuntime(options: RuntimeOptions) {
       get configuration() { return currentConfiguration(); }, expandPath: library.options.expandPath, logger }));
     registry.register(createCollectionFolderImagePlugin({ library, images: metadataImages }));
     registry.register(createChannelDynamicImagePlugin({ channels }));
-    library.options.externalUrlRegistry = registry;
     loadContext = createMetadataContextLoader({ fileSystem, store, library, linkedChildren, spoolRoot, vfs, identityMap, metadataIdentityMap, get configuration() { return currentConfiguration(); }, contextExtensions: () => plugins.entries('context'),
       get metadataConfiguration() { return metadataOptions.metadataConfiguration ?? getMetadataConfiguration(); }, ignoreRule, externalData, logger });
     if (probe) probe.loadContext = loadContext;
