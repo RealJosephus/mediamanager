@@ -74,15 +74,22 @@ const body = (text: string | null | undefined) => bindItemUpdate(parseLosslessJs
     const [hills, country] = movie.TagItems;
     for (const tag of movie.TagItems) assert.match(tag.Id, /^[a-f0-9]{32}$/u);
     const path = '/Tags?SearchTerm=Dawn&IncludeItemTypes=Movie';
-    assert.deepEqual(await get(path + '&Limit=1'), { Items: [country], TotalRecordCount: 0 });
+    const all = await get(path);
+    assert.equal(all.TotalRecordCount, 2);
+    assert.deepEqual(all.Items.map((item: { Name: string }) => item.Name).sort(), [country.Name, hills.Name]);
+    const [first, second] = all.Items;
+    assert.deepEqual(await get(path + '&Limit=1'), { Items: [first], TotalRecordCount: 0 });
     const page = path + '&EnableTotalRecordCount=true&Limit=1';
-    assert.deepEqual(await get(page + '&StartIndex=1'), { Items: [hills], TotalRecordCount: 0 });
+    assert.deepEqual(await get(page + '&StartIndex=1'), { Items: [second], TotalRecordCount: 0 });
     assert.deepEqual(await get(page + '&StartIndex=2'), { Items: [], TotalRecordCount: 0 });
-    assert.deepEqual(await get(page + '&SortOrder=Descending'), { Items: [hills], TotalRecordCount: 0 });
+    assert.deepEqual(await get(page + '&SortBy=SortName&SortOrder=Descending'), { Items: [first], TotalRecordCount: 0 });
+    assert.deepEqual(await get('/Tags?SortBy=Name'), { Items: [country, hills], TotalRecordCount: 2 });
+    assert.deepEqual(await get('/Tags?SortBy=SortName&SortOrder=Descending'), { Items: [hills, country], TotalRecordCount: 2 });
     const variants = ['/Tags', '/Tags?IncludeItemTypes=Movie', '/Tags?UserId=' + user!.Id];
     const matches: Record<string, string[]> = {}, expected: Record<string, string[]> = {};
     for (const [index, root] of variants.entries()) {
-      for (const [term, result] of [['', [country, hills]], ['Dawn', [country, hills]], ['hills', [hills]], ['HILLS', [hills]]] as const) {
+      for (const [term, result] of [['', [first, second]], ['Dawn', [first, second]], ['hills', [hills]], ['HILLS', [hills]],
+        ['ills', []], ['hil%20daw', [hills]], ['country%20hills', []]] as const) {
         const key = index + '/' + term;
         const url = root + (term ? (root.includes('?') ? '&' : '?') + 'SearchTerm=' + term : '');
         matches[key] = (await get(url)).Items.map((row: { Name: string }) => row.Name);
@@ -91,8 +98,8 @@ const body = (text: string | null | undefined) => bindItemUpdate(parseLosslessJs
     }
     assert.deepEqual(matches, expected);
     const unrestricted = await get(path + '&EnableTotalRecordCount=true', readerLogin.AccessToken);
-    assert.equal(unrestricted.TotalRecordCount, 0);
-    assert.deepEqual(unrestricted.Items.map((row: { Name: string }) => row.Name), ['Dawn country', 'Dawn hills', 'Dawn private']);
+    assert.equal(unrestricted.TotalRecordCount, 3);
+    assert.deepEqual(unrestricted.Items.map((row: { Name: string }) => row.Name), [first.Name, second.Name, 'Dawn private']);
     const hidden = unrestricted.Items.find((entry: { Name: string }) => entry.Name === 'Dawn private');
     assert.ok(hidden);
     const byTag = '/Items?Recursive=true&IncludeItemTypes=Movie&Fields=Tags&TagIds=';

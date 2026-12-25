@@ -30,7 +30,7 @@ import { prepareUserRootNavigation } from './user-root-navigation.js';
 import { withPostgresCachedFolderChildren } from './postgres-cached-folder-children.js';
 import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
-import { attachEmbyMetadata, queryEmbyTags } from './postgres-emby-tags.js';
+import { attachEmbyMetadata, embyTagScope, queryEmbyTags } from './postgres-emby-tags.js';
 import { attachEmbySpoken, authorizedSpokenFolders, embySpokenAlbumPlan, spokenFolderCandidates,
   type SpokenProjection } from './postgres-emby-spoken.js';
 import { buildSpokenPage, similarSpokenAlbums } from './postgres-emby-spoken-page.js';
@@ -1802,21 +1802,17 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }
 
   async queryEmbyFacets(input: URLSearchParams, { user, signal, isApiKey }: ItemQueryRequestOptions, page: EmbyFacetPage) {
-    // Paging applies to the distinct choices. Only the tag endpoint uses
-    // search and alphabetical bounds on the labels themselves.
+    // Paging always applies to the distinct choices. A linked tag's own
+    // metadata filters are independent of the items that grant visibility.
+    const tags = page.facet === 'tags' ? embyTagScope(input) : undefined;
     const controls = new Set(['limit', 'startindex', 'sortby', 'sortorder', 'fields', 'enabletotalrecordcount',
-      'recursive', 'collapseboxsetitems', 'groupprogramsbyseries']);
-    if (page.facet === 'tags') {
-      for (const key of ['searchterm', 'namestartswith', 'namestartswithorgreater', 'namelessthan']) controls.add(key);
-    } else {
-      // The selected value narrows the other menus, never its own alternatives.
-      controls.add(page.facet === 'years' ? 'years' : 'officialratings');
-    }
-    const media = new URLSearchParams([...input].filter(([key]) => !controls.has(key.toLowerCase())));
+      'recursive', 'collapseboxsetitems', 'groupprogramsbyseries', page.facet === 'years' ? 'years' : 'officialratings']);
+    const media = tags?.media ?? new URLSearchParams([...input].filter(([key]) => !controls.has(key.toLowerCase())));
     media.set('Recursive', 'true');
     media.set('CollapseBoxSetItems', 'false');
     let result: { Items: { Name: string; Id?: string }[]; TotalRecordCount: number } = { Items: [], TotalRecordCount: 0 };
     await this.#queryItems(media, { user, signal, isApiKey, embyClient: true, aggregateFacets: true }, async (db, plan) => {
+      if (tags && !tags.matches) return;
       result = page.facet === 'tags' ? await queryEmbyTags(db, plan, page) : await queryEmbyFilterPage(db, plan, page);
     });
     return result;

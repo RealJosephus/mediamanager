@@ -42,6 +42,33 @@ export async function attachEmbyMetadata(db: PostgresDatabase, items: readonly I
   }
 }
 
+// The linked label is a non-folder name with no media streams, tags, genres,
+// release date or play state. Parent and item-type restrictions instead scope
+// the set of linked media, and must still pass through the user's item plan.
+const mediaScope = new Set(['userid', 'parentid', 'includeitemtypes', 'excludeitemtypes']);
+const missingLists = new Set(['genres', 'studios', 'tags', 'years', 'officialratings', 'mediatypes', 'artists', 'albums']);
+const missingIds = new Set(['ids', 'tagids', 'genreids', 'studioids', 'artistids', 'albumids', 'personids']);
+const absent = new Set(['isfolder', 'isplayed', 'isfavorite', 'hasoverview', 'hasofficialrating', 'hasparentalrating']);
+
+export function embyTagScope(input: URLSearchParams) {
+  const media = new URLSearchParams();
+  let matches = true, nested = false;
+  for (const [name, raw] of input) {
+    const key = name.toLowerCase(), value = raw.trim();
+    if (!value) continue;
+    if (mediaScope.has(key)) media.append(key, value);
+    else if (key === 'recursive') nested = value.toLowerCase() === 'true';
+    else if (missingLists.has(key) || key === 'isairing') matches = false;
+    else if (missingIds.has(key) && value.split(',').some(id => !/^(?:0|-|\s)*$/.test(id))) matches = false;
+    else if (absent.has(key) && value.toLowerCase() === 'true') matches = false;
+    else if (key === 'filters' && value.split(',').some(state =>
+      /^(?:isfolder|isplayed|isfavorite|isresumable|likes|dislikes|isfavoriteorlikes)$/i.test(state.trim()))) matches = false;
+  }
+  // Label records are not direct children of an individual folder.
+  if (media.has('parentid') && !nested) matches = false;
+  return { media, matches };
+}
+
 // The media plan already includes the requesting account's library and parental
 // policies. Filter, group and page the linked tag values inside that same read.
 export async function queryEmbyTags(db: PostgresDatabase, plan: ItemQuerySql, page: EmbyTagPage) {
@@ -50,21 +77,39 @@ export async function queryEmbyTags(db: PostgresDatabase, plan: ItemQuerySql, pa
   const bind = (value: unknown) => '$' + values.push(value);
   const clean = `${sql.projection('tag."CleanValue"')} COLLATE "C"`;
   const conditions = ['tag."Type" = 4', 'tag."Value" IS NOT NULL', 'octet_length(tag."Value") > 0'];
-  if (page.searchTerm) conditions.push(`strpos(${clean}, ${bind(cleanValue(page.searchTerm))}) > 0`);
+  if (page.searchTerm) {
+    const terms = [...new Set(cleanValue(page.searchTerm).split(' ').filter(Boolean))];
+    if (!terms.length) return { Items: [], TotalRecordCount: 0 };
+    // Match every word prefix, in any order. Padding the value also matches
+    // the first word without making punctuation into a LIKE pattern.
+    conditions.push(`NOT EXISTS (SELECT 1 FROM unnest(${bind(terms)}::text[]) word(prefix)
+      WHERE strpos(' ' || ${clean}, ' ' || word.prefix) = 0)`);
+  }
   if (page.startsWith) conditions.push(`starts_with(${clean}, ${bind(cleanValue(page.startsWith))})`);
   if (page.lowerBound) conditions.push(`${clean} >= ${bind(cleanValue(page.lowerBound))}`);
   if (page.upperBound) conditions.push(`${clean} < ${bind(cleanValue(page.upperBound))}`);
   const direction = page.descending ? 'DESC' : 'ASC';
-  const order = `sort_name ${direction}, name ${direction}, id ${direction}`;
+  const sorted = !page.searchTerm && (page.sortBy === 'sortname' || page.sortBy === 'name');
+  const order = sorted ? `sort_name ${direction}, name ${direction}, label_position` : 'label_position';
+  const start = bind(page.startIndex), limit = bind(page.limit ?? null);
+  // 4.9 derives an unpaged total from the result, regardless of the count
+  // switch. A paginated full-text search never issues a separate count.
+  const unpaged = page.startIndex === 0 && page.limit == null;
+  const count = !unpaged && page.enableTotalRecordCount && !page.searchTerm;
   const text = `WITH visible AS (${plan.text}), labels AS (
-      SELECT DISTINCT tag."ItemValueId" AS id, tag."Value" AS name, ${clean} AS sort_name
+      SELECT DISTINCT tag."ItemValueId" AS id, tag."Value" AS name, ${clean} AS sort_name,
+        creation.position AS label_position
       FROM visible
       JOIN ${schema}."ItemValuesMap" link ON ${sql.guidKey('link."ItemId"')} = ${sql.guidKey('visible."Id"')}
       JOIN ${schema}."ItemValues" tag ON ${sql.guidKey('tag."ItemValueId"')} = ${sql.guidKey('link."ItemValueId"')}
+      JOIN ${q(db.controlSchema)}."item_value_order" creation ON creation.value_id = tag."ItemValueId"
       WHERE ${conditions.join(' AND ')}
-    )
-    SELECT id, name FROM labels ORDER BY ${order} OFFSET ${bind(page.startIndex)} LIMIT ${bind(page.limit ?? null)}`;
-  const { rows } = await db.client.query<TagRow>(text, values);
-  // The 4.9.1.0 Tags endpoint always sends zero, even for EnableTotalRecordCount=true.
-  return { Items: rows.map(pair), TotalRecordCount: 0 };
+    ), requested AS (
+      SELECT * FROM labels ORDER BY ${order} OFFSET ${start} LIMIT ${limit}
+    ), counts AS (SELECT ${count ? 'count(*)::integer AS total FROM labels' : '0::integer AS total'})
+    SELECT id, name, CASE WHEN total > ${start} THEN total ELSE 0 END AS total
+    FROM counts LEFT JOIN requested ON true ORDER BY ${order}`;
+  const { rows } = await db.client.query<{ id: Buffer | null; name: Buffer | null; total: number }>(text, values);
+  const items = rows.flatMap(({ id, name }) => id && name ? [pair({ id, name })] : []);
+  return { Items: items, TotalRecordCount: unpaged ? items.length : rows[0]?.total ?? 0 };
 }

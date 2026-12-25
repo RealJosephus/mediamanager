@@ -214,12 +214,11 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     return id && !/^0{32}$/.test(id) ? await users.getUser(id) : null;
   }
   const embyChoices = async (context: RouteContext, facet: EmbyFacetPage['facet']) => {
-    const paging = embyListOptions(context.query);
+    const paging = { ...embyListOptions(context.query), enableTotalRecordCount: boolean(context, 'enableTotalRecordCount', true) };
     const page: EmbyFacetPage = facet === 'tags' ? { ...paging, facet,
       startsWith: query(context, 'nameStartsWith'), lowerBound: query(context, 'nameStartsWithOrGreater'),
       upperBound: query(context, 'nameLessThan') } : { ...paging, facet,
-      descending: (paging.sortBy === 'sortname' || paging.sortBy === 'name') && paging.descending,
-      enableTotalRecordCount: boolean(context, 'enableTotalRecordCount', true) };
+      descending: (paging.sortBy === 'sortname' || paging.sortBy === 'name') && paging.descending };
     return library.queryEmbyFacets(itemQuery(context), {
       user: await requestUser(context, { required: false, currentEmbyUser: true }), isApiKey: context.auth.IsApiKey, signal: context.signal,
     }, page);

@@ -37,6 +37,8 @@ export interface EmbyTagPage {
   startIndex: number;
   limit?: number;
   descending: boolean;
+  sortBy?: string;
+  enableTotalRecordCount: boolean;
   searchTerm?: string;
   startsWith?: string;
   lowerBound?: string;
