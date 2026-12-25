@@ -1,3 +1,4 @@
+import { playlistMetadata } from './playlist-metadata.ts';
 import { fixtureObject } from '../helpers/required-fixture.ts';
 import { testDouble } from '../helpers/test-double.ts';
 import { failureProperty } from '../../src/core/operation-failure.js';
@@ -110,7 +111,7 @@ async function harness(t: import('node:test').TestContext) {
     library.reportItemUpdated(updated!, null, 16);
     releaseNativeItemLinks(playlist);await linkedChildren.flushReleases();return updated;
   };
-  const playlists = new PlaylistService({fileSystem: testFileSystem,  store, library,linkedChildren,spoolRoot, programDataPath: stateRoot,
+  const playlists = new PlaylistService({ registry: playlistMetadata(linkedChildren), fileSystem: testFileSystem,  store, library,linkedChildren,spoolRoot, programDataPath: stateRoot,
     dataPath: path.join(stateRoot, 'data'), vfs, identityMap,
     updateExternalRepository,
     preflightExternalSave: async () => { if (preflightFailure) throw preflightFailure; },
@@ -253,7 +254,7 @@ test('external playlist preflight, partial failure, sharing and HTTP preserve th
   { skip: !process.env.MEDIAMANAGER_TEST_POSTGRES }, async t => {
     const h = await harness(t);
     await h.reset();
-    const disconnected = new PlaylistService({fileSystem: testFileSystem,  store: h.store, library: h.library,linkedChildren:h.linkedChildren,spoolRoot:h.spoolRoot,
+    const disconnected = new PlaylistService({ registry: playlistMetadata(h.linkedChildren), fileSystem: testFileSystem,  store: h.store, library: h.library,linkedChildren:h.linkedChildren,spoolRoot:h.spoolRoot,
       programDataPath: h.stateRoot, dataPath: path.join(h.stateRoot, 'data'), vfs: h.vfs, identityMap: h.identityMap });
     try {
       await assert.rejects(disconnected.update(playlistId, { user: testDouble<import('../../src/library/dto-contracts.js').DtoUser>(owner), ids: [] }), error => failureProperty(error, 'status') === 501);
@@ -319,7 +320,7 @@ test('external playlist writes use an actual rclone WebDAV mount and reject a re
   identityMap.addPrefix({ identityRoot: 'Z:\\playlist-oracle', accessRoot: '/fixture', style: 'windows',
     returnAccess: 'isolated actual rclone playlist source' });
   const queued: string[] = [];
-  const playlists = new PlaylistService({fileSystem: testFileSystem,  store: h.store, library: h.library,linkedChildren:h.linkedChildren,spoolRoot:h.spoolRoot,
+  const playlists = new PlaylistService({ registry: playlistMetadata(h.linkedChildren), fileSystem: testFileSystem,  store: h.store, library: h.library,linkedChildren:h.linkedChildren,spoolRoot:h.spoolRoot,
     programDataPath: h.library.options.programDataPath, dataPath: h.library.options.dataPath,
     vfs, identityMap, updateExternalRepository: h.updateExternalRepository,
     queueExternalRefresh: playlist => { queued.push(playlist.Id); } });

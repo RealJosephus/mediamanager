@@ -11,7 +11,7 @@ import { CollectionService } from '../../src/library/collection-service.js';
 import { DomainStore } from '../../src/database/domain-store.js';
 import { PostgresLinkedChildrenStore, emptyLinkedChildrenPlan } from '../../src/library/postgres-linked-children.js';
 import { newNativeItemEntity, acquireNativeItemLinkOwner, publishNativeItemLinks } from '../../src/library/native-item-entity.js';
-import { serializeLocalXml } from '../../src/metadata/local-xml.js';
+import { serializeLocalXml } from '../../plugins/local-xml/index.js';
 import { idKey } from '../../src/library/records.js';
 import { createNativeItemCohort } from '../../src/library/native-item-cohort.js';
 import { metadataChildSequence } from '../../src/library/metadata-child-sequence.js';

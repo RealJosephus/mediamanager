@@ -1,8 +1,8 @@
-import type { XmlStartToken } from '../core/xml-stream.js';
-import { XmlError, type XmlNamespaces } from '../core/xml.js';
-import { StreamCursor as XmlCursor, type StreamXmlNode, type XmlTextSource } from './xml-cursor.js';
-import { clrTrim } from './whitespace.js';
-export type { StreamXmlNode } from './xml-cursor.js';
+import type { XmlStartToken } from '@mediamanager/plugin-sdk/core/xml-stream';
+import { XmlError, type XmlNamespaces } from '@mediamanager/plugin-sdk/core/xml';
+import { StreamCursor as XmlCursor, type StreamXmlNode, type XmlTextSource } from '@mediamanager/plugin-sdk/metadata/xml-cursor';
+import { clrTrim } from '@mediamanager/plugin-sdk/metadata/whitespace';
+export type { StreamXmlNode } from '@mediamanager/plugin-sdk/metadata/xml-cursor';
 
 function error(message: string): never { throw new XmlError(message); }
 const whitespace = (value: string) => /^[\t\n\r ]*$/u.test(value);

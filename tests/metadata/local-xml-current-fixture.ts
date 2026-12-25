@@ -9,7 +9,7 @@ import { mkdir, open, readFile, readdir, rename, writeFile } from 'node:fs/promi
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { testFileSystem } from '../storage/plugin-files.ts';
-import { createLocalXmlPlugin, localXmlSavePath, serializeLocalXml } from '../../src/metadata/local-xml.js';
+import { createLocalXmlPlugin, localXmlSavePath, serializeLocalXml } from '../../plugins/local-xml/index.js';
 import { saveMetadata, ItemUpdateType } from '../../src/metadata/save-manager.js';
 import { setNativePlaylistFileState } from '../../src/library/native-path.js';
 import { describeFile } from '../../tools/validation/inventory.ts';

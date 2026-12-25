@@ -1,3 +1,4 @@
+import { playlistMetadata } from './playlist-metadata.ts';
 import type { DtoUser } from '../../src/library/dto-contracts.js';
 import type { PostgresQueryArguments } from '../../src/database/postgres-contracts.js';
 import { testDouble } from '../helpers/test-double.ts';
@@ -146,7 +147,7 @@ test('postgres playlist pages hydrate bounded members and lifecycle changes pers
   const linkedChildren = await createStateRelations(database, spoolRoot);
   const library = new LibraryService({fileSystem: testFileSystem,  store, linkedChildren, spoolRoot, serverId: 'playlist-bounds', programDataPath, dataPath, configuration: {} });
   const itemCreation = attachStateDeletion({ store, library, linkedChildren, spoolRoot });
-  const playlists = new PlaylistService({fileSystem: testFileSystem,  store, library, linkedChildren, spoolRoot, programDataPath, dataPath, configuration: {} });
+  const playlists = new PlaylistService({ registry: playlistMetadata(linkedChildren), fileSystem: testFileSystem,  store, library, linkedChildren, spoolRoot, programDataPath, dataPath, configuration: {} });
   const failureSnapshot = (error: unknown) => inspect(error, { depth: null, showHidden: true, maxArrayLength: null, maxStringLength: null })
     .replaceAll(process.env.MEDIAMANAGER_TEST_POSTGRES!, '[fixture-secret]');
   const observeFailure = (phase: string, error: unknown) => t.diagnostic(JSON.stringify({

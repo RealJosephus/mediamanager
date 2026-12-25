@@ -1,8 +1,6 @@
 export { MetadataRegistry } from './registry.js';
 export { addPerson } from './people.js';
 export { SeriesMetadataLifecycleHost } from './series-lifecycle-host.js';
-export { createLocalXmlPlugin, localXmlSavePath, serializeLocalXml } from './local-xml.js';
-export { parseLocalXml, fetchLocalXml } from './local-xml-parser.js';
 export { ItemUpdateType, isSaverEnabled, saveMetadata } from './save-manager.js';
 export { MetadataSaveHost } from './save-host.js';
 export { MetadataRefreshHost } from './refresh-host.js';

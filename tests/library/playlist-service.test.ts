@@ -1,3 +1,4 @@
+import { playlistMetadata } from './playlist-metadata.ts';
 import type { DtoUser } from '../../src/library/dto-contracts.js';
 import { testDouble } from '../helpers/test-double.ts';
 import { fixtureValue } from '../helpers/required-fixture.ts';
@@ -147,7 +148,8 @@ for (const dialect of ['postgres']) test(`${dialect}: managed playlists preserve
   const library = new LibraryService({fileSystem, store, linkedChildren, spoolRoot, serverId: 'playlist-tests', programDataPath, dataPath, configuration: {} });
   const itemCreation = attachStateDeletion({ store, library, linkedChildren, spoolRoot });
   const errors: unknown[] = [];
-  const playlists = new PlaylistService({fileSystem, store, library, linkedChildren, spoolRoot, programDataPath, dataPath, configuration: {},
+  const registry = playlistMetadata(linkedChildren);
+  const playlists = new PlaylistService({ registry, fileSystem, store, library, linkedChildren, spoolRoot, programDataPath, dataPath, configuration: {},
     clock: () => new Date('2026-10-04T08:09:10.123Z'), onError: error => {
       errors.push(error); t.diagnostic('queued-playlist-xml ' + JSON.stringify({ error: queuedFailure(error!), operations: fileObservations.operations }));
     } });
@@ -169,6 +171,18 @@ for (const dialect of ['postgres']) test(`${dialect}: managed playlists preserve
     for (const unsafe of ['', '.', '..', path.resolve(directory, 'escape')]) {
       await assert.rejects(playlists.create({ name: unsafe, user: owner }), error => failureProperty(error, 'status') === 400);
     }
+    const [xml] = registry.plugins();
+    registry.unregister(xml.id);
+    for (const name of ['../other.xml', 'CON.xml', 'outer/playlist.xml', 'file.xml:stream', 'relative..xml']) {
+      assert.throws(() => registry.register({ id: 'outside', name: 'Unsafe', providers: [
+        { id: 'export', name: 'Export', itemTypes: ['Playlist'], kind: 'saver', managedFileName: name, async writeManagedFile() {} },
+      ] }), /safe filename/);
+    }
+    await assert.rejects(playlists.create({ name: 'No saver', ids: [ids.first], user: owner }), { status: 503 });
+    assert.deepEqual(await database.rows('BaseItems', { where: { Name: 'No saver' }, limit: 1 }), []);
+    assert.deepEqual(await database.rows('LinkedChildren', { limit: 1 }), []);
+    await assert.rejects(access(path.join(dataPath, 'playlists', 'No saver')), { code: 'ENOENT' });
+    registry.register(xml);
     const beforeUnsafe = await readdir(path.join(dataPath, 'playlists'));
     assert.deepEqual(beforeUnsafe, []);
 

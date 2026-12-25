@@ -1,3 +1,4 @@
+import { playlistMetadata } from '../library/playlist-metadata.ts';
 import { testDouble } from '../helpers/test-double.ts';
 import { listeningPort } from '../helpers/listening-port.ts';
 import { testFileSystem } from '../storage/plugin-files.ts';
@@ -145,7 +146,7 @@ for (const trackName of ['Rhythm & Blues.mp3', 'Rhythm &amp; Blues.mp3']) test('
     const user = { Id: '71000000000000000000000000000001', Policy: { IsAdministrator: true,
       EnableAllFolders: true, EnabledFolders: [], BlockedMediaFolders: [], BlockedTags: [], AllowedTags: [],
       BlockUnratedItems: [], EnableContentDeletionFromFolders: [] }, MaxParentalRatingScore: null, MaxParentalRatingSubScore: null };
-    const playlists = new PlaylistService({ store, library, linkedChildren, spoolRoot, programDataPath: stateRoot,
+    const playlists = new PlaylistService({ registry: playlistMetadata(linkedChildren), store, library, linkedChildren, spoolRoot, programDataPath: stateRoot,
       dataPath: stateRoot, fileSystem: testFileSystem, vfs, identityMap });
     const app = await createTestApplication({ library, playlists, users: { getUser: async () => user },
       authentication: { authenticate: async () => ({ IsAuthenticated: true, IsAdministrator: true, User: user, UserId: user.Id }), authorize() {} },

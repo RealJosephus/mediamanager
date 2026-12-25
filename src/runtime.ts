@@ -64,7 +64,7 @@ import { SplashscreenImageGenerator } from './images/splashscreen.js';
 import { MetadataImageAssets } from './metadata/image-assets.js';
 import { MetadataImages } from './metadata/images.js';
 import { MetadataUpdateHost } from './metadata/update-host.js';
-import { MetadataRegistry, MetadataSaveHost, MetadataRefreshHost, ProviderRefreshService, SeriesMetadataLifecycleHost, createLocalXmlPlugin, createMetadataContextLoader } from './metadata/index.js';
+import { MetadataRegistry, MetadataSaveHost, MetadataRefreshHost, ProviderRefreshService, SeriesMetadataLifecycleHost, createMetadataContextLoader } from './metadata/index.js';
 import { serverFriendlyName } from './configuration.js';
 import { albumArtwork } from './plugins/album-artwork.js';
 import { memberLinks } from './plugins/member-links.js';
@@ -436,7 +436,7 @@ export async function createRuntime(options: RuntimeOptions) {
   library.channels = channels;
   rollback.push(() => channels.close());
   const playlists = programDataPath && dataPath
-    ? new PlaylistService({ fileSystem, store, library, linkedChildren, spoolRoot, programDataPath, dataPath, get configuration() { return currentConfiguration(); }, vfs, identityMap, onError,
+    ? new PlaylistService({ fileSystem, store, library, registry, linkedChildren, spoolRoot, programDataPath, dataPath, get configuration() { return currentConfiguration(); }, vfs, identityMap, onError,
       preflightExternalSave: async playlist => {
         const updates = metadataUpdates;
         if (loadContext && updates) await loadContext.withContext(playlist.Id, {},
@@ -614,12 +614,6 @@ export async function createRuntime(options: RuntimeOptions) {
   // and deletion lifecycles before any media storage is configured. The
   // context loader separately requires VFS mappings for media-side items.
   if (programDataPath || vfs && identityMap) {
-    registry.register(createLocalXmlPlugin({ fileSystem, vfs:metadataVfs, linkedChildren, spoolRoot, externalIdInfos: item => registry.discover({ item, kind: 'externalId' })
-      .map(provider => {
-        const getExternalIdInfo = provider.getExternalIdInfo;
-        if (typeof getExternalIdInfo !== 'function') throw new TypeError('provider.getExternalIdInfo is not a function');
-        return getExternalIdInfo.call(provider);
-      }) }));
     loadContext = createMetadataContextLoader({ fileSystem, store, library, linkedChildren, spoolRoot, vfs, identityMap, metadataIdentityMap, get configuration() { return currentConfiguration(); }, contextExtensions: () => plugins.entries('context'),
       get metadataConfiguration() { return metadataOptions.metadataConfiguration ?? getMetadataConfiguration(); }, ignoreRule, externalData, logger });
     if (probe) probe.loadContext = loadContext;
@@ -985,6 +979,10 @@ export async function createRuntime(options: RuntimeOptions) {
     imageSize: (bytes: Buffer, filename: string, signal?: AbortSignal) => imageProcessor.getImageSize(bytes, filename, { signal }),
     channelImages: channelImages(channels),
     memberLinks: metadata ? memberLinks(linkedChildren) : undefined,
+    externalIdInfos: (item: { Type: string }) => registry.discover({ item, kind: 'externalId' }).map(provider => {
+      if (typeof provider.getExternalIdInfo !== 'function') throw new TypeError('provider.getExternalIdInfo is not a function');
+      return provider.getExternalIdInfo();
+    }),
     folderArtwork: folderArtwork({ library, users, images: metadataImages, shutdown: userViews.refreshSignal }),
     albumArtwork: albumArtwork({ store, fileSystem, vfs, identityMap, metadataIdentityMap,
       get metadataPath() { return applicationPaths.metadataPath; },

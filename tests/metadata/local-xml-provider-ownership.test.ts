@@ -1,10 +1,11 @@
-import type { LocalXmlMetadataResult } from '../../src/metadata/local-xml-parser.js';
+import { memberLinks } from '../../src/plugins/member-links.js';
+import type { LocalXmlMetadataResult } from '../../plugins/local-xml/local-xml-parser.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import { createLocalXmlProviders } from '../../src/metadata/local-xml-provider.js';
-import { localXmlSavePath } from '../../src/metadata/local-xml.js';
+import { createLocalXmlProviders } from '../../plugins/local-xml/local-xml-provider.js';
+import { localXmlSavePath } from '../../plugins/local-xml/index.js';
 import { newNativeItemEntity, releaseNativeItemLinks } from '../../src/library/native-item-entity.js';
 import { PostgresLinkedChildrenStore } from '../../src/library/postgres-linked-children.js';
 import { StorageFileSystem } from '../../src/storage/files.js';
@@ -55,7 +56,7 @@ test('Local XML providers retain actual read and close errors and release undeli
         if (selected && primary) throw readFailure;
       })(), async close() { await source.close(); sourceCloses++; if (selected && closeFails) throw reason; } };
     };
-    const provider = createLocalXmlProviders({ fileSystem, linkedChildren: links, savePath: localXmlSavePath }).find(value => value.id === 'BoxSetXmlProvider');
+    const provider = createLocalXmlProviders({ fileSystem, linkedChildren: memberLinks(links), savePath: localXmlSavePath }).find(value => value.id === 'BoxSetXmlProvider');
     const item = newNativeItemEntity('MediaBrowser.Controller.Entities.Movies.BoxSet'); item.Path = files;
     const context = { localPath: files, localRoot: files };
     const failed = await provider!.getMetadata(item, context).then(value => { result = value; return { value } as { value: LocalXmlMetadataResult | { HasMetadata: boolean; Item: null; People: null; } } & { error?: never }; }, error => ({ error }));

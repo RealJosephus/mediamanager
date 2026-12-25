@@ -1,11 +1,11 @@
 import path from 'node:path';
-import { localXmlBufferSize } from './local-xml-writer.js';
 import { ownStorageDirectory } from '../storage/ownership.js';
 import { operationFailure } from '../core/operation-failure.js';
 import type { StorageFileSystem } from '../storage/files.js';
 import type { StorageAdapter, StorageWriteOptions } from '../storage/contracts.js';
 import type { VirtualFileSystem } from '../storage/vfs.js';
 
+export const localXmlBufferSize = 8192;
 export type LocalXmlSpoolFileSystem = Pick<StorageFileSystem, 'open' | 'stat' | 'lstat' | 'realpath' | 'mkdtemp' | 'rmdir' | 'unlink'>
   & Partial<Pick<StorageFileSystem, 'vfs' | 'retainDirectory'>>;
 type XmlReadHandle = Awaited<ReturnType<NonNullable<StorageAdapter['openFile']>>>;

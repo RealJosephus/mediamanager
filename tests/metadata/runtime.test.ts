@@ -143,8 +143,15 @@ test('createRuntime starts metadata hosts and saves committed user data through 
   runtime = await createTestRuntime({ database, metadataPath, configuration: { UICulture: 'en-US' }, serverId: 'runtime-metadata', serverName: 'Runtime metadata',
     vfs, identityMap, libraryOptions: new Map([[collectionId.replaceAll('-', '').toLowerCase(), { SaveLocalMetadata: true, MetadataSavers: ['Nfo'] }]] satisfies [unknown, unknown][]), onError: error => errors.push({ phase, error: error as NonNullable<Parameters<typeof errors.push>[0]>["error"] }) });
   assert.equal(runtime.metadata!.supports('Movie'), true); assert.equal(runtime.metadata!.supports('Folder'), true);
-  assert.equal(runtime.metadata!.registry.plugins().some((plugin: { id: string; }) => plugin.id === 'local-xml'), true);
-  assert.equal(runtime.metadata!.registry.plugins().some((plugin: { id: string; }) => plugin.id === 'playlist-items'), true);
+  for (const id of ['local-xml', 'playlist-items']) {
+    const installed = () => runtime!.metadata!.registry.plugins().filter(plugin => plugin.id === id);
+    assert.equal(installed().length, 1);
+    assert.ok(runtime.plugins.get(id).extensions.includes('metadata'));
+    await runtime.plugins.setEnabled(id, false);
+    assert.equal(installed().length, 0);
+    await runtime.plugins.setEnabled(id, true);
+    assert.equal(installed().length, 1);
+  }
   const user = await runtime.users.createUser({ Name: 'Metadata user' });
   await runtime.plugins.configure('nfo',{UserId:user.Id});
   await vfs.write('/fixture/movie.nfo', Buffer.from('<movie><title>Runtime movie</title></movie>'));

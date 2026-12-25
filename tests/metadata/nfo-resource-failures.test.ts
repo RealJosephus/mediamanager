@@ -13,7 +13,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createNfoPlugin } from '../../plugins/nfo/plugin.js';
-import { createLocalXmlPlugin } from '../../src/metadata/local-xml.js';
+import { createLocalXmlPlugin } from '../../plugins/local-xml/index.js';
 import { LocalAdapter } from '../../plugins/local/adapter.js';
 import { StorageRegistry } from '../../src/storage/registry.js';
 import { VirtualFileSystem } from '../../src/storage/vfs.js';

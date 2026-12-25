@@ -1,8 +1,9 @@
 
 
+import { memberLinks } from '../../src/plugins/member-links.js';
 import { observationVariants } from '../helpers/observation-variants.ts';
 import { requireFixture } from '../helpers/required-fixture.ts';
-import type { LocalXmlMetadataResult } from '../../src/metadata/local-xml-parser.js';
+import type { LocalXmlMetadataResult } from '../../plugins/local-xml/local-xml-parser.js';
 import { testDouble } from '../helpers/test-double.ts';
 import { failureProperty } from '../../src/core/operation-failure.js';
 
@@ -15,8 +16,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { decodeNativeText } from '../../src/core/native-text.js';
 import { newNativeItemEntity, releaseNativeItemLinks } from '../../src/library/native-item-entity.js';
-import { createLocalXmlPlugin, localXmlSavePath } from '../../src/metadata/local-xml.js';
-import { fetchLocalXml } from '../../src/metadata/local-xml-parser.js';
+import { createLocalXmlPlugin, localXmlSavePath } from '../../plugins/local-xml/index.js';
+import { fetchLocalXml } from '../../plugins/local-xml/local-xml-parser.js';
 import { mergeMetadata } from '../../src/metadata/merge.js';
 import { createPostgresTestDatabase, dropPostgresTestDatabase } from '../database/postgres-fixture.ts';
 import { createStateRelations } from '../library/deletion-fixture.ts';
@@ -138,11 +139,11 @@ for (const [index, sample] of input.parserCases.entries()) for (const type of ['
   const result = await seeded(type, sample.seed);
   let error = null;
   try {
-    await linkedChildren.withSession((session) => fetchLocalXml(async () => {
+    await memberLinks(linkedChildren).withSession((session) => fetchLocalXml(async () => {
       if (missingFileError) throw missingFileError;
       return decodeNativeText(bytes);
     }, { type, result, externalIdInfos: sample.externalIds,
-      signal: sample.cancelled ? AbortSignal.abort() : undefined, linkedChildren, session }));
+      signal: sample.cancelled ? AbortSignal.abort() : undefined, session }));
   } catch (failure) { error = errorObservation((failure as { name: unknown; nativeException: unknown; message: unknown; })); }
   const actual = { error, result: await projectLocalXmlResult(result) };
   await fixture.recordCandidate(`parser-${index}-${type}`, { name: sample.name, type, file: expected.file, ...actual });
@@ -171,7 +172,7 @@ for (const [index, sample] of input.providerCases.entries()) test(`current nativ
   };
   const offsets: Partial<Record<string, string>> = { '-1': '2026-10-10T02:03:03.9999999Z', '1': '2026-10-10T02:03:04.0000001Z' };
   value!.DateLastSaved = sample.xml ? offsets[sample.savedOffsetTicks] ?? '2026-10-10T02:03:04Z' : '0001-01-01 00:00:00';
-  const provider = observationVariants(createLocalXmlPlugin({fileSystem: testFileSystem,  vfs: testDouble<NonNullable<NonNullable<Parameters<typeof createLocalXmlPlugin>[0]>["vfs"]>>(vfs), linkedChildren, spoolRoot }).providers.find(entry => entry.id === `${sample.type}XmlProvider`));
+  const provider = observationVariants(createLocalXmlPlugin({fileSystem: testFileSystem,  vfs: testDouble<NonNullable<NonNullable<Parameters<typeof createLocalXmlPlugin>[0]>["vfs"]>>(vfs), linkedChildren: memberLinks(linkedChildren), spoolRoot }).providers.find(entry => entry.id === `${sample.type}XmlProvider`));
   let actual = null, error = null;
   const changed = await provider!.hasChanged!(value!, context);
   try { const result = await provider!.getMetadata!(value!, context); track(result.Item); actual = { HasMetadata: result.HasMetadata,
@@ -189,14 +190,14 @@ test('local XML reader confines state-local files and does not use a media files
   const value = item('BoxSet'); value!.Path = path.join(root, 'Set');
   await mkdir(value!.Path);
   await writeFile(localXmlSavePath(value!), '<Item><LocalTitle>State local</LocalTitle></Item>');
-  const provider = observationVariants(createLocalXmlPlugin({fileSystem: testFileSystem,  linkedChildren, spoolRoot }).providers.find(entry => entry.id === 'BoxSetXmlProvider'));
+  const provider = observationVariants(createLocalXmlPlugin({fileSystem: testFileSystem,  linkedChildren: memberLinks(linkedChildren), spoolRoot }).providers.find(entry => entry.id === 'BoxSetXmlProvider'));
   const result = await provider!.getMetadata!(value!, { localPath: value!.Path, localRoot: root }); track(result.Item);
   assert.equal(result.Item!.Name, 'State local');
   const linked = path.join(root, 'Linked');
   await symlink(outside, linked, process.platform === 'win32' ? 'junction' : 'dir');
   await assert.rejects(provider!.getMetadata!(value!, { localPath: linked, localRoot: root }), error => failureProperty(error, 'code') === 'permission-denied');
   await assert.rejects(provider!.getMetadata!(value!, { localPath: outside, localRoot: root }), error => failureProperty(error, 'code') === 'unmapped-path');
-  const remote = observationVariants(createLocalXmlPlugin({fileSystem: testFileSystem,  linkedChildren, spoolRoot, vfs: testDouble<NonNullable<NonNullable<Parameters<typeof createLocalXmlPlugin>[0]>["vfs"]>>({ stat: async () => { throw Object.assign(new Error('Missing'), { code: 'not-found' }); } }) })
+  const remote = observationVariants(createLocalXmlPlugin({fileSystem: testFileSystem,  linkedChildren: memberLinks(linkedChildren), spoolRoot, vfs: testDouble<NonNullable<NonNullable<Parameters<typeof createLocalXmlPlugin>[0]>["vfs"]>>({ stat: async () => { throw Object.assign(new Error('Missing'), { code: 'not-found' }); } }) })
     .providers.find(entry => entry.id === 'BoxSetXmlProvider'));
   assert.equal((await remote!.getMetadata!(value!, { accessPath: '/remote/Set' })).HasMetadata, false);
 });
@@ -220,7 +221,7 @@ for (const [index, sample] of input.mergeCases.entries()) test(`native BoxSet XM
 test('XML provider retains its fresh item after post-stat I/O failure and propagates permission errors', async () => {
   const value = item('BoxSet'); value!.Path = 'Z:\\Fixture\\Set';
   let failure = Object.assign(new Error('I/O'), { code: 'unavailable' });
-  const provider = observationVariants(createLocalXmlPlugin({fileSystem: testFileSystem,  linkedChildren, spoolRoot, vfs: testDouble<NonNullable<NonNullable<Parameters<typeof createLocalXmlPlugin>[0]>['vfs']>>({ stat: async () => ({ kind: 'file' as const }), openRead: async () => { throw failure; } }) })
+  const provider = observationVariants(createLocalXmlPlugin({fileSystem: testFileSystem,  linkedChildren: memberLinks(linkedChildren), spoolRoot, vfs: testDouble<NonNullable<NonNullable<Parameters<typeof createLocalXmlPlugin>[0]>['vfs']>>({ stat: async () => ({ kind: 'file' as const }), openRead: async () => { throw failure; } }) })
     .providers.find(entry => entry.id === 'BoxSetXmlProvider'));
   const result = await provider!.getMetadata!(value!, { accessPath: '/fixture/Set', signal: AbortSignal.abort() }); track(result.Item);
   assert.equal(result.HasMetadata, false);
@@ -230,11 +231,11 @@ test('XML provider retains its fresh item after post-stat I/O failure and propag
 });
 
 test('unknown XML names do not access inherited JavaScript mapping properties', async () => {
-  const result = await linkedChildren.withSession((session) => fetchLocalXml(async () => '<Item><constructor>Ignored</constructor>'
-    + '<toString>Ignored</toString><__proto__>Ignored</__proto__></Item>', { type: 'Playlist', linkedChildren, session }));
+  const result = await memberLinks(linkedChildren).withSession((session) => fetchLocalXml(async () => '<Item><constructor>Ignored</constructor>'
+    + '<toString>Ignored</toString><__proto__>Ignored</__proto__></Item>', { type: 'Playlist', session }));
   track(result.Item);
   assert.equal(result.HasMetadata, true);
-  const empty = await linkedChildren.withSession((session) => fetchLocalXml(async () => '<Item />', { type: 'Playlist', linkedChildren, session }));
+  const empty = await memberLinks(linkedChildren).withSession((session) => fetchLocalXml(async () => '<Item />', { type: 'Playlist', session }));
   track(empty.Item);
   assert.deepEqual(await projectLocalXmlResult(result), await projectLocalXmlResult(empty));
 });

@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { testFileSystem as fileSystem } from '../storage/plugin-files.ts';
 import { nfoPaths, nfoMonitorPath } from '../../plugins/nfo/paths.js';
-import { createLocalXmlPlugin } from '../../src/metadata/local-xml.js';
+import { createLocalXmlPlugin } from '../../plugins/local-xml/index.js';
 
 test('NFO monitoring retains Windows identity paths while access stays in the VFS namespace', () => {
   const cases = [

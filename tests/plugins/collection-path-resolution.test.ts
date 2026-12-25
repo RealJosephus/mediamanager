@@ -152,7 +152,7 @@ test('Collection HTTP members, metadata children and monitor lookup resolve pers
     const written = await runtime.fileSystem.readFile(filename);
     observation.writtenXml = written.toString('utf8'); assert.deepEqual(written, Buffer.from(xml));
     await runtime.metadata!.loadContext.withContext(collection!.Id, { draft: collection! }, async loaded => {
-      type CollectionXmlProvider = ReturnType<typeof import('../../src/metadata/local-xml-provider.js').createLocalXmlProviders>[number];
+      type CollectionXmlProvider = ReturnType<typeof import('../../plugins/local-xml/local-xml-provider.js').createLocalXmlProviders>[number];
       const provider = runtime.metadata!.registry.discover({ item: collection!, kind: 'local', includeDisabled: true })
         .find((provider): provider is CollectionXmlProvider => provider.id === 'BoxSetXmlProvider'
           && 'getMetadata' in provider && typeof provider.getMetadata === 'function');

@@ -1,15 +1,16 @@
-import { decodeNativeTextStream } from './native-text-stream.js';
-import { dateTicks } from '../library/records.js';
-import { nativePlaylistIsFile } from '../library/native-path.js';
-import { newNativeItemEntity, releaseNativeItemLinks } from '../library/native-item-entity.js';
-import { MetadataImageAssets } from './image-assets.js';
+import type { PluginMemberLinksCapability } from '@mediamanager/plugin-sdk/metadata/member-links';
+import { decodeNativeTextStream } from '@mediamanager/plugin-sdk/metadata/native-text-stream';
+import { dateTicks } from '@mediamanager/plugin-sdk/library/records';
+import { nativePlaylistIsFile } from '@mediamanager/plugin-sdk/library/native-path';
+import { newNativeItemEntity, releaseNativeItemLinks } from '@mediamanager/plugin-sdk/library/native-item-entity';
+import { MetadataImageAssets } from '@mediamanager/plugin-sdk/metadata/image-assets';
 import { fetchLocalXml, localXmlNativeTypes, localXmlTypes } from './local-xml-parser.js';
-import { failureProperty, operationFailure } from '../core/operation-failure.js';
-import type { NativeItemEntity } from '../library/native-item-entity.js';
-import type { StorageStat } from '../storage/contracts.js';
-import type { VirtualFileSystem } from '../storage/vfs.js';
-import type { ImageAssetFileSystem } from './image-assets.js';
-import type { LocalXmlExternalId, LocalXmlMemberStore, LocalXmlMetadataResult } from './local-xml-parser.js';
+import { failureProperty, operationFailure } from '@mediamanager/plugin-sdk/core/operation-failure';
+import type { NativeItemEntity } from '@mediamanager/plugin-sdk/library/native-item-entity';
+import type { StorageStat } from '@mediamanager/plugin-sdk/storage/contracts';
+import type { VirtualFileSystem } from '@mediamanager/plugin-sdk/storage/vfs';
+import type { ImageAssetFileSystem } from '@mediamanager/plugin-sdk/metadata/image-assets';
+import type { LocalXmlExternalId, LocalXmlMetadataResult } from './local-xml-parser.js';
 
 export interface LocalXmlPathItem {
   Type?: string | null;
@@ -35,7 +36,7 @@ interface LocalXmlProviderOptions {
   fileSystem?: ImageAssetFileSystem;
   vfs?: LocalXmlReadVfs;
   savePath?(item: LocalXmlPathItem, options: LocalXmlPathOptions): string;
-  linkedChildren?: LocalXmlMemberStore;
+  linkedChildren?: PluginMemberLinksCapability;
   externalIdInfos?: LocalXmlExternalIds;
 }
 interface LocalXmlFile extends StorageStat { filename: string; local: boolean }
@@ -101,7 +102,7 @@ export function createLocalXmlProviders({
         const ids = context.externalIdInfos ?? await externalIdInfos(result.Item);
         if (!linkedChildren) throw new TypeError('Native XML members require their runtime SQL importer.');
         return await linkedChildren.withSession(session => fetchLocalXml(async () => read(file, context), { type, result,
-          signal: context.signal, externalIdInfos: ids, session, linkedChildren }));
+          signal: context.signal, externalIdInfos: ids, session }));
       } catch (error) {
         if (ioError(error)) return result;
         const errors = [error];

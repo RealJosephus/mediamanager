@@ -1,13 +1,14 @@
+import { memberLinks } from '../../src/plugins/member-links.js';
 import type { NativeLinkSequence, PageOptions } from '../../src/library/postgres-linked-children.js';
 import { observationVariants } from '../helpers/observation-variants.ts';
-import type { LocalXmlStreamContext } from '../../src/metadata/local-xml-writer.js';
+import type { LocalXmlStreamContext } from '../../plugins/local-xml/local-xml-writer.js';
 import { failureProperty } from '../../src/core/operation-failure.js';
 import type { ExactInteger } from '../../src/storage/range.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import { createLocalXmlPlugin, serializeLocalXml } from '../../src/metadata/local-xml.js';
+import { createLocalXmlPlugin, serializeLocalXml } from '../../plugins/local-xml/index.js';
 import { networkXmlSpool } from '../../src/metadata/local-xml-sinks.js';
 import { PostgresLinkedChildrenStore } from '../../src/library/postgres-linked-children.js';
 import { StorageFileSystem } from '../../src/storage/files.js';
@@ -127,7 +128,7 @@ test('XML saves retain real SQL, frame upload and file cleanup failures without 
     assert.equal(failureProperty(result.error, 'code'), '42703');
     return result.error;
   };
-  const saver = observationVariants(createLocalXmlPlugin({ fileSystem, vfs, spoolRoot, linkedChildren: links }).providers.find(value => value.id === 'BoxSetXmlSaver'));
+  const saver = observationVariants(createLocalXmlPlugin({ fileSystem, vfs, spoolRoot, linkedChildren: memberLinks(links) }).providers.find(value => value.id === 'BoxSetXmlSaver'));
   const reasons = [['false', false], ['zero', 0], ['empty', ''], ['null', null], ['undefined', undefined]] as const;
   const destinations = ['local', 'webdav', 'serialize'] as const;
   const scenarios: SaveScenario[] = [

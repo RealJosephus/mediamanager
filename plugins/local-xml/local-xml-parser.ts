@@ -1,18 +1,18 @@
-import { newNativeItemEntity, releaseNativeItemLinks } from '../library/native-item-entity.js';
-import { failureProperty, operationFailure } from '../core/operation-failure.js';
-import { nativeGuid } from '../users/native.js';
-import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
-import { parseInvariantDate } from '../core/invariant-date-parse.js';
-import { parseInvariantDateExact } from '../core/invariant-date-format.js';
+import { newNativeItemEntity, releaseNativeItemLinks } from '@mediamanager/plugin-sdk/library/native-item-entity';
+import { failureProperty, operationFailure } from '@mediamanager/plugin-sdk/core/operation-failure';
+import { nativeGuid } from '@mediamanager/plugin-sdk/users/native';
+import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '@mediamanager/plugin-sdk/storage/ordinal-comparer';
+import { parseInvariantDate } from '@mediamanager/plugin-sdk/core/invariant-date-parse';
+import { parseInvariantDateExact } from '@mediamanager/plugin-sdk/core/invariant-date-format';
 import { readLocalXmlStepsStreaming } from './local-xml-stream.js';
-import { tryParseClrInt32Enum } from './clr-enum.js';
-import { metadataFields } from './fields.js';
-import { trySetProviderId } from './provider-ids.js';
-import { clrTrim } from './whitespace.js';
-import { addPerson } from './people.js';
-import type { NativeItemEntity } from '../library/native-item-entity.js';
-import type { NativeLinkSession } from '../library/native-item-entity-contracts.js';
-import type { MetadataPerson } from './contracts.js';
+import { tryParseClrInt32Enum } from '@mediamanager/plugin-sdk/metadata/clr-enum';
+import { metadataFields } from '@mediamanager/plugin-sdk/metadata/contract';
+import { trySetProviderId } from '@mediamanager/plugin-sdk/metadata/provider-ids';
+import { clrTrim } from '@mediamanager/plugin-sdk/metadata/whitespace';
+import { addPerson } from '@mediamanager/plugin-sdk/metadata/people';
+import type { NativeItemEntity } from '@mediamanager/plugin-sdk/library/native-item-entity';
+import type { PluginMemberSession, PluginMemberWriter } from '@mediamanager/plugin-sdk/metadata/member-links';
+import type { MetadataPerson } from '@mediamanager/plugin-sdk/metadata/contract';
 import type { StreamXmlNode } from './local-xml-stream.js';
 
 export const localXmlTypes = ['BoxSet', 'Playlist'] as const;
@@ -30,24 +30,12 @@ export interface LocalXmlMetadataResult {
 type Awaitable<Value> = Value | PromiseLike<Value>;
 interface LocalXmlLink { Type: 'Manual'; ItemId: null; Path: string | null; LibraryItemId: string | null }
 interface LocalXmlShare { UserId: string; CanEdit: boolean }
-interface LocalXmlMemberWriter {
-  append(link: LocalXmlLink): unknown;
-  finish(): unknown;
-  abort(): unknown;
-}
-export interface LocalXmlMemberStore {
-  createWriter(options: { session: NativeLinkSession; parentId: string }): Awaitable<LocalXmlMemberWriter>;
-  release(links: unknown, options?: { session?: NativeLinkSession }): unknown;
-  flushReleases(options?: { session?: NativeLinkSession }): unknown;
-  withSession<Result>(operation: (session: NativeLinkSession) => Awaitable<Result>): Awaitable<Result>;
-}
 interface LocalXmlParseOptions {
   type?: LocalXmlType;
   externalIdInfos?: readonly LocalXmlExternalId[];
   signal?: AbortSignal;
   result?: LocalXmlMetadataResult | null;
-  linkedChildren?: LocalXmlMemberStore;
-  session?: NativeLinkSession;
+  session?: PluginMemberSession;
 }
 type LocalXmlInput = Parameters<typeof readLocalXmlStepsStreaming>[0];
 
@@ -121,7 +109,7 @@ function shareFromNode(node: StreamXmlNode): LocalXmlShare | null {
 /** Parse the native local XML contract into a fresh typed entity. Supplying a
  * result retains observable partial assignments when XmlReader throws. */
 export async function parseLocalXml(xml: LocalXmlInput, {
-  type, externalIdInfos = [], signal, result, linkedChildren, session
+  type, externalIdInfos = [], signal, result, session
 }: LocalXmlParseOptions = {}) {
   if (!type || !localXmlNativeTypes[type]) throw new TypeError(`Unsupported local XML parser type: ${type}`);
   const suppliedResult = result != null;
@@ -136,8 +124,8 @@ export async function parseLocalXml(xml: LocalXmlInput, {
   }
   providerIds.set(ordinalIgnoreCaseKey('IMDB'), 'Imdb');
   let tags: string[] = [], shares: LocalXmlShare[] = [];
-  const memberWriters = new Map<string, LocalXmlMemberWriter>(), errors: unknown[] = [];
-  if (!linkedChildren || !session) throw new TypeError('Native XML members require their runtime SQL importer session.');
+  const memberWriters = new Map<string, PluginMemberWriter>(), errors: unknown[] = [];
+  if (!session) throw new TypeError('Native XML members require their runtime SQL importer session.');
   // Provider names are ordinal-ignore-case, but all built-in XML nodes are exact.
   const names = (name: string) => scalarNames.has(name) || type === 'Playlist' && name === 'PlaylistMediaType'
     || providerIds.has(ordinalIgnoreCaseKey(name));
@@ -145,7 +133,7 @@ export async function parseLocalXml(xml: LocalXmlInput, {
     if (step.type === 'traversal') { signal?.throwIfAborted(); continue; }
     if (step.type === 'container-start') {
       if (['CollectionItems','PlaylistItems'].includes(step.name)) memberWriters.set(step.name,
-        await linkedChildren.createWriter({ session, parentId: item.Id }));
+        await session.createWriter(item.Id));
       else if (step.name === 'Tags') tags = [];
       else if (step.name === 'Shares') shares = [];
       continue;
@@ -160,7 +148,7 @@ export async function parseLocalXml(xml: LocalXmlInput, {
           // The prior container has no external owner and is about to be
           // replaced. Release it before finish can retire a failed session.
           releaseNativeItemLinks(item);
-          await linkedChildren.flushReleases({ session });
+          await session.flushReleases();
         }
         // finish owns both publication and cleanup once it starts.
         memberWriters.delete(step.name);
@@ -168,11 +156,11 @@ export async function parseLocalXml(xml: LocalXmlInput, {
         try { item.LinkedChildren = links; }
         catch (error) {
           const assignmentErrors = [error];
-          if (item.LinkedChildren !== links) try { await linkedChildren.release(links, { session }); }
+          if (item.LinkedChildren !== links) try { await session.release(links); }
           catch (cleanup) { assignmentErrors.push(cleanup); }
           throw operationFailure(assignmentErrors, 'Native XML member assignment failed.');
         }
-        await linkedChildren.flushReleases({ session });
+        await session.flushReleases();
       }
       continue;
     }
@@ -228,7 +216,7 @@ export async function parseLocalXml(xml: LocalXmlInput, {
     // An abort may retire this session after a failed DROP. Relinquish any
     // earlier internal result while its publishing connection is still usable.
     try { releaseNativeItemLinks(item); } catch (error) { errors.push(error); }
-    try { await linkedChildren.flushReleases({ session }); } catch (error) { errors.push(error); }
+    try { await session.flushReleases(); } catch (error) { errors.push(error); }
   }
   for (const writer of memberWriters.values()) try { await writer.abort(); }
   catch (error) { errors.push(error); }

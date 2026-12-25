@@ -6,7 +6,8 @@ import { nativeDate, nativeDateFromUnixNanoseconds, nativeGuid, wireGuid } from 
 import { dtoOptions as selectDtoOptions, projectItem, sortName } from './dto.js';
 import { parseQuery } from './query.js';
 import { cleanValue, idKey, libraryError, mapRecord, nonemptyId, sameId, unsupported } from './records.js';
-import { serializeLocalXml } from '../metadata/local-xml.js';
+import { networkXmlSpool, validateXmlSpoolRoot } from '../metadata/local-xml-sinks.js';
+import { validManagedFileName, type MetadataRegistry } from '../metadata/registry.js';
 import { canEditPlaylist } from './permissions.js';
 import { resolvePlaylistMove, resolvePlaylistRemoval } from './postgres-emby-playlist-query.js';
 import { buildPostgresPlaylistVisibility, queryPostgresDeletedUserPlaylistBatch,
@@ -74,7 +75,7 @@ interface PlaylistLibrary<State extends PlaylistState<State>> {
 type PlaylistItem = DtoItem & { OwnerUserId?: Text; OpenAccess?: boolean };
 type OwnedPlaylist = PlaylistItem & { Shares: readonly unknown[] };
 type CapturedChildren = Awaited<ReturnType<typeof createNativeItemCohort>>;
-type SpoolContents = Awaited<ReturnType<typeof serializeLocalXml>>;
+type SpoolContents = Awaited<ReturnType<Awaited<ReturnType<typeof networkXmlSpool>>['prepare']>>;
 type PlaylistFilePlan = Awaited<ReturnType<PlaylistFileWriter['prepare']>>;
 type ExternalTarget = { kind: 'external'; plan: PlaylistFilePlan };
 type PlaylistTarget = { kind: 'managed' } | ExternalTarget;
@@ -96,6 +97,7 @@ type PlaylistCommit = Pick<MetadataUpdateResult, 'playlist' | 'children' | 'exte
 interface PlaylistOptions<State extends PlaylistState<State>> {
   store: PlaylistStore;
   library: PlaylistLibrary<State>;
+  registry: Pick<MetadataRegistry, 'discover'>;
   programDataPath: string;
   dataPath: string;
   fileSystem?: StorageFileSystem;
@@ -462,9 +464,15 @@ export class PlaylistService<State extends PlaylistState<State>> {
     }
   }
 
-  async #writeXml(playlist: PlaylistItem) {
+  async #writeManagedFile(playlist: PlaylistItem) {
+    const saver = this.options.registry?.discover({ item: playlist, kind: 'saver' })
+      .find(provider => typeof provider.writeManagedFile === 'function');
+    const name = saver?.managedFileName;
+    if (!saver?.writeManagedFile || !validManagedFileName(name)) {
+      throw libraryError(503, 'No active metadata saver can write this managed playlist.');
+    }
     const directory = await this.#managedDirectory(playlist.Path);
-    const filename = path.join(directory, 'playlist.xml');
+    const filename = path.join(directory, name);
     let previous: string | null = null, info: StorageFileStat | undefined;
     try {
       info = await this.fileSystem.lstat(filename);
@@ -480,21 +488,25 @@ export class PlaylistService<State extends PlaylistState<State>> {
       else await this.fileSystem.copyFile(previous,filename);
     };
     const owner = acquireNativeItemLinkOwner(playlist);
-    let contents: SpoolContents | undefined, replacing = false;
+    let output: Awaited<ReturnType<typeof networkXmlSpool>> | undefined, replacing = false;
     const errors: unknown[] = [];
     try {
-      contents = await serializeLocalXml(playlist, { fileSystem: this.fileSystem,
-        playlistFile: false, spoolRoot: this.spoolRoot, getPeople: () => this.library.itemCreation!.loadContext.getPeople!(playlist),
-        prepareLinkedXmlItems: async item => {
-          const prepared = await this.linkedChildren.xmlPaths(item.LinkedChildren, { parentId: item.Id, expandPath: this.library.options.expandPath });
-          return { manualCount: prepared.manualCount, pages: options => this.linkedChildren.pages(prepared.paths, options),
-            close: () => this.linkedChildren.release(prepared.paths) };
-        }
-      });
+      const root = await validateXmlSpoolRoot(this.spoolRoot, this.fileSystem);
+      output = await networkXmlSpool(root, this.fileSystem);
+      let active = true;
+      const { sink } = output;
+      const check = () => { if (!active) throw new Error('The managed file operation is closed.'); };
+      try {
+        await saver.writeManagedFile(playlist, { write(bytes) { check(); return sink.write(bytes); } }, {
+          getPeople: () => { check(); return this.library.itemCreation!.loadContext.getPeople!(playlist); },
+          expandPath: this.library.options.expandPath,
+        });
+      } finally { active = false; }
+      const contents = await output.prepare();
       replacing = true;
       await this.#replaceFile(filename, contents);
     } catch (error) { errors.push(error); }
-    try { await contents?.close(); } catch (error) { errors.push(error); }
+    try { await output?.dispose(); } catch (error) { errors.push(error); }
     try { owner.release(); } catch (error) { errors.push(error); }
     // The caller cannot receive its rollback callback until all XML resources
     // have closed. A failure after rename still requires filesystem rollback.
@@ -551,7 +563,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
     await db.update('BaseItems', { Id: playlist.Id }, changes);
     const updated = this.#record((await db.rows('BaseItems', { where: { Id: playlist.Id }, limit: 1 }))[0])!;
     publishNativeItemLinks(updated,this.linkedChildren.retain(finalLinks));this.#own(acquireNativeItemLinkOwner(updated),owner=>owner.release());
-    return { playlist: updated, children, restore: await this.#writeXml(updated) };
+    return { playlist: updated, children, restore: await this.#writeManagedFile(updated) };
   }
 
   async #edit(id: string, user: PlaylistUser, changes: PlaylistChanges | ((playlist: OwnedPlaylist, state: State) => Work<PlaylistChanges>),
@@ -590,7 +602,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
     try {
       return await this.store.transaction(async db => {
         const change = await operation(db);
-        if (change?.target.kind === 'managed') restore = await this.#writeXml(change.playlist);
+        if (change?.target.kind === 'managed') restore = await this.#writeManagedFile(change.playlist);
         return change;
       }, transactionOptions(signal));
     } catch (error) { return this.#restore(restore, error); }
@@ -700,9 +712,9 @@ export class PlaylistService<State extends PlaylistState<State>> {
             playlist = this.#record((await db.rows('BaseItems', { where: { Id }, limit: 1 }))[0])!;
             publishNativeItemLinks(playlist,this.linkedChildren.retain(playable.links));this.#own(acquireNativeItemLinkOwner(playlist),owner=>owner.release());
           }
-          const restoreXml = await this.#writeXml(playlist);
+          const restoreFile = await this.#writeManagedFile(playlist);
           const removeDirectory = restore;
-          restore = async () => { await restoreXml(); await removeDirectory!(); };
+          restore = async () => { await restoreFile(); await removeDirectory!(); };
           return { playlist, parent, id: wireGuid(Id) };
         }, transactionOptions(signal));
       } catch (error) { return this.#restore(restore, error); }

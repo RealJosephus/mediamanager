@@ -1,19 +1,23 @@
+import type { PluginActivationContext } from '@mediamanager/plugin-sdk/plugin-context';
+import type { ManagedFileContext, ManagedFileSink } from '@mediamanager/plugin-sdk/metadata/contract';
+import type { PluginMemberLinksCapability } from '@mediamanager/plugin-sdk/metadata/member-links';
+import type { NativeItemEntity } from '@mediamanager/plugin-sdk/library/native-item-entity';
 import path from 'node:path';
-import { StorageError, requireCapability } from '../storage/errors.js';
-import { ItemUpdateType } from './save-manager.js';
-import { nativePlaylistIsFile } from '../library/native-path.js';
+import { StorageError, requireCapability } from '@mediamanager/plugin-sdk/storage/errors';
+import { ItemUpdateType } from '@mediamanager/plugin-sdk/metadata/save-manager';
+import { nativePlaylistIsFile } from '@mediamanager/plugin-sdk/library/native-path';
 import { createLocalXmlProviders } from './local-xml-provider.js';
-import { directFileXmlSink, networkXmlSpool, validateXmlSpoolRoot } from './local-xml-sinks.js';
-import { MetadataImageAssets } from './image-assets.js';
-import { failureProperty, operationFailure } from '../core/operation-failure.js';
+import { directFileXmlSink, networkXmlSpool, validateXmlSpoolRoot } from '@mediamanager/plugin-sdk/metadata/local-xml-sinks';
+import { MetadataImageAssets } from '@mediamanager/plugin-sdk/metadata/image-assets';
+import { failureProperty, operationFailure } from '@mediamanager/plugin-sdk/core/operation-failure';
 import { localXmlType, streamLocalXml } from './local-xml-writer.js';
-import type { ImageAssetFileSystem } from './image-assets.js';
-import type { LocalXmlMemberStore, LocalXmlType } from './local-xml-parser.js';
+import type { ImageAssetFileSystem } from '@mediamanager/plugin-sdk/metadata/image-assets';
+import type { LocalXmlType } from './local-xml-parser.js';
 import type { LocalXmlExternalIds, LocalXmlPathContext, LocalXmlPathItem, LocalXmlPathOptions } from './local-xml-provider.js';
-import type { LocalXmlSpoolFileSystem } from './local-xml-sinks.js';
-import type { LocalXmlLinkSnapshot, LocalXmlStreamContext, LocalXmlWriteItem } from './local-xml-writer.js';
-import type { StorageCapabilities, StorageTimestamp, StorageWriteOptions } from '../storage/contracts.js';
-import type { VirtualFileSystem } from '../storage/vfs.js';
+import type { LocalXmlSpoolFileSystem } from '@mediamanager/plugin-sdk/metadata/local-xml-sinks';
+import type { LocalXmlStreamContext, LocalXmlWriteItem } from './local-xml-writer.js';
+import type { StorageCapabilities, StorageTimestamp, StorageWriteOptions } from '@mediamanager/plugin-sdk/storage/contracts';
+import type { VirtualFileSystem } from '@mediamanager/plugin-sdk/storage/vfs';
 
 export { streamLocalXml } from './local-xml-writer.js';
 
@@ -26,18 +30,12 @@ type LocalXmlFileSystem = LocalXmlSpoolFileSystem & ImageAssetFileSystem;
 type LocalXmlVfs = Pick<VirtualFileSystem, 'stat' | 'openRead' | 'write'> & {
   capabilities(path: string): Partial<Pick<StorageCapabilities, 'create' | 'replace' | 'conditionalWrite' | 'atomicReplace'>>;
 };
-type Awaitable<Value> = Value | PromiseLike<Value>;
-interface LocalXmlLinkedChildren extends LocalXmlMemberStore {
-  xmlPaths(links: unknown, options: { parentId?: string; expandPath?: (value: string) => unknown }):
-    Awaitable<{ manualCount: LocalXmlLinkSnapshot['manualCount']; paths: unknown }>;
-  pages(links: unknown, options: { limit: number }): ReturnType<LocalXmlLinkSnapshot['pages']>;
-}
 interface LocalXmlPluginOptions {
   vfs?: LocalXmlVfs;
   fileSystem?: LocalXmlFileSystem;
   externalIdInfos?: LocalXmlExternalIds;
   spoolRoot?: string | null;
-  linkedChildren?: LocalXmlLinkedChildren;
+  linkedChildren?: PluginMemberLinksCapability;
 }
 interface LocalXmlSaveContext<Item extends LocalXmlPluginItem> extends LocalXmlPathContext, LocalXmlStreamContext<Item> {
   signal?: AbortSignal;
@@ -168,11 +166,8 @@ export function createLocalXmlPlugin({
     let uploadFailed = false, uploadError: unknown;
     try { await streamLocalXml(item, output.file.sink, {
         ...context, playlistFile: isPlaylistFile(item, item.Path, context.playlistFile),
-        prepareLinkedXmlItems: context.prepareLinkedXmlItems ?? (linkedChildren && (async (value: Item) => {
-          const snapshot = await linkedChildren.xmlPaths(value.LinkedChildren, { parentId: value.Id, expandPath: context.expandPath });
-          return { manualCount: snapshot.manualCount, pages: options => linkedChildren.pages(snapshot.paths, options),
-            close: () => linkedChildren.release(snapshot.paths) };
-        }))
+        prepareLinkedXmlItems: context.prepareLinkedXmlItems ?? (linkedChildren && ((value: Item) =>
+          linkedChildren.snapshot(value.LinkedChildren, { parentId: value.Id, expandPath: context.expandPath })))
     }); } catch (error) { errors.push(error); }
     if (destination.kind === 'vfs' && output.kind === 'vfs' && vfs) {
       // Native preparation failures still commit their bounded partial frame.
@@ -206,7 +201,20 @@ export function createLocalXmlPlugin({
   const boxSet = provider('BoxSetXmlSaver', 'BoxSet');
   boxSet.isEnabledFor = (item, updateType) => item.SupportsLocalMetadata === true && localXmlType(item) === 'BoxSet'
     && Number(updateType) >= ItemUpdateType.MetadataDownload;
-  const playlist = provider('PlaylistXmlSaver', 'Playlist');
+  const playlist = {
+    ...provider('PlaylistXmlSaver', 'Playlist'),
+    managedFileName: 'playlist.xml',
+    async writeManagedFile(item: NativeItemEntity, sink: ManagedFileSink, context: ManagedFileContext) {
+      if (!linkedChildren) throw new TypeError('Managed XML files require the member snapshot service.');
+      const { signal, expandPath } = context;
+      const write = (bytes: Uint8Array) => { signal?.throwIfAborted(); return sink.write(bytes); };
+      await streamLocalXml(item, { write }, {
+        playlistFile: false, getPeople: () => context.getPeople(),
+        prepareLinkedXmlItems: () => linkedChildren.snapshot(item.LinkedChildren, { parentId: item.Id, expandPath }),
+      });
+      signal?.throwIfAborted();
+    },
+  };
   playlist.isEnabledFor = (item, updateType) => item.SupportsLocalMetadata === true && localXmlType(item) === 'Playlist'
     && Number(updateType) >= ItemUpdateType.MetadataImport;
   return { id: 'local-xml', name: providerName, providers: [boxSet, playlist,
@@ -227,4 +235,14 @@ export async function serializeLocalXml<Item extends LocalXmlPluginItem>(item: I
     try { await output.dispose(); } catch (error) { errors.push(error); }
     throw operationFailure(errors, 'The local XML frame could not be prepared.');
   }
+}
+
+export function activate(context: PluginActivationContext) {
+  context.onReady(async ({ metadataEnabled, metadata, metadataFiles, fileSystem, memberLinks }) => {
+    if (!metadataEnabled || !fileSystem || !memberLinks) return;
+    await context.register('metadata', createLocalXmlPlugin({
+      fileSystem, vfs: metadataFiles?.vfs, spoolRoot: metadataFiles?.spoolRoot,
+      linkedChildren: memberLinks, externalIdInfos: metadata?.externalIdInfos,
+    }));
+  });
 }

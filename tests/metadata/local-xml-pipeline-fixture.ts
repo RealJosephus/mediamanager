@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto';
 import { createTestRuntime } from '../helpers/runtime.ts';
 import { LibraryMetadataScanService } from '../../src/library/metadata-scan-service.js';
 import { saveMetadataItem } from '../../src/metadata/save-item.js';
-import { localXmlSavePath } from '../../src/metadata/local-xml.js';
+import { localXmlSavePath } from '../../plugins/local-xml/index.js';
 import '../../src/library/records.js';
 import { createNativeItemCohort } from '../../src/library/native-item-cohort.js';
 import { metadataChildSequence } from '../../src/library/metadata-child-sequence.js';

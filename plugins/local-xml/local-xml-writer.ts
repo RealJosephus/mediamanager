@@ -1,13 +1,14 @@
-import { nativeGuid, wireGuid } from '../users/native.js';
-import { escapeXml, XmlError } from '../core/xml.js';
-import { isXmlLocalName } from '../core/xml-stream.js';
-import { clrTrim } from './whitespace.js';
-import { failureProperty, operationFailure } from '../core/operation-failure.js';
-import type { MetadataPerson } from './contracts.js';
-import type { ExactInteger } from '../storage/range.js';
+import { nativeGuid, wireGuid } from '@mediamanager/plugin-sdk/users/native';
+import { escapeXml, XmlError } from '@mediamanager/plugin-sdk/core/xml';
+import { isXmlLocalName } from '@mediamanager/plugin-sdk/core/xml-stream';
+import { clrTrim } from '@mediamanager/plugin-sdk/metadata/whitespace';
+import { failureProperty, operationFailure } from '@mediamanager/plugin-sdk/core/operation-failure';
+import type { MetadataPerson } from '@mediamanager/plugin-sdk/metadata/contract';
+import type { ExactInteger } from '@mediamanager/plugin-sdk/storage/range';
 
+import { localXmlBufferSize } from '@mediamanager/plugin-sdk/metadata/local-xml-sinks';
 export const localXmlPageSize = 128;
-export const localXmlBufferSize = 8192;
+export { localXmlBufferSize } from '@mediamanager/plugin-sdk/metadata/local-xml-sinks';
 const zeroGuid = '00000000-0000-0000-0000-000000000000';
 const mediaTypes = ['Unknown', 'Video', 'Audio', 'Photo', 'Book'];
 export interface LocalXmlWriteItem {

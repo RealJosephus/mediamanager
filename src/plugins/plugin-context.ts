@@ -121,6 +121,7 @@ export interface PluginSeasonRefreshOptions {
 }
 
 export interface PluginMetadataCapability {
+  readonly externalIdInfos?: (item: NativeItemEntity) => readonly { Name: string; Key: string; Type: string | null }[];
   readonly refreshSeasonWithLiveSeries?: (
     season: PluginLifecycleItem,
     series: PluginLifecycleItem,
@@ -352,8 +353,14 @@ export function buildPluginCapabilities(raw: unknown): PluginCapabilities {
   assign('memberLinks', get('memberLinks'));
   assign('imageSize', get('imageSize'));
   assign('archives', get('archives'));
-  const metadata = get('metadata');
-  assign('metadata', metadata);
+  const metadata = get('metadata') as PluginMetadataCapability | null | undefined;
+  const externalIdInfos = get('externalIdInfos') as PluginMetadataCapability['externalIdInfos'];
+  const refreshSeason = metadata?.refreshSeasonWithLiveSeries;
+  const metadataApi: PluginMetadataCapability | null | undefined = metadata && Object.freeze({
+    ...(typeof refreshSeason === 'function' ? { refreshSeasonWithLiveSeries: refreshSeason.bind(metadata) } : {}),
+    ...(typeof externalIdInfos === 'function' ? { externalIdInfos } : {}),
+  });
+  assign('metadata', metadataApi);
   assign('metadataEnabled', Boolean(metadata));
   assign('folderValidationEnabled', Boolean(get('folderValidation')));
   assign('seriesLifecycle', get('seriesLifecycle'));

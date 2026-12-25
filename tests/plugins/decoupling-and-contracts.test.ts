@@ -45,7 +45,7 @@ test('buildPluginCapabilities exposes narrowed domain contracts and excludes raw
     liveTvCountries: { internal: true },
     configuration: { PreferredMetadataLanguage: 'ja', CertificatePassword: 'secret-password' },
     serverVersion: '1.0.0',
-    metadata: { refreshSeasonWithLiveSeries() {} },
+    metadata: { store: { database: {} }, registry: { register() {} }, refreshSeasonWithLiveSeries() {} },
     userData: { userExists: async () => true, readTransient: async () => ({}), mutate: async () => {} },
   };
   const capabilities = buildPluginCapabilities(raw) as Record<string, unknown>;
@@ -57,6 +57,8 @@ test('buildPluginCapabilities exposes narrowed domain contracts and excludes raw
   assert.equal('liveTvCountries' in capabilities, false);
   assert.equal(capabilities.serverVersion, '1.0.0');
   assert.equal(capabilities.metadataEnabled, true);
+  assert.deepEqual(Object.keys(Object(capabilities.metadata)), ['refreshSeasonWithLiveSeries']);
+  assert.ok(Object.isFrozen(capabilities.metadata));
   assert.equal('metadataVfs' in capabilities, false, 'V2-2: metadataVfs should be converged into metadataFiles');
   assert.equal('metadataIdentityMap' in capabilities, false, 'V2-2: metadataIdentityMap should be converged into metadataFiles');
   assert.equal('spoolRoot' in capabilities, false, 'V2-2: spoolRoot should be converged into metadataFiles');

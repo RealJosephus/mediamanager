@@ -1,5 +1,13 @@
 import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
-import type { ProviderIdTarget } from './contracts.js';
+import type { MetadataPerson, ProviderIdTarget } from './contracts.js';
+import type { NativeItemEntity } from '../library/native-item-entity.js';
+
+export interface ManagedFileContext {
+  getPeople(): readonly MetadataPerson[] | PromiseLike<readonly MetadataPerson[]>;
+  expandPath?(path: string): unknown;
+  signal?: AbortSignal;
+}
+export interface ManagedFileSink { write(bytes: Uint8Array): Promise<void> }
 
 export interface MetadataDiscoveryItem {
   Type?: string | null;
@@ -21,6 +29,10 @@ export interface MetadataProvider {
   supports?(item: MetadataDiscoveryItem): unknown;
   getExternalIdInfo?(): { Name: string; Key: string; Type: string | null };
   getExternalUrls?(item: MetadataDiscoveryItem & ProviderIdTarget, context?: Record<string, unknown>): readonly string[];
+  /** A saver can format an instance-managed sidecar. The host owns the
+   * destination, replacement and rollback alongside the repository write. */
+  managedFileName?: string;
+  writeManagedFile?(item: NativeItemEntity, sink: ManagedFileSink, context: ManagedFileContext): Promise<void>;
 }
 export interface MetadataExtension<Provider extends MetadataProvider = MetadataProvider> {
   id: string;
@@ -70,12 +82,22 @@ export function validateMetadataExtension(plugin: MetadataExtension) {
     if (provider.defaultEnabledFor !== undefined && typeof provider.defaultEnabledFor !== 'function') {
       throw new TypeError('A metadata provider default must be a function.');
     }
+    if (provider.managedFileName !== undefined || provider.writeManagedFile !== undefined) {
+      if (provider.kind !== 'saver' || !validManagedFileName(provider.managedFileName) || typeof provider.writeManagedFile !== 'function') {
+        throw new TypeError('A managed metadata file requires a saver, a safe filename and a writer.');
+      }
+    }
     if (provider.kind === 'image' && provider.imageSource !== 'remote' && provider.imageSource !== 'dynamic') {
       throw new TypeError('An image provider must declare its remote or dynamic source.');
     }
     if (ids.has(provider.id)) throw new Error(`Duplicate metadata provider: ${provider.id}`);
     ids.add(provider.id);
   }
+}
+
+export function validManagedFileName(name: unknown): name is string {
+  return typeof name === 'string' && /^[a-z0-9][a-z0-9_-]{0,62}\.[a-z0-9]{1,16}$/iu.test(name)
+    && !/^(?:con|prn|aux|nul|com\d|lpt\d)\./iu.test(name);
 }
 
 export class MetadataRegistry<Provider extends MetadataProvider = MetadataProvider> {

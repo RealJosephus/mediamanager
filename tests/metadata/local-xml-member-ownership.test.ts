@@ -1,11 +1,12 @@
+import { withMemberSession } from '../../src/plugins/member-links.js';
 import { fixtureValue } from '../helpers/required-fixture.ts';
 import { failureProperty } from '../../src/core/operation-failure.js';
-import type { LocalXmlMetadataResult } from '../../src/metadata/local-xml-parser.js';
+import type { LocalXmlMetadataResult } from '../../plugins/local-xml/local-xml-parser.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import { parseLocalXml, fetchLocalXml } from '../../src/metadata/local-xml-parser.js';
+import { parseLocalXml, fetchLocalXml } from '../../plugins/local-xml/local-xml-parser.js';
 import { newNativeItemEntity, releaseNativeItemLinks } from '../../src/library/native-item-entity.js';
 import { PostgresLinkedChildrenStore } from '../../src/library/postgres-linked-children.js';
 import { createPostgresTestDatabase } from '../database/postgres-fixture.ts';
@@ -108,8 +109,10 @@ test('actual XML files preserve partial caller results and ordered SQL importer 
         }
         return query<Row>(statement, ...args);
       };
-      const options = { type: 'Playlist' as const, linkedChildren: links, session, ...(!fixtureValue(sample, "owned") && { result }) };
-      const parsing = fixtureValue(sample, "fetch") ? fetchLocalXml(async () => source, options) : parseLocalXml(source, options);
+      const parsing = withMemberSession(links, session, importer => {
+        const options = { type: 'Playlist' as const, session: importer, ...(!fixtureValue(sample, "owned") && { result }) };
+        return fixtureValue(sample, "fetch") ? fetchLocalXml(async () => source, options) : parseLocalXml(source, options);
+      });
       try { await assert.rejects(parsing.then(value => { returned = value; return value; }), error => { failure = error; return true; }); }
       finally { (session.client as { query: unknown }).query = query; }
     });

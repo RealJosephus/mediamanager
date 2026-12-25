@@ -1,4 +1,5 @@
 
+import { memberLinks } from '../../src/plugins/member-links.js';
 import { observationVariants } from '../helpers/observation-variants.ts';
 import { testDouble } from '../helpers/test-double.ts';
 import type { StorageWriteData } from '../../src/storage/contracts.js';
@@ -9,7 +10,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createLocalXmlPlugin, localXmlSavePath, serializeLocalXml } from '../../src/metadata/local-xml.js';
+import { createLocalXmlPlugin, localXmlSavePath, serializeLocalXml } from '../../plugins/local-xml/index.js';
 import { ItemUpdateType, saveMetadata } from '../../src/metadata/save-manager.js';
 import '../../src/library/records.js';
 import { createMetadataContextLoader } from '../../src/library/metadata-context.js';
@@ -278,7 +279,7 @@ for (const dialect of ['postgres']) test(`${dialect}: metadata context keeps sta
   assert.equal(loaded.context.localRoot, path.join(fixture.stateRoot, 'data'));
   assert.equal(loaded.context.accessPath, undefined);
   assert.equal(loaded.saveLocalMetadataEnabled, true);
-  const saver = observationVariants(createLocalXmlPlugin({fileSystem: testFileSystem,  linkedChildren: fixture.linkedChildren }).providers.find(value => value.itemTypes.includes('BoxSet')));
+  const saver = observationVariants(createLocalXmlPlugin({fileSystem: testFileSystem,  linkedChildren: memberLinks(fixture.linkedChildren) }).providers.find(value => value.itemTypes.includes('BoxSet')));
   await saver!.save!(loaded.item, loaded.context);
   const saved = (await readFile(path.join(boxPath, 'collection.xml'))).toString('utf8');
   assert.equal((saved.match(/<CollectionItem>/gu) ?? []).length, 2);

@@ -1,4 +1,5 @@
 
+import { playlistMetadata } from './playlist-metadata.ts';
 import { testDouble } from '../helpers/test-double.ts';
 import type { PostgresDatabase } from '../../src/database/postgres.js';
 import type { PathLike } from 'node:fs';
@@ -31,7 +32,7 @@ async function setup<Value extends object = {}>(t: test.TestContext, name = 'man
   const sample = input.find(sample => sample.name === name)!;
   const value = await setupPlaylistDeletion(t, sample, native!.results.find((row) => row.name === name)!);
   const { fixture, loaded } = value;
-  const playlists = new PlaylistService({fileSystem: testFileSystem,  store: fixture.store, library: fixture.library, linkedChildren: fixture.linkedChildren,
+  const playlists = new PlaylistService({ registry: playlistMetadata(fixture.linkedChildren), fileSystem: testFileSystem,  store: fixture.store, library: fixture.library, linkedChildren: fixture.linkedChildren,
     spoolRoot: fixture.spoolRoot, programDataPath: fixture.stateRoot,
     dataPath: loaded.dataPath, vfs: fixture.vfs, identityMap: fixture.identityMap, ...extra });
   // The shared fixture closes its host before the relation repository.

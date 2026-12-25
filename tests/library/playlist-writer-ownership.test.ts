@@ -1,3 +1,4 @@
+import { playlistMetadata } from './playlist-metadata.ts';
 import { fixtureValue } from '../helpers/required-fixture.ts';
 
 import { testDouble } from '../helpers/test-double.ts';
@@ -43,7 +44,7 @@ test('actual PlaylistService expansion and move preserve SQL writer primary fail
   const itemCreation = attachStateDeletion({ store, library, linkedChildren, spoolRoot });
   const backgroundErrors: unknown[] = [], services: Array<PlaylistService<LibraryQueryState>> = [];
   const service = () => {
-    const value = new PlaylistService({ ...options, library, onError: error => backgroundErrors.push(error) });
+    const value = new PlaylistService({ registry: playlistMetadata(linkedChildren), ...options, library, onError: error => backgroundErrors.push(error) });
     services.push(value); return value;
   };
   t.after(async () => {

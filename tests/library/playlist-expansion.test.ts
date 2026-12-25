@@ -1,3 +1,4 @@
+import { playlistMetadata } from './playlist-metadata.ts';
 import { testDouble } from '../helpers/test-double.ts';
 import { fixtureValue } from '../helpers/required-fixture.ts';
 
@@ -49,7 +50,7 @@ async function fixture(dialect: string, run: (arg: { database: PostgresDatabase;
   const linkedChildren = await createStateRelations(database, spoolRoot);
   const library = new LibraryService({fileSystem: testFileSystem,  store, linkedChildren, spoolRoot, serverId: 'playlist-expansion', programDataPath, dataPath, configuration: {} });
   const itemCreation = attachStateDeletion({ store, library, linkedChildren, spoolRoot });
-  const playlists = new PlaylistService({fileSystem: testFileSystem,  store, library, linkedChildren, spoolRoot, programDataPath, dataPath });
+  const playlists = new PlaylistService({ registry: playlistMetadata(linkedChildren), fileSystem: testFileSystem,  store, library, linkedChildren, spoolRoot, programDataPath, dataPath });
   try {
     await initializeLibraryRoot({fileSystem: testFileSystem,  store, programDataPath, dataPath, configuration: {} });
     await run({ database, store, library, playlists, directory });

@@ -199,7 +199,7 @@ test('postgres: actual Series cleanup promotes a linked episode and reroutes its
   // The native harness admits the library scheduler without starting background maintenance.
   assert.ok(!runtime.tasks.initialized);
   for (const plugin of runtime.plugins.list()) {
-    if (plugin.extensions.includes('metadata')) await runtime.plugins.setEnabled(plugin.id, false);
+    if (plugin.extensions.includes('metadata') && plugin.id !== 'local-xml') await runtime.plugins.setEnabled(plugin.id, false);
   }
   const providers = runtime.metadata!.registry.plugins().flatMap(extension => extension.providers);
   const providerControls = { storageTypes: runtime.plugins.entries('storage').map(extension => extension.type).sort(),
@@ -212,7 +212,7 @@ test('postgres: actual Series cleanup promotes a linked episode and reroutes its
       .map(({ id, name, itemTypes }) => ({ id, name, itemTypes })) };
   await writeFile(path.join(output, 'provider-controls.json'), json(providerControls), { flag: 'wx' });
   assert.ok(providerControls.storageTypes.includes('local'));
-  assert.deepEqual(providerControls.externalMetadataPlugins, []); assert.deepEqual(providerControls.relevantProviders, []);
+  assert.deepEqual(providerControls.externalMetadataPlugins, ['local-xml']); assert.deepEqual(providerControls.relevantProviders, []);
   assert.deepEqual(providerControls.registeredSavers, [{ id: 'PlaylistXmlSaver', name: 'Emby Xml', itemTypes: ['Playlist'] }]);
   const rebase = (value: unknown) => typeof value === 'string' ? value.replaceAll(nativeRoot, programRoot)
     .replaceAll(JSON.stringify(nativeRoot).slice(1, -1), JSON.stringify(programRoot).slice(1, -1)) : value;
@@ -245,7 +245,7 @@ test('postgres: actual Series cleanup promotes a linked episode and reroutes its
     await mkdir(path.dirname(filename), { recursive: true }); await writeFile(filename, bytes, { flag: 'wx' });
   }
   assert.deepEqual(await files(programRoot), beforeFiles);
-  // The built-in XML saver remains registered. Match the native host's empty
+  // The separately installed XML saver remains registered. Match the native host's empty
   // saver set through actual configuration and selection, not registry removal.
   const saverControls: Array<{ id: string; enabled: Array<{ id: string; reason: string; }> }> = [] as { id: string; enabled: { id: string; reason: string; }[]; }[];
   for (const number of [1, 2, 3, 4, 5]) {
