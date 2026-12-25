@@ -30,7 +30,9 @@ const dotnet = path.join(dotnetRoot, process.platform === 'win32' ? 'dotnet.exe'
 const dll = path.join(packageRoot, 'system/EmbyServer.dll');
 const input = JSON.parse(await readFile(path.join(receipts, 'reference-input.json'), 'utf8'));
 assert.equal(input.status, 'prepared');
-assert.equal(input.version, '4.10.1.0');
+const selectedVersion = process.env.MEDIAMANAGER_EMBY_CAPTURE_SERVER || '4.10.1.0';
+assert.ok(['4.9.1.0', '4.10.1.0'].includes(selectedVersion));
+assert.equal(input.version, selectedVersion);
 assert.equal(input.commit, process.env.GITHUB_SHA);
 assert.equal(input.runId, process.env.GITHUB_RUN_ID);
 assert.equal(input.runAttempt, process.env.GITHUB_RUN_ATTEMPT);

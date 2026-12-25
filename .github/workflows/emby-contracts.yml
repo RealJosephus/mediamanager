@@ -3,6 +3,13 @@ name: Capture official Emby API contracts
 on:
   workflow_dispatch:
     inputs:
+      server:
+        description: Pinned official server to run
+        type: choice
+        default: '4.10.1.0'
+        options:
+          - '4.10.1.0'
+          - '4.9.1.0'
       scenario:
         description: Exact interoperability scenario to capture
         type: choice
@@ -30,6 +37,7 @@ jobs:
       DOTNET_NOLOGO: '1'
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       MEDIAMANAGER_EMBY_CAPTURE_SCENARIO: ${{ inputs.scenario || 'user-copy' }}
+      MEDIAMANAGER_EMBY_CAPTURE_SERVER: ${{ inputs.server || '4.10.1.0' }}
     steps:
       - name: Check out exact capture producer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,7 +65,12 @@ jobs:
           node --check tools/compat/emby-continuation-scenario.mts
       - name: Fetch unchanged official release
         shell: pwsh
-        run: ./tools/ci/fetch-emby-server.ps1
+        run: |
+          if ($env:MEDIAMANAGER_EMBY_CAPTURE_SERVER -eq '4.9.1.0') {
+            ./tools/ci/fetch-emby-server.ps1 -Channel contracts-4.9
+          } else {
+            ./tools/ci/fetch-emby-server.ps1
+          }
       - name: Supply pinned probe tools for the controlled media library
         shell: pwsh
         env:
