@@ -227,14 +227,14 @@
     {
       "role": "jpegCodecSource",
       "filename": "../../../../src/images/jpeg-codec/index.ts",
-      "bytes": 6062,
-      "sha256": "ebbdba23bd40e6ec92fb8279f1d590181d1a3259784e13526c47ba4050f4e17f"
+      "bytes": 6076,
+      "sha256": "fb821a563f2f1ac0ad51cc8bf5362af7e6aa4cb3b62ff4e59020d7628ca4494b"
     },
     {
       "role": "jpegCodec",
       "filename": "../../../../src/images/jpeg-codec/index.js",
-      "bytes": 6117,
-      "sha256": "fca3307289426f9046b34c81adab9d93e78ebcf43bb674fd45eb9d4f5562a358"
+      "bytes": 6131,
+      "sha256": "ed8aab83b808fa17753ee1f7fddbf4d84ddfa4730420e649854bbe842bebb86a"
     },
     {
       "role": "jpegCodecSource",
