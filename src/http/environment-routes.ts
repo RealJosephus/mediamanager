@@ -110,7 +110,7 @@ async function validateWritable(fileSystem: EnvironmentFileSystem, directory: st
 function directoryFields(value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new BindingError('', 'A directory request is required.');
   const fields = new Map<string, string>();
-  const supported = new Set(['path', 'includefiles', 'includedirectories', 'validatewriteable', 'validatewritable', 'isfile']);
+  const supported = new Set(['path', 'includefiles', 'includedirectories', 'validatewriteable', 'isfile']);
   for (const [name, field] of Object.entries(value)) {
     const key = name.toLowerCase();
     if (!supported.has(key) || field == null) continue;
@@ -125,7 +125,7 @@ function bindValidatePath(value: unknown, source: string, context: RouteBindingC
   if (context.embyClient) {
     const fields = directoryFields(value);
     return { Path: requiredPath(fields), IsFile: booleanValue(fields.get('isfile'), 'IsFile', null),
-      ValidateWritable: booleanValue(fields.get('validatewriteable') ?? fields.get('validatewritable'), 'ValidateWriteable', false) };
+      ValidateWritable: booleanValue(fields.get('validatewriteable'), 'ValidateWriteable', false) };
   }
   if (value === null) throw new BindingError('', 'A non-empty request body is required.');
   const dto = bindJsonModel(value, { schema: validatePathSchema, root: validatePathModel, source });

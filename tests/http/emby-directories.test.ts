@@ -21,6 +21,13 @@ test('Emby directory selection and write validation stay in the authorized VFS n
   const entries = (names: string[], Type: string) => names.map(Name => ({ Name, Path: root + '\\' + Name, Type }));
   const folders = entries(['Album', 'Film #1'], 'Directory');
   const files = entries(['hidden.mkv', 'movie.mkv'], 'File');
+  assert.deepEqual(await (await post('DirectoryContents', { Path: root })).json(), []);
+  const file = root + '\\movie.mkv';
+  assert.equal((await post('ValidatePath', { Path: file })).status, 204);
+  assert.equal((await post('ValidatePath', { Path: file, IsFile: false })).status, 404);
+  assert.equal((await post('ValidatePath', { Path: file, IsFile: true })).status, 204);
+  assert.equal((await post('ValidatePath', { Path: file, ValidateWriteable: true })).status, 404);
+  assert.equal((await post('ValidatePath', { Path: file, ValidateWritable: true })).status, 204);
   for (const form of [false, true]) {
     const result = await post('DirectoryContents', directories, form);
     assert.equal(result.status, 200);
