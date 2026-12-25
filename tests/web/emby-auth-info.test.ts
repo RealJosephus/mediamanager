@@ -430,6 +430,8 @@ async function playSeries(page: Page, fixture: WebFixture, waitForView: () => Pr
   steps.push('series-second-decoded-and-stopped');
 }
 
+const compact = (id: string) => id.replaceAll('-', '').toLowerCase();
+
 async function playSpokenBook(page: Page, fixture: WebFixture, waitForView: () => Promise<void>, steps: string[],
   updates: ReadonlyArray<{ user: string; item: string; IsFavorite: boolean }>) {
   const media = fixture.media, lead = media?.item;
@@ -471,6 +473,15 @@ async function playSpokenBook(page: Page, fixture: WebFixture, waitForView: () =
   assert.equal(new URL(resume.url()).searchParams.get('ParentId'), parent);
   assert.equal(title.SupportsResume, true);
   assert.equal(title.Name, media.name);
+  assert.equal(title.AlbumArtist, 'Alpine Library');
+  assert.equal(title.AlbumArtists[0].Name, 'Alpine Library');
+  assert.equal(title.ArtistItems[0].Name, 'Glacier');
+  for (const artist of [title.AlbumArtists[0], title.ArtistItems[0]]) {
+    assert.match(artist.Id, /^[a-f0-9]{32}$/iu);
+    assert.notEqual(artist.Id, '0'.repeat(32));
+  }
+  assert.notEqual(title.AlbumArtists[0].Id, title.ArtistItems[0].Id);
+  await visible('Alpine Library').waitFor();
   const card = await resume.json();
   assert.equal(card.TotalRecordCount, 0);
   assert.equal(card.Items.length, 1);
@@ -491,7 +502,7 @@ async function playSpokenBook(page: Page, fixture: WebFixture, waitForView: () =
     assert.equal(changed.status(), 200);
     assert.equal((await changed.json()).IsFavorite, enable);
     const deadline = Date.now() + 30000;
-    while (!updates.slice(since).some(row => row.item === parent && row.user === fixture.userId && row.IsFavorite === enable)) {
+    while (!updates.slice(since).some(row => row.item === compact(parent) && row.user === compact(fixture.userId) && row.IsFavorite === enable)) {
       assert.ok(Date.now() < deadline, 'Missing spoken album update');
       await delay(50);
     }
@@ -915,7 +926,6 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'spo
   const preparation: { runtimeErrors?: unknown[] } = {};
   const resourceChecks: Array<Promise<number | void>> = [];
   const updates: Array<{ user: string; item: string; Played: boolean; IsFavorite: boolean }> = [];
-  const compact = (id: string) => id.replaceAll('-', '').toLowerCase();
   let fixture: Awaited<ReturnType<typeof createWebServerFixture>> | undefined, client: Awaited<ReturnType<typeof serveWebClient>> | undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined, page: Page | undefined, failure;
   const sanitize = (value: string) => {
@@ -964,7 +974,10 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'spo
     browser = await chromium.launch({ headless: true, executablePath: supply.executable });
     assert.equal(browser.version(), supply.browserVersion);
     report.browser = { revision: supply.revision, version: browser.version() };
-    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'en-US', hasTouch: true });
+    // Audio Stop lives in the center of the unmodified player's footer,
+    // which is only shown when the footer itself is at least 50 em wide.
+    const viewport = scenario === 'spoken' ? { width: 2048, height: 1152 } : { width: 1280, height: 900 };
+    const context = await browser.newContext({ viewport, locale: 'en-US', hasTouch: true });
     await context.grantPermissions(['notifications'], { origin: client.origin });
     page = await context.newPage();
     page.setDefaultTimeout(30000);
