@@ -18,7 +18,8 @@ import { PostgresDatabase } from '../../src/database/postgres.js';
 import { DomainStore } from '../../src/database/domain-store.js';
 import { tableDefinition, quoteIdentifier as q } from '../../src/database/model.js';
 import { decodeNativeTextBytes } from '../../src/database/native-text.js';
-import { createPhotoAlbumImagePlugin } from '../../src/metadata/photo-album-provider.js';
+import { createPhotoAlbumImagePlugin } from '../../plugins/album-images/index.js';
+import { albumArtwork } from '../../src/plugins/album-artwork.js';
 import { MetadataImageAssets } from '../../src/metadata/image-assets.js';
 import { MetadataImages } from '../../src/metadata/images.js';
 import { internalImagePath } from '../../src/metadata/image-paths.js';
@@ -164,8 +165,8 @@ async function fixture(t: import('node:test').TestContext, sample: NativeAlbumRe
       extension: path.extname(image.Url), sha256: hash(result.bytes) });
     return result;
   } });
-  const provider = createPhotoAlbumImagePlugin({ store: selectedStore, fileSystem: testFileSystem, vfs, identityMap,
-    metadataIdentityMap, metadataPath, tempPath, images: metadataImages, configuration: { ImageSavingConvention: 'Compatible' } }).providers[0];
+  const provider = createPhotoAlbumImagePlugin(albumArtwork({ store: selectedStore, fileSystem: testFileSystem, vfs, identityMap,
+    metadataIdentityMap, metadataPath, tempPath, images: metadataImages, configuration: { ImageSavingConvention: 'Compatible' } })).providers[0];
   const cancelled = new Error('Injected cancellation');
   const signal = sample.name === 'cancelled' ? AbortSignal.abort(cancelled) : undefined;
   const live = { images: values, imageAssets: assets, signal };
@@ -306,7 +307,12 @@ test('postgres: album image insert failure retains the earlier image deletion an
 
 test('album storage paths are required only when an actual selected image needs copying', { skip: !enabled }, async t => {
   const f = await fixture(t, native.results.find((row) => row.name === 'remote-first')!);
-  const provider = createPhotoAlbumImagePlugin({ store: f.store, images: f.metadataImages }).providers[0];
+  const source = albumArtwork({ store: f.store, images: f.metadataImages });
+  const provider = createPhotoAlbumImagePlugin(source).providers[0];
+  const selected = await source.select(f.item, {});
+  assert.ok(selected && Object.isFrozen(selected));
+  assert.throws(() => Object.assign(selected, { path: '/alternate.png' }), TypeError);
+  await assert.rejects(selected.copyToPrimary(), /local album image/);
   assert.equal(await provider.fetch(f.item, { images: [] }), 1);
   await f.database.update('BaseItemImageInfos', { Id: native.results.find((row) => row.name === 'remote-first')!.imageRows.find((row) => row.Path.startsWith('https:'))!.Id }, { Path: path.win32.join(sourceRoot, 'source.png') });
   await assert.rejects(provider.fetch(f.item, { images: [] }), error => failureProperty(error, 'code') === 'metadata-context-required');

@@ -7,7 +7,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import sharp from 'sharp';
-import { createPhotoAlbumImagePlugin } from '../../src/metadata/photo-album-provider.js';
+import { createPhotoAlbumImagePlugin } from '../../plugins/album-images/index.js';
+import { albumArtwork } from '../../src/plugins/album-artwork.js';
 import { folderProvider } from '../../plugins/folder-images/index.js';
 import { folderArtwork, type FolderArtworkOptions } from '../../src/plugins/folder-artwork.js';
 import { MetadataImages } from '../../src/metadata/images.js';
@@ -23,7 +24,7 @@ const id = (number: unknown) => `d9420000-0000-0000-0000-${String(number).padSta
 const save = async (filename: string, bytes: Buffer<ArrayBuffer> | string | NonSharedBuffer) => { await mkdir(path.dirname(filename), { recursive: true }); await writeFile(filename, bytes); };
 const item = (type: string) => ({ Id: id(5), Type: type, Name: 'Configured images', ViewType: 'movies', CollectionType: 'movies' });
 const managed = (root: string, value: { Id: string }) => path.join(root, 'library', value.Id.replaceAll('-', '').slice(0, 2), value.Id.replaceAll('-', ''), 'old.png');
-type PhotoOptions = Parameters<typeof createPhotoAlbumImagePlugin>[0];
+type PhotoOptions = Parameters<typeof albumArtwork>[0];
 type CollectionOptions = FolderArtworkOptions;
 type ViewOptions = FolderArtworkOptions & Required<Pick<FolderArtworkOptions, 'users'>>;
 interface FixtureDependencies {
@@ -35,12 +36,12 @@ interface FixtureDependencies {
   tempPath: string;
 }
 const factories = {
-  PhotoAlbum: ({ images, store, metadataPath, tempPath }: FixtureDependencies) => createPhotoAlbumImagePlugin({
+  PhotoAlbum: ({ images, store, metadataPath, tempPath }: FixtureDependencies) => createPhotoAlbumImagePlugin(albumArtwork({
     store: testDouble<PhotoOptions['store']>(store),
     images: testDouble<NonNullable<PhotoOptions['images']>>(images),
     fileSystem: testFileSystem, vfs: testFileSystem.vfs, identityMap: testFileSystem.identityMap,
     get metadataPath() { return metadataPath(); }, tempPath,
-  }).providers[0],
+  })).providers[0],
   CollectionFolder: ({ library, images }: FixtureDependencies) => folderProvider(folderArtwork({
     library: testDouble<CollectionOptions['library']>(library), images: testDouble<NonNullable<CollectionOptions['images']>>(images),
   }), 'CollectionFolder'),

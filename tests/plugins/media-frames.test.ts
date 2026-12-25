@@ -155,6 +155,38 @@ test('a provider receives a revocable in-memory image size reader without access
   assert.equal(count, 2);
 });
 
+test('disabling an artwork package revokes the album selection and folder operations it retained', async t => {
+  const captured: PluginCapabilities[] = [];
+  const { root, host } = await pluginFixture(t, { options: { consumer: {
+    observe: (capabilities: PluginCapabilities) => captured.push(capabilities),
+  } } });
+  const pkg = path.join(root, 'consumer');
+  await mkdir(pkg);
+  await writeFile(path.join(pkg, 'package.json'), JSON.stringify({ name: '@test/artwork', version: '1.0.0', type: 'module',
+    mediamanager: { id: 'consumer', name: 'Artwork', entry: 'index.js' } }));
+  await writeFile(path.join(pkg, 'index.js'), 'export function activate(context) { context.onReady(value => context.options.observe(value)); }');
+  let copies = 0, queries = 0;
+  await host.install(pkg);
+  await host.connect({
+    albumArtwork: { async select() { return { path: '/photo.png', async copyToPrimary() { copies++; } }; } },
+    folderArtwork: { async hasCandidates() { queries++; return true; } },
+  });
+  const { albumArtwork, folderArtwork } = captured[0];
+  const item = { Id: id, Type: 'PhotoAlbum' }, folder = { Id: id, Type: 'CollectionFolder' };
+  assert.ok(albumArtwork && folderArtwork);
+  const selected = await albumArtwork.select(item, {});
+  assert.ok(selected && Object.isFrozen(selected));
+  await selected.copyToPrimary();
+  assert.equal(await folderArtwork.hasCandidates(folder), true);
+  await host.setEnabled('consumer', false);
+  await host.setEnabled('consumer', true);
+  await assert.rejects(selected.copyToPrimary(), { name: 'AbortError' });
+  await assert.rejects(albumArtwork.select(item, {}), { name: 'AbortError' });
+  await assert.rejects(folderArtwork.hasCandidates(folder), { name: 'AbortError' });
+  assert.equal(copies, 1);
+  assert.equal(queries, 1);
+});
+
 test('the media image package installs on an empty host and owns only its extracted audio artwork', async t => {
   const cachePath = path.resolve('controlled-cache');
   const { host } = await pluginFixture(t, { cachePath });

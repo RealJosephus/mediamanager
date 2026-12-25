@@ -426,17 +426,18 @@ class PluginScope {
 function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScope): PluginCapabilities {
   const frames = capabilities.mediaFrames;
   const channelImages = capabilities.channelImages;
-  const folders = capabilities.folderArtwork;
-  if (!frames && !capabilities.archives && !capabilities.imageSize && !channelImages && !folders) return capabilities;
+  const folders = capabilities.folderArtwork, albums = capabilities.albumArtwork;
+  if (!frames && !capabilities.archives && !capabilities.imageSize && !channelImages && !folders && !albums) return capabilities;
   // Preserve live configuration getters. An inactive package's cache cleanup
   // may use storage, but cannot open or retain a decoder.
   const { mediaFrames: ignored, archives: ignoredArchives, imageSize: ignoredSize,
-    channelImages: ignoredChannelImages, folderArtwork: ignoredFolders, ...descriptors } = Object.getOwnPropertyDescriptors(capabilities);
+    channelImages: ignoredChannelImages, folderArtwork: ignoredFolders, albumArtwork: ignoredAlbums,
+    ...descriptors } = Object.getOwnPropertyDescriptors(capabilities);
   const scoped = Object.defineProperties({}, descriptors);
   if (scope && capabilities.archives) Object.defineProperty(scoped, 'archives', {
     value: scopedArchives(capabilities.archives, scope), enumerable: true,
   });
-  if (scope && (frames || capabilities.imageSize || channelImages || folders)) {
+  if (scope && (frames || capabilities.imageSize || channelImages || folders || albums)) {
     const run = <T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> =>
       scope.track(Promise.resolve().then(async () => {
         signal.throwIfAborted();
@@ -444,6 +445,29 @@ function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScop
         signal.throwIfAborted();
         return result;
       }));
+    if (albums) {
+      const current = scope.controller.signal;
+      const artwork: typeof albums = {
+        get metadataPath() { current.throwIfAborted(); return albums.metadataPath; },
+        async modified(path, context, caller) {
+          const signal = scopedSignal(caller, current);
+          return run(signal, () => albums.modified(path, context, signal));
+        },
+        async select(item, context, caller) {
+          const signal = scopedSignal(caller, current);
+          const selected = await run(signal, () => albums.select(item, context, signal));
+          if (!selected) return null;
+          return Object.freeze({
+            path: selected.path,
+            async copyToPrimary(cancel?: AbortSignal) {
+              const lifetime = scopedSignal(cancel, signal);
+              return run(lifetime, () => selected.copyToPrimary(lifetime));
+            },
+          });
+        },
+      };
+      Object.defineProperty(scoped, 'albumArtwork', { value: Object.freeze(artwork), enumerable: true });
+    }
     if (folders) {
       const current = scope.controller.signal;
       const artwork: typeof folders = {

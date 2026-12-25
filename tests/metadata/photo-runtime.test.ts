@@ -55,6 +55,14 @@ test('runtime joins embedded Photo refresh, stored DTO, oriented HTTP image and 
   const embedded = () => runtime.metadata!.registry.discover({ item: { Type: 'Photo' }, kind: 'custom' })
     .some(provider => provider.id === 'embedded-photo-information');
   assert.equal(runtime.plugins.get('photo-metadata').status, 'active');
+  const album = () => runtime.metadata!.registry.discover({ item: { Type: 'PhotoAlbum' }, kind: 'custom' })
+    .some(provider => provider.id === 'photo-album-images');
+  assert.equal(album(), true);
+  await runtime.plugins.setEnabled('album-images', false);
+  assert.equal(album(), false);
+  assert.equal(embedded(), true);
+  await runtime.plugins.setEnabled('album-images', true);
+  assert.equal(album(), true);
   assert.equal(embedded(), true);
   await runtime.plugins.setEnabled('photo-metadata', false);
   assert.equal(embedded(), false);

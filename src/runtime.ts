@@ -66,7 +66,7 @@ import { MetadataImages } from './metadata/images.js';
 import { MetadataUpdateHost } from './metadata/update-host.js';
 import { MetadataRegistry, MetadataSaveHost, MetadataRefreshHost, ProviderRefreshService, SeriesMetadataLifecycleHost, createLocalXmlPlugin, createMetadataContextLoader, createPlaylistItemsPlugin } from './metadata/index.js';
 import { serverFriendlyName } from './configuration.js';
-import { createPhotoAlbumImagePlugin } from './metadata/photo-album-provider.js';
+import { albumArtwork } from './plugins/album-artwork.js';
 import { folderArtwork } from './plugins/folder-artwork.js';
 import { channelImages } from './plugins/channel-images.js';
 import { mediaFrames } from './plugins/media-frames.js';
@@ -620,10 +620,6 @@ export async function createRuntime(options: RuntimeOptions) {
         return getExternalIdInfo.call(provider);
       }) }));
     registry.register(createPlaylistItemsPlugin({ fileSystem, vfs, linkedChildren, spoolRoot }));
-    registry.register(createPhotoAlbumImagePlugin({ store, fileSystem, vfs, identityMap, metadataIdentityMap,
-      get metadataPath() { return applicationPaths.metadataPath; },
-      tempPath: applicationPaths.tempPath, images: metadataImages,
-      get configuration() { return currentConfiguration(); }, expandPath: library.options.expandPath, logger }));
     loadContext = createMetadataContextLoader({ fileSystem, store, library, linkedChildren, spoolRoot, vfs, identityMap, metadataIdentityMap, get configuration() { return currentConfiguration(); }, contextExtensions: () => plugins.entries('context'),
       get metadataConfiguration() { return metadataOptions.metadataConfiguration ?? getMetadataConfiguration(); }, ignoreRule, externalData, logger });
     if (probe) probe.loadContext = loadContext;
@@ -989,6 +985,10 @@ export async function createRuntime(options: RuntimeOptions) {
     imageSize: (bytes: Buffer, filename: string, signal?: AbortSignal) => imageProcessor.getImageSize(bytes, filename, { signal }),
     channelImages: channelImages(channels),
     folderArtwork: folderArtwork({ library, users, images: metadataImages, shutdown: userViews.refreshSignal }),
+    albumArtwork: albumArtwork({ store, fileSystem, vfs, identityMap, metadataIdentityMap,
+      get metadataPath() { return applicationPaths.metadataPath; },
+      tempPath: applicationPaths.tempPath, images: metadataImages,
+      get configuration() { return currentConfiguration(); }, expandPath: library.options.expandPath, logger }),
     archives: metadata ? { open: bookArchives.openArchive } : undefined,
     mediaFrames: metadata && probe && applicationPaths.cachePath ? mediaFrames({ playback, probe, getConfiguration: currentConfiguration }) : undefined });
   application = await createApplication({ ...services, get configuration() { return currentConfiguration(); },
