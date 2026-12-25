@@ -309,6 +309,23 @@ export async function captureContinuation({ call, reader, other, token, otherTok
   for (const row of views.bodyJson!.Items) {
     const type = row.Name.replace('Controlled ', '');
     const media = type === 'tvshows' ? 'Video' : 'Audio';
+    if (type === 'audiobooks') {
+      const base = user + '/Items?ParentId=' + row.Id + '&Fields=ParentId,Path,ChildCount&SortBy=SortName';
+      for (const [label, suffix] of Object.entries({
+        children: '', all: '&Recursive=true', folders: '&Recursive=true&IncludeItemTypes=Folder',
+        audio: '&Recursive=true&IncludeItemTypes=Audio', albums: '&Recursive=true&IncludeItemTypes=MusicAlbum',
+        titles: '&Recursive=true&IncludeItemTypes=MusicAlbum,Audio', excluded: '&Recursive=true&ExcludeItemTypes=MusicAlbum,Audio',
+        artist: '&Recursive=true&IncludeItemTypes=MusicArtist', directory: '&Recursive=true&IsFolder=true',
+        search: '&Recursive=true&SearchTerm=passes', byName: '&Recursive=true&SearchTerm=passes&IncludeItemTypes=MusicAlbum',
+      })) await call('spoken-tree-' + label, base + suffix, { token });
+      const parent = rows.find(item => item.Type === 'Folder' && item.Name === 'Over the passes');
+      if (parent) for (const selected of [parent.Id, albumId]) {
+        await call('spoken-detail-' + selected, user + '/Items/' + selected, { token });
+        await call('spoken-members-' + selected, user + '/Items?ParentId=' + selected + '&Fields=ParentId', { token });
+        await call('spoken-projection-' + selected, user + '/Items?Ids=' + selected + '&ProjectToMedia=true', { token });
+        await call('spoken-continuation-' + selected, '/AudioBooks/NextUp?AlbumId=' + selected + '&UserId=' + reader.Id, { token });
+      }
+    }
     await call('home-view-' + type, user + '/Items/Resume?ParentId=' + row.Id + '&MediaTypes=' + media, { token });
     await call('home-view-legacy-' + type, '/Shows/NextUp?LegacyNextUp=true&UserId=' + reader.Id + '&ParentId=' + row.Id, { token });
   }
