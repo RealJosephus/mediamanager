@@ -340,7 +340,7 @@ export async function projectMutableIsolation(first: NativeItemEntity, second: N
           if (value == null) return null;
           if (value === EMPTY_NATIVE_LINKS) return 0;
           assert.ok(isLinkedChildrenHandle(value), 'Expected a native linked-children handle.');
-          return Number(await value.store.count(value));
+          return Number(await value.count());
         };
         const leftCount = await linkCount(left), rightCount = await linkCount(right);
         facts[name] = { leftNull: left == null, rightNull: right == null, sameReference: left != null && left === right,
