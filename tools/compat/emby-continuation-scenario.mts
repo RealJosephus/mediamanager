@@ -38,6 +38,28 @@ export async function captureContinuation({ call, reader, other, token, otherTok
   };
 
   const shows = path.join(instance, 'series'), series = path.join(shows, 'Winter crossings (2025)');
+  const browse = path.join(instance, 'Browser check');
+  await mkdir(path.join(browse, 'Film #1'), { recursive: true });
+  await mkdir(path.join(browse, 'Album'), { recursive: true });
+  await writeFile(path.join(browse, 'Movie.txt'), 'Fixture');
+  await writeFile(path.join(browse, 'Other.srt'), 'Fixture');
+  const directoryFields = { Path: browse, IncludeDirectories: true, IncludeFiles: false };
+  for (const [label, body] of Object.entries({
+    default: { Path: browse }, folders: directoryFields, files: { ...directoryFields, IncludeFiles: true, IncludeDirectories: false },
+    both: { ...directoryFields, IncludeFiles: true }, none: { ...directoryFields, IncludeDirectories: false },
+    filter: { ...directoryFields, IncludeFiles: true, FileExtensions: '.txt' },
+    lower: { path: browse, includeFiles: true, includeDirectories: false },
+    missing: { ...directoryFields, Path: path.join(browse, 'Missing') }, empty: { ...directoryFields, Path: path.join(browse, 'Album') },
+  })) await call('environment-' + label, '/Environment/DirectoryContents', { method: 'POST', body });
+  await call('environment-reader', '/Environment/DirectoryContents', { method: 'POST', token, body: directoryFields });
+  await call('environment-form', '/Environment/DirectoryContents', { method: 'POST', form: true, body: directoryFields });
+  for (const [label, body] of Object.entries({
+    folder: { Path: browse }, writable: { Path: browse, ValidateWriteable: true }, missing: { Path: path.join(browse, 'Missing') },
+    ambiguous: { Path: path.join(browse, 'Movie.txt') }, file: { Path: path.join(browse, 'Movie.txt'), IsFile: true },
+    mismatch: { Path: path.join(browse, 'Movie.txt'), IsFile: false },
+    probe: { Path: path.join(browse, 'Movie.txt'), ValidateWriteable: true },
+    modern: { Path: path.join(browse, 'Movie.txt'), ValidateWritable: true },
+  })) await call('environment-check-' + label, '/Environment/ValidatePath', { method: 'POST', body });
   const books = path.join(instance, 'audiobooks'), album = path.join(books, 'Glacier', 'Over the passes');
   await mkdir(album, { recursive: true });
   for (const index of [1, 2, 3, 4]) {
