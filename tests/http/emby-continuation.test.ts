@@ -157,6 +157,16 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
       ItemId: ids[key], UserId: nativeGuid(viewer), CustomDataKey: ids[key], Played: played, PlaybackPositionTicks: position,
     }));
   };
+  const homeCards = async (query: string, expected: string[], count = expected.length) => {
+    const page = await get('Items/Resume?EnableImages=false' + query);
+    assert.deepEqual(Object.keys(page).sort(), ['Items', 'TotalRecordCount']);
+    assert.equal(page.TotalRecordCount, count, query);
+    assert.deepEqual(page.Items.map((row: { Id: string }) => row.Id), expected.map(id), query);
+    for (const row of page.Items) {
+      if (row.Type === 'Audio' && row.Id !== id('single')) assert.equal(row.AlbumId, id('book'));
+      assert.equal(Object.hasOwn(row, 'UserData'), !query.includes('EnableUserData=false'));
+    }
+  };
   for (const [prefix, route] of [['e', '/Shows/NextUp?SeriesId=' + id('series')],
     ['b', '/AudioBooks/NextUp?AlbumId=' + id('book')], ['t', '/AudioBooks/NextUp?AlbumId=' + id('album')]]) {
     const resume = '/Users/' + user.Id + '/Items/Resume?ParentId=' + route.split('=')[1] +
@@ -183,7 +193,18 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
     await set(prefix + 0);
     await verify([]);
     await verify([], 0, '&Limit=1', token, resume);
+    const media = '&MediaTypes=' + (prefix === 'e' ? 'Video' : 'Audio');
+    if (prefix !== 't') await homeCards(media, []);
     await set(prefix + 1);
+    if (prefix !== 't') {
+      await homeCards('', []);
+      await homeCards(media, [prefix + 2]);
+      await homeCards(media + '&Limit=0', [], 1);
+      await homeCards(media + '&Limit=1&StartIndex=1', []);
+      await homeCards(media + '&IncludeNextUp=false', prefix === 'e' ? [] : ['b2']);
+      await homeCards(media + '&EnableUserData=false&EnableTotalRecordCount=false', [prefix + 2], 0);
+      await homeCards('&IncludeItemTypes=' + (prefix === 'e' ? 'Episode' : 'Audio'), [prefix + 2]);
+    }
     await verify([2, 3, 4]);
     await verify([2], 3, '&Limit=1');
     await verify([2], 3, '&Limit=1', token, resume);
@@ -201,12 +222,20 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
     await verify([0, 1, 2, 3, 4], 5, '', otherToken);
     await verify([2, 3, 4], 3, '&UserId=' + other.Id);
     await set(prefix + 3, false, 4800000000n);
+    if (prefix !== 't') {
+      await homeCards(media, prefix === 'e' ? ['e2'] : ['b3']);
+      await homeCards(media + '&IncludeNextUp=false', [prefix + 3]);
+      await homeCards('&MediaTypes=Audio,Video', [prefix + 3]);
+    }
     const partial = await verify(prefix === 'e' ? [2, 3, 4] : [3, 4]);
     await verify(prefix === 'e' ? [2] : [3], prefix === 'e' ? 3 : 2, '&Limit=1', token, resume);
     await verify([3], prefix === 'e' ? 1 : 2, '&IncludeNextUp=false&Limit=1', token, resume);
     assert.equal(partial.find((row: { Id: string }) => row.Id === id(prefix + 3)).UserData.PlaybackPositionTicks, 4800000000);
     await set(prefix + 3);
     await verify(prefix === 'e' ? [2, 3, 4] : [4]);
+    await verify(prefix === 'e' ? [2, 4] : [4], prefix === 'e' ? 2 : 1, '', token, resume);
+    await verify(prefix === 'e' ? [2, 4] : [4], prefix === 'e' ? 2 : 1, '', token,
+      resume.split('&IncludeItemTypes=')[0] + '&MediaTypes=' + (prefix === 'e' ? 'Video' : 'Audio'));
     await set(prefix + 4);
     await verify(prefix === 'e' ? [2, 3, 4] : []);
     await set(prefix + 2);
@@ -224,6 +253,12 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
     await set(prefix + 2);
     await verify([3, 4]);
   }
+  await set('single', false, 4800000000n);
+  await homeCards('&MediaTypes=Audio&ParentId=' + id('one'), ['single']);
+  await homeCards('&MediaTypes=Audio&ParentId=' + id('library'), []);
+  await homeCards('&MediaTypes=Video&ParentId=' + id('literature'), []);
+  await set('single', true);
+  await homeCards('&MediaTypes=Audio&ParentId=' + id('literature'), ['b3']);
   for (const path of ['/Shows/NextUp', '/AudioBooks/NextUp']) {
     assert.deepEqual(await (await request(path)).json(), { Items: [], TotalRecordCount: 0 });
   }

@@ -15,6 +15,17 @@ export function standaloneSpecial(db: PostgresDatabase, alias: string) {
     ${extractedInteger(db, alias, 'AirsBeforeSeasonNumber')} IS NULL)`;
 }
 
+export function embySeriesOrder(db: PostgresDatabase, fallback: string) {
+  const after = extractedInteger(db, 'i', 'AirsAfterSeasonNumber');
+  const before = extractedInteger(db, 'i', 'AirsBeforeSeasonNumber');
+  const episode = extractedInteger(db, 'i', 'AirsBeforeEpisodeNumber');
+  return `
+    CASE WHEN i."ParentIndexNumber" = 0 THEN COALESCE(${after}, ${before}, 0) ELSE i."ParentIndexNumber" END,
+    CASE WHEN i."ParentIndexNumber" = 0 AND ${after} IS NOT NULL THEN 1 ELSE 0 END,
+    CASE WHEN i."ParentIndexNumber" = 0 AND ${before} IS NOT NULL THEN COALESCE(${episode}, 0) ELSE i."IndexNumber" END,
+    i."ParentIndexNumber", i."IndexNumber", ${fallback}`;
+}
+
 // Emby Web uses Items for inline episodes, the specials rail and the
 // count from the focused episode to the end of the filtered series.
 export function buildEmbyEpisodeWindow(db: PostgresDatabase, query: PostgresItemQuery,
@@ -40,14 +51,7 @@ export function buildEmbyEpisodeWindow(db: PostgresDatabase, query: PostgresItem
   // With an explicit sort the normal item query owns the order. The
   // default series order inserts a special immediately before its anchor,
   // or after the last episode of the season when only an after key exists.
-  const after = extractedInteger(db, 'i', 'AirsAfterSeasonNumber');
-  const before = extractedInteger(db, 'i', 'AirsBeforeSeasonNumber');
-  const episode = extractedInteger(db, 'i', 'AirsBeforeEpisodeNumber');
-  const order = !series || query.sortby?.length ? 'candidate."__ordinal"' : `
-    CASE WHEN i."ParentIndexNumber" = 0 THEN COALESCE(${after}, ${before}, 0) ELSE i."ParentIndexNumber" END,
-    CASE WHEN i."ParentIndexNumber" = 0 AND ${after} IS NOT NULL THEN 1 ELSE 0 END,
-    CASE WHEN i."ParentIndexNumber" = 0 AND ${before} IS NOT NULL THEN COALESCE(${episode}, 0) ELSE i."IndexNumber" END,
-    i."ParentIndexNumber", i."IndexNumber", candidate."__ordinal"`;
+  const order = !series || query.sortby?.length ? 'candidate."__ordinal"' : embySeriesOrder(db, 'candidate."__ordinal"');
   const anchor = startItemId ? `WHERE n >= (SELECT min(n) FROM numbered WHERE ${sql.guidKey('"Id"')} = ${bind(idKey(startItemId))})` : '';
   const countOnly = startItemId && limit == null;
   const pagination = (countOnly ? ' LIMIT 0' : limit == null ? '' : ' LIMIT ' + bind(limit)) +

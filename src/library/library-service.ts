@@ -95,6 +95,7 @@ import { buildSearchHintsPlan } from './search-hints.js';
 import { matchesPostgresUserViewGenre, queryPostgresUserViewGenrePage } from './postgres-user-view-genre-query.js';
 import { episodeVisibility, queryPostgresSeriesEpisodePage } from './postgres-series-episodes-query.js';
 import { buildEmbyContinuationPage } from './postgres-emby-continuation.js';
+import { buildEmbyResumePage } from './postgres-emby-resume.js';
 import { buildEmbyEpisodeWindow, type EpisodeWindow } from './postgres-emby-episode-window.js';
 import { filterPostgresSimilarAccessRows, hasPostgresVisibleArtistRelation, localGenreTagSimilarQuery, queryPostgresLocalSimilarRows,
   queryPostgresMovieSimilarRows,
@@ -354,6 +355,7 @@ type PageProjection<Result = unknown> = (database: PostgresDatabase, plan: ItemQ
   owner?: Pick<CachedFolderView, 'withSlot'>) => Result | PromiseLike<Result>;
 type ItemQueryExecutionOptions<Result> = ItemQueryRequestOptions & { project: boolean | PageProjection<Result> };
 type ProjectedItemQuery = PostgresItemQuery & DtoQuery;
+type EmbyResumeOptions = { includeNextUp: boolean; signal: AbortSignal };
 type MenuPageOptions = NonNullable<Parameters<typeof queryPostgresUserViewMenuPage>[3]>;
 interface VisibilityCheckOptions {
   checkStandaloneParents?: boolean;
@@ -2823,7 +2825,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }
 
   async queryEmbyContinuation(kind: 'series' | 'album', id: string | null | undefined,
-    input: DiscoveryRequest & DtoQuery, { user, signal, scopedResume }: { user: LibraryUser; signal: AbortSignal; scopedResume?: boolean }) {
+    input: DiscoveryRequest & DtoQuery, { user, signal, scopedResume, partialOnly }: {
+      user: LibraryUser; signal: AbortSignal; scopedResume?: boolean; partialOnly?: boolean;
+    }) {
     const empty = { Items: [] as ItemDto[], TotalRecordCount: 0 };
     if (!id || !nonemptyId(id)) return empty;
     return this.#runWithStates(async db => {
@@ -2839,11 +2843,17 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         return kind === 'album' ? null : empty;
       }
       const visibility = await this.#postgresVisibility(navigation, user);
+      if (root.Type === 'Folder') {
+        const albums = embySpokenAlbumPlan(db, { userId: user.Id, visibility }, [root.Id]);
+        const result = await db.client.query({ text: albums.text, values: [...albums.values], signal });
+        if (!result.rows.length) return null;
+      }
       const plan = buildEmbyContinuationPage(db, kind === 'series' ? {
         kind, key: root.PresentationUniqueKey || createPresentationUniqueKey(root, { libraryOptions: this.options.libraryOptions }),
         includeSpecials: this.options.configuration.DisplaySpecialsWithinSeasons ?? true,
       } : { kind, bookFolder: root.Type === 'Folder' }, {
         id: root.Id, userId: user.Id, visibility, startIndex: input.startIndex, limit: input.limit,
+        resume: scopedResume, partialOnly,
       });
       const options = dtoOptions(input);
       if (readerPolicy(user).AllowedTags?.length) options.fields.add('tags');
@@ -4148,24 +4158,33 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }, { channelItems: requestsItemField(input, 'CanDelete') });
   }
 
-  async queryResumeItems(input: RequestQuery = {}, { user, activeItemIds = [] }: UserQueryOptions & { activeItemIds?: readonly unknown[] } = {}) {
+  async queryResumeItems(input: RequestQuery = {}, { user, activeItemIds = [], emby }:
+    UserQueryOptions & { activeItemIds?: readonly unknown[]; emby?: EmbyResumeOptions } = {}) {
     if (!user) throw libraryError(400, 'userId is required');
     // Resume is inherently recursive. Neither native controller binds a
     // Recursive argument, including malformed values sent by generic clients.
     const nonRecursive = ([name]: readonly [string, unknown]) => name.toLowerCase() !== 'recursive';
     const query = parseQuery(input instanceof URLSearchParams ? new URLSearchParams([...input].filter(nonRecursive))
-      : Object.fromEntries(Object.entries(input).filter(nonRecursive)));
+      : Object.fromEntries(Object.entries(input).filter(nonRecursive)), { embyClient: Boolean(emby) });
     for (const key of Object.keys(query)) {
       if (!resumeQueryKeys.has(key)) unsupported(`Resume query parameter '${key}' is not implemented.`);
     }
     query.recursive = true;
-    query.isresumable = true;
-    query.sortby = ['DatePlayed'];
-    query.sortorder = ['Descending'];
-    return this.#runWithStates(db => this.#queryResumeItemsPostgres(db, query, user, activeItemIds), { channelItems: requestsItemField(query, 'CanDelete') });
+    if (emby) {
+      if (!query.mediatypes?.length && !query.includeitemtypes?.length) {
+        return { Items: [], TotalRecordCount: 0, StartIndex: query.startindex ?? 0 };
+      }
+    } else {
+      query.isresumable = true;
+      query.sortby = ['DatePlayed'];
+      query.sortorder = ['Descending'];
+    }
+    return this.#runWithStates(db => this.#queryResumeItemsPostgres(db, query, user, activeItemIds, emby),
+      { channelItems: requestsItemField(query, 'CanDelete') });
   }
 
-  async #queryResumeItemsPostgres(db: PostgresDatabase, query: ProjectedItemQuery, user: LibraryUser, activeItemIds: readonly unknown[]) {
+  async #queryResumeItemsPostgres(db: PostgresDatabase, query: ProjectedItemQuery, user: LibraryUser,
+    activeItemIds: readonly unknown[], emby?: EmbyResumeOptions) {
     const hasParent = nonemptyId(query.parentid);
     const navigationRows = await loadPostgresNavigationRows(db, hasParent ? query.parentid : undefined);
     const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows });
@@ -4197,6 +4216,32 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }
 
     let visibility = await this.#postgresVisibility(navigation, user);
+    if (emby) {
+      const { signal, includeNextUp } = emby;
+      signal.throwIfAborted();
+      const plan = buildEmbyResumePage(db, query, { userId: user.Id, scope, visibility, activeItemIds, includeNextUp });
+      const options = dtoOptions(query);
+      if (readerPolicy(user).AllowedTags?.length) options.fields.add('tags');
+      const Items: ItemDto[] = [];
+      const { total, startIndex } = await visitPostgresItemPlanPages(db, plan, { signal }, async page => {
+        const baseRows = await loadPostgresPageGraph(db, page.rows, navigationRows);
+        const state = await this.load(db, user, { baseRows });
+        await withCleanup(async () => {
+          const batch = page.rows.map(row => state.byId.get(idKey(row.Id))).filter(hasItem);
+          const visible = await this.#filterPostgresStandalonePage(db, batch, user, state);
+          await this.#prefetchPostgresDtos(visible, state, user, options);
+          const spoken: SpokenProjection[] = [];
+          for (const item of visible) {
+            signal.throwIfAborted();
+            const dto = await projectItem(item, state, user, options, this.options);
+            if (item.Type === 'AudioBook') spoken.push(spokenProjection(item, dto, state));
+            Items.push(dto);
+          }
+          if (spoken.length) await attachEmbySpoken(db, { userId: user.Id, visibility }, spoken);
+        }, [() => state.dispose({ session: db })], 'Resume card page cleanup failed.');
+      });
+      return { Items, TotalRecordCount: startIndex >= total ? 0 : total, StartIndex: startIndex };
+    }
     if (visibility && (hasParent || user.Configuration?.LatestItemsExcludes?.length)) {
       const { topParentIds: _repositoryScope, ...explicitVisibility } = visibility;
       visibility = explicitVisibility;

@@ -59,7 +59,7 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   queryUpcomingEpisodes(input: DomainQuery, options: UserOptions): unknown;
   queryNextUpEpisodes(input: DomainQuery, options: UserOptions): unknown;
   queryEmbyContinuation(kind: 'series' | 'album', id: string | null | undefined, input: DomainQuery,
-    options: { user: UserSnapshot; signal: AbortSignal; scopedResume?: boolean }): PromiseLike<ItemQueryResult | null>;
+    options: { user: UserSnapshot; signal: AbortSignal; scopedResume?: boolean; partialOnly?: boolean }): PromiseLike<ItemQueryResult | null>;
   querySeriesEpisodes(input: DomainQuery, options: UserOptions & { isApiKey?: boolean }): unknown;
   querySeriesSeasons(input: DomainQuery, options: ProjectionOptions): unknown;
   querySimilarItems(input: DomainQuery, options: ProjectionOptions & { signal: AbortSignal }): unknown;
@@ -70,7 +70,8 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   queryPeople(input: PeopleQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   getNamedItemDto(kind: string, name: string, options: UserOptions): unknown;
   queryLatestItems(input: DomainQuery, options: UserOptions): unknown;
-  queryResumeItems(input: URLSearchParams, options: UserOptions & { activeItemIds: unknown[] }): PromiseLike<ItemQueryResult>;
+  queryResumeItems(input: URLSearchParams, options: UserOptions & { activeItemIds: unknown[];
+    emby?: { includeNextUp: boolean; signal: AbortSignal } }): PromiseLike<ItemQueryResult>;
   getViews(input: DomainQuery, options: { user: UserSnapshot; embyClient?: boolean }): unknown;
   getViewGroupingOptions(user: UserSnapshot): unknown;
   getRoot(options: UserOptions): unknown;
@@ -750,12 +751,14 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const excludeActiveSessions = boolean(context, 'excludeActiveSessions', false);
     if (context.embyClient && !excludeActiveSessions && query(context, 'parentId')) {
       const type = query(context, 'includeItemTypes')?.toLowerCase();
-      const kind = type === 'audio' ? 'album' : type === 'episode' && boolean(context, 'includeNextUp', true) ? 'series' : undefined;
+      const media = query(context, 'mediaTypes')?.toLowerCase();
+      const kind = (type === 'audio' || !type && media === 'audio') && (!media || media === 'audio') ? 'album'
+        : (type === 'episode' || !type && media === 'video') && (!media || media === 'video') ? 'series' : undefined;
       if (kind) {
         const input = { ...controllerDtoOptions(context), startIndex: integer(context, 'startIndex'), limit: integer(context, 'limit') };
         requireSupportedDtoFields(input);
         const page = await library.queryEmbyContinuation(kind, guid(context, 'parentId'), input,
-          { user, signal: context.signal, scopedResume: true });
+          { user, signal: context.signal, scopedResume: true, partialOnly: kind === 'series' && !boolean(context, 'includeNextUp', true) });
         if (page) {
           if (boolean(context, 'enableTotalRecordCount') === false) page.TotalRecordCount = 0;
           return embyLibraryPage(page);
@@ -773,7 +776,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
         }).filter(Boolean);
     }
     const resumeQuery = bindItemCollections(context, publicItemQueryEntries(context.query, { resumeItems: true }));
-    const result = await library.queryResumeItems(resumeQuery, { user, activeItemIds });
+    const result = await library.queryResumeItems(resumeQuery, { user, activeItemIds,
+      ...(context.embyClient && { emby: { includeNextUp: boolean(context, 'includeNextUp', true), signal: context.signal } }) });
     if (!context.embyClient) return result;
     delete result.StartIndex;
     if (boolean(context, 'enableTotalRecordCount') === false) result.TotalRecordCount = 0;

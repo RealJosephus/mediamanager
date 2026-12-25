@@ -52,7 +52,7 @@ const cleanValue: (value: string) => string = nativeCleanValue;
 // SQLite's DateTime TEXT may omit the fraction and use a space separator.
 // Compare the same instant without a PostgreSQL timestamp cast (microseconds),
 // which would lose the native seventh fractional digit.
-const nativeDateTextKey = (expression: string) => `CASE WHEN ${expression} IS NULL THEN NULL ELSE
+export const nativeDateTextKey = (expression: string) => `CASE WHEN ${expression} IS NULL THEN NULL ELSE
   substring(${expression} from 1 for 10) || 'T' || substring(${expression} from 12 for 8) || '.' ||
   rpad(COALESCE(substring(${expression} from '\\.([0-9]{1,7})'), ''), 7, '0') || 'Z' END`;
 

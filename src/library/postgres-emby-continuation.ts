@@ -12,11 +12,12 @@ import { idKey } from './records.js';
 type Selection = { kind: 'series'; key: string; includeSpecials: boolean }
   | { kind: 'album'; bookFolder: boolean };
 
-type Options = { id: string; userId: string; visibility: ItemVisibility; startIndex?: number; limit?: number };
+type Options = { id: string; userId: string; visibility: ItemVisibility; startIndex?: number; limit?: number;
+  resume?: boolean; partialOnly?: boolean };
 
 // Use the same album artist, album, disc, track and title key as userDataKeysWithContext.
 // A native import can have multiple rows for one item and user.
-function preferredAudioData(db: PostgresDatabase, user: string) {
+export function preferredAudioData(db: PostgresDatabase, user: string) {
   const sql = nativeTextSql(db.schemaName);
   const artist = `nullif(split_part(ltrim(${sql.projection('i."AlbumArtists"')}, '|'), '|', 1), '')`;
   const album = `nullif(${sql.projection('i."Album"')}, '')`;
@@ -24,7 +25,7 @@ function preferredAudioData(db: PostgresDatabase, user: string) {
   const key = sql.fromProjection(`concat_ws('-', ${artist}, ${album}, ${padded('i."ParentIndexNumber"', 4)},
     COALESCE(${padded('i."IndexNumber"', 4)}, '') || ${name})`);
   return `LEFT JOIN LATERAL (
-    SELECT data."Played", data."PlaybackPositionTicks"
+    SELECT data."Played", data."PlaybackPositionTicks", data."LastPlayedDate"
     FROM ${q(db.schemaName)}."UserData" data
     WHERE ${sql.guidKey('data."UserId"')} = ${user} AND ${sql.guidLower('data."ItemId"')} = ${sql.guidLower('i."Id"')}
     ORDER BY CASE WHEN data."CustomDataKey" = ${key} THEN 0
@@ -58,7 +59,9 @@ export function buildEmbyContinuationPage(db: PostgresDatabase, selection: Selec
   const page = (limit === undefined ? '' : ' LIMIT ' + bind(limit)) + (startIndex ? ' OFFSET ' + bind(startIndex) : '');
   // Shows continue at the first gap following the earliest started episode.
   // Spoken albums continue from the furthest started track. Played items
-  // after the cursor remain in the queue, including across season boundaries.
+  // after the cursor remain in the playback queue. The Items/Resume list
+  // for the same parent hides them and can request just real video positions.
+  const filter = options.partialOnly ? ' WHERE NOT h.finished AND h.partial' : options.resume ? ' WHERE NOT h.finished' : '';
   const text = `WITH members AS (${members.text}),
     history AS (
       SELECT i."Id", m.${series ? '"Ordinal"' : '"__ordinal"'} AS seq,
@@ -71,7 +74,7 @@ export function buildEmbyContinuationPage(db: PostgresDatabase, selection: Selec
     ), resume AS (
       SELECT min(h.seq) AS seq FROM history h JOIN started s ON h.seq >= s.seq WHERE NOT h.finished
     ), queue AS (
-      SELECT h."Id", h.seq FROM history h JOIN resume r ON h.seq >= r.seq
+      SELECT h."Id", h.seq FROM history h JOIN resume r ON h.seq >= r.seq${filter}
     ), total AS (SELECT count(*)::bigint AS "TotalRecordCount" FROM queue),
     windowed AS (SELECT * FROM queue ORDER BY seq${page})
     SELECT w."Id", total."TotalRecordCount" FROM total LEFT JOIN windowed w ON TRUE ORDER BY w.seq NULLS LAST`;
