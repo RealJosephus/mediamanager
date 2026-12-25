@@ -335,6 +335,22 @@ export async function captureContinuation({ call, reader, other, token, otherTok
         scopeSearch: 'ParentId=' + row.Id + '&SearchTerm=Snow', prefix: 'NameStartsWith=S',
         notFound: 'SearchTerm=Water', totals: 'EnableTotalRecordCount=true',
       })) await call('labels-' + label, '/Tags?' + filter, { token });
+      const current = await call<{ Id: string }>('labels-editor', '/Users/Me');
+      for (const [label, filter] of Object.entries({
+        all: '', tv: 'IncludeItemTypes=Series', sorted: 'IncludeItemTypes=Series&SortBy=SortName',
+        present: 'SearchTerm=Snow', contains: 'SearchTerm=now', prefix: 'SearchTerm=Alp',
+        page: 'SearchTerm=Alp&StartIndex=0&Limit=1&SortBy=SortName&SortOrder=Ascending',
+        search: 'SearchTerm=Snow&StartIndex=0&Limit=1&SortBy=SortName&SortOrder=Ascending',
+        limited: 'Limit=1&SortBy=SortName&SortOrder=Descending', counted: 'EnableTotalRecordCount=true',
+        excluded: 'EnableTotalRecordCount=false', named: 'NameStartsWith=S', series: 'ParentId=' + row.Id,
+        nested: 'ParentId=' + row.Id + '&Recursive=true', year: 'Years=2025', category: 'Genres=Travel',
+      })) {
+        const path = '/Tags?UserId=' + reader.Id + '&' + filter;
+        await call('userlabels-' + label, path, { token });
+        await call('adminlabels-' + label, path);
+        await call('serverlabels-' + label, '/Tags?' + filter);
+        if (current.bodyJson?.Id) await call('ownlabels-' + label, '/Tags?UserId=' + current.bodyJson.Id + '&' + filter);
+      }
       for (const [label, filter] of Object.entries({
         all: '', travel: 'Genres=Travel', genre: 'Genres=Documentary', tag: 'Tags=Alpine', year: 'Years=2024',
         rating: 'OfficialRatings=PG', missing: 'OfficialRatings=TV-14', both: 'OfficialRatings=PG%7CPG-13',
