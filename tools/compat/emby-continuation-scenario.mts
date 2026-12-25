@@ -74,13 +74,23 @@ export async function captureContinuation({ call, reader, other, token, otherTok
       const media = 'MediaTypes=' + (kind === 'Shows' ? 'Video' : 'Audio');
       const type = 'IncludeItemTypes=' + (kind === 'Shows' ? 'Episode' : 'Audio');
       for (const [mode, query] of Object.entries({
-        default: '', all: 'MediaTypes=Audio,Video', media, typed: type, items: type + '&' + media,
+        default: '', all: 'MediaTypes=Audio,Video', reverse: 'MediaTypes=Video,Audio', media, typed: type, items: type + '&' + media,
+        mixed: 'IncludeItemTypes=Episode,Audio', video: 'IncludeItemTypes=Movie,Episode', movies: 'IncludeItemTypes=Movie',
+        audio: 'IncludeItemTypes=Audio', episodes: 'IncludeItemTypes=Episode',
         disabled: media + '&IncludeNextUp=false', enabled: media + '&IncludeNextUp=true',
         parent: 'ParentId=' + scope.split('=')[1] + '&' + media,
         untyped: 'ParentId=' + scope.split('=')[1],
         noCount: media + '&EnableTotalRecordCount=false&EnableUserData=false',
         after: media + '&StartIndex=1&Limit=1', none: media + '&Limit=0', exclude: media + '&ExcludeActiveSessions=true',
       })) await call(kind + '-home-' + label + '-' + mode, path + query, { token: second ? otherToken : token });
+      if (kind === 'Shows') {
+        const viewer = second ? other.Id : reader.Id;
+        const active = second ? otherToken : token;
+        for (const [mode, query] of Object.entries({
+          legacy: '', scoped: '&' + scope, noResume: '&EnableResumable=false', enable: '&EnableResumable=true',
+        })) await call(kind + '-legacy-' + label + '-' + mode,
+          '/Shows/NextUp?LegacyNextUp=true&UserId=' + viewer + query, { token: active });
+      }
     };
     const base = '/' + kind + '/NextUp?';
     const route = base + scope + '&UserId=' + reader.Id;
@@ -123,6 +133,7 @@ export async function captureContinuation({ call, reader, other, token, otherTok
     await call(kind + '-reader-over-other', base + scope + '&UserId=' + other.Id, { token });
     await mark(2);
     await home('gap');
+    await resume('after-gap', '');
     await next('after-gap');
     await mark(3);
     await next('last-played');
@@ -202,6 +213,10 @@ export async function captureContinuation({ call, reader, other, token, otherTok
   const specials = path.join(series, 'Season 00');
   const secondShow = path.join(shows, 'Summer roads (2025)', 'Season 01');
   const secondBook = path.join(books, 'Harbour', 'Under the sails');
+  const solo = path.join(books, 'Quiet evenings');
+  await mkdir(solo, { recursive: true });
+  await generate(ffmpeg, ['-v', 'error', '-i', tracks[0].Path!, '-map_metadata', '-1', '-metadata', 'title=Evening read',
+    '-c:a', 'aac', '-f', 'mp4', path.join(solo, 'Evening read.m4b')]);
   for (const directory of [secondBook, secondShow]) await mkdir(directory, { recursive: true });
   for (const number of [1, 2, 3]) {
     const base = path.join(secondShow, 'Summer roads S01E0' + number);
@@ -242,7 +257,8 @@ export async function captureContinuation({ call, reader, other, token, otherTok
   do {
     const multiple = await call<Page>('home-multiple-scan', user + '/Items?Recursive=true&Fields=Path&Limit=100', { token });
     rows = multiple.bodyJson?.Items ?? [];
-    if ([secondShow, secondBook].every(root => rows.filter(row =>
+    if (rows.some(row => row.Type === 'Audio' && row.Path?.startsWith(solo + path.sep)) &&
+      [secondShow, secondBook].every(root => rows.filter(row =>
       ['Episode', 'Audio'].includes(row.Type) && row.Path?.startsWith(root + path.sep)).length === 3)) break;
     await delay(1000);
   } while (Date.now() < deadline);
@@ -262,4 +278,26 @@ export async function captureContinuation({ call, reader, other, token, otherTok
   }
   await call('home-multiple-all', user + '/Items/Resume?MediaTypes=Audio,Video', { token });
   await call('home-multiple-default', user + '/Items/Resume', { token });
+  const views = await call<Page>('home-multiple-views', user + '/Views', { token });
+  for (const row of views.bodyJson!.Items) {
+    const type = row.Name.replace('Controlled ', '');
+    const media = type === 'tvshows' ? 'Video' : 'Audio';
+    await call('home-view-' + type, user + '/Items/Resume?ParentId=' + row.Id + '&MediaTypes=' + media, { token });
+    await call('home-view-legacy-' + type, '/Shows/NextUp?LegacyNextUp=true&UserId=' + reader.Id + '&ParentId=' + row.Id, { token });
+  }
+  const single = rows.find(row => row.Type === 'Audio' && row.Path?.startsWith(solo + path.sep));
+  assert.ok(single);
+  for (const [index, recording] of [single, tracks[1], episodes[3], tracks[3]].entries()) {
+    const session = { ItemId: recording.Id, MediaSourceId: recording.Id, PlayMethod: 'DirectPlay',
+      CanSeek: true, IsPaused: false, PlaySessionId: '0123456789abcdef0123456789abcee' + index };
+    for (const step of ['', '/Progress', '/Stopped']) {
+      await call('home-play-' + index + step, '/Sessions/Playing' + step,
+        { token, method: 'POST', body: { ...session, PositionTicks: step ? 4800000000 : 0 } });
+    }
+    for (const [mode, query] of Object.entries({ audio: 'MediaTypes=Audio', video: 'MediaTypes=Video',
+      all: 'MediaTypes=Audio,Video', both: 'MediaTypes=Video,Audio', mixed: 'IncludeItemTypes=Episode,Audio',
+      pure: 'MediaTypes=Video&IncludeNextUp=false', newest: 'MediaTypes=Audio&StartIndex=1&Limit=1',
+    })) await call('home-playing-' + index + '-' + mode, user + '/Items/Resume?' + query, { token });
+    await call('home-playing-' + index + '-legacy', '/Shows/NextUp?LegacyNextUp=true&UserId=' + reader.Id, { token });
+  }
 }
