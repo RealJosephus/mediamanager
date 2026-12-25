@@ -61,6 +61,7 @@ test('disable revokes retained SDK frame handles and drains late lease cleanup b
   const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>(), closing = Promise.withResolvers<void>();
   let released = 0, opened = 0;
   const frames = services(async (file, options) => {
+    assert.equal(file, '/vfs/item');
     opened++;
     const signal = options?.signal;
     assert.ok(signal);
@@ -116,7 +117,7 @@ test('the media image package installs on an empty host and owns only its extrac
   const cachePath = path.resolve('controlled-cache');
   const { host } = await pluginFixture(t, { cachePath });
   const removed: string[] = [];
-  const mediaFrames: PluginMediaFramesCapability = { async open() { return; } };
+  const mediaFrames: PluginMediaFramesCapability = { async open() { return undefined; } };
   await host.connect({ metadata: {}, mediaFrames, fileSystem: { async rm(target: string, options: unknown) {
     removed.push(target);
     assert.deepEqual(options, { recursive: true, force: true });
