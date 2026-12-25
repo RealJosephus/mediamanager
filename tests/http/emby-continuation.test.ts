@@ -119,8 +119,8 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
       EnabledFolders: account === user ? [ids.library, ids.literature] : [ids.library, ids.literature, ids.restricted] });
   }
   const base = 'http://127.0.0.1:' + runtime.networkHost.listeners.find(listener => listener.scheme === 'http')!.port;
-  const request = (url: string, credential = token, emby = true) => fetch(base + (emby ? '/emby' : '') + url, {
-    signal: t.signal, headers: { Authorization: (emby ? 'Emby Client="Emby Web"' : 'MediaBrowser Client="Jellyfin Web"')
+  const request = (url: string, credential = token, emby = true, method = 'GET') => fetch(base + (emby ? '/emby' : '') + url, {
+    method, signal: t.signal, headers: { Authorization: (emby ? 'Emby Client="Emby Web"' : 'MediaBrowser Client="Jellyfin Web"')
       + ', Token="' + credential + '"' },
   });
   const get = async (path: string, emby = true) => {
@@ -188,6 +188,32 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   }
   const mixed = await get(shelf + '&ExcludeItemTypes=MusicAlbum,Audio');
   assert.deepEqual(mixed.Items.map((row: { Id: string }) => row.Id).sort(), directories);
+  const change = async (path: string) => {
+    const response = await request('/Users/' + user.Id + '/' + path, token, true, 'POST');
+    const body = await response.text();
+    assert.equal(response.status, 200, path + ' ' + body);
+    return JSON.parse(body);
+  };
+  const favorite = 'FavoriteItems/' + spokenId;
+  assert.equal((await change(favorite)).IsFavorite, true);
+  assert.equal((await get('Items/' + spokenId)).UserData.IsFavorite, true);
+  assert.equal((await get('Items/' + id('book'))).UserData.IsFavorite, false);
+  assert.equal((await get('Items/' + id('book'), false)).UserData.IsFavorite, false);
+  const otherAlbum = await request('/Users/' + other.Id + '/Items/' + spokenId, otherToken);
+  assert.equal((await otherAlbum.json()).UserData.IsFavorite, false);
+  assert.equal((await change('Items/' + spokenId + '/Rating?Likes=true')).Likes, true);
+  assert.equal((await get('Items/' + spokenId + '/UserData')).IsFavorite, true);
+  assert.equal((await change('Items/' + spokenId + '/Rating/Delete')).Likes ?? null, null);
+  assert.equal((await change(favorite + '/Delete')).IsFavorite, false);
+  for (const played of [true, false]) {
+    const result = await change('PlayedItems/' + spokenId + (played ? '' : '/Delete'));
+    assert.equal(result.Played, played);
+    assert.equal(result.PlayCount, Number(played));
+    const members = await get('Items?ParentId=' + spokenId);
+    assert.deepEqual(members.Items.map((item: { UserData: { Played: boolean } }) => item.UserData.Played),
+      [played, played, played, played]);
+    assert.deepEqual(await database.rows('UserData', { where: { ItemId: ids.b0 } }), []);
+  }
   await database.insertBatch('BaseItems', [item('paper', 'Book', 'shelf', 'Book', {
     TopParentId: ids.shelf, Path: path.join(home, 'paper.epub') })]);
   assert.equal((await view()).CollectionType, 'books');

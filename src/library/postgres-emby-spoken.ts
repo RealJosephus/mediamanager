@@ -1,11 +1,13 @@
 import { quoteIdentifier as q } from '../database/model.js';
-import { decodeNativeTextBytes } from '../database/native-text.js';
+import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { buildPostgresItemPageQuery } from '../database/postgres-item-query.js';
 import type { ItemQuerySql, ItemVisibility } from '../database/postgres-item-query-contracts.js';
 import type { PostgresDatabase } from '../database/postgres.js';
 import type { DtoState, ItemDto } from './dto-contracts.js';
-import { guid, idKey, nonemptyId } from './records.js';
+import { dateText, guid, idKey, nonemptyId } from './records.js';
+import { spokenClient } from '../sessions/spoken-preferences.js';
+import { preferredAudioData } from './postgres-emby-continuation.js';
 
 type Access = { userId?: string; visibility?: ItemVisibility };
 export type SpokenProjection = { dto: ItemDto; parentId: string; roots?: readonly string[] };
@@ -45,7 +47,8 @@ export async function authorizedSpokenFolders(db: PostgresDatabase, access: Acce
 // Jellyfin stores a single-file book as AudioBook, and keeps a directory
 // containing separate recordings as a Folder. Only group an actual parent
 // of one multi-part book. Select parents and children under the same policy.
-export function embySpokenAlbumPlan(db: PostgresDatabase, access: Access, ids?: readonly string[]): ItemQuerySql {
+export function embySpokenAlbumPlan(db: PostgresDatabase, access: Access, ids?: readonly string[],
+  userData = false): ItemQuerySql {
   const sql = nativeTextSql(db.schemaName);
   const items = q(db.schemaName) + '."BaseItems"';
   const candidates = buildPostgresItemPageQuery(db, { includeitemtypes: ['Folder', 'AudioBook', 'Book'] }, {
@@ -54,14 +57,29 @@ export function embySpokenAlbumPlan(db: PostgresDatabase, access: Access, ids?: 
         OR ${sql.guidKey('"ParentId"')} = ANY($1::text[])`, values: [ids.map(idKey)],
     },
   });
+  const values = [...candidates.values];
+  const bind = (value: unknown) => { values.push(value); return '$' + values.length; };
+  const user = userData && access.userId ? bind(idKey(access.userId)) : undefined;
   const text = `WITH candidates AS (${candidates.text}),
     visible AS (
       SELECT i."Id", i."ParentId", i."TopParentId", i."Name", i."Album", i."RunTimeTicks", i."Artists", i."AlbumArtists",
+        ${user ? `preferred."Played", preferred."PlayCount", ${sql.projection('preferred."LastPlayedDate"')} AS played_at,` : ''}
         substring(${sql.projection('i."Type"')} from '[^.]+$') AS kind
       FROM candidates c JOIN ${items} i ON i."Id" = c."Id"
+      ${user ? preferredAudioData(db, user) : ''}
     )
     SELECT f."Id", COALESCE((array_agg(DISTINCT b."Album") FILTER (WHERE octet_length(b."Album") > 0))[1],
       f."Name") AS title, sum(b."RunTimeTicks") AS ticks, count(*)::integer AS parts,
+      ${user ? `count(*) FILTER (WHERE b."Played" IS TRUE)::integer AS finished,
+        min(COALESCE(b."PlayCount", 0)) AS play_count, max(b.played_at) AS last_played,
+        (SELECT ${sql.projection('p."Value"')} FROM ${q(db.schemaName)}."CustomItemDisplayPreferences" p
+          WHERE ${sql.guidKey('p."ItemId"')} = ${sql.guidKey('f."Id"')} AND ${sql.guidKey('p."UserId"')} = ${user}
+            AND p."Client" = ${bind(nativeTextBytes(spokenClient))} AND p."Key" = ${bind(nativeTextBytes('IsFavorite'))}
+          LIMIT 1) = 'true' AS favorite,
+        (SELECT ${sql.projection('p."Value"')} FROM ${q(db.schemaName)}."CustomItemDisplayPreferences" p
+          WHERE ${sql.guidKey('p."ItemId"')} = ${sql.guidKey('f."Id"')} AND ${sql.guidKey('p."UserId"')} = ${user}
+            AND p."Client" = ${bind(nativeTextBytes(spokenClient))} AND p."Key" = ${bind(nativeTextBytes('Likes'))}
+          LIMIT 1) = 'true' AS likes,` : ''}
       array_agg(DISTINCT b."Artists") FILTER (WHERE octet_length(b."Artists") > 0) AS artists,
       array_agg(DISTINCT b."AlbumArtists") FILTER (WHERE octet_length(b."AlbumArtists") > 0) AS authors
     FROM visible f JOIN visible b ON ${sql.guidLower('b."ParentId"')} = ${sql.guidLower('f."Id"')}
@@ -70,7 +88,7 @@ export function embySpokenAlbumPlan(db: PostgresDatabase, access: Access, ids?: 
     GROUP BY f."Id", f."Name"
     HAVING count(*) > 1 AND bool_and(b.kind = 'AudioBook')
       AND count(DISTINCT b."Album") FILTER (WHERE octet_length(b."Album") > 0) <= 1`;
-  return { text, values: candidates.values };
+  return { text, values };
 }
 
 async function projectBookViews(db: PostgresDatabase, access: Access, views: readonly SpokenProjection[]) {
@@ -98,8 +116,10 @@ export async function attachEmbySpoken(db: PostgresDatabase, access: Access, pag
   const sources = page.filter(({ dto }) => dto.Type === 'Folder' || dto.Type === 'AudioBook');
   if (!sources.length) return;
   const key = ({ dto, parentId }: SpokenProjection) => idKey(dto.Type === 'Folder' ? dto.Id : parentId);
-  const plan = embySpokenAlbumPlan(db, access, [...new Set(sources.map(key))]);
+  const plan = embySpokenAlbumPlan(db, access, [...new Set(sources.map(key))],
+    sources.some(({ dto }) => dto.Type === 'Folder' && dto.UserData));
   const { rows } = await db.client.query<{ Id: Buffer; title: Buffer | null; ticks: string | null; parts: number;
+    favorite: boolean | null; likes: boolean | null; finished: number; play_count: number; last_played: string | null;
     artists: Buffer[] | null; authors: Buffer[] | null }>(
     plan.text, [...plan.values]);
   const names = (values: Buffer[] | null) => [...new Set((values ?? []).flatMap(value =>
@@ -121,7 +141,11 @@ export async function attachEmbySpoken(db: PostgresDatabase, access: Access, pag
       dto.Id = spokenAlbumKey(id);
       dto.Type = 'MusicAlbum';
       delete dto.ParentId;
-      if (dto.UserData) dto.UserData = { ...dto.UserData, ItemId: dto.Id };
+      if (dto.UserData && access.userId) dto.UserData = { ...dto.UserData, ItemId: dto.Id, Key: dto.Id,
+        IsFavorite: album.favorite === true, Likes: album.likes, Rating: album.likes == null ? null : album.likes ? 10 : 1,
+        Played: album.finished === album.parts, UnplayedItemCount: album.parts - album.finished,
+        PlayedPercentage: album.finished * 100 / album.parts, PlayCount: album.play_count,
+        LastPlayedDate: dateText(album.last_played) ?? null };
       if (dto.CanDelete != null) dto.CanDelete = false;
       dto.SupportsResume = true;
       dto.Artists = album.artists;

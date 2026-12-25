@@ -12,6 +12,7 @@ import { validateClientCapabilitiesDto } from './client-capabilities-binding.js'
 import { bindSessionsQuery } from './session-management-binding.js';
 import { bindDevicesUserId, requiredDeviceId, deviceIds, validateDeviceOptionsBody } from './device-binding.js';
 import { bindUserDataBody } from './user-data-binding.js';
+import type { SpokenPreference } from '../sessions/spoken-preferences.js';
 import { bindUserViewPresets } from './user-view-binding.js';
 import { programsBodyBinding } from './live-tv-binding.js';
 import { refreshItemDetail } from './item-detail-refresh.js';
@@ -55,6 +56,7 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   queryLiveTvChannels(input: DomainQuery, options: UserOptions): unknown;
   queryLiveTvPrograms(input: DomainQuery, options: UserOptions): unknown;
   getItem(id: string | undefined, options: UserOptions & { embyClient?: boolean }): unknown;
+  updateEmbyAlbumPreference(id: string, user: UserSnapshot, change: SpokenPreference): PromiseLike<boolean>;
   getLiveTvProgram(id: string, options: UserOptions): unknown;
   queryUpcomingEpisodes(input: DomainQuery, options: UserOptions): unknown;
   queryNextUpEpisodes(input: DomainQuery, options: UserOptions): unknown;
@@ -105,7 +107,7 @@ export interface DomainRouteServices {
   playlists?: { removeForDeletedUser(user: UserSnapshot): unknown };
   mediaSegments?: SegmentReader;
   sessions: Pick<SessionService, 'logActivity' | 'getSessions' | 'reportCapabilities' | 'addUser' | 'removeUser'
-    | 'playbackStart' | 'playbackProgress' | 'playbackStopped'>;
+    | 'playbackStart' | 'playbackProgress' | 'playbackStopped' | 'sendMessageToUserSessions'>;
   userData: Pick<UserDataService, 'get' | 'update' | 'setFavorite' | 'setLikes' | 'setPlayed' | 'clearTrackSelections'>;
   hls?: { stop(deviceId: string | null, sessionId: string): unknown };
   metadata?: NonNullable<Parameters<typeof refreshItemDetail>[1]>['metadata'];
@@ -904,13 +906,37 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       } catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
     });
   }
+  const albumUserData = async (itemId: string, user: UserSnapshot, notify: boolean) => {
+    const data = failureProperty(await library.getItem(itemId, { user, embyClient: true }), 'UserData');
+    if (!data) throw httpError(404, 'Item not found.');
+    if (notify) {
+      try {
+        await sessions.sendMessageToUserSessions([user.Id], 'UserDataChanged',
+          { UserId: guidValue(user.Id, 'userId'), UserDataList: [data] }, { embyOnly: true });
+      } catch (error) { onError?.(error); }
+    }
+    return data;
+  };
+  const preference = async (context: UserContext, change: SpokenPreference) => {
+    const user = await requestUser(context), itemId = guid(context, 'itemId', '');
+    if (context.embyClient && await library.updateEmbyAlbumPreference(itemId, user, change)) {
+      return albumUserData(itemId, user, true);
+    }
+    return 'favorite' in change ? userData.setFavorite(user.Id, itemId, change.favorite)
+      : userData.setLikes(user.Id, itemId, change.likes);
+  };
   const userDataPaths = ['/UserItems/{itemId}/UserData', '/Users/{userId}/Items/{itemId}/UserData'] as const;
   const itemUserData = async (context: UserContext, method: 'GET' | 'POST', run: (userId: string, itemId: string) => unknown) => {
     try {
       const user = await requestUser(context);
       if (!context.auth.IsAdministrator && !user.EnableUserPreferenceAccess) throw new HttpResult(403,
         `User is not allowed to ${method === 'GET' ? 'view' : 'update'} this item user data.`);
-      return await run(user.Id, guid(context, 'itemId', ''));
+      const itemId = guid(context, 'itemId', '');
+      if (context.embyClient && method === 'GET') {
+        const record = await library.getItemRecord(itemId, { user, embyClient: true });
+        if (guidValue(record.Id, 'itemId') !== itemId) return await albumUserData(itemId, user, false);
+      }
+      return await run(user.Id, itemId);
     } catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
   };
   add('GET', userDataPaths, context => itemUserData(context, 'GET', (userId, itemId) => userData.get(userId, itemId)),
@@ -921,19 +947,34 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const set = method === 'POST' && !embyDelete;
     const paths = (kind: 'FavoriteItems' | 'PlayedItems') => embyDelete ? [`/Users/{userId}/${kind}/{itemId}/Delete`]
       : [`/User${kind}/{itemId}`, `/Users/{userId}/${kind}/{itemId}`];
-    add(method, paths('FavoriteItems'), async context => userData.setFavorite((await requestUser(context)).Id, guid(context, 'itemId', ''), set));
+    add(method, paths('FavoriteItems'), context => preference(context, { favorite: set }));
     add(method, paths('PlayedItems'), async context => {
       const datePlayed = set ? parsePlayedDate(context.query) : undefined;
       const user = await requestUser(context);
       const itemId = guid(context, 'itemId', '');
-      await library.getItemRecord(itemId, { user });
+      const record = await library.getItemRecord(itemId, { user, ...(context.embyClient && { embyClient: true }) });
+      const spokenAlbum = context.embyClient && guidValue(record.Id, 'itemId') !== itemId;
       const session = await sessions.logActivity({ ...context.auth, User: user, UserId: guidValue(user.Id, 'userId') }, { remoteEndPoint: context.remoteEndPoint });
+      if (spokenAlbum) {
+        const update = async (viewer: UserSnapshot) => {
+          const item = await library.getItemRecord(itemId, { user: viewer, embyClient: true });
+          if (item.Id !== record.Id) throw httpError(404, 'Item not found.');
+          await userData.setPlayed(viewer.Id, item.Id, set, { datePlayed, spokenAlbum: true });
+          return albumUserData(itemId, viewer, true);
+        };
+        const result = await update(user);
+        for (const additional of session.AdditionalUsers) {
+          const viewer = await users.getUser(additional.UserId);
+          if (viewer) await update(viewer);
+        }
+        return result;
+      }
       const dto = await userData.setPlayed(user.Id, itemId, set, { datePlayed });
       for (const additional of session.AdditionalUsers) await userData.setPlayed(additional.UserId, itemId, set, { datePlayed });
       return dto;
     });
     add(method, embyDelete ? ['/Users/{userId}/Items/{itemId}/Rating/Delete'] : ['/UserItems/{itemId}/Rating', '/Users/{userId}/Items/{itemId}/Rating'],
-      async context => userData.setLikes((await requestUser(context)).Id, guid(context, 'itemId', ''), set ? boolean(context, 'likes', null) : null));
+      context => preference(context, { likes: set ? boolean(context, 'likes', null) : null }));
   }
 
   add('GET', '/Sessions', context => {

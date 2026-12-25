@@ -35,6 +35,7 @@ export interface SessionAuthentication {
 
 export interface SessionMessageOptions {
   embyMessage?: { type: string; data: unknown };
+  embyOnly?: boolean;
   signal?: AbortSignal;
 }
 

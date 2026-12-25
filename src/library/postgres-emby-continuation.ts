@@ -25,7 +25,7 @@ export function preferredAudioData(db: PostgresDatabase, user: string) {
   const key = sql.fromProjection(`concat_ws('-', ${artist}, ${album}, ${padded('i."ParentIndexNumber"', 4)},
     COALESCE(${padded('i."IndexNumber"', 4)}, '') || ${name})`);
   return `LEFT JOIN LATERAL (
-    SELECT data."Played", data."PlaybackPositionTicks", data."LastPlayedDate"
+    SELECT data."Played", data."PlaybackPositionTicks", data."LastPlayedDate", data."PlayCount"
     FROM ${q(db.schemaName)}."UserData" data
     WHERE ${sql.guidKey('data."UserId"')} = ${user} AND ${sql.guidLower('data."ItemId"')} = ${sql.guidLower('i."Id"')}
     ORDER BY CASE WHEN data."CustomDataKey" = ${key} THEN 0

@@ -55,7 +55,8 @@ interface UserDataStore<Database> {
 
 type PlayedFolderQuery = {
   ParentId: string;
-  Recursive: true;
+  Recursive: boolean;
+  IncludeItemTypes?: ['AudioBook'];
   Filters: ['IsNotFolder'];
   EnableImages: false;
   EnableUserData: false;
@@ -67,7 +68,7 @@ interface UserDataLibrary {
   getItemDto(item: UserDataItem, options: { user: UserDataUser | null | undefined; fields: []; enableImages: false })
     : Promise<{ UserData?: UserDataDto | null }>;
   getUserDataList?(references: readonly UserDataReference<UserDataItem>[], context: { user: UserDataUser }): Promise<UserDataDto[]>;
-  getItemList(query: PlayedFolderQuery, context: { user: UserDataUser | null | undefined }): Promise<readonly UserDataItem[]>;
+  getItemList(query: PlayedFolderQuery, context: { user: UserDataUser | null | undefined; embyClient?: boolean }): Promise<readonly UserDataItem[]>;
 }
 
 interface UserAccess {
@@ -560,19 +561,20 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
     return this.get(userId, itemId);
   }
   async setPlayed(userId: string, itemId: string, played: boolean,
-    { datePlayed }: { datePlayed?: Date | string | null } = {}) {
+    { datePlayed, spokenAlbum = false }: { datePlayed?: Date | string | null; spokenAlbum?: boolean } = {}) {
     const item = await this.requireItem(userId, itemId);
     if (item.IsFolder) {
       if (!this.users) throw new TypeError(`Cannot read properties of ${this.users} (reading 'getUser')`);
       const user = await this.users.getUser(userId);
       if (!this.library) throw new TypeError(`Cannot read properties of ${this.library} (reading 'getItemList')`);
       if (played && user == null) throw new TypeError(`Cannot read properties of ${user} (reading 'DisplayMissingEpisodes')`);
-      const children = await this.library.getItemList({ ParentId: item.Id, Recursive: true,
+      const children = await this.library.getItemList({ ParentId: item.Id, Recursive: !spokenAlbum,
+        ...(spokenAlbum && { IncludeItemTypes: ['AudioBook'] as ['AudioBook'] }),
         Filters: ['IsNotFolder'], EnableImages: false, EnableUserData: false,
         ...(played ? { PlayedFolderScope: { played: true,
           displayMissingEpisodes: Boolean(user?.DisplayMissingEpisodes),
           now: nativeDate(this.clock()) } } : {}),
-      }, { user });
+      }, { user, ...(spokenAlbum && { embyClient: true }) });
       await this.#setPlayedItemsPostgres(userId, children, played, datePlayed, [item]);
       return this.get(userId, itemId);
     }

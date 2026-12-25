@@ -447,8 +447,9 @@ export function createWebSocketServer(options: WebSocketOptions) {
           hasConnections() { return this.connections.size > 0; },
           isActive() { return [...this.connections].some(value => value.socket.readyState === WebSocket.OPEN); },
           get supportsMediaControl() { return this.isActive(); },
-          async sendMessage(type, id, data, { embyMessage, signal } = {}) {
-            const target = [...this.connections].filter(value => value.socket.readyState === WebSocket.OPEN).sort((a, b) => b.lastActivity - a.lastActivity)[0];
+          async sendMessage(type, id, data, { embyMessage, embyOnly, signal } = {}) {
+            const target = [...this.connections].filter(value => value.socket.readyState === WebSocket.OPEN && (!embyOnly || value.embyClient))
+              .sort((a, b) => b.lastActivity - a.lastActivity)[0];
             if (!target) return;
             const message = target.embyClient && embyMessage ? embyMessage : { type, data };
             await localization.run(target.locale, () => send(target, message.type, message.data, id, { signal }));

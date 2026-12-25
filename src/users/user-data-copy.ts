@@ -2,6 +2,7 @@ import { nativeTextBytes } from '../database/native-text.js';
 import { quoteIdentifier as q, tableDefinition } from '../database/model.js';
 import { nativeGuid, domainError, permissionNames } from './native.js';
 import { searchHistoryClient, searchHistoryKey } from '../sessions/search-history.js';
+import { spokenClient } from '../sessions/spoken-preferences.js';
 import { copyHomeSections } from './emby-home-sections.js';
 import { embyUserFields, readEmbyPreferences, writeEmbyPreferences, type EmbyPreferences } from './emby-preferences.js';
 import type { DisplayPreferencesService } from './display-preferences-service.js';
@@ -45,9 +46,10 @@ export async function copyPlaybackData(database: UserDatabase, sourceId: string,
   [nativeTextBytes(sourceId), nativeTextBytes(targetId)]);
   await database.client.query(`INSERT INTO ${q(database.schemaName)}."CustomItemDisplayPreferences" ("UserId", "ItemId", "Client", "Key", "Value")
     SELECT $2::bytea, "ItemId", "Client", "Key", "Value" FROM ${q(database.schemaName)}."CustomItemDisplayPreferences"
-    WHERE "UserId" = $1::bytea AND "Client" = $3::bytea AND "Key" = $4::bytea
+    WHERE "UserId" = $1::bytea AND (("Client" = $3::bytea AND "Key" = $4::bytea) OR "Client" = $5::bytea)
     ON CONFLICT ("UserId", "ItemId", "Client", "Key") DO UPDATE SET "Value" = EXCLUDED."Value"`,
-  [nativeTextBytes(sourceId), nativeTextBytes(targetId), nativeTextBytes(searchHistoryClient), nativeTextBytes(searchHistoryKey)]);
+  [nativeTextBytes(sourceId), nativeTextBytes(targetId), nativeTextBytes(searchHistoryClient), nativeTextBytes(searchHistoryKey),
+    nativeTextBytes(spokenClient)]);
 }
 
 export async function copyUserData({ store, users, displayPreferences, sessions, onError = () => {} }: UserDataCopyServices,

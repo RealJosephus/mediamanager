@@ -96,6 +96,7 @@ import { buildSearchHintsPlan } from './search-hints.js';
 import { matchesPostgresUserViewGenre, queryPostgresUserViewGenrePage } from './postgres-user-view-genre-query.js';
 import { episodeVisibility, queryPostgresSeriesEpisodePage } from './postgres-series-episodes-query.js';
 import { buildEmbyContinuationPage } from './postgres-emby-continuation.js';
+import { saveSpokenPreference, type SpokenPreference } from '../sessions/spoken-preferences.js';
 import { buildEmbyResumePage } from './postgres-emby-resume.js';
 import { buildEmbyEpisodeWindow, type EpisodeWindow } from './postgres-emby-episode-window.js';
 import { filterPostgresSimilarAccessRows, hasPostgresVisibleArtistRelation, localGenreTagSimilarQuery, queryPostgresLocalSimilarRows,
@@ -2836,6 +2837,15 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       visible.map(item => item.Id));
   }
 
+  async updateEmbyAlbumPreference(id: string, user: LibraryUser, change: SpokenPreference) {
+    return this.store.serializeWrites(() => this.#runWithStates(async db => {
+      const directory = (await this.#embyAlbumFolders(db, user, [id])).get(idKey(id));
+      if (!directory) return false;
+      await this.store.transaction(current => saveSpokenPreference(current, user.Id, directory, change));
+      return true;
+    }));
+  }
+
   async queryEmbyContinuation(kind: 'series' | 'album', id: string | null | undefined,
     input: DiscoveryRequest & DtoQuery, { user, signal, scopedResume, partialOnly }: {
       user: LibraryUser; signal: AbortSignal; scopedResume?: boolean; partialOnly?: boolean;
@@ -3280,11 +3290,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }
 
   async getItemList(input: RequestQuery & { PlayedFolderScope?: ItemQueryOptions['playedFolderScope'] } = {},
-    { user = null, checkParentAccess = true }: UserQueryOptions & { checkParentAccess?: boolean } = {}): Promise<readonly NativeItemEntity[]> {
+    { user = null, checkParentAccess = true, embyClient = false }: UserQueryOptions & { checkParentAccess?: boolean; embyClient?: boolean } = {}): Promise<readonly NativeItemEntity[]> {
     // PlayedFolderScope is an internal service contract. Keep it out of the
     // public query binder while still applying its exact predicate in SQL.
     const { PlayedFolderScope: playedFolderScope = null, ...publicInput } = input;
-    const result = await this.#queryItems(publicInput, { user, fromUserViewChildren: true, playedFolderScope, checkParentAccess }, false);
+    const result = await this.#queryItems(publicInput, { user, fromUserViewChildren: true, playedFolderScope, checkParentAccess, embyClient }, false);
     const items = failureProperty(result, 'Items');
     if (!Array.isArray(items) || !items.every(isNativeItemEntity)) throw new TypeError('An internal item list requires native entities.');
     return items;
@@ -3702,6 +3712,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }
     const repositoryNeedsLibraryScope = isUserRoot || parent?.Type === 'UserView' || parent?.Type === 'BoxSet';
     if (visibility && !playlist && !projectToMedia && !searchProviderOrdering && repositoryQuery
+      && !(embyClient && (query.ids?.length || parent?.Type === 'Folder'))
       && (query.ids?.length || !repositoryNeedsLibraryScope
         && (!visibility.boxSetStandalone || parent?.Type === 'PlaylistsFolder'))) {
       // AddUserToQuery does not derive a library scope for explicit ItemIds.
@@ -3780,6 +3791,13 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       // children only when a matching linked BoxSet consumes that source.
       Object.assign(postgresQueryOptions, await this.#prepareBoxSetQueryVisibility(db,
         user, navigation, pageQuery, postgresQueryOptions));
+    }
+    // A visible directory can contain a recording whose own library is
+    // disabled. Check each direct child again even for live folder slots.
+    if (embyClient && baseVisibility && folderLinks && parent?.Type === 'Folder') {
+      postgresQueryOptions.itemIdsPlan = buildPostgresItemPageQuery(db, {}, {
+        userId: user?.Id, visibility: baseVisibility, scope: { parentId: parent.Id },
+      });
     }
     const leadingEmptyMemorySelector = !repositoryQuery
       ? (['studioids', 'genreids'] as const).find(key => query[key]?.length && !nonemptyId(query[key][0]))
