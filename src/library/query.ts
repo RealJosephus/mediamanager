@@ -29,6 +29,7 @@ export type EmbyFacetPage = EmbyTagPage | {
   facet: 'years' | 'ratings';
   startIndex: number;
   limit?: number;
+  descending: boolean;
   enableTotalRecordCount: boolean;
 };
 export interface EmbyTagPage {

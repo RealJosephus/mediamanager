@@ -218,6 +218,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const page: EmbyFacetPage = facet === 'tags' ? { ...paging, facet,
       startsWith: query(context, 'nameStartsWith'), lowerBound: query(context, 'nameStartsWithOrGreater'),
       upperBound: query(context, 'nameLessThan') } : { ...paging, facet,
+      descending: (paging.sortBy === 'sortname' || paging.sortBy === 'name') && paging.descending,
       enableTotalRecordCount: boolean(context, 'enableTotalRecordCount', true) };
     return library.queryEmbyFacets(itemQuery(context), {
       user: await requestUser(context, { required: false, currentEmbyUser: true }), isApiKey: context.auth.IsApiKey, signal: context.signal,

@@ -1808,6 +1808,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       'recursive', 'collapseboxsetitems', 'groupprogramsbyseries']);
     if (page.facet === 'tags') {
       for (const key of ['searchterm', 'namestartswith', 'namestartswithorgreater', 'namelessthan']) controls.add(key);
+    } else {
+      // The selected value narrows the other menus, never its own alternatives.
+      controls.add(page.facet === 'years' ? 'years' : 'officialratings');
     }
     const media = new URLSearchParams([...input].filter(([key]) => !controls.has(key.toLowerCase())));
     media.set('Recursive', 'true');

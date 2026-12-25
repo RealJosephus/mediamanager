@@ -36,16 +36,17 @@ export async function queryEmbyFilterPage(database: PostgresDatabase, plan: Item
   const start = '$' + values.push(page.startIndex);
   const limit = '$' + values.push(page.limit ?? null);
   const count = page.enableTotalRecordCount ? 'count(*)::integer' : '0::integer';
+  const direction = page.descending ? 'DESC' : 'ASC';
   const text = `WITH visible AS (${plan.text}), choices AS (
       SELECT DISTINCT ${field} AS value
       FROM visible JOIN ${q(database.schemaName)}."BaseItems" item
         ON ${sql.guidKey('item."Id"')} = ${sql.guidKey('visible."Id"')}
       WHERE ${present}
     ), requested AS (
-      SELECT value FROM choices ORDER BY value OFFSET ${start} LIMIT ${limit}
+      SELECT value FROM choices ORDER BY value ${direction} OFFSET ${start} LIMIT ${limit}
     ), counts AS (SELECT ${count} AS total${page.enableTotalRecordCount ? ' FROM choices' : ''})
     SELECT value, CASE WHEN total > ${start} THEN total ELSE 0 END AS total
-      FROM counts LEFT JOIN requested ON true ORDER BY value`;
+      FROM counts LEFT JOIN requested ON true ORDER BY value ${direction}`;
   const { rows } = await database.client.query<{ value: Buffer | number | null; total: number }>(text, values);
   return { Items: rows.flatMap(({ value }) => value == null ? [] : [{
     Name: Buffer.isBuffer(value) ? decodeNativeTextBytes(value) : String(value),
