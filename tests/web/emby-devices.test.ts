@@ -13,7 +13,7 @@ export const requiredValidationServices = ['browser', 'embyWeb', 'currentNativeS
 
 type Device = { Id: string; Name: string; CustomName?: string; ReportedDeviceId: string };
 
-async function dashboard(t: TestContext, populated = false) {
+async function dashboard(t: TestContext, { populated = false, hasTouch = true } = {}) {
   const fixture = await createWebServerFixture({ signal: t.signal, legacyAuthorization: false, populated });
   let web: Awaited<ReturnType<typeof serveWebClient>> | undefined;
   let handle: Awaited<ReturnType<typeof chromium.launch>> | undefined;
@@ -22,7 +22,11 @@ async function dashboard(t: TestContext, populated = false) {
   const actions: string[] = [];
   t.after(async () => {
     t.diagnostic(JSON.stringify({ phase: progress.phase, actions }));
-    if (progress.phase !== 'check session and browser') await inspect?.();
+    if (inspect && progress.phase !== 'check session and browser') {
+      t.diagnostic(JSON.stringify({ pageErrors, failed: requests.filter(row => row.failure || Number(row.status) >= 400),
+        consolePaths: consoleErrors.map(row => row.path) }));
+      await inspect();
+    }
     try { await handle?.close(); } finally {
       try { await web?.close(); } finally { await fixture.close(); }
     }
@@ -47,7 +51,7 @@ async function dashboard(t: TestContext, populated = false) {
   const supply = await browserInputs();
   const browser = handle = await chromium.launch({ executablePath: supply.executable, headless: true });
   assert.equal(browser.version(), supply.browserVersion);
-  const page = await browser.newPage({ locale: 'en-US', hasTouch: true, viewport: { width: 1280, height: 900 } });
+  const page = await browser.newPage({ locale: 'en-US', hasTouch, viewport: { width: 1280, height: 900 } });
   const subscriptions: string[] = [], updates: { name: string; id?: string }[] = [];
   page.on('websocket', socket => {
     socket.on('framesent', ({ payload }) => {
@@ -173,7 +177,7 @@ test('hosted Emby Web controls transport and edits duplicate receiver entries ov
   timeout: 240000,
 }, async t => {
   const { fixture, origin, page, settled, progress, screen, session, receiverHeaders, subscriptions, updates, check, inspectOnFailure }
-    = await dashboard(t, true);
+    = await dashboard(t, { populated: true, hasTouch: false });
   assert.ok(fixture.media?.item);
   const movie = fixture.media.item;
   const ws = new WebSocket(origin.replace(/^http/u, 'ws') + '/socket', { headers: receiverHeaders });
@@ -276,11 +280,13 @@ test('hosted Emby Web controls transport and edits duplicate receiver entries ov
     await icon(paused ? 'play_arrow' : 'pause');
     assert.deepEqual(updates.findLast(event => event.name !== 'TimeUpdate'), { name: paused ? 'Pause' : 'Unpause', id: session });
   }
-  const queue = page.locator('.osdPlaylistItemsContainer:visible');
+  // The hosted Web client only offers the reorderable drawer on fine pointers.
+  const drawer = bar.locator('.remoteControlButton:visible');
+  const queue = page.locator('.playQueueSidedrawerScroller:visible');
   const rows = queue.locator('.ordered-drop-target-y:visible');
   inspectOnFailure(async () => {
     if (page.isClosed()) return;
-    const controls = await page.locator('.osdPlayQueue, .osdPlaylistItemsContainer, .osdPlayQueue .listItem, .osdPlayQueue [data-action]')
+    const controls = await page.locator('.remoteControlButton, .playQueueSidedrawerScroller, .playQueueSidedrawerScroller .listItem, .playQueueSidedrawerScroller [data-action]')
       .evaluateAll(elements => elements.slice(0, 24).map(el => [el.className, el.getAttribute('data-action'),
         el.getBoundingClientRect().width, el.getBoundingClientRect().height])).catch(() => []);
     t.diagnostic(JSON.stringify({ controls }));
@@ -315,10 +321,8 @@ test('hosted Emby Web controls transport and edits duplicate receiver entries ov
     assert.equal(reply.request().postDataJSON().Name, Name);
     assert.deepEqual(frame, { Name, ControllingUserId: fixture.userId, Arguments: args });
   }
-  progress.phase = 'read the remote queue in the full player';
-  // The cover opens the full player. The separate drawer button can be
-  // hidden on touch layouts and opens a different queue surface.
-  await refreshed(() => bar.locator('.nowPlayingBarImage:visible').click());
+  progress.phase = 'read the remote queue in the desktop side drawer';
+  await refreshed(() => drawer.click());
   progress.phase = 'select the second occurrence of the same movie';
   await edit('SetCurrentPlaylistItem', { PlaylistItemId: 'second' }, () => rows.nth(1).locator('.listItemBody').click());
   state.PlaylistItemId = 'second';
@@ -337,7 +341,8 @@ test('hosted Emby Web controls transport and edits duplicate receiver entries ov
   state.NowPlayingQueue.pop();
   await refreshed(() => report('Playing/Progress', state));
   assert.deepEqual(updates.findLast(event => event.name !== 'TimeUpdate'), { name: 'PlaylistItemRemove', id: session });
-  await page.goBack();
+  await drawer.click();
+  await queue.waitFor({ state: 'hidden' });
   await icon('pause');
   progress.phase = 'close remote playback';
   await command('Stop');
