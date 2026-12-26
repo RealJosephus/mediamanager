@@ -565,9 +565,20 @@ try {
                       CommandId: 'RefreshCommand', ItemId: current, Data: current, IsSubForm: 'false',
                     }), { method: 'POST', body });
                     const button = editor.ExtensionButtons?.[0]?.Id;
-                    if (button) await call('admin-tone-options', route + '/Command?' + new URLSearchParams({
-                      CommandId: button, IsSubForm: 'false',
-                    }), { method: 'POST', body });
+                    const descriptor = button && form?.Object?.[button];
+                    if (descriptor && typeof descriptor === 'object' && 'Data1' in descriptor && 'Data2' in descriptor &&
+                        descriptor.Data1 === 'FilterOptionsCommand' && descriptor.Data2 === editor.Id) {
+                      const options = await call<{ Form?: { Object?: unknown }; Selection?: string; FilterId?: string; IsSeparateForm?: boolean }>(
+                        'admin-tone-options', route + '/Command?' + new URLSearchParams({
+                          CommandId: descriptor.Data1, ItemId: descriptor.Data2, Data: descriptor.Data2, IsSubForm: 'false',
+                        }), { method: 'POST', body });
+                      const sub = options.bodyJson;
+                      if (sub?.IsSeparateForm && sub.Selection && sub.FilterId && sub.Form?.Object) {
+                        await call('admin-tone-accept-options', route + '/SubOptions?' + new URLSearchParams({
+                          Selection: sub.Selection, FilterId: sub.FilterId, IsAccepted: 'true',
+                        }), { method: 'POST', body: { ...body, Parameters: sub.Form.Object } });
+                      }
+                    }
                   }
                 }
                 if (response.status !== 503 || Date.now() >= deadline) break;
