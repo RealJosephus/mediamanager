@@ -510,6 +510,23 @@ try {
       await call('reader-' + label, route, { token });
       await call('anonymous-' + label, route, { token: null });
     }
+    // Recent Emby releases move encoder settings into server-provided
+    // GenericUI pages. Bind each read to the isolated administrator's menu.
+    const menu = requiredBody(await call<{ Name: string; Href?: string }[]>('admin-plugin-pages',
+      '/web/ConfigurationPages?' + new URLSearchParams({
+        PageType: 'PluginConfiguration', UserId: login.User.Id, EnableInUserMenu: 'false',
+      })));
+    const seen = new Set<string>();
+    for (const page of menu) {
+      if (!page.Href || !/^\/?genericui\?PageId=/iu.test(page.Href)) continue;
+      const id = new URLSearchParams(page.Href.split('?')[1]).get('PageId');
+      if (!id || seen.has(id) || !/encod|decod|codec|transcod|accelerat|tone.?map|subtitleprocessing|videoprocess/iu.test(page.Name + ' ' + id)) continue;
+      seen.add(id);
+      const route = '/UI/View?' + new URLSearchParams({ PageId: id, ClientLocale: 'en-US' });
+      await call('admin-encoder-page-' + seen.size, route);
+      await call('reader-encoder-page-' + seen.size, route, { token });
+      await call('anonymous-encoder-page-' + seen.size, route, { token: null });
+    }
     await stop();
   } else if (scenario.startsWith('search-') || scenario.startsWith('home-') || scenario === 'section-items' || scenario === 'named-choices') {
     const capture = scenario === 'named-choices' ? captureNamedChoices : scenario === 'section-items' ? captureSectionItems
