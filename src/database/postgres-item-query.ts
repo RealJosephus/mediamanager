@@ -321,8 +321,8 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
     throw new TypeError('playedFolderScope must contain played, displayMissingEpisodes and a current native date.');
   }
   if (searchScores !== null && (!Array.isArray(searchScores) || searchScores.some((entry: SearchScore) => !entry
-    || typeof entry.id !== 'string' || !Number.isSafeInteger(entry.score)))) {
-    throw new TypeError('searchScores must be an array of identifier and integer score pairs or null.');
+    || typeof entry.id !== 'string' || typeof entry.score !== 'number' || !Number.isFinite(Math.fround(entry.score))))) {
+    throw new TypeError('searchScores must be an array of identifier and finite score pairs or null.');
   }
   if (searchScores?.length && (!searchCollation || typeof searchCollation !== 'object'
     || Array.isArray(searchCollation) || typeof searchCollation.schema !== 'string'
@@ -475,7 +475,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   if (searchScores?.length) {
     const uniqueScores = [...new Map(searchScores.map((entry: SearchScore) => [idKey(entry.id), entry.score])).entries()];
     const scoreIds = bindTextArray(uniqueScores.map(([id]) => id), 'search score ids');
-    const scores = `${bind(uniqueScores.map(([, score]) => score))}::integer[]`;
+    const scores = `${bind(uniqueScores.map(([, score]) => Math.fround(score)))}::real[]`;
     relationalCtes.push(`search_scores("Id", "Score") AS (SELECT * FROM unnest(${scoreIds}, ${scores}))`);
     searchScoreExpression = `(SELECT search_score."Score" FROM search_scores search_score
       WHERE search_score."Id" = ${normalizedId('i."Id"')} LIMIT 1)`;

@@ -21,6 +21,7 @@ export type { PluginExtensionMap, PluginIntroProvider, PluginIntroReference, Plu
   PluginStorageExtension, PluginTaskExtension, PluginTaskOptions } from './extension-contracts.js';
 export type { PluginMetadataContext, PluginMetadataContribution, PluginMetadataContextProvider, PluginImageRequest } from './metadata-context.js';
 export type { PluginSimilarItem, PluginSimilarProvider, PluginSimilarQuery, PluginSimilarReference } from './similar-provider.js';
+export type { PluginSearchProvider, PluginSearchQuery, PluginSearchResult } from './search-provider.js';
 
 type PluginAwaitable<T> = T | PromiseLike<T>;
 

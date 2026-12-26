@@ -12,6 +12,7 @@ import type { LiveTvListingsProvider } from './listings-provider-types.js';
 import type { PluginMetadataContextProvider } from './metadata-context.js';
 import type { PluginConfigurationPage } from './plugin-context.js';
 import type { PluginSimilarItem, PluginSimilarProvider } from './similar-provider.js';
+import type { PluginSearchProvider } from './search-provider.js';
 import type { LiveTvTunerProvider } from './tuner-provider-types.js';
 
 type Work<T> = T | PromiseLike<T>;
@@ -62,6 +63,7 @@ export interface PluginExtensionMap {
   configurationPage: PluginConfigurationPage;
   context: PluginMetadataContextProvider;
   similar: PluginSimilarProvider;
+  search: PluginSearchProvider;
   metadata: MetadataExtension;
   intro: PluginIntroProvider;
   mediaSegment: SegmentProvider;

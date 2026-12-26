@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
-import { queryPostgresBuiltInSearch } from '../../src/library/postgres-search-provider.js';
+import { queryPostgresSearch } from '../../src/library/postgres-search-provider.js';
 import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestConnectionString } from '../database/postgres-fixture.ts';
 import { createTestRuntime } from '../helpers/runtime.ts';
 
@@ -51,7 +51,7 @@ test('the PostgreSQL provider cancels an executing lock wait and preserves the n
     const pid = (await db.client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
     const lock = await holdCatalogueLock(database);
     const stop = new AbortController();
-    const result = queryPostgresBuiltInSearch(db, search, { signal: stop.signal }).catch(error => error);
+    const result = queryPostgresSearch(db, search, { signal: stop.signal }).catch(error => error);
     try {
       await waitForLock(lock, pid, t.signal);
       const next = db.client.query('SELECT pg_backend_pid() AS pid');

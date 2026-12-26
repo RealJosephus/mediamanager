@@ -4,6 +4,7 @@ import { nativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { buildPostgresNamedItemPlan } from './postgres-named-items-query.js';
 import { buildPostgresSearchProviderPlan } from './postgres-search-provider.js';
+import type { SearchScores } from './external-search.js';
 import { NAME_TYPES, nonemptyId } from './records.js';
 import { nativeItemTypes } from './native-item-entity.js';
 import type { PostgresDatabase } from '../database/postgres.js';
@@ -25,10 +26,10 @@ export type SearchHintInput = Partial<Record<(typeof namedTypes)[number][0] | (t
   limit?: number;
   startIndex?: number;
 };
-type SearchHintAccess = Pick<ItemQueryOptions, 'userId' | 'visibility' | 'playlistSharing' | 'excludedSearchRoots'>;
+type SearchHintAccess = Pick<ItemQueryOptions, 'userId' | 'visibility' | 'playlistSharing' | 'excludedSearchRoots'>
+  & { externalScores?: SearchScores };
 
-export function buildSearchHintsPlan(db: PostgresDatabase, input: SearchHintInput,
-  { userId, visibility, excludedSearchRoots, playlistSharing = null }: SearchHintAccess) {
+export function searchHintParameters(input: SearchHintInput) {
   const include = new Set(input.includeItemTypes), exclude = new Set([...input.excludeItemTypes, 'Year', 'Folder', 'CollectionFolder']);
   const inferTypes = input.includeMedia === false && include.size === 0;
   for (const [option, types] of namedTypes) {
@@ -42,10 +43,23 @@ export function buildSearchHintsPlan(db: PostgresDatabase, input: SearchHintInpu
   const hasParent = nonemptyId(input.parentId), artistOnly = include.size === 1 && include.has('MusicArtist');
   const nameAccessTypes = hasParent ? [] : [...NAME_TYPES].filter(type =>
     !exclude.has(type) && (!providerTypes.length || providerTypes.includes(type)));
-  const limit = input.limit ?? (artistOnly ? undefined : 100), startIndex = Math.max(0, input.startIndex ?? 0);
-  const candidates = buildPostgresSearchProviderPlan(db, {
+  const provider: PostgresItemQuery = {
     searchterm: input.searchTerm, includeitemtypes: providerTypes, excludeitemtypes: [...exclude], mediatypes: input.mediaTypes,
-  }, { userId, visibility, excludedSearchRoots, playlistSharing, nameAccessTypes, parentId: input.parentId, limit: input.limit ?? 100 });
+    parentid: input.parentId, limit: input.limit ?? 100,
+  };
+  return { provider, hasParent, artistOnly, nameAccessTypes, include, exclude };
+}
+
+export function buildSearchHintsPlan(db: PostgresDatabase, input: SearchHintInput,
+  { userId, visibility, excludedSearchRoots, playlistSharing = null, externalScores }: SearchHintAccess,
+  parameters = searchHintParameters(input)) {
+  if (!parameters) return null;
+  const { provider, hasParent, artistOnly, nameAccessTypes, include, exclude } = parameters;
+  const limit = input.limit ?? (artistOnly ? undefined : 100), startIndex = Math.max(0, input.startIndex ?? 0);
+  const candidates = buildPostgresSearchProviderPlan(db, provider, {
+    userId, visibility, excludedSearchRoots, playlistSharing, nameAccessTypes, parentId: input.parentId,
+    limit: provider.limit, externalScores,
+  });
   if (!candidates) return null;
 
   const query: PostgresItemQuery = { includeitemtypes: artistOnly ? [] : [...include], excludeitemtypes: [...exclude], mediatypes: input.mediaTypes };

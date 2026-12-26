@@ -97,6 +97,45 @@ await context.register('context', {
 
 The callback runs synchronously at image save time. Disabling or replacing the plugin revokes its previous contributions, including those held by a pending refresh.
 
+## Search providers
+
+Register a search index with `context.register('search', provider)`. The plugin
+can implement a synchronous `canSearch(query)` to decline a request. Its
+`search(query, signal)` returns an iterable or async iterable of local catalog
+IDs and finite scores. An asynchronous cursor may also be acquired by promise.
+
+```ts
+import type { PluginActivationContext } from '@mediamanager/plugin-sdk/plugin-context';
+import { index } from './catalog-index.js';
+
+export async function activate(context: PluginActivationContext) {
+  await context.register('search', {
+    name: 'Catalog index',
+    priority: 10,
+    canSearch: query => query.searchTerm.trim().length > 1,
+    async *search(query, signal) {
+      for await (const hit of index.find(query.searchTerm, { limit: query.limit, signal })) {
+        yield { ItemId: hit.catalogId, Score: hit.relevance };
+      }
+    },
+  });
+}
+```
+
+The detached query contains the search term, the viewer's ID or a null viewer,
+parent ID, included and excluded item types, media types and candidate limit.
+The items endpoints request three times the page limit. Search hints use the
+requested limit directly. Both default to 100. Lower priority numbers run
+first for ties. Searches run concurrently and duplicate IDs retain their best
+single-precision score. A failed provider contributes no partial results.
+Release resources in a generator's `finally` block and observe the signal
+during I/O. The host can stop reading at the limit or when the plugin stops.
+
+The server checks library access and filters in PostgreSQL before choosing
+between external results and built-in search. It projects the native item and
+hint responses itself. Search providers receive no database handles, session
+tokens, paths, policy records or authority to publish synthetic items.
+
 ## Similar item providers
 
 Register a `PluginSimilarProvider` from `@mediamanager/plugin-sdk/plugin-context`. A local provider implements `getItems` and returns existing library items identified by `Id`. A remote provider implements `getReferences` and returns external identifiers. Configure its name in the library's similar item providers to enable remote lookup. The server resolves identifiers against the catalog and checks viewer access before returning results.

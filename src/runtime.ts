@@ -602,6 +602,7 @@ export async function createRuntime(options: RuntimeOptions) {
     get cachePath() { return metadataOptions.similarCachePath ?? applicationPaths.cachePath; },
     logger, now: metadataOptions.similarNow });
   library.similarItems = similarItems;
+  library.searchProviders = () => plugins.entries('search');
   const ignoreRule = vfs && identityMap ? new DotIgnoreRule({ vfs, identityMap: ignoreIdentityMap,
     getLibraryRoots: () => library.configuration?.getLibraryRootPaths() ?? [] }) : undefined;
   type RuntimeMetadataLoader = ReturnType<typeof createMetadataContextLoader>;

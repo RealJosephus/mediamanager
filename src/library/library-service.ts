@@ -93,8 +93,10 @@ import { loadLocalizationData } from '../core/localization-data.js';
 import { queryPostgresUserViewChildPresence } from './postgres-user-views-query.js';
 import { channelCatalogRange, createPostgresChannelFeatureQuery, createPostgresChannelCatalog, orderPostgresChannelProviders } from './postgres-channel-query.js';
 import { createPostgresChannelItemsQuery, createPostgresStaleChannelItemQuery } from './postgres-channel-items-query.js';
-import { queryPostgresBuiltInSearch, resolvePostgresSearchCollation } from './postgres-search-provider.js';
-import { buildSearchHintsPlan } from './search-hints.js';
+import { itemSearchLimit, queryPostgresSearch, resolvePostgresSearchCollation } from './postgres-search-provider.js';
+import { buildSearchHintsPlan, searchHintParameters } from './search-hints.js';
+import { collectExternalSearch, type SearchScores } from './external-search.js';
+import type { HostedSearchProvider } from '../plugins/search-provider.js';
 import { matchesPostgresUserViewGenre, queryPostgresUserViewGenrePage } from './postgres-user-view-genre-query.js';
 import { episodeVisibility, queryPostgresSeriesEpisodePage } from './postgres-series-episodes-query.js';
 import { buildEmbyContinuationPage } from './postgres-emby-continuation.js';
@@ -371,7 +373,9 @@ type ItemQueryRequestOptions = UserRequestOptions & {
 };
 type PageProjection<Result = unknown> = (database: PostgresDatabase, plan: ItemQuerySql,
   owner?: Pick<CachedFolderView, 'withSlot'>) => Result | PromiseLike<Result>;
-type ItemQueryExecutionOptions<Result> = ItemQueryRequestOptions & { project: boolean | PageProjection<Result> };
+type ItemQueryExecutionOptions<Result> = ItemQueryRequestOptions & {
+  project: boolean | PageProjection<Result>; externalScores?: SearchScores;
+};
 type ProjectedItemQuery = PostgresItemQuery & DtoQuery;
 type EmbyResumeOptions = { includeNextUp: boolean; signal: AbortSignal; homeSection?: HomeSectionOptions };
 type MenuPageOptions = NonNullable<Parameters<typeof queryPostgresUserViewMenuPage>[3]>;
@@ -613,6 +617,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   declare readonly onError: NonNullable<LibraryServiceOptions['onError']>;
   declare channels?: ChannelService;
   declare similarItems?: SimilarItemsManager;
+  declare searchProviders?: () => readonly HostedSearchProvider[];
   declare configuration?: LibraryConfigurationService;
   declare rootHost?: LibraryScanHost;
   declare itemCreation?: ItemCreationService;
@@ -2408,7 +2413,15 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     };
   }
 
-  querySearchHints(input: SearchHintInput, { user = null, signal }: UserRequestOptions = {}) {
+  #externalSearch(query: PostgresItemQuery, user: LibraryUser | null, signal?: AbortSignal) {
+    const providers = this.searchProviders?.();
+    if (providers?.length) return collectExternalSearch(providers, query, user?.Id, signal,
+      message => this.options.logger.warn?.(message));
+  }
+
+  async querySearchHints(input: SearchHintInput, { user = null, signal }: UserRequestOptions = {}) {
+    const parameters = searchHintParameters(input);
+    const externalScores = parameters ? await this.#externalSearch(parameters.provider, user, signal) : undefined;
     return this.#runWithStates(async db => {
       const navigationRows = await loadPostgresNavigationRows(db, input.parentId);
       const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows });
@@ -2418,7 +2431,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         visibility,
         excludedSearchRoots: this.#excludedSearchRoots(navigation, user),
         playlistSharing: this.#playlistSharingOption(user),
-      });
+        externalScores,
+      }, parameters);
       const SearchHints: Awaited<ReturnType<typeof projectSearchHints>> = [];
       if (!plan) return { SearchHints, TotalRecordCount: 0 };
       const { total } = await visitPostgresItemPlanPages(db, plan, { signal }, async page => {
@@ -3430,13 +3444,16 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }: ItemQueryRequestOptions, project: boolean | PageProjection<Result>) {
     const query = resolveOfficialRatingRanges(parseQuery(input, { allowNegativePaging: true, embyClient }), this.options.configuration);
     const searchSignal = aggregateFacets || homeSection || clrTrim(query.searchterm ?? '') ? signal : undefined;
+    const externalScores = !fromUserViewChildren && clrTrim(query.searchterm ?? '')
+      ? await this.#externalSearch({ ...query, limit: itemSearchLimit(query) }, user, searchSignal) : undefined;
     return this.#runWithStates(db => this.#queryItemsPostgres(db, query,
-      { user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, homeSection, project, signal: searchSignal }),
+      { user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, homeSection,
+        project, signal: searchSignal, externalScores }),
     { signal: searchSignal, channelViews: Boolean(user), channelItems: project === true && requestsItemField(query, 'CanDelete') });
   }
   async #queryItemsPostgres<Result>(db: PostgresDatabase,
     query: ReturnType<typeof resolveOfficialRatingRanges> & Pick<PostgresItemQuery, 'artistcleannames'>, {
-    user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, homeSection, project, signal,
+    user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, homeSection, project, signal, externalScores,
   }: ItemQueryExecutionOptions<Result>) {
     const projectToMedia = embyClient && query.projecttomedia === true;
     delete query.projecttomedia;
@@ -3604,7 +3621,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const explicitNameTypes = [...NAME_TYPES].filter(nameType => groupTypes.includes(nameType.toLowerCase()));
     const providerNameTypes = [...NAME_TYPES].filter(nameType => (!groupTypes.length || groupTypes.includes(nameType.toLowerCase()))
       && !excludedTypes.has(nameType.toLowerCase()));
-    let searchScores: Awaited<ReturnType<typeof queryPostgresBuiltInSearch>> | undefined;
+    let searchScores: SearchScores | undefined;
     let searchCollation: Awaited<ReturnType<typeof resolvePostgresSearchCollation>> | undefined;
     // Apply the same exclusions before the provider's limit and on the
     // repository fallback when no provider returned matches.
@@ -3618,8 +3635,10 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         // provider returns no rows.  The PostgreSQL provider applies the same
         // access predicate in SQL, but must still run the view builder here.
         if (user) await this.userViews.views(navigation, user, { includeHidden: true });
-        const results = await queryPostgresBuiltInSearch(db, query, {
+        const results = await queryPostgresSearch(db, query, {
           signal,
+          externalScores,
+          playlistSharing: externalScores ? this.#playlistSharingOption(user) : null,
           userId: user?.Id,
           parentId: searchParentId,
           visibility: baseVisibility,

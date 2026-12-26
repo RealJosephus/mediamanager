@@ -14,7 +14,7 @@ import { tableDefinition } from '../../src/database/model.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { DomainStore } from '../../src/database/domain-store.js';
 import { LibraryService } from '../../src/library/library-service.js';
-import { queryPostgresBuiltInSearch, resolvePostgresSearchCollation } from '../../src/library/postgres-search-provider.js';
+import { queryPostgresSearch, resolvePostgresSearchCollation } from '../../src/library/postgres-search-provider.js';
 import { cleanValue } from '../../src/library/records.js';
 
 const parentId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -51,7 +51,7 @@ test('PostgreSQL built-in search filters, scores and caps provider candidates in
     } },
   };
 
-  const result = await queryPostgresBuiltInSearch(testDouble<NonNullable<Parameters<typeof queryPostgresBuiltInSearch>[0]>>(database), {
+  const result = await queryPostgresSearch(testDouble<NonNullable<Parameters<typeof queryPostgresSearch>[0]>>(database), {
     searchterm: '  Néédle  ',
     limit: 2,
     includeitemtypes: ['Movie'],
@@ -83,7 +83,7 @@ test('PostgreSQL built-in search stops before querying for an empty provider lim
     schemaName: 'search_shape',
     client: { query: async () => { queried = true; return { rows: [] }; } },
   };
-  const result = await queryPostgresBuiltInSearch(testDouble<NonNullable<Parameters<typeof queryPostgresBuiltInSearch>[0]>>(database), { searchterm: 'needle', limit: 0 });
+  const result = await queryPostgresSearch(testDouble<NonNullable<Parameters<typeof queryPostgresSearch>[0]>>(database), { searchterm: 'needle', limit: 0 });
   assert.deepEqual([...result], []);
   assert.equal(queried, false);
 });

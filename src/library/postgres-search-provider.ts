@@ -10,6 +10,7 @@ import { failureProperty } from '../core/operation-failure.js';
 import { removeDiacritics } from '../sessions/user-data.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { cleanValue, EMPTY_ID, idKey, nonemptyId } from './records.js';
+import type { SearchScores } from './external-search.js';
 
 type SearchDatabase = Pick<PostgresDatabase, 'client' | 'dialect' | 'schemaName'>;
 type CollationDatabase = Pick<PostgresDatabase, 'client' | 'dialect' | 'connectionSession' | 'connectionActive'
@@ -18,7 +19,7 @@ type Culture = string | readonly string[] | null | undefined;
 type CatalogCollation = { Schema: string; Name: string; Locale: string; Rules: string | null;
   Encoding: number; Version: string | null; Owner: string; ActualVersion: string };
 type SearchScope = Pick<ItemPageOptions, 'userId' | 'visibility' | 'playlistSharing' | 'nameAccessTypes' | 'signal' | 'excludedSearchRoots'>
-  & { parentId?: string | null; limit?: number };
+  & { parentId?: string | null; limit?: number; externalScores?: SearchScores };
 export interface SearchCollationScope {
   readonly schema: string;
   readonly name: string;
@@ -131,25 +132,63 @@ export async function releasePostgresSearchCollation(scope: SearchCollationScope
   throw new AggregateError(errors, 'PostgreSQL search collation cleanup failed.');
 }
 
+// ItemsController passes Limit * 3 using Int32 arithmetic. Hint requests
+// supply their own limit directly to the shared candidate planner.
+export function itemSearchLimit(query: PostgresItemQuery) {
+  return query.limit == null ? 100 : Math.imul(query.limit, 3);
+}
+
 /** Combine bounded search results with explicit IDs before the item query. */
-export async function queryPostgresBuiltInSearch(database: SearchDatabase, query: PostgresItemQuery, {
-  userId,
-  parentId,
-  visibility,
-  excludedSearchRoots,
-  nameAccessTypes = [],
-  signal,
-}: SearchScope = {}) {
+export async function queryPostgresSearch(database: SearchDatabase, query: PostgresItemQuery, scope: SearchScope = {}) {
+  const { signal } = scope;
   signal?.throwIfAborted();
-  // ItemsController passes Limit * 3 using Int32 arithmetic.
-  const limit = query.limit == null ? 100 : Math.imul(query.limit, 3);
-  const plan = buildPostgresSearchProviderPlan(database, query, { userId, parentId, visibility, excludedSearchRoots, nameAccessTypes, limit });
+  const plan = buildPostgresSearchProviderPlan(database, query, { ...scope, limit: itemSearchLimit(query) });
   if (!plan) return new Map<string, number>();
   const result = await database.client.query<{ Id: Buffer; Score: number }>({ ...plan, signal });
   return new Map(result.rows.map(row => [idKey(decodeNativeTextBytes(row.Id)), Number(row.Score)]));
 }
 
-export function buildPostgresSearchProviderPlan(database: Pick<SearchDatabase, 'dialect' | 'schemaName'>, query: PostgresItemQuery, {
+export function buildPostgresSearchProviderPlan(database: Pick<SearchDatabase, 'dialect' | 'schemaName'>,
+  query: PostgresItemQuery, scope: SearchScope) {
+  const fallback = builtInPlan(database, query, scope);
+  const { externalScores: scores, userId, parentId, visibility, excludedSearchRoots, playlistSharing, nameAccessTypes } = scope;
+  if (!scores?.size || (scope.limit ?? 100) <= 0) return fallback;
+  // Keep the ID restriction on the SQL scope. Treating provider IDs as
+  // explicitly requested items would bypass the user's library roots.
+  const ids = [...scores.keys()];
+  const access = buildPostgresItemPageQuery(database, {
+    ismissing: false, includeitemtypes: query.includeitemtypes, excludeitemtypes: query.excludeitemtypes, mediatypes: query.mediatypes,
+  }, {
+    scope: { ids, ...nonemptyId(parentId) && { parentOrAncestorId: parentId } },
+    userId, visibility, excludedSearchRoots, nameAccessTypes, playlistSharing, includeOwnedItems: userId == null,
+    includeAlternateVersions: true, groupByPresentationKey: false, resumableMode: 'repository',
+  });
+  const values = [...access.values, ids, [...scores.values()]];
+  const sql = nativeTextSql(database.schemaName);
+  // Filter the bounded union before choosing the source. Hidden or missing
+  // references cannot suppress ordinary search. Keep an alternate when its
+  // primary was not one of the visible candidates.
+  const external = `WITH allowed AS MATERIALIZED (${access.text}),
+    ranked("Id","Score") AS (SELECT * FROM unnest($${values.length - 1}::text[], $${values.length}::real[]))
+    SELECT item."Id", ranked."Score"
+    FROM allowed
+    JOIN ${table(database, 'BaseItems')} item ON item."Id" = allowed."Id"
+    JOIN ranked ON ranked."Id" = ${sql.guidKey('item."Id"')}
+    WHERE item."PrimaryVersionId" IS NULL OR NOT EXISTS (
+      SELECT 1 FROM allowed main WHERE ${sql.guidKey('main."Id"')} = ${sql.guidKey('item."PrimaryVersionId"')}
+    )`;
+  if (!fallback) return { text: external, values };
+  const internal = fallback.text.replace(/\$(\d+)/gu, (_, index) => '$' + (Number(index) + values.length));
+  return {
+    text: `WITH external_matches AS MATERIALIZED (${external})
+      SELECT "Id", "Score" FROM external_matches
+      UNION ALL SELECT "Id", "Score" FROM (${internal}) local_matches
+      WHERE NOT EXISTS (SELECT 1 FROM external_matches)`,
+    values: [...values, ...fallback.values],
+  };
+}
+
+function builtInPlan(database: Pick<SearchDatabase, 'dialect' | 'schemaName'>, query: PostgresItemQuery, {
   userId, parentId, visibility, excludedSearchRoots, playlistSharing = null, nameAccessTypes = [], limit = 100,
 }: SearchScope = {}) {
   if (database?.dialect !== 'postgres') {
