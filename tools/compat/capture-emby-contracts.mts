@@ -524,7 +524,7 @@ try {
         // dashboard. Never load a controller in the capture process.
         if (resource.status === 200) {
           const scripts = new Set<string>();
-          for (const match of resource.bodyText.matchAll(/(?:__plugin\/|[?&]name=)([a-z0-9._-]+\.js)\b/giu)) {
+          for (const match of resource.bodyText.matchAll(/(?:__plugin\/|[?&]name=)([a-z0-9._-]+\.?js)\b/giu)) {
             if (match[1]) scripts.add(match[1]);
           }
           for (const script of scripts) {
