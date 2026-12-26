@@ -1030,7 +1030,7 @@ export class PluginHost {
         }
         if(kind==='intro'&&typeof fields(value).getIntros!=='function')throw new TypeError('An intro provider requires getIntros.');
         if(kind==='mediaSegment' && (typeof value.name!=='string' || !value.name.trim()))throw new TypeError('A media segment provider requires a name.');
-        if(kind==='mediaSegment' && value.extractMissing!==undefined && typeof value.extractMissing!=='function')throw new TypeError('A media segment extractor must be callable.');
+        if(isExtensionKind(entry,'mediaSegment') && entry.value.extractMissing!==undefined && typeof entry.value.extractMissing!=='function')throw new TypeError('A media segment extractor must be callable.');
         if(kind==='lyric')validateLyricExtension(value);
         if(kind==='subtitle')validateSubtitleExtension(value);
         if(isLiveTvExtensionKind(kind))validateLiveTvExtension(kind,value);
