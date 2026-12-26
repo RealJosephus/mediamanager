@@ -181,7 +181,7 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
   }
   assert.equal(pulls, 5, 'Only the verified partial and full GETs pull media');
   for (fault of ['conflict', 'mixed-case', 'repeated', 'duplicate-tag', 'duplicate-date']) {
-    const before = closes;
+    const before: number = closes;
     for (const method of ['GET', 'HEAD']) for (const route of ['/window', '/media']) {
       const response = await fetch(app + route, { method, headers: route === '/media' ? { Range: 'bytes=0-' + end } : {} });
       assert.equal(response.status, 502, method + ' ' + route + ' ' + fault);
