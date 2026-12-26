@@ -153,7 +153,7 @@ export function auditMediaExecutionSource(relative: string, source: string) {
   });
   const childProcessImports: Array<Extract<SyntaxNode, { type: 'ImportDeclaration' | 'ExportAllDeclaration' | 'ExportNamedDeclaration' }>> = [];
   let spawnCalls = 0;
-  walkSyntax(syntax, (node, parent) => {
+  walkSyntax(syntax, (node, parent, ancestors) => {
     if (node.type === 'ImportDeclaration' || node.type === 'ExportNamedDeclaration' || node.type === 'ExportAllDeclaration') {
       if (!node.source) return;
       const moduleName = String(node.source.value).replace(/^node:/u, '');
@@ -218,7 +218,12 @@ export function auditMediaExecutionSource(relative: string, source: string) {
         assert.equal(readsFunctionKind, true,
           `${relative} must not use a dynamic Function constructor as an indirect execution bridge`);
       }
-      if (property !== null && indirectProperties.has(property) && !(property === 'prototype' && reviewedPrototypeCheck(parent))) {
+      // The host freezes the methods on handles exposed to metadata providers.
+      // Only the standalone top-level statement may use this prototype.
+      const frozenHandle = relative === 'library/postgres-linked-children.js' && property === 'prototype'
+        && ancestors.length === 3 && ancestors[1].type === 'ExpressionStatement' && parent?.type === 'CallExpression'
+        && expression(parent) === 'Object.freeze(LinkedChildrenHandle.prototype)';
+      if (property !== null && indirectProperties.has(property) && !(property === 'prototype' && (reviewedPrototypeCheck(parent) || frozenHandle))) {
         assert.fail(`${relative} must not use an indirect execution bridge`);
       }
       if (node.object?.type === 'Identifier' && node.object.name === 'process' && node.computed && property === null) {
@@ -290,6 +295,14 @@ test('production process execution stays inside the local media execution module
 });
 
 test('plugin entry and resource exceptions remain limited to their reviewed expressions', () => {
+  const links = 'library/postgres-linked-children.js';
+  const freeze = 'Object.freeze(LinkedChildrenHandle.prototype)';
+  assert.equal(auditMediaExecutionSource(links, freeze + ';'), false);
+  assert.throws(() => auditMediaExecutionSource('library/query.js', freeze + ';'), /indirect execution bridge/u);
+  for (const source of ['LinkedChildrenHandle.prototype;', 'Object.freeze(Other.prototype);',
+    'const published = ' + freeze + ';', 'function shadow(Object) { ' + freeze + '; }', freeze + '; LinkedChildrenHandle.prototype;']) {
+    assert.throws(() => auditMediaExecutionSource(links, source), /indirect execution bridge/u);
+  }
   assert.throws(() => auditMediaExecutionSource('migration/emby/catalog-store.js', 'const prototype = Object.getPrototypeOf(value);'),
     /indirect execution bridge/u);
   assert.equal(auditMediaExecutionSource('../plugins/xmltv/provider.js',
