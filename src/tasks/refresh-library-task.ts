@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ScheduledTaskFileStore } from './scheduled-task-store.js';
 import { ScheduledTaskTriggerScheduler, cloneTaskTriggers, normalizeTaskTriggers, taskTimerApi } from './scheduled-task-triggers.js';
@@ -10,6 +11,7 @@ import type { Localization } from '../core/i18n.js';
 import type { ScheduledTaskClock, ScheduledTaskTimerApi, ScheduledTaskTimerOptions, ScheduledTaskTrigger } from './scheduled-task-triggers.js';
 
 export type TaskState = 'Idle' | 'Running' | 'Cancelling';
+export interface TaskExecutionIdentity { taskId: string; state: TaskState; generation: string }
 export type TaskStatus = 'Completed' | 'Failed' | 'Cancelled' | 'Aborted';
 export interface ScheduledTaskResult {
   StartTimeUtc: string;
@@ -218,6 +220,7 @@ function persistedResult(value: unknown, id: string): ScheduledTaskResult {
  */
 export class ScheduledTaskWorker extends EventEmitter<ScheduledTaskEvents> {
   #active: ActiveTask | null = null;
+  #generation = randomUUID();
   #closed = false;
   #executionClosed = false;
   #shutdownRequested = false;
@@ -286,6 +289,9 @@ export class ScheduledTaskWorker extends EventEmitter<ScheduledTaskEvents> {
   isEnabled(): boolean | PromiseLike<boolean> { return true; }
   isHidden(): boolean | PromiseLike<boolean> { return false; }
   get state() { return this.#state; }
+  executionIdentity(): TaskExecutionIdentity {
+    return { taskId: this.id, state: this.#state, generation: this.#generation };
+  }
   get completion() {
     if (reentrant(this)) return Promise.reject(reentrantError('Scheduled task completion waiting'));
     return this.#active?.promise ?? Promise.resolve(cloneResult(this.#lastExecutionResult));
@@ -487,6 +493,9 @@ export class ScheduledTaskWorker extends EventEmitter<ScheduledTaskEvents> {
         timeout: null,
       };
       if (this.#executionClosed) throw taskError(503, 'closed', 'Scheduled task execution is closed.');
+      // The next idle period is also distinct, even if a fast task completes
+      // within one clock tick or a plugin re-registers the same task ID.
+      this.#generation = randomUUID();
       this.#active = active;
       this.#state = 'Running';
       this.#progress = null;

@@ -1,7 +1,8 @@
 import { booleanValue, httpError, noContent, notFound, queryValue } from './binding.js';
 import { bindTaskTriggerInfos } from '../tasks/scheduled-task-binding.js';
 import { failureProperty } from '../core/operation-failure.js';
-import { configurationCheck, configurationSnapshot } from './configuration-revision.js';
+import { configurationCheck, configurationSnapshot, entityTag } from './configuration-revision.js';
+import type { TaskExecutionIdentity } from '../tasks/refresh-library-task.js';
 import type { ScheduledTaskManager } from '../tasks/scheduled-task-manager.js';
 import type { QueryValues } from './binding.js';
 import type { RouteRegistrar } from './route-contracts.js';
@@ -36,7 +37,15 @@ export function registerScheduledTaskRoutes(add: RouteRegistrar, { tasks, onErro
   }), { policy: 'RequiresElevation' });
 
   add('GET', '/ScheduledTasks/{taskId}', async context => {
-    const task = await required().get(context.params.taskId);
+    const review = !context.embyClient && filter(context, 'includeExecutionRevision');
+    let execution: TaskExecutionIdentity | undefined;
+    const task = await required().get(context.params.taskId, review ? current => { execution = current; } : undefined);
+    if (task && review) {
+      if (!execution || execution.state !== task.State) throw httpError(412, 'Task execution changed.');
+      return configurationSnapshot(context, 'scheduled-task', {
+        ...task, ExecutionRevision: entityTag(context.request, 'task-execution', execution)
+      });
+    }
     return task ? configurationSnapshot(context, 'scheduled-task', task) : notFound();
   }, { policy: 'RequiresElevation', corsExposeHeaders: ['ETag'] });
 
@@ -44,7 +53,8 @@ export function registerScheduledTaskRoutes(add: RouteRegistrar, { tasks, onErro
     const manager = required();
     if (!manager.has(context.params.taskId)) return notFound();
     let execution;
-    try { execution = manager.execute(context.params.taskId); }
+    try { execution = manager.execute(context.params.taskId, undefined,
+      configurationCheck(context.request, 'task-execution', current => current)); }
     catch (error) {
       // Native starts this worker fire-and-forget, so an already-running task
       // still produces the controller's acknowledged response.
@@ -59,7 +69,8 @@ export function registerScheduledTaskRoutes(add: RouteRegistrar, { tasks, onErro
     const manager = required();
     if (!manager.has(context.params.taskId)) return notFound();
     let cancellation;
-    try { cancellation = manager.cancel(context.params.taskId); }
+    try { cancellation = manager.cancel(context.params.taskId,
+      configurationCheck(context.request, 'task-execution', current => current)); }
     catch (error) {
       // ScheduledTaskWorker.Cancel throws InvalidOperationException when the
       // task is Idle or Cancelling; ExceptionMiddleware exposes that as 500.

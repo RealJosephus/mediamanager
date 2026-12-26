@@ -147,6 +147,72 @@ test('one reviewed task permits a single trigger replacement and distinguishes a
   }
 });
 
+test('execution reviews survive progress but cannot start or cancel another run of the same task', { timeout: 20000 }, async () => {
+  const manager = new ScheduledTaskManager();
+  const application = await fixture({ tasks: manager });
+  const id = 'a447b4ddefc44e86b34cad6812933dfe';
+  const started = [Promise.withResolvers<(percent: number) => boolean>(), Promise.withResolvers<(percent: number) => boolean>()];
+  let runs = 0;
+  const extension = { create: () => new ScheduledTaskWorker({
+    clock: () => new Date('2026-01-01T10:00:00Z'),
+    definition: { id, key: 'Owned', name: 'Owned', category: 'Tests', defaultTriggers: [] },
+    run: async ({ signal, reportProgress }) => {
+      started[runs++].resolve(reportProgress);
+      if (!signal.aborted) await once(signal, 'abort');
+      signal.throwIfAborted();
+    },
+  }) };
+  const root = application.origin + '/ScheduledTasks/';
+  const read = async () => {
+    const response = await fetch(root + id + '?includeExecutionRevision=true');
+    assert.equal(response.status, 200);
+    const task = await response.json();
+    assert.match(task.ExecutionRevision, /^"[0-9a-f]{64}"$/u);
+    return task.ExecutionRevision as string;
+  };
+  const send = async (method: string, revision: string, suffix = '') => (await fetch(root + 'Running/' + id.toUpperCase() + suffix,
+    { method, headers: { 'If-Match': revision } })).status;
+  try {
+    const dispose = await manager.register(extension);
+    await manager.initialize();
+    const idle = await read();
+    assert.equal((await (await fetch(root + id)).json()).ExecutionRevision, undefined);
+    assert.equal((await (await fetch(application.origin + '/emby/ScheduledTasks/' + id + '?includeExecutionRevision=true')).json()).ExecutionRevision, undefined);
+    assert.ok((await (await fetch(root)).json()).every((row: Record<string, unknown>) => !('ExecutionRevision' in row)));
+    assert.equal(await send('POST', 'W/' + idle), 412);
+    assert.equal(await send('POST', 'bad'), 400);
+    assert.deepEqual((await Promise.all([send('POST', idle), send('POST', idle)])).sort(), [204, 412]);
+    const progress = await started[0].promise;
+    const running = await read();
+    assert.notEqual(running, idle);
+    assert.equal(progress(33), true);
+    assert.equal(await read(), running);
+    assert.equal(await send('DELETE', idle), 412);
+    const done = once(manager, 'completed');
+    assert.equal(await send('DELETE', running), 204);
+    assert.equal((await done)[0].Result.Status, 'Cancelled');
+    const next = await read();
+    assert.notEqual(next, idle);
+    assert.equal(await send('POST', idle), 412);
+    assert.equal(await send('POST', next), 204);
+    await started[1].promise;
+    assert.equal(await send('DELETE', running), 412);
+    assert.equal((await manager.get(id))?.State, 'Running');
+    const second = once(manager, 'completed');
+    assert.equal(await send('POST', await read(), '/Delete'), 204);
+    assert.equal((await second)[0].Result.Status, 'Cancelled');
+    const old = await read();
+    await dispose();
+    await manager.register(extension);
+    assert.equal(await send('POST', old), 412);
+    assert.notEqual(await read(), old);
+    assert.equal(runs, 2);
+  } finally {
+    await application.close();
+    await manager.close();
+  }
+});
+
 test('plugin tasks use case-insensitive GUIDs for registration and every HTTP operation', { timeout: 10000 }, async t => {
   const programDataPath = await mkdtemp(path.join(os.tmpdir(), 'mm-plugin-task-case-'));
   t.after(() => rm(programDataPath, { recursive: true, force: true }));

@@ -2,13 +2,15 @@ import { EventEmitter } from 'node:events';
 import { RefreshLibraryTaskWorker, refreshLibraryTaskId } from './refresh-library-task.js';
 import { operationFailure } from '../core/operation-failure.js';
 import type { RefreshLibraryTaskOptions, ScheduledTaskAdmission, ScheduledTaskEvent, ScheduledTaskEventName,
-  ScheduledTaskEvents, ScheduledTaskExecutionOptions, ScheduledTaskInfo, ScheduledTaskWorker } from './refresh-library-task.js';
+  ScheduledTaskEvents, ScheduledTaskExecutionOptions, ScheduledTaskInfo, ScheduledTaskWorker,
+  TaskExecutionIdentity } from './refresh-library-task.js';
 
 type TaskListener = (event: ScheduledTaskEvent) => void;
 type TaskWorkersRead = Pick<ScheduledTaskWorker, 'id' | 'name' | 'admitInfo'>;
 type TaskWorkersExecute = Pick<ScheduledTaskWorker, 'initialize' | 'close' | 'execute' | 'queueScheduled'
   | 'cancelIfRunningAndQueue' | 'cancel' | 'updateTriggers' | 'beginClose' | 'drainShutdown'>;
 type RegisteredTaskWorker = TaskWorkersRead & TaskWorkersExecute & {
+  executionIdentity?(): TaskExecutionIdentity;
   on(event: ScheduledTaskEventName, listener: TaskListener): unknown;
   off(event: ScheduledTaskEventName, listener: TaskListener): unknown;
   configurable?: boolean;
@@ -140,11 +142,16 @@ export class ScheduledTaskManager extends EventEmitter<ScheduledTaskEvents> {
 
   has(id: unknown) { return this.#find(id) !== undefined; }
 
-  get(id: unknown) { return this.#read(async () => {
+  get(id: unknown, capture?: (current: TaskExecutionIdentity) => void) { return this.#read(async () => {
     const worker = this.#find(id);
     if (!worker) return null;
     const owner = worker.admitInfo();
-    try { return await owner.info(); } finally { owner.release(); }
+    try {
+      // Read from the same registered worker, before a visibility provider
+      // can yield while preparing the public task details.
+      if (capture && worker.executionIdentity) capture(worker.executionIdentity());
+      return await owner.info();
+    } finally { owner.release(); }
   }); }
 
   #required(id: unknown) {
@@ -155,10 +162,21 @@ export class ScheduledTaskManager extends EventEmitter<ScheduledTaskEvents> {
     return worker;
   }
 
-  execute(id: unknown, options?: ScheduledTaskExecutionOptions) { return this.#required(id).execute(options); }
+  #reviewed(id: unknown, check?: (current: TaskExecutionIdentity) => void) {
+    const worker = this.#required(id);
+    if (check) {
+      if (!worker.executionIdentity) throw taskError(412, 'task-changed', 'Task execution identity unavailable.');
+      check(worker.executionIdentity());
+    }
+    return worker;
+  }
+
+  execute(id: unknown, options?: ScheduledTaskExecutionOptions, check?: (current: TaskExecutionIdentity) => void) {
+    return this.#reviewed(id, check).execute(options);
+  }
   queueScheduled(id: unknown, options?: ScheduledTaskExecutionOptions) { return this.#required(id).queueScheduled(options); }
   cancelIfRunningAndQueue(id: unknown, options?: ScheduledTaskExecutionOptions) { return this.#required(id).cancelIfRunningAndQueue(options); }
-  cancel(id: unknown) { return this.#required(id).cancel(); }
+  cancel(id: unknown, check?: (current: TaskExecutionIdentity) => void) { return this.#reviewed(id, check).cancel(); }
   updateTriggers(id: unknown, triggers: unknown, check?: (current: ScheduledTaskInfo) => void) {
     return this.#required(id).updateTriggers(triggers, check);
   }
