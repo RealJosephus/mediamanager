@@ -34,6 +34,7 @@ export type EmbyFacetPage = EmbyTagPage | {
 };
 export interface EmbyTagPage {
   facet: 'tags';
+  ids?: readonly string[];
   startIndex: number;
   limit?: number;
   descending: boolean;

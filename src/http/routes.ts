@@ -4,7 +4,7 @@ import { HttpResult, BindingError, noContent, notFound, badRequest, httpError, m
 import { validateUserBody } from './user-binding.js';
 import { embyListOptions } from './emby-list.js';
 import { embyChannelFilters, embyGuideWindow, embyTvPage } from './emby-live-tv.js';
-import { embyCreationTemplate, embyItemDetail, embyLibraryItem, embyLibraryPage, embyPreferencePatch, embyThemeMedia, embyUserResponse } from './emby-dto.js';
+import { embyCreationTemplate, embyItemDetail, embyLibraryItem, embyLibraryPage, embyNamedPage, embyPreferencePatch, embyThemeMedia, embyUserResponse } from './emby-dto.js';
 import type { SegmentReader } from './media-segment-routes.js';
 import { parsePlayedDate } from './date-binding.js';
 import { parseInvariantDate } from '../core/invariant-date-parse.js';
@@ -217,8 +217,11 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const id = optionalRequestUserId(context, requestedId);
     return id && !/^0{32}$/.test(id) ? await users.getUser(id) : null;
   }
+  const choiceIds = (context: QueryContext) => commaStringValues(context.query, 'ids').filter(Boolean)
+    .map(id => guidValue(id, 'ids', ''));
   const embyTagsPage = (context: RouteContext): EmbyTagPage => ({
     ...embyListOptions(context.query), enableTotalRecordCount: boolean(context, 'enableTotalRecordCount', true), facet: 'tags',
+    ids: choiceIds(context),
     startsWith: query(context, 'nameStartsWith'), lowerBound: query(context, 'nameStartsWithOrGreater'),
     upperBound: query(context, 'nameLessThan'),
   });
@@ -749,6 +752,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   add('GET', '/Studios', async context => {
     const input = {
       ...controllerDtoOptions(context),
+      ...(context.embyClient ? { namedQuery: { ids: choiceIds(context) } } : {}),
       parentId: guid(context, 'parentId'),
       startIndex: integer(context, 'startIndex'), limit: integer(context, 'limit'),
       includeItemTypes: commaEnums(context, 'includeItemTypes', itemKinds).map(String),
@@ -758,10 +762,11 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       nameStartsWithOrGreater: query(context, 'nameStartsWithOrGreater'), nameLessThan: query(context, 'nameLessThan'),
       enableTotalRecordCount: boolean(context, 'enableTotalRecordCount', true),
     };
-    if (input.includeItemTypes.length && !input.fields.includes('ItemCounts')) input.fields.push('ItemCounts');
+    if (!context.embyClient && input.includeItemTypes.length && !input.fields.includes('ItemCounts')) input.fields.push('ItemCounts');
     const user = await optionalRequestUser(context);
     requireSupportedDtoFields(input, 'Studios', ['ItemCounts']);
-    return library.queryNamedItems('Studio', input, { user });
+    const result = await library.queryNamedItems('Studio', input, { user });
+    return context.embyClient ? embyNamedPage(result) : result;
   });
   add('GET', '/Studios/{name}', async context => library.getStudioDto(namedDetailName(context, 'name'),
     { user: await optionalRequestUser(context) }));
@@ -782,7 +787,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     { user: await optionalRequestUser(context) }) ?? notFound());
   const namedList = async (context: UserContext, kind: string, { artist = false, albumArtists = false, autoMusicGenre = false } = {}) => {
     const input: ControllerDtoQuery & { includeItemTypes: string[]; namedQuery?: object } = {
-      ...controllerDtoOptions(context, { userData: artist }),
+      ...controllerDtoOptions(context, { userData: artist || context.embyClient }),
       parentId: guid(context, 'parentId'), startIndex: integer(context, 'startIndex'), limit: integer(context, 'limit'),
       includeItemTypes: commaEnums(context, 'includeItemTypes', itemKinds).map(String),
       excludeItemTypes: commaEnums(context, 'excludeItemTypes', itemKinds).map(String),
@@ -795,6 +800,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     try {
       const filterQuery = new URLSearchParams([...context.query].filter(([key]) => allowed.has(key.toLowerCase())));
       const namedQuery: ReturnType<typeof parseQuery> & { mediatypes?: string[] } = parseQuery(filterQuery, { allowNegativePaging: true });
+      if (context.embyClient && !artist) namedQuery.ids = choiceIds(context);
       input.namedQuery = namedQuery;
       if (artist) {
         const filters = commaEnums(context, 'filters', itemFilterNames).map(String)
@@ -808,11 +814,12 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       if (failureProperty(error, 'status') === 400) throw httpError(400, 'Error processing request.');
       throw error;
     }
-    if (input.includeItemTypes.length && !input.fields.includes('ItemCounts')) input.fields.push('ItemCounts');
+    if ((!context.embyClient || artist) && input.includeItemTypes.length && !input.fields.includes('ItemCounts')) input.fields.push('ItemCounts');
     const user = await optionalRequestUser(context);
     requireSupportedDtoFields(input, 'Named items', ['ItemCounts']);
-    return library.queryNamedItems(kind, input, { user, autoMusicGenre,
+    const result = await library.queryNamedItems(kind, input, { user, autoMusicGenre,
       ...(artist ? { itemValueTypes: albumArtists ? [1] : [0] } : {}) });
+    return context.embyClient && !artist ? embyNamedPage(result) : result;
   };
   add('GET', '/Genres', context => namedList(context, 'Genre', { autoMusicGenre: true }));
   add('GET', '/MusicGenres', context => namedList(context, 'MusicGenre'));

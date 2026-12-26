@@ -2548,7 +2548,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       }
       const mediaQuery = { includeitemtypes: input.includeItemTypes ?? [], excludeitemtypes: input.excludeItemTypes ?? [],
         mediatypes: extra.mediatypes ?? [] };
-      const nameFields = ['tags', 'officialratings', 'genres', 'genreids', 'studioids', 'years', 'isplayed',
+      const nameFields = ['ids', 'tags', 'officialratings', 'genres', 'genreids', 'studioids', 'years', 'isplayed',
         'isfavorite', 'likes', 'favoriteorlikes', 'sortby', 'sortorder'] as const;
       const nameQuery: PostgresItemQuery = {
         ...Object.fromEntries(nameFields.filter(key => extra[key] !== undefined

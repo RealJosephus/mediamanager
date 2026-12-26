@@ -148,6 +148,29 @@ test('Emby custom sections replay the recorded saved queries, account scope, ran
       headers: { Authorization: 'Emby Client="Emby Web", Token="' + token + '"', Accept: 'application/json', 'Content-Type': 'text/plain' } });
     return { status: reply.status, type: reply.headers.get('content-type'), text: await reply.text() };
   };
+  // Official run 51897320495 distinguishes the identity of a label from
+  // the identity of the media linking it. Parent access is still mandatory.
+  for (const [route, group, type] of [
+    ['MusicGenres', 'Genres', 'MusicGenre'], ['Studios', 'Studios', 'Studio'], ['Tags', 'Tags', undefined],
+  ] as const) {
+    const { Id, Name } = identities.selectors[group];
+    const find = async (query: string) => {
+      const result = await request('/' + route + '?UserId=' + reader.Id +
+        '&Recursive=true&EnableImages=false&EnableUserData=false&Limit=1&' + query, readerToken);
+      assert.equal(result.status, 200, route + ' ' + result.text);
+      return JSON.parse(result.text);
+    };
+    const match = { Id: wire(Id), Name, ...type ? { Type: type, ServerId: options.serverId } : {} };
+    const expected = { Items: [match], TotalRecordCount: 1 }, empty = { Items: [], TotalRecordCount: 0 };
+    assert.deepEqual(await find('Ids=' + wire(Id)), expected, route);
+    assert.deepEqual(await find('Ids=' + native('6')), empty, route);
+    assert.deepEqual(await find('Ids=' + wire('6') + ',' + native(Id) + '&IncludeItemTypes=Audio,Movie'), expected, route);
+    assert.deepEqual(await find('Ids=' + wire(Id) + '&StartIndex=1'), empty, route);
+    await access([group === 'Studios' ? '3' : '15']);
+    assert.deepEqual(await find('Ids=' + wire(Id)), empty, route + ' with library access revoked');
+    await access(Object.keys(identities.libraryNames));
+    assert.deepEqual(await find('Ids=' + wire(Id)), expected, route + ' with library access restored');
+  }
   let section = '';
   const bind = (value: Section) => {
     const body = structuredClone(value);

@@ -3,7 +3,7 @@ import type { ItemQuerySql } from '../database/postgres-item-query-contracts.js'
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.js';
 import { quoteIdentifier as q } from '../database/model.js';
-import { cleanValue, dtoId } from './records.js';
+import { cleanValue, dtoId, idKey } from './records.js';
 import type { ItemDto } from './dto-contracts.js';
 import { linkedFieldName } from '../metadata/fields.js';
 import type { EmbyTagPage } from './query.js';
@@ -47,7 +47,7 @@ export async function attachEmbyMetadata(db: PostgresDatabase, items: readonly I
 // the set of linked media, and must still pass through the user's item plan.
 const mediaScope = new Set(['userid', 'parentid', 'includeitemtypes', 'excludeitemtypes']);
 const missingLists = new Set(['genres', 'studios', 'tags', 'years', 'officialratings', 'mediatypes', 'artists', 'albums']);
-const missingIds = new Set(['ids', 'tagids', 'genreids', 'studioids', 'artistids', 'albumids', 'personids']);
+const missingIds = new Set(['tagids', 'genreids', 'studioids', 'artistids', 'albumids', 'personids']);
 const absent = new Set(['isfolder', 'isplayed', 'isfavorite', 'hasoverview', 'hasofficialrating', 'hasparentalrating']);
 
 export function embyTagScope(input: URLSearchParams) {
@@ -77,6 +77,7 @@ export async function queryEmbyTags(db: PostgresDatabase, plan: ItemQuerySql, pa
   const bind = (value: unknown) => '$' + values.push(value);
   const clean = `${sql.projection('tag."CleanValue"')} COLLATE "C"`;
   const conditions = ['tag."Type" = 4', 'tag."Value" IS NOT NULL', 'octet_length(tag."Value") > 0'];
+  if (page.ids?.length) conditions.push(`${sql.guidKey('tag."ItemValueId"')} = ANY(${bind(page.ids.map(idKey))}::text[])`);
   if (page.searchTerm) {
     // The full-text endpoint needs two characters in the whole query.
     // A one-letter prefix still participates alongside another word.

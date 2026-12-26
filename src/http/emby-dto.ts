@@ -105,6 +105,17 @@ export function embyLibraryPage(value: unknown, channelFallbackOnly = false) {
   }) };
 }
 
+export function embyNamedPage(value: unknown) {
+  if (!isObject(value) || !Array.isArray(value.Items)) return value;
+  const Items = value.Items.map(item => {
+    if (!isObject(item)) return item;
+    const { LocationType, ImageBlurHashes, MediaType, ...fields } = item;
+    if (MediaType && MediaType !== 'Unknown') fields.MediaType = MediaType;
+    return fields;
+  });
+  return { Items, TotalRecordCount: Items.length || !value.StartIndex ? value.TotalRecordCount : 0 };
+}
+
 export function embyThemeMedia(value: unknown) {
   const project = (page: unknown) => {
     if (!isObject(page) || !Array.isArray(page.Items)) throw new TypeError('Expected a theme media page.');

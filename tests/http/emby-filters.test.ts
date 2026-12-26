@@ -64,6 +64,13 @@ test('Emby film facets page only the labels from the authorized media query', as
   };
   const [total, names] = await tags();
   assert.equal(total, 10);
+  const choices = await (await get('/Tags?IncludeItemTypes=Movie')).json() as { Items: { Name: string; Id: string }[] };
+  const label = (name: string) => choices.Items.find(row => row.Name === name)!.Id;
+  const two = '&Ids=' + [label('Coast'), label('Snow')].join(',') + '&SortBy=Name';
+  assert.deepEqual(await tags(two + '&Limit=1'), [2, ['Coast']]);
+  assert.deepEqual(await tags(two + '&StartIndex=1&Limit=1'), [2, ['Snow']]);
+  assert.deepEqual(await tags(two, login.AccessToken), [1, ['Snow']]);
+  assert.deepEqual(await tags('&Ids=' + label('Coast'), login.AccessToken), [0, []]);
   assert.deepEqual(names.slice(0, 5).sort(), ['Alpine', 'Snow', 'Snow country', 'Snow valley', 'Southern snow']);
   assert.deepEqual(await tags('&EnableTotalRecordCount=false'), [10, names]);
   assert.deepEqual(await tags('&Limit=0'), [10, []]);
