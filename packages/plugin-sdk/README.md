@@ -201,6 +201,28 @@ await context.register('similar', {
 
 The host assigns a cache directory for each installation. The optional remote `cacheDuration` is a number of milliseconds or a function that returns one. Omit it or return `null` to skip saving new results.
 
+## Recording metadata
+
+Register a `recordingNfo` provider to render DVR sidecars when the administrator enables `SaveRecordingNFO`. The timer and guide fields in `PluginRecordingMetadata` are immutable snapshots. They exclude recording paths, artwork locations, private credentials and storage handles. `createdAt` is an ISO 8601 UTC timestamp shared by providers for this publication attempt.
+
+```ts
+import type { PluginActivationContext } from '@mediamanager/plugin-sdk/plugin-context';
+import { escapeXml } from '@mediamanager/plugin-sdk/core/xml';
+
+export async function activate(context: PluginActivationContext) {
+  await context.register('recordingNfo', {
+    priority: 10,
+    render({ series, program, timer }, { signal }) {
+      signal.throwIfAborted();
+      if (series || !timer.Tags?.includes('Sports') || !program.Name) return;
+      return { recording: '<movie><title>' + escapeXml(program.Name) + '</title></movie>' };
+    },
+  });
+}
+```
+
+Providers run in ascending integer priority, then registration order. The default priority is 0. The bundled NFO package uses 100. Returning `undefined` lets the next provider try. A successful response owns both sidecars for this attempt. Use a `movie` root for standalone recordings. For series return an `episodedetails` recording and optionally a `series` document rooted at `tvshow`. Each string may occupy up to 4 MiB in UTF-8. Both documents are checked before either is published. Invalid output fails the attempt. The host chooses destinations and exclusively creates missing sidecars through the recording's active storage mount. Existing files are preserved. Pass the supplied signal to asynchronous operations so cancellation and plugin shutdown can finish promptly.
+
 ## Reading archive entries
 
 The optional `archives` capability opens the original media of a metadata item through the host's storage mapping. Pass the item supplied to your provider and the operation signal. Set `zipOnly` when the container format requires ZIP. The host applies its archive size, entry count, decoder time and worker limits. Import the types from `@mediamanager/plugin-sdk/storage/archives`.

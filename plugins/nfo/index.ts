@@ -1,5 +1,6 @@
 import { namedConfigurationCodec } from '@mediamanager/plugin-sdk/configuration';
-import type { PluginCapabilities, PluginMetadataContextProvider } from '@mediamanager/plugin-sdk/plugin-context';
+import type { PluginCapabilities, PluginMetadataContextProvider, PluginRecordingNfoProvider } from '@mediamanager/plugin-sdk/plugin-context';
+import { recordingNfoProvider } from './recording.js';
 import { createNfoPlugin } from './plugin.js';
 import type { NfoPluginOptions } from './plugin.js';
 import type { ReadNfoConfiguration } from './configuration.js';
@@ -9,6 +10,7 @@ interface NfoActivationContext {
   logger?: NfoPluginOptions['logger'];
   onReady?(callback: (capabilities: PluginCapabilities) => unknown): void;
   register(kind: 'metadata', extension: ReturnType<typeof createNfoPlugin>): unknown;
+  register(kind: 'recordingNfo', extension: PluginRecordingNfoProvider): unknown;
   register(kind: 'context', extension: PluginMetadataContextProvider): unknown;
 }
 
@@ -16,6 +18,7 @@ export const configurationCodec = namedConfigurationCodec('xbmcmetadata');
 export const validateConfiguration = (values: unknown) => configurationCodec.validate(values);
 export async function activate(context: NfoActivationContext) {
   const getConfiguration = context.getConfiguration;
+  await context.register('recordingNfo', recordingNfoProvider(getConfiguration));
   context.onReady?.(async capabilities => {
     const metadataFiles = capabilities.metadataFiles;
     if (!capabilities.metadataEnabled || !metadataFiles) return;

@@ -835,15 +835,9 @@ export async function createRuntime(options: RuntimeOptions) {
         retainStorage: storage.retainGeneration,
         configuration: liveTv.admitRead(), mediaSources, folders: liveTvRecordingFolders, monitor: libraryMonitor,
         runBackground: operation => store.runDetached(() => libraryContext.withDetachedScope(operation)),
-        saveAssets: options => {
-          const nfoPlugin = plugins.entries('metadata').find(ext => 'configurationKey' in ext && ext.configurationKey === 'xbmcmetadata');
-          const releaseDateFormat = nfoPlugin
-            ? (namedConfiguration?.getCurrentConfiguration('xbmcmetadata') ?? componentNfoConfiguration).ReleaseDateFormat
-            : componentNfoConfiguration.ReleaseDateFormat;
-          return saveRecordingAssets({ ...options, library, onError,
-            releaseDateFormat,
-            downloadImage: (url, signal) => metadataImages.download(url, signal) });
-        },
+        saveAssets: options => saveRecordingAssets({ ...options, library, onError,
+          recordingNfo: plugins.entries('recordingNfo'),
+          downloadImage: (url, signal) => metadataImages.download(url, signal) }),
         queueLibraryScan: () => { void tasks.queueScheduled(refreshLibraryTaskId).catch(onError); } });
       liveTvTimers.dvr = dvr;
       library.options.isActiveRecording = item => dvr.isActiveRecording(item);

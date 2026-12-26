@@ -105,7 +105,7 @@ interface DvrOptions {
   folders?: { reconcile(): Work<unknown> };
   monitor?: { reportFileSystemChangeBeginning(filename: string): unknown; reportFileSystemChangeComplete(filename: string, refresh: boolean): unknown };
   searchSeries?(searchInfo: { Name?: Text; ProviderIds: Readonly<Record<string, string | null>> }, signal: AbortSignal): Work<readonly object[]>;
-  saveAssets?(options: Omit<RecordingAssetOptions, 'library' | 'downloadImage' | 'releaseDateFormat' | 'onError'>): Work<unknown>;
+  saveAssets?(options: Omit<RecordingAssetOptions, 'library' | 'downloadImage' | 'recordingNfo' | 'onError'>): Work<unknown>;
   runBackground(operation: () => Promise<void>): Work<unknown>;
   queueLibraryScan?(): Work<unknown>;
   onError?(error: unknown): unknown;

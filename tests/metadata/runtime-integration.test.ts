@@ -100,9 +100,11 @@ async function setup<Value extends object = {}>(t: import('node:test').TestConte
     logger: { error() {} },
     onReady(callback) { ready.push(callback); },
     register(...entry: [kind: 'metadata', extension: ReturnType<typeof import('../../plugins/nfo/plugin.js').createNfoPlugin>]
+      | [kind: 'recordingNfo', extension: import('../../src/plugins/plugin-context.js').PluginRecordingNfoProvider]
       | [kind: 'context', extension: Parameters<Activation['register']>[1]]) {
       if (entry[0] === 'metadata') pluginRegistry.register(entry[1]);
-      else extensions.push(entry[1]);
+      else if (entry[0] === 'context') extensions.push(entry[1]);
+      else assert.equal(typeof entry[1].render, 'function');
     },
   });
   for (const callback of ready) {

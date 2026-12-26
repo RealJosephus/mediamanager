@@ -1,4 +1,7 @@
 export type {
+  PluginRecordingMetadata,
+  PluginRecordingNfo,
+  PluginRecordingNfoProvider,
   PluginActivationContext,
   PluginAccountIdentity,
   PluginAuthenticationProvider,

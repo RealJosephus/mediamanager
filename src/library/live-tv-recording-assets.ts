@@ -1,9 +1,6 @@
-import { EOL } from 'node:os';
-import { escapeXml } from '../core/xml.js';
-import { formatInvariantDate } from '../core/invariant-date-format.js';
+import type { HostedRecordingNfoProvider, PluginRecordingMetadata } from '../plugins/recording-nfo.js';
 import { nativeGuid } from '../users/native.js';
 import { imagePathApi } from '../metadata/image-assets.js';
-import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
 import { guideProgramId } from './live-tv-guide-program.js';
 import { failureProperty } from '../core/operation-failure.js';
 import type { StorageFileSystem } from '../storage/files.js';
@@ -12,7 +9,6 @@ import type { LiveTvTimer } from './live-tv-state.js';
 
 type Work<Result> = Result | PromiseLike<Result>;
 type RecordingFileSystem = Pick<StorageFileSystem, 'writeFile' | 'mkdir' | 'copyFile'>;
-type XmlField = readonly [name: string, value: unknown];
 type TextArray = readonly (string | null)[] | null;
 type ProviderIds = Readonly<Record<string, string | null>> | ReadonlyMap<string, string | null> | null;
 type RecordingTimer = Partial<Pick<LiveTvTimer, 'ProgramId' | 'Tags' | 'Genres' | 'Name' | 'OfficialRating' | 'EpisodeTitle'
@@ -48,7 +44,7 @@ export interface RecordingAssetOptions {
   filename: string;
   seriesPath?: string | null;
   configuration: { SaveRecordingNFO?: boolean | null; SaveRecordingImages?: boolean | null };
-  releaseDateFormat?: string | null;
+  recordingNfo?: readonly HostedRecordingNfoProvider[];
   library: RecordingAssetLibrary;
   fileSystem: RecordingFileSystem;
   downloadImage(url: string, signal?: AbortSignal): Work<DownloadedImage>;
@@ -56,7 +52,6 @@ export interface RecordingAssetOptions {
   onError?(error: unknown): unknown;
 }
 
-const text = (value: unknown) => typeof value === 'string' && value.trim() ? value : undefined;
 const allowedLocalImageExtensions = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.tbn', '.svg']);
 function withinRoot(root: unknown, candidate: string) {
   if (typeof root !== 'string' || !root.trim()) return false;
@@ -71,63 +66,55 @@ function trustedLocalImagePath(candidate: unknown, library: RecordingAssetLibrar
   const roots = [library?.options?.metadataPath, library?.options?.dataPath].filter(value => typeof value === 'string' && value.trim());
   return !roots.length || roots.some(root => withinRoot(root, candidate));
 }
-const providerId = (program: ProviderIds | undefined, name: string) => {
-  const ids = program ?? {}, entries: readonly (readonly [string, string | null])[] = ids instanceof Map ? [...ids] : Object.entries(ids);
-  return entries.find(([key]) => ordinalIgnoreCaseEquals(key, name))?.[1];
-};
-const hasTag = (timer: RecordingTimer, name: string) => timer.Tags?.some(tag => ordinalIgnoreCaseEquals(tag, name));
-const fields = (name: string, values: TextArray | undefined) => (values ?? []).map((value): XmlField => [name, value]);
-
-function nfoDocument(element: string, values: readonly XmlField[]) {
-  const declaration = '\ufeff<?xml version="1.0" encoding="utf-8" standalone="yes"?>';
-  const body = values.filter(([, value]) => value != null).map(([name, value]) => value === '' ? `  <${name} />`
-    : `  <${name}>${escapeXml(value).replaceAll(/\r\n|\r|\n/gu, EOL)}</${name}>`);
-  return Buffer.from([declaration, `<${element}>`, ...body, `</${element}>`].join(EOL));
+function recordingMetadata(timer: RecordingTimer, program: RecordingAssetProgram, series: boolean): PluginRecordingMetadata {
+  // Native guide rows and timers can also hold paths, image URLs and
+  // scheduling state. Project only the fields needed for publication.
+  const strings = (values: TextArray | undefined) => values && Object.freeze([...values]);
+  const ids = (values: ProviderIds | undefined) => values && Object.freeze(
+    Object.fromEntries(values instanceof Map ? values : Object.entries(values)));
+  return Object.freeze({
+    series, createdAt: new Date().toISOString(),
+    timer: Object.freeze({
+      Name: timer.Name, EpisodeTitle: timer.EpisodeTitle, OfficialRating: timer.OfficialRating,
+      IsMovie: timer.IsMovie, IsRepeat: timer.IsRepeat, Tags: strings(timer.Tags), Genres: strings(timer.Genres),
+      SeriesProviderIds: ids(timer.SeriesProviderIds),
+    }),
+    program: Object.freeze({
+      Name: program.Name, Genres: strings(program.Genres), PremiereDate: program.PremiereDate, Overview: program.Overview,
+      ProviderIds: ids(program.ProviderIds), IndexNumber: program.IndexNumber, ParentIndexNumber: program.ParentIndexNumber,
+      OriginalTitle: program.OriginalTitle, ProductionYear: program.ProductionYear, OfficialRating: program.OfficialRating,
+      CommunityRating: program.CommunityRating, CriticRating: program.CriticRating, Tagline: program.Tagline, Studios: strings(program.Studios),
+    }),
+  });
 }
 
-async function createNfo(fileSystem: RecordingFileSystem, filename: string, element: string, values: readonly XmlField[]) {
-  try { await fileSystem.writeFile(filename, nfoDocument(element, values), { flag: 'wx' }); }
+async function createSidecar(fileSystem: RecordingFileSystem, filename: string, xml: string, signal: AbortSignal) {
+  signal.throwIfAborted();
+  try { await fileSystem.writeFile(filename, Buffer.from(xml), { flag: 'wx', signal }); }
   catch (error) { const code = failureProperty(error, 'code'); if (code !== 'EEXIST' && code !== 'already-exists') throw error; }
 }
 
-export async function saveRecordingAssets({ timer, filename, seriesPath, configuration, releaseDateFormat,
+export async function saveRecordingAssets({ timer, filename, seriesPath, configuration, recordingNfo = [],
   library, fileSystem, downloadImage, signal, onError }: RecordingAssetOptions) {
-  if (!configuration.SaveRecordingNFO && !configuration.SaveRecordingImages) return;
+  const publishNfo = configuration.SaveRecordingNFO && recordingNfo.length > 0;
+  if (!publishNfo && !configuration.SaveRecordingImages) return;
+  signal?.throwIfAborted();
   const guide = timer.ProgramId ? await library.itemCreation.getItemById(nativeGuid(guideProgramId(timer.ProgramId))) : null;
   const program: RecordingAssetProgram = guide ??
     { ...timer, PremiereDate: timer.OriginalAirDate, IndexNumber: timer.EpisodeNumber, ParentIndexNumber: timer.SeasonNumber };
   const api = imagePathApi(filename), destination = api.dirname(filename), stem = api.basename(filename, api.extname(filename));
   await fileSystem.mkdir(destination, { recursive: true, signal });
-  const sports = hasTag(timer, 'Sports'), kids = hasTag(timer, 'Kids'), news = hasTag(timer, 'News');
-  if (configuration.SaveRecordingNFO) {
-    const genres = [...(program.Genres ?? [])];
-    for (const genre of [sports && 'Sports', kids && 'Kids', kids && 'Children', news && 'News'].filter(value => typeof value === 'string')) {
-      if (!genres.some(value => ordinalIgnoreCaseEquals(value, genre))) genres.push(genre);
+  if (publishNfo) {
+    const input = recordingMetadata(timer, program, !!seriesPath);
+    for (const owner of [...recordingNfo].sort((a, b) => a.priority - b.priority)) {
+      if (await owner.provide(input, signal, async (documents, active) => {
+        if (seriesPath && documents.series) {
+          await fileSystem.mkdir(seriesPath, { recursive: true, signal: active });
+          await createSidecar(fileSystem, api.join(seriesPath, 'tvshow.nfo'), documents.series, active);
+        }
+        await createSidecar(fileSystem, api.join(destination, stem + '.nfo'), documents.recording, active);
+      })) break;
     }
-    if (seriesPath) {
-      await fileSystem.mkdir(seriesPath, { recursive: true, signal });
-      await createNfo(fileSystem, api.join(seriesPath, 'tvshow.nfo'), 'tvshow', [
-        ['id', providerId(timer.SeriesProviderIds, 'Tvdb')], ['imdb_id', providerId(timer.SeriesProviderIds, 'Imdb')],
-        ['tmdbid', providerId(timer.SeriesProviderIds, 'Tmdb')], ['zap2itid', providerId(timer.SeriesProviderIds, 'Zap2It')],
-        ['title', text(timer.Name)], ['mpaa', text(timer.OfficialRating)], ...fields('genre', timer.Genres),
-      ]);
-    }
-    const now = new Date();
-    const premiereDate = program.PremiereDate ?? (seriesPath && !timer.IsRepeat ? now : undefined);
-    const airDate = premiereDate && formatInvariantDate(premiereDate, releaseDateFormat ?? 'yyyy-MM-dd', { localTime: true });
-    const overview = (program.Overview ?? '').replace(/<[^>]*>/gu, '').replaceAll('&quot;', "'");
-    const imdb = providerId(program.ProviderIds, 'Imdb'), tvdb = providerId(program.ProviderIds, 'Tvdb'), tmdb = providerId(program.ProviderIds, 'Tmdb');
-    const lock = !seriesPath && (!timer.IsMovie || sports || news) && !imdb && !tvdb && !tmdb;
-    const content: XmlField[] = seriesPath ? [
-      ['title', text(timer.EpisodeTitle)], ['aired', airDate], ['episode', program.IndexNumber], ['season', program.ParentIndexNumber],
-    ] : [['title', text(program.Name)], ['originaltitle', text(program.OriginalTitle)], ['premiered', airDate], ['releasedate', airDate]];
-    await createNfo(fileSystem, api.join(destination, stem + '.nfo'), seriesPath ? 'episodedetails' : 'movie', [
-      ...content, ['dateadded', now.toISOString().slice(0, 19).replace('T', ' ')], ['year', program.ProductionYear],
-      ['mpaa', text(program.OfficialRating)], ['plot', overview], ['rating', program.CommunityRating], ...fields('genre', genres),
-      ['collectionnumber', providerId(program.ProviderIds, 'TmdbCollection')], ['id', seriesPath ? undefined : imdb], ['imdbid', imdb],
-      ['tvdbid', tvdb], ['tmdbid', tmdb], ['lockdata', lock ? 'true' : undefined], ['criticrating', program.CriticRating],
-      ['tagline', text(program.Tagline)], ...fields('studio', program.Studios),
-    ]);
   }
   if (!configuration.SaveRecordingImages) return;
   const names = { Primary: 'poster', Thumb: 'landscape', Backdrop: 'fanart', Logo: 'logo' };

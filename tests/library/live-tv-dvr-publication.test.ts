@@ -18,6 +18,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { LocalAdapter } from '../../plugins/local/adapter.js';
+import { recordingNfoProvider } from '../../plugins/nfo/recording.js';
+import { hostedRecordingNfoProvider } from '../../src/plugins/recording-nfo.js';
 import { LiveTvDvr } from '../../src/library/live-tv-dvr.js';
 import { saveRecordingAssets } from '../../src/library/live-tv-recording-assets.js';
 import { planSeriesEpisodes } from '../../src/library/live-tv-series-schedule.js';
@@ -27,6 +29,11 @@ import { StorageFileSystem } from '../../src/storage/files.js';
 import { IdentityAccessMap, StorageError, StorageRegistry, VirtualFileSystem } from '../../src/storage/index.js';
 import { MemoryStorageAdapter } from '../../src/storage/testing/memory-adapter.js';
 import { openStorageFixture } from '../storage/configured-fixture.ts';
+
+function recordingProviders(ReleaseDateFormat = 'yyyy-MM-dd') {
+  return [hostedRecordingNfoProvider(recordingNfoProvider(() => ({ ReleaseDateFormat })),
+    new AbortController().signal, () => true, pending => pending)];
+}
 
 const footage = Buffer.alloc(3760, 0x47), foreign = Buffer.alloc(footage.length, 0x11);
 
@@ -143,7 +150,7 @@ test('DVR writes the configured local release date to movie and episode NFOs', {
       OriginalAirDate: new Date(2024, 2, 7, 13, 24).toISOString() });
     const { dvr, completed } = fixture.newDvr(100);
     (dvr.configuration as WritableTestDouble<typeof dvr.configuration>).getConfiguration = async () => ({ RecordingPath: fixture.recordingRoot, SaveRecordingNFO: true });
-    (dvr as WritableTestDouble<typeof dvr>).saveAssets = (options) => saveRecordingAssets(testDouble<NonNullable<import('../../src/library/live-tv-recording-assets.js').RecordingAssetOptions>>({ ...options, library: dvr.library, releaseDateFormat: 'dd MMMM yyyy HH:mm' }));
+    (dvr as WritableTestDouble<typeof dvr>).saveAssets = (options) => saveRecordingAssets(testDouble<NonNullable<import('../../src/library/live-tv-recording-assets.js').RecordingAssetOptions>>({ ...options, library: dvr.library, recordingNfo: recordingProviders('dd MMMM yyyy HH:mm') }));
     await dvr.start(); await completed; await dvr.close();
     assert.deepEqual(fixture.failures, []);
     const recorded = path.parse(fixture.timer.RecordingPath!);
@@ -194,7 +201,7 @@ test('DVR separates same-name series by the first provider result and uses the p
       signal.throwIfAborted(); return results;
     };
     (dvr.configuration as WritableTestDouble<typeof dvr.configuration>).getConfiguration = async () => ({ RecordingPath: fixture.recordingRoot, SaveRecordingNFO: true });
-    (dvr as WritableTestDouble<typeof dvr>).saveAssets = (options) => saveRecordingAssets(testDouble<NonNullable<import('../../src/library/live-tv-recording-assets.js').RecordingAssetOptions>>({ ...options, library: dvr.library }));
+    (dvr as WritableTestDouble<typeof dvr>).saveAssets = (options) => saveRecordingAssets(testDouble<NonNullable<import('../../src/library/live-tv-recording-assets.js').RecordingAssetOptions>>({ ...options, library: dvr.library, recordingNfo: recordingProviders() }));
     await dvr.start(); await completed; await dvr.close();
     const folder = path.join(fixture.recordingRoot, 'Same Show' + (results.length ? ' (' + results[0].ProductionYear + ')' : ''));
     assert.equal(path.dirname(fixture.timer.RecordingPath!), path.join(folder, 'Season 1'));
@@ -377,7 +384,7 @@ test('DVR writes a playable TS and a sidecar through independent configured bind
 
   const { dvr, completed } = fixture.newDvr(100);
   Object.assign(dvr, { fileSystem: storage.fileSystem, mediaFileSystem: storage.mediaFileSystem, retainStorage: storage.retainGeneration,
-    saveAssets: <Options extends object>(options: Options) => saveRecordingAssets(testDouble<NonNullable<import('../../src/library/live-tv-recording-assets.js').RecordingAssetOptions>>({ ...options, library: dvr.library })) });
+    saveAssets: <Options extends object>(options: Options) => saveRecordingAssets(testDouble<NonNullable<import('../../src/library/live-tv-recording-assets.js').RecordingAssetOptions>>({ ...options, library: dvr.library, recordingNfo: recordingProviders() })) });
   (dvr.configuration as WritableTestDouble<typeof dvr.configuration>).getConfiguration = async () => ({ RecordingPath: recordingRoot, SaveRecordingNFO: true });
   await dvr.start(); await completed;
   const identity = fixture.timer.RecordingPath;

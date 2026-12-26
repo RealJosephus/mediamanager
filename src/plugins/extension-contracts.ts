@@ -13,6 +13,7 @@ import type { PluginMetadataContextProvider } from './metadata-context.js';
 import type { PluginConfigurationPage } from './plugin-context.js';
 import type { PluginSimilarItem, PluginSimilarProvider } from './similar-provider.js';
 import type { PluginSearchProvider } from './search-provider.js';
+import type { PluginRecordingNfoProvider } from './recording-nfo.js';
 import type { PluginAuthenticationProvider, PluginPasswordResetProvider } from './account-provider.js';
 import type { LiveTvTunerProvider } from './tuner-provider-types.js';
 
@@ -68,6 +69,7 @@ export interface PluginExtensionMap {
   similar: PluginSimilarProvider;
   search: PluginSearchProvider;
   metadata: MetadataExtension;
+  recordingNfo: PluginRecordingNfoProvider;
   intro: PluginIntroProvider;
   mediaSegment: SegmentProvider;
   route: PluginRouteExtension;
