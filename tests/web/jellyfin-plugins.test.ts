@@ -40,7 +40,7 @@ const entry = `export async function activate(context) {
   });
 }`;
 
-test('Jellyfin Web installs, configures, upgrades, disables, enables and removes a third-party Node package', { timeout: 240000 }, async t => {
+test('Jellyfin Web manages a repository and installs, configures, upgrades, disables, enables and removes a third-party Node package', { timeout: 240000 }, async t => {
   const repository = await mkdtemp(path.join(tmpdir(), 'dashboard-repository-'));
   t.after(() => rm(repository, { recursive: true, force: true }));
   const source = path.join(repository, 'reading-list');
@@ -54,12 +54,41 @@ test('Jellyfin Web installs, configures, upgrades, disables, enables and removes
     await writeFile(path.join(source, 'index.js'), entry.replace('List title<input', label + '<input'));
   }
   await publish(version, 'List title');
+  const archived = { Name: 'Archived catalog', Url: pathToFileURL(source).href, Enabled: false };
+  const feed = { Name: 'Reading catalog', Url: repositoryUrl, Enabled: true };
   const { fixture, client, page, signIn, check } = await administrator(t, async server => {
     const result = await server.administratorRequest('/Repositories', {
-      method: 'POST', body: [{ Name: 'Reading catalog', Url: repositoryUrl, Enabled: true }],
+      method: 'POST', body: [archived],
     });
     assert.equal(result.status, 204);
   });
+  const responsesOn = (tab: typeof page) => (method: string, pathname: string) => tab.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === fixture.origin && url.pathname.toLowerCase() === pathname.toLowerCase()
+      && response.request().method() === method;
+  });
+  const responseFor = responsesOn(page);
+  const repositories = client.origin + '/index.html#/dashboard/plugins/repositories';
+  const readRepositories = async () => {
+    const response = await fixture.administratorRequest('/Repositories');
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  await page.goto(repositories);
+  const directory = page.locator('#repositories');
+  await directory.getByText(archived.Name, { exact: true }).waitFor();
+  await directory.getByRole('button', { name: 'New Repository', exact: true }).click();
+  const form = page.getByRole('dialog').filter({ hasText: 'New Repository' });
+  await form.locator('input[name="Name"]').fill(feed.Name);
+  await form.locator('input[name="Url"]').fill(feed.Url);
+  assert.deepEqual(await readRepositories(), [archived]);
+  const [added] = await Promise.all([
+    responseFor('POST', '/Repositories'), form.getByRole('button', { name: 'Add', exact: true }).click(),
+  ]);
+  assert.equal(added.status(), 204);
+  assert.deepEqual(added.request().postDataJSON(), [archived, feed]);
+  await directory.getByText(feed.Name, { exact: true }).waitFor();
+  assert.deepEqual(await readRepositories(), [archived, feed]);
   const catalog = await fixture.administratorRequest('/Packages');
   assert.equal(catalog.status, 200);
   const packages: Array<{ name: string; guid: string; versions: Array<{ version: string; repositoryUrl: string }> }> =
@@ -69,15 +98,13 @@ test('Jellyfin Web installs, configures, upgrades, disables, enables and removes
   assert.equal(matches.length, 1);
   const pluginId = matches[0].guid;
   assert.ok(pluginId);
-  const responsesOn = (tab: typeof page) => (method: string, pathname: string) => tab.waitForResponse(response => {
-    const url = new URL(response.url());
-    return url.origin === fixture.origin && url.pathname.toLowerCase() === pathname.toLowerCase()
-      && response.request().method() === method;
-  });
-  const responseFor = responsesOn(page);
   const settings = '/Plugins/' + pluginId + '/Configuration';
   const dashboard = client.origin + '/index.html#/dashboard/plugins/' + pluginId + '?name=' + name;
-  await page.goto(dashboard);
+  await page.goto(client.origin + '/index.html#/dashboard/plugins');
+  const plugins = page.locator('#pluginsPage');
+  await plugins.getByRole('button', { name: 'Available', exact: true }).click();
+  await plugins.getByLabel('Search', { exact: true }).fill(name);
+  await plugins.locator('a[href*="' + pluginId + '"]').click();
   const details = page.locator('#addPluginPage');
   await details.getByRole('heading', { name, exact: true }).waitFor();
   const install = details.getByRole('button', { name: 'Install', exact: true });
@@ -187,5 +214,28 @@ test('Jellyfin Web installs, configures, upgrades, disables, enables and removes
   ]);
   assert.equal(removed.status(), 204);
   await review('Removed');
+  const { page: manager } = await signIn(fixture.username, fixture.password, fixture.userId, true);
+  await manager.goto(repositories);
+  const row = manager.locator('#repositories li').filter({ hasText: feed.Name });
+  await row.getByText(feed.Url, { exact: true }).waitFor();
+  const remove = row.getByRole('button', { name: 'Remove', exact: true });
+  const prompt = manager.locator('[role="dialog"],[role="alertdialog"]').filter({ hasText: 'Delete repository?' });
+  await remove.click();
+  await prompt.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await prompt.waitFor({ state: 'hidden' });
+  assert.deepEqual(await readRepositories(), [archived, feed]);
+  await remove.click();
+  const [deleted] = await Promise.all([
+    responsesOn(manager)('POST', '/Repositories'), prompt.getByRole('button', { name: 'Delete', exact: true }).click(),
+  ]);
+  assert.equal(deleted.status(), 204);
+  assert.deepEqual(deleted.request().postDataJSON(), [archived]);
+  await row.waitFor({ state: 'hidden' });
+  await manager.locator('#repositories').getByText(archived.Name, { exact: true }).waitFor();
+  assert.deepEqual(await readRepositories(), [archived]);
+  const after = await fixture.administratorRequest('/Packages');
+  assert.equal(after.status, 200);
+  const remaining: typeof packages = await after.json();
+  assert.ok(!remaining.some(pkg => pkg.guid === pluginId));
   check({ pluginId, version, release });
 });
