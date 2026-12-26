@@ -145,7 +145,7 @@ export async function serveWebClient(root: string) {
     }) };
 }
 
-export type WebLibrary = boolean | 'photos' | 'collections' | 'series' | 'concert' | 'album' | 'books' | 'spoken';
+export type WebLibrary = boolean | 'photos' | 'collections' | 'series' | 'concert' | 'album' | 'books' | 'spoken' | 'captions';
 
 /** Import the current native database, then use the production entry and public APIs. */
 export async function createWebServerFixture({ populated = false, audioFixture, resumePlayback = false, timeline = false,
@@ -284,7 +284,15 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       await writeFile(path.join(movieDirectory, 'movie.nfo'), '<movie><title>Web feature</title><year>2026</year><plot>Controlled media for the unmodified Web client.</plot><runtime>2</runtime></movie>');
       await copyFile(new URL('../images/fixtures/processor/single.png', import.meta.url), path.join(movieDirectory, 'poster.png'));
       const files: Partial<Record<string, { bytes: number; sha256: string; }>> = {};
-      for (const name of ['Web feature (2026).mp4', 'movie.nfo', 'poster.png']) {
+      const entries = ['Web feature (2026).mp4', 'movie.nfo', 'poster.png'];
+      if (populated === 'captions') {
+        for (const language of ['spa', 'por']) {
+          const name = 'Web feature (2026).' + language + '.srt';
+          await writeFile(path.join(movieDirectory, name), '1\n00:00:00,000 --> 00:04:00,000\nReceiver captions ' + language + '\n\n');
+          entries.push(name);
+        }
+      }
+      for (const name of entries) {
         const bytes = await readFile(path.join(movieDirectory, name));
         files[name] = { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
       }
