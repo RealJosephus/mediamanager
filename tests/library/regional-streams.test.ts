@@ -41,3 +41,30 @@ test('regional tags rank the exact track before the base language and retain leg
   );
   assert.equal(source.DefaultAudioStreamIndex, 2);
 });
+
+test('regional subtitle ranking preserves flag precedence, score order, forced selection and explicit off', () => {
+  const tracks = [
+    { Type: 'Audio', Index: 1, Language: 'eng' },
+    { Type: 'Subtitle', Index: 2, Language: 'por' },
+    { Type: 'Subtitle', Index: 3, Language: 'PT-BR' },
+  ];
+  type Track = NonNullable<NonNullable<Parameters<typeof selectDefaultTracks>[0]['MediaStreams']>[number]>;
+  function choose(mode: string, base: Partial<Track> = {}, regional: Partial<Track> = {}, saved?: number) {
+    const streams: Track[] = [tracks[0], { ...tracks[1], ...base }, { ...tracks[2], ...regional }];
+    const source: Parameters<typeof selectDefaultTracks>[0] = { MediaStreams: streams, DefaultSubtitleStreamIndex: 2 };
+    selectDefaultTracks(source, { MediaType: 'Video' }, { SubtitleLanguagePreference: 'pt-br', SubtitleMode: mode,
+      RememberSubtitleSelections: true }, { SubtitleStreamIndex: saved });
+    return { selected: source.DefaultSubtitleStreamIndex, streams };
+  }
+  const automatic = choose('Always');
+  assert.equal(automatic.selected, 3);
+  assert.ok(automatic.streams[2].Score! > automatic.streams[1].Score!);
+  assert.equal(choose('Smart').selected, 3);
+  assert.equal(choose('Always', { IsExternal: true }).selected, 2);
+  assert.equal(choose('Default', { IsDefault: true }, { IsDefault: true }).selected, 3);
+  assert.equal(choose('Default', { IsDefault: true }).selected, 2);
+  assert.equal(choose('OnlyForced', { IsForced: true }, { IsForced: true }).selected, 3);
+  assert.equal(choose('Always', {}, { IsForced: true }).selected, 2);
+  assert.equal(choose('Always', {}, {}, -1).selected, -1);
+  assert.equal(choose('None', {}, {}, 3).selected, undefined);
+});

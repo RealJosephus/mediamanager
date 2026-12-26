@@ -291,13 +291,18 @@ export function selectDefaultTracks(source: TrackSource, item: TrackItem, user: 
   }
   else {
     // The original-language branch requires the stream list to be present.
-    let originalTrack: NullableTrack | undefined;
+    let originalIndex = -1;
     if (original && !config.PlayDefaultAudioTrack) {
-      if (streams == null) throw new TypeError(`Cannot read properties of ${streams} (reading 'find')`);
-      originalTrack = streams.find(stream => isAudioTrack(stream) && stream.IsOriginal);
+      if (streams == null) throw new TypeError(`Cannot read properties of ${streams} (reading 'findIndex')`);
+      originalIndex = streams.findIndex(stream => isAudioTrack(stream) && stream.IsOriginal);
     }
     if (original && config.PlayDefaultAudioTrack) source.DefaultAudioStreamIndex = defaultAudio(linqStreams(), normalizeLanguage(originalLanguage), true);
-    else if (originalTrack && (!originalLanguage?.trim() || normalizeLanguage(originalTrack.Language).includes(normalizeLanguage(originalLanguage)[0]))) source.DefaultAudioStreamIndex = originalTrack.Index;
+    // MediaSourceManager returns the list position only on the IsOriginal branch.
+    // A provider can number its streams sparsely, unlike ordinary files.
+    else if (originalIndex >= 0 && (!originalLanguage?.trim()
+      || normalizeLanguage(streams?.[originalIndex]?.Language).includes(normalizeLanguage(originalLanguage)[0]))) {
+      source.DefaultAudioStreamIndex = originalIndex;
+    }
     else {
       source.DefaultAudioStreamIndex = defaultAudio(linqStreams(), audioPreferred, config.PlayDefaultAudioTrack);
       if (config.PlayDefaultAudioTrack) source.DefaultAudioIndexSource = (source.DefaultAudioIndexSource ?? 0) | 1;
@@ -308,12 +313,27 @@ export function selectDefaultTracks(source: TrackSource, item: TrackItem, user: 
   const availableStreams = linqStreams();
   const savedSubtitle = availableStreams.find(stream => isSubtitleTrack(stream) && stream.Index === data.SubtitleStreamIndex);
   if (allowRemembering && config.RememberSubtitleSelections && mode !== 'None' && data.SubtitleStreamIndex != null && (data.SubtitleStreamIndex === -1 || savedSubtitle && (mode !== 'OnlyForced' || savedSubtitle.IsForced))) { source.DefaultSubtitleStreamIndex = data.SubtitleStreamIndex; return; }
-  if (mode === 'None') return;
+  if (mode === 'None' || !['Default', 'Smart', 'Always', 'OnlyForced'].includes(mode)) {
+    // A provider can supply its own index. A disabled selector must replace it.
+    source.DefaultSubtitleStreamIndex = undefined;
+    return;
+  }
   const preferred = normalizeLanguage(config.SubtitleLanguagePreference);
   const audioLanguage = availableStreams.find(stream => isAudioTrack(stream) && stream.Index === source.DefaultAudioStreamIndex)?.Language;
   const subtitles = availableStreams.filter(isSubtitleTrack);
-  const flags = (stream: PlaybackTrack) => [stream.IsExternal, stream.IsDefault, !stream.IsForced && matches(stream.Language, preferred), stream.IsForced && matches(stream.Language, preferred), stream.IsForced && undefinedLanguage(stream.Language), stream.IsForced];
-  const sorted = [...subtitles].sort((a, b) => { const left = flags(a), right = flags(b); for (let index = 0; index < left.length; index++) if (left[index] !== right[index]) return Number(right[index]) - Number(left[index]); return 0; });
+  // Match MediaStreamSelector's stable ordering. An exact regional match wins
+  // over a base-language fallback only after external, default and forced flags.
+  const sorted = subtitles.map(stream => {
+    const rank = preferred.findIndex(language => equal(language, stream.Language));
+    const match = preferred.length === 0 || rank >= 0;
+    return { stream, rank: rank < 0 ? preferred.length : rank, match, forced: !!stream.IsForced };
+  }).sort((a, b) => Number(!!b.stream.IsExternal) - Number(!!a.stream.IsExternal)
+    || Number(!!b.stream.IsDefault) - Number(!!a.stream.IsDefault)
+    || Number(!b.forced && b.match) - Number(!a.forced && a.match)
+    || Number(b.forced && b.match) - Number(a.forced && a.match)
+    || a.rank - b.rank
+    || Number(b.forced && undefinedLanguage(b.stream.Language)) - Number(a.forced && undefinedLanguage(a.stream.Language))
+    || Number(b.forced) - Number(a.forced)).map(entry => entry.stream);
   const audioMatches = preferred.some(value => equal(value, audioLanguage));
   const filtered = (values: readonly PlaybackTrack[]) => mode === 'Default' ? values.filter(stream => stream.IsExternal || stream.IsDefault || stream.IsForced) : mode === 'Smart' && !audioMatches ? values.filter(stream => matches(stream.Language, preferred)) : mode === 'Always' ? values.filter(stream => !stream.IsForced && matches(stream.Language, preferred)) : forcedStreams(values, preferred);
   const candidates = filtered(sorted);

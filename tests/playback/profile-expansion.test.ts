@@ -37,7 +37,8 @@ test('track selection retains native preference flags without exposing them in J
     [{ AudioLanguagePreference: 'English' }, {}, 4, 2],
     [{ AudioLanguagePreference: 'English', PlayDefaultAudioTrack: true }, {}, 8, 3],
     [{ RememberAudioSelections: true, AudioLanguagePreference: 'English', PlayDefaultAudioTrack: true }, { AudioStreamIndex: 4 }, 4, 4],
-    [{ AudioLanguagePreference: 'OriginalLanguage' }, {}, 8, 0],
+    // MediaSourceManager.FindIndex returns a position for an original track.
+    [{ AudioLanguagePreference: 'OriginalLanguage' }, {}, 2, 0],
     [{ AudioLanguagePreference: 'OriginalLanguage', PlayDefaultAudioTrack: true }, {}, 8, 0],
   ] satisfies [
     NonNullable<Parameters<typeof selectDefaultTracks>[2]['Configuration']>,

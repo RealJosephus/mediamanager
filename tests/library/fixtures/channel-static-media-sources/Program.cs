@@ -65,7 +65,10 @@ var appHost = Stub.Make<IServerApplicationHost>((method, values) => method.Name 
     "get_SystemId" => "channel-static-component", "ExpandVirtualPath" or "ReverseVirtualPath" => values![0], _ => Stub.Default(method.ReturnType)
 });
 var localization = Stub.Make<ILocalizationManager>((method, values) => method.Name == "FindLanguageInfo" ? (string)values![0]! switch {
-    "eng" or "en" => new CultureDto("English", "English", "en", ["eng"]), "zho" or "zh" => new CultureDto("Chinese", "Chinese", "zh", ["zho", "chi"]), _ => null
+    "eng" or "en" => new CultureDto("English", "English", "en", ["eng"]),
+    "zho" or "zh" => new CultureDto("Chinese", "Chinese", "zh", ["zho", "chi"]),
+    "zh-hans" => new CultureDto("Chinese (Simplified)", "Chinese (Simplified)", "zh-hans", ["zho", "chi"]),
+    _ => null
 } : Stub.Default(method.ReturnType));
 BaseItem.ConfigurationManager = config; BaseItem.Logger = NullLogger<BaseItem>.Instance; BaseItem.LocalizationManager = localization;
 BaseItem.MediaSegmentManager = Stub.Make<IMediaSegmentManager>((method, _) => method.Name == "IsTypeSupported" ? false : throw new InvalidOperationException("Segments cannot execute."));
