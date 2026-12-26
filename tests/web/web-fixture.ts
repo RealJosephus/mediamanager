@@ -369,9 +369,12 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
     };
     application = await start();
     const origin = `http://127.0.0.1:${application.networkHost.listeners.find((entry) => entry.scheme === 'http')!.port}`;
-    const administratorRequest = async (pathname: string, { method = 'GET', body }: { method?: string; body?: unknown } = {}) => {
+    const administratorRequest = async (pathname: string, { method = 'GET', body, client }: {
+      method?: string; body?: unknown; client?: 'Emby Web' | 'Jellyfin Web';
+    } = {}) => {
+      const declaration = client ? `Client="${client}", ` : '';
       const response = await fetch(`${origin}${pathname}`, {
-        method, headers: { Authorization: `MediaBrowser Token="${administratorToken}"`, 'Content-Type': 'application/json' },
+        method, headers: { Authorization: `MediaBrowser ${declaration}Token="${administratorToken}"`, 'Content-Type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) })
       });
       preparation.requests!.push({ pathname, method, status: response.status,

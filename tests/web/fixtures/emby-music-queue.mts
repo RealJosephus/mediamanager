@@ -44,7 +44,7 @@ export async function playEmbyCopies(page: Page, fixture: Fixture, tracks: Locat
           return !!audio?.currentSrc && !audio.error && audio.readyState >= 2 && !audio.paused && audio.currentTime > 0.15
             && new URL(audio.currentSrc).pathname.toLowerCase() === '/emby/audio/' + id.toLowerCase() + '/universal';
         }, song);
-        const sessions = await fixture.administratorRequest('/emby/Sessions');
+        const sessions = await fixture.administratorRequest('/emby/Sessions', { client: 'Emby Web' });
         assert.equal(sessions.status, 200);
         const rows: Session[] = await sessions.json();
         const player = rows.find(row => row.NowPlayingItem?.Id === song);
@@ -53,7 +53,7 @@ export async function playEmbyCopies(page: Page, fixture: Fixture, tracks: Locat
         assert.equal(player.Id, target);
         assert.equal(player.PlaylistLength, 2);
         assert.equal(player.PlaylistIndex, index);
-        const response = await fixture.administratorRequest('/emby/Sessions/PlayQueue?Id=' + encodeURIComponent(target));
+        const response = await fixture.administratorRequest('/emby/Sessions/PlayQueue?Id=' + encodeURIComponent(target), { client: 'Emby Web' });
         assert.equal(response.status, 200);
         const { Items, TotalRecordCount }: { Items: Entry[]; TotalRecordCount: number } = await response.json();
         assert.equal(TotalRecordCount, 2);
