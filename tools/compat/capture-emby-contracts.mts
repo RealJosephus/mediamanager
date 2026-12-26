@@ -255,7 +255,7 @@ try {
   }
   await call('actual-library-options', '/Library/VirtualFolders/Query');
   if (scenario === 'devices') {
-    type DevicePage = { Items: { Id: string; DeviceId?: string }[] };
+    type DevicePage = { Items: { Id: string; ReportedDeviceId?: string }[] };
     const before = requiredBody(await call<DevicePage>('devices-original', '/Devices'));
     const known = new Set(before.Items.map(row => row.Id));
     const deviceId = randomUUID();
@@ -273,6 +273,10 @@ try {
     await call('devices-options', '/Devices/Options?Id=' + deviceId);
     await call('devices-configuration', '/System/Configuration/devices');
     await call('devices-sorted', '/Devices?SortBy=DateLastActivity&SortOrder=Descending&StartIndex=0&Limit=1');
+    await call('devices-page', '/Devices?StartIndex=1&Limit=2');
+    await call('devices-count-off', '/Devices?StartIndex=1&Limit=2&EnableTotalRecordCount=false');
+    await call('devices-past-end', '/Devices?StartIndex=99&Limit=2');
+    await call('devices-name-order', '/Devices?SortBy=Name&SortOrder=Ascending');
     await call('devices-search', '/Devices?SearchTerm=Nonexistent');
     await delay(2500);
     const registered = requiredBody(await call<DevicePage>('devices-after-activity', '/Devices'));
@@ -285,12 +289,42 @@ try {
       await call('devices-after-list-id', '/Devices');
       await call('device-check-list-id', mediaQuery, guest);
     }
+    // Reproduce the Web deletion path independently of the reported-ID
+    // probe. A successful response for an already absent device proves little.
+    const shared = randomUUID();
+    const login = async (label: string, username: string) => {
+      const { AccessToken } = requiredBody(await call<Login>(label, '/Users/AuthenticateByName', {
+        method: 'POST', deviceId: shared, body: { Username: username, Pw: '' },
+      }));
+      return { token: AccessToken };
+    };
+    const first = await login('device-shared-first', reader.Name);
+    const firstPage = requiredBody(await call<DevicePage>('devices-shared-before', '/Devices'));
+    const current = firstPage.Items.find(row => row.ReportedDeviceId === shared || row.Id === shared);
+    assert.ok(current, 'Missing the independent registration for Web deletion.');
+    const identifier = encodeURIComponent(current.Id);
+    await call('devices-info-list-id', '/Devices/Info?Id=' + identifier);
+    await call('devices-options-list-id', '/Devices/Options?Id=' + identifier);
+    await call('devices-rename-list-id', '/Devices/Options?Id=' + identifier, { method: 'POST', body: { CustomName: 'Reading room' } });
+    await call('devices-renamed', '/Devices');
+    const second = await login('device-shared-second', other.Name);
+    const visible = requiredBody(await call<DevicePage>('devices-shared-after', '/Devices'));
+    const otherQuery = '/Users/' + other.Id + '/Items?Recursive=true&Limit=1';
+    await call('device-check-first-active', mediaQuery, first);
+    await call('device-check-second-active', otherQuery, second);
+    const active = visible.Items.find(row => row.ReportedDeviceId === shared || row.Id === shared);
+    assert.ok(active);
+    await call('device-web-remove', '/Devices/Delete?Id=' + encodeURIComponent(active.Id), { method: 'POST' });
+    await call('devices-after-web-removal', '/Devices');
+    await call('device-check-first', mediaQuery, first);
+    await call('device-check-second', otherQuery, second);
     successful(await call('unrelated-device-browse', mediaQuery, { token }));
     await stop();
     launch();
     await ready();
     await call('devices-after-restart', '/Devices');
     await call('device-check-restart', mediaQuery, guest);
+    await call('device-check-second-restart', otherQuery, second);
     await stop();
   } else if (scenario === 'continuation') {
     await captureContinuation({ call, reader, other, token, otherToken: otherLogin.AccessToken, items: libraryItems.Items,
