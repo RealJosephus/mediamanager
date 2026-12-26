@@ -17,6 +17,7 @@ import { embyWebInputs } from '../../tools/validation/emby-web-inputs.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
 import { assertWebObservationsClean, createWebServerFixture, serveWebClient } from './web-fixture.ts';
 import { embyRegistrationPolicy, trackEmbyView } from './fixtures/emby-connection.mts';
+import { playEmbyCopies } from './fixtures/emby-music-queue.mts';
 import { installFilmCatalog } from './fixtures/dashboard/film-catalog.mts';
 
 export const requiredValidationServices = ['browser', 'embyWeb', 'currentNativeSqlite', 'postgres'];
@@ -320,6 +321,8 @@ async function editAudioPlaylist(page: Page, fixture: WebFixture, waitForView: (
   await waitForView();
   assert.equal(await menus.count(), 2);
   steps.push('playlist-copies');
+  await playEmbyCopies(page, fixture, tracks, song.Id, Number(song.RunTimeTicks), steps);
+  await waitForView();
   await menus.nth(1).click();
   const remove = page.getByText(/^Remove from playlist$/iu).filter({ visible: true }).first();
   await remove.waitFor();
