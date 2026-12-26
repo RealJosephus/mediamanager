@@ -205,12 +205,17 @@ test('hosted Emby Web follows the selected screen through pause, resume and stop
     page.locator('.headerCastButton:visible').click(),
   ]);
   assert.equal(discovery.status(), 200);
-  assert.ok((await discovery.json()).some((row: { Id: string; DeviceName: string }) => row.Id === session && row.DeviceName === screen));
-  await page.getByText(screen + ' - Living room', { exact: true }).filter({ visible: true }).click();
+  const receiver = (await discovery.json()).find((row: { Id: string }) => row.Id === session);
+  assert.equal(receiver?.DeviceName, screen);
+  assert.equal(receiver.Client, 'Living room');
+  // The hosted action sheet renders Name and NameSubtitle in separate fields.
+  await page.locator('.listItem-content:visible').filter({ hasText: screen }).filter({ hasText: receiver.Client }).click();
+  progress.phase = 'observe the selected screen and its playback bar';
   await page.locator('.headerSelectedPlayer').filter({ hasText: screen }).waitFor();
   const bar = page.locator('.nowPlayingBar:visible');
   const toggle = bar.locator('.playPauseButton:visible').first();
-  const icon = (value: string) => toggle.locator('i').filter({ hasText: new RegExp('^' + value + '$', 'u') }).waitFor();
+  // The current hosted player puts the material icon glyph on the button.
+  const icon = (value: 'pause' | 'play_arrow') => toggle.filter({ hasText: value === 'pause' ? '\ue034' : '\ue037' }).waitFor();
   await bar.locator('.nowPlayingBarText').filter({ hasText: movie.Name }).waitFor();
   await icon('pause');
   assert.deepEqual(subscriptions, ['100,800,' + session]);
@@ -223,7 +228,7 @@ test('hosted Emby Web follows the selected screen through pause, resume and stop
         return url.origin === origin && item.request().method() === 'POST'
           && url.pathname.toLowerCase() === ('/emby/Sessions/' + session + '/Playing/' + name).toLowerCase();
       }),
-      (name === 'PlayPause' ? toggle : bar.locator('.stopButton:visible')).click(),
+      (name === 'PlayPause' ? toggle : bar.locator('.stopButton:visible').first()).click(),
     ]);
     assert.equal(reply.status(), 204);
     assert.equal(frame.ControllingUserId, fixture.userId);
