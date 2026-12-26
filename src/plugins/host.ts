@@ -424,17 +424,29 @@ class PluginScope {
   }
 }
 
+// New SDK capabilities must declare whether inactive package maintenance can
+// use them. Activation-only services are exposed exclusively by wrappers below.
+const capabilityLifetime = {
+  liveTv: 'service', liveTvSources: 'service', fileSystem: 'service', metadataFiles: 'service',
+  users: 'service', userData: 'service', library: 'service', mediaSegments: 'service', mediaAnalysis: 'service',
+  mediaFrames: 'activation', channelImages: 'activation', folderArtwork: 'activation', albumArtwork: 'activation',
+  memberLinks: 'activation', imageSize: 'activation', archives: 'activation',
+  metadata: 'service', metadataEnabled: 'service', folderValidationEnabled: 'service', seriesLifecycle: 'service',
+  itemCreation: 'service', loadContext: 'service', metadataUpdates: 'service', metadataImages: 'service',
+  configuration: 'service', serverVersion: 'service',
+} as const satisfies Record<keyof PluginCapabilities, 'service' | 'activation'>;
+
 function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScope): PluginCapabilities {
   const frames = capabilities.mediaFrames;
   const channelImages = capabilities.channelImages;
   const folders = capabilities.folderArtwork, albums = capabilities.albumArtwork;
-  if (!frames && !capabilities.archives && !capabilities.imageSize && !channelImages && !folders && !albums && !capabilities.memberLinks) return capabilities;
-  // Preserve live configuration getters. An inactive package's cache cleanup
-  // may use storage, but cannot open or retain a decoder.
-  const { mediaFrames: ignored, archives: ignoredArchives, imageSize: ignoredSize,
-    channelImages: ignoredChannelImages, folderArtwork: ignoredFolders, albumArtwork: ignoredAlbums, memberLinks: ignoredMembers,
-    ...descriptors } = Object.getOwnPropertyDescriptors(capabilities);
-  const scoped = Object.defineProperties({}, descriptors);
+  const scoped: PluginCapabilities = {};
+  for (const name of Object.keys(capabilityLifetime) as (keyof PluginCapabilities)[]) {
+    if (capabilityLifetime[name] !== 'service' || !Object.hasOwn(capabilities, name)) continue;
+    // Read through the SDK projection so configuration remains live without
+    // eagerly invoking any getters or copying internal property descriptors.
+    Object.defineProperty(scoped, name, { get: () => capabilities[name], enumerable: true });
+  }
   if (scope && capabilities.memberLinks) Object.defineProperty(scoped, 'memberLinks', {
     value: scopedMemberLinks(capabilities.memberLinks, scope), enumerable: true,
   });

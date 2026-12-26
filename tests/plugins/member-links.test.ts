@@ -33,13 +33,21 @@ test('installed metadata packages use bounded indexes and revocable imports with
   await store.initialize();
   t.after(async () => { try { await store.close(); } finally { await dropPostgresTestDatabase(database); } });
   const service = memberLinks(store), opened: PluginMemberSession[] = [];
-  await host.connect({ memberLinks: service, linkedChildren: store, database });
+  let language = 'en', imageReads = 0;
+  await host.connect({ memberLinks: service, linkedChildren: store, database, serverVersion: '1.0',
+    get configuration() { return { PreferredMetadataLanguage: language }; },
+    async imageSize() { imageReads++; return { Width: 1, Height: 2 }; },
+  });
   await host.install(dir);
   const api = values[0].memberLinks;
   assert.ok(api && Object.isFrozen(api));
   assert.notEqual(api, service);
   assert.equal('linkedChildren' in values[0], false);
   assert.equal('database' in values[0], false);
+  assert.ok(Object.isFrozen(values[0]));
+  assert.equal(values[0].configuration?.PreferredMetadataLanguage, 'en');
+  const inspect = values[0].imageSize!;
+  assert.deepEqual(await inspect(Buffer.from('sample'), 'sample.png'), { Width: 1, Height: 2 });
   const expired: Array<() => Promise<unknown>> = [];
   await api.withSession(async session => {
     opened.push(session);
@@ -107,6 +115,17 @@ test('installed metadata packages use bounded indexes and revocable imports with
   finish.resolve();
   await Promise.all([draining, rejected]);
   assert.equal('memberLinks' in cleanup[0], false);
+  assert.equal('imageSize' in cleanup[0], false);
+  assert.equal('database' in cleanup[0], false);
+  assert.equal('linkedChildren' in cleanup[0], false);
+  assert.equal(cleanup[0].serverVersion, '1.0');
+  assert.ok(Object.isFrozen(cleanup[0]));
+  language = 'fr';
+  assert.equal(cleanup[0].configuration?.PreferredMetadataLanguage, 'fr');
+  assert.equal(values[1].configuration?.PreferredMetadataLanguage, 'fr');
+  await assert.rejects(inspect(Buffer.from('expired'), 'sample.png'), { name: 'AbortError' });
+  assert.equal(imageReads, 1);
+  assert.notEqual(values[1].imageSize, inspect);
   await assert.rejects(api.withSession(() => {}), { name: 'AbortError' });
   await assert.rejects(api.flushReleases(), { name: 'AbortError' });
   assert.notEqual(values[1].memberLinks, api);

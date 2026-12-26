@@ -335,7 +335,8 @@ test('plugin entry and resource exceptions remain limited to their reviewed expr
     assert.throws(() => auditMediaExecutionSource('../plugins/local/adapter.js', expression + ';'), /dynamic import/u);
   }
   for (const source of ["await import('node:child_process');", 'await import(entry);',
-    "Reflect.get(process, 'getBuiltinModule')('node:child_process');", 'Object.getPrototypeOf(process);']) {
+    "Reflect.get(process, 'getBuiltinModule')('node:child_process');", 'Object.getPrototypeOf(process);',
+    'Object.getOwnPropertyDescriptors(capabilities);']) {
     assert.throws(() => auditMediaExecutionSource('plugins/host.js', source), /dynamic import|indirect execution bridge/u);
   }
   for (const source of ["Object.getOwnPropertyDescriptor(query, 'text')?.value;",
