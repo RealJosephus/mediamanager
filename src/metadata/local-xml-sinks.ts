@@ -1,13 +1,13 @@
 import path from 'node:path';
-import { ownStorageDirectory } from '../storage/ownership.js';
+import { ownStorageDirectory, type DirectorySource } from '../storage/ownership.js';
 import { operationFailure } from '../core/operation-failure.js';
 import type { StorageFileSystem } from '../storage/files.js';
 import type { StorageAdapter, StorageWriteOptions } from '../storage/contracts.js';
 import type { VirtualFileSystem } from '../storage/vfs.js';
 
 export const localXmlBufferSize = 8192;
-export type LocalXmlSpoolFileSystem = Pick<StorageFileSystem, 'open' | 'stat' | 'lstat' | 'realpath' | 'mkdtemp' | 'rmdir' | 'unlink'>
-  & Partial<Pick<StorageFileSystem, 'vfs' | 'retainDirectory'>>;
+export type LocalXmlSpoolFileSystem = DirectorySource<Pick<StorageFileSystem, 'open' | 'stat' | 'lstat' | 'realpath' | 'mkdtemp' | 'rmdir' | 'unlink'>
+  & Partial<Pick<StorageFileSystem, 'vfs' | 'accessPath'>>>;
 type XmlReadHandle = Awaited<ReturnType<NonNullable<StorageAdapter['openFile']>>>;
 type XmlWriteHandle = Pick<XmlReadHandle, 'close' | 'writeSync'> & {
   write(bytes: Uint8Array, offset: number, length: number, position: null): Promise<{ bytesWritten: number }>;
@@ -21,8 +21,8 @@ const fileSink = (handle: XmlWriteHandle) => ({ async write(bytes: Uint8Array) {
   }
 } });
 
-export async function directFileXmlSink(target: string, fileSystem: Pick<LocalXmlSpoolFileSystem, 'open' | 'vfs'>, metadataHidden: boolean) {
-  const handle = fileSystem.vfs ? await fileSystem.open(target, 'w', { metadataHidden }) : await fileSystem.open(target, 'w');
+export async function directFileXmlSink(target: string, fileSystem: Pick<LocalXmlSpoolFileSystem, 'open' | 'vfs' | 'accessPath'>, metadataHidden: boolean) {
+  const handle = fileSystem.accessPath || fileSystem.vfs ? await fileSystem.open(target, 'w', { metadataHidden }) : await fileSystem.open(target, 'w');
   return { sink: fileSink(handle), close: () => handle.close() };
 }
 

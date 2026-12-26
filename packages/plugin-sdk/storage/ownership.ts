@@ -1,1 +1,1 @@
-export { ownStorageDirectory } from '@mediamanager/server-runtime/storage/ownership.js';
+export { ownStorageDirectory, type DirectorySource } from '@mediamanager/server-runtime/storage/ownership.js';

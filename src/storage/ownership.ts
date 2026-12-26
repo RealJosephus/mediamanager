@@ -12,6 +12,12 @@ interface DirectoryLease<FileSystem> {
   close(): void | Promise<void>;
 }
 
+/** A directory consumer only needs the same operations on the retained view.
+ * The owner may be a host filesystem or a projected plugin capability. */
+export type DirectorySource<Files extends object> = Files & {
+  retainDirectory?(root: string): DirectoryLease<Files>;
+};
+
 interface RetainDirectoryOptions {
   requiredCapabilities?: string[];
   preserveMountRoots?: boolean;

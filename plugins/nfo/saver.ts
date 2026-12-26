@@ -11,7 +11,7 @@ import { nativeGuid } from '@mediamanager/plugin-sdk/users/native';
 import type { MetadataChildSequence, OrderedMetadataMemberRow } from '@mediamanager/plugin-sdk/library/metadata-child-sequence';
 import type { MediaStreamProjection } from '@mediamanager/plugin-sdk/library/media-streams';
 import type { UserDataValues } from '@mediamanager/plugin-sdk/sessions/user-data-contracts';
-import type { StorageFileSystem } from '@mediamanager/plugin-sdk/storage/files';
+import type { LocalXmlSpoolFileSystem as SpoolFileSystem } from '@mediamanager/plugin-sdk/metadata/local-xml-sinks';
 import type { ExactInteger } from '@mediamanager/plugin-sdk/storage/range';
 import type { NfoItem, NfoPerson } from './types.js';
 
@@ -22,8 +22,6 @@ export type NfoSaveItem = Omit<NfoItem, SaveList | 'RunTimeTicks' | 'RemoteTrail
   RemoteTrailers?: readonly { Url?: string | null }[] | null;
 };
 
-type SpoolFileSystem = Pick<StorageFileSystem, 'lstat' | 'realpath' | 'stat' | 'mkdtemp' | 'open' | 'unlink' | 'rmdir'>
-  & Partial<Pick<StorageFileSystem, 'retainDirectory'>>;
 type NfoSavedUserData = Partial<Pick<UserDataValues, 'IsFavorite' | 'Rating' | 'PlayCount' | 'Played' | 'LastPlayedDate' | 'PlaybackPositionTicks'>>;
 
 type NfoMediaStream = Pick<MediaStreamProjection, 'Type' | 'Codec' | 'CodecTag' | 'BitRate' | 'Width' | 'Height'

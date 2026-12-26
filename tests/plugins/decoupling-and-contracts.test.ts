@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { FilePluginStateStore } from '../../src/plugins/plugin-state-store.js';
-import { buildPluginCapabilities } from '../../src/plugins/plugin-context.js';
+import { buildPluginCapabilities, type PluginFileSystem } from '../../src/plugins/plugin-context.js';
 import { pluginTaskInput } from '../../src/plugins/extension-inputs.js';
 import { PluginHost } from '../../src/plugins/host.js';
 import { configuredTunerOrigins } from '../../src/core/live-tv-configuration-store.js';
@@ -359,6 +359,51 @@ test('disabling a storage plugin closes active openRead handles acquired before 
   assert.equal(closed, 1, 'Disabling a storage plugin must close tracked openRead handles.');
   await handle.close();
   assert.equal(closed, 1, 'Repeated handle.close() must be idempotent.');
+});
+
+test('a standard package retains only mapped directory operations and shutdown joins abandoned leases', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mm-plugin-files-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const pkg = path.join(root, 'pkg');
+  await fs.mkdir(pkg);
+  await fs.writeFile(path.join(pkg, 'package.json'), JSON.stringify({
+    name: '@test/directory-user', version: '1.0.0', type: 'module',
+    mediamanager: { id: 'directory-user', name: 'Directory user', entry: 'index.js' },
+  }));
+  await fs.writeFile(path.join(pkg, 'index.js'), `
+    export function activate(context) {
+      context.onReady(({ fileSystem }) => context.options.open(fileSystem));
+    }
+    export function clearCache(context, capabilities) {
+      if (capabilities.fileSystem.retainDirectory) throw new Error('Inactive maintenance received a directory lease.');
+    }
+  `);
+  const opened = Promise.withResolvers<PluginFileSystem>();
+  const host = await PluginHost.open({ directory: path.join(root, 'host'), preinstalled: false,
+    options: { 'directory-user': { open: opened.resolve } } });
+  t.after(() => host.close());
+  const releases: string[] = [];
+  const fileSystem = {
+    retainDirectory(path: string) {
+      return { fileSystem: { vfs: {}, accessPath: () => path, close() {}, resolve() {} },
+        async close() { releases.push(path); } };
+    },
+  };
+  await host.install(pkg);
+  await host.connect({ fileSystem });
+  const files = await opened.promise;
+  const held = files.retainDirectory!('/spool');
+  assert.equal(held.fileSystem.accessPath('/spool'), '/spool');
+  for (const key of ['vfs', 'close', 'resolve', 'identityMap']) assert.ok(!(key in held.fileSystem));
+  const done = files.retainDirectory!('/explicit');
+  await Promise.all([done.close(), done.close()]);
+  assert.deepEqual(releases, ['/explicit']);
+  await host.setEnabled('directory-user', false);
+  assert.deepEqual(releases, ['/explicit', '/spool']);
+  await held.close();
+  assert.deepEqual(releases, ['/explicit', '/spool']);
+  assert.throws(() => files.retainDirectory!('/expired'), { name: 'AbortError' });
+  await host.clearCache('directory-user');
 });
 
 test('PLG-4/CI-08: repeated enable, disable, clearCache, and uninstall release callbacks, entries, and state-store failure leaves prior file intact', async t => {

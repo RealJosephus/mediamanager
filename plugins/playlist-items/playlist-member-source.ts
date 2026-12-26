@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { ownStorageDirectory } from '@mediamanager/plugin-sdk/storage/ownership';
+import { ownStorageDirectory, type DirectorySource } from '@mediamanager/plugin-sdk/storage/ownership';
 import {randomUUID} from 'node:crypto';
 import {createNativeCharsetStreamDetector} from '@mediamanager/plugin-sdk/core/native-charset';
 import {clrTrim} from '@mediamanager/plugin-sdk/metadata/whitespace';
@@ -12,7 +12,7 @@ import type { StorageBytes } from '@mediamanager/plugin-sdk/storage/contracts';
 import type { StorageFileSystem } from '@mediamanager/plugin-sdk/storage/files';
 import type { PluginMemberSession, PluginMemberWriter } from '@mediamanager/plugin-sdk/metadata/member-links';
 
-export type PlaylistSpoolFileSystem = Pick<StorageFileSystem, 'open' | 'createReadStream' | 'rm'> & Partial<Pick<StorageFileSystem, 'retainDirectory'>>;
+export type PlaylistSpoolFileSystem = DirectorySource<Pick<StorageFileSystem, 'open' | 'createReadStream' | 'rm'>>;
 interface PlaylistMemberSourceOptions {
   extension: string;
   session: PluginMemberSession;

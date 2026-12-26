@@ -14,6 +14,7 @@ import { inspectPackage, stagePackage, stageInstalledPackage, stageInspectedPack
 import { compatiblePluginAbi, PluginCatalog, pluginGuid, pluginManifest, type InstalledSelection } from './repository.js';
 import { createConfigurationBinding } from '../core/plugin-configuration.js';
 import { metadataLifecycleAccess } from './metadata-lifecycle.js';
+import { fileAccess } from './file-access.js';
 import { buildPluginCapabilities, type PluginCapabilities, type PluginConfigurationPage } from './plugin-context.js';
 import type { PluginFrameSource, PluginMediaFramesCapability } from './media-frames.js';
 import { scopedArchives } from './archives.js';
@@ -142,6 +143,7 @@ class PluginScope {
   liveCloseFailures: unknown[] = [];
   omittedLiveFailures = 0;
   resources = new Set<Disposer>();
+  directories = new Set<() => Promise<void>>();
   liveSharing = new WeakMap<LiveSharing, { sourceId: string; tunerHostId: string | null; facade: LiveSharing }>();
   active = true;
   admitted = false;
@@ -506,6 +508,9 @@ class PluginScope {
       results.push(...await Promise.allSettled([...this.resources,...this.disposers.splice(0).reverse()].map(dispose=>Promise.resolve().then(dispose))));
       while(this.pending.size)await Promise.allSettled([...this.pending]);
     }
+    // Prepared writes and their readers need the original directory until
+    // every pending callback and disposer has finished removing spool names.
+    results.push(...await Promise.allSettled([...this.directories].map(close => close())));
     const failures=results.filter(r=>r.status==='rejected').map(r=>r.reason);
     const reported=new Set(failures);
     failures.push(...this.closeFailures,...this.liveCloseFailures.filter(cause=>!reported.has(cause)));
@@ -534,6 +539,10 @@ function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScop
   const scoped: PluginCapabilities = { ...lifecycle };
   for (const name of Object.keys(capabilityLifetime) as (keyof PluginCapabilities)[]) {
     if (capabilityLifetime[name] !== 'service' || !Object.hasOwn(capabilities, name)) continue;
+    if (name === 'fileSystem' && capabilities.fileSystem) {
+      Object.defineProperty(scoped, name, { value: fileAccess(capabilities.fileSystem, scope ?? null), enumerable: true });
+      continue;
+    }
     // Read through the SDK projection so configuration remains live without
     // eagerly invoking any getters or copying internal property descriptors.
     Object.defineProperty(scoped, name, { get: () => capabilities[name], enumerable: true });

@@ -13,6 +13,7 @@ import { networkXmlSpool } from '../../src/metadata/local-xml-sinks.js';
 import { preparePlaylistFile, serializePlaylistFile } from '../../src/library/playlist-file.js';
 import { parsePlaylistMemberRelation } from '../../plugins/playlist-items/playlist-member-source.js';
 import { memberLinks } from '../../src/plugins/member-links.js';
+import { buildPluginCapabilities } from '../../src/plugins/plugin-context.js';
 import { PostgresLinkedChildrenStore } from '../../src/library/postgres-linked-children.js';
 import { createNativeItemCohort } from '../../src/library/native-item-cohort.js';
 import { newNativeItemEntity } from '../../src/library/native-item-entity.js';
@@ -41,14 +42,15 @@ test('independent XML and SQL playlist spools retain their original installed st
   const database = await createPostgresTestDatabase(t, 'spool_owner');
   const links = new PostgresLinkedChildrenStore({ database }); await links.initialize();
   t.after(() => links.close());
-  for (const mode of ['replace', 'stop']) for (const kind of ['xml', 'xml-upload', 'export', 'import', 'xml-cleanup', 'export-cleanup', 'import-cleanup']) {
+  for (const mode of ['replace', 'stop']) for (const kind of ['xml', 'xml-plugin', 'xml-upload', 'export', 'import', 'import-plugin',
+    'xml-cleanup', 'export-cleanup', 'import-cleanup']) {
     await t.test(`${mode}/${kind}`, async t => {
       const name = `${mode}-${kind}`, work = path.join(root, name), oldRoot = path.join(work, 'old'), newRoot = path.join(work, 'new');
       for (const directory of [oldRoot, newRoot, path.join(service.media!, name)]) await fs.mkdir(directory, { recursive: true });
       const spoolRoot = path.join(work, 'identity'), remote = path.join(service.media!, name, 'data.bin');
       const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), changing = Promise.withResolvers<void>();
       const report = { kind, mode, errors: [] as Array<ReturnType<typeof errorObservation>>, cleanupErrors: [] as Array<ReturnType<typeof errorObservation>> }, files: Array<{ fd: number }> = [];
-      const family = kind.replace('-cleanup', ''), faulty = kind.endsWith('-cleanup');
+      const family = kind.replace('-cleanup', '').replace('-plugin', ''), faulty = kind.endsWith('-cleanup');
       let injected = false, failureObserved = false, cleanupFailure: { errors: unknown };
       const observeCleanup = async (operation: Promise<unknown> | undefined | Promise<void>) => {
         try { await operation; } catch (error) { failureObserved = true; cleanupFailure = (error as typeof cleanupFailure); }
@@ -80,6 +82,8 @@ test('independent XML and SQL playlist spools retain their original installed st
           return response;
         } } } });
       storage = await createConfiguredStorage(undefined, { plugins: host });
+      const projected = requireFixture(buildPluginCapabilities({ fileSystem: storage.fileSystem }).fileSystem, 'plugin filesystem');
+      const filesForSpool = kind.endsWith('-plugin') ? projected : storage.fileSystem;
       await storage.manage({ action: 'create-instance', revision: storage.deliveryStatus().revision, id: 'remote', type: 'webdav',
         values: { baseUrl: service.baseUrl, username: service.username }, secrets: { password: service.password },
         permissions: Object.keys(capabilities).filter(name => Reflect.get(capabilities, name)) });
@@ -112,7 +116,7 @@ test('independent XML and SQL playlist spools retain their original installed st
       let expected: ReturnType<typeof Buffer.from> | ReturnType<typeof serializePlaylistFile>;
       if (kind.startsWith('xml')) {
         expected = Buffer.from('<Collection><Name>Original spool &amp; complete payload</Name></Collection>');
-        xml = await networkXmlSpool(spoolRoot, storage.fileSystem); await xml.sink.write(expected);
+        xml = await networkXmlSpool(spoolRoot, filesForSpool); await xml.sink.write(expected);
         if (kind === 'xml-upload') { uploading = xml.upload(storage.vfs, '/remote/data.bin', { overwrite: true }); void uploading.catch(() => {}); await entered.promise; }
         else prepared = await xml.prepare();
       } else if (family === 'export') {
@@ -127,7 +131,7 @@ test('independent XML and SQL playlist spools retain their original installed st
         await fs.writeFile(remote, expected); source = await storage.vfs.openRead('/remote/data.bin');
         const held = (async function* () { yield* source.stream; entered.resolve(); await release.promise; })();
         importing = memberLinks(links).withSession(session => parsePlaylistMemberRelation(held, {
-          extension: '.m3u', session, parentId, spoolRoot, fileSystem: storage.fileSystem,
+          extension: '.m3u', session, parentId, spoolRoot, fileSystem: filesForSpool,
         }));
         void importing.catch(() => {}); await entered.promise;
       }
@@ -175,7 +179,7 @@ test('independent XML and SQL playlist spools retain their original installed st
       assert.ok(files.length > 0); assert.ok(files.every(file => file.fd === -1));
       if (mode === 'replace') assert.deepEqual(await fs.readFile(path.join(newRoot, relative)), sentinel);
       else { assert.equal(host!.get('local').status, 'disabled'); await host!.setEnabled('local', true); }
-      const recovery = await networkXmlSpool(spoolRoot, storage.fileSystem);
+      const recovery = await networkXmlSpool(spoolRoot, filesForSpool);
       try { await recovery.sink.write(Buffer.from('<Collection><Name>Recovered</Name></Collection>')); await recovery.upload(storage.vfs, '/remote/data.bin', { overwrite: true }); }
       finally { await recovery.dispose(); }
       assert.equal((await fs.readFile(remote)).toString(), '<Collection><Name>Recovered</Name></Collection>');

@@ -4,7 +4,8 @@ import type { AnalyzableChapter, AnalyzableMediaItem } from '../library/media-se
 import type { NativeItemEntity } from '../library/native-item-entity.js';
 import type { ProviderItemsBatch, ProviderItemsBatchSelection, ProviderSeriesMaintenanceSelection } from '../library/provider-maintenance-query.js';
 import type { UserDataValues } from '../sessions/user-data-contracts.js';
-import type { StorageFileSystem } from '../storage/files.js';
+import { fileAccess, type PluginFileSystem } from './file-access.js';
+export type { PluginFileSystem } from './file-access.js';
 import type { IdentityAccessMap } from '../storage/identity-mapping.js';
 import type { VirtualFileSystem } from '../storage/vfs.js';
 import type { PluginStateStore } from './plugin-state-store.js';
@@ -214,12 +215,6 @@ export interface PluginChannelImagesCapability {
   read(item: PluginChannelReference, type: string | number | undefined, signal?: AbortSignal): Promise<Awaited<ReturnType<ChannelProvider['getChannelImage']>>>;
 }
 
-const fileOperations = ['accessPath', 'stat', 'lstat', 'getSpace', 'realpath', 'readdir', 'readFile', 'openRead',
-  'createReadStream', 'writeFile', 'mkdir', 'mkdtemp', 'unlink', 'rmdir', 'rm', 'rename', 'open'] as const;
-export type PluginFileSystem = Pick<StorageFileSystem, typeof fileOperations[number]> & {
-  copyFile(source: string, destination: string): Promise<void>;
-};
-
 export interface PluginCapabilities {
   readonly liveTv?: TunerConfigurationService;
   readonly liveTvSources?: { clearListingsCache(type: string, remove: (id: string) => Promise<void>): Promise<void> };
@@ -334,15 +329,10 @@ export function buildPluginCapabilities(raw: unknown): PluginCapabilities {
   const segments = get('mediaSegments') as PluginMediaSegmentsCapability | undefined;
   if (liveTv?.admitRead) assign('liveTv', tunerAccess(liveTv));
   if (liveTvSources) assign('liveTvSources', operations(liveTvSources, ['clearListingsCache']));
-  if (fileSystem) assign('fileSystem', Object.freeze({
-    ...operations(fileSystem, fileOperations),
-    ...(typeof fileSystem.copyFile === 'function' && {
-      copyFile: (source: string, destination: string) => fileSystem.copyFile(source, destination),
-    }),
-  }));
+  if (fileSystem) assign('fileSystem', fileAccess(fileSystem));
   if (metadataVfs) {
     const media: PluginMetadataFilesCapability['media'] = mediaVfs && typeof mediaVfs.stat === 'function' && typeof mediaVfs.openRead === 'function'
-      ? Object.freeze({ stat: mediaVfs.stat.bind(mediaVfs), openRead: mediaVfs.openRead.bind(mediaVfs) }) : undefined;
+      ? operations(mediaVfs, ['stat', 'openRead']) : undefined;
     assign('metadataFiles', Object.freeze({
       vfs: operations(metadataVfs, ['stat', 'openRead', 'write', 'delete', 'mkdir', 'capabilities']),
       media, identityMap: metadataIdentityMap && operations(metadataIdentityMap, ['resolve']), spoolRoot,
