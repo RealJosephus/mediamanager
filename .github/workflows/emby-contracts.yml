@@ -27,6 +27,7 @@ on:
           - transcoding
           - live-sources
           - continuation
+          - play-queue
 
 permissions:
   contents: read
@@ -66,6 +67,7 @@ jobs:
           node --check tools/compat/emby-home-sections-scenario.mts
           node --check tools/compat/emby-section-items-scenario.mts
           node --check tools/compat/emby-continuation-scenario.mts
+          node --check tools/compat/emby-play-queue-scenario.mts
       - name: Fetch unchanged official release
         shell: pwsh
         run: |
