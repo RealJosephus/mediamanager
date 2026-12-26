@@ -11,7 +11,7 @@ import { openConfiguredPluginHost } from '../../tests/plugins/configuration-host
 import { createConfiguredStorage } from '../../src/storage-bootstrap.js';
 import { LiveTvConfigurationStore } from '../../src/core/live-tv-configuration-store.js';
 
-async function checkPluginLifecycle(directory: string, source: string, id: string) {
+async function checkPluginLifecycle(directory: string, source: string, id: string, defaultEnabled = true) {
   const errors: unknown[] = [];
   const open = async () => {
     const onError = (error: unknown) => errors.push(error);
@@ -46,8 +46,13 @@ async function checkPluginLifecycle(directory: string, source: string, id: strin
   let host = await open();
   try {
     assert.deepEqual(host.list(), []);
-    const installed = await host.install(source);
-    assert.equal(installed.id, id);
+    const initial = await host.install(source);
+    assert.equal(initial.id, id);
+    assert.equal(initial.enabled, defaultEnabled);
+    assert.equal(initial.status, defaultEnabled ? 'active' : 'disabled');
+    if (!defaultEnabled) assert.deepEqual(initial.extensions, []);
+    const installed = defaultEnabled ? initial : await host.setEnabled(id, true);
+    assert.equal(installed.digest, initial.digest);
     assert.equal(installed.status, 'active');
     assert.equal(host.nativeList().length, 1);
     const kinds = new Set(installed.extensions);
@@ -78,6 +83,14 @@ async function checkPluginLifecycle(directory: string, source: string, id: strin
     host = await open();
     assert.equal(host.get(id).installed, false);
     assert.deepEqual(host.nativeList(), []);
+    checkRegistrations(false);
+    const restored = await host.install(source);
+    assert.equal(restored.digest, initial.digest);
+    assert.equal(restored.status, 'disabled');
+    checkRegistrations(false);
+    assert.equal((await host.setEnabled(id, true)).status, 'active');
+    checkRegistrations(true);
+    assert.equal((await host.uninstall(id)).status, 'uninstalled');
     checkRegistrations(false);
   } finally {
     await host.close();
@@ -172,6 +185,7 @@ try {
   for (const slug of pluginDirs) {
     const sourcePluginDir = path.join(root, 'plugins', slug);
     const pluginManifest = JSON.parse(await readFile(path.join(sourcePluginDir, 'package.json'), 'utf8')) as {
+      mediamanager: { defaultEnabled?: boolean };
       dependencies?: Record<string, string>;
     };
     const declaredDeps = new Set(Object.keys(pluginManifest.dependencies ?? {}));
@@ -229,7 +243,7 @@ try {
       '--resolveJsonModule', '--typeRoots', './node_modules/@types', ...tsFiles], { cwd: isolated });
     const release = path.join(scratch, 'release-' + slug);
     await cp(isolatedPlugin, release, { recursive: true, filter: source => !source.endsWith('.ts') });
-    await checkPluginLifecycle(path.join(scratch, 'host-' + slug), release, slug);
+    await checkPluginLifecycle(path.join(scratch, 'host-' + slug), release, slug, pluginManifest.mediamanager.defaultEnabled);
     console.log(`Verified standalone installation, disable, enable, restart and removal for ${slug}.`);
   }
 
