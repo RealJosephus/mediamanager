@@ -21,10 +21,15 @@ interface QuickConnectAuthorization {
   Version: string;
 }
 
+export interface QuickConnectReview {
+  administration: boolean;
+  check(account: unknown): void;
+}
+
 interface QuickConnectOptions<Auth> {
   configuration: { QuickConnectAvailable?: boolean | null };
   authentication: {
-    authenticateDirect(userId: string, authorization: QuickConnectAuthorization): Auth | PromiseLike<Auth>;
+    authenticateDirect(userId: string, authorization: QuickConnectAuthorization, review?: QuickConnectReview): Auth | PromiseLike<Auth>;
     on?(event: 'TokenRevoked', listener: (token: string) => void): unknown;
     off?(event: 'TokenRevoked', listener: (token: string) => void): unknown;
   };
@@ -142,7 +147,7 @@ export class QuickConnectService<Auth> {
     throw domainError(404, 'Unable to find request with provided secret');
   }
 
-  authorize(userId: string, code: string) {
+  authorize(userId: string, code: string, review?: QuickConnectReview) {
     try {
       this.#assertActive();
       const minimum = this.#expire();
@@ -151,11 +156,17 @@ export class QuickConnectService<Auth> {
       if (request.Authenticated || this.#authorizing.has(code)) throw domainError(500, 'Request is already authorized');
       // Native authorization advances the pending request before authentication,
       // including a failed attempt. Its result has a separate ten-minute expiry.
-      request.DateAdded = wireDate(new Date(this.now().getTime() + 60_000).toISOString());
+      const extend = () => { request.DateAdded = wireDate(new Date(this.now().getTime() + 60_000).toISOString()); };
+      if (!review) extend();
       this.#authorizing.add(code);
       const operation = Promise.resolve().then(() => this.authentication.authenticateDirect(userId, {
         DeviceId: request.DeviceId, Device: request.DeviceName, Client: request.AppName, Version: request.AppVersion
-      })).then(result => {
+      }, review && { administration: review.administration, check: account => {
+        this.#assertActive();
+        if (expiredRequest(request, this.now().getTime() - timeout)) throw domainError(404, 'Unable to find request');
+        review.check(account);
+        extend();
+      } })).then(result => {
         this.#authorized.set(request.Secret, {
           timestamp: this.now().getTime(),
           userId: normalizedUserKey(userId),

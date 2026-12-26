@@ -59,7 +59,7 @@ interface AuthenticationUsers<Database extends DeviceDatabase, User extends Auth
     username: unknown, password: unknown, options: { remoteEndPoint?: string | null; isUserSession: boolean }
   ): Promise<User | null | undefined>;
   getUser(userId: string): Promise<User | null | undefined>;
-  getUserDto(user: NoInfer<User>): Dto;
+  getUserDto(user: NoInfer<User>, administration?: boolean): Dto;
 }
 
 interface AuthenticationOptions<Database extends DeviceDatabase, User extends AuthenticatedUser, Dto> {
@@ -336,12 +336,15 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
     });
   }
 
-  async authenticateDirect(userId: unknown, authorization: AuthorizationInput) {
+  async authenticateDirect(userId: unknown, authorization: AuthorizationInput, review?: import('./quick-connect-service.js').QuickConnectReview) {
     const client = requireAuthorization(authorization, field => `${field} is required.`);
     const id = nativeGuid(userId);
     return this.#serializeLogin(id, async () => {
       const user = id === '00000000-0000-0000-0000-000000000000' ? null : await this.users.getUser(id);
       if (!user) throw domainError(400, 'Invalid username');
+      // Check inside the same per-user login queue that rotates a previous
+      // device token. A stale approval must leave that session untouched.
+      if (review) review.check(this.users.getUserDto(user, review.administration));
       return this.#createSession(user, client, {});
     });
   }

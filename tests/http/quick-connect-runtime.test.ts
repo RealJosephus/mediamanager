@@ -35,7 +35,7 @@ async function setup(t: import('node:test').TestContext) {
       headers: { Accept: 'application/json', ...clientHeader(token), ...(body !== undefined && { 'Content-Type': 'application/json' }), ...headers },
       ...(body !== undefined && { body: JSON.stringify(body) }), ...rest });
     const text = await response.text(); let result; try { result = JSON.parse(text); } catch { }
-    return { status: response.status, body: result, text, language: response.headers.get('content-language') };
+    return { status: response.status, body: result, text, language: response.headers.get('content-language'), tag: response.headers.get('etag') };
   }
   async function user(name: string, policy = {}) {
     const created = await runtime.users.createUser({ Name: name, Password: password });
@@ -114,6 +114,51 @@ test('postgres: Quick Connect checks caller access and target device limits befo
   const noUser = await state.request('/QuickConnect/Authorize?code=' + initiated.Code, { method: 'POST', token: key.AccessToken });
   assert.equal(noUser.status, 400); assert.equal(noUser.text, 'Error processing request.');
   assert.equal((await state.request(`/QuickConnect/Authorize?code=${initiated.Code}&userId=${first}`, { method: 'POST', token: key.AccessToken })).status, 200);
+});
+
+test('postgres: a reviewed Quick Connect approval checks the chosen account before rotating its existing session', enabled, async t => {
+  const state = await setup(t);
+  const id = await state.user('Viewer');
+  const other = await state.user('Another');
+  const previous = await state.login('Viewer');
+  const operator = await state.runtime.apiKeys.create('Pairing operator');
+  const token = operator.AccessToken;
+  const issue = await state.request('/QuickConnect/Initiate', { method: 'POST' });
+  assert.equal(issue.status, 200);
+  const { Code, Secret } = issue.body;
+  const read = async (target: string) => {
+    const result = await state.request('/Users/' + target, { token });
+    assert.equal(result.status, 200);
+    assert.ok(result.tag);
+    return result.tag;
+  };
+  const approve = (tag: string) => state.request('/QuickConnect/Authorize?code=' + Code + '&userId=' + id, {
+    method: 'POST', token, headers: { 'If-Match': tag },
+  });
+  const before = await read(id);
+  const prior = requireFixture(await state.runtime.users.getUser(id), 'reviewed user');
+  await state.runtime.users.updatePolicy(id, { ...prior.Policy, EnableLiveTvAccess: !prior.Policy.EnableLiveTvAccess });
+  const current = await read(id);
+  assert.notEqual(current, before);
+  for (const tag of [before, await read(other), 'W/' + current]) {
+    assert.equal((await approve(tag)).status, 412);
+    const pending = await state.request('/QuickConnect/Connect?secret=' + Secret);
+    assert.equal(pending.body.Authenticated, false);
+    assert.equal(pending.body.DateAdded, issue.body.DateAdded);
+  }
+  assert.equal((await state.request('/Users/Me', { token: previous.AccessToken })).status, 200);
+  const viewer = await state.request('/QuickConnect/Authorize?code=' + Code + '&userId=' + other, {
+    method: 'POST', token: previous.AccessToken, headers: { 'If-Match': await read(other) },
+  });
+  assert.equal(viewer.status, 403);
+  const accepted = await approve(await read(id));
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.body, true);
+  const result = await state.request('/Users/AuthenticateWithQuickConnect', { method: 'POST', body: { Secret } });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.User.Id, id);
+  assert.equal(result.body.User.Policy.IsAdministrator, false);
+  assert.equal((await state.request('/Users/Me', { token: previous.AccessToken })).status, 401);
 });
 
 test('postgres: Quick Connect token insertion failure preserves logout and request extension, then permits retry', enabled, async t => {
