@@ -5,7 +5,7 @@ import { administrator } from './fixtures/dashboard/administrator.mts';
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
 test('Jellyfin Web creates, inspects, cancels and then restores a backup across a production restart', { timeout: 240000 }, async t => {
-  const { fixture, client, page, responses, check } = await administrator(t, server => server.restart({ managed: true }));
+  const { fixture, client, page, responses, check, observeRestart } = await administrator(t, server => server.restart({ managed: true }));
   await page.goto(client.origin + '/index.html#/dashboard/backups');
   const create = page.getByRole('button', { name: 'Create Backup', exact: true });
   await create.click({ timeout: 65000 });
@@ -58,6 +58,7 @@ test('Jellyfin Web creates, inspects, cancels and then restores a backup across 
   assert.ok(!responses.some(r => r.path.toLowerCase() === '/backup/restore'));
 
   await archive.getByRole('button', restore).click();
+  const restart = observeRestart();
   const [submitted] = await Promise.all([
     page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).origin === fixture.origin
       && new URL(r.url()).pathname.toLowerCase() === '/backup/restore'),
@@ -73,5 +74,6 @@ test('Jellyfin Web creates, inspects, cancels and then restores a backup across 
   assert.ok(restored.includes(fixture.userId));
   assert.ok(!restored.includes(after.Id));
   assert.equal(responses.filter(r => r.method === 'POST' && r.path.toLowerCase() === '/backup/restore').length, 1);
-  check({ archive: manifest.Path, options: manifest.Options, restored: true });
+  assert.ok(restart.authenticated.has(fixture.userId), 'The restored server must accept the dashboard WebSocket again.');
+  check({ archive: manifest.Path, options: manifest.Options, restored: true, offlineAttempts: restart.offlineAttempts });
 });

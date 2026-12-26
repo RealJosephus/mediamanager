@@ -44,13 +44,40 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   const responses: Array<{ path: string; method: string; status: number }> = [];
   const requests: Array<{ origin: string; path: string; method: string; failure?: string; status?: number }> = [];
   const pageErrors: Array<{ message: string; stack?: string }> = [], consoleErrors: string[] = [];
+  const socketEndpoint = fixture.origin.replace(/^http:/u, 'ws:') + '/socket';
+  const restart = { offlineAttempts: 0, authenticated: new Set<string>() };
+  let stopping: Fixture['application'] | undefined;
+  function observeRestart() {
+    stopping = fixture.application;
+    return restart;
+  }
   async function openLogin(id: string) {
     const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
     observe?.(page, id);
     if (populated) await page.context().grantPermissions(['notifications'], { origin: client.origin });
     page.setDefaultTimeout(40000);
     page.on('pageerror', error => pageErrors.push({ message: error.message, stack: error.stack }));
-    page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()); });
+    page.on('websocket', socket => {
+      if (!stopping) return;
+      const url = new URL(socket.url());
+      if (url.origin + url.pathname !== socketEndpoint || !fixture.secrets.has(url.searchParams.get('ApiKey') ?? '')) return;
+      socket.on('framereceived', ({ payload }) => {
+        if (stopping !== fixture.application && typeof payload === 'string'
+          && /"MessageType"\s*:\s*"ForceKeepAlive"/u.test(payload)) restart.authenticated.add(id);
+      });
+    });
+    page.on('console', message => {
+      if (message.type() !== 'error') return;
+      const text = message.text();
+      const refused = /^WebSocket connection to '([^']+)' failed: Error in connection establishment: net::ERR_CONNECTION_REFUSED$/u.exec(text);
+      if (stopping && fixture.application === stopping && refused && refused[1].startsWith(socketEndpoint + '?')
+        && stopping.networkHost.listeners.every(listener => !listener.server.listening)
+        && fixture.secrets.has(new URL(refused[1]).searchParams.get('ApiKey') ?? '')) {
+        restart.offlineAttempts++;
+        return;
+      }
+      consoleErrors.push(text.replace(/([?&]ApiKey=)[^&'\s]+/giu, '$1[redacted]'));
+    });
     page.on('requestfailed', request => {
       const url = new URL(request.url());
       requests.push({ origin: url.origin, path: url.pathname, method: request.method(), failure: request.failure()?.errorText });
@@ -97,7 +124,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   }
   const waitForQueryExpiry = () => waitForDashboardQueryExpiry(web.root, t.signal);
   const { page } = await signIn(fixture.username, fixture.password, fixture.userId, true);
-  return { fixture, client, page, responses, openLogin, signIn, waitForQueryExpiry, check(details: Record<string, unknown>,
+  return { fixture, client, page, responses, openLogin, signIn, waitForQueryExpiry, observeRestart, check(details: Record<string, unknown>,
     expectedMissingResource?: string) {
     const runtimeErrors = preparation.runtimeErrors?.map(entry => ({
       phase: failureProperty(entry, 'phase'), name: failureProperty(entry, 'name'), code: failureProperty(entry, 'code'),

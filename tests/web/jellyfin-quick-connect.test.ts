@@ -56,6 +56,10 @@ test('Jellyfin Web pairs a separate browser as the selected viewer and revokes t
   const dialog = display.locator('#quickConnectAlert');
   const code = /\b([0-9]{6})\b/u.exec(await dialog.innerText())?.[1];
   assert.ok(code && code === device.Code, 'The displayed code must match the pending request.');
+  // The login controller polls independently of the dialog. Acknowledge it
+  // before authorization so dialog.show resolves with the chosen button.
+  await dialog.getByRole('button', { name: 'Got It', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
   phase = 'select a non-administrator account';
   await quickConnect(page);
   const editor = page.locator('#quickConnectPreferencesPage');
@@ -78,7 +82,6 @@ test('Jellyfin Web pairs a separate browser as the selected viewer and revokes t
   assert.equal(session.SessionInfo.DeviceName, device.DeviceName);
   await editor.locator('a[href="#/home"]').click();
   await page.locator('#indexPage').waitFor();
-  await dialog.waitFor({ state: 'hidden' });
   await display.waitForURL(/#\/home(?:[?]|$)/u);
   await display.locator('#indexPage').waitFor();
   assert.equal(calls.some(path => /AuthenticateByName/iu.test(path)), false);

@@ -79,7 +79,8 @@ test('Emby Web loads an existing device, saves its name and clears it across bot
     await page.goto(url.href);
   };
   const form = page.locator('.deviceForm:visible');
-  const input = form.locator('#txtCustomName');
+  // Use the visible name field independently of the bundled input's DOM id.
+  const input = form.getByRole('textbox');
   let registration: string | undefined;
   const open = async (custom: string) => {
     phase = 'registered devices';
@@ -106,6 +107,7 @@ test('Emby Web loads an existing device, saves its name and clears it across bot
     assert.equal((await options.json()).CustomName ?? '', custom);
     await form.locator('.reportedName').filter({ hasText: details.Name }).waitFor();
     await settled();
+    assert.equal(await input.count(), 1);
     assert.equal(await input.inputValue(), custom);
   };
   async function save(value: string) {
