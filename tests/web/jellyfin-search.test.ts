@@ -81,7 +81,7 @@ test('Jellyfin Web searches a scanned film and its credits without widening a vi
   await query('Web feat', false);
   phase = 'open the excluded film by identity';
   const direct = await userRequest('/Users/' + user.Id + '/Items/' + film.Id);
-  assert.equal(direct.status(), 200);
+  assert.equal(direct.status, 200);
   const detail = await direct.json();
   assert.equal(detail.Name, film.Name);
   assert.equal(detail.People[0].Name, 'Web feature lead');
