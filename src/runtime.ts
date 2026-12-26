@@ -268,9 +268,14 @@ export async function createRuntime(options: RuntimeOptions) {
       ? namedConfiguration.saveConfiguration('xbmcmetadata', value) : Promise.resolve(componentNfoConfiguration = value),
     fields: namedConfigurationCodec('xbmcmetadata').fields,
   });
+  const nativeSkipper = programDataPath && await hasNativeIntroSkipper(programDataPath);
   const plugins = await PluginHost.open({ programDataPath, configurationDirectoryPath, dataPath,
     get metadataPath() { return applicationPaths.metadataPath; }, get cachePath() { return applicationPaths.cachePath; },
     imageCachePath: imageOptions.cachePath, onError, ...pluginOptions,
+    // A disabled native package still owns its persisted provider identity.
+    reservedMediaSegmentProviders: [...(pluginOptions.reservedMediaSegmentProviders ?? []),
+      ...(importedMarkerReader ? [embyMarkerProviderName] : []),
+      ...(nativeSkipper != null || skipperProjection ? [introSkipperProviderName] : [])],
     configurationBindings: new Map([...(pluginOptions.configurationBindings ?? []), ['xbmcmetadata', nfoBinding]]) });
   const openStorage = async () => {
     if (!configuredStorage) {
@@ -944,7 +949,6 @@ export async function createRuntime(options: RuntimeOptions) {
     externalData, extraction, remux, hls, images, imageProcessor, metadata, metadataUpdates, resolvedItemLifecycle, metadataEditor, itemUpdates,
     plugins, similarItems, ignoreRule, serverId, serverName, serverVersion, collectionPosterVerifyPostScanTask
   };
-  const nativeSkipper = programDataPath && await hasNativeIntroSkipper(programDataPath);
   const readers = [...(importedMarkerReader ? [{ name: embyMarkerProviderName }] : []),
     ...(nativeSkipper || (nativeSkipper == null && skipperProjection) ? [{ name: introSkipperProviderName }] : [])];
   const contextLoader = loadContext;
@@ -956,7 +960,6 @@ export async function createRuntime(options: RuntimeOptions) {
   type SegmentItem = { Id: string; Path?: string | null };
   const mediaServices = Object.assign(baseServices, {
     mediaSegments: new MediaSegmentService({ store, library, skipperProjection, providers: () => [...readers, ...plugins.entries('mediaSegment')] }),
-    canReadPublishedIntroSkipper: nativeSkipper == null && !skipperProjection,
     readSegmentFingerprint: probe && ((item: SegmentItem, start: number, duration: number, signal?: AbortSignal) =>
       readFingerprint(probe, playback.accessPath(item), start, duration, signal)),
     readSegmentCreditFrames: probe && ((item: SegmentItem, start: number, duration: number, signal?: AbortSignal) =>

@@ -144,12 +144,14 @@ export interface PluginMetadataFilesCapability {
 export interface PluginMediaSegmentsCapability {
   providerEnabled(id: string, name: string): Promise<boolean>;
   heldTypes(id: string, signal?: AbortSignal): Promise<ReadonlySet<number>>;
+  /** Use the exact name of a writable provider registered by this activation. */
   saveMissing(
     item: Pick<AnalyzableMediaItem, 'Id' | 'Type' | 'Path' | 'RunTimeTicks' | 'DateModified'>,
     name: string,
     candidates: readonly { Id: string; Type: number; StartTicks: bigint; EndTicks: bigint }[],
     signal?: AbortSignal,
   ): Promise<void>;
+  /** Only exposes publications available to this activation, excluding other owners. */
   hasPublishedProvider(name: string): Promise<boolean>;
   countAnalyzableItems(types: readonly string[], options?: { signal?: AbortSignal }): Promise<number>;
   listAnalyzableItems(
@@ -165,7 +167,6 @@ export interface PluginMediaSegmentsCapability {
 }
 
 export interface PluginMediaAnalysisCapability {
-  readonly canReadPublishedIntroSkipper?: boolean;
   readFingerprint?(item: { Id: string; Path: string }, start: number, duration: number, signal?: AbortSignal): Promise<Uint32Array | number[]>;
   readCreditFrames?(item: { Id: string; Path: string }, start: number, duration: number, signal?: AbortSignal): Promise<unknown>;
 }
@@ -303,7 +304,6 @@ export function buildPluginCapabilities(raw: unknown): PluginCapabilities {
   const rawMediaAnalysis = get('mediaAnalysis') as PluginMediaAnalysisCapability | undefined;
   const readFingerprint = get('readSegmentFingerprint') as PluginMediaAnalysisCapability['readFingerprint'];
   const readCreditFrames = get('readSegmentCreditFrames') as PluginMediaAnalysisCapability['readCreditFrames'];
-  const canReadPublishedIntroSkipper = get('canReadPublishedIntroSkipper') as boolean | undefined;
 
   const users: PluginUsersCapability | undefined = rawUsers || rawUserData?.userExists ? Object.freeze({
     ...(typeof rawUsers?.isLocalNetwork === 'function' ? { isLocalNetwork: (host: string) => rawUsers.isLocalNetwork!(host) } : {}),
@@ -315,9 +315,8 @@ export function buildPluginCapabilities(raw: unknown): PluginCapabilities {
   }) : undefined;
 
   const mediaAnalysis: PluginMediaAnalysisCapability | undefined = rawMediaAnalysis
-    ?? ((readFingerprint || readCreditFrames || canReadPublishedIntroSkipper !== undefined)
+    ?? ((readFingerprint || readCreditFrames)
       ? Object.freeze({
-        ...(canReadPublishedIntroSkipper !== undefined ? { canReadPublishedIntroSkipper } : {}),
         ...(readFingerprint ? { readFingerprint } : {}),
         ...(readCreditFrames ? { readCreditFrames } : {}),
       })
@@ -347,10 +346,7 @@ export function buildPluginCapabilities(raw: unknown): PluginCapabilities {
   if (rawUserData) assign('userData', userDataAccess(rawUserData));
   if (library) assign('library', libraryAccess(library));
   if (segments) assign('mediaSegments', segmentAccess(segments));
-  if (mediaAnalysis) assign('mediaAnalysis', Object.freeze({
-    ...operations(mediaAnalysis, ['readFingerprint', 'readCreditFrames']),
-    canReadPublishedIntroSkipper: mediaAnalysis.canReadPublishedIntroSkipper,
-  }));
+  if (mediaAnalysis) assign('mediaAnalysis', operations(mediaAnalysis, ['readFingerprint', 'readCreditFrames']));
   assign('mediaFrames', get('mediaFrames'));
   assign('channelImages', get('channelImages'));
   assign('folderArtwork', get('folderArtwork'));

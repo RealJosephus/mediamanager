@@ -168,6 +168,7 @@ test('the global segment scan and the provider schedule serialize access to the 
   let active = 0, peak = 0, scans = 0;
   await (await ready.promise)(testDouble<Parameters<Parameters<Context['onReady']>[0]>[0]>({
     mediaSegments: {
+      hasPublishedProvider: async () => false,
       countAnalyzableItems: async () => { scans++; peak = Math.max(peak, ++active); return 0; },
       listAnalyzableItems: async () => { active--; return []; },
     },

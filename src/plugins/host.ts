@@ -20,6 +20,7 @@ import type { PluginFrameSource, PluginMediaFramesCapability } from './media-fra
 import { scopedArchives } from './archives.js';
 import { scopedMemberLinks } from './member-links.js';
 import { activeSegmentServices } from './domain-capabilities.js';
+import { segmentProvider, SegmentProviderRegistry, type SegmentProviderActivation } from './segment-providers.js';
 import { PluginPageRegistry } from './configuration-pages.js';
 import { hostedSimilarProvider } from './similar-provider.js';
 import { hostedSearchProvider, type HostedSearchProvider } from './search-provider.js';
@@ -143,6 +144,10 @@ async function atomicJson(filename: string, value: unknown) {
 const retainedLiveFailureLimit = 64;
 
 class PluginScope {
+  readonly segmentProviders: SegmentProviderActivation;
+  constructor(registry = new SegmentProviderRegistry()) {
+    this.segmentProviders = registry.activation();
+  }
   #admission = Promise.withResolvers<boolean>();
   controller = new AbortController();
   pending = new Set<Promise<unknown>>();
@@ -569,7 +574,7 @@ function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScop
         signal.throwIfAborted();
         return result;
       }));
-    Object.assign(scoped, activeSegmentServices(capabilities, async (caller, operation) => {
+    Object.assign(scoped, activeSegmentServices(capabilities, scope.segmentProviders, async (caller, operation) => {
       const signal = scopedSignal(caller, scope.controller.signal);
       return run(signal, () => operation(signal));
     }));
@@ -759,6 +764,7 @@ interface PluginHostPaths {
   pluginStoragePath?: string;
 }
 export interface PluginHostOptions extends PluginHostPaths {
+  reservedMediaSegmentProviders?: readonly string[];
   directory?: string | null;
   snapshotOf?: string | null;
   preinstalled?: string | false | null;
@@ -819,6 +825,7 @@ export class PluginHost {
   #lifecycle?: (scope: PluginScope) => ReturnType<typeof metadataLifecycleAccess>;
   #sinks=new Map<PluginExtensionKind, ExtensionSink>();
   #pages=new PluginPageRegistry();
+  #segmentProviders: SegmentProviderRegistry;
   #listeners=new Set<(description: PluginDescription) => unknown>();
   #images=new Map<StoredPluginPackageDescriptor, Buffer>();
   #imageBytes=0;
@@ -833,6 +840,7 @@ export class PluginHost {
     } catch (e) { await host.close().catch(()=>{});throw e; }
   }
   constructor(paths: PluginHostOptions={}) {
+    this.#segmentProviders = new SegmentProviderRegistry(paths.reservedMediaSegmentProviders);
     const {directory,programDataPath,configurationDirectoryPath,dataPath,imageCachePath,preinstalled=officialPackagesPath,options={},configurationBindings=new Map(),onError=()=>{}}=paths;
     this.directory=directory??(programDataPath && defaultPluginDirectory(programDataPath));
     this.paths={programDataPath,configurationDirectoryPath,dataPath,get metadataPath(){return paths.metadataPath;},get cachePath(){return paths.cachePath;},imageCachePath};this.preinstalled=preinstalled;this.options=options;this.onError=onError;
@@ -1003,7 +1011,7 @@ export class PluginHost {
   }
   async #start(id: string, record: InstalledPluginRecord, { admit=true }={}) {
     const root=this.#openedDirectory();
-    const directory=await verifyRelease(root,record.package), scope=new PluginScope();
+    const directory=await verifyRelease(root,record.package), scope=new PluginScope(this.#segmentProviders);
     const active: ActivePlugin={id,scope,entries:[],readyHandlers:[],module:{}};
     const dataPath=path.join(root,'data',id),cachePath=path.join(root,'cache',id);
     await physicalDirectory(dataPath,{missing:true});await physicalDirectory(cachePath,{missing:true});
@@ -1039,8 +1047,6 @@ export class PluginHost {
           throw new TypeError('Invalid plugin HTTP route.');
         }
         if(kind==='intro'&&typeof fields(value).getIntros!=='function')throw new TypeError('An intro provider requires getIntros.');
-        if(kind==='mediaSegment' && (typeof value.name!=='string' || !value.name.trim()))throw new TypeError('A media segment provider requires a name.');
-        if(isExtensionKind(entry,'mediaSegment') && entry.value.extractMissing!==undefined && typeof entry.value.extractMissing!=='function')throw new TypeError('A media segment extractor must be callable.');
         if(kind==='lyric')validateLyricExtension(value);
         if(kind==='subtitle')validateSubtitleExtension(value);
         if(isLiveTvExtensionKind(kind))validateLiveTvExtension(kind,value);
@@ -1057,6 +1063,7 @@ export class PluginHost {
           : kind==='itemResolver' ? hostedItemResolver(id, value, scope.controller.signal, scope.admission.isAdmitted,
             operation => scope.track(operation))
           : kind==='context' ? scope.metadataContext(value)
+          : isExtensionKind(entry,'mediaSegment') ? scope.wrap(segmentProvider(entry.value),kind)
           : scope.wrap(value,kind);
         entry.value=wrapped;
         if (isExtensionKind(entry, 'authentication') && active.entries.some(other =>
@@ -1073,13 +1080,19 @@ export class PluginHost {
         }
         const removePage = kind === 'configurationPage'
           ? this.#pages.register(id, value, scope.admission.isAdmitted) : undefined;
+        const segment = isExtensionKind(entry, 'mediaSegment') ? scope.segmentProviders.reserve(entry.value) : undefined;
         try {
           const install=this.#sinks.get(kind);
           if(install)await this.#installExtension(active,entry,install,true);
           else active.entries.push(entry);
           if (removePage) scope.own(removePage);
+          if (segment) {
+            scope.own(segment.release);
+            if (scope.active) segment.publish();
+          }
         } catch (failure) {
           removePage?.();
+          segment?.release();
           throw failure;
         }
         if (!scope.active) throw error(503,'The plugin is stopped.');

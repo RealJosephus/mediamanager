@@ -7,6 +7,9 @@ export function lowerInvariant(value: string) {
   return [...value].map(character => lowerMap[character] ?? character).join('');
 }
 
+/** Jellyfin uses this identity for both persisted cues and provider selection. */
+export const mediaSegmentProviderId = (name: string) => md5Guid(lowerInvariant(name));
+
 export function md5Guid(value: string) {
   // Encoding.Unicode uses U+FFFD for unpaired UTF-16 surrogates.
   const bytes = createHash('md5').update(Buffer.from(value.toWellFormed(), 'utf16le')).digest();

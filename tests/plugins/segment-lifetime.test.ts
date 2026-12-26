@@ -3,7 +3,87 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import type { PluginCapabilities } from '@mediamanager/plugin-sdk/plugin-context';
-import { pluginFixture } from './fixture.ts';
+import { fixturePackage, pluginFixture } from './fixture.ts';
+
+test('segment publication belongs to a successfully registered writer and preserves the native identity across reloads', { timeout: 30000 }, async t => {
+  type Access = {
+    api: NonNullable<PluginCapabilities['mediaSegments']>;
+    register: (provider: object) => Promise<unknown>;
+  };
+  const active = new Map<string, Access>();
+  const capture = (id: string, access: Access) => active.set(id, access);
+  const { host, root } = await pluginFixture(t, {
+    reservedMediaSegmentProviders: ['Imported cues'],
+    options: { first: { capture }, second: { capture } },
+  });
+  const writes: string[] = [], lookups: string[] = [];
+  await host.connect({ mediaSegments: {
+    async hasPublishedProvider(name: string) { lookups.push(name); return true; },
+    async saveMissing(_item: unknown, name: string) { writes.push(name); },
+  } });
+  const installing = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  let reject = true;
+  await host.bind('mediaSegment', async entry => {
+    if (entry.name === 'Retry' && reject) {
+      reject = false;
+      installing.resolve();
+      await finish.promise;
+      throw new Error('Rejected by consumer.');
+    }
+  });
+  for (const id of ['first', 'second']) {
+    const dir = await fixturePackage(root, { id });
+    await writeFile(path.join(dir, 'index.js'), [
+      'export function activate(context) { context.onReady(({ mediaSegments }) => {',
+      '  context.options.capture(context.id, { api: mediaSegments, register: value => context.register("mediaSegment", value) });',
+      '}); }',
+    ].join('\n'));
+    assert.equal((await host.install(dir)).status, 'active');
+  }
+  const a = active.get('first')!, b = active.get('second')!;
+  const item = { Id: 'one', Type: 'Audio', Path: 'one.flac', RunTimeTicks: 10n, DateModified: null };
+  const cues = [{ Id: 'one', Type: 5, StartTicks: 1n, EndTicks: 4n }];
+  const save = ({ api }: Access, name: string) => api.saveMissing(item, name, cues);
+  await assert.rejects(save(a, 'Unregistered'), /writable media segment provider/);
+  await assert.rejects(a.register({ name: 'IMPORTED cues' }), /already in use/);
+  assert.equal(await b.api.hasPublishedProvider('imported cues'), false);
+  assert.deepEqual(lookups, []);
+  await assert.rejects(a.register({ name: 'Reader', readOnly: true, extractMissing() {} }), /read-only/);
+  await a.register({ name: 'Reader', readOnly: true });
+  await assert.rejects(save(a, 'Reader'), /writable media segment provider/);
+  assert.equal(await a.api.hasPublishedProvider('Reader'), true);
+  assert.equal(await b.api.hasPublishedProvider('Reader'), false);
+  const source = { name: 'Narration', extractMissing() { return this === source ? 'original' : 'wrong receiver'; } };
+  await a.register(source);
+  source.name = 'Replacement';
+  source.extractMissing = () => 'changed';
+  const writer = host.entries('mediaSegment').find(value => value.name === 'Narration');
+  assert.ok(writer?.extractMissing);
+  assert.equal(await writer.extractMissing({ signal: new AbortController().signal, reportProgress() { return true; } }), 'original');
+  await assert.rejects(b.register({ name: 'NARRATION' }), /already in use/);
+  await assert.rejects(a.register({ name: 'Narration' }), /already in use/);
+  await assert.rejects(save(a, 'Replacement'), /writable media segment provider/);
+  await assert.rejects(save(a, 'narration'), /writable media segment provider/);
+  await assert.rejects(save(b, 'Narration'), /writable media segment provider/);
+  await save(a, 'Narration');
+  const refused = assert.rejects(a.register({ name: 'Retry' }), /Rejected by consumer/);
+  try {
+    await installing.promise;
+    await assert.rejects(save(a, 'Retry'), /writable media segment provider/);
+    await assert.rejects(b.register({ name: 'retry' }), /already in use/);
+  } finally { finish.resolve(); }
+  await refused;
+  await b.register({ name: 'Retry' });
+  await assert.rejects(save(a, 'Retry'), /writable media segment provider/);
+  await save(b, 'Retry');
+  await host.setEnabled('first', false);
+  assert.equal(await b.api.hasPublishedProvider('narration'), true);
+  await b.register({ name: 'narration' });
+  await assert.rejects(save(a, 'Narration'), { name: 'AbortError' });
+  await save(b, 'narration');
+  assert.deepEqual(writes, ['Narration', 'Retry', 'narration']);
+  assert.deepEqual(lookups, ['Reader', 'narration']);
+});
 
 test('installed segment providers cannot publish or analyze through a retired activation', { timeout: 30000 }, async t => {
   const values: PluginCapabilities[] = [], cleanup: PluginCapabilities[] = [];

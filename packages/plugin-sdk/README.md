@@ -16,6 +16,8 @@ Set `mediamanager.entry` in the package's top-level `package.json`. The entry mo
 
 Use the current activation's `mediaSegments` and `mediaAnalysis` in a segment provider. Pass the caller's signal to scans, fingerprint reads, credit frame reads and `saveMissing`. The host also cancels these operations on disable and waits for pending work to release its resources. Cache maintenance has no analysis or segment publication access. Reacquire both capabilities in the next `onReady` callback. Previously published cues remain stored while the provider is disabled.
 
+Await `context.register('mediaSegment', { name })` before publishing from a plugin task. Pass that exact name to `saveMissing`. A provider that also participates in the server's segment scan can supply `extractMissing(operation)`. The host captures the declaration at registration and rejects duplicate names using Jellyfin's provider identity. To expose existing cues without extracting or writing, check `await mediaSegments.hasPublishedProvider(name)` and register `{ name, readOnly: true }`. The lookup excludes identities assigned to another plugin or an imported provider.
+
 ```json
 {
   "name": "@example/example",

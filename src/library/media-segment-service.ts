@@ -2,7 +2,7 @@ import { quoteIdentifier as q, tableDefinition } from '../database/model.js';
 import { decodeValue } from '../database/values.js';
 import { nativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
-import { lowerInvariant, md5Guid } from '../core/identity.js';
+import { mediaSegmentProviderId } from '../core/identity.js';
 import { nativeGuid, wireGuid } from '../users/native.js';
 import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { defaultLibraryOptions } from './options.js';
@@ -68,10 +68,9 @@ const analyzableColumns = [
 
 export const mediaSegmentTypes = Object.freeze(['Unknown', 'Commercial', 'Preview', 'Recap', 'Outro', 'Intro']);
 const columns = tableDefinition('MediaSegments').columns;
-export const mediaSegmentProviderId = (name: string) => md5Guid(lowerInvariant(name));
+export { mediaSegmentProviderId };
 export const embyMarkerProviderName = 'Emby Chapter Markers';
 export const introSkipperProviderName = 'Intro Skipper';
-export const analysisProviderName = 'MediaManager Intro and Credits';
 
 // Native Web reads MediaSourceInfo.HasSegments before requesting the segments.
 // Use the same authoritative plugin rows for this flag and for the playback API.

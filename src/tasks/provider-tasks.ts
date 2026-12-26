@@ -6,7 +6,9 @@ export const segmentExtractionTaskId = md5Guid('Emby.Server.Implementations.Sche
 export const refreshChannelsTaskId = md5Guid('Jellyfin.LiveTv.Channels.RefreshChannelsScheduledTask');
 
 export interface SegmentProvider {
-  name: string;
+  readonly name: string;
+  /** Expose previously published segments without permission to write or extract. */
+  readonly readOnly?: true;
   extractMissing?(operation: ScheduledTaskOperation): unknown;
 }
 

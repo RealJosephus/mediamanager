@@ -1,6 +1,7 @@
 import { failureProperty } from '../core/operation-failure.js';
 import type { UserDataValues } from '../sessions/user-data-contracts.js';
 import type { PluginCapabilities, PluginLibraryRepositoryCapability, PluginMediaAnalysisCapability, PluginMediaSegmentsCapability, PluginUserDataCapability } from './plugin-context.js';
+import type { SegmentProviderActivation } from './segment-providers.js';
 import type { TunerConfigurationService } from './tuner-provider-types.js';
 
 /** Project only declared operations, preserving the receiver for private fields.
@@ -87,15 +88,20 @@ export function segmentAccess(service: PluginMediaSegmentsCapability) {
 /** A provider may keep a destructured method past disable. Bind reads, analysis
  * and publication to the same activation, including calls made outside a task. */
 export function activeSegmentServices({ mediaSegments: source, mediaAnalysis: analysis }: PluginCapabilities,
+  providers: SegmentProviderActivation,
   run: <T>(caller: AbortSignal | undefined, operation: (signal: AbortSignal) => Promise<T>) => Promise<T>) {
   const mediaSegments: PluginMediaSegmentsCapability | undefined = source && {
     providerEnabled: (id, name) => run(undefined, () => source.providerEnabled(id, name)),
-    hasPublishedProvider: name => run(undefined, () => source.hasPublishedProvider(name)),
+    hasPublishedProvider: name => run(undefined, async () =>
+      providers.visible(name) && await source.hasPublishedProvider(name) && providers.visible(name)),
     heldTypes: (id, caller) => run(caller, signal => source.heldTypes(id, signal)),
     saveMissing(item, name, candidates, caller) {
       const { Id, Type, Path, RunTimeTicks, DateModified } = item;
       const rows = candidates.map(({ Id, Type, StartTicks, EndTicks }) => ({ Id, Type, StartTicks, EndTicks }));
-      return run(caller, signal => source.saveMissing({ Id, Type, Path, RunTimeTicks, DateModified }, name, rows, signal));
+      return run(caller, signal => {
+        providers.assertWriter(name);
+        return source.saveMissing({ Id, Type, Path, RunTimeTicks, DateModified }, name, rows, signal);
+      });
     },
     countAnalyzableItems(types, { signal: caller } = {}) {
       const selection = [...types];
@@ -114,9 +120,7 @@ export function activeSegmentServices({ mediaSegments: source, mediaAnalysis: an
       return run(caller, signal => source.existingItemIds(selection, { signal }));
     },
   };
-  const mediaAnalysis: PluginMediaAnalysisCapability | undefined = analysis && {
-    canReadPublishedIntroSkipper: analysis.canReadPublishedIntroSkipper,
-  };
+  const mediaAnalysis: PluginMediaAnalysisCapability | undefined = analysis && {};
   if (mediaAnalysis && analysis?.readFingerprint) mediaAnalysis.readFingerprint = ({ Id, Path }, start, duration, caller) =>
     run(caller, signal => analysis.readFingerprint!({ Id, Path }, start, duration, signal));
   if (mediaAnalysis && analysis?.readCreditFrames) mediaAnalysis.readCreditFrames = ({ Id, Path }, start, duration, caller) =>

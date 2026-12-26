@@ -237,11 +237,8 @@ export async function activate(context: PluginActivationContext) {
       return work;
     };
     await context.register('mediaSegment', { name, extractMissing });
-    if (
-      mediaAnalysis?.canReadPublishedIntroSkipper &&
-      (await mediaSegments.hasPublishedProvider('Intro Skipper'))
-    ) {
-      await context.register('mediaSegment', { name: 'Intro Skipper' });
+    if (await mediaSegments.hasPublishedProvider('Intro Skipper')) {
+      await context.register('mediaSegment', { name: 'Intro Skipper', readOnly: true });
     }
     await context.register('task', {
       create(options: TaskOptions) {
