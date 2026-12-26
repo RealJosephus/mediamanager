@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { administrator } from './fixtures/dashboard/administrator.mts';
+
+export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
+
+test('Jellyfin Web searches a scanned film and its credits without widening a viewer’s search scope', {
+  timeout: 240000,
+}, async t => {
+  let phase = 'prepare';
+  const calls: Array<{ term: string; path: string; status: number; types: string }> = [];
+  t.after(() => t.diagnostic(JSON.stringify({ phase, calls })));
+  const { fixture, client, signIn, check } = await administrator(t, undefined, 'search');
+  const film = fixture.media?.item;
+  assert.ok(film?.Id);
+  const folders = await (await fixture.administratorRequest('/Library/VirtualFolders')).json();
+  const folder = folders.find((row: { Name: string }) => row.Name === fixture.media!.libraryName);
+  assert.ok(folder?.ItemId);
+  const setExcluded = async (exclude: boolean) => {
+    const changed = await fixture.administratorRequest('/Library/VirtualFolders/LibraryOptions', {
+      method: 'POST', body: { Id: folder.ItemId, LibraryOptions: { ...folder.LibraryOptions, ExcludeFromSearch: exclude } },
+    });
+    assert.equal(changed.status, 204);
+  };
+  const password = 'controlled-search-viewer';
+  fixture.secrets.add(password);
+  const response = await fixture.administratorRequest('/Users/New', { method: 'POST', body: { Name: 'Search viewer', Password: password } });
+  assert.equal(response.status, 200);
+  const user = await response.json();
+  const { page, userRequest } = await signIn(user.Name, password, user.Id);
+  const lookup = (url: URL, name: string) => [...url.searchParams].find(([key]) => key.toLowerCase() === name)?.[1];
+  page.on('response', entry => {
+    const url = new URL(entry.url());
+    const term = lookup(url, 'searchterm');
+    if (url.origin === fixture.origin && term) calls.push({ term, path: url.pathname, status: entry.status(),
+      types: lookup(url, 'includeitemtypes') ?? '' });
+  });
+  phase = 'open global search';
+  const initial = page.waitForResponse(entry => {
+    const url = new URL(entry.url());
+    return url.origin === fixture.origin && url.pathname === '/Items' && lookup(url, 'sortby')?.includes('IsFavoriteOrLiked') === true;
+  });
+  await page.goto(client.origin + '/index.html#/search');
+  assert.equal((await initial).status(), 200);
+  const search = page.locator('#searchPage:visible');
+  const input = search.locator('#searchTextInput');
+  const results = search.locator('.searchResults');
+  const empty = search.locator('.noItemsMessage');
+  const match = (term: string, route: string) => page.waitForResponse(entry => {
+    const url = new URL(entry.url());
+    return url.origin === fixture.origin && url.pathname === route && lookup(url, 'searchterm') === term &&
+      (route !== '/Items' || lookup(url, 'includeitemtypes')?.includes('Movie') === true);
+  });
+  async function query(term: string, visible: boolean) {
+    phase = 'search ' + term;
+    const entries = ['/Items', '/Persons', '/Studios', '/Artists'].map(route => match(term, route));
+    await input.fill(term);
+    const expected = [[film!.Name], ['Web feature lead'], ['Web feature studio'], []];
+    for (const [index, entry] of (await Promise.all(entries)).entries()) {
+      const url = new URL(entry.url());
+      assert.equal(entry.status(), 200, url.pathname);
+      assert.equal(lookup(url, 'userid'), user.Id);
+      const data = await entry.json();
+      assert.deepEqual(data.Items.map((item: { Name: string }) => item.Name), visible ? expected[index] : [], url.pathname);
+      if (index === 0 && visible) assert.equal(data.Items[0].Id, film!.Id);
+    }
+    if (visible) {
+      await results.locator('.card[data-id="' + film!.Id + '"]').first().waitFor();
+      for (const label of ['Web feature lead', 'Web feature studio']) {
+        await results.locator('.card').filter({ hasText: label }).first().waitFor();
+      }
+    } else {
+      await empty.waitFor();
+      assert.match(await empty.innerText(), /Web feat/u);
+      assert.equal(await results.locator('.card').count(), 0);
+    }
+  }
+  await query('Web fe', true);
+  phase = 'exclude the library';
+  await setExcluded(true);
+  await query('Web feat', false);
+  phase = 'open the excluded film by identity';
+  const direct = await userRequest('/Users/' + user.Id + '/Items/' + film.Id);
+  assert.equal(direct.status(), 200);
+  const detail = await direct.json();
+  assert.equal(detail.Name, film.Name);
+  assert.equal(detail.People[0].Name, 'Web feature lead');
+  assert.equal(detail.Studios[0].Name, 'Web feature studio');
+  phase = 'restore the library';
+  await setExcluded(false);
+  await query('Web feature', true);
+  phase = 'open search result';
+  await results.locator('.card[data-id="' + film.Id + '"] .cardText a').first().click();
+  await page.locator('#itemDetailPage:visible .nameContainer').filter({ hasText: film.Name }).waitFor();
+  assert.ok(page.url().includes(film.Id));
+  check({ phase, film: film.Id, calls });
+});
