@@ -568,16 +568,35 @@ try {
                     const descriptor = button && form?.Object?.[button];
                     if (descriptor && typeof descriptor === 'object' && 'Data1' in descriptor && 'Data2' in descriptor &&
                         descriptor.Data1 === 'FilterOptionsCommand' && descriptor.Data2 === editor.Id) {
-                      const options = await call<{ Form?: { Object?: unknown }; Selection?: string; FilterId?: string; IsSeparateForm?: boolean }>(
+                      const options = await call<{ Form?: { Object?: Record<string, unknown>; DefaultObject?: Record<string, unknown>;
+                        EditorRoot?: { PostbackActions?: { CommandParameterPropertyId: string; PostbackCommandId: string; TargetEditorId: string }[] } };
+                        Selection?: string; FilterId?: string; IsSeparateForm?: boolean }>(
                         'admin-tone-options', route + '/Command?' + new URLSearchParams({
                           CommandId: descriptor.Data1, ItemId: descriptor.Data2, Data: descriptor.Data2, IsSubForm: 'false',
                         }), { method: 'POST', body });
                       const sub = options.bodyJson;
                       if (sub?.IsSeparateForm && sub.Selection && sub.FilterId && sub.Form?.Object) {
+                        const field = sub.Form.EditorRoot?.PostbackActions?.find(entry =>
+                          entry.TargetEditorId === 'Tonemap' && entry.CommandParameterPropertyId === 'Tonemap' &&
+                          entry.PostbackCommandId === 'RefreshCommand');
+                        const algorithms = sub.Form.Object.TonemapOptions;
+                        if (field && Array.isArray(algorithms) && algorithms.some(row =>
+                          row?.Value === 'reinhard' && row.IsEnabled === true)) {
+                          await call('admin-tone-refresh-parameters', route + '/Command?' + new URLSearchParams({
+                            Selection: sub.Selection, FilterId: sub.FilterId, IsSubForm: 'true',
+                            CommandId: field.PostbackCommandId, ItemId: 'reinhard', Data: 'reinhard',
+                          }), { method: 'POST', body: { ...body, Parameters: { ...sub.Form.Object, Tonemap: 'reinhard' } } });
+                        }
+                        if (sub.Form.DefaultObject) {
+                          await call('admin-tone-default-parameters', route + '/Command?' + new URLSearchParams({
+                            Selection: sub.Selection, FilterId: sub.FilterId, IsSubForm: 'true', CommandId: 'RefreshCommand',
+                          }), { method: 'POST', body: { ...body, Parameters: sub.Form.DefaultObject } });
+                        }
                         await call('admin-tone-accept-options', route + '/SubOptions?' + new URLSearchParams({
                           Selection: sub.Selection, FilterId: sub.FilterId, IsAccepted: 'true',
                         }), { method: 'POST', body: { ...body, Parameters: sub.Form.Object } });
                       }
+                      await call('admin-tone-reset', route + '/Command?CommandId=ResetCommand&IsSubForm=false', { method: 'POST', body });
                     }
                   }
                 }
