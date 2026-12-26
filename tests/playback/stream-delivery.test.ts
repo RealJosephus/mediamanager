@@ -35,9 +35,11 @@ test('a stream request selects exactly one representation before opening storage
   assert.deepEqual(bind(compact + '&MkvLayout=sparse'), {
     route: 'auto', window: { start: 8, end: 40, tracks: [1, 3], layout: 'sparse' },
   });
+  assert.deepEqual(bind(compact + ',256,65540,4294967295,256')?.window?.tracks, [1, 3, 256, 65540, 4294967295]);
   for (const invalid of ['mkvWindow=8-40&mkvTracks=1', 'mkvLayout=sparse', 'mkvTracks=1',
     compact + '&mkvWindow=9-41', compact + '&MkvTracks=2', compact + '&StreamDelivery=server',
-    compact + '&mkvLayout=sparse&MKVLAYOUT=sparse', compact + ',x', compact + ',0', compact + ',256']) {
+    compact + '&mkvLayout=sparse&MKVLAYOUT=sparse', compact + ',x', compact + ',0', compact + ',4294967296',
+    compact + ',1.5', compact + ',+2', compact + ',1'.repeat(254)]) {
     assert.throws(() => bind(invalid), BindingError);
   }
   for (const suffix of ['', '&mkvLayout=sparse']) assert.throws(() => bind(compact + suffix, 'bytes=8-40'), BindingError);
@@ -216,7 +218,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   const payload = Buffer.from([0xe7, 0x81, 0x00,
     0xa3, 0x89, 0x81, 0, 0, 0x82, 1, 2, 0x24, 0x25, 0x26,
     0xa3, 0x8b, 0x81, 0, 1, 0x86, 2, 0x82, 0xbe, 0x30, 0x31, 0x32, 0x33,
-    0xa3, 0x88, 0x82, 0, 0, 0x84, 2, 0x77, 0x78, 0x79]);
+    0xa3, 0x89, 0x41, 0x01, 0, 0, 0x84, 2, 0x77, 0x78, 0x79]);
   const bytes = Buffer.concat([Buffer.from([0x1f, 0x43, 0xb6, 0x75, 0x80 | payload.length]), payload]);
   const stripped = Buffer.from(stripMatroskaClusterBuffer(bytes, [1]).output);
   const modified = 'Sun, 06 Nov 1994 08:49:37 GMT';
@@ -387,7 +389,17 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
     }
     staleDate = false;
   }
-  const sparse = Buffer.concat([stripped, Buffer.from([0xec, 0x84, 0, 0, 0, 10])]);
+  const sparse = Buffer.concat([stripped, Buffer.from([0xec, 0x84, 0, 0, 0, 11])]);
+  // Track 257 shares its low byte with track 1. Do not select by truncated IDs.
+  for (const prefix of ['/remote/private', '/remote', '/direct', '/delegated']) {
+    const response = await fetch(app + '/media' + prefix + '/movie.mkv?' + window.replace('tracks=1', 'tracks=257'));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('x-stream-keep-tracks'), '257');
+    const result = Buffer.from(await response.arrayBuffer());
+    assert.deepEqual(result, Buffer.from(stripMatroskaClusterBuffer(bytes, [257]).output));
+    assert.ok(result.includes(Buffer.from([0x77, 0x78, 0x79])));
+    assert.equal(result.includes(Buffer.from([0x24, 0x25, 0x26])), false);
+  }
   assert.throws(() => bindStreamDelivery('auto', undefined, undefined, 'sparse'));
   assert.throws(() => bindStreamDelivery('auto', '0-3', '1', 'sparse'));
   assert.throws(() => bindStreamDelivery('auto', '0-3', '1'));

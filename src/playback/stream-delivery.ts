@@ -1,7 +1,7 @@
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream, ReadableWritablePair as NodeStreamPair } from 'node:stream/web';
 import { buildSignedProxyUrl, createMatroskaStripStream, hasMediaTransform,
-  matchesMediaValidator, mediaModificationDate, mediaRangeLength } from '@mediamanager/proxy';
+  matchesMediaValidator, mediaModificationDate, mediaRangeLength, parseKeepTracksParam } from '@mediamanager/proxy';
 import { BinaryResult, binaryStreamResult, isEntityTag } from '../http/binary-result.js';
 import { BindingError, httpError, type QueryValues } from '../http/binding.js';
 import type { StorageResponseHandle, StorageResponseOptions, StorageStreamSource } from '../storage/contracts.js';
@@ -44,11 +44,9 @@ export function bindStreamDelivery(route?: string, window?: string, tracks?: str
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end - start < 4 || end - start >= 128 * 1024 * 1024) {
     throw new BindingError('mkvWindow', 'Expected a closed Cluster byte window of at most 128 MiB.');
   }
-  const keep = tracks?.split(',') ?? [];
-  if (!keep.length || keep.length > 255 || keep.some(track => !/^\d{1,3}$/u.test(track) || Number(track) < 1 || Number(track) > 255)) {
-    throw new BindingError('mkvTracks', 'Expected comma-separated Matroska track numbers from 1 to 255.');
-  }
-  return { route, window: { start, end, tracks: [...new Set(keep.map(Number))], ...(layout === 'sparse' && { layout }) } };
+  const keep = tracks && !/\s/u.test(tracks) ? parseKeepTracksParam(tracks) : undefined;
+  if (!keep) throw new BindingError('mkvTracks', 'Expected up to 255 comma-separated Matroska track numbers from 1 to 4294967295.');
+  return { route, window: { start, end, tracks: keep, ...(layout === 'sparse' && { layout }) } };
 }
 
 function modeHeaders(mode: StorageStreamMode) {
