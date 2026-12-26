@@ -53,7 +53,7 @@ test('segment publication belongs to a successfully registered writer and preser
   await assert.rejects(save(a, 'Reader'), /writable media segment provider/);
   assert.equal(await a.api.hasPublishedProvider('Reader'), true);
   assert.equal(await b.api.hasPublishedProvider('Reader'), false);
-  const source = { name: 'Narration', extractMissing() { return this === source ? 'original' : 'wrong receiver'; } };
+  const source = { name: 'Narration', extractMissing(): string { return this === source ? 'original' : 'wrong receiver'; } };
   await a.register(source);
   source.name = 'Replacement';
   source.extractMissing = () => 'changed';
