@@ -1,4 +1,5 @@
 import { fixtureValue } from '../helpers/required-fixture.ts';
+import { publishSegments } from './fixtures/segments.mts';
 import { failureProperty } from '../../src/core/operation-failure.js';
 
 import test from 'node:test';
@@ -46,6 +47,7 @@ test('designated Jellyfin Web starts an audio track through the universal stream
     fixture = await createWebServerFixture({ audioFixture, preparation: report.preparation, signal: t.signal });
     assert.ok(fixture.media?.item?.MediaStreams);
     const { item: song, files, name } = fixture.media;
+    const checkProvider = await publishSegments(fixture, 'Audio');
     report.source = fixture.source;
     report.sourceSha256 = files[name]!.sha256;
     assert.equal(report.sourceSha256, '20539fbbd6ae28cea2b2182a4c60c6c70cbb710a136199fc83200c4e5fa00b1c');
@@ -118,6 +120,7 @@ test('designated Jellyfin Web starts an audio track through the universal stream
     assert.ok([200, 206].includes(media.status()));
     assert.equal(media.headers()['content-type'], 'audio/flac');
     report.decoded = await decoded.jsonValue();
+    await checkProvider();
     report.resources = Object.fromEntries(client.resources);
     assert.ok(Object.keys(report.resources).some(name => name.endsWith('.js')));
     assertWebObservationsClean({

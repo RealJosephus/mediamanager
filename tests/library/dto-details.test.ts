@@ -298,6 +298,15 @@ test('real PostgreSQL item DTO pages batch every requested relation independentl
     }
   }
 
+  const audioIds: string[] = [];
+  for (const [index, Type] of ['Audio', 'AudioBook', 'AudioBook'].entries()) {
+    const itemId = await insertItem(db, {
+      Type, Name: 'Track ' + index, Path: 'C:\\media\\track-' + index + '.m4a',
+    }, syntheticId(1400 + index));
+    audioIds.push(itemId);
+    if (index !== 2) await db.insert('MediaSegments', { ...empty('MediaSegments'), Id: syntheticId(1500 + index),
+      ItemId: itemId, Type: 3, StartTicks: 1n, EndTicks: 2n });
+  }
   const captured: string[] = [];
   const childCountQueries: Array<string> = [];
   db.queryHook = async <Row extends object>(...args: PostgresQueryArguments) => {
@@ -329,6 +338,16 @@ test('real PostgreSQL item DTO pages batch every requested relation independentl
   assert.equal(captured.filter(text => /FROM "Peoples"/u.test(text)).length, 1);
   assert.equal(captured.some(text => /"ItemId"\s*=\s*\$\d+/u.test(text)), false,
     'no requested DTO relation may be read once per projected item');
+
+  captured.length = 0;
+  const audio = await library.queryItems({ Ids: audioIds.join(','), Fields: 'MediaSources', EnableImages: 'false' });
+  assert.equal(audio.Items.length, audioIds.length);
+  for (const item of audio.Items) {
+    const index = audioIds.findIndex(id => idKey(id) === idKey(fixtureValue(item, 'Id')));
+    assert.ok(index >= 0);
+    assert.equal(fixtureValue(item, 'MediaSources', 0, 'HasSegments'), index !== 2);
+  }
+  assert.equal(captured.filter(text => /FROM "MediaSegments"/u.test(text)).length, 1);
 
   const user = { Id: syntheticId(2000), Configuration: {},
     Policy: { EnableAllFolders: true, BlockedTags: [], AllowedTags: [], BlockUnratedItems: [] } };

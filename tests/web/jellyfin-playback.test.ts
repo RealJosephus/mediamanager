@@ -12,6 +12,7 @@ import { chromium } from 'playwright';
 import { browserInputs } from '../../tools/validation/browser-inputs.ts';
 import { jellyfinWebInputs } from '../../tools/validation/jellyfin-web-inputs.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
+import { publishSegments } from './fixtures/segments.mts';
 import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservationPolicy, serveWebClient } from './web-fixture.ts';
 
 const enabled = process.env.MEDIAMANAGER_JELLYFIN_WEB_ROOT && process.env.MEDIAMANAGER_BROWSER_EXECUTABLE
@@ -42,7 +43,8 @@ test('designated Jellyfin Web decodes video, reports progress and resumes the pe
     notificationPermission?: string;
     initialDetail?: { UserData: { PlaybackPositionTicks: number; Played: boolean } };
     userDataBefore?: unknown;
-    firstNegotiation?: { MediaSources: Array<{ SupportsDirectPlay: unknown; }> };
+    firstNegotiation?: { MediaSources: Array<{ Id: string; HasSegments: boolean; SupportsDirectPlay: unknown; }> };
+    skippedIntro?: { before: number; after: number; types: string[] };
     firstStart?: ReturnType<typeof playbackReport>;
     firstProgress?: ReturnType<typeof playbackReport>;
     firstVideo?: { error: unknown; currentTime: number; width: unknown; height: unknown };
@@ -83,6 +85,7 @@ test('designated Jellyfin Web decodes video, reports progress and resumes the pe
     report.resumePolicy = (Object.fromEntries(Object.keys(fixture.source.resumePolicy!).map(key => [key, configuration[key]] as const)) as undefined | { MinResumeDurationSeconds: unknown; });
     assert.deepEqual(report.resumePolicy, fixture.source.resumePolicy);
     const movieId = fixtureValue(fixtureValue(fixture.media!, "item"), "Id");
+    const checkProvider = await publishSegments(fixture, 'Movie');
     assert.ok((fixtureValue(fixture, "media", "item", "RunTimeTicks") as number) >= report.resumePolicy.MinResumeDurationSeconds * 10000000);
     client = await serveWebClient(web.runtime);
     assert.notEqual(client.origin, fixture.origin);
@@ -149,7 +152,7 @@ test('designated Jellyfin Web decodes video, reports progress and resumes the pe
     await play.waitFor({ state: 'visible' });
     report.steps.push('visible-password-login', 'scanned-movie-details');
     report.userDataBefore = await fixture.savedUserData(movieId);
-    const [negotiation, started, progress] = await Promise.all([
+    const [negotiation, started, progress, segmentResponse] = await Promise.all([
       api(new RegExp(`/Items/${movieId}/PlaybackInfo$`, 'iu'), 'POST').then(async (response) => {
         report.firstNegotiation = await json(response); return response;
       }),
@@ -157,6 +160,7 @@ test('designated Jellyfin Web decodes video, reports progress and resumes the pe
         report.firstStart = playbackReport(response.request()); await json(response, 204); return response;
       }),
       api(/\/Sessions\/Playing\/Progress$/iu, 'POST', (response) => Number(playbackReport(response.request()).PositionTicks) >= 10000000),
+      api(new RegExp(`/MediaSegments/${movieId}$`, 'iu')),
       page.waitForFunction(() => {
         const video = document.querySelector<HTMLVideoElement>('video.htmlvideoplayer');
         return video && !video.paused && !video.error && video.readyState >= 2 && video.currentTime >= 4 && video.videoWidth > 0;
@@ -176,6 +180,30 @@ test('designated Jellyfin Web decodes video, reports progress and resumes the pe
     assert.equal(report.firstVideo.height, video.height);
     assert.equal(report.firstStart.PlayMethod, 'DirectPlay');
     assert.ok(report.firstNegotiation!.MediaSources.some((source) => source.SupportsDirectPlay));
+    assert.ok(report.firstNegotiation!.MediaSources.some(source => source.Id === movieId && source.HasSegments === true));
+    const types = new URL(segmentResponse.url()).searchParams.getAll('includeSegmentTypes').flatMap(value => value.split(',')).sort();
+    assert.deepEqual(types, ['Intro', 'Outro']);
+    const segmentPage = await json(segmentResponse);
+    assert.equal(segmentPage.TotalRecordCount, 1);
+    assert.equal(segmentPage.Items.length, 1);
+    const [intro] = segmentPage.Items;
+    assert.equal(intro.ItemId, movieId);
+    assert.equal(intro.Type, 'Intro');
+    assert.equal(intro.StartTicks, 50000000);
+    assert.equal(intro.EndTicks, 300000000);
+    const skip = page.getByRole('button', { name: 'Skip Intro', exact: true });
+    await skip.waitFor();
+    const before = (await videoState()).currentTime;
+    assert.ok(before >= 5 && before < 18);
+    await skip.click();
+    await page.waitForFunction(() => {
+      const video = document.querySelector<HTMLVideoElement>('video.htmlvideoplayer');
+      return video && !video.paused && !video.seeking && video.readyState >= 2 && !video.error && video.currentTime >= 30.1;
+    }, undefined, { timeout: 10000 });
+    const after = (await videoState()).currentTime;
+    report.skippedIntro = { before, after, types };
+    assert.ok(after >= 30.1 && after < 41);
+    report.steps.push('selected-source-segments', 'filtered-intro-prompt', 'decoded-after-skip');
     const delivery = report.requests.filter(request => request.origin === fixture!.origin
       && /\/(?:Videos\/[^/]+\/stream(?:\.[^/]+)?|Items\/[^/]+\/File)$/iu.test(request.path)
       && [200, 206].includes(request.status!));
@@ -192,7 +220,7 @@ test('designated Jellyfin Web decodes video, reports progress and resumes the pe
     await json(stopped, 204);
     report.firstStop = playbackReport(stopped.request());
     const savedTicks = BigInt(report.firstStop.PositionTicks);
-    assert.ok(savedTicks >= 10000000n);
+    assert.ok(savedTicks >= 300000000n);
     report.userDataStopped = (await fixture.savedUserData(movieId) as undefined | Array<{ PlaybackPositionTicks: bigint; Played: boolean; PlayCount: number; }>);
     assert.ok(report.userDataStopped!.every((row) => row.PlaybackPositionTicks === savedTicks && row.Played === false && row.PlayCount === 1));
     report.steps.push('browser-back-stopped-player', 'stopped-position-persisted');
@@ -243,6 +271,8 @@ test('designated Jellyfin Web decodes video, reports progress and resumes the pe
     assert.ok(report.userDataAfter!.every((row) => row.PlaybackPositionTicks === BigInt(report.resumedStop!.PositionTicks)
       && row.PlaybackPositionTicks > savedTicks && row.Played === false && row.PlayCount === 2));
     report.steps.push('second-stop-progress-persisted');
+    await checkProvider();
+    report.steps.push('disabled-provider-filtered', 'reenabled-provider-retained-cues');
     assertWebObservationsClean({
       fixture,
       client,

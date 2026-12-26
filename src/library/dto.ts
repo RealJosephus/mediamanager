@@ -488,7 +488,8 @@ async function mediaSource(item: DtoItem, queriedItem: DtoItem, type: MediaVersi
     SupportsDirectPlay: true, IsInfiniteStream: false, UseMostCompatibleTranscodingProfile: false,
     RequiresOpening: false, RequiresClosing: false, RequiresLooping: false, SupportsProbing: true,
     MediaStreams: await projectedStreams(state, item, options), MediaAttachments: attachments, Formats: [], Bitrate: item.TotalBitrate,
-    RequiredHttpHeaders: new Map<string, string>(), TranscodingSubProtocol: 'http', HasSegments: VIDEO_TYPES.has(item.Type) && protocol === 'File'
+    RequiredHttpHeaders: new Map<string, string>(), TranscodingSubProtocol: 'http',
+    HasSegments: (VIDEO_TYPES.has(item.Type) || item.Type === 'Audio' || item.Type === 'AudioBook') && protocol === 'File'
       && (options.readProjectedSegmentFlags
         ? (await projectedSegmentFlags(state, [item.Id], options.readProjectedSegmentFlags)).get(idKey(item.Id))
         : (await relationRows(state, item, 'segmentRowsByItem', ItemId => state.db.rows('MediaSegments', { where: { ItemId } }))).length > 0),
