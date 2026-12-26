@@ -112,20 +112,27 @@ test('hosted Emby Web reads the configured XMLTV guide and enforces the original
     const client = own(await serveWebClient(web.runtime));
     const browser = own(await chromium.launch({ headless: true, executablePath: browserInput.executable }));
     assert.equal(browser.version(), browserInput.browserVersion);
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US', hasTouch: true });
-    await context.grantPermissions(['notifications'], { origin: client.origin });
-    page = await context.newPage();
-    page.setDefaultTimeout(30000);
-    const waitForView = trackEmbyView(page, fixture.origin, /\/(?:Views|ThemeMedia|Items(?:\/Resume)?|LiveTv\/[^/]+)$/iu);
-    page.on('pageerror', error => pageErrors.push(error.message));
-    page.on('response', response => requests.push({ ...location(response.url()), status: response.status(), method: response.request().method() }));
-    page.on('requestfailed', request => requests.push({ ...location(request.url()), method: request.method(), failure: request.failure()?.errorText }));
-    page.on('console', message => {
-      if (message.type() === 'error') consoleErrors.push({ ...location(message.location().url || 'about:blank'), text: message.text() });
-    });
-    await page.goto(client.origin + '/index.html');
     const { origin, username, password } = fixture;
-    await signInHostedServer(page, origin + '/emby', username, password);
+    async function signIn(name: string, secret: string) {
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US', hasTouch: true });
+      await context.grantPermissions(['notifications'], { origin: client.origin });
+      const tab = await context.newPage();
+      page = tab;
+      tab.setDefaultTimeout(30000);
+      const settle = trackEmbyView(tab, origin, /\/(?:Views|ThemeMedia|Items(?:\/Resume)?|LiveTv\/[^/]+)$/iu);
+      tab.on('pageerror', error => pageErrors.push(error.message));
+      tab.on('response', response => requests.push({ ...location(response.url()), status: response.status(), method: response.request().method() }));
+      tab.on('requestfailed', request => requests.push({ ...location(request.url()), method: request.method(), failure: request.failure()?.errorText }));
+      tab.on('console', message => {
+        if (message.type() === 'error') consoleErrors.push({ ...location(message.location().url || 'about:blank'), text: message.text() });
+      });
+      await tab.goto(client.origin + '/index.html');
+      await signInHostedServer(tab, origin + '/emby', name, secret);
+      return { tab, settle };
+    }
+    const viewer = await signIn(username, password);
+    page = viewer.tab;
+    const waitForView = viewer.settle;
     steps.push('signed-in');
     const responseFor = (route: RegExp) => page!.waitForResponse(response => {
       const url = new URL(response.url());
@@ -171,7 +178,23 @@ test('hosted Emby Web reads the configured XMLTV guide and enforces the original
       steps.push('opened-program');
       await page.screenshot({ path: path.join(output, 'program.png') });
     }
-    await manageChannel(page, fixture, channel, output, steps);
+    // Keep the ordinary viewer and its original subscription boundary intact.
+    // A separate browser profile must authenticate the operator through the UI.
+    await viewer.tab.context().close();
+    const operator = 'Guide_' + randomUUID().slice(0, 8), secret = randomUUID();
+    fixture.secrets.add(secret);
+    const created = await fixture.administratorRequest('/Users/New', { method: 'POST', body: { Name: operator, Password: secret } });
+    assert.equal(created.status, 200);
+    const user = await created.json();
+    assert.equal(user.Policy.IsAdministrator, false);
+    const elevated = await fixture.administratorRequest('/Users/' + user.Id + '/Policy', {
+      method: 'POST', body: { ...user.Policy, IsAdministrator: true },
+    });
+    assert.equal(elevated.status, 204);
+    const administrator = await signIn(operator, secret);
+    await administrator.settle();
+    steps.push('signed-in-operator');
+    await manageChannel(administrator.tab, fixture, channel, output, steps);
     const expected = requests.filter(entry => registration(entry) && entry.method === 'POST' && [401, 404].includes(entry.status ?? 0));
     const unexpected = consoleErrors.filter(entry => {
       if (!registration(entry)) return true;
@@ -190,7 +213,7 @@ test('hosted Emby Web reads the configured XMLTV guide and enforces the original
     }
     t.diagnostic(sanitize(JSON.stringify({ steps, pageErrors, consoleErrors, requests: requests.filter(entry =>
       /\/LiveTv\//iu.test(entry.path) || (entry.status ?? 0) >= 400 || entry.failure).slice(-20) })));
-    throw new Error(sanitize(String(error)));
+    throw new Error(sanitize(error instanceof Error ? error.stack ?? error.message : String(error)));
   } finally {
     const failures: unknown[] = [];
     for (const close of closers) {
