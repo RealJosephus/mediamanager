@@ -7,6 +7,80 @@ export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNat
 
 interface Device { Id: string; Name: string; CustomName?: string; LastUserId: string; LastUserName: string }
 
+test('Jellyfin Web discovers a second browser on the live dashboard and sends it a temporary message', {
+  timeout: 180000,
+}, async t => {
+  const recipients: string[] = [], events: string[] = [];
+  let phase = 'dashboard';
+  t.after(() => t.diagnostic(JSON.stringify({ phase, events, recipients })));
+  const { fixture, client, page, signIn, check } = await administrator(t, async server => {
+    const user = await (await server.administratorRequest('/Users/' + server.userId)).json();
+    assert.equal((await server.administratorRequest('/Users/' + server.userId + '/Policy', {
+      method: 'POST', body: { ...user.Policy, EnableRemoteControlOfOtherUsers: true },
+    })).status, 204);
+  }, false, (browser, id) => {
+    browser.on('websocket', socket => socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string' || !/Sessions|DisplayMessage/u.test(payload)) return;
+      const { MessageType, Data } = JSON.parse(payload);
+      if (MessageType === 'Sessions' && Array.isArray(Data) && Data.some(row => row.UserName === 'Cinema viewer')) {
+        events.push(id);
+      }
+      if (MessageType === 'GeneralCommand' && Data?.Name === 'DisplayMessage') recipients.push(id);
+    }));
+  });
+  const Name = 'Cinema viewer', Password = randomUUID();
+  fixture.secrets.add(Password);
+  const added = await fixture.administratorRequest('/Users/New', { method: 'POST', body: { Name, Password } });
+  assert.equal(added.status, 200);
+  const viewerId = (await added.json()).Id;
+  const [initial] = await Promise.all([
+    page.waitForResponse(item => {
+      const url = new URL(item.url());
+      return url.origin === fixture.origin && url.pathname.toLowerCase() === '/sessions'
+        && [...url.searchParams].some(([name, value]) => name.toLowerCase() === 'activewithinseconds' && value === '960');
+    }),
+    page.goto(client.origin + '/index.html#/dashboard'),
+  ]);
+  assert.equal(initial.status(), 200);
+  assert.ok(!(await initial.json()).some((row: { UserId: string }) => row.UserId === viewerId));
+  const dashboard = page.locator('#dashboardPage');
+  await dashboard.getByText(fixture.username, { exact: true }).first().waitFor();
+  phase = 'viewer login and live discovery';
+  const { page: viewer } = await signIn(Name, Password, viewerId);
+  assert.notEqual(viewer.context(), page.context());
+  const card = dashboard.locator('.MuiCard-root').filter({ has: page.getByText(Name, { exact: true }) });
+  const send = card.getByRole('button');
+  await send.waitFor();
+  assert.ok(events.includes(fixture.userId));
+  const sessions = await (await fixture.administratorRequest('/Sessions')).json();
+  const matches = sessions.filter((row: { UserId: string }) => row.UserId === viewerId);
+  assert.equal(matches.length, 1);
+  assert.ok(matches[0].SupportedCommands.includes('DisplayMessage'));
+  phase = 'send live message';
+  await send.click();
+  const dialog = page.getByRole('dialog', { name: 'Send Message' });
+  const text = 'Screening room 2 & lounge · five minutes';
+  await dialog.getByRole('textbox').fill(text);
+  const [sent] = await Promise.all([
+    page.waitForResponse(item => {
+      const url = new URL(item.url());
+      return url.origin === fixture.origin && item.request().method() === 'POST'
+        && url.pathname.toLowerCase() === '/sessions/' + matches[0].Id.toLowerCase() + '/message';
+    }),
+    dialog.getByRole('button', { name: 'Send', exact: true }).click(),
+  ]);
+  assert.equal(sent.status(), 204);
+  assert.deepEqual(sent.request().postDataJSON(), { Text: text, TimeoutMs: 5000 });
+  const notice = viewer.locator('.toast').filter({ hasText: text });
+  await notice.waitFor();
+  assert.equal(await notice.textContent(), text);
+  await notice.waitFor({ state: 'detached' });
+  assert.deepEqual(recipients, [viewerId]);
+  assert.equal(await page.getByText(text, { exact: true }).count(), 0);
+  phase = 'checked';
+  check({ target: matches[0].Id, recipients, liveUpdates: events.length });
+});
+
 test('Jellyfin Web renames a second browser, restores its original name and revokes only the reviewed device', {
   timeout: 240000,
 }, async t => {
