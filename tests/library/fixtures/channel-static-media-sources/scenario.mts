@@ -13,7 +13,7 @@ import { LibraryService } from '../../../../src/library/library-service.js';
 import { PostgresLinkedChildrenStore } from '../../../../src/library/postgres-linked-children.js';
 import { tableDefinition, quoteIdentifier as q } from '../../../../src/database/model.js';
 import { mediaSources, projectItem, dtoOptions } from '../../../../src/library/dto.js';
-import { mapRecord, idKey } from '../../../../src/library/records.js';
+import { extraTypeCode, mapRecord, idKey } from '../../../../src/library/records.js';
 import { nativeGuid } from '../../../../src/users/native.js';
 import { stringifyNativeJson } from '../../../../src/core/json.js';
 import { sourceFields, streamFields } from './input.mts';
@@ -104,7 +104,9 @@ export async function openScenario(input: ReturnType<typeof import('./input.mts'
     const prepare = async (sample: { name: string; storage: string; raw: string; user?: { configuration: object; policy: object } }, native: NativeScenario) => {
       const columns = new Map(tableDefinition('BaseItems').columns.map(column => [column.name, column] as const));
       const records = native.rows.map((row: ArrayLike<unknown> | { [s: string]: unknown; }) => postgresTestRow('BaseItems', Object.fromEntries(Object.entries(row).filter(([name]) => columns.has(name))
-        .map(([name, value]) => [name, value != null && columns.get(name)!.clrType.replace('?', '') === 'Guid' ? nativeGuid(value) : value] as const))));
+        // The native JSON converter emits enum names. BaseItems stores ExtraType as its numeric value.
+        .map(([name, value]) => [name, name === 'ExtraType' ? extraTypeCode(value)
+          : value != null && columns.get(name)!.clrType.replace('?', '') === 'Guid' ? nativeGuid(value) : value] as const))));
       await database.transaction(async db => {
         await db.client.query('SET CONSTRAINTS ALL DEFERRED');
         // Every case supplies an independent graph and complete user data;
