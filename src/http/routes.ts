@@ -332,14 +332,27 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     await users.updateConfiguration(user.Id, body, { partial: true, emby: embyPreferencePatch(context.body, body, true) });
     return noContent();
   }, { body: true });
-  add('POST', '/Users/{userId}/TrackSelections/{type}/Delete', async context => {
-    const user = await updateTarget(context, 'User configuration update not allowed');
+  const clearTracks = async (context: RouteContext) => {
+    const userId = guid(context, 'userId', '');
+    if (context.embyClient && !context.auth.IsAdministrator && userId !== context.auth.UserId) {
+      return embyTextResponse(403, `User ${context.auth.User?.Username} does not have access to ManageServer feature.`);
+    }
     const mode = context.params.type.toLowerCase();
-    const type = mode === 'subtitles' ? 'subtitle' : mode;
-    if (type !== 'audio' && type !== 'subtitle') return badRequest();
-    await userData.clearTrackSelections(user.Id, type);
+    if (mode !== 'audio' && mode !== 'subtitles') {
+      await updateTarget(context, 'User configuration update not allowed');
+      return context.embyClient ? embyTextResponse(400, 'Unrecognized track type: ' + context.params.type) : badRequest();
+    }
+    const check = context.embyClient ? undefined : accountRevisionCheck(context, users);
+    await userData.clearTrackSelections(userId, mode === 'audio' ? 'audio' : 'subtitle', async () => {
+      // Re-read the owner and permissions inside the same writer as the reset.
+      const owner = await updateTarget(context, 'User configuration update not allowed');
+      check?.(owner);
+    });
     return noContent();
-  });
+  };
+  add('POST', '/Users/{userId}/TrackSelections/{type}/Delete', clearTracks);
+  add('DELETE', '/Users/{userId}/TrackSelections/{type}', context =>
+    context.embyClient ? clearTracks(context) : new HttpResult(404));
   add('POST', ['/Users/Password', '/Users/{userId}/Password'], async context => {
     const body = validateUserBody('password', context.body);
     const user = await updateTarget(context, 'User is not allowed to update the password.');

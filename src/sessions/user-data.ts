@@ -445,9 +445,12 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
     this.clock = clock;
   }
   get configuration() { const { configuration = {} } = this.options; return configuration; }
-  async clearTrackSelections(userId: string, type: 'audio' | 'subtitle') {
+  async clearTrackSelections(userId: string, type: 'audio' | 'subtitle', verify?: () => Promise<void>) {
     const field = type === 'audio' ? 'AudioStreamIndex' : 'SubtitleStreamIndex';
-    await this.store.transaction(db => db.updateWhere('UserData', { UserId: nativeGuid(userId) }, { [field]: null }));
+    await this.store.transaction(async db => {
+      await verify?.();
+      await db.updateWhere('UserData', { UserId: nativeGuid(userId) }, { [field]: null });
+    });
   }
   async get(userId: string, itemId: string): Promise<UserDataDto | null | undefined> {
     userId = nativeGuid(userId);

@@ -150,12 +150,38 @@ test('real runtime HTTP binds session bodies and user data without losing Int64 
     }
     const where = { ItemId: itemId, UserId: nativeGuid(first.Id) };
     await database.updateWhere('UserData', where, { AudioStreamIndex: 2, SubtitleStreamIndex: 3 });
+    const clearAudio = '/Users/' + first.Id + '/TrackSelections/audio';
+    const authorization = { Authorization: `MediaBrowser Client="HttpTest", Device="Device", DeviceId="shared-device", Version="1", Token="${token}"` };
+    const conditional = (tag: string) => fetch(origin + clearAudio + '/Delete', {
+      method: 'POST', headers: { ...authorization, 'If-Match': tag },
+    });
+    assert.equal((await conditional('"stale-account"')).status, 412);
+    assert.equal((await call(clearAudio, { token, method: 'DELETE' })).status, 404);
+    assert.equal((await call('/emby' + clearAudio, { method: 'DELETE' })).status, 401);
+    assert.deepEqual(await post(userRoute + '/TrackSelections/subtitle/Delete'),
+      { status: 400, body: 'Unrecognized track type: subtitle' });
+    assert.deepEqual(await call(userRoute + '/TrackSelections/video', { token, method: 'DELETE' }),
+      { status: 400, body: 'Unrecognized track type: video' });
+    assert.equal((await call('/emby/Users/' + second.Id + '/TrackSelections/audio', { token, method: 'DELETE' })).status, 403);
+    assert.equal((await database.rows('UserData', { where }))[0].SubtitleStreamIndex, 3);
     assert.equal((await post(userRoute + '/TrackSelections/subtitles/Delete')).status, 204);
     const tracks = (await database.rows('UserData', { where }))[0];
     assert.equal(tracks.SubtitleStreamIndex, null);
     assert.equal(tracks.AudioStreamIndex, 2);
     assert.equal((await post(userRoute + '/TrackSelections/audio/Delete')).status, 204);
     assert.equal((await database.rows('UserData', { where }))[0].AudioStreamIndex, null);
+    await database.updateWhere('UserData', where, { AudioStreamIndex: 2, SubtitleStreamIndex: -1 });
+    const owner = await fetch(origin + '/Users/' + first.Id, { headers: authorization });
+    assert.equal(owner.status, 200);
+    await owner.body?.cancel();
+    const tag = owner.headers.get('etag');
+    assert.ok(tag);
+    assert.equal((await conditional(tag)).status, 204);
+    const updated = (await database.rows('UserData', { where }))[0];
+    assert.equal(updated.AudioStreamIndex, null);
+    assert.equal(updated.SubtitleStreamIndex, -1);
+    assert.equal((await call(userRoute + '/TrackSelections/subtitles', { token, method: 'DELETE' })).status, 204);
+    assert.equal((await database.rows('UserData', { where }))[0].SubtitleStreamIndex, null);
     assert.equal((await post('/emby/Videos/ActiveEncodings/Delete?deviceId=shared-device')).status, 204);
     assert.equal((await post('/emby/Videos/ActiveEncodings/Delete')).status, 400);
     assert.equal((await call('/Sessions/Playing/Stopped', { token, body: { itemId, positionTicks: -1n } })).status, 400);
