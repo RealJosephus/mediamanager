@@ -18,6 +18,7 @@ import { PostgresDatabase } from '../../src/database/postgres.js';
 import { SqliteDatabase } from '../../src/database/sqlite.js';
 import { transferDatabase } from '../../src/migration/database-transfer.js';
 import { startProductionInstance } from '../../src/main.js';
+import { SystemLifecycle } from '../../src/system/lifecycle.js';
 import { nativeGuid } from '../../src/users/native.js';
 import { createPostgresTestDatabase, dropPostgresTestDatabase } from '../database/postgres-fixture.ts';
 import { currentNativeSqliteInputs } from '../../tools/validation/current-native-sqlite-inputs.ts';
@@ -160,6 +161,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
   preparation.requests = [];
   preparation.runtimeErrors = [];
   preparation.cleanup = [];
+  let lifecycle: SystemLifecycle<RunningProductionInstance> | undefined;
   let database: Awaited<ReturnType<typeof createPostgresTestDatabase>>, application: RunningProductionInstance , observerOpening: Promise<PostgresDatabase> | undefined, processOwner: Awaited<ReturnType<typeof startWebProductionProcess>>, closing: Promise<void> | undefined;
   const observeDatabase = () => {
     if (closing) throw new Error('The Web fixture is closing.');
@@ -173,7 +175,8 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
     for (const [name, action] of [
       ['production-instance', async () => {
         await processOwner?.close();
-        await application?.close();
+        if (lifecycle) await lifecycle.close();
+        else await application?.close();
         if (application) assert.ok(application.networkHost.listeners.every((entry) => !entry.server.listening));
       }],
       ['postgres-observer', () => observerOpening?.then(database => database.close(), () => {})],
@@ -450,8 +453,9 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
     return { origin, get application() { return application; }, username, password, userId: user.Id, secrets, errors, close, media,
       administratorRequest, refreshLibrary,
       source: { sha256: supplied.receipt.input.sha256, serverId, mountContract, resumePolicy },
-      async restart({ separateProcess = false }: { separateProcess?: boolean } = {}) {
+      async restart({ separateProcess = false, managed = false }: { separateProcess?: boolean; managed?: boolean } = {}) {
         assert.equal(processOwner, undefined, 'The fixture has already moved to its separate production process.');
+        assert.ok(!lifecycle && !(managed && separateProcess), 'Only one lifecycle owner can control the instance.');
         const previous = application.networkHost.listeners;
         const port = previous.find((entry) => entry.scheme === 'http')!.port;
         await application.close();
@@ -478,6 +482,16 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
           assert.notEqual(processOwner.pid, process.pid);
           assert.equal(processOwner.schema, database.schemaName);
           assert.equal(processOwner.serverId, serverId);
+        } else if (managed) {
+          // Keep the address in the captured network configuration. The
+          // restore endpoint owns all later restarts, just as in main.ts.
+          const ready = Promise.withResolvers<void>();
+          lifecycle = new SystemLifecycle<RunningProductionInstance>({
+            start: ownership => startProductionInstance({ environment, onError: onRuntimeError, ...ownership }),
+            onReady(next) { application = next; ready.resolve(); },
+          });
+          void lifecycle.run().catch(ready.reject);
+          await ready.promise;
         } else application = await start();
         const listeners = processOwner?.listeners ?? application.networkHost.listeners;
         assert.equal(`http://127.0.0.1:${listeners.find(entry => entry.scheme === 'http')!.port}`, origin);
