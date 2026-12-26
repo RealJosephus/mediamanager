@@ -126,4 +126,31 @@ export async function captureHomeSections({ call, reader, other, token, otherTok
   await mutation('home-delete-all', 'Delete', { Ids: persisted.bodyJson.map(section => section.Id) });
   await read('home-after-delete-all');
   await read('home-expanded-after-delete-all', '?DisplayMode=desktop');
+  // Distinguish an insertion boundary from a final row index, including
+  // adjacent moves and a move past the last entry.
+  await save('position-create', { SectionType: 'resumeaudio', CustomName: 'Office listening', DisplayMode: 'mobile,desktop' });
+  const rows = (await read('position-initial')).bodyJson;
+  assert.ok(rows && rows.length > 4);
+  const selected = rows.find(row => row.CustomName === 'Office listening');
+  assert.ok(selected?.Id);
+  const move = async (label: string, NewIndex: number, Ids = [selected.Id]) => {
+    await mutation('position-' + label, 'Move', { Ids, NewIndex });
+    await read('position-' + label + '-result');
+  };
+  await move('first', 0);
+  await move('past-end', rows.length);
+  await move('first-again', 0);
+  await move('last-index', rows.length - 1);
+  await move('start-adjacent', 0);
+  await move('second', 1);
+  await move('third', 2);
+  await move('back-one', 1);
+  await move('far', 100);
+  await move('middle', 3);
+  await move('negative', -1);
+  await move('first-pair', 0, [rows[2].Id, rows[1].Id]);
+  await move('last-pair', rows.length - 1, [rows[2].Id, rows[1].Id]);
+  await move('separated', 2, [rows[0].Id, selected.Id, 'unknown', rows[0].Id]);
+  await restart();
+  await read('position-restart');
 }
