@@ -173,16 +173,17 @@ test('Emby section moves reproduce final positions, selection order, ignored tar
   timeout: 120000,
 }, async t => {
   const fixture = await readFile(new URL('./fixtures/emby-home-sections/positions.json', import.meta.url));
-  assert.equal(createHash('sha256').update(fixture).digest('hex'), 'af679da6e934230fb3d707aa549ab651108cea78529a588eb1798cfa62a27822');
+  assert.equal(createHash('sha256').update(fixture).digest('hex'), '98fb59c387c6755c223014e41641d3b480870826b2eb7eea70c6815b15e25896');
   const capture: { source: typeof import('./fixtures/emby-home-sections/positions.json')['source']; records: PositionRecord[] } =
     JSON.parse(fixture.toString('utf8'));
   for (const key of ['referenceUnchanged', 'runtimeUnchanged', 'processesStopped', 'instanceRemoved'] as const) {
     assert.equal(capture.source[key], true);
   }
-  assert.equal(capture.records.length, 51);
+  assert.equal(capture.records.length, 69);
   const { request, reader, readerToken, restart } = await setup(t);
   let section = '';
-  const bind = (id: string) => id === capture.source.sectionId ? section : id;
+  const bind = (id: string) => id === capture.source.sectionId ? section
+    : id === capture.source.sectionId.toUpperCase() ? section.toUpperCase() : id;
   for (const { label, method, route, requestBody, status, contentType, ids, bodyText } of capture.records) {
     if (label === 'position-restart') await restart();
     const body = requestBody && 'Ids' in requestBody ? { ...requestBody, Ids: requestBody.Ids.map(bind) } : requestBody;

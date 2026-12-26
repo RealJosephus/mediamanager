@@ -47,9 +47,9 @@ state, errors, account isolation, permission changes and cold restart.
 Random order depends on local identifiers, so the test checks the same
 membership and requires a stable sequence across both pages and a repeat.
 
-`positions.json` contains 51 requests from the [official 4.10.1.0 capture](https://github.com/RealJosephus/mediamanager/actions/runs/51899157448).
+`positions.json` contains 69 requests from the [official 4.10.1.0 capture](https://github.com/RealJosephus/mediamanager/actions/runs/51899945207).
 Successful reads retain the ordered section IDs. All writes retain their
 original bodies, status, media type and response text. The replay rebinds
 only the account and assigned section ID. It verifies adjacent and boundary
-moves, noncontiguous selections, repeated and missing IDs, ignored targets,
+moves, noncontiguous selections, mixed-case, repeated and missing IDs, ignored targets,
 errors without a partial save, and the final order after a cold restart.

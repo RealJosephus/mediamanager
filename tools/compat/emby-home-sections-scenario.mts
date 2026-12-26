@@ -173,4 +173,17 @@ export async function captureHomeSections({ call, reader, other, token, otherTok
   await move('second-duplicate', 1, [rows[3].Id, rows[3].Id]);
   await restart();
   await read('position-restart');
+  const upper = selected.Id.toUpperCase();
+  await sectionItems('identity-upper-items', upper);
+  await sectionItems('identity-upper-default-items', 'RESUMEAUDIO');
+  await sectionItems('identity-upper-expanded-items', latest.Id.toUpperCase());
+  await save('identity-upper-update', { Id: upper, SectionType: 'items', ItemTypes: ['Audio'], CustomName: 'Updated listening' });
+  await read('identity-updated');
+  await sectionItems('identity-lower-items', selected.Id);
+  await mutation('identity-upper-delete', 'Delete', { Ids: ['RESUMEAUDIO', upper] });
+  await read('identity-deleted');
+  await mutation('identity-optional-id', 'Move', { Ids: [null, 'ONNOW'], NewIndex: 0 });
+  await read('identity-after-optional-id');
+  await mutation('identity-default-index', 'Move', { Ids: ['latestmediablock'] });
+  await read('identity-after-default-index');
 }

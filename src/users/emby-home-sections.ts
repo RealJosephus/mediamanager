@@ -4,6 +4,7 @@ import { nativeTextBytes } from '../database/native-text.js';
 import { quoteIdentifier as q } from '../database/model.js';
 import { domainError, nativeGuid } from './native.js';
 import { failureProperty } from '../core/operation-failure.js';
+import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import type { PostgresStore } from '../database/query-contracts.js';
 import type { CustomDisplayPreferenceRow, UserDatabase, UserSnapshot } from './user-contracts.js';
 
@@ -155,13 +156,16 @@ export async function changeHomeSections({ store, users }: HomeSectionOwners, us
   if (!Array.isArray(ids)) throw domainError(400, "Value cannot be null. (Parameter 'source')");
   return store.transaction(async database => {
     const user = await requireUser(users, database, userId), state = await readLayout(database, user);
-    const sections = state.sections.length ? state.sections : defaultLayout(user), selected = new Set<unknown>(ids);
+    const sections = state.sections.length ? state.sections : defaultLayout(user);
     if (typeof sections === 'string') throw new TypeError('sections.filter is not a function');
-    const remaining = sections.filter(section => !selected.has(readSection(section).Id));
+    const key = (id: unknown) => action === 'Move' && typeof id === 'string' ? ordinalIgnoreCaseKey(id) : id;
+    const selected = new Set(ids.map(key));
+    const matches = (section: unknown) => selected.has(key(readSection(section).Id));
+    const remaining = sections.filter(section => !matches(section));
     if (action === 'Move') {
       const targetIndex = Number(input?.NewIndex);
       if (targetIndex < 0 || targetIndex >= sections.length || remaining.length === sections.length) return;
-      const first = sections.findIndex(section => selected.has(readSection(section).Id));
+      const first = sections.findIndex(matches);
       // The target is the final leading row when moving up, and the final
       // trailing row when moving down. Emby counts the supplied IDs for the
       // offset but retains matching sections once each in their original order.
@@ -169,7 +173,7 @@ export async function changeHomeSections({ store, users }: HomeSectionOwners, us
       if (position < 0 || position > remaining.length) {
         throw domainError(400, "Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'index')");
       }
-      remaining.splice(position, 0, ...sections.filter(section => selected.has(readSection(section).Id)));
+      remaining.splice(position, 0, ...sections.filter(matches));
     }
     await writeLayout(database, user, remaining, state.row);
   });
