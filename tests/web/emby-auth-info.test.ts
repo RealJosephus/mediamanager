@@ -1180,12 +1180,12 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'spo
     assert.equal(devices[0].AppVersion, web.receipt.version);
     report.device = { appName: devices[0].AppName, appVersion: devices[0].AppVersion, deviceName: devices[0].DeviceName };
     const advertised = report.capabilities.find(request => request.status === 204)!.supportedCommands;
-    assert.ok(Array.isArray(advertised) && advertised.includes('SetShuffle'));
+    assert.ok(Array.isArray(advertised) && advertised.every(name => typeof name === 'string') && advertised.includes('SetShuffle'));
     for (const client of ['Emby Web', 'Jellyfin Web'] as const) {
       const sessionsResponse = await fixture.administratorRequest(client === 'Emby Web' ? '/emby/Sessions' : '/Sessions', { client });
       assert.equal(sessionsResponse.status, 200);
       const session = (await sessionsResponse.json()).find((session: { Id: unknown }) => session.Id === authenticated.SessionInfo.Id);
-      const expected = client === 'Emby Web' ? advertised : advertised.map(name => name === 'SetShuffle' ? 'SetShuffleQueue' : name);
+      const expected: string[] = client === 'Emby Web' ? advertised : advertised.map(name => name === 'SetShuffle' ? 'SetShuffleQueue' : name);
       assert.deepEqual(session.SupportedCommands, expected);
       assert.deepEqual(session.Capabilities.SupportedCommands, expected);
     }
