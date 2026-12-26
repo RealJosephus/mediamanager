@@ -56,10 +56,47 @@ async function app(t: import('node:test').TestContext, value: { playlists: unkno
       IsAdministrator: user?.Policy.IsAdministrator ?? isApiKey }), authorize: () => {} } });
   await new Promise<void>(resolve => application.server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise<Error | undefined>(resolve => application.server.close(resolve)));
-  return async (reference: string | string[]) => { const suffix = Array.isArray(reference) ? '?ids=' + reference.join(',') : '/' + reference;
-    const response = await fetch(`http://127.0.0.1:${listeningPort(application.server)}/Items${suffix}`, { method: 'DELETE' });
-    await response.body?.cancel(); return response.status; };
+  const url = `http://127.0.0.1:${listeningPort(application.server)}/Items`;
+  async function remove(reference: string | string[], revision?: string) {
+    const suffix = Array.isArray(reference) ? '?ids=' + reference.join(',') : '/' + reference;
+    const response = await fetch(url + suffix, { method: 'DELETE', headers: revision ? { 'If-Match': revision } : {} });
+    await response.body?.cancel();
+    return response.status;
+  }
+  return Object.assign(remove, { review: (item: string, headers?: Record<string, string>) =>
+    fetch(url + '/' + item + '/DeleteInfo', { headers }) });
 }
+test('postgres: a playlist deletion review binds the account and committed membership inside the writer queue', options, async t => {
+  const value = await setup(t), request = await app(t, value);
+  const reviewer = await app(t, value, { ...owner, Id: id(10), Policy: { ...owner.Policy, IsAdministrator: true } });
+  const first = await request.review(id(1));
+  assert.equal(first.status, 200);
+  assert.deepEqual(await first.json(), { Paths: [] });
+  const tag = first.headers.get('etag')!;
+  assert.match(tag, /^"[\da-f]{64}"$/);
+  assert.equal((await request.review(id(1), { 'If-None-Match': tag })).status, 304);
+  assert.equal(await request(id(1), 'W/' + tag), 412);
+  assert.equal(await reviewer(id(1), tag), 412);
+  const remove = value.playlists.delete.bind(value.playlists);
+  t.mock.method(value.playlists, 'delete', async (...args: Parameters<typeof remove>) => {
+    await value.playlists.add(id(1), [id(3)], { user: testDouble<import('../../src/library/dto-contracts.js').DtoUser>(owner) });
+    return remove(...args);
+  }, { times: 1 });
+  assert.equal(await request(id(1), tag), 412);
+  assert.equal((await value.state()).sourceExists, true);
+  assert.equal((await value.state()).databaseExists, true);
+  assert.deepEqual(value.events, []);
+  const changed = await request.review(id(1));
+  assert.equal(changed.status, 200);
+  assert.deepEqual(await changed.json(), { Paths: [] });
+  const next = changed.headers.get('etag')!;
+  assert.ok(next && next !== tag);
+  assert.equal(await request(id(1), next), 204);
+  assert.equal((await value.state()).sourceExists, false);
+  assert.equal((await value.state()).databaseExists, false);
+  assert.ok(await value.creator.getItemById(id(3)));
+  assert.deepEqual(value.events.map(event => event.id), [id(1)]);
+});
 for (const [name, code] of [['managed-directory', 204], ['external-m3u', 204], ['managed-sql-failure', 500]] satisfies [unknown, unknown][]) {
   test(`postgres: Playlist HTTP deletion uses the entity lifecycle for ${name}`, options, async t => {
     const value = await setup(t, name), request = await app(t, value);

@@ -8,7 +8,7 @@ import type { PostgresDatabase } from '../database/postgres.js';
 // values as well, including credits committed before a native metadata save.
 // Hash binary rows inside PostgreSQL to retain Int64 and native text values.
 // Each relation aggregates fixed-width digests independent of the query plan.
-export async function metadataEditRevision(database: PostgresDatabase, itemId: string) {
+export async function metadataEditRevision(database: PostgresDatabase, itemId: string, operation: 'edit' | 'delete' = 'edit') {
   const schema = quoteIdentifier(database.schemaName);
   const related = (selection: string) => `(SELECT encode(sha256(string_agg(digest, ''::bytea ORDER BY digest)), 'hex')
     FROM (${selection}) rows_to_hash)`;
@@ -20,6 +20,8 @@ export async function metadataEditRevision(database: PostgresDatabase, itemId: s
           FROM ${schema}."BaseItemMetadataFields" field WHERE field."ItemId"=$1`)} AS fields,
         ${related(`SELECT sha256(record_send(track)) AS digest
           FROM ${schema}."MediaStreamInfos" track WHERE track."ItemId"=$1 AND track."StreamType" IN (2, 5)`)} AS sidecars,
+        ${operation === 'delete' ? related(`SELECT sha256(record_send(member)) AS digest
+          FROM ${schema}."LinkedChildren" member WHERE member."ParentId"=item."Id"`) + ' AS members,' : ''}
         ${related(`SELECT sha256(record_send(link)) AS digest
           FROM ${schema}."LinkedChildren" link WHERE link."ParentId"=COALESCE(item."PrimaryVersionId", item."Id")
           AND link."ChildType" IN (2, 3)`)} AS versions,

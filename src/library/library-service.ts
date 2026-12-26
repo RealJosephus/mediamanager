@@ -12,6 +12,7 @@ import { visibleItem, visibleLibrary } from './permissions.js';
 import { parentChainForItem, userRootItem } from './collection-membership.js';
 import type { CollectionState } from './collection-membership.js';
 import { canDeleteItem, hasFileProtocol } from './delete-permission.js';
+import { metadataEditRevision } from '../metadata/edit-revision.js';
 import { requireNativeList } from './item-relations.js';
 import { parseQuery, resolveOfficialRatingRanges, binaryCompare, type EmbyFacetPage, type EmbyTagPage } from './query.js';
 import { dtoOptions, inheritedOriginalLanguage, prefetchPostgresDtoRelations, projectItem, projectSessionSource, projectUserData, projectSearchHints, mediaSources } from './dto.js';
@@ -4706,7 +4707,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     });
   }
 
-  async getDeletionItem(id: unknown, { user = null, channelAccess, checkCanDelete = true }: UserQueryOptions & { channelAccess?: ChannelAdmission; checkCanDelete?: boolean } = {}) {
+  async getDeletionItem(id: unknown, { user = null, channelAccess, checkCanDelete = true, review = false }:
+    UserQueryOptions & { channelAccess?: ChannelAdmission; checkCanDelete?: boolean; review?: boolean } = {}) {
     const normalized = guid(id);
     // LibraryManager.GetItemById rejects Guid.Empty; unlike DTO/root reads it
     // never treats this deletion ID as the user-root selector.
@@ -4721,12 +4723,18 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       // mutation may retain a live deletion entity with older share metadata.
       const permissionItem = state.byId.get(idKey(normalized)) ?? item;
       if (user && permissionItem.Type !== 'UserRootFolder' && !await this.#postgresStandaloneVisible(db, permissionItem, user, state)) return null;
-      return { item, canDelete: !checkCanDelete || !user || await canDeleteItem(item.SourceType === 'Channel' ? item : permissionItem, user, {
+      const canDelete = !checkCanDelete || !user || await canDeleteItem(item.SourceType === 'Channel' ? item : permissionItem, user, {
         collectionFolders: () => this.getCollectionFolders(permissionItem, state),
         isActiveRecording: this.options.isActiveRecording,
         channelCanDelete: state.channelCanDelete,
-      }) };
-    }, { channelItems: Boolean(checkCanDelete && user), channelAccess });
+      });
+      if (!review || !canDelete) return { item, canDelete };
+      // Include the complete stored membership, even when some linked items
+      // are invisible to this viewer. Only the opaque validator leaves the server.
+      if (item.Type !== permissionItem.Type || item.Path !== permissionItem.Path) throw libraryError(409, 'The deletion target changed.');
+      return { item, canDelete, revision: await metadataEditRevision(db, permissionItem.Id, 'delete') };
+    }, { channelItems: Boolean(checkCanDelete && user), channelAccess,
+      ...(review ? { readOnly: true, isolation: 'repeatable-read' } : {}) });
   }
 
   async getItem<Options extends ItemDtoRequestOptions>(id: unknown, options?: Options, playingSourceId?: string) {

@@ -56,6 +56,7 @@ interface ItemDeletionOptions {
   DeleteFileLocation?: boolean;
   DeleteFromExternalProvider?: boolean;
   PreserveContainingDirectory?: boolean;
+  verifyDeletion?: (item: NativeItemEntity) => Promise<void>;
 }
 interface ItemDeletionServices {
   store: MetadataStore;
@@ -401,6 +402,9 @@ export class ItemDeletionService {
     validatedVersionContext?: DeletionContext, channelAccess?: DeletionAccess) {
     if (item == null) throw new TypeError('DeleteItem requires a native item.');
     return this.store.serializeWrites(async database => {
+      // This also runs after any queued playlist mutation. No provider, file,
+      // cache or repository deletion may precede the final ownership check.
+      await options.verifyDeletion?.(item);
       const contexts = new Set<DeletionContext>(), owners: NativeItemLease[] = [];
       const keep = (value: DeletionContext) => { contexts.add(value); return value; };
       let children: MetadataChildSequence | null | undefined, cohort: NativeItemCohort | undefined;

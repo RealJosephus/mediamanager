@@ -66,7 +66,8 @@ interface PlaylistLibrary<State extends PlaylistState<State>> {
     skipRelatedNameCheck?: boolean;
     playlistVisibilityChecked?: boolean;
   }): Work<boolean>;
-  deleteItem(item: NativeItemEntity, options: { DeleteFileLocation: boolean; DeleteFromExternalProvider: boolean },
+  deleteItem(item: NativeItemEntity, options: { DeleteFileLocation: boolean; DeleteFromExternalProvider: boolean;
+    verifyDeletion?: PlaylistDeleteOptions['verifyDeletion'] },
     parent: NativeItemEntity | null | undefined, notifyParentItem: boolean, channelAccess?: ChannelReadAccess): Work<unknown>;
   prefetchPostgresDtos?(items: readonly DtoItem[], state: State, user: PlaylistUser, options: DtoSelection): Work<unknown>;
   reportItemAdded(item: DtoItem, parent?: NativeItemEntity | null): void;
@@ -83,6 +84,7 @@ type UserOptions = { user?: PlaylistUser; signal?: AbortSignal };
 type PlaylistCondition = { check?: (revision: unknown) => void };
 type PlaylistEditOptions = UserOptions & PlaylistCondition & { ownerOnly?: boolean; sharing?: boolean; target?: ExternalTarget };
 type PlaylistDeleteOptions = UserOptions & { isApiKey?: boolean; channelAccess?: ChannelReadAccess;
+  verifyDeletion?: (item: NativeItemEntity) => Promise<void>;
   deleteFileLocation?: boolean; deleteFromExternalProvider?: boolean; physicalParent?: boolean; notifyParentItem?: boolean };
 export interface PlaylistChanges {
   name?: string;
@@ -1024,12 +1026,12 @@ export class PlaylistService<State extends PlaylistState<State>> {
     });
   }
 
-  async delete(id: string, { user, isApiKey = false, signal, channelAccess }: PlaylistDeleteOptions = {}) {
-    return this.#enqueue(() => this.#delete(id, { user, isApiKey, signal, channelAccess }));
+  async delete(id: string, { user, isApiKey = false, signal, channelAccess, verifyDeletion }: PlaylistDeleteOptions = {}) {
+    return this.#enqueue(() => this.#delete(id, { user, isApiKey, signal, channelAccess, verifyDeletion }));
   }
 
   async #delete(id: string, { user, isApiKey = false, deleteFileLocation = true, deleteFromExternalProvider = true,
-    physicalParent = false, notifyParentItem = true, channelAccess }: PlaylistDeleteOptions = {}) {
+    physicalParent = false, notifyParentItem = true, channelAccess, verifyDeletion }: PlaylistDeleteOptions = {}) {
     if (!user && !isApiKey) throw libraryError(404, 'User not found.');
     const playlistId = nativeGuid(id);
     const { playlist } = await this.store.run(db => isApiKey
@@ -1049,7 +1051,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
     const parent = physicalParent ? nonemptyId(item.ParentId)
       ? await this.library.itemCreation.getItemById(item.ParentId) : null : undefined;
     return this.library.deleteItem(item, { DeleteFileLocation: deleteFileLocation,
-      DeleteFromExternalProvider: deleteFromExternalProvider }, parent, notifyParentItem, channelAccess);
+      DeleteFromExternalProvider: deleteFromExternalProvider, ...(verifyDeletion && { verifyDeletion }) }, parent, notifyParentItem, channelAccess);
   }
 
   async removeForDeletedUser(user: DtoUser, { signal }: { signal?: AbortSignal } = {}) {
