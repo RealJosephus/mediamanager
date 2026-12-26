@@ -92,7 +92,7 @@ test('Jellyfin Web selects a server certificate, updates network settings and st
     phase = 'reload configuration and verify the peer';
     await fixture.restart();
     const listener = fixture.application.networkHost.listeners.find(item => item.scheme === 'https');
-    assert.ok(listener?.server.listening && listener.port > 0);
+    assert.ok(listener?.server.listening && listener.port !== undefined && listener.port > 0);
     const identity = await serverIdentity(listener.port, ca, t.signal);
     assert.equal(identity, fixture.source.serverId);
     check({ validatedFile: true, networkRestart: true, verifiedPeer: true });
