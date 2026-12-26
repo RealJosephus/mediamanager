@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { ItemDeletionService } from '../../src/library/item-deletion-service.js';
 import { cloneNativeItemEntity, releaseNativeItemLinks } from '../../src/library/native-item-entity.js';
 import { setFolderChildren } from '../../src/library/folder-cache.js';
+import { metadataEditRevision } from '../../src/metadata/edit-revision.js';
 import { setupChildrenFixture, useIdentityPathReversalControl } from '../metadata/children-fixture.ts';
 
 const options = { skip: !process.env.MEDIAMANAGER_TEST_POSTGRES };
@@ -16,6 +17,23 @@ const parentId = 'fc1c0000-0000-0000-0000-000000000001';
 const childId = 'fc1c0000-0000-0000-0000-000000000002';
 const childPath = 'Z:\\ChildSelection\\ExactDeletion\\Movie.mkv';
 const project = (item: import('../../src/library/library-directory-monitor.js').MonitorEventItem | { Id: unknown; Name?: unknown; Path?: unknown }) => ({ Id: item.Id, Name: item.Name, Path: item.Path });
+
+test('reviewing a folder deletion binds the current descendant rows independently of the metadata form', options, async t => {
+  const { database, library, external, removed } = await fixtureFor(t);
+  const review = async () => (await library.getDeletionItem(parentId, { review: true }))?.revision;
+  const before = await review(), form = await metadataEditRevision(database, parentId);
+  assert.ok(before);
+  assert.deepEqual(await review(), before);
+  assert.equal(await database.update('BaseItems', { Id: childId }, { Name: 'New child title' }), 1);
+  const changed = await review();
+  assert.ok(changed);
+  assert.notDeepEqual(changed, before);
+  assert.deepEqual(await metadataEditRevision(database, parentId), form);
+  assert.equal(await database.update('BaseItems', { Id: childId }, { ParentId: null }), 1);
+  assert.notDeepEqual(await review(), changed);
+  assert.deepEqual(external, []);
+  assert.deepEqual(removed, []);
+});
 
 for (const [kind, dropStatement] of [
   ['logical items', /^DROP TABLE IF EXISTS "(mm_delete_logical_[0-9a-f]+)"/u],
