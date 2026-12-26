@@ -1,4 +1,4 @@
-import { accountRevisionCheck, configurationSnapshot, resourceSnapshot } from './configuration-revision.js';
+import { accountRevisionCheck, configurationCheck, configurationSnapshot, entityTag, resourceSnapshot } from './configuration-revision.js';
 import { HttpResult, BindingError, noContent, notFound, badRequest, httpError, member, requireMember,
   queryValue, booleanValue, integerValue, guidValue, commaStringValues, commaGuidValues, commaInt32Values } from './binding.js';
 import { validateUserBody } from './user-binding.js';
@@ -421,7 +421,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   add('GET', '/Devices', context => {
     let userId = bindDevicesUserId(context);
     if (!userId || /^0{32}$/.test(userId)) userId = context.auth.UserId;
-    return devices.list(userId);
+    const revisions = !context.embyClient && boolean(context, 'includeDeviceRevisions', false);
+    return devices.list(userId, revisions ? state => entityTag(context.request, 'registered-device', state) : undefined);
   }, { policy: 'RequiresElevation' });
   add('GET', '/Devices/Info', async context => await devices.info(requiredDeviceId(context)) ?? notFound(), { policy: 'RequiresElevation' });
   add('GET', '/Devices/Options', async context => await devices.options(requiredDeviceId(context)) ?? notFound(), { policy: 'RequiresElevation' });
@@ -429,13 +430,15 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const deviceId = requiredDeviceId(context);
     const name = context.body.CustomName;
     if (name !== null && typeof name !== 'string') throw new TypeError('Expected a bound device name.');
-    await devices.updateOptions(deviceId, name);
+    await devices.updateOptions(deviceId, name, context.embyClient ? undefined
+      : configurationCheck(context.request, 'registered-device', state => state));
     return noContent();
   }, { policy: 'RequiresElevation', body: true, bindBody: validateDeviceOptionsBody, bodyParameter: 'deviceOptions' });
   for (const [method, path] of [['DELETE', '/Devices'], ['POST', '/Devices/Delete']] as const) add(method, path, async context => {
     const ids = deviceIds(context);
     if (ids.includes('')) throw httpError(400, 'Invalid device id.');
-    return await devices.delete(ids) ? noContent() : badRequest();
+    const check = context.embyClient ? undefined : configurationCheck(context.request, 'registered-device', state => state);
+    return await devices.delete(ids, check) ? noContent() : badRequest();
   }, { policy: 'RequiresElevation' });
 
   add('GET', '/Tags', context => embyChoices(context, 'tags'), { abortOnDisconnect: true });

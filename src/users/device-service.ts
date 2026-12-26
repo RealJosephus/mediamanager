@@ -13,7 +13,31 @@ interface DeviceProjection extends Pick<DeviceRow, 'DeviceName' | 'DeviceId' | '
 
 type EncodedDeviceProjection = {
   [Field in keyof DeviceProjection]: Exclude<DeviceProjection[Field], string> | Buffer
-} & { __TotalRecordCount?: bigint | number | string };
+} & { __TotalRecordCount?: bigint | number | string; RegistrationId: number; DateCreated: Buffer };
+
+const registrationFields = `d."Id" AS "RegistrationId", d."DateCreated", d."DeviceName", d."DeviceId", d."UserId",
+  d."AppName", d."AppVersion", d."DateLastActivity", u."Username" AS "LastUserName", device_option."CustomName"`;
+const registrationJoin = `FROM "Devices" d
+  JOIN "Users" u ON u."Id" = d."UserId"
+  LEFT JOIN LATERAL (
+    SELECT o."CustomName" FROM "DeviceOptions" o
+    WHERE o."DeviceId" = d."DeviceId" ORDER BY o."Id" ASC LIMIT 1
+  ) device_option ON TRUE`;
+
+// A new sign-in can reuse the same device, user and client strings. The
+// registration changes independently of presence, progress and last activity.
+function registration(row: EncodedDeviceProjection, device: DeviceProjection) {
+  const { DateLastActivity: _activity, ...identity } = device;
+  return { ...identity, registrationId: row.RegistrationId, created: decodeNativeTextBytes(row.DateCreated) };
+}
+type DeviceCheck = (state: ReturnType<typeof registration>) => void;
+
+async function checkDevice(database: DeviceDatabase, id: string, check: DeviceCheck) {
+  const { rows } = await database.client.query<EncodedDeviceProjection>(
+    `SELECT ${registrationFields} ${registrationJoin} WHERE d."DeviceId" = $1 LIMIT 2 FOR UPDATE OF d`, [nativeTextBytes(id)]);
+  if (rows.length !== 1) throw domainError(412, 'Device registration changed.');
+  check(registration(rows[0], decodeDeviceProjection(rows[0])));
+}
 
 interface DeviceUser {
   Username: string;
@@ -91,7 +115,7 @@ export class DeviceService<Database extends DeviceDatabase = DeviceDatabase> {
     };
   }
 
-  async list(userId?: string | null) {
+  async list(userId?: string | null, revision?: (state: ReturnType<typeof registration>) => string) {
     return this.store.run(async database => {
       let user = null;
       if (userId && userId !== emptyGuid) {
@@ -108,22 +132,16 @@ export class DeviceService<Database extends DeviceDatabase = DeviceDatabase> {
         parameters.push(allowedKeys);
         predicate = 'WHERE mm_ordinal_ignore_case_key(d."DeviceId") = ANY($1::bytea[])';
       }
-      const rows = (await database.client.query<EncodedDeviceProjection>(`SELECT d."DeviceName", d."DeviceId", d."UserId",
-        d."AppName", d."AppVersion", d."DateLastActivity", u."Username" AS "LastUserName",
-        device_option."CustomName", count(*) OVER () AS "__TotalRecordCount"
-        FROM "Devices" d
-        JOIN "Users" u ON u."Id" = d."UserId"
-        LEFT JOIN LATERAL (
-          SELECT o."CustomName" FROM "DeviceOptions" o
-          WHERE o."DeviceId" = d."DeviceId" ORDER BY o."Id" ASC LIMIT 1
-        ) device_option ON TRUE
+      const rows = (await database.client.query<EncodedDeviceProjection>(`SELECT ${registrationFields}, count(*) OVER () AS "__TotalRecordCount"
+        ${registrationJoin}
         ${predicate}
         ORDER BY d."DateLastActivity" DESC, d."DeviceId" ASC, d."Id" ASC`, parameters)).rows;
       const items = [];
       for (const rawDevice of rows) {
         const device = decodeDeviceProjection(rawDevice);
-        items.push(await this.#dto(database, device,
-          device.CustomName == null ? null : { CustomName: device.CustomName }, new Map()));
+        const dto = await this.#dto(database, device,
+          device.CustomName == null ? null : { CustomName: device.CustomName }, new Map());
+        items.push(revision ? { ...dto, Revision: revision(registration(rawDevice, device)) } : dto);
       }
       const total = rows.length ? Number(rows[0].__TotalRecordCount) : 0;
       if (!Number.isSafeInteger(total) || total < 0) throw new Error('PostgreSQL returned an invalid device count.');
@@ -133,15 +151,7 @@ export class DeviceService<Database extends DeviceDatabase = DeviceDatabase> {
 
   async info(deviceId: string) {
     return this.store.run(async database => {
-      const rawDevice = (await database.client.query<EncodedDeviceProjection>(`SELECT d."DeviceName", d."DeviceId", d."UserId",
-        d."AppName", d."AppVersion", d."DateLastActivity", u."Username" AS "LastUserName",
-        device_option."CustomName"
-        FROM "Devices" d
-        JOIN "Users" u ON u."Id" = d."UserId"
-        LEFT JOIN LATERAL (
-          SELECT o."CustomName" FROM "DeviceOptions" o
-          WHERE o."DeviceId" = d."DeviceId" ORDER BY o."Id" ASC LIMIT 1
-        ) device_option ON TRUE
+      const rawDevice = (await database.client.query<EncodedDeviceProjection>(`SELECT ${registrationFields} ${registrationJoin}
         WHERE d."DeviceId" = $1
         ORDER BY d."DateLastActivity" DESC, d."Id" ASC LIMIT 1`, [nativeTextBytes(deviceId)])).rows.at(0);
       const device = decodeDeviceProjection(rawDevice);
@@ -158,8 +168,9 @@ export class DeviceService<Database extends DeviceDatabase = DeviceDatabase> {
     });
   }
 
-  async updateOptions(deviceId: string, customName: string | null) {
+  async updateOptions(deviceId: string, customName: string | null, check?: DeviceCheck) {
     await this.store.transaction(async database => {
+      if (check) await checkDevice(database, deviceId, check);
       const current = (await database.rows('DeviceOptions', { where: { DeviceId: deviceId }, limit: 1 }))[0];
       if (current) await database.update('DeviceOptions', { Id: current.Id }, { CustomName: customName });
       else await database.insert('DeviceOptions', { DeviceId: deviceId, CustomName: customName });
@@ -167,9 +178,13 @@ export class DeviceService<Database extends DeviceDatabase = DeviceDatabase> {
     this.sessions.updateDeviceOptions(deviceId, customName);
   }
 
-  async delete(ids: readonly string[]) {
+  async delete(ids: readonly string[], check?: DeviceCheck) {
     const unique = [...new Set(ids)];
     const deletedTokens = await this.store.transaction(async database => {
+      if (check) {
+        if (unique.length !== 1) throw domainError(412, 'A revision requires one device.');
+        await checkDevice(database, unique[0], check);
+      }
       const rows = unique.length ? await database.rows('Devices', {
         whereIn: { DeviceId: unique }, columns: ['DeviceId', 'AccessToken'],
       }) : [];

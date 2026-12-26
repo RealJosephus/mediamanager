@@ -1,4 +1,4 @@
-import { fixtureObject } from '../helpers/required-fixture.ts';
+import { fixtureArray, fixtureObject, fixtureString } from '../helpers/required-fixture.ts';
 import { requireFixture } from '../helpers/required-fixture.ts';
 
 import type { WritableTestDouble } from '../helpers/test-double.ts';
@@ -41,9 +41,11 @@ test('device listing, options and deletion match the recorded native controller 
       { Client: 'DeviceTest', Device: 'Device', DeviceId: 'management-delete', Version: '1' }, { remoteEndPoint: '127.0.0.1' });
     const origin = `http://127.0.0.1:${runtime.networkHost.listeners.find(listener => listener.scheme === 'http')!.port}`;
     const authorization = (token: string, device: string) => `MediaBrowser Client="DeviceTest", Device="Device", DeviceId="${device}", Version="1"${token ? `, Token="${token}"` : ''}`;
-    async function call(route: string, { token = admin.AccessToken, device = 'management-admin', method = 'GET', source, contentType }: { token?: string | null; device?: string; method?: string; source?: string; contentType?: null } = {}) {
+    async function call(route: string, { token = admin.AccessToken, device = 'management-admin', method = 'GET', source, contentType, match }:
+      { token?: string | null; device?: string; method?: string; source?: string; contentType?: null; match?: string } = {}) {
       const initialHeaders = { Authorization: authorization(token!, device) };
       const headers: typeof initialHeaders & { [key: string]: string } = initialHeaders;
+      if (match) headers['If-Match'] = match;
       if (source !== undefined && contentType !== null) headers['Content-Type'] = contentType ?? 'application/json';
       const response = await fetch(origin + route, { method, headers, body: source });
       const text = await response.text();
@@ -129,5 +131,58 @@ test('device listing, options and deletion match the recorded native controller 
     assert.equal((await call('/Devices/Info?id=management-reader')).status, 200);
     assert.equal((await call(remove, { method: 'POST' })).status, 204);
     assert.equal((await call('/Devices/Info?id=management-reader')).status, 404);
+    await t.test('opt-in device revisions bind the exact registration and name inside the writer transaction', async () => {
+      const id = 'shared-screen';
+      const login = (owner = false) => runtime.authentication.login(owner
+        ? { Username: 'DeviceAdmin', Pw: 'admin-password' } : { Username: 'DeviceReader', Pw: 'reader-password' },
+      { Client: 'Screen', Device: 'TV', DeviceId: id, Version: '1' });
+      const inspect = async (target = id) => {
+        const reply = await call('/Devices?includeDeviceRevisions=true');
+        assert.equal(reply.status, 200);
+        const row = fixtureArray(reply.body, 'Items').find(item => fixtureObject(item).Id === target);
+        const tag = fixtureString(row, 'Revision');
+        assert.match(tag, /^"[0-9a-f]{64}"$/u);
+        assert.doesNotMatch(JSON.stringify(row), /AccessToken|RegistrationId|DateCreated/u);
+        return tag;
+      };
+      const revoke = (match: string, suffix = '') => call('/Devices?id=' + id + suffix, { method: 'DELETE', match });
+      const rename = (match: string, CustomName: string | null) =>
+        call('/Devices/Options?id=' + id, { method: 'POST', match, source: JSON.stringify({ CustomName }) });
+      const info = async () => fixtureObject((await call('/Devices/Info?id=' + id)).body);
+      const original = await login();
+      assert.equal((await call('/Devices?includeDeviceRevisions=true', { token: original.AccessToken, device: id })).status, 403);
+      assert.doesNotMatch(JSON.stringify((await call('/emby/Devices?includeDeviceRevisions=true')).body), /"Revision"/u);
+      const tag = await inspect();
+      assert.equal((await rename(await inspect('management-admin'), 'Other')).status, 412);
+      assert.equal((await rename('W/' + tag, 'Weak')).status, 412);
+      assert.equal((await revoke(tag, '&id=management-admin')).status, 412);
+      assert.equal((await info()).CustomName, undefined);
+      const results = await Promise.all(['Den', 'Lounge'].map(label => rename(tag, label)));
+      assert.deepEqual(results.map(result => result.status).sort(), [204, 412]);
+      assert.equal((await info()).CustomName, results[0].status === 204 ? 'Den' : 'Lounge');
+      assert.equal((await revoke(tag)).status, 412);
+      assert.equal((await rename(await inspect(), null)).status, 204);
+      assert.equal((await info()).CustomName, undefined);
+      const before = await inspect();
+      const replacement = await login();
+      const fresh = await inspect();
+      assert.notEqual(fresh, before);
+      assert.equal((await revoke(before)).status, 412);
+      assert.equal((await rename(before, 'Retired')).status, 412);
+      const asReader = { token: replacement.AccessToken, device: id };
+      assert.equal((await call('/Users/Me', asReader)).status, 200);
+      assert.equal(await inspect(), fresh);
+      assert.equal((await revoke(fresh)).status, 204);
+      assert.equal((await call('/Users/Me', asReader)).status, 401);
+      assert.equal((await rename(fresh, 'Gone')).status, 412);
+      await login();
+      const one = await inspect();
+      await login(true);
+      assert.equal((await revoke(one)).status, 412);
+      assert.equal((await rename(one, 'Ambiguous')).status, 412);
+      // The unconditioned native request still revokes all registrations.
+      assert.equal((await call('/Devices?id=' + id, { method: 'DELETE' })).status, 204);
+      assert.equal((await call('/Devices/Info?id=' + id)).status, 404);
+    });
   } finally { await runtime.close(); }
 });

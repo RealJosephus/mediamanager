@@ -10,7 +10,7 @@ type Request = RouteContext['request'];
 
 // Use the same projection on both sides of the write queue. Native DTOs
 // include Int64 values that cannot safely pass through JSON.stringify.
-function entityTag(request: Request, scope: string, value: unknown) {
+export function entityTag(request: Request, scope: string, value: unknown) {
   const camel = jsonProfile(request.headers.accept ?? '') === 'CamelCase';
   return '"' + createHash('sha256').update(stringifyNativeJson([scope, value], { camel })!).digest('hex') + '"';
 }
