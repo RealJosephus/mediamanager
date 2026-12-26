@@ -1,3 +1,4 @@
+import { createBookItemResolver, parseBookFileName } from './book-item-resolver.ts';
 import { fixtureValue } from '../helpers/required-fixture.ts';
 import { testDouble } from '../helpers/test-double.ts';
 import type { BinaryLike } from 'node:crypto';
@@ -8,10 +9,8 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import {
-  createBookItemResolver,
   createPhotoAlbumResolver,
   createPhotoItemResolver,
-  parseBookFileName,
 } from '../../src/library/index.js';
 
 const root = new URL('./fixtures/book-photo-resolution/', import.meta.url);
@@ -55,13 +54,13 @@ async function candidateResult(sample: typeof input['resolvers'][number]) {
   const raw = target.entry.kind === 'directory'
     ? await resolver.resolveDirectory!(testDouble<import('../../src/library/directory-resolver-contracts.js').ResolverCandidateContext>({
       collectionContext,
-      candidate: target,
+      candidate: target, candidates: siblings, available: siblings, deletionSafe: true,
       peekDirectory: async () => ({
         listing: { deletionSafe: true },
         candidates: entries.filter(value => path.win32.dirname(value.identityPath) === target.identityPath)
       })
     }))
-    : resolver.resolveFile!(testDouble<NonNullable<import('../../src/library/directory-resolver-contracts.js').ResolverCandidateContext>>({ collectionContext, candidates: siblings, candidate: target, deletionSafe: true }));
+    : await resolver.resolveFile!(testDouble<NonNullable<import('../../src/library/directory-resolver-contracts.js').ResolverCandidateContext>>({ collectionContext, candidates: siblings, available: siblings, candidate: target, deletionSafe: true }));
   if (!raw || observationVariants(raw).withhold) return { priority: resolver.priority / 10, resolved: null };
   const source = observationVariants(raw).itemSource ?? observationVariants(raw).primary;
   const columns = fixtureValue(observationVariants(raw), "draft", "columns") ?? {};

@@ -267,6 +267,38 @@ function normalizeResolvers(resolvers: readonly DirectoryResolverRegistration[])
   }).sort((left, right) => left.priority - right.priority || left.index - right.index);
 }
 
+/** Resolve each directory under a single set of admitted resolver instances.
+ * A disable or replacement during enumeration invalidates that observation,
+ * including results already returned by an earlier member of the chain. */
+export function liveDirectoryItemResolvers(options: PipelineOptions,
+  extensions: () => readonly DirectoryResolverRegistration[]) {
+  let previous: readonly DirectoryResolverRegistration[] = [];
+  let pipeline = new DirectoryItemResolverPipeline(options);
+  const same = (left: readonly DirectoryResolverRegistration[], right: readonly DirectoryResolverRegistration[]) =>
+    left.length === right.length && left.every((entry, index) => entry === right[index]);
+  function current() {
+    const active = extensions();
+    if (!same(previous, active)) {
+      pipeline = new DirectoryItemResolverPipeline({ programDataPath: options.programDataPath, onError: options.onError,
+        get configuration() { return options.configuration; }, resolvers: [...(options.resolvers ?? []), ...active] });
+      previous = active;
+    }
+    return pipeline;
+  }
+  async function observe<T>(read: (snapshot: DirectoryItemResolverPipeline) => Promise<T>) {
+    const snapshot = current();
+    const result = await read(snapshot);
+    if (snapshot !== current()) throw new Error('The active directory resolvers changed during enumeration.');
+    return result;
+  }
+  return {
+    get capabilities() { return current().capabilities; },
+    resolve: (input: ResolveRequest) => observe(snapshot => snapshot.resolve(input)),
+    resolvePath: (input: Parameters<DirectoryItemResolverPipeline['resolvePath']>[0]) =>
+      observe(snapshot => snapshot.resolvePath(input))
+  };
+}
+
 /**
  * Resolves one complete directory snapshot. Multi-item resolvers see every
  * sibling first. Without a multi winner, every sibling uses its respective

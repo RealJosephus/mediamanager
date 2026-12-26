@@ -1,4 +1,10 @@
 export type {
+  PluginItemResolver,
+  PluginResolvedItem,
+  PluginResolverEntry,
+  PluginResolverSnapshot,
+  PluginResolverBatch,
+  PluginResolverContext,
   PluginRecordingMetadata,
   PluginRecordingNfo,
   PluginRecordingNfoProvider,

@@ -8,9 +8,9 @@ export { createAudioItemResolver, audioNativeType, musicAlbumNativeType, musicAr
   isNativeAudioFileName } from './audio-item-resolver.js';
 export { createAudioBookItemResolver, audioBookNativeType, parseAudioBookName } from './audio-book-item-resolver.js';
 export { createBoxSetItemResolver, createPlaylistItemResolver, boxSetNativeType } from './collection-playlist-item-resolver.js';
-export { createBookItemResolver, createPhotoItemResolver, createPhotoAlbumResolver,
-  bookNativeType, photoNativeType, photoAlbumNativeType, parseBookFileName,
-  isNativePhotoFileName } from './book-photo-item-resolver.js';
+export { createPhotoItemResolver, createPhotoAlbumResolver,
+  photoNativeType, photoAlbumNativeType,
+  isNativePhotoFileName } from './photo-item-resolver.js';
 export { matchesCoreResolutionIgnorePattern, shouldIgnoreResolutionCandidate } from './resolution-ignore.js';
 export { ResolvedItemLifecycleHost } from './resolved-item-lifecycle.js';
 export { ItemCreationService } from './item-creation-service.js';

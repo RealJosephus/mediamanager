@@ -1,9 +1,10 @@
+import { createBookItemResolver } from './book-item-resolver.ts';
 import { failureProperty } from '../../src/core/operation-failure.js';
 import { requireFixture } from '../helpers/required-fixture.ts';
 import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { createBookItemResolver, DirectoryItemResolverPipeline } from '../../src/library/index.js';
+import { DirectoryItemResolverPipeline } from '../../src/library/index.js';
 import { bookInput, captureBook, recordBookCandidate, type NativeBook } from '../metadata/fixtures/book-current/capture.mts';
 
 export const requiredValidationServices = ['dotnet', 'jellyfinDll'];

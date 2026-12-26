@@ -24,6 +24,7 @@ import { PluginPageRegistry } from './configuration-pages.js';
 import { hostedSimilarProvider } from './similar-provider.js';
 import { hostedSearchProvider, type HostedSearchProvider } from './search-provider.js';
 import { hostedRecordingNfoProvider, type HostedRecordingNfoProvider } from './recording-nfo.js';
+import { hostedItemResolver, type HostedItemResolver } from './item-resolver.js';
 import { hostedAuthenticationProvider, hostedPasswordResetProvider,
   type HostedAuthenticationProvider, type HostedPasswordResetProvider } from './account-provider.js';
 import { copyIntroReferences, pluginIntroInput, pluginTaskInput } from './extension-inputs.js';
@@ -57,7 +58,7 @@ type WrapKind = PluginExtensionKind | 'adapter' | 'resource';
 type PluginExtensionKind = keyof PluginExtensionMap;
 type LiveSharing = NonNullable<OwnedLiveTvStream['sharing']>;
 const kinds: ReadonlySet<unknown> = new Set(Object.keys({
-  authentication: true, passwordReset: true, recordingNfo: true,
+  authentication: true, passwordReset: true, recordingNfo: true, itemResolver: true,
   metadata: true, similar: true, search: true, intro: true, mediaSegment: true, storage: true, task: true, route: true,
   configurationPage: true, context: true, tuner: true, listings: true, channel: true, lyric: true, subtitle: true,
 } satisfies Record<PluginExtensionKind, true>));
@@ -666,6 +667,7 @@ type PluginExtensions = Record<'similar', PluginFields> & {
   passwordReset: HostedPasswordResetProvider;
   search: HostedSearchProvider;
   recordingNfo: HostedRecordingNfoProvider;
+  itemResolver: HostedItemResolver;
   context: PluginMetadataContextProvider;
   metadata: MetadataExtension;
   intro: IntroProvider & PluginFields;
@@ -1052,6 +1054,8 @@ export class PluginHost {
             (method,args)=>scope.call(value,method,args,accountSignals,false))
           : kind==='recordingNfo' ? hostedRecordingNfoProvider(value, scope.controller.signal, scope.admission.isAdmitted,
             operation => scope.track(operation))
+          : kind==='itemResolver' ? hostedItemResolver(id, value, scope.controller.signal, scope.admission.isAdmitted,
+            operation => scope.track(operation))
           : kind==='context' ? scope.metadataContext(value)
           : scope.wrap(value,kind);
         entry.value=wrapped;
@@ -1062,6 +1066,10 @@ export class PluginHost {
         if (isExtensionKind(entry, 'passwordReset') && active.entries.some(other =>
           isExtensionKind(other, 'passwordReset') && other.value.id === entry.value.id)) {
           throw new TypeError('Duplicate password reset provider key.');
+        }
+        if (isExtensionKind(entry, 'itemResolver') && active.entries.some(other =>
+          isExtensionKind(other, 'itemResolver') && other.value.id === entry.value.id)) {
+          throw new TypeError('Duplicate item resolver key.');
         }
         const removePage = kind === 'configurationPage'
           ? this.#pages.register(id, value, scope.admission.isAdmitted) : undefined;

@@ -1,6 +1,7 @@
 import { configuredTunerOrigins } from './core/live-tv-configuration-store.js';
 import { availableParallelism, tmpdir } from 'node:os';
 import { PluginHost } from './plugins/host.js';
+import { liveDirectoryItemResolvers } from './library/directory-item-resolver.js';
 import { IntroProviderManager } from './library/intro-providers.js';
 import { MediaSegmentService, embyMarkerProviderName, introSkipperProviderName, readProjectedSegmentFlags } from './library/media-segment-service.js';
 import { hasNativeIntroSkipper } from './migration/intro-skipper.js';
@@ -26,7 +27,7 @@ import { DomainStore } from './database/domain-store.js';
 import { BackupRestored, SystemBackups } from './system/backups.js';
 import { ActivityLogManager } from './activity/manager.js';
 import { UserService, AuthenticationService, ApiKeyService, DeviceService, QuickConnectService, PasswordResetService } from './users/index.js';
-import { createAudioBookItemResolver, createAudioItemResolver, createBookItemResolver, createBoxSetItemResolver, createPhotoAlbumResolver, createPhotoItemResolver, createPlaylistItemResolver, createTvItemResolver, createVideoFileResolver, DirectoryItemResolverPipeline, FolderValidationService, LibraryDirectoryMonitor, LibraryMonitorHost, ItemCreationService, ItemDeletionService, LibraryMetadataScanService, LibraryScanHost, LibraryScanLifecycle, LibraryScanService, LibraryService, LinkedChildReferenceService, MusicGenresPostScanTask, PlaylistService, ResolvedItemLifecycleHost, SimilarItemsManager, TopLevelFolderValidationService } from './library/index.js';
+import { createAudioBookItemResolver, createAudioItemResolver, createBoxSetItemResolver, createPhotoAlbumResolver, createPhotoItemResolver, createPlaylistItemResolver, createTvItemResolver, createVideoFileResolver, DirectoryItemResolverPipeline, FolderValidationService, LibraryDirectoryMonitor, LibraryMonitorHost, ItemCreationService, ItemDeletionService, LibraryMetadataScanService, LibraryScanHost, LibraryScanLifecycle, LibraryScanService, LibraryService, LinkedChildReferenceService, MusicGenresPostScanTask, PlaylistService, ResolvedItemLifecycleHost, SimilarItemsManager, TopLevelFolderValidationService } from './library/index.js';
 import { SessionService, UserDataService } from './sessions/index.js';
 import { createApplication } from './http/application.js';
 import { createCoreLocalization } from './core/i18n.js';
@@ -491,16 +492,16 @@ export async function createRuntime(options: RuntimeOptions) {
   const refreshes = new ProviderRefreshService({ onError });
   const classifyIso = (candidate: { accessPath: string; entry: { version?: string | null } }, { signal }: { signal?: AbortSignal } = {}) => detectUdfDiscType(vfs, candidate.accessPath,
     { signal, version: candidate.entry.version });
-  const resolverPipeline = vfs && identityMap && programDataPath ? new DirectoryItemResolverPipeline({
+  const resolverPipeline = vfs && identityMap && programDataPath ? liveDirectoryItemResolvers({
     resolvers: directoryItemResolvers ?? [createPlaylistItemResolver(), createBoxSetItemResolver(),
-      createBookItemResolver(), createPhotoItemResolver(), createPhotoAlbumResolver(),
+      createPhotoItemResolver(), createPhotoAlbumResolver(),
       createTvItemResolver({ localization, classifyIso, logger }), createAudioItemResolver(),
       createVideoFileResolver({ localization, classifyIso, logger }),
       createAudioBookItemResolver()],
     programDataPath,
     get configuration() { return currentConfiguration(); },
     onError
-  }) : undefined;
+  }, () => plugins.entries('itemResolver')) : undefined;
   const authentication = new AuthenticationService<PostgresDatabase, UserSnapshot, ReturnType<UserService['getUserDto']>>({
     store, users, sessions, activities, serverId, serverName, serverVersion,
     // Both supported client protocols remain available independently of the

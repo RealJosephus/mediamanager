@@ -1,3 +1,4 @@
+import { createBookItemResolver, parseBookFileName } from './book-item-resolver.ts';
 import { requireFixture } from '../helpers/required-fixture.ts';
 import { testDouble } from '../helpers/test-double.ts';
 import { fixtureArray, fixtureField, fixtureString, fixtureValue } from '../helpers/required-fixture.ts';
@@ -26,7 +27,6 @@ import { nativeGuid } from '../../src/users/native.js';
 import {
   createVideoFileResolver,
   createTvItemResolver,
-  createBookItemResolver,
   createAudioBookItemResolver,
   createPhotoAlbumResolver,
   createPhotoItemResolver,
@@ -36,7 +36,6 @@ import {
   LibraryService,
   seasonNativeType,
   seriesNativeType,
-  parseBookFileName,
   parseAudioBookName,
   photoAlbumNativeType,
   photoNativeType,

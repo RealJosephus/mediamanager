@@ -23,6 +23,8 @@ export type { PluginMetadataContext, PluginMetadataContribution, PluginMetadataC
 export type { PluginSimilarItem, PluginSimilarProvider, PluginSimilarQuery, PluginSimilarReference } from './similar-provider.js';
 export type { PluginSearchProvider, PluginSearchQuery, PluginSearchResult } from './search-provider.js';
 export type { PluginRecordingMetadata, PluginRecordingNfo, PluginRecordingNfoProvider } from './recording-nfo.js';
+export type { PluginItemResolver, PluginResolvedItem, PluginResolverEntry, PluginResolverSnapshot,
+  PluginResolverBatch, PluginResolverContext } from './item-resolver.js';
 export type { PluginAuthenticationProvider, PluginAccountIdentity, PluginPasswordResetAction, PluginPasswordResetProvider } from './account-provider.js';
 
 type PluginAwaitable<T> = T | PromiseLike<T>;

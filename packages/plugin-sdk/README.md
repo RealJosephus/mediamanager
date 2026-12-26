@@ -201,6 +201,31 @@ await context.register('similar', {
 
 The host assigns a cache directory for each installation. The optional remote `cacheDuration` is a number of milliseconds or a function that returns one. Omit it or return `null` to skip saving new results.
 
+## Library item resolvers
+
+Register an `itemResolver` to recognize files and directories during a library scan. Each resolver declares a local ID, the existing Jellyfin library item types it can create and an optional set of collection types. Include `null` to handle mixed libraries. Lower priorities run first. The default priority is zero. Within each phase, equal priorities retain registration order.
+
+```ts
+import type { PluginActivationContext } from '@mediamanager/plugin-sdk/plugin-context';
+
+export async function activate(context: PluginActivationContext) {
+  await context.register('itemResolver', {
+    id: 'editions', types: ['Book'], collections: ['books'],
+    resolveFile({ candidate }) {
+      const match = /^(.+) - issue ([0-9]+)\.cbz$/iu.exec(candidate.name);
+      if (!match) return;
+      return { type: 'Book', primary: candidate, name: match[1], indexNumber: Number(match[2]), mixed: true };
+    }
+  });
+}
+```
+
+Batch hooks (`resolveMultiple`) see the available siblings first. The first nonempty array of claims wins. The server passes every unclaimed sibling to `resolveFile` or `resolveDirectory`. Single path lookups use only the single-item hooks. Return `undefined` or `null` to defer. Return `{ withhold: true }` from a single-item hook to protect an uncertain observation from reconciliation.
+
+Use the **same entry objects** from `candidate`, `entries` or `await children(candidate)`. A claim consumes its primary and any optional `itemSource`. The latter must come from a complete, filtered child observation of the primary directory. List additional siblings in `consume`. Set `traverse: true` only for a physical directory yielding a folder item. Paths, storage versions, ownership, database IDs and media type selection stay with the host. A snapshot with `complete: false` cannot establish that an absent file was removed.
+
+Finish child reads before returning and observe `signal`. Entries and directory access expire after each invocation. A rejected or invalid result aborts the directory observation. Disabling a package cancels its pending hooks and discards results from any scan still using the replaced chain. The independent `book-items` package exercises the same API as installed plugins.
+
 ## Recording metadata
 
 Register a `recordingNfo` provider to render DVR sidecars when the administrator enables `SaveRecordingNFO`. The timer and guide fields in `PluginRecordingMetadata` are immutable snapshots. They exclude recording paths, artwork locations, private credentials and storage handles. `createdAt` is an ISO 8601 UTC timestamp shared by providers for this publication attempt.
