@@ -19,7 +19,7 @@ import { text } from 'node:stream/consumers';
 import { setTimeout as delay } from 'node:timers/promises';
 import { inspect, isDeepStrictEqual } from 'node:util';
 import { PluginHost } from '../../src/plugins/host.js';
-import { verifyRelease } from '../../src/plugins/package.js';
+import { inspectPackage, verifyRelease } from '../../src/plugins/package.js';
 import { StorageError } from '../../packages/plugin-sdk/storage/errors.js';
 import { fixturePackage, pluginFixture } from './fixture.ts';
 
@@ -378,6 +378,79 @@ test('third-party packages install, configure, stop, resume, update bytes, retai
   await fixture.host.install(source);await fixture.host.setEnabled('fixture',true);
   assert.equal((await metadataProvider(fixture.host).getMetadata({Type:'Movie'})).Item.Name,'configured');
   assert.ok((await fs.readFile(data,'utf8')).includes('close replacement'));
+});
+
+test('preinstallation stages the inspected bytes even if the package directory changes during discovery', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-discovery-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const directory = path.join(root, 'host'), preinstalled = path.join(root, 'bundled');
+  await fs.mkdir(preinstalled);
+  const source = await fixturePackage(preinstalled), file = path.join(source, 'package.json');
+  const original = await inspectPackage(source);
+  const replacement = { ...original.manifest, name: '@test/changed', mediamanager: { ...original.manifest.mediamanager, id: 'changed' } };
+  const readFile = filePromises.readFile;
+  let reads = 0;
+  const hook = t.mock.method(filePromises, 'readFile', async (filename: Parameters<typeof readFile>[0],
+    ...args: Parameters<typeof readFile> extends [unknown, ...infer Rest] ? Rest : never) => {
+    const bytes = await readFile(filename, ...args);
+    if (filename === file && ++reads === 1) await fs.writeFile(file, JSON.stringify(replacement));
+    return bytes;
+  });
+  syncBuiltinESMExports();
+  try {
+    const host = await PluginHost.open({ directory, preinstalled });
+    try {
+      assert.equal(reads, 1);
+      assert.equal(host.get('fixture').digest, original.digest);
+      assert.equal(host.get('fixture').status, 'active');
+    } finally { await host.close(); }
+  } finally { hook.mock.restore(); syncBuiltinESMExports(); }
+  const reopened = await PluginHost.open({ directory, preinstalled: false });
+  try { assert.equal(reopened.get('fixture').status, 'active'); } finally { await reopened.close(); }
+});
+
+test('installation defaults and retained data belong to the same package across all installation paths', async t => {
+  const fixture = await pluginFixture(t);
+  const source = await fixturePackage(fixture.root), file = path.join(source, 'package.json');
+  const manifest = JSON.parse(await fs.readFile(file, 'utf8'));
+  const write = (name = manifest.name, fields: Record<string, unknown> = {}) => fs.writeFile(file,
+    JSON.stringify({ ...manifest, name, mediamanager: { ...manifest.mediamanager, defaultEnabled: false, ...fields } }));
+  const signal = new AbortController().signal;
+  await write();
+  const reviewed = await fixture.host.inspectDirectory(source);
+  const initial = await fixture.host.install(source, { review: { checksum: reviewed.digest } });
+  assert.equal(initial.status, 'disabled');
+  assert.deepEqual(fixture.host.entries('metadata'), []);
+  await fixture.host.setEnabled('fixture', true);
+  await fixture.host.configure('fixture', { message: 'keep settings' });
+  const updated = await fixture.host.installRelease(await inspectPackage(source), signal);
+  assert.equal(updated.status, 'active');
+  const data = path.join(fixture.host.directory, 'data', 'fixture', 'events.txt');
+  const active = await fs.readFile(data, 'utf8');
+  await write(manifest.name, { configurationKey: 'different' });
+  await assert.rejects(fixture.host.update('fixture', source), { status: 409 });
+  assert.equal(await fs.readFile(data, 'utf8'), active);
+  assert.equal((await metadataProvider(fixture.host).getMetadata({ Type: 'Movie' })).Item.Name, 'keep settings');
+  await fixture.host.uninstall('fixture');
+  await fixture.reopen();
+  const retained = await fs.readFile(data, 'utf8');
+  await write('@different/fixture');
+  await assert.rejects(fixture.host.installRelease(await inspectPackage(source), signal, null), { status: 409 });
+  await assert.rejects(fixture.host.install(source), { status: 409 });
+  await write(manifest.name, { configurationKey: 'other' });
+  await assert.rejects(fixture.host.install(source), { status: 409 });
+  assert.equal(fixture.host.get('fixture').status, 'uninstalled');
+  assert.equal(await fs.readFile(data, 'utf8'), retained);
+  assert.deepEqual(await fs.readdir(path.join(fixture.host.directory, 'packages')), []);
+  await write(manifest.name, { defaultEnabled: true });
+  assert.equal((await fixture.host.install(source)).status, 'disabled');
+  await fixture.host.setEnabled('fixture', true);
+  assert.equal((await metadataProvider(fixture.host).getMetadata({ Type: 'Movie' })).Item.Name, 'keep settings');
+  const other = await fixturePackage(fixture.root, { id: 'extra' });
+  const second = path.join(other, 'package.json'), declared = JSON.parse(await fs.readFile(second, 'utf8'));
+  declared.mediamanager.defaultEnabled = false;
+  await fs.writeFile(second, JSON.stringify(declared));
+  assert.equal((await fixture.host.installRelease(await inspectPackage(other), signal, null)).status, 'disabled');
 });
 
 test('configuration and update failures recover the active package and persisted configuration',async t=>{

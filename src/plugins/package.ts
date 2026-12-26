@@ -7,6 +7,7 @@ import { validatePluginSettings, type PluginSetting } from './settings.js';
 
 interface StoredPluginDeclaration extends Readonly<Record<string, unknown>> {
   id: string;
+  configurationKey?: string;
   settings?: readonly PluginSetting[];
 }
 
@@ -17,11 +18,11 @@ export interface PluginDeclaration extends StoredPluginDeclaration {
 }
 
 export interface StoredPluginManifest extends Readonly<Record<string, unknown>> {
+  name: string;
   mediamanager: StoredPluginDeclaration;
 }
 
 export interface PluginPackageManifest extends StoredPluginManifest {
-  name: string;
   type: 'module';
   version: unknown;
   mediamanager: PluginDeclaration;
@@ -118,12 +119,16 @@ export function nativePluginVersion(version: unknown) {
 function validateManifest(manifest: Readonly<Record<string, unknown>>, files: readonly PackageFile[]): asserts manifest is PluginPackageManifest {
   const declaration: Readonly<Record<string, unknown>> = Object(manifest.mediamanager);
   if (!validPluginId(declaration.id) || typeof declaration.name !== 'string' || !declaration.name
-    || manifest.type !== 'module' || typeof manifest.name !== 'string'
+    || manifest.type !== 'module' || typeof manifest.name !== 'string' || !manifest.name.trim()
     || !nativePluginVersion(manifest.version) || !/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(String(manifest.version))
     || typeof declaration.entry !== 'string' || !/^[a-zA-Z0-9_./-]+\.js$/.test(declaration.entry)
     || declaration.entry.split('/').includes('..') || declaration.entry.startsWith('/')
     || !files.some(file=>file.name===declaration.entry)) throw new TypeError('Invalid Node plugin manifest.');
   if (declaration.defaultEnabled !== undefined && typeof declaration.defaultEnabled !== 'boolean') throw new TypeError('defaultEnabled must be a boolean.');
+  if (declaration.configurationKey !== undefined &&
+      (typeof declaration.configurationKey !== 'string' || !declaration.configurationKey.trim())) {
+    throw new TypeError('A named plugin configuration key must be a nonempty string.');
+  }
   validatePluginSettings(declaration.settings);
   if (manifest.scripts || Object.keys(manifest.dependencies ?? {}).some(name=>!['@mediamanager/plugin-sdk','fast-xml-parser'].includes(name))) {
     throw new TypeError('Plugin dependencies must be bundled; install scripts are not supported.');

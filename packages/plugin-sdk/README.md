@@ -12,6 +12,10 @@ Only install plugins whose publisher and code you trust. Installed modules run i
 
 Set `mediamanager.entry` in the package's top-level `package.json`. The entry module exports `activate(context)`.
 
+Use the same package `name`, `mediamanager.id` and configuration store (`mediamanager.configurationKey`, if any) across releases. Uninstalling removes the code and retains the package's data and settings. Reinstalling the same package leaves it disabled until an administrator enables it. A package that reuses the ID with a different name or store receives HTTP 409.
+
+Set `mediamanager.defaultEnabled` to `false` to require explicit activation after a first installation from any source. Updates preserve the administrator's current choice. The installer may import the entry module to validate the configuration. Start work in `activate` and release resources when the activation ends.
+
 `context` provides the plugin's `id`, `dataPath`, `cachePath`, `stateStore` (an atomic plugin-scoped key-value store), `getConfiguration()`, `own(dispose)`, `run(operation)`, `register(kind, extension)`, `logger`, and `onReady(capabilities => ...)` for subscribing to narrowed host domain capabilities (`liveTv`, `fileSystem`, `metadataFiles`, `library`, `users`, `userData`, `mediaSegments`, `mediaAnalysis`, `configuration`, `serverVersion`) once the host finishes startup. Plugins must not access internal server storage or database connections directly.
 
 Use the current activation's `mediaSegments` and `mediaAnalysis` in a segment provider. Pass the caller's signal to scans, fingerprint reads, credit frame reads and `saveMissing`. The host also cancels these operations on disable and waits for pending work to release its resources. Cache maintenance has no analysis or segment publication access. Reacquire both capabilities in the next `onReady` callback. Previously published cues remain stored while the provider is disabled.

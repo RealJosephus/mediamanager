@@ -723,6 +723,8 @@ interface ActivePlugin {
 
 interface PluginRecord {
   package: StoredPluginPackageDescriptor | null;
+  /** Uninstalled packages retain the owner of their settings and state directories. */
+  retainedName?: string;
   enabled: boolean;
   configuration?: unknown;
   configurationKey?: string;
@@ -797,9 +799,16 @@ function validatePluginRecord(id: string, value: unknown): asserts value is Plug
     || (value.configurationKey === undefined ? !object(value.configuration) : typeof value.configurationKey !== 'string' || Object.hasOwn(value,'configuration'))) {
     throw new TypeError('Invalid persistent plugin record.');
   }
-  if (value.package !== null) {
+  if (value.package === null) {
+    if (value.enabled || typeof value.retainedName !== 'string' || !value.retainedName.trim()) {
+      throw new TypeError('Invalid persistent plugin record.');
+    }
+  } else {
     const descriptor = value.package;
-    if (!object(descriptor)) throw new TypeError('Invalid persistent plugin record.');
+    const name = fields(fields(descriptor).manifest).name;
+    if (!object(descriptor) || typeof name !== 'string' || !name.trim() || Object.hasOwn(value, 'retainedName')) {
+      throw new TypeError('Invalid persistent plugin record.');
+    }
     const declaration = fields(fields(descriptor.manifest).mediamanager);
     if (declaration.id !== id || declaration.configurationKey !== value.configurationKey) throw new TypeError('Invalid persistent plugin record.');
   }
@@ -891,9 +900,10 @@ export class PluginHost {
       for(const entry of entries.sort((a,b)=>a.name.localeCompare(b.name))) {
         if(!entry.isDirectory())continue;
         try {
-          const source=path.join(this.preinstalled,entry.name),{manifest}=await inspectPackage(source),id=manifest.mediamanager.id;
+          const inspected = await inspectPackage(path.join(this.preinstalled, entry.name));
+          const id = inspected.manifest.mediamanager.id;
           if(!Object.hasOwn(this.#state.plugins,id)) {
-            this.#state.plugins[id]=this.#record(await stagePackage(source,this.directory),manifest.mediamanager.defaultEnabled !== false);
+            this.#state.plugins[id] = this.#record(await stageInspectedPackage(inspected, this.directory));
           }
         }catch(e){this.onError(e);}
       }
@@ -914,10 +924,15 @@ export class PluginHost {
     this.#tail=pending.catch(()=>{});return pending;
   }
   async #persist() {await atomicJson(path.join(this.#openedDirectory(),'state.json'),this.#state);}
-  #record(staged: PluginPackageDescriptor, enabled: boolean, previous?: PluginRecord): PluginRecord {
-    const key=staged.manifest.mediamanager.configurationKey;
-    if(key!==undefined&&(!key||typeof key!=='string'))throw new TypeError('A named plugin configuration key must be a nonempty string.');
-    return {package:staged,enabled,...(key===undefined?{configuration:previous?.configuration??{}}:{configurationKey:key})};
+  #record(staged: PluginPackageDescriptor, previous?: PluginRecord): PluginRecord {
+    const { configurationKey, defaultEnabled = true } = staged.manifest.mediamanager;
+    if (previous) {
+      const owner = previous.package?.manifest.name ?? previous.retainedName;
+      if (staged.manifest.name !== owner) throw error(409, 'Plugin package identity cannot change during update or reinstallation.');
+      if (configurationKey !== previous.configurationKey) throw error(409, 'Plugin configuration ownership cannot change during update or reinstallation.');
+    }
+    return { package: staged, enabled: previous?.enabled ?? defaultEnabled,
+      ...(configurationKey === undefined ? { configuration: previous?.configuration ?? {} } : { configurationKey }) };
   }
   #binding(id: string, record: PluginRecord): PluginConfigurationBinding {
     if(record.configurationKey!==undefined) {
@@ -1304,8 +1319,7 @@ export class PluginHost {
       if(expectedId!==undefined&&id!==expectedId)throw error(409,'Update package has a different plugin identity.');
       if(update&&!old?.package)throw error(404,'Plugin is not installed.');
       if(!update&&!replace&&old?.package)throw error(409,'Plugin is already installed.');
-      if(old?.package&&staged.manifest.name!==old.package.manifest.name)throw error(409,'Plugin package identity cannot change during update.');
-      return await this.#change(id,this.#record(staged,old?.enabled??true,old),signal);
+      return await this.#change(id,this.#record(staged,old),signal);
     }finally{await this.#collectPackages();}
   }
   configurationSnapshot(id: string) {
@@ -1348,7 +1362,7 @@ export class PluginHost {
     return this.#enqueue(async () => {
       const current = this.#required(id, version);
       if (expected) this.#checkSelection(current, expected);
-      return this.#change(id, { ...current, package: null, enabled: false });
+      return this.#change(id, { ...current, retainedName: current.package.manifest.name, package: null, enabled: false });
     });
   }
   async #notify(id: string) {for (const listener of this.#listeners) try { await listener(this.get(id)); } catch (e) { this.onError(e); }}
