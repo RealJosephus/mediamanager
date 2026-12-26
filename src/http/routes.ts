@@ -18,7 +18,7 @@ import { bindUserViewPresets } from './user-view-binding.js';
 import { programsBodyBinding } from './live-tv-binding.js';
 import { refreshItemDetail } from './item-detail-refresh.js';
 import { enumName, generalCommands, mediaTypes, itemKinds } from '../sessions/binding.js';
-import { AUTHENTICATION_PROVIDER, PASSWORD_RESET_PROVIDER } from '../users/native.js';
+import { AUTHENTICATION_PROVIDER } from '../users/native.js';
 import { isPluginAuthentication } from '../plugins/account-provider.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { itemFields, itemImageTypes, type DtoQuery } from '../library/dto.js';
@@ -437,7 +437,6 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   }, { policy: 'RequiresElevation' });
   add('GET', '/Auth/Providers', () => [{ Name: 'Default', Id: AUTHENTICATION_PROVIDER },
     ...users.authenticationProviders?.() ?? []], { policy: 'RequiresElevation' });
-  add('GET', '/Auth/PasswordResetProviders', () => [{ Name: 'Default Password Reset Provider', Id: PASSWORD_RESET_PROVIDER }], { policy: 'RequiresElevation' });
 
   add('GET', '/Devices', context => {
     let userId = bindDevicesUserId(context);

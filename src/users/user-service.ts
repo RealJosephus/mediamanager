@@ -760,9 +760,9 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     this.emit('UserUpdated', result.user);
   }
 
-  async changePassword(id: unknown, password: unknown, { expectedPassword, expectedAccount, verified, signal }: {
+  async changePassword(id: unknown, password: unknown, { expectedPassword, expectedAccount, verified, signal, check }: {
     expectedPassword?: string | null; expectedAccount?: Pick<UserRow, 'Username' | 'AuthenticationProviderId' | 'RowVersion'>;
-    verified?: UserSnapshot; signal?: AbortSignal;
+    verified?: UserSnapshot; signal?: AbortSignal; check?: AccountCheck;
   } = {}) {
     if (typeof password !== 'string') throw domainError(400, 'Password must be a string.');
     if (!password.isWellFormed()) throw domainError(400, 'Password contains invalid Unicode characters.');
@@ -771,6 +771,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     const sameAccount = (user: UserRow, expected = expectedAccount) => !expected || user.Username === expected.Username &&
       equalsIgnoreCase(user.AuthenticationProviderId, expected.AuthenticationProviderId);
     if (!sameAccount(existing)) throw domainError(403, 'The account has changed.');
+    check?.(existing);
     if (existing.Policy.IsAdministrator && clrTrim(password) === '') throw domainError(400, 'Admin user passwords must not be empty');
     if (isPluginAuthentication(existing.AuthenticationProviderId)) {
       const provider = this.#provider(existing);
@@ -782,6 +783,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
           expectedPassword !== undefined && expectedPassword !== current.Password || provider !== this.#provider(current)) {
           throw domainError(403, 'The account has changed.');
         }
+        check?.(current);
         let accepted: boolean;
         try { accepted = await provider.changePassword(current, password, signal); }
         catch { throw domainError(503, 'The authentication provider is unavailable.'); }
@@ -804,6 +806,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
       const user = await this.loadUser(database, id);
       if (!user) throw domainError(404, 'User not found');
       if (!sameAccount(user, existing)) throw domainError(403, 'The account has changed.');
+      check?.(user);
       if (expectedPassword !== undefined && expectedPassword !== user.Password) throw domainError(403, 'The password has changed.');
       if (user.Policy.IsAdministrator && clrTrim(password) === '') throw domainError(400, 'Admin user passwords must not be empty');
       if (usesDefaultProvider(user)) {

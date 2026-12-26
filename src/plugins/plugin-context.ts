@@ -22,7 +22,7 @@ export type { PluginExtensionMap, PluginIntroProvider, PluginIntroReference, Plu
 export type { PluginMetadataContext, PluginMetadataContribution, PluginMetadataContextProvider, PluginImageRequest } from './metadata-context.js';
 export type { PluginSimilarItem, PluginSimilarProvider, PluginSimilarQuery, PluginSimilarReference } from './similar-provider.js';
 export type { PluginSearchProvider, PluginSearchQuery, PluginSearchResult } from './search-provider.js';
-export type { PluginAuthenticationProvider, PluginAccountIdentity } from './account-provider.js';
+export type { PluginAuthenticationProvider, PluginAccountIdentity, PluginPasswordResetAction, PluginPasswordResetProvider } from './account-provider.js';
 
 type PluginAwaitable<T> = T | PromiseLike<T>;
 

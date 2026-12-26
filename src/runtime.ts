@@ -512,7 +512,10 @@ export async function createRuntime(options: RuntimeOptions) {
   authentication.syncPlay = syncPlay;
   const quickConnect = new QuickConnectService({ get configuration() { return currentConfiguration(); }, authentication });
   rollback.push(() => quickConnect.close());
-  const passwordResets = new PasswordResetService<NonNullable<Awaited<ReturnType<UserService['getUserByName']>>>>({ users, programDataPath });
+  const passwordResets = new PasswordResetService<NonNullable<Awaited<ReturnType<UserService['getUserByName']>>>>({
+    users, programDataPath, extensions: () => plugins.entries('passwordReset'),
+    revokeSessions: userId => authentication.revokeUserTokens(userId),
+  });
   rollback.push(() => passwordResets.close());
   if (namedConfiguration) {
     await namedConfiguration.getConfiguration('encoding');

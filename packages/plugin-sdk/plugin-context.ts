@@ -2,6 +2,8 @@ export type {
   PluginActivationContext,
   PluginAccountIdentity,
   PluginAuthenticationProvider,
+  PluginPasswordResetAction,
+  PluginPasswordResetProvider,
   PluginExtensionMap,
   PluginIntroProvider,
   PluginIntroReference,

@@ -69,6 +69,28 @@ Both operations receive only the immutable account ID and current username, the 
 
 Return a boolean or a promise of one. Return `false` for invalid credentials or a rejected change and throw on service failures. Failed verification counts toward the account lockout threshold. Operational failures do not count as bad passwords. Accept an empty replacement only if your directory allows clearing the password. Honor the signal, never log or persist submitted passwords, and keep diagnostic errors free of credentials. The host checks the active registration and account revision before issuing a session. A successful directory change revokes other devices through the native user password route.
 
+## Account recovery
+
+A `passwordReset` provider appears in the native `GET /Auth/PasswordResetProviders` catalog. Assign its stable `MediaManager.PasswordReset.<plugin-id>.<key>` ID through `Policy.PasswordResetProviderId`. Authentication and recovery can use different providers. Only a local request for an existing account assigned to the active provider reaches `start`. The plugin receives the same immutable identity as an authentication provider.
+
+```ts
+await context.register('passwordReset', {
+  key: 'staff',
+  name: 'Staff recovery',
+  async start(account, { signal }) {
+    if (!await directory.canRecover(account.Id, signal)) return { Action: 'ContactAdmin' };
+    return { Action: 'PinCode' };
+  },
+  async deliver(account, code, { signal }) {
+    return directory.deliverToVerifiedContact(account.Id, code.Pin, code.ExpirationDate, signal);
+  },
+});
+```
+
+Return `ContactAdmin` or `InNetworkRequired` for instructions. Return `{ Action: 'PinCode', PinFile: 'https://accounts.example.org/reset' }` for a directory that handles recovery on its own HTTPS site. Embedded credentials and local paths are rejected. The server does not create a code for these actions.
+
+Return `{ Action: 'PinCode' }` to use the native file and PIN form. Optional `deliver` receives the host-issued PIN and its UTC expiry for delivery to a previously verified destination. Return `true` after delivery. A rejected or interrupted delivery cannot publish a valid new file. Never log the PIN. The host checks expiry, account identity, revision and both provider selections before changing the password and revoking sessions. Only the assigned authentication provider receives a new delegated password. Recovery plugins never receive submitted redemption codes.
+
 ## Metadata defaults and media images
 
 Import the provider and extension types from `@mediamanager/plugin-sdk/metadata/contract`. Register the extension with `context.register('metadata', extension)` from an `onReady` handler when `metadataEnabled` is true. A provider can implement `defaultEnabledFor(itemType, kind)` to return a boolean synchronously for new libraries. Undeclared providers start unchecked. Existing libraries follow their saved choices and the global metadata configuration.

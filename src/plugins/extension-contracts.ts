@@ -13,7 +13,7 @@ import type { PluginMetadataContextProvider } from './metadata-context.js';
 import type { PluginConfigurationPage } from './plugin-context.js';
 import type { PluginSimilarItem, PluginSimilarProvider } from './similar-provider.js';
 import type { PluginSearchProvider } from './search-provider.js';
-import type { PluginAuthenticationProvider } from './account-provider.js';
+import type { PluginAuthenticationProvider, PluginPasswordResetProvider } from './account-provider.js';
 import type { LiveTvTunerProvider } from './tuner-provider-types.js';
 
 type Work<T> = T | PromiseLike<T>;
@@ -62,6 +62,7 @@ export interface PluginStorageExtension extends Omit<StorageExtension, 'create'>
  * to consumers, for instance an asynchronous live TV lease. */
 export interface PluginExtensionMap {
   authentication: PluginAuthenticationProvider;
+  passwordReset: PluginPasswordResetProvider;
   configurationPage: PluginConfigurationPage;
   context: PluginMetadataContextProvider;
   similar: PluginSimilarProvider;

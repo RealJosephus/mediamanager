@@ -128,6 +128,10 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
         },
         changePassword() { return false; }
       });
+      await context.register('passwordReset', {
+        key: 'support', name: 'Directory support',
+        start() { return { Action: 'ContactAdmin' }; }
+      });
     }`);
   assert.equal((await fixture.application.plugins.install(loginPackage)).status, 'active');
   await homeMovie(page).waitFor();
@@ -181,6 +185,7 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   await page.waitForFunction(expected => document.querySelector<HTMLInputElement>('#txtUserName')?.value === expected, createdName);
   await profile.locator('#txtUserName').fill(editedName);
   await profile.locator('#selectLoginProvider').selectOption({ label: 'Testing directory' });
+  await profile.locator('#selectPasswordResetProvider').selectOption({ label: 'Directory support' });
   await profile.locator('#txtMaxActiveSessions').fill('2');
   await profile.locator('#txtRemoteClientBitrateLimit').fill('3.25');
   for (const [selector, value] of [['.chkIsHidden', true], ['.chkEnableDownloading', false],
@@ -205,6 +210,7 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   const expected = { IsAdministrator: false, IsHidden: true, EnableAllFolders: false, EnabledFolders: [folderId],
     EnableMediaPlayback: true, EnableContentDownloading: false, EnableVideoPlaybackTranscoding: false,
     AuthenticationProviderId: 'MediaManager.Authentication.directory-login.main',
+    PasswordResetProviderId: 'MediaManager.PasswordReset.directory-login.support',
     MaxActiveSessions: 2, RemoteClientBitrateLimit: 3250000 };
   for (const [key, value] of Object.entries(expected)) {
     assert.deepEqual(saved.request().postDataJSON()[key], value, key);
