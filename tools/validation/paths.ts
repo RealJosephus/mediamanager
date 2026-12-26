@@ -189,6 +189,7 @@ export function assertIsolatedOutput(filename: string, environment = process.env
     absoluteDirname(environment.MEDIAMANAGER_WEBDAV_EXECUTABLE),
     absoluteDirname(environment.MEDIAMANAGER_FFMPEG),
     absoluteDirname(environment.MEDIAMANAGER_FFPROBE),
+    absoluteDirname(environment.MEDIAMANAGER_OPENSSL),
     absoluteDirname(environment.MEDIAMANAGER_BROWSER_EXECUTABLE),
   ].filter((value): value is string => Boolean(value));
   for (const root of protectedRoots) {

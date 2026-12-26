@@ -5,7 +5,7 @@ import { isTestFile } from '../validation/test-selection.ts';
 import { releasePairEnabled } from './release-pair.ts';
 
 export const provisionedServices = ['postgres', 'dotnet'];
-export const provisionedToolsFor = (platform: NodeJS.Platform) => ['dotnet', 'ffmpeg', 'ffprobe', 'git', 'tar',
+export const provisionedToolsFor = (platform: NodeJS.Platform) => ['dotnet', 'ffmpeg', 'ffprobe', 'git', 'tar', 'openssl',
   ...(platform === 'win32' ? ['taskkill'] : [])];
 export const provisionedTools = provisionedToolsFor(process.platform);
 

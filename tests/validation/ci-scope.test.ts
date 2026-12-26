@@ -333,7 +333,7 @@ test('CI statically resolves platform and provisioned-service guards without exe
 
 test('CI selection retains provisioned dependencies when the current environment has no executable or service', async () => {
   const classification = await classify({ dependencies: { entries: [entry(ownPath, {
-    services: ['postgres', 'dotnet'], tools: ['dotnet', 'ffmpeg', 'ffprobe', 'git', 'tar'],
+    services: ['postgres', 'dotnet'], tools: ['dotnet', 'ffmpeg', 'ffprobe', 'git', 'tar', 'openssl'],
   })] }, tracked: new Set([ownPath]), environment: {} });
   assert.equal(classification.records[0].selected, true);
   const errors = applyInputIdentity(classification, { entries: [{ filename: path.join(repositoryRoot, 'node_modules'),

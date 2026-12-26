@@ -31,9 +31,17 @@ try {
       image: process.env.ImageOS ?? null, imageVersion: process.env.ImageVersion ?? null,
       commit: process.env.GITHUB_SHA ?? null, runId: process.env.GITHUB_RUN_ID ?? null, attempt: process.env.GITHUB_RUN_ATTEMPT ?? null };
     const tools = [];
-    for (const name of ['git', 'dotnet', 'ffmpeg', 'ffprobe', 'tar']) {
-      const executable = validationExecutable(name);
-      const result = spawnSync(executable, [name.startsWith('ff') ? '-version' : '--version'],
+    for (const name of ['git', 'dotnet', 'ffmpeg', 'ffprobe', 'tar', 'openssl']) {
+      let executable = validationExecutable(name);
+      if (name === 'openssl') {
+        // Git for Windows exposes its command directory, but not always its Unix tools.
+        if (executable === name && process.platform === 'win32') {
+          executable = path.resolve(path.dirname(validationExecutable('git')), '../usr/bin/openssl.exe');
+        }
+        executable = await fs.realpath(executable);
+        await fs.appendFile(process.env.GITHUB_ENV, `MEDIAMANAGER_OPENSSL=${executable}\n`);
+      }
+      const result = spawnSync(executable, [name === 'openssl' ? 'version' : name.startsWith('ff') ? '-version' : '--version'],
         { encoding: 'utf8', windowsHide: true, timeout: 30000 });
       tools.push({ name, executable, status: result.status, version: (result.stdout || result.stderr || '').split(/\r?\n/u)[0] });
       if (result.status !== 0) throw new Error(`The ${name} executable is unavailable.`);

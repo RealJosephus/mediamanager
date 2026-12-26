@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { get } from 'node:https';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { promisify } from 'node:util';
+import { validationExecutable } from '../../tools/validation/paths.ts';
 import { administrator, selectDashboardFile } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
@@ -17,12 +17,20 @@ async function material(root: string, password: string, signal: AbortSignal) {
   const filename = path.join(keys, 'Dashboard certificate.pfx');
   const privateFiles = await mkdtemp(path.join(tmpdir(), 'dashboard-tls-'));
   const key = path.join(privateFiles, 'localhost.key'), pem = path.join(privateFiles, 'localhost.pem');
-  const openssl = promisify(execFile);
+  const config = path.join(privateFiles, 'loopback.cnf');
+  function openssl(args: string[], env = process.env) {
+    return new Promise<void>((resolve, reject) => {
+      execFile(validationExecutable('openssl'), args, { signal, env, windowsHide: true },
+        error => error ? reject(error) : resolve());
+    });
+  }
   try {
-    await openssl('openssl', ['req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-      '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1', '-keyout', key, '-out', pem], { signal });
-    await openssl('openssl', ['pkcs12', '-export', '-inkey', key, '-in', pem,
-      '-passout', 'env:TEST_BUNDLE_PASSWORD', '-out', filename], { signal, env: { ...process.env, TEST_BUNDLE_PASSWORD: password } });
+    await writeFile(config, '[req]\nprompt=no\ndistinguished_name=subject\nx509_extensions=extensions\n' +
+      '[subject]\nCN=localhost\n[extensions]\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n');
+    await openssl(['req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+      '-config', config, '-keyout', key, '-out', pem]);
+    await openssl(['pkcs12', '-export', '-inkey', key, '-in', pem, '-certpbe', 'AES-256-CBC', '-keypbe', 'AES-256-CBC',
+      '-passout', 'env:TEST_BUNDLE_PASSWORD', '-out', filename], { ...process.env, TEST_BUNDLE_PASSWORD: password });
     return { filename, ca: await readFile(pem) };
   } finally { await rm(privateFiles, { recursive: true, force: true }); }
 }

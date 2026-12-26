@@ -169,6 +169,7 @@ export function fullProfileRuntimeInjection(environment: NodeJS.ProcessEnv, exec
 }
 
 export function toolVersionArguments(name: string) {
+  if (name === 'openssl') return ['version'];
   if (name === 'dotnet' || name === 'git') return ['--version'];
   if (name === 'ffmpeg' || name === 'ffprobe') return ['-version'];
   return null;
@@ -298,6 +299,8 @@ export async function preflight(testPaths: string[], dependencies: Pick<Inventor
       result = spawnSync(validationExecutable('ffmpeg', environment), ['-version'], spawnOptions);
     } else if (description.available && args && name === 'ffprobe') {
       result = spawnSync(validationExecutable('ffprobe', environment), ['-version'], spawnOptions);
+    } else if (description.available && args && name === 'openssl') {
+      result = spawnSync(validationExecutable('openssl', environment), ['version'], spawnOptions);
     }
     tools.push({ name, executable, available: description.available && (!result || result.status === 0),
       ...(description.kind === 'file' ? { sha256: description.sha256, bytes: description.bytes } : {}),
