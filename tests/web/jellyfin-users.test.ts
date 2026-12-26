@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { fixturePackage } from '../plugins/fixture.ts';
 import { administrator } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
@@ -88,6 +91,20 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   const media = fixture.media;
   assert.ok(media?.item);
   const movieId = media.item.Id;
+  const directory = await mkdtemp(path.join(tmpdir(), 'jellyfin-index-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const plugin = await fixturePackage(directory, { id: 'alternate-title-index' });
+  // This alias is deliberately absent from the item's catalog metadata.
+  // The provider knows the ID even after the viewer loses library access.
+  const alias = 'cinnabar' + randomUUID().replaceAll('-', '').slice(0, 8);
+  await writeFile(path.join(plugin, 'index.js'), `export async function activate(context) {
+    await context.register('search', {
+      name: 'Alternate titles',
+      canSearch: query => query.searchTerm === ${JSON.stringify(alias)},
+      *search() { yield { ItemId: ${JSON.stringify(movieId)}, Score: 0.875 }; }
+    });
+  }`);
+  assert.equal((await fixture.application.plugins.install(plugin)).status, 'active');
   const homeMovie = (tab: typeof page) => tab.locator('#indexPage .card[data-id="' + movieId + '"]').first();
   const post = (path: RegExp) => page.waitForResponse(response => {
     const url = new URL(response.url());
@@ -204,9 +221,11 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
     const entry = viewer.getByRole('link', { name: 'Search', exact: true });
     await painted(viewer);
     step = visible ? 'search before revocation' : 'search after revocation';
-    await entry.click();
-    await viewer.waitForURL(/#\/search(?:[?]|$)/u);
     const searchPage = viewer.locator('#searchPage');
+    if (!await searchPage.isVisible()) {
+      await entry.click();
+      await viewer.waitForURL(/#\/search(?:[?]|$)/u);
+    }
     const [result] = await Promise.all([
       viewer.waitForResponse(response => {
         const url = new URL(response.url());
@@ -231,6 +250,7 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
     return found.length;
   };
   const searchBefore = await search('feature', true);
+  const aliasBefore = await search(alias, true);
   step = 'return from search';
   await viewer.goto(client.origin + '/index.html#/home');
   await homeLibrary.waitFor();
@@ -273,6 +293,7 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   await viewer.locator('#indexPage a[aria-label="' + media.libraryName + '"]').waitFor({ state: 'hidden' });
   assert.equal(await viewer.locator('#indexPage a[aria-label="' + media.libraryName + '"]').count(), 0);
   const searchAfter = await search('feature', false);
+  const aliasAfter = await search(alias, false);
   check({ created: id, policy: expected, detail, movie: movieId, cacheReadback, remainingViews: remaining.length,
-    searchBefore, searchAfter });
+    searchBefore, searchAfter, aliasBefore, aliasAfter });
 });
