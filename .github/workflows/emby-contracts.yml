@@ -23,6 +23,7 @@ on:
           - home-model
           - section-items
           - named-choices
+          - devices
           - transcoding
           - live-sources
           - continuation

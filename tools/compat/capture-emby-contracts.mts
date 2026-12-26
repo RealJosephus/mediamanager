@@ -2,7 +2,7 @@ import type { BinaryLike } from 'node:crypto';
 import { failureProperty } from '../../src/core/operation-failure.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
 import { lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
@@ -18,7 +18,8 @@ import { captureContinuation } from './emby-continuation-scenario.mts';
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Official reference capture requires an isolated CI runner.');
 const scenario = process.env.MEDIAMANAGER_EMBY_CAPTURE_SCENARIO || 'user-copy';
-assert.ok(['user-copy', 'search-history', 'search-order', 'home-sections', 'home-model', 'section-items', 'named-choices', 'transcoding', 'live-sources', 'continuation'].includes(scenario));
+assert.ok(['user-copy', 'search-history', 'search-order', 'home-sections', 'home-model', 'section-items', 'named-choices',
+  'devices', 'transcoding', 'live-sources', 'continuation'].includes(scenario));
 const root = await realpath(process.env.MEDIAMANAGER_EMBY_REFERENCE_ROOT!);
 const temporary = await realpath(process.env.RUNNER_TEMP!);
 assert.equal(path.dirname(root), temporary);
@@ -253,7 +254,45 @@ try {
     await delay(500);
   }
   await call('actual-library-options', '/Library/VirtualFolders/Query');
-  if (scenario === 'continuation') {
+  if (scenario === 'devices') {
+    type DevicePage = { Items: { Id: string; DeviceId?: string }[] };
+    const before = requiredBody(await call<DevicePage>('devices-original', '/Devices'));
+    const known = new Set(before.Items.map(row => row.Id));
+    const deviceId = randomUUID();
+    const temporary = requiredBody(await call<Login>('device-login', '/Users/AuthenticateByName', {
+      method: 'POST', deviceId, body: { Username: reader.Name, Pw: '' },
+    }));
+    const guest = { token: temporary.AccessToken };
+    const mediaQuery = user + '/Items?Recursive=true&IncludeItemTypes=Audio&Limit=1';
+    successful(await call('device-browse', mediaQuery, guest));
+    await call('devices-immediate', '/Devices');
+    await call('devices-user-scope', '/Devices?UserId=' + reader.Id);
+    await call('devices-as-viewer', '/Devices', guest);
+    await call('devices-sessions', '/Sessions');
+    await call('devices-info', '/Devices/Info?Id=' + deviceId);
+    await call('devices-options', '/Devices/Options?Id=' + deviceId);
+    await call('devices-configuration', '/System/Configuration/devices');
+    await call('devices-sorted', '/Devices?SortBy=DateLastActivity&SortOrder=Descending&StartIndex=0&Limit=1');
+    await call('devices-search', '/Devices?SearchTerm=Nonexistent');
+    await delay(2500);
+    const registered = requiredBody(await call<DevicePage>('devices-after-activity', '/Devices'));
+    const fresh = registered.Items.filter(row => !known.has(row.Id));
+    await call('device-remove', '/Devices/Delete?Id=' + deviceId, { method: 'POST' });
+    await call('devices-after-removal', '/Devices');
+    await call('device-check-removal', mediaQuery, guest);
+    if (fresh.length === 1 && fresh[0]!.Id !== deviceId) {
+      await call('device-remove-list-id', '/Devices/Delete?Id=' + encodeURIComponent(fresh[0]!.Id), { method: 'POST' });
+      await call('devices-after-list-id', '/Devices');
+      await call('device-check-list-id', mediaQuery, guest);
+    }
+    successful(await call('unrelated-device-browse', mediaQuery, { token }));
+    await stop();
+    launch();
+    await ready();
+    await call('devices-after-restart', '/Devices');
+    await call('device-check-restart', mediaQuery, guest);
+    await stop();
+  } else if (scenario === 'continuation') {
     await captureContinuation({ call, reader, other, token, otherToken: otherLogin.AccessToken, items: libraryItems.Items,
       report: scenarioReport, instance, restart: async () => { await stop(); launch(); await ready(); } });
   } else if (scenario === 'live-sources') {
