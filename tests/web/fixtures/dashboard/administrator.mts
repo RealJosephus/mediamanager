@@ -44,7 +44,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   const responses: Array<{ path: string; method: string; status: number }> = [];
   const requests: Array<{ origin: string; path: string; method: string; failure?: string; status?: number }> = [];
   const pageErrors: Array<{ message: string; stack?: string }> = [], consoleErrors: string[] = [];
-  async function signIn(username: string, password: string, id: string, isAdministrator = false) {
+  async function openLogin(id: string) {
     const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
     observe?.(page, id);
     if (populated) await page.context().grantPermissions(['notifications'], { origin: client.origin });
@@ -67,6 +67,10 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     await page.locator('#selectServerPage .btnAddServer').click();
     await page.locator('#txtServerHost').fill(fixture.origin);
     await page.locator('.addServerForm button[type="submit"]').click();
+    return page;
+  }
+  async function signIn(username: string, password: string, id: string, isAdministrator = false) {
+    const page = await openLogin(id);
     // The initial template shows Manual before the public-user request
     // settles. An empty result hides that button and opens the form itself.
     const loginPage = page.locator('#loginPage:visible');
@@ -93,7 +97,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   }
   const waitForQueryExpiry = () => waitForDashboardQueryExpiry(web.root, t.signal);
   const { page } = await signIn(fixture.username, fixture.password, fixture.userId, true);
-  return { fixture, client, page, responses, signIn, waitForQueryExpiry, check(details: Record<string, unknown>,
+  return { fixture, client, page, responses, openLogin, signIn, waitForQueryExpiry, check(details: Record<string, unknown>,
     expectedMissingResource?: string) {
     const runtimeErrors = preparation.runtimeErrors?.map(entry => ({
       phase: failureProperty(entry, 'phase'), name: failureProperty(entry, 'name'), code: failureProperty(entry, 'code'),
