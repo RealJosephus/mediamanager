@@ -78,7 +78,9 @@ export async function sectionItems({ library, liveTvRecordings }: SectionService
   }
   if (type === 'latestmedia') {
     if (!parentId) throw noSection();
-    const Items = await library.queryLatestItems({ ...dto, parentId, startIndex, limit,
+    // A music section can contain loose tracks. The default Jellyfin
+    // repository query for a music library only returns album entities.
+    const Items = await library.queryLatestItems({ ...dto, parentId, startIndex, limit, groupItems: section.CollectionType !== 'music',
       includeItemTypes: types, isPlayed: flag(filters.IsPlayed) }, { user });
     // Expanded latest sections report the size of the selected page, even
     // when total record counting is disabled.
@@ -119,6 +121,7 @@ export async function sectionItems({ library, liveTvRecordings }: SectionService
       // An empty selection means media only. Unrecognized type names are
       // discarded by the provider after it has made this distinction.
       if (!declared.length) params.set('IsFolder', 'false');
+      else if (!types.length) params.set('ExcludeItemTypes', 'ManualPlaylistsFolder');
       break;
     case 'collections': params.set('IncludeItemTypes', 'BoxSet'); break;
     case 'playlists': params.set('IncludeItemTypes', 'Playlist'); break;

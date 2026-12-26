@@ -356,7 +356,8 @@ test('Emby custom sections replay the recorded saved queries, account scope, ran
     if (!record.bodyJson) { assert.equal(result.text, record.bodyText, label); continue; }
     const actual: typeof record.bodyJson = JSON.parse(result.text);
     assert.deepEqual(Object.keys(actual).sort(), ['Items', 'TotalRecordCount'], label);
-    assert.equal(actual.TotalRecordCount, record.bodyJson.TotalRecordCount, label);
+    assert.equal(actual.TotalRecordCount, record.bodyJson.TotalRecordCount,
+      label + ' ' + actual.Items.map(item => item.Type + '/' + item.Name).join(', '));
     const order = actual.Items.map(item => item.Id);
     const random = label.startsWith('section-items-random');
     if (random) {
