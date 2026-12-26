@@ -228,6 +228,23 @@ Use the **same entry objects** from `candidate`, `entries` or `await children(ca
 
 Finish child reads before returning and observe `signal`. Entries and directory access expire after each invocation. A rejected or invalid result aborts the directory observation. Disabling a package cancels its pending hooks and discards results from any scan still using the replaced chain. The independent `book-items` package exercises the same API as installed plugins.
 
+## Playback notifications
+
+Register a `playbackObserver` to receive successful session reports in the order the server emits them. For example, an activity plugin can enqueue its own record after a completed playback.
+
+```ts
+await context.register('playbackObserver', {
+  async onPlayback(event, { signal }) {
+    if (event.phase !== 'stop' || !event.completed || !event.itemId) return;
+    await recordCompletion(event.itemId, event.userIds, event.timestamp, signal);
+  },
+});
+```
+
+Each immutable `PluginPlaybackEvent` contains the phase (`start`, `progress` or `stop`), UTC timestamp, session ID, participating user IDs, library item ID and type, position and runtime in 100 ns ticks as `bigint`, pause state and automatic progress flag. Unknown items and times use `null`. Completion is available on stop only. The host excludes user profiles, credentials, client media payloads and filesystem paths.
+
+Each registration processes one callback at a time outside the reporting transaction. Errors go to server diagnostics. The server buffers up to 256 waiting events per registration. During overload it drops older progress reports for that session first, favors playback boundaries and reports loss. Use this feed for live observation. It has no durable delivery guarantee. Disabling or replacing the plugin cancels the signal, discards pending messages and waits for the current callback to settle.
+
 ## Recording metadata
 
 Register a `recordingNfo` provider to render DVR sidecars when the administrator enables `SaveRecordingNFO`. The timer and guide fields in `PluginRecordingMetadata` are immutable snapshots. They exclude recording paths, artwork locations, private credentials and storage handles. `createdAt` is an ISO 8601 UTC timestamp shared by providers for this publication attempt.

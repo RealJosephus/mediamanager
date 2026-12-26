@@ -3,7 +3,10 @@ import { fixtureObject, requireFixture, fixtureValue } from '../helpers/required
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { setImmediate } from 'node:timers/promises';
+import type { PluginPlaybackEvent } from '@mediamanager/plugin-sdk/plugin-context';
+import { fixturePackage } from '../plugins/fixture.ts';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { tableDefinition } from '../../src/database/model.js';
@@ -49,10 +52,19 @@ test('real runtime HTTP binds session bodies and user data without losing Int64 
     await rm(stateRoot, { recursive: true, force: true });
   });
   const database = await createPostgresTestDatabase(t, 'http_session_data');
+  const observed: PluginPlaybackEvent[] = [];
   const runtime = await createTestRuntime({ database, configuration: { UICulture: 'en-US', IsStartupWizardCompleted: true }, serverId: 'http-test',
+    pluginOptions: { options: { listener: { capture(event: PluginPlaybackEvent) { observed.push(event); } } } },
     programDataPath: path.join(stateRoot, 'program'), configurationDirectoryPath: path.join(stateRoot, 'config') });
   runtime.sessions.automaticProgress = false;
   try {
+    const listener = await fixturePackage(stateRoot, { id: 'listener' });
+    await writeFile(path.join(listener, 'index.js'), [
+      'export async function activate(context) {',
+      '  await context.register("playbackObserver", { onPlayback: context.options.capture });',
+      '}',
+    ].join('\n'));
+    assert.equal((await runtime.plugins.install(listener)).status, 'active');
     await database.insert('BaseItems', nativeItem());
     const first = await runtime.users.createUser({ Name: 'First', Password: 'test-password' });
     const second = await runtime.users.createUser({ Name: 'Second', Password: 'test-password' });
@@ -114,6 +126,14 @@ test('real runtime HTTP binds session bodies and user data without losing Int64 
     assert.equal(fixtureValue(sessions, "body", "0", "PlayState", "PlaybackOrder"), 'Shuffle');
     assert.equal((await call('/Sessions/Playing/Progress', { token, body: { itemId, isPaused: 'true' } })).status, 400);
     assert.equal((await call('/Sessions/Playing/Progress', { token, body: { itemId, positionTicks: 9223372036854775808n } })).status, 400);
+    await setImmediate();
+    assert.deepEqual(observed.map(event => event.phase), ['start', 'progress', 'progress']);
+    assert.equal(observed[0]!.sessionId, fixtureValue(login.body!, 'SessionInfo', 'Id'));
+    assert.deepEqual(observed[0]!.userIds, [first.Id]);
+    assert.equal(nativeGuid(observed[0]!.itemId), nativeGuid(itemId));
+    assert.equal(observed[0]!.runTimeTicks, 9223372036854775000n);
+    assert.equal(observed[1]!.positionTicks, 900719925474099301n);
+    assert.equal(observed[1]!.paused, true);
     assert.equal((await call(`/UserItems/${itemId}/UserData`, { token, body: { playbackPositionTicks: 9007199254740993n, isFavorite: true } })).status, 200);
     const data = await call(`/UserItems/${itemId}/UserData`, { token });
     assert.equal(data.status, 200); assert.equal((data.body! as Record<string, unknown>).PlaybackPositionTicks, 9007199254740993n); assert.equal((data.body! as Record<string, unknown>).IsFavorite, true);
@@ -213,6 +233,15 @@ test('real runtime HTTP binds session bodies and user data without losing Int64 
     }
     assert.equal((await call(`/UserPlayedItems/${itemId}?datePlayed=bad&DATEPLAYED=also-bad`, { token, method: 'POST' })).status, 200);
     assert.equal((await call(`/UserPlayedItems/${itemId}?datePlayed=bad`, { token, method: 'DELETE' })).status, 200);
+    assert.equal((await call('/Sessions/Playing/Stopped', { token, body: { itemId, positionTicks: 9223372036854774999n } })).status, 204);
+    await setImmediate();
+    assert.equal(observed.at(-1)!.phase, 'stop');
+    assert.equal(observed.at(-1)!.completed, true);
+    await runtime.plugins.setEnabled('listener', false);
+    const count = observed.length;
+    assert.equal((await call('/Sessions/Playing', { token, body: { itemId, positionTicks: 0n } })).status, 204);
+    await setImmediate();
+    assert.equal(observed.length, count);
     assert.equal((await call('/Sessions/Logout', { token, method: 'POST' })).status, 204);
     assert.equal((await call('/Sessions', { token })).status, 401);
     assert.equal(requireFixture(await runtime.users.getUser(first.Id), 'persisted test user').Username, 'First');

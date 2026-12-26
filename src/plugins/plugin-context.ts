@@ -26,6 +26,7 @@ export type { PluginRecordingMetadata, PluginRecordingNfo, PluginRecordingNfoPro
 export type { PluginItemResolver, PluginResolvedItem, PluginResolverEntry, PluginResolverSnapshot,
   PluginResolverBatch, PluginResolverContext } from './item-resolver.js';
 export type { PluginAuthenticationProvider, PluginAccountIdentity, PluginPasswordResetAction, PluginPasswordResetProvider } from './account-provider.js';
+export type { PluginPlaybackEvent, PluginPlaybackObserver } from './playback-observer.js';
 
 type PluginAwaitable<T> = T | PromiseLike<T>;
 

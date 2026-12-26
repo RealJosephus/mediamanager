@@ -15,6 +15,7 @@ import type { PluginSimilarItem, PluginSimilarProvider } from './similar-provide
 import type { PluginSearchProvider } from './search-provider.js';
 import type { PluginRecordingNfoProvider } from './recording-nfo.js';
 import type { PluginItemResolver } from './item-resolver.js';
+import type { PluginPlaybackObserver } from './playback-observer.js';
 import type { PluginAuthenticationProvider, PluginPasswordResetProvider } from './account-provider.js';
 import type { LiveTvTunerProvider } from './tuner-provider-types.js';
 
@@ -72,6 +73,7 @@ export interface PluginExtensionMap {
   metadata: MetadataExtension;
   recordingNfo: PluginRecordingNfoProvider;
   itemResolver: PluginItemResolver;
+  playbackObserver: PluginPlaybackObserver;
   intro: PluginIntroProvider;
   mediaSegment: SegmentProvider;
   route: PluginRouteExtension;

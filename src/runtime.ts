@@ -20,6 +20,7 @@ import { LiveTvChannelManagement, guidePreferences } from './library/live-tv-cha
 import { channelDisabled } from './database/live-tv-channel-preferences.js';
 import { guideChannelId } from './library/live-tv-guide-channel.js';
 import { idKey } from './library/records.js';
+import { observePlayback } from './plugins/playback-observer.js';
 import { LiveTvGuideService } from './library/live-tv-guide-service.js';
 import { LiveTvGuideImages } from './library/live-tv-guide-images.js';
 import { LiveTvMediaSources } from './library/live-tv-media-sources.js';
@@ -489,6 +490,8 @@ export async function createRuntime(options: RuntimeOptions) {
   });
   const sessions = new SessionService({ store, library, userData, users, activities, serverId, get configuration() { return currentConfiguration(); }, onError });
   rollback.push(() => sessions.close());
+  const stopObservingPlayback = observePlayback(sessions, () => plugins.entries('playbackObserver'), logger.warn);
+  rollback.push(stopObservingPlayback);
   const liveTvTimers = new LiveTvTimersService({ store, serverId, liveTv, users, sessions, dataPath, onError,
     loadProgramDtos: (_database, ids) => library.loadLiveTvTimerProgramDtos(ids),
     loadProgram: id => library.loadLiveTvTimerProgram(id), resolveRecordingTimer: (dto, options) => library.resolveRecordingTimer(dto, options),
@@ -1067,6 +1070,7 @@ export async function createRuntime(options: RuntimeOptions) {
       const pluginMutationsClosing = attempt(() => plugins.beginClose());
       const fallbackFontsClosing = attempt(() => fallbackFonts.close());
       application.webSockets?.beginClose();
+      stopObservingPlayback();
       sessions.beginClose();
       // Stop detached view work before a user lookup can resume into a
       // closed channel provider. Foreground navigation drains with requests.

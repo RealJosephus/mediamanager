@@ -9,6 +9,8 @@ export type {
   PluginRecordingNfo,
   PluginRecordingNfoProvider,
   PluginActivationContext,
+  PluginPlaybackEvent,
+  PluginPlaybackObserver,
   PluginAccountIdentity,
   PluginAuthenticationProvider,
   PluginPasswordResetAction,
