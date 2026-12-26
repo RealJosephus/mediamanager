@@ -528,7 +528,27 @@ try {
             if (match[1]) scripts.add(match[1]);
           }
           for (const script of scripts) {
-            await call('admin-encoder-controller-' + script, '/web/ConfigurationPage?name=' + encodeURIComponent(script));
+            const controller = await call('admin-encoder-controller-' + script, '/web/ConfigurationPage?name=' + encodeURIComponent(script));
+            if (controller.status !== 200) continue;
+            for (const match of controller.bodyText.matchAll(/Dashboard\.getConfigurationResourceUrl\(['"](Hwa[a-zA-Z]+Js)['"]\)/gu)) {
+              const resource = match[1]!;
+              if (seen.has(resource)) continue;
+              seen.add(resource);
+              await call('admin-encoder-module-' + resource, '/web/ConfigurationPage?name=' + encodeURIComponent(resource));
+            }
+            for (const name of ['HwaConfig', 'HwaConfigHasChanges', 'ImageExtractionToneMapParameters']) {
+              const route = '/Encoding/' + name;
+              if (seen.has(route) || !controller.bodyText.includes("'" + route.slice(1) + "'")) continue;
+              seen.add(route);
+              const deadline = Date.now() + 60_000;
+              for (let attempt = 1; ; attempt++) {
+                const response = await call('admin-' + name + '-' + attempt, route);
+                if (response.status !== 503 || Date.now() >= deadline) break;
+                await delay(1000);
+              }
+              await call('reader-' + name, route, { token });
+              await call('anonymous-' + name, route, { token: null });
+            }
           }
         }
       }
