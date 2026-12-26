@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
+import { once } from 'node:events';
+import { WebSocket } from 'ws';
 import { chromium } from 'playwright';
 import { browserInputs } from '../../tools/validation/browser-inputs.ts';
 import { embyWebInputs } from '../../tools/validation/emby-web-inputs.ts';
@@ -11,16 +13,14 @@ export const requiredValidationServices = ['browser', 'embyWeb', 'currentNativeS
 
 type Device = { Id: string; Name: string; CustomName?: string; ReportedDeviceId: string };
 
-test('Emby Web loads an existing device, saves its name and clears it across both dashboard protocols', {
-  timeout: 240000,
-}, async t => {
-  const fixture = await createWebServerFixture({ signal: t.signal, legacyAuthorization: false });
+async function dashboard(t: TestContext, populated = false) {
+  const fixture = await createWebServerFixture({ signal: t.signal, legacyAuthorization: false, populated });
   let web: Awaited<ReturnType<typeof serveWebClient>> | undefined;
   let handle: Awaited<ReturnType<typeof chromium.launch>> | undefined;
-  let phase = 'register second screen';
+  const progress = { phase: 'register second screen' };
   const actions: string[] = [];
   t.after(async () => {
-    t.diagnostic(JSON.stringify({ phase, actions }));
+    t.diagnostic(JSON.stringify({ phase: progress.phase, actions }));
     try { await handle?.close(); } finally {
       try { await web?.close(); } finally { await fixture.close(); }
     }
@@ -38,13 +38,30 @@ test('Emby Web loads an existing device, saves its name and clears it across bot
     body: JSON.stringify({ Username: username, Pw: password }), signal: t.signal,
   });
   assert.equal(login.status, 200);
-  const { AccessToken } = await login.json();
+  const { AccessToken, SessionInfo } = await login.json();
   fixture.secrets.add(AccessToken);
+  const receiverHeaders = { Authorization: declaration + ', Token="' + AccessToken + '"', 'Content-Type': 'application/json' };
   const client = web = await serveWebClient((await embyWebInputs()).runtime);
   const supply = await browserInputs();
   const browser = handle = await chromium.launch({ executablePath: supply.executable, headless: true });
   assert.equal(browser.version(), supply.browserVersion);
   const page = await browser.newPage({ locale: 'en-US', hasTouch: true, viewport: { width: 1280, height: 900 } });
+  const subscriptions: string[] = [], updates: { name: string; id?: string }[] = [];
+  page.on('websocket', socket => {
+    socket.on('framesent', ({ payload }) => {
+      if (typeof payload !== 'string' || !payload.includes('SessionEventsStart')) return;
+      const { MessageType, Data } = JSON.parse(payload);
+      if (MessageType === 'SessionEventsStart') { subscriptions.push(Data); actions.push(MessageType); }
+    });
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string' || !payload.includes('SessionEvents')) return;
+      const { MessageType, Data } = JSON.parse(payload);
+      if (MessageType === 'SessionEvents') {
+        updates.push({ name: Data.EventName, id: Data.SessionInfo?.Id });
+        actions.push(MessageType + ' ' + Data.EventName);
+      }
+    });
+  });
   await page.context().grantPermissions(['notifications'], { origin: client.origin });
   page.setDefaultTimeout(40000);
   const requests: { method: string; origin: string; path: string; status?: number; failure?: string }[] = [];
@@ -63,16 +80,31 @@ test('Emby Web loads an existing device, saves its name and clears it across bot
   page.on('response', item => {
     const entry = { ...location(item.url()), method: item.request().method(), status: item.status() };
     requests.push(entry);
-    if (entry.origin === origin && /\/Devices\b/iu.test(entry.path)) actions.push([entry.method, entry.path, entry.status].join(' '));
+    if (entry.origin === origin && /\/(?:Devices|Sessions)\b/iu.test(entry.path)) actions.push([entry.method, entry.path, entry.status].join(' '));
   });
   const settled = trackEmbyView(page, origin, /\/(?:Devices(?:\/Info|\/Options)?|Views|ThemeMedia)$/iu);
   const reply = (path: string, method = 'GET') => page.waitForResponse(item => {
     const url = new URL(item.url());
     return url.origin === origin && item.request().method() === method && url.pathname.toLowerCase() === '/emby/devices' + path;
   });
-  phase = 'administrator login';
+  progress.phase = 'administrator login';
   await page.goto(client.origin + '/index.html');
   await signInHostedServer(page, origin + '/emby', username, password);
+  async function check() {
+    progress.phase = 'check session and browser';
+    const who = await fetch(origin + '/Users/Me', { signal: t.signal, headers: receiverHeaders });
+    assert.equal(who.status, 200);
+    assert.equal((await who.json()).Id, userId);
+    assertWebObservationsClean({ fixture, client, pageErrors, requests, ...embyRegistrationPolicy(requests, consoleErrors) });
+  }
+  return { fixture, origin, page, settled, progress, reply, reported, screen, administratorRequest, check,
+    receiverHeaders, subscriptions, updates, session: String(SessionInfo.Id) };
+}
+
+test('Emby Web loads an existing device, saves its name and clears it across both dashboard protocols', {
+  timeout: 240000,
+}, async t => {
+  const { fixture, page, settled, progress, reply, reported, screen, administratorRequest, check } = await dashboard(t);
   const navigate = async (target: string) => {
     const url = new URL(page.url());
     url.hash = '!/devices' + target;
@@ -83,7 +115,7 @@ test('Emby Web loads an existing device, saves its name and clears it across bot
   const input = form.getByRole('textbox');
   let registration: string | undefined;
   const open = async (custom: string) => {
-    phase = 'registered devices';
+    progress.phase = 'registered devices';
     await settled();
     const [list] = await Promise.all([reply(''), navigate('?serverId=' + fixture.source.serverId)]);
     assert.equal(list.status(), 200);
@@ -98,7 +130,7 @@ test('Emby Web loads an existing device, saves its name and clears it across bot
     assert.match(row.Id, /^\d+$/u);
     await page.getByText(custom || screen, { exact: true }).filter({ visible: true }).first().waitFor();
     await settled();
-    phase = 'read device and options by list id';
+    progress.phase = 'read device and options by list id';
     const [info, options] = await Promise.all([reply('/info'), reply('/options'), navigate('/device.html?id=' + row.Id)]);
     assert.deepEqual([info.status(), options.status()], [200, 200]);
     const details = await info.json();
@@ -111,7 +143,7 @@ test('Emby Web loads an existing device, saves its name and clears it across bot
     assert.equal(await input.inputValue(), custom);
   };
   async function save(value: string) {
-    phase = value ? 'assign name' : 'clear name';
+    progress.phase = value ? 'assign name' : 'clear name';
     await input.fill(value);
     const [answer] = await Promise.all([reply('/options', 'POST'), form.locator('button[type="submit"]').click()]);
     assert.equal(answer.status(), 204);
@@ -131,9 +163,86 @@ test('Emby Web loads an existing device, saves its name and clears it across bot
   await open(alias);
   await save('');
   await open('');
-  phase = 'check session and browser';
-  const who = await fetch(origin + '/Users/Me', { signal: t.signal, headers: { Authorization: declaration + ', Token="' + AccessToken + '"' } });
-  assert.equal(who.status, 200);
-  assert.equal((await who.json()).Id, userId);
-  assertWebObservationsClean({ fixture, client, pageErrors, requests, ...embyRegistrationPolicy(requests, consoleErrors) });
+  await check();
+});
+
+test('hosted Emby Web follows the selected screen through pause, resume and stop over SessionEvents', {
+  timeout: 240000,
+}, async t => {
+  const { fixture, origin, page, settled, progress, screen, session, receiverHeaders, subscriptions, updates, check }
+    = await dashboard(t, true);
+  assert.ok(fixture.media?.item);
+  const movie = fixture.media.item;
+  const ws = new WebSocket(origin.replace(/^http/u, 'ws') + '/socket', { headers: receiverHeaders });
+  t.after(() => ws.terminate());
+  async function receive(type: string) {
+    const signal = AbortSignal.any([t.signal, AbortSignal.timeout(25000)]);
+    for (;;) {
+      const [bytes] = await once(ws, 'message', { signal });
+      const { MessageType, Data } = JSON.parse(bytes.toString());
+      if (MessageType === type) return Data;
+    }
+  }
+  const report = async (path: string, body: object) => {
+    const response = await fetch(origin + '/Sessions/' + path, { method: 'POST', headers: receiverHeaders,
+      body: JSON.stringify(body), signal: t.signal });
+    assert.equal(response.status, 204, path);
+  };
+  await receive('ForceKeepAlive');
+  await report('Capabilities/Full', { SupportsMediaControl: true, PlayableMediaTypes: ['Video'],
+    SupportedCommands: ['SetVolume', 'SetRepeatMode'] });
+  const state = { ItemId: movie.Id, MediaSourceId: movie.Id, PlaySessionId: randomUUID().replaceAll('-', ''),
+    PositionTicks: 15000000, CanSeek: true, IsPaused: false, VolumeLevel: 63, PlayMethod: 'DirectPlay' };
+  await report('Playing', state);
+  await settled();
+  progress.phase = 'select the receiver from the cast menu';
+  const [discovery] = await Promise.all([
+    page.waitForResponse(item => {
+      const url = new URL(item.url());
+      return url.origin === origin && item.request().method() === 'GET' && /\/Sessions$/iu.test(url.pathname)
+        && [...url.searchParams].some(([name, value]) => name.toLowerCase() === 'controllablebyuserid' && value === fixture.userId);
+    }),
+    page.locator('.headerCastButton:visible').click(),
+  ]);
+  assert.equal(discovery.status(), 200);
+  assert.ok((await discovery.json()).some((row: { Id: string; DeviceName: string }) => row.Id === session && row.DeviceName === screen));
+  await page.getByText(screen + ' - Living room', { exact: true }).filter({ visible: true }).click();
+  await page.locator('.headerSelectedPlayer').filter({ hasText: screen }).waitFor();
+  const bar = page.locator('.nowPlayingBar:visible');
+  const toggle = bar.locator('.playPauseButton:visible').first();
+  const icon = (value: string) => toggle.locator('i').filter({ hasText: new RegExp('^' + value + '$', 'u') }).waitFor();
+  await bar.locator('.nowPlayingBarText').filter({ hasText: movie.Name }).waitFor();
+  await icon('pause');
+  assert.deepEqual(subscriptions, ['100,800,' + session]);
+  assert.deepEqual(updates[0], { name: 'SessionStarted', id: session });
+  async function command(name: 'PlayPause' | 'Stop') {
+    const [frame, reply] = await Promise.all([
+      receive('Playstate'),
+      page.waitForResponse(item => {
+        const url = new URL(item.url());
+        return url.origin === origin && item.request().method() === 'POST'
+          && url.pathname.toLowerCase() === ('/emby/Sessions/' + session + '/Playing/' + name).toLowerCase();
+      }),
+      (name === 'PlayPause' ? toggle : bar.locator('.stopButton:visible')).click(),
+    ]);
+    assert.equal(reply.status(), 204);
+    assert.equal(frame.ControllingUserId, fixture.userId);
+    assert.equal(frame.Command, name);
+  }
+  for (const paused of [true, false]) {
+    progress.phase = paused ? 'pause on the receiver' : 'resume on the receiver';
+    await command('PlayPause');
+    state.IsPaused = paused;
+    state.PositionTicks += 5000000;
+    await report('Playing/Progress', state);
+    await icon(paused ? 'play_arrow' : 'pause');
+    assert.deepEqual(updates.findLast(event => event.name !== 'TimeUpdate'), { name: paused ? 'Pause' : 'Unpause', id: session });
+  }
+  progress.phase = 'close remote playback';
+  await command('Stop');
+  await report('Playing/Stopped', state);
+  await bar.waitFor({ state: 'hidden' });
+  assert.deepEqual(updates.at(-1), { name: 'PlaybackStop', id: session });
+  assert.ok(updates.every(row => row.name === 'TimeUpdate' || row.id === session));
+  await check();
 });
