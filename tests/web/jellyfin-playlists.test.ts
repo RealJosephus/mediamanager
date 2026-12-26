@@ -24,7 +24,8 @@ async function openMusic(t: TestContext, byGenre = false, cast = false) {
   t.after(() => t.diagnostic(JSON.stringify({ step, playlistId, order: order.map(row => row.Id), calls })));
   const frames: Array<{ PlayCommand: string; ItemIds: string[]; ControllingUserId: string }> = [];
   const { fixture, page, check, signIn } = await administrator(t, async server => {
-    const tracks = await server.administratorRequest('/Items?Recursive=true&IncludeItemTypes=Audio&Fields=MediaSources');
+    const tracks = await server.administratorRequest('/Items?Recursive=true&IncludeItemTypes=Audio&Fields=MediaSources'
+      + (cast ? '&SortBy=SortName&SortOrder=Ascending' : ''));
     assert.equal(tracks.status, 200);
     const songs: Song[] = (await tracks.json()).Items;
     assert.equal(songs.length, 2);
@@ -170,12 +171,16 @@ async function openMusic(t: TestContext, byGenre = false, cast = false) {
     progress(value: string) { step = value; } };
 }
 
-test('Jellyfin Web casts a music playlist to a second browser and both recordings finish there in order', { timeout: 240000 }, async t => {
+test('Jellyfin Web casts a playlist folder and the second browser decodes both songs in native remote sort order', { timeout: 240000 }, async t => {
   const { fixture, page, check, playlistId, order, details, delivered, receiver, frames, progress } = await openMusic(t, false, true);
   assert.ok(receiver);
   const target = receiver.page;
   t.after(() => t.diagnostic(JSON.stringify({ frames })));
-  const expected = order.slice(0, 2).map(row => row.Id);
+  // SessionManager.TranslateItemForPlayback expands a folder using SortName.
+  // Local playback uses Items?ParentId instead and preserves the link order.
+  const sorted = [order[1]!, order[0]!];
+  assert.deepEqual(sorted.map(row => row.Name), ['Evening Overture', 'Universal Audio Fixture']);
+  const expected = sorted.map(row => row.Id);
   const reports = (event: string, id: string) => target.waitForResponse(response => {
     const url = new URL(response.url()), request = response.request();
     return url.origin === fixture.origin && url.pathname.toLowerCase() === '/sessions/playing' + event
@@ -190,6 +195,7 @@ test('Jellyfin Web casts a music playlist to a second browser and both recording
   ]);
   assert.equal(sent.status(), 204);
   assert.equal(parameter(new URL(sent.url()), 'playcommand'), 'PlayNow');
+  assert.equal(parameter(new URL(sent.url()), 'itemids'), playlistId);
   assert.equal(frames.length, 1);
   assert.equal(frames[0]!.PlayCommand, 'PlayNow');
   assert.equal(frames[0]!.ControllingUserId, fixture.userId);
@@ -213,7 +219,7 @@ test('Jellyfin Web casts a music playlist to a second browser and both recording
       }, '/audio/' + id.toLowerCase() + '/universal'),
     ]);
     assert.equal(ended.status(), 204);
-    assert.ok(Number(ended.request().postDataJSON().PositionTicks) >= order[index]!.RunTimeTicks * 0.9);
+    assert.ok(Number(ended.request().postDataJSON().PositionTicks) >= sorted[index]!.RunTimeTicks * 0.9);
     assert.equal(await page.locator('audio.mediaPlayerAudio').evaluateAll(nodes =>
       nodes.some(value => value instanceof HTMLAudioElement && !value.paused)), false);
     const saved = await fixture.savedUserData(id) as Array<{ PlayCount: number; Played: boolean }>;
