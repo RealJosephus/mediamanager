@@ -89,6 +89,47 @@ test('postgres: display preferences use real authentication, retain client and i
   state.reportRequestDiagnostics(t);
 });
 
+test('postgres: home positions follow the last committed native row across pages, clearing and cold starts', enabled, async t => {
+  const state = await setup(t);
+  const user = await state.user('Home editor');
+  const token = await state.login('Home editor'), url = '/DisplayPreferences/usersettings?client=emby';
+  const sections = ['smalllibrarytiles', 'resume', 'resumeaudio', 'resumebook', 'livetv',
+    'nextup', 'latestmedia', 'none', 'none', 'none'];
+  const home = (names: string[]) => Object.fromEntries(names.map((name, i) => ['homesection' + i, name]));
+  const write = async (names: string[]) => {
+    const response = await state.request(url, { method: 'POST', token, body: { CustomPrefs: home(names) } });
+    assert.equal(response.status, 204, response.text);
+  };
+  const read = async () => {
+    const response = await state.request(url, { token });
+    assert.equal(response.status, 200);
+    return Object.fromEntries(Object.entries(response.body.CustomPrefs).filter(([key]) => key.startsWith('homesection')));
+  };
+  const count = async () => {
+    const [display] = await state.database.rows('DisplayPreferences', { where: {
+      UserId: nativeGuid(user.Id), ItemId: nativeGuid(md5Guid('usersettings')), Client: 'emby' } });
+    assert.ok(display);
+    return (await state.database.rows('HomeSection', { where: { DisplayPreferencesId: display.Id } })).length;
+  };
+  for (let i = 0; i < 13; i++) {
+    const key = i % sections.length;
+    await write([...sections.slice(key), ...sections.slice(0, key)]);
+  }
+  const rotated = home([...sections.slice(2), ...sections.slice(0, 2)]);
+  assert.equal(await count(), 130);
+  assert.deepEqual(await read(), rotated);
+  await write(['librarybuttons', 'none']);
+  await state.reopen();
+  assert.deepEqual(await read(), { ...rotated, homesection0: 'librarybuttons', homesection1: 'none' });
+  assert.equal(await count(), 132);
+  // The Web client sends empty values for positions restored to their defaults.
+  await write(sections.map(() => ''));
+  await state.reopen();
+  assert.deepEqual(await read(), home(sections));
+  assert.equal(await count(), 142);
+  assert.deepEqual((await state.request('/DisplayPreferences/usersettings?client=web', { token })).body.CustomPrefs.homesection0, undefined);
+});
+
 test('postgres: display preference API keys select explicit users and preserve foreign-key failures', enabled, async t => {
   const state = await setup(t); const owner = await state.user('Owner');
   const key = await state.runtime.apiKeys.create('Preferences API');

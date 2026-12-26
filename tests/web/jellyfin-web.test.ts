@@ -8,7 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { chromium } from 'playwright';
+import { chromium, type Page } from 'playwright';
 import { browserInputs } from '../../tools/validation/browser-inputs.ts';
 import { jellyfinWebInputs } from '../../tools/validation/jellyfin-web-inputs.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
@@ -34,12 +34,13 @@ test('designated Jellyfin Web connects, logs in, browses home and persists a vis
     pageErrorStacks?: unknown;
     viewsResponse?: { requestAccept: string; contentType: string; status: number; body: string; };
     preference?: { key: typeof preference; value: unknown };
+    layouts?: Array<{ requested: string[]; stored: string[]; reopened?: string[] }>;
     failure?: { name: unknown; message: unknown; stack: unknown; };
     screenshotError?: unknown;
     resources?: unknown;
     runtimeErrors?: unknown[];
   } = initialReport;
-  let fixture: Awaited<ReturnType<typeof createWebServerFixture>> | undefined, client: Awaited<ReturnType<typeof serveWebClient>> | undefined, browser: Awaited<ReturnType<typeof chromium.launch>> | undefined, page, failure;
+  let fixture: Awaited<ReturnType<typeof createWebServerFixture>> | undefined, client: Awaited<ReturnType<typeof serveWebClient>> | undefined, browser: Awaited<ReturnType<typeof chromium.launch>> | undefined, failurePage: Page | undefined, failure;
   const sanitize = (text: string) => {
     if (process.env.MEDIAMANAGER_TEST_POSTGRES) text = text.replaceAll(process.env.MEDIAMANAGER_TEST_POSTGRES, '[database credential redacted]');
     for (const secret of fixture?.secrets ?? []) if (secret) text = text.replaceAll(secret, '[credential redacted]');
@@ -69,62 +70,67 @@ test('designated Jellyfin Web connects, logs in, browses home and persists a vis
     browser = await chromium.launch({ headless: true, executablePath: browserSupply.executable });
     report.browser.actualVersion = browser.version();
     assert.equal(fixtureValue(report, "browser", "actualVersion"), browserSupply.browserVersion);
-    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'en-US' });
-    page = await context.newPage();
-    page.setDefaultTimeout(30000);
-    page.on('pageerror', error => {
-      report.pageErrors.push(error.message);
-      ((report.pageErrorStacks ??= []) as unknown[]).push(error.stack);
-    });
-    page.on('console', message => { if (message.type() === 'error') report.consoleErrors.push(message.text()); });
-    page.on('response', response => report.requests.push({ ...requestPath(response.url()), method: response.request().method(), status: response.status() }));
-    page.on('requestfailed', request => report.requests.push({ ...requestPath(request.url()), method: request.method(), failure: request.failure()?.errorText }));
+    const login = async (server: NonNullable<typeof fixture>, driver: NonNullable<typeof browser>) => {
+      const context = await driver.newContext({ viewport: { width: 1280, height: 900 }, locale: 'en-US' });
+      const page = await context.newPage();
+      failurePage = page;
+      page.setDefaultTimeout(30000);
+      page.on('pageerror', error => {
+        report.pageErrors.push(error.message);
+        ((report.pageErrorStacks ??= []) as unknown[]).push(error.stack);
+      });
+      page.on('console', message => { if (message.type() === 'error') report.consoleErrors.push(message.text()); });
+      page.on('response', response => report.requests.push({ ...requestPath(response.url()), method: response.request().method(), status: response.status() }));
+      page.on('requestfailed', request => report.requests.push({ ...requestPath(request.url()), method: request.method(), failure: request.failure()?.errorText }));
 
-    // A fresh client selects its startup route before accepting server details.
-    // Follow its visible connection flow instead of racing that navigation.
-    const navigation = await page.goto(`${fixture.origin}/`);
-    assert.equal(navigation!.status(), 200);
-    assert.equal(navigation!.url(), clientIndex);
-    const entry = navigation!.request().redirectedFrom();
-    assert.equal(entry!.url(), `${fixture.origin}/web/`);
-    assert.equal(entry!.redirectedFrom()!.url(), `${fixture.origin}/`);
-    assert.equal(createHash('sha256').update(await navigation!.body()).digest('hex'),
-      createHash('sha256').update(await readFile(path.join(web.runtime, 'index.html'))).digest('hex'));
-    report.steps.push('server-root-to-designated-client');
-    await page.locator('#selectServerPage .btnAddServer').click();
-    await page.locator('#txtServerHost').fill(fixture.origin);
-    await page.locator('.addServerForm button[type="submit"]').click();
-    await page.locator('#loginPage').waitFor({ state: 'visible' });
-    // With no publicly listed users, the client already shows this form.
-    await page.locator('#txtManualName').fill(fixture.username);
-    await page.locator('#txtManualPassword').fill(fixture.password);
-    const [authentication] = await Promise.all([
-      page.waitForResponse(response => new URL(response.url()).origin === fixture!.origin
-        && /\/Users\/AuthenticateByName$/iu.test(new URL(response.url()).pathname) && response.request().method() === 'POST')
-        .then(async response => {
-          assert.equal(response.status(), 200);
-          const result = await response.json();
-          fixture!.secrets.add(result.AccessToken);
-          return result;
-        }),
-      page.waitForResponse(response => new URL(response.url()).origin === fixture!.origin
-        && /\/(?:UserViews|Users\/[^/]+\/Views)$/iu.test(new URL(response.url()).pathname) && response.status() === 200)
-        .then(async response => {
-          report.viewsResponse = {
-            requestAccept: response.request().headers().accept ?? null,
-            contentType: response.headers()['content-type'] ?? null,
-            status: response.status(),
-            body: await response.text()
-          };
-          const body = JSON.parse(report.viewsResponse.body);
-          report.viewsResponse.body = body;
-          assert.ok(Array.isArray(body.Items), 'UserViews must return its Items array to the client.');
-        }),
-      page.locator('.manualLoginForm button[type="submit"]').click()
-    ]);
-    assert.equal(authentication.User.Id, fixture.userId);
-    await page.waitForURL(/#\/home(?:[?]|$)/u);
-    await page.locator('#indexPage').waitFor({ state: 'visible' });
+      // A fresh client selects its startup route before accepting server details.
+      // Follow its visible connection flow instead of racing that navigation.
+      const navigation = await page.goto(`${server.origin}/`);
+      assert.equal(navigation!.status(), 200);
+      assert.equal(navigation!.url(), clientIndex);
+      const entry = navigation!.request().redirectedFrom();
+      assert.equal(entry!.url(), `${server.origin}/web/`);
+      assert.equal(entry!.redirectedFrom()!.url(), `${server.origin}/`);
+      assert.equal(createHash('sha256').update(await navigation!.body()).digest('hex'),
+        createHash('sha256').update(await readFile(path.join(web.runtime, 'index.html'))).digest('hex'));
+      report.steps.push('server-root-to-designated-client');
+      await page.locator('#selectServerPage .btnAddServer').click();
+      await page.locator('#txtServerHost').fill(server.origin);
+      await page.locator('.addServerForm button[type="submit"]').click();
+      await page.locator('#loginPage').waitFor({ state: 'visible' });
+      // With no publicly listed users, the client already shows this form.
+      await page.locator('#txtManualName').fill(server.username);
+      await page.locator('#txtManualPassword').fill(server.password);
+      const [authentication] = await Promise.all([
+        page.waitForResponse(response => new URL(response.url()).origin === server.origin
+          && /\/Users\/AuthenticateByName$/iu.test(new URL(response.url()).pathname) && response.request().method() === 'POST')
+          .then(async response => {
+            assert.equal(response.status(), 200);
+            const result = await response.json();
+            server.secrets.add(result.AccessToken);
+            return result;
+          }),
+        page.waitForResponse(response => new URL(response.url()).origin === server.origin
+          && /\/(?:UserViews|Users\/[^/]+\/Views)$/iu.test(new URL(response.url()).pathname) && response.status() === 200)
+          .then(async response => {
+            report.viewsResponse = {
+              requestAccept: response.request().headers().accept ?? null,
+              contentType: response.headers()['content-type'] ?? null,
+              status: response.status(),
+              body: await response.text()
+            };
+            const body = JSON.parse(report.viewsResponse.body);
+            report.viewsResponse.body = body;
+            assert.ok(Array.isArray(body.Items), 'UserViews must return its Items array to the client.');
+          }),
+        page.locator('.manualLoginForm button[type="submit"]').click()
+      ]);
+      assert.equal(authentication.User.Id, server.userId);
+      await page.waitForURL(/#\/home(?:[?]|$)/u);
+      await page.locator('#indexPage').waitFor({ state: 'visible' });
+      return page;
+    };
+    const page = await login(fixture, browser);
     const userMenu = page.locator('button[aria-controls="app-user-menu"]');
     await userMenu.waitFor({ state: 'visible' });
     report.steps.push('connected', 'password-login', 'home-library-views');
@@ -196,6 +202,52 @@ test('designated Jellyfin Web connects, logs in, browses home and persists a vis
     assert.equal(await subtitles.inputValue(), 'zh-tw');
     report.steps.push('regional-audio-and-subtitle-readback', 'traditional-subtitle-saved-and-reloaded');
     await page.screenshot({ path: path.join(output, 'saved-subtitles.png'), fullPage: true });
+
+    const defaults = ['smalllibrarytiles', 'resume', 'resumeaudio', 'resumebook', 'livetv',
+      'nextup', 'latestmedia', 'none', 'none', 'none'];
+    const openLayout = async (target: Page) => {
+      await target.goto(clientIndex + '#/mypreferencesmenu');
+      await target.locator('a.lnkHomePreferences:visible').click();
+      const form = target.locator('.homeScreenSettingsContainer form:visible');
+      await form.locator('#selectHomeSection10 option[value=""]').waitFor({ state: 'attached' });
+      await form.locator('button.btnSave').waitFor({ state: 'visible' });
+      return form;
+    };
+    const layout = await openLayout(page);
+    const settings = '/DisplayPreferences/usersettings?client=emby&userId=' + fixture.userId;
+    const sectionValues = (prefs: Record<string, string>) => defaults.map((_, i) => prefs['homesection' + i]);
+    report.layouts = [];
+    for (const requested of [
+      ['librarybuttons', 'resumebook', 'latestmedia', 'nextup', 'resumeaudio', 'none', 'livetv', 'activerecordings', 'resume', 'smalllibrarytiles'],
+      ['', 'none', 'resume', '', 'nextup', 'latestmedia', 'resumeaudio', 'resumebook', 'librarybuttons', ''],
+    ]) {
+      for (const [i, value] of requested.entries()) await layout.locator('#selectHomeSection' + (i + 1)).selectOption(value);
+      const [write, configure] = await Promise.all([
+        page.waitForResponse(response => new URL(response.url()).origin === fixture!.origin
+          && /\/DisplayPreferences\/usersettings$/iu.test(new URL(response.url()).pathname) && response.request().method() === 'POST'),
+        page.waitForResponse(response => new URL(response.url()).origin === fixture!.origin
+          && /\/Users(?:\/[^/]+)?\/Configuration$/iu.test(new URL(response.url()).pathname) && response.request().method() === 'POST'),
+        layout.locator('button.btnSave').click(),
+      ]);
+      assert.equal(write.status(), 204);
+      assert.equal(configure.status(), 204);
+      assert.deepEqual(sectionValues(write.request().postDataJSON().CustomPrefs), requested);
+      const check = await fixture.administratorRequest(settings);
+      assert.equal(check.status, 200);
+      const prefs = (await check.json()).CustomPrefs;
+      assert.equal(prefs[preference], 'true');
+      const stored = sectionValues(prefs);
+      assert.deepEqual(stored, requested.map((value, i) => value || defaults[i]));
+      report.layouts.push({ requested, stored });
+    }
+    // A second clean browser profile cannot read back the editor's memory or its persisted query cache.
+    const reopened = await login(fixture, browser);
+    const form = await openLayout(reopened);
+    const last = report.layouts.at(-1)!;
+    last.reopened = await Promise.all(defaults.map((_, i) => form.locator('#selectHomeSection' + (i + 1)).inputValue()));
+    assert.deepEqual(last.reopened, last.requested);
+    report.steps.push('two-home-layout-saves-and-clean-profile-readback');
+    await reopened.screenshot({ path: path.join(output, 'saved-layout.png'), fullPage: true });
     assertWebObservationsClean({
       fixture,
       client,
@@ -207,8 +259,8 @@ test('designated Jellyfin Web connects, logs in, browses home and persists a vis
   } catch (error) {
     failure = error;
     report.failure = { name: failureProperty(error, 'name'), message: failureProperty(error, 'message'), stack: failureProperty(error, 'stack') };
-    if (page) await page.screenshot({ path: path.join(output, 'failure.png'), fullPage: true,
-      mask: [page.locator('input[type="password"]'), page.locator('#txtManualName')] }).catch(error => {
+    if (failurePage) await failurePage.screenshot({ path: path.join(output, 'failure.png'), fullPage: true,
+      mask: [failurePage.locator('input[type="password"]'), failurePage.locator('#txtManualName')] }).catch(error => {
       report.screenshotError = error.message;
     });
   } finally {
