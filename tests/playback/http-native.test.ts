@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { assertValidationOutputChild, validationOutputRoot } from '../../tools/validation/paths.ts';
 import { recordOracle } from '../../tools/validation/oracle.ts';
 import { createPlaybackState } from './runtime-state.ts';
-import { recordCurrentNegotiation } from './current-negotiation.ts';
+import { recordCurrentNegotiation, selectionHistory } from './current-negotiation.ts';
 import { declareNativeHttpTestFile } from '../helpers/native-http-test-file.ts';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { tableDefinition } from '../../src/database/model.js';
@@ -209,12 +209,16 @@ test('native HTTP original bytes, complete negotiation and generated subtitle se
     const before=fixture.requests.length;
     assert.equal((await fetch(`http://127.0.0.1:${runtime.networkHost.listeners.find(entry => entry.scheme === 'http')!.port}/Items/${movieId}/File`)).status,401);
     assert.equal(fixture.requests.length,before,'Unauthorized callers must not open storage.');
+    const origin = 'http://127.0.0.1:' + runtimePort;
+    const history = await selectionHistory(origin, actual.accessToken, user.Id, streamsFixture.user);
+    observeComparison(t, 'reopened playback selections with independent account preferences', history, current.history);
+    assert.deepEqual(history, current.history);
+    assert.deepEqual(history.map(entry => entry.selected), [[2, -1], [1, 3], [1, 3], [1, 3]]);
     fixture.setSlow(true);
     const movieRowId = streamsFixture.rows[0].ItemId;
     for (const StreamIndex of [2, 3]) {
       await database.update('MediaStreamInfos', { ItemId: movieRowId, StreamIndex }, { Language: 'por' });
     }
-    const origin = 'http://127.0.0.1:' + runtimePort;
     const headers = { Authorization: 'MediaBrowser Token="' + actual.accessToken + '"', 'Content-Type': 'application/json' };
     const configured = await fetch(origin + '/Users/Configuration', { method: 'POST', headers,
       body: JSON.stringify({ ...streamsFixture.user, RememberAudioSelections: false, RememberSubtitleSelections: false,
@@ -241,7 +245,7 @@ test('native HTTP original bytes, complete negotiation and generated subtitle se
     await mkdir(output, { recursive: false });
     await writeFile(path.join(output, 'postgres.json'), JSON.stringify({ actual: recorded, schema, subtitleRoot,
       runtimePort, fixturePort, delivered, layouts, substitutions, readerOutput, readerRecord,
-      historicalByteCapture: historical.source, currentNegotiation: current.preparation,
+      historicalByteCapture: historical.source, currentNegotiation: current.preparation, selectionHistory: current.history,
       upstreamRequests: fixture.requests, cancelledReads: fixture.cancelledReads,
       runtimeStopped: runtime.networkHost.listeners.every(entry => !entry.server.listening), fixtureStopped: fixture.server.listening === false },
       (_key, value) => typeof value === 'bigint' ? JSON.rawJSON(value.toString()) : value, 2) + '\n', { flag: 'wx' });

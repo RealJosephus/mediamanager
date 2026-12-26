@@ -153,6 +153,40 @@ test('ending sessions by device, token or user completes every matching session 
   });
 });
 
+test('playback resets both saved indices for a reported disabled selection after the progress event', async t => {
+  const db = await createPostgresTestDatabase(t, 'session_selection_reset');
+  const { sessions, store, library, userData } = await services(db);
+  try {
+    const item = await library.getItemRecord(ITEM), other = await library.getItemRecord(ALTERNATE);
+    assert.ok(item && other);
+    const selected = { AudioStreamIndex: 2, SubtitleStreamIndex: -1 };
+    const remembered = { RememberAudioSelections: true, RememberSubtitleSelections: true };
+    const read = (userId: string, itemId: string) => store.run(async connection =>
+      (await connection.rows('UserData', { where: { UserId: userId, ItemId: itemId } }))
+        .map(row => [row.AudioStreamIndex, row.SubtitleStreamIndex, row.PlaybackPositionTicks]));
+    await userData.playback({ Id: SECOND, ...remembered }, item, 'progress', selected);
+    await userData.playback({ Id: USER, ...remembered }, other, 'progress', selected);
+    const events: UserDataSavedEvent[] = [];
+    userData.on('UserDataSaved', event => events.push(event));
+    for (const disableAudio of [true, false]) {
+      const viewer = { Id: USER, Configuration: { RememberAudioSelections: !disableAudio, RememberSubtitleSelections: disableAudio } };
+      const expected = disableAudio ? [null, -1] : [2, null];
+      await userData.playback(viewer, item, 'progress', disableAudio ? { SubtitleStreamIndex: -1 } : { AudioStreamIndex: 2 });
+      assert.deepEqual(await read(USER, ITEM), [[...expected, disableAudio ? 0n : 36000000000n]]);
+      events.length = 0;
+      await userData.playback(viewer, item, 'progress', { ...selected, PositionTicks: 36000000000n });
+      assert.equal(events.length, 1);
+      assert.equal(events[0].SaveReason, 'PlaybackProgress');
+      assert.deepEqual([events[0].UserData.AudioStreamIndex, events[0].UserData.SubtitleStreamIndex], expected);
+      assert.deepEqual(await read(USER, ITEM), [[null, null, 36000000000n]]);
+      assert.deepEqual(item.UserData?.filter(row => sameGuid(row.UserId, USER))
+        .map(row => [row.AudioStreamIndex, row.SubtitleStreamIndex]), [[null, null]]);
+      assert.deepEqual(await read(SECOND, ITEM), [[2, -1, 0n]]);
+      assert.deepEqual(await read(USER, ALTERNATE), [[2, -1, 0n]]);
+    }
+  } finally { await sessions.close(); await db.close(); }
+});
+
 test('postgres: concurrent persisted playback, key preference, alternate propagation and events', async t => {
     const db = await createPostgresTestDatabase(t, 'sessions_playback');
     let sessions;

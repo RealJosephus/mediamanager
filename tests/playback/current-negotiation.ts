@@ -7,7 +7,7 @@ import { tableDefinition } from '../../src/database/model.js';
 import { currentNativeReference } from '../../tools/compat/current-native-reference.ts';
 import { databaseFilename, portAvailable } from '../helpers/library-exchange-state.ts';
 import { prepareNativeMediaSeed } from '../http/native-media-seed.ts';
-import { originalBytes, subtitleBytes, recordPlayback } from './http-scenario.ts';
+import { movieId, originalBytes, subtitleBytes, recordPlayback } from './http-scenario.ts';
 
 interface NegotiationFixture {
   root: string;
@@ -15,6 +15,36 @@ interface NegotiationFixture {
   port: number | undefined;
   libraryFixture: typeof import('../library/fixtures/reference-media.json');
   streamsFixture: typeof import('../library/fixtures/reference-streams.json');
+}
+
+export async function selectionHistory(origin: string, accessToken: string, userId: string, configuration: object) {
+  const headers = { Authorization: `MediaBrowser Client="PlaybackExpansion", Device="Isolated", DeviceId="playback-http", Version="1", Token="${accessToken}"`,
+    'Content-Type': 'application/json' };
+  const post = async (route: string, body: object) => {
+    const response = await fetch(origin + route, { headers, method: 'POST', body: JSON.stringify(body) });
+    assert.equal(response.status, 204, route + ' ' + await response.text());
+  };
+  const defaults = async () => {
+    const response = await fetch(origin + '/Items/' + movieId + '/PlaybackInfo', { headers });
+    assert.equal(response.status, 200);
+    const { PlaySessionId, MediaSources } = await response.json();
+    assert.match(PlaySessionId, /^[a-f0-9]{32}$/u);
+    const [source] = MediaSources;
+    assert.equal(source.Id, movieId);
+    return { PlaySessionId, audio: source.DefaultAudioStreamIndex, subtitle: source.DefaultSubtitleStreamIndex };
+  };
+  const history = [];
+  for (const [audio, subtitles] of [[true, true], [true, false], [false, true], [false, false]] as const) {
+    await post('/Users/' + userId + '/Configuration', { ...configuration, RememberAudioSelections: audio,
+      RememberSubtitleSelections: subtitles, PlayDefaultAudioTrack: true, SubtitleMode: 'Always', SubtitleLanguagePreference: 'eng' });
+    const { PlaySessionId } = await defaults();
+    const report = { ItemId: movieId, MediaSourceId: movieId, PlaySessionId, PlayMethod: 'DirectPlay',
+      AudioStreamIndex: 2, SubtitleStreamIndex: -1, PositionTicks: 0, IsPaused: true, CanSeek: true };
+    for (const suffix of ['', '/Progress', '/Stopped']) await post('/Sessions/Playing' + suffix, report);
+    const reopened = await defaults();
+    history.push({ remember: [audio, subtitles], selected: [reopened.audio, reopened.subtitle] });
+  }
+  return history;
 }
 
 export async function recordCurrentNegotiation({ root, output, port, libraryFixture, streamsFixture }: NegotiationFixture) {
@@ -58,7 +88,8 @@ export async function recordCurrentNegotiation({ root, output, port, libraryFixt
       assert.equal(response.status, 204, field + ' ' + await response.text());
     }
     const result = await recordPlayback(origin, { accessToken: current.accessToken, negotiationOnly: true });
-    return { ...result, subtitleRoot, moviePath, preparation: current.preparation };
+    const history = await selectionHistory(origin, current.accessToken, current.userId, streamsFixture.user);
+    return { ...result, subtitleRoot, moviePath, preparation: current.preparation, history };
   } finally {
     const stopped = await server.stop(async () => (await post('/System/Shutdown')).status, () => portAvailable(port));
     assert.ok(stopped.cleanShutdown && stopped.pidGone && stopped.portAvailable, JSON.stringify(stopped));

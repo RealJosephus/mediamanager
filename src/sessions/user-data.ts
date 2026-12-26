@@ -766,15 +766,21 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
       }
     }, { start: 'PlaybackStart', progress: 'PlaybackProgress', stop: 'PlaybackFinished' }[phase]);
     if (phase !== 'start' && data?.Played) await this.propagatePlayed(user.Id, item, true);
-    if (phase === 'progress') {
-      const clear: Partial<StreamSelection> = {};
-      if (!(user.RememberAudioSelections ?? user.Configuration?.RememberAudioSelections) && info.AudioStreamIndex != null) clear.AudioStreamIndex = null;
-      if (!(user.RememberSubtitleSelections ?? user.Configuration?.RememberSubtitleSelections) && info.SubtitleStreamIndex != null) clear.SubtitleStreamIndex = null;
-      if (Object.keys(clear).length) {
-        await this.store.transaction(async (db) => {
-          await db.updateWhere('UserData', { ItemId: item.Id, UserId: nativeGuid(user.Id) }, clear);
+    if (phase === 'progress' && (
+      !(user.RememberAudioSelections ?? user.Configuration?.RememberAudioSelections) && info.AudioStreamIndex != null
+      || !(user.RememberSubtitleSelections ?? user.Configuration?.RememberSubtitleSelections) && info.SubtitleStreamIndex != null)) {
+      // SessionManager resets the pair on this item after publishing progress.
+      // The separate account-wide clearTrackSelections action only clears one kind.
+      const where = { ItemId: item.Id, UserId: nativeGuid(user.Id) };
+      await this.store.serializeWrites(async () => {
+        const changed = await this.store.transaction(async db => {
+          const rows = await db.rows('UserData', { where });
+          if (!rows.some(row => row.AudioStreamIndex != null || row.SubtitleStreamIndex != null)) return false;
+          await db.updateWhere('UserData', where, { AudioStreamIndex: null, SubtitleStreamIndex: null });
+          return true;
         });
-      }
+        if (changed) item.UserData = await this.store.run(db => db.rows('UserData', { where: { ItemId: item.Id } }));
+      });
     }
     return phase === 'stop' && completed;
   }
