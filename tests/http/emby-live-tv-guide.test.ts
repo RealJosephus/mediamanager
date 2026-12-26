@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { sectionItems } from '../../src/http/emby-section-items.js';
 import { refreshGuideTaskId } from '../../src/tasks/refresh-guide-task.js';
 import { createPostgresTestDatabase, dropPostgresTestDatabase } from '../database/postgres-fixture.ts';
 import { declareFileTestResource } from '../helpers/file-test-resource.ts';
@@ -108,6 +109,15 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
   assert.equal(first.Programs[1].IsNew, true);
   assert.deepEqual(second.Programs.map(item => item.Name), ['Scores']);
   assert.equal(second.Programs[0].IsPremiere, true);
+  const onNow = '/Users/' + reader.Id + '/Sections/onnow/Items?Limit=10&EnableUserData=false';
+  const broadcasting = await json(onNow);
+  assert.equal(broadcasting.TotalRecordCount, 2);
+  assert.deepEqual(broadcasting.Items.map((item: Program) => item.Name).sort(), ['Early', 'Scores']);
+  for (const program of broadcasting.Items) assert.equal(program.UserData, undefined);
+  const user = requireFixture(await runtime.users.getUser(reader.Id), 'viewer');
+  const noDvr = { library: runtime.library };
+  assert.deepEqual(await sectionItems(noDvr, user, { SectionType: 'activerecordings' }, new URLSearchParams(), t.signal),
+    { Items: [], TotalRecordCount: 0 });
   const shelf = '/Users/' + reader.Id + '/Items?IncludeItemTypes=Program&HasAired=false&Recursive=true'
     + '&Fields=PrimaryImageAspectRatio,ChannelImageIfNoImage&GroupProgramsBySeries=true&SortBy=StartDate,SortName';
   const premieres = await json(shelf + '&IsNewOrPremiere=true');
@@ -150,7 +160,7 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
   await runtime.users.updatePolicy(reader.Id, { ...await policy(reader.Id), EnableLiveTvAccess: false });
   assert.equal((await json('Folder')).Id, folder.Id);
   assert.ok(!(await json('Info')).EnabledUsers.includes(reader.Id));
-  for (const route of ['EPG', 'Channels', 'ChannelTags', 'Programs', shelf + '&IsNewOrPremiere=true'])
+  for (const route of ['EPG', 'Channels', 'ChannelTags', 'Programs', shelf + '&IsNewOrPremiere=true', onNow])
     assert.deepEqual(await json(route), { Items: [], TotalRecordCount: 0 });
   assert.deepEqual(await json('Programs', { body: scroll }), { Items: [], TotalRecordCount: 0 });
   for (const route of ['Info', 'Channels', 'Programs']) assert.equal((await request(route, { emby: false })).status, 403);

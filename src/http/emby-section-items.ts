@@ -11,7 +11,7 @@ import type { UserSnapshot } from '../users/user-contracts.js';
 
 export interface SectionServices {
   library: Pick<LibraryService, 'getViews' | 'queryItems' | 'queryResumeItems' | 'queryLatestItems' | 'queryRecommendedPrograms'>;
-  liveTvRecordings: Pick<LiveTvRecordingsService, 'getRecordings'>;
+  liveTvRecordings?: Pick<LiveTvRecordingsService, 'getRecordings'>;
 }
 
 const strings = (value: unknown) => Array.isArray(value)
@@ -83,7 +83,10 @@ export async function sectionItems({ library, liveTvRecordings }: SectionService
   if (type === 'onnow' || type === 'activerecordings') {
     if (!user.Policy.EnableLiveTvAccess && !user.Policy.IsAdministrator) return empty;
     const live = { ...input, ismovie: flag(filters.IsMovie), isseries: flag(filters.IsSeries), issports: flag(filters.IsSports) };
-    if (type === 'activerecordings') return page(await liveTvRecordings.getRecordings({ ...live, isinprogress: true }, { user }));
+    if (type === 'activerecordings') {
+      if (!liveTvRecordings) return empty;
+      return page(await liveTvRecordings.getRecordings({ ...live, isinprogress: true }, { user }));
+    }
     return page(await library.queryRecommendedPrograms({ ...live, isairing: true, isnews: flag(filters.IsNews),
       genreids: strings(filters.GenreIds) }, { user }));
   }
