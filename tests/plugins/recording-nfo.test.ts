@@ -15,8 +15,9 @@ async function setup(t: TestContext) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'recording-nfo-'));
   const registry = new StorageRegistry();
   const controls: RecordingControls = { opened: Promise.withResolvers(), release: Promise.withResolvers(), seen: [] };
-  const host = await openConfiguredPluginHost({ directory: path.join(root, 'host'), options: { fixture: controls } });
-  assert.ok(host);
+  const initialized = await openConfiguredPluginHost({ directory: path.join(root, 'host'), options: { fixture: controls } });
+  assert.ok(initialized);
+  const host = initialized;
   const vfs = new VirtualFileSystem(registry), identityMap = new IdentityAccessMap();
   const fileSystem = new StorageFileSystem({ vfs, identityMap });
   t.after(async () => {
@@ -59,11 +60,12 @@ async function setup(t: TestContext) {
 test('the installed DVR renderer receives detached metadata and the NFO package is an ordinary lower priority provider', async t => {
   const { host, controls, read, write, destination, artwork } = await setup(t);
   await write('Disabled', false, false);
-  assert.deepEqual(controls.seen, []);
+  assert.equal(controls.seen.length, 0);
   await write('Documentary', true);
   assert.equal(await read('Documentary'), '<episodedetails><title>Guest</title></episodedetails>');
   assert.equal(await read('tvshow'), '<tvshow/>');
   const [input] = controls.seen;
+  assert.ok(input);
   assert.equal(input.program.ProviderIds?.Imdb, 'tt120');
   assert.ok([input, input.timer, input.timer.Tags, input.timer.SeriesProviderIds, input.program,
     input.program.ProviderIds, input.program.Studios].every(Object.isFrozen));
