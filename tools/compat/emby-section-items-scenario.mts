@@ -36,7 +36,7 @@ export interface EmbyCaptureScenario {
   instance: string; restart(): Promise<void>;
 }
 
-export async function captureSectionItems({ call, reader, other, token, otherToken, items, report, instance, restart }: EmbyCaptureScenario) {
+async function prepareLibraries({ call, reader, token, items, report, instance }: EmbyCaptureScenario) {
   const user = '/Users/' + reader.Id;
   const primary = items.find((item) => item.Name === 'Controlled audio A');
   assert.ok(primary?.Path);
@@ -126,6 +126,17 @@ export async function captureSectionItems({ call, reader, other, token, otherTok
     await call('choice-' + route + '-single-item', user + '/Items/' + id, { token });
   }
   report.identities.selectors = selectors;
+  return { user, movie, primary, library, selectors };
+}
+
+export async function captureNamedChoices(input: EmbyCaptureScenario) {
+  const { user, movie, primary } = await prepareLibraries(input);
+  await captureChoices(input, user, movie, primary);
+}
+
+export async function captureSectionItems(input: EmbyCaptureScenario) {
+  const { call, reader, other, token, otherToken, items, report, restart } = input;
+  const { user, movie, primary, library, selectors } = await prepareLibraries(input);
   const base = { SectionType: 'items', CustomName: 'Controlled section items', ItemTypes: ['Audio', 'Movie'], SortBy: 'SortName', SortOrder: 'Descending', Query: {} };
   assert.equal((await call('section-create', user + '/HomeSections', { token, method: 'POST', body: base })).status, 204);
   const layout = await call<Array<{ Id: string; CustomName: string }>>('section-created-layout', user + '/HomeSections?IsEditMode=true', { token });
@@ -229,6 +240,10 @@ export async function captureSectionItems({ call, reader, other, token, otherTok
       await read('linked-page-' + key, { Limit: '1', StartIndex: '1' });
     }
   }
+  await captureChoices(input, user, movie, primary);
+}
+
+async function captureChoices({ call, reader, token }: EmbyCaptureScenario, user: string, movie: SectionItem, primary: SectionItem) {
   // The editor resolves existing label IDs separately from browsing labels
   // for a media type. Reproduce the full query used by a paged client.
   const updated = await call<Record<string, unknown>>('choices-current-movie', user + '/Items/' + movie.Id + '?Fields=Studios,Genres,Tags', { token });
@@ -267,5 +282,17 @@ export async function captureSectionItems({ call, reader, other, token, otherTok
     await readChoices('media-id', { Ids: movie.Id, IncludeItemTypes: media });
     await readChoices('both-ids', { Ids: movie.Id, OuterIds, IncludeItemTypes: media });
     await readChoices('both-labels', { Ids, OuterIds, IncludeItemTypes: media });
+    await readChoices('outer-by-kind', { OuterIds, IncludeItemTypes: entity });
+    await readChoices('outer-by-both', { OuterIds, IncludeItemTypes: media + ',' + entity });
+    await readChoices('outer-with-source', { OuterIds, Ids: media === 'Movie' ? movie.Id : primary.Id });
+    await readChoices('outer-with-unrelated', { OuterIds, Ids: media === 'Movie' ? primary.Id : movie.Id });
+    await readChoices('outer-invalid', { OuterIds: 'invalid' });
+    await readChoices('outer-zero', { OuterIds: '0' });
+    await readChoices('outer-after-page', { OuterIds, StartIndex: '1' });
+    const other = list.bodyJson!.Items.find(entry => entry.Id !== Ids);
+    if (other) {
+      await readChoices('distinct-labels', { Ids: other.Id, OuterIds, IncludeItemTypes: media });
+      await readChoices('intersect-labels', { Ids: other.Id + ',' + Ids, OuterIds, IncludeItemTypes: media });
+    }
   }
 }

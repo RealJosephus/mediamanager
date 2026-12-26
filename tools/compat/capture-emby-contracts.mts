@@ -13,12 +13,12 @@ import { fileURLToPath } from 'node:url';
 import { captureSearchHistory, captureSearchOrder } from './emby-search-history-scenario.mts';
 import { captureHomeModel, captureHomeSections } from './emby-home-sections-scenario.mts';
 import type { EmbyRequestOptions, EmbyUser, SectionIdentities, SectionItem } from './emby-section-items-scenario.mts';
-import { captureSectionItems } from './emby-section-items-scenario.mts';
+import { captureNamedChoices, captureSectionItems } from './emby-section-items-scenario.mts';
 import { captureContinuation } from './emby-continuation-scenario.mts';
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Official reference capture requires an isolated CI runner.');
 const scenario = process.env.MEDIAMANAGER_EMBY_CAPTURE_SCENARIO || 'user-copy';
-assert.ok(['user-copy', 'search-history', 'search-order', 'home-sections', 'home-model', 'section-items', 'transcoding', 'live-sources', 'continuation'].includes(scenario));
+assert.ok(['user-copy', 'search-history', 'search-order', 'home-sections', 'home-model', 'section-items', 'named-choices', 'transcoding', 'live-sources', 'continuation'].includes(scenario));
 const root = await realpath(process.env.MEDIAMANAGER_EMBY_REFERENCE_ROOT!);
 const temporary = await realpath(process.env.RUNNER_TEMP!);
 assert.equal(path.dirname(root), temporary);
@@ -61,7 +61,7 @@ const archive = await describe(path.join(root, 'release.zip'));
 assert.equal(archive.sha256, input.expectedSha256);
 assert.equal(archive.bytes, input.expectedBytes);
 const scenarioProducerPath = scenario === 'continuation' ? fileURLToPath(new URL('./emby-continuation-scenario.mts', import.meta.url))
-  : scenario === 'section-items'
+  : scenario === 'section-items' || scenario === 'named-choices'
   ? fileURLToPath(new URL('./emby-section-items-scenario.mts', import.meta.url))
   : scenario.startsWith('home-')
     ? fileURLToPath(new URL('./emby-home-sections-scenario.mts', import.meta.url))
@@ -409,8 +409,9 @@ try {
       await call('anonymous-' + label, route, { token: null });
     }
     await stop();
-  } else if (scenario.startsWith('search-') || scenario.startsWith('home-') || scenario === 'section-items') {
-    const capture = scenario === 'section-items' ? captureSectionItems : scenario === 'home-model' ? captureHomeModel : scenario === 'home-sections' ? captureHomeSections
+  } else if (scenario.startsWith('search-') || scenario.startsWith('home-') || scenario === 'section-items' || scenario === 'named-choices') {
+    const capture = scenario === 'named-choices' ? captureNamedChoices : scenario === 'section-items' ? captureSectionItems
+      : scenario === 'home-model' ? captureHomeModel : scenario === 'home-sections' ? captureHomeSections
       : scenario === 'search-order' ? captureSearchOrder : captureSearchHistory;
     await capture({ call, reader, other, token, otherToken: otherLogin.AccessToken,
       items: libraryItems.Items, report: scenarioReport, instance, restart: async () => { await stop(); launch(); await ready(); } });
