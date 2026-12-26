@@ -4,12 +4,17 @@ import type { PluginLibraryRepositoryCapability, PluginMediaSegmentsCapability, 
 import type { TunerConfigurationService } from './tuner-provider-types.js';
 
 /** Project only declared operations, preserving the receiver for private fields.
- * The domain service and its prototype must never become the SDK object. */
+ * A service may be a live mount proxy. Reading a method once and binding it
+ * captures the generation that happened to be active at plugin startup. */
 export function operations<Service extends object, Name extends keyof Service>(service: Service, names: readonly Name[]) {
-  const methods: Partial<Pick<Service, Name>> = {};
+  const methods: Partial<Record<Name, unknown>> = {};
   for (const name of names) {
-    const operation = service[name];
-    if (typeof operation === 'function') methods[name] = operation.bind(service);
+    if (typeof service[name] !== 'function') continue;
+    methods[name] = (...args: unknown[]) => {
+      const operation = service[name];
+      if (typeof operation !== 'function') throw new TypeError('The requested domain operation is unavailable.');
+      return Reflect.apply(operation, service, args);
+    };
   }
   return Object.freeze(methods) as Readonly<Pick<Service, Name>>;
 }

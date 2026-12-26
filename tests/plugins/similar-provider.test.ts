@@ -46,7 +46,9 @@ test('independent similar providers receive detached metadata and only the viewe
     assert.notEqual(request.item.Tags, item.Tags);
   }
   assert.deepEqual(controls.seen.map(call => call.query.limit), [3, 2]);
-  assert.deepEqual(controls.seen[1].query.excludeItemIds, ['seed', 'neighbor']);
+  // The explicitly ordered remote source runs first. The local source sees
+  // the resolved remote ID even when its own candidate later scores higher.
+  assert.deepEqual(controls.seen[1].query.excludeItemIds, ['seed', 'remote']);
   assert.deepEqual(manager.discoverProviders('Series'), []);
 });
 

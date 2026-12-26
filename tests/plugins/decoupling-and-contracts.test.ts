@@ -36,6 +36,29 @@ test('FilePluginStateStore persists atomically, prunes removed keys, and rejects
   await assert.rejects(invalid.get('item-a'), /Invalid plugin state store format/u);
 });
 
+test('destructured file operations follow mount replacements and keep the live receiver', async () => {
+  class Mount {
+    #generation: number;
+    constructor(generation: number) { this.#generation = generation; }
+    async open(path: string) { return { generation: this.#generation, path }; }
+    resolve() { return String(this.#generation); }
+  }
+  let current = new Mount(1);
+  const service = new Proxy({}, { get(_target, key) {
+    const operation = Reflect.get(current, key);
+    return typeof operation === 'function' ? operation.bind(current) : operation;
+  } });
+  const { fileSystem, metadataFiles } = buildPluginCapabilities({
+    fileSystem: service, metadataVfs: service, metadataIdentityMap: service,
+  });
+  const { open } = fileSystem!;
+  const { resolve } = metadataFiles!.identityMap!;
+  assert.deepEqual(await open('before', 'wx'), { generation: 1, path: 'before' });
+  current = new Mount(2);
+  assert.deepEqual(await open('after', 'wx'), { generation: 2, path: 'after' });
+  assert.equal(resolve({ identityPath: '/movie', style: 'posix' }), '2');
+});
+
 test('buildPluginCapabilities exposes narrowed domain contracts and excludes raw host internals', () => {
   const raw = {
     store: { run() { throw new Error('raw store must not leak'); } },
