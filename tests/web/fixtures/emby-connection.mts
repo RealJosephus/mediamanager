@@ -56,7 +56,13 @@ export function trackEmbyView(page: Page, origin: string, paths = /\/(?:Views|Th
 
 export async function connectHostedServer(page: Page, address: string) {
   await page.locator('.btnWelcomeNext').click();
-  await page.locator('.btnSkipConnect').click();
+  // The desktop wizard offers TV display mode before choosing a server.
+  // Leave the native default unchanged. Touch layouts go straight to Connect.
+  const display = page.locator('form:has(.chkTVDisplayMode) .btnWelcomeNext:visible');
+  const skipConnect = page.locator('.btnSkipConnect:visible');
+  await display.or(skipConnect).first().waitFor();
+  if (await display.isVisible()) await display.click();
+  await skipConnect.click();
   const host = page.locator('.txtServerHost:visible');
   const add = page.getByText('Add Server', { exact: true }).filter({ visible: true });
   await host.or(add).first().waitFor();
