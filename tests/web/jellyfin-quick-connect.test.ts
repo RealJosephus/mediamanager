@@ -31,10 +31,13 @@ test('Jellyfin Web pairs a separate browser as the selected viewer and revokes t
     const url = new URL(item.url());
     return url.origin === fixture.origin && url.pathname.toLowerCase() === path.toLowerCase() && item.request().method() === method;
   });
-  const preferences = async (browser: Page) => {
+  const userMenu = async (browser: Page) => {
     await browser.locator('button[aria-controls="app-user-menu"]').click();
-    await browser.locator('#app-user-menu a[href="#/mypreferencesmenu"]').click();
-    await browser.locator('#myPreferencesMenuPage').waitFor();
+    return browser.locator('#app-user-menu');
+  };
+  const quickConnect = async (browser: Page) => {
+    await (await userMenu(browser)).locator('a[href="#/quickconnect"]').click();
+    await browser.locator('#quickConnectPreferencesPage #txtQuickConnectCode').waitFor();
   };
   phase = 'visible code and unauthenticated poll';
   const display = await openLogin('living-room');
@@ -54,8 +57,7 @@ test('Jellyfin Web pairs a separate browser as the selected viewer and revokes t
   const code = /\b([0-9]{6})\b/u.exec(await dialog.innerText())?.[1];
   assert.ok(code && code === device.Code, 'The displayed code must match the pending request.');
   phase = 'select a non-administrator account';
-  await preferences(page);
-  await page.locator('#myPreferencesMenuPage .lnkQuickConnectPreferences').click();
+  await quickConnect(page);
   const editor = page.locator('#quickConnectPreferencesPage');
   await editor.locator('#userId').selectOption({ label: guest.Name });
   await editor.locator('#txtQuickConnectCode').fill(code.slice(0, 3) + ' ' + code.slice(3));
@@ -74,19 +76,18 @@ test('Jellyfin Web pairs a separate browser as the selected viewer and revokes t
   assert.equal(session.SessionInfo.DeviceId, device.DeviceId);
   assert.equal(session.SessionInfo.Client, device.AppName);
   assert.equal(session.SessionInfo.DeviceName, device.DeviceName);
-  await editor.locator('a[href="#/home"]').waitFor();
+  await editor.locator('a[href="#/home"]').click();
+  await page.locator('#indexPage').waitFor();
   await dialog.waitFor({ state: 'hidden' });
   await display.waitForURL(/#\/home(?:[?]|$)/u);
   await display.locator('#indexPage').waitFor();
   assert.equal(calls.some(path => /AuthenticateByName/iu.test(path)), false);
   phase = 'paired account sign-out';
-  await preferences(display);
-  await display.locator('#myPreferencesMenuPage .lnkQuickConnectPreferences').click();
-  await display.locator('#txtQuickConnectCode').waitFor();
+  await quickConnect(display);
   assert.equal(await display.locator('#quickConnectPreferencesPage #userId').count(), 0);
-  await preferences(display);
+  const menu = await userMenu(display);
   const [logout] = await Promise.all([
-    response(display, '/Sessions/Logout', 'POST'), display.locator('#myPreferencesMenuPage .btnLogout').click(),
+    response(display, '/Sessions/Logout', 'POST'), menu.getByRole('menuitem', { name: 'Sign Out', exact: true }).click(),
   ]);
   assert.equal(logout.status(), 204);
   await display.locator('#selectServerPage:visible, #loginPage:visible').first().waitFor();
@@ -96,8 +97,7 @@ test('Jellyfin Web pairs a separate browser as the selected viewer and revokes t
   assert.equal(again.status, 404);
   assert.equal((await again.text()).includes(session.AccessToken), false);
   phase = 'administrator still connected';
-  await preferences(page);
-  await page.locator('#myPreferencesMenuPage .lnkQuickConnectPreferences').click();
+  await quickConnect(page);
   await page.locator('#quickConnectPreferencesPage #userId').waitFor();
   check({ pairedViewer: guest.Id, loginClient: session.SessionInfo.Client, rejectedAfterLogout: again.status });
 });
