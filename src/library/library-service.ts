@@ -57,6 +57,7 @@ import { createPresentationUniqueKey } from './presentation-key.js';
 import { SimilarItemsManager } from './similar-items.js';
 import type { SimilarItemIdentity, SimilarPageOptions, SimilarProviderQuery, SimilarReference } from './similar-items.js';
 import { readNativeImageRows } from '../database/native-relation-order.js';
+import { channelDisabled } from '../database/live-tv-channel-preferences.js';
 import { buildPostgresItemPageQuery, queryPostgresDtoChildCounts, queryPostgresItemPage, visitPostgresItemPages,
   visitPostgresItemPlanPages } from '../database/postgres-item-query.js';
 import { queryPostgresLibraryStatement } from '../database/postgres.js';
@@ -2014,7 +2015,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     catch { throw libraryError(500, 'Invalid program id.'); }
     return this.#runWithStates(async db => {
       const [row] = await loadPostgresRowsByIds(db, [normalized]);
-      if (!row) return null;
+      if (!row || hasStringId(row.ChannelId) && await channelDisabled(db, idKey(row.ChannelId))) return null;
       const related = hasStringId(row.ChannelId) ? [row.ChannelId] : [];
       const navigationRows = user ? await loadPostgresNavigationRows(db) : [];
       const state = await this.#loadPostgresItemState(db, [normalized, ...related], user, { navigationRows });
@@ -3909,6 +3910,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const postgresQueryOptions: ItemQueryOptions & { countByType?: false } = {
       signal,
       scope,
+      liveTvSelection: tvRoot || groupTypes.some(type => type === 'livetvchannel' || type === 'livetvprogram')
+        ? { schema: db.controlSchema, key: 'TvItem' } : undefined,
       playlistMembers,
       projectedType: expandQueue
         ? { from: 'Folder', to: 'MusicAlbum', ids: embySpokenAlbumPlan(db, { userId: user?.Id, visibility: baseVisibility }) }
@@ -4723,6 +4726,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const item = nonemptyId(normalized) ? state.byId.get(idKey(normalized)) : state.items.find(item => item.Type === 'UserRootFolder');
       const visible = item && (!user || await this.#postgresStandaloneVisible(db, item, user, state));
       if (!visible) throw libraryError(404, 'Item not found.');
+      if (user && (item.Type === 'LiveTvChannel' || item.Type === 'LiveTvProgram') &&
+        await channelDisabled(db, idKey(item.Type === 'LiveTvChannel' ? item.Id : item.ChannelId))) throw libraryError(404, 'Item not found.');
       return project(item, state);
     });
   }
@@ -4781,6 +4786,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const item = nonemptyId(normalized) ? state.byId.get(idKey(normalized)) : state.items.find(item => item.Type === 'UserRootFolder');
       const visible = item && (!user || await this.#postgresStandaloneVisible(db, item, user, state));
       if (!visible) throw libraryError(404, 'Item not found.');
+      if (user && (item.Type === 'LiveTvChannel' || item.Type === 'LiveTvProgram') &&
+        await channelDisabled(db, idKey(item.Type === 'LiveTvChannel' ? item.Id : item.ChannelId))) throw libraryError(404, 'Item not found.');
       const options = { ...dtoOptions(parseQuery(query), true), precomputedDeleteFolders: false };
       if (['LiveTvChannel', 'LiveTvProgram'].includes(item.Type)) await this.#prefetchPostgresDtos([item], state, user, options);
       const dto = await projectItem(item, state, user, options, this.options);

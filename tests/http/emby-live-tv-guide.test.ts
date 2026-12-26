@@ -65,18 +65,20 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
     { Client: 'Emby Web', Device: 'Browser', Version: '1', DeviceId: user.Id })).AccessToken;
   const owner = await login(admin), viewer = await login(reader);
   const origin = 'http://127.0.0.1:' + runtime.networkHost.listeners.find(listener => listener.scheme === 'http')!.port;
-  const request = (route: string, { token = viewer, body, emby = true }: { token?: string; body?: object; emby?: boolean } = {}) =>
+  const request = (route: string, { token = viewer, body, emby = true, post = false }:
+    { token?: string; body?: object; emby?: boolean; post?: boolean } = {}) =>
     fetch(origin + (emby ? '/emby' : '') + (route.startsWith('/') ? route : '/LiveTv/' + route), {
-      method: body ? 'POST' : 'GET', signal: t.signal,
+      method: body || post ? 'POST' : 'GET', signal: t.signal,
       headers: { Authorization: (emby ? 'Emby Client="Emby Web"' : 'MediaBrowser Client="Jellyfin Web"') + (token ? ', Token="' + token + '"' : ''),
-        ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body),
+        ...(body && !(body instanceof URLSearchParams) && { 'Content-Type': 'application/json' }) },
+      body: body instanceof URLSearchParams ? body : body && JSON.stringify(body),
     });
   const json = async (route: string, options?: Parameters<typeof request>[1]) => {
     const response = await request(route, options), text = await response.text();
     assert.equal(response.status, 200, route + ' ' + text.slice(0, 500));
     return JSON.parse(text);
   };
-  await json('ListingProviders?ValidateListings=true', { token: owner,
+  const provider = await json('ListingProviders?ValidateListings=true', { token: owner,
     body: { Type: 'xmltv', Path: guide, EnableAllTuners: true, KidsCategories: ['kids'], SportsCategories: ['sports'] } });
   await json('TunerHosts', { token: owner, body: { Type: 'm3u', Url: playlist } });
   const deadline = Date.now() + 60000;
@@ -157,6 +159,85 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
   assert.equal((await request('Programs', { body: { ...scroll, UserId: admin.Id } })).status, 403);
   const later: Guide = await json('EPG?MinEndDate=' + date(51) + '&MaxStartDate=' + date(80));
   assert.deepEqual(later.Items.map(row => row.Programs.map(item => item.Name)), [['Later'], [], []]);
+  const manage = 'Manage/Channels';
+  const inventory = (suffix = '') => json(manage + suffix, { token: owner });
+  assert.equal((await request(manage, { token: '' })).status, 401);
+  assert.equal((await request(manage)).status, 403);
+  assert.equal((await request(manage, { token: owner, emby: false })).status, 404);
+  const initial = await inventory('?SortBy=DefaultChannelOrder');
+  assert.equal(initial.TotalRecordCount, 3);
+  assert.deepEqual(initial.Items.map((item: Channel) => item.Name), ['Zinc', 'Arrow', 'Harbour']);
+  const [zinc, arrow, harbour] = initial.Items;
+  assert.equal(zinc.Type, 'ChannelManagementInfo');
+  assert.equal(zinc.Id, first.Channel.Id);
+  assert.ok(zinc.ManagementId && zinc.ManagementId !== zinc.Id);
+  assert.equal(zinc.ListingsProviderId, provider.Id);
+  assert.equal(zinc.ListingsChannelId, 'c2');
+  assert.equal(zinc.Disabled, false);
+  assert.equal(zinc.CanMoveUp, false);
+  assert.equal(harbour.CanMoveDown, false);
+  assert.equal((await inventory('?ChannelMappingStatus=AutoMapped&StartIndex=1&Limit=1')).Items[0].Id, arrow.Id);
+  assert.deepEqual(await inventory('?StartIndex=9'), { Items: [], TotalRecordCount: 3 });
+  assert.equal((await inventory('?SearchTerm=ARR')).TotalRecordCount, 1);
+  assert.ok(!JSON.stringify(initial).includes('127.0.0.1'));
+  const editRoute = '/Users/' + admin.Id + '/Items/' + zinc.Id;
+  assert.equal((await json(editRoute, { token: owner })).ManagementId, undefined);
+  const editable = await json(editRoute + '?Fields=ChannelMappingInfo', { token: owner });
+  assert.equal(editable.ManagementId, zinc.ManagementId);
+  assert.equal(editable.ListingsChannelId, zinc.ListingsChannelId);
+  assert.equal((await json('/Users/' + reader.Id + '/Items/' + zinc.Id + '?Fields=ChannelMappingInfo')).ManagementId, undefined);
+  const choices = await json('ListingProviders?ChannelId=' + zinc.Id, { token: owner });
+  assert.deepEqual(choices.map((row: Channel) => row.Id), [provider.Id]);
+  assert.equal(choices[0].Path, undefined);
+  const change = (item: { Id: string; ManagementId: string }, action: string, query: string) =>
+    manage + '/' + item.Id + '/' + action + '?ManagementId=' + item.ManagementId + '&' + query;
+  const move = (position: number) => request(change(harbour, 'SortIndex', 'NewIndex=' + position), { token: owner, post: true });
+  assert.equal((await move(3)).status, 400);
+  assert.equal((await move(0)).status, 204);
+  assert.deepEqual((await inventory()).Items.map((item: Channel) => item.Name), ['Harbour', 'Zinc', 'Arrow']);
+  assert.equal((await read('&Limit=1')).Items[0].Channel.Id, harbour.Id);
+  assert.equal((await read('&SortBy=ChannelNumber&Limit=1')).Items[0].Channel.Id, zinc.Id);
+  const disable = change(zinc, 'Disabled', 'Disabled=true');
+  assert.equal((await request(disable, { post: true })).status, 403);
+  assert.equal((await request(disable.replace(zinc.ManagementId, arrow.ManagementId), { post: true, token: owner })).status, 409);
+  assert.equal((await json(disable, { token: owner, post: true })).Disabled, true);
+  assert.equal((await inventory()).Items[1].Disabled, true);
+  assert.equal((await read('&StartIndex=1&Limit=1')).Items[0].Channel.Id, arrow.Id);
+  assert.equal((await json('Channels', { emby: false })).TotalRecordCount, 2);
+  assert.equal((await request(editRoute, { token: owner })).status, 404);
+  assert.equal((await request('Programs/' + first.Programs[0].Id)).status, 404);
+  assert.deepEqual((await json('Programs')).Items.map((item: Program) => item.Name), ['Scores']);
+  assert.equal((await json(shelf + '&IsNewOrPremiere=false')).TotalRecordCount, 0);
+  assert.equal((await json('ChannelTags')).TotalRecordCount, 0);
+  const mapping = (providerId: string, providerChannelId: string, token = owner) =>
+    request('ChannelMappings', { token, body: new URLSearchParams({ providerId, tunerChannelId: zinc.ManagementId, providerChannelId }) });
+  assert.equal((await mapping(provider.Id, 'c10')).status, 409);
+  assert.equal((await json(change(zinc, 'Disabled', 'Disabled=false'), { token: owner, post: true })).Disabled, false);
+  assert.equal((await mapping(provider.Id, 'c10', viewer)).status, 403);
+  assert.equal((await mapping(provider.Id, 'missing')).status, 404);
+  async function remap(id: string, channel: string, status: string, expected: string[]) {
+    const response = await mapping(id, channel);
+    const text = await response.text();
+    assert.equal(response.status, 200, text.slice(0, 360));
+    assert.equal(JSON.parse(text).ChannelMappingStatus, status);
+    const until = Date.now() + 30000;
+    for (;;) {
+      const task = await runtime!.tasks.get(refreshGuideTaskId);
+      const guide = await read();
+      const names = guide.Items.find(row => row.Channel.Id === zinc.Id)?.Programs.map(item => item.Name);
+      if (task?.State === 'Idle' && task.LastExecutionResult?.Status === 'Completed' && JSON.stringify(names) === JSON.stringify(expected)) break;
+      assert.ok(Date.now() < until, JSON.stringify({ status, names, expected, task: task?.LastExecutionResult }));
+      await new Promise<void>(resolve => setTimeout(resolve, 100));
+    }
+    assert.ok((await inventory('?ChannelMappingStatus=' + status)).Items.some((item: Channel) => item.Id === zinc.Id));
+  }
+  await remap(provider.Id, 'c10', 'ManuallyMapped', ['Scores']);
+  await remap(provider.Id, 'c10', 'ManuallyMapped', ['Scores']);
+  await remap('none', 'c10', 'Unmapped', []);
+  await remap('', '', 'AutoMapped', ['Early', 'Later']);
+  assert.equal((await inventory()).Items[0].Id, harbour.Id);
+  assert.equal((await move(2)).status, 204);
+  assert.equal((await read()).Items[0].Channel.Id, zinc.Id);
   await runtime.users.updatePolicy(reader.Id, { ...await policy(reader.Id), EnableLiveTvAccess: false });
   assert.equal((await json('Folder')).Id, folder.Id);
   assert.ok(!(await json('Info')).EnabledUsers.includes(reader.Id));

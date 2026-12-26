@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import model from '../core/resources/live-tv-configuration-model.json' with { type: 'json' };
 import { clrTrim } from '../metadata/whitespace.js';
 import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
@@ -23,8 +24,18 @@ type SourceMutation = ReturnType<LiveTvConfigurationStore['admitMutation']>;
 type SourceCall<Result> = [mutation: true, operation: (access: SourceMutation) => Work<Result>]
   | [mutation: false, operation: (access: SourceRead) => Work<Result>];
 type ListingsSelection = { info: LiveTvListingsConfiguration; provider: LiveTvListingsProvider };
+export interface ChannelGuideSelection {
+  tunerName: string;
+  providers: string[];
+  excluded: boolean;
+  selected?: { providerId: string; listingsId: string; channel: GuideChannelInfo; manual: boolean };
+}
 interface SourceOptions {
   liveTv: Pick<LiveTvConfigurationStore, 'admitRead' | 'admitMutation'>;
+  guidePreferences?: {
+    excluded(ids: string[], signal?: AbortSignal): Promise<Set<string>>;
+    setExcluded(id: string, excluded: boolean, signal?: AbortSignal): Promise<boolean>;
+  };
   plugins: Pick<PluginHost, 'entries'>;
   refreshGuide(): Work<unknown>;
   getCulture?(): string;
@@ -120,22 +131,24 @@ export class LiveTvSourcesService {
   #operations = new Set<Promise<unknown>>();
   #epgChannels = new Map<string, { provider: WeakRef<LiveTvListingsProvider>; channels: EpgChannels }>();
   #programOwners = new WeakMap<object, WeakRef<LiveTvListingsProvider>>();
+  #guideSelection = new WeakMap<LiveTvTunerChannel, boolean>();
 
   declare readonly liveTv: SourceOptions['liveTv'];
   declare readonly plugins: SourceOptions['plugins'];
+  declare readonly guidePreferences: SourceOptions['guidePreferences'];
   declare readonly refreshGuide: SourceOptions['refreshGuide'];
   declare readonly getCulture: NonNullable<SourceOptions['getCulture']>;
   declare readonly newId: NonNullable<SourceOptions['newId']>;
   declare readonly onError: NonNullable<SourceOptions['onError']>;
 
   constructor(options: Partial<SourceOptions> = {}) {
-    const { liveTv, plugins, refreshGuide,
+    const { liveTv, plugins, refreshGuide, guidePreferences,
       getCulture = () => 'en-US', newId = () => randomUUID().replaceAll('-', ''), onError = () => {} } = options;
     if (typeof liveTv?.admitMutation !== 'function' || typeof liveTv?.admitRead !== 'function'
       || typeof plugins?.entries !== 'function' || typeof refreshGuide !== 'function' || typeof getCulture !== 'function') {
       throw new TypeError('Live TV sources require configuration admission, plugins and guide refresh.');
     }
-    Object.assign(this, { liveTv, plugins, refreshGuide, getCulture, newId, onError });
+    Object.assign(this, { liveTv, plugins, refreshGuide, guidePreferences, getCulture, newId, onError });
   }
 
   #report(error: unknown) { try { void Promise.resolve(this.onError(error)).catch(() => {}); } catch { /* Provider errors are diagnostic. */ } }
@@ -418,7 +431,17 @@ export class LiveTvSourcesService {
     { signal }: ListingsRequest = {}) {
     return this.#run(false, async (access: SourceRead) => {
       if (channel == null) throw libraryError(400, "Value cannot be null. (Parameter 'channel')");
-      for (const { provider, info } of await this.#providers(access)) {
+      if (this.guidePreferences && channel.Id &&
+        (this.#guideSelection.get(channel) ?? (await this.guidePreferences.excluded([channel.Id], signal)).has(channel.Id))) return [];
+      const providers = await this.#providers(access);
+      // An explicit choice for this station takes precedence over a number or
+      // name match in another lineup. Keep configured order within each group.
+      if (providers.length > 1 && channel.Id) {
+        const explicit = ({ info }: ListingsSelection) => Number(info.ChannelMappings?.some(
+          mapping => mapping && equals(mapping.Name, channel.Id) && !blank(mapping.Value)) ?? false);
+        providers.sort((left, right) => explicit(right) - explicit(left));
+      }
+      for (const { provider, info } of providers) {
         if (!this.#enabled(info, channel.TunerHostId)) continue;
         const selected = mappedChannel(channel, info.ChannelMappings, await this.#epg(provider, info, true, { signal }));
         if (!selected) continue;
@@ -440,9 +463,13 @@ export class LiveTvSourcesService {
     { enableCache = true, signal }: ListingsRequest & { enableCache?: boolean } = {}) {
     return this.#run(false, async (access: SourceRead) => {
       if (channels == null) throw libraryError(400, "Value cannot be null. (Parameter 'channels')");
+      if (this.guidePreferences) {
+        const excluded = await this.guidePreferences.excluded(channels.flatMap(row => row.Id ? [row.Id] : []), signal);
+        for (const row of channels) this.#guideSelection.set(row, !!row.Id && excluded.has(row.Id));
+      }
       for (const { provider, info } of await this.#providers(access)) {
         const enabledTuners = this.#enabledSet(info);
-        const enabled = channels.filter(channel => this.#enabled(info, channel.TunerHostId, enabledTuners));
+        const enabled = channels.filter(channel => !this.#guideSelection.get(channel) && this.#enabled(info, channel.TunerHostId, enabledTuners));
         if (!enabled.length) continue;
         try {
           const epg = await this.#epg(provider, info, enableCache, { signal });
@@ -453,6 +480,95 @@ export class LiveTvSourcesService {
           }
         } catch (error) { if (failureProperty(error, 'code') !== 'not-supported') this.#report(error); }
       }
+    });
+  }
+
+  channelGuides(channels: readonly LiveTvTunerChannel[], signal?: AbortSignal) {
+    return this.#run(false, async (access: SourceRead) => {
+      const configuration = await access.getConfiguration();
+      const names = new Map<string, string>();
+      for (const host of configuration?.TunerHosts ?? []) {
+        if (host?.Id) names.set(ordinalIgnoreCaseKey(host.Id), host.FriendlyName || host.Type || '');
+      }
+      const result = new Map<LiveTvTunerChannel, ChannelGuideSelection>();
+      for (const channel of channels) result.set(channel, {
+        tunerName: names.get(ordinalIgnoreCaseKey(channel.TunerHostId ?? '')) ?? '', providers: [],
+        excluded: this.#guideSelection.get(channel) ?? false,
+      });
+      for (const { provider, info } of await this.#providers(access)) {
+        if (!info.Id) continue;
+        const tuners = this.#enabledSet(info);
+        const enabled = channels.filter(channel => this.#enabled(info, channel.TunerHostId, tuners));
+        if (!enabled.length) continue;
+        for (const channel of enabled) result.get(channel)!.providers.push(info.Id);
+        const mappings = mappingIndex(info.ChannelMappings ?? []);
+        try {
+          const epg = await this.#epg(provider, info, true, { signal });
+          for (const channel of enabled) {
+            const row = result.get(channel)!;
+            if (row.excluded) continue;
+            const selected = mappedChannel(channel, info.ChannelMappings, epg, mappings);
+            if (!selected?.Id) continue;
+            const value = mappings.get(ordinalIgnoreCaseKey(channel.Id ?? ''))?.Value;
+            const manual = !!value && equals(value, selected.Id);
+            if (!row.selected || manual && !row.selected.manual) {
+              row.selected = { providerId: info.Id, listingsId: info.ListingsId || provider.name, channel: selected, manual };
+            }
+          }
+        } catch (error) {
+          signal?.throwIfAborted();
+          if (failureProperty(error, 'code') !== 'not-supported') this.#report(error);
+        }
+      }
+      return result;
+    });
+  }
+
+  /** Emby's editor selects one guide for a station. Jellyfin's separate
+   * provider-scoped toggle deliberately retains its native save semantics. */
+  setManagedMapping(channel: LiveTvTunerChannel, providerId: string | null, stationId: string | null,
+    check?: LiveTvCheck, signal?: AbortSignal) {
+    return this.#run(true, async (access: SourceMutation) => {
+      const baseline = structuredClone(await access.getConfiguration());
+      const verify: LiveTvCheck = current => {
+        signal?.throwIfAborted();
+        check?.(current);
+        if (!isDeepStrictEqual(current, baseline)) throw libraryError(409, 'Live TV sources have changed.');
+      };
+      verify(baseline);
+      if (!channel.Id || !baseline?.TunerHosts?.some(host => host && equals(host.Id, channel.TunerHostId))) {
+        throw libraryError(404, 'The tuner is no longer available.');
+      }
+      const draft = structuredClone(baseline);
+      const guides = sequence(draft.ListingProviders).filter(info => info && this.#enabled(info, channel.TunerHostId));
+      const target = providerId && guides.find(info => info && equals(info.Id, providerId));
+      let chosen: string | undefined;
+      const exclude = providerId === 'none';
+      if (exclude && !this.guidePreferences) throw libraryError(503, 'Guide selection is unavailable.');
+      if (!exclude && (providerId || stationId)) {
+        if (!target || !stationId) throw libraryError(400, 'A guide and channel must be selected together.');
+        const provider = this.#provider(target.Type);
+        const epg = await this.#epg(provider, target, false, { signal });
+        if (!this.plugins.entries('listings').includes(provider)) throw libraryError(409, 'The guide provider has changed.');
+        chosen = epg.ids.get(ordinalIgnoreCaseKey(stationId))?.Id ?? undefined;
+        if (!chosen) throw libraryError(404, 'The guide channel is no longer available.');
+      }
+      let changed = false;
+      for (const info of guides) {
+        if (!info) continue;
+        const list = info.ChannelMappings ?? [];
+        const current = list.filter(entry => entry && equals(entry.Name, channel.Id));
+        const selected = info === target ? chosen : undefined;
+        if (selected ? current.length === 1 && current[0]?.Value === selected : !current.length) continue;
+        info.ChannelMappings = list.filter(entry => !entry || !equals(entry.Name, channel.Id));
+        if (selected) info.ChannelMappings.push({ Name: channel.Id, Value: selected });
+        changed = true;
+      }
+      if (changed) await access.saveConfiguration(draft, 'livetv', verify);
+      else verify(await access.getConfiguration());
+      const preference = await this.guidePreferences?.setExcluded(channel.Id, exclude, signal);
+      if (preference) this.#guideSelection = new WeakMap();
+      if (changed || preference) await this.refreshGuide();
     });
   }
 
@@ -502,6 +618,7 @@ export class LiveTvSourcesService {
         info.ChannelMappings = [...info.ChannelMappings, { Name: tunerChannelId, Value: providerChannelId }];
       }
       await access.saveConfiguration(configuration);
+      if (tunerChannelId && await this.guidePreferences?.setExcluded(tunerChannelId, false)) this.#guideSelection = new WeakMap();
       const channels = await this.#tunerChannels(info);
       const providerChannels = await this.#provider(info.Type).getChannels(info);
       const epg = channels.length ? epgChannels(providerChannels) : null;

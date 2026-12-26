@@ -1,5 +1,6 @@
 import { decodeNativeTextBytes, nativeTextBytes, nativeTextProjection, nativeTextOrdinalIgnoreCaseKey } from './native-text.js';
 import { nativeTextSql } from './native-text-sql.js';
+import { liveChannelEnabled, liveChannelRank } from './live-tv-channel-preferences.js';
 import { quoteIdentifier as q } from './model.js';
 import { randomUUID } from 'node:crypto';
 import { failureProperty, operationFailure } from '../core/operation-failure.js';
@@ -231,6 +232,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   repositoryFolderPlayback = resumableMode === 'repository',
   memoryUserViewFilter = false,
   nativeItemsPlan = null,
+  liveTvSelection,
   playlistMembers = null,
   itemIdsPlan = null,
   projectedType,
@@ -363,6 +365,12 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   const normalizedId = (expression: string) => `replace(${nativeTextSql(database.schemaName).guidLower(expression)}, '-', '')`;
   const bindIdArray = (value: unknown, name: string) => bindTextArray(validateStringArray(value, name).map(idKey), name);
   const predicates = [includePlaceholderRows ? 'TRUE' : `i."Type" <> 'PLACEHOLDER'`];
+  if (liveTvSelection) {
+    const channel = liveTvSelection.key === 'TvItem'
+      ? `CASE ${leafType('i')} WHEN 'LiveTvProgram' THEN i."ChannelId" WHEN 'LiveTvChannel' THEN i."Id" END`
+      : 'i.' + q(liveTvSelection.key);
+    predicates.push(liveChannelEnabled(liveTvSelection.schema, sql.guidKey(channel)));
+  }
   const postCollapsePredicates: string[] = [];
   let collapseParentVisibility: string[] = [];
   const relationalCtes: string[] = [];
@@ -2186,6 +2194,9 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
       continue;
     }
     let dir = direction(query, index);
+    if (liveTvSelection?.orderIndex === index) {
+      order.push(liveChannelRank(liveTvSelection.schema, sql.guidKey('i."Id"')) + ' ' + dir + ' NULLS LAST');
+    }
     if (name === 'random') { order.push(randomOrder()); continue; }
     let expression = SORT_COLUMNS.get(name);
     if (name === 'premieredate') {

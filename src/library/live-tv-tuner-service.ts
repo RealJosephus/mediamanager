@@ -43,6 +43,7 @@ interface TunerServiceOptions {
   plugins: Pick<PluginHost, 'entries'>;
   sources: Pick<LiveTvSourcesService, 'addProviderMetadata' | 'getPrograms'>;
   liveTv?: Pick<LiveTvConfigurationStore, 'getConfiguration'>;
+  isDisabled?(channelId: string, signal: AbortSignal): Promise<boolean>;
   onError?(cause: unknown): unknown;
 }
 export interface LiveTvTunerConsumer extends LiveTvConsumer {
@@ -57,6 +58,7 @@ export interface LiveTvTunerConsumer extends LiveTvConsumer {
 
 const unimplemented = () => Object.assign(libraryError(500, 'The method or operation is not implemented.'), { code: 'not-implemented' });
 const defaultServiceId = md5Guid('Jellyfin.LiveTv.DefaultLiveTvService');
+export const defaultTunerName = 'Emby';
 
 /** Retained default-service readers and owned original-stream consumers. */
 export class LiveTvTunerService {
@@ -72,13 +74,14 @@ export class LiveTvTunerService {
   declare readonly plugins: TunerServiceOptions['plugins'];
   declare readonly sources: TunerServiceOptions['sources'];
   declare readonly liveTv: TunerServiceOptions['liveTv'];
+  declare readonly isDisabled: TunerServiceOptions['isDisabled'];
   declare readonly onError: NonNullable<TunerServiceOptions['onError']>;
   declare readonly name: 'Emby';
 
-  constructor({ plugins, sources, liveTv, onError = () => {} }: Partial<TunerServiceOptions> = {}) {
+  constructor({ plugins, sources, liveTv, isDisabled, onError = () => {} }: Partial<TunerServiceOptions> = {}) {
     if (typeof plugins?.entries !== 'function' || typeof sources?.addProviderMetadata !== 'function'
       || typeof sources?.getPrograms !== 'function') throw new TypeError('Live TV tuners require providers and listings management.');
-    Object.assign(this, { plugins, sources, liveTv, onError, name: 'Emby' });
+    Object.assign(this, { plugins, sources, liveTv, isDisabled, onError, name: defaultTunerName });
   }
 
   #tuners() { return this.plugins.entries('tuner').filter(provider => provider.isSupported !== false); }
@@ -157,6 +160,9 @@ export class LiveTvTunerService {
   getChannelStreamMediaSources(channelId: Text, { signal }: TunerRequest = {}) {
     return this.#run(signal, async combined => {
       if (channelId == null || clrTrim(channelId) === '') throw libraryError(400, "Value cannot be null. (Parameter 'channelId')");
+      if (this.isDisabled && await this.isDisabled(channelId, combined)) {
+        throw Object.assign(libraryError(404, 'The channel is disabled.'), { code: 'channel-disabled' });
+      }
       for (const tuner of this.#tuners()) {
         try {
           const sources = await tuner.getChannelStreamMediaSources(channelId, { signal: combined });
@@ -316,6 +322,7 @@ export class LiveTvTunerService {
     const visible = currentLiveStreams?.slice();
     return this.#run(signal, combined => this.#streamOperation(async () => {
       combined.throwIfAborted();
+      if (this.isDisabled && await this.isDisabled(channelId, combined)) throw libraryError(404, 'The channel is disabled.');
       const tuners = this.#tuners();
       const selection = source && typeof source === 'object' ? this.#selections.get(source) : undefined;
       const issuer = selection && tuners.find(tuner => tuner === selection.issuer);

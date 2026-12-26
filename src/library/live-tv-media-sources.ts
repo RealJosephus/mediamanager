@@ -126,6 +126,7 @@ export class LiveTvMediaSources {
             normalizeLiveTvMediaSource(structuredClone(source.mediaSource), item.ChannelType === 'TV'));
           if (!sources.length) throw Object.assign(new Error('The method or operation is not implemented.'), { code: 'not-implemented' });
         } catch (error) {
+          if (failureProperty(error, 'code') === 'channel-disabled') return [];
           if (failureProperty(error, 'code') !== 'not-implemented') throw error;
           const live = await this.library.itemCreation.getItemById(item.Id);
           sources = await this.library.getLiveMediaSources(live); forceOpening = true;

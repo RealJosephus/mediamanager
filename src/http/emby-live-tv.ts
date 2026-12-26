@@ -11,7 +11,8 @@ export function embyChannelFilters(query: QueryValues) {
   for (const field of commaStringValues(query, 'SortBy')) {
     switch (field.toLowerCase()) {
       case 'isfavorite': case 'isfavoriteorliked': enablefavoritesorting = true; break;
-      case 'defaultchannelorder': case 'channelnumber': sortby.push('SortName'); break;
+      case 'defaultchannelorder': sortby.push('DefaultChannelOrder'); break;
+      case 'channelnumber': sortby.push('SortName'); break;
       case 'name': case 'sortname': sortby.push('Name'); break;
       case 'dateplayed': sortby.push('DatePlayed'); break;
     }
@@ -21,7 +22,7 @@ export function embyChannelFilters(query: QueryValues) {
     return booleanValue(queryValue(query, key), key) === true;
   });
   const tagids = commaStringValues(query, 'TagIds').map(id => guidValue(id, 'TagIds')).filter(id => id !== undefined);
-  return { sortby, enablefavoritesorting, guidecategories, tagids };
+  return { sortby: sortby.length ? sortby : ['DefaultChannelOrder'], enablefavoritesorting, guidecategories, tagids };
 }
 
 export function embyGuideWindow(query: QueryValues) {

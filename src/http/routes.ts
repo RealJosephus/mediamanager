@@ -18,6 +18,7 @@ import { bindUserDataBody } from './user-data-binding.js';
 import type { SpokenPreference } from '../sessions/spoken-preferences.js';
 import { bindUserViewPresets } from './user-view-binding.js';
 import { programsBodyBinding } from './live-tv-binding.js';
+import type { LiveTvChannelManagement } from '../library/live-tv-channel-management.js';
 import { refreshItemDetail } from './item-detail-refresh.js';
 import { enumName, generalCommands, mediaTypes, itemKinds } from '../sessions/binding.js';
 import { AUTHENTICATION_PROVIDER } from '../users/native.js';
@@ -115,6 +116,7 @@ export interface DomainRouteServices {
   channels: Pick<ChannelService, 'getChannels' | 'getAllChannelFeatures' | 'getChannelFeatures'>
     & Parameters<typeof registerChannelItemRoutes>[1]['channels'];
   liveTv: { getInfo(): PromiseLike<{ IsEnabled: boolean; EnabledUsers: readonly string[] }>; getGuideInfo(): unknown };
+  liveTvManagement?: Pick<LiveTvChannelManagement, 'detail'>;
   playlists?: { removeForDeletedUser(user: UserSnapshot): unknown };
   mediaSegments?: SegmentReader;
   sessions: Pick<SessionService, 'logActivity' | 'getSessions' | 'reportCapabilities' | 'addUser' | 'removeUser'
@@ -975,6 +977,12 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
           const item = await library.getItemRecord(itemId, { user, ...(context.embyClient ? { embyClient: true } : {}) });
           await refreshItemDetail(item, { metadata, signal: cancelled.signal, clock: library.clock, onError });
           const dto = await library.getItem(itemId, { user, ...(context.embyClient ? { embyClient: true } : {}) });
+          if (context.embyClient && context.auth.IsAdministrator && services.liveTvManagement && itemId &&
+            failureProperty(dto, 'Type') === 'TvChannel' &&
+            commaStringValues(context.query, 'Fields').some(field => field.toLowerCase() === 'channelmappinginfo')) {
+            const { providerIds: _providers, ...assignment } = await services.liveTvManagement.detail(itemId, cancelled.signal);
+            if (dto && typeof dto === 'object') Object.assign(dto, assignment);
+          }
           return context.embyClient ? await embyItemDetail(dto, services.mediaSegments, user, cancelled.signal) : dto;
         } finally {
           context.request.removeListener('aborted', abort);

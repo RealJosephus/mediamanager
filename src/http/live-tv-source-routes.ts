@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
-import { BindingError, booleanValue, noContent, queryValue } from './binding.js';
+import { BindingError, booleanValue, integerValue, noContent, notFound, queryValue } from './binding.js';
 import { BinaryResult } from './binary-result.js';
 import { configurationCheck } from './configuration-revision.js';
 import type { LiveTvCheck } from '../core/live-tv-configuration-store.js';
-import { bindListingsProviderInfo, bindSetChannelMapping, bindTunerHostInfo } from './live-tv-source-binding.js';
+import { bindListingsProviderInfo, bindManagedChannelMapping, bindSetChannelMapping, bindTunerHostInfo } from './live-tv-source-binding.js';
+import { escapeXml } from '../core/xml.js';
+import type { LiveTvChannelManagement } from '../library/live-tv-channel-management.js';
 import { defaultListingsProviderInfo, type LiveTvSourcesService } from '../library/live-tv-sources-service.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import type { LiveTvTunerService } from '../library/live-tv-tuner-service.js';
@@ -21,9 +23,16 @@ interface LiveTvSourceRouteServices {
       getChannelMappingOptions(id?: string | null): unknown;
     };
   liveTvTuners?: Pick<LiveTvTunerService, 'resetTuner'>;
+  liveTvManagement?: Pick<LiveTvChannelManagement, 'list' | 'detail' | 'update' | 'map'>;
 }
 
-export function registerLiveTvSourceRoutes(add: RouteRegistrar, { liveTvSources, liveTvTuners, plugins }: LiveTvSourceRouteServices) {
+// Emby Web interpolates guide labels directly into list and option markup.
+function managedChannel(row: Awaited<ReturnType<LiveTvChannelManagement['update']>>) {
+  return { ...row, ListingsChannelName: row.ListingsChannelName && escapeXml(row.ListingsChannelName),
+    ListingsChannelNumber: row.ListingsChannelNumber && escapeXml(row.ListingsChannelNumber) };
+}
+
+export function registerLiveTvSourceRoutes(add: RouteRegistrar, { liveTvSources, liveTvTuners, liveTvManagement, plugins }: LiveTvSourceRouteServices) {
   if (!liveTvSources) return;
   const elevated = { policy: 'RequiresElevation' }, access = { policy: 'LiveTvAccess' };
   const condition = (context: Pick<RouteContext, 'request'>) => configurationCheck(context.request, 'livetv', value => value);
@@ -40,8 +49,18 @@ export function registerLiveTvSourceRoutes(add: RouteRegistrar, { liveTvSources,
     return available;
   };
   add('GET', '/LiveTv/ListingProviders/Available', () => [...setup().values()], elevated);
-  add('GET', '/LiveTv/ListingProviders', async () => {
+  add('GET', '/LiveTv/ListingProviders', async context => {
     const rows = await liveTvSources.getListingProviders(), pages = setup();
+    const channelId = context.embyClient && nullable(context, 'channelId');
+    if (channelId && liveTvManagement) {
+      const { providerIds } = await liveTvManagement.detail(channelId, context.signal);
+      return rows.flatMap(row => {
+        if (!row.Id || !providerIds.includes(row.Id)) return [];
+        const page = row.Type && pages.get(row.Type.toLowerCase());
+        return [{ Id: escapeXml(row.Id), Name: escapeXml(page ? page.Name : row.Type ?? ''),
+          ListingsId: row.ListingsId || row.Id }];
+      });
+    }
     return rows.map(row => {
       const editor = row.Type && pages.get(row.Type.toLowerCase());
       return editor ? { ...row, Name: editor.Name, SetupUrl: editor.SetupUrl } : row;
@@ -92,7 +111,51 @@ export function registerLiveTvSourceRoutes(add: RouteRegistrar, { liveTvSources,
     const bytes = await liveTvSources.getCountries('SchedulesDirect');
     return BinaryResult.bytes(bytes, 'application/json');
   }, elevated);
-  add('GET', '/LiveTv/ChannelMappingOptions', context => liveTvSources.getChannelMappingOptions(nullable(context, 'providerId')), elevated);
-  add('POST', '/LiveTv/ChannelMappings', context => liveTvSources.setChannelMapping(context.body.ProviderId,
-    context.body.TunerChannelId, context.body.ProviderChannelId, condition(context)), { ...elevated, body: true, bindBody: bindSetChannelMapping, bodyParameter: 'dto' });
+  add('GET', '/LiveTv/ChannelMappingOptions', async context => {
+    const options = await liveTvSources.getChannelMappingOptions(nullable(context, 'providerId'));
+    if (!context.embyClient || !options || typeof options !== 'object' || !('ProviderChannels' in options)
+      || !Array.isArray(options.ProviderChannels)) return options;
+    return { ...options, ProviderChannels: options.ProviderChannels.map(({ Name, Id }) => ({
+      Name: escapeXml(Name || Id || ''), Id: escapeXml(Id ?? ''),
+    })) };
+  }, elevated);
+  add('POST', '/LiveTv/ChannelMappings', async context => {
+    const { ProviderId, TunerChannelId, ProviderChannelId } = context.body;
+    if (context.embyClient && liveTvManagement) {
+      return managedChannel(await liveTvManagement.map(TunerChannelId, ProviderId, ProviderChannelId, condition(context), context.signal));
+    }
+    return liveTvSources.setChannelMapping(ProviderId, TunerChannelId, ProviderChannelId, condition(context));
+  }, { ...elevated, body: true, allowForm: 'emby', bodyParameter: 'dto',
+    bindBody: (body, source, binding) => binding?.embyClient && liveTvManagement
+      ? bindManagedChannelMapping(body) : bindSetChannelMapping(body, source) });
+  if (!liveTvManagement) return;
+  add('GET', '/LiveTv/Manage/Channels', async context => {
+    if (!context.embyClient) return notFound();
+    const start = integerValue(query(context, 'StartIndex'), 'StartIndex', 0);
+    const limit = integerValue(query(context, 'Limit'), 'Limit');
+    const status = nullable(context, 'ChannelMappingStatus');
+    const mapped = ['AutoMapped', 'ManuallyMapped', 'Unmapped'].find(value => value.toLowerCase() === status?.toLowerCase());
+    if (status && !mapped) throw new BindingError('ChannelMappingStatus', 'Invalid guide mapping status.');
+    if (start < 0 || limit != null && limit < 0) throw new BindingError('StartIndex', 'Invalid channel window.');
+    const result = await liveTvManagement.list({ start, limit, search: nullable(context, 'SearchTerm') ?? undefined,
+      status: mapped, descending: query(context, 'SortOrder')?.toLowerCase() === 'descending' }, context.signal);
+    return { ...result, Items: result.Items.map(managedChannel) };
+  }, { ...elevated, abortOnDisconnect: true });
+  add('POST', '/LiveTv/Manage/Channels/{id}/Disabled', async context => {
+    if (!context.embyClient) return notFound();
+    const disabled = booleanValue(query(context, 'Disabled'), 'Disabled');
+    if (disabled === undefined) throw new BindingError('Disabled', 'A disabled state is required.');
+    const management = nullable(context, 'ManagementId');
+    if (!management) throw new BindingError('ManagementId', 'A management ID is required.');
+    return managedChannel(await liveTvManagement.update(context.params.id, management, { disabled }, context.signal));
+  }, elevated);
+  add('POST', '/LiveTv/Manage/Channels/{id}/SortIndex', async context => {
+    if (!context.embyClient) return notFound();
+    const position = integerValue(query(context, 'NewIndex'), 'NewIndex');
+    if (position === undefined) throw new BindingError('NewIndex', 'A channel position is required.');
+    const management = nullable(context, 'ManagementId');
+    if (!management) throw new BindingError('ManagementId', 'A management ID is required.');
+    await liveTvManagement.update(context.params.id, management, { position }, context.signal);
+    return noContent();
+  }, elevated);
 }

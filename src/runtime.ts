@@ -16,6 +16,10 @@ import { LiveTvRecordingsService } from './library/live-tv-recordings-service.js
 import { LiveTvRecordingFolders } from './library/live-tv-recording-folders.js';
 import { LiveTvSourcesService } from './library/live-tv-sources-service.js';
 import { LiveTvTunerService } from './library/live-tv-tuner-service.js';
+import { LiveTvChannelManagement, guidePreferences } from './library/live-tv-channel-management.js';
+import { channelDisabled } from './database/live-tv-channel-preferences.js';
+import { guideChannelId } from './library/live-tv-guide-channel.js';
+import { idKey } from './library/records.js';
 import { LiveTvGuideService } from './library/live-tv-guide-service.js';
 import { LiveTvGuideImages } from './library/live-tv-guide-images.js';
 import { LiveTvMediaSources } from './library/live-tv-media-sources.js';
@@ -797,19 +801,22 @@ export async function createRuntime(options: RuntimeOptions) {
   if (liveTvRecordingFolders) rollback.push(() => liveTvRecordingFolders.close());
   liveTvRecordingFolders?.start();
   let liveTvTuners: LiveTvTunerService | undefined, liveTvGuideImages: LiveTvGuideImages | undefined,
-    liveTvGuide: LiveTvGuideService | undefined,
+    liveTvGuide: LiveTvGuideService | undefined, liveTvManagement: LiveTvChannelManagement | undefined,
     guideTaskConfiguration: ReturnType<LiveTvService['admitRead']> | undefined, liveTvDvr: LiveTvDvr | undefined;
   const hasItemCreation = (service: LibraryService): service is LibraryService & { itemCreation: ItemCreationService } =>
     service.itemCreation !== undefined;
   if (liveTvRecordingFolders && hasCachePath(applicationPaths) && libraryContext && itemCreation && hasItemCreation(library)
     && itemDeletion && metadataScanner && metadataUpdates) {
     const sources = liveTvSources = new LiveTvSourcesService({ liveTv, plugins, onError,
+      guidePreferences: guidePreferences(store),
       getCulture: () => localization.context.culture,
       refreshGuide: () => { void tasks.cancelIfRunningAndQueue(refreshGuideTaskId).catch(error => {
         if (failureProperty(error, 'code') !== 'cancelled') onError?.(error);
       }); } });
     rollback.push(() => sources.close());
-    const tuners = liveTvTuners = new LiveTvTunerService({ plugins, sources, liveTv, onError });
+    const tuners: LiveTvTunerService = liveTvTuners = new LiveTvTunerService({ plugins, sources, liveTv, onError,
+      isDisabled: (external, signal) => store.run(db => channelDisabled(db, idKey(guideChannelId(tuners.name, external))), { signal }) });
+    liveTvManagement = new LiveTvChannelManagement({ store, serverId, tuners, sources });
     rollback.push(() => tuners.close());
     const mediaSources = liveTvMediaSources = new LiveTvMediaSources({ tuners, library, onError,
       getLocalApiUrl: () => listenerHost.getListeningApiUrl('127.0.0.1') });
@@ -964,7 +971,7 @@ export async function createRuntime(options: RuntimeOptions) {
       readFingerprint(probe, playback.accessPath(item), start, duration, signal)),
     readSegmentCreditFrames: probe && ((item: SegmentItem, start: number, duration: number, signal?: AbortSignal) =>
       readCreditFrames(probe, playback.accessPath(item), start, duration, signal)),
-    channels, liveTv, liveTvTimers, liveTvDvr, liveTvRecordings, liveTvRecordingFolders, liveTvSources, liveTvTuners,
+    channels, liveTv, liveTvTimers, liveTvDvr, liveTvRecordings, liveTvRecordingFolders, liveTvSources, liveTvTuners, liveTvManagement,
     liveTvMediaSources, liveStreams, liveStreamProbe, liveTvGuide, liveTvGuideImages, cleanDatabasePostScanTask,
     splashscreen, branding, libraryOptionsStore, libraryConfiguration, mediaStorage: { vfs, identityMap }, collections, collectionPostScanTask,
     linkedChildren, runWithContext: contextLoader && (<Result>(operation: () => Result) => contextLoader.withScope(operation)), loadContext,

@@ -1,4 +1,4 @@
-import { BindingError } from './binding.js';
+import { BindingError, member } from './binding.js';
 import { bindJsonModel, validateJsonModel, type JsonModelObjectRule, type JsonModelRule, type JsonModelSchema } from './json-model-binding.js';
 import { liveTvConfigurationDefinitions } from './live-tv-configuration-binding.js';
 
@@ -31,4 +31,19 @@ export function bindSetChannelMapping(body: unknown, source?: string | null) {
   const value = bindMapping(body, source);
   if (!isSetChannelMapping(value)) throw new TypeError('Expected validated channel mapping fields.');
   return value;
+}
+
+export function bindManagedChannelMapping(body: unknown) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BindingError('dto', 'A channel mapping is required.');
+  function field(value: unknown, name: string) {
+    if (value == null || value === '') return null;
+    if (typeof value !== 'string' || value.includes('\0') || !value.trim()) throw new BindingError(name, 'Invalid channel mapping.');
+    return value;
+  }
+  const TunerChannelId = field(member(body, 'TunerChannelId'), 'TunerChannelId');
+  if (!TunerChannelId) throw new BindingError('TunerChannelId', 'A management ID is required.');
+  const ProviderId = field(member(body, 'ProviderId'), 'ProviderId');
+  // The disabled selector still contains the last channel after choosing None.
+  const ProviderChannelId = ProviderId === 'none' ? null : field(member(body, 'ProviderChannelId'), 'ProviderChannelId');
+  return { ProviderId, TunerChannelId, ProviderChannelId };
 }

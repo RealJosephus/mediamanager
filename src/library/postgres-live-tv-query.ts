@@ -56,6 +56,7 @@ export function visitPostgresPrograms(database: PostgresDatabase, query: Postgre
     sortby: query.sortby?.length ? query.sortby : ['StartDate'],
     sortorder: query.sortby?.length ? query.sortorder : ['Ascending'] }, {
     scope: { topParentIds: [rootId!] }, userId, visibility, includeOwnedItems: true, includeAlternateVersions: true,
+    liveTvSelection: { schema: database.controlSchema, key: 'ChannelId' },
   }, visit);
 }
 
@@ -86,6 +87,7 @@ function channelSelection(database: PostgresDatabase, query: ChannelQuery,
   const { enablefavoritesorting: _favoriteSorting, addcurrentprogram: _currentProgram, guidecategories, ...filters } = query;
   const options = { scope: { topParentIds: [rootId!] }, userId, visibility, includeOwnedItems: true, includeAlternateVersions: true };
   return { filters: { ...filters, includeitemtypes: ['LiveTvChannel'] }, options: {
+    liveTvSelection: { schema: database.controlSchema, key: 'Id' as const, orderIndex: query.sortby?.indexOf('DefaultChannelOrder') },
     ...options, itemIdsPlan: guidecategories?.length ? guideChannels(database, guidecategories, options) : null,
   } };
 }
@@ -102,6 +104,11 @@ export async function queryPostgresChannels(database: PostgresDatabase, query: C
   if (query.enablefavoritesorting) { sortby.unshift('IsFavoriteOrLiked'); sortorder.unshift('Descending'); }
   sortby.push('SortName'); sortorder.push('Ascending');
   const { filters, options } = channelSelection(database, query, scope);
+  const index = sortby.indexOf('DefaultChannelOrder');
+  if (index >= 0) {
+    options.liveTvSelection.orderIndex = index;
+    for (let i = 0; i < sortby.length; i++) if (sortby[i] === 'DefaultChannelOrder') sortby[i] = 'SortName';
+  }
   return queryPostgresItemPage(database, { ...filters, startindex: Math.max(0, query.startindex ?? 0), sortby, sortorder }, options);
 }
 
@@ -128,6 +135,7 @@ export function visitPostgresRecommendedPrograms(database: PostgresDatabase, que
   rootId, userId, visibility, configuration = {},
 }: RecommendedQueryScope, visit: ProgramVisitor) {
   const options = { scope: { topParentIds: [rootId!] }, userId, visibility,
+    liveTvSelection: { schema: database.controlSchema, key: 'ChannelId' as const },
     includeOwnedItems: true, includeAlternateVersions: true, includeOrdinal: true };
   const baseQuery = { ...query, includeitemtypes: ['LiveTvProgram'], sortby: ['StartDate'], sortorder: ['Ascending'] };
   if (query.isairing !== true) return visitPostgresItemPages(database, baseQuery, options, visit);

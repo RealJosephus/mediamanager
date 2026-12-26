@@ -123,6 +123,8 @@ interface PlaylistSharing {
 }
 
 export interface ItemQueryOptions {
+  /** Apply per-station tuning preferences before counting or paging a guide query. */
+  liveTvSelection?: { schema: string; key: 'Id' | 'ChannelId' | 'TvItem'; orderIndex?: number };
   scope?: ItemQueryScope;
   userId?: string | null;
   includeOwnedItems?: boolean;
