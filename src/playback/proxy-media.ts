@@ -1,4 +1,4 @@
-import { vintWidth } from '@mediamanager/proxy';
+import { mediaResponseBody, vintWidth } from '@mediamanager/proxy';
 import { httpError } from '../http/binding.js';
 
 const clusterId = [0x1f, 0x43, 0xb6, 0x75];
@@ -6,9 +6,9 @@ const clusterId = [0x1f, 0x43, 0xb6, 0x75];
 /** Leave the response uncommitted until the proxy supplies media. A compact
  * window starts with an unknown-size Cluster and has a nonempty payload, even
  * when no media blocks survive track selection. Retain at most its EBML header. */
-export async function* proxyMedia(response: Response, window: boolean) {
-  const reader = response.body?.getReader();
-  if (!reader) throw httpError(502, 'The stream proxy returned no media.');
+export async function* proxyMedia(response: Response, window: boolean, signal: AbortSignal) {
+  if (!response.body) throw httpError(502, 'The stream proxy returned no media.');
+  const reader = mediaResponseBody(response.body, signal).getReader();
   const prefix = window ? new Uint8Array(12) : undefined;
   let size = 0, target = 5, started = false;
   try {
@@ -36,5 +36,10 @@ export async function* proxyMedia(response: Response, window: boolean) {
     if (!started && (window || response.headers.get('Content-Length') !== '0')) {
       throw httpError(502, 'The stream proxy returned an empty or truncated media response.');
     }
-  } finally { reader.releaseLock(); }
+  } finally {
+    // A bad header or an early iterator return can leave unread bytes even
+    // when the transport has already stopped observing its fetch signal.
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
 }

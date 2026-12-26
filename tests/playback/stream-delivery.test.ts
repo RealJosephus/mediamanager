@@ -196,7 +196,7 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
   assert.ok(requests.slice(mediaStart).every(row => Array.isArray(row) && row[0] === 'PrivateMediaClient/1' && row[3] === undefined));
 });
 
-test('the proxy must return an unknown-size Cluster and a payload before the response is committed', async () => {
+test('the proxy must return an unknown-size Cluster and a payload before the response is committed', async t => {
   const cluster = [0x1f, 0x43, 0xb6, 0x75];
   const read = async (input: number[]) => {
     const body = new ReadableStream<Uint8Array>({
@@ -206,7 +206,7 @@ test('the proxy must return an unknown-size Cluster and a payload before the res
       },
     });
     const bytes = [];
-    for await (const part of proxyMedia(new Response(body), true)) bytes.push(...part);
+    for await (const part of proxyMedia(new Response(body), true, t.signal)) bytes.push(...part);
     return bytes;
   };
   for (const width of [1, 2, 4, 8]) {
@@ -217,6 +217,35 @@ test('the proxy must return an unknown-size Cluster and a payload before the res
   }
   for (const bad of [[0x18, 0x53, 0x80, 0x67, 0xff], [...cluster, 0], [...cluster, 0x83], [...cluster, 0x7f, 0xfe]]) {
     await assert.rejects(read([...bad, 0xe7, 0x81, 0x00]));
+  }
+});
+
+test('server relays release stalled, malformed and abandoned bodies without expiring paused consumers', { timeout: 5000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const phase of ['cancel', 'malformed', 'stalled', 'return']) {
+    const lifetime = new AbortController();
+    let released = 0;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(Uint8Array.of(17)); },
+      cancel() { released++; return new Promise<void>(() => {}); },
+    }, { highWaterMark: 0 });
+    const stream = proxyMedia(new Response(body), phase === 'malformed', lifetime.signal);
+    if (phase === 'malformed') await assert.rejects(stream.next(), /Invalid proxy Cluster header/u);
+    else {
+      assert.deepEqual((await stream.next()).value, Uint8Array.of(17));
+      t.mock.timers.tick(60000);
+      assert.equal(released, 0);
+      if (phase === 'return') await stream.return();
+      else {
+        const read = stream.next();
+        await new Promise(resolve => setImmediate(resolve));
+        if (phase === 'cancel') lifetime.abort();
+        else t.mock.timers.tick(15000);
+        await assert.rejects(read, { name: phase === 'cancel' ? 'AbortError' : 'TimeoutError' });
+      }
+    }
+    assert.equal(body.locked, false);
+    assert.equal(released, 1);
   }
 });
 

@@ -242,7 +242,7 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
           ...deliveryResponseHeaders.map(name => name.toLowerCase())].includes(key) && key !== 'x-stream-strip-mode')),
       ...(contentLength !== undefined && { 'content-length': String(contentLength) }), ...modeHeaders('proxy-via-server') };
       return { statusCode: upstream.status, headers: forwarded, contentLength,
-        stream: proxyMedia(upstream, !!window), close() { lifetime.abort(); } };
+        stream: proxyMedia(upstream, !!window, signal), close() { lifetime.abort(); } };
     }, { contentType });
     // Give the mounted source a chance to respond inside the player's 15 s
     // window. The opening deadline must never truncate a playing stream.
