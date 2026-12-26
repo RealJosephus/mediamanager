@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestApplication } from '../helpers/application.ts';
 import { nativeGuid, wireGuid } from '../../src/users/native.js';
+import { PlaylistAccessError } from '../../src/library/playlist-access.js';
 
 const ids = {
   owner: '81000000000000000000000000000001',
@@ -51,6 +52,25 @@ async function fixture({ playlists, auth = {}, onError = () => {} }: {
     close: () => new Promise<Error | undefined>(resolve => application.server.close(resolve))
   };
 }
+
+test('playlist access decisions use native controller results and unrelated provider failures remain observable', async () => {
+  let errors = 0;
+  const application = await fixture({ onError: () => { errors++; }, playlists: {
+    async getSnapshot() { throw new PlaylistAccessError('Playlist not found'); },
+    getUser() { throw new PlaylistAccessError('User permissions not found'); },
+    async removeUser() { throw new PlaylistAccessError('Forbidden'); },
+    async getItems() { throw Object.assign(new Error('Private provider path'), { status: 404 }); },
+  } });
+  try {
+    const path = '/Playlists/' + ids.playlist, share = path + '/Users/' + ids.other;
+    assert.deepEqual(await application.request(path), { status: 404, data: 'Playlist not found' });
+    assert.deepEqual(await application.request(share), { status: 404, data: 'User permissions not found' });
+    assert.deepEqual(await application.request(share, { method: 'DELETE' }), { status: 403, data: '' });
+    assert.equal(errors, 0);
+    assert.deepEqual(await application.request(path + '/Items'), { status: 404, data: 'Error processing request.' });
+    assert.equal(errors, 1);
+  } finally { await application.close(); }
+});
 
 test('playlist HTTP contract binds creation parameters and every managed playlist operation', async () => {
   const calls: Array<unknown[]> = [];

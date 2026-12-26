@@ -9,6 +9,7 @@ import { cleanValue, idKey, libraryError, mapRecord, nonemptyId, sameId, unsuppo
 import { networkXmlSpool, validateXmlSpoolRoot } from '../metadata/local-xml-sinks.js';
 import { validManagedFileName, type MetadataRegistry } from '../metadata/registry.js';
 import { canEditPlaylist } from './permissions.js';
+import { PlaylistAccessError } from './playlist-access.js';
 import { resolvePlaylistMove, resolvePlaylistRemoval } from './postgres-emby-playlist-query.js';
 import { buildPostgresPlaylistVisibility, queryPostgresDeletedUserPlaylistBatch,
   queryPostgresPlaylistAccess, queryPostgresPlaylistAccessBatch,
@@ -331,7 +332,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
     const state = await this.#state(db, user, { includeUserData, ids: [id] });
     const playlist = state.byId.get(idKey(id));
     if (!playlist || playlist.Type !== 'Playlist' || visible && !await this.#visible(playlist, user, state)) {
-      throw libraryError(404, 'Playlist not found');
+      throw new PlaylistAccessError('Playlist not found');
     }
     requireShares(playlist);
     return { playlist, state };
@@ -340,7 +341,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
   async #postgresPlaylistShell(db: PostgresDatabase, id: string) {
     const row = (await loadPostgresRowsByIds(db, [id]))[0];
     const playlist = row && this.#record(row);
-    if (!playlist || playlist.Type !== 'Playlist') throw libraryError(404, 'Playlist not found');
+    if (!playlist || playlist.Type !== 'Playlist') throw new PlaylistAccessError('Playlist not found');
     requireShares(playlist);
     const parentRow = nonemptyId(playlist.ParentId)
       ? (await loadPostgresRowsByIds(db, [playlist.ParentId]))[0] : null;
@@ -389,11 +390,11 @@ export class PlaylistService<State extends PlaylistState<State>> {
       const state = await this.library.load(db, user, { baseRows: graph });
       try{if (!await this.library.isItemVisible(shell.playlist, user, state, {
         playlistVisibilityChecked: true,
-      })) throw libraryError(404, 'Playlist not found');}finally{await state.dispose();}
+      })) throw new PlaylistAccessError('Playlist not found');}finally{await state.dispose();}
     }
     if (!await queryPostgresPlaylistAccess(db, shell.playlist, {
       ...paths, user, visibility,
-    })) throw libraryError(404, 'Playlist not found');
+    })) throw new PlaylistAccessError('Playlist not found');
     return { ...shell, navigationRows, visibility };
   }
 
@@ -575,8 +576,8 @@ export class PlaylistService<State extends PlaylistState<State>> {
     try {
       committed = await this.store.transaction(async db => {
         const { playlist, state } = await this.#playlist(db, nativeGuid(id), user);
-        if (ownerOnly ? !sameId(playlist.OwnerUserId, user!.Id) : !this.#canEdit(playlist, user)) throw libraryError(403, 'Forbidden');
-        if (sharing && !sameId(playlist.OwnerUserId, user!.Id) && !user!.Policy?.IsAdministrator) throw libraryError(403, 'Forbidden');
+        if (ownerOnly ? !sameId(playlist.OwnerUserId, user!.Id) : !this.#canEdit(playlist, user)) throw new PlaylistAccessError('Forbidden');
+        if (sharing && !sameId(playlist.OwnerUserId, user!.Id) && !user!.Policy?.IsAdministrator) throw new PlaylistAccessError('Forbidden');
         if (check) check((await this.#playlistSnapshot(db, playlist, false)).revision);
         if (target && playlist.Path !== target.plan.identityPath) throw libraryError(409, 'The playlist path changed before saving.');
         const destination = target ?? await this.#writeTarget(playlist);
@@ -773,9 +774,9 @@ export class PlaylistService<State extends PlaylistState<State>> {
     return this.#enqueue(async () => {
       const playlist = await this.store.transaction(async db => {
         const { playlist } = await this.#playlist(db, nativeGuid(id), user);
-        if (!this.#canEdit(playlist, user)) throw libraryError(403, 'Forbidden');
+        if (!this.#canEdit(playlist, user)) throw new PlaylistAccessError('Forbidden');
         if (sharing && !sameId(playlist.OwnerUserId, user!.Id) && !user!.Policy?.IsAdministrator) {
-          throw libraryError(403, 'Forbidden');
+          throw new PlaylistAccessError('Forbidden');
         }
         return playlist;
       }, { signal, readOnly: true, isolation: 'read-committed', lockTimeoutMs: 250 });
@@ -804,7 +805,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
   async getUsers(id: string, { user, signal }: UserOptions = {}) {
     return this.store.run(async db => {
       const { playlist } = await this.#postgresPlaylistRead(db, nativeGuid(id), user);
-      if (!sameId(playlist.OwnerUserId, user!.Id)) throw libraryError(403, 'Forbidden');
+      if (!sameId(playlist.OwnerUserId, user!.Id)) throw new PlaylistAccessError('Forbidden');
       return playlist.Shares.map(wireShare);
     }, { signal, readOnly: true, lockTimeoutMs: 250 });
   }
@@ -821,8 +822,8 @@ export class PlaylistService<State extends PlaylistState<State>> {
       const share = playlist.Shares.find(entry => sameId(shareField(entry, 'UserId'), target));
       const permitted = playlist.Shares.some(entry => shareField(entry, 'CanEdit') === true && sameId(shareField(entry, 'UserId'), user!.Id))
         || sameId(target, user!.Id);
-      if (!permitted) throw libraryError(403, 'Forbidden');
-      if (!share) throw libraryError(404, 'User permissions not found');
+      if (!permitted) throw new PlaylistAccessError('Forbidden');
+      if (!share) throw new PlaylistAccessError('User permissions not found');
       return wireShare(share);
     }, { signal, readOnly: true, lockTimeoutMs: 250 });
   }
@@ -847,7 +848,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
       await this.#edit(id, user, playlist => {
         const shares = [...playlist.Shares];
         const existing = shares.findIndex(entry => sameId(shareField(entry, 'UserId'), targetUser));
-        if (existing < 0) throw libraryError(404, 'User permissions not found');
+        if (existing < 0) throw new PlaylistAccessError('User permissions not found');
         shares.splice(existing, 1);
         return { shares };
       }, { signal });
@@ -862,7 +863,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
       const playlistId = nativeGuid(id);
       const { playlist, navigationRows, visibility } = await this.#postgresPlaylistRead(db, playlistId, user);
       if (!(playlist.OpenAccess === true || sameId(playlist.OwnerUserId, user!.Id)
-        || playlist.Shares.some(share => sameId(shareField(share, 'UserId'), user!.Id)))) throw libraryError(403, 'Forbidden');
+        || playlist.Shares.some(share => sameId(shareField(share, 'UserId'), user!.Id)))) throw new PlaylistAccessError('Forbidden');
       const Items=[];let offset=Math.max(0,startIndex??0),remaining=limit==null?Infinity:Math.max(0,limit),total=0;
       for (;;) {
       const page = await queryPostgresPlaylistPage(db, playlist.Id, { visibility, startIndex: offset,
@@ -892,7 +893,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
   async addInfo(id: string, itemIds: readonly unknown[], { user }: UserOptions = {}) {
     return this.#enqueue(async db => {
       const { playlist } = await this.#playlist(db, nativeGuid(id), user);
-      if (!this.#canEdit(playlist, user)) throw libraryError(403, 'Forbidden');
+      if (!this.#canEdit(playlist, user)) throw new PlaylistAccessError('Forbidden');
       const additions = await this.#expand(itemIds.map(nativeGuid), user, { deferRelatedNameAccess: true });
       if (!additions.count) return { ContainsDuplicates: false, ItemCount: 0 };
       const current = await this.#currentLinks(db, playlist.Id);
@@ -910,7 +911,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
     const nativeItemIds = itemIds.map(nativeGuid);
     const { playlist, state, additions } = await this.store.run(async db => {
       const { playlist, state } = await this.#playlist(db, nativeGuid(id), user);
-      if (!this.#canEdit(playlist, user)) throw libraryError(403, 'Forbidden');
+      if (!this.#canEdit(playlist, user)) throw new PlaylistAccessError('Forbidden');
       const additions = await this.#expand(nativeItemIds, user, { deferRelatedNameAccess: true });
       return { playlist, state, additions };
     });
@@ -947,11 +948,11 @@ export class PlaylistService<State extends PlaylistState<State>> {
           const result = isApiKey ? await this.#playlist(db, playlistId, null, { visible: false })
             : await this.#playlist(db, playlistId, user);
           const { playlist, state } = result;
-          if ((!isApiKey || embyEntries) && !this.#canEdit(playlist, user)) throw libraryError(403, 'Forbidden');
+          if ((!isApiKey || embyEntries) && !this.#canEdit(playlist, user)) throw new PlaylistAccessError('Forbidden');
           let exclusion: Parameters<typeof playlistStoredLinksPlan>[2];
           if (embyEntries) {
             const saved = await this.#postgresPlaylistRead(db, playlistId, user);
-            if (!canEditPlaylist(saved.playlist, user)) throw libraryError(403, 'Forbidden');
+            if (!canEditPlaylist(saved.playlist, user)) throw new PlaylistAccessError('Forbidden');
             exclusion = { excludeSortOrders: await resolvePlaylistRemoval(db, saved.playlist, saved.visibility, entryIds) };
           } else exclusion = { excludeChildIds: entryIds.map(String) };
           const destination = await this.#writeTarget(playlist);
@@ -1005,12 +1006,12 @@ export class PlaylistService<State extends PlaylistState<State>> {
       try {
         committed = await this.#editMembership(async db => {
           const { playlist, state } = await this.#playlist(db, nativeGuid(id), user);
-          if (!this.#canEdit(playlist, user)) throw libraryError(403, 'Forbidden');
+          if (!this.#canEdit(playlist, user)) throw new PlaylistAccessError('Forbidden');
           const currentLinks = await this.#currentLinks(db, playlist.Id);
           let positions;
           if (embyEntries) {
             const saved = await this.#postgresPlaylistRead(db, playlist.Id, user);
-            if (!canEditPlaylist(saved.playlist, user)) throw libraryError(403, 'Forbidden');
+            if (!canEditPlaylist(saved.playlist, user)) throw new PlaylistAccessError('Forbidden');
             positions = await resolvePlaylistMove(db, saved.playlist, saved.visibility, entryId, newIndex);
           } else positions = await this.#mediaMove(db, playlist, user, currentLinks, entryId, newIndex);
           if (!positions) return null;

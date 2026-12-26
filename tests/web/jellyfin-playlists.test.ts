@@ -184,7 +184,9 @@ test('Jellyfin Web honors an ordinary listener’s private playlist grant when m
   const grant = path + '/Users/' + listener.Id;
   // The imported administrator created this private list for the browser
   // account. Only the owner sees it and can publish shares.
-  assert.equal((await fixture.administratorRequest(grant, { method: 'POST', body: { CanEdit: true } })).status, 404);
+  const hidden = await fixture.administratorRequest(grant, { method: 'POST', body: { CanEdit: true } });
+  assert.equal(hidden.status, 404);
+  assert.equal(await hidden.text(), 'Playlist not found');
   const ids = order.map(song => song.Id);
   const linked = path + '/Items';
   const rows = (page: Page) => page.locator('#itemDetailPage:visible #childrenContent .listItem');
@@ -247,7 +249,9 @@ test('Jellyfin Web honors an ordinary listener’s private playlist grant when m
   const shares = await owner(path + '/Users');
   assert.equal(shares.status, 200);
   assert.deepEqual(await shares.json(), []);
-  assert.equal((await readerRequest(linked)).status, 404);
+  const revoked = await readerRequest(linked);
+  assert.equal(revoked.status, 404);
+  assert.equal(await revoked.text(), 'Playlist not found');
   check({ playlistId, ids, listener: listener.Id });
 });
 

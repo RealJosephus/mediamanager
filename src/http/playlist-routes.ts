@@ -3,6 +3,7 @@ import { bindJsonModel, validateJsonModel, type JsonModelObjectRule, type JsonMo
 import { enumName, mediaTypes } from '../sessions/binding.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { itemImageTypes } from '../library/dto.js';
+import { PlaylistAccessError } from '../library/playlist-access.js';
 import { controllerItemFields } from './item-fields.js';
 import { embyListMembers } from './list-members.js';
 import { configurationCheck, resourceSnapshot } from './configuration-revision.js';
@@ -132,9 +133,14 @@ interface PlaylistRouteService {
 }
 
 export function registerPlaylistRoutes(add: RouteRegistrar, { playlists, users }: { playlists?: PlaylistRouteService; users: Pick<UserService, 'getUser'> }) {
-  const service = () => {
+  const invoke = async <T>(action: (service: PlaylistRouteService) => T) => {
     if (!playlists) throw Object.assign(new Error('Managed playlists require persistent application paths.'), { status: 501 });
-    return playlists;
+    try { return await action(playlists); }
+    catch (error) {
+      if (!(error instanceof PlaylistAccessError)) throw error;
+      if (error.status === 403) throw new HttpResult(403);
+      throw new HttpResult(404, error.message, { text: true });
+    }
   };
   async function effectiveUser(context: Pick<RouteContext, 'auth'>, requested: string | null | undefined) {
     let id = requested;
@@ -155,47 +161,47 @@ export function registerPlaylistRoutes(add: RouteRegistrar, { playlists, users }
     const user = await effectiveUser(context, query.userId ?? body?.UserId);
     const name = query.name ?? body?.Name;
     if (name == null) throw Object.assign(new Error('A playlist name is required.'), { status: 500 });
-    return service().create({ name, ids: query.ids.length ? query.ids : body?.Ids ?? [], user,
-      mediaType: query.mediaType ?? body?.MediaType, users: body?.Users ?? [], isPublic: body?.IsPublic ?? false });
+    return invoke(service => service.create({ name, ids: query.ids.length ? query.ids : body?.Ids ?? [], user,
+      mediaType: query.mediaType ?? body?.MediaType, users: body?.Users ?? [], isPublic: body?.IsPublic ?? false }));
   }, { body: true, optionalBody: true, bindBody: bindCreateBody, bindQuery: bindCreateQuery });
 
   add('GET', '/Playlists/{playlistId}', async context => {
     const id = guidValue(context.params.playlistId, 'playlistId');
-    const { value, revision } = await service().getSnapshot(id, { user: currentUser(context) });
+    const { value, revision } = await invoke(service => service.getSnapshot(id, { user: currentUser(context) }));
     return context.embyClient ? value : resourceSnapshot(context.request, 'playlist/' + id, value, revision);
   });
 
   add('POST', '/Playlists/{playlistId}', async context => {
     const id = guidValue(context.params.playlistId, 'playlistId');
     const check = !context.embyClient && configurationCheck(context.request, 'playlist/' + id, value => value);
-    await service().update(id, {
+    await invoke(service => service.update(id, {
       user: currentUser(context), ...updateBody(context.body), ...(check ? { check } : {})
-    });
+    }));
     return noContent();
   }, { body: true, bodyParameter: 'updatePlaylistRequest' });
 
-  add('GET', '/Playlists/{playlistId}/Users', context => service().getUsers(
-    guidValue(context.params.playlistId, 'playlistId'), { user: currentUser(context) }));
+  add('GET', '/Playlists/{playlistId}/Users', context => invoke(service => service.getUsers(
+    guidValue(context.params.playlistId, 'playlistId'), { user: currentUser(context) })));
 
-  add('GET', '/Playlists/{playlistId}/Users/{userId}', context => service().getUser(
+  add('GET', '/Playlists/{playlistId}/Users/{userId}', context => invoke(service => service.getUser(
     guidValue(context.params.playlistId, 'playlistId'), guidValue(context.params.userId, 'userId'),
-    { user: currentUser(context) }));
+    { user: currentUser(context) })));
 
   add('POST', '/Playlists/{playlistId}/Users/{userId}', async context => {
-    await service().updateUser(guidValue(context.params.playlistId, 'playlistId'),
-      guidValue(context.params.userId, 'userId'), { user: currentUser(context), ...updateUserBody(context.body) });
+    await invoke(service => service.updateUser(guidValue(context.params.playlistId, 'playlistId'),
+      guidValue(context.params.userId, 'userId'), { user: currentUser(context), ...updateUserBody(context.body) }));
     return noContent();
   }, { body: true, bodyParameter: 'updatePlaylistUserRequest' });
 
   add('DELETE', '/Playlists/{playlistId}/Users/{userId}', async context => {
-    await service().removeUser(guidValue(context.params.playlistId, 'playlistId'),
-      guidValue(context.params.userId, 'userId'), { user: currentUser(context) });
+    await invoke(service => service.removeUser(guidValue(context.params.playlistId, 'playlistId'),
+      guidValue(context.params.userId, 'userId'), { user: currentUser(context) }));
     return noContent();
   });
 
   add('GET', '/Playlists/{playlistId}/AddToPlaylistInfo', async context => {
     const user = await effectiveUser(context, guidValue(queryValue(context.query, 'userId'), 'userId'));
-    return service().addInfo(guidValue(context.params.playlistId, 'playlistId'), commaGuidValues(context.query, 'ids'), { user });
+    return invoke(service => service.addInfo(guidValue(context.params.playlistId, 'playlistId'), commaGuidValues(context.query, 'ids'), { user }));
   });
   add('POST', '/Playlists/{playlistId}/Items', async context => {
     const input = embyListMembers(context.body, context.embyClient);
@@ -203,26 +209,26 @@ export function registerPlaylistRoutes(add: RouteRegistrar, { playlists, users }
     if (userId && input?.userId && userId !== input.userId) throw new BindingError('UserId', 'Conflicting user IDs.');
     const user = await effectiveUser(context, userId ?? input?.userId);
     const position = integerValue(queryValue(context.query, 'position'), 'position');
-    const count = await service().add(guidValue(context.params.playlistId, 'playlistId'),
-      input?.ids ?? commaGuidValues(context.query, 'ids'), { user, position, ...(input && { skipDuplicates: input.skipDuplicates }) });
+    const count = await invoke(service => service.add(guidValue(context.params.playlistId, 'playlistId'),
+      input?.ids ?? commaGuidValues(context.query, 'ids'), { user, position, ...(input && { skipDuplicates: input.skipDuplicates }) }));
     return input ? { ItemAddedCount: count } : noContent();
   }, { body: true, optionalBody: true });
 
   const removeItems = async (context: RouteContext) => {
     const entries = commaStringValues(context.query, 'entryIds');
-    await service().remove(guidValue(context.params.playlistId, 'playlistId'), entries, {
+    await invoke(service => service.remove(guidValue(context.params.playlistId, 'playlistId'), entries, {
       user: context.auth.User, isApiKey: context.auth.IsApiKey,
       ...(context.embyClient && entries.some(id => id.startsWith('p')) ? { embyEntries: true } : {}),
-    });
+    }));
     return noContent();
   };
   add('DELETE', '/Playlists/{playlistId}/Items', removeItems);
   add('POST', '/Playlists/{playlistId}/Items/Delete', removeItems);
 
   add('POST', '/Playlists/{playlistId}/Items/{itemId}/Move/{newIndex}', async context => {
-    await service().move(guidValue(context.params.playlistId, 'playlistId'), context.params.itemId,
+    await invoke(service => service.move(guidValue(context.params.playlistId, 'playlistId'), context.params.itemId,
       integerValue(context.params.newIndex, 'newIndex'), { user: currentUser(context),
-        ...(context.embyClient && context.params.itemId.startsWith('p') ? { embyEntries: true } : {}) });
+        ...(context.embyClient && context.params.itemId.startsWith('p') ? { embyEntries: true } : {}) }));
     return noContent();
   });
 
@@ -257,9 +263,9 @@ export function registerPlaylistRoutes(add: RouteRegistrar, { playlists, users }
       const key = firstKey.get(lower);
       if (filtered.length && key !== undefined) dtoOptions[key] = filtered.join(',');
     }
-    return service().getItems(guidValue(context.params.playlistId, 'playlistId'), {
+    return invoke(service => service.getItems(guidValue(context.params.playlistId, 'playlistId'), {
       user, startIndex, limit, dtoOptions, ...(context.embyClient ? { embyEntries: true } : {})
-    });
+    }));
   });
 
 }
