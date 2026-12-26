@@ -232,9 +232,9 @@ test('designated Jellyfin Web connects, logs in, browses home and persists a vis
       assert.equal(write.status(), 204);
       assert.equal(configure.status(), 204);
       assert.deepEqual(sectionValues(write.request().postDataJSON().CustomPrefs), requested);
-      const check = await fixture.administratorRequest(settings);
-      assert.equal(check.status, 200);
-      const prefs = (await check.json()).CustomPrefs;
+      const readback: Response = await fixture.administratorRequest(settings);
+      assert.equal(readback.status, 200);
+      const prefs: Record<string, string> = (await readback.json()).CustomPrefs;
       assert.equal(prefs[preference], 'true');
       const stored = sectionValues(prefs);
       assert.deepEqual(stored, requested.map((value, i) => value || defaults[i]));
