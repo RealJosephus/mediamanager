@@ -947,7 +947,7 @@ export class PluginHost {
       logger:{error:this.onError,warn:this.onError},
       register:async<Kind extends PluginExtensionKind>(kind: Kind,value: PluginExtensions[Kind])=>{
         if(!kinds.has(kind)||!object(value)||!scope.active)throw new TypeError('Invalid plugin extension registration.');
-        const entry: RegisteredExtension<Kind>={kind,value};
+        const entry: RegisteredExtension={kind,value};
         if(isExtensionKind(entry,'metadata'))validateMetadataExtension(entry.value);
         if(kind==='intro'&&typeof fields(value).getIntros!=='function')throw new TypeError('An intro provider requires getIntros.');
         if(kind==='mediaSegment' && (typeof value.name!=='string' || !value.name.trim()))throw new TypeError('A media segment provider requires a name.');
