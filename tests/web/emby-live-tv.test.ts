@@ -8,12 +8,79 @@ import { browserInputs } from '../../tools/validation/browser-inputs.ts';
 import { embyWebInputs } from '../../tools/validation/emby-web-inputs.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
 import { declareFileTestResource } from '../helpers/file-test-resource.ts';
+import { waitForTaskCompletion } from '../helpers/wait-for-reviewed-scan.ts';
+import { refreshGuideTaskId } from '../../src/tasks/refresh-guide-task.js';
 import { signInHostedServer, trackEmbyView } from './fixtures/emby-connection.mts';
 import { configureLiveTv, location, prepareOriginal, serveOriginal } from './fixtures/live-tv/scenario.mts';
 import { assertWebObservationsClean, createWebServerFixture, serveWebClient } from './web-fixture.ts';
 
 export const requiredValidationServices = ['postgres', 'currentNativeSqlite', 'embyWeb', 'browser'];
 const discovery = declareFileTestResource('hdhomerun-discovery-65001');
+
+async function manageChannel(page: Page, fixture: Awaited<ReturnType<typeof createWebServerFixture>>,
+  channel: { Id: string; Name: string }, output: string, steps: string[]) {
+  const response = (path: RegExp, method = 'GET') => page.waitForResponse(item => {
+    const url = new URL(item.url());
+    return url.origin === fixture.origin && path.test(url.pathname) && item.request().method() === method;
+  });
+  const url = new URL(page.url());
+  url.hash = '!/livetvsetup?tab=channels&serverId=' + fixture.source.serverId;
+  const [inventory] = await Promise.all([response(/\/LiveTv\/Manage\/Channels$/iu), page.goto(url.href)]);
+  assert.equal(inventory.status(), 200);
+  const listing = await inventory.json();
+  assert.equal(listing.TotalRecordCount, 1);
+  const [station] = listing.Items;
+  assert.equal(station.Id, channel.Id);
+  assert.equal(station.ListingsChannelId, 'web-original');
+  const row = page.locator('.listItem:visible:has(.chkItemCheckbox)').filter({ hasText: channel.Name });
+  await row.waitFor();
+  assert.ok((await row.innerText()).includes('Mapped to'));
+  steps.push('original-channel-list');
+  await page.screenshot({ path: path.join(output, 'channel-management.png') });
+  for (const disabled of [true, false]) {
+    const toggle = row.locator('label[data-action="toggleitemchecked"]');
+    const [changed] = await Promise.all([
+      response(new RegExp('/LiveTv/Manage/Channels/' + channel.Id + '/Disabled$', 'iu'), 'POST'), toggle.click(),
+    ]);
+    assert.equal(changed.status(), 200);
+    assert.equal(new URL(changed.url()).searchParams.get('ManagementId'), station.ManagementId);
+    assert.equal((await changed.json()).Disabled, disabled);
+    const read = await fixture.administratorRequest('/LiveTv/Channels?EnableImages=false');
+    assert.equal(read.status, 200);
+    assert.equal((await read.json()).TotalRecordCount, disabled ? 0 : 1);
+    await row.locator('.chkItemCheckbox' + (disabled ? ':not(:checked)' : ':checked')).waitFor({ state: 'attached' });
+    steps.push(disabled ? 'disabled-station' : 'restored-station');
+  }
+  const [options] = await Promise.all([response(/\/LiveTv\/ChannelMappingOptions$/iu),
+    row.locator('.listItemBodyText').filter({ hasText: channel.Name }).first().click()]);
+  assert.equal(options.status(), 200);
+  const form = page.locator('form:visible:has(.selectGuideDataProvider)').last();
+  await form.locator('.selectGuideChannel option[value="web-original"]').waitFor({ state: 'attached' });
+  assert.equal(await form.locator('.selectGuideChannel').inputValue(), 'web-original');
+  await form.locator('.selectGuideDataProvider').selectOption('none');
+  steps.push('opened-guide-assignment');
+  const watch = new AbortController();
+  try {
+    const [completion, mapped, metadata] = await Promise.all([
+      waitForTaskCompletion(fixture.application.tasks, refreshGuideTaskId, {
+        signal: AbortSignal.any([watch.signal, AbortSignal.timeout(60000)]),
+      }),
+      response(/\/LiveTv\/ChannelMappings$/iu, 'POST'),
+      response(new RegExp('/Items/' + channel.Id + '$', 'iu'), 'POST'),
+      page.locator('.btnSave:visible').last().click(),
+    ]);
+    assert.equal(mapped.status(), 200);
+    assert.equal((await mapped.json()).ChannelMappingStatus, 'Unmapped');
+    assert.equal(metadata.status(), 204);
+    assert.ok(completion);
+    assert.equal(completion[0].Result.Status, 'Completed');
+  } finally { watch.abort(); }
+  const guide = await fixture.administratorRequest('/LiveTv/Programs?ChannelIds=' + channel.Id);
+  assert.equal(guide.status, 200);
+  assert.deepEqual((await guide.json()).Items, []);
+  await row.waitFor();
+  steps.push('removed-guide-assignment');
+}
 
 test('hosted Emby Web reads the configured XMLTV guide and enforces the original viewer subscription boundary', {
   timeout: 240000,
@@ -104,6 +171,7 @@ test('hosted Emby Web reads the configured XMLTV guide and enforces the original
       steps.push('opened-program');
       await page.screenshot({ path: path.join(output, 'program.png') });
     }
+    await manageChannel(page, fixture, channel, output, steps);
     const expected = requests.filter(entry => registration(entry) && entry.method === 'POST' && [401, 404].includes(entry.status ?? 0));
     const unexpected = consoleErrors.filter(entry => {
       if (!registration(entry)) return true;
