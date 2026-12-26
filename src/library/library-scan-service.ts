@@ -41,7 +41,7 @@ interface ScanOptions {
 }
 interface ScanLifecycle<Result> {
   capabilities?: Readonly<Record<string, unknown>>;
-  run(options: { signal: AbortSignal; reportProgress: ReportScanProgress }): Result | PromiseLike<Result>;
+  run(options: { signal: AbortSignal; shutdownSignal: AbortSignal; reportProgress: ReportScanProgress }): Result | PromiseLike<Result>;
 }
 interface ScanServiceOptions<Result> {
   lifecycle?: ScanLifecycle<Result>;
@@ -308,7 +308,7 @@ export class LibraryScanService<Result = unknown> {
     const combined = signal ? AbortSignal.any([signal, this.#lifetime.signal]) : this.#lifetime.signal;
     checkAbort(combined);
     let progress = 0;
-    const result = await this.lifecycle.run({ signal: combined,
+    const result = await this.lifecycle.run({ signal: combined, shutdownSignal: this.#lifetime.signal,
       reportProgress: (value, detail) => {
         // Scheduled task observers retain their monotonic 0-99 contract;
         // the lifecycle owns native 0-100 phase arithmetic and traversal.

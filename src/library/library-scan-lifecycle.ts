@@ -1,4 +1,5 @@
 import { failureProperty } from '../core/operation-failure.js';
+import { checkAbort } from '../storage/errors.js';
 
 type ScanProgress = (value: number, detail?: unknown) => void;
 interface ScanRefreshOptions {
@@ -56,6 +57,7 @@ interface LibraryScanLifecycleOptions<Folder extends ScanFolder> {
 }
 interface ScanOperation {
   signal?: AbortSignal;
+  shutdownSignal?: AbortSignal;
   reportProgress?: ScanProgress;
 }
 
@@ -119,11 +121,14 @@ export class LibraryScanLifecycle<Folder extends ScanFolder = ScanFolder> {
     await host.clearIgnoreRuleCache();
   }
 
-  async runPostScanTasks({ signal, reportProgress = () => {} }: ScanOperation = {}) {
+  async runPostScanTasks({ signal, shutdownSignal, reportProgress = () => {} }: ScanOperation = {}) {
     // The native manager snapshots registrations before invoking any task.
     const tasks = [...this.postScanTasks];
     let completed = 0;
     for (const task of tasks) {
+      // Some native tasks deliberately ignore caller cancellation. During
+      // shutdown their dependencies have already stopped accepting new work.
+      checkAbort(shutdownSignal);
       const index = completed;
       try {
         if (task == null) throw new TypeError(`Cannot read properties of ${task} (reading 'run')`);
@@ -136,11 +141,12 @@ export class LibraryScanLifecycle<Folder extends ScanFolder = ScanFolder> {
       }
       reportProgress(++completed / tasks.length * 100);
     }
+    checkAbort(shutdownSignal);
     await this.host.updateInheritedValues();
     reportProgress(100);
   }
 
-  async run({ signal, reportProgress = () => {} }: ScanOperation = {}) {
+  async run({ signal, shutdownSignal, reportProgress = () => {} }: ScanOperation = {}) {
     this.isScanRunning = true;
     try {
       await this.host.clearIgnoreRuleCache();
@@ -158,7 +164,7 @@ export class LibraryScanLifecycle<Folder extends ScanFolder = ScanFolder> {
         reportProgress: (value, detail) => reportProgress(value * 0.96, detail) };
       await this.host.validateChildren(aggregate, scanOptions);
       reportProgress(96);
-      await this.runPostScanTasks({ signal, reportProgress: value => reportProgress(96 + value * 0.04) });
+      await this.runPostScanTasks({ signal, shutdownSignal, reportProgress: value => reportProgress(96 + value * 0.04) });
       reportProgress(100);
     } finally {
       await this.host.clearIgnoreRuleCache();

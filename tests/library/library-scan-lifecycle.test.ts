@@ -299,6 +299,36 @@ test('global coordinator delegates recursive aggregate traversal to the native l
   assert.ok(reported.includes(96)); assert.equal(reported.at(-1), 99);
 });
 
+for (const stage of ['traversal', 'first task', 'last task'] as const) {
+  test('scanner shutdown during ' + stage + ' drains the owner without admitting another post-scan operation', async () => {
+    const fixture = lifecycleFor({});
+    const entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+    const hold = async () => { entered.resolve(); await finish.promise; };
+    const started: string[] = [];
+    const validate = fixture.host.validateChildren;
+    fixture.host.validateChildren = async (item, options) => {
+      await validate(item, options);
+      if (stage === 'traversal' && options.recursive) await hold();
+    };
+    for (const name of ['first task', 'last task']) fixture.lifecycle.postScanTasks.push({ name, async run() {
+      started.push(name);
+      if (stage === name) await hold();
+    } });
+    const scanner = new LibraryScanService({ lifecycle: fixture.lifecycle });
+    const scan = assert.rejects(scanner.runCompleteScan(), { code: 'cancelled' });
+    await entered.promise;
+    const closing = scanner.close();
+    assert.equal(fixture.lifecycle.isScanRunning, true);
+    finish.resolve();
+    await Promise.all([closing, scan]);
+    assert.deepEqual(started, stage === 'traversal' ? [] : stage === 'first task' ? ['first task'] : ['first task', 'last task']);
+    assert.ok(!fixture.calls.some(call => call.action === 'update-inherited'));
+    assert.equal(fixture.calls.at(-1)?.action, 'monitor-start');
+    assert.equal(fixture.lifecycle.isScanRunning, false);
+    assert.deepEqual(fixture.diagnostics, []);
+  });
+}
+
 test('an uncaught aggregate validation failure restores monitoring and prevents post-scan cleanup', async () => {
   const fixture = lifecycleFor({ postTasks: [{ name: 'a' }] });
   const validate = fixture.host.validateChildren;
