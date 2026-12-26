@@ -139,5 +139,28 @@ export async function captureSearchHistory({ call, reader, other, token, otherTo
   await call('other-history-after-source-clear', recent(target), { token: otherToken });
   await call('clear-other-as-reader', target + '/RecentlySearched/Delete', { token, method: 'POST' });
   await call('other-history-after-cross-clear', recent(target));
+  // The account preferences pages use two independent history actions. Capture
+  // both HTTP forms and their effect alongside the search-history controls.
+  const playback = { ItemId: ids[0], MediaSourceId: ids[0], PlayMethod: 'DirectPlay', CanSeek: true,
+    PlaySessionId: '0123456789abcdef0123456789abcdef', IsPaused: true, AudioStreamIndex: 0, SubtitleStreamIndex: -1 };
+  for (const step of ['', '/Progress', '/Stopped']) {
+    await call('track-report' + step, '/Sessions/Playing' + step,
+      { token, method: 'POST', body: { ...playback, PositionTicks: step ? 2000000 : 0 } });
+  }
+  const readTrackState = (label: string) => call(label, user + '/Items/' + ids[0] + '?Fields=MediaSources', { token });
+  await readTrackState('tracks-before');
+  for (const kind of ['audio', 'subtitles', 'subtitle', 'video']) {
+    const route = '/TrackSelections/' + kind;
+    await call('track-' + kind + '-other', target + route + '/Delete', { token, method: 'POST' });
+    await call('track-' + kind + '-anonymous', user + route + '/Delete', { token: null, method: 'POST' });
+    await call('track-' + kind + '-self', user + route + '/Delete', { token, method: 'POST' });
+    await readTrackState('tracks-after-' + kind);
+    await call('track-' + kind + '-delete', user + route, { token, method: 'DELETE' });
+    await call('track-' + kind + '-admin', target + route + '/Delete', { method: 'POST' });
+  }
+  await call('disable-user-preferences', user + '/Policy', { method: 'POST', body: { ...reader.Policy, EnableUserPreferenceAccess: false } });
+  await call('track-restricted', user + '/TrackSelections/audio/Delete', { token, method: 'POST' });
+  await call('search-restricted', user + '/RecentlySearched/Delete', { token, method: 'POST' });
+  await call('restore-user-preferences', user + '/Policy', { method: 'POST', body: reader.Policy });
   await delay(800);
 }
