@@ -337,7 +337,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     if (context.embyClient && !context.auth.IsAdministrator && userId !== context.auth.UserId) {
       return embyTextResponse(403, `User ${context.auth.User?.Username} does not have access to ManageServer feature.`);
     }
-    const mode = context.params.type.toLowerCase();
+    const mode = context.params.type?.toLowerCase();
     if (mode !== 'audio' && mode !== 'subtitles') {
       await updateTarget(context, 'User configuration update not allowed');
       return context.embyClient ? embyTextResponse(400, 'Unrecognized track type: ' + context.params.type) : badRequest();
