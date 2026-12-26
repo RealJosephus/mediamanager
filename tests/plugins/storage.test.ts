@@ -271,6 +271,16 @@ test('nested storage views finish admitted listings on the old volume and resolv
   await storage.configure(initial);
   const { vfs, identityMap } = storage.fileSystem;
   const media = storage.mediaFileSystem.vfs;
+  const checkCapabilities = () => {
+    for (const files of [storage.fileSystem, storage.mediaFileSystem]) {
+      assert.ok('vfs' in files && 'identityMap' in files);
+      assert.ok('exportState' in files.identityMap && typeof files.identityMap.exportState === 'function');
+      assert.ok('list' in files.vfs && 'openReadSnapshot' in files.vfs);
+      assert.equal('unknownOperation' in files.vfs, false);
+    }
+    assert.ok('resolve' in storage.metadataVfs);
+  };
+  checkCapabilities();
   const { adapter } = vfs.resolve('/media');
   const listPage = adapter.listPage.bind(adapter);
   t.mock.method(adapter, 'listPage', async (...args: Parameters<typeof listPage>) => {
@@ -287,6 +297,7 @@ test('nested storage views finish admitted listings on the old volume and resolv
     caseSensitive: false, returnAccess: 'Keep both drive paths mounted.', purpose: 'library' });
   try {
     await storage.configure(swapped);
+    checkCapabilities();
     assert.notEqual(media.resolve('/media').adapter, adapter);
     assert.equal(identityMap.resolve({ identityPath: 'Z:\\Addition' }), '/addition');
     for (const view of [vfs, media]) {

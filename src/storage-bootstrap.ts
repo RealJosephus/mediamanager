@@ -209,8 +209,11 @@ const closedStorage = () => Object.assign(new StorageError('closed', 'Storage is
 function dynamic<T extends object>(resolve: () => T, methods: Partial<T> = {},
   withOwner?: (operation: () => unknown) => Promise<unknown>): T {
   const overrides: object = methods;
-  // The proxy provides the current instance's properties through its traps.
-  return new Proxy({}, { get(_object, key) {
+  // Capability checks must follow the same generation and overrides as
+  // reads, including methods inherited from the active adapter's prototype.
+  return new Proxy({}, { has(_object, key) {
+    return Object.hasOwn(overrides, key) || Reflect.has(resolve(), key);
+  }, get(_object, key) {
     if (Object.hasOwn(overrides, key)) return proxyProperties(overrides)[key];
     const owner = resolve(), value = proxyProperties(owner)[key];
     if (withOwner && typeof value === 'function' && generationIo.has(key)) return (...args: unknown[]) => withOwner(() => {
@@ -718,7 +721,9 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
     const mediaFileSystem = dynamic(() => activeOwner().mediaFileSystem, { vfs, identityMap }, withIo);
     const metadataPath = (owner: StorageGeneration, access: string) => owner.identityMap.projectAccessPath(access, owner.metadataIdentityMap);
     const projectedMethods = new Set<PropertyKey>(['resolve', 'resolveFileHandle', 'capabilities', 'stat', 'list', 'write', 'mkdir', 'delete']);
-    const metadataVfs = new Proxy({}, { get(_target, key) {
+    const metadataVfs = new Proxy({}, { has(_target, key) {
+      return Reflect.has(activeOwner().vfs, key);
+    }, get(_target, key) {
       const vfs = activeOwner().vfs, value = proxyProperties(vfs)[key];
       if (typeof value !== 'function') return value;
       if (key === 'openRead' || key === 'openResponse' || key === 'openReadSnapshot') {
