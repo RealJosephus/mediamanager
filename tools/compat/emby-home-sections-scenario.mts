@@ -151,6 +151,17 @@ export async function captureHomeSections({ call, reader, other, token, otherTok
   await move('first-pair', 0, [rows[2].Id, rows[1].Id]);
   await move('last-pair', rows.length - 1, [rows[2].Id, rows[1].Id]);
   await move('separated', 2, [rows[0].Id, selected.Id, 'unknown', rows[0].Id]);
+  // Repeat with a gap, a target inside the selection, and partial matches.
+  await move('gap', 3, [rows[0].Id, rows[1].Id]);
+  await move('mixed', 2, [selected.Id, rows[2].Id]);
+  await move('earlier', 1, [rows[4].Id, rows[1].Id]);
+  await move('pair-unknown', 3, [selected.Id, 'unknown']);
+  await move('pair-duplicate', 4, [selected.Id, selected.Id]);
+  await move('pair-same', 1, [rows[4].Id, rows[1].Id]);
+  await move('triple-down', 4, [rows[3].Id, selected.Id, rows[0].Id]);
+  await move('triple-up', 1, [rows[2].Id, rows[3].Id, rows[1].Id]);
+  await move('empty', 3, []);
+  await move('unknown', 3, ['unknown']);
   await restart();
   await read('position-restart');
 }
