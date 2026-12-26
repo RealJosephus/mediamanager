@@ -280,6 +280,25 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       const userId = this.#session(controllingSessionId).UserId;
       if (userId !== emptyGuid) command.ControllingUserId = userId;
     }
+    if (command.Command === 'SeekRelative') {
+      const session = this.#session(sessionId);
+      const generation = session.PlaybackGeneration;
+      await this.#assertControl(session, controllingSessionId);
+      const { PositionTicks: position, CanSeek: seekable } = session.PlayState;
+      if (this.#sessions.get(sessionId) !== session || generation !== session.PlaybackGeneration ||
+          !session.NowPlayingItem || !seekable || position == null || command.SeekPositionTicks == null) {
+        throw failure(400, 'The current playback position is unavailable for seeking.');
+      }
+      // Emby resolves the delta against its local clock. A Jellyfin player
+      // needs an absolute target based on its latest authorized report.
+      const requested = position + command.SeekPositionTicks;
+      const duration = int64(mediaProperty(session.NowPlayingItem, 'RunTimeTicks') ?? 0n);
+      const maximum = duration > 0n ? duration : 2n ** 63n - 1n;
+      const absolute = { ...command, Command: 'Seek',
+        SeekPositionTicks: requested < 0n ? 0n : requested > maximum ? maximum : requested };
+      return this.#deliver([...session.Controllers], 'Playstate', randomUUID().replaceAll('-', ''), absolute,
+        { signal, embyMessage: { type: 'Playstate', data: command } });
+    }
     return this.sendCommand(sessionId, 'Playstate', command, { controllingSessionId, signal });
   }
   async sendPlay(sessionId: string, data: PlayCommand, { controllingSessionId, signal }: SessionControlOptions = {}) {

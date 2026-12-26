@@ -57,8 +57,10 @@ export function registerSessionControlRoutes(add: RouteRegistrar, { sessions, hl
   const current = (context: Pick<RouteContext, 'auth' | 'remoteEndPoint'>) => sessions.logActivity(context.auth, { remoteEndPoint: context.remoteEndPoint });
   const nativeController = <Command extends object>(command: Command, id = emptyGuid) => ({ ...command, ControllingUserId: id });
   add('POST', '/Sessions/{sessionId}/Playing/{command}', async context => {
-    const command = enumeration(context.params.command, 'command', playstateCommands);
+    const command = context.embyClient && context.params.command.toLowerCase() === 'seekrelative'
+      ? 'SeekRelative' : enumeration(context.params.command, 'command', playstateCommands);
     const seek = ticks(context, 'seekPositionTicks');
+    if (command === 'SeekRelative' && seek == null) throw new BindingError('seekPositionTicks', 'The seekPositionTicks field is required.');
     await sessions.sendPlaystate(context.params.sessionId, { Command: command, SeekPositionTicks: seek, ControllingUserId: query(context, 'controllingUserId') }, { controllingSessionId: (await current(context)).Id, signal: context.signal });
     return noContent();
   });

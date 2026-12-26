@@ -875,11 +875,13 @@ test('Emby Web session events and fallback polling follow only the selected cont
     sockets.push(ws);
     const events: Update[] = [], lists: Session[][] = [];
     const commands: { Name: string; Arguments: Record<string, string>; ControllingUserId: string }[] = [];
+    const transports: { Command: string; SeekPositionTicks: number; ControllingUserId: string }[] = [];
     let barriers = 0;
     ws.on('message', raw => {
       const { MessageType, Data } = JSON.parse(raw.toString());
       if (MessageType === 'SessionEvents') events.push(Data);
       if (MessageType === 'GeneralCommand') commands.push(Data);
+      if (MessageType === 'Playstate') transports.push(Data);
       if (MessageType === 'Sessions') lists.push(Data);
       if (MessageType === 'KeepAlive') barriers++;
     });
@@ -909,7 +911,13 @@ test('Emby Web session events and fallback polling follow only the selected cont
     const capabilities = (enabled: boolean) => post('Capabilities/Full', { SupportsMediaControl: enabled, PlayableMediaTypes: ['Video'],
       SupportedCommands: [prefix ? 'SetShuffle' : 'SetShuffleQueue'] });
     await capabilities(true);
-    return { id: login.SessionInfo.Id, ws, send, barrier, events, lists, commands, next, post, sessions, poll, capabilities };
+    async function seek(target: string, offset?: string) {
+      const query = offset === undefined ? '' : '?SeekPositionTicks=' + offset;
+      const response = await fetch(origin + prefix + '/Sessions/' + target + '/Playing/seekrelative' + query, { method: 'POST', headers });
+      await response.arrayBuffer();
+      return response.status;
+    }
+    return { id: login.SessionInfo.Id, ws, send, barrier, events, lists, commands, transports, seek, next, post, sessions, poll, capabilities };
   }
   async function until(ready: () => boolean) {
     const deadline = AbortSignal.timeout(10000);
@@ -951,6 +959,28 @@ test('Emby Web session events and fallback polling follow only the selected cont
   assert.ok(other.lists.every(rows => rows.every(row => row.Id === screen.id && row.NowPlayingItem)));
   other.send('SessionsStop');
   await other.barrier();
+  assert.equal(await remote.seek(other.id, '5000000'), 403);
+  assert.equal(await remote.seek(screen.id), 400);
+  assert.equal(await native.seek(screen.id, '5000000'), 400);
+  assert.equal(await remote.seek(screen.id, '-7500000'), 204);
+  await until(() => screen.transports.length === 1);
+  assert.deepEqual(screen.transports[0], { Command: 'SeekRelative', SeekPositionTicks: -7500000, ControllingUserId: controlling });
+  assert.equal(await remote.seek(native.id, '5000000'), 400);
+  const nativePlayback = { ...playing, PlaySessionId: 'native', Item: { Id: id, Name: 'Movie', RunTimeTicks: 90000000 } };
+  await native.post('Playing', nativePlayback);
+  for (const [offset, position] of [['-5000000', 10000000], ['-9223372036854775808', 0], ['9223372036854775807', 90000000]] as const) {
+    assert.equal(await remote.seek(native.id, offset), 204);
+    await until(() => native.transports.length === 1);
+    assert.deepEqual(native.transports.shift(), { Command: 'Seek', SeekPositionTicks: position, ControllingUserId: controlling });
+  }
+  await native.post('Playing/Progress', { ...nativePlayback, PositionTicks: 30000000 });
+  assert.equal(await remote.seek(native.id, '5000000'), 204);
+  await until(() => native.transports.length === 1);
+  assert.equal(native.transports.shift()?.SeekPositionTicks, 35000000);
+  await native.post('Playing/Stopped', nativePlayback);
+  assert.equal(await remote.seek(native.id, '5000000'), 400);
+  await native.barrier();
+  assert.deepEqual(native.transports, []);
   playing.PositionTicks += 5000000;
   await screen.post('Playing/Progress', playing);
   assert.deepEqual(await remote.next('TimeUpdate'), { EventName: 'TimeUpdate', PositionTicks: playing.PositionTicks });
