@@ -518,6 +518,20 @@ try {
       })));
     const seen = new Set<string>();
     for (const page of menu) {
+      if (!page.Href && (page.Name === 'Transcoding' || page.Name === 'Hwa')) {
+        const resource = await call('admin-encoder-dashboard-' + page.Name, '/web/ConfigurationPage?name=' + page.Name);
+        // Inspect only the controller names referenced by the installed
+        // dashboard. Never load a controller in the capture process.
+        if (resource.status === 200) {
+          const scripts = new Set<string>();
+          for (const match of resource.bodyText.matchAll(/(?:__plugin\/|[?&]name=)([a-z0-9._-]+\.js)\b/giu)) {
+            if (match[1]) scripts.add(match[1]);
+          }
+          for (const script of scripts) {
+            await call('admin-encoder-controller-' + script, '/web/ConfigurationPage?name=' + encodeURIComponent(script));
+          }
+        }
+      }
       if (!page.Href || !/^\/?genericui\?PageId=/iu.test(page.Href)) continue;
       const id = new URLSearchParams(page.Href.split('?')[1]).get('PageId');
       if (!id || seen.has(id) || !/encod|decod|codec|transcod|accelerat|tone.?map|subtitleprocessing|videoprocess/iu.test(page.Name + ' ' + id)) continue;
