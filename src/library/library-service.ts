@@ -13,7 +13,7 @@ import { parentChainForItem, userRootItem } from './collection-membership.js';
 import type { CollectionState } from './collection-membership.js';
 import { canDeleteItem, hasFileProtocol } from './delete-permission.js';
 import { requireNativeList } from './item-relations.js';
-import { parseQuery, resolveOfficialRatingRanges, binaryCompare, type EmbyFacetPage } from './query.js';
+import { parseQuery, resolveOfficialRatingRanges, binaryCompare, type EmbyFacetPage, type EmbyTagPage } from './query.js';
 import { dtoOptions, prefetchPostgresDtoRelations, projectItem, projectUserData, projectSearchHints, mediaSources } from './dto.js';
 import { sortMediaSources } from './media-versions.js';
 import { selectDefaultTracks } from './media-streams.js';
@@ -71,7 +71,7 @@ import { buildPostgresEmbyMediaPage, projectsContainers } from './postgres-emby-
 import { buildPostgresEmbyPlaylistPage } from './postgres-emby-playlist-query.js';
 import { canEditPlaylist } from './permissions.js';
 import { queryPostgresLatestItems } from './postgres-latest-items-query.js';
-import { visitPostgresRecommendedPrograms, visitPostgresPrograms, queryPostgresChannels, queryPostgresCurrentPrograms,
+import { liveTvChannelTagPlan, visitPostgresRecommendedPrograms, visitPostgresPrograms, queryPostgresChannels, queryPostgresCurrentPrograms,
   queryPostgresExistingRecordingEpisodes } from './postgres-live-tv-query.js';
 import { queryPostgresProgramRecordingInfo, queryPostgresSeriesTimerProgramFilter } from './postgres-live-tv-state-query.js';
 import { queryPostgresRecordingFolderSources, orderPostgresRecordingFolders, createPostgresRecordingQuery } from './postgres-live-tv-recordings-query.js';
@@ -1895,6 +1895,13 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
 
   async queryLiveTvChannels(input: LiveTvItemsInput = {}, { user = null }: UserQueryOptions = {}) {
     return this.#runWithStates(async db => this.#liveTvChannels(db, input, user, await this.#liveTvScope(db, user)));
+  }
+
+  async queryLiveTvChannelTags(input: LiveTvItemsInput, { user = null, signal }: ItemQueryRequestOptions, page: EmbyTagPage) {
+    return this.#runWithStates(async db => {
+      const plan = liveTvChannelTagPlan(db, input, await this.#liveTvScope(db, user));
+      return queryEmbyTags(db, plan, page);
+    }, { signal });
   }
 
   async #liveTvChannels(db: PostgresDatabase, input: LiveTvItemsInput, user: LibraryUser | null, scope: LiveTvReadScope) {
@@ -3735,7 +3742,22 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     if (folderChildrenSource) folderLinks = await createPostgresFolderLinksQuery({ session: db, library: this, item: parent, user });
     let scope: ItemQueryScope = {};
     const preauthorizedRootScope = dispatch.foldersView || isUserRoot && !recursive;
-    if (playlist) scope = { linkedParentId: playlist.Id };
+    // Emby Web uses the general Items endpoint for its guide shelves. The
+    // live TV view is a synthetic root, outside the user's physical libraries.
+    // Only TV-only root queries may substitute that scope. Keep all parental,
+    // tag and per-user filters and intersect any requested IDs with the root.
+    const tvRoot = embyClient && recursive && isUserRoot && !query.parentid && groupTypes.length > 0
+      && groupTypes.every(type => type === 'livetvprogram' || type === 'livetvchannel');
+    if (tvRoot) {
+      if (user?.Policy?.IsAdministrator || user?.Policy?.EnableLiveTvAccess || !user && isApiKey) {
+        const root = await this.userViews.global('livetv', this.options.localization?.text('HeaderLiveTV') ?? 'Live TV', db, navigation);
+        scope = { topParentIds: [root.Id] };
+        if (baseVisibility) {
+          const { topParentIds: _libraries, libraryTopParentIds: _physical, ...allowed } = baseVisibility;
+          baseVisibility = allowed;
+        }
+      } else scope = { ids: [] };
+    } else if (playlist) scope = { linkedParentId: playlist.Id };
     else if (query.ids?.length) scope = {};
     else if (preauthorizedRootScope) {
       scope = { ids: rootFolders.map(item => item.Id) };
@@ -3844,9 +3866,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         : undefined,
       excludedSearchRoots,
       userId: user?.Id,
-      includeOwnedItems: repositoryQuery && (query.ishd !== undefined || query.is4k !== undefined || query.is3d !== undefined
+      includeOwnedItems: tvRoot || repositoryQuery && (query.ishd !== undefined || query.is4k !== undefined || query.is3d !== undefined
         || Boolean(query.videotypes?.length || query.hassubtitles !== undefined || query.audiolanguages?.length || query.subtitlelanguages?.length)),
-      includeAlternateVersions: repositoryQuery && query.isresumable === true,
+      includeAlternateVersions: tvRoot || repositoryQuery && query.isresumable === true,
       groupByPresentationKey,
       nameAccessTypes,
       searchScores: searchScores ? [...searchScores].map(([id, score]) => ({ id, score })) : null,

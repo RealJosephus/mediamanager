@@ -21,7 +21,7 @@ import { enumName, generalCommands, mediaTypes, itemKinds } from '../sessions/bi
 import { AUTHENTICATION_PROVIDER, PASSWORD_RESET_PROVIDER } from '../users/native.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { itemFields, itemImageTypes, type DtoQuery } from '../library/dto.js';
-import { itemFilterNames, parseQuery, type EmbyFacetPage } from '../library/query.js';
+import { itemFilterNames, parseQuery, type EmbyFacetPage, type EmbyTagPage } from '../library/query.js';
 import { embyTextResponse } from './client-protocol.js';
 import { controllerItemFields } from './item-fields.js';
 import { registerChannelItemRoutes } from './channel-item-routes.js';
@@ -55,6 +55,7 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   queryEmbyFacets(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; signal: AbortSignal }, page: EmbyFacetPage): PromiseLike<ItemQueryResult>;
   queryRecommendedPrograms(input: DomainQuery, options: UserOptions): unknown;
   queryLiveTvChannels(input: DomainQuery, options: UserOptions): unknown;
+  queryLiveTvChannelTags(input: DomainQuery, options: UserOptions & { signal: AbortSignal }, page: EmbyTagPage): unknown;
   queryLiveTvGuide(channels: DomainQuery, programs: DomainQuery, options: UserOptions): unknown;
   getLiveTvView(options: UserOptions): unknown;
   queryLiveTvPrograms(input: DomainQuery, options: UserOptions): unknown;
@@ -216,11 +217,14 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const id = optionalRequestUserId(context, requestedId);
     return id && !/^0{32}$/.test(id) ? await users.getUser(id) : null;
   }
+  const embyTagsPage = (context: RouteContext): EmbyTagPage => ({
+    ...embyListOptions(context.query), enableTotalRecordCount: boolean(context, 'enableTotalRecordCount', true), facet: 'tags',
+    startsWith: query(context, 'nameStartsWith'), lowerBound: query(context, 'nameStartsWithOrGreater'),
+    upperBound: query(context, 'nameLessThan'),
+  });
   const embyChoices = async (context: RouteContext, facet: EmbyFacetPage['facet']) => {
     const paging = { ...embyListOptions(context.query), enableTotalRecordCount: boolean(context, 'enableTotalRecordCount', true) };
-    const page: EmbyFacetPage = facet === 'tags' ? { ...paging, facet,
-      startsWith: query(context, 'nameStartsWith'), lowerBound: query(context, 'nameStartsWithOrGreater'),
-      upperBound: query(context, 'nameLessThan') } : { ...paging, facet,
+    const page: EmbyFacetPage = facet === 'tags' ? embyTagsPage(context) : { ...paging, facet,
       descending: (paging.sortBy === 'sortname' || paging.sortBy === 'name') && paging.descending };
     return library.queryEmbyFacets(itemQuery(context), {
       user: await requestUser(context, { required: false, currentEmbyUser: true }), isApiKey: context.auth.IsApiKey, signal: context.signal,
@@ -421,14 +425,18 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   }, embyListOptions(context.query)), { abortOnDisconnect: true });
   add('GET', ['/Items', '/Users/{userId}/Items'], async context => {
     try {
-      const result = await library.queryItems(itemQuery(context), {
+      const input = itemQuery(context);
+      const fields = context.embyClient ? commaStringValues(context.query, 'fields').map(value => value.toLowerCase()) : [];
+      const channelFallback = fields.includes('channelimageifnoimage') && !fields.includes('channelimage');
+      if (channelFallback) input.set('fields', [input.get('fields'), 'ChannelImage'].filter(Boolean).join(','));
+      const result = await library.queryItems(input, {
         user: await requestUser(context, { required: false, currentEmbyUser: true }), isApiKey: context.auth.IsApiKey,
         embyClient: context.embyClient, signal: context.signal,
       });
       if (context.embyClient) {
         delete result.StartIndex;
         if (boolean(context, 'enableTotalRecordCount') === false) result.TotalRecordCount = 0;
-        return embyLibraryPage(result);
+        return embyLibraryPage(result, channelFallback);
       }
       return result;
     } catch (error) {
@@ -488,7 +496,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   add('GET', '/Channels/{channelId}/Features', context => channels.getChannelFeatures(guid(context, 'channelId')));
   registerChannelItemRoutes(add, { channels, users }, { sortNames: itemSortNames });
 
-  const liveTvChannelPage = async (context: RouteContext, guide: boolean) => {
+  const liveTvChannelPage = async (context: RouteContext, mode: 'guide' | 'channels' | 'tags') => {
     if (tvRestricted(context)) return { Items: [], TotalRecordCount: 0 };
     // These two values are bound by the controller but not forwarded by the native manager.
     nullableEnum(context, 'type', ['TV', 'Radio']); boolean(context, 'isDisliked');
@@ -510,17 +518,20 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     if (context.embyClient && user && !user.Policy.IsAdministrator && !user.Policy.EnableLiveTvAccess)
       return { Items: [], TotalRecordCount: 0 };
     requireSupportedDtoFields(input, 'Live TV');
-    if (guide) {
+    if (mode === 'tags') return library.queryLiveTvChannelTags(input, { user, signal: context.signal }, embyTagsPage(context));
+    if (mode === 'guide') {
       const fields = commaEnums(context, 'programFields', controllerItemFields).filter(value => typeof value === 'string');
       requireSupportedDtoFields({ fields }, 'Live TV');
       const programs = { ...controllerDtoOptions(context), fields, ...embyGuideWindow(context.query) };
-      return library.queryLiveTvGuide({ ...input, addcurrentprogram: boolean(context, 'addCurrentProgram', false) }, programs, { user });
+      return embyTvPage(await library.queryLiveTvGuide({ ...input, addcurrentprogram: boolean(context, 'addCurrentProgram', false) }, programs, { user }));
     }
     const result = await library.queryLiveTvChannels(input, { user });
     return context.embyClient ? embyTvPage(result) : result;
   };
-  add('GET', '/LiveTv/EPG', context => context.embyClient ? liveTvChannelPage(context, true) : notFound());
-  add('GET', '/LiveTv/Channels', context => liveTvChannelPage(context, false),
+  add('GET', '/LiveTv/EPG', context => context.embyClient ? liveTvChannelPage(context, 'guide') : notFound());
+  add('GET', '/LiveTv/ChannelTags', context => context.embyClient ? liveTvChannelPage(context, 'tags') : notFound(),
+    { abortOnDisconnect: true });
+  add('GET', '/LiveTv/Channels', context => liveTvChannelPage(context, 'channels'),
     { policy: context => context.embyClient ? 'Default' : 'LiveTvAccess' });
   add('GET', '/LiveTv/Channels/{channelId}', async context => {
     const id = guid(context, 'channelId');

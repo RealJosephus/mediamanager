@@ -81,17 +81,28 @@ function guideChannels(database: PostgresDatabase, categories: readonly string[]
   return { text: plans.join(' UNION ALL '), values };
 }
 
-export async function queryPostgresChannels(database: PostgresDatabase, query: ChannelQuery,
+function channelSelection(database: PostgresDatabase, query: ChannelQuery,
   { rootId, userId, visibility }: LiveTvQueryScope = {}) {
+  const { enablefavoritesorting: _favoriteSorting, addcurrentprogram: _currentProgram, guidecategories, ...filters } = query;
+  const options = { scope: { topParentIds: [rootId!] }, userId, visibility, includeOwnedItems: true, includeAlternateVersions: true };
+  return { filters: { ...filters, includeitemtypes: ['LiveTvChannel'] }, options: {
+    ...options, itemIdsPlan: guidecategories?.length ? guideChannels(database, guidecategories, options) : null,
+  } };
+}
+
+export function liveTvChannelTagPlan(database: PostgresDatabase, query: ChannelQuery, scope: LiveTvQueryScope) {
+  // The list's sort and window belong to the distinct labels, not the channels.
+  const { filters, options } = channelSelection(database, { tagids: query.tagids, guidecategories: query.guidecategories,
+    isfavorite: query.isfavorite, likes: query.likes }, scope);
+  return buildPostgresItemPageQuery(database, filters, options);
+}
+
+export async function queryPostgresChannels(database: PostgresDatabase, query: ChannelQuery, scope: LiveTvQueryScope = {}) {
   const sortby = [...(query.sortby ?? [])], sortorder = sortby.map(() => query.sortorder?.[0] ?? 'Ascending');
   if (query.enablefavoritesorting) { sortby.unshift('IsFavoriteOrLiked'); sortorder.unshift('Descending'); }
   sortby.push('SortName'); sortorder.push('Ascending');
-  const { enablefavoritesorting: _favoriteSorting, addcurrentprogram: _currentProgram, guidecategories, ...filters } = query;
-  const options = { scope: { topParentIds: [rootId!] }, userId, visibility, includeOwnedItems: true, includeAlternateVersions: true };
-  return queryPostgresItemPage(database, { ...filters, includeitemtypes: ['LiveTvChannel'],
-    startindex: Math.max(0, query.startindex ?? 0), sortby, sortorder }, {
-    ...options, itemIdsPlan: guidecategories?.length ? guideChannels(database, guidecategories, options) : null,
-  });
+  const { filters, options } = channelSelection(database, query, scope);
+  return queryPostgresItemPage(database, { ...filters, startindex: Math.max(0, query.startindex ?? 0), sortby, sortorder }, options);
 }
 
 /** The native manager limits one global program window before selecting each channel's first item. */

@@ -60,6 +60,12 @@ export function embyAudioSources(value: unknown, selected?: unknown): unknown {
 }
 
 export function embyLibraryItem(value: unknown): unknown {
+  if (isObject(value) && value.Type === 'Program' && value.IsSeries === true && !value.IsRepeat) {
+    return { ...value, IsNew: true };
+  }
+  if (isObject(value) && value.Type === 'TvChannel' && isObject(value.CurrentProgram)) {
+    return { ...value, CurrentProgram: embyLibraryItem(value.CurrentProgram) };
+  }
   if (isObject(value) && value.Type === 'Episode' && value.ParentIndexNumber === 0) {
     const { AirsBeforeSeasonNumber, AirsAfterSeasonNumber, AirsBeforeEpisodeNumber, ...episode } = value;
     const season = AirsAfterSeasonNumber ?? AirsBeforeSeasonNumber;
@@ -86,8 +92,17 @@ export function embyLibraryItem(value: unknown): unknown {
   return { ...value, Subviews };
 }
 
-export function embyLibraryPage(value: unknown) {
-  return isObject(value) && Array.isArray(value.Items) ? { ...value, Items: value.Items.map(embyLibraryItem) } : value;
+export function embyLibraryPage(value: unknown, channelFallbackOnly = false) {
+  if (!isObject(value) || !Array.isArray(value.Items)) return value;
+  return { ...value, Items: value.Items.map(item => {
+    const projected = embyLibraryItem(item);
+    if (channelFallbackOnly && isObject(projected) && projected.Type === 'Program'
+      && isObject(projected.ImageTags) && projected.ImageTags.Primary) {
+      const { ChannelPrimaryImageTag: _channel, ...program } = projected;
+      return program;
+    }
+    return projected;
+  }) };
 }
 
 export function embyThemeMedia(value: unknown) {

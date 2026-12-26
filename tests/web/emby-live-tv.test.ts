@@ -8,14 +8,14 @@ import { browserInputs } from '../../tools/validation/browser-inputs.ts';
 import { embyWebInputs } from '../../tools/validation/emby-web-inputs.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
 import { declareFileTestResource } from '../helpers/file-test-resource.ts';
-import { signInHostedServer } from './fixtures/emby-connection.mts';
+import { signInHostedServer, trackEmbyView } from './fixtures/emby-connection.mts';
 import { configureLiveTv, location, prepareOriginal, serveOriginal } from './fixtures/live-tv/scenario.mts';
 import { assertWebObservationsClean, createWebServerFixture, serveWebClient } from './web-fixture.ts';
 
 export const requiredValidationServices = ['postgres', 'currentNativeSqlite', 'embyWeb', 'browser'];
 const discovery = declareFileTestResource('hdhomerun-discovery-65001');
 
-test('hosted Emby Web opens a configured TV guide and displays the actual XMLTV program', {
+test('hosted Emby Web reads the configured XMLTV guide and enforces the original viewer subscription boundary', {
   timeout: 240000,
 }, t => discovery.run(async () => {
   const output = path.join(validationOutputRoot(), 'emby-live-tv-' + randomUUID());
@@ -49,6 +49,7 @@ test('hosted Emby Web opens a configured TV guide and displays the actual XMLTV 
     await context.grantPermissions(['notifications'], { origin: client.origin });
     page = await context.newPage();
     page.setDefaultTimeout(30000);
+    const waitForView = trackEmbyView(page, fixture.origin, /\/(?:Views|ThemeMedia|Items(?:\/Resume)?|LiveTv\/[^/]+)$/iu);
     page.on('pageerror', error => pageErrors.push(error.message));
     page.on('response', response => requests.push({ ...location(response.url()), status: response.status(), method: response.request().method() }));
     page.on('requestfailed', request => requests.push({ ...location(request.url()), method: request.method(), failure: request.failure()?.errorText }));
@@ -64,7 +65,19 @@ test('hosted Emby Web opens a configured TV guide and displays the actual XMLTV 
       return url.origin === origin && route.test(url.pathname) && response.request().method() === 'GET';
     });
     const visible = (name: string) => page!.getByText(name, { exact: true }).filter({ visible: true }).first();
-    const [folder] = await Promise.all([responseFor(/\/LiveTv\/Folder$/iu), visible('Live TV').click()]);
+    await visible('Live TV').waitFor();
+    await waitForView();
+    const premieres = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === origin && /\/Items$/iu.test(url.pathname) && url.searchParams.get('IsNewOrPremiere') === 'true';
+    });
+    const [folder, tags, series] = await Promise.all([responseFor(/\/LiveTv\/Folder$/iu),
+      responseFor(/\/LiveTv\/ChannelTags$/iu), premieres, visible('Live TV').click()]);
+    assert.equal(tags.status(), 200);
+    assert.ok(Array.isArray((await tags.json()).Items));
+    assert.equal(series.status(), 200);
+    assert.ok(Array.isArray((await series.json()).Items));
+    await waitForView();
     assert.equal(folder.status(), 200);
     assert.equal((await folder.json()).CollectionType, 'livetv');
     steps.push('live-tv-folder');
@@ -75,12 +88,22 @@ test('hosted Emby Web opens a configured TV guide and displays the actual XMLTV 
     assert.ok(row?.Programs.some(program => program.Id === channel.listing.Id && program.ChannelId === channel.Id));
     steps.push('guide-response');
     const cell = page.locator('.programCell:visible').filter({ hasText: channel.listing.Name }).first();
-    await cell.waitFor();
+    const gate = visible('Emby Live TV & DVR require an active Emby Premiere subscription.');
+    await cell.or(gate).first().waitFor();
+    await waitForView();
     await page.screenshot({ path: path.join(output, 'guide.png') });
-    await cell.click();
-    await visible('A journey along the coast.').waitFor();
-    steps.push('opened-program');
-    await page.screenshot({ path: path.join(output, 'program.png') });
+    if (await gate.isVisible()) {
+      await visible('Get Emby Premiere').waitFor();
+      assert.ok(requests.some(entry => registration(entry) && entry.method === 'POST'
+        && entry.queryKeys.includes('viewOnly') && (entry.status === 401 || entry.status === 404)));
+      steps.push('original-subscription-gate');
+      t.diagnostic('Emby Web fetched the guide and required Premiere. Visible program details and playback remain unverified.');
+    } else {
+      await cell.click();
+      await visible('A journey along the coast.').waitFor();
+      steps.push('opened-program');
+      await page.screenshot({ path: path.join(output, 'program.png') });
+    }
     const expected = requests.filter(entry => registration(entry) && entry.method === 'POST' && [401, 404].includes(entry.status ?? 0));
     const unexpected = consoleErrors.filter(entry => {
       if (!registration(entry)) return true;

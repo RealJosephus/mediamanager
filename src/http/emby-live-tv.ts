@@ -1,6 +1,7 @@
 import { booleanValue, commaStringValues, guidValue, queryValue } from './binding.js';
 import type { QueryValues } from './binding.js';
 import { parseInvariantDate } from '../core/invariant-date-parse.js';
+import { embyLibraryItem } from './emby-dto.js';
 
 // Emby Web uses the same sorting menu on the channel list and the EPG.
 // The repository's stored channel SortName includes its numeric channel prefix.
@@ -34,8 +35,11 @@ export function embyGuideWindow(query: QueryValues) {
 }
 
 export function embyTvPage(value: unknown) {
-  if (!value || typeof value !== 'object' || !('Items' in value) || !('TotalRecordCount' in value)) {
+  if (!value || typeof value !== 'object' || !('Items' in value) || !Array.isArray(value.Items) || !('TotalRecordCount' in value)) {
     throw new TypeError('Expected a Live TV page.');
   }
-  return { Items: value.Items, TotalRecordCount: value.TotalRecordCount };
+  const Items = value.Items.map(item => item && Array.isArray(item.Programs) && item.Channel
+    ? { Channel: embyLibraryItem(item.Channel), Programs: item.Programs.map(embyLibraryItem) }
+    : embyLibraryItem(item));
+  return { Items, TotalRecordCount: value.TotalRecordCount };
 }

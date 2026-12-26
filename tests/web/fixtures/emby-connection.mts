@@ -1,5 +1,34 @@
 import assert from 'node:assert/strict';
-import type { Page } from 'playwright';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { Page, Request } from 'playwright';
+
+// Emby mounts controls before the view's delayed data reads finish.
+// Navigating away during those reads aborts the view's promises. Track
+// only view data, so keepalives and media transfers cannot stall the test.
+export function trackEmbyView(page: Page, origin: string, paths = /\/(?:Views|ThemeMedia)$/iu) {
+  const viewReads = new Set<Request>();
+  let lastViewRead = 0;
+  page.on('request', request => {
+    // A hard reload can discard a document without terminal request events.
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) viewReads.clear();
+    const url = new URL(request.url());
+    if (request.method() === 'GET' && url.origin === origin && paths.test(url.pathname)) {
+      viewReads.add(request);
+      lastViewRead = Date.now();
+    }
+  });
+  const finished = (request: Request) => { if (viewReads.delete(request)) lastViewRead = Date.now(); };
+  page.on('requestfinished', finished);
+  page.on('requestfailed', finished);
+  return async () => {
+    const started = Date.now();
+    while (viewReads.size || Date.now() - Math.max(started, lastViewRead) < 500) {
+      assert.ok(Date.now() - started < 30000, 'Pending Emby view paths: ' +
+        [...viewReads].map(request => new URL(request.url()).pathname).join(', '));
+      await delay(50);
+    }
+  };
+}
 
 export async function connectHostedServer(page: Page, address: string) {
   await page.locator('.btnWelcomeNext').click();

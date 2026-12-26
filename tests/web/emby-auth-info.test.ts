@@ -10,12 +10,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { chromium, type Locator, type Page, type Request, type Response } from 'playwright';
+import { chromium, type Locator, type Page, type Response } from 'playwright';
 import { nativeGuid } from '../../src/users/native.js';
 import { browserInputs } from '../../tools/validation/browser-inputs.ts';
 import { embyWebInputs } from '../../tools/validation/emby-web-inputs.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
 import { assertWebObservationsClean, createWebServerFixture, serveWebClient } from './web-fixture.ts';
+import { trackEmbyView } from './fixtures/emby-connection.mts';
 import { installFilmCatalog } from './fixtures/dashboard/film-catalog.mts';
 
 export const requiredValidationServices = ['browser', 'embyWeb', 'currentNativeSqlite', 'postgres'];
@@ -995,33 +996,7 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'spo
     await context.grantPermissions(['notifications'], { origin: client.origin });
     page = await context.newPage();
     page.setDefaultTimeout(30000);
-    // Emby mounts controls before the view's delayed data reads finish.
-    // Navigating away during those reads aborts the view's promises. Track
-    // only view data, so keepalives and media transfers cannot stall the test.
-    const viewReads = new Set<Request>();
-    let lastViewRead = 0;
-    page.on('request', request => {
-      // A hard reload replaces the document. Chromium may never deliver a
-      // terminal event for requests owned by the discarded document.
-      if (request.isNavigationRequest() && request.frame() === page!.mainFrame()) viewReads.clear();
-      const url = new URL(request.url());
-      if (request.method() === 'GET' && url.origin === fixture!.origin
-        && /\/(?:Views|ThemeMedia)$/iu.test(url.pathname)) {
-        viewReads.add(request);
-        lastViewRead = Date.now();
-      }
-    });
-    const finished = (request: Request) => { if (viewReads.delete(request)) lastViewRead = Date.now(); };
-    page.on('requestfinished', finished);
-    page.on('requestfailed', finished);
-    const waitForView = async () => {
-      const started = Date.now();
-      while (viewReads.size || Date.now() - Math.max(started, lastViewRead) < 500) {
-        assert.ok(Date.now() - started < 30000, 'Pending Emby view paths: ' +
-          [...viewReads].map(request => new URL(request.url()).pathname).join(', '));
-        await delay(50);
-      }
-    };
+    const waitForView = trackEmbyView(page, fixture.origin);
     page.on('pageerror', error => report.pageErrors.push({ message: error.message, stack: error.stack }));
     page.on('console', message => {
       if (message.type() !== 'error') return;

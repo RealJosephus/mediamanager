@@ -45,7 +45,7 @@ export interface EmbyTagPage {
   upperBound?: string;
 }
 
-type QueryFlag = SetMember<typeof bools> | 'wassearched' | 'canedititems' | 'groupprogramsbyseries' | 'hasaired' | 'isresumable'
+type QueryFlag = SetMember<typeof bools> | 'wassearched' | 'canedititems' | 'groupprogramsbyseries' | 'isneworpremiere' | 'hasaired' | 'isresumable'
   | 'isfolder' | 'projecttomedia' | 'likes' | 'favoriteorlikes' | 'isspecialepisode' | 'isstandalonespecial';
 type QueryList = Exclude<keyof typeof arrays, 'years'> | 'sortby' | 'sortorder' | 'videotypes' | 'seriesstatuses'
   | 'imagetypes' | 'audiolanguages' | 'subtitlelanguages' | 'artists' | 'albums' | 'genres' | 'studios' | 'tags' | 'officialratings'
@@ -249,7 +249,7 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
   const query: ParsedItemQuery = {};
   const entries: QueryEntry[] = [...(input instanceof URLSearchParams ? input.entries() : Object.entries(input))];
   const boolNames: ReadonlySet<QueryFlag> = embyClient ? new Set([...bools, 'wassearched', 'canedititems',
-    'groupprogramsbyseries', 'hasaired', 'isfolder', 'projecttomedia', 'isspecialepisode', 'isstandalonespecial']) : bools;
+    'groupprogramsbyseries', 'isneworpremiere', 'hasaired', 'isfolder', 'projecttomedia', 'isspecialepisode', 'isstandalonespecial']) : bools;
   for (const [key, names] of [['sortby', embyClient ? [...itemSortNames, 'DateLastSearched', 'ListItemOrder'] : itemSortNames], ['sortorder', sortOrderNames]] as const) {
     const values = enumCollection(entries, key, names);
     if (values.length) query[key] = values;

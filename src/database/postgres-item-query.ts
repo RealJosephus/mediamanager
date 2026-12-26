@@ -75,7 +75,7 @@ const SUPPORTED_FILTERS = new Set<string>([
   'minparentalrating', 'maxparentalrating', 'minindexnumber', 'seriesstatuses', 'imagetypes', 'person',
   'personids', 'persontypes', 'artistids', 'artistcleannames', 'albumartistids',
   'contributingartistids', 'excludeartistids', 'genreids', 'studioids', 'studionames',
-  'studiocleannames', 'adjacentto', 'wassearched', 'listitemids', 'tagids', 'canedititems', 'groupprogramsbyseries'
+  'studiocleannames', 'adjacentto', 'wassearched', 'listitemids', 'tagids', 'canedititems', 'groupprogramsbyseries', 'isneworpremiere'
 ] satisfies (keyof PostgresItemQuery)[]);
 
 const SORT_COLUMNS = new Map(Object.entries({
@@ -1030,10 +1030,18 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   }
   if (resumableMode === 'repository' && query.albumids?.length) predicates.push(`${normalizedId('i."ParentId"')} = ANY(${bindIdArray(query.albumids, 'albumids')})`);
 
+  const itemValueMatch = (type: number, names: readonly (string | null | undefined)[]) =>
+    `EXISTS (SELECT 1 FROM ${itemValuesMap} vm JOIN ${itemValues} v ON ${nativeTextSql(database.schemaName).guidLower("v.\"ItemValueId\"")} = ${nativeTextSql(database.schemaName).guidLower("vm.\"ItemValueId\"")} WHERE ${nativeTextSql(database.schemaName).guidLower("vm.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND v."Type" = ${bind(type)} AND v."CleanValue" = ANY(${bindNativeArray(names, 'item value names')}))`;
   const valueExists = (type: number, names: readonly (string | null | undefined)[], negate = false) => {
-    const expression = `EXISTS (SELECT 1 FROM ${itemValuesMap} vm JOIN ${itemValues} v ON ${nativeTextSql(database.schemaName).guidLower("v.\"ItemValueId\"")} = ${nativeTextSql(database.schemaName).guidLower("vm.\"ItemValueId\"")} WHERE ${nativeTextSql(database.schemaName).guidLower("vm.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND v."Type" = ${bind(type)} AND v."CleanValue" = ANY(${bindNativeArray(names, 'item value names')}))`;
+    const expression = itemValueMatch(type, names);
     predicates.push(negate ? `NOT ${expression}` : expression);
   };
+  if (query.isneworpremiere !== undefined) {
+    // The guide stores first-run episodes as non-repeat series and explicit
+    // premieres as linked tags. Leave other media unchanged in mixed queries.
+    const firstRun = `((i."IsSeries" IS TRUE AND i."IsRepeat" IS NOT TRUE) OR ${itemValueMatch(4, [nativeCleanValue('Premiere')])})`;
+    predicates.push(`(${leafType('i')} <> 'LiveTvProgram' OR ${query.isneworpremiere ? firstRun : `NOT ${firstRun}`})`);
+  }
   const memoryPipeValues = (column: string, names: readonly (string | null)[], negate = false) => {
     const requested = bindOrdinalArray(names);
     const populated = !nativeItemsPlan && column === 'Genres' ? ` AND ${clrTrim(`COALESCE(${project(`i.${q(column)}`)}, '')`)} <> ''` : '';
