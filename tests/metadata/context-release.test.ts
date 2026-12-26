@@ -11,6 +11,11 @@ import { createMetadataContextLoader } from '../../src/library/metadata-context.
 import { createNativeItemCohort } from '../../src/library/native-item-cohort.js';
 import { setupChildrenFixture } from './children-fixture.ts';
 import { testFileSystem } from '../storage/plugin-files.ts';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pluginFixture, fixturePackage } from '../plugins/fixture.ts';
+import { imageSavePaths } from '../../src/metadata/image-paths.js';
+import { collectMetadataContributions } from '../../src/plugins/metadata-context.js';
 
 export const requiredValidationServices = ['postgres'];
 
@@ -52,6 +57,51 @@ async function setup(t: test.TestContext, extra = {}) {
   const loadContext = createMetadataContextLoader({ ...fixture, fileSystem: testFileSystem, ...extra });
   return { ...fixture, loadContext };
 }
+
+test('independent context providers contribute only relative image copies for their active lifetime', options, async t => {
+  const { host, root } = await pluginFixture(t);
+  const source = await fixturePackage(root);
+  await writeFile(path.join(source, 'index.js'), `export async function activate(context) {
+    for (const folder of ['copies', 'more']) {
+      await context.register('context', {
+        async enrich(input, { signal }) {
+          signal.throwIfAborted();
+          if (!Object.isFrozen(input) || !Object.isFrozen(input.item) || !Object.isFrozen(input.mediaStreams) ||
+              Object.keys(input).sort().join() !== 'item,mediaStreams' || input.item.Name !== 'Owner' ||
+              'Path' in input.item || 'UserData' in input.item) throw new Error('Unexpected metadata context.');
+          return {
+            extraImagePaths(request) {
+              if (Object.keys(request).sort().join() !== 'extension,index,type') throw new Error('Unexpected path input.');
+              return [folder + '/item' + request.index + request.extension, 'Copies/item2.jpg', 'extrafanart/fanart1.jpg'];
+            },
+          };
+        },
+      });
+    }
+  }`);
+  await host.install(source);
+  const fixture = await setup(t, { contextExtensions: () => host.entries('context') });
+  const before = await fixture.database.rows('BaseItems');
+  await fixture.loadContext.withContext(ownerId, {}, async loaded => {
+    const root = 'Z:\\ChildrenMetadata';
+    const item = { Id: ownerId, Path: path.win32.join(root, 'owner.mkv'), Type: 'Movie' };
+    const destinations = () => imageSavePaths(item, 'Backdrop', 2, 'image/jpeg', {
+      saveLocally: true, configuration: { ImageSavingConvention: 'Compatible' }, extraImagePaths: loaded.extraImagePaths,
+    });
+    const original = path.win32.join(root, 'extrafanart', 'fanart1.jpg');
+    assert.deepEqual(destinations(), [original, path.win32.join(root, 'copies', 'item2.jpg'), path.win32.join(root, 'more', 'item2.jpg')]);
+    await host.setEnabled('fixture', false);
+    assert.deepEqual(destinations(), [original]);
+    await host.setEnabled('fixture', true);
+    assert.deepEqual(destinations(), [original], 'a new activation cannot revive the previous callbacks');
+    for (const name of ['../other.jpg', 'nested/../escape.jpg', '/root.jpg', 'C:/image.jpg', 'copy\\image.jpg',
+      'nested//image.jpg', 'CON.jpg', 'actual.xml', 'bad./image.jpg']) {
+      const paths = await collectMetadataContributions(loaded.item, [], [{ enrich: () => ({ extraImagePaths: () => [name] }) }]);
+      assert.throws(() => paths!({ type: 'Backdrop', index: 2, extension: '.jpg', folder: '/media' }), name);
+    }
+  });
+  assert.deepEqual(await fixture.database.rows('BaseItems'), before);
+});
 
 test('postgres: concurrent context disposal and its scope await the actual state release', options, async t => {
   const fixture = await setup(t);

@@ -61,6 +61,24 @@ Library maintenance queries return bounded batches. Release each batch with `awa
 
 Metadata importers can use `userData.readTransient` and `userData.mutate(userId, item, change, 'Import')`. The callback receives a private copy of `Played`, `PlayCount` and `LastPlayedDate`. The host commits those fields together and emits the user data event. Throwing from the callback rolls back the import.
 
+## Metadata context providers
+
+A `context` extension receives a read-only item and stream projection. It can contribute additional copies when the server saves local backdrops. Return forward-slash relative paths with the original extension. The host resolves them beneath the image folder, combines contributions in registration order and removes duplicates.
+
+```ts
+await context.register('context', {
+  enrich({ item }, { signal }) {
+    signal.throwIfAborted();
+    if (item.Type !== 'Movie') return;
+    return {
+      extraImagePaths: ({ index, extension }) => ['art/backdrop' + index + extension],
+    };
+  },
+});
+```
+
+The callback runs synchronously at image save time. Disabling or replacing the plugin revokes its previous contributions, including those held by a pending refresh.
+
 ## Similar item providers
 
 Register a `PluginSimilarProvider` from `@mediamanager/plugin-sdk/plugin-context`. A local provider implements `getItems` and returns existing library items identified by `Id`. A remote provider implements `getReferences` and returns external identifiers. Configure its name in the library's similar item providers to enable remote lookup. The server resolves identifiers against the catalog and checks viewer access before returning results.

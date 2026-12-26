@@ -9,6 +9,7 @@ import { PluginHost } from '../../src/plugins/host.js';
 import { configuredTunerOrigins } from '../../src/core/live-tv-configuration-store.js';
 import { LiveTvSourcesService } from '../../src/library/live-tv-sources-service.js';
 import { availableLibraryOptions } from '../../src/library/available-library-options.js';
+import { newNativeItemEntity } from '../../src/library/native-item-entity.js';
 import { validateLiveTvChannelImage } from '../../src/plugins/live-tv-contract.js';
 import { validateSubtitleExtension, type SubtitleExtension, type SubtitleResponse, type SubtitleSearchRequest, type SubtitleSearchResult } from '@mediamanager/plugin-sdk/subtitles/contract';
 import { activate as activateSegments, scanSegments } from '../../plugins/skip-segments/index.js';
@@ -109,7 +110,7 @@ test('domain capabilities keep their receivers but drop nested stores, adapters 
   }
   assert.ok(!('resolve' in api.fileSystem!));
   assert.ok(!('resolve' in api.metadataFiles!.vfs));
-  assert.equal(await api.library!.countSeasonEpisodes!(testDouble({})), 9n);
+  assert.equal(await api.library!.countSeasonEpisodes!(newNativeItemEntity('MediaBrowser.Controller.Entities.TV.Season')), 9n);
   assert.equal(await api.mediaSegments!.providerEnabled('one', 'name'), true);
   assert.deepEqual(await access.getConfiguration(), { TunerHosts: [tuner] });
   assert.notEqual((await access.getConfiguration())!.TunerHosts![0], tuner);

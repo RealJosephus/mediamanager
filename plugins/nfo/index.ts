@@ -1,26 +1,15 @@
-import path from 'node:path';
 import { namedConfigurationCodec } from '@mediamanager/plugin-sdk/configuration';
-import type { PluginCapabilities } from '@mediamanager/plugin-sdk/plugin-context';
+import type { PluginCapabilities, PluginMetadataContextProvider } from '@mediamanager/plugin-sdk/plugin-context';
 import { createNfoPlugin } from './plugin.js';
 import type { NfoPluginOptions } from './plugin.js';
 import type { ReadNfoConfiguration } from './configuration.js';
-
-interface ExtraImageRequest {
-  index: number;
-  extension: string;
-  folder: string;
-}
-
-interface NfoMetadataContext {
-  extraImagePaths?(request: ExtraImageRequest): string[];
-}
 
 interface NfoActivationContext {
   getConfiguration: ReadNfoConfiguration;
   logger?: NfoPluginOptions['logger'];
   onReady?(callback: (capabilities: PluginCapabilities) => unknown): void;
   register(kind: 'metadata', extension: ReturnType<typeof createNfoPlugin>): unknown;
-  register(kind: 'context', extension: { enrich(context: NfoMetadataContext): Promise<void> }): unknown;
+  register(kind: 'context', extension: PluginMetadataContextProvider): unknown;
 }
 
 export const configurationCodec = namedConfigurationCodec('xbmcmetadata');
@@ -40,9 +29,11 @@ export async function activate(context: NfoActivationContext) {
       logger: context.logger,
     }));
     await context.register('context', {
-      async enrich(loaded) {
-        loaded.extraImagePaths = ({ index, extension, folder }) => getConfiguration().EnableExtraThumbsDuplication
-          ? [path[folder.includes('\\') ? 'win32' : 'posix'].join(folder, 'extrathumbs', `thumb${index}${extension}`)] : [];
+      enrich() {
+        return {
+          extraImagePaths: ({ index, extension }) => getConfiguration().EnableExtraThumbsDuplication
+            ? [`extrathumbs/thumb${index}${extension}`] : [],
+        };
       },
     });
   });

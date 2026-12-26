@@ -19,6 +19,7 @@ import { scopedArchives } from './archives.js';
 import { scopedMemberLinks } from './member-links.js';
 import { PluginPageRegistry } from './configuration-pages.js';
 import { hostedSimilarProvider } from './similar-provider.js';
+import type { PluginMetadataContextProvider, PluginMetadataContribution, PluginImageRequest } from './metadata-context.js';
 import { FilePluginStateStore } from './plugin-state-store.js';
 import { lyricSignalPositions, validateLyricExtension, copyLyricProviderResult } from '../lyrics/contract.js';
 import { subtitleSignalPositions, validateSubtitleExtension, copySubtitleProviderResult } from '../playback/remote-subtitles.js';
@@ -299,6 +300,38 @@ class PluginScope {
     } catch(cause) {
       return closeAfterFailure(cause,iterator?closeStream:close,'A live stream response was rejected and cleanup failed.');
     }
+  }
+  metadataContext(value: object): PluginMetadataContextProvider {
+    if (!callable(fields(value).enrich)) throw new TypeError('A metadata context provider requires enrich.');
+    const scope = this;
+    const provider: PluginMetadataContextProvider = {
+      enrich(input, options) {
+        const signal = scopedSignal(options.signal, scope.controller.signal);
+        signal.throwIfAborted();
+        const result = scope.call(value, 'enrich', [input, { signal }], {}, false);
+        return scope.track(Promise.resolve(result).then((contribution): PluginMetadataContribution | void => {
+          signal.throwIfAborted();
+          if (contribution === undefined) return;
+          if (!object(contribution) || !callable(contribution.extraImagePaths)) {
+            throw new TypeError('Expected a metadata context contribution.');
+          }
+          const copies = contribution.extraImagePaths;
+          return Object.freeze({
+            extraImagePaths(request: PluginImageRequest) {
+              // An item context can outlive an activation or be reused after a
+              // package reload. Do not retain the old extension as a live writer.
+              if (!scope.active || !scope.admitted || signal.aborted) return [];
+              const paths: unknown = copies.call(contribution, request);
+              if (!Array.isArray(paths) || paths.some(path => typeof path !== 'string')) {
+                throw new TypeError('Expected an array of extra image paths.');
+              }
+              return [...paths];
+            },
+          });
+        }));
+      },
+    };
+    return Object.freeze(provider);
   }
   wrap<Value extends object>(value: Value, kind?: WrapKind): Value;
   wrap(value: object, kind?: WrapKind): object {
@@ -587,7 +620,8 @@ function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScop
   return Object.freeze(scoped);
 }
 
-type PluginExtensions = Record<Exclude<PluginExtensionKind, 'route' | 'storage' | 'subtitle' | 'lyric' | 'task' | 'metadata' | 'intro' | 'mediaSegment' | 'listings' | 'tuner' | 'channel'>, PluginFields> & {
+type PluginExtensions = Record<'similar', PluginFields> & {
+  context: PluginMetadataContextProvider;
   metadata: MetadataExtension;
   intro: IntroProvider & PluginFields;
   mediaSegment: SegmentProvider & PluginFields;
@@ -957,6 +991,7 @@ export class PluginHost {
         if(isLiveTvExtensionKind(kind))validateLiveTvExtension(kind,value);
         const wrapped=kind==='similar'
           ? hostedSimilarProvider(value,cachePath,(method,args)=>scope.call(value,method,args,similarSignals))
+          : kind==='context' ? scope.metadataContext(value)
           : scope.wrap(value,kind);
         entry.value=wrapped;
         const removePage = kind === 'configurationPage'

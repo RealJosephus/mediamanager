@@ -54,6 +54,7 @@ import type { MetadataLogger, MetadataPerson } from '../metadata/contracts.js';
 import type { MetadataRelationships } from '../metadata/metadata-baseline.js';
 import type { ImageWriteAssets, MetadataImageRow } from '../metadata/images.js';
 import type { MetadataLoadOptions, MetadataLibraryRuntimeOptions, MetadataPathScope } from '../metadata/loaded-context.js';
+import { collectMetadataContributions, type PluginMetadataContextProvider } from '../plugins/metadata-context.js';
 import type { MetadataLookup, MetadataRefreshLoaded, MetadataRefreshLoader } from '../metadata/refresh-host.js';
 import type { MetadataStore } from '../metadata/persistence.js';
 import type { IdentityAccessMap } from '../storage/identity-mapping.js';
@@ -96,7 +97,7 @@ type ContextConfiguration = NonNullable<MetadataLibraryRuntimeOptions['configura
   MetadataRefreshLoaded['globalOptions'] & { DisplaySpecialsWithinSeasons?: boolean | null };
 export type LoaderReference = string | { Id: string } | null;
 type ContextFileMetadata = (signal?: AbortSignal) => ReturnType<NonNullable<MetadataRefreshLoaded['fileSystemMetadata']>>;
-export type LibraryContextOptions = Omit<MetadataLoadOptions, 'paths'> & { paths?: CapturedPathScope; forItemSave?: boolean };
+export type LibraryContextOptions = Omit<MetadataLoadOptions, 'paths'> & { paths?: CapturedPathScope; forItemSave?: boolean; signal?: AbortSignal };
 type ConsumerPathScope = Omit<MetadataPathScope, 'imageAssets'> & { imageAssets: ImageWriteAssets };
 type ResolverPath = { Path?: string | null; Id?: string | null };
 type ContextStore = MetadataStore;
@@ -110,7 +111,7 @@ interface ContextLoaderOptions {
   identityMap?: IdentityAccessMap;
   metadataIdentityMap?: Pick<IdentityAccessMap, 'resolve'>;
   configuration?: ContextConfiguration;
-  contextExtensions?(): readonly Readonly<Record<string, unknown>>[];
+  contextExtensions?(): readonly PluginMetadataContextProvider[];
   metadataConfiguration?: MetadataRefreshLoaded['metadataConfiguration'];
   videoPathResolver?: ConstructorParameters<typeof VideoVersionDiscovery>[0]['resolveFile'];
   extraPathResolver?: ConstructorParameters<typeof OwnedExtraDiscovery>[0]['resolveFile'];
@@ -340,7 +341,7 @@ export function createMetadataContextLoader(options: ContextLoaderOptions): Cont
   };
 
   const load = (reference: LoaderReference, { draft, forItemSave = false, collectionRefresh = false,
-    paths = capturePathScope() }: LibraryContextOptions = {}): Promise<LibraryMetadataContext> => {
+    signal, paths = capturePathScope() }: LibraryContextOptions = {}): Promise<LibraryMetadataContext> => {
     const owningScope = activeScope();
     const checkEdit = collectionRefresh && draft?.Type === 'BoxSet' ? observeCollectionEdit(draft) : undefined;
     return scopeWork(owningScope, () => store.run(async db => {
@@ -866,10 +867,7 @@ export function createMetadataContextLoader(options: ContextLoaderOptions): Cont
     if (!rootOnly || extensions.length !== 0) {
       context.mediaStreams = (await db.rows('MediaStreamInfos', { where: { ItemId: item.Id } })).map(row => projectStream(row, library.options));
     }
-    for (const extension of extensions) {
-      if (typeof extension.enrich !== 'function') throw new TypeError('extension.enrich is not a function');
-      await extension.enrich(loaded);
-    }
+    if (extensions.length) loaded.extraImagePaths = await collectMetadataContributions(item, context.mediaStreams, extensions, signal);
     owningScope?.contexts.add(loaded);
     return loaded;
     } catch (error) {

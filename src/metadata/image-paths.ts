@@ -83,7 +83,10 @@ export function imageSavePaths<Item extends ImagePathItem>(item: Item, type: str
       if (index == null) throw new TypeError('Backdrop save requires an image index.');
       if (item.IsInMixedFolder) return [mixed('fanart' + (index === 0 ? '' : index))];
       if (index === 0) return [item.Type === 'Season' && item.IndexNumber != null ? season('fanart') : api.join(nativePath(folder), 'fanart' + extension)];
-      return [api.join(nativePath(folder), 'extrafanart', backdrop('fanart', 'fanart') + extension), ...(extraImagePaths?.({item,type,index,extension,folder}) ?? [])];
+      const primary = api.join(nativePath(folder), 'extrafanart', backdrop('fanart', 'fanart') + extension);
+      const copies = extraImagePaths?.({ item, type, index, extension, folder }) ?? [];
+      return [primary, ...copies.filter(copy => api.sep === '\\'
+        ? ordinalIgnoreCaseKey(copy) !== ordinalIgnoreCaseKey(primary) : copy !== primary)];
     }
     if (type === 'Primary') {
       if (item.Type === 'Season' && item.IndexNumber != null) return [season('poster')];

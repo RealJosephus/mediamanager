@@ -16,6 +16,14 @@ export async function activate(context: PluginActivationContext) {
   const guid: string = context.guid;
   const page = { name: 'ExampleSettings', content: '<div data-role="page" data-plugin="' + guid + '">Settings</div>' } satisfies PluginConfigurationPage;
   await context.register('configurationPage', page);
+  await context.register('context', {
+    enrich(input, { signal }) {
+      signal.throwIfAborted();
+      // @ts-expect-error The loaded database and metadata service stay in the host.
+      void input.loadLibraryState;
+      return { extraImagePaths: ({ index, extension }) => ['art/frame' + index + extension] };
+    },
+  });
   await context.register('similar', {
     name: 'Catalog lookup', kind: 'remote', itemTypes: ['Movie'],
     async *getReferences(item, query, signal) {

@@ -87,7 +87,7 @@ async function setup<Value extends object = {}>(t: import('node:test').TestConte
   const library = new LibraryService({fileSystem: testFileSystem,  store, linkedChildren, spoolRoot, serverId: 'metadata-test',
     userRoot: { Id: ids.userRoot }, libraryOptions, programDataPath: stateRoot,
     get metadataPath() { return applicationPaths.metadataPath; } });
-  const extensions: Readonly<Record<string, unknown>>[] = [];
+  const extensions: import('../../src/plugins/metadata-context.js').PluginMetadataContextProvider[] = [];
   const loadContext = trackMetadataContexts(createMetadataContextLoader(testDouble<NonNullable<Parameters<typeof createMetadataContextLoader>[0]>>({fileSystem: testFileSystem,  store, library, linkedChildren, spoolRoot, vfs, identityMap, configuration: { PreferredMetadataLanguage: 'en', MetadataCountryCode: 'US', ...configuration }, contextExtensions:()=>extensions })), contextLoaders);
   const itemCreation = attachMetadataItemCreation({ store, library, linkedChildren, loadContext });
   const userData = new UserDataService({ store });
