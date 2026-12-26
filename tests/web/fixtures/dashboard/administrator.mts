@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { chromium, type Page } from 'playwright';
+import { chromium, type Page, type Request } from 'playwright';
 import { failureProperty } from '../../../../src/core/operation-failure.js';
 import { browserInputs } from '../../../../tools/validation/browser-inputs.ts';
 import { jellyfinWebInputs } from '../../../../tools/validation/jellyfin-web-inputs.ts';
@@ -44,6 +44,19 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   const responses: Array<{ path: string; method: string; status: number }> = [];
   const requests: Array<{ origin: string; path: string; method: string; failure?: string; status?: number }> = [];
   const pageErrors: Array<{ message: string; stack?: string }> = [], consoleErrors: string[] = [];
+  // The Web shell invalidates user queries while leaving a paired session.
+  // Match each diagnostic to a real denial on that browser after logout
+  // started. Reads issued before revocation must still succeed.
+  const retiring = new WeakSet<Request>();
+  const denied = new Set<object>();
+  const signOutErrors = new Map<number, string>();
+  const rejectedPaths: string[] = [];
+  let leaving: Page | undefined, posted = false;
+  function observeSignOut(browser: Page) {
+    leaving = browser;
+    posted = false;
+    return () => { leaving = undefined; };
+  }
   const socketEndpoint = fixture.origin.replace(/^http:/u, 'ws:') + '/socket';
   const restart = { offlineAttempts: 0, authenticated: new Set<string>() };
   let stopping: Fixture['application'] | undefined;
@@ -57,6 +70,15 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     if (populated) await page.context().grantPermissions(['notifications'], { origin: client.origin });
     page.setDefaultTimeout(40000);
     page.on('pageerror', error => pageErrors.push({ message: error.message, stack: error.stack }));
+    page.on('request', request => {
+      if (page !== leaving) return;
+      const { origin, pathname } = new URL(request.url());
+      if (origin !== fixture.origin) return;
+      if (request.method() === 'POST' && pathname === '/Sessions/Logout') posted = true;
+      if (posted && request.method() === 'GET' && ['/System/Info', '/SyncPlay/List', '/UserViews', '/Users'].includes(pathname)) {
+        retiring.add(request);
+      }
+    });
     page.on('websocket', socket => {
       if (!stopping) return;
       const url = new URL(socket.url());
@@ -69,6 +91,10 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     page.on('console', message => {
       if (message.type() !== 'error') return;
       const text = message.text();
+      if (page === leaving && posted && text === 'Failed to load resource: the server responded with a status of 401 (Unauthorized)'
+        && message.location().url.startsWith(fixture.origin + '/')) {
+        signOutErrors.set(consoleErrors.length, new URL(message.location().url).pathname);
+      }
       const refused = /^WebSocket connection to '([^']+)' failed: Error in connection establishment: net::ERR_CONNECTION_REFUSED$/u.exec(text);
       if (stopping && fixture.application === stopping && refused && refused[1].startsWith(socketEndpoint + '?')
         && stopping.networkHost.listeners.every(listener => !listener.server.listening)
@@ -85,7 +111,12 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     page.on('response', response => {
       const url = new URL(response.url());
       const observation = { path: url.pathname, method: response.request().method(), status: response.status() };
-      requests.push({ origin: url.origin, ...observation });
+      const entry = { origin: url.origin, ...observation };
+      requests.push(entry);
+      if (response.status() === 401 && retiring.has(response.request())) {
+        denied.add(entry);
+        rejectedPaths.push(url.pathname);
+      }
       if (url.origin === fixture.origin && /\/(?:Backup|Packages|Plugins|Users|Library|web\/ConfigurationPages?)(?:\/|$)/iu.test(url.pathname)) {
         responses.push(observation);
       }
@@ -124,7 +155,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   }
   const waitForQueryExpiry = () => waitForDashboardQueryExpiry(web.root, t.signal);
   const { page } = await signIn(fixture.username, fixture.password, fixture.userId, true);
-  return { fixture, client, page, responses, openLogin, signIn, waitForQueryExpiry, observeRestart, check(details: Record<string, unknown>,
+  return { fixture, client, page, responses, openLogin, signIn, waitForQueryExpiry, observeRestart, observeSignOut, check(details: Record<string, unknown>,
     expectedMissingResource?: string) {
     const runtimeErrors = preparation.runtimeErrors?.map(entry => ({
       phase: failureProperty(entry, 'phase'), name: failureProperty(entry, 'name'), code: failureProperty(entry, 'code'),
@@ -133,11 +164,19 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     }));
     t.diagnostic(JSON.stringify({ source: web.receipt.sourceHead, browser: browser.version(),
       page: new URL(page.url()).hash, responses, runtimeErrors, ...details }));
+    const pending = [...rejectedPaths];
+    const unexpected = consoleErrors.filter((_, index) => {
+      const path = signOutErrors.get(index);
+      const position = path ? pending.indexOf(path) : -1;
+      if (position === -1) return true;
+      pending.splice(position, 1);
+      return false;
+    });
     assertWebObservationsClean({
-      fixture, client, pageErrors, consoleErrors, requests,
+      fixture, client, pageErrors, consoleErrors: unexpected, requests,
       allowedPageError: (entry: { message?: string; stack?: string }) => entry?.message === 'CancelledError' && /tanstack\.query-core/iu.test(entry?.stack ?? ''),
       ...jellyfinWebObservationPolicy(client, fixture, {
-        allowedHttpError: entry => !!expectedMissingResource && entry.origin === fixture.origin
+        allowedHttpError: entry => denied.has(entry) || !!expectedMissingResource && entry.origin === fixture.origin
           && entry.method === 'GET' && entry.status === 404 && entry.path === expectedMissingResource,
         allowedConsolePatterns: [/CancelledError[\s\S]*tanstack\.query-core/iu],
       }),

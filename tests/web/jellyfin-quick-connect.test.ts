@@ -23,7 +23,7 @@ test('Jellyfin Web pairs a separate browser as the selected viewer and revokes t
   };
   let phase = 'administrator login';
   t.after(() => t.diagnostic(JSON.stringify({ phase, calls, logouts })));
-  const { fixture, page, openLogin, check } = await administrator(t, undefined, false, (browser, id) => {
+  const { fixture, page, openLogin, check, observeSignOut } = await administrator(t, undefined, false, (browser, id) => {
     if (id !== 'living-room') return;
     browser.on('request', request => {
       const { origin, pathname } = new URL(request.url());
@@ -121,11 +121,14 @@ test('Jellyfin Web pairs a separate browser as the selected viewer and revokes t
   assert.equal(await display.locator('#quickConnectPreferencesPage #userId').count(), 0);
   const menu = await userMenu(display);
   await settled();
+  const finishSignOut = observeSignOut(display);
   const [logout] = await Promise.all([
     response(display, '/Sessions/Logout', 'POST'), menu.getByRole('menuitem', { name: 'Sign Out', exact: true }).click(),
   ]);
   assert.equal(logout.status(), 204);
   await display.locator('#selectServerPage:visible, #loginPage:visible').first().waitFor();
+  await settled();
+  finishSignOut();
   // The pinned Web connection manager calls both the legacy and SDK routes.
   assert.deepEqual(logouts, [204, 204]);
   const retired = await fetch(fixture.origin + '/Users/Me', {
