@@ -164,11 +164,13 @@ export interface SessionStore<Database> {
 
 interface SessionMediaDto {
   MediaStreams?: unknown;
+  RunTimeTicks?: unknown;
 }
 
 export interface SessionLibrary extends PlaybackQueryLibrary<PlaybackState> {
   getItemRecord(id: string, options: { user: SessionUser | null | undefined }): Promise<UserDataItem | null | undefined>;
-  getItemDto(item: UserDataItem, options: { user?: SessionUser | null; fields: string[]; enableUserData: false }): Promise<SessionMediaDto | null | undefined>;
+  getItemDto(item: UserDataItem, options: { user?: SessionUser | null; fields: string[]; enableUserData: false },
+    playingSourceId?: string): Promise<SessionMediaDto | null | undefined>;
 }
 
 export interface SessionUserData {
@@ -198,7 +200,7 @@ export interface SessionPlaybackJobs {
 }
 
 export interface SessionLiveStreams {
-  getLiveStream(id: unknown): { MediaStreams?: unknown } | null | undefined;
+  getLiveStream(id: unknown): { MediaStreams?: unknown; RunTimeTicks?: unknown } | null | undefined;
   closeLiveStream(id: string): void | PromiseLike<void>;
 }
 

@@ -8,6 +8,7 @@ import { currentNativeReference } from '../../tools/compat/current-native-refere
 import { databaseFilename, portAvailable } from '../helpers/library-exchange-state.ts';
 import { prepareNativeMediaSeed } from '../http/native-media-seed.ts';
 import { movieId, originalBytes, subtitleBytes, recordPlayback } from './http-scenario.ts';
+import { editionSeed, sessionEditions } from './session-source.ts';
 
 interface NegotiationFixture {
   root: string;
@@ -59,6 +60,8 @@ export async function recordCurrentNegotiation({ root, output, port, libraryFixt
   await mkdir(subtitleRoot);
   await writeFile(moviePath, originalBytes);
   await writeFile(path.join(subtitleRoot, 'fixture.srt'), subtitleBytes);
+  const editions = editionSeed(libraryFixture, streamsFixture, path.dirname(moviePath));
+  for (const row of editions.items) await writeFile(row.Path, originalBytes, { flag: 'wx' });
   const db = new SqliteDatabase(databaseFilename(clone), { requireMigrationHistory: true });
   try {
     db.transaction(() => {
@@ -69,6 +72,9 @@ export async function recordCurrentNegotiation({ root, output, port, libraryFixt
         if (column.type === 'INTEGER' && typeof value === 'string') columns[column.name] = BigInt(value);
       }
       db.update('BaseItems', { Id }, { ...columns, Path: moviePath, TotalBitrate: null });
+      for (const row of editions.items) db.insert('BaseItems', row);
+      for (const row of editions.tracks) db.insert('MediaStreamInfos', row);
+      db.insert('LinkedChildren', editions.link);
       for (const row of db.rows('MediaStreamInfos', { where: { ItemId: Id } })) {
         db.delete('MediaStreamInfos', { ItemId: Id, StreamIndex: row.StreamIndex });
       }
@@ -89,7 +95,8 @@ export async function recordCurrentNegotiation({ root, output, port, libraryFixt
     }
     const result = await recordPlayback(origin, { accessToken: current.accessToken, negotiationOnly: true });
     const history = await selectionHistory(origin, current.accessToken, current.userId, streamsFixture.user);
-    return { ...result, subtitleRoot, moviePath, preparation: current.preparation, history };
+    const sessions = await sessionEditions(origin, current.accessToken);
+    return { ...result, subtitleRoot, moviePath, preparation: current.preparation, history, sessions };
   } finally {
     const stopped = await server.stop(async () => (await post('/System/Shutdown')).status, () => portAvailable(port));
     assert.ok(stopped.cleanShutdown && stopped.pidGone && stopped.portAvailable, JSON.stringify(stopped));

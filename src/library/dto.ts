@@ -502,6 +502,50 @@ async function mediaSource(item: DtoItem, queriedItem: DtoItem, type: MediaVersi
   return source;
 }
 
+async function visibleChannelSources<Source extends DtoMediaSource>(item: DtoItem, sources: Source[], state: MediaSourceReadState,
+  user: DtoViewer, options: DtoOptions) {
+  const identities = new Map<DtoMediaSource, string>();
+  for (const source of sources) {
+    let id: string;
+    try { id = nativeGuid(source.Id); } catch { continue; }
+    if (!sameId(id, item.Id)) identities.set(source, id);
+  }
+  const filterSourceIds = options.filterSourceIds;
+  if (identities.size && typeof filterSourceIds !== 'function') throw new TypeError('Saved media-source user visibility requires the admitted SQL source selector.');
+  const visible = identities.size && filterSourceIds ? await filterSourceIds.call(options, state.db, user, [...identities.values()]) : new Set<string>();
+  return sources.filter(source => !identities.has(source) || visible.has(idKey(identities.get(source))));
+}
+
+// The session keeps the catalog item's identity and descriptive metadata.
+// Only the playing source supplies its duration and stream indexes. Do not
+// apply personal track scores or disclose paths from the other editions.
+export async function projectSessionSource<State extends ScopedDtoState<State>>(dto: ItemDto, item: DtoItem,
+  state: State, user: DtoUserOption, sourceId: string, options: DtoOptions) {
+  const key = ordinalIgnoreCaseKey(sourceId);
+  if (item.Type === 'LiveTvChannel') {
+    if (ordinalIgnoreCaseKey(dtoId(item.Id)) === key) dto.MediaStreams = [];
+    return;
+  }
+  if (!VIDEO_TYPES.has(item.Type) && item.Type !== 'Audio' && item.Type !== 'AudioBook') return;
+  if (item.SourceType === 'Channel') {
+    const saved = await readChannelStaticMediaSources(item, options);
+    if (saved.length) {
+      const visible = user ? await visibleChannelSources(item, saved, state, user, options) : saved;
+      const source = visible.find(entry => typeof entry.Id === 'string' && ordinalIgnoreCaseKey(entry.Id) === key);
+      if (source) {
+        if (source.MediaStreams == null) throw Object.assign(new TypeError("Value cannot be null. (Parameter 'source')"), { status: 400, statusCode: 400 });
+        dto.MediaStreams = [...source.MediaStreams];
+        dto.RunTimeTicks = typeof source.RunTimeTicks === 'string' ? BigInt(source.RunTimeTicks) : source.RunTimeTicks;
+      }
+      return;
+    }
+  }
+  const version = mediaVersions(item, state).find(entry => ordinalIgnoreCaseKey(dtoId(entry.item.Id)) === key)?.item;
+  if (!version || user && !sameId(version.Id, item.Id) && !await state.library.isItemVisible(version, user, state)) return;
+  dto.MediaStreams = await projectedStreams(state, version, options);
+  dto.RunTimeTicks = version.RunTimeTicks;
+}
+
 export function mediaSources(item: DtoItem, state: MediaSourceReadState, user: null | undefined,
   options: DtoOptions, enablePathSubstitution?: boolean): Promise<DtoMediaSource[]>;
 export function mediaSources<State extends ScopedDtoState<State>>(item: DtoItem, state: State, user: DtoUserOption,
@@ -531,16 +575,7 @@ export async function mediaSources<State extends MediaSourceReadState>(item: Dto
     let sources: DtoMediaSource[] = await readChannelStaticMediaSources(item, options);
     if (sources.length) {
       if (user) {
-        const identities = new Map<DtoMediaSource, string>();
-        for (const source of sources) {
-          let id: string;
-          try { id = nativeGuid(source.Id); } catch { continue; }
-          if (!sameId(id, item.Id)) identities.set(source, id);
-        }
-        const filterSourceIds = options.filterSourceIds;
-        if (identities.size && typeof filterSourceIds !== 'function') throw new TypeError('Saved media-source user visibility requires the admitted SQL source selector.');
-        const visible = identities.size && filterSourceIds ? await filterSourceIds.call(options, state.db, user, [...identities.values()]) : new Set<string>();
-        sources = sources.filter(source => !identities.has(source) || visible.has(idKey(identities.get(source))));
+        sources = await visibleChannelSources(item, sources, state, user, options);
         if (sources.length) {
           const data = state.userData?.get(idKey(item.Id)) ?? await readUserData(state.db, user.Id, item);
           const originalLanguage = inheritedOriginalLanguage(item, state.byId);

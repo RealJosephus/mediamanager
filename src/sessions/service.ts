@@ -21,7 +21,7 @@ import type {
 const emptyPlayerState = (): SessionPlayState => ({ PositionTicks: null, CanSeek: false, IsPaused: false, IsMuted: false, VolumeLevel: null, AudioStreamIndex: null, SubtitleStreamIndex: null, MediaSourceId: null, PlayMethod: null, RepeatMode: 'RepeatNone', PlaybackOrder: 'Default', LiveStreamId: null });
 const failure = (status: number, message: string) => Object.assign(new Error(message), { status });
 const insensitive = equalsIgnoreCase;
-const nowPlayingFields = ['AirTime', 'Chapters', 'Trickplay', 'CumulativeRunTimeTicks', 'DateCreated', 'ExternalUrls', 'Genres', 'OriginalTitle', 'Overview', 'ParentId', 'Path', 'ProviderIds', 'PrimaryImageAspectRatio', 'SeriesStudio', 'SpecialEpisodeNumbers', 'Studios', 'Taglines', 'EnableMediaSourceDisplay', 'Width', 'Height', 'LocalTrailerCount', 'IsHD', 'SpecialFeatureCount', 'MediaStreams'];
+const nowPlayingFields = ['AirTime', 'Chapters', 'Trickplay', 'CumulativeRunTimeTicks', 'DateCreated', 'ExternalUrls', 'Genres', 'OriginalTitle', 'Overview', 'ParentId', 'Path', 'ProviderIds', 'PrimaryImageAspectRatio', 'SeriesStudio', 'SpecialEpisodeNumbers', 'Studios', 'Taglines', 'EnableMediaSourceDisplay', 'Width', 'Height', 'LocalTrailerCount', 'IsHD', 'SpecialFeatureCount'];
 const parseStoredTimestampMs = (value: string | null | undefined) => {
   if (!value) return NaN;
   const text = String(value).trim().replace(' ', 'T');
@@ -634,11 +634,15 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     const cachedItem = info.Item == null && session.NowPlayingItem && sameGuid(mediaProperty(session.NowPlayingItem, 'Id'), info.ItemId)
       ? session.NowPlayingItem : null;
     if (info.Item == null && cachedItem == null) {
-      const loaded = item ? await this.library.getItemDto(item, { user: primaryUser, fields: nowPlayingFields, enableUserData: false }) : null;
+      const loaded = item ? await this.library.getItemDto(item, { user: primaryUser, fields: nowPlayingFields, enableUserData: false },
+        !info.LiveStreamId && typeof info.MediaSourceId === 'string' ? info.MediaSourceId : undefined) : null;
       info.Item = loaded;
       if (loaded && info.LiveStreamId && this.liveStreams) {
         const source = this.liveStreams.getLiveStream(info.LiveStreamId);
-        if (source) loaded.MediaStreams = source.MediaStreams;
+        if (source) {
+          loaded.MediaStreams = source.MediaStreams;
+          loaded.RunTimeTicks = source.RunTimeTicks;
+        }
       }
     } else {
       info.Item ??= cachedItem;

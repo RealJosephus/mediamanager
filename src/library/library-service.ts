@@ -14,7 +14,7 @@ import type { CollectionState } from './collection-membership.js';
 import { canDeleteItem, hasFileProtocol } from './delete-permission.js';
 import { requireNativeList } from './item-relations.js';
 import { parseQuery, resolveOfficialRatingRanges, binaryCompare, type EmbyFacetPage, type EmbyTagPage } from './query.js';
-import { dtoOptions, inheritedOriginalLanguage, prefetchPostgresDtoRelations, projectItem, projectUserData, projectSearchHints, mediaSources } from './dto.js';
+import { dtoOptions, inheritedOriginalLanguage, prefetchPostgresDtoRelations, projectItem, projectSessionSource, projectUserData, projectSearchHints, mediaSources } from './dto.js';
 import { sortMediaSources } from './media-versions.js';
 import { selectDefaultTracks } from './media-streams.js';
 import { nativePathWithin, sameNativePath } from './native-path.js';
@@ -4705,7 +4705,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }, { channelItems: Boolean(checkCanDelete && user), channelAccess });
   }
 
-  async getItem<Options extends ItemDtoRequestOptions>(id: unknown, options?: Options) {
+  async getItem<Options extends ItemDtoRequestOptions>(id: unknown, options?: Options, playingSourceId?: string) {
     const { user = null, embyClient = false, ...query } = options ?? {};
     const requested = guid(id);
     return this.#runWithStates(async db => {
@@ -4718,6 +4718,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const options = { ...dtoOptions(parseQuery(query), true), precomputedDeleteFolders: false };
       if (['LiveTvChannel', 'LiveTvProgram'].includes(item.Type)) await this.#prefetchPostgresDtos([item], state, user, options);
       const dto = await projectItem(item, state, user, options, this.options);
+      if (playingSourceId) await projectSessionSource(dto, item, state, user, playingSourceId, this.options);
       if (embyClient) await attachEmbyMetadata(db, [dto]);
       if (embyClient && (directory || item.Type === 'AudioBook' || dto.CollectionType === 'books')) {
         await attachEmbySpoken(db, { userId: user?.Id, visibility: await this.#postgresVisibility(state, user) },
@@ -4728,8 +4729,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }, { channelViews: Boolean(user && requestsItemField(query, 'ItemCounts', true)), channelItems: requestsItemField(query, 'CanDelete', true) });
   }
 
-  async getItemDto(item: Pick<NativeItemEntity, 'Id'>, options: ItemDtoRequestOptions = {}) {
-    return this.getItem(item.Id, options);
+  async getItemDto(item: Pick<NativeItemEntity, 'Id'>, options: ItemDtoRequestOptions = {}, playingSourceId?: string) {
+    return this.getItem(item.Id, options, playingSourceId);
   }
 
   async projectMediaFolderPage(db: PostgresDatabase, items: readonly NativeItemEntity[]) {

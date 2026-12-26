@@ -14,6 +14,7 @@ import { assertValidationOutputChild, validationOutputRoot } from '../../tools/v
 import { recordOracle } from '../../tools/validation/oracle.ts';
 import { createPlaybackState } from './runtime-state.ts';
 import { recordCurrentNegotiation, selectionHistory } from './current-negotiation.ts';
+import { editionSeed, sessionEditions } from './session-source.ts';
 import { declareNativeHttpTestFile } from '../helpers/native-http-test-file.ts';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { tableDefinition } from '../../src/database/model.js';
@@ -53,6 +54,10 @@ async function seed(database: PostgresDatabase) {
   }
   for (const row of streamsFixture.rows) await database.insert('MediaStreamInfos',row.StreamIndex===5 ? {...row,Path:subtitleRoot+'\\fixture.srt',Codec:'subrip'}:row);
   await database.update('BaseItems',{Id:'22222222-2222-2222-2222-222222222222'},{TotalBitrate:null});
+  const editions = editionSeed(libraryFixture, streamsFixture, 'Z:\\CoreFlow\\Movies');
+  for (const row of editions.items) await database.insert('BaseItems', row);
+  for (const row of editions.tracks) await database.insert('MediaStreamInfos', row);
+  await database.insert('LinkedChildren', editions.link);
 }
 
 test('native HTTP original bytes, complete negotiation and generated subtitle semantics on PostgreSQL',{skip:!enabled},nativeCallback(async (t, port)=>{
@@ -214,6 +219,12 @@ test('native HTTP original bytes, complete negotiation and generated subtitle se
     observeComparison(t, 'reopened playback selections with independent account preferences', history, current.history);
     assert.deepEqual(history, current.history);
     assert.deepEqual(history.map(entry => entry.selected), [[2, -1], [1, 3], [1, 3], [1, 3]]);
+    const sessions = await sessionEditions(origin, actual.accessToken);
+    observeComparison(t, 'remote controls see only the playing edition in Sessions', sessions, current.sessions);
+    assert.deepEqual(sessions, current.sessions);
+    assert.deepEqual(sessions.map(entry => entry.duration), [76000000000, 88000000000, 76000000000]);
+    assert.deepEqual(sessions.map(entry => entry.tracks?.map(track => track[1]) ?? null), [[0, 1, 3], [0, 7, 13], null]);
+    assert.ok(sessions.every(entry => entry.name === 'Theatrical cut'));
     fixture.setSlow(true);
     const movieRowId = streamsFixture.rows[0].ItemId;
     for (const StreamIndex of [2, 3]) {
@@ -245,7 +256,7 @@ test('native HTTP original bytes, complete negotiation and generated subtitle se
     await mkdir(output, { recursive: false });
     await writeFile(path.join(output, 'postgres.json'), JSON.stringify({ actual: recorded, schema, subtitleRoot,
       runtimePort, fixturePort, delivered, layouts, substitutions, readerOutput, readerRecord,
-      historicalByteCapture: historical.source, currentNegotiation: current.preparation, selectionHistory: current.history,
+      historicalByteCapture: historical.source, currentNegotiation: current.preparation, selectionHistory: current.history, sessions: current.sessions,
       upstreamRequests: fixture.requests, cancelledReads: fixture.cancelledReads,
       runtimeStopped: runtime.networkHost.listeners.every(entry => !entry.server.listening), fixtureStopped: fixture.server.listening === false },
       (_key, value) => typeof value === 'bigint' ? JSON.rawJSON(value.toString()) : value, 2) + '\n', { flag: 'wx' });
