@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
 import type { Page } from 'playwright';
 import { administrator } from './fixtures/dashboard/administrator.mts';
+import { installLyricSource } from './fixtures/dashboard/timed-text.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
@@ -365,7 +366,44 @@ test('Jellyfin Web manages timed lyrics from the selected playlist member', { ti
   assert.equal(missing.status(), 404);
   await editor.locator('.currentLyrics').getByText(/Evening begins/u).waitFor({ state: 'hidden' });
   assert.equal((await fixture.administratorRequest(path)).status, 404);
-  check({ playlistId, itemId: song.Id, lines: lines.length }, new URL(empty.url()).pathname);
+  progress('preview a matching release from a newly installed lyrics package');
+  await installLyricSource(fixture);
+  const remote = '/Audio/' + song.Id + '/RemoteSearch/Lyrics';
+  const [lookup] = await Promise.all([delivered(remote), editor.locator('.btnSearchLyrics').click()]);
+  assert.equal(lookup.status(), 200);
+  const hits = await lookup.json() as Array<{ Id: string; ProviderName: string; Lyrics: { Metadata: {
+    Title: string; Length: number; IsSynced: boolean;
+  } } }>;
+  assert.equal(hits.length, 1);
+  const hit = hits[0]!;
+  assert.equal(hit.ProviderName, 'Harbour Lyrics');
+  assert.equal(hit.Lyrics.Metadata.Title, song.Name);
+  assert.equal(hit.Lyrics.Metadata.Length, song.RunTimeTicks);
+  assert.equal(hit.Lyrics.Metadata.IsSynced, true);
+  const match = editor.locator('.lyricsResults .listItem').filter({ hasText: 'Port Ensemble - City scenes - ' + song.Name });
+  await match.locator('.btnPreview').click();
+  const preview = page.locator('.lyricsEditorDialog:visible:has(.lyricsPreview)');
+  await preview.locator('.lyricsPreview').filter({ hasText: '[00:01.25] Harbour at noon' }).waitFor();
+  assert.doesNotMatch(await preview.locator('.lyricsPreview').innerText(), /A single bell/u);
+  await preview.locator('.btnCancel').click();
+  await preview.waitFor({ state: 'hidden' });
+  assert.equal((await fixture.administratorRequest(path)).status, 404);
+  progress('download the full lyrics and read them after disabling the provider');
+  const [download] = await Promise.all([delivered(remote + '/' + hit.Id, 'POST'), match.locator('.btnDownload').click()]);
+  assert.equal(download.status(), 200);
+  const full = (await download.json()).Lyrics as Array<{ Text: string; Start: number }>;
+  assert.deepEqual(full.map(line => [line.Text, Number(line.Start)]), [['Harbour at noon', 12_500_000], ['A single bell', 42_500_000]]);
+  await fixture.application.metadata!.drain();
+  await editor.locator('.btnCancel').click();
+  await editor.waitFor({ state: 'hidden' });
+  await fixture.application.plugins.setEnabled('harbour-lyrics', false);
+  assert.equal((await fixture.administratorRequest('/Providers/Lyrics/' + hit.Id)).status, 404);
+  await page.reload();
+  const saved = await edit();
+  assert.equal(saved.status(), 200);
+  assert.deepEqual((await saved.json()).Lyrics, full);
+  await editor.locator('.currentLyrics').filter({ hasText: '[00:04.25] A single bell' }).waitFor();
+  check({ playlistId, itemId: song.Id, lines: lines.length, downloadedLines: full.length }, new URL(empty.url()).pathname);
 });
 
 for (const mode of ['playlist', 'song', 'genre']) test(mode === 'genre'

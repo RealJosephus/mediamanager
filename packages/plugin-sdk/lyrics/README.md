@@ -24,6 +24,11 @@ range. Unsupported lyric formats are allowed and are skipped by the consumer.
 Search replaces the parser's metadata with this metadata; direct remote reads
 parse the response bytes without a search-metadata overlay.
 
+For Jellyfin Web, supply a metadata object with each search result. Its
+lyrics editor reads the artist, album, title, length and synchronization
+flag directly from that object. The preview uses the lyrics returned by
+search. Downloading asks `getLyrics` for the complete file.
+
 Public lyric IDs use the provider name's invariant-lowercase UTF-16 MD5 GUID
 followed by `_` and the provider's opaque result ID. Consumers pass only that
 opaque part to `getLyrics`; IDs without `_` retain their complete spelling.

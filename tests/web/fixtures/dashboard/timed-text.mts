@@ -49,3 +49,26 @@ export async function activate(context) {
 }`);
   }
 }
+
+export async function installLyricSource(server: Server) {
+  const preview = '[00:01.25]Harbour at noon\n';
+  const complete = preview + '[00:04.25]A single bell\n';
+  await install(server, 'harbour-lyrics', 'Harbour Lyrics', `
+export async function activate(context) {
+  await context.register('lyric', {
+    name: 'Harbour Lyrics',
+    search(request, { signal }) {
+      signal.throwIfAborted();
+      if (request.isAutomated || !request.songName) return [];
+      return [{ id: 'release_take_2', providerName: 'Harbour Lyrics', metadata: {
+        Artist: 'Port Ensemble', Album: 'City scenes', Title: request.songName, Length: request.duration, IsSynced: true,
+      }, lyrics: { format: 'lrc', bytes: Buffer.from(${JSON.stringify(preview)}) } }];
+    },
+    getLyrics(id, { signal }) {
+      signal.throwIfAborted();
+      if (id !== 'release_take_2') return null;
+      return { format: 'lrc', bytes: Buffer.from(${JSON.stringify(complete)}) };
+    },
+  });
+}`);
+}
