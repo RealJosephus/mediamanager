@@ -356,15 +356,18 @@ async function editAudioPlaylist(page: Page, fixture: WebFixture, waitForView: (
   assert.deepEqual(await members(), [nativeGuid(song.Id)]);
   steps.push('playlist-delete-cancelled');
   await preview();
+  // The detail menu reviews the single item but submits a one-element
+  // selection through the bulk deletion endpoint in the hosted Web client.
   const [removed] = await Promise.all([
     page.waitForResponse(response => {
       const url = new URL(response.url());
-      return url.origin === fixture.origin && url.pathname.toLowerCase() === playlist + '/delete'
+      return url.origin === fixture.origin && url.pathname.toLowerCase() === '/emby/items/delete'
         && response.request().method() === 'POST';
     }),
     page.locator('[data-id="ok"]:visible').click(),
   ]);
   assert.equal(removed.status(), 204);
+  assert.deepEqual(new URL(removed.url()).searchParams.getAll('Ids'), [id]);
   await tracks.waitFor({ state: 'hidden' });
   assert.deepEqual(await members(), []);
   const read = (item: string) => fixture.administratorRequest('/Users/' + fixture.userId + '/Items/' + item);
