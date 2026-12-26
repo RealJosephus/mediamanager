@@ -13,7 +13,8 @@ import type { NativeItemEntity } from './native-item-entity-contracts.js';
 type EpisodeCandidate = Pick<NativeItemEntity, 'Name' | 'ParentIndexNumber' | 'IndexNumber'>;
 type ProgramVisitor = Parameters<typeof visitPostgresItemPages>[3];
 type LiveTvQueryScope = Pick<ItemPageOptions, 'userId' | 'visibility'> & { rootId?: string };
-type ChannelQuery = PostgresItemQuery & { enablefavoritesorting?: boolean; addcurrentprogram?: boolean };
+type ChannelQuery = PostgresItemQuery & { enablefavoritesorting?: boolean; addcurrentprogram?: boolean;
+  guidecategories?: readonly string[] };
 type RecommendedQueryScope = LiveTvQueryScope & { configuration?: { DisableLiveTvChannelUserDataName?: boolean } };
 
 /** Match only this guide page against physical episodes under the named series. */
@@ -58,15 +59,38 @@ export function visitPostgresPrograms(database: PostgresDatabase, query: Postgre
   }, visit);
 }
 
+// The guide selects channels carrying any of the requested program categories.
+// Apply program visibility before admitting a channel, and page channels only once.
+function guideChannels(database: PostgresDatabase, categories: readonly string[], options: ItemPageOptions) {
+  const filters: PostgresItemQuery[] = [];
+  if (categories.includes('Movie')) filters.push({ ismovie: true });
+  if (categories.includes('Series')) filters.push({ isseries: true });
+  const tags = categories.filter(value => ['News', 'Sports', 'Kids'].includes(value));
+  if (tags.length) filters.push({ tags });
+  if (!filters.length) return null;
+  const values: unknown[] = [];
+  const plans = filters.map(filter => {
+    const plan = buildPostgresItemPageQuery(database, { ...filter, includeitemtypes: ['LiveTvProgram'] }, options);
+    const offset = values.length;
+    values.push(...plan.values);
+    const selected = plan.text.replace(/\$(\d+)/gu, (_, index: string) => `$${Number(index) + offset}`);
+    return `SELECT item."ChannelId" AS "Id" FROM (${selected}) program
+      JOIN ${q(database.schemaName)}.${q('BaseItems')} item ON program."Id" = item."Id"
+      WHERE item."ChannelId" IS NOT NULL`;
+  });
+  return { text: plans.join(' UNION ALL '), values };
+}
+
 export async function queryPostgresChannels(database: PostgresDatabase, query: ChannelQuery,
   { rootId, userId, visibility }: LiveTvQueryScope = {}) {
   const sortby = [...(query.sortby ?? [])], sortorder = sortby.map(() => query.sortorder?.[0] ?? 'Ascending');
   if (query.enablefavoritesorting) { sortby.unshift('IsFavoriteOrLiked'); sortorder.unshift('Descending'); }
   sortby.push('SortName'); sortorder.push('Ascending');
-  const { enablefavoritesorting: _favoriteSorting, addcurrentprogram: _currentProgram, ...filters } = query;
+  const { enablefavoritesorting: _favoriteSorting, addcurrentprogram: _currentProgram, guidecategories, ...filters } = query;
+  const options = { scope: { topParentIds: [rootId!] }, userId, visibility, includeOwnedItems: true, includeAlternateVersions: true };
   return queryPostgresItemPage(database, { ...filters, includeitemtypes: ['LiveTvChannel'],
     startindex: Math.max(0, query.startindex ?? 0), sortby, sortorder }, {
-    scope: { topParentIds: [rootId!] }, userId, visibility, includeOwnedItems: true, includeAlternateVersions: true,
+    ...options, itemIdsPlan: guidecategories?.length ? guideChannels(database, guidecategories, options) : null,
   });
 }
 

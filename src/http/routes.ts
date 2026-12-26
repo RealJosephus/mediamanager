@@ -3,7 +3,8 @@ import { HttpResult, BindingError, noContent, notFound, badRequest, httpError, m
   queryValue, booleanValue, integerValue, guidValue, commaStringValues, commaGuidValues, commaInt32Values } from './binding.js';
 import { validateUserBody } from './user-binding.js';
 import { embyListOptions } from './emby-list.js';
-import { embyCreationTemplate, embyItemDetail, embyLibraryPage, embyPreferencePatch, embyThemeMedia, embyUserResponse } from './emby-dto.js';
+import { embyChannelFilters, embyGuideWindow, embyTvPage } from './emby-live-tv.js';
+import { embyCreationTemplate, embyItemDetail, embyLibraryItem, embyLibraryPage, embyPreferencePatch, embyThemeMedia, embyUserResponse } from './emby-dto.js';
 import type { SegmentReader } from './media-segment-routes.js';
 import { parsePlayedDate } from './date-binding.js';
 import { parseInvariantDate } from '../core/invariant-date-parse.js';
@@ -54,6 +55,8 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   queryEmbyFacets(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; signal: AbortSignal }, page: EmbyFacetPage): PromiseLike<ItemQueryResult>;
   queryRecommendedPrograms(input: DomainQuery, options: UserOptions): unknown;
   queryLiveTvChannels(input: DomainQuery, options: UserOptions): unknown;
+  queryLiveTvGuide(channels: DomainQuery, programs: DomainQuery, options: UserOptions): unknown;
+  getLiveTvView(options: UserOptions): unknown;
   queryLiveTvPrograms(input: DomainQuery, options: UserOptions): unknown;
   getItem(id: string | undefined, options: UserOptions & { embyClient?: boolean }): unknown;
   updateEmbyAlbumPreference(id: string, user: UserSnapshot, change: SpokenPreference): PromiseLike<boolean>;
@@ -104,7 +107,7 @@ export interface DomainRouteServices {
   library: DomainLibrary;
   channels: Pick<ChannelService, 'getChannels' | 'getAllChannelFeatures' | 'getChannelFeatures'>
     & Parameters<typeof registerChannelItemRoutes>[1]['channels'];
-  liveTv: { getInfo(): unknown; getGuideInfo(): unknown };
+  liveTv: { getInfo(): PromiseLike<{ IsEnabled: boolean; EnabledUsers: readonly string[] }>; getGuideInfo(): unknown };
   playlists?: { removeForDeletedUser(user: UserSnapshot): unknown };
   mediaSegments?: SegmentReader;
   sessions: Pick<SessionService, 'logActivity' | 'getSessions' | 'reportCapabilities' | 'addUser' | 'removeUser'
@@ -439,7 +442,17 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       throw error;
     }
   }, { abortOnDisconnect: true });
-  add('GET', '/LiveTv/Info', () => liveTv.getInfo(), { policy: 'LiveTvAccess' });
+  const tvRestricted = (context: UserContext) => context.embyClient && !context.auth.IsAdministrator
+    && !context.auth.IsApiKey && !context.auth.User?.Policy.EnableLiveTvAccess;
+  add('GET', '/LiveTv/Info', async context => {
+    const info = await liveTv.getInfo();
+    return context.embyClient ? { IsEnabled: info.IsEnabled, EnabledUsers: info.EnabledUsers } : info;
+  }, { policy: context => context.embyClient ? 'Default' : 'LiveTvAccess' });
+  add('GET', '/LiveTv/Folder', async context => {
+    if (!context.embyClient) return notFound();
+    const user = await requestUser(context, { required: false, currentEmbyUser: true });
+    return embyLibraryItem(await library.getLiveTvView({ user }));
+  });
   add('GET', '/LiveTv/GuideInfo', () => liveTv.getGuideInfo(), { policy: 'LiveTvAccess' });
   add('GET', '/LiveTv/Programs/Recommended', async context => {
     const input: ControllerDtoQuery = {
@@ -475,7 +488,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   add('GET', '/Channels/{channelId}/Features', context => channels.getChannelFeatures(guid(context, 'channelId')));
   registerChannelItemRoutes(add, { channels, users }, { sortNames: itemSortNames });
 
-  add('GET', '/LiveTv/Channels', async context => {
+  const liveTvChannelPage = async (context: RouteContext, guide: boolean) => {
+    if (tvRestricted(context)) return { Items: [], TotalRecordCount: 0 };
     // These two values are bound by the controller but not forwarded by the native manager.
     nullableEnum(context, 'type', ['TV', 'Radio']); boolean(context, 'isDisliked');
     const input: ControllerDtoQuery = { ...controllerDtoOptions(context), startindex: integer(context, 'startIndex'), limit: integer(context, 'limit'),
@@ -483,11 +497,31 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       sortorder: [String(nullableEnum(context, 'sortOrder', ['Ascending', 'Descending']) ?? 'Ascending')],
       isfavorite: boolean(context, 'isFavorite'), likes: boolean(context, 'isLiked'),
       enablefavoritesorting: boolean(context, 'enableFavoriteSorting', false), addcurrentprogram: boolean(context, 'addCurrentProgram', true) };
-    for (const name of ['isMovie', 'isSeries', 'isNews', 'isKids', 'isSports']) input[name.toLowerCase()] = boolean(context, name);
-    const user = await optionalRequestUser(context);
+    if (context.embyClient) {
+      try {
+        const filters = embyChannelFilters(context.query);
+        Object.assign(input, filters, { enablefavoritesorting: input.enablefavoritesorting || filters.enablefavoritesorting });
+      } catch (error) {
+        if (error instanceof BindingError && Object.hasOwn(error.errors, 'TagIds')) return embyTextResponse(500, 'Unrecognized Guid format.');
+        throw error;
+      }
+    } else for (const name of ['isMovie', 'isSeries', 'isNews', 'isKids', 'isSports']) input[name.toLowerCase()] = boolean(context, name);
+    const user = context.embyClient ? await requestUser(context, { required: false, currentEmbyUser: true }) : await optionalRequestUser(context);
+    if (context.embyClient && user && !user.Policy.IsAdministrator && !user.Policy.EnableLiveTvAccess)
+      return { Items: [], TotalRecordCount: 0 };
     requireSupportedDtoFields(input, 'Live TV');
-    return library.queryLiveTvChannels(input, { user });
-  }, { policy: 'LiveTvAccess' });
+    if (guide) {
+      const fields = commaEnums(context, 'programFields', controllerItemFields).filter(value => typeof value === 'string');
+      requireSupportedDtoFields({ fields }, 'Live TV');
+      const programs = { ...controllerDtoOptions(context), fields, ...embyGuideWindow(context.query) };
+      return library.queryLiveTvGuide({ ...input, addcurrentprogram: boolean(context, 'addCurrentProgram', false) }, programs, { user });
+    }
+    const result = await library.queryLiveTvChannels(input, { user });
+    return context.embyClient ? embyTvPage(result) : result;
+  };
+  add('GET', '/LiveTv/EPG', context => context.embyClient ? liveTvChannelPage(context, true) : notFound());
+  add('GET', '/LiveTv/Channels', context => liveTvChannelPage(context, false),
+    { policy: context => context.embyClient ? 'Default' : 'LiveTvAccess' });
   add('GET', '/LiveTv/Channels/{channelId}', async context => {
     const id = guid(context, 'channelId');
     try { return await library.getItem(id, { user: await optionalRequestUser(context) }); }
@@ -496,8 +530,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   add('GET', '/LiveTv/Programs', async context => {
     // The series page also asks for a schedule when the account cannot use TV.
     // No program query or library lookup is allowed for that viewer.
-    if (context.embyClient && !context.auth.IsAdministrator && !context.auth.IsApiKey && !context.auth.User?.Policy.EnableLiveTvAccess)
-      return { Items: [], TotalRecordCount: 0 };
+    if (tvRestricted(context)) return { Items: [], TotalRecordCount: 0 };
     const input: ControllerDtoQuery = { ...controllerDtoOptions(context), channelids: commaGuids(context, 'channelIds'),
       genreids: commaGuids(context, 'genreIds'), genres: (query(context, 'genres') ?? '').split('|').filter(Boolean),
       startindex: integer(context, 'startIndex'), limit: integer(context, 'limit'),
@@ -508,9 +541,11 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     for (const name of ['isAiring', 'hasAired', 'isSeries', 'isMovie', 'isNews', 'isKids', 'isSports']) input[name.toLowerCase()] = boolean(context, name);
     for (const name of ['minStartDate', 'maxStartDate', 'minEndDate', 'maxEndDate']) input[name.toLowerCase()] = dateTime(context, name, { repositoryUtc: true });
     requireSupportedDtoFields(input, 'Live TV');
-    return library.queryLiveTvPrograms(input, { user: await optionalRequestUser(context) });
+    const result = await library.queryLiveTvPrograms(input, { user: await optionalRequestUser(context) });
+    return context.embyClient ? embyTvPage(result) : result;
   }, { policy: context => context.embyClient ? 'Default' : 'LiveTvAccess' });
   add('POST', '/LiveTv/Programs', async context => {
+    if (tvRestricted(context)) return { Items: [], TotalRecordCount: 0 };
     const input = context.body;
     if (input.userid && !context.auth.IsAdministrator && !context.auth.IsApiKey
       && input.userid.replaceAll('-', '').toLowerCase() !== context.auth.UserId?.replaceAll('-', '').toLowerCase()) {
@@ -518,8 +553,10 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     }
     const effectiveUserId = input.userid ?? (!context.auth.IsAdministrator && !context.auth.IsApiKey ? context.auth.UserId : null);
     requireSupportedDtoFields({ fields: input.fields ?? [] }, 'Live TV');
-    return library.queryLiveTvPrograms(input, { user: effectiveUserId ? await users.getUser(effectiveUserId) : null });
-  }, { policy: 'LiveTvAccess', ...programsBodyBinding({ sortNames: itemSortNames, fields: controllerItemFields, imageTypes: itemImageTypes }) });
+    const result = await library.queryLiveTvPrograms(input, { user: effectiveUserId ? await users.getUser(effectiveUserId) : null });
+    return context.embyClient ? embyTvPage(result) : result;
+  }, { policy: context => context.embyClient ? 'Default' : 'LiveTvAccess',
+    ...programsBodyBinding({ sortNames: itemSortNames, fields: controllerItemFields, imageTypes: itemImageTypes }) });
   add('GET', '/LiveTv/Programs/{programId}', async context => {
     if (!clrTrim(context.params.programId)) throw new BindingError('programId', 'The programId field is required.');
     return await library.getLiveTvProgram(context.params.programId, { user: await optionalRequestUser(context) }) ?? notFound();

@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { refreshGuideTaskId } from '../../src/tasks/refresh-guide-task.js';
+import { createPostgresTestDatabase, dropPostgresTestDatabase } from '../database/postgres-fixture.ts';
+import { declareFileTestResource } from '../helpers/file-test-resource.ts';
+import { requireFixture } from '../helpers/required-fixture.ts';
+import { createTestRuntime } from '../helpers/runtime.ts';
+
+export const requiredValidationServices = ['postgres'];
+const discovery = declareFileTestResource('hdhomerun-discovery-65001', { enabled: Boolean(process.env.MEDIAMANAGER_TEST_POSTGRES) });
+interface Channel { Id: string; Name: string; Number: string; UserData?: unknown; CurrentProgram?: unknown }
+interface Program { Id: string; ChannelId: string; Name: string; StartDate: string; EndDate: string; UserData?: unknown; Overview?: string }
+interface Guide { Items: { Channel: Channel; Programs: Program[] }[]; TotalRecordCount: number }
+
+// Native envelope and restricted-user captures 51871506246 and 51871506392.
+// Exercise the actual guide, not just the native reference's empty tuner result.
+test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Jellyfin policies distinct', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES, timeout: 180000,
+}, async t => discovery.run(async () => {
+  const temp = await realpath(os.tmpdir()), home = await mkdtemp(path.join(temp, 'mm-emby-epg-'));
+  let runtime: Awaited<ReturnType<typeof createTestRuntime>> | undefined;
+  const database = await createPostgresTestDatabase(null, 'emby_epg');
+  t.after(async () => {
+    try { await runtime?.close(); }
+    finally {
+      try { await dropPostgresTestDatabase(database); }
+      finally {
+        assert.equal(path.dirname(home), temp);
+        assert.ok(path.basename(home).startsWith('mm-emby-epg-'));
+        await rm(home, { recursive: true, force: true });
+      }
+    }
+  });
+  const cache = path.join(home, 'cache'), playlist = path.join(home, 'channels.m3u'), guide = path.join(home, 'guide.xml');
+  await mkdir(cache);
+  await writeFile(path.join(cache, 'sd-countries.json'), '{"Controlled":[]}\n');
+  const channels = [['2', 'Zinc'], ['10', 'Arrow'], ['11', 'Harbour']];
+  await writeFile(playlist, '#EXTM3U\n' + channels.map(([id, name]) =>
+    `#EXTINF:-1 tvg-id="c${id}" tvg-chno="${id}",${name}\nhttp://127.0.0.1:1/${id}.ts\n`).join(''));
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  const date = (minutes: number) => new Date(now + minutes * 60000).toISOString();
+  const stamp = (minutes: number) => date(minutes).replace(/\D/gu, '').slice(0, 14) + ' +0000';
+  const program = (id: number, start: number, title: string, category: string) =>
+    `<programme channel="c${id}" start="${stamp(start)}" stop="${stamp(start + 60)}">` +
+    `<title>${title}</title><desc>About ${title}</desc><category>${category}</category></programme>`;
+  await writeFile(guide, '<tv>' + channels.map(([id, name]) => `<channel id="c${id}"><display-name>${name}</display-name></channel>`).join('')
+    + program(2, 30, 'Later', 'kids') + program(2, -30, 'Early', 'kids') + program(10, -10, 'Scores', 'sports') + '</tv>');
+  runtime = await createTestRuntime({ database, programDataPath: home, configurationDirectoryPath: path.join(home, 'config'),
+    serverId: randomUUID().replaceAll('-', ''), configuration: { IsStartupWizardCompleted: true } });
+  const password = randomUUID();
+  const admin = await runtime.users.createUser({ Name: 'Guide manager', Password: password });
+  const reader = await runtime.users.createUser({ Name: 'Guide viewer', Password: password });
+  const policy = async (id: string) => requireFixture(await runtime!.users.getUser(id), 'Guide user').Policy;
+  await runtime.users.updatePolicy(admin.Id, { ...await policy(admin.Id), IsAdministrator: true });
+  await runtime.users.updatePolicy(reader.Id, { ...await policy(reader.Id), IsAdministrator: false, EnableLiveTvAccess: true });
+  const login = async (user: typeof reader) => (await runtime!.authentication.login({ Username: user.Name, Pw: password },
+    { Client: 'Emby Web', Device: 'Browser', Version: '1', DeviceId: user.Id })).AccessToken;
+  const owner = await login(admin), viewer = await login(reader);
+  const origin = 'http://127.0.0.1:' + runtime.networkHost.listeners.find(listener => listener.scheme === 'http')!.port;
+  const request = (route: string, { token = viewer, body, emby = true }: { token?: string; body?: object; emby?: boolean } = {}) =>
+    fetch(origin + (emby ? '/emby' : '') + '/LiveTv/' + route, {
+      method: body ? 'POST' : 'GET', signal: t.signal,
+      headers: { Authorization: (emby ? 'Emby Client="Emby Web"' : 'MediaBrowser Client="Jellyfin Web"') + (token ? ', Token="' + token + '"' : ''),
+        ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body),
+    });
+  const json = async (route: string, options?: Parameters<typeof request>[1]) => {
+    const response = await request(route, options), text = await response.text();
+    assert.equal(response.status, 200, route + ' ' + text.slice(0, 500));
+    return JSON.parse(text);
+  };
+  await json('ListingProviders?ValidateListings=true', { token: owner,
+    body: { Type: 'xmltv', Path: guide, EnableAllTuners: true, KidsCategories: ['kids'], SportsCategories: ['sports'] } });
+  await json('TunerHosts', { token: owner, body: { Type: 'm3u', Url: playlist } });
+  const deadline = Date.now() + 60000;
+  for (;;) {
+    const task = await runtime.tasks.get(refreshGuideTaskId);
+    if (task?.State === 'Idle' && task.LastExecutionResult?.Status === 'Completed'
+      && (await json('Programs', { emby: false })).Items.length === 3) break;
+    assert.ok(Date.now() < deadline, JSON.stringify(task?.LastExecutionResult));
+    await new Promise<void>(resolve => setTimeout(resolve, 100));
+  }
+  for (const route of ['EPG', 'Folder']) {
+    assert.equal((await request(route, { token: '' })).status, 401);
+    assert.equal((await request(route, { emby: false })).status, 404);
+  }
+  const folder = await json('Folder');
+  assert.equal(folder.Type, 'UserView'); assert.equal(folder.CollectionType, 'livetv');
+  assert.deepEqual(folder.Subviews, ['folders']); assert.equal(folder.IsFolder, true);
+  const params = 'EnableUserData=false&Fields=PrimaryImageAspectRatio&ProgramFields=Overview,IsHD,Width&AddCurrentProgram=false'
+    + '&EnableImageTypes=Primary&MinEndDate=' + date(0) + '&MaxStartDate=' + date(120);
+  const read = (suffix = ''): Promise<Guide> => json('EPG?' + params + suffix);
+  const page = await read('&SortBy=DefaultChannelOrder&Limit=2');
+  assert.deepEqual(Object.keys(page).sort(), ['Items', 'TotalRecordCount']);
+  assert.equal(page.TotalRecordCount, 3);
+  assert.deepEqual(page.Items.map(row => row.Channel.Name), ['Zinc', 'Arrow']);
+  const [first, second] = page.Items;
+  assert.deepEqual(first.Programs.map(item => item.Name), ['Early', 'Later']);
+  assert.equal(first.Programs[0].Overview, 'About Early');
+  assert.deepEqual(second.Programs.map(item => item.Name), ['Scores']);
+  for (const row of page.Items) {
+    assert.equal(row.Channel.UserData, undefined); assert.equal(row.Channel.CurrentProgram, undefined);
+    for (const item of row.Programs) {
+      assert.equal(item.ChannelId, row.Channel.Id); assert.equal(item.UserData, undefined);
+    }
+  }
+  const tail = await read('&StartIndex=2&Limit=1');
+  assert.equal(tail.Items[0].Channel.Name, 'Harbour'); assert.deepEqual(tail.Items[0].Programs, []);
+  assert.deepEqual(await read('&StartIndex=3&Limit=1'), { Items: [], TotalRecordCount: 3 });
+  assert.equal((await read('&SortBy=SortName&Limit=1')).Items[0].Channel.Name, 'Arrow');
+  assert.equal((await read('&IsKids=true')).TotalRecordCount, 1);
+  assert.equal((await read('&IsKids=true&IsSports=true')).TotalRecordCount, 2);
+  assert.equal((await read('&TagIds=' + randomUUID())).TotalRecordCount, 0);
+  assert.equal((await request('EPG?TagIds=missing')).status, 500);
+  assert.equal((await read('&UserId=' + admin.Id)).TotalRecordCount, 3);
+  const scroll = { ChannelIds: [first, second].map(row => row.Channel.Id).join(','), SortBy: 'StartDate',
+    Fields: 'IsHD,Width', EnableTotalRecordCount: false, EnableUserData: false, MinEndDate: date(31), MaxStartDate: date(70) };
+  const next = await json('Programs', { body: scroll });
+  assert.deepEqual(next.Items.map((item: Program) => item.Name), ['Scores', 'Later']);
+  assert.equal((await request('Programs', { body: { ...scroll, UserId: admin.Id } })).status, 403);
+  const later: Guide = await json('EPG?MinEndDate=' + date(51) + '&MaxStartDate=' + date(80));
+  assert.deepEqual(later.Items.map(row => row.Programs.map(item => item.Name)), [['Later'], [], []]);
+  await runtime.users.updatePolicy(reader.Id, { ...await policy(reader.Id), EnableLiveTvAccess: false });
+  assert.equal((await json('Folder')).Id, folder.Id);
+  assert.ok(!(await json('Info')).EnabledUsers.includes(reader.Id));
+  for (const route of ['EPG', 'Channels', 'Programs']) assert.deepEqual(await json(route), { Items: [], TotalRecordCount: 0 });
+  assert.deepEqual(await json('Programs', { body: scroll }), { Items: [], TotalRecordCount: 0 });
+  for (const route of ['Info', 'Channels', 'Programs']) assert.equal((await request(route, { emby: false })).status, 403);
+}, { signal: t.signal }));

@@ -74,6 +74,7 @@ export function embyLibraryItem(value: unknown): unknown {
   const kind = String(value.CollectionType ?? '').toLowerCase();
   let Subviews: string[];
   switch (kind) {
+    case 'livetv': Subviews = ['folders']; break;
     case 'movies': Subviews = ['movies', 'collections', 'genres', 'tags', 'folders']; break;
     case 'tvshows': Subviews = ['series', 'suggestions', 'upcoming', 'favorites', 'genres', 'studios', 'episodes', 'folders']; break;
     case 'music': case 'audiobooks': Subviews = ['albums', 'albumartists', 'artists', 'playlists', 'songs', 'genres', 'folders']; break;
