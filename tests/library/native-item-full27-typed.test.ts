@@ -7,14 +7,19 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { parseLosslessJson } from '../../src/core/json.js';
 import { tableDefinition } from '../../src/database/model.js';
-import { nativeItemDescriptor, newNativeItemEntity } from '../../src/library/native-item-entity.js';
+import { nativeItemDescriptor, newNativeItemEntity, withItemLocalization } from '../../src/library/native-item-entity.js';
 import { nativeItemJsonContract } from '../../src/library/native-item-data.js';
 import { assertProjectedEqual } from '../comparison-observations.ts';
 import {
   normalizeRelationshipIds,
-  runCoreCase,
-  runSaveLifecycle,
+  runCoreCase as executeCoreCase,
+  runSaveLifecycle as executeSaveLifecycle,
 } from './native-item-full27-typed-fixture.ts';
+
+// The sealed reference constructs LocalizationManager but never calls
+// LoadAll. Preserve its empty culture table for every raw mapper observation.
+const runCoreCase = (...args: Parameters<typeof executeCoreCase>) => withItemLocalization(null, () => executeCoreCase(...args));
+const runSaveLifecycle = (...args: Parameters<typeof executeSaveLifecycle>) => withItemLocalization(null, () => executeSaveLifecycle(...args));
 
 const fixtureRoot = new URL('./fixtures/native-item-full27-typed/', import.meta.url);
 const repository = new URL('../../', import.meta.url);

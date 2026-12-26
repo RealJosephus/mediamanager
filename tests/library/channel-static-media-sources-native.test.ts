@@ -55,7 +55,8 @@ test('saved Channel media sources match actual file reader, normalization, BaseI
       'MediaBrowser.Controller/Entities/BaseItem.cs', 'MediaBrowser.Controller/Entities/Video.cs', 'MediaBrowser.Controller/Channels/Channel.cs',
       'MediaBrowser.Controller/Entities/TV/Episode.cs', 'MediaBrowser.Controller/Entities/TV/Season.cs',
       'Emby.Server.Implementations/Library/MediaSourceManager.cs', 'Emby.Server.Implementations/Dto/DtoService.cs',
-      'Emby.Server.Implementations/Library/MediaStreamSelector.cs', 'Jellyfin.Data/UserEntityExtensions.cs', 'src/Jellyfin.Extensions/ReadOnlyListExtension.cs',
+      'Emby.Server.Implementations/Localization/LocalizationManager.cs', 'Emby.Server.Implementations/Localization/iso6392.txt',
+      'MediaBrowser.Model/Globalization/LocalizationManagerExtensions.cs', 'Emby.Server.Implementations/Library/MediaStreamSelector.cs', 'Jellyfin.Data/UserEntityExtensions.cs', 'src/Jellyfin.Extensions/ReadOnlyListExtension.cs',
       'MediaBrowser.Controller/Library/VersionPlaybackSelector.cs', 'MediaBrowser.Model/Dto/MediaSourceInfo.cs',
       'MediaBrowser.Model/Entities/MediaStream.cs', 'Jellyfin.Server.Implementations/Item/BaseItemMapper.cs', 'Jellyfin.Api/Middleware/ExceptionMiddleware.cs']);
     const receipt = await recordOracle({ project: 'tests/library/fixtures/channel-static-media-sources/Oracle.csproj',
@@ -81,8 +82,14 @@ test('saved Channel media sources match actual file reader, normalization, BaseI
     languages.push(inheritedOriginalLanguage(episode, byId));
     Object.assign(episode, { OriginalLanguage: 'eng' });
     languages.push(inheritedOriginalLanguage(episode, byId));
-    assert.deepEqual(native!.languages, ['zho', 'eng', null, 'zho', '', 'eng']);
+    assert.deepEqual(native!.languages, ['zh', 'en', null, 'zh', '', 'en']);
     assert.deepEqual(languages, native!.languages);
+    const originals = native!.originalLanguages as { input: string | null; language: string | null }[];
+    assert.equal(originals.length, 13);
+    for (const sample of originals) {
+      Object.assign(episode, { OriginalLanguage: sample.input });
+      assert.equal(episode.OriginalLanguage, sample.language, 'OriginalLanguage setter for ' + sample.input);
+    }
     fixture = await openScenario(input);
     for (const [index, sample] of input.cases.entries()) {
       const expected = native!.results[index]; assert.equal(fixtureValue(expected, "name"), sample.name); assert.equal(fixtureValue(expected, "cacheSha256After"), fixtureValue(expected, "cacheSha256"));

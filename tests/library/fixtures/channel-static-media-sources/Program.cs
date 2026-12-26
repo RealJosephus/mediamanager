@@ -28,7 +28,7 @@ using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
-using MediaBrowser.Model.Globalization;
+using Emby.Server.Implementations.Localization;
 using MediaBrowser.Model.IO;
 using MediaBrowser.Model.Querying;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -65,12 +65,8 @@ var config = Stub.Make<IServerConfigurationManager>((method, _) => method.Name s
 var appHost = Stub.Make<IServerApplicationHost>((method, values) => method.Name switch {
     "get_SystemId" => "channel-static-component", "ExpandVirtualPath" or "ReverseVirtualPath" => values![0], _ => Stub.Default(method.ReturnType)
 });
-var localization = Stub.Make<ILocalizationManager>((method, values) => method.Name == "FindLanguageInfo" ? (string)values![0]! switch {
-    "eng" or "en" => new CultureDto("English", "English", "en", ["eng"]),
-    "zho" or "zh" => new CultureDto("Chinese", "Chinese", "zh", ["zho", "chi"]),
-    "zh-hans" => new CultureDto("Chinese (Simplified)", "Chinese (Simplified)", "zh-hans", ["zho", "chi"]),
-    _ => null
-} : Stub.Default(method.ReturnType));
+var localization = new LocalizationManager(config, NullLogger<LocalizationManager>.Instance);
+await localization.LoadAll();
 BaseItem.ConfigurationManager = config; BaseItem.Logger = NullLogger<BaseItem>.Instance; BaseItem.LocalizationManager = localization;
 BaseItem.MediaSegmentManager = Stub.Make<IMediaSegmentManager>((method, _) => method.Name == "IsTypeSupported" ? false : throw new InvalidOperationException("Segments cannot execute."));
 var results = new List<object>();
@@ -217,9 +213,11 @@ episode.OriginalLanguage = "";
 languages.Add(episode.GetInheritedOriginalLanguage());
 episode.OriginalLanguage = "eng";
 languages.Add(episode.GetInheritedOriginalLanguage());
+var originalLanguages = new[] { "English", "fra", "Fre", "chi", "zh-HANS", "pob", "pb", "pop", "ES-MX", "ast", "xx-private", "", null }
+    .Select(value => { episode.OriginalLanguage = value; return new { input = value, language = episode.OriginalLanguage }; }).ToArray();
 var assemblies = new[] { typeof(ChannelManager).Assembly, typeof(MediaSourceManager).Assembly, typeof(Video).Assembly, typeof(MediaSourceInfo).Assembly, typeof(BaseItemMapper).Assembly }
     .Distinct().Select(assembly => new { filename = assembly.Location, sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(assembly.Location))) });
-File.WriteAllText(args[1], JsonSerializer.Serialize(new { inputSha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)), actualChannelManagerSavedReader = true,
+File.WriteAllText(args[1], JsonSerializer.Serialize(new { originalLanguages, inputSha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)), actualChannelManagerSavedReader = true,
     actualBaseItemMediaSources = true, actualMediaSourceManager = true, actualDtoService = true, actualTypedMapper = true,
     nativeLibraryAndUserDataLookupsControlled = true, nativeDatabaseOpened = false, originalMediaOpened = false, recordingOrTranscodingStarted = false,
     results, normalization, pathCases, dtoCases, languages, assemblies }, outputOptions));

@@ -4,6 +4,8 @@ import { EMPTY_NATIVE_LINKS, isLinkedChildrenHandle as linkedChildrenBrand, link
 import { isDeepStrictEqual, types } from 'node:util';
 import { md5Guid } from '../core/identity.js';
 import { failureProperty } from '../core/operation-failure.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { findLanguage } from '../core/languages.js';
 import { EMPTY_ID, MIN_DATE, guid, nonemptyId, libraryError } from './records.js';
 import { sortName as deriveSortName } from './dto.js';
 import { hasFileProtocol } from './delete-permission.js';
@@ -83,6 +85,20 @@ const privateStateFields = new Set(['LinkedChildren', 'LinkedChildrenLoaded', 'V
 const sortStateFields = new Set(['Name', 'ForcedSortName', 'SortName']);
 const deferredNativeGetters = new Set(['EnableMediaSourceDisplay']);
 const repositoryColumnsField = 'NativeRepositoryColumns';
+type ItemLocalization = { findLanguage(language: string): { TwoLetterISOLanguageName: string } | null };
+const localization = new AsyncLocalStorage<ItemLocalization | null>();
+
+/** Match BaseItem's assignment semantics, including contexts in which the
+ * localization manager has not loaded its cultures yet. Never change another
+ * concurrent operation's language resolver. */
+export function withItemLocalization<T>(manager: ItemLocalization | null, operation: () => T): T {
+  return localization.run(manager, operation);
+}
+
+function originalLanguage(value: string) {
+  const manager = localization.getStore();
+  return (manager === undefined ? findLanguage(value) : manager?.findLanguage(value))?.TwoLetterISOLanguageName ?? value;
+}
 function notifyState(item: NativeItemEntity, key: string, value: unknown, deleted = false) {
   for (const listener of stateObservers.get(item) ?? []) listener(item, key, value, deleted);
 }
@@ -364,7 +380,12 @@ export function newNativeItemEntity(nativeType: unknown): NativeItemEntity {
   };
   const item = new Proxy(values, {
     get(target,key) { const value=target[key];return stateObservers.has(item)&&typeof key==='string'?observedValue(item,key,value):value; },
-    set(target,key,value: unknown) { writeOwnField(target,key,value);if(typeof key==='string')notifyState(item,key,value);return true; },
+    set(target,key,value: unknown) {
+      if (key === 'OriginalLanguage' && typeof value === 'string') value = originalLanguage(value);
+      writeOwnField(target,key,value);
+      if(typeof key==='string')notifyState(item,key,value);
+      return true;
+    },
     deleteProperty(target,key) { const result=Reflect.deleteProperty(target,key);if(result&&typeof key==='string')notifyState(item,key,undefined,true);return result; },
     defineProperty(target,key,descriptor) { const result=Reflect.defineProperty(target,key,descriptor);if(result&&typeof key==='string'&&stateObservers.has(item))notifyState(item,key,item[key]);return result; }
   });

@@ -3,8 +3,28 @@ import assert from 'node:assert/strict';
 import { normalizeLanguage, selectDefaultTracks } from '../../src/library/media-streams.js';
 import { inheritedOriginalLanguage } from '../../src/library/dto.js';
 import type { DtoItem } from '../../src/library/dto-contracts.js';
-import { newNativeItemEntity } from '../../src/library/native-item-entity.js';
-import { idKey } from '../../src/library/records.js';
+import { newNativeItemEntity, cloneNativeItemEntity, withItemLocalization } from '../../src/library/native-item-entity.js';
+import { idKey, mapRecord } from '../../src/library/records.js';
+
+test('original language assignment, mapping and cloning use the same initialized culture table', async () => {
+  const type = 'MediaBrowser.Controller.Entities.TV.Series';
+  const record = { Type: type, Id: 'f80d6743-c285-4b99-87c7-60109dbbd7bb', OriginalLanguage: 'chi' };
+  const series = mapRecord(record)!;
+  assert.equal(record.OriginalLanguage, 'chi');
+  assert.equal(series.OriginalLanguage, 'zh');
+  assert.equal(cloneNativeItemEntity(series).OriginalLanguage, 'zh');
+  const offline = withItemLocalization(null, async () => {
+    await Promise.resolve();
+    return mapRecord(record)!.OriginalLanguage;
+  });
+  assert.equal(mapRecord(record)!.OriginalLanguage, 'zh');
+  assert.equal(await offline, 'chi');
+  for (const [value, expected] of [['eng', 'en'], ['Fre', 'fr'], ['pob', 'pt-br'], ['es-MX', 'es-419'],
+    ['zh-HANS', 'zh-hans'], ['ast', ''], ['xx-private', 'xx-private'], ['', ''], [null, null]]) {
+    Object.assign(series, { OriginalLanguage: value });
+    assert.equal(series.OriginalLanguage, expected);
+  }
+});
 
 test('playback resolves owner chains without rewriting stored languages or following cycles', () => {
   const series = Object.assign(newNativeItemEntity('MediaBrowser.Controller.Entities.TV.Series'), {
@@ -21,12 +41,12 @@ test('playback resolves owner chains without rewriting stored languages or follo
   });
   const byId = new Map<string, DtoItem>();
   for (const item of [trailer, clip, episode, series]) byId.set(idKey(item.Id), item);
-  assert.equal(inheritedOriginalLanguage(trailer, byId), 'zho');
+  assert.equal(inheritedOriginalLanguage(trailer, byId), 'zh');
   byId.delete(idKey(series.Id));
   assert.equal(inheritedOriginalLanguage(trailer, byId), null);
   clip.OwnerId = trailer.Id;
   assert.equal(inheritedOriginalLanguage(trailer, byId), null);
-  assert.equal(trailer.OriginalLanguage, 'eng');
+  assert.equal(trailer.OriginalLanguage, 'en');
 });
 
 test('regional playback preferences fall back to the base-language audio and subtitle tracks', () => {

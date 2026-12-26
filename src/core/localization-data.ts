@@ -1,6 +1,8 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { clrTrim, trimEndCharacter } from '../metadata/whitespace.js';
+import { cultures, findLanguage, legacyLanguageTags, type CultureInfo } from './languages.js';
+export type { CultureInfo } from './languages.js';
 import countries from './resources/countries.json' with { type: 'json' };
 
 const unratedValues = ['n/a', 'unrated', 'not rated', 'nr'];
@@ -27,14 +29,6 @@ interface RatingResource {
   ratings?: { ratingStrings: string[]; ratingScore: RatingScore }[];
 }
 
-export interface CultureInfo {
-  Name: string;
-  DisplayName: string;
-  TwoLetterISOLanguageName: string;
-  ThreeLetterISOLanguageName: string;
-  ThreeLetterISOLanguageNames: string[];
-}
-
 function tryParseRatingAsScore(value: string) {
   // Strip minimum-age markers first. Integer parsing accepts U+0009..000D
   // and U+0020 around the sign and digits.
@@ -45,7 +39,7 @@ function tryParseRatingAsScore(value: string) {
   return parsed >= -2147483648 && parsed <= 2147483647 ? (parsed === 0 ? 0 : parsed) : null;
 }
 
-function createRatingResolver({ ratingSystems, cultures }: { ratingSystems: readonly RatingSystem[]; cultures: readonly CultureInfo[] }) {
+function createRatingResolver(ratingSystems: readonly RatingSystem[]) {
   const systems = new Map(ratingSystems.map(system => [ordinalIgnoreCaseKey(system.countryCode), system]));
   const system = (country: string) => systems.get(ordinalIgnoreCaseKey(country));
   const lookup = (dictionary: ReadonlyMap<string, RatingScore>, rating: string) => dictionary.get(ordinalIgnoreCaseKey(rating));
@@ -53,11 +47,6 @@ function createRatingResolver({ ratingSystems, cultures }: { ratingSystems: read
     const trimmed = clrTrim(rating);
     return unratedValues.some(value => ordinalIgnoreCaseEquals(value, trimmed));
   };
-  const findLanguage = (language: string) => cultures.find(culture => ordinalIgnoreCaseEquals(language, culture.DisplayName)
-    || ordinalIgnoreCaseEquals(language, culture.Name)
-    || culture.ThreeLetterISOLanguageNames.some(value => ordinalIgnoreCaseEquals(language, value))
-    || ordinalIgnoreCaseEquals(language, culture.TwoLetterISOLanguageName));
-
   const resolve = (rating: string, countryCode: string | null | undefined, defaultCountry: string | null): RatingScore | null => {
     const numeric = tryParseRatingAsScore(rating);
     if (numeric !== null) return { score: numeric, subScore: null };
@@ -126,20 +115,6 @@ function createRatingResolver({ ratingSystems, cultures }: { ratingSystems: read
 
 async function createLocalizationData() {
   const resource = new URL('./resources/', import.meta.url);
-  const claimed = new Set<string>();
-  const cultures: CultureInfo[] = (await readFile(new URL('iso6392.txt', resource), 'utf8')).split(/\r?\n/).filter(line=>line.trim()).flatMap(line=>{
-    const parts = line.split('|');
-    if (parts.length !== 5) throw new Error('Invalid ISO culture resource.');
-    if (!parts[3].trim()) return [];
-    const twoLetter = parts[2].trim() ? parts[2] : '';
-    const threeLetter = parts[1].trim() ? [parts[0],parts[1]] : [parts[0]];
-    // Keep the first use of a shared ISO code generic. Web selects variants by the first alias.
-    const key = ordinalIgnoreCaseKey(parts[0]);
-    if (claimed.has(key) && twoLetter) threeLetter.unshift(twoLetter);
-    claimed.add(key);
-    return [{Name:twoLetter.includes('-')?twoLetter:parts[3],DisplayName:parts[3],TwoLetterISOLanguageName:twoLetter,
-      ThreeLetterISOLanguageName:threeLetter[0],ThreeLetterISOLanguageNames:threeLetter}];
-  });
   const ratings = new Map<string, ParentalRating[]>();
   const ratingSystems: RatingSystem[] = [];
   const ratingsRoot = new URL('ratings/', resource);
@@ -153,7 +128,7 @@ async function createLocalizationData() {
     ratings.set(ordinalIgnoreCaseKey(system.countryCode), [...values.values()]);
     ratingSystems.push({ countryCode: system.countryCode, values: new Map([...values].map(([key, value]) => [key, value.RatingScore])) });
   }
-  const ratingScore = createRatingResolver({ ratingSystems, cultures });
+  const ratingScore = createRatingResolver(ratingSystems);
   const resolverSystems: Record<string, Record<string, [score: number, subScore: number | null]>> = {};
   const resolverOrder: string[] = [];
   for (const system of ratingSystems) {
@@ -177,6 +152,12 @@ async function createLocalizationData() {
       }
     }
   }
+  for (const [alias, tag] of Object.entries(legacyLanguageTags)) {
+    const culture = findLanguage(tag)!;
+    resolverLanguages[ordinalIgnoreCaseKey(alias)] = ordinalIgnoreCaseKey(culture.TwoLetterISOLanguageName);
+    languageAliases.push(alias);
+    languageDisplayNames.push(culture.DisplayName);
+  }
   const parentalRatingResolverData = Object.freeze({
     systems: Object.freeze(resolverSystems),
     order: Object.freeze(resolverOrder),
@@ -187,13 +168,7 @@ async function createLocalizationData() {
   });
   return {
     countries,
-    findLanguage(language: unknown) {
-      if (language == null || language === '') return null;
-      return cultures.find(culture => ordinalIgnoreCaseEquals(language, culture.DisplayName)
-        || ordinalIgnoreCaseEquals(language, culture.Name)
-        || culture.ThreeLetterISOLanguageNames.some(name => ordinalIgnoreCaseEquals(language, name))
-        || ordinalIgnoreCaseEquals(language, culture.TwoLetterISOLanguageName)) ?? null;
-    },
+    findLanguage,
     languageResolverData() {
       return languageResolverData;
     },

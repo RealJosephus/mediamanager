@@ -1,6 +1,6 @@
 import { withNativeFloats } from '../core/json.js';
 import { applySubtitleIndexDefaults, hasStreamType } from '../media-execution/input.js';
-import { readFileSync } from 'node:fs';
+import { findLanguage } from '../core/languages.js';
 import phrasesResource from './resources/stream-phrases.json' with { type: 'json' };
 import type { PostgresDatabase } from '../database/postgres.js';
 
@@ -65,10 +65,6 @@ export interface StreamProjectionOptions {
   expandPath?(path: string): NullableText;
 }
 
-const cultures = readFileSync(new URL('../core/resources/iso6392.txt', import.meta.url), 'utf8').split(/\r?\n/).filter(Boolean).map(line => {
-  const [term, bibliographic, short, display] = line.split('|');
-  return { term, bibliographic, short, display, name: short.includes('-') ? short : display, codes: bibliographic ? [term, bibliographic] : [term] };
-});
 const phrases: Readonly<Record<string, Readonly<Record<string, string>>>> = phrasesResource;
 const types = ['Audio', 'Video', 'Subtitle', 'EmbeddedImage', 'Data', 'Lyric'];
 const equal = (a: unknown, b: unknown) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
@@ -77,15 +73,13 @@ function contains(value: NullableText, fragment: NullableText) {
   return (value ?? '').toLowerCase().includes(fragment.toLowerCase());
 }
 const firstUpper = (value: string) => value ? value[0].toUpperCase() + value.slice(1) : value;
-const culture = (value: NullableText) => value ? cultures.find(entry => [entry.display, entry.name, entry.short, ...entry.codes].some(name => equal(name, value))) : undefined;
-const legacyLanguageTags = new Map([['pob', 'pt-br'], ['pb', 'pt-br'], ['pop', 'pt-pt'], ['es-mx', 'es-419']]);
-
 export function normalizeLanguage(value: NullableText): string[] {
   if (!value) return [];
-  const entry = culture(legacyLanguageTags.get(value.toLowerCase()) ?? value);
+  const entry = findLanguage(value);
   if (!entry) return [value];
-  const [base, region] = entry.short.split('-');
-  const codes = region ? [entry.short, ...entry.codes, ...culture(base)?.codes ?? []] : [...entry.codes];
+  const tag = entry.TwoLetterISOLanguageName, separator = tag.indexOf('-');
+  const codes = separator > 0 ? [tag, ...entry.ThreeLetterISOLanguageNames,
+    ...findLanguage(tag.slice(0, separator))?.ThreeLetterISOLanguageNames ?? []] : [...entry.ThreeLetterISOLanguageNames];
   codes.push(value);
   return codes.filter((code, index) => codes.findIndex(other => equal(other, code)) === index);
 }
@@ -173,7 +167,7 @@ export function localizeMediaStream<Stream extends LocalizableStream>(stream: St
     const labels: readonly LocalizedStreamLabel[] = stream.Type === 'Audio' ? ['Default', 'External', 'Original']
       : ['Default', 'External', 'Undefined', 'Forced', 'HearingImpaired'];
     for (const name of labels) stream[`Localized${name}`] = localized(name, options);
-    if (stream.Language) stream.LocalizedLanguage = culture(stream.Language)?.display.split(/[;,]/)[0].trim();
+    if (stream.Language) stream.LocalizedLanguage = findLanguage(stream.Language)?.DisplayName.split(/[;,]/)[0].trim();
   }
   return stream;
 }
