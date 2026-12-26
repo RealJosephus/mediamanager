@@ -14,6 +14,8 @@ Set `mediamanager.entry` in the package's top-level `package.json`. The entry mo
 
 `context` provides the plugin's `id`, `dataPath`, `cachePath`, `stateStore` (an atomic plugin-scoped key-value store), `getConfiguration()`, `own(dispose)`, `run(operation)`, `register(kind, extension)`, `logger`, and `onReady(capabilities => ...)` for subscribing to narrowed host domain capabilities (`liveTv`, `fileSystem`, `metadataFiles`, `library`, `users`, `userData`, `mediaSegments`, `mediaAnalysis`, `configuration`, `serverVersion`) once the host finishes startup. Plugins must not access internal server storage or database connections directly.
 
+Use the current activation's `mediaSegments` and `mediaAnalysis` in a segment provider. Pass the caller's signal to scans, fingerprint reads, credit frame reads and `saveMissing`. The host also cancels these operations on disable and waits for pending work to release its resources. Cache maintenance has no analysis or segment publication access. Reacquire both capabilities in the next `onReady` callback. Previously published cues remain stored while the provider is disabled.
+
 ```json
 {
   "name": "@example/example",

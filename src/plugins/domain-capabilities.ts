@@ -1,6 +1,6 @@
 import { failureProperty } from '../core/operation-failure.js';
 import type { UserDataValues } from '../sessions/user-data-contracts.js';
-import type { PluginLibraryRepositoryCapability, PluginMediaSegmentsCapability, PluginUserDataCapability } from './plugin-context.js';
+import type { PluginCapabilities, PluginLibraryRepositoryCapability, PluginMediaAnalysisCapability, PluginMediaSegmentsCapability, PluginUserDataCapability } from './plugin-context.js';
 import type { TunerConfigurationService } from './tuner-provider-types.js';
 
 /** Project only declared operations, preserving the receiver for private fields.
@@ -82,6 +82,49 @@ export function libraryAccess(service: PluginLibraryRepositoryCapability): Plugi
 export function segmentAccess(service: PluginMediaSegmentsCapability) {
   return operations(service, ['providerEnabled', 'heldTypes', 'saveMissing', 'hasPublishedProvider', 'countAnalyzableItems',
     'listAnalyzableItems', 'listItemChapters', 'listSeasonPeerItems', 'existingItemIds']);
+}
+
+/** A provider may keep a destructured method past disable. Bind reads, analysis
+ * and publication to the same activation, including calls made outside a task. */
+export function activeSegmentServices({ mediaSegments: source, mediaAnalysis: analysis }: PluginCapabilities,
+  run: <T>(caller: AbortSignal | undefined, operation: (signal: AbortSignal) => Promise<T>) => Promise<T>) {
+  const mediaSegments: PluginMediaSegmentsCapability | undefined = source && {
+    providerEnabled: (id, name) => run(undefined, () => source.providerEnabled(id, name)),
+    hasPublishedProvider: name => run(undefined, () => source.hasPublishedProvider(name)),
+    heldTypes: (id, caller) => run(caller, signal => source.heldTypes(id, signal)),
+    saveMissing(item, name, candidates, caller) {
+      const { Id, Type, Path, RunTimeTicks, DateModified } = item;
+      const rows = candidates.map(({ Id, Type, StartTicks, EndTicks }) => ({ Id, Type, StartTicks, EndTicks }));
+      return run(caller, signal => source.saveMissing({ Id, Type, Path, RunTimeTicks, DateModified }, name, rows, signal));
+    },
+    countAnalyzableItems(types, { signal: caller } = {}) {
+      const selection = [...types];
+      return run(caller, signal => source.countAnalyzableItems(selection, { signal }));
+    },
+    listAnalyzableItems(types, { signal: caller, limit, afterId } = {}) {
+      const selection = [...types];
+      return run(caller, signal => source.listAnalyzableItems(selection, { signal, limit, afterId }));
+    },
+    listItemChapters: (id, { signal: caller } = {}) => run(caller, signal => source.listItemChapters(id, { signal })),
+    listSeasonPeerItems({ SeasonId, Type, IndexNumber }, { signal: caller, limit } = {}) {
+      return run(caller, signal => source.listSeasonPeerItems({ SeasonId, Type, IndexNumber }, { signal, limit }));
+    },
+    existingItemIds(ids, { signal: caller } = {}) {
+      const selection = [...ids];
+      return run(caller, signal => source.existingItemIds(selection, { signal }));
+    },
+  };
+  const mediaAnalysis: PluginMediaAnalysisCapability | undefined = analysis && {
+    canReadPublishedIntroSkipper: analysis.canReadPublishedIntroSkipper,
+  };
+  if (mediaAnalysis && analysis?.readFingerprint) mediaAnalysis.readFingerprint = ({ Id, Path }, start, duration, caller) =>
+    run(caller, signal => analysis.readFingerprint!({ Id, Path }, start, duration, signal));
+  if (mediaAnalysis && analysis?.readCreditFrames) mediaAnalysis.readCreditFrames = ({ Id, Path }, start, duration, caller) =>
+    run(caller, signal => analysis.readCreditFrames!({ Id, Path }, start, duration, signal));
+  return {
+    ...(mediaSegments && { mediaSegments: Object.freeze(mediaSegments) }),
+    ...(mediaAnalysis && { mediaAnalysis: Object.freeze(mediaAnalysis) }),
+  };
 }
 
 export function tunerAccess(service: TunerConfigurationService): TunerConfigurationService {

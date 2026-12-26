@@ -209,7 +209,8 @@ export class MediaSegmentService {
 
   async listItemChapters(itemId: string, { signal }: { signal?: AbortSignal } = {}): Promise<readonly AnalyzableChapter[]> {
     return this.store.run(
-      db => db.rows('Chapters', { where: { ItemId: itemId }, orderBy: [{ column: 'ChapterIndex' }] }) as Promise<readonly AnalyzableChapter[]>,
+      db => db.rows('Chapters', { columns: ['Name', 'StartPositionTicks'], where: { ItemId: itemId },
+        orderBy: [{ column: 'ChapterIndex' }] }) as Promise<readonly AnalyzableChapter[]>,
       { signal },
     );
   }
@@ -253,8 +254,10 @@ export class MediaSegmentService {
   }
 
   async saveMissing(item: SegmentItem, provider: string, candidates: readonly SegmentInput[], signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const normalizedId = nativeGuid(item.Id);
     const disabledNames = await this.library.withItemRecord(normalizedId, {}, record => this.disabledProviderNames(record));
+    signal?.throwIfAborted();
     if (disabledNames.map(ordinalIgnoreCaseKey).includes(ordinalIgnoreCaseKey(provider))) return;
     const expand = this.library.options.expandPath ?? ((value: string | null) => value);
     return this.store.run(db => db.transaction(async tx => {
@@ -266,9 +269,11 @@ export class MediaSegmentService {
         || dateTicks(current.DateModified) !== dateTicks(item.DateModified)) return;
       const held = await this.heldTypes(normalizedId, signal, tx, disabledNames);
       for (const { Id, Type, StartTicks, EndTicks } of candidates) {
+        signal?.throwIfAborted();
         if (held.has(Type) || StartTicks < 0n || EndTicks <= StartTicks || EndTicks > (currentRuntime ?? 0n)) continue;
         await tx.insert('MediaSegments', { Id, Type, StartTicks, EndTicks, ItemId: current.Id, SegmentProviderId: mediaSegmentProviderId(provider) });
       }
+      signal?.throwIfAborted();
     }, { writeLockTables: ['MediaSegments'], signal }), { signal });
   }
 

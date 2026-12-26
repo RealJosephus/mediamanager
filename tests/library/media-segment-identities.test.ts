@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DomainStore } from '../../src/database/domain-store.js';
+import type { PostgresQueryArguments } from '../../src/database/postgres-contracts.js';
 import { MediaSegmentService, mediaSegmentProviderId, type SegmentLibrary } from '../../src/library/media-segment-service.js';
 import { nativeGuid, wireGuid } from '../../src/users/native.js';
 import { createPostgresTestDatabase, postgresTestConnectionString, postgresTestRow } from '../database/postgres-fixture.ts';
@@ -23,6 +24,26 @@ test('media segment reads and saves retain the persisted spelling of logical GUI
   const library: SegmentLibrary = { options: {}, withItemRecord: async (_, _options, operation) => operation(item), getCollectionFolders: async () => [] };
   const segments = new MediaSegmentService({ store, library, providers: () => [{ name: provider }] });
   assert.equal(await segments.hasPublishedProvider(provider), true);
+  assert.deepEqual(await segments.heldTypes(nativeGuid(Id)), new Set([5]));
+  // Retire an extractor after PostgreSQL accepted the final row but before
+  // publication. The same id must be available to the next activation.
+  const retiring = new AbortController();
+  let inserted = 0;
+  database.queryHook = async <Row extends object>(...args: PostgresQueryArguments) => {
+    const [query] = args;
+    const result = await database.client.query<Row>(...args);
+    if ((typeof query === 'string' ? query : query.text).startsWith('INSERT INTO "MediaSegments"')) {
+      inserted++;
+      retiring.abort();
+    }
+    return result;
+  };
+  try {
+    await assert.rejects(segments.saveMissing({ ...item, Id: nativeGuid(Id) }, provider, [
+      { Id: 'a0c60000000000000000000000000003', Type: 4, StartTicks: 90n, EndTicks: 100n },
+    ], retiring.signal), { name: 'AbortError' });
+  } finally { database.queryHook = null; }
+  assert.equal(inserted, 1);
   assert.deepEqual(await segments.heldTypes(nativeGuid(Id)), new Set([5]));
   await segments.saveMissing({ ...item, Id: nativeGuid(Id) }, provider, [
     { Id: 'a0c60000000000000000000000000003', Type: 4, StartTicks: 90n, EndTicks: 100n },

@@ -19,6 +19,7 @@ import { buildPluginCapabilities, type PluginCapabilities, type PluginConfigurat
 import type { PluginFrameSource, PluginMediaFramesCapability } from './media-frames.js';
 import { scopedArchives } from './archives.js';
 import { scopedMemberLinks } from './member-links.js';
+import { activeSegmentServices } from './domain-capabilities.js';
 import { PluginPageRegistry } from './configuration-pages.js';
 import { hostedSimilarProvider } from './similar-provider.js';
 import { copyIntroReferences, pluginIntroInput, pluginTaskInput } from './extension-inputs.js';
@@ -523,7 +524,7 @@ class PluginScope {
 // use them. Activation-only services are exposed exclusively by wrappers below.
 const capabilityLifetime = {
   liveTv: 'service', liveTvSources: 'service', fileSystem: 'service', metadataFiles: 'service',
-  users: 'service', userData: 'service', library: 'service', mediaSegments: 'service', mediaAnalysis: 'service',
+  users: 'service', userData: 'service', library: 'service', mediaSegments: 'activation', mediaAnalysis: 'activation',
   mediaFrames: 'activation', channelImages: 'activation', folderArtwork: 'activation', albumArtwork: 'activation',
   memberLinks: 'activation', imageSize: 'activation', archives: 'activation',
   metadata: 'service', metadataEnabled: 'service', folderValidationEnabled: 'service', seriesLifecycle: 'activation',
@@ -553,7 +554,7 @@ function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScop
   if (scope && capabilities.archives) Object.defineProperty(scoped, 'archives', {
     value: scopedArchives(capabilities.archives, scope), enumerable: true,
   });
-  if (scope && (frames || capabilities.imageSize || channelImages || folders || albums)) {
+  if (scope && (frames || capabilities.imageSize || channelImages || folders || albums || capabilities.mediaSegments || capabilities.mediaAnalysis)) {
     const run = <T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> =>
       scope.track(Promise.resolve().then(async () => {
         signal.throwIfAborted();
@@ -561,6 +562,10 @@ function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScop
         signal.throwIfAborted();
         return result;
       }));
+    Object.assign(scoped, activeSegmentServices(capabilities, async (caller, operation) => {
+      const signal = scopedSignal(caller, scope.controller.signal);
+      return run(signal, () => operation(signal));
+    }));
     if (albums) {
       const current = scope.controller.signal;
       const artwork: typeof albums = {
