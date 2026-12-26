@@ -53,16 +53,24 @@ async function observe(t: import('node:test').TestContext, sample: typeof quickC
     ...(identity === 'apiKey' ? {} : { UserId: userId }) };
   const authentication = new AuthenticationService({ store: testDouble<import('../../src/database/query-contracts.js').PostgresStore<import('../../src/users/device-contracts.js').DeviceDatabase>>({}), users: testDouble<NonNullable<NonNullable<ConstructorParameters<typeof AuthenticationService>[0]>["users"]>>({}), serverId: 'quick-connect-http' });
   authentication.authenticate = async request => fixtureAuthentication(authentication, request, auth);
-  const application = await createTestApplication({ configuration, authentication, quickConnect });
+  const runtimeErrors: unknown[] = [];
+  const application = await createTestApplication({ configuration, authentication, quickConnect,
+    onError: (error: unknown) => runtimeErrors.push(error) });
   t.after(() => new Promise<Error | undefined>(resolve => application.server.close(resolve)));
   await new Promise<void>(resolve => application.server.listen(0, '127.0.0.1', resolve));
   const expand = (text: string) => text.replaceAll('$secretLower', issued?.Secret.toLowerCase() ?? '').replaceAll('$secret', issued?.Secret ?? '').replaceAll('$code', issued?.Code ?? '');
   async function send(method: string, path: string, body?: string, contentType: undefined | string = 'application/json') {
+    const before = runtimeErrors.length;
     const response = await fetch(`http://127.0.0.1:${listeningPort(application.server)}${path}`, {
       method, headers: { Accept: 'application/json', ...(body !== undefined && { 'Content-Type': contentType }) },
       ...(body !== undefined && { body })
     });
     const text = await response.text(); let value = null, hasJson = false;
+    if (path === '/Users/AuthenticateWithQuickConnect' && response.status === 404) {
+      assert.deepEqual(runtimeErrors.slice(before), []);
+      assert.equal(text, 'Error processing request.');
+      assert.equal(response.headers.get('content-type'), 'text/plain');
+    }
     try { value = JSON.parse(text); hasJson = true; } catch { }
     return { status: response.status, body: text, hasJson, json: value,
       contentType: response.headers.get('content-type'), allow: response.headers.get('allow') ?? '' };

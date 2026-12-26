@@ -1,4 +1,5 @@
 import { HttpResult, BindingError, guidValue, queryValue } from './binding.js';
+import { BinaryResult } from './binary-result.js';
 import { bindJsonModel, validateJsonModel, type JsonModelObjectRule, type JsonModelSchema } from './json-model-binding.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { failureProperty } from '../core/operation-failure.js';
@@ -69,7 +70,19 @@ export function registerQuickConnectRoutes(add: RouteRegistrar, { quickConnect }
     if (target !== principal && !context.auth.IsAdministrator) throw Object.assign(new Error('Forbidden'), { status: 403 });
     try { return await quickConnect.authorize(target, code); } catch (error) { return disabled(error); }
   }, { bindQuery: bindAuthorize });
-  add('POST', '/Users/AuthenticateWithQuickConnect', context => quickConnect.authenticate(context.body.Secret), {
+  add('POST', '/Users/AuthenticateWithQuickConnect', context => {
+    try { return quickConnect.authenticate(context.body.Secret); }
+    catch (error) {
+      if (failureProperty(error, 'status') !== 404) throw error;
+      // Missing, expired and signed-out secrets are ordinary negative
+      // lookups. Preserve Jellyfin's non-negotiated text response without
+      // reporting the client's failed redemption as a runtime fault.
+      return new BinaryResult((_request, response) => {
+        response.writeHead(404, { 'Content-Type': 'text/plain' });
+        response.end('Error processing request.');
+      });
+    }
+  }, {
     public: true, body: true, bindBody: bindRequest, bodyParameter: 'request', bodyType: root.clrType
   });
 }

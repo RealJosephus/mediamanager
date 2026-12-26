@@ -95,7 +95,8 @@ test('Jellyfin Web pairs a separate browser as the selected viewer and revokes t
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ Secret: device.Secret }), signal: t.signal,
   });
   assert.equal(again.status, 404);
-  assert.equal((await again.text()).includes(session.AccessToken), false);
+  assert.equal(again.headers.get('content-type'), 'text/plain');
+  assert.equal(await again.text(), 'Error processing request.');
   phase = 'administrator still connected';
   await quickConnect(page);
   await page.locator('#quickConnectPreferencesPage #userId').waitFor();
