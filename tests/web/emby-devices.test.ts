@@ -18,9 +18,11 @@ async function dashboard(t: TestContext, populated = false) {
   let web: Awaited<ReturnType<typeof serveWebClient>> | undefined;
   let handle: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   const progress = { phase: 'register second screen' };
+  let inspect: (() => Promise<void>) | undefined;
   const actions: string[] = [];
   t.after(async () => {
     t.diagnostic(JSON.stringify({ phase: progress.phase, actions }));
+    if (progress.phase !== 'check session and browser') await inspect?.();
     try { await handle?.close(); } finally {
       try { await web?.close(); } finally { await fixture.close(); }
     }
@@ -98,7 +100,8 @@ async function dashboard(t: TestContext, populated = false) {
     assertWebObservationsClean({ fixture, client, pageErrors, requests, ...embyRegistrationPolicy(requests, consoleErrors) });
   }
   return { fixture, origin, page, settled, progress, reply, reported, screen, administratorRequest, check,
-    receiverHeaders, subscriptions, updates, session: String(SessionInfo.Id) };
+    receiverHeaders, subscriptions, updates, session: String(SessionInfo.Id),
+    inspectOnFailure(action: () => Promise<void>) { inspect = action; } };
 }
 
 test('Emby Web loads an existing device, saves its name and clears it across both dashboard protocols', {
@@ -169,7 +172,7 @@ test('Emby Web loads an existing device, saves its name and clears it across bot
 test('hosted Emby Web controls transport and edits duplicate receiver entries over SessionEvents', {
   timeout: 240000,
 }, async t => {
-  const { fixture, origin, page, settled, progress, screen, session, receiverHeaders, subscriptions, updates, check }
+  const { fixture, origin, page, settled, progress, screen, session, receiverHeaders, subscriptions, updates, check, inspectOnFailure }
     = await dashboard(t, true);
   assert.ok(fixture.media?.item);
   const movie = fixture.media.item;
@@ -275,6 +278,13 @@ test('hosted Emby Web controls transport and edits duplicate receiver entries ov
   }
   const queue = page.locator('.osdPlaylistItemsContainer:visible');
   const rows = queue.locator('.ordered-drop-target-y:visible');
+  inspectOnFailure(async () => {
+    if (page.isClosed()) return;
+    const controls = await page.locator('.osdPlayQueue, .osdPlaylistItemsContainer, .osdPlayQueue .listItem, .osdPlayQueue [data-action]')
+      .evaluateAll(elements => elements.slice(0, 24).map(el => [el.className, el.getAttribute('data-action'),
+        el.getBoundingClientRect().width, el.getBoundingClientRect().height])).catch(() => []);
+    t.diagnostic(JSON.stringify({ controls }));
+  });
   async function refreshed(action: () => Promise<unknown>) {
     const [response] = await Promise.all([page.waitForResponse(item => {
       const url = new URL(item.url());
@@ -306,7 +316,9 @@ test('hosted Emby Web controls transport and edits duplicate receiver entries ov
     assert.deepEqual(frame, { Name, ControllingUserId: fixture.userId, Arguments: args });
   }
   progress.phase = 'read the remote queue in the full player';
-  await refreshed(() => bar.locator('.remoteControlButton:visible').click());
+  // The cover opens the full player. The separate drawer button can be
+  // hidden on touch layouts and opens a different queue surface.
+  await refreshed(() => bar.locator('.nowPlayingBarImage:visible').click());
   progress.phase = 'select the second occurrence of the same movie';
   await edit('SetCurrentPlaylistItem', { PlaylistItemId: 'second' }, () => rows.nth(1).locator('.listItemBody').click());
   state.PlaylistItemId = 'second';
@@ -315,13 +327,13 @@ test('hosted Emby Web controls transport and edits duplicate receiver entries ov
   assert.deepEqual(updates.findLast(event => event.name !== 'TimeUpdate'), { name: 'PlaybackStart', id: session });
   progress.phase = 'drag the current occurrence before the first copy';
   await edit('MovePlaylistItem', { PlaylistItemId: 'second', NewIndex: '0' }, () =>
-    rows.nth(1).locator('.dragHandle').dragTo(rows.first(), { targetPosition: { x: 25, y: 5 } }));
+    rows.nth(1).locator('.dragHandle:visible').dragTo(rows.first(), { targetPosition: { x: 25, y: 5 } }));
   state.NowPlayingQueue.reverse();
   await refreshed(() => report('Playing/Progress', state));
   assert.deepEqual(updates.findLast(event => event.name !== 'TimeUpdate'), { name: 'PlaylistItemMove', id: session });
   progress.phase = 'remove the other copy without stopping playback';
   await edit('RemoveFromPlaylist', { PlaylistItemIds: 'first' }, () =>
-    rows.nth(1).locator('[data-customaction="remove"]').click());
+    rows.nth(1).locator('[data-action="removefromplayqueue"]').click());
   state.NowPlayingQueue.pop();
   await refreshed(() => report('Playing/Progress', state));
   assert.deepEqual(updates.findLast(event => event.name !== 'TimeUpdate'), { name: 'PlaylistItemRemove', id: session });
