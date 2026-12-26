@@ -131,6 +131,21 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
   assert.equal(series.TotalRecordCount, 1);
   const repeats = await json(shelf + '&IsNewOrPremiere=false');
   assert.deepEqual(repeats.Items.map((item: Program) => item.Name), ['Early']);
+  const search = (type: string, term: string, extra = '') => json('/Items?Recursive=true&UserId=' + reader.Id
+    + '&IncludeItemTypes=' + type + '&SearchTerm=' + term + '&Fields=ChannelInfo,Overview' + extra, { emby: false });
+  const future = await search('LiveTvProgram', 'lat');
+  assert.equal(future.TotalRecordCount, 1);
+  assert.equal(future.Items[0].Id, first.Programs[1].Id);
+  assert.equal(future.Items[0].Type, 'Program');
+  assert.equal(future.Items[0].ChannelName, 'Zinc');
+  assert.equal(future.Items[0].ChannelId, first.Channel.Id);
+  assert.equal((await search('TvProgram', 'lat', '&IsKids=true')).TotalRecordCount, 1);
+  assert.equal((await search('LiveTvProgram', 'lat', '&IsKids=false')).TotalRecordCount, 0);
+  assert.equal((await search('LiveTvProgram', 'lat', '&ExcludeItemTypes=TvProgram')).TotalRecordCount, 0);
+  const stations = await search('TvChannel', 'zin');
+  assert.equal(stations.TotalRecordCount, 1);
+  assert.equal(stations.Items[0].Id, first.Channel.Id);
+  assert.equal(stations.Items[0].Type, 'TvChannel');
   const labels = await json('ChannelTags?SortBy=SortName&Limit=1');
   assert.equal(labels.TotalRecordCount, 1);
   assert.equal(labels.Items[0].Name, 'Kids');
@@ -204,6 +219,8 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
   assert.equal((await inventory()).Items[1].Disabled, true);
   assert.equal((await read('&StartIndex=1&Limit=1')).Items[0].Channel.Id, arrow.Id);
   assert.equal((await json('Channels', { emby: false })).TotalRecordCount, 2);
+  assert.equal((await search('LiveTvProgram', 'lat')).TotalRecordCount, 0);
+  assert.equal((await search('TvChannel', 'zin')).TotalRecordCount, 0);
   assert.equal((await request(editRoute, { token: owner })).status, 404);
   assert.equal((await request('Programs/' + first.Programs[0].Id)).status, 404);
   assert.deepEqual((await json('Programs')).Items.map((item: Program) => item.Name), ['Scores']);
@@ -241,6 +258,8 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
   await runtime.users.updatePolicy(reader.Id, { ...await policy(reader.Id), EnableLiveTvAccess: false });
   assert.equal((await json('Folder')).Id, folder.Id);
   assert.ok(!(await json('Info')).EnabledUsers.includes(reader.Id));
+  assert.equal((await search('LiveTvProgram', 'lat')).TotalRecordCount, 0);
+  assert.equal((await search('TvChannel', 'zin')).TotalRecordCount, 0);
   for (const route of ['EPG', 'Channels', 'ChannelTags', 'Programs', shelf + '&IsNewOrPremiere=true', onNow])
     assert.deepEqual(await json(route), { Items: [], TotalRecordCount: 0 });
   assert.deepEqual(await json('Programs', { body: scroll }), { Items: [], TotalRecordCount: 0 });

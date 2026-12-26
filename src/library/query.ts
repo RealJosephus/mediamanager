@@ -359,14 +359,18 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
           return index === undefined ? token : names[index] || token;
         });
         query[key] = [...query[key] ?? [], ...normalized];
-      } else if (embyClient && (key === 'includeitemtypes' || key === 'excludeitemtypes')) {
-        // The search client feeds public category names from ItemTypes back into Items.
+      } else if (key === 'includeitemtypes' || key === 'excludeitemtypes') {
+        // Jellyfin's ItemTypeLookup resolves the public TV aliases on both
+        // sides of a filter. Emby also feeds its ItemTypes categories back in.
         const kinds = stringItems(items).flatMap(name => {
-          switch (name.toLowerCase()) {
+          const type = name.toLowerCase();
+          if (type === 'tvchannel') return 'LiveTvChannel';
+          if (type === 'tvprogram') return 'LiveTvProgram';
+          if (!embyClient) return name;
+          switch (type) {
             case 'audio': return ['Audio', 'AudioBook'];
             case 'boxset': return 'BoxSet';
             case 'program': return 'LiveTvProgram';
-            case 'tvchannel': return 'LiveTvChannel';
             case 'manualplaylistsfolder': return 'PlaylistsFolder';
             default: return name;
           }

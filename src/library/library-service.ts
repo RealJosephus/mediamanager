@@ -3797,11 +3797,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     if (folderChildrenSource) folderLinks = await createPostgresFolderLinksQuery({ session: db, library: this, item: parent, user });
     let scope: ItemQueryScope = {};
     const preauthorizedRootScope = dispatch.foldersView || isUserRoot && !recursive;
-    // Emby Web uses the general Items endpoint for its guide shelves. The
-    // live TV view is a synthetic root, outside the user's physical libraries.
+    // Both Jellyfin Web's search and Emby Web's guide use Items. The live
+    // TV view is a synthetic root, outside the user's physical libraries.
     // Only TV-only root queries may substitute that scope. Keep all parental,
     // tag and per-user filters and intersect any requested IDs with the root.
-    const tvRoot = embyClient && recursive && isUserRoot && !query.parentid && groupTypes.length > 0
+    const tvRoot = recursive && isUserRoot && !query.parentid && groupTypes.length > 0
       && groupTypes.every(type => type === 'livetvprogram' || type === 'livetvchannel');
     if (tvRoot) {
       if (user?.Policy?.IsAdministrator || user?.Policy?.EnableLiveTvAccess || !user && isApiKey) {

@@ -140,6 +140,27 @@ test('Jellyfin Web adds a file-backed M3U tuner, limits an XMLTV guide to it and
     assert.equal(program.IsNews, true);
     assert.equal(Date.parse(program.StartDate), start);
     assert.equal(Date.parse(program.EndDate), end);
+    phase = 'search the published guide in Jellyfin Web';
+    await page.goto(client.origin + '/index.html#/search?collectionType=livetv');
+    const search = page.locator('#searchPage:visible');
+    const find = async (term: string, type: string, id: string) => {
+      phase = 'search ' + type;
+      const [result] = await Promise.all([
+        page.waitForResponse(item => {
+          const url = new URL(item.url());
+          if (url.origin !== origin || url.pathname !== '/Items') return false;
+          const params = new URLSearchParams(url.search.toLowerCase());
+          return params.get('searchterm') === term.toLowerCase() && params.get('includeitemtypes') === type.toLowerCase()
+            && (type !== 'LiveTvProgram' || params.get('isnews') === 'true');
+        }),
+        search.locator('#searchTextInput').fill(term),
+      ]);
+      assert.equal(result.status(), 200);
+      assert.deepEqual((await result.json()).Items.map((item: { Id: string }) => item.Id), [id]);
+      await search.locator('.searchResults .card[data-id="' + id + '"]').first().waitFor();
+    };
+    await find('Ocean', 'LiveTvProgram', program.Id);
+    await find('Original', 'TvChannel', channel.Id);
     check({ expiry, host: created.result.Id, provider: stored.Id, channel: channel.Id, program: program.Id });
     phase = 'complete';
   }));
