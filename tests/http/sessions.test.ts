@@ -13,7 +13,7 @@ import { tableDefinition } from '../../src/database/model.js';
 import { createTestRuntime } from '../helpers/runtime.ts';
 import { parseLosslessJson, stringifyNativeJson } from '../../src/core/json.js';
 import { parsePlayedDate } from '../../src/http/date-binding.js';
-import { nativeGuid } from '../../src/users/native.js';
+import { nativeGuid, wireGuid } from '../../src/users/native.js';
 
 test('played-date binding retains CLR whitespace, repeated era markers and trailing NULs', () => {
   const options = { offsetMinutes: () => 0 };
@@ -130,7 +130,7 @@ test('real runtime HTTP binds session bodies and user data without losing Int64 
     assert.deepEqual(observed.map(event => event.phase), ['start', 'progress', 'progress']);
     assert.equal(observed[0]!.sessionId, fixtureValue(login.body!, 'SessionInfo', 'Id'));
     assert.deepEqual(observed[0]!.userIds, [first.Id]);
-    assert.equal(nativeGuid(observed[0]!.itemId), nativeGuid(itemId));
+    assert.equal(observed[0]!.itemId, wireGuid(itemId));
     assert.equal(observed[0]!.runTimeTicks, 9223372036854775000n);
     assert.equal(observed[1]!.positionTicks, 900719925474099301n);
     assert.equal(observed[1]!.paused, true);

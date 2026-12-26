@@ -1,11 +1,13 @@
 import { AsyncResource } from 'node:async_hooks';
 import type { EventEmitter } from 'node:events';
 import type { SessionEvents, SessionPlaybackEvent, PlaybackPhase } from '../sessions/session-contracts.js';
+import { wireGuid } from '../users/native.js';
 
 export interface PluginPlaybackEvent {
   readonly phase: PlaybackPhase;
   readonly timestamp: string;
   readonly sessionId: string;
+  /** User and library item IDs have the same compact spelling as in the HTTP API. */
   readonly userIds: readonly string[];
   readonly itemId: string | null;
   readonly itemType: string | null;
@@ -81,8 +83,8 @@ function snapshot(phase: PlaybackPhase, event: SessionPlaybackEvent): PluginPlay
   const runtime = event.Item?.RunTimeTicks;
   return Object.freeze({
     phase, timestamp: new Date().toISOString(), sessionId: event.Session.Id,
-    userIds: Object.freeze(event.Users.map(user => user.Id)),
-    itemId: event.Item?.Id ?? null, itemType: event.Item?.Type ?? null,
+    userIds: Object.freeze(event.Users.map(user => wireGuid(user.Id))),
+    itemId: event.Item?.Id == null ? null : wireGuid(event.Item.Id), itemType: event.Item?.Type ?? null,
     positionTicks: event.PlaybackPositionTicks ?? null,
     runTimeTicks: typeof runtime === 'bigint' ? runtime :
       typeof runtime === 'number' && Number.isSafeInteger(runtime) ? BigInt(runtime) : null,

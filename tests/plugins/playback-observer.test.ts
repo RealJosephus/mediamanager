@@ -14,8 +14,8 @@ import { fixturePackage, pluginFixture } from './fixture.ts';
 function report() {
   return testDouble<SessionPlaybackEvent>({
     Session: { Id: 'session', PlayState: { IsPaused: true }, RemoteEndPoint: 'private' },
-    Users: [{ Id: 'primary', Username: 'private' }, { Id: 'guest' }],
-    Item: { Id: 'movie', Type: 'Movie', RunTimeTicks: 9123456789012345678n },
+    Users: [{ Id: '12345678-ABCD-EF01-2345-6789ABCDEF01', Username: 'private' }, { Id: '2'.repeat(32) }],
+    Item: { Id: 'ABCDE123-4567-89AB-CDEF-1234567890AB', Type: 'Movie', RunTimeTicks: 9123456789012345678n },
     MediaInfo: { Id: 'spoof', Path: 'private' }, DeviceName: 'private',
     PlaybackPositionTicks: 9007199254740993n,
   });
@@ -83,7 +83,7 @@ test('playback observers receive ordered immutable reports outside the reporting
     assert.ok(Object.isFrozen(start) && Object.isFrozen(start.userIds));
     assert.deepEqual(start, {
       phase: 'start', timestamp: new Date(start.timestamp).toISOString(), sessionId: 'session',
-      userIds: ['primary', 'guest'], itemId: 'movie', itemType: 'Movie',
+      userIds: ['12345678abcdef0123456789abcdef01', '2'.repeat(32)], itemId: 'abcde123456789abcdef1234567890ab', itemType: 'Movie',
       positionTicks: 9007199254740993n, runTimeTicks: 9123456789012345678n,
       paused: true, automated: false, completed: null,
     });
