@@ -4,6 +4,7 @@ import { bindPluginRepositories } from './server-configuration-binding.js';
 import { configurationCheck, configurationSnapshot } from './configuration-revision.js';
 import { parseConfigurationVersion } from '../core/configuration-xml.js';
 import { failureProperty } from '../core/operation-failure.js';
+import { withNativeNulls } from '../core/json.js';
 import { StorageError } from '../storage/errors.js';
 import { publicConfiguration } from '../storage/management.js';
 import type { PluginRepositoryConfiguration, ServerConfigurationStore, ServerConfigurationValues } from '../core/server-configuration-store.js';
@@ -159,8 +160,15 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     if (!id || /^0+$/.test(id)) throw httpError(400, 'A nonempty installation ID is required.');
     return id;
   };
-  add('GET', '/Plugins', protect(context => plugins.nativeList(
-    booleanValue(queryValue(context.query, 'includeNodeDetails'), 'includeNodeDetails', false), repositories())), options);
+  add('GET', '/Plugins', protect(context => {
+    const details = booleanValue(queryValue(context.query, 'includeNodeDetails'), 'includeNodeDetails', false);
+    const rows = plugins.nativeList(details, repositories());
+    if (details) for (const row of rows) {
+      const updates = row.NodePackage?.updates;
+      if (updates) withNativeNulls(updates, ['address']);
+    }
+    return rows;
+  }), options);
   add('GET','/Packages',protect(async context=>{
     if (context.embyClient) {
       const targets = queryValue(context.query, 'targetSystems');
@@ -245,9 +253,11 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
       return BinaryResult.bytes(bytes,contentType).send(request,response);
     });
   }),{public:true});
-  add('POST', '/Plugins/Inspect', protect((context: RouteContext<ParsedRequestBody, undefined>) => {
+  add('POST', '/Plugins/Inspect', protect(async (context: RouteContext<ParsedRequestBody, undefined>) => {
     if (typeof context.body?.path !== 'string' || !context.body.path.trim()) throw httpError(400, 'A plugin package directory is required.');
-    return plugins.inspectDirectory(context.body.path, services.serverVersion);
+    // An explicit null means that no installed bytes were present at review.
+    // An absent selection must not be interpreted as permission to install.
+    return withNativeNulls(await plugins.inspectDirectory(context.body.path, services.serverVersion), ['installedDigest']);
   }), body);
   add('POST','/Plugins/Install',protect(async (context: RouteContext<ParsedRequestBody, undefined>)=>{
     if(typeof context.body?.path!=='string' || !context.body.path.trim())throw httpError(400,'A plugin package directory is required.');

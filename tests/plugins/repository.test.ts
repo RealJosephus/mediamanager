@@ -144,7 +144,11 @@ test('a package can publish a typed editor without publishing settings values or
     assert.equal((await inspect()).status, 400);
   }
   await writeManifest(fields);
+  const firstReview = await (await inspect()).json();
+  assert.equal(firstReview.installedDigest, null);
+  assert.equal(firstReview.retained, false);
   await host.install(directory);
+  assert.equal((await (await inspect()).json()).installedDigest, host.get(firstReview.id).digest);
   const details = '/Plugins?includeNodeDetails=true';
   const [ordinary] = await (await request('GET', '/Plugins')).json();
   assert.ok(!Object.hasOwn(ordinary, 'NodePackage'));
@@ -480,6 +484,10 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal((await request('GET', '/Plugins/example/Configuration')).status, 400);
   assert.equal((await request('GET', '/Plugins/example')).status, 405);
   assert.equal((await request('DELETE', base+'/1.2.3')).status, 204);
+  const retained = await (await request('POST', '/Plugins/Inspect', { path: path.join(repository, 'example') })).json();
+  assert.equal(retained.installedDigest, null);
+  assert.equal(retained.retained, true);
+  assert.equal(retained.enabled, false);
   assert.deepEqual(await (await request('GET','/Plugins', undefined, 'admin', { accept: 'application/json' })).json(), []);
   assert.equal((await request('POST', base+'/Manifest')).status, 404);
   assert.equal((await request('POST', pinnedUpdate)).status, 409);
