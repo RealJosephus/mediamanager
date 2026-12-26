@@ -35,7 +35,7 @@ item DTO fields require independent checks.
 
 `section-items.json` contains all 47 section writes and 58 section reads from
 the [official 4.10.1.0 capture](https://github.com/RealJosephus/mediamanager/actions/runs/51895124276)
-in the search-history scenario. The export keeps each request and parsed
+in the section-items scenario. The export keeps each request and parsed
 response, omitting duplicate JSON response text. The source binds the complete
 observation file and the two producers. The movie fixture exercises catalog
 classification only. It has no playable video stream.

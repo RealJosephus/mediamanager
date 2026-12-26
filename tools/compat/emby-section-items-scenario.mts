@@ -111,8 +111,19 @@ export async function captureSectionItems({ call, reader, other, token, otherTok
     const key = route === 'MusicGenres' ? 'Genres' : route;
     const candidates = Array.isArray(result.bodyJson) ? result.bodyJson : result.bodyJson?.Items;
     assert.ok(candidates);
-    selectors[key] = candidates.find(item => item.Name === name);
-    assert.ok(selectors[key]?.Id, 'The actual metadata selector must be nonempty: ' + route);
+    const selected = candidates.find(item => item.Name === name);
+    assert.ok(selected?.Id, 'The actual metadata selector must be nonempty: ' + route);
+    selectors[key] = selected;
+    const id = selected.Id;
+    const choices = { UserId: reader.Id, Recursive: 'true', EnableImages: 'false', EnableUserData: 'false', Limit: '1' };
+    for (const [label, params] of [
+      ['selected', { Ids: id }], ['unrelated', { Ids: primary.Id }], ['second', { StartIndex: '1' }],
+      ['search', { SearchTerm: 'Contro' }], ['miss', { SearchTerm: 'Nonexistent' }],
+    ] as const) {
+      await call('choice-' + route + '-' + label, '/' + route + '?' + new URLSearchParams({ ...choices, ...params }), { token });
+    }
+    await call('choice-' + route + '-as-item', user + '/Items?' + new URLSearchParams({ ...choices, Ids: id }), { token });
+    await call('choice-' + route + '-single-item', user + '/Items/' + id, { token });
   }
   report.identities.selectors = selectors;
   const base = { SectionType: 'items', CustomName: 'Controlled section items', ItemTypes: ['Audio', 'Movie'], SortBy: 'SortName', SortOrder: 'Descending', Query: {} };
@@ -189,4 +200,33 @@ export async function captureSectionItems({ call, reader, other, token, otherTok
   await save('section-save-before-restart', {});
   await restart();
   await read('section-items-after-restart');
+  for (const otherType of ['MusicArtist', 'MusicAlbum', 'MusicVideo', 'Episode', 'Book', 'Series', 'AudioBook', 'Photo', 'FutureKind']) {
+    await save('scope-save-' + otherType, { ItemTypes: ['Movie', otherType] });
+    await read('scope-read-' + otherType);
+  }
+  const playlist = await call<{ Id: string }>('linked-create-playlist', '/Playlists?' + new URLSearchParams({
+    Name: 'Ordered listening', UserId: reader.Id, Ids: items.map(item => item.Id).join(','),
+  }), { token, method: 'POST' });
+  const collection = await call<{ Id: string }>('linked-create-collection', '/Collections?' + new URLSearchParams({
+    Name: 'Controlled cinema', UserId: reader.Id, Ids: movie.Id,
+  }), { method: 'POST' });
+  for (const [kind, type, id] of [
+    ['playlist', 'Playlist', playlist.bodyJson?.Id], ['boxset', 'BoxSet', collection.bodyJson?.Id],
+  ] as const) {
+    if (!id) continue;
+    const list = user + '/Items?' + new URLSearchParams({ Recursive: 'true', IncludeItemTypes: type, Ids: id });
+    await call('choice-' + kind + '-selected', list, { token });
+    await call('choice-' + kind + '-members', user + '/Items?ParentId=' + id, { token });
+    for (const [label, fields] of [
+      ['linked', { ParentId: id }], ['ascending', { ParentId: id, SortBy: 'SortName', SortOrder: 'Ascending' }],
+      ['descending', { ParentId: id, SortBy: 'SortName', SortOrder: 'Descending' }],
+      ['without-parent', {}], ['directory', { SectionType: kind === 'playlist' ? 'playlists' : 'collections' }],
+    ] as const) {
+      const key = kind + '-' + label;
+      await call('linked-save-' + key, user + '/HomeSections', { token, method: 'POST',
+        body: { Id: section.Id, SectionType: kind, CustomName: 'Linked section', ...fields } });
+      await read('linked-read-' + key);
+      await read('linked-page-' + key, { Limit: '1', StartIndex: '1' });
+    }
+  }
 }
