@@ -12,7 +12,7 @@ const ordinalKey = (value: unknown) => ordinalIgnoreCaseKey(String(value));
 function createTmdbSimilarProvider(itemType: 'Series' | 'Movie', { client, logger = {} }: SimilarOptions = {}) {
   return {
     name: 'TheMovieDb',
-    kind: 'remote',
+    kind: 'remote' as const,
     itemTypes: [itemType],
     cacheDuration() {
       const days = Number(client?.configuration?.SimilarItemsCacheDays ?? 0);

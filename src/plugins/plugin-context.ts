@@ -18,6 +18,8 @@ import type { PluginMemberLinksCapability } from './member-links.js';
 import type { PluginArchiveCapability } from './archives.js';
 import type { TunerConfigurationService } from './tuner-provider-types.js';
 import type { ChannelProvider } from './live-tv-contract.js';
+import type { PluginSimilarProvider } from './similar-provider.js';
+export type { PluginSimilarItem, PluginSimilarProvider, PluginSimilarQuery, PluginSimilarReference } from './similar-provider.js';
 
 type PluginAwaitable<T> = T | PromiseLike<T>;
 
@@ -285,7 +287,8 @@ export interface PluginActivationContext<Options = Record<string, unknown>> {
   own(dispose: () => unknown): void;
   run<T>(operation: (signal: AbortSignal) => T): Promise<T>;
   onReady(callback: (capabilities: PluginCapabilities) => unknown): void;
-  register<Kind extends string>(kind: Kind, extension: Kind extends 'configurationPage' ? PluginConfigurationPage : object): Promise<unknown>;
+  register<Kind extends string>(kind: Kind, extension: Kind extends 'configurationPage' ? PluginConfigurationPage
+    : Kind extends 'similar' ? PluginSimilarProvider : object): Promise<unknown>;
 }
 
 /**

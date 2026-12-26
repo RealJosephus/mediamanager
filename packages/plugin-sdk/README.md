@@ -53,6 +53,28 @@ return source.extract({ kind: 'video', ordinal: video.ordinal, offset: 100000000
 
 The returned image contains `bytes` and `mimeType`. An aborted open signal also revokes subsequent extractions from that source. Disabling or replacing the plugin revokes all its frame handles and waits for pending operations to release their inputs.
 
+## Similar item providers
+
+Register a `PluginSimilarProvider` from `@mediamanager/plugin-sdk/plugin-context`. A local provider implements `getItems` and returns existing library items identified by `Id`. A remote provider implements `getReferences` and returns external identifiers. Configure its name in the library's similar item providers to enable remote lookup. The server resolves identifiers against the catalog and checks viewer access before returning results.
+
+Both operations receive a detached seed, a query and an `AbortSignal`. The query includes the requested limit, fields, exclusions and the viewer's `Id` when available. They may return a synchronous iterable, an async iterable or a promise of either. Pass the signal to upstream work and release cursors in `finally`. The server returns unfinished iterators on cancellation and deactivation, including cursors opened after the operation was cancelled.
+
+```ts
+await context.register('similar', {
+  kind: 'remote', name: 'Film recommendations', itemTypes: ['Movie'],
+  cacheDuration: 3_600_000,
+  async *getReferences(item, query, signal) {
+    const id = item.ProviderIds?.Catalog;
+    if (!id) return;
+    for await (const film of catalog.related(id, { limit: query.limit, signal })) {
+      yield { ProviderName: 'Catalog', ProviderId: film.id, Score: film.score };
+    }
+  },
+});
+```
+
+The host assigns a cache directory for each installation. The optional remote `cacheDuration` is a number of milliseconds or a function that returns one. Omit it or return `null` to skip saving new results.
+
 ## Reading archive entries
 
 The optional `archives` capability opens the original media of a metadata item through the host's storage mapping. Pass the item supplied to your provider and the operation signal. Set `zipOnly` when the container format requires ZIP. The host applies its archive size, entry count, decoder time and worker limits. Import the types from `@mediamanager/plugin-sdk/storage/archives`.

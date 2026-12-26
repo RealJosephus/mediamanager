@@ -18,6 +18,7 @@ import type { PluginFrameSource, PluginMediaFramesCapability } from './media-fra
 import { scopedArchives } from './archives.js';
 import { scopedMemberLinks } from './member-links.js';
 import { PluginPageRegistry } from './configuration-pages.js';
+import { hostedSimilarProvider } from './similar-provider.js';
 import { FilePluginStateStore } from './plugin-state-store.js';
 import { lyricSignalPositions, validateLyricExtension, copyLyricProviderResult } from '../lyrics/contract.js';
 import { subtitleSignalPositions, validateSubtitleExtension, copySubtitleProviderResult } from '../playback/remote-subtitles.js';
@@ -59,7 +60,8 @@ const detachedProviders: Readonly<Partial<Record<WrapKind, {
   subtitle: { positions: subtitleSignalPositions, copy: copySubtitleProviderResult },
 };
 const signals: SignalPositions = { getMetadata:1, search:1, fetch:1, hasChanged:1, save:1, writeManagedFile:2, prepareSave:1, validateSave:1, preflight:1,
-  getImages:1, getImage:1, getImageResponse:1, getIntros:1, getReferences:2, run:0, extractMissing:0, enrich:1, handle:0, create:1 };
+  getImages:1, getImage:1, getImageResponse:1, getIntros:1, run:0, extractMissing:0, enrich:1, handle:0, create:1 };
+const similarSignals: SignalPositions = { getItems: 2, getReferences: 2 };
 const storageSignals: SignalPositions = {stat:1,getSpace:1,listPage:1,openRead:1,openReadSnapshot:1,openResponse:1,write:2,mkdir:1,delete:1,rename:2,health:0,fileStat:1,openFile:2,watch:1};
 
 const callFunction = (() => {}).call;
@@ -162,33 +164,68 @@ class PluginScope {
   call(target: object, key: PropertyKey, args: unknown[], signalPositions: SignalPositions = signals, iterate = true): unknown {
     if(!this.active || !this.admitted && key !== 'create')throw error(503,'The plugin is unavailable.');
     args=[...args]; const position=Object.hasOwn(signalPositions,key) ? signalPositions[key] : undefined;
+    if(position!==undefined && signalPositions===similarSignals) {
+      const caller = args[position];
+      const signal = scopedSignal(caller,this.controller.signal);
+      signal.throwIfAborted();
+      args[position]=signal;
+      const result=callMember(target,key,args);
+      const admit = (batch: unknown) => this.#iterator(batch,signal,caller instanceof AbortSignal ? caller : undefined);
+      // Local and remote providers may acquire their cursor asynchronously.
+      // Hold the activation until a late cursor is either admitted or returned.
+      return typeof fields(result).then==='function' ? this.track(Promise.resolve(result).then(admit)) : admit(result);
+    }
     if(position!==undefined) {
-      if(key==='getReferences') args[position]=scopedSignal(args[position],this.controller.signal);
-      else { const options=fields(args[position]); args[position]={...options,signal:scopedSignal(options.signal,this.controller.signal)}; }
+      const options=fields(args[position]); args[position]={...options,signal:scopedSignal(options.signal,this.controller.signal)};
     }
     const result=callMember(target,key,args);
-    if(iterate&&fields(result)[Symbol.asyncIterator]) {
-      const scope=this,iterator=callMember(result,Symbol.asyncIterator,[]);
+    if(iterate&&fields(result)[Symbol.asyncIterator])return this.#iterator(result,this.controller.signal);
+    return this.track(result);
+  }
+  #iterator(result: unknown, signal: AbortSignal, caller?: AbortSignal) {
+      const asynchronous = typeof fields(result)[Symbol.asyncIterator] === 'function';
+      if (typeof result === 'string' || !asynchronous && typeof fields(result)[Symbol.iterator] !== 'function') {
+        throw new TypeError('A plugin provider must return an iterable result.');
+      }
+      const scope=this,iterator=callMember(result,asynchronous ? Symbol.asyncIterator : Symbol.iterator,[]);
       let closing: Promise<unknown> | undefined,done=false;
-      const close=(value?: unknown): Promise<unknown>=>closing??=(async()=>{
+      const release=()=>{
         done=true;scope.resources.delete(close);
+        caller?.removeEventListener('abort',cancel);
+      };
+      const close=(value?: unknown): Promise<unknown>=>closing??=(async()=>{
+        release();
         return await callMember(iterator,'return',[value],true)??{done:true,value};
       })();
+      const cancel=()=>{
+        scope.track(close().catch(cause=>scope.closeFailures.push(cause)));
+      };
+      if(signal.aborted || !scope.active || !scope.admitted) {
+        return closeAfterFailure(signal.reason ?? error(503,'The plugin is unavailable.'),close,
+          'A plugin iterator could not be admitted and cleanup failed.');
+      }
       scope.resources.add(close);
+      caller?.addEventListener('abort',cancel,{once:true});
       const advance=(method: 'next' | 'throw', args: unknown[])=>{
         if(!scope.active||!scope.admitted)return Promise.reject(error(503,'The plugin is unavailable.'));
+        if(signal.aborted)return Promise.reject(signal.reason);
         if(done)return Promise.resolve({done:true});
-        return scope.track(Promise.resolve().then(()=>callMember(iterator,method,args)).then(value=>{
-          scope.controller.signal.throwIfAborted();
+        return scope.track(Promise.resolve().then(()=>{
+          signal.throwIfAborted();
+          return callMember(iterator,method,args);
+        }).then(async value=>{
+          signal.throwIfAborted();
           if(value == null) throw new TypeError(`Cannot read properties of ${value} (reading 'done')`);
-          if(fields(value).done){done=true;scope.resources.delete(close);}return value;
+          if(fields(value).done)release();
+          if (asynchronous) return value;
+          const entry = await fields(value).value;
+          signal.throwIfAborted();
+          return {done:Boolean(fields(value).done),value:entry};
         }).catch(cause=>closeAfterFailure(cause,close,'A plugin iterator and its cleanup failed.')));
       };
       return {[Symbol.asyncIterator](){return this;},next:(...args: unknown[])=>advance('next',args),
         return:(value?: unknown)=>scope.track(close(value)),throw:(cause: unknown)=>typeof fields(iterator).throw==='function'
           ?advance('throw',[cause]):scope.track(closeAfterFailure(cause,close,'A plugin iterator rejection and its cleanup failed.'))};
-    }
-    return this.track(result);
   }
   sharingCapability(resource: LiveSharing, sourceId: string, tunerHostId: string | null, deviceProfiles?: readonly string[]): LiveSharing {
     const existing=this.liveSharing.get(resource);
@@ -918,7 +955,9 @@ export class PluginHost {
         if(kind==='lyric')validateLyricExtension(value);
         if(kind==='subtitle')validateSubtitleExtension(value);
         if(isLiveTvExtensionKind(kind))validateLiveTvExtension(kind,value);
-        const wrapped=scope.wrap(value,kind);
+        const wrapped=kind==='similar'
+          ? hostedSimilarProvider(value,cachePath,(method,args)=>scope.call(value,method,args,similarSignals))
+          : scope.wrap(value,kind);
         entry.value=wrapped;
         const removePage = kind === 'configurationPage'
           ? this.#pages.register(id, value, scope.admission.isAdmitted) : undefined;

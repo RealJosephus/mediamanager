@@ -16,6 +16,18 @@ export async function activate(context: PluginActivationContext) {
   const guid: string = context.guid;
   const page = { name: 'ExampleSettings', content: '<div data-role="page" data-plugin="' + guid + '">Settings</div>' } satisfies PluginConfigurationPage;
   await context.register('configurationPage', page);
+  await context.register('similar', {
+    name: 'Catalog lookup', kind: 'remote', itemTypes: ['Movie'],
+    async *getReferences(item, query, signal) {
+      signal.throwIfAborted();
+      const id = item.ProviderIds?.External;
+      if (id && query.limit > 0) yield { ProviderName: 'External', ProviderId: id };
+      // @ts-expect-error The identity projection does not include credentials.
+      void query.user?.Password;
+    },
+  });
+  // @ts-expect-error Local providers must return library items.
+  await context.register('similar', { name: 'Missing getItems', kind: 'local', getReferences: () => [] });
   // @ts-expect-error Dashboard resources are public static text, never arbitrary binaries.
   await context.register('configurationPage', { ...page, content: Uint8Array.of(42) });
 }

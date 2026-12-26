@@ -422,19 +422,20 @@ test('disable closes resources acquired by already admitted work after shutdown 
 test('disable returns paused and unconsumed extension iterators and aborts pending iterations',async t=>{
   const fixture=await pluginFixture(t),source=await fixturePackage(fixture.root),entry=path.join(source,'index.js');
   await fs.writeFile(entry,(await fs.readFile(entry,'utf8')).replace("  await record('activate');",
-    `  await record('activate');\n  await context.register('similar',{name:'Controlled references',itemTypes:['Movie'],async *getReferences(item,_query,signal){
+    `  await record('activate');\n  await context.register('similar',{name:'Controlled references',kind:'remote',itemTypes:['Movie'],async *getReferences(item,_query,signal){
       await record('iterator-start');try{
-        if(item.wait)await new Promise((resolve,reject)=>{if(signal.aborted)reject(signal.reason);else signal.addEventListener('abort',()=>reject(signal.reason),{once:true});});
+        if(item.Id==='waiting')await new Promise((resolve,reject)=>{if(signal.aborted)reject(signal.reason);else signal.addEventListener('abort',()=>reject(signal.reason),{once:true});});
         yield {ProviderName:'Fixture',ProviderId:'first'};signal.throwIfAborted();yield {ProviderName:'Fixture',ProviderId:'second'};
       }finally{await record('iterator-close');}
     }});`));
   await fixture.host.install(source);
   const provider = fixture.host.entries('similar')[0] as {
-    getReferences(item: { wait?: boolean }, options: object): AsyncGenerator<{ ProviderId: string }>;
+    getReferences(item: { Id: string }, options: object): AsyncGenerator<{ ProviderId: string }>;
   };
-  const unused = provider.getReferences({}, {}), paused = provider.getReferences({}, {});
+  const query = { user: null, limit: 1, fields: [], excludeItemIds: [], excludeArtistIds: [] };
+  const unused = provider.getReferences({ Id: 'unused' }, query), paused = provider.getReferences({ Id: 'paused' }, query);
   assert.equal((fixtureValue((await paused.next()), "value") as Record<string, unknown>).ProviderId,'first');
-  const pending=provider.getReferences({wait:true},{}),iteration=pending.next(),rejected=assert.rejects(iteration,{name:'AbortError'});
+  const pending=provider.getReferences({Id:'waiting'},query),iteration=pending.next(),rejected=assert.rejects(iteration,{name:'AbortError'});
   await new Promise<void>(resolve=>setImmediate(resolve));
   await fixture.host.setEnabled('fixture',false);await rejected;
   await assert.rejects(unused.next(),{status:503});await assert.rejects(paused.next(),{status:503});

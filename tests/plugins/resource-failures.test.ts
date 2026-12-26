@@ -97,7 +97,7 @@ async function fixture(t: import('node:test').TestContext, checkClose?: (result:
     references() {
       const provider = host.entries('similar')[0];
       assert.ok(typeof provider.getReferences === 'function');
-      return provider.getReferences({}, {}) as HostedIterator;
+      return provider.getReferences({ Id: 'seed' }, { user: null, limit: 1, fields: [], excludeItemIds: [], excludeArtistIds: [] }) as HostedIterator;
     },
     prepare() {
       const provider = host.entries('metadata')[0].providers[0];

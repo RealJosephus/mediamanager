@@ -79,7 +79,7 @@ export async function activate(context: ActivationContext) {
     return value;
   }
   await context.register('similar', {
-    name: 'Controlled resource references', itemTypes: ['Movie'],
+    name: 'Controlled resource references', kind: 'remote', itemTypes: ['Movie'],
     getReferences() {
       const current = context.options.current;
       const opened = openFile(current, 'iterator');

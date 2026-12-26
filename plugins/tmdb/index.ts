@@ -8,7 +8,7 @@ import { TmdbMissingEpisodeLifecycleHost } from './missing-episode-lifecycle.js'
 import { TmdbUpcomingEpisodesMaintenance } from './upcoming-episodes.js';
 import { TmdbUpcomingEpisodesTaskWorker } from './task.js';
 import { tmdbFields } from './remote.js';
-import type { PluginCapabilities } from '@mediamanager/plugin-sdk/plugin-context';
+import type { PluginCapabilities, PluginSimilarProvider } from '@mediamanager/plugin-sdk/plugin-context';
 import type { ScheduledTaskWorkerOptions } from '@mediamanager/plugin-sdk/tasks/refresh-library-task';
 import type { TmdbClientOptions } from './client.js';
 import type { TmdbLogger } from './provider-types.js';
@@ -16,14 +16,13 @@ import type { TmdbLogger } from './provider-types.js';
 interface TmdbActivationContext {
   paths: { programDataPath?: string | null };
   options?: TmdbClientOptions;
-  cachePath?: string | null;
   logger: Pick<TmdbLogger, 'warn'> & { error(error: unknown, detail?: unknown): unknown };
   getConfiguration(): unknown;
   readLegacyPluginConfiguration?(filename: string): string | null;
   own(cleanup: () => unknown): unknown;
   onReady?(callback: (capabilities: PluginCapabilities) => unknown): void;
   register(kind: 'metadata', extension: ReturnType<typeof createTmdbPlugin>): unknown;
-  register(kind: 'similar', extension: ReturnType<typeof createTmdbSeriesSimilarProvider> & { cachePath?: string | null }): unknown;
+  register(kind: 'similar', extension: PluginSimilarProvider): unknown;
   register(kind: 'route', extension: { method: 'GET'; path: string; handle(request: { signal?: AbortSignal }): unknown }): unknown;
   register(kind: 'task', extension: { create(options: ScheduledTaskWorkerOptions): TmdbUpcomingEpisodesTaskWorker }): unknown;
 }
@@ -38,7 +37,7 @@ export async function activate(context: TmdbActivationContext) {
   const configuration = configurationCodec.validate(context.getConfiguration(), loaded ?? {});
   const client = new TmdbClient({ ...context.options, configuration }); context.own(() => client.close());
   for (const create of [createTmdbSeriesSimilarProvider, createTmdbMovieSimilarProvider]) {
-    await context.register('similar', { ...create({ client, logger: context.logger }), cachePath: context.cachePath });
+    await context.register('similar', create({ client, logger: context.logger }));
   }
   await context.register('route', { method: 'GET', path: '/Tmdb/ClientConfiguration', async handle({ signal }) {
     try {

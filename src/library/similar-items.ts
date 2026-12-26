@@ -492,8 +492,8 @@ export class SimilarItemsManager {
           const collected: SimilarReference[] = [], pending: SimilarReference[] = [];
           let remaining = requestedLimit - allResults.length;
           if (typeof provider.getReferences !== 'function') throw new TypeError('A remote similar items provider must supply references.');
-          const references: unknown = provider.getReferences(item, query, signal);
-          if (!isReferenceBatch(references)) throw new TypeError('A remote similar items provider must return iterable references.');
+          const references: unknown = await provider.getReferences(item, query, signal);
+          if (typeof references === 'string' || !isReferenceBatch(references)) throw new TypeError('A remote similar items provider must return iterable references.');
           for await (const rawReference of references) {
             const reference = similarReference(rawReference);
             if (!reference) throw new TypeError(`Similar items provider ${provider.name} returned an invalid reference.`);
