@@ -22,6 +22,9 @@ type Actor = 'receiver' | 'controller';
 type WebFixture = Awaited<ReturnType<typeof createWebServerFixture>>;
 interface PlaybackMessage { PlayMethod: string; ItemId: string; PlaySessionId: string; MediaSourceId: string; PositionTicks: number | string;
   SubtitleStreamIndex?: number; VolumeLevel?: number }
+interface QueueMessage extends PlaybackMessage {
+  PlaylistItemId: string; NowPlayingQueue: { Id: string; PlaylistItemId: string }[];
+}
 interface PlaystateFrame { MessageType: 'Playstate'; Data: { Command: string; ControllingUserId: string; SeekPositionTicks?: number } }
 interface SoundMessage extends PlaybackMessage { IsMuted: boolean; VolumeLevel: number; EventName: string }
 interface SocketObservation extends ReturnType<typeof location> {
@@ -59,6 +62,7 @@ test('two designated Jellyfin Web sessions control subtitles, sound and transpor
     resumed?: { progress: PlaybackMessage; video: Awaited<ReturnType<typeof videoState>> }; stopped?: PlaybackMessage;
     pausedUserData?: Awaited<ReturnType<WebFixture['savedUserData']>>; stoppedUserData?: Awaited<ReturnType<WebFixture['savedUserData']>>;
     receivedCommands?: PlaystateFrame[]; resources?: unknown; runtimeErrors?: readonly string[]; failure?: unknown;
+    queue?: { command: string; selection: string; order: string[] }[];
   } = { steps: [], actors: {}, requests: [], sockets: [], pageErrors: [], consoleErrors: [], preparation: {}, cleanup: [], sound: [] };
   let fixture: WebFixture | undefined, client: Awaited<ReturnType<typeof serveWebClient>> | undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined, failure: unknown, failed = false;
@@ -379,6 +383,104 @@ test('two designated Jellyfin Web sessions control subtitles, sound and transpor
     assert.deepEqual(general.slice(3).map(command => command.Arguments?.Index), [String(caption.Index), '-1']);
     assert.ok(general.every(command => guid(command.ControllingUserId) === guid(fixture!.userId)));
     report.steps.push('stop-ui-http-ws-player-and-postgres', 'ordered-authorized-remote-commands');
+
+    // Keep the cast target, then start a new playback entirely from the
+    // controller. Repeat one movie to distinguish occurrences from item IDs.
+    await controller.goBack();
+    await controller.locator(`#indexPage a[aria-label="${fixture.media.libraryName}"]`).click();
+    await controller.locator(`.page:not(.hide) .card[data-id="${movieId}"] .cardText a[title="${fixture.media.name}"]`).first().click();
+    const details = controller.locator('#itemDetailPage:visible');
+    const playRoute = new RegExp(`/Sessions/${targetId}/Playing$`, 'iu');
+    report.queue = [];
+    async function queueUpdate(command: string, count: number, click: () => Promise<void>) {
+      const start = command === 'PlayNow' || command === 'NextTrack' || command === 'PreviousTrack';
+      const navigating = command.endsWith('Track');
+      const [sent, received] = await Promise.all([
+        api(controller, navigating ? new RegExp(`/Sessions/${targetId}/Playing/${command}$`, 'iu') : playRoute, 'POST'),
+        api(receiver, start ? /\/Sessions\/Playing$/iu : /\/Sessions\/Playing\/Progress$/iu, 'POST',
+          response => response.request().postDataJSON().NowPlayingQueue?.length === count),
+        click(),
+      ]);
+      await body(sent, 204);
+      await body(received, 204);
+      if (!navigating) {
+        const parameters = new Map([...new URL(sent.url()).searchParams].map(([key, value]) => [key.toLowerCase(), value]));
+        assert.equal(parameters.get('playcommand'), command);
+        assert.equal(parameters.get('itemids'), movieId);
+      }
+      const { PlaylistItemId: selection, NowPlayingQueue: queue } = received.request().postDataJSON() as QueueMessage;
+      assert.deepEqual(queue.map(row => row.Id), Array(count).fill(movieId));
+      const order = queue.map(row => row.PlaylistItemId);
+      assert.equal(new Set(order).size, count);
+      assert.ok(order.every(id => typeof id === 'string' && id.length));
+      assert.ok(order.includes(selection));
+      report.queue!.push({ command, selection, order });
+      if (start) {
+        await receiver.waitForFunction(() => {
+          const video = document.querySelector<HTMLVideoElement>('video.htmlvideoplayer');
+          return video && !video.paused && !video.error && video.readyState >= 2 && video.currentTime > 0 && video.videoWidth > 0;
+        });
+      }
+      return { selection, order };
+    }
+    const direct = await queueUpdate('PlayNow', 1, () => details.locator('.btnPlay:visible').first().click());
+    const enqueue = async (id: string) => {
+      await details.locator('.btnMoreCommands').click();
+      await controller.locator(`button[data-id="${id}"]:visible`).click();
+    };
+    const appended = await queueUpdate('PlayLast', 2, () => enqueue('queue'));
+    const inserted = await queueUpdate('PlayNext', 3, () => enqueue('queuenext'));
+    assert.equal(appended.selection, direct.selection);
+    assert.equal(inserted.selection, direct.selection);
+    assert.equal(inserted.order[0], direct.selection);
+    assert.equal(inserted.order[2], appended.order[1]);
+    // The regular progress timer deliberately omits the queue. A controller
+    // joining after that tick must still see all three occurrences.
+    const tick = await api(receiver, /\/Sessions\/Playing\/Progress$/iu, 'POST', response => {
+      const progress = response.request().postDataJSON();
+      return progress.EventName === 'timeupdate' && progress.NowPlayingQueue == null;
+    });
+    await body(tick, 204);
+    const projected = await fixture.administratorRequest('/Sessions');
+    assert.equal(projected.status, 200);
+    const active = (await projected.json() as Array<{ Id: string } & QueueMessage>).find(row => row.Id === targetId);
+    assert.ok(active);
+    assert.equal(active.PlaylistItemId, inserted.selection);
+    assert.deepEqual(active.NowPlayingQueue.map(row => row.PlaylistItemId), inserted.order);
+    assert.deepEqual(active.NowPlayingQueue.map(row => row.Id), [movieId, movieId, movieId]);
+    await controller.goBack();
+    await controller.locator(`.page:not(.hide) .card[data-id="${movieId}"]`).first().waitFor();
+    await controller.goBack();
+    await cast.click();
+    await controller.locator('#app-remote-play-active-menu:visible').getByRole('menuitem', { name: 'Remote Control', exact: true }).click();
+    await remote.locator('.nowPlayingPageTitle').filter({ hasText: fixture.media.name }).waitFor();
+    const next = await queueUpdate('NextTrack', 3, () => remote.locator('.btnNextTrack').click());
+    assert.deepEqual(next.order, inserted.order);
+    assert.equal(next.selection, inserted.order[1]);
+    const previous = await queueUpdate('PreviousTrack', 3, () => remote.locator('.btnPreviousTrack').click());
+    assert.deepEqual(previous, inserted);
+    const [finish, finished] = await Promise.all([
+      api(controller, new RegExp(`/Sessions/${targetId}/Playing/Stop$`, 'iu'), 'POST'),
+      api(receiver, /\/Sessions\/Playing\/Stopped$/iu, 'POST'),
+      remote.locator('.btnStop').click(),
+    ]);
+    await body(finish, 204);
+    await body(finished, 204);
+    const frames = report.sockets.filter(socket => socket.actor === 'receiver').flatMap(socket => socket.messages);
+    const play = frames.flatMap(frame => {
+      if (!frame || typeof frame !== 'object' || !('MessageType' in frame) || frame.MessageType !== 'Play') return [];
+      assert.ok('Data' in frame && frame.Data && typeof frame.Data === 'object');
+      return [frame.Data as { PlayCommand: string; ItemIds: string[]; ControllingUserId: string }];
+    });
+    assert.deepEqual(play.map(data => data.PlayCommand), ['PlayNow', 'PlayLast', 'PlayNext']);
+    for (const data of play) {
+      assert.deepEqual(data.ItemIds, [movieId]);
+      assert.equal(guid(data.ControllingUserId), guid(fixture.userId));
+    }
+    const navigated = frames.filter(playstateFrame).slice(commands.length);
+    assert.deepEqual(navigated.map(frame => frame.Data.Command), ['NextTrack', 'PreviousTrack', 'Stop']);
+    assert.ok(navigated.every(frame => guid(frame.Data.ControllingUserId) === guid(fixture!.userId)));
+    report.steps.push('cast-play-insert-append-and-navigate-repeated-items');
     assertWebObservationsClean({
       fixture,
       client,

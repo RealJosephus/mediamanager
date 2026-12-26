@@ -411,6 +411,10 @@ test('postgres: remote play expansion preserves commands with bounded PostgreSQL
       'the scoped relation must be ordered before LIMIT/OFFSET is applied');
 
     assert.deepEqual(await play([ids.folder]), wire([ids.alpha, ids.owned, ids.alternate, ids.zulu]));
+    for (const mode of ['PlayNow', 'PlayNext', 'PlayLast']) {
+      const occurrences = [ids.zulu, ids.alpha, ids.zulu];
+      assert.deepEqual(await play(occurrences, mode), wire(occurrences));
+    }
     assert.deepEqual(await play([ids.genre]), wire([ids.alpha, ids.zulu]));
     assert.deepEqual(await play([ids.boxSet]), wire([ids.alpha, ids.zulu]));
     assert.deepEqual(await play([ids.view]), wire([ids.alpha, ids.zulu]));
