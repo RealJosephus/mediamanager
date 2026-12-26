@@ -210,6 +210,7 @@ type NamedSortColumn = 'SeriesDatePlayed' | 'Artist' | 'AlbumArtist' | 'Studio';
 type NamedQueryContext = {
   scope: ItemQueryScope;
   topParentIds: readonly string[];
+  excludedSearchRoots?: readonly string[];
   visibility?: ItemVisibility;
   navigation: NativeItemRow[];
   musicGenreParent: boolean;
@@ -2297,7 +2298,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }, { channelItems: requestsItemField(input, 'CanDelete') });
   }
 
-  async #namedQueryContext(db: PostgresDatabase, user: LibraryUser | null | undefined, parentId?: string | null): Promise<NamedQueryContext> {
+  async #namedQueryContext(db: PostgresDatabase, user: LibraryUser | null | undefined, parentId?: string | null,
+    searchTerm?: string | null): Promise<NamedQueryContext> {
     const requested = parentId === undefined ? [] : await loadPostgresRowsByIds(db, [parentId]);
     const navigation = await loadPostgresPageGraph(db, requested, await loadPostgresNavigationRows(db, parentId));
     const state = await this.load(db, user, { includeUserData: false, baseRows: navigation });
@@ -2329,6 +2331,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       ...visibility } = await this.#postgresVisibility(state, user) ?? {};
     const parent = parentId === undefined ? null : state.byId.get(idKey(parentId));
     return { scope, topParentIds, visibility: user ? visibility : undefined, navigation,
+      excludedSearchRoots: clrTrim(searchTerm ?? '') ? this.#excludedSearchRoots(state, user) : undefined,
       musicGenreParent: parent?.Type === 'CollectionFolder' && ['music', 'musicvideos'].includes(collectionType(parent)) };
   }
 
@@ -2554,7 +2557,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     { user = null, autoMusicGenre = false, itemValueTypes }:
       UserQueryOptions & { autoMusicGenre?: boolean; itemValueTypes?: readonly number[] } = {}) {
     return this.#runWithStates(async db => {
-      const context = await this.#namedQueryContext(db, user, input.parentId);
+      const context = await this.#namedQueryContext(db, user, input.parentId, input.searchTerm);
       if (autoMusicGenre && context.musicGenreParent) kind = 'MusicGenre';
       const extra = { ...input.namedQuery };
       if (extra.ids?.length === 0) return { Items: [], TotalRecordCount: 0, StartIndex: input.startIndex ?? 0 };
@@ -2618,13 +2621,15 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const restricted = policy && (policy.EnableAllFolders !== true || policy.BlockedMediaFolders?.length
         || (user.MaxParentalRatingScore ?? policy.MaxParentalRatingScore ?? policy.MaxParentalRating) != null
         || policy.BlockedTags?.length || policy.AllowedTags?.length || policy.BlockUnratedItems?.length);
-      const visibility = restricted ? await this.#postgresUserViewVisibility(navigation, user) : undefined;
+      const excludedSearchRoots = clrTrim(input.searchTerm ?? '') ? this.#excludedSearchRoots(navigation, user) : undefined;
+      const visibility = user && (restricted || excludedSearchRoots?.length)
+        ? await this.#postgresUserViewVisibility(navigation, user) : undefined;
       // The by-name list has no tagged-item counts. The repository requires a
       // Person row before paging, then the individual DTOs are checked for visibility.
       const options = dtoOptions({ ...input, fields: input.fields.filter(field => field.toLowerCase() !== 'itemcounts') });
       const Items: ItemDto[] = [];
       const { total, startIndex } = await visitPostgresPeople(db, input, {
-        userId: user?.Id, visibility, culture: this.options.localization?.context?.culture, signal,
+        userId: user?.Id, visibility, excludedSearchRoots, culture: this.options.localization?.context?.culture, signal,
       }, async names => {
         if (!names.length) return;
         const ids = names.map(name => nativePersonIdentity(name, this.options).Id);
@@ -3888,9 +3893,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const { topParentIds: _repositoryScope, ...directVisibility } = visibility;
       visibility = directVisibility;
     }
-    const nameAccessTypes = expandQueue && query.ids?.length ? [...NAME_TYPES] : searchProviderOrdering
-      ? providerNameTypes.length ? providerNameTypes : explicitNameTypes
-      : explicitNameTypes;
+    const nameAccessTypes = expandQueue && query.ids?.length ? [...NAME_TYPES]
+      : (searchProviderOrdering || !homeSection && excludedSearchRoots?.length) && providerNameTypes.length
+        ? providerNameTypes : explicitNameTypes;
     // Tags belong to each visible item. A representative row can lack values
     // attached to another member of the same (including null) presentation key.
     const groupByPresentationKey = Boolean(!aggregateFacets && repositoryQuery && user && !query.isresumable

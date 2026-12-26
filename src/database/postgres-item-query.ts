@@ -817,10 +817,14 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   if (scope.childParentIds) predicates.push(`${normalizedId('COALESCE(i."SeasonId", i."ParentId")')} = ANY(${bindIdArray(scope.childParentIds, 'scope.childParentIds')})`);
   if (scope.ancestorId != null) predicates.push(`EXISTS (SELECT 1 FROM ${ancestors} a WHERE ${nativeTextSql(database.schemaName).guidLower("a.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND ${normalizedId('a."ParentItemId"')} = ${bind(idKey(scope.ancestorId))})`);
   if (scope.ancestorIds) predicates.push(`EXISTS (SELECT 1 FROM ${ancestors} a WHERE ${nativeTextSql(database.schemaName).guidLower("a.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND ${normalizedId('a."ParentItemId"')} = ANY(${bindIdArray(scope.ancestorIds, 'scope.ancestorIds')}))`);
-  if (excludedSearchRoots.length) {
-    const excluded = bindIdArray(excludedSearchRoots, 'excludedSearchRoots');
-    predicates.push(`NOT (${normalizedId('i."Id"')} = ANY(${excluded}) OR COALESCE(${normalizedId('i."TopParentId"')} = ANY(${excluded}), FALSE))`);
-  }
+  const excludedRoots = excludedSearchRoots.length ? bindIdArray(excludedSearchRoots, 'excludedSearchRoots') : null;
+  const searchable = (alias: string) => `NOT (${normalizedId(`${alias}."Id"`)} = ANY(${excludedRoots})
+    OR COALESCE(${normalizedId(`${alias}."TopParentId"`)} = ANY(${excludedRoots}), FALSE))`;
+  if (excludedRoots) predicates.push(searchable('i'));
+  // An entity such as a person has no library ancestor of its own. Its
+  // credits must contain a searchable source, even in a userless request.
+  const searchNames = !!excludedRoots && nameAccessTypes.length > 0;
+  if (searchNames) visibility ??= {};
   if (scope.topParentIds) {
     const scopedTopParents = bindIdArray(scope.topParentIds, 'scope.topParentIds');
     const nameExemption = nameAccessTypes.length
@@ -1573,13 +1577,16 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
       throw new TypeError('BoxSet path expansion requires complete typed appDataPath and metadataPath strings.');
     }
     if (visibility.topParentIds) validateStringArray(visibility.topParentIds, 'visibility.topParentIds');
-    if (visibility.boxSetStandalone || visibility.topParentIds
+    if (searchNames || visibility.boxSetStandalone || visibility.topParentIds
       && (visibility.scopeTopParentAccess !== false || nameAccessTypes.length)) {
-      const topParents = (visibility.topParentIds && visibility.scopeTopParentAccess !== false || nameAccessTypes.length)
+      const unscopedSearch = searchNames && !visibility.topParentIds;
+      const topParents = !unscopedSearch && (visibility.topParentIds && visibility.scopeTopParentAccess !== false || nameAccessTypes.length)
         ? bindIdArray(visibility.topParentIds ?? [], 'visibility.topParentIds') : 'NULL::text[]';
-      const relatedTopParent = (alias: string) => `(${normalizedId(`${alias}."TopParentId"`)} = ANY(${topParents}) OR ${normalizedId(`${alias}."Id"`)} = ANY(${topParents}))`;
+      const relatedTopParent = (alias: string) => unscopedSearch ? 'TRUE'
+        : `(${normalizedId(`${alias}."TopParentId"`)} = ANY(${topParents}) OR ${normalizedId(`${alias}."Id"`)} = ANY(${topParents}))`;
 
       const relatedVisibility: string[] = [];
+      if (searchNames) relatedVisibility.push(searchable('access_media'));
       if (nameAccessTypes.length && visibility.blockedTags?.length) relatedVisibility.push(`NOT ${inheritedTagExists('access_media', visibility.blockedTags)}`);
       if (nameAccessTypes.length && visibility.allowedTags?.length) relatedVisibility.push(`(${leafType('access_media')} = 'Person' OR ${inheritedTagExists('access_media', visibility.allowedTags)})`);
       if (nameAccessTypes.length && visibility.maxRating != null) {
@@ -1797,7 +1804,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
       }
       const directTopParentAccess = !visibility.topParentIds || visibility.scopeTopParentAccess === false ? 'TRUE'
         : `(${normalizedId('i."TopParentId"')} = ANY(${topParents}) OR ${normalizedId('i."Id"')} = ANY(${topParents}))`;
-      const ordinaryAccess = requireRelatedNameAccess && relatedNames.length
+      const ordinaryAccess = (requireRelatedNameAccess || searchNames) && relatedNames.length
         ? `((NOT (${leafType('i')} = ANY(${bindTextArray(nameAccessTypes, 'visibility name access types')})) AND ${directTopParentAccess}) OR ${relatedNames.join(' OR ')})`
         : `(${directTopParentAccess}${relatedNames.length ? ` OR ${relatedNames.join(' OR ')}` : ''})`;
       const scopedAccess = visibility.boxSetStandalone || visibility.boxSetTopParentExempt

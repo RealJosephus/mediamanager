@@ -22,7 +22,8 @@ export type PeopleDiscoveryInput = {
   limit?: number | null;
 };
 type Culture = Parameters<string['toLocaleUpperCase']>[0];
-type PeopleDiscoveryOptions = { userId?: string | null; visibility?: ItemVisibility | null; culture?: Culture; signal?: AbortSignal };
+type PeopleDiscoveryOptions = { userId?: string | null; visibility?: ItemVisibility | null; excludedSearchRoots?: readonly string[];
+  culture?: Culture; signal?: AbortSignal };
 type PersonNameRow = { Name: Buffer | null; TotalRecordCount: bigint };
 
 const personType = nativeTextBytes('MediaBrowser.Controller.Entities.Person');
@@ -36,7 +37,7 @@ const upper = (text: string, culture: Culture) => Array.from(text, character => 
 
 /** Page the repository's credited names that have a by-name Person entity. */
 export function visitPostgresPeople(database: PostgresDatabase, input: PeopleDiscoveryInput,
-  { userId, visibility, culture, signal }: PeopleDiscoveryOptions, visit: (names: readonly string[]) => unknown) {
+  { userId, visibility, excludedSearchRoots, culture, signal }: PeopleDiscoveryOptions, visit: (names: readonly string[]) => unknown) {
   const sql = nativeTextSql(database.schemaName);
   const table = (name: string) => `${q(database.schemaName)}.${q(name)}`;
   const ctes: string[] = [], predicates: string[] = [], values: unknown[] = [];
@@ -44,10 +45,11 @@ export function visitPostgresPeople(database: PostgresDatabase, input: PeopleDis
   const same = (left: string, right: string) => `${sql.guidKey(left)} = ${sql.guidKey(right)}`;
   const related = `${table('PeopleBaseItemMap')} relation`;
   const credit = same('relation."PeopleId"', 'person."Id"');
-  if (visibility) {
-    const { topParentIds, ...access } = visibility;
+  const scoped = !!visibility || !!excludedSearchRoots?.length;
+  if (scoped) {
+    const { topParentIds, ...access } = visibility ?? {};
     const accessible = buildPostgresItemPageQuery(database, {}, {
-      userId, scope: { topParentIds }, visibility: access,
+      userId, scope: { topParentIds }, visibility: access, excludedSearchRoots,
       includeOwnedItems: true, includeAlternateVersions: true, includePlaceholderRows: true,
     });
     ctes.push(`accessible AS (${accessible.text})`);
@@ -71,7 +73,7 @@ export function visitPostgresPeople(database: PostgresDatabase, input: PeopleDis
   } else {
     predicates.push(`EXISTS (SELECT 1 FROM ${table('BaseItems')} named WHERE ${namedPerson})`);
   }
-  const accessibleJoin = visibility ? `JOIN accessible ON ${same('accessible."Id"', 'relation."ItemId"')}` : '';
+  const accessibleJoin = scoped ? `JOIN accessible ON ${same('accessible."Id"', 'relation."ItemId"')}` : '';
   if (input.parentId !== undefined) predicates.push(`EXISTS (SELECT 1 FROM ${related}
     ${accessibleJoin}
     JOIN ${table('AncestorIds')} ancestor ON ${same('ancestor."ItemId"', 'relation."ItemId"')}

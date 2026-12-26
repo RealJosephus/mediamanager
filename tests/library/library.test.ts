@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { DomainStore } from '../../src/database/domain-store.js';
 import { tableDefinition } from '../../src/database/model.js';
 import { LibraryService } from '../../src/library/index.js';
+import { nativeArtistIdentity, nativeGenreIdentity, nativePersonIdentity, nativeStudioIdentity } from '../../src/library/identity.js';
 import type { LibraryOptionsMap } from '../../src/library/options.js';
 import { parseQuery } from '../../src/library/query.js';
 import { dateText, dateTicks, cleanValue } from '../../src/library/records.js';
@@ -112,6 +113,73 @@ test('excluding a library removes search hits, hints and category totals without
     assert.equal((await library.getItemRecord(ids.movie, { user })).Id, ids.movie);
     settings.ExcludeFromSearch = false;
     assert.equal((await search()).TotalRecordCount, 1);
+  } finally { await closeLibraryNavigation(library); }
+});
+
+test('named searches count only visible searchable credits and keep shared people, artists, studios and genres', async t => {
+  const db = await createPostgresTestDatabase(t, 'library_search_names');
+  const settings = { ExcludeFromSearch: false };
+  const library = await service(db, new Map([[ids.collection.replaceAll('-', '').toLowerCase(), settings]]));
+  const nextId = (index: number) => `C2000000-0000-0000-0000-${String(index).padStart(12, '0')}`;
+  const collectionId = nextId(1), folderId = nextId(2), movieId = nextId(3);
+  const options = { programDataPath: 'D:\\native-state' };
+  try {
+    await seed(db);
+    await db.insert('BaseItems', item(collectionId, 'CollectionFolder', 'More films', { ParentId: ids.root,
+      Data: JSON.stringify({ CollectionType: 'movies', PhysicalFolderIds: [folderId], PhysicalLocationsList: ['Z:\\More'] }) }));
+    await db.insert('BaseItems', item(folderId, 'Folder', 'More', { Path: 'Z:\\More', TopParentId: folderId }));
+    await db.insert('BaseItems', item(movieId, 'Movie', 'Shared work', { ParentId: folderId, TopParentId: folderId,
+      Path: 'Z:\\More\\Shared work.mkv', Data: '{"VideoType":"VideoFile"}' }));
+    await db.insert('AncestorIds', { ItemId: movieId, ParentItemId: folderId });
+    const sources = [[ids.movie], [ids.other, movieId]];
+    for (const [index, movies] of sources.entries()) {
+      const name = index ? 'Harbor shared' : 'Harbor exclusive';
+      const person = nativePersonIdentity(name, options), credit = nextId(10 + index);
+      await db.insert('BaseItems', item(person.Id, 'Person', name, { Path: person.Path }));
+      await db.insert('Peoples', { ...emptyRow('Peoples'), Id: credit, Name: name, PersonType: 'Actor' });
+      for (const ItemId of movies) await db.insert('PeopleBaseItemMap', {
+        ...emptyRow('PeopleBaseItemMap'), PeopleId: credit, ItemId, Role: 'Lead', ListOrder: 0,
+      });
+      for (const [kind, type, identify] of [['Studio', 3, nativeStudioIdentity], ['Genre', 2, nativeGenreIdentity],
+        ['Audio.MusicArtist', 0, nativeArtistIdentity]] as const) {
+        const identity = identify(name, options), value = nextId(20 + 10 * type + index);
+        await db.insert('BaseItems', item(identity.Id, kind, name, { Path: identity.Path }));
+        await db.insert('ItemValues', { ItemValueId: value, Type: type, Value: name, CleanValue: cleanValue(name) });
+        for (const ItemId of movies) await db.insert('ItemValuesMap', { ItemValueId: value, ItemId });
+      }
+    }
+
+    const people = (searchTerm?: string, appearsInItemId?: string) => library.queryPeople({
+      fields: [], personTypes: [], excludePersonTypes: [], searchTerm, appearsInItemId, limit: 1,
+    }, { user });
+    const named = (kind: string, searchTerm?: string) => library.queryNamedItems(kind, {
+      searchTerm, limit: 1, fields: ['ItemCounts'],
+    }, { user });
+    assert.equal((await people('Harbor')).TotalRecordCount, 2);
+    settings.ExcludeFromSearch = true;
+    const result = await people('Harbor');
+    assert.equal(result.TotalRecordCount, 1);
+    assert.deepEqual(result.Items.map(row => row.Name), ['Harbor shared']);
+    assert.equal((await people('Harbor', ids.other)).TotalRecordCount, 0);
+    assert.equal((await people('Harbor', movieId)).TotalRecordCount, 1);
+    assert.equal((await people()).TotalRecordCount, 2);
+    for (const kind of ['Studio', 'MusicArtist', 'Genre']) {
+      const page = await named(kind, 'Harbor');
+      assert.equal(page.TotalRecordCount, 1, kind);
+      assert.deepEqual(page.Items.map(row => [row.Name, fixtureValue(row, 'MovieCount')]), [['Harbor shared', 1]], kind);
+      assert.equal((await named(kind)).TotalRecordCount, 2, kind);
+    }
+    for (const request of [{ user }, { user: null }]) {
+      const hints = await library.querySearchHints({ searchTerm: 'Harbor', includeItemTypes: ['Person', 'Studio'],
+        excludeItemTypes: [] }, request);
+      assert.equal(hints.TotalRecordCount, 2);
+      assert.ok(hints.SearchHints.every(hit => hit.Name === 'Harbor shared'));
+      const hits = await library.queryItems({ SearchTerm: 'Harbor', Recursive: 'true', IncludeItemTypes: 'Person,Studio' }, request);
+      assert.deepEqual(hits.Items.map(row => row.Name), ['Harbor shared', 'Harbor shared']);
+    }
+    settings.ExcludeFromSearch = false;
+    assert.equal((await named('Studio', 'Harbor')).TotalRecordCount, 2);
+    assert.equal((await people('Harbor')).TotalRecordCount, 2);
   } finally { await closeLibraryNavigation(library); }
 });
 

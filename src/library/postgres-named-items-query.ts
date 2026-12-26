@@ -15,6 +15,7 @@ type NamedValueKind = keyof typeof valueTypes;
 type NamedIdRow = { Id: Buffer };
 type NamedPageRow = { Id: Buffer | null; Total: bigint };
 type NamedAccessOptions = { kind?: string; scope?: ItemQueryScope; userId?: string | null; visibility?: ItemVisibility | null;
+  excludedSearchRoots?: readonly string[];
   itemValueTypes?: readonly number[] };
 type NamedPageOptions = NamedAccessOptions & { mediaQuery?: PostgresItemQuery; nameQuery?: PostgresItemQuery;
   topParentIds?: readonly string[]; startIndex?: number; limit?: number; mediaItemIdsPlan?: ItemQuerySql | null;
@@ -76,18 +77,18 @@ export async function* postgresNamedItemSourcePages(database: PostgresDatabase, 
 
 /** Resolve source relations, filter the named entities, collapse and page in SQL. */
 export function buildPostgresNamedItemPlan(database: PostgresDatabase, {
-  kind, mediaQuery = {}, nameQuery = {}, scope = {}, userId, visibility,
+  kind, mediaQuery = {}, nameQuery = {}, scope = {}, userId, visibility, excludedSearchRoots,
   topParentIds = [], startIndex = 0, limit, mediaItemIdsPlan,
   itemValueTypes,
 }: NamedPageOptions = {}) {
   const nameKind = requireNamedValueKind(kind);
   const { sql, table, values, ctes, bind, append, same } = context(database);
-  append('media_ids', buildPostgresItemPageQuery(database, mediaQuery, { scope, userId, visibility, itemIdsPlan: mediaItemIdsPlan,
+  append('media_ids', buildPostgresItemPageQuery(database, mediaQuery, { scope, userId, visibility, excludedSearchRoots, itemIdsPlan: mediaItemIdsPlan,
     nameAccessTypes: ['Person', 'Genre', 'MusicGenre', 'Studio', 'Year', 'MusicArtist']
       .filter(type => mediaQuery.includeitemtypes?.includes(type)) }));
   // Both sets enforce BlockedTags. Only media_ids also applies AllowedTags.
   append('name_ids', buildPostgresItemPageQuery(database, { ...nameQuery, includeitemtypes: [nameKind] }, {
-    userId, visibility: !visibility ? visibility : { ...visibility, allowedTags: [] }, includeOrdinal: true, repositoryFolderPlayback: true,
+    userId, excludedSearchRoots, visibility: !visibility ? visibility : { ...visibility, allowedTags: [] }, includeOrdinal: true, repositoryFolderPlayback: true,
   }));
   const types = bind(itemValueTypes === undefined ? valueTypes[nameKind] : itemValueTypes);
   const preferred = kind === 'MusicArtist'
@@ -124,7 +125,7 @@ export async function queryPostgresNamedItemPage(database: PostgresDatabase, opt
 
 /** Count the selected names, including studio/genre inheritance to episodes. */
 export async function queryPostgresNamedItemCounts(database: PostgresDatabase, {
-  kind, ids, query = {}, scope = {}, userId, visibility, itemValueTypes,
+  kind, ids, query = {}, scope = {}, userId, visibility, itemValueTypes, excludedSearchRoots,
   includeEmpty = false,
 }: NamedCountOptions = {}) {
   if (!ids) throw new TypeError('Named item counts require item IDs.');
@@ -139,7 +140,7 @@ export async function queryPostgresNamedItemCounts(database: PostgresDatabase, {
   const types = bind(countedValueTypes);
   // Both native count paths carry access scope without IncludeItemTypes;
   // the scalar related-kind restriction is a separate source predicate.
-  append('source_ids', buildPostgresItemPageQuery(database, query, { scope, userId, visibility, repositoryFolderPlayback: true }));
+  append('source_ids', buildPostgresItemPageQuery(database, query, { scope, userId, visibility, excludedSearchRoots, repositoryFolderPlayback: true }));
   ctes.push(`requested AS (SELECT "Id", "CleanName" FROM ${table('BaseItems')}
       WHERE ${sql.guidKey('"Id"')} = ANY(${requested}::text[])
         ${includeEmpty ? '' : 'AND "CleanName" IS NOT NULL AND octet_length("CleanName") > 0'} )`,
