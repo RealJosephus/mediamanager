@@ -16,7 +16,8 @@ import yazl from 'yazl';
 import { ServerConfigurationStore } from '../../src/core/server-configuration-store.js';
 import { defaultConfiguration, parseConfigurationXml } from '../../src/core/configuration-xml.js';
 import { verifyRelease } from '../../src/plugins/package.js';
-import { localRepositoryPath, PluginCatalog, type PackageEvent } from '../../src/plugins/repository.js';
+import { localRepositoryPath, PluginCatalog, repositoryIdentity, updateAddress, type PackageEvent } from '../../src/plugins/repository.js';
+import { updatePlugins } from '../../src/tasks/plugin-update-task.js';
 import { createTestApplication } from '../helpers/application.ts';
 import { localStateStorage } from '../helpers/local-state-storage.ts';
 import { pluginFixture } from './fixture.ts';
@@ -192,6 +193,113 @@ test('a package can publish a typed editor without publishing settings values or
   assert.deepEqual(restarted.get('preferences').configuration, overrides);
 });
 
+test('only the authorized release source can update an enabled plugin across restarts', async t => {
+  const { root, request, store, host, reopen } = await pluginHttpFixture(t);
+  const primary = path.join(root, 'primary'), secondary = path.join(root, 'secondary');
+  const feeds = [primary, secondary].map((directory, i) => ({ Name: 'Source ' + i, Url: pathToFileURL(directory).href, Enabled: true }));
+  const publish = async (directory: string, version: string, abi = '13.0.0.0', code = entry) => {
+    const location = path.join(directory, version);
+    await mkdir(location, { recursive: true });
+    await writeFile(path.join(location, 'package.json'), JSON.stringify({ ...manifest, version,
+      mediamanager: { ...manifest.mediamanager, targetAbi: abi } }));
+    await writeFile(path.join(location, 'index.js'), code);
+    await writeFile(path.join(location, 'icon.png'), icon);
+  };
+  await publish(primary, '1.2.3');
+  await publish(secondary, '99.0.0');
+  assert.equal((await request('POST', '/Repositories', feeds)).status, 204);
+  const install = '/Packages/Installed/Example?version=1.2.3&repositoryUrl=' + encodeURIComponent(feeds[0].Url);
+  assert.equal((await request('POST', install)).status, 204);
+  const current = async () => (await (await request('GET', '/Plugins?includeNodeDetails=true')).json())[0];
+  const initial = await current(), base = '/Plugins/' + initial.Id, policy = base + '/UpdatePolicy';
+  const review = { installedDigest: initial.NodePackage.digest, source: initial.NodePackage.updates.source,
+    enabled: true, autoUpdate: true };
+  const manifestInfo = async () => (await request('POST', base + '/Manifest')).json();
+  assert.equal((await manifestInfo()).autoUpdate, false);
+  assert.equal((await request('POST', policy, review, 'viewer')).status, 403);
+  assert.equal((await request('POST', policy, { ...review, autoUpdate: 1 })).status, 400);
+  assert.equal((await request('POST', policy, { ...review, source: repositoryIdentity(feeds[1].Url) })).status, 409);
+  assert.equal((await request('POST', policy, { ...review, installedDigest: 'a'.repeat(64) })).status, 409);
+  const run = async (plugins = host, signal = t.signal) => {
+    const changes: number[] = [];
+    await updatePlugins({ plugins, repositories: () => store.configuration.PluginRepositories },
+      { signal, reportProgress(value) { changes.push(value); return true; } });
+    assert.equal(changes[0], 0);
+    assert.equal(changes.at(-1), 100);
+    assert.deepEqual(changes, [...changes].sort((a, b) => a - b));
+  };
+  await publish(primary, '1.10.0');
+  await publish(primary, '5.0.0', '14.0.0.0');
+  await run();
+  assert.equal((await current()).Version, '1.2.3');
+  const active = host.configurationPages()[0];
+  assert.equal((await request('POST', policy, review)).status, 204);
+  assert.equal(host.configurationPages()[0], active);
+  assert.equal((await manifestInfo()).autoUpdate, true);
+  assert.equal((await request('POST', policy, review)).status, 409);
+  assert.equal((await request('POST', base + '/1.2.3/Disable')).status, 204);
+  await run();
+  assert.equal((await current()).Version, '1.2.3');
+  assert.equal((await request('POST', base + '/1.2.3/Enable')).status, 204);
+  assert.equal((await request('POST', base + '/Configuration', { retained: 'yes' })).status, 204);
+  assert.equal((await request('POST', '/Repositories', [{ ...feeds[0], Enabled: false }, feeds[1]])).status, 204);
+  await run();
+  assert.equal((await current()).NodePackage.updates.address, null);
+  assert.equal((await current()).Version, '1.2.3');
+  assert.equal((await request('POST', '/Repositories', feeds)).status, 204);
+  const interrupt = new AbortController();
+  const off = host.catalog.subscribe(event => {
+    if (event.type === 'PackageInstalling') interrupt.abort();
+  });
+  try { await assert.rejects(run(host, interrupt.signal), { name: 'AbortError' }); }
+  finally { off(); }
+  assert.equal((await current()).Version, '1.2.3');
+  const revoke = host.catalog.subscribe(async event => {
+    if (event.type === 'PackageInstalling') {
+      const result = await request('POST', policy, { ...review, autoUpdate: false });
+      assert.equal(result.status, 204);
+    }
+  });
+  try { await assert.rejects(run(), /could not be updated/); }
+  finally { revoke(); }
+  assert.equal((await current()).Version, '1.2.3');
+  assert.equal((await manifestInfo()).autoUpdate, false);
+  assert.equal((await request('POST', policy, review)).status, 204);
+  const restarted = await reopen();
+  assert.equal(restarted.manifest('example').autoUpdate, true);
+  const notices: PackageEvent[] = [];
+  restarted.catalog.subscribe(event => notices.push(event));
+  await run(restarted);
+  assert.deepEqual(notices.map(item => item.type), ['PackageInstalling', 'PluginUpdateInstalled']);
+  assert.equal(restarted.get('example').version, '1.10.0');
+  assert.equal(restarted.manifest('example').autoUpdate, true);
+  assert.deepEqual(restarted.get('example').configuration, { retained: 'yes' });
+  await run(restarted);
+  assert.equal(notices.length, 2);
+  await publish(primary, '1.11.0', '13.0.0.0', 'export function activate() { throw Error("Rejected"); }');
+  await assert.rejects(run(restarted), /could not be updated/);
+  assert.equal(restarted.get('example').version, '1.10.0');
+  assert.equal(restarted.get('example').status, 'active');
+  assert.equal(restarted.manifest('example').autoUpdate, true);
+  await restarted.catalog.install(feeds, { name: 'Example', version: '99.0.0', repositoryUrl: feeds[1].Url }, t.signal);
+  assert.equal(restarted.manifest('example').autoUpdate, false);
+  const next = restarted.nativeList(true, feeds)[0].NodePackage!;
+  assert.equal(next.updates?.source, repositoryIdentity(feeds[1].Url));
+  await restarted.update('example', path.join(primary, '1.2.3'));
+  assert.equal(restarted.nativeList(true, feeds)[0].NodePackage!.updates, undefined);
+});
+
+test('unattended catalog review hides signed credentials and rejects inactive or ambiguous addresses', () => {
+  const Url = 'https://reader:password@example.org/list?key=private#hidden';
+  const identity = repositoryIdentity(Url), feed = { Url, Enabled: true };
+  assert.equal(updateAddress([feed], identity), 'https://example.org/list');
+  assert.equal(updateAddress([{ ...feed, Enabled: false }], identity), null);
+  assert.equal(updateAddress([feed, feed], identity), null);
+  assert.equal(updateAddress([{ ...feed, Url: Url + 'changed' }], identity), null);
+  const insecure = 'http://example.org/repository';
+  assert.equal(updateAddress([{ Url: insecure, Enabled: true }], repositoryIdentity(insecure)), null);
+});
+
 test('Emby discovers, upgrades, cancels and removes catalog packages without changing the Jellyfin representation', async t => {
   const { root, request, host } = await pluginHttpFixture(t);
   const repository = path.join(root, 'catalog');
@@ -319,6 +427,7 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal(Object.hasOwn(installed, 'NodePackage'), false);
   const [detail] = await (await request('GET', '/Plugins?includeNodeDetails=true')).json();
   assert.deepEqual(detail.NodePackage, { id: 'example', version: '1.2.3', digest: pkg.versions[0].checksum, enabled: true,
+    updates: { source: repositoryIdentity(feeds[0].Url), address: feeds[0].Url, enabled: false },
     extensions: ['configurationPage'] });
   const activeKinds = async () => (await (await request('GET', '/Plugins?includeNodeDetails=true')).json())[0].NodePackage.extensions;
   assert.equal(Object.hasOwn(detail, 'configuration'), false);

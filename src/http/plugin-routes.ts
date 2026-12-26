@@ -60,7 +60,7 @@ interface PluginStorage {
   bindPath(value: unknown): unknown;
 }
 interface PluginRouteServices {
-  plugins?: Pick<PluginHost, 'catalog' | 'nativeList' | 'installedByGuid' | 'setEnabled'
+  plugins?: Pick<PluginHost, 'catalog' | 'nativeList' | 'installedByGuid' | 'setEnabled' | 'setAutomaticUpdates'
     | 'uninstall' | 'manifest' | 'image' | 'inspectDirectory' | 'install' | 'configurationSnapshot' | 'configure' | 'update' | 'clearCache'>;
   storage?: PluginStorage;
   storageReadiness?: unknown;
@@ -159,7 +159,8 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     if (!id || /^0+$/.test(id)) throw httpError(400, 'A nonempty installation ID is required.');
     return id;
   };
-  add('GET', '/Plugins', protect(context => plugins.nativeList(booleanValue(queryValue(context.query, 'includeNodeDetails'), 'includeNodeDetails', false))), options);
+  add('GET', '/Plugins', protect(context => plugins.nativeList(
+    booleanValue(queryValue(context.query, 'includeNodeDetails'), 'includeNodeDetails', false), repositories())), options);
   add('GET','/Packages',protect(async context=>{
     if (context.embyClient) {
       const targets = queryValue(context.query, 'targetSystems');
@@ -229,6 +230,13 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     return noContent();
   }),options);
   add('POST','/Plugins/{pluginId}/Manifest',protect(context=>plugins.manifest(installed(context))),options);
+  add('POST', '/Plugins/{pluginId}/UpdatePolicy', protect(async (context: PluginRouteContext<ParsedRequestBody>) => {
+    if (typeof context.body?.autoUpdate !== 'boolean') throw httpError(400, 'An automatic update setting is required.');
+    const { installedDigest, enabled, source, autoUpdate } = context.body;
+    await plugins.setAutomaticUpdates(installed(context), installedSelection(installedDigest, enabled),
+      checksum(source), autoUpdate, repositories);
+    return noContent();
+  }), body);
   add('GET','/Plugins/{pluginId}/{version}/Image',protect(async context=>{
     const version = packageVersion(context.params.version);
     const { bytes, contentType } = await plugins.image(installed(context,version),version);

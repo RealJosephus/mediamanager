@@ -11,8 +11,9 @@ import { acquireOperationLease } from '../migration/operation-lease.js';
 import { isLiveTvExtensionKind, liveTvDeviceProfiles, liveTvSignalPositions, validateLiveTvExtension, validateLiveTvResult, validateLiveTvStreamRequest,
   validateOwnedLiveTvStream } from './live-tv-contract.js';
 import { inspectPackage, stagePackage, stageInstalledPackage, stageInspectedPackage, verifyRelease, installedImage, imageType, maxPluginPackageBytes, physicalDirectory, officialPackagesPath, validPluginId, nativePluginVersion } from './package.js';
-import { compatiblePluginAbi, directoryInstallation, PluginCatalog, pluginGuid, pluginManifest,
-  type InstallationInfo, type InstalledSelection } from './repository.js';
+import { builtinUrl, compatiblePluginAbi, directoryInstallation, PluginCatalog, pluginGuid, pluginManifest,
+  repositoryIdentity, updateAddress, updateRepository, type PluginRepositories, type InstallationInfo,
+  type InstalledSelection } from './repository.js';
 import { createConfigurationBinding } from '../core/plugin-configuration.js';
 import { metadataLifecycleAccess } from './metadata-lifecycle.js';
 import { fileAccess } from './file-access.js';
@@ -724,6 +725,7 @@ interface ActivePlugin {
 
 interface PluginRecord {
   package: StoredPluginPackageDescriptor | null;
+  updates?: { source: string; enabled: boolean };
   /** Uninstalled packages retain the owner of their settings and state directories. */
   retainedName?: string;
   enabled: boolean;
@@ -778,7 +780,8 @@ export interface PluginHostOptions extends PluginHostPaths {
   onError?(error: unknown, detail?: unknown): unknown;
 }
 export type OpenPluginHost = PluginHost & { directory: string; temporary: boolean };
-type InstallPluginOptions = { update?: boolean; expectedId?: string; replace?: boolean; signal?: AbortSignal; installation?: InstallationInfo };
+type InstallPluginOptions = { update?: boolean; expectedId?: string; replace?: boolean; signal?: AbortSignal;
+  installation?: InstallationInfo; source?: string; check?: () => void };
 type DirectorySelection = { checksum: string; installed?: InstalledSelection; retained?: boolean; serverVersion?: string };
 
 function packageConflict(manifest: PluginPackageDescriptor['manifest'], previous?: PluginRecord) {
@@ -808,6 +811,9 @@ function validatePluginRecord(id: string, value: unknown): asserts value is Plug
     || (value.configurationKey === undefined ? !object(value.configuration) : typeof value.configurationKey !== 'string' || Object.hasOwn(value,'configuration'))) {
     throw new TypeError('Invalid persistent plugin record.');
   }
+  if (value.updates !== undefined && (!value.package || !object(value.updates) || typeof value.updates.source !== 'string'
+    || !/^[a-f0-9]{64}$/u.test(value.updates.source) || typeof value.updates.enabled !== 'boolean'))
+    throw new TypeError('Invalid plugin update policy.');
   if (value.package === null) {
     if (value.enabled || typeof value.retainedName !== 'string' || !value.retainedName.trim()) {
       throw new TypeError('Invalid persistent plugin record.');
@@ -912,7 +918,7 @@ export class PluginHost {
           const inspected = await inspectPackage(path.join(this.preinstalled, entry.name));
           const id = inspected.manifest.mediamanager.id;
           if(!Object.hasOwn(this.#state.plugins,id)) {
-            this.#state.plugins[id] = this.#record(await stageInspectedPackage(inspected, this.directory));
+            this.#state.plugins[id] = this.#record(await stageInspectedPackage(inspected, this.directory), undefined, repositoryIdentity(builtinUrl));
           }
         }catch(e){this.onError(e);}
       }
@@ -933,11 +939,12 @@ export class PluginHost {
     this.#tail=pending.catch(()=>{});return pending;
   }
   async #persist() {await atomicJson(path.join(this.#openedDirectory(),'state.json'),this.#state);}
-  #record(staged: PluginPackageDescriptor, previous?: PluginRecord): PluginRecord {
+  #record(staged: PluginPackageDescriptor, previous?: PluginRecord, source?: string): PluginRecord {
     const { configurationKey, defaultEnabled = true } = staged.manifest.mediamanager;
     const conflict = packageConflict(staged.manifest, previous);
     if (conflict) throw error(409, conflict);
     return { package: staged, enabled: previous?.enabled ?? defaultEnabled,
+      ...(source && { updates: { source, enabled: previous?.updates?.source === source && previous.updates.enabled } }),
       ...(configurationKey === undefined ? { configuration: previous?.configuration ?? {} } : { configurationKey }) };
   }
   #binding(id: string, record: PluginRecord): PluginConfigurationBinding {
@@ -1179,7 +1186,8 @@ export class PluginHost {
   manifest(id: string) {
     const record = this.#required(id), status = this.#status(id,record);
     const nativeStatus = { active: 'Active', disabled: 'Disabled', failed: 'Malfunctioned', unavailable: 'NotSupported', uninstalled: undefined }[status];
-    return pluginManifest(record.package.manifest, nativeStatus, record.package.hasImage);
+    return { ...pluginManifest(record.package.manifest, nativeStatus, record.package.hasImage),
+      autoUpdate: record.updates?.enabled ?? false };
   }
   #nativeInfo(id: string) {
     const manifest = this.manifest(id);
@@ -1187,13 +1195,14 @@ export class PluginHost {
       ConfigurationFileName: null, Description: manifest.description, Id: manifest.guid, CanUninstall: true,
       HasImage: Boolean(manifest.imagePath), Status: manifest.status };
   }
-  nativeList(includeNodeDetails = false) {
+  nativeList(includeNodeDetails = false, repositories?: PluginRepositories) {
     return Object.entries(this.#state.plugins).filter(([,record]) => record.package).map(([id]) => {
       const record = this.#required(id);
       const settings = record.package.manifest.mediamanager.settings;
       return { ...this.#nativeInfo(id),
         ...(includeNodeDetails && { NodePackage: { id, version: record.package.manifest.version, digest: record.package.digest, enabled: record.enabled,
           extensions: this.#summary(id, record).extensions.sort(),
+          ...(record.updates && { updates: { ...record.updates, address: updateAddress(repositories, record.updates.source) } }),
           ...(settings && { settings: structuredClone(settings) }) } }) };
     }).sort((a, b) => Number(callMember(a.Name,'localeCompare',[b.Name])));
   }
@@ -1250,8 +1259,14 @@ export class PluginHost {
     if (typeof record.package.manifest.mediamanager.entry !== 'string') throw new TypeError('Invalid Node plugin manifest.');
     return import(pathToFileURL(path.join(directory,record.package.manifest.mediamanager.entry)).href);
   }
-  async #change(id: string, next: PluginRecord, signal?: AbortSignal): Promise<PluginDescription> {
+  async #commitRecord(id: string, next: PluginRecord) {
+    const state = { generation: randomUUID(), plugins: Object.assign(Object.create(null), this.#state.plugins, { [id]: next }) };
+    await atomicJson(path.join(this.#openedDirectory(), 'state.json'), state);
+    this.#state = state;
+  }
+  async #change(id: string, next: PluginRecord, signal?: AbortSignal, check?: () => void): Promise<PluginDescription> {
     signal?.throwIfAborted();
+    check?.();
     const previous=this.#state.plugins[id];
     if(isInstalled(next) && (next.enabled || next.package.digest !== previous?.package?.digest
       || JSON.stringify(next.configuration) !== JSON.stringify(previous?.configuration))) {
@@ -1267,8 +1282,8 @@ export class PluginHost {
       await this.#stop(id);
       if(isInstalled(next)&&next.enabled)await this.#start(id,next,{admit:false});
       signal?.throwIfAborted();
-      const state={generation:randomUUID(),plugins:Object.assign(Object.create(null),this.#state.plugins,{[id]:next})};
-      await atomicJson(path.join(directory,'state.json'),state);this.#state=state;
+      check?.();
+      await this.#commitRecord(id, next);
       this.#active.get(id)?.scope.admit();
       this.#failures.delete(id);
     }catch(e){
@@ -1295,6 +1310,28 @@ export class PluginHost {
   #checkSelection(record: InstalledPluginRecord, expected: InstalledSelection) {
     if (expected.digest !== record.package.digest || expected.enabled !== record.enabled)
       throw error(409, 'The installed plugin changed.');
+    if (expected.automatic && (!record.enabled || !record.updates?.enabled
+      || record.updates.source !== expected.automatic.source || !expected.automatic.admitted()))
+      throw error(409, 'The automatic update is no longer authorized.');
+  }
+  updateCandidates() {
+    return Object.entries(this.#state.plugins).flatMap(([id, record]) => {
+      if (!record.package || !record.enabled || !record.updates?.enabled || typeof record.package.digest !== 'string'
+        || !/^[a-f0-9]{64}$/u.test(record.package.digest)) return [];
+      const version = nativePluginVersion(record.package.manifest.version);
+      return version ? [{ Id: pluginGuid(id), Version: version, source: record.updates.source, digest: record.package.digest }] : [];
+    });
+  }
+  setAutomaticUpdates(id: string, expected: InstalledSelection, source: string, enabled: boolean, repositories: () => PluginRepositories) {
+    return this.#enqueue(async () => {
+      const current = this.#required(id);
+      this.#checkSelection(current, expected);
+      if (!current.updates || current.updates.source !== source || current.updates.enabled === enabled
+        || enabled && !updateRepository(repositories(), source)) throw error(409, 'The plugin update policy changed or its repository is unavailable.');
+      // Changing a schedule grant must not tear down the plugin's live streams.
+      await this.#commitRecord(id, { ...current, updates: { source, enabled } });
+      await this.#notify(id);
+    });
   }
   update(id: string, source: string, review?: DirectorySelection) {return this.install(source,{update:true,id,review});}
   install(source: string, {update=false,id:expectedId,review}: {update?: boolean; id?: string; review?: DirectorySelection}={}) {
@@ -1315,7 +1352,7 @@ export class PluginHost {
     });
   }
   installRelease(inspected: InspectedPluginPackage, signal: AbortSignal, installed?: InstalledSelection | null,
-    installation?: InstallationInfo) { return this.#enqueue(async () => {
+    installation?: InstallationInfo, source?: string) { return this.#enqueue(async () => {
     signal.throwIfAborted();
     // Repository lookup and download run outside the mutation queue. Recheck
     // the reviewed installation while holding the same queue as enable/remove.
@@ -1328,9 +1365,14 @@ export class PluginHost {
         this.#checkSelection(current, installed);
       }
     }
-    return this.#install(await stageInspectedPackage(inspected, this.#openedDirectory()), { replace: true, signal, installation });
+    const check = installed?.automatic ? () => {
+      if (source !== installed.automatic?.source) throw error(409, 'The plugin repository changed.');
+      this.#checkSelection(this.#required(inspected.manifest.mediamanager.id), installed);
+    } : undefined;
+    check?.();
+    return this.#install(await stageInspectedPackage(inspected, this.#openedDirectory()), { replace: true, signal, installation, source, check });
   }); }
-  async #install(staged: PluginPackageDescriptor, {update,expectedId,replace,signal,installation}: InstallPluginOptions) {
+  async #install(staged: PluginPackageDescriptor, {update,expectedId,replace,signal,installation,source,check}: InstallPluginOptions) {
     const id=staged.manifest.mediamanager.id,old=this.#state.plugins[id];
     try{
       if(expectedId!==undefined&&id!==expectedId)throw error(409,'Update package has a different plugin identity.');
@@ -1338,7 +1380,7 @@ export class PluginHost {
       if(!update&&!replace&&old?.package)throw error(409,'Plugin is already installed.');
       const data = installation ?? directoryInstallation(staged.manifest, staged.digest);
       let result: PluginDescription;
-      try { result = await this.#change(id,this.#record(staged,old),signal); }
+      try { result = await this.#change(id,this.#record(staged,old,source),signal,check); }
       catch (error) {
         if (!installation) await this.catalog.announce({ type: 'PackageInstallationFailed', data });
         throw error;
@@ -1390,7 +1432,7 @@ export class PluginHost {
       const current = this.#required(id, version);
       if (expected) this.#checkSelection(current, expected);
       const data = this.#nativeInfo(id);
-      const result = await this.#change(id, { ...current, retainedName: current.package.manifest.name, package: null, enabled: false });
+      const result = await this.#change(id, { ...current, retainedName: current.package.manifest.name, package: null, enabled: false, updates: undefined });
       await this.catalog.announce({ type: 'PackageUninstalled', data: { ...data, Status: 'Deleted' } });
       return result;
     });

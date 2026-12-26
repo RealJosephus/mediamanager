@@ -102,6 +102,7 @@ import { refreshLibraryTaskId } from './tasks/refresh-library-task.js';
 import { RefreshGuideTaskWorker, refreshGuideTaskId } from './tasks/refresh-guide-task.js';
 import { KeyframeExtractionTaskWorker } from './tasks/keyframe-extraction-task.js';
 import { MediaSegmentExtractionTaskWorker, RefreshChannelsTaskWorker } from './tasks/provider-tasks.js';
+import { PluginUpdateTaskWorker } from './tasks/plugin-update-task.js';
 import { AudioNormalizationTaskWorker } from './tasks/audio-normalization-task.js';
 import { ChapterImagesTaskWorker } from './tasks/chapter-images-task.js';
 import { RefreshPeopleTaskWorker } from './tasks/refresh-people-task.js';
@@ -766,6 +767,8 @@ export async function createRuntime(options: RuntimeOptions) {
   await tasks.register({ create: options => new CleanupUserDataTaskWorker({ ...options, databaseStore: store }) });
   await tasks.register({ create: options => new MediaSegmentExtractionTaskWorker({ ...options, providers: () => plugins.entries('mediaSegment') }) });
   await tasks.register({ create: options => new RefreshChannelsTaskWorker({ ...options, channels }) });
+  await tasks.register({ create: options => new PluginUpdateTaskWorker({ ...options, plugins, serverVersion,
+    repositories: () => currentConfiguration().PluginRepositories }) });
   await tasks.register({ create: options => new CleanActivityLogTaskWorker({ ...options, activities, getConfiguration: currentConfiguration }) });
   await tasks.register({ create: options => new DeleteCacheFilesTaskWorker({ ...options, applicationPaths, fileSystem,
     withStorageGeneration: storage.withGeneration }) });

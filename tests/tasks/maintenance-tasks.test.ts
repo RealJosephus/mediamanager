@@ -79,6 +79,11 @@ test('native maintenance tasks clean committed activity rows and the owned cache
   const list = await request('?isHidden=false&isEnabled=true');
   assert.equal(list.status, 200);
   const tasks = await list.json();
+  const updates = tasks.find((task: { Key: unknown }) => task.Key === 'PluginUpdates');
+  assert.equal(updates.Id, 'f9b057c054e9e6daee4a88ffd146a403');
+  assert.equal(updates.Name, 'Update Plugins');
+  assert.equal(updates.Category, 'Application');
+  assert.deepEqual(updates.Triggers, [{ Type: 'StartupTrigger' }, { Type: 'IntervalTrigger', IntervalTicks: 864000000000 }]);
   for (const [key, id, triggers] of [
     ['CleanActivityLog', 'b461ef918ab28520928183e794350e3c', []],
     ['DeleteCacheFiles', '241d4fcb19a1d557ee62428e411da609', [{ Type: 'IntervalTrigger', IntervalTicks: 864000000000 }]],

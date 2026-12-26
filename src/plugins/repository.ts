@@ -22,7 +22,12 @@ export interface PluginRepository {
 export type PluginRepositories = readonly (PluginRepository | null | undefined)[] | null | undefined;
 type RepositoryLocation = PluginRepository & { Url: string };
 
-export type InstalledSelection = { digest: string; enabled: boolean };
+export type InstalledSelection = {
+  digest: string;
+  enabled: boolean;
+  /** Internal recheck at activation after an unattended download. */
+  automatic?: { source: string; admitted(): boolean };
+};
 export interface PluginInstallSelection {
   name?: string | null;
   guid?: string | null;
@@ -41,7 +46,7 @@ interface CatalogHost {
   preinstalled?: string | false | null;
   onError(error: unknown): unknown;
   installRelease(inspected: InspectedPluginPackage, signal: AbortSignal, installed?: InstalledSelection | null,
-    installation?: InstallationInfo): Promise<{ enabled: boolean }>;
+    installation?: InstallationInfo, source?: string): Promise<{ enabled: boolean }>;
 }
 
 interface InstallationReceipt extends InstalledSelection {
@@ -94,7 +99,26 @@ type CatalogEntry = { id: string; info: CatalogPackage; version: CatalogRelease 
   ({ localSource: string; origin?: never } | { origin: string; localSource?: never });
 
 const archiveLimit = 32 * 1024 * 1024;
-const builtinUrl = 'mediamanager://plugins/bundled';
+export const builtinUrl = 'mediamanager://plugins/bundled';
+// An archive may have its own URL and the repository may have credentials.
+// Persist only the identity of the exact catalog that supplied this release.
+export const repositoryIdentity = (address: string) => createHash('sha256').update(address).digest('hex');
+export function updateRepository(repositories: PluginRepositories, source: string) {
+  if (source === repositoryIdentity(builtinUrl))
+    return repositories?.some(row => row?.Url === builtinUrl && !row.Enabled) ? undefined : builtinUrl;
+  const matches = (repositories ?? []).filter(row => row?.Url && repositoryIdentity(row.Url) === source);
+  const location = matches.length === 1 && matches[0]?.Enabled ? matches[0].Url : undefined;
+  if (!location || !URL.canParse(location)) return;
+  const url = new URL(location);
+  if (url.protocol === 'https:' || url.protocol === 'file:') return location;
+}
+export function updateAddress(repositories: PluginRepositories, source: string) {
+  const location = updateRepository(repositories, source);
+  if (!location) return null;
+  const url = new URL(location);
+  url.username = url.password = url.search = url.hash = '';
+  return url.href;
+}
 const failure = (status: number, message: string) => Object.assign(new Error(message), { status });
 const cancelledInstallation = () => failure(409, 'The plugin installation was cancelled.');
 export const pluginGuid = (id: string) => md5Guid('MediaManager.NodePlugin/' + id);
@@ -291,29 +315,35 @@ export class PluginCatalog {
       }
     }
   }
-  async #entries(repositories: PluginRepositories, signal: AbortSignal, serverVersion: string) {
+  async #entries(repositories: PluginRepositories, signal: AbortSignal, serverVersion: string, source?: string) {
     signal = AbortSignal.any([signal, this.#lifetime.signal]);
     signal.throwIfAborted();
     const results: CatalogEntry[] = [];
-    if (this.host.preinstalled && !repositories?.some(repository => repository?.Url === builtinUrl && !repository.Enabled)) {
+    if ((!source || source === repositoryIdentity(builtinUrl)) && this.host.preinstalled
+        && !repositories?.some(repository => repository?.Url === builtinUrl && !repository.Enabled)) {
       for (const item of await localPackages(this.host.preinstalled, { Name: 'MediaManager', Url: builtinUrl }, signal)) results.push(item);
     }
     for (const repository of repositories ?? []) {
       signal.throwIfAborted();
       if (!repository?.Enabled || !repository.Url || repository.Url === builtinUrl) continue;
+      if (source && repositoryIdentity(repository.Url) !== source) continue;
       try {
         const url = new URL(repository.Url);
         const location = { ...repository, Url: repository.Url };
         const found = url.protocol === 'file:' ? await localPackages(localRepositoryPath(url), location, signal)
           : await remotePackages(this.request, location, AbortSignal.any([signal, AbortSignal.timeout(15000)]));
         for (const item of found) results.push(item);
-      } catch (error) { signal.throwIfAborted(); this.host.onError(error); }
+      } catch (error) {
+        signal.throwIfAborted();
+        if (source) throw error;
+        this.host.onError(error);
+      }
     }
     return results.filter(entry => compatiblePluginAbi(entry.version.targetAbi, serverVersion));
   }
-  async list(repositories: PluginRepositories, signal: AbortSignal = new AbortController().signal, serverVersion = '13.0.0') {
+  async list(repositories: PluginRepositories, signal: AbortSignal = new AbortController().signal, serverVersion = '13.0.0', source?: string) {
     const packages = new Map<string, CatalogPackage>();
-    for (const { id, info, version } of await this.#entries(repositories, signal, serverVersion)) {
+    for (const { id, info, version } of await this.#entries(repositories, signal, serverVersion, source)) {
       const pkg = packages.get(id) ?? info;
       packages.set(id, pkg);
       pkg.versions.push(version);
@@ -332,7 +362,7 @@ export class PluginCatalog {
       return entry.info.name.toLowerCase() === name.toLowerCase();
     };
     const find = async (current: AbortSignal) => {
-      const candidates = (await this.#entries(repositories, current, serverVersion)).filter(entry =>
+      const candidates = (await this.#entries(repositories, current, serverVersion, installed?.automatic?.source)).filter(entry =>
         matches(entry)
         && (!version || entry.version.version === version) && (!repositoryUrl || entry.version.repositoryUrl === repositoryUrl))
         .sort((a, b) => descending(a.version.version, b.version.version));
@@ -384,7 +414,7 @@ export class PluginCatalog {
         throw failure(400, 'The downloaded Node plugin identity or version differs from the repository.');
       if (!compatiblePluginAbi(inspected.manifest.mediamanager.targetAbi, serverVersion))
         throw failure(400, 'The downloaded Node plugin requires an incompatible server version.');
-      const applied = await this.host.installRelease(inspected, admitted, installed, announcement);
+      const applied = await this.host.installRelease(inspected, admitted, installed, announcement, repositoryIdentity(release.repositoryUrl));
       // The catalog checksum can describe an archive. Report the installed
       // package bytes and activation decision from this mutation only.
       return { id: selected.id, guid: selected.info.guid, version: release.version,

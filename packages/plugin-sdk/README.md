@@ -318,6 +318,18 @@ The `PluginConfigurationPage` type is exported from `@mediamanager/plugin-sdk/pl
 
 Keep credentials and private settings out of all page resources. Read and save configuration through the authenticated administrator endpoints `GET` and `POST /Plugins/{pluginId}/Configuration`. Emby menu flags affect discovery only.
 
+## Automatic plugin updates
+
+The `PluginUpdates` scheduled task runs at startup and once a day by default. Administrators can edit its triggers or run it on demand through Scheduled Tasks. Each plugin starts with automatic updates off. A package author cannot opt a server into running future code.
+
+Review `NodePackage.updates` in `GET /Plugins?includeNodeDetails=true`. Catalog installations expose an opaque `source`, a sanitized `address` and the current authorization in `enabled`. Only a uniquely configured, enabled HTTPS, local file or bundled catalog can supply unattended updates. When the address is absent you can still withdraw an existing authorization. A direct installation from a package directory has no catalog.
+
+To change the authorization, send `POST /Plugins/{pluginId}/UpdatePolicy` with `installedDigest` and `enabled` from the reviewed installation, `source` from its update policy, and the desired Boolean `autoUpdate`. Read the installation again after a change or an HTTP 409 conflict. The standard manifest endpoint reports `autoUpdate`.
+
+The worker skips disabled installations and chooses the newest compatible version from the authorized catalog. It checks the catalog identity, release checksum, current installation and authorization before committing. Changing catalogs, switching to a directory installation or uninstalling clears the grant. A failed activation restores the prior release.
+
+## Reviewing installed packages
+
 For version-specific enable, disable and uninstall operations, pass both `installedDigest` and `enabled` from the reviewed `NodePackage` in the query. The host checks both inside the plugin queue, including when a package was replaced without changing its version.
 
 To protect a repository installation, include the selected `assemblyGuid` and release `checksum` on `POST /Packages/Installed/{name}`. Add `installOnly=true` when the package was absent at review time. For an update, send the reviewed `installedDigest` and `enabled` instead. The host rechecks the installation after downloading the candidate and before staging it. On HTTP 409, reload the installed package and the catalog before requesting a fresh confirmation. Clients that omit these conditions retain the standard install or replace behavior.
