@@ -308,17 +308,28 @@ for (const baseUrl of ['', '/media']) test(`Jellyfin and Emby auth/info coexist 
     assert.equal((await request(`/Sessions/${login.body.SessionInfo.Id}/Command`, { method: 'POST', headers: {
       ...jellyfin(login.body.AccessToken), 'Content-Type': 'application/json',
     }, body: JSON.stringify({ Name: 'PluginAction', Arguments: {} }) })).status, 400);
+    const embyItems = (native: { Items: Record<string, unknown>[]; TotalRecordCount: number; StartIndex: number }) => {
+      const { StartIndex, ...expected } = native;
+      assert.equal(StartIndex, 0, 'Jellyfin includes the page origin on both item endpoints.');
+      // The empty library still exposes the manual playlists root. Jellyfin
+      // emits native placeholders, unlike Emby containers (run 51906270404).
+      expected.Items = native.Items.map(item => {
+        if (item.Type !== 'ManualPlaylistsFolder') return item;
+        const { MediaType, ChannelId, ...folder } = item;
+        assert.equal(MediaType, 'Unknown');
+        assert.equal(ChannelId, null);
+        assert.equal(folder.IsFolder, true);
+        return folder;
+      });
+      return expected;
+    };
     for (const action of ['Items?Recursive=true', 'Items/Resume?MediaTypes=Video',
       ...['true', 'false', 'invalid'].map(value => `Items/Resume?MediaTypes=Video&Recursive=${value}`)]) {
       const response = await request(`/emby/Users/${user.Id}/${action}&${fields}`);
       const nativeResponse = await request(`/Users/${user.Id}/${action}`, { headers: jellyfin(login.body.AccessToken) });
       assert.equal(response.status, 200, 'Client authentication metadata must not become an item filter.');
       assert.equal(nativeResponse.status, 200);
-      const expected = { ...nativeResponse.body };
-      assert.equal(expected.StartIndex, 0, 'Jellyfin includes the page origin on both item endpoints.');
-      // The captured Emby Items and Items/Resume envelopes both omit StartIndex.
-      delete expected.StartIndex;
-      assert.deepEqual(response.body, expected);
+      assert.deepEqual(response.body, embyItems(nativeResponse.body));
     }
     for (const action of ['Items?Recursive=true', 'Items/Resume?MediaTypes=Video']) {
       const bound = await request(`/Users/${user.Id}/${action}&Fields=Path`, { headers: jellyfin(login.body.AccessToken) });
@@ -326,8 +337,7 @@ for (const baseUrl of ['', '/media']) test(`Jellyfin and Emby auth/info coexist 
       for (const headers of [jellyfin(login.body.AccessToken), { 'X-Emby-Token': embyLogin.body.AccessToken, 'X-Emby-Client': 'Emby Web' }]) {
         const unbound = await request(`/Users/${user.Id}/${action}&Fields=BasicSyncInfo,Path,UnknownClientField`, { headers });
         assert.equal(unbound.status, 200);
-        const expected = { ...bound.body };
-        if (fixtureValue(headers, 'X-Emby-Client')) delete expected.StartIndex;
+        const expected = fixtureValue(headers, 'X-Emby-Client') ? embyItems(bound.body) : bound.body;
         assert.deepEqual(unbound.body, expected, 'Unknown enum fields do not hide a valid requested field.');
       }
     }
