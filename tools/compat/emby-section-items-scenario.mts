@@ -229,4 +229,31 @@ export async function captureSectionItems({ call, reader, other, token, otherTok
       await read('linked-page-' + key, { Limit: '1', StartIndex: '1' });
     }
   }
+  // The editor resolves existing label IDs separately from browsing labels
+  // for a media type. Reproduce the full query used by a paged client.
+  const updated = await call<Record<string, unknown>>('choices-current-movie', user + '/Items/' + movie.Id + '?Fields=Studios,Genres,Tags', { token });
+  assert.equal((await call('choices-edit-movie', '/Items/' + movie.Id, { method: 'POST', body: {
+    ...updated.bodyJson, GenreItems: [{ Name: 'Travel' }, { Name: 'Expedition' }],
+    TagItems: [{ Name: 'Alpine' }, { Name: 'Railway' }], Studios: [{ Name: 'Controlled studio' }],
+  } })).status, 204);
+  for (const [path, media, name, entity] of [
+    ['Genres', 'Movie', 'Travel', 'Genre'], ['MusicGenres', 'Audio', 'Controlled genre', 'MusicGenre'],
+    ['Tags', 'Movie', 'Alpine', 'Tag'], ['Studios', 'Movie', 'Controlled studio', 'Studio'],
+  ] as const) {
+    const base = { UserId: reader.Id, Recursive: 'true', StartIndex: '0', Limit: '48', SortBy: 'SortName',
+      SortOrder: 'Ascending', EnableTotalRecordCount: 'true', EnableImages: 'false', EnableUserData: 'false' };
+    const readChoices = (label: string, params: Record<string, string>) =>
+      call<ItemPage>('choices-' + path + '-' + label, '/' + path + '?' + new URLSearchParams({ ...base, ...params }), { token });
+    const list = await readChoices('browse', { IncludeItemTypes: media });
+    const selected = list.bodyJson?.Items.find(item => item.Name === name);
+    assert.ok(selected?.Id, 'Missing label for ' + path);
+    const Ids = selected.Id;
+    await readChoices('by-id', { Ids });
+    await readChoices('by-media-kind', { Ids, IncludeItemTypes: media });
+    await readChoices('by-kind', { Ids, IncludeItemTypes: entity });
+    await readChoices('by-both', { Ids, IncludeItemTypes: media + ',' + entity });
+    await readChoices('other-media', { Ids, IncludeItemTypes: media === 'Movie' ? 'Audio' : 'Movie' });
+    await readChoices('mismatch', { Ids, SearchTerm: 'No match' });
+    await readChoices('page', { Ids: list.bodyJson!.Items.map(item => item.Id).join(','), Limit: '1', StartIndex: '1' });
+  }
 }
