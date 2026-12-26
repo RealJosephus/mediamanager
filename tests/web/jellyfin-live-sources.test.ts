@@ -19,7 +19,7 @@ test('Jellyfin Web adds a file-backed M3U tuner, limits an XMLTV guide to it and
     t.after(() => media.close());
     const upstream = await serveOriginal(media.bytes, []);
     t.after(() => upstream.close());
-    const { fixture, client, page, userRequest, check } = await administrator(t, undefined, 'books');
+    const { fixture, client, page, userRequest, waitForQueryExpiry, check } = await administrator(t, undefined, 'books');
     assert.ok(fixture.media?.filename);
     const root = path.dirname(fixture.media.filename), folder = 'TV & radio';
     const playlist = 'Local channels.m3u', listings = 'Current guide.xml';
@@ -90,9 +90,19 @@ test('Jellyfin Web adds a file-backed M3U tuner, limits an XMLTV guide to it and
     }, Boolean, 'submitted M3U channel');
     assert.ok(channel.Id);
 
-    // Reopen the dashboard with a new query cache so the guide editor sees the new tuner.
+    // The Web client restores fresh named configuration from IndexedDB across reloads.
+    // Verify its own revalidation and the resulting tuner card without clearing browser state.
     phase = 'bind the guide to the tuner';
-    await page.reload();
+    const expiry = await waitForQueryExpiry();
+    const [configuration] = await Promise.all([
+      page.waitForResponse(item => {
+        const url = new URL(item.url());
+        return url.origin === origin && url.pathname === '/System/Configuration/livetv' && item.request().method() === 'GET';
+      }),
+      page.reload(),
+    ]);
+    assert.equal(configuration.status(), 200);
+    assert.equal((await configuration.json()).TunerHosts[0].Id, created.result.Id);
     await dashboard.getByText(playlistPath, { exact: true }).waitFor();
     await dashboard.getByRole('button', { name: 'Add Provider', exact: true }).click();
     await page.getByRole('menuitem', { name: 'XMLTV', exact: true }).click();
@@ -130,6 +140,6 @@ test('Jellyfin Web adds a file-backed M3U tuner, limits an XMLTV guide to it and
     assert.equal(program.IsNews, true);
     assert.equal(Date.parse(program.StartDate), start);
     assert.equal(Date.parse(program.EndDate), end);
-    check({ host: created.result.Id, provider: stored.Id, channel: channel.Id, program: program.Id });
+    check({ expiry, host: created.result.Id, provider: stored.Id, channel: channel.Id, program: program.Id });
     phase = 'complete';
   }));
