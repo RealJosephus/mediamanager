@@ -542,7 +542,34 @@ try {
               seen.add(route);
               const deadline = Date.now() + 60_000;
               for (let attempt = 1; ; attempt++) {
-                const response = await call('admin-' + name + '-' + attempt, route);
+                const response = await call<{ ChangeConfigWizardUrl?: string; IsInitialized?: boolean;
+                  Form?: { Object?: Record<string, unknown>; EditorRoot?: { PostbackActions?: {
+                    CommandParameterPropertyId: string; PostbackCommandId: string; TargetEditorId: string;
+                  }[]; EditorItems?: { Id: string; ExtensionButtons?: { Id: string }[] }[] } } }>('admin-' + name + '-' + attempt, route);
+                if (response.status === 200 && name === 'HwaConfig') {
+                  const wizard = response.bodyJson?.ChangeConfigWizardUrl;
+                  if (wizard && /^\/?genericui\?PageId=/iu.test(wizard)) {
+                    const id = new URLSearchParams(wizard.split('?')[1]).get('PageId');
+                    if (id) await call('admin-hwa-wizard', '/UI/View?' + new URLSearchParams({ PageId: id, ClientLocale: 'en-US' }));
+                  }
+                }
+                if (response.status === 200 && name === 'ImageExtractionToneMapParameters') {
+                  const form = response.bodyJson?.Form;
+                  const action = form?.EditorRoot?.PostbackActions?.find(entry => entry.PostbackCommandId === 'RefreshCommand');
+                  const editor = form?.EditorRoot?.EditorItems?.find(entry => entry.Id === action?.TargetEditorId);
+                  const current = form?.Object && action && form.Object[action.CommandParameterPropertyId];
+                  if (editor && typeof current === 'string') {
+                    // Exercise the supplied draft, without saving it to the server.
+                    const body = { Parent: form!.Object, Parameters: null };
+                    await call('admin-tone-refresh', route + '/Command?' + new URLSearchParams({
+                      CommandId: 'RefreshCommand', ItemId: current, Data: current, IsSubForm: 'false',
+                    }), { method: 'POST', body });
+                    const button = editor.ExtensionButtons?.[0]?.Id;
+                    if (button) await call('admin-tone-options', route + '/Command?' + new URLSearchParams({
+                      CommandId: button, IsSubForm: 'false',
+                    }), { method: 'POST', body });
+                  }
+                }
                 if (response.status !== 503 || Date.now() >= deadline) break;
                 await delay(1000);
               }
