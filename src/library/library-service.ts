@@ -2540,6 +2540,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const context = await this.#namedQueryContext(db, user, input.parentId);
       if (autoMusicGenre && context.musicGenreParent) kind = 'MusicGenre';
       const extra = { ...input.namedQuery };
+      if (extra.ids?.length === 0) return { Items: [], TotalRecordCount: 0, StartIndex: input.startIndex ?? 0 };
       if (extra.studios?.length) {
         const ids = [];
         for (const name of extra.studios) {

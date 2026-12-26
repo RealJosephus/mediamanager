@@ -278,16 +278,27 @@ test('Emby saved choices use selector IDs under the current library policy', { t
     const linked = outer + '&Ids=' + native(source);
     const modern = (query: string) => find(query, '4.11.0.28');
     for (const version of ['4.10.1.0', '4.11.0.28']) {
+      assert.deepEqual(await find('OuterIds=0&IncludeItemTypes=' + media, version),
+        await find('IncludeItemTypes=' + media, version), route + ' zero ' + version);
+      assert.deepEqual(await find('OuterIds=' + wire(Id) + '&IncludeItemTypes=' + entity, version), expected);
       assert.deepEqual(await find(outer, version), expected, route + ' saved ' + version);
       assert.deepEqual(await find('OuterIds=' + native(source), version), empty, route + ' unrelated ' + version);
       assert.deepEqual(await find(outer + '&SearchTerm=Nonexistent', version), empty, route + ' search ' + version);
       assert.deepEqual(await find(outer + '&StartIndex=1', version), empty, route + ' page ' + version);
       if (route === 'Genres') {
+        // Runs 51908161090 and 51908158485 show why restoring a selection
+        // cannot simply give precedence to one of the two label lists.
+        const distinct = outer + '&Ids=' + wire('Expedition');
+        const overlapping = distinct + ',' + native(Id);
+        assert.deepEqual(await find(distinct, version), empty);
+        assert.deepEqual(await find(overlapping, version), version === '4.10.1.0' ? expected : empty);
         assert.deepEqual(await find(outer.replace(wire(Id), wire(Id) + ',' + wire('Expedition')) +
           '&StartIndex=1&SortBy=SortName&SortOrder=Ascending', version), { Items: [match], TotalRecordCount: 2 });
       }
     }
     assert.deepEqual(await find(linked), empty, route + ' legacy Ids');
+    assert.deepEqual(await find('OuterIds=' + wire('5') + '&Ids=' + wire(Id)), empty, route + ' disjoint');
+    assert.deepEqual(await find(outer + '&Ids=' + wire('5') + ',' + native(Id)), expected, route + ' intersection');
     assert.deepEqual(await find(outer + '&Ids=' + wire(Id)), expected);
     assert.deepEqual(await modern(linked), expected, route + ' source and label');
     assert.deepEqual(await modern(outer + '&Ids=' + wire('5')), empty);

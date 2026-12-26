@@ -221,11 +221,17 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   // In 4.11 Ids switched from the label to the media linked to it. Keep
   // unversioned consumers on the original contract advertised by the server.
   const choiceIds = ({ auth, query }: UserContext) => {
-    const read = (key: string) => commaStringValues(query, key).filter(Boolean).map(id => guidValue(id, key, ''));
+    const read = (key: string) => commaStringValues(query, key)
+      .filter(id => id && !(key === 'outerIds' && id === '0')).map(id => guidValue(id, key, ''));
     const ids = read('ids'), outer = read('outerIds');
     const version = /^4\.(\d+)(?:\.|$)/u.exec(auth.Version ?? '');
-    if (version && Number(version[1]) >= 11) return { ids: outer, mediaIds: ids };
-    return { ids: ids.length ? ids : outer };
+    if (version && Number(version[1]) >= 11) return { ids: outer.length ? outer : undefined, mediaIds: ids };
+    if (!ids.length) return outer.length ? { ids: outer } : {};
+    if (!outer.length) return { ids };
+    // Older versions apply both predicates to the label. An empty
+    // intersection must stay distinct from an omitted selector.
+    const selected = new Set(outer);
+    return { ids: ids.filter(id => selected.has(id)) };
   };
   // Emby accepts the label's own type here. Other types restrict the media
   // that link to the label. Jellyfin binds the whole list as media types.
