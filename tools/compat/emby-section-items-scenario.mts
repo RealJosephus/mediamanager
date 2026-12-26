@@ -145,6 +145,38 @@ export async function captureSectionItems({ call, reader, other, token, otherTok
   await read('section-items-excluded-primary');
   await save('section-save-parent-primary', { ParentId: library.Id });
   await read('section-items-parent-primary');
+  // Distinguish the saved media types from the library categories that the
+  // server adds implicitly. Use the same user, rows and section across reads.
+  const musicId = library.Guid;
+  assert.ok(musicId);
+  for (const [label, changes] of [
+    ['movie', { ItemTypes: ['Movie'] }],
+    ['movie-and-audio', { ItemTypes: ['Movie', 'Audio'] }],
+    ['movie-only-music', { ItemTypes: ['Movie'], Query: { CollectionTypes: ['music'] } }],
+    ['movie-in-movies', { ItemTypes: ['Movie'], Query: { CollectionTypes: ['movies'] } }],
+    ['movie-studio', { ItemTypes: ['Movie'], Query: { StudioIds: [selectors.Studios!.Id] } }],
+    ['movie-studio-in-movies', { ItemTypes: ['Movie'], Query: { CollectionTypes: ['movies'], StudioIds: [selectors.Studios!.Id] } }],
+    ['audio', { ItemTypes: ['Audio'] }],
+    ['audio-in-movies', { ItemTypes: ['Audio'], Query: { CollectionTypes: ['movies'] } }],
+    ['both-libraries', { Query: { CollectionTypes: ['music', 'movies'] } }],
+    ['unmatched-library', { Query: { CollectionTypes: ['tvshows'] } }],
+    ['any', { ItemTypes: [] }],
+    ['any-in-movies', { ItemTypes: [], Query: { CollectionTypes: ['movies'] } }],
+    ['video', { ItemTypes: ['Video'] }],
+    ['unknown-type', { ItemTypes: ['ControlledFutureType'] }],
+    ['parent-audio', { ItemTypes: ['Audio'], ParentId: library.Id }],
+    ['parent-audio-guid', { ItemTypes: ['Audio'], ParentId: musicId }],
+    ['exclude-audio-guid', { ItemTypes: ['Audio'], ExcludedFolders: [musicId] }],
+    ['exclude-primary-both', { Query: { CollectionTypes: ['music', 'movies'] }, ExcludedFolders: [library.Id] }],
+    ['random', { SortBy: 'Random', SortOrder: 'Ascending' }],
+  ] as const) {
+    assert.equal((await save('section-save-' + label, changes)).status, 204, label);
+    await read('section-items-' + label, { RandomSeed: '847' });
+  }
+  await read('section-items-random-first', { StartIndex: '0', Limit: '2', RandomSeed: '847' });
+  await read('section-items-random-last', { StartIndex: '2', Limit: '2', RandomSeed: '847' });
+  await read('section-items-random-repeat', { RandomSeed: '847' });
+  await read('section-items-random-fresh', { RandomSeed: '175' });
   await save('section-save-reset', {});
   await call('section-items-cross-user', `/Users/${other.Id}/Sections/${section.Id}/Items?Limit=10`, { token });
   await call('section-items-target-own', `/Users/${other.Id}/Sections/${section.Id}/Items?Limit=10`, { token: otherToken });
