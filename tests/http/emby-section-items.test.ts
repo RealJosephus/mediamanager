@@ -272,12 +272,14 @@ test('Emby saved choices use selector IDs under the current library policy', { t
     assert.deepEqual(await find('Ids=' + native('6')), empty, route);
     assert.deepEqual(await find('Ids=' + wire('6') + ',' + native(Id) + '&IncludeItemTypes=Audio,Movie'), expected, route);
     assert.deepEqual(await find('Ids=' + wire(Id) + '&StartIndex=1'), empty, route);
-    // Runs 51906274411 and 51906270404 separate the outer selector from
-    // the source items. In 4.11 Ids selects the latter, even without OuterIds.
+    // Runs 51908164069, 51908161090 and 51908158485 show that only 4.10
+    // interprets both selectors as label IDs.
     const outer = 'OuterIds=' + wire(Id) + '&IncludeItemTypes=' + media;
     const linked = outer + '&Ids=' + native(source);
     const modern = (query: string) => find(query, '4.11.0.28');
-    for (const version of ['4.10.1.0', '4.11.0.28']) {
+    for (const version of ['4.9.1.0', '4.10.1.0', '4.11.0.28', '']) {
+      assert.deepEqual(await find(linked, version), version === '4.10.1.0' ? empty : expected, route + ' source ' + version);
+      assert.deepEqual(await find(byId, version), version === '4.10.1.0' ? expected : empty, route + ' label ' + version);
       assert.deepEqual(await find('OuterIds=0&IncludeItemTypes=' + media, version),
         await find('IncludeItemTypes=' + media, version), route + ' zero ' + version);
       assert.deepEqual(await find('OuterIds=' + wire(Id) + '&IncludeItemTypes=' + entity, version), expected);

@@ -217,19 +217,17 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const id = optionalRequestUserId(context, requestedId);
     return id && !/^0{32}$/.test(id) ? await users.getUser(id) : null;
   }
-  // Both generations of Emby Web send OuterIds when restoring a label.
-  // In 4.11 Ids switched from the label to the media linked to it. Keep
-  // unversioned consumers on the original contract advertised by the server.
+  // Emby Web sends OuterIds when restoring a label. On the advertised
+  // 4.9 line and again on 4.11, Ids constrains the media linking that label.
+  // Only 4.10 applies both lists to the label itself.
   const choiceIds = ({ auth, query }: UserContext) => {
     const read = (key: string) => commaStringValues(query, key)
       .filter(id => id && !(key === 'outerIds' && id === '0')).map(id => guidValue(id, key, ''));
     const ids = read('ids'), outer = read('outerIds');
-    const version = /^4\.(\d+)(?:\.|$)/u.exec(auth.Version ?? '');
-    if (version && Number(version[1]) >= 11) return { ids: outer.length ? outer : undefined, mediaIds: ids };
+    if (!/^4\.10(?:\.|$)/u.test(auth.Version ?? '')) return { ids: outer.length ? outer : undefined, mediaIds: ids };
     if (!ids.length) return outer.length ? { ids: outer } : {};
     if (!outer.length) return { ids };
-    // Older versions apply both predicates to the label. An empty
-    // intersection must stay distinct from an omitted selector.
+    // An empty intersection must stay distinct from an omitted selector.
     const selected = new Set(outer);
     return { ids: ids.filter(id => selected.has(id)) };
   };
