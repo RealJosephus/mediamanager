@@ -60,7 +60,6 @@ interface PlaybackItem extends UserDataItem {
   Type: string;
   MediaType?: string | null;
   Path?: string | null;
-  SourceType?: string | null;
   Name?: string | null;
 }
 
