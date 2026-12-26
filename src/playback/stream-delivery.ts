@@ -1,6 +1,6 @@
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream, ReadableWritablePair as NodeStreamPair } from 'node:stream/web';
-import { buildSignedProxyUrl, createMatroskaStripStream, hasMediaTransform,
+import { buildSignedProxyUrl, confirmsEndOfMedia, createMatroskaStripStream, hasMediaTransform,
   matchesMediaValidator, mediaModificationDate, mediaRangeLength, parseKeepTracksParam } from '@mediamanager/proxy';
 import { BinaryResult, binaryStreamResult, isEntityTag } from '../http/binary-result.js';
 import { BindingError, httpError, type QueryValues } from '../http/binding.js';
@@ -117,16 +117,67 @@ async function openClusterWindow(
   }
 }
 
+// A negotiated raw read can be combined with a filtered Cluster, an attachment
+// or a later seek from another route. It needs the original representation even
+// when an HTTP adapter also supports transparent decoding for ordinary clients.
+async function openRawMedia(storage: DeliveryStorage, path: string, options: StorageResponseOptions): Promise<StorageResponseHandle> {
+  const handle = await storage.openResponse(path, { ...options, identityEncoding: true });
+  try {
+    const metadata = new Headers();
+    for (const [key, value] of Object.entries(handle.headers)) {
+      if (value !== undefined) metadata.append(key, typeof value === 'string' ? value : value.join(','));
+    }
+    if (isEntityTag(handle.entityTag)) {
+      if (metadata.has('etag') && metadata.get('etag') !== handle.entityTag) {
+        throw httpError(502, 'The storage source returned conflicting media versions.');
+      }
+      metadata.set('etag', handle.entityTag);
+    }
+    const validator = Array.isArray(options.ifRange) ? options.ifRange[0] : options.ifRange;
+    const { statusCode } = handle;
+    if (statusCode === 416 && !hasMediaTransform(metadata) && matchesMediaValidator(validator, metadata)
+      && confirmsEndOfMedia(options.rangeHeader, metadata)) {
+      // Storage error pages can contain the upstream address. Return only EOF.
+      return { statusCode, headers: { ...modeHeaders('server'), 'content-range': metadata.get('content-range')!,
+        'accept-ranges': 'bytes', 'content-length': '0' }, stream: [], close: () => handle.close() };
+    }
+    if (statusCode !== 200 && statusCode !== 206) {
+      throw httpError(statusCode >= 400 && statusCode <= 599 && statusCode !== 416 ? statusCode : 502,
+        'The storage source could not read the requested media.');
+    }
+    const span = statusCode === 206 ? mediaRangeLength(options.rangeHeader, validator, metadata, { requireTotal: true }) : undefined;
+    const declared = metadata.get('content-length');
+    if (hasMediaTransform(metadata) || isMultipartResponse(metadata.get('content-type'))
+      || (metadata.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity'
+      || (statusCode === 206 ? span === undefined : metadata.has('content-range'))
+      || declared !== null && !/^\d+$/u.test(declared)) {
+      throw httpError(502, 'The storage source did not return the requested original bytes.');
+    }
+    const length = span ?? (declared === null ? undefined : BigInt(declared));
+    if (length !== undefined && handle.contentLength != null && length !== BigInt(handle.contentLength)) {
+      throw httpError(502, 'The storage source returned conflicting media lengths.');
+    }
+    const headers = Object.fromEntries([...metadata].filter(([key]) =>
+      ['content-type', 'content-range', 'accept-ranges', 'last-modified'].includes(key)));
+    const etag = metadata.get('etag');
+    const contentLength = length ?? handle.contentLength;
+    return { statusCode, contentLength, entityTag: isEntityTag(etag) ? etag : undefined,
+      headers: { ...headers, ...modeHeaders('server'), 'X-Stream-Stripped-Bytes': '0',
+        ...(contentLength != null && { 'content-length': String(contentLength) }) },
+      stream: handle.stream, close: () => handle.close() };
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
 function serverResult(storage: DeliveryStorage, path: string, window: Window | undefined, contentType: string | null,
-  original: DeliveryResult, requestHeaders: StorageResponseOptions['requestHeaders']) {
+  requestHeaders: StorageResponseOptions['requestHeaders'], filename?: string) {
   if (window) return new BinaryResult((request, response) => binaryStreamResult(
     options => openClusterWindow(storage, path, window, options, request.method === 'HEAD'),
     { contentType, requestHeaders }).send(request, response));
-  return new BinaryResult(async (request, response) => {
-    for (const [name, value] of Object.entries(modeHeaders('server'))) response.setHeader(name, value);
-    response.setHeader('X-Stream-Stripped-Bytes', '0');
-    await original.send(request, response);
-  });
+  return binaryStreamResult(options => openRawMedia(storage, path, options),
+    { contentType, filename, requestHeaders, includeEntityTag: true });
 }
 
 async function delegatedUrl(proxy: ProxyCredentials, source: StorageStreamSource, mode: 'proxy-via-server' | 'redirect-proxy', window?: Window) {
@@ -200,15 +251,15 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
 }
 
 export async function negotiateStreamDelivery(storage: DeliveryStorage, path: string, contentType: string | null,
-  selection: StreamDeliverySelection, original: DeliveryResult, proxy: ProxyCredentials | undefined,
-  { signal, extraHeaders, requestHeaders }: { signal?: AbortSignal; extraHeaders?: Readonly<Record<string, string>> | null;
+  selection: StreamDeliverySelection, proxy: ProxyCredentials | undefined,
+  { signal, extraHeaders, requestHeaders, filename }: { signal?: AbortSignal; filename?: string; extraHeaders?: Readonly<Record<string, string>> | null;
     requestHeaders?: StorageResponseOptions['requestHeaders'] } = {},
 ): Promise<DeliveryResult> {
   const { window } = selection;
   if (window && contentType !== 'video/x-matroska' && contentType !== 'audio/x-matroska') {
     throw httpError(400, 'Cluster windows are available for Matroska media.');
   }
-  const server = serverResult(storage, path, window, contentType, original, requestHeaders);
+  const server = serverResult(storage, path, window, contentType, requestHeaders, filename);
   if (selection.route === 'server') return server;
   let delivery: Awaited<ReturnType<VirtualFileSystem['resolveStreamDelivery']>> | undefined;
   try { delivery = await storage.resolveStreamDelivery?.(path, { signal }); }

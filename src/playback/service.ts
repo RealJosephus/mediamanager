@@ -606,13 +606,12 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       if (source?.IsRemote && user?.Policy.ForceRemoteSourceTranscoding) throw httpError(403, 'Remote sources require transcoding.');
       if (source?.Protocol === 'Http') {
         const storage = this.#mediaStorage(), access = this.accessPath(item, source.Path, false);
-        const original = remoteStaticStreamResult(storage, access,
-          { headers: source.RequiredHttpHeaders, serverVersion: this.serverVersion, includeEntityTag: Boolean(delivery) });
-        if (!delivery) return original;
+        if (!delivery) return remoteStaticStreamResult(storage, access,
+          { headers: source.RequiredHttpHeaders, serverVersion: this.serverVersion });
         const contentType = getMimeType(source.Path ? new URL(source.Path).pathname : undefined);
         const extraHeaders = source.RequiredHttpHeaders instanceof Map
           ? Object.fromEntries(source.RequiredHttpHeaders) : source.RequiredHttpHeaders;
-        return negotiateStreamDelivery(storage, access, contentType, delivery, original, this.getStreamProxy?.(),
+        return negotiateStreamDelivery(storage, access, contentType, delivery, this.getStreamProxy?.(),
           { signal, extraHeaders, requestHeaders: remoteStaticRequestHeaders(source.RequiredHttpHeaders, this.serverVersion) });
       }
       if (source && source.Protocol !== 'File') throw httpError(400, `Input protocol ${source.Protocol} cannot be streamed statically`);
@@ -623,9 +622,9 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     }
     const file = channel && source ? source : item;
     const storage = this.#mediaStorage(), access = this.accessPath(file), contentType = getMimeType(file.Path);
-    const original = vfsStreamResult(storage, access, { contentType, includeEntityTag: !playback || Boolean(delivery),
-      filename: filename && item.Path != null ? path.win32.basename(item.Path).replaceAll('"', '') : undefined });
-    return delivery ? negotiateStreamDelivery(storage, access, contentType, delivery, original, this.getStreamProxy?.(), { signal }) : original;
+    const downloadName = filename && item.Path != null ? path.win32.basename(item.Path).replaceAll('"', '') : undefined;
+    return delivery ? negotiateStreamDelivery(storage, access, contentType, delivery, this.getStreamProxy?.(), { signal, filename: downloadName })
+      : vfsStreamResult(storage, access, { contentType, includeEntityTag: !playback, filename: downloadName });
   }
 
   async download(itemId: ItemId, { user, auth = {}, recordActivity = true }:

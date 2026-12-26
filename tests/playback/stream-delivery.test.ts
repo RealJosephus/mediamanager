@@ -54,12 +54,22 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
   const origin = await listen(t, createServer((request, response) => {
     requests.push([request.headers['user-agent'], request.headers.range, request.headers['if-range'], request.headers.authorization]);
     encodings.push(request.headers['accept-encoding']?.toString());
+    if (fault === 'eof' || fault === 'expired') {
+      response.writeHead(416, { 'Content-Range': 'bytes */' + bytes.length, ETag: fault === 'eof' ? '"current"' : '"expired"' });
+      response.end('Private storage diagnostics');
+      return;
+    }
+    if (fault === 'full') {
+      response.writeHead(200, { 'Content-Length': bytes.length, ETag: '"replacement"' }).end(bytes);
+      return;
+    }
     const body = fault === 'encoded' ? gzipSync(bytes) : bytes;
     if (fault === 'encoded') response.setHeader('Content-Encoding', 'gzip');
     response.setHeader('X-Stream-Stripped-Bytes', fault === 'stripped' ? '1' : '0');
     if (fault === 'window') response.setHeader('X-Stream-Window-Layout', 'sparse');
     if (fault === 'multipart') response.setHeader('Content-Type', 'Multipart/byteranges; boundary=multi');
-    response.writeHead(206, { 'Content-Range': `Bytes 0-${end}/${bytes.length}`, 'Content-Length': body.length, ETag: '"current"' }).end(body);
+    response.writeHead(206, { 'Content-Range': `Bytes 0-${end}/${fault === 'unknown-total' ? '*' : bytes.length}`,
+      ...(fault === 'chunked' ? {} : { 'Content-Length': body.length }), ETag: '"current"' }).end(body);
   }));
   const storage = await openHttpStorage();
   t.after(() => storage.close());
@@ -78,8 +88,8 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
   const original = remoteStaticStreamResult(reader, path, { headers: source, includeEntityTag: true });
   const app = await listen(t, createServer(async (req, res) => {
     try {
-      const selection = req.url === '/raw' ? undefined : bindStreamDelivery('server', '0-' + end, '1');
-      const result = selection ? await negotiateStreamDelivery(reader, path, 'video/x-matroska', selection, original, undefined,
+      const selection = req.url === '/raw' ? undefined : req.url === '/media' ? bindStreamDelivery('server') : bindStreamDelivery('server', '0-' + end, '1');
+      const result = selection ? await negotiateStreamDelivery(reader, path, 'video/x-matroska', selection, undefined,
         { requestHeaders: remoteStaticRequestHeaders(source) }) : original;
       await result.send(req, res);
     } catch (error) {
@@ -122,6 +132,46 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
   assert.equal(encodings.at(-1), 'gzip, deflate, br');
   assert.equal(pulls, 3);
   assert.equal(closes, 8);
+  encodings.length = 0;
+  const mediaStart = requests.length;
+  for (const method of ['GET', 'HEAD']) {
+    const read = (range: string, version = '"current"') => fetch(app + '/media',
+      { method, headers: { Range: range, 'If-Range': version } });
+    const range = 'bytes=0-' + end;
+    for (fault of ['multipart', 'encoded', 'adapter', 'stripped', 'window', 'tracks', 'unknown-total']) {
+      const rejected = await read(range);
+      assert.equal(rejected.status, 502, method + ' ' + fault);
+      assert.equal(rejected.headers.has('x-stream-strip-mode'), false);
+      assert.equal((await rejected.arrayBuffer()).byteLength, 0);
+    }
+    fault = 'chunked';
+    const slice = await read(range);
+    assert.equal(slice.status, 206);
+    assert.equal(slice.headers.get('x-stream-strip-mode'), 'server');
+    assert.equal(slice.headers.get('content-length'), String(bytes.length));
+    assert.equal(slice.headers.get('etag'), '"current"');
+    assert.deepEqual(Buffer.from(await slice.arrayBuffer()), method === 'HEAD' ? Buffer.alloc(0) : bytes);
+    assert.equal((await read('bytes=1-' + end)).status, 502);
+    assert.equal((await read(range, '"previous"')).status, 502);
+    fault = 'full';
+    const replacement = await read(range);
+    assert.equal(replacement.status, 200);
+    assert.equal(replacement.headers.get('etag'), '"replacement"');
+    assert.equal(replacement.headers.get('content-range'), null);
+    assert.deepEqual(Buffer.from(await replacement.arrayBuffer()), method === 'HEAD' ? Buffer.alloc(0) : bytes);
+    fault = 'eof';
+    const beyond = 'bytes=' + bytes.length + '-';
+    const eof = await read(beyond);
+    assert.equal(eof.status, 416);
+    assert.equal(eof.headers.get('content-range'), 'bytes */' + bytes.length);
+    assert.equal(await eof.text(), '');
+    assert.equal((await read('bytes=1-')).status, 502);
+    fault = 'expired';
+    assert.equal((await read(beyond)).status, 502);
+  }
+  assert.equal(pulls, 5, 'Only the verified partial and full GETs pull media');
+  assert.ok(encodings.every(value => value === 'identity'));
+  assert.ok(requests.slice(mediaStart).every(row => Array.isArray(row) && row[0] === 'PrivateMediaClient/1' && row[3] === undefined));
 });
 
 test('the proxy must return an unknown-size Cluster and a payload before the response is committed', async () => {
@@ -179,8 +229,7 @@ test('a stalled proxy falls back only before the first byte and disconnects aban
   };
   const source = await listen(t, createServer(async (req, res) => {
     try {
-      const original = vfsStreamResult(storage, '/movie.mkv');
-      const result = await negotiateStreamDelivery(storage, '/movie.mkv', 'video/x-matroska', { route: 'auto' }, original,
+      const result = await negotiateStreamDelivery(storage, '/movie.mkv', 'video/x-matroska', { route: 'auto' },
         { url: upstream, signingSecret: 'stream-delivery-fixture-signing-key' });
       await result.send(req, res);
     } catch { res.destroy(); }
@@ -327,9 +376,8 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       const mimeType = 'video/x-matroska';
       const selection = bindStreamDelivery(searchParams.get('delivery') ?? undefined,
         searchParams.get('window') ?? undefined, searchParams.get('tracks') ?? undefined, searchParams.get('layout') ?? undefined);
-      // Match the static playback route, including the original VFS result used after proxy failure.
-      const original = vfsStreamResult(vfs, pathname, { contentType: mimeType, includeEntityTag: Boolean(selection) });
-      const result = selection ? await negotiateStreamDelivery(vfs, pathname, mimeType, selection, original, proxyConfiguration) : original;
+      const result = selection ? await negotiateStreamDelivery(vfs, pathname, mimeType, selection, proxyConfiguration)
+        : vfsStreamResult(vfs, pathname, { contentType: mimeType });
       await result.send(req, res);
     } catch (error) { res.destroy(error instanceof Error ? error : undefined); }
   }));
