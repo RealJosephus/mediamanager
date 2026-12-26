@@ -158,14 +158,15 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     const reviewed = queryValue(context.query, 'checksum');
     const previous = selectedInstallation(context);
     const installOnly = booleanValue(queryValue(context.query, 'installOnly'), 'installOnly', false);
+    const details = booleanValue(queryValue(context.query, 'includeNodeDetails'), 'includeNodeDetails', false);
     if (installOnly && previous) throw httpError(400, 'Choose a first installation or an update.');
-    await plugins.catalog.install(repositories(), { name: context.params.name, guid: packageId(context), installationId: installationId(context),
+    const receipt = await plugins.catalog.install(repositories(), { name: context.params.name, guid: packageId(context), installationId: installationId(context),
       version: packageVersion(queryValue(context.query,'version')), repositoryUrl: queryValue(context.query,'repositoryUrl'),
       ...(reviewed !== undefined && { checksum: checksum(reviewed) }),
       installed: installOnly ? null : previous,
       serverVersion: services.serverVersion },
     context.signal);
-    return noContent();
+    return details ? receipt : noContent();
   }),{...options,abortOnDisconnect:true});
   add('DELETE','/Packages/Installing/{packageId}',protect(context=>{
     plugins.catalog.cancel(guidValue(context.params.packageId,'packageId'), installationId(context));
@@ -206,8 +207,10 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
   }), body);
   add('POST','/Plugins/Install',protect(async (context: RouteContext<ParsedRequestBody, undefined>)=>{
     if(typeof context.body?.path!=='string' || !context.body.path.trim())throw httpError(400,'A plugin package directory is required.');
-    if (context.body.checksum === undefined) return plugins.install(context.body.path);
-    await plugins.install(context.body.path, { review: { checksum: checksum(context.body.checksum), serverVersion: services.serverVersion } });
+    const { path, retained } = context.body;
+    if (retained !== undefined && typeof retained !== 'boolean') throw httpError(400, 'Invalid retained plugin selection.');
+    if (context.body.checksum === undefined && retained === undefined) return plugins.install(path);
+    await plugins.install(path, { review: { checksum: checksum(context.body.checksum), retained, serverVersion: services.serverVersion } });
     return noContent();
   }),body);
   add('GET','/Plugins/{pluginId}/Configuration',protect((context: PluginRouteContext) => {

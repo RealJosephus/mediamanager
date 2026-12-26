@@ -778,7 +778,15 @@ export interface PluginHostOptions extends PluginHostPaths {
 }
 export type OpenPluginHost = PluginHost & { directory: string; temporary: boolean };
 type InstallPluginOptions = { update?: boolean; expectedId?: string; replace?: boolean; signal?: AbortSignal };
-type DirectorySelection = { checksum: string; installed?: InstalledSelection; serverVersion?: string };
+type DirectorySelection = { checksum: string; installed?: InstalledSelection; retained?: boolean; serverVersion?: string };
+
+function packageConflict(manifest: PluginPackageDescriptor['manifest'], previous?: PluginRecord) {
+  if (!previous) return;
+  if (manifest.name !== (previous.package?.manifest.name ?? previous.retainedName))
+    return 'Plugin package identity cannot change during update or reinstallation.';
+  if (manifest.mediamanager.configurationKey !== previous.configurationKey)
+    return 'Plugin configuration ownership cannot change during update or reinstallation.';
+}
 
 function isOpenHost(host: PluginHost): host is OpenPluginHost {
   return typeof host.directory === 'string' && typeof host.temporary === 'boolean';
@@ -926,11 +934,8 @@ export class PluginHost {
   async #persist() {await atomicJson(path.join(this.#openedDirectory(),'state.json'),this.#state);}
   #record(staged: PluginPackageDescriptor, previous?: PluginRecord): PluginRecord {
     const { configurationKey, defaultEnabled = true } = staged.manifest.mediamanager;
-    if (previous) {
-      const owner = previous.package?.manifest.name ?? previous.retainedName;
-      if (staged.manifest.name !== owner) throw error(409, 'Plugin package identity cannot change during update or reinstallation.');
-      if (configurationKey !== previous.configurationKey) throw error(409, 'Plugin configuration ownership cannot change during update or reinstallation.');
-    }
+    const conflict = packageConflict(staged.manifest, previous);
+    if (conflict) throw error(409, conflict);
     return { package: staged, enabled: previous?.enabled ?? defaultEnabled,
       ...(configurationKey === undefined ? { configuration: previous?.configuration ?? {} } : { configurationKey }) };
   }
@@ -1276,7 +1281,11 @@ export class PluginHost {
     // Review package data without importing code or allocating an installation.
     const { manifest, digest, hasImage } = await inspectPackage(source);
     const { guid, name, version, owner, targetAbi } = pluginManifest(manifest, undefined, hasImage);
+    const previous = this.#state.plugins[manifest.mediamanager.id];
     return { id: manifest.mediamanager.id, guid, name, version, owner, targetAbi, digest,
+      packageName: manifest.name, sameOwner: !packageConflict(manifest, previous),
+      installedDigest: previous?.package?.digest ?? null, retained: previous?.package === null,
+      enabled: previous?.enabled ?? manifest.mediamanager.defaultEnabled ?? true,
       compatible: compatiblePluginAbi(manifest.mediamanager.targetAbi, serverVersion) };
   }
   #checkSelection(record: InstalledPluginRecord, expected: InstalledSelection) {
@@ -1293,6 +1302,9 @@ export class PluginHost {
       }
       const inspected = await inspectPackage(source);
       if (inspected.digest !== review.checksum) throw error(409, 'The reviewed package changed.');
+      if (!update && review.retained !== undefined &&
+          review.retained !== (this.#state.plugins[inspected.manifest.mediamanager.id]?.package === null))
+        throw error(409, 'Retained plugin settings changed after inspection.');
       if (!compatiblePluginAbi(inspected.manifest.mediamanager.targetAbi, review.serverVersion))
         throw error(400, 'The plugin requires an incompatible server version.');
       return this.#install(await stageInspectedPackage(inspected, this.#openedDirectory()), { update, expectedId });

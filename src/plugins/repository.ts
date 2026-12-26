@@ -38,7 +38,13 @@ export interface PluginInstallSelection {
 interface CatalogHost {
   preinstalled?: string | false | null;
   onError(error: unknown): unknown;
-  installRelease(inspected: InspectedPluginPackage, signal: AbortSignal, installed?: InstalledSelection | null): unknown;
+  installRelease(inspected: InspectedPluginPackage, signal: AbortSignal, installed?: InstalledSelection | null): Promise<{ enabled: boolean }>;
+}
+
+interface InstallationReceipt extends InstalledSelection {
+  id: string;
+  guid: string;
+  version: string;
 }
 
 interface CatalogRelease {
@@ -220,7 +226,7 @@ async function inspectArchive(bytes: Buffer, signal: AbortSignal) {
 }
 
 export class PluginCatalog {
-  #running = new Map<string, { controller: AbortController; operation: Promise<void>; installationId?: string }>();
+  #running = new Map<string, { controller: AbortController; operation: Promise<InstallationReceipt>; installationId?: string }>();
   #nameLookups = new Map<Set<string>, Promise<CatalogEntry>>();
   #lifetime = new AbortController();
   declare readonly host: CatalogHost;
@@ -308,10 +314,14 @@ export class PluginCatalog {
         throw failure(400, 'The downloaded Node plugin identity or version differs from the repository.');
       if (!compatiblePluginAbi(inspected.manifest.mediamanager.targetAbi, serverVersion))
         throw failure(400, 'The downloaded Node plugin requires an incompatible server version.');
-      await this.host.installRelease(inspected, admitted, installed);
+      const applied = await this.host.installRelease(inspected, admitted, installed);
+      // The catalog checksum can describe an archive. Report the installed
+      // package bytes and activation decision from this mutation only.
+      return { id: selected.id, guid: selected.info.guid, version: release.version,
+        digest: inspected.digest, enabled: applied.enabled };
     })();
     this.#running.set(key, { controller, operation, installationId });
-    try { await operation; } finally { this.#running.delete(key); }
+    try { return await operation; } finally { this.#running.delete(key); }
   }
   cancel(id: string | undefined, installationId?: string) {
     if (id === undefined) return;

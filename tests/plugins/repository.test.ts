@@ -233,7 +233,12 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal((await request('POST', select + pkg.versions[0].checksum + '&installOnly=true')).status, 400);
   assert.equal((await request('POST', pinnedUpdate + '&installOnly=true')).status, 400);
   assert.equal((await request('POST', pinnedUpdate)).status, 409);
-  assert.equal((await request('POST', pinned + '&installOnly=true')).status, 204);
+  assert.equal((await request('POST', pinned + '&installOnly=true&includeNodeDetails=bad')).status, 400);
+  assert.deepEqual(host.nativeList(), []);
+  const first = await request('POST', pinned + '&installOnly=true&includeNodeDetails=true');
+  assert.equal(first.status, 200);
+  assert.deepEqual(await first.json(), { id: 'example', guid: pkg.guid, version: manifest.version,
+    digest: pkg.versions[0].checksum, enabled: true });
   assert.equal((await request('POST', pinned + '&installOnly=true')).status, 409);
   assert.equal((await request('POST', pinned + '&installedDigest=' + '0'.repeat(64) + '&enabled=true')).status, 409);
   assert.equal((await request('POST', pinnedUpdate)).status, 204);
@@ -307,6 +312,11 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal((await request('DELETE', '/Packages/Installing/' + pkg.guid + '?installationId=bad')).status, 400);
   assert.equal((await request('DELETE', '/Packages/Installing/' + pkg.guid + '?installationId=' + attempt)).status, 409);
   assert.equal((await request('POST', '/Packages/Installed/Example?installationId=' + attempt)).status, 400);
+  const restored = await request('POST', pinned + '&installOnly=true&includeNodeDetails=true');
+  assert.equal(restored.status, 200);
+  assert.deepEqual(await restored.json(), { id: 'example', guid: pkg.guid, version: manifest.version,
+    digest: pkg.versions[0].checksum, enabled: false });
+  assert.equal((await request('DELETE', base + '/1.2.3')).status, 204);
   assert.equal((await request('POST', '/Repositories', [{ ...feeds[0], Enabled: false }])).status, 204);
   assert.deepEqual(await (await request('GET','/Packages')).json(), []);
   const source = { path: path.join(repository, 'example') };
@@ -316,8 +326,18 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal(review.compatible, true);
   assert.equal(review.digest, pkg.versions[0].checksum);
   assert.equal(review.guid, pkg.guid);
+  assert.equal(review.packageName, manifest.name);
+  assert.equal(review.sameOwner, true);
+  assert.equal(review.retained, true);
+  assert.equal(review.installedDigest, null);
+  assert.equal(review.enabled, false);
+  assert.equal(Object.hasOwn(review, 'configuration'), false);
   assert.deepEqual(host.nativeList(), []);
-  const localInstall = () => request('POST', '/Plugins/Install', { ...source, checksum: review.digest });
+  assert.equal((await request('POST', '/Plugins/Install', { ...source, retained: false })).status, 400);
+  const localInstall = (retained: unknown = review.retained) =>
+    request('POST', '/Plugins/Install', { ...source, checksum: review.digest, retained });
+  assert.equal((await localInstall('true')).status, 400);
+  assert.equal((await localInstall(false)).status, 409);
   await writeFile(path.join(source.path, 'index.js'), 'throw Error("Unreviewed module must not execute");');
   assert.equal((await localInstall()).status, 409);
   assert.deepEqual(host.nativeList(), []);
@@ -402,7 +422,10 @@ test('an explicitly declared remote Node archive is verified, cancellable, and i
   await assert.rejects(host.catalog.install([repository], { name: 'Example' }), /checksum differs/u);
   assert.deepEqual(host.list(), []);
   release.checksum = digest;
-  await host.catalog.install([repository], { name: 'Example' });
+  const receipt = await host.catalog.install([repository], { name: 'Example' });
+  assert.notEqual(receipt.digest, release.checksum);
+  assert.deepEqual(receipt, { id: 'example', guid, version: manifest.version,
+    digest: host.get('example').digest, enabled: true });
   assert.equal(host.get('example').status, 'active');
   assert.deepEqual(host.configurationPages().map(page => page.name), ['RepositorySettings']);
   assert.deepEqual(host.entries('route'), []);
