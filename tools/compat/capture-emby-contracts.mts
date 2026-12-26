@@ -334,6 +334,10 @@ try {
       const routes = {
         folder: '/LiveTv/Folder', epg: '/LiveTv/EPG' + epg,
         channels: '/LiveTv/Channels' + epg, views: user + '/Views', info: '/LiveTv/Info',
+        tags: '/LiveTv/ChannelTags?Recursive=true&EnableImages=false&EnableUserData=false&SortBy=SortName&SortOrder=Ascending',
+        premieres: user + '/Items?Recursive=true&IncludeItemTypes=Program&HasAired=false&IsSeries=true&IsNews=false' +
+          '&IsSports=false&IsKids=false&IsNewOrPremiere=true&GroupProgramsBySeries=true&SortBy=StartDate,SortName' +
+          '&Fields=PrimaryImageAspectRatio,ChannelImageIfNoImage&ImageTypeLimit=1&EnableImageTypes=Primary,Thumb&Limit=16',
       };
       for (const [label, route] of Object.entries(routes)) {
         await call('tv-' + label + '-reader', route, { token });
@@ -346,6 +350,11 @@ try {
       await call('tv-epg-no-count', routes.epg + viewer + '&EnableTotalRecordCount=false', { token });
       await call('tv-epg-invalid-date', '/LiveTv/EPG?MinEndDate=invalid', { token });
       await call('tv-epg-invalid-tag', routes.epg + viewer + '&TagIds=missing', { token });
+      await call('tv-channel-tag-page', routes.tags + viewer + '&Limit=2&StartIndex=1&EnableTotalRecordCount=false', { token });
+      await call('tv-channel-tag-default', '/LiveTv/ChannelTags', { token });
+      await call('tv-channel-tag-bad', routes.tags + '&TagIds=missing', { token });
+      await call('tv-other-premieres', user + '/Items?IncludeItemTypes=Audio&Recursive=true&IsNewOrPremiere=true&Limit=2', { token });
+      await call('tv-other-repeats', user + '/Items?IncludeItemTypes=Audio&Recursive=true&IsNewOrPremiere=false&Limit=2', { token });
       await call('tv-guide-scroll', '/LiveTv/Programs', { method: 'POST', token, body: {
         channelIds: '101,102', UserId: reader.Id, SortBy: 'StartDate', EnableTotalRecordCount: false,
         EnableUserData: false, Fields: 'IsHD,Width', ImageTypeLimit: 1,
