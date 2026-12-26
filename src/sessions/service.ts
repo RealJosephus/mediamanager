@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { randomUUID, randomInt } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { md5Guid } from '../core/identity.js';
 import { operationFailure } from '../core/operation-failure.js';
 import { cloneNativeValue } from '../core/json.js';
@@ -46,15 +46,6 @@ function playStateFromReport(info: SessionPlaybackReport): SessionPlayState {
     PlaybackOrder: info.PlaybackOrder ?? 'Default',
     LiveStreamId: info.LiveStreamId ?? null,
   };
-}
-
-function shuffle<Item>(items: readonly Item[]): Item[] {
-  const result = [...items];
-  for (let index = result.length - 1; index > 0; index--) {
-    const other = randomInt(index + 1);
-    [result[index], result[other]] = [result[other], result[index]];
-  }
-  return result;
 }
 
 function mediaProperty(value: unknown, key: 'Id' | 'RunTimeTicks'): unknown {
@@ -296,9 +287,11 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     await this.#assertControl(target, controllingSessionId);
     const user = target.UserId !== emptyGuid ? await this.#user(target.UserId) : null;
     const mixing = data.PlayCommand === 'PlayInstantMix';
+    const shuffle = data.PlayCommand === 'PlayShuffle';
     const items: readonly UserDataItem[] = await this.store.run(db => expandPostgresPlayItems(db, this.library, data.ItemIds, {
       user,
       mixing,
+      shuffle,
       enableNextEpisodeAutoPlay: Boolean(user?.EnableNextEpisodeAutoPlay),
     }));
     if (user && items.length) {
@@ -307,11 +300,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     }
     const command = cloneNativeValue(data);
     command.ItemIds = items.map(item => guidN(item.Id));
-    if (command.PlayCommand === 'PlayInstantMix') command.PlayCommand = 'PlayNow';
-    if (command.PlayCommand === 'PlayShuffle') {
-      command.ItemIds = shuffle(command.ItemIds);
-      command.PlayCommand = 'PlayNow';
-    }
+    if (mixing || shuffle) command.PlayCommand = 'PlayNow';
     if (controllingSessionId) {
       const userId = this.#session(controllingSessionId).UserId;
       if (userId !== emptyGuid) command.ControllingUserId = userId;

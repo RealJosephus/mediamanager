@@ -357,6 +357,8 @@ test('postgres: remote play expansion preserves commands with bounded PostgreSQL
       const message = messages.shift();
       assert.ok(message);
       assert.equal(message.messageType, 'Play');
+      assert.equal(fixtureValue(message.data, 'PlayCommand'),
+        PlayCommand === 'PlayShuffle' || PlayCommand === 'PlayInstantMix' ? 'PlayNow' : PlayCommand);
       return fixtureArray(message.data, 'ItemIds').map(id => fixtureString(id));
     };
     const wire = (values: string[]) => values.map((value) => value.replaceAll('-', ''));
@@ -430,6 +432,9 @@ test('postgres: remote play expansion preserves commands with bounded PostgreSQL
     assert.deepEqual(((await play([ids.mixFolder], 'PlayInstantMix')) as { toSorted: () => unknown }).toSorted(), wire([ids.source, ids.peer]).toSorted());
     assert.deepEqual(((await play([ids.musicView], 'PlayInstantMix')) as { toSorted: () => unknown }).toSorted(), wire([ids.source, ids.peer]).toSorted());
     assert.deepEqual(await play([ids.first]), wire([ids.first, ids.special, ids.second]));
+    assert.deepEqual(await play([ids.first], 'PlayShuffle'), wire([ids.first, ids.special, ids.second]));
+    const shuffled = await play([ids.folder, ids.zulu, ids.first], 'PlayShuffle');
+    assert.deepEqual(shuffled.toSorted(), wire([ids.alpha, ids.owned, ids.alternate, ids.zulu, ids.zulu, ids.first]).toSorted());
 
       const countedExpansion = (requestIds: string[]) => database.withConnection(async (scoped: PostgresDatabase) => {
         let queryCount = 0;

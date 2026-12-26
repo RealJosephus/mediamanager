@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { nativeTextBytes, decodeNativeTextBytes } from '../database/native-text.js';
 import { quoteIdentifier as q } from '../database/model.js';
@@ -28,7 +29,7 @@ type PageWindow = { audioOnly?: boolean; limit?: number; startIndex?: number };
 type RelationScope = { mode: 'direct' | 'recursive'; roots: readonly (string | null | undefined)[]; links?: 'none' | 'all'; includeTopParent?: boolean };
 type ExpansionOptions = { collectionRoots?: ReadonlyMap<string, readonly string[]>; selectionPlan?: ItemQuerySql; boxSetTopParentIds?: readonly string[] | null };
 type MixSelectors = { genreIds?: readonly string[]; genreIdsPlan?: ItemQueryOptions['genreIdsPlan'] };
-type PlayItemsOptions = { user?: PlaybackViewer; mixing?: boolean; enableNextEpisodeAutoPlay?: boolean };
+type PlayItemsOptions = { user?: PlaybackViewer; mixing?: boolean; shuffle?: boolean; enableNextEpisodeAutoPlay?: boolean };
 export interface PlaybackQueryLibrary<State extends PlaybackState> {
   options: Parameters<typeof postgresParentalRatingContext>[0] & { configuration?: ServerConfigurationValues };
   load(session: PostgresDatabase, user: PlaybackViewer, options: { includeUserData: false; baseRows: readonly object[] }): Work<State>;
@@ -623,6 +624,14 @@ export async function expandPostgresPlayItems<State extends PlaybackState>(datab
       result.push(...(expanded.get(idKey(item.Id)) ?? []));
     }
     else result.push(item);
+  }
+  // Jellyfin shuffles the translated selection. Episodes appended by
+  // automatic continuation must remain in series order, including specials.
+  if (options.shuffle) {
+    for (let index = result.length - 1; index > 0; index--) {
+      const other = randomInt(index + 1);
+      [result[index], result[other]] = [result[other], result[index]];
+    }
   }
   if (enableNextEpisodeAutoPlay && result.length === 1 && result[0].Type === 'Episode') {
     const remaining = await remainingSeriesEpisodes(database, library, result[0], user);
