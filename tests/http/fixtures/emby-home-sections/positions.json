@@ -1,0 +1,771 @@
+{
+  "source": {
+    "run": 51899157448,
+    "version": "4.10.1.0",
+    "packageUrl": "https://github.com/MediaBrowser/Emby.Releases/releases/download/4.10.1.0/embyserver-netcore_4.10.1.0.zip",
+    "packageSha256": "cada885b561eb4dd06fb410d09127b6948c2110662c3bdcd1e653a6cf04b9dce",
+    "producerSha256": "b323ee270ee877f31634666e5b4db91a4dca4001f7ab5e5850b2c4d7af748348",
+    "scenarioProducerSha256": "e995b061eba45ed153ec639f6ae00f5cd1da3c8dbc6999e7d837ad5e6a97cc2c",
+    "observationsSha256": "0c802722268c6b6cdcdb3d15a52bb72eca06552ddc92eb27cdf7608437b47573",
+    "reader": "7276483a2b804f519489f2756705815d",
+    "sectionId": "5c617d5051da458dbb67fe6190b3ffc8",
+    "referenceUnchanged": true,
+    "runtimeUnchanged": true,
+    "processesStopped": true,
+    "instanceRemoved": true
+  },
+  "records": [
+    {
+      "label": "position-create",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections",
+      "requestBody": {
+        "SectionType": "resumeaudio",
+        "CustomName": "Office listening",
+        "DisplayMode": "mobile,desktop"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-initial",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "smalllibrarytiles",
+        "resume",
+        "resumeaudio",
+        "onnow",
+        "latestmediablock",
+        "5c617d5051da458dbb67fe6190b3ffc8"
+      ]
+    },
+    {
+      "label": "position-first",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "5c617d5051da458dbb67fe6190b3ffc8"
+        ],
+        "NewIndex": 0
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-first-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "smalllibrarytiles",
+        "resume",
+        "resumeaudio",
+        "onnow",
+        "latestmediablock"
+      ]
+    },
+    {
+      "label": "position-past-end",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "5c617d5051da458dbb67fe6190b3ffc8"
+        ],
+        "NewIndex": 6
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-past-end-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "smalllibrarytiles",
+        "resume",
+        "resumeaudio",
+        "onnow",
+        "latestmediablock"
+      ]
+    },
+    {
+      "label": "position-first-again",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "5c617d5051da458dbb67fe6190b3ffc8"
+        ],
+        "NewIndex": 0
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-first-again-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "smalllibrarytiles",
+        "resume",
+        "resumeaudio",
+        "onnow",
+        "latestmediablock"
+      ]
+    },
+    {
+      "label": "position-last-index",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "5c617d5051da458dbb67fe6190b3ffc8"
+        ],
+        "NewIndex": 5
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-last-index-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "smalllibrarytiles",
+        "resume",
+        "resumeaudio",
+        "onnow",
+        "latestmediablock",
+        "5c617d5051da458dbb67fe6190b3ffc8"
+      ]
+    },
+    {
+      "label": "position-start-adjacent",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "5c617d5051da458dbb67fe6190b3ffc8"
+        ],
+        "NewIndex": 0
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-start-adjacent-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "smalllibrarytiles",
+        "resume",
+        "resumeaudio",
+        "onnow",
+        "latestmediablock"
+      ]
+    },
+    {
+      "label": "position-second",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "5c617d5051da458dbb67fe6190b3ffc8"
+        ],
+        "NewIndex": 1
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-second-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "smalllibrarytiles",
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "resume",
+        "resumeaudio",
+        "onnow",
+        "latestmediablock"
+      ]
+    },
+    {
+      "label": "position-third",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "5c617d5051da458dbb67fe6190b3ffc8"
+        ],
+        "NewIndex": 2
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-third-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "smalllibrarytiles",
+        "resume",
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "resumeaudio",
+        "onnow",
+        "latestmediablock"
+      ]
+    },
+    {
+      "label": "position-back-one",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "5c617d5051da458dbb67fe6190b3ffc8"
+        ],
+        "NewIndex": 1
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-back-one-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "smalllibrarytiles",
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "resume",
+        "resumeaudio",
+        "onnow",
+        "latestmediablock"
+      ]
+    },
+    {
+      "label": "position-far",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "5c617d5051da458dbb67fe6190b3ffc8"
+        ],
+        "NewIndex": 100
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-far-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "smalllibrarytiles",
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "resume",
+        "resumeaudio",
+        "onnow",
+        "latestmediablock"
+      ]
+    },
+    {
+      "label": "position-middle",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "5c617d5051da458dbb67fe6190b3ffc8"
+        ],
+        "NewIndex": 3
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-middle-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "smalllibrarytiles",
+        "resume",
+        "resumeaudio",
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "onnow",
+        "latestmediablock"
+      ]
+    },
+    {
+      "label": "position-negative",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "5c617d5051da458dbb67fe6190b3ffc8"
+        ],
+        "NewIndex": -1
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-negative-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "smalllibrarytiles",
+        "resume",
+        "resumeaudio",
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "onnow",
+        "latestmediablock"
+      ]
+    },
+    {
+      "label": "position-first-pair",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "resumeaudio",
+          "resume"
+        ],
+        "NewIndex": 0
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-first-pair-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "resume",
+        "resumeaudio",
+        "smalllibrarytiles",
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "onnow",
+        "latestmediablock"
+      ]
+    },
+    {
+      "label": "position-last-pair",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "resumeaudio",
+          "resume"
+        ],
+        "NewIndex": 5
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-last-pair-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "smalllibrarytiles",
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "onnow",
+        "latestmediablock",
+        "resume",
+        "resumeaudio"
+      ]
+    },
+    {
+      "label": "position-separated",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "smalllibrarytiles",
+          "5c617d5051da458dbb67fe6190b3ffc8",
+          "unknown",
+          "smalllibrarytiles"
+        ],
+        "NewIndex": 2
+      },
+      "status": 400,
+      "contentType": "text/plain",
+      "bodyText": "Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'index')"
+    },
+    {
+      "label": "position-separated-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "smalllibrarytiles",
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "onnow",
+        "latestmediablock",
+        "resume",
+        "resumeaudio"
+      ]
+    },
+    {
+      "label": "position-gap",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "smalllibrarytiles",
+          "resume"
+        ],
+        "NewIndex": 3
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-gap-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "onnow",
+        "smalllibrarytiles",
+        "resume",
+        "latestmediablock",
+        "resumeaudio"
+      ]
+    },
+    {
+      "label": "position-mixed",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "5c617d5051da458dbb67fe6190b3ffc8",
+          "resumeaudio"
+        ],
+        "NewIndex": 2
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-mixed-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "onnow",
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "resumeaudio",
+        "smalllibrarytiles",
+        "resume",
+        "latestmediablock"
+      ]
+    },
+    {
+      "label": "position-earlier",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "latestmediablock",
+          "resume"
+        ],
+        "NewIndex": 1
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-earlier-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "onnow",
+        "resume",
+        "latestmediablock",
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "resumeaudio",
+        "smalllibrarytiles"
+      ]
+    },
+    {
+      "label": "position-pair-unknown",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "5c617d5051da458dbb67fe6190b3ffc8",
+          "unknown"
+        ],
+        "NewIndex": 3
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-pair-unknown-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "onnow",
+        "resume",
+        "latestmediablock",
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "resumeaudio",
+        "smalllibrarytiles"
+      ]
+    },
+    {
+      "label": "position-pair-duplicate",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "5c617d5051da458dbb67fe6190b3ffc8",
+          "5c617d5051da458dbb67fe6190b3ffc8"
+        ],
+        "NewIndex": 4
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-pair-duplicate-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "onnow",
+        "resume",
+        "latestmediablock",
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "resumeaudio",
+        "smalllibrarytiles"
+      ]
+    },
+    {
+      "label": "position-pair-same",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "latestmediablock",
+          "resume"
+        ],
+        "NewIndex": 1
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-pair-same-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "onnow",
+        "resume",
+        "latestmediablock",
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "resumeaudio",
+        "smalllibrarytiles"
+      ]
+    },
+    {
+      "label": "position-triple-down",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "onnow",
+          "5c617d5051da458dbb67fe6190b3ffc8",
+          "smalllibrarytiles"
+        ],
+        "NewIndex": 4
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-triple-down-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "resume",
+        "latestmediablock",
+        "onnow",
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "smalllibrarytiles",
+        "resumeaudio"
+      ]
+    },
+    {
+      "label": "position-triple-up",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "resumeaudio",
+          "onnow",
+          "resume"
+        ],
+        "NewIndex": 1
+      },
+      "status": 400,
+      "contentType": "text/plain",
+      "bodyText": "Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'index')"
+    },
+    {
+      "label": "position-triple-up-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "resume",
+        "latestmediablock",
+        "onnow",
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "smalllibrarytiles",
+        "resumeaudio"
+      ]
+    },
+    {
+      "label": "position-empty",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [],
+        "NewIndex": 3
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-empty-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "resume",
+        "latestmediablock",
+        "onnow",
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "smalllibrarytiles",
+        "resumeaudio"
+      ]
+    },
+    {
+      "label": "position-unknown",
+      "method": "POST",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections/Move",
+      "requestBody": {
+        "Ids": [
+          "unknown"
+        ],
+        "NewIndex": 3
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "position-unknown-result",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "resume",
+        "latestmediablock",
+        "onnow",
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "smalllibrarytiles",
+        "resumeaudio"
+      ]
+    },
+    {
+      "label": "position-restart",
+      "method": "GET",
+      "route": "/Users/7276483a2b804f519489f2756705815d/HomeSections?IsEditMode=true",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "ids": [
+        "resume",
+        "latestmediablock",
+        "onnow",
+        "5c617d5051da458dbb67fe6190b3ffc8",
+        "smalllibrarytiles",
+        "resumeaudio"
+      ]
+    }
+  ]
+}

@@ -162,6 +162,15 @@ export async function captureHomeSections({ call, reader, other, token, otherTok
   await move('triple-up', 1, [rows[2].Id, rows[3].Id, rows[1].Id]);
   await move('empty', 3, []);
   await move('unknown', 3, ['unknown']);
+  await move('first-unchanged', 0, [rows[1].Id, rows[2].Id]);
+  await move('outside-pair', rows.length, [rows[1].Id, rows[2].Id]);
+  await move('negative-pair', -1, [rows[0].Id, rows[3].Id]);
+  await move('last-missing', rows.length - 1, ['missing', selected.Id]);
+  await move('first-duplicate', 0, [selected.Id, selected.Id]);
+  await move('upper-case', rows.length - 1, [selected.Id.toUpperCase()]);
+  await move('same-start-gap', 0, [selected.Id, rows[0].Id]);
+  await move('last-distinct', rows.length - 1, [rows[0].Id, rows[3].Id, rows[4].Id]);
+  await move('second-duplicate', 1, [rows[3].Id, rows[3].Id]);
   await restart();
   await read('position-restart');
 }

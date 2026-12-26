@@ -160,9 +160,16 @@ export async function changeHomeSections({ store, users }: HomeSectionOwners, us
     const remaining = sections.filter(section => !selected.has(readSection(section).Id));
     if (action === 'Move') {
       const targetIndex = Number(input?.NewIndex);
-      const position = Number.isFinite(targetIndex) ? Math.max(0, Math.min(sections.length, Math.trunc(targetIndex))) : 0;
-      const removedBefore = sections.slice(0, position).filter(section => selected.has(readSection(section).Id)).length;
-      remaining.splice(position - removedBefore, 0, ...sections.filter(section => selected.has(readSection(section).Id)));
+      if (targetIndex < 0 || targetIndex >= sections.length || remaining.length === sections.length) return;
+      const first = sections.findIndex(section => selected.has(readSection(section).Id));
+      // The target is the final leading row when moving up, and the final
+      // trailing row when moving down. Emby counts the supplied IDs for the
+      // offset but retains matching sections once each in their original order.
+      const position = targetIndex > first ? targetIndex - ids.length + 1 : targetIndex;
+      if (position < 0 || position > remaining.length) {
+        throw domainError(400, "Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'index')");
+      }
+      remaining.splice(position, 0, ...sections.filter(section => selected.has(readSection(section).Id)));
     }
     await writeLayout(database, user, remaining, state.row);
   });

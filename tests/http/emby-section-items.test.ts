@@ -24,6 +24,17 @@ interface Section {
   ExcludedFolders?: string[];
   Query: Record<string, unknown>;
 }
+type PositionChange = { Ids: string[]; NewIndex: number } | { SectionType: string; CustomName: string; DisplayMode: string };
+interface PositionRecord {
+  label: string;
+  method: 'GET' | 'POST';
+  route: string;
+  requestBody?: PositionChange;
+  status: number;
+  contentType: string | null;
+  ids?: string[];
+  bodyText?: string;
+}
 interface Item {
   Id: string;
   ServerId: string;
@@ -139,7 +150,7 @@ async function setup(t: TestContext) {
     { ...policy, EnableAllFolders: false, EnabledFolders: folders.map(native) });
   await access(Object.keys(identities.libraryNames));
   await runtime.userData.update(reader.Id, native('6'), { Played: true, IsFavorite: true, PlayCount: 0 });
-  const request = async (route: string, token: string, body?: Section, method = body ? 'POST' : 'GET') => {
+  const request = async (route: string, token: string, body?: Section | PositionChange, method = body ? 'POST' : 'GET') => {
     const port = runtime!.networkHost.listeners.find(listener => listener.scheme === 'http')!.port;
     const url = new URL('http://127.0.0.1:' + port + '/media/emby' + route);
     if (body) url.searchParams.set('reqformat', 'json');
@@ -157,6 +168,36 @@ async function setup(t: TestContext) {
   };
   return { request, options, access, reader, other, readerToken, otherToken, wire, native, restart, get runtime() { return runtime!; } };
 }
+
+test('Emby section moves reproduce final positions, selection order, ignored targets and failed writes after restart', {
+  timeout: 120000,
+}, async t => {
+  const fixture = await readFile(new URL('./fixtures/emby-home-sections/positions.json', import.meta.url));
+  assert.equal(createHash('sha256').update(fixture).digest('hex'), 'af679da6e934230fb3d707aa549ab651108cea78529a588eb1798cfa62a27822');
+  const capture: { source: typeof import('./fixtures/emby-home-sections/positions.json')['source']; records: PositionRecord[] } =
+    JSON.parse(fixture.toString('utf8'));
+  for (const key of ['referenceUnchanged', 'runtimeUnchanged', 'processesStopped', 'instanceRemoved'] as const) {
+    assert.equal(capture.source[key], true);
+  }
+  assert.equal(capture.records.length, 51);
+  const { request, reader, readerToken, restart } = await setup(t);
+  let section = '';
+  const bind = (id: string) => id === capture.source.sectionId ? section : id;
+  for (const { label, method, route, requestBody, status, contentType, ids, bodyText } of capture.records) {
+    if (label === 'position-restart') await restart();
+    const body = requestBody && 'Ids' in requestBody ? { ...requestBody, Ids: requestBody.Ids.map(bind) } : requestBody;
+    const reply = await request(route.replace(capture.source.reader, reader.Id), readerToken, body, method);
+    assert.equal(reply.status, status, label + ' ' + reply.text.slice(0, 180));
+    assert.equal(reply.type, contentType, label);
+    if (!ids) { assert.equal(reply.text, bodyText, label); continue; }
+    const layout: Section[] = JSON.parse(reply.text);
+    if (label === 'position-initial') {
+      section = requireFixture(layout.find(row => row.CustomName === 'Office listening')?.Id, 'section ID');
+      assert.match(section, /^[a-f0-9]{32}$/u);
+    }
+    assert.deepEqual(layout.map(row => row.Id), ids.map(bind), label);
+  }
+});
 
 test('Emby saved choices use selector IDs under the current library policy', { timeout: 120000 }, async t => {
   const { request, options, access, reader, readerToken, wire, native } = await setup(t);
