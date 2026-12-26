@@ -60,13 +60,18 @@ test('Jellyfin Web renames a second browser, restores its original name and revo
   const rename = async (value: string) => {
     await row.getByRole('button', { name: 'Edit', exact: true }).click();
     const modal = page.getByRole('dialog');
-    await modal.getByRole('textbox').fill(value);
+    // Activity, application and last user are disabled textboxes in this dialog.
+    const editable = modal.getByRole('textbox', { name: 'Device', exact: true });
+    assert.equal(await editable.getAttribute('name'), 'Name');
+    await editable.fill(value);
     const [post, reload] = await Promise.all([response('POST', '/Devices/Options'), response('GET', '/Devices'),
       modal.getByRole('button', { name: 'Save', exact: true }).click()]);
     assert.equal(post.status(), 204);
     assert.equal(reload.status(), 200);
     assert.equal(new URL(post.url()).searchParams.get('id'), target.Id);
+    assert.deepEqual(post.request().postDataJSON(), value.trim() ? { CustomName: value.trim() } : {});
     assert.equal(await post.request().headerValue('if-match'), null);
+    await modal.waitFor({ state: 'hidden' });
     await row.getByText(value.trim() || target.Name, { exact: true }).waitFor();
     const actual = await info();
     assert.equal(actual.LastUserId, reader.Id);

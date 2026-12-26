@@ -25,7 +25,7 @@ test('Jellyfin Web controls a plugin task live and round-trips a weekly trigger 
   const snapshots = new Set<string>();
   const writes: number[] = [];
   t.after(() => t.diagnostic(JSON.stringify({ phase, snapshots: [...snapshots], writes })));
-  const { fixture, client, page, check } = await administrator(t, async server => {
+  const { fixture, client, page, signIn, check } = await administrator(t, async server => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'web-task-'));
     try {
       await writeFile(path.join(directory, 'package.json'), JSON.stringify({
@@ -61,7 +61,7 @@ test('Jellyfin Web controls a plugin task live and round-trips a weekly trigger 
       if (task) snapshots.add([task.State, task.CurrentProgressPercentage, task.LastExecutionResult?.Status].join('/'));
     });
   }));
-  const response = (method: string, route: string) => page.waitForResponse(item => {
+  const response = (method: string, route: string, browser = page) => browser.waitForResponse(item => {
     const url = new URL(item.url());
     return url.origin === fixture.origin && url.pathname.toLowerCase() === route.toLowerCase() && item.request().method() === method;
   });
@@ -134,10 +134,25 @@ test('Jellyfin Web controls a plugin task live and round-trips a weekly trigger 
   assert.deepEqual((await reset.json()).Triggers, []);
   await weekly.waitFor({ state: 'hidden' });
   assert.deepEqual(writes, [1, 0]);
-  const [reopened] = await Promise.all([response('GET', endpoint), page.reload()]);
+  // Jellyfin Web persists fresh query results in IndexedDB across reloads.
+  // Check that view and use a separate login to require a real server read.
+  phase = 'reload task in the original profile';
+  await page.reload();
+  await editor.getByRole('heading', { name, exact: true }).waitFor();
+  await weekly.waitFor({ state: 'hidden' });
+  phase = 'verify saved task in a fresh browser profile';
+  const { page: fresh } = await signIn(fixture.username, fixture.password, fixture.userId, true);
+  assert.notEqual(fresh.context(), page.context());
+  const [reopened] = await Promise.all([response('GET', endpoint, fresh),
+    fresh.goto(client.origin + '/index.html#/dashboard/tasks/' + id)]);
+  assert.equal(reopened.status(), 200);
   const saved = await reopened.json();
   assert.deepEqual(saved.Triggers, []);
   assert.equal(saved.State, 'Idle');
   assert.deepEqual(saved.LastExecutionResult, initial.LastExecutionResult);
+  const taskPage = fresh.locator('#scheduledTaskPage');
+  await taskPage.getByRole('heading', { name, exact: true }).waitFor();
+  assert.equal(await taskPage.getByRole('button', { name: 'Remove', exact: true }).count(), 0);
+  phase = 'checked';
   check({ snapshots: [...snapshots], writes });
 });
