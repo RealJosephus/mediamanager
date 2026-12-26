@@ -24,7 +24,7 @@ async function openMusic(t: TestContext, byGenre = false, cast = false) {
   const order: Song[] = [];
   t.after(() => t.diagnostic(JSON.stringify({ step, playlistId, order: order.map(row => row.Id), calls })));
   const frames: Array<{ PlayCommand: string; ItemIds: string[]; ControllingUserId: string }> = [];
-  const { fixture, page, check, signIn } = await administrator(t, async server => {
+  const { fixture, page, check, signIn, userRequest } = await administrator(t, async server => {
     const tracks = await server.administratorRequest('/Items?Recursive=true&IncludeItemTypes=Audio&Fields=MediaSources'
       + (cast ? '&SortBy=SortName&SortOrder=Ascending' : ''));
     assert.equal(tracks.status, 200);
@@ -151,7 +151,7 @@ async function openMusic(t: TestContext, byGenre = false, cast = false) {
     await details.locator('.nameContainer').filter({ hasText: genreName }).waitFor();
     await details.locator('.btnInstantMix:visible').waitFor();
     await paint();
-    return { fixture, page, check, signIn, playlistId, genreId, order, calls, details, paint, delivered, receiver, frames,
+    return { fixture, page, check, signIn, userRequest, playlistId, genreId, order, calls, details, paint, delivered, receiver, frames,
       progress(value: string) { step = value; } };
   }
   step = 'open playlist in the music library';
@@ -168,12 +168,12 @@ async function openMusic(t: TestContext, byGenre = false, cast = false) {
   await details.locator('.nameContainer').filter({ hasText: name }).waitFor();
   await details.locator('#childrenContent .listItem').nth(2).waitFor();
   await paint();
-  return { fixture, page, check, signIn, playlistId, genreId, order, calls, details, paint, delivered, receiver, frames,
+  return { fixture, page, check, signIn, userRequest, playlistId, genreId, order, calls, details, paint, delivered, receiver, frames,
     progress(value: string) { step = value; } };
 }
 
 test('Jellyfin Web honors an ordinary listener’s private playlist grant when moving and removing linked songs', { timeout: 240000 }, async t => {
-  const { fixture, check, signIn, playlistId, order, progress } = await openMusic(t);
+  const { fixture, check, signIn, userRequest: owner, playlistId, order, progress } = await openMusic(t);
   const path = '/Playlists/' + playlistId;
   const password = randomUUID();
   fixture.secrets.add(password);
@@ -182,6 +182,9 @@ test('Jellyfin Web honors an ordinary listener’s private playlist grant when m
   const listener = await created.json();
   assert.equal(listener.Policy.IsAdministrator, false);
   const grant = path + '/Users/' + listener.Id;
+  // The imported administrator created this private list for the browser
+  // account. Only the owner sees it and can publish shares.
+  assert.equal((await fixture.administratorRequest(grant, { method: 'POST', body: { CanEdit: true } })).status, 404);
   const ids = order.map(song => song.Id);
   const linked = path + '/Items';
   const rows = (page: Page) => page.locator('#itemDetailPage:visible #childrenContent .listItem');
@@ -191,9 +194,9 @@ test('Jellyfin Web honors an ordinary listener’s private playlist grant when m
   });
   async function visit(edit: boolean) {
     progress('open the shared playlist with edit permission ' + edit);
-    const updated = await fixture.administratorRequest(grant, { method: 'POST', body: { CanEdit: edit } });
+    const updated = await owner(grant, { method: 'POST', body: { CanEdit: edit } });
     assert.equal(updated.status, 204);
-    const { page } = await signIn(listener.Name, password, listener.Id);
+    const { page, userRequest } = await signIn(listener.Name, password, listener.Id);
     await page.locator('#indexPage a[aria-label="Universal Audio"]').click();
     await page.locator('button[aria-controls="library-view-menu"]').click();
     await page.getByRole('menuitem', { name: 'Playlists', exact: true }).click();
@@ -205,15 +208,15 @@ test('Jellyfin Web honors an ordinary listener’s private playlist grant when m
     assert.deepEqual((await content.json()).Items.map((item: Song) => item.Id), ids);
     await rows(page).nth(2).waitFor();
     assert.equal(await rows(page).locator('.listViewDragHandle').count(), edit ? 3 : 0);
-    return page;
+    return { page, userRequest };
   }
-  const reader = await visit(false);
+  const { page: reader } = await visit(false);
   const more = (page: Page, index: number) => rows(page).nth(index).locator('button.listItemButton:has(.more_vert)').click();
   await more(reader, 1);
   await reader.locator('button[data-id="playallfromhere"]:visible').waitFor();
   assert.equal(await reader.locator('button[data-id="removefromplaylist"]:visible').count(), 0);
   await reader.keyboard.press('Escape');
-  const editor = await visit(true);
+  const { page: editor, userRequest: readerRequest } = await visit(true);
   const single = ids[1]!, repeated = ids[0]!;
   async function edit(index: number, command: string, route: string, expected: string[]) {
     progress('edit linked songs using ' + command);
@@ -237,13 +240,14 @@ test('Jellyfin Web honors an ordinary listener’s private playlist grant when m
   // both copies. Emby occurrence commands have a different contract.
   await edit(1, 'removefromplaylist', linked, [single]);
   progress('verify owner readback and revoke sharing');
-  const saved = await fixture.administratorRequest(linked + '?userId=' + fixture.userId);
+  const saved = await owner(linked);
   assert.equal(saved.status, 200);
   assert.deepEqual((await saved.json()).Items.map((song: Song) => song.Id), [single]);
-  assert.equal((await fixture.administratorRequest(grant, { method: 'DELETE' })).status, 204);
-  const shares = await fixture.administratorRequest(path + '/Users');
+  assert.equal((await owner(grant, { method: 'DELETE' })).status, 204);
+  const shares = await owner(path + '/Users');
   assert.equal(shares.status, 200);
   assert.deepEqual(await shares.json(), []);
+  assert.equal((await readerRequest(linked)).status, 404);
   check({ playlistId, ids, listener: listener.Id });
 });
 

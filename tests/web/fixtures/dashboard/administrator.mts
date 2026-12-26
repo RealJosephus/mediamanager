@@ -162,11 +162,18 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     assert.equal(login.User.Policy.IsAdministrator, isAdministrator);
     await page.waitForURL(/#\/home(?:[?]|$)/u);
     await page.locator('#indexPage').waitFor({ state: 'visible' });
-    return { page, views, sessionId: String(login.SessionInfo.Id), deviceId: String(login.SessionInfo.DeviceId) };
+    const userRequest = (pathname: string, { method = 'GET', body }: { method?: string; body?: object } = {}) => {
+      const target = new URL(pathname, fixture.origin);
+      assert.equal(target.origin, fixture.origin);
+      return fetch(target, { method, signal: t.signal, redirect: 'error',
+        headers: { 'X-Emby-Token': login.AccessToken, 'Content-Type': 'application/json' },
+        ...(body !== undefined && { body: JSON.stringify(body) }) });
+    };
+    return { page, views, userRequest, sessionId: String(login.SessionInfo.Id), deviceId: String(login.SessionInfo.DeviceId) };
   }
   const waitForQueryExpiry = () => waitForDashboardQueryExpiry(web.root, t.signal);
-  const { page } = await signIn(fixture.username, fixture.password, fixture.userId, true);
-  return { fixture, client, page, responses, openLogin, signIn, waitForQueryExpiry, observeRestart, observeSignOut, check(details: Record<string, unknown>,
+  const { page, userRequest } = await signIn(fixture.username, fixture.password, fixture.userId, true);
+  return { fixture, client, page, userRequest, responses, openLogin, signIn, waitForQueryExpiry, observeRestart, observeSignOut, check(details: Record<string, unknown>,
     expectedMissingResource?: string) {
     const runtimeErrors = preparation.runtimeErrors?.map(entry => ({
       phase: failureProperty(entry, 'phase'), name: failureProperty(entry, 'name'), code: failureProperty(entry, 'code'),
