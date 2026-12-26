@@ -326,6 +326,34 @@ try {
       await call('channels-after-refresh', '/LiveTv/Channels?Limit=10');
       await call('guide-window', '/LiveTv/GuideInfo', { token });
       await call('guide-window-admin', '/LiveTv/GuideInfo');
+      const epg = '?Fields=PrimaryImageAspectRatio&ProgramFields=IsHD,Width&Limit=25&AddCurrentProgram=false' +
+        '&EnableUserData=false&EnableImageTypes=Primary&SortBy=DefaultChannelOrder&SortOrder=Ascending' +
+        '&MinEndDate=' + encodeURIComponent(new Date(now).toISOString()) +
+        '&MaxStartDate=' + encodeURIComponent(new Date(now + 4 * 3600000).toISOString());
+      const viewer = '&UserId=' + reader.Id;
+      const routes = {
+        folder: '/LiveTv/Folder', epg: '/LiveTv/EPG' + epg,
+        channels: '/LiveTv/Channels' + epg, views: user + '/Views', info: '/LiveTv/Info',
+      };
+      for (const [label, route] of Object.entries(routes)) {
+        await call('tv-' + label + '-reader', route, { token });
+        await call('tv-' + label + '-admin', route);
+        await call('tv-' + label + '-anonymous', route, { token: null });
+      }
+      await call('tv-epg-scoped', routes.epg + viewer, { token });
+      await call('tv-epg-other', routes.epg + '&UserId=' + other.Id, { token });
+      await call('tv-epg-default', '/LiveTv/EPG', { token });
+      await call('tv-epg-no-count', routes.epg + viewer + '&EnableTotalRecordCount=false', { token });
+      await call('tv-epg-invalid-date', '/LiveTv/EPG?MinEndDate=invalid', { token });
+      await call('tv-epg-invalid-tag', routes.epg + viewer + '&TagIds=missing', { token });
+      await call('tv-guide-scroll', '/LiveTv/Programs', { method: 'POST', token, body: {
+        channelIds: '101,102', UserId: reader.Id, SortBy: 'StartDate', EnableTotalRecordCount: false,
+        EnableUserData: false, Fields: 'IsHD,Width', ImageTypeLimit: 1,
+        MinEndDate: new Date(now).toISOString(), MaxStartDate: new Date(now + 4 * 3600000).toISOString(),
+      } });
+      await call('tv-disable-access', user + '/Policy', { method: 'POST', body: { ...reader.Policy, EnableLiveTvAccess: false } });
+      for (const [label, route] of Object.entries(routes)) await call('tv-' + label + '-restricted', route, { token });
+      await call('tv-restore-access', user + '/Policy', { method: 'POST', body: reader.Policy });
       const requestFields = '?UserId=' + reader.Id + '&Fields=Overview,ChannelInfo&EnableImages=false&EnableTotalRecordCount=false';
       for (const [label, filter] of Object.entries({
         now: 'IsAiring=true&StartIndex=0&Limit=2', news: 'IsAiring=true&IsNews=true&Limit=2',
