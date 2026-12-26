@@ -35,6 +35,7 @@ import type { PeopleDiscoveryInput } from '../library/postgres-people-query.js';
 import type { SessionService } from '../sessions/service.js';
 import type { UserDataService } from '../sessions/user-data.js';
 import type { DeviceService } from '../users/device-service.js';
+import { isEmbyRegistration } from '../users/emby-device-query.js';
 import type { UserService } from '../users/user-service.js';
 import type { UserSnapshot } from '../users/user-contracts.js';
 import type { QueryValues } from './binding.js';
@@ -437,7 +438,10 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const revisions = boolean(context, 'includeDeviceRevisions', false);
     return devices.list(userId, revisions ? state => entityTag(context.request, 'registered-device', state) : undefined);
   }, { policy: 'RequiresElevation' });
-  add('GET', '/Devices/Info', async context => await devices.info(requiredDeviceId(context), context.embyClient) ?? notFound(), { policy: 'RequiresElevation' });
+  add('GET', '/Devices/Info', async context => {
+    const id = requiredDeviceId(context);
+    return await devices.info(id, context.embyClient) ?? (context.embyClient && isEmbyRegistration(id) ? noContent() : notFound());
+  }, { policy: 'RequiresElevation' });
   add('GET', '/Devices/Options', async context => await devices.options(requiredDeviceId(context), context.embyClient) ?? notFound(), { policy: 'RequiresElevation' });
   add('POST', '/Devices/Options', async context => {
     const deviceId = requiredDeviceId(context);

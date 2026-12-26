@@ -237,6 +237,7 @@ test('device listing, options and deletion match the recorded native controller 
         const full = await call('/emby/Devices?SearchTerm=Nonexistent', { version });
         assert.equal(fixtureArray(full.body, 'Items').length, 2);
         assert.equal(fixtureObject(full.body).TotalRecordCount, version === '4.11.0.28' ? 2 : 0);
+        assert.deepEqual((await call('/emby/Devices?Limit=0', { version })).body, { Items: [], TotalRecordCount: 2 });
       }
       const jellyfin = await call('/emby/Devices?Limit=1', { client: 'Jellyfin Web' });
       assert.equal(fixtureArray(jellyfin.body, 'Items').length, nativeDevices.length);
@@ -260,6 +261,7 @@ test('device listing, options and deletion match the recorded native controller 
       assert.equal((await call('/emby/Devices?StartIndex=-1')).status, 400);
       assert.equal((await rename(reported, '')).status, 204);
       assert.equal((await find()).Name, 'Device');
+      assert.deepEqual((await call('/emby/Devices/Options?Id=' + key)).body, {});
       const remove = (id: string) => call('/emby/Devices/Delete?Id=' + encodeURIComponent(id), { method: 'POST' });
       const collision = await login(key);
       assert.equal((await rename(key, 'Wrong name')).status, 409);
@@ -271,6 +273,10 @@ test('device listing, options and deletion match the recorded native controller 
       assert.equal((await remove(key)).status, 204);
       for (const login of [first, second]) assert.equal((await call('/Users/Me', login)).status, 401);
       assert.deepEqual((await list()).map(entry => entry.ReportedDeviceId), ['management-admin']);
+      assert.equal((await call('/emby/Devices/Info?Id=' + key)).status, 204);
+      assert.deepEqual((await call('/emby/Devices/Options?Id=' + key)).body, {});
+      assert.equal((await call('/emby/Devices/Info?Id=unknown')).status, 404);
+      assert.equal((await call('/emby/Devices/Options?Id=unknown')).status, 404);
       const later = await login(key);
       assert.equal((await remove(key)).status, 204);
       assert.equal((await call('/Users/Me', later)).status, 200);

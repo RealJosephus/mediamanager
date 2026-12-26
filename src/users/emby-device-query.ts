@@ -33,11 +33,15 @@ export function embyDeviceCount(page: EmbyDevicePage, count: number) {
   return page.limit != null || /^4\.11(?:\.|$)/u.test(page.version ?? '') ? count : 0;
 }
 
+export function isEmbyRegistration(value: string) {
+  return /^[1-9]\d{0,15}$/u.test(value) && Number.isSafeInteger(Number(value));
+}
+
 // Both the device reported at login and the numeric directory key are
 // accepted. Resolve the whole selection before changing any registration.
 // A reported value controlled by a client can itself look like a Web key.
 export async function resolveEmbyDevices(database: DeviceDatabase, ids: readonly string[], writing = false) {
-  const numeric = new Set(ids.filter(id => /^[1-9]\d{0,15}$/u.test(id) && Number.isSafeInteger(Number(id))));
+  const numeric = new Set(ids.filter(isEmbyRegistration));
   const { rows } = await database.client.query<{ Id: string | number; DeviceId: Buffer; FirstLogin: boolean }>(
     `SELECT d."Id", d."DeviceId", NOT EXISTS (SELECT 1 FROM "Devices" previous
        WHERE previous."DeviceId" = d."DeviceId" AND previous."Id" < d."Id") AS "FirstLogin"

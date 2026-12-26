@@ -5,7 +5,7 @@ import type { UserPolicy } from './native.js';
 import type { PostgresStore } from '../database/query-contracts.js';
 import type { DeviceDatabase, DeviceOptionRow, DeviceRow } from './device-contracts.js';
 import type { SessionCapabilities } from '../sessions/binding.js';
-import { embyDeviceCount, embyDirectory, resolveEmbyDevices, type EmbyDevicePage } from './emby-device-query.js';
+import { embyDeviceCount, embyDirectory, isEmbyRegistration, resolveEmbyDevices, type EmbyDevicePage } from './emby-device-query.js';
 
 interface DeviceProjection extends Pick<DeviceRow, 'DeviceName' | 'DeviceId' | 'UserId' | 'AppName' | 'AppVersion' | 'DateLastActivity'> {
   LastUserName?: string | null;
@@ -26,6 +26,12 @@ const registrationJoin = `FROM "Devices" d
   ) device_option ON TRUE`;
 const webDirectory = `SELECT DISTINCT ON (d."DeviceId") ${registrationFields},
   min(d."Id") OVER (PARTITION BY d."DeviceId") AS "WebId" ${registrationJoin}`;
+
+function deviceCount(value: unknown) {
+  const total = Number(value);
+  if (!Number.isSafeInteger(total) || total < 0) throw new Error('PostgreSQL returned an invalid device count.');
+  return total;
+}
 
 // A new sign-in can reuse the same device, user and client strings. The
 // registration changes independently of presence, progress and last activity.
@@ -147,14 +153,18 @@ export class DeviceService<Database extends DeviceDatabase = DeviceDatabase> {
         parameters.push(allowedKeys);
         predicate = 'WHERE mm_ordinal_ignore_case_key(d."DeviceId") = ANY($1::bytea[])';
       }
+      if (web?.limit === 0) {
+        const { rows } = await database.client.query<{ total: string }>(
+          `SELECT count(DISTINCT d."DeviceId") AS total FROM "Devices" d JOIN "Users" u ON u."Id" = d."UserId" ${predicate}`, parameters);
+        return { Items: [], TotalRecordCount: deviceCount(rows[0].total) };
+      }
       const statement = web ? embyDirectory(webDirectory + ' ' + predicate, web, parameters)
         : `SELECT ${registrationFields}, count(*) OVER () AS "__TotalRecordCount"
         ${registrationJoin}
         ${predicate}
         ORDER BY d."DateLastActivity" DESC, d."DeviceId" ASC, d."Id" ASC`;
       const rows = (await database.client.query<EncodedDeviceProjection>(statement, parameters)).rows;
-      const total = rows.length ? Number(rows[0].__TotalRecordCount) : 0;
-      if (!Number.isSafeInteger(total) || total < 0) throw new Error('PostgreSQL returned an invalid device count.');
+      const total = rows.length ? deviceCount(rows[0].__TotalRecordCount) : 0;
       if (web) {
         const addresses = this.sessions.getDeviceAddresses?.();
         return { Items: rows.map(row => this.#webDevice(row, addresses)), TotalRecordCount: embyDeviceCount(web, total) };
@@ -192,7 +202,7 @@ export class DeviceService<Database extends DeviceDatabase = DeviceDatabase> {
   async options(deviceId: string, web = false) {
     return this.store.run(async database => {
       const target = web ? (await resolveEmbyDevices(database, [deviceId]))[0] : deviceId;
-      if (!target) return null;
+      if (!target) return web && isEmbyRegistration(deviceId) ? {} : null;
       const option = (await database.rows('DeviceOptions', { where: { DeviceId: target }, limit: 1 }))[0];
       if (web) return option?.CustomName ? { CustomName: option.CustomName } : {};
       return option ? { Id: option.Id, DeviceId: option.DeviceId, CustomName: option.CustomName } : null;
