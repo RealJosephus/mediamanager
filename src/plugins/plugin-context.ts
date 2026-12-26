@@ -1,11 +1,8 @@
 import { failureProperty } from '../core/operation-failure.js';
 import { libraryAccess, operations, segmentAccess, tunerAccess, userDataAccess } from './domain-capabilities.js';
 import type { AnalyzableChapter, AnalyzableMediaItem } from '../library/media-segment-service.js';
-import type { CohortLinkStore } from '../library/native-item-cohort.js';
 import type { NativeItemEntity } from '../library/native-item-entity.js';
 import type { ProviderItemsBatch, ProviderItemsBatchSelection, ProviderSeriesMaintenanceSelection } from '../library/provider-maintenance-query.js';
-import type { MetadataImageRow } from '../metadata/images.js';
-import type { MetadataSaveRegistry } from '../metadata/save-manager.js';
 import type { UserDataValues } from '../sessions/user-data-contracts.js';
 import type { StorageFileSystem } from '../storage/files.js';
 import type { IdentityAccessMap } from '../storage/identity-mapping.js';
@@ -64,8 +61,15 @@ export interface PluginChildSequence {
   withItemAtOrdinal<T>(ordinal: bigint, operation: (item: PluginLifecycleItem) => PluginAwaitable<T>): PluginAwaitable<T>;
 }
 
+/** Ordered, host-owned temporary items. Positive ordinals are local to the sequence. */
+export interface PluginItemSequence {
+  capture(item: PluginLifecycleItem, ordinal: bigint): Promise<void>;
+  withItemAtOrdinal<T>(ordinal: bigint, operation: (item: PluginLifecycleItem) => PluginAwaitable<T>): Promise<T>;
+  close(): Promise<void>;
+}
+
 export interface PluginSeriesState {
-  linkedChildren: CohortLinkStore;
+  createItemSequence(): Promise<PluginItemSequence>;
   presentationUniqueKey: string | null;
   getNewItemId(path: string, type: string): string;
   recursive(): PluginAwaitable<PluginChildSequence>;
@@ -79,42 +83,24 @@ export interface PluginSeriesLifecycleCapability {
 }
 
 export interface PluginItemCreationCapability {
-  retainItem(item: PluginLifecycleItem): { release(): void };
+  withItem<T>(item: PluginLifecycleItem, operation: (item: PluginLifecycleItem) => PluginAwaitable<T>): Promise<T>;
   createItems(items: PluginLifecycleItem[], parent: PluginLifecycleItem): PluginAwaitable<unknown>;
   getItemById(id: string): PluginAwaitable<PluginLifecycleItem | null | undefined>;
 }
 
+/** Only valid for the duration of a withContext callback. */
 export interface PluginLoadedItemContext {
-  item: PluginLifecycleItem;
-  context: { images: MetadataImageRow[] };
+  readonly item: PluginLifecycleItem;
+  save(reason: number, options?: { signal?: AbortSignal }): Promise<void>;
+  savePrimaryIfMissing(url: string, options?: { signal?: AbortSignal }): Promise<boolean>;
 }
 
 export interface PluginContextLoaderCapability {
-  linkedChildren: CohortLinkStore;
   withContext<T>(
     id: string,
     options: { draft: PluginLifecycleItem; includeChildren: false },
     operation: (loaded: PluginLoadedItemContext) => PluginAwaitable<T>,
-  ): PluginAwaitable<T>;
-}
-
-export interface PluginMetadataUpdatesCapability {
-  registry?: MetadataSaveRegistry;
-  update(
-    loaded: PluginLoadedItemContext,
-    result: { Item: PluginLifecycleItem; People: null; Images?: MetadataImageRow[] },
-    reason: number,
-    options?: { signal?: AbortSignal },
-  ): PluginAwaitable<unknown>;
-}
-
-export interface PluginMetadataImagesCapability {
-  saveRemote(
-    loaded: PluginLoadedItemContext,
-    images: MetadataImageRow[],
-    image: { Type: 'Primary'; Url: string },
-    options: { signal?: AbortSignal },
-  ): PluginAwaitable<unknown>;
+  ): Promise<T>;
 }
 
 export interface PluginSeasonRefreshOptions {
@@ -257,8 +243,6 @@ export interface PluginCapabilities {
   readonly seriesLifecycle?: PluginSeriesLifecycleCapability | null;
   readonly itemCreation?: PluginItemCreationCapability;
   readonly loadContext?: PluginContextLoaderCapability;
-  readonly metadataUpdates?: PluginMetadataUpdatesCapability;
-  readonly metadataImages?: PluginMetadataImagesCapability;
   readonly configuration?: { readonly PreferredMetadataLanguage?: string | null; readonly UICulture?: string };
   readonly serverVersion?: string;
 }
@@ -383,17 +367,19 @@ export function buildPluginCapabilities(raw: unknown): PluginCapabilities {
   const externalIdInfos = get('externalIdInfos') as PluginMetadataCapability['externalIdInfos'];
   const refreshSeason = metadata?.refreshSeasonWithLiveSeries;
   const metadataApi: PluginMetadataCapability | null | undefined = metadata && Object.freeze({
-    ...(typeof refreshSeason === 'function' ? { refreshSeasonWithLiveSeries: refreshSeason.bind(metadata) } : {}),
+    ...(typeof refreshSeason === 'function' ? {
+      async refreshSeasonWithLiveSeries(season: PluginLifecycleItem, series: PluginLifecycleItem, options: PluginSeasonRefreshOptions) {
+        const result = await refreshSeason.call(metadata, season, series, {
+          MetadataRefreshMode: 'Default', ImageRefreshMode: 'Default', IsAutomated: true, signal: options.signal,
+        });
+        return result && { Item: result.Item };
+      },
+    } : {}),
     ...(typeof externalIdInfos === 'function' ? { externalIdInfos } : {}),
   });
   assign('metadata', metadataApi);
   assign('metadataEnabled', Boolean(metadata));
   assign('folderValidationEnabled', Boolean(get('folderValidation')));
-  assign('seriesLifecycle', get('seriesLifecycle'));
-  assign('itemCreation', get('itemCreation'));
-  assign('loadContext', get('loadContext'));
-  assign('metadataUpdates', get('metadataUpdates'));
-  assign('metadataImages', get('metadataImages'));
   assign('serverVersion', get('serverVersion'));
   if ('configuration' in raw) {
     Object.defineProperty(capabilities, 'configuration', {

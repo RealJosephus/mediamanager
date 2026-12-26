@@ -48,11 +48,10 @@ export async function activate(context: TmdbActivationContext) {
     } catch (cause) { throw new Error('TMDB client configuration request failed.', { cause }); }
   } });
   context.onReady?.(async capabilities => {
-    const { seriesLifecycle, itemCreation, loadContext, metadataUpdates, metadataImages, metadata, library } = capabilities;
-    const lifecycle = seriesLifecycle && itemCreation && loadContext && metadataUpdates && metadataImages
+    const { seriesLifecycle, itemCreation, loadContext, metadata, library } = capabilities;
+    const lifecycle = seriesLifecycle && itemCreation && loadContext
       ? new TmdbMissingEpisodeLifecycleHost({
-        seriesLifecycle, itemCreation, loadContext, updates: metadataUpdates,
-        images: metadataImages, refreshSeason: (...args) => {
+        seriesLifecycle, itemCreation, loadContext, refreshSeason: (...args) => {
           if (metadata?.refreshSeasonWithLiveSeries == null) {
             throw new TypeError(`Cannot read properties of ${metadata} (reading 'refreshSeasonWithLiveSeries')`);
           }

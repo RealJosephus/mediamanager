@@ -13,6 +13,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { ItemUpdateType } from '../../src/metadata/save-manager.js';
+import { createPluginItemSequence, metadataLifecycleAccess } from '../../src/plugins/metadata-lifecycle.js';
 import { MetadataImages, type ImageSaveContext } from '../../src/metadata/images.js';
 import { MetadataRefreshHost } from '../../src/metadata/refresh-host.js';
 import { MetadataUpdateHost } from '../../src/metadata/update-host.js';
@@ -20,11 +21,11 @@ import { SeriesMetadataLifecycleHost } from '../../src/metadata/series-lifecycle
 import { tmdbConfiguration } from '../../plugins/tmdb/configuration.js';
 import { TmdbClient, type TmdbIdentifier } from '../../plugins/tmdb/client.js';
 import { createTmdbPlugin } from '../../plugins/tmdb/plugin.js';
-import { TmdbMissingEpisodeLifecycleHost, type TmdbMissingEpisodeHostOptions } from '../../plugins/tmdb/missing-episode-lifecycle.js';
+import { TmdbMissingEpisodeLifecycleHost } from '../../plugins/tmdb/missing-episode-lifecycle.js';
 import { ExternalDataManager } from '../../src/library/external-data.js';
 import { ItemCreationService } from '../../src/library/item-creation-service.js';
 import { setupChildrenFixture } from './children-fixture.ts';
-import { tmdbNativeEntity as nativeEntity, tmdbEpisodeSequence as episodeSequence } from './tmdb-missing-test-lifecycle.ts';
+import { tmdbEpisodeSequence as episodeSequence } from './tmdb-missing-test-lifecycle.ts';
 import { createPostgresTestDatabase, dropPostgresTestDatabase } from '../database/postgres-fixture.ts';
 import { DomainStore } from '../../src/database/domain-store.js';
 import { PostgresLinkedChildrenStore } from '../../src/library/postgres-linked-children.js';
@@ -91,7 +92,7 @@ async function controlled(t: import('node:test').TestContext, { configuration = 
     imageUrl(path: unknown, size: string) { events.push(['image-url', path, size]); return `https://image.invalid/${size ?? 'original'}${path}`; },
   };
   const state: TmdbSeriesState = {
-    linkedChildren,
+    createItemSequence: () => createPluginItemSequence(linkedChildren),
     presentationUniqueKey: null,
     getNewItemId() { throw new Error('The controlled creation methods assign their own item IDs.'); },
     recursive: () => episodeSequence(sequence),
@@ -457,36 +458,15 @@ for (const dialect of ['postgres']) test(`${dialect}: active pass composes real 
   const seriesLifecycle = new SeriesMetadataLifecycleHost({ store: current.store, loadContext: current.loadContext, updates,
     externalData, itemCreation, refresh: (...args) => host.refresh(...args), now: () => current.now });
   const lifecycle = new TmdbMissingEpisodeLifecycleHost({
-    seriesLifecycle: {
-      async load(series) {
-        const state = await seriesLifecycle.load(nativeEntity(series));
-        return {
-          linkedChildren: current.linkedChildren,
-          presentationUniqueKey: state.presentationUniqueKey,
-          getNewItemId: (mediaPath, kind) => state.getNewItemId(mediaPath, kind),
-          recursive: async () => episodeSequence(await state.recursive()),
-          async contextFor(item) {
-            const context = await state.contextFor(nativeEntity(item));
-            return { parent: context.parent,
-              resolveSeries: value => context.resolveSeries(nativeEntity(value)),
-              resolveSeason: value => context.resolveSeason(nativeEntity(value)) };
-          },
-          close: () => state.close(),
-        };
+    ...requireFixture(metadataLifecycleAccess({ seriesLifecycle, itemCreation, loadContext: current.loadContext,
+      metadataUpdates: updates, metadataImages: {
+        saveRemote(loaded: object, rows: Parameters<MetadataImages['saveRemote']>[1],
+          image: Parameters<MetadataImages['saveRemote']>[2], options: Parameters<MetadataImages['saveRemote']>[3]) {
+          assert.ok('imageAssets' in loaded && 'capturePathScope' in loaded);
+          return images.saveRemote(loaded as ImageSaveContext, rows, image, options);
+        },
       },
-      remove: item => seriesLifecycle.remove(nativeEntity(item)),
-    },
-    itemCreation: {
-      retainItem: item => itemCreation.retainItem(nativeEntity(item)),
-      createItems: (items, parent) => itemCreation.createItems(items.map(nativeEntity), nativeEntity(parent)),
-      getItemById: id => itemCreation.getItemById(id),
-    },
-    loadContext: current.loadContext as TmdbMissingEpisodeHostOptions['loadContext'],
-    updates: updates as TmdbMissingEpisodeHostOptions['updates'],
-    images: { saveRemote(loaded, rows, image, options) {
-      assert.ok('imageAssets' in loaded && 'capturePathScope' in loaded);
-      return images.saveRemote(loaded as ImageSaveContext, rows, image, options);
-    } },
+    }), 'metadata lifecycle'),
     refreshSeason: (season, series, options) => {
       assert.ok(isNativeItemEntity(season) && isNativeItemEntity(series));
       return host.refreshSeasonWithLiveSeries(season, series, options);

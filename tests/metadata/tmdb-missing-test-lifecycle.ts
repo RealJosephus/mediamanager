@@ -3,6 +3,7 @@ import { testDouble, type TestDoubleInput } from '../helpers/test-double.ts';
 import { requireFixture } from '../helpers/required-fixture.ts';
 import type { DomainStore } from '../../src/database/domain-store.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
+import { createPluginItemSequence } from '../../src/plugins/metadata-lifecycle.js';
 import type { MetadataChildSequence } from '../../src/library/metadata-child-sequence.js';
 import type { TmdbChildSequence, TmdbNativeItem, TmdbPruningLifecycle } from '../../plugins/tmdb/missing-item-types.js';
 import { testFileSystem } from '../storage/plugin-files.ts';
@@ -81,7 +82,7 @@ export function persistedTmdbCleanupLifecycle({
         configuration: loaded.globalOptions, libraryOptions: loaded.libraryOptions });
       let children: MetadataChildSequence | undefined;
       return {
-        linkedChildren,
+        createItemSequence: () => createPluginItemSequence(linkedChildren),
         presentationUniqueKey: loaded.item.PresentationUniqueKey,
         getNewItemId() { throw new Error('The pruning fixture must not create episodes.'); },
         contextFor() { throw new Error('The pruning fixture must not refresh episodes.'); },

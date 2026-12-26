@@ -215,13 +215,13 @@ test('TMDB missing episodes respects physical multi-episode IndexNumberEnd range
   const items = [season1, physicalMulti, virtualCoveredByMulti, virtualRenumbered];
 
   const state: TmdbSeriesState = {
-    linkedChildren: testDouble<TmdbSeriesState['linkedChildren']>({
-      schemaName: 'test_cohort',
-      admitScope: () => ({ release() {}, async run<Result>(op: (session: never) => Result | PromiseLike<Result>) { return op({ client: { query: async () => ({ rows: [] }) } } as never); } }),
-      async releaseStateScope() {},
-      async flushReleases() {},
-      async run<Result>(op: (session: never) => Result | PromiseLike<Result>) { return op({ query: async () => ({ rows: [] }) } as never); },
-    }),
+    async createItemSequence() {
+      return {
+        async capture() { throw new Error('All seasons already exist.'); },
+        async withItemAtOrdinal() { throw new Error('No new season was retained.'); },
+        async close() {},
+      };
+    },
     presentationUniqueKey: 'series-key',
     getNewItemId: (p) => `new-${p}`,
     async recursive() {

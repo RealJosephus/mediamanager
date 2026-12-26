@@ -61,6 +61,12 @@ Library maintenance queries return bounded batches. Release each batch with `awa
 
 Metadata importers can use `userData.readTransient` and `userData.mutate(userId, item, change, 'Import')`. The callback receives a private copy of `Played`, `PlayCount` and `LastPlayedDate`. The host commits those fields together and emits the user data event. Throwing from the callback rolls back the import.
 
+## Series metadata and virtual children
+
+An active provider can use `seriesLifecycle.load(series)` to read a series and enumerate its descendants. Use `for await` over `(await state.recursive()).pages()` and `withItemAtOrdinal` for one-based lookups. Keep a second sequence with `state.createItemSequence()` when your pass creates new items that must retain their native state across pages. Capture each item with a positive bigint ordinal. Close each sequence you create, then the series state, in `finally`. Closing the state also releases any remaining cursors and sequences.
+
+Use `itemCreation.withItem(item, operation)` to hold a native item during creation. `createItems` commits independently of a later nested season refresh. To edit an existing item, use `loadContext.withContext(item.Id, { draft: item, includeChildren: false }, operation)`. The callback receives the live draft, `save(reason, { signal })` and `savePrimaryIfMissing(url, { signal })`. Await each write in order. The latter returns false if a primary image is already present. The host owns the original path scope, saver validation, repository and image publication. Write functions expire when the callback completes. Inactive package maintenance cannot use these capabilities.
+
 ## Metadata context providers
 
 A `context` extension receives a read-only item and stream projection. It can contribute additional copies when the server saves local backdrops. Return forward-slash relative paths with the original extension. The host resolves them beneath the image folder, combines contributions in registration order and removes duplicates.

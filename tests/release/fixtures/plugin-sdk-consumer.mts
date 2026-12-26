@@ -13,6 +13,27 @@ const binding = createConfigurationBinding({
 }) satisfies ConfigurationBinding<{ enabled: boolean }, boolean, Promise<number>>;
 
 export async function activate(context: PluginActivationContext) {
+  context.onReady(({ seriesLifecycle, loadContext, itemCreation }) => {
+    if (!seriesLifecycle || !loadContext || !itemCreation) return;
+    // @ts-expect-error The package cannot open host database scopes.
+    void loadContext.linkedChildren;
+    // @ts-expect-error Item creation exposes no library internals.
+    void itemCreation.library;
+    const inspect = async (item: Parameters<typeof seriesLifecycle.load>[0]) => {
+      const state = await seriesLifecycle.load(item);
+      try {
+        const children = await state.recursive();
+        // @ts-expect-error Child cursors never lend the host SQL session.
+        void children.aggregationSession;
+        await loadContext.withContext(item.Id, { draft: item, includeChildren: false }, loaded => {
+          // @ts-expect-error An edit is bound to the current native draft and image context.
+          void loaded.imageAssets;
+          return loaded.savePrimaryIfMissing('https://images.invalid/cover.jpg');
+        });
+      } finally { await state.close(); }
+    };
+    void inspect;
+  });
   const guid: string = context.guid;
   const page = { name: 'ExampleSettings', content: '<div data-role="page" data-plugin="' + guid + '">Settings</div>' } satisfies PluginConfigurationPage;
   await context.register('configurationPage', page);

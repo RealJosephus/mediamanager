@@ -20,7 +20,9 @@ import { ItemCreationService } from '../../src/library/item-creation-service.js'
 import { ItemDeletionService } from '../../src/library/item-deletion-service.js';
 import { LinkedChildReferenceService } from '../../src/library/linked-child-reference-service.js';
 import { setupChildrenFixture } from './children-fixture.ts';
-import { tmdbEpisodeSequence, tmdbNativeEntity } from './tmdb-missing-test-lifecycle.ts';
+import { metadataLifecycleAccess } from '../../src/plugins/metadata-lifecycle.js';
+import type { PluginLoadedItemContext } from '../../src/plugins/plugin-context.js';
+import { tmdbNativeEntity } from './tmdb-missing-test-lifecycle.ts';
 import type { TmdbNativeItem, TmdbSeriesState } from '../../plugins/tmdb/missing-item-types.js';
 import type { ImageSaveContext, MetadataImageRow } from '../../src/metadata/images.js';
 
@@ -40,41 +42,15 @@ function isImageSaveContext(value: object): value is ImageSaveContext {
 }
 function episodeHostOwners(seriesLifecycle: SeriesMetadataLifecycleHost, itemCreation: ItemCreationService,
   loadContext: Awaited<ReturnType<typeof setupChildrenFixture>>['loadContext'], updates: MetadataUpdateHost,
-  images: MetadataImages): Pick<TmdbMissingEpisodeHostOptions, 'seriesLifecycle' | 'itemCreation' | 'loadContext' | 'updates' | 'images'> {
-  return {
-    seriesLifecycle: {
-      async load(series) {
-        const state = await seriesLifecycle.load(tmdbNativeEntity(series));
-        return {
-          linkedChildren: requireFixture(loadContext.linkedChildren, 'active TMDB linked children store'),
-          presentationUniqueKey: state.presentationUniqueKey,
-          getNewItemId: (mediaPath, kind) => state.getNewItemId(mediaPath, kind),
-          recursive: async () => tmdbEpisodeSequence(await state.recursive()),
-          async contextFor(item) {
-            const context = await state.contextFor(tmdbNativeEntity(item));
-            return { parent: context.parent,
-              resolveSeries: value => context.resolveSeries(tmdbNativeEntity(value)),
-              resolveSeason: value => context.resolveSeason(tmdbNativeEntity(value)) };
-          },
-          close: () => state.close(),
-        };
+  images: MetadataImages) {
+  return requireFixture(metadataLifecycleAccess({ seriesLifecycle, itemCreation, loadContext, metadataUpdates: updates,
+    metadataImages: {
+      saveRemote(loaded: object, current: MetadataImageRow[], image: { Type: 'Primary'; Url: string }, options: { signal?: AbortSignal }) {
+        assert.ok(isImageSaveContext(loaded), 'TMDB stills use the originally loaded image and path context.');
+        return images.saveRemote(loaded, current, image, options);
       },
-      remove: item => seriesLifecycle.remove(tmdbNativeEntity(item)),
     },
-    itemCreation: {
-      retainItem: item => itemCreation.retainItem(tmdbNativeEntity(item)),
-      createItems: (items, parent) => itemCreation.createItems(items.map(tmdbNativeEntity), tmdbNativeEntity(parent)),
-      getItemById: id => itemCreation.getItemById(id),
-    },
-    // The scenario operates on the original owned context and writer, including
-    // their transient SQL and storage handles.
-    loadContext: loadContext as TmdbMissingEpisodeHostOptions['loadContext'],
-    updates: updates as TmdbMissingEpisodeHostOptions['updates'],
-    images: { saveRemote(loaded, current, image, options) {
-      assert.ok(isImageSaveContext(loaded), 'TMDB stills use the originally loaded image and path context.');
-      return images.saveRemote(loaded, current, image, options);
-    } },
-  };
+  }), 'metadata lifecycle');
 }
 
 function fixture({ refreshError, removeError, repositoryError }: { refreshError?: Error; removeError?: Error; repositoryError?: Error } = {}) {
@@ -126,7 +102,7 @@ function fixture({ refreshError, removeError, repositoryError }: { refreshError?
     return loaded;
   };
   const loadContext = Object.assign(load, {
-    linkedChildren: testDouble<TmdbMissingEpisodeHostOptions['loadContext']['linkedChildren']>({ async flushReleases() {} }),
+    linkedChildren: { async flushReleases() {} },
     async withContext<Result>(reference: string, options: { draft: TmdbNativeItem }, operation: (loaded: FixtureContext) => Result | PromiseLike<Result>): Promise<Result> {
       const loaded = await load(reference, options);
       try { return await operation(loaded); } finally { await loaded.dispose(); }
@@ -174,7 +150,9 @@ function fixture({ refreshError, removeError, repositoryError }: { refreshError?
     return undefined;
   };
   const lifecycle = new TmdbMissingEpisodeLifecycleHost({
-    seriesLifecycle, itemCreation, loadContext, updates, images, refreshSeason, now: () => '2026-10-08T01:02:03.000Z',
+    ...requireFixture(metadataLifecycleAccess({ seriesLifecycle, itemCreation, loadContext, metadataUpdates: updates,
+      metadataImages: images }), 'metadata lifecycle'),
+    refreshSeason, now: () => '2026-10-08T01:02:03.000Z',
   });
   const state = {
     presentationUniqueKey: 'live-key',
@@ -186,6 +164,28 @@ function fixture({ refreshError, removeError, repositoryError }: { refreshError?
   };
   return { lifecycle, state, events, rows, series, season, episode };
 }
+
+test('metadata saves and image writes are confined to the active native draft callback', async () => {
+  const { lifecycle, episode, series, events } = fixture();
+  const loader = lifecycle.loadContext;
+  assert.deepEqual(Object.keys(loader), ['withContext']);
+  assert.deepEqual(Object.keys(lifecycle.itemCreation).sort(), ['createItems', 'getItemById', 'withItem']);
+  assert.deepEqual(Object.keys(lifecycle.seriesLifecycle).sort(), ['load', 'remove']);
+  const loaded: PluginLoadedItemContext = await loader.withContext(episode.Id, { draft: episode, includeChildren: false },
+    context => {
+      assert.deepEqual(Object.keys(context).sort(), ['item', 'save', 'savePrimaryIfMissing']);
+      assert.equal(context.item, episode);
+      assert.ok(Object.isFrozen(context));
+      return context;
+    });
+  await assert.rejects(loaded.save(ItemUpdateType.MetadataImport), /ended/);
+  await assert.rejects(loaded.savePrimaryIfMissing('https://image.invalid/revoked.jpg'), /ended/);
+  await assert.rejects(loader.withContext(series.Id, { draft: episode, includeChildren: false }, () => {}), /must match/);
+  await assert.rejects(loader.withContext(episode.Id, { draft: { Id: episode.Id }, includeChildren: false }, () => {}), /owned native/);
+  await assert.rejects(loader.withContext(episode.Id, { draft: episode, includeChildren: false }, context =>
+    context.save(ItemUpdateType.MetadataImport, { signal: AbortSignal.abort() })), { name: 'AbortError' });
+  assert.equal(events.some(([kind]) => kind === 'repository' || kind === 'image'), false);
+});
 
 test('TMDB child lifecycle creates branded Season/Episode through ItemCreation and refreshes only the Season with its live parent', async () => {
   const current = fixture();
@@ -371,12 +371,24 @@ for (const dialect of ['postgres']) test(`${dialect}: cross-library reparent per
 
   const targetSeries = (await current.loadContext(cross.newSeries)).item;
   const state = await lifecycle.seriesLifecycle.load(targetSeries);
+  assert.deepEqual(Object.keys(state).sort(), ['close', 'contextFor', 'createItemSequence', 'getNewItemId',
+    'presentationUniqueKey', 'recursive']);
+  const children = await state.recursive();
+  assert.deepEqual(Object.keys(children).sort(), ['pages', 'withItemAtOrdinal']);
+  const retained = await state.createItemSequence();
+  await retained.capture(targetSeries, 2n);
+  await assert.rejects(retained.withItemAtOrdinal(1n, () => undefined), /ordinal/);
+  assert.equal(await retained.withItemAtOrdinal(2n, item => item.Id), targetSeries.Id);
   const episode = (await current.loadContext(cross.episode)).item;
   episode.ParentId = cross.newSeason;
   episode.SeasonId = cross.newSeason;
   episode.SeriesId = cross.newSeries;
   try { await lifecycle.update(episode, ItemUpdateType.MetadataImport, undefined, state); }
   finally { await state.close(); }
+  await state.close();
+  await assert.rejects(retained.withItemAtOrdinal(2n, () => undefined), /ended/);
+  await assert.rejects(children.pages()[Symbol.asyncIterator]().next(), /ended/);
+  assert.throws(() => state.getNewItemId('closed', 'episode'), /ended/);
 
   const ancestors = (await current.database.rows('AncestorIds', { where: { ItemId: cross.episode } }))
     .map(row => row.ParentItemId.toLowerCase()).sort();

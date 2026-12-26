@@ -13,6 +13,7 @@ import { isLiveTvExtensionKind, liveTvDeviceProfiles, liveTvSignalPositions, val
 import { inspectPackage, stagePackage, stageInstalledPackage, stageInspectedPackage, verifyRelease, installedImage, imageType, maxPluginPackageBytes, physicalDirectory, officialPackagesPath, validPluginId, nativePluginVersion } from './package.js';
 import { compatiblePluginAbi, PluginCatalog, pluginGuid, pluginManifest, type InstalledSelection } from './repository.js';
 import { createConfigurationBinding } from '../core/plugin-configuration.js';
+import { metadataLifecycleAccess } from './metadata-lifecycle.js';
 import { buildPluginCapabilities, type PluginCapabilities, type PluginConfigurationPage } from './plugin-context.js';
 import type { PluginFrameSource, PluginMediaFramesCapability } from './media-frames.js';
 import { scopedArchives } from './archives.js';
@@ -501,16 +502,17 @@ const capabilityLifetime = {
   users: 'service', userData: 'service', library: 'service', mediaSegments: 'service', mediaAnalysis: 'service',
   mediaFrames: 'activation', channelImages: 'activation', folderArtwork: 'activation', albumArtwork: 'activation',
   memberLinks: 'activation', imageSize: 'activation', archives: 'activation',
-  metadata: 'service', metadataEnabled: 'service', folderValidationEnabled: 'service', seriesLifecycle: 'service',
-  itemCreation: 'service', loadContext: 'service', metadataUpdates: 'service', metadataImages: 'service',
+  metadata: 'service', metadataEnabled: 'service', folderValidationEnabled: 'service', seriesLifecycle: 'activation',
+  itemCreation: 'activation', loadContext: 'activation',
   configuration: 'service', serverVersion: 'service',
 } as const satisfies Record<keyof PluginCapabilities, 'service' | 'activation'>;
 
-function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScope): PluginCapabilities {
+function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScope,
+  lifecycle?: ReturnType<typeof metadataLifecycleAccess>): PluginCapabilities {
   const frames = capabilities.mediaFrames;
   const channelImages = capabilities.channelImages;
   const folders = capabilities.folderArtwork, albums = capabilities.albumArtwork;
-  const scoped: PluginCapabilities = {};
+  const scoped: PluginCapabilities = { ...lifecycle };
   for (const name of Object.keys(capabilityLifetime) as (keyof PluginCapabilities)[]) {
     if (capabilityLifetime[name] !== 'service' || !Object.hasOwn(capabilities, name)) continue;
     // Read through the SDK projection so configuration remains live without
@@ -769,6 +771,7 @@ export class PluginHost {
   #closing?: Promise<void>;
   #closed=false;
   #services: PluginCapabilities | undefined;
+  #lifecycle?: (scope: PluginScope) => ReturnType<typeof metadataLifecycleAccess>;
   #sinks=new Map<PluginExtensionKind, ExtensionSink>();
   #pages=new PluginPageRegistry();
   #listeners=new Set<(description: PluginDescription) => unknown>();
@@ -939,7 +942,7 @@ export class PluginHost {
     }
   }
   async #runReady(active: ActivePlugin, services: PluginCapabilities) {
-    const capabilities = scopedCapabilities(services, active.scope);
+    const capabilities = scopedCapabilities(services, active.scope, this.#lifecycle?.(active.scope));
     const handlers = [...active.readyHandlers];
     for (const handler of handlers) {
       await active.scope.track(Promise.resolve().then(() => handler(capabilities)));
@@ -949,6 +952,7 @@ export class PluginHost {
   async connect(services: unknown) {
     const capabilities = buildPluginCapabilities(services);
     this.#services = capabilities;
+    this.#lifecycle = scope => metadataLifecycleAccess(services, scope);
     for(const [id,active]of [...this.#active])try{await this.#runReady(active,capabilities);}
     catch(e){await this.#stop(id).catch(cleanup=>this.onError(cleanup));this.#failures.set(id,failureMessage(e));this.onError(e);}
   }

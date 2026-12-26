@@ -73,7 +73,6 @@
     "./library/records": "./library/records.js",
     "./metadata/episode-naming": "./metadata/episode-naming.js",
     "./metadata/calendar-date": "./metadata/calendar-date.js",
-    "./library/native-item-cohort": "./library/native-item-cohort.js",
     "./metadata/naming": "./metadata/naming.js",
     "./tasks/refresh-library-task": "./tasks/refresh-library-task.js",
     "./library/series-reference": "./library/series-reference.js",

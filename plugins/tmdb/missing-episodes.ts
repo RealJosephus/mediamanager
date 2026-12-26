@@ -5,7 +5,6 @@ import { fillMissingEpisodeNumbersFromPath } from '@mediamanager/plugin-sdk/meta
 import { ordinalIgnoreCaseKey } from '@mediamanager/plugin-sdk/storage/ordinal-comparer';
 import { imageLanguages, PROVIDER_NAME } from './utils.js';
 import { calendarDateToUtc } from '@mediamanager/plugin-sdk/metadata/calendar-date';
-import { createNativeItemCohort } from '@mediamanager/plugin-sdk/library/native-item-cohort';
 import { requiredTmdbFields, tmdbFields, tmdbIterable } from './remote.js';
 import { enabledMissingEpisodeLibraryKeys } from './configuration.js';
 import type { TmdbFields } from './remote.js';
@@ -255,8 +254,7 @@ export function createTmdbMissingEpisodeProvider(client: MissingEpisodeClient, l
 async function reconcileEpisodes({ state, lifecycle, item, seriesId, remoteSeasons, client, configuration,
   language, imageLanguage, country, signal, importUnaired, importMissing, ensureStill }: EpisodeReconciliation) {
   const children = await state.recursive();
-  const created = await createNativeItemCohort({ linkedChildren: state.linkedChildren,
-    resolveLiveItem: undefined, resolveSourceSlot: undefined, onRelease: undefined, onMaterialize: undefined });
+  const created = await state.createItemSequence();
   const slotKey = (season: number, episode: number) => `${season}:${episode}`;
   const normalizeTmdb = (value: unknown) => value == null ? null : ordinalIgnoreCaseKey(String(value));
   let createdOrdinal = 0n;
@@ -347,7 +345,7 @@ async function reconcileEpisodes({ state, lifecycle, item, seriesId, remoteSeaso
       if (!row) {
         const season = await lifecycle.createSeason(item, number, name, state, signal);
         await lifecycle.withItem(season, async () => {
-          await created.capture(season, { ordinal: ++createdOrdinal });
+          await created.capture(season, ++createdOrdinal);
           const entry: SeasonSelection = {
             ordinal: BigInt(seasonOrder.length + 1),
             indexNumber: number,
@@ -362,8 +360,7 @@ async function reconcileEpisodes({ state, lifecycle, item, seriesId, remoteSeaso
       }
       if (row === undefined) throw new TypeError("Cannot read properties of undefined (reading 'createdOrdinal')");
       if (row.createdOrdinal == null) return children.withItemAtOrdinal(row.ordinal, operation);
-      const page = await created.page({ after: row.createdOrdinal - 1n, limit: 1 });
-      try { return await operation(page.entries[0].item); } finally { await page.release(); }
+      return created.withItemAtOrdinal(row.createdOrdinal, operation);
     };
 
     let added = false, updated = false;
@@ -435,7 +432,7 @@ async function reconcileEpisodes({ state, lifecycle, item, seriesId, remoteSeaso
     if (added || pruned || updated || aligned) item.Children = null;
     return { UpdateType: added || pruned || updated || aligned ? ItemUpdateType.MetadataImport : ItemUpdateType.None };
   } finally {
-    await created.release();
+    await created.close();
   }
 }
 
