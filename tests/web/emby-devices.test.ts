@@ -166,7 +166,7 @@ test('Emby Web loads an existing device, saves its name and clears it across bot
   await check();
 });
 
-test('hosted Emby Web follows the selected screen through pause, resume and stop over SessionEvents', {
+test('hosted Emby Web follows a Jellyfin receiver through shuffle, pause, resume and stop over SessionEvents', {
   timeout: 240000,
 }, async t => {
   const { fixture, origin, page, settled, progress, screen, session, receiverHeaders, subscriptions, updates, check }
@@ -190,8 +190,10 @@ test('hosted Emby Web follows the selected screen through pause, resume and stop
   };
   await receive('ForceKeepAlive');
   await report('Capabilities/Full', { SupportsMediaControl: true, PlayableMediaTypes: ['Video'],
-    SupportedCommands: ['SetVolume', 'SetRepeatMode'] });
+    SupportedCommands: ['SetVolume', 'SetRepeatMode', 'SetShuffleQueue'] });
   const state = { ItemId: movie.Id, MediaSourceId: movie.Id, PlaySessionId: randomUUID().replaceAll('-', ''),
+    PlaybackOrder: 'Default', PlaylistItemId: 'first',
+    NowPlayingQueue: ['first', 'second'].map(PlaylistItemId => ({ Id: movie.Id, PlaylistItemId })),
     PositionTicks: 15000000, CanSeek: true, IsPaused: false, VolumeLevel: 63, PlayMethod: 'DirectPlay' };
   await report('Playing', state);
   await settled();
@@ -208,9 +210,15 @@ test('hosted Emby Web follows the selected screen through pause, resume and stop
   const receiver = (await discovery.json()).find((row: { Id: string }) => row.Id === session);
   assert.equal(receiver?.DeviceName, screen);
   assert.equal(receiver.Client, 'Living room');
+  assert.ok(receiver.SupportedCommands.includes('SetShuffle'));
+  assert.equal(receiver.PlayState.Shuffle, false);
   // The hosted action sheet renders Name and NameSubtitle in separate fields.
   await page.locator('.listItem-content:visible').filter({ hasText: screen }).filter({ hasText: receiver.Client }).click();
   progress.phase = 'observe the selected screen and its playback bar';
+  // The home tab strip leaves the flexible device label no space on some
+  // widths. Check the active cast glyph here and the visible name on desktop.
+  await page.locator('.headerCastButton:visible').filter({ hasText: '\ue308' }).waitFor();
+  await page.setViewportSize({ width: 2560, height: 1080 });
   await page.locator('.headerSelectedPlayer').filter({ hasText: screen }).waitFor();
   const bar = page.locator('.nowPlayingBar:visible');
   const toggle = bar.locator('.playPauseButton:visible').first();
@@ -220,6 +228,28 @@ test('hosted Emby Web follows the selected screen through pause, resume and stop
   await icon('pause');
   assert.deepEqual(subscriptions, ['100,800,' + session]);
   assert.deepEqual(updates[0], { name: 'SessionStarted', id: session });
+  for (const enabled of [true, false]) {
+    progress.phase = enabled ? 'shuffle the receiver queue' : 'restore the receiver queue';
+    const [frame, reply] = await Promise.all([
+      receive('GeneralCommand'),
+      page.waitForResponse(item => {
+        const url = new URL(item.url());
+        return url.origin === origin && item.request().method() === 'POST'
+          && url.pathname.toLowerCase() === ('/emby/Sessions/' + session + '/Command').toLowerCase();
+      }),
+      bar.locator('.toggleShuffleButton:visible').click(),
+    ]);
+    assert.equal(reply.status(), 204);
+    assert.deepEqual(reply.request().postDataJSON(), { Name: 'SetShuffle', Arguments: { Shuffle: enabled } });
+    assert.deepEqual(frame, { Name: 'SetShuffleQueue', ControllingUserId: fixture.userId,
+      Arguments: { ShuffleMode: enabled ? 'Shuffle' : 'Sorted' } });
+    state.PlaybackOrder = enabled ? 'Shuffle' : 'Default';
+    state.NowPlayingQueue.reverse();
+    await report('Playing/Progress', state);
+    await bar.locator(enabled ? '.toggleShuffleButton.toggleButton-active:visible'
+      : '.toggleShuffleButton:not(.toggleButton-active):visible').waitFor();
+    assert.deepEqual(updates.findLast(event => event.name !== 'TimeUpdate'), { name: 'ShuffleChange', id: session });
+  }
   async function command(name: 'PlayPause' | 'Stop') {
     const [frame, reply] = await Promise.all([
       receive('Playstate'),
