@@ -166,7 +166,7 @@ test('Emby Web loads an existing device, saves its name and clears it across bot
   await check();
 });
 
-test('hosted Emby Web follows a Jellyfin receiver through shuffle, pause, resume and stop over SessionEvents', {
+test('hosted Emby Web controls transport and edits duplicate receiver entries over SessionEvents', {
   timeout: 240000,
 }, async t => {
   const { fixture, origin, page, settled, progress, screen, session, receiverHeaders, subscriptions, updates, check }
@@ -273,6 +273,60 @@ test('hosted Emby Web follows a Jellyfin receiver through shuffle, pause, resume
     await icon(paused ? 'play_arrow' : 'pause');
     assert.deepEqual(updates.findLast(event => event.name !== 'TimeUpdate'), { name: paused ? 'Pause' : 'Unpause', id: session });
   }
+  const queue = page.locator('.osdPlaylistItemsContainer:visible');
+  const rows = queue.locator('.ordered-drop-target-y:visible');
+  async function refreshed(action: () => Promise<unknown>) {
+    const [response] = await Promise.all([page.waitForResponse(item => {
+      const url = new URL(item.url());
+      return url.origin === origin && item.request().method() === 'GET'
+        && url.pathname.toLowerCase() === '/emby/sessions/playqueue' && url.searchParams.get('Id') === session;
+    }), action()]);
+    assert.equal(response.status(), 200);
+    const data = await response.json();
+    assert.equal(data.TotalRecordCount, state.NowPlayingQueue.length);
+    assert.deepEqual(data.Items.map(({ Id, PlaylistItemId }: { Id: string; PlaylistItemId: string }) =>
+      ({ Id, PlaylistItemId })), state.NowPlayingQueue);
+    assert.ok(data.Items.every((item: { Path?: string }) => !item.Path));
+    await rows.nth(state.NowPlayingQueue.length - 1).waitFor();
+    await rows.nth(state.NowPlayingQueue.length).waitFor({ state: 'hidden' });
+    assert.equal(await rows.count(), state.NowPlayingQueue.length);
+  }
+  async function edit(Name: string, args: Record<string, string>, action: () => Promise<void>) {
+    const [frame, reply] = await Promise.all([
+      receive('GeneralCommand'),
+      page.waitForResponse(item => {
+        const url = new URL(item.url());
+        return url.origin === origin && item.request().method() === 'POST'
+          && url.pathname.toLowerCase() === ('/emby/Sessions/' + session + '/Command').toLowerCase();
+      }),
+      action(),
+    ]);
+    assert.equal(reply.status(), 204);
+    assert.equal(reply.request().postDataJSON().Name, Name);
+    assert.deepEqual(frame, { Name, ControllingUserId: fixture.userId, Arguments: args });
+  }
+  progress.phase = 'read the remote queue in the full player';
+  await refreshed(() => bar.locator('.remoteControlButton:visible').click());
+  progress.phase = 'select the second occurrence of the same movie';
+  await edit('SetCurrentPlaylistItem', { PlaylistItemId: 'second' }, () => rows.nth(1).locator('.listItemBody').click());
+  state.PlaylistItemId = 'second';
+  state.PositionTicks = 0;
+  await refreshed(() => report('Playing', state));
+  assert.deepEqual(updates.findLast(event => event.name !== 'TimeUpdate'), { name: 'PlaybackStart', id: session });
+  progress.phase = 'drag the current occurrence before the first copy';
+  await edit('MovePlaylistItem', { PlaylistItemId: 'second', NewIndex: '0' }, () =>
+    rows.nth(1).locator('.dragHandle').dragTo(rows.first(), { targetPosition: { x: 25, y: 5 } }));
+  state.NowPlayingQueue.reverse();
+  await refreshed(() => report('Playing/Progress', state));
+  assert.deepEqual(updates.findLast(event => event.name !== 'TimeUpdate'), { name: 'PlaylistItemMove', id: session });
+  progress.phase = 'remove the other copy without stopping playback';
+  await edit('RemoveFromPlaylist', { PlaylistItemIds: 'first' }, () =>
+    rows.nth(1).locator('[data-customaction="remove"]').click());
+  state.NowPlayingQueue.pop();
+  await refreshed(() => report('Playing/Progress', state));
+  assert.deepEqual(updates.findLast(event => event.name !== 'TimeUpdate'), { name: 'PlaylistItemRemove', id: session });
+  await page.goBack();
+  await icon('pause');
   progress.phase = 'close remote playback';
   await command('Stop');
   await report('Playing/Stopped', state);

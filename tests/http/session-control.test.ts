@@ -1021,7 +1021,17 @@ test('Emby Web session events and fallback polling follow only the selected cont
   assert.equal('PlaylistIndex' in canonical, false);
   playing.NowPlayingQueue.push({ Id: id, PlaylistItemId: 'third' });
   await screen.post('Playing/Progress', playing);
-  assert.equal((await remote.next('StateChange')).SessionInfo?.PlaylistLength, 3);
+  assert.equal((await remote.next('PlaylistItemAdd')).SessionInfo?.PlaylistLength, 3);
+  playing.NowPlayingQueue.reverse();
+  await screen.post('Playing/Progress', playing);
+  assert.equal((await remote.next('PlaylistItemMove')).SessionInfo?.PlaylistIndex, 2);
+  playing.NowPlayingQueue.shift();
+  await screen.post('Playing/Progress', playing);
+  assert.equal((await remote.next('PlaylistItemRemove')).SessionInfo?.PlaylistIndex, 1);
+  playing.NowPlayingQueue[0].PlaylistItemId = 'replacement';
+  await screen.post('Playing/Progress', playing);
+  assert.equal((await remote.next('StateChange')).SessionInfo?.PlaylistLength, 2);
+  assert.deepEqual(await remote.queue(targetQueue), playing.NowPlayingQueue);
   playing.IsPaused = true;
   await screen.post('Playing/Progress', playing);
   assert.equal((await remote.next('Pause')).SessionInfo?.PlayState.IsPaused, true);
@@ -1045,12 +1055,28 @@ test('Emby Web session events and fallback polling follow only the selected cont
   assert.deepEqual(await remote.queue('Id=' + other.id), []);
   await runtime.users.updatePolicy(viewer.Id, { ...policy, EnableRemoteControlOfOtherUsers: true });
   assert.deepEqual(await remote.queue('Id=' + other.id), many);
+  const read = runtime.sessions.getSessions.bind(runtime.sessions);
+  async function whileReading(change: () => Promise<unknown>) {
+    let updated = false;
+    runtime.sessions.getSessions = async (auth, options) => {
+      const result = await read(auth, options);
+      if (options?.sessionId === other.id && !updated) { updated = true; await change(); }
+      return result;
+    };
+    try {
+      assert.deepEqual(await remote.queue('Id=' + other.id), []);
+      assert.ok(updated);
+    } finally { runtime.sessions.getSessions = read; }
+  }
+  await whileReading(() => other.post('Playing/Progress', indexed));
+  assert.deepEqual(await remote.queue('Id=' + other.id), indexed.NowPlayingQueue);
+  await whileReading(() => runtime.users.updatePolicy(viewer.Id, policy));
+  await runtime.users.updatePolicy(viewer.Id, { ...policy, EnableRemoteControlOfOtherUsers: true });
   await other.post('Playing/Progress', { ...indexed, NowPlayingQueue: [many[0], many[0]] });
   assert.deepEqual(await remote.queue('Id=' + other.id), []);
   await other.post('Playing/Progress', { ...indexed, NowPlayingQueue: [many[0], { Id: '3'.repeat(32), PlaylistItemId: 'gone' }] });
   await remote.queue('Id=' + other.id, 500);
   await other.post('Playing/Stopped', playing);
-  const read = runtime.sessions.getSessions.bind(runtime.sessions);
   const waiting = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   runtime.sessions.getSessions = async (auth, options) => {
     const result = await read(auth, options);

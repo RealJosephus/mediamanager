@@ -16,6 +16,32 @@ function itemId(item: unknown) {
   return item && typeof item === 'object' && 'Id' in item ? item.Id : undefined;
 }
 
+// Both player protocols can report a replacement queue without naming the
+// edit. A move keeps the occurrence set, an add or removal keeps the relative
+// order of every survivor. Ambiguous changes require a full refresh.
+function queueEvent(before: SessionInfo['NowPlayingQueue'], after: SessionInfo['NowPlayingQueue']) {
+  if (before.length === after.length && after.every((entry, index) => entry?.Id === before[index]?.Id &&
+      entry?.PlaylistItemId === before[index]?.PlaylistItemId)) return;
+  const [long, short] = before.length > after.length ? [before, after] : [after, before];
+  const positions = new Map<string, number>();
+  for (const [index, entry] of long.entries()) {
+    const id = entry?.PlaylistItemId;
+    if (typeof id !== 'string' || !id || positions.has(id)) return 'StateChange';
+    positions.set(id, index);
+  }
+  let last = -1;
+  for (const entry of short) {
+    const id = entry?.PlaylistItemId;
+    if (typeof id !== 'string') return 'StateChange';
+    const index = positions.get(id);
+    if (index == null || long[index]?.Id !== entry?.Id || (long.length !== short.length && index <= last)) return 'StateChange';
+    positions.delete(id);
+    last = index;
+  }
+  if (before.length === after.length) return 'PlaylistItemMove';
+  return before.length > after.length ? 'PlaylistItemRemove' : 'PlaylistItemAdd';
+}
+
 // Emby Web's session player consumes a single selected target. A full
 // SessionInfo replaces its player state, while TimeUpdate advances its clock.
 function playerEvent(previous: SessionInfo | undefined, current: SessionInfo, progress: boolean): PlayerEvent {
@@ -36,9 +62,8 @@ function playerEvent(previous: SessionInfo | undefined, current: SessionInfo, pr
   if (before.SubtitleStreamIndex !== after.SubtitleStreamIndex) changed.push('SubtitleTrackChange');
   if (before.CanSeek !== after.CanSeek || before.PlayMethod !== after.PlayMethod
       || before.LiveStreamId !== after.LiveStreamId) changed.push('StateChange');
-  if (!changed.length && (previous.NowPlayingQueue.length !== current.NowPlayingQueue.length ||
-      current.NowPlayingQueue.some((item, index) => item?.Id !== previous.NowPlayingQueue[index]?.Id ||
-        item?.PlaylistItemId !== previous.NowPlayingQueue[index]?.PlaylistItemId))) return full('StateChange');
+  const edit = queueEvent(previous.NowPlayingQueue, current.NowPlayingQueue);
+  if (edit && (edit !== 'PlaylistItemMove' || !changed.includes('ShuffleChange'))) changed.push(edit);
   if (changed.length) return full(changed.length === 1 ? changed[0] : 'StateChange');
   return { EventName: 'TimeUpdate', PositionTicks: after.PositionTicks };
 }
