@@ -28,3 +28,7 @@ export async function activate(context) {
 - `search(request, { signal })`: receives a `SubtitleSearchRequest` and returns an array of `SubtitleSearchResult` entries, each with a non-empty `id`.
 - `getSubtitles(id, { signal })`: returns a `SubtitleResponse` with owned `bytes` (`Uint8Array`), `format`, `language`, and optional `forced` / `hearingImpaired` flags.
 - Respect `options.signal` for cancellation; the host aborts admitted work when a request cancels or when the plugin is disabled or unloaded.
+
+Manual searches query all active providers that support the media type. They run concurrently and return each provider's results in provider order, even if a later provider finishes first. Each provider receives its own request and provider IDs. A failure from one provider leaves the other results available.
+
+Automatic downloads apply the library's disabled providers and fetcher order. They search sequentially and use the first match. Check `request.IsAutomated` to distinguish these calls.

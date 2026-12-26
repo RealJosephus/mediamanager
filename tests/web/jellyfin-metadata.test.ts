@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { administrator } from './fixtures/dashboard/administrator.mts';
 import { installFilmCatalog } from './fixtures/dashboard/film-catalog.mts';
+import { installCaptionSources } from './fixtures/dashboard/timed-text.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
@@ -257,7 +258,7 @@ test('Jellyfin Web searches, uploads, reopens and removes a subtitle on the scan
   async function tracks() {
     const item = await fixture.administratorRequest('/Users/' + fixture.userId + '/Items/' + film!.Id);
     assert.equal(item.status, 200);
-    const rows: Array<{ Type: string; Index: number; IsExternal: boolean; Path: string }> = (await item.json()).MediaStreams;
+    const rows: Array<{ Type: string; Index: number; IsExternal: boolean; IsHearingImpaired: boolean; Path: string }> = (await item.json()).MediaStreams;
     return rows.filter(row => row.Type === 'Subtitle' && row.IsExternal);
   }
   step = 'open subtitles';
@@ -309,6 +310,49 @@ test('Jellyfin Web searches, uploads, reopens and removes a subtitle on the scan
   await remove.waitFor({ state: 'detached' });
   assert.deepEqual(await tracks(), []);
   await assert.rejects(readFile(track.Path), { code: 'ENOENT' });
+  step = 'search two installed caption packages';
+  await installCaptionSources(fixture);
+  const search = '/Items/' + film.Id + '/RemoteSearch/Subtitles/';
+  async function findCaptions() {
+    await editor.locator('#selectLanguage').selectOption('eng');
+    const [found] = await Promise.all([response(search + 'eng', 'GET'), editor.locator('.btnSearchSubtitles').click()]);
+    assert.equal(found.status(), 200);
+    return await found.json() as Array<{ Id: string; ProviderName: string; Name: string; HearingImpaired: boolean }>;
+  }
+  const captions = await findCaptions();
+  assert.deepEqual(captions.map(row => [row.ProviderName, row.Name, row.HearingImpaired]), [
+    ['Cinema Dialogue', 'Theatrical dialogue', false], ['Cinema Captions', 'Accessible captions', true],
+  ]);
+  const selected = captions[1]!.Id;
+  assert.notEqual(captions[0]!.Id, selected);
+  const emby = await fixture.administratorRequest('/emby' + search + 'eng?IsHearingImpaired=true');
+  assert.equal(emby.status, 200);
+  assert.deepEqual((await emby.json()).map((row: { Id: string }) => row.Id), [selected]);
+  const matches = editor.locator('.subtitleResults');
+  await matches.getByText('Theatrical dialogue', { exact: true }).waitFor();
+  const accessible = matches.locator('.listItem').filter({ hasText: 'Accessible captions' });
+  await accessible.waitFor();
+  step = 'download the second provider result with the same opaque ID';
+  const [download] = await Promise.all([response(search + selected, 'POST'), accessible.locator('.btnDownload').click()]);
+  assert.equal(download.status(), 204);
+  await fixture.application.metadata!.drain();
+  const scanned = await tracks();
+  assert.equal(scanned.length, 1);
+  const saved = scanned[0]!;
+  assert.equal(saved.IsHearingImpaired, true);
+  assert.match(saved.Path, /\.en\.sdh\.srt$/u);
+  assert.equal(await readFile(saved.Path, 'utf8'), '1\n00:00:00,000 --> 00:00:02,000\n[Harbour bell]\n');
+  step = 'reopen with the selected provider disabled';
+  await editor.locator('.btnCancel').click();
+  await editor.waitFor({ state: 'hidden' });
+  await fixture.application.plugins.setEnabled('cinema-captions', false);
+  await page.reload();
+  await edit();
+  await editor.locator('.subtitleList button.btnDelete[data-index="' + saved.Index + '"]').waitFor();
+  assert.deepEqual(await findCaptions(), [captions[0]]);
+  await matches.getByText('Theatrical dialogue', { exact: true }).waitFor();
+  assert.equal(await accessible.count(), 0);
+  assert.deepEqual(await tracks(), scanned);
   assert.deepEqual(await readFile(film.Path), original);
-  check({ itemId: film.Id, index: track.Index, uploadBytes: buffer.length });
+  check({ itemId: film.Id, index: track.Index, uploadBytes: buffer.length, selected, storedIndex: saved.Index });
 });

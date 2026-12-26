@@ -100,9 +100,13 @@ export function copySubtitleProviderResult(method: string, result: unknown): Sub
 export async function searchRemoteSubtitles(providers: readonly SubtitleExtension[], item: SubtitleSearchItem, input: SubtitleSearchInput,
   options: { DisabledSubtitleFetchers?: readonly (string | null)[] | null; SubtitleFetcherOrder?: readonly (string | null)[] | null },
   { signal, onError }: { signal?: AbortSignal; onError(error: unknown): unknown }) {
+  signal?.throwIfAborted();
   const contentType = item.Type;
   if (contentType == null || !subtitleTypes.has(contentType) || item.VideoType != null && item.VideoType !== 'VideoFile') return [];
-  const disabled = options.DisabledSubtitleFetchers ?? [], configuredOrder = options.SubtitleFetcherOrder ?? [];
+  // Jellyfin's item search starts with an empty fetcher policy. Only the
+  // automatic downloader applies library preferences and stops on a match.
+  const policy = input.isAutomated ? options : {};
+  const disabled = policy.DisabledSubtitleFetchers ?? [], configuredOrder = policy.SubtitleFetcherOrder ?? [];
   const order = (provider: SubtitleExtension) => {
     const index = configuredOrder.indexOf(provider.name);
     return index < 0 ? Infinity : index;
@@ -120,16 +124,24 @@ export async function searchRemoteSubtitles(providers: readonly SubtitleExtensio
     RuntimeTicks: item.RunTimeTicks, IsPerfectMatch: input.isPerfectMatch ?? false, IsAutomated: input.isAutomated ?? false,
     ...(item.Type === 'Episode' ? { IndexNumberEnd: item.IndexNumberEnd, SeriesName: item.SeriesName } : {}),
   };
-  for (const provider of eligible) {
+  const search = async (provider: SubtitleExtension) => {
+    signal?.throwIfAborted();
     try {
       const found = await provider.search({ ...request, ProviderIds: { ...request.ProviderIds } }, { signal });
-      if (found.length) return found.map(({ id, ...entry }) => withNativeFloats({
+      signal?.throwIfAborted();
+      return found.map(({ id, ...entry }) => withNativeFloats({
         ...entry, Id: providerId(provider.name) + '_' + id, ProviderName: provider.name,
       }, ['CommunityRating', 'FrameRate']));
     } catch (error) {
       signal?.throwIfAborted();
       onError(error);
+      return [];
     }
+  };
+  if (!input.isAutomated) return (await Promise.all(eligible.map(search))).flat();
+  for (const provider of eligible) {
+    const results = await search(provider);
+    if (results.length) return results;
   }
   return [];
 }

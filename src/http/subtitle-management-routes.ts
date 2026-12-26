@@ -7,7 +7,6 @@ import { failureProperty, withCleanup } from '../core/operation-failure.js';
 import { lowerInvariant } from '../core/identity.js';
 import { VIDEO_TYPES, idKey, nonemptyId } from '../library/records.js';
 import { nativePathWithin, sameNativePath } from '../library/native-path.js';
-import { itemLibraryOptions } from '../library/options.js';
 import { internalImagePath } from '../metadata/image-paths.js';
 import { subtitleDestinations, saveSubtitle, downloadSubtitle, subtitleFormats } from '../playback/subtitle-storage.js';
 import { clrTrim } from '../metadata/whitespace.js';
@@ -182,8 +181,7 @@ export function registerSubtitleManagementRoutes(add: RouteRegistrar, services: 
     const impaired = context.embyClient ? booleanValue(queryValue(context.query, 'isHearingImpaired'), 'isHearingImpaired') : undefined;
     const active = providers();
     if (!active.length) return [];
-    const results = await searchRemoteSubtitles(active, item, context.queryInput, await itemLibraryOptions(library, item),
-      { signal: context.signal, onError });
+    const results = await searchRemoteSubtitles(active, item, context.queryInput, {}, { signal: context.signal, onError });
     if (!context.embyClient) return results;
     return results.flatMap(({ Forced, HearingImpaired, ...row }) => {
       if (forced !== undefined && forced !== Forced || impaired !== undefined && impaired !== HearingImpaired) return [];
