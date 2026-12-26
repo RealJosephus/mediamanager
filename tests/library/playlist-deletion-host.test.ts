@@ -85,7 +85,7 @@ test('postgres: a playlist deletion review binds the account and committed membe
   assert.equal(await request(id(1), tag), 412);
   assert.equal((await value.state()).sourceExists, true);
   assert.equal((await value.state()).databaseExists, true);
-  assert.deepEqual(value.events, []);
+  assert.equal(value.events.length, 0);
   const changed = await request.review(id(1));
   assert.equal(changed.status, 200);
   assert.deepEqual(await changed.json(), { Paths: [] });

@@ -86,4 +86,4 @@ test('invalid search contracts roll back earlier registrations', async t => {
     await assert.rejects(host.install(directory), /search/i);
     assert.deepEqual(host.entries('search'), []);
   }
-}
+});

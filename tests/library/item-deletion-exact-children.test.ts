@@ -24,12 +24,12 @@ test('reviewing a folder deletion binds the current descendant rows independentl
   const before = await review(), form = await metadataEditRevision(database, parentId);
   assert.ok(before);
   assert.deepEqual(await review(), before);
-  assert.equal(await database.update('BaseItems', { Id: childId }, { Name: 'New child title' }), 1);
+  assert.equal(await database.update('BaseItems', { Id: childId }, { Name: 'New child title' }), 1n);
   const changed = await review();
   assert.ok(changed);
   assert.notDeepEqual(changed, before);
   assert.deepEqual(await metadataEditRevision(database, parentId), form);
-  assert.equal(await database.update('BaseItems', { Id: childId }, { ParentId: null }), 1);
+  assert.equal(await database.update('BaseItems', { Id: childId }, { ParentId: null }), 1n);
   assert.notDeepEqual(await review(), changed);
   assert.deepEqual(external, []);
   assert.deepEqual(removed, []);
