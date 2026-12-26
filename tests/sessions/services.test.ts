@@ -14,6 +14,7 @@ import { tableDefinition } from '../../src/database/model.js';
 import { fixtureRow } from '../database/fixtures.ts';
 import { UserDataService, hydrateItem, guidN, sameGuid, userDataKeys, readUserData, saveUserData, itemVersions, applyVersionUserData, userDataDto } from '../../src/sessions/user-data.js';
 import { SessionService } from '../../src/sessions/service.js';
+import { buildPluginCapabilities } from '../../src/plugins/plugin-context.js';
 import { stringifyNativeJson } from '../../src/core/json.js';
 import reference from './fixtures/http-reference.json' with { type: 'json' };
 import { nativeGuid } from '../../src/users/native.js';
@@ -184,6 +185,42 @@ test('playback resets both saved indices for a reported disabled selection after
       assert.deepEqual(await read(SECOND, ITEM), [[2, -1, 0n]]);
       assert.deepEqual(await read(USER, ALTERNATE), [[2, -1, 0n]]);
     }
+  } finally { await sessions.close(); await db.close(); }
+});
+
+test('plugin imports expose only playback history and keep the writer and other accounts private', async t => {
+  const db = await createPostgresTestDatabase(t, 'plugin_history');
+  const { sessions, library, userData } = await services(db);
+  try {
+    const item = await library.getItemRecord(ITEM);
+    assert.ok(item);
+    const api = buildPluginCapabilities({ userData }).userData!;
+    const seed = Object.freeze({ Id: ITEM, Type: item.Type });
+    await userData.setFavorite(USER, ITEM, true);
+    await userData.playback({ Id: SECOND }, item, 'progress', { PositionTicks: 36000000000n });
+    const second = await userData.readTransient(SECOND, item);
+    const first = await api.readTransient(USER, seed);
+    assert.deepEqual(Object.keys(first).sort(), ['LastPlayedDate', 'PlayCount', 'Played']);
+    const events: UserDataSavedEvent[] = [];
+    userData.on('UserDataSaved', event => events.push(event));
+    const result = await api.mutate(USER, seed, async function (draft) {
+      assert.equal(arguments.length, 1);
+      assert.deepEqual(draft, first);
+      await Promise.resolve();
+      Object.assign(draft, { PlayCount: 7, Played: true, IsFavorite: false, PlaybackPositionTicks: 200n });
+    }, 'Import');
+    assert.equal(result, undefined);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].SaveReason, 'Import');
+    assert.equal(events[0].UserData.PlayCount, 7);
+    assert.equal(events[0].UserData.IsFavorite, true);
+    assert.equal(events[0].UserData.PlaybackPositionTicks, 0n);
+    assert.equal(Object.hasOwn(seed, 'UserData'), false);
+    assert.deepEqual(await userData.readTransient(SECOND, item), second);
+    await assert.rejects(api.mutate(USER, seed, draft => { draft.PlayCount = Number.NaN; }, 'Import'), /Invalid imported/);
+    await assert.rejects(api.mutate(USER, seed, () => { throw new Error('Rejected draft'); }, 'Import'), /Rejected draft/);
+    assert.equal(events.length, 1);
+    assert.deepEqual(await api.readTransient(USER, seed), { ...first, Played: true, PlayCount: 7 });
   } finally { await sessions.close(); await db.close(); }
 });
 

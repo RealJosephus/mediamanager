@@ -4,6 +4,7 @@ export type {
   PluginChannelImagesCapability,
   PluginChannelReference,
   PluginConfigurationPage,
+  PluginFileSystem,
   PluginLibraryRepositoryCapability,
   PluginLogger,
   PluginSimilarItem,

@@ -69,6 +69,57 @@ test('buildPluginCapabilities exposes narrowed domain contracts and excludes raw
   assert.equal(withFiles.metadataFiles?.spoolRoot, '/spool');
 });
 
+test('domain capabilities keep their receivers but drop nested stores, adapters and session handles', async () => {
+  let releases = 0, closed = 0;
+  const byId = new Map([['item', { Id: 'item' }]]);
+  const sensitive = { store: {}, configuration: { secret: true }, database: {}, sessions: {}, close() { closed++; } };
+  class Catalog {
+    #count = 9n;
+    store = sensitive;
+    options = sensitive;
+    async countSeasonEpisodes() { return this.#count; }
+    async queryProviderItemsBatch() {
+      return { ...sensitive, state: { ...sensitive, byId, async dispose() { releases++; } }, candidateIds: ['item'], total: 1 };
+    }
+  }
+  const catalog = new Catalog();
+  const storage = { ...sensitive, resolve() { return { adapter: sensitive }; }, stat() { return { size: 12 }; } };
+  const tuner = { Id: 'one', Type: 'network', Url: null, TunerCount: 1 };
+  const api = buildPluginCapabilities({
+    library: catalog, fileSystem: { ...storage, vfs: storage }, metadataVfs: storage,
+    metadataIdentityMap: { ...sensitive, resolve: () => '/media' },
+    userData: sensitive,
+    mediaSegments: { ...sensitive, async providerEnabled() { return true; } },
+    mediaAnalysis: { ...sensitive, async readFingerprint() { return [1]; } },
+    liveTvSources: { ...sensitive, async clearListingsCache() {} },
+    liveTv: { ...sensitive, admitRead() { return { ...sensitive, release() { releases++; },
+      async getConfiguration() { return { TunerHosts: [tuner], ListingProviders: [{ Password: 'private' }] }; } }; } },
+  });
+  const batch = await api.library!.queryProviderItemsBatch!({ types: ['Movie'] });
+  assert.deepEqual(batch.candidateIds, ['item']);
+  assert.deepEqual(batch.state.byId, byId);
+  assert.notEqual(batch.state.byId, byId);
+  const access = api.liveTv!.admitRead();
+  for (const projected of [api.fileSystem!, api.metadataFiles!.vfs, api.metadataFiles!.identityMap!,
+    api.mediaAnalysis!, api.mediaSegments!, api.library!, api.userData!, api.liveTv!, api.liveTvSources!, access, batch.state]) {
+    assert.ok(Object.isFrozen(projected));
+    for (const key of ['store', 'database', 'sessions', 'configuration', 'options', 'vfs', 'close']) {
+      assert.ok(!(key in projected), 'Unexpected capability ' + key);
+    }
+  }
+  assert.ok(!('resolve' in api.fileSystem!));
+  assert.ok(!('resolve' in api.metadataFiles!.vfs));
+  assert.equal(await api.library!.countSeasonEpisodes!(testDouble({})), 9n);
+  assert.equal(await api.mediaSegments!.providerEnabled('one', 'name'), true);
+  assert.deepEqual(await access.getConfiguration(), { TunerHosts: [tuner] });
+  assert.notEqual((await access.getConfiguration())!.TunerHosts![0], tuner);
+  access.release(); access.release();
+  await assert.rejects(access.getConfiguration(), /released/);
+  await Promise.all([batch.state.dispose(), batch.state.dispose()]);
+  assert.equal(releases, 2);
+  assert.equal(closed, 0);
+});
+
 test('the global segment scan and the provider schedule serialize access to the analysis cache', async () => {
   type Context = Parameters<typeof activateSegments>[0];
   const ready = Promise.withResolvers<Parameters<Context['onReady']>[0]>();

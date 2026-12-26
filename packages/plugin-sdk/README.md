@@ -53,6 +53,14 @@ return source.extract({ kind: 'video', ordinal: video.ordinal, offset: 100000000
 
 The returned image contains `bytes` and `mimeType`. An aborted open signal also revokes subsequent extractions from that source. Disabling or replacing the plugin revokes all its frame handles and waits for pending operations to release their inputs.
 
+## Domain capabilities
+
+The host provides mapped file operations through `fileSystem` and separate access to metadata and source media through `metadataFiles`. A resolved identity is an access path. Storage adapters, mount registries and service shutdown belong to the host.
+
+Library maintenance queries return bounded batches. Release each batch with `await batch.state.dispose()` in a `finally` block. Release the reader returned by `liveTv.admitRead()` after reading its tuner configuration.
+
+Metadata importers can use `userData.readTransient` and `userData.mutate(userId, item, change, 'Import')`. The callback receives a private copy of `Played`, `PlayCount` and `LastPlayedDate`. The host commits those fields together and emits the user data event. Throwing from the callback rolls back the import.
+
 ## Similar item providers
 
 Register a `PluginSimilarProvider` from `@mediamanager/plugin-sdk/plugin-context`. A local provider implements `getItems` and returns existing library items identified by `Id`. A remote provider implements `getReferences` and returns external identifiers. Configure its name in the library's similar item providers to enable remote lookup. The server resolves identifiers against the catalog and checks viewer access before returning results.

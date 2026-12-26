@@ -1,5 +1,5 @@
 import { failureProperty } from '../core/operation-failure.js';
-import type { MetadataChildrenLibrary } from '../library/metadata-children.js';
+import { libraryAccess, operations, segmentAccess, tunerAccess, userDataAccess } from './domain-capabilities.js';
 import type { AnalyzableChapter, AnalyzableMediaItem } from '../library/media-segment-service.js';
 import type { CohortLinkStore } from '../library/native-item-cohort.js';
 import type { NativeItemEntity } from '../library/native-item-entity.js';
@@ -141,7 +141,7 @@ export interface PluginLogger {
 export interface PluginMetadataFilesCapability {
   /** Read the source media via its own mapping, separate from metadata destinations. */
   readonly media?: Pick<VirtualFileSystem, 'stat' | 'openRead'>;
-  readonly vfs: Pick<VirtualFileSystem, 'stat' | 'openRead' | 'write' | 'delete' | 'mkdir' | 'resolve' | 'capabilities'>;
+  readonly vfs: Pick<VirtualFileSystem, 'stat' | 'openRead' | 'write' | 'delete' | 'mkdir' | 'capabilities'>;
   readonly identityMap?: Pick<IdentityAccessMap, 'resolve'>;
   readonly spoolRoot?: string | null;
 }
@@ -176,7 +176,6 @@ export interface PluginMediaAnalysisCapability {
 }
 
 export interface PluginLibraryRepositoryCapability {
-  readonly options?: MetadataChildrenLibrary['options'];
   validateChildren?(
     item: NativeItemEntity,
     options: {
@@ -226,10 +225,16 @@ export interface PluginChannelImagesCapability {
   read(item: PluginChannelReference, type: string | number | undefined, signal?: AbortSignal): Promise<Awaited<ReturnType<ChannelProvider['getChannelImage']>>>;
 }
 
+const fileOperations = ['accessPath', 'stat', 'lstat', 'getSpace', 'realpath', 'readdir', 'readFile', 'openRead',
+  'createReadStream', 'writeFile', 'mkdir', 'mkdtemp', 'unlink', 'rmdir', 'rm', 'rename', 'open'] as const;
+export type PluginFileSystem = Pick<StorageFileSystem, typeof fileOperations[number]> & {
+  copyFile(source: string, destination: string): Promise<void>;
+};
+
 export interface PluginCapabilities {
   readonly liveTv?: TunerConfigurationService;
   readonly liveTvSources?: { clearListingsCache(type: string, remove: (id: string) => Promise<void>): Promise<void> };
-  readonly fileSystem?: StorageFileSystem;
+  readonly fileSystem?: PluginFileSystem;
   readonly metadataFiles?: PluginMetadataFilesCapability;
   readonly users?: PluginUsersCapability;
   readonly userData?: PluginUserDataCapability;
@@ -336,19 +341,35 @@ export function buildPluginCapabilities(raw: unknown): PluginCapabilities {
   const assign = (key: string, value: unknown) => {
     if (value !== undefined) capabilities[key] = value;
   };
-  assign('liveTv', get('liveTv'));
-  assign('liveTvSources', get('liveTvSources'));
-  assign('fileSystem', get('fileSystem'));
+  const liveTv = get('liveTv') as PluginCapabilities['liveTv'];
+  const liveTvSources = get('liveTvSources') as PluginCapabilities['liveTvSources'];
+  const fileSystem = get('fileSystem') as PluginFileSystem | undefined;
+  const library = get('library') as PluginLibraryRepositoryCapability | undefined;
+  const segments = get('mediaSegments') as PluginMediaSegmentsCapability | undefined;
+  if (liveTv?.admitRead) assign('liveTv', tunerAccess(liveTv));
+  if (liveTvSources) assign('liveTvSources', operations(liveTvSources, ['clearListingsCache']));
+  if (fileSystem) assign('fileSystem', Object.freeze({
+    ...operations(fileSystem, fileOperations),
+    ...(typeof fileSystem.copyFile === 'function' && {
+      copyFile: (source: string, destination: string) => fileSystem.copyFile(source, destination),
+    }),
+  }));
   if (metadataVfs) {
     const media: PluginMetadataFilesCapability['media'] = mediaVfs && typeof mediaVfs.stat === 'function' && typeof mediaVfs.openRead === 'function'
       ? Object.freeze({ stat: mediaVfs.stat.bind(mediaVfs), openRead: mediaVfs.openRead.bind(mediaVfs) }) : undefined;
-    assign('metadataFiles', Object.freeze({ vfs: metadataVfs, media, identityMap: metadataIdentityMap, spoolRoot }));
+    assign('metadataFiles', Object.freeze({
+      vfs: operations(metadataVfs, ['stat', 'openRead', 'write', 'delete', 'mkdir', 'capabilities']),
+      media, identityMap: metadataIdentityMap && operations(metadataIdentityMap, ['resolve']), spoolRoot,
+    }));
   }
   assign('users', users);
-  assign('userData', rawUserData);
-  assign('library', get('library'));
-  assign('mediaSegments', get('mediaSegments'));
-  assign('mediaAnalysis', mediaAnalysis);
+  if (rawUserData) assign('userData', userDataAccess(rawUserData));
+  if (library) assign('library', libraryAccess(library));
+  if (segments) assign('mediaSegments', segmentAccess(segments));
+  if (mediaAnalysis) assign('mediaAnalysis', Object.freeze({
+    ...operations(mediaAnalysis, ['readFingerprint', 'readCreditFrames']),
+    canReadPublishedIntroSkipper: mediaAnalysis.canReadPublishedIntroSkipper,
+  }));
   assign('mediaFrames', get('mediaFrames'));
   assign('channelImages', get('channelImages'));
   assign('folderArtwork', get('folderArtwork'));
