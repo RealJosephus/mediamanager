@@ -44,7 +44,7 @@ export interface LiveTvConsumer extends LiveTvCandidate {
 export interface LiveTvChannelItem {
   Id: string;
   Type: string;
-  SourceType?: string | null;
+  SourceType?: string | number | null;
   Path?: string | null;
   ServiceName?: string | null;
   ExternalId?: string | null;
