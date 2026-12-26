@@ -271,6 +271,9 @@ test('Emby linked sections preserve membership, occurrence IDs and paging across
   const tracks = ['6', '7', '5'].map(wire);
   const playlist = await create('/Playlists?Name=Ordered%20listening&UserId=' + reader.Id + '&Ids=' + tracks.join(','), readerToken);
   const boxset = await create('/Collections?Name=Controlled%20cinema&Ids=' + wire('17'), administrator);
+  const saved = await request('/Playlists/' + playlist, readerToken);
+  assert.equal(saved.status, 200, saved.text);
+  assert.deepEqual(JSON.parse(saved.text), { Shares: [], OpenAccess: false, ItemIds: tracks });
   const home = '/Users/' + reader.Id + '/HomeSections';
   const title = 'Linked section';
   let section: string | undefined;
@@ -283,6 +286,12 @@ test('Emby linked sections preserve membership, occurrence IDs and paging across
     }
   };
   type Entry = { Name: string; Id: string; PlaylistItemId?: string; ListItemEntryId?: string };
+  const members = async (path: string) => {
+    const result = await request(path, readerToken);
+    assert.equal(result.status, 200, path + ' ' + result.text);
+    const data: { Items: Entry[]; TotalRecordCount: number } = JSON.parse(result.text);
+    return data.Items.map(({ Id, PlaylistItemId, ListItemEntryId }) => ({ Id, PlaylistItemId, ListItemEntryId }));
+  };
   const read = async (suffix = 'Limit=10') => {
     const result = await request('/Users/' + reader.Id + '/Sections/' + section + '/Items?' + suffix, readerToken);
     assert.equal(result.status, 200, result.text);
@@ -296,6 +305,15 @@ test('Emby linked sections preserve membership, occurrence IDs and paging across
   ] as const) {
     await save(kind, { ParentId: parent });
     const whole = await read();
+    if (kind === 'playlist') {
+      const standard = await members('/Playlists/' + parent + '/Items?UserId=' + reader.Id);
+      const direct = await members('/Users/' + reader.Id + '/Items?ParentId=' + parent + '&Recursive=false&CollapseBoxSetItems=false');
+      const linked = whole.Items.map(({ Id, PlaylistItemId, ListItemEntryId }) => ({ Id, PlaylistItemId, ListItemEntryId }));
+      assert.deepEqual({ standard: standard.map(row => row.Id), direct: direct.map(row => row.Id),
+        linked: linked.map(row => row.Id) }, { standard: tracks, direct: tracks, linked: tracks });
+      assert.deepEqual(standard, direct);
+      assert.deepEqual(linked, direct);
+    }
     assert.equal(whole.TotalRecordCount, ids.length, kind);
     assert.deepEqual(whole.Items.map(item => item.Id), ids, kind);
     const handles = new Map(whole.Items.map(item => [item.Id, item.PlaylistItemId]));
