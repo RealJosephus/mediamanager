@@ -12,7 +12,7 @@ import { parseLosslessJson, stringifyNativeJson } from '../../src/core/json.js';
 import { readNativeMediaSourceInfoList } from '../../src/playback/live-stream-info.js';
 import { normalizeChannelMediaSources, readChannelStaticMediaSources, channelMediaSourceCachePath } from '../../src/library/channel-static-media-sources.js';
 import { newNativeItemEntity } from '../../src/library/native-item-entity.js';
-import { dtoOptions, projectItem } from '../../src/library/dto.js';
+import { dtoOptions, inheritedOriginalLanguage, projectItem } from '../../src/library/dto.js';
 import { idKey } from '../../src/library/records.js';
 import { testFileSystem } from '../storage/plugin-files.ts';
 import { makeInput } from './fixtures/channel-static-media-sources/input.mts';
@@ -53,6 +53,7 @@ test('saved Channel media sources match actual file reader, normalization, BaseI
     current = await currentNativeReference(); report.preparation = current.preparation;
     report.sourceBindings = await current.sourceBindings(['src/Jellyfin.LiveTv/Channels/ChannelManager.cs',
       'MediaBrowser.Controller/Entities/BaseItem.cs', 'MediaBrowser.Controller/Entities/Video.cs', 'MediaBrowser.Controller/Channels/Channel.cs',
+      'MediaBrowser.Controller/Entities/TV/Episode.cs', 'MediaBrowser.Controller/Entities/TV/Season.cs',
       'Emby.Server.Implementations/Library/MediaSourceManager.cs', 'Emby.Server.Implementations/Dto/DtoService.cs',
       'Emby.Server.Implementations/Library/MediaStreamSelector.cs', 'Jellyfin.Data/UserEntityExtensions.cs', 'src/Jellyfin.Extensions/ReadOnlyListExtension.cs',
       'MediaBrowser.Controller/Library/VersionPlaybackSelector.cs', 'MediaBrowser.Model/Dto/MediaSourceInfo.cs',
@@ -65,6 +66,23 @@ test('saved Channel media sources match actual file reader, normalization, BaseI
     for (const flag of ['actualChannelManagerSavedReader', 'actualBaseItemMediaSources', 'actualMediaSourceManager', 'actualDtoService', 'actualTypedMapper', 'nativeLibraryAndUserDataLookupsControlled']) assert.equal(native![flag], true, flag);
     for (const flag of ['nativeDatabaseOpened', 'originalMediaOpened', 'recordingOrTranscodingStarted']) assert.equal(native![flag], false, flag);
     for (const assembly of native!.assemblies) assert.equal(hash(await readFile((assembly.filename as Parameters<typeof readFile>[0]))), assembly.sha256);
+    const series = Object.assign(newNativeItemEntity('MediaBrowser.Controller.Entities.TV.Series'), { Id: input.visibleId, OriginalLanguage: 'zho' });
+    const season = Object.assign(newNativeItemEntity('MediaBrowser.Controller.Entities.TV.Season'),
+      { Id: input.alternateId, SeriesId: series.Id, ParentId: series.Id, OriginalLanguage: 'eng' });
+    const episode = Object.assign(newNativeItemEntity('MediaBrowser.Controller.Entities.TV.Episode'),
+      { Id: input.itemId, SeriesId: series.Id, ParentId: season.Id });
+    const byId = new Map([[idKey(series.Id), series], [idKey(season.Id), season]]);
+    const languages = [inheritedOriginalLanguage(episode, byId), inheritedOriginalLanguage(season, byId)];
+    episode.SeriesId = input.missingId;
+    languages.push(inheritedOriginalLanguage(episode, byId));
+    episode.SeriesId = '0'.repeat(32);
+    languages.push(inheritedOriginalLanguage(episode, byId));
+    Object.assign(episode, { OriginalLanguage: '' });
+    languages.push(inheritedOriginalLanguage(episode, byId));
+    Object.assign(episode, { OriginalLanguage: 'eng' });
+    languages.push(inheritedOriginalLanguage(episode, byId));
+    assert.deepEqual(native!.languages, ['zho', 'eng', null, 'zho', '', 'eng']);
+    assert.deepEqual(languages, native!.languages);
     fixture = await openScenario(input);
     for (const [index, sample] of input.cases.entries()) {
       const expected = native!.results[index]; assert.equal(fixtureValue(expected, "name"), sample.name); assert.equal(fixtureValue(expected, "cacheSha256After"), fixtureValue(expected, "cacheSha256"));

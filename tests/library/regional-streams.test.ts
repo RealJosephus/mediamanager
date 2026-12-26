@@ -1,6 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeLanguage, selectDefaultTracks } from '../../src/library/media-streams.js';
+import { inheritedOriginalLanguage } from '../../src/library/dto.js';
+import type { DtoItem } from '../../src/library/dto-contracts.js';
+import { newNativeItemEntity } from '../../src/library/native-item-entity.js';
+import { idKey } from '../../src/library/records.js';
+
+test('playback resolves owner chains without rewriting stored languages or following cycles', () => {
+  const series = Object.assign(newNativeItemEntity('MediaBrowser.Controller.Entities.TV.Series'), {
+    Id: 'f80d6743-c285-4b99-87c7-60109dbbd7bb', OriginalLanguage: 'zho',
+  });
+  const episode = Object.assign(newNativeItemEntity('MediaBrowser.Controller.Entities.TV.Episode'), {
+    Id: '1'.repeat(32), SeriesId: series.Id,
+  });
+  const clip = Object.assign(newNativeItemEntity('MediaBrowser.Controller.Entities.Video'), {
+    Id: '2'.repeat(32), OwnerId: episode.Id, ExtraType: 'Clip',
+  });
+  const trailer = Object.assign(newNativeItemEntity('MediaBrowser.Controller.Entities.Video'), {
+    Id: '3'.repeat(32), OwnerId: clip.Id, ExtraType: 'Trailer', OriginalLanguage: 'eng',
+  });
+  const byId = new Map<string, DtoItem>();
+  for (const item of [trailer, clip, episode, series]) byId.set(idKey(item.Id), item);
+  assert.equal(inheritedOriginalLanguage(trailer, byId), 'zho');
+  byId.delete(idKey(series.Id));
+  assert.equal(inheritedOriginalLanguage(trailer, byId), null);
+  clip.OwnerId = trailer.Id;
+  assert.equal(inheritedOriginalLanguage(trailer, byId), null);
+  assert.equal(trailer.OriginalLanguage, 'eng');
+});
 
 test('regional playback preferences fall back to the base-language audio and subtitle tracks', () => {
   const source: Parameters<typeof selectDefaultTracks>[0] = {

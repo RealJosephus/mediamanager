@@ -14,7 +14,7 @@ import type { CollectionState } from './collection-membership.js';
 import { canDeleteItem, hasFileProtocol } from './delete-permission.js';
 import { requireNativeList } from './item-relations.js';
 import { parseQuery, resolveOfficialRatingRanges, binaryCompare, type EmbyFacetPage, type EmbyTagPage } from './query.js';
-import { dtoOptions, prefetchPostgresDtoRelations, projectItem, projectUserData, projectSearchHints, mediaSources } from './dto.js';
+import { dtoOptions, inheritedOriginalLanguage, prefetchPostgresDtoRelations, projectItem, projectUserData, projectSearchHints, mediaSources } from './dto.js';
 import { sortMediaSources } from './media-versions.js';
 import { selectDefaultTracks } from './media-streams.js';
 import { nativePathWithin, sameNativePath } from './native-path.js';
@@ -4658,15 +4658,27 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return items.filter(item => allowed.has(idKey(item.Id)));
   }
 
-  async getItemRecord(id: unknown, { user = null, embyClient = false }: { user?: LibraryUser | null; embyClient?: boolean } = {}): Promise<NativeItemEntity> {
+  async #readVisibleRecord<Result>(id: unknown, user: LibraryUser | null, embyClient: boolean,
+    project: (item: DtoItem, state: LibraryQueryState) => Result | PromiseLike<Result>): Promise<Result> {
     const requested = guid(id);
-    return this.#runWithStates(async db => {
+    return this.#runWithStates<Result>(async db => {
       const normalized = embyClient ? (await this.#embyAlbumFolders(db, user, [requested])).get(idKey(requested)) ?? requested : requested;
       const state = await this.#loadPostgresItemState(db, nonemptyId(normalized) ? [normalized] : [], user, { includeFolderStats: false });
       const item = nonemptyId(normalized) ? state.byId.get(idKey(normalized)) : state.items.find(item => item.Type === 'UserRootFolder');
       const visible = item && (!user || await this.#postgresStandaloneVisible(db, item, user, state));
       if (!visible) throw libraryError(404, 'Item not found.');
-      return this.#rememberRecord(item);
+      return project(item, state);
+    });
+  }
+
+  getItemRecord(id: unknown, { user = null, embyClient = false }: { user?: LibraryUser | null; embyClient?: boolean } = {}): Promise<NativeItemEntity> {
+    return this.#readVisibleRecord(id, user, embyClient, item => this.#rememberRecord(item));
+  }
+
+  getPlaybackContext(id: unknown, { user = null }: { user?: LibraryUser | null } = {}) {
+    return this.#readVisibleRecord(id, user, false, async (item, state) => {
+      const data = user ? state.userData?.get(idKey(item.Id)) ?? await readUserData(state.db, user.Id, item) : undefined;
+      return { item: this.#rememberRecord(item), data, originalLanguage: inheritedOriginalLanguage(item, state.byId) };
     });
   }
 
@@ -5032,7 +5044,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         if (source.SupportsDirectStream) source.SupportsDirectStream = source.Protocol === 'File'
           || source.Protocol === 'Http' && source.Path != null && !source.Path.toLowerCase().includes('.m3u');
         if (user) {
-          selectDefaultTracks(source, item, user, state.userData?.get(idKey(item.Id)) ?? await readUserData(db, user.Id, item));
+          selectDefaultTracks(source, item, user, state.userData?.get(idKey(item.Id)) ?? await readUserData(db, user.Id, item),
+            inheritedOriginalLanguage(item, state.byId));
           if (item.MediaType === 'Audio') source.SupportsTranscoding = readerPolicy(user).EnableAudioPlaybackTranscoding;
           else if (item.MediaType === 'Video') {
             source.SupportsTranscoding = readerPolicy(user).EnableVideoPlaybackTranscoding;

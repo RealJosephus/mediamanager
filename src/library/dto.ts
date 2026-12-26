@@ -435,6 +435,26 @@ function knownRemoteProtocol(value: unknown) {
 
 type MediaSourceReadState = Pick<DtoState, 'db' | 'byId' | 'links' | 'ancestors' | 'dtoRelations' | 'userData' | 'projectedSegmentFlags'>;
 
+// Keep the stored DTO language separate from the language used to select audio.
+// Jellyfin resolves an episode's series directly, even when its season has a
+// language of its own. A trailer always follows its owner, including a null result.
+export function inheritedOriginalLanguage(item: DtoItem, byId: ReadonlyMap<string, DtoItem>): string | null {
+  let current: DtoItem | undefined = item;
+  const visited = new Set<string>();
+  while (current) {
+    if (current.Type === 'Episode' || current.Type === 'Season') {
+      return current.OriginalLanguage ?? resolveSeries(current, byId)?.OriginalLanguage ?? null;
+    }
+    if (!VIDEO_TYPES.has(current.Type)) return current.OriginalLanguage ?? null;
+    if (extraType(current) !== 'Trailer' && current.OriginalLanguage != null) return current.OriginalLanguage;
+    const owner = idKey(current.OwnerId);
+    if (!nonemptyId(owner) || visited.has(owner)) return null;
+    visited.add(owner);
+    current = byId.get(owner);
+  }
+  return null;
+}
+
 const discContainerTypes: ReadonlySet<unknown> = new Set(['Dvd', 'BluRay', 'Iso']);
 async function mediaSource(item: DtoItem, queriedItem: DtoItem, type: MediaVersionType, prefix: string | null, state: MediaSourceReadState,
   user: DtoUserOption, options: DtoOptions, enablePathSubstitution: boolean) {
@@ -476,7 +496,7 @@ async function mediaSource(item: DtoItem, queriedItem: DtoItem, type: MediaVersi
   if (VIDEO_TYPES.has(item.Type)) Object.assign(source, { VideoType: item.VideoType ?? 'VideoFile', IsoType: item.IsoType, Video3DFormat: item.Video3DFormat, Timestamp: item.Timestamp });
   if (source.Bitrate == null) { const bitrate = source.MediaStreams.filter(stream => !stream.IsExternal).reduce((sum, stream) => (sum + (stream.BitRate ?? 0)) | 0, 0); if (bitrate > 0) source.Bitrate = bitrate; }
   if (user) {
-    const originalLanguage = queriedItem.OriginalLanguage || (queriedItem.Type === 'Episode' ? state.ancestors(queriedItem).find(parent => parent.OriginalLanguage)?.OriginalLanguage : undefined);
+    const originalLanguage = inheritedOriginalLanguage(queriedItem, state.byId);
     selectDefaultTracks(source, queriedItem, user, state.userData?.get(idKey(queriedItem.Id)) ?? await readUserData(state.db, user.Id, queriedItem), originalLanguage);
   }
   return source;
@@ -523,7 +543,7 @@ export async function mediaSources<State extends MediaSourceReadState>(item: Dto
         sources = sources.filter(source => !identities.has(source) || visible.has(idKey(identities.get(source))));
         if (sources.length) {
           const data = state.userData?.get(idKey(item.Id)) ?? await readUserData(state.db, user.Id, item);
-          const originalLanguage = item.OriginalLanguage || (item.Type === 'Episode' ? state.ancestors(item).find(parent => parent.OriginalLanguage)?.OriginalLanguage : undefined);
+          const originalLanguage = inheritedOriginalLanguage(item, state.byId);
           for (const source of sources) {
             selectDefaultTracks(source, item, user, data, originalLanguage);
             if (item.MediaType === 'Audio') source.SupportsTranscoding = viewerPolicy(user).EnableAudioPlaybackTranscoding === true;

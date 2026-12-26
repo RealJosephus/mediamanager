@@ -20,6 +20,7 @@ using MediaBrowser.Controller.Channels;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.LiveTv;
 using MediaBrowser.Controller.MediaSegments;
@@ -88,6 +89,12 @@ foreach (var sample in input.GetProperty("cases").EnumerateArray()) {
         var candidate = new Video { Id = Guid.Parse(id.GetString()!), Name = "Bounded source", Path = Path.Combine(sampleRoot, id.GetString()! + ".mkv") }; entities.Add(candidate.Id, candidate);
     }
     bool Flag(string name) => sample.TryGetProperty(name, out var value) && value.GetBoolean();
+    if (sample.TryGetProperty("extra", out var extra)) {
+        item.ExtraType = Enum.Parse<MediaBrowser.Model.Entities.ExtraType>(extra.GetString()!);
+        if (Flag("owned")) item.OwnerId = visible.Id;
+        if (Flag("ownLanguage")) item.OriginalLanguage = Flag("owned") ? "eng" : "zho";
+        visible.OriginalLanguage = "zho";
+    }
     if (Flag("linked")) item.LinkedAlternateVersions = [new LinkedChild { ItemId = alternate.Id }];
     var queried = Flag("queryAlternate") ? alternate : item;
     var calls = new List<object>();
@@ -192,12 +199,30 @@ foreach (var sample in input.GetProperty("normalizeCases").EnumerateArray()) {
     var result = Observe(() => ((IReadOnlyList<MediaSourceInfo>)normalize.Invoke(null, [item, sources])!).Select(Project).ToArray());
     normalization.Add(new { result, after = sources.Select(Project).ToArray() });
 }
+var series = new Series { Id = input.GetProperty("visibleId").GetGuid(), OriginalLanguage = "zho" };
+var season = new Season { Id = input.GetProperty("alternateId").GetGuid(), SeriesId = series.Id, ParentId = series.Id, OriginalLanguage = "eng" };
+var episode = new Episode { Id = input.GetProperty("itemId").GetGuid(), SeriesId = series.Id, ParentId = season.Id };
+BaseItem.LibraryManager = Stub.Make<ILibraryManager>((method, values) => {
+    if (method.Name != "GetItemById") throw new InvalidOperationException("Unexpected original language dependency: " + method.Name);
+    var id = (Guid)values![0]!;
+    if (id == season.Id) return season;
+    return id == series.Id ? series : null;
+});
+var languages = new List<string?> { episode.GetInheritedOriginalLanguage(), season.GetInheritedOriginalLanguage() };
+episode.SeriesId = input.GetProperty("missingId").GetGuid();
+languages.Add(episode.GetInheritedOriginalLanguage());
+episode.SeriesId = Guid.Empty;
+languages.Add(episode.GetInheritedOriginalLanguage());
+episode.OriginalLanguage = "";
+languages.Add(episode.GetInheritedOriginalLanguage());
+episode.OriginalLanguage = "eng";
+languages.Add(episode.GetInheritedOriginalLanguage());
 var assemblies = new[] { typeof(ChannelManager).Assembly, typeof(MediaSourceManager).Assembly, typeof(Video).Assembly, typeof(MediaSourceInfo).Assembly, typeof(BaseItemMapper).Assembly }
     .Distinct().Select(assembly => new { filename = assembly.Location, sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(assembly.Location))) });
 File.WriteAllText(args[1], JsonSerializer.Serialize(new { inputSha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)), actualChannelManagerSavedReader = true,
     actualBaseItemMediaSources = true, actualMediaSourceManager = true, actualDtoService = true, actualTypedMapper = true,
     nativeLibraryAndUserDataLookupsControlled = true, nativeDatabaseOpened = false, originalMediaOpened = false, recordingOrTranscodingStarted = false,
-    results, normalization, pathCases, dtoCases, assemblies }, outputOptions));
+    results, normalization, pathCases, dtoCases, languages, assemblies }, outputOptions));
 
 public class Stub : DispatchProxy {
     public Func<MethodInfo, object?[]?, object?> Handler = null!;

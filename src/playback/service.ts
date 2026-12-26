@@ -26,7 +26,6 @@ import { guid, idKey, nonemptyId } from '../library/records.js';
 import { canDownloadItem } from '../library/download-permission.js';
 import { substitutePath } from '../library/path-substitution.js';
 import { selectDefaultTracks } from '../library/media-streams.js';
-import { readUserData } from '../sessions/user-data.js';
 import { getMimeType } from '../http/mime-types.js';
 import { failureProperty, operationFailure } from '../core/operation-failure.js';
 import type { IncomingMessage } from 'node:http';
@@ -37,7 +36,7 @@ import type { RouteAuthentication } from '../http/route-contracts.js';
 import type { LiveTvDiscoveredSource, LiveTvMediaSources } from '../library/live-tv-media-sources.js';
 import type { PlaybackStream } from '../media-execution/streaming.js';
 import type { SessionService } from '../sessions/service.js';
-import type { UserDataItem } from '../sessions/user-data-contracts.js';
+import type { UserDataItem, UserDataState } from '../sessions/user-data-contracts.js';
 import type { StorageReadHandle } from '../storage/contracts.js';
 import type { IdentityAccessMap } from '../storage/identity-mapping.js';
 import type { ProbeReadBridge } from '../storage/probe-bridge.js';
@@ -72,6 +71,9 @@ type PlaybackStorage = Pick<VirtualFileSystem, 'resolve' | 'openRead' | 'openRes
 type PlaybackLibrary = {
   store: Pick<PostgresStore<PostgresDatabase>, 'run' | 'transaction'>;
   getItemRecord(id: ItemId, options?: { user?: PlaybackUser }): PromiseLike<PlaybackItem>;
+  getPlaybackContext(id: ItemId, options: { user?: PlaybackUser }): PromiseLike<{
+    item: PlaybackItem; data?: UserDataState; originalLanguage: string | null;
+  }>;
   getMediaSources(id: ItemId, options: { user?: PlaybackUser; dynamicSources?: readonly LiveTvDiscoveredSource[] }): PromiseLike<PlaybackSourcePayload[]>;
 };
 type PlaybackProbe = {
@@ -547,11 +549,9 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       if (options.UserId && !/^0{32}$/u.test(options.UserId.replaceAll('-', '')) && !user) throw httpError(500, 'Object reference not set to an instance of an object.');
       const itemId = options.ItemId && !/^0{32}$/u.test(options.ItemId.replaceAll('-', '')) ? options.ItemId : null;
       const profile = options.DeviceProfile ?? deviceProfile(this.sessions.getDeviceCapabilities(auth.DeviceId ?? null)?.DeviceProfile);
-      const item = itemId ? await this.library.getItemRecord(itemId, { user }) : null;
-      if (user) {
-        const data = item ? await this.library.store.run(db => readUserData(db, user.Id, item)) : {};
-        selectDefaultTracks(source, item ?? { MediaType: 'Video' }, user, data);
-      }
+      const context = itemId ? await this.library.getPlaybackContext(itemId, { user }) : null;
+      const item = context?.item ?? null;
+      if (user) selectDefaultTracks(source, item ?? { MediaType: 'Video' }, user, context?.data, context?.originalLanguage);
       this.#publishedLivePath(source, request);
       if (profile) {
         if (!item) throw httpError(400, "Guid can't be empty. (Parameter 'id')");

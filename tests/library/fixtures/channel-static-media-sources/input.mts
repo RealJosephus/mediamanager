@@ -24,7 +24,7 @@ policy: { EnableAllFolders: true, EnableAllChannels: true, EnableMediaPlayback: 
   EnableAudioPlaybackTranscoding: true, EnablePlaybackRemuxing: true, BlockedTags: ['blocked'] } };
 
 export function makeInput() {
-  const cases: Array<{ name: string; storage: string; raw: string; }> = [], add = (name: string, raw: string, extra: { storage?: string; expectFallback?: boolean; expectedNativeFailures?: { playbackSources?: { type: string; status: number; stackIncludes: string; }; dto?: { stackIncludes: string; type: string; status: number; Message: string; } }; fields?: string[]; user?: { configuration: unknown; policy: unknown }; userData?: { AudioStreamIndex: number; SubtitleStreamIndex: number; }; externalResume?: boolean; linked?: boolean; alternateResume?: boolean; queryAlternate?: boolean; primaryResume?: boolean; bulkIds?: string[] } = {}) => cases.push({ name, storage: 'file', raw, ...extra });
+  const cases: Array<{ name: string; storage: string; raw: string; }> = [], add = (name: string, raw: string, extra: { storage?: string; expectFallback?: boolean; expectedNativeFailures?: { playbackSources?: { type: string; status: number; stackIncludes: string; }; dto?: { stackIncludes: string; type: string; status: number; Message: string; } }; fields?: string[]; user?: { configuration: unknown; policy: unknown }; userData?: { AudioStreamIndex: number; SubtitleStreamIndex: number; }; extra?: string; owned?: boolean; ownLanguage?: boolean; externalResume?: boolean; linked?: boolean; alternateResume?: boolean; queryAlternate?: boolean; primaryResume?: boolean; bulkIds?: string[] } = {}) => cases.push({ name, storage: 'file', raw, ...extra });
   const argumentNull = { type: 'ArgumentNullException', status: 400, Message: "Value cannot be null. (Parameter 'source')" };
   const normalizeNull = Object.fromEntries(['direct', 'baseSources', 'staticSources', 'playbackSources', 'dto'].map(stage => [stage,
     { type: 'NullReferenceException', status: 500, stackIncludes: 'NormalizeMediaSources' }] as const));
@@ -83,6 +83,12 @@ export function makeInput() {
   add('null stream collection without user reaches playback key and DTO ToArray', '[{"Id":"opaque","MediaStreams":null}]', {
     expectedNativeFailures: { playbackSources: { type: 'NullReferenceException', status: 500, stackIncludes: 'get_VideoStream' }, dto: { ...argumentNull, stackIncludes: 'ToArray' } } });
   const originalUser = { ...user, configuration: { ...user.configuration, AudioLanguagePreference: 'OriginalLanguage', PlayDefaultAudioTrack: false } };
+  for (const [extra, owned, ownLanguage] of [
+    ['Trailer', true, true], ['Trailer', false, true], ['Clip', true, false], ['Clip', true, true],
+  ] as const) {
+    add(extra + (owned ? ' with owner' : ' without owner') + (ownLanguage ? ' and own language' : ' inheriting audio'),
+      JSON.stringify([source('opaque', { MediaStreams: tracks })]), { user: originalUser, extra, owned, ownLanguage });
+  }
   add('original audio selection on a sparse provider stream list',
     JSON.stringify([{ ...source('opaque'), MediaStreams: [tracks[0], { ...tracks[1], IsOriginal: true }] }]), { user: originalUser });
   add('null stream OriginalLanguage direct FindIndex preserves later 500 branch', '[{"Id":"opaque","MediaStreams":null}]', { user: originalUser,
