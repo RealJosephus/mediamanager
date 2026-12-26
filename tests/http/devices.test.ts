@@ -238,6 +238,7 @@ test('device listing, options and deletion match the recorded native controller 
         assert.equal(fixtureArray(full.body, 'Items').length, 2);
         assert.equal(fixtureObject(full.body).TotalRecordCount, version === '4.11.0.28' ? 2 : 0);
         assert.deepEqual((await call('/emby/Devices?Limit=0', { version })).body, { Items: [], TotalRecordCount: 2 });
+        assert.deepEqual((await call('/emby/Devices?Limit=0&StartIndex=99', { version })).body, { Items: [], TotalRecordCount: 0 });
       }
       const jellyfin = await call('/emby/Devices?Limit=1', { client: 'Jellyfin Web' });
       assert.equal(fixtureArray(jellyfin.body, 'Items').length, nativeDevices.length);
@@ -263,7 +264,14 @@ test('device listing, options and deletion match the recorded native controller 
       assert.equal((await find()).Name, 'Device');
       assert.deepEqual((await call('/emby/Devices/Options?Id=' + key)).body, {});
       const remove = (id: string) => call('/emby/Devices/Delete?Id=' + encodeURIComponent(id), { method: 'POST' });
+      assert.equal((await rename(reported, 'Lobby')).status, 204);
+      assert.equal((await list('?SortBy=Name&SortOrder=Descending&Limit=1'))[0].Name, 'Lobby');
       const collision = await login(key);
+      for (const version of ['4.9.1.0', '4.10.1.0', '4.11.0.28']) {
+        const offset = await call('/emby/Devices?StartIndex=1', { version });
+        assert.equal(fixtureObject(offset.body).TotalRecordCount, 3);
+        assert.equal(fixtureArray(offset.body, 'Items').length, version === '4.11.0.28' ? 2 : 1);
+      }
       assert.equal((await rename(key, 'Wrong name')).status, 409);
       assert.equal((await remove(key)).status, 409);
       assert.equal((await call('/Users/Me', collision)).status, 200);
@@ -275,6 +283,11 @@ test('device listing, options and deletion match the recorded native controller 
       assert.deepEqual((await list()).map(entry => entry.ReportedDeviceId), ['management-admin']);
       assert.equal((await call('/emby/Devices/Info?Id=' + key)).status, 204);
       assert.deepEqual((await call('/emby/Devices/Options?Id=' + key)).body, {});
+      for (const action of ['Info', 'Options']) {
+        assert.equal((await call('/emby/Devices/' + action + '?Id=' + encodeURIComponent(reported))).status, 404);
+      }
+      assert.equal((await call('/emby/Devices/Info?Id=981782')).status, 204);
+      assert.deepEqual((await call('/emby/Devices/Options?Id=981782')).body, {});
       assert.equal((await call('/emby/Devices/Info?Id=unknown')).status, 404);
       assert.equal((await call('/emby/Devices/Options?Id=unknown')).status, 404);
       const later = await login(key);
@@ -283,6 +296,17 @@ test('device listing, options and deletion match the recorded native controller 
       const next = (await list()).find(entry => entry.ReportedDeviceId === key);
       assert.equal((await remove(fixtureString(next, 'Id'))).status, 204);
       assert.equal((await call('/Users/Me', later)).status, 401);
+      const restored = await login(reported);
+      const fresh = await find();
+      assert.notEqual(fresh.Id, key);
+      assert.equal(fresh.Name, 'Device');
+      const options = '/Devices/Options?Id=' + encodeURIComponent(reported);
+      assert.deepEqual((await call('/emby' + options)).body, {});
+      assert.equal((await call(options)).status, 404);
+      assert.equal((await rename(reported, 'Native alias')).status, 204);
+      assert.equal((await call('/Devices?Id=' + encodeURIComponent(reported), { method: 'DELETE' })).status, 204);
+      assert.equal((await call('/Users/Me', restored)).status, 401);
+      assert.equal(fixtureObject((await call(options)).body).CustomName, 'Native alias');
     });
   } finally { await runtime.close(); }
 });

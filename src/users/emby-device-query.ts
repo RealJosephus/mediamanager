@@ -10,6 +10,10 @@ export interface EmbyDevicePage {
   version?: string | null;
 }
 
+// On 4.9 and 4.10 a positive offset alone opens a single-entry page.
+// 4.11 returns the remainder and also counts an unpaged directory.
+const countsUnpaged = (page: EmbyDevicePage) => /^4\.11(?:\.|$)/u.test(page.version ?? '');
+
 // A device may have several signed-in users. The directory key stays with
 // the first live registration and the visible details follow the last user.
 // Fold registrations before counting or applying any page boundary.
@@ -21,7 +25,7 @@ export function embyDirectory(source: string, page: EmbyDevicePage, parameters: 
     : page.sortBy === 'datelastactivity' ? '"DateLastActivity" ' + direction + ', ' + tie
     : '"DateLastActivity" DESC, ' + tie;
   const offset = parameters.push(page.startIndex);
-  const limit = parameters.push(page.limit ?? null);
+  const limit = parameters.push(page.limit ?? (page.startIndex > 0 && !countsUnpaged(page) ? 1 : null));
   return 'SELECT directory.*, count(*) OVER () AS "__TotalRecordCount" FROM (' + source
     + ' ORDER BY d."DeviceId", d."DateLastActivity" DESC, d."Id" ASC) directory'
     + ' ORDER BY ' + order + ' LIMIT $' + limit + ' OFFSET $' + offset;
@@ -30,7 +34,7 @@ export function embyDirectory(source: string, page: EmbyDevicePage, parameters: 
 export function embyDeviceCount(page: EmbyDevicePage, count: number) {
   // The advertised 4.9 line and 4.10 count paged results, even with
   // EnableTotalRecordCount=false, but leave the unbounded count at zero.
-  return page.limit != null || /^4\.11(?:\.|$)/u.test(page.version ?? '') ? count : 0;
+  return page.startIndex > 0 || page.limit != null || countsUnpaged(page) ? count : 0;
 }
 
 export function isEmbyRegistration(value: string) {

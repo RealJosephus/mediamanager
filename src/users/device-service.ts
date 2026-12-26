@@ -156,7 +156,8 @@ export class DeviceService<Database extends DeviceDatabase = DeviceDatabase> {
       if (web?.limit === 0) {
         const { rows } = await database.client.query<{ total: string }>(
           `SELECT count(DISTINCT d."DeviceId") AS total FROM "Devices" d JOIN "Users" u ON u."Id" = d."UserId" ${predicate}`, parameters);
-        return { Items: [], TotalRecordCount: deviceCount(rows[0].total) };
+        const total = deviceCount(rows[0].total);
+        return { Items: [], TotalRecordCount: web.startIndex < total ? total : 0 };
       }
       const statement = web ? embyDirectory(webDirectory + ' ' + predicate, web, parameters)
         : `SELECT ${registrationFields}, count(*) OVER () AS "__TotalRecordCount"
@@ -235,7 +236,13 @@ export class DeviceService<Database extends DeviceDatabase = DeviceDatabase> {
         whereIn: { DeviceId: unique }, columns: ['DeviceId', 'AccessToken'],
       }) : [];
       if (unique.some(id => !rows.some(device => device.DeviceId === id))) return null;
-      if (unique.length) await database.deleteWhere('Devices', {}, { whereIn: { DeviceId: unique } });
+      if (unique.length) {
+        const selection = { whereIn: { DeviceId: unique } };
+        await database.deleteWhere('Devices', {}, selection);
+        // Emby removes the named registration. Jellyfin logs out sessions
+        // but keeps the device preferences for a subsequent sign-in.
+        if (web) await database.deleteWhere('DeviceOptions', {}, selection);
+      }
       return { unique, deletedTokens: rows.map(device => device.AccessToken)
         .filter((token): token is string => typeof token === 'string' && token.length > 0) };
     });
