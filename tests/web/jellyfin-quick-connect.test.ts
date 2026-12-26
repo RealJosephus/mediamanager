@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import type { Page } from 'playwright';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { Page, Request } from 'playwright';
 import { administrator } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
@@ -10,15 +11,37 @@ test('Jellyfin Web pairs a separate browser as the selected viewer and revokes t
   timeout: 180000,
 }, async t => {
   const calls: string[] = [];
+  const pending = new Set<Request>(), logouts: number[] = [];
+  let lastRead = 0;
+  const settled = async () => {
+    const start = Date.now();
+    while (pending.size || Date.now() - Math.max(start, lastRead) < 750) {
+      assert.ok(Date.now() - start < 30000, 'Pending viewer API requests: ' +
+        [...pending].map(request => new URL(request.url()).pathname).join(', '));
+      await delay(50, undefined, { signal: t.signal });
+    }
+  };
   let phase = 'administrator login';
-  t.after(() => t.diagnostic(JSON.stringify({ phase, calls })));
+  t.after(() => t.diagnostic(JSON.stringify({ phase, calls, logouts })));
   const { fixture, page, openLogin, check } = await administrator(t, undefined, false, (browser, id) => {
     if (id !== 'living-room') return;
     browser.on('request', request => {
-      const { pathname } = new URL(request.url());
+      const { origin, pathname } = new URL(request.url());
+      if (origin !== fixture.origin) return;
+      pending.add(request);
+      lastRead = Date.now();
       if (/\/(?:QuickConnect|Users\/Authenticate|Sessions\/Logout)/iu.test(pathname)) {
         calls.push(request.method() + ' ' + pathname);
       }
+    });
+    const done = (request: Request) => { if (pending.delete(request)) lastRead = Date.now(); };
+    browser.on('requestfinished', done);
+    browser.on('requestfailed', done);
+    browser.on('response', reply => {
+      const { origin, pathname } = new URL(reply.url());
+      if (origin !== fixture.origin) return;
+      if (reply.status() >= 400) calls.push([phase, reply.request().method(), pathname, reply.status()].join(' '));
+      if (pathname.toLowerCase() === '/sessions/logout') logouts.push(reply.status());
     });
   });
   const password = randomUUID();
@@ -84,16 +107,32 @@ test('Jellyfin Web pairs a separate browser as the selected viewer and revokes t
   await page.locator('#indexPage').waitFor();
   await display.waitForURL(/#\/home(?:[?]|$)/u);
   await display.locator('#indexPage').waitFor();
+  // The home shell becomes visible before its personalized sections have
+  // finished loading. Do not revoke the new token halfway through those reads.
+  await settled();
+  const me = await fetch(fixture.origin + '/Users/Me', {
+    headers: { 'X-Emby-Token': session.AccessToken }, signal: t.signal,
+  });
+  assert.equal(me.status, 200);
+  assert.equal((await me.json()).Id, guest.Id);
   assert.equal(calls.some(path => /AuthenticateByName/iu.test(path)), false);
   phase = 'paired account sign-out';
   await quickConnect(display);
   assert.equal(await display.locator('#quickConnectPreferencesPage #userId').count(), 0);
   const menu = await userMenu(display);
+  await settled();
   const [logout] = await Promise.all([
     response(display, '/Sessions/Logout', 'POST'), menu.getByRole('menuitem', { name: 'Sign Out', exact: true }).click(),
   ]);
   assert.equal(logout.status(), 204);
   await display.locator('#selectServerPage:visible, #loginPage:visible').first().waitFor();
+  // The pinned Web connection manager calls both the legacy and SDK routes.
+  assert.deepEqual(logouts, [204, 204]);
+  const retired = await fetch(fixture.origin + '/Users/Me', {
+    headers: { 'X-Emby-Token': session.AccessToken }, signal: t.signal,
+  });
+  assert.equal(retired.status, 401);
+  await retired.body?.cancel();
   const again = await fetch(fixture.origin + '/Users/AuthenticateWithQuickConnect', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ Secret: device.Secret }), signal: t.signal,
   });
