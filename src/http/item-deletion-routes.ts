@@ -45,7 +45,10 @@ export function registerItemDeletionRoutes(add: RouteRegistrar, { library, playl
       await playlists.delete(id, { user, isApiKey: user === null, channelAccess, ...checks });
     } else await target.library.deleteItem(target.item, { DeleteFileLocation: true, DeleteFromExternalProvider: true, ...checks }, undefined, true, channelAccess);
   }
-  for (const [method, path] of [['DELETE', '/Items/{itemId}'], ['GET', '/Items/{itemId}/DeleteInfo']] as const) add(method, path, async context => {
+  // Emby Web submits the single-item dialog to the ID in the path. Its
+  // multi-select action uses the separate IDs query below.
+  for (const [method, path] of [['DELETE', '/Items/{itemId}'], ['POST', '/Items/{itemId}/Delete'],
+    ['GET', '/Items/{itemId}/DeleteInfo']] as const) add(method, path, async context => {
     const id = guidValue(context.params.itemId, 'itemId');
     const channelAccess = channels?.admitOperation();
     try {

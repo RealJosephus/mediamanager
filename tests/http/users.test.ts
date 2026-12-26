@@ -277,6 +277,7 @@ test('Emby previews and deletes only authorized playlists, profile images and ar
   assert.equal((await runtime.playlists!.get(playlist.Id, { user: administrator })).ItemIds.length, 1);
   const item = '/emby/Items/' + playlist.Id, remove = '/emby/Items/Delete?Ids=' + playlist.Id;
   assert.equal((await request(item + '/DeleteInfo', user)).status, 401);
+  assert.equal((await request(item + '/Delete', { ...user, method: 'POST' })).status, 401);
   assert.equal((await request(remove, { ...user, method: 'POST' })).status, 401);
   const preview = await request(item + '/DeleteInfo', elevated);
   assert.equal(preview.status, 200);
@@ -294,6 +295,12 @@ test('Emby previews and deletes only authorized playlists, profile images and ar
   assert.equal((await request('/emby/Users/' + admin.Id + '/Images/Primary/Delete', { ...user, method: 'POST' })).status, 403);
   assert.equal((await request(remove, { ...elevated, method: 'POST' })).status, 204);
   assert.equal((await request(item + '/DeleteInfo', elevated)).status, 404);
+  const second = await runtime.playlists!.create({ name: 'Only this list', ids: [movie], user: administrator, isPublic: true });
+  const path = '/emby/Items/' + second.Id;
+  assert.deepEqual((await request(path + '/DeleteInfo', elevated)).data, { Paths: [] });
+  assert.equal((await request(path + '/Delete?Ids=' + movie, { ...elevated, method: 'POST' })).status, 204);
+  assert.equal((await request(path + '/Delete', { ...elevated, method: 'POST' })).status, 404);
+  await assert.rejects(runtime.playlists!.get(second.Id, { user: administrator }), error => failureProperty(error, 'status') === 404);
   await assert.rejects(runtime.playlists!.get(playlist.Id, { user: administrator }), error => failureProperty(error, 'status') === 404);
   assert.ok(await runtime.library.itemCreation!.getItemById(movie));
 });

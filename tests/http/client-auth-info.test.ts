@@ -113,6 +113,10 @@ test('the offline API reference uses the live route table and combines both logi
   }
   assert.ok(spec.paths['/Items/Delete'].post.responses['204']);
   assert.ok(spec.paths['/Items/{itemId}/Images/{imageType}/Delete'].post.responses['204']);
+  const singleDelete = spec.paths['/Items/{itemId}/Delete'].post;
+  assert.ok(singleDelete.responses['204']);
+  assert.equal(singleDelete.parameters.find(entry => entry.in === 'path')?.name, 'itemId');
+  assert.equal(singleDelete.parameters.some(entry => entry.name === 'ids'), false);
   const image = spec.paths['/Items/{itemId}/Images/{imageType}/{imageIndex}'].get;
   assert.equal(image.responses['200'].content?.['application/octet-stream'].schema.format, 'binary');
   assert.equal(image.parameters.find(entry => entry.name === 'imageType')?.schema.$ref, '#/components/schemas/ImageType');
