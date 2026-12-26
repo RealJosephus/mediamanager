@@ -40,10 +40,12 @@ test('device listing, options and deletion match the recorded native controller 
     await runtime.authentication.login({ Username: 'DeviceAdmin', Pw: 'admin-password' },
       { Client: 'DeviceTest', Device: 'Device', DeviceId: 'management-delete', Version: '1' }, { remoteEndPoint: '127.0.0.1' });
     const origin = `http://127.0.0.1:${runtime.networkHost.listeners.find(listener => listener.scheme === 'http')!.port}`;
-    const authorization = (token: string, device: string) => `MediaBrowser Client="DeviceTest", Device="Device", DeviceId="${device}", Version="1"${token ? `, Token="${token}"` : ''}`;
-    async function call(route: string, { token = admin.AccessToken, device = 'management-admin', method = 'GET', source, contentType, match }:
-      { token?: string | null; device?: string; method?: string; source?: string; contentType?: null; match?: string } = {}) {
-      const initialHeaders = { Authorization: authorization(token!, device) };
+    const authorization = (token: string, device: string, version: string, client: string) =>
+      `MediaBrowser Client="${client}", Device="Device", DeviceId="${device}", Version="${version}"${token ? `, Token="${token}"` : ''}`;
+    async function call(route: string, { token = admin.AccessToken, device = 'management-admin', method = 'GET', source, contentType, match,
+      version = '1', client = 'DeviceTest' }: { token?: string | null; device?: string; method?: string; source?: string;
+        contentType?: null; match?: string; version?: string; client?: string } = {}) {
+      const initialHeaders = { Authorization: authorization(token!, device, version, client) };
       const headers: typeof initialHeaders & { [key: string]: string } = initialHeaders;
       if (match) headers['If-Match'] = match;
       if (source !== undefined && contentType !== null) headers['Content-Type'] = contentType ?? 'application/json';
@@ -228,6 +230,17 @@ test('device listing, options and deletion match the recorded native controller 
       assert.equal(row.IpAddress, '127.0.0.1');
       const nativeDevices = fixtureArray((await call('/Devices')).body, 'Items');
       assert.equal(nativeDevices.filter(device => fixtureObject(device).Id === reported).length, 2);
+      for (const version of ['4.9.1.0', '4.10.1.0', '4.11.0.28']) {
+        const page = await call('/emby/Devices?StartIndex=1&Limit=1&EnableTotalRecordCount=false', { version });
+        assert.equal(fixtureObject(page.body).TotalRecordCount, 2);
+        assert.equal(fixtureArray(page.body, 'Items').length, 1);
+        const full = await call('/emby/Devices?SearchTerm=Nonexistent', { version });
+        assert.equal(fixtureArray(full.body, 'Items').length, 2);
+        assert.equal(fixtureObject(full.body).TotalRecordCount, version === '4.11.0.28' ? 2 : 0);
+      }
+      const jellyfin = await call('/emby/Devices?Limit=1', { client: 'Jellyfin Web' });
+      assert.equal(fixtureArray(jellyfin.body, 'Items').length, nativeDevices.length);
+      assert.equal(fixtureObject(jellyfin.body).StartIndex, 0);
       assert.equal((await call('/emby/Devices/Info?Id=' + key, first)).status, 403);
       assert.equal((await call('/emby/Devices/Options?Id=' + key, first)).status, 403);
       assert.deepEqual((await call('/emby/Devices/Options?Id=' + key)).body, {});

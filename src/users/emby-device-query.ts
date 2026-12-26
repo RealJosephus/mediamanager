@@ -19,12 +19,18 @@ export function embyDirectory(source: string, page: EmbyDevicePage, parameters: 
   const order = page.sortBy === 'name'
     ? 'mm_ordinal_ignore_case_key(COALESCE(NULLIF("CustomName", \'\'::bytea), "DeviceName")) ' + direction + ', ' + tie
     : page.sortBy === 'datelastactivity' ? '"DateLastActivity" ' + direction + ', ' + tie
-    : /^4\.10(?:\.|$)/u.test(page.version ?? '') ? tie : '"DateLastActivity" DESC, ' + tie;
+    : '"DateLastActivity" DESC, ' + tie;
   const offset = parameters.push(page.startIndex);
   const limit = parameters.push(page.limit ?? null);
   return 'SELECT directory.*, count(*) OVER () AS "__TotalRecordCount" FROM (' + source
     + ' ORDER BY d."DeviceId", d."DateLastActivity" DESC, d."Id" ASC) directory'
     + ' ORDER BY ' + order + ' LIMIT $' + limit + ' OFFSET $' + offset;
+}
+
+export function embyDeviceCount(page: EmbyDevicePage, count: number) {
+  // The advertised 4.9 line and 4.10 count paged results, even with
+  // EnableTotalRecordCount=false, but leave the unbounded count at zero.
+  return page.limit != null || /^4\.11(?:\.|$)/u.test(page.version ?? '') ? count : 0;
 }
 
 // Both the device reported at login and the numeric directory key are

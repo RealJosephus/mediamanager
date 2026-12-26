@@ -5,7 +5,7 @@ import type { UserPolicy } from './native.js';
 import type { PostgresStore } from '../database/query-contracts.js';
 import type { DeviceDatabase, DeviceOptionRow, DeviceRow } from './device-contracts.js';
 import type { SessionCapabilities } from '../sessions/binding.js';
-import { embyDirectory, resolveEmbyDevices, type EmbyDevicePage } from './emby-device-query.js';
+import { embyDeviceCount, embyDirectory, resolveEmbyDevices, type EmbyDevicePage } from './emby-device-query.js';
 
 interface DeviceProjection extends Pick<DeviceRow, 'DeviceName' | 'DeviceId' | 'UserId' | 'AppName' | 'AppVersion' | 'DateLastActivity'> {
   LastUserName?: string | null;
@@ -157,7 +157,7 @@ export class DeviceService<Database extends DeviceDatabase = DeviceDatabase> {
       if (!Number.isSafeInteger(total) || total < 0) throw new Error('PostgreSQL returned an invalid device count.');
       if (web) {
         const addresses = this.sessions.getDeviceAddresses?.();
-        return { Items: rows.map(row => this.#webDevice(row, addresses)), TotalRecordCount: total };
+        return { Items: rows.map(row => this.#webDevice(row, addresses)), TotalRecordCount: embyDeviceCount(web, total) };
       }
       const items = [];
       for (const rawDevice of rows) {
