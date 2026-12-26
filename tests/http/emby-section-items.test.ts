@@ -150,7 +150,8 @@ async function setup(t: TestContext) {
     { ...policy, EnableAllFolders: false, EnabledFolders: folders.map(native) });
   await access(Object.keys(identities.libraryNames));
   await runtime.userData.update(reader.Id, native('6'), { Played: true, IsFavorite: true, PlayCount: 0 });
-  const request = async (route: string, token: string, body?: Section | PositionChange, method = body ? 'POST' : 'GET') => {
+  const request = async (route: string, token: string, body?: Section | PositionChange | { Ids: (string | null)[]; NewIndex?: number },
+    method = body ? 'POST' : 'GET') => {
     const port = runtime!.networkHost.listeners.find(listener => listener.scheme === 'http')!.port;
     const url = new URL('http://127.0.0.1:' + port + '/media/emby' + route);
     if (body) url.searchParams.set('reqformat', 'json');
@@ -180,7 +181,7 @@ test('Emby section moves reproduce final positions, selection order, ignored tar
     assert.equal(capture.source[key], true);
   }
   assert.equal(capture.records.length, 69);
-  const { request, reader, readerToken, restart } = await setup(t);
+  const { request, reader, readerToken, restart, wire } = await setup(t);
   let section = '';
   const bind = (id: string) => id === capture.source.sectionId ? section
     : id === capture.source.sectionId.toUpperCase() ? section.toUpperCase() : id;
@@ -198,6 +199,34 @@ test('Emby section moves reproduce final positions, selection order, ignored tar
     }
     assert.deepEqual(layout.map(row => row.Id), ids.map(bind), label);
   }
+  // Official run 51900757611 also changes the spelling of an existing
+  // section in place and looks it up through the old spelling.
+  const home = '/Users/' + reader.Id + '/HomeSections';
+  const order = async () => {
+    const layout: Section[] = JSON.parse((await request(home + '?IsEditMode=true', readerToken)).text);
+    return layout.map(row => row.Id);
+  };
+  const members = async (selector: string) => {
+    const response = await request('/Users/' + reader.Id + '/Sections/' + selector + '/Items?Limit=10', readerToken);
+    assert.equal(response.status, 200, selector);
+    const result: { Items: { Id: string }[] } = JSON.parse(response.text);
+    return result.Items.map(item => item.Id).sort();
+  };
+  const upper = section.toUpperCase();
+  assert.deepEqual(await members(upper), []);
+  assert.deepEqual(await members('RESUMEAUDIO'), []);
+  assert.deepEqual(await members('LATESTMEDIA_' + wire('3').toUpperCase()), ['5', '6', '7'].map(wire).sort());
+  assert.equal((await request(home, readerToken, { Id: upper, SectionType: 'items', CustomName: 'Updated listening',
+    ItemTypes: ['Audio'], Query: {} })).status, 204);
+  assert.deepEqual(await order(), [upper, 'onnow', 'resume', 'resumeaudio', 'smalllibrarytiles', 'latestmediablock']);
+  assert.deepEqual(await members(section), ['5', '6', '7', '10'].map(wire).sort());
+  assert.equal((await request(home + '/Delete', readerToken, { Ids: ['RESUMEAUDIO', upper] })).status, 204);
+  const survivors = ['onnow', 'resume', 'smalllibrarytiles', 'latestmediablock'];
+  assert.deepEqual(await order(), survivors);
+  assert.equal((await request(home + '/Move', readerToken, { Ids: [null, 'ONNOW'], NewIndex: 0 })).status, 204);
+  assert.deepEqual(await order(), survivors);
+  assert.equal((await request(home + '/Move', readerToken, { Ids: ['latestmediablock'] })).status, 204);
+  assert.deepEqual(await order(), ['latestmediablock', ...survivors.slice(0, 3)]);
 });
 
 test('Emby saved choices use selector IDs under the current library policy', { timeout: 120000 }, async t => {

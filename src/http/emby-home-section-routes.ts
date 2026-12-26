@@ -4,6 +4,7 @@ import { embyTextResponse } from './client-protocol.js';
 import { changeHomeSections, getHomeSections, readHomeLayout, saveHomeSection } from '../users/emby-home-sections.js';
 import { sectionItems, type SectionServices } from './emby-section-items.js';
 import { failureProperty } from '../core/operation-failure.js';
+import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
 import type { RouteContext, RouteParameters, RouteRegistrar } from './route-contracts.js';
 
 const string = { type: 'string', nullable: true, clrType: 'System.String' } satisfies JsonModelRule;
@@ -68,7 +69,7 @@ export function registerEmbyHomeSectionRoutes(add: RouteRegistrar, services: Par
     // Resolve the public layout for this viewer on every request. In particular,
     // an expanded library ID is not a grant to read it after a policy change.
     const { user, sections } = await readHomeLayout(services, userId);
-    const section = sections.find(row => row.Id === context.params.sectionId);
+    const section = sections.find(row => ordinalIgnoreCaseEquals(row.Id, context.params.sectionId));
     if (!section) return embyTextResponse(500, 'Object reference not set to an instance of an object.');
     return sectionItems(services, user, section, context.query, context.signal);
   }), { abortOnDisconnect: true });

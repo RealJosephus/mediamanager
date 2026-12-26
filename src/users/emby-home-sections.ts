@@ -4,7 +4,7 @@ import { nativeTextBytes } from '../database/native-text.js';
 import { quoteIdentifier as q } from '../database/model.js';
 import { domainError, nativeGuid } from './native.js';
 import { failureProperty } from '../core/operation-failure.js';
-import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
+import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import type { PostgresStore } from '../database/query-contracts.js';
 import type { CustomDisplayPreferenceRow, UserDatabase, UserSnapshot } from './user-contracts.js';
 
@@ -132,7 +132,7 @@ export async function saveHomeSection({ store, users }: HomeSectionOwners, userI
     const sections = state.sections.length ? state.sections : defaultLayout(user);
     const id = input.Id || randomUUID().replaceAll('-', '');
     if (typeof sections === 'string') throw new TypeError('sections.findIndex is not a function');
-    const index = sections.findIndex(section => readSection(section).Id === id);
+    const index = sections.findIndex(section => ordinalIgnoreCaseEquals(readSection(section).Id, id));
     if (input.Id && index < 0) throw domainError(404, "Exception of type 'MediaBrowser.Common.Extensions.ResourceNotFoundException' was thrown.");
     const section: HomeSection = { ...sectionDefaults(), ...input, Id: id,
       Query: { ...queryDefaults(), ...input.Query },
@@ -158,7 +158,7 @@ export async function changeHomeSections({ store, users }: HomeSectionOwners, us
     const user = await requireUser(users, database, userId), state = await readLayout(database, user);
     const sections = state.sections.length ? state.sections : defaultLayout(user);
     if (typeof sections === 'string') throw new TypeError('sections.filter is not a function');
-    const key = (id: unknown) => action === 'Move' && typeof id === 'string' ? ordinalIgnoreCaseKey(id) : id;
+    const key = (id: unknown) => typeof id === 'string' ? ordinalIgnoreCaseKey(id) : id;
     const selected = new Set(ids.map(key));
     const matches = (section: unknown) => selected.has(key(readSection(section).Id));
     const remaining = sections.filter(section => !matches(section));
