@@ -64,7 +64,7 @@ async function setup(t: import('node:test').TestContext, { baseUrl = '', refresh
     const response = await fetch(origin + suffix, { method, headers: authHeaders, ...options });
     const text = await response.text(); let body = null; try { body = JSON.parse(text); } catch { }
     await Promise.all(pendingEvents);
-    return { status: response.status, body, text };
+    return { status: response.status, body, text, etag: response.headers.get('etag') };
   };
   const links = async (value: string) => (await database.rows('LinkedChildren', { where: { ParentId: value }, orderBy: [{ column: 'SortOrder', direction: 'ASC' }] })).map(row => idKey(row.ChildId));
   return { root, programDataPath, dataPath, events, queued, errors, added, request, links, headers,
@@ -329,6 +329,26 @@ test('postgres: Collection HTTP uses real user/device and API-key permissions be
   assert.equal((await state.request('/Collections?name=ApiKey')).status, 200);
   assert.equal(state.events.length, 3);
   for (const name of ['manager', 'admin']) assert.equal((await state.request('/Collections?parentId=bad', { authHeaders: tokens[name] })).status, 400);
+  const member = await state.request('/Collections?name=Review&ids=' + movieIds[0], { authHeaders: tokens.manager });
+  assert.equal(member.status, 200);
+  const path = '/Items/' + member.body.Id;
+  const review = () => state.request(path + '/DeleteInfo', { method: 'GET', authHeaders: tokens.manager });
+  const first = await review();
+  assert.equal(first.status, 200);
+  assert.deepEqual(first.body, { Paths: [] });
+  assert.ok(first.etag);
+  const remove = (tag: string) => {
+    const authHeaders = { ...tokens.manager, 'If-Match': tag };
+    return state.request(path, { method: 'DELETE', authHeaders });
+  };
+  assert.equal((await state.request('/Collections/' + member.body.Id + '/Items?ids=' + movieIds[1])).status, 204);
+  assert.equal((await remove(first.etag)).status, 412);
+  const next = await review();
+  assert.equal(next.status, 200);
+  assert.ok(next.etag && next.etag !== first.etag);
+  assert.equal((await remove(next.etag)).status, 204);
+  assert.equal((await review()).status, 404);
+  for (const id of movieIds) assert.ok(await state.runtime.itemCreation!.getItemById(id));
 });
 
 test('postgres: Collection creation retains the persisted prefix when initial members fail after string-array binding', enabled, async t => {

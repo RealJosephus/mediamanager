@@ -4715,7 +4715,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     if (!nonemptyId(normalized)) throw libraryError(400, "Guid can't be empty. (Parameter 'id')");
     const itemCreation = this.itemCreation;
     if (!itemCreation) throw libraryError(501, 'Item deletion requires native entity hydration.');
-    return this.#runWithStates(async db => {
+    const lookup = () => this.#runWithStates(async db => {
       const item = await itemCreation.getItemById(normalized);
       if (!item) return null;
       const state = await this.#loadPostgresItemState(db, [normalized], user, { includeUserData: false });
@@ -4733,8 +4733,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       // are invisible to this viewer. Only the opaque validator leaves the server.
       if (item.Type !== permissionItem.Type || item.Path !== permissionItem.Path) throw libraryError(409, 'The deletion target changed.');
       return { item, canDelete, revision: await metadataEditRevision(db, permissionItem.Id, 'delete') };
-    }, { channelItems: Boolean(checkCanDelete && user), channelAccess,
-      ...(review ? { readOnly: true, isolation: 'repeatable-read' } : {}) });
+    }, { channelItems: Boolean(checkCanDelete && user), channelAccess });
+    // BoxSet visibility builds a live user-root frame on a nontransactional
+    // connection. Keep that admission and the SQL revision together under
+    // the same writer boundary that the final conditional deletion reuses.
+    return review ? this.store.ensureSerializedWrites(lookup) : lookup();
   }
 
   async getItem<Options extends ItemDtoRequestOptions>(id: unknown, options?: Options, playingSourceId?: string) {
