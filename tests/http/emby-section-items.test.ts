@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { clearFolderChildIds } from '../../src/library/folder-cache.js';
 import { nativeGuid, wireGuid } from '../../src/users/native.js';
@@ -15,6 +15,10 @@ export const requiredValidationServices = ['postgres'];
 
 interface Section {
   Id?: string;
+  SectionType?: string;
+  SortBy?: string;
+  SortOrder?: string;
+  ItemTypes?: string[];
   CustomName: string;
   ParentId?: string;
   ExcludedFolders?: string[];
@@ -107,12 +111,7 @@ function itemState({ Id, Name, Type, RunTimeTicks, IsFolder, MediaType, UserData
   return { Id, Name, Type, RunTimeTicks, IsFolder, MediaType, Played, IsFavorite, PlaybackPositionTicks, PlayCount };
 }
 
-test('Emby custom sections replay the recorded saved queries, account scope, random pages and cold restart', {
-  timeout: 120000,
-}, async t => {
-  for (const key of ['referenceUnchanged', 'runtimeUnchanged', 'processesStopped', 'instanceRemoved'] as const) assert.equal(source[key], true);
-  assert.equal(records.filter(row => row.method === 'GET').length, 58);
-  assert.equal(records.filter(row => row.method === 'POST').length, 47);
+async function setup(t: TestContext) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'mediamanager-section-items-')));
   const options = { serverId: wireGuid(randomUUID()), networkConfiguration: { BaseUrl: '/media' },
     configuration: { IsStartupWizardCompleted: true }, programDataPath: path.join(root, 'program'), configurationDirectoryPath: path.join(root, 'config') };
@@ -140,14 +139,27 @@ test('Emby custom sections replay the recorded saved queries, account scope, ran
     { ...policy, EnableAllFolders: false, EnabledFolders: folders.map(native) });
   await access(Object.keys(identities.libraryNames));
   await runtime.userData.update(reader.Id, native('6'), { Played: true, IsFavorite: true, PlayCount: 0 });
-  const request = async (route: string, token: string, body?: Section) => {
+  const request = async (route: string, token: string, body?: Section, method = body ? 'POST' : 'GET') => {
     const port = runtime!.networkHost.listeners.find(listener => listener.scheme === 'http')!.port;
     const url = new URL('http://127.0.0.1:' + port + '/media/emby' + route);
     if (body) url.searchParams.set('reqformat', 'json');
-    const reply = await fetch(url, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
-      headers: { Authorization: 'Emby Client="Emby Web", Token="' + token + '"', Accept: 'application/json', 'Content-Type': 'text/plain' } });
+    const reply = await fetch(url, { method, body: body && JSON.stringify(body), signal: t.signal,
+      headers: { Authorization: 'Emby Client="Emby Web", Token="' + token + '"', Accept: 'application/json',
+        'Content-Type': body ? 'text/plain' : 'application/json' } });
     return { status: reply.status, type: reply.headers.get('content-type'), text: await reply.text() };
   };
+  const restart = async () => {
+    const schema = database.schemaName;
+    await runtime!.close();
+    runtime = undefined;
+    database = await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema });
+    runtime = await createTestRuntime({ database, ...options });
+  };
+  return { request, options, access, reader, other, readerToken, otherToken, wire, native, restart, get runtime() { return runtime!; } };
+}
+
+test('Emby saved choices use selector IDs under the current library policy', { timeout: 120000 }, async t => {
+  const { request, options, access, reader, readerToken, wire, native } = await setup(t);
   // Official run 51897320495 distinguishes the identity of a label from
   // the identity of the media linking it. Parent access is still mandatory.
   for (const [route, group, type] of [
@@ -171,6 +183,104 @@ test('Emby custom sections replay the recorded saved queries, account scope, ran
     await access(Object.keys(identities.libraryNames));
     assert.deepEqual(await find('Ids=' + wire(Id)), expected, route + ' with library access restored');
   }
+});
+
+test('Emby linked sections preserve membership, occurrence IDs and paging across sorting and restart', { timeout: 180000 }, async t => {
+  const { runtime, request, restart, reader, readerToken, other, otherToken, wire } = await setup(t);
+  const user = requireFixture(await runtime.users.getUser(reader.Id), 'reader');
+  await runtime.users.updatePolicy(reader.Id, { ...user.Policy, EnableAllFolders: true });
+  const administrator = (await runtime.apiKeys.create('Controlled section library')).AccessToken;
+  const create = async (path: string, token: string) => {
+    const response = await request(path, token, undefined, 'POST');
+    assert.equal(response.status, 200, path + ' ' + response.text);
+    const id: string = JSON.parse(response.text).Id;
+    assert.match(id, /^[a-f0-9]{32}$/u);
+    return id;
+  };
+  const tracks = ['6', '7', '5'].map(wire);
+  const playlist = await create('/Playlists?Name=Ordered%20listening&UserId=' + reader.Id + '&Ids=' + tracks.join(','), readerToken);
+  const boxset = await create('/Collections?Name=Controlled%20cinema&Ids=' + wire('17'), administrator);
+  const home = '/Users/' + reader.Id + '/HomeSections';
+  const title = 'Linked section';
+  let section: string | undefined;
+  const save = async (SectionType: string, fields: Partial<Section> = {}) => {
+    const response = await request(home, readerToken, { Id: section, SectionType, CustomName: title, Query: {}, ...fields });
+    assert.equal(response.status, 204, response.text);
+    if (!section) {
+      const layout: Section[] = JSON.parse((await request(home + '?IsEditMode=true', readerToken)).text);
+      section = requireFixture(layout.find(row => row.CustomName === title)?.Id, title);
+    }
+  };
+  type Entry = { Name: string; Id: string; PlaylistItemId?: string; ListItemEntryId?: string };
+  const read = async (suffix = 'Limit=10') => {
+    const result = await request('/Users/' + reader.Id + '/Sections/' + section + '/Items?' + suffix, readerToken);
+    assert.equal(result.status, 200, result.text);
+    const data: { Items: Entry[]; TotalRecordCount: number } = JSON.parse(result.text);
+    assert.deepEqual(Object.keys(data).sort(), ['Items', 'TotalRecordCount']);
+    return data;
+  };
+  // Match the linked and directory pages in reference run 51897320495.
+  for (const [kind, directory, parent, ids] of [
+    ['playlist', 'playlists', playlist, tracks], ['boxset', 'collections', boxset, [wire('17')]],
+  ] as const) {
+    await save(kind, { ParentId: parent });
+    const whole = await read();
+    assert.equal(whole.TotalRecordCount, ids.length, kind);
+    assert.deepEqual(whole.Items.map(item => item.Id), ids, kind);
+    const handles = new Map(whole.Items.map(item => [item.Id, item.PlaylistItemId]));
+    if (kind === 'playlist') {
+      assert.equal(new Set(handles.values()).size, 3);
+      for (const item of whole.Items) assert.ok(item.PlaylistItemId && item.PlaylistItemId === item.ListItemEntryId);
+    }
+    for (const SortOrder of ['Ascending', 'Descending']) {
+      await save(kind, { ParentId: parent, SortBy: 'SortName', SortOrder });
+      const ordered = SortOrder === 'Ascending' ? ids : [...ids].reverse();
+      const items = (await read()).Items;
+      assert.deepEqual(items.map(item => item.Id), ordered, kind + ' ' + SortOrder);
+      for (const item of items) assert.equal(item.PlaylistItemId, handles.get(item.Id));
+      const second = await read('StartIndex=1&Limit=1');
+      assert.equal(second.TotalRecordCount, ids.length > 1 ? ids.length : 0);
+      assert.deepEqual(second.Items, items.slice(1, 2));
+    }
+    await save(kind);
+    const invalid = await request('/Users/' + reader.Id + '/Sections/' + section + '/Items', readerToken);
+    assert.deepEqual(invalid, { status: 500, type: 'text/plain', text: 'Unrecognized Guid format.' });
+    await save(directory);
+    const category = await read();
+    assert.equal(category.TotalRecordCount, 1, directory);
+    assert.deepEqual(category.Items.map(item => item.Id), [parent], directory);
+    assert.deepEqual(await read('StartIndex=1&Limit=1'), { Items: [], TotalRecordCount: 0 });
+  }
+  // A second user storing the same parent ID does not acquire membership.
+  const otherHome = '/Users/' + other.Id + '/HomeSections';
+  const copied = await request(otherHome, otherToken, { SectionType: 'playlist', CustomName: title, ParentId: playlist, Query: {} });
+  assert.equal(copied.status, 204);
+  const layout: Section[] = JSON.parse((await request(otherHome + '?IsEditMode=true', otherToken)).text);
+  const privateSection = requireFixture(layout.find(row => row.CustomName === title)?.Id, 'private section');
+  const denied = await request('/Users/' + other.Id + '/Sections/' + privateSection + '/Items', otherToken);
+  assert.equal(denied.status, 200);
+  assert.deepEqual(JSON.parse(denied.text), { Items: [], TotalRecordCount: 0 });
+  for (const ParentId of [boxset, wire('3'), wire('6'), wireGuid(randomUUID())]) {
+    await save('playlist', { ParentId });
+    assert.deepEqual(await read(), { Items: [], TotalRecordCount: 0 });
+  }
+  await save('playlist', { ParentId: playlist });
+  await restart();
+  assert.deepEqual((await read()).Items.map(item => item.Id), tracks);
+  for (const type of ['MusicArtist', 'MusicAlbum', 'MusicVideo', 'Episode', 'Book', 'Series', 'AudioBook', 'Photo', 'FutureKind']) {
+    await save('items', { ItemTypes: ['Movie', type] });
+    const expected = ['MusicArtist', 'MusicAlbum', 'AudioBook'].includes(type) ? [] : [wire('17')];
+    assert.deepEqual((await read()).Items.map(item => item.Id), expected, type);
+  }
+});
+
+test('Emby custom sections replay the recorded saved queries, account scope, random pages and cold restart', {
+  timeout: 120000,
+}, async t => {
+  for (const key of ['referenceUnchanged', 'runtimeUnchanged', 'processesStopped', 'instanceRemoved'] as const) assert.equal(source[key], true);
+  assert.equal(records.filter(row => row.method === 'GET').length, 58);
+  assert.equal(records.filter(row => row.method === 'POST').length, 47);
+  const { request, options, access, reader, other, readerToken, otherToken, wire, restart } = await setup(t);
   let section = '';
   const bind = (value: Section) => {
     const body = structuredClone(value);
@@ -188,13 +298,7 @@ test('Emby custom sections replay the recorded saved queries, account scope, ran
   for (const record of records) {
     const { label } = record;
     if (label === 'section-items-primary-access-only') await access(['3']);
-    if (label === 'section-items-after-restart') {
-      const schema = database.schemaName;
-      await runtime.close();
-      runtime = undefined;
-      database = await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema });
-      runtime = await createTestRuntime({ database, ...options });
-    }
+    if (label === 'section-items-after-restart') await restart();
     const route = record.route.replace(identities.reader, reader.Id).replace(identities.other, other.Id).replace(identities.sectionId, section);
     const result = await request(route, label === 'section-items-target-own' ? otherToken : readerToken,
       record.method === 'POST' ? bind(requireFixture(record.requestBody, label)) : undefined);

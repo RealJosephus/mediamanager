@@ -52,13 +52,18 @@ export async function sectionItems({ library, liveTvRecordings }: SectionService
   const collectionTypes = strings(filters.CollectionTypes);
   // The items section adds music to its library scope for audio, even in a
   // mixed selection. Explicit library types extend that scope.
-  if (type === 'items' && types.some(kind => ['Audio', 'MusicArtist', 'MusicAlbum'].includes(kind))) collectionTypes.push('music');
+  if (type === 'items') {
+    if (types.some(kind => ['Audio', 'MusicArtist', 'MusicAlbum'].includes(kind))) collectionTypes.push('music');
+    if (types.includes('AudioBook')) collectionTypes.push('audiobooks');
+  }
+  const linkedType = type === 'playlist' ? 'Playlist' as const : type === 'boxset' ? 'BoxSet' as const : undefined;
   const homeSection = {
     excludedFolders: strings(section.ExcludedFolders), collectionTypes,
+    linkedType,
     randomSeed: integerValue(queryValue(query, 'RandomSeed'), 'RandomSeed'),
   };
-  const page = (result: { Items: readonly unknown[]; TotalRecordCount: number }) =>
-    embyLibraryPage({ Items: result.Items, TotalRecordCount: count ? result.TotalRecordCount : 0 }, fallback);
+  const page = ({ Items, TotalRecordCount }: { Items: readonly unknown[]; TotalRecordCount: number }) =>
+    embyLibraryPage({ Items, TotalRecordCount: count && (Items.length > 0 || !startIndex) ? TotalRecordCount : 0 }, fallback);
   const empty = { Items: [], TotalRecordCount: 0 };
   signal.throwIfAborted();
   if (type === 'userviews') {
@@ -119,7 +124,7 @@ export async function sectionItems({ library, liveTvRecordings }: SectionService
     case 'playlists': params.set('IncludeItemTypes', 'Playlist'); break;
     case 'playlist':
     case 'boxset':
-      if (!parentId) return empty;
+      if (!parentId) throw libraryError(500, 'Unrecognized Guid format.');
       params.set('Recursive', 'false');
       break;
     case 'latestmoviereleases':

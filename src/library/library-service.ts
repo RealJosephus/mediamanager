@@ -357,6 +357,7 @@ interface InstantMixRequest extends DiscoveryRequest {
   genreName?: string;
 }
 interface HomeSectionOptions {
+  linkedType?: 'Playlist' | 'BoxSet';
   excludedFolders?: readonly string[];
   collectionTypes?: readonly string[];
   randomSeed?: number;
@@ -3475,6 +3476,12 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }
     const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows });
     const suppliedParent = query.parentid ? navigation.byId.get(idKey(query.parentid)) : undefined;
+    // A saved link can outlive the target or its sharing policy. Check the
+    // same snapshot used for member paging before dispatch can select a root.
+    if (homeSection?.linkedType && (!user || suppliedParent?.Type !== homeSection.linkedType
+      || !await this.#postgresStandaloneVisible(db, suppliedParent, user, navigation, { checkStandaloneParents: false }))) {
+      return { Items: [], TotalRecordCount: 0, StartIndex: query.startindex ?? 0 };
+    }
     const episodeSelector = episodeWindow.special !== undefined || episodeWindow.standalone !== undefined;
     if (embyClient && suppliedParent && !query.ids?.length && (episodeSelector || query.isfolder === false ||
       query.includeitemtypes?.length === 1 && query.includeitemtypes[0] === 'Episode')) {
@@ -3517,7 +3524,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const prepared = prepareItemsController(query, explicitParent, navigation, user, undefined,
       { controller: !fromUserViewChildren });
     const accessItem = prepared.item;
-    if (checkParentAccess && accessItem && accessItem.Type !== 'UserRootFolder' && user && !isApiKey
+    if (checkParentAccess && accessItem && !(homeSection?.linkedType && accessItem === suppliedParent)
+      && accessItem.Type !== 'UserRootFolder' && user && !isApiKey
       && !await this.#postgresStandaloneVisible(db, accessItem, user, navigation, { checkStandaloneParents: false })) {
       throw libraryError(401, `${user.Username} is not permitted to access Library ${accessItem.Name}.`);
     }
