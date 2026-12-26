@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import { refreshLibraryTaskId } from '../../src/tasks/refresh-library-task.js';
 import { errorObservation } from './error-observation.ts';
 
-export async function prepareCollectionFixture(runtime: Pick<TestRuntime, 'tasks' | 'metadata' | 'collections'>, report: { scheduledScans: Array<{ id: string; status: string; } & { error?: ReturnType<typeof errorObservation>; result?: unknown; }>; setup: string[]; drains: Array<{ stage: string; status: string; } & { collection?: string; metadata?: string; saver?: string; queuedRefreshes?: unknown; }> }) {
-  const { tasks, collections, metadata } = runtime;
-  assert.ok(collections && metadata);
-  const monitor = collections.monitor;
-  assert.ok('close' in monitor && typeof monitor.close === 'function');
+type CollectionSetup = {
+  scheduledScans: Array<{ id: string; status: string; error?: ReturnType<typeof errorObservation>; result?: unknown }>;
+  setup: string[];
+};
+
+export async function initializeCollectionLibrary({ tasks, collections }: Pick<TestRuntime, 'tasks' | 'collections'>,
+  report: CollectionSetup = { scheduledScans: [], setup: [] }) {
+  assert.ok(collections);
   const queueScheduled = tasks.queueScheduled;
   const scheduled: Array<ReturnType<typeof tasks.queueScheduled>> = [];
   const scanAdmitted = Promise.withResolvers<void>();
@@ -43,12 +46,22 @@ export async function prepareCollectionFixture(runtime: Pick<TestRuntime, 'tasks
       assert.equal((await completion).Status, 'Completed', 'The real fixture setup scan must finish before member mutations.');
     }
     report.setup.push('initial-scans-completed');
-    await monitor.close(); report.setup.push('monitor-closed');
-    await tasks.close(); report.setup.push('scheduled-tasks-closed');
   } finally {
     clearTimeout(timer);
     tasks.queueScheduled = queueScheduled;
   }
+}
+
+export async function prepareCollectionFixture(runtime: Pick<TestRuntime, 'tasks' | 'metadata' | 'collections'>,
+  report: CollectionSetup & { drains: Array<{ stage: string; status: string; collection?: string; metadata?: string;
+    saver?: string; queuedRefreshes?: unknown }> }) {
+  const { tasks, collections, metadata } = runtime;
+  assert.ok(collections && metadata);
+  const monitor = collections.monitor;
+  assert.ok('close' in monitor && typeof monitor.close === 'function');
+  await initializeCollectionLibrary(runtime, report);
+  await monitor.close(); report.setup.push('monitor-closed');
+  await tasks.close(); report.setup.push('scheduled-tasks-closed');
 
   const drain = async (stage: string) => {
     const initialRecord = { stage, status: 'running' };

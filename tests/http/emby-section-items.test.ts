@@ -9,6 +9,7 @@ import { clearFolderChildIds } from '../../src/library/folder-cache.js';
 import { nativeGuid, wireGuid } from '../../src/users/native.js';
 import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestConnectionString, postgresTestRow } from '../database/postgres-fixture.ts';
 import { requireFixture } from '../helpers/required-fixture.ts';
+import { initializeCollectionLibrary } from '../helpers/collection-fixture.ts';
 import { createTestRuntime } from '../helpers/runtime.ts';
 
 export const requiredValidationServices = ['postgres'];
@@ -70,7 +71,8 @@ async function seed(database: PostgresDatabase, runtime: Awaited<ReturnType<type
     Id, Name, Type: 'MediaBrowser.Controller.Entities.' + type, SortName: Name.toLowerCase(), CleanName: Name.toLowerCase(),
     Data: '{}', PresentationUniqueKey: Id, ...fields,
   });
-  const rows = [base(userRoot.Id, 'UserRootFolder', 'Media Folders', { Path: userRoot.Path, IsFolder: true })];
+  const rows = (await database.rows('BaseItems', { where: { Id: userRoot.Id } })).length ? []
+    : [base(userRoot.Id, 'UserRootFolder', 'Media Folders', { Path: userRoot.Path, IsFolder: true })];
   const ancestors = [];
   for (const [collection, physical, name, category, items] of [
     ['3', '4', 'controlled-music', 'music', ['5', '6', '7']],
@@ -122,7 +124,7 @@ function itemState({ Id, Name, Type, RunTimeTicks, IsFolder, MediaType, UserData
   return { Id, Name, Type, RunTimeTicks, IsFolder, MediaType, Played, IsFavorite, PlaybackPositionTicks, PlayCount };
 }
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, { withCollections = false } = {}) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'mediamanager-section-items-')));
   const options = { serverId: wireGuid(randomUUID()), networkConfiguration: { BaseUrl: '/media' },
     configuration: { IsStartupWizardCompleted: true }, programDataPath: path.join(root, 'program'), configurationDirectoryPath: path.join(root, 'config') };
@@ -138,6 +140,9 @@ async function setup(t: TestContext) {
     }
   });
   runtime = await createTestRuntime({ database, ...options });
+  // Creating the first managed collection runs a real top-level scan. Join
+  // it before inserting the captured library graph, whose paths are synthetic.
+  if (withCollections) await initializeCollectionLibrary(runtime);
   const password = randomUUID();
   const reader = await runtime.users.createUser({ Name: 'Section reader', Password: password });
   const other = await runtime.users.createUser({ Name: 'Section target', Password: password });
@@ -267,7 +272,7 @@ test('Emby saved choices use selector IDs under the current library policy', { t
 });
 
 test('Emby linked sections preserve membership, occurrence IDs and paging across sorting and restart', { timeout: 180000 }, async t => {
-  const { runtime, request, restart, reader, readerToken, other, otherToken, wire } = await setup(t);
+  const { runtime, request, restart, reader, readerToken, other, otherToken, wire } = await setup(t, { withCollections: true });
   const user = requireFixture(await runtime.users.getUser(reader.Id), 'reader');
   await runtime.users.updatePolicy(reader.Id, { ...user.Policy, EnableAllFolders: true });
   const administrator = (await runtime.apiKeys.create('Controlled section library')).AccessToken;
