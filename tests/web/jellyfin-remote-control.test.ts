@@ -63,7 +63,8 @@ test('two designated Jellyfin Web sessions control subtitles, sound and transpor
     pausedUserData?: Awaited<ReturnType<WebFixture['savedUserData']>>; stoppedUserData?: Awaited<ReturnType<WebFixture['savedUserData']>>;
     receivedCommands?: PlaystateFrame[]; resources?: unknown; runtimeErrors?: readonly string[]; failure?: unknown;
     queue?: { command: string; selection: string; order: string[] }[];
-  } = { steps: [], actors: {}, requests: [], sockets: [], pageErrors: [], consoleErrors: [], preparation: {}, cleanup: [], sound: [] };
+    modes: { name: string; argument: string; repeat: string; order: string }[];
+  } = { steps: [], actors: {}, requests: [], sockets: [], pageErrors: [], consoleErrors: [], preparation: {}, cleanup: [], sound: [], modes: [] };
   let fixture: WebFixture | undefined, client: Awaited<ReturnType<typeof serveWebClient>> | undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined, failure: unknown, failed = false;
   const pages: Partial<Record<Actor, Page>> = {};
@@ -202,6 +203,7 @@ test('two designated Jellyfin Web sessions control subtitles, sound and transpor
     assert.equal(target.PlayState.CanSeek, true);
     assert.ok(target.SupportedCommands.includes('Mute') && target.SupportedCommands.includes('SetVolume'));
     assert.ok(target.SupportedCommands.includes('SetSubtitleStreamIndex'));
+    assert.ok(target.SupportedCommands.includes('SetRepeatMode') && target.SupportedCommands.includes('SetShuffleQueue'));
     const captions = target.NowPlayingItem.MediaStreams.filter(stream => stream.Type === 'Subtitle' && stream.IsExternal);
     assert.deepEqual(captions.map(stream => stream.Language).sort(), ['por', 'spa']);
     const caption = captions.find(stream => stream.Index !== report.started!.SubtitleStreamIndex);
@@ -457,6 +459,43 @@ test('two designated Jellyfin Web sessions control subtitles, sound and transpor
     const next = await queueUpdate('NextTrack', 3, () => remote.locator('.btnNextTrack').click());
     assert.deepEqual(next.order, inserted.order);
     assert.equal(next.selection, inserted.order[1]);
+    // Shuffle uses different values for the command and the session state.
+    // Exercise both directions while the second occurrence is playing.
+    const changeMode = async (name: 'SetRepeatMode' | 'SetShuffleQueue', repeat: string, order: string) => {
+      const repeating = name === 'SetRepeatMode';
+      const argument = repeating ? repeat : order === 'Shuffle' ? 'Shuffle' : 'Sorted';
+      const control = repeating ? '.btnRepeat' : '.btnShuffleQueue';
+      const [sent, received] = await Promise.all([
+        api(controller, commandRoute, 'POST', response => response.request().postDataJSON().Name === name),
+        api(receiver, /\/Sessions\/Playing\/Progress$/iu, 'POST', response => {
+          const value = response.request().postDataJSON();
+          return value.ItemId === movieId && value.PlaylistItemId === next.selection &&
+            value.RepeatMode === repeat && value.PlaybackOrder === order;
+        }),
+        remote.locator(control + ':visible').first().click(),
+      ]);
+      await body(sent, 204);
+      await body(received, 204);
+      const key = repeating ? 'RepeatMode' : 'ShuffleMode';
+      assert.equal(sent.request().postDataJSON().Arguments[key], argument);
+      const response = await fixture!.administratorRequest('/Sessions');
+      assert.equal(response.status, 200);
+      const session = (await response.json() as Array<{ Id: string; PlaylistItemId: string;
+        PlayState: { RepeatMode: string; PlaybackOrder: string } }>).find(row => row.Id === targetId);
+      assert.equal(session?.PlaylistItemId, next.selection);
+      assert.equal(session?.PlayState.RepeatMode, repeat);
+      assert.equal(session?.PlayState.PlaybackOrder, order);
+      const active = repeating ? repeat !== 'RepeatNone' : order === 'Shuffle';
+      const icon = repeating ? (repeat === 'RepeatOne' ? ' .repeat_one' : ' .repeat') : '';
+      await remote.locator(control + (active ? '.buttonActive' : ':not(.buttonActive)') + ':visible' + icon).first().waitFor();
+      report.modes.push({ name, argument, repeat, order });
+    };
+    await changeMode('SetRepeatMode', 'RepeatAll', 'Default');
+    await changeMode('SetShuffleQueue', 'RepeatAll', 'Shuffle');
+    await changeMode('SetRepeatMode', 'RepeatOne', 'Shuffle');
+    await changeMode('SetShuffleQueue', 'RepeatOne', 'Default');
+    await changeMode('SetRepeatMode', 'RepeatNone', 'Default');
+    report.steps.push('remote-queue-mode-commands-receiver-progress-and-controller-state');
     const previous = await queueUpdate('PreviousTrack', 3, () => remote.locator('.btnPreviousTrack').click());
     assert.deepEqual(previous, inserted);
     const [finish, finished] = await Promise.all([
@@ -478,6 +517,15 @@ test('two designated Jellyfin Web sessions control subtitles, sound and transpor
       assert.equal(guid(data.ControllingUserId), guid(fixture.userId));
     }
     const navigated = frames.filter(playstateFrame).slice(commands.length);
+    const modes = frames.flatMap(frame => {
+      if (!frame || typeof frame !== 'object' || !('MessageType' in frame) || frame.MessageType !== 'GeneralCommand') return [];
+      assert.ok('Data' in frame && frame.Data && typeof frame.Data === 'object');
+      const data = frame.Data as { Name: string; Arguments: Record<string, string>; ControllingUserId: string };
+      if (data.Name !== 'SetRepeatMode' && data.Name !== 'SetShuffleQueue') return [];
+      assert.equal(guid(data.ControllingUserId), guid(fixture!.userId));
+      return [[data.Name, data.Arguments[data.Name === 'SetRepeatMode' ? 'RepeatMode' : 'ShuffleMode']]];
+    });
+    assert.deepEqual(modes, report.modes.map(row => [row.name, row.argument]));
     assert.deepEqual(navigated.map(frame => frame.Data.Command), ['NextTrack', 'PreviousTrack', 'Stop']);
     assert.ok(navigated.every(frame => guid(frame.Data.ControllingUserId) === guid(fixture!.userId)));
     report.steps.push('cast-play-insert-append-and-navigate-repeated-items');
