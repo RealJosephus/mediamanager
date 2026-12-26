@@ -318,7 +318,10 @@ try {
     await call('devices-options-after-reported', '/Devices/Options?Id=' + identifier);
     await call('devices-info-after-reported', '/Devices/Info?Id=' + identifier);
     await call('devices-by-date', '/Devices?SortBy=DateLastActivity&SortOrder=Ascending&Limit=100');
+    await call('devices-by-alias', '/Devices?SortBy=Name&SortOrder=Descending&Limit=100');
+    await call('devices-start-only', '/Devices?StartIndex=1');
     await call('devices-zero', '/Devices?Limit=0');
+    await call('devices-zero-offset', '/Devices?Limit=0&StartIndex=99');
     const second = await login('device-shared-second', other.Name);
     const visible = requiredBody(await call<DevicePage>('devices-shared-after', '/Devices'));
     const otherQuery = '/Users/' + other.Id + '/Items?Recursive=true&Limit=1';
@@ -330,6 +333,10 @@ try {
     await call('devices-after-web-removal', '/Devices');
     await call('devices-info-removed', '/Devices/Info?Id=' + identifier);
     await call('devices-options-removed', '/Devices/Options?Id=' + identifier);
+    await call('devices-info-reported-removed', '/Devices/Info?Id=' + shared);
+    await call('devices-options-reported-removed', '/Devices/Options?Id=' + shared);
+    await call('devices-info-number', '/Devices/Info?Id=981782');
+    await call('devices-options-number', '/Devices/Options?Id=981782');
     await call('devices-info-unknown', '/Devices/Info?Id=unknown');
     await call('devices-options-unknown', '/Devices/Options?Id=unknown');
     await call('device-check-first', mediaQuery, first);
@@ -341,6 +348,9 @@ try {
     await call('devices-after-restart', '/Devices');
     await call('device-check-restart', mediaQuery, guest);
     await call('device-check-second-restart', otherQuery, second);
+    await login('device-shared-reconnect', reader.Name);
+    await call('devices-reconnected', '/Devices');
+    await call('devices-reconnected-options', '/Devices/Options?Id=' + shared);
     await stop();
   } else if (scenario === 'continuation') {
     await captureContinuation({ call, reader, other, token, otherToken: otherLogin.AccessToken, items: libraryItems.Items,
