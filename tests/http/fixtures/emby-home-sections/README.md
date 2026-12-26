@@ -32,3 +32,17 @@ duration, download permissions, user data and the local identity of each item.
 The Emby server uses numeric IDs. The test rebinds those to the corresponding
 library and track GUIDs in the PostgreSQL instance. Client rendering and other
 item DTO fields require independent checks.
+
+`section-items.json` contains all 47 section writes and 58 section reads from
+the [official 4.10.1.0 capture](https://github.com/RealJosephus/mediamanager/actions/runs/51895124276)
+in the search-history scenario. The export keeps each request and parsed
+response, omitting duplicate JSON response text. The source binds the complete
+observation file and the two producers. The movie fixture exercises catalog
+classification only. It has no playable video stream.
+
+The PostgreSQL replay maps the three libraries, their physical folders, five
+media items, three selectors, both users and the generated section to local
+identities. It compares page membership, order, counts, item and playback
+state, errors, account isolation, permission changes and cold restart.
+Random order depends on local identifiers, so the test checks the same
+membership and requires a stable sequence across both pages and a repeat.

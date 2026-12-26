@@ -3,6 +3,7 @@ import { embyLibraryPage } from './emby-dto.js';
 import { embyListOptions } from './emby-list.js';
 import { itemFields, itemImageTypes } from '../library/dto.js';
 import { idKey, libraryError } from '../library/records.js';
+import { itemKinds } from '../sessions/binding.js';
 import type { LibraryService } from '../library/library-service.js';
 import type { LiveTvRecordingsService } from '../library/live-tv-recordings-service.js';
 import type { HomeSection } from '../users/emby-home-sections.js';
@@ -46,9 +47,14 @@ export async function sectionItems({ library, liveTvRecordings }: SectionService
   const type = field(section.SectionType)?.toLowerCase();
   const filters = data(section.Query) ? section.Query : {};
   const parentId = field(section.ParentId);
-  const types = strings(section.ItemTypes);
+  const declared = strings(section.ItemTypes);
+  const types = type === 'items' ? itemKinds.filter(kind => declared.some(value => value.toLowerCase() === kind.toLowerCase())) : declared;
+  const collectionTypes = strings(filters.CollectionTypes);
+  // The items section adds music to its library scope for audio, even in a
+  // mixed selection. Explicit library types extend that scope.
+  if (type === 'items' && types.some(kind => ['Audio', 'MusicArtist', 'MusicAlbum'].includes(kind))) collectionTypes.push('music');
   const homeSection = {
-    excludedFolders: strings(section.ExcludedFolders), collectionTypes: strings(filters.CollectionTypes),
+    excludedFolders: strings(section.ExcludedFolders), collectionTypes,
     randomSeed: integerValue(queryValue(query, 'RandomSeed'), 'RandomSeed'),
   };
   const page = (result: { Items: readonly unknown[]; TotalRecordCount: number }) =>
@@ -86,7 +92,7 @@ export async function sectionItems({ library, liveTvRecordings }: SectionService
     if (Array.isArray(value) && !value.length) continue;
     params.set(name, String(value));
   }
-  if (parentId) params.set('ParentId', parentId);
+  if (parentId && type !== 'items') params.set('ParentId', parentId);
   if (type === 'resume' || type === 'resumeaudio' || type === 'nextup') {
     const audio = type === 'resumeaudio';
     params.set('MediaTypes', audio ? 'Audio' : 'Video');
@@ -101,7 +107,11 @@ export async function sectionItems({ library, liveTvRecordings }: SectionService
   if (field(section.SortBy)) params.set('SortBy', String(section.SortBy));
   if (field(section.SortOrder)) params.set('SortOrder', String(section.SortOrder));
   switch (type) {
-    case 'items': break;
+    case 'items':
+      // An empty selection means media only. Unrecognized type names are
+      // discarded by the provider after it has made this distinction.
+      if (!declared.length) params.set('IsFolder', 'false');
+      break;
     case 'collections': params.set('IncludeItemTypes', 'BoxSet'); break;
     case 'playlists': params.set('IncludeItemTypes', 'Playlist'); break;
     case 'playlist':
@@ -121,7 +131,7 @@ export async function sectionItems({ library, liveTvRecordings }: SectionService
     const ids = strings(filters[name]);
     if (ids.length) params.set(name, ids.join(','));
   }
-  for (const name of ['IsPlayed', 'IsFavorite', 'IsMovie', 'IsSeries', 'IsSports', 'IsNews']) {
+  for (const name of ['IsPlayed', 'IsFavorite']) {
     if (typeof filters[name] === 'boolean') params.set(name, String(filters[name]));
   }
   if (filters.IsResumable === true) params.set('Filters', 'IsResumable');

@@ -1,0 +1,5314 @@
+{
+  "source": {
+    "run": 51895124276,
+    "version": "4.10.1.0",
+    "packageUrl": "https://github.com/MediaBrowser/Emby.Releases/releases/download/4.10.1.0/embyserver-netcore_4.10.1.0.zip",
+    "packageSha256": "cada885b561eb4dd06fb410d09127b6948c2110662c3bdcd1e653a6cf04b9dce",
+    "producerSha256": "b323ee270ee877f31634666e5b4db91a4dca4001f7ab5e5850b2c4d7af748348",
+    "scenarioProducerSha256": "764ac13a10aaf5719eeac43f35f2c9d6a720dce3e509e047674920d4a134ca91",
+    "observationsSha256": "d3f01a8f31722f852391bdecc46a3201b5e78334d897639678efdab9ad51dff1",
+    "identities": {
+      "reader": "4794fa1dd7624be8ac3956ac18655d08",
+      "other": "a46b839d18a146bdb5763bb1a78e592e",
+      "itemNames": {
+        "5": "Controlled audio C",
+        "6": "Controlled audio A",
+        "7": "Controlled audio B",
+        "10": "Controlled outside audio D",
+        "17": "Controlled metadata movie"
+      },
+      "libraryNames": {
+        "3": {
+          "name": "Controlled music",
+          "guid": "bc2b1e6a4eb84b898c366b937c638056"
+        },
+        "8": {
+          "name": "Controlled secondary music",
+          "guid": "1a300ab84e7b4fbfaa8c3f1a838f8940"
+        },
+        "15": {
+          "name": "Controlled movies",
+          "guid": "14eb674a1d2741e9bd0d2f9e810441ba"
+        }
+      },
+      "sectionId": "58df904c52fc40d0beaaae661d498879",
+      "selectors": {
+        "Tags": {
+          "Name": "Controlled tag",
+          "Id": "12"
+        },
+        "Genres": {
+          "Name": "Controlled genre",
+          "Id": "11"
+        },
+        "Studios": {
+          "Name": "Controlled studio",
+          "Id": "18"
+        }
+      }
+    },
+    "referenceEntriesSha256": "6618275ea7f6de2b337b85fbfd096e77fa3b9426daea89c8f7d3195d7ffc5b2f",
+    "referenceUnchanged": true,
+    "runtimeUnchanged": true,
+    "processesStopped": true,
+    "instanceRemoved": true,
+    "metadataMovie": {
+      "name": "Controlled metadata movie",
+      "bytes": "Exact copy of the controlled PCM WAV input.",
+      "limitation": "Metadata query classification only; no video stream, generation or playback validation."
+    }
+  },
+  "records": [
+    {
+      "label": "section-create",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {}
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-default",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-items-page",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=2&StartIndex=1",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-items-no-count",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=2&StartIndex=1&EnableTotalRecordCount=false",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 0
+      }
+    },
+    {
+      "label": "section-items-request-sort",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&SortBy=SortName&SortOrder=Ascending",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-items-request-types",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&IncludeItemTypes=Movie",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-items-request-favorite",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&IsFavorite=true",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-IsFavorite-true",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "IsFavorite": true
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-IsFavorite-true",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 1
+      }
+    },
+    {
+      "label": "section-save-IsFavorite-false",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "IsFavorite": false
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-IsFavorite-false",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 3
+      }
+    },
+    {
+      "label": "section-save-IsPlayed-true",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "IsPlayed": true
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-IsPlayed-true",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 1
+      }
+    },
+    {
+      "label": "section-save-IsPlayed-false",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "IsPlayed": false
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-IsPlayed-false",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 3
+      }
+    },
+    {
+      "label": "section-save-IsResumable-true",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "IsResumable": true
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-IsResumable-true",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [],
+        "TotalRecordCount": 0
+      }
+    },
+    {
+      "label": "section-save-IsResumable-false",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "IsResumable": false
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-IsResumable-false",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-IsMovie-true",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "IsMovie": true
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-IsMovie-true",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-IsMovie-false",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "IsMovie": false
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-IsMovie-false",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-IsSeries-true",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "IsSeries": true
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-IsSeries-true",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-IsSeries-false",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "IsSeries": false
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-IsSeries-false",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-IsSports-true",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "IsSports": true
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-IsSports-true",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-IsSports-false",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "IsSports": false
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-IsSports-false",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-IsNews-true",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "IsNews": true
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-IsNews-true",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-IsNews-false",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "IsNews": false
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-IsNews-false",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-IsRepeat-true",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "IsRepeat": true
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-IsRepeat-true",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-IsRepeat-false",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "IsRepeat": false
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-IsRepeat-false",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-StudioIds",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "StudioIds": [
+            "18"
+          ]
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-StudioIds",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [],
+        "TotalRecordCount": 0
+      }
+    },
+    {
+      "label": "section-save-GenreIds",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "GenreIds": [
+            "11"
+          ]
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-GenreIds",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 1
+      }
+    },
+    {
+      "label": "section-save-TagIds",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "TagIds": [
+            "12"
+          ]
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-TagIds",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 1
+      }
+    },
+    {
+      "label": "section-save-CollectionTypes-music",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "CollectionTypes": [
+            "music"
+          ]
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-CollectionTypes-music",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-CollectionTypes-movies",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "CollectionTypes": [
+            "movies"
+          ]
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-CollectionTypes-movies",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled metadata movie",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "17",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Movie",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Video"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 5
+      }
+    },
+    {
+      "label": "section-save-favorite-precedence",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "IsFavorite": true
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-favorite-precedence",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&IsFavorite=false",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 1
+      }
+    },
+    {
+      "label": "section-save-excluded-primary",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {},
+        "Id": "58df904c52fc40d0beaaae661d498879",
+        "ExcludedFolders": [
+          "3"
+        ]
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-excluded-primary",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 1
+      }
+    },
+    {
+      "label": "section-save-parent-primary",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {},
+        "Id": "58df904c52fc40d0beaaae661d498879",
+        "ParentId": "3"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-parent-primary",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-movie",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {},
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-movie",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled metadata movie",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "17",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Movie",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Video"
+          }
+        ],
+        "TotalRecordCount": 1
+      }
+    },
+    {
+      "label": "section-save-movie-and-audio",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Movie",
+          "Audio"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {},
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-movie-and-audio",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-movie-only-music",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "CollectionTypes": [
+            "music"
+          ]
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-movie-only-music",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [],
+        "TotalRecordCount": 0
+      }
+    },
+    {
+      "label": "section-save-movie-in-movies",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "CollectionTypes": [
+            "movies"
+          ]
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-movie-in-movies",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled metadata movie",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "17",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Movie",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Video"
+          }
+        ],
+        "TotalRecordCount": 1
+      }
+    },
+    {
+      "label": "section-save-movie-studio",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "StudioIds": [
+            "18"
+          ]
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-movie-studio",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled metadata movie",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "17",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Movie",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Video"
+          }
+        ],
+        "TotalRecordCount": 1
+      }
+    },
+    {
+      "label": "section-save-movie-studio-in-movies",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "CollectionTypes": [
+            "movies"
+          ],
+          "StudioIds": [
+            "18"
+          ]
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-movie-studio-in-movies",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled metadata movie",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "17",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Movie",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Video"
+          }
+        ],
+        "TotalRecordCount": 1
+      }
+    },
+    {
+      "label": "section-save-audio",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {},
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-audio",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-audio-in-movies",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "CollectionTypes": [
+            "movies"
+          ]
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-audio-in-movies",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-both-libraries",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "CollectionTypes": [
+            "music",
+            "movies"
+          ]
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-both-libraries",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled metadata movie",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "17",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Movie",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Video"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 5
+      }
+    },
+    {
+      "label": "section-save-unmatched-library",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "CollectionTypes": [
+            "tvshows"
+          ]
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-unmatched-library",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-any",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {},
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-any",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled metadata movie",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "17",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Movie",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Video"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 5
+      }
+    },
+    {
+      "label": "section-save-any-in-movies",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "CollectionTypes": [
+            "movies"
+          ]
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-any-in-movies",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled metadata movie",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "17",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Movie",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Video"
+          }
+        ],
+        "TotalRecordCount": 1
+      }
+    },
+    {
+      "label": "section-save-video",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Video"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {},
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-video",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [],
+        "TotalRecordCount": 0
+      }
+    },
+    {
+      "label": "section-save-unknown-type",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "ControlledFutureType"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {},
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-unknown-type",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "controlled-secondary-music",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "9",
+            "IsFolder": true,
+            "Type": "Folder",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "ImageTags": {},
+            "BackdropImageTags": []
+          },
+          {
+            "Name": "controlled-music",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "4",
+            "IsFolder": true,
+            "Type": "Folder",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "ImageTags": {},
+            "BackdropImageTags": []
+          },
+          {
+            "Name": "controlled-filter-movies",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "16",
+            "IsFolder": true,
+            "Type": "Folder",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "ImageTags": {},
+            "BackdropImageTags": []
+          },
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled metadata movie",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "17",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Movie",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Video"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 8
+      }
+    },
+    {
+      "label": "section-save-parent-audio",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {},
+        "Id": "58df904c52fc40d0beaaae661d498879",
+        "ParentId": "3"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-parent-audio",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-parent-audio-guid",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {},
+        "Id": "58df904c52fc40d0beaaae661d498879",
+        "ParentId": "bc2b1e6a4eb84b898c366b937c638056"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-parent-audio-guid",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-exclude-audio-guid",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {},
+        "Id": "58df904c52fc40d0beaaae661d498879",
+        "ExcludedFolders": [
+          "bc2b1e6a4eb84b898c366b937c638056"
+        ]
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-exclude-audio-guid",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 1
+      }
+    },
+    {
+      "label": "section-save-exclude-primary-both",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {
+          "CollectionTypes": [
+            "music",
+            "movies"
+          ]
+        },
+        "Id": "58df904c52fc40d0beaaae661d498879",
+        "ExcludedFolders": [
+          "3"
+        ]
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-exclude-primary-both",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled metadata movie",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "17",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Movie",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Video"
+          }
+        ],
+        "TotalRecordCount": 2
+      }
+    },
+    {
+      "label": "section-save-random",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "Random",
+        "SortOrder": "Ascending",
+        "Query": {},
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-random",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-items-random-first",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=2&StartIndex=0&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-items-random-last",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=2&StartIndex=2&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-items-random-repeat",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=847",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-items-random-fresh",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10&RandomSeed=175",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-save-reset",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {},
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-cross-user",
+      "method": "GET",
+      "route": "/Users/a46b839d18a146bdb5763bb1a78e592e/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    },
+    {
+      "label": "section-items-target-own",
+      "method": "GET",
+      "route": "/Users/a46b839d18a146bdb5763bb1a78e592e/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 500,
+      "contentType": "text/plain",
+      "bodyText": "Object reference not set to an instance of an object."
+    },
+    {
+      "label": "section-items-primary-access-only",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 3
+      }
+    },
+    {
+      "label": "section-save-excluded-with-restricted-access",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {},
+        "Id": "58df904c52fc40d0beaaae661d498879",
+        "ExcludedFolders": [
+          "3"
+        ]
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-excluded-with-restricted-access",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [],
+        "TotalRecordCount": 0
+      }
+    },
+    {
+      "label": "section-save-before-restart",
+      "method": "POST",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/HomeSections",
+      "authenticated": true,
+      "requestBody": {
+        "SectionType": "items",
+        "CustomName": "Controlled section items",
+        "ItemTypes": [
+          "Audio",
+          "Movie"
+        ],
+        "SortBy": "SortName",
+        "SortOrder": "Descending",
+        "Query": {},
+        "Id": "58df904c52fc40d0beaaae661d498879"
+      },
+      "status": 204,
+      "contentType": null,
+      "bodyText": ""
+    },
+    {
+      "label": "section-items-after-restart",
+      "method": "GET",
+      "route": "/Users/4794fa1dd7624be8ac3956ac18655d08/Sections/58df904c52fc40d0beaaae661d498879/Items?Limit=10",
+      "authenticated": true,
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyJson": {
+        "Items": [
+          {
+            "Name": "Controlled outside audio D",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "10",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio C",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "5",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio B",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "7",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": false,
+              "Played": false
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          },
+          {
+            "Name": "Controlled audio A",
+            "ServerId": "1f45f3a774c548a7bcbf9f4bac36fba5",
+            "Id": "6",
+            "RunTimeTicks": 10000000,
+            "IsFolder": false,
+            "Type": "Audio",
+            "UserData": {
+              "PlaybackPositionTicks": 0,
+              "PlayCount": 0,
+              "IsFavorite": true,
+              "Played": true
+            },
+            "Artists": [],
+            "ArtistItems": [],
+            "Composers": [],
+            "AlbumArtists": [],
+            "ImageTags": {},
+            "BackdropImageTags": [],
+            "MediaType": "Audio"
+          }
+        ],
+        "TotalRecordCount": 4
+      }
+    }
+  ]
+}
