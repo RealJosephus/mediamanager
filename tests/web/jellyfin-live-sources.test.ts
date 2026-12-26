@@ -10,7 +10,7 @@ import { prepareOriginal, serveOriginal, until } from './fixtures/live-tv/scenar
 export const requiredValidationServices = ['postgres', 'currentNativeSqlite', 'jellyfinWeb', 'browser'];
 const discovery = declareFileTestResource('hdhomerun-discovery-65001');
 
-test('Jellyfin Web adds a file-backed M3U tuner, limits an XMLTV guide to it and publishes a current program',
+test('Jellyfin Web publishes a scoped XMLTV guide, finds live results and edits a remote reservation',
   { timeout: 240000 }, t => discovery.run(async () => {
     let phase = 'prepare';
     const calls: string[] = [];
@@ -19,7 +19,21 @@ test('Jellyfin Web adds a file-backed M3U tuner, limits an XMLTV guide to it and
     t.after(() => media.close());
     const upstream = await serveOriginal(media.bytes, []);
     t.after(() => upstream.close());
-    const { fixture, client, page, userRequest, waitForQueryExpiry, check } = await administrator(t, undefined, 'books');
+    const notifications: Array<{ type: string; id: string; programId?: string }> = [];
+    const { fixture, client, page, userRequest, waitForQueryExpiry, check } = await administrator(t, async server => {
+      const current = await server.administratorRequest('/Users/' + server.userId);
+      assert.equal(current.status, 200);
+      const { Policy } = await current.json();
+      const grant = await server.administratorRequest('/Users/' + server.userId + '/Policy', {
+        method: 'POST', body: { ...Policy, EnableLiveTvAccess: true, EnableLiveTvManagement: true },
+      });
+      assert.equal(grant.status, 204);
+    }, 'books', tab => tab.on('websocket', socket => socket.on('framereceived', ({ payload }) => {
+      const { MessageType, Data } = JSON.parse(String(payload));
+      if (MessageType === 'TimerCreated' || MessageType === 'TimerCancelled') {
+        notifications.push({ type: MessageType, id: Data.Id, programId: Data.ProgramId });
+      }
+    })));
     assert.ok(fixture.media?.filename);
     const root = path.dirname(fixture.media.filename), folder = 'TV & radio';
     const playlist = 'Local channels.m3u', listings = 'Current guide.xml';
@@ -38,7 +52,9 @@ test('Jellyfin Web adds a file-backed M3U tuner, limits an XMLTV guide to it and
     const start = now - 900000, end = now + 2700000;
     await writeFile(listingsPath, '<tv><channel id="web-original"><display-name>' + upstream.name + '</display-name></channel>' +
       '<programme channel="web-original" start="' + stamp(start) + '" stop="' + stamp(end) + '">' +
-      '<title>Ocean &amp; sky</title><category>Bulletin</category></programme></tv>');
+      '<title>Ocean &amp; sky</title><category>Bulletin</category></programme>' +
+      '<programme channel="web-original" start="' + stamp(end) + '" stop="' + stamp(end + 3600000) + '">' +
+      '<title>Evening dispatch</title><category>Bulletin</category></programme></tv>');
     page.on('response', response => {
       const url = new URL(response.url());
       if (url.origin === origin && /^\/(?:Environment\/|LiveTv\/|System\/Configuration\/livetv)/iu.test(url.pathname)) {
@@ -161,6 +177,79 @@ test('Jellyfin Web adds a file-backed M3U tuner, limits an XMLTV guide to it and
     };
     await find('Ocean', 'LiveTvProgram', program.Id);
     await find('Original', 'TvChannel', channel.Id);
-    check({ expiry, host: created.result.Id, provider: stored.Id, channel: channel.Id, program: program.Id });
+    phase = 'open a future airing without a timer';
+    const upcoming = await read('/LiveTv/Programs?ChannelIds=' + channel.Id + '&EnableImages=false');
+    const future = upcoming.Items.find((entry: { Name: string }) => entry.Name === 'Evening dispatch');
+    assert.ok(future?.Id && future.ServerId);
+    assert.equal(Date.parse(future.StartDate), end);
+    const programPath = '/LiveTv/Programs/' + future.Id;
+    const waitFor = (path: string, method = 'GET') => page.waitForResponse(item => {
+      const url = new URL(item.url());
+      return url.origin === origin && url.pathname === path && item.request().method() === method;
+    });
+    const [opened] = await Promise.all([waitFor(programPath),
+      page.goto(client.origin + '/index.html#/details?id=' + future.Id + '&serverId=' + future.ServerId)]);
+    assert.equal(opened.status(), 200);
+    assert.equal((await opened.json()).TimerId, undefined);
+    const fields = page.locator('#itemDetailPage:visible .recordingFields');
+    const edit = fields.locator('.btnManageRecording:visible');
+    await fields.locator('.singleRecordingButton:visible').first().waitFor();
+    assert.equal(await edit.count(), 0);
+
+    phase = 'receive a reservation from another session in the open Jellyfin Web detail';
+    const defaults = await fixture.administratorRequest('/LiveTv/Timers/Defaults?ProgramId=' + future.Id);
+    assert.equal(defaults.status, 200);
+    const body = await defaults.json();
+    assert.equal(body.ProgramId, future.Id);
+    const refresh = waitFor(programPath);
+    const scheduled = await fixture.administratorRequest('/LiveTv/Timers', { method: 'POST', body });
+    assert.equal(scheduled.status, 204);
+    const updated = await refresh;
+    assert.equal(updated.status(), 200);
+    const detail = await updated.json();
+    assert.equal(detail.Id, future.Id);
+    assert.equal(detail.Status, 'New');
+    assert.ok(detail.TimerId);
+    const timerPath = '/LiveTv/Timers/' + detail.TimerId;
+    const [timer] = await Promise.all([waitFor(timerPath), edit.click()]);
+    assert.equal(timer.status(), 200);
+    const original = await timer.json();
+    assert.equal(original.ProgramId, future.Id);
+    assert.equal(original.Id, detail.TimerId);
+    assert.ok(original.ExternalId && original.ExternalId !== original.Id);
+    assert.deepEqual(notifications, [{ type: 'TimerCreated', id: original.ExternalId, programId: future.Id }]);
+
+    phase = 'edit the timer through the original recording options dialog';
+    const editor = page.locator('.recordingDialog:visible');
+    const pre = editor.locator('#txtPrePaddingMinutes'), post = editor.locator('#txtPostPaddingMinutes');
+    await page.waitForFunction(() => !!document.querySelector<HTMLInputElement>('#txtPostPaddingMinutes')?.value);
+    assert.equal(Number(await pre.inputValue()) * 60, original.PrePaddingSeconds);
+    assert.equal(Number(await post.inputValue()) * 60, original.PostPaddingSeconds);
+    await pre.fill('3');
+    await post.fill('8');
+    const [change] = await Promise.all([waitFor(timerPath, 'POST'), editor.locator('.btnCancel').click()]);
+    assert.equal(change.status(), 204);
+    assert.equal(change.request().postDataJSON().ExternalId, original.ExternalId);
+    const saved = await read(timerPath);
+    assert.equal(saved.PrePaddingSeconds, 180);
+    assert.equal(saved.PostPaddingSeconds, 480);
+    assert.equal(saved.ChannelId, channel.Id);
+    assert.equal(saved.ProgramId, future.Id);
+    assert.equal(Date.parse(saved.StartDate), end);
+
+    phase = 'cancel in the other session and reopen the same program';
+    const cancelled = await fixture.administratorRequest(timerPath, { method: 'DELETE' });
+    assert.equal(cancelled.status, 204);
+    await until(() => notifications.length, size => size === 2, 'timer cancellation');
+    assert.equal(notifications[1].type, 'TimerCancelled');
+    assert.equal(notifications[1].id, original.ExternalId);
+    const [reopened] = await Promise.all([waitFor(programPath), page.reload()]);
+    assert.equal(reopened.status(), 200);
+    assert.equal((await reopened.json()).TimerId, undefined);
+    await fields.locator('.singleRecordingButton:visible').first().waitFor();
+    assert.equal(await edit.count(), 0);
+    assert.equal((await read('/LiveTv/Timers')).TotalRecordCount, 0);
+    check({ expiry, host: created.result.Id, provider: stored.Id, channel: channel.Id, program: program.Id,
+      future: future.Id, timer: original.Id, notifications });
     phase = 'complete';
   }));
