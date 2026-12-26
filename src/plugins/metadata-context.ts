@@ -52,7 +52,7 @@ function copyPaths(folder: string, request: PluginImageRequest, contributions: r
 
 /** Project only value fields. Each provider sees the same read-only snapshot. */
 export async function collectMetadataContributions(item: NativeItemEntity, streams: readonly MediaStreamProjection[],
-  providers: readonly PluginMetadataContextProvider[], signal = new AbortController().signal) {
+  providers: readonly PluginMetadataContextProvider[], signal: AbortSignal = new AbortController().signal) {
   const { Id, Type, Name, ParentId, IsFolder } = item;
   const input: PluginMetadataContext = Object.freeze({
     item: Object.freeze({ Id, Type, Name, ParentId, IsFolder }),
