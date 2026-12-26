@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { EventEmitter, once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
+import type { Page, WebSocket } from 'playwright';
 import { administrator } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
@@ -56,12 +58,40 @@ test('Jellyfin Web manages a repository and installs, configures, upgrades, disa
   await publish(version, 'List title');
   const archived = { Name: 'Archived catalog', Url: pathToFileURL(source).href, Enabled: false };
   const feed = { Name: 'Reading catalog', Url: repositoryUrl, Enabled: true };
+  type Notice = { MessageType: string; Data: { Guid?: string; Id?: string; Name: string; Version: string; Status?: string } };
+  const sockets = new Map<Page, WebSocket>();
+  const events = new Map<Page, Notice[]>();
+  const changed = new EventEmitter();
+  async function notices(tab: Page, count: number) {
+    const signal = AbortSignal.any([t.signal, AbortSignal.timeout(20000)]);
+    while (!sockets.has(tab) || events.get(tab)!.length < count) await once(changed, 'received', { signal });
+    assert.equal(sockets.get(tab)!.isClosed(), false);
+    return events.get(tab)!;
+  }
   const { fixture, client, page, signIn, check } = await administrator(t, async server => {
     const result = await server.administratorRequest('/Repositories', {
       method: 'POST', body: [archived],
     });
     assert.equal(result.status, 204);
+  }, false, tab => {
+    const updates: Notice[] = [];
+    events.set(tab, updates);
+    tab.on('websocket', socket => socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string' || !payload.includes('"MessageType"')) return;
+      const notice = JSON.parse(payload) as Notice;
+      if (notice.MessageType === 'ForceKeepAlive') sockets.set(tab, socket);
+      else if (notice.MessageType.startsWith('Package')) updates.push(notice);
+      else return;
+      changed.emit('received');
+    }));
   });
+  const password = 'package-viewer-' + version;
+  fixture.secrets.add(password);
+  const created = await fixture.administratorRequest('/Users/New', { method: 'POST', body: { Name: 'Package viewer', Password: password } });
+  assert.equal(created.status, 200);
+  const viewer = await created.json();
+  const guest = await signIn(viewer.Name, password, viewer.Id);
+  await Promise.all([notices(page, 0), notices(guest.page, 0)]);
   const responsesOn = (tab: typeof page) => (method: string, pathname: string) => tab.waitForResponse(response => {
     const url = new URL(response.url());
     return url.origin === fixture.origin && url.pathname.toLowerCase() === pathname.toLowerCase()
@@ -116,6 +146,19 @@ test('Jellyfin Web manages a repository and installs, configures, upgrades, disa
     responseFor('POST', '/Packages/Installed/' + name), confirm.getByRole('button', { name: 'Install', exact: true }).click(),
   ]);
   assert.equal(installed.status(), 204);
+  const noticesAfterInstall = await notices(page, 2);
+  assert.deepEqual(noticesAfterInstall.map(event => [event.MessageType, event.Data.Guid, event.Data.Name, event.Data.Version]), [
+    ['PackageInstalling', pluginId, name, version], ['PackageInstallationCompleted', pluginId, name, version],
+  ]);
+  assert.equal(JSON.stringify(noticesAfterInstall).includes(repositoryUrl), false);
+  async function activity(type: string, title: string, revision?: string) {
+    const result = await fixture.administratorRequest('/System/ActivityLog/Entries?type=' + type);
+    assert.equal(result.status, 200);
+    const rows: Array<{ Name: string; Type: string; ShortOverview?: string }> = (await result.json()).Items;
+    assert.deepEqual(rows.filter(row => row.Name === title).map(row => [row.Type, row.ShortOverview ?? null]),
+      [[type, revision ? 'Version ' + revision : null]]);
+  }
+  await activity('PluginInstalled', name + ' was installed', version);
   const selection = new URL(installed.url()).searchParams;
   assert.equal(selection.get('version'), version);
   assert.equal(selection.get('assemblyGuid'), pluginId);
@@ -182,6 +225,8 @@ test('Jellyfin Web manages a repository and installs, configures, upgrades, disa
     next.observed('POST', '/Packages/Installed/' + name), consent.getByRole('button', { name: 'Install', exact: true }).click(),
   ]);
   assert.equal(upgrade.status(), 204);
+  await activity('PluginUpdateInstalled', name + ' was updated', release);
+  assert.equal((await notices(page, 3))[2]!.Data.Version, release);
   const choice = new URL(upgrade.url()).searchParams;
   assert.equal(choice.get('version'), release);
   assert.equal(choice.get('assemblyGuid'), pluginId);
@@ -214,6 +259,15 @@ test('Jellyfin Web manages a repository and installs, configures, upgrades, disa
   ]);
   assert.equal(removed.status(), 204);
   await review('Removed');
+  await activity('PluginUninstalled', name + ' was uninstalled');
+  const received = await notices(page, 4);
+  assert.deepEqual(received.map(notice => notice.MessageType), [
+    'PackageInstalling', 'PackageInstallationCompleted', 'PackageInstalling', 'PackageUninstalled',
+  ]);
+  assert.deepEqual(received.map(notice => notice.Data.Guid ?? notice.Data.Id), Array(4).fill(pluginId));
+  assert.equal(received[3]!.Data.Status, 'Deleted');
+  assert.equal(received[3]!.Data.Version, release);
+  assert.deepEqual(await notices(guest.page, 0), []);
   const { page: manager } = await signIn(fixture.username, fixture.password, fixture.userId, true);
   await manager.goto(repositories);
   const row = manager.locator('#repositories li').filter({ hasText: feed.Name });

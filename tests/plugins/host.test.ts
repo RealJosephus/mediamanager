@@ -468,6 +468,8 @@ test('installation defaults and retained data belong to the same package across 
 
 test('configuration and update failures recover the active package and persisted configuration',async t=>{
   const fixture=await pluginFixture(t);await fixture.host.connect({});
+  const notices: string[] = [];
+  fixture.host.catalog.subscribe(event => notices.push(event.type));
   await fixture.host.install(await fixturePackage(fixture.root));await fixture.host.configure('fixture',{message:'retained'});
   const before=fixture.host.get('fixture');
   await assert.rejects(fixture.host.configure('fixture',{unknown:true}),/Invalid fixture/);
@@ -476,6 +478,7 @@ test('configuration and update failures recover the active package and persisted
     assert.equal(fixture.host.get('fixture').digest,before.digest);
     assert.equal((await metadataProvider(fixture.host).getMetadata({Type:'Movie'})).Item.Name,'retained');
   }
+  assert.deepEqual(notices, ['PackageInstallationCompleted', 'PackageInstallationFailed', 'PackageInstallationFailed']);
   await fixture.reopen();assert.equal(fixture.host.get('fixture').digest,before.digest);
   const state=JSON.parse(await fs.readFile(path.join(fixture.host.directory,'state.json'), 'utf8'));
   assert.deepEqual((await fs.readdir(path.join(fixture.host.directory,'packages'))),[state.plugins.fixture.package.release]);

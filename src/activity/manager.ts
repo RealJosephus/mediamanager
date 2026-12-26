@@ -8,6 +8,7 @@ import type { PostgresDatabase } from '../database/postgres.js';
 import type { PostgresStore } from '../database/query-contracts.js';
 import type { SessionAuthentication, SessionInfo, SessionPlaybackEvent } from '../sessions/session-contracts.js';
 import type { UserSnapshot } from '../users/user-contracts.js';
+import type { PackageEvent } from '../plugins/repository.js';
 
 const emptyUserId = '00000000000000000000000000000000';
 const userMessages = {
@@ -91,6 +92,24 @@ export class ActivityLogManager extends EventEmitter<{ EntryCreated: [entry: obj
       return { Name: this.localization.format(userMessages[type], [user.Username]), Type: type,
         UserId: type === 'UserDeleted' ? emptyUserId : user.Id, LogSeverity: type === 'UserLockedOut' ? 4 : 2 };
     });
+  }
+
+  packageEvent(event: PackageEvent) {
+    if (event.type === 'PackageInstalling' || event.type === 'PackageInstallationCancelled') return;
+    if (event.type === 'PackageUninstalled') {
+      return this.#record(() => ({ Type: 'PluginUninstalled',
+        Name: this.localization.format('PluginUninstalledWithName', [event.data.Name]) }));
+    }
+    const updated = event.type === 'PluginUpdateInstalled', failed = event.type === 'PackageInstallationFailed';
+    const resource = updated ? 'PluginUpdatedWithName' : failed ? 'NameInstallFailed' : 'PluginInstalledWithName';
+    const data = event.data;
+    return this.#record(() => ({
+      Type: updated ? 'PluginUpdateInstalled' : failed ? 'InstallationFailed' : 'PluginInstalled',
+      Name: this.localization.format(resource, [data.Name]),
+      ShortOverview: this.localization.format('VersionNumber', [data.Version]),
+      // Activation errors may contain local paths or repository credentials.
+      ...(updated && { Overview: data.Changelog }),
+    }));
   }
 
   authenticationSucceeded(result: AuthenticationActivity) {

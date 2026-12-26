@@ -38,7 +38,8 @@ export interface PluginInstallSelection {
 interface CatalogHost {
   preinstalled?: string | false | null;
   onError(error: unknown): unknown;
-  installRelease(inspected: InspectedPluginPackage, signal: AbortSignal, installed?: InstalledSelection | null): Promise<{ enabled: boolean }>;
+  installRelease(inspected: InspectedPluginPackage, signal: AbortSignal, installed?: InstalledSelection | null,
+    installation?: InstallationInfo): Promise<{ enabled: boolean }>;
 }
 
 interface InstallationReceipt extends InstalledSelection {
@@ -69,6 +70,23 @@ interface CatalogPackage {
   imageUrl: null;
   versions: CatalogRelease[];
 }
+
+export interface InstallationInfo {
+  Guid: string;
+  Name: string;
+  Version: string;
+  Changelog: string;
+  Checksum: string;
+  PackageInfo: Omit<CatalogPackage, 'versions'> & {
+    versions: Omit<CatalogRelease, 'sourceUrl' | 'repositoryUrl'>[];
+  };
+}
+
+export type PackageEvent =
+  | { type: 'PackageInstalling' | 'PackageInstallationCancelled' | 'PackageInstallationFailed'
+      | 'PackageInstallationCompleted' | 'PluginUpdateInstalled'; data: InstallationInfo }
+  | { type: 'PackageUninstalled'; data: { Id: string; Name: string; Version: string; Description: string;
+      ConfigurationFileName: null; CanUninstall: boolean; HasImage: boolean; Status?: string } };
 
 type CatalogEntry = { id: string; info: CatalogPackage; version: CatalogRelease } &
   ({ localSource: string; origin?: never } | { origin: string; localSource?: never });
@@ -135,6 +153,20 @@ function releaseInfo(version: string, repository: RepositoryLocation, sourceUrl:
   { changelog, timestamp, targetAbi }: Readonly<Record<string, unknown>> = {}): CatalogRelease {
   return { version, VersionNumber: version, changelog: text(changelog), targetAbi: text(targetAbi), sourceUrl, checksum,
     timestamp: text(timestamp) || null, repositoryName: repository.Name ?? '', repositoryUrl: repository.Url };
+}
+
+// Installation notifications reach every administrator device. Neither an
+// archive URL nor a repository URL is needed to identify or cancel an install.
+function installationInfo(info: CatalogPackage, release: CatalogRelease): InstallationInfo {
+  const { version, VersionNumber, changelog, targetAbi, checksum, timestamp, repositoryName } = release;
+  return { Guid: info.guid, Name: info.name, Version: version, Changelog: changelog, Checksum: checksum,
+    PackageInfo: { ...info, versions: [{ version, VersionNumber, changelog, targetAbi, checksum, timestamp, repositoryName }] } };
+}
+
+export function directoryInstallation(manifest: InspectedPluginPackage['manifest'], digest: string) {
+  const info = pluginManifest(manifest, undefined, false);
+  return installationInfo(packageInfo(manifest.mediamanager.id, manifest.mediamanager.name, info),
+    releaseInfo(nativePluginVersion(manifest.version)!, { Url: '' }, '', digest, info));
 }
 export function localRepositoryPath(url: URL): string {
   if (url.hostname || url.pathname.startsWith('//')) throw new TypeError('Local plugin repositories require a file URL on this host.');
@@ -226,12 +258,27 @@ async function inspectArchive(bytes: Buffer, signal: AbortSignal) {
 }
 
 export class PluginCatalog {
+  #observers = new Set<(event: PackageEvent) => unknown>();
   #running = new Map<string, { controller: AbortController; operation: Promise<InstallationReceipt>; installationId?: string }>();
   #nameLookups = new Map<Set<string>, Promise<CatalogEntry>>();
   #lifetime = new AbortController();
   declare readonly host: CatalogHost;
   declare readonly request: CatalogRequest;
   constructor(host: CatalogHost, { request = safeOutboundFetch }: { request?: CatalogRequest } = {}) { this.host = host; this.request = request; }
+  subscribe(observer: (event: PackageEvent) => unknown) {
+    this.#observers.add(observer);
+    return () => { this.#observers.delete(observer); };
+  }
+  async announce(event: PackageEvent) {
+    for (const observer of this.#observers) {
+      try { await observer(structuredClone(event)); }
+      catch (error) {
+        // A notification failure cannot roll back a committed package or
+        // replace the actual installation error returned to the caller.
+        try { await this.host.onError(error); } catch { /* Best effort diagnostics. */ }
+      }
+    }
+  }
   async #entries(repositories: PluginRepositories, signal: AbortSignal, serverVersion: string) {
     signal = AbortSignal.any([signal, this.#lifetime.signal]);
     signal.throwIfAborted();
@@ -297,9 +344,15 @@ export class PluginCatalog {
     this.#lifetime.signal.throwIfAborted();
     if (this.#running.has(key)) throw failure(409, 'The plugin installation is already in progress.');
     const controller = new AbortController(), admitted = AbortSignal.any([signal, this.#lifetime.signal, controller.signal, AbortSignal.timeout(120000)]);
-    const operation = (async () => {
+    let announcement: InstallationInfo | undefined;
+    // Reserve the cancellation slot before notifying an administrator, even
+    // when the release was already resolved by name.
+    const operation = Promise.resolve().then(async () => {
       const selected = byName ?? await find(admitted);
       const release = selected.version;
+      announcement = installationInfo(selected.info, release);
+      await this.announce({ type: 'PackageInstalling', data: announcement });
+      admitted.throwIfAborted();
       let inspected;
       if (selected.localSource !== undefined) {
         inspected = await inspectPackage(selected.localSource);
@@ -314,12 +367,18 @@ export class PluginCatalog {
         throw failure(400, 'The downloaded Node plugin identity or version differs from the repository.');
       if (!compatiblePluginAbi(inspected.manifest.mediamanager.targetAbi, serverVersion))
         throw failure(400, 'The downloaded Node plugin requires an incompatible server version.');
-      const applied = await this.host.installRelease(inspected, admitted, installed);
+      const applied = await this.host.installRelease(inspected, admitted, installed, announcement);
       // The catalog checksum can describe an archive. Report the installed
       // package bytes and activation decision from this mutation only.
       return { id: selected.id, guid: selected.info.guid, version: release.version,
         digest: inspected.digest, enabled: applied.enabled };
-    })();
+    }).catch(async (error: unknown) => {
+      if (announcement) {
+        const cancelled = controller.signal.aborted || signal.aborted || this.#lifetime.signal.aborted;
+        await this.announce({ type: cancelled ? 'PackageInstallationCancelled' : 'PackageInstallationFailed', data: announcement });
+      }
+      throw error;
+    });
     this.#running.set(key, { controller, operation, installationId });
     try { return await operation; } finally { this.#running.delete(key); }
   }

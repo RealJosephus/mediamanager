@@ -490,6 +490,13 @@ export async function createRuntime(options: RuntimeOptions) {
   });
   const sessions = new SessionService({ store, library, userData, users, activities, serverId, get configuration() { return currentConfiguration(); }, onError });
   rollback.push(() => sessions.close());
+  const stopObservingPackages = plugins.catalog.subscribe(async event => {
+    // The native update event has an activity entry but no installation
+    // completion notification. All package messages are administrator-only.
+    await Promise.all([activities.packageEvent(event), event.type === 'PluginUpdateInstalled'
+      ? undefined : sessions.sendMessageToAdminSessions(event.type, event.data)]);
+  });
+  rollback.push(stopObservingPackages);
   const stopObservingPlayback = observePlayback(sessions, () => plugins.entries('playbackObserver'), logger.warn);
   rollback.push(stopObservingPlayback);
   const liveTvTimers = new LiveTvTimersService({ store, serverId, liveTv, users, sessions, dataPath, onError,
@@ -1169,6 +1176,7 @@ export async function createRuntime(options: RuntimeOptions) {
       stopStorageObserver();
       await attempt(() => playback.drainSubtitlePreparations());
       await pluginMutationsClosing;
+      stopObservingPackages();
       // Every admitted HTTP/setup/library/editor producer has now reached its
       // final configuration write. Keep the scheduler and its SQL/metadata
       // dependencies available until all saved updated events have handed off.

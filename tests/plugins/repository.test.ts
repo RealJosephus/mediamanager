@@ -16,7 +16,7 @@ import yazl from 'yazl';
 import { ServerConfigurationStore } from '../../src/core/server-configuration-store.js';
 import { defaultConfiguration, parseConfigurationXml } from '../../src/core/configuration-xml.js';
 import { verifyRelease } from '../../src/plugins/package.js';
-import { localRepositoryPath, PluginCatalog } from '../../src/plugins/repository.js';
+import { localRepositoryPath, PluginCatalog, type PackageEvent } from '../../src/plugins/repository.js';
 import { createTestApplication } from '../helpers/application.ts';
 import { localStateStorage } from '../helpers/local-state-storage.ts';
 import { pluginFixture } from './fixture.ts';
@@ -396,6 +396,9 @@ test('an explicitly declared remote Node archive is verified, cancellable, and i
   const available = await host.catalog.list([repository]);
   assert.equal(available.length, 1); const guid = available[0].guid;
   assert.deepEqual(available[0].versions.map(version => version.version), ['1.2.3']);
+  const events: PackageEvent[] = [];
+  const mutate = host.catalog.subscribe(event => { event.data.Name = 'Changed by an observer'; });
+  const stop = host.catalog.subscribe(event => events.push(event));
   assert.deepEqual((await host.catalog.list([repository], undefined, '14.0.0'))[0].versions.map(version => version.version), ['1.3.0','1.2.3']);
   await assert.rejects(host.catalog.install([repository], { name: 'Example', version: '1.3.0' }), { status: 404 });
   lookup = { entered: Promise.withResolvers<void>(), proceed: Promise.withResolvers<void>() };
@@ -406,6 +409,7 @@ test('an explicitly declared remote Node archive is verified, cancellable, and i
   await assert.rejects(resolving, /cancelled/u);
   lookup = undefined;
   assert.deepEqual(host.list(), []);
+  assert.deepEqual(events.map(event => event.type), []);
   hold = true;
   const installationId = '2'.repeat(32);
   const cancelled = host.catalog.install([repository], { name: 'Example', guid, installationId });
@@ -429,4 +433,20 @@ test('an explicitly declared remote Node archive is verified, cancellable, and i
   assert.equal(host.get('example').status, 'active');
   assert.deepEqual(host.configurationPages().map(page => page.name), ['RepositorySettings']);
   assert.deepEqual(host.entries('route'), []);
+  assert.deepEqual(events.map(event => event.type), [
+    'PackageInstalling', 'PackageInstallationCancelled', 'PackageInstalling', 'PackageInstallationFailed',
+    'PackageInstalling', 'PackageInstallationCompleted',
+  ]);
+  for (const [index, event] of events.entries()) {
+    if (event.type === 'PackageUninstalled') assert.fail('Unexpected plugin removal');
+    assert.equal(event.data.Guid, guid);
+    assert.equal(event.data.Name, 'Example');
+    assert.equal(event.data.Version, release.version);
+    assert.equal(event.data.Checksum, index === 2 || index === 3 ? '0'.repeat(64) : digest);
+    assert.doesNotMatch(JSON.stringify(event), /plugins\.example|example\.zip|installationId/u);
+  }
+  mutate();
+  stop();
+  await host.uninstall('example');
+  assert.equal(events.length, 6);
 });

@@ -11,7 +11,8 @@ import { acquireOperationLease } from '../migration/operation-lease.js';
 import { isLiveTvExtensionKind, liveTvDeviceProfiles, liveTvSignalPositions, validateLiveTvExtension, validateLiveTvResult, validateLiveTvStreamRequest,
   validateOwnedLiveTvStream } from './live-tv-contract.js';
 import { inspectPackage, stagePackage, stageInstalledPackage, stageInspectedPackage, verifyRelease, installedImage, imageType, maxPluginPackageBytes, physicalDirectory, officialPackagesPath, validPluginId, nativePluginVersion } from './package.js';
-import { compatiblePluginAbi, PluginCatalog, pluginGuid, pluginManifest, type InstalledSelection } from './repository.js';
+import { compatiblePluginAbi, directoryInstallation, PluginCatalog, pluginGuid, pluginManifest,
+  type InstallationInfo, type InstalledSelection } from './repository.js';
 import { createConfigurationBinding } from '../core/plugin-configuration.js';
 import { metadataLifecycleAccess } from './metadata-lifecycle.js';
 import { fileAccess } from './file-access.js';
@@ -777,7 +778,7 @@ export interface PluginHostOptions extends PluginHostPaths {
   onError?(error: unknown, detail?: unknown): unknown;
 }
 export type OpenPluginHost = PluginHost & { directory: string; temporary: boolean };
-type InstallPluginOptions = { update?: boolean; expectedId?: string; replace?: boolean; signal?: AbortSignal };
+type InstallPluginOptions = { update?: boolean; expectedId?: string; replace?: boolean; signal?: AbortSignal; installation?: InstallationInfo };
 type DirectorySelection = { checksum: string; installed?: InstalledSelection; retained?: boolean; serverVersion?: string };
 
 function packageConflict(manifest: PluginPackageDescriptor['manifest'], previous?: PluginRecord) {
@@ -1180,17 +1181,20 @@ export class PluginHost {
     const nativeStatus = { active: 'Active', disabled: 'Disabled', failed: 'Malfunctioned', unavailable: 'NotSupported', uninstalled: undefined }[status];
     return pluginManifest(record.package.manifest, nativeStatus, record.package.hasImage);
   }
+  #nativeInfo(id: string) {
+    const manifest = this.manifest(id);
+    return { Name: String(manifest.name), Version: nativePluginVersion(manifest.version)!,
+      ConfigurationFileName: null, Description: manifest.description, Id: manifest.guid, CanUninstall: true,
+      HasImage: Boolean(manifest.imagePath), Status: manifest.status };
+  }
   nativeList(includeNodeDetails = false) {
     return Object.entries(this.#state.plugins).filter(([,record]) => record.package).map(([id]) => {
-      const manifest = this.manifest(id);
       const record = this.#required(id);
       const settings = record.package.manifest.mediamanager.settings;
-      return { Name: manifest.name, Version: nativePluginVersion(manifest.version),
-        ...(includeNodeDetails && { NodePackage: { id, version: manifest.version, digest: record.package.digest, enabled: record.enabled,
+      return { ...this.#nativeInfo(id),
+        ...(includeNodeDetails && { NodePackage: { id, version: record.package.manifest.version, digest: record.package.digest, enabled: record.enabled,
           extensions: this.#summary(id, record).extensions.sort(),
-          ...(settings && { settings: structuredClone(settings) }) } }),
-        ConfigurationFileName: null, Description: manifest.description, Id: manifest.guid, CanUninstall: true,
-        HasImage: Boolean(manifest.imagePath), Status: manifest.status };
+          ...(settings && { settings: structuredClone(settings) }) } }) };
     }).sort((a, b) => Number(callMember(a.Name,'localeCompare',[b.Name])));
   }
   installedByGuid(guid: string | undefined, version?: string | null) {
@@ -1310,7 +1314,8 @@ export class PluginHost {
       return this.#install(await stageInspectedPackage(inspected, this.#openedDirectory()), { update, expectedId });
     });
   }
-  installRelease(inspected: InspectedPluginPackage, signal: AbortSignal, installed?: InstalledSelection | null) { return this.#enqueue(async () => {
+  installRelease(inspected: InspectedPluginPackage, signal: AbortSignal, installed?: InstalledSelection | null,
+    installation?: InstallationInfo) { return this.#enqueue(async () => {
     signal.throwIfAborted();
     // Repository lookup and download run outside the mutation queue. Recheck
     // the reviewed installation while holding the same queue as enable/remove.
@@ -1323,15 +1328,25 @@ export class PluginHost {
         this.#checkSelection(current, installed);
       }
     }
-    return this.#install(await stageInspectedPackage(inspected, this.#openedDirectory()), { replace: true, signal });
+    return this.#install(await stageInspectedPackage(inspected, this.#openedDirectory()), { replace: true, signal, installation });
   }); }
-  async #install(staged: PluginPackageDescriptor, {update,expectedId,replace,signal}: InstallPluginOptions) {
+  async #install(staged: PluginPackageDescriptor, {update,expectedId,replace,signal,installation}: InstallPluginOptions) {
     const id=staged.manifest.mediamanager.id,old=this.#state.plugins[id];
     try{
       if(expectedId!==undefined&&id!==expectedId)throw error(409,'Update package has a different plugin identity.');
       if(update&&!old?.package)throw error(404,'Plugin is not installed.');
       if(!update&&!replace&&old?.package)throw error(409,'Plugin is already installed.');
-      return await this.#change(id,this.#record(staged,old),signal);
+      const data = installation ?? directoryInstallation(staged.manifest, staged.digest);
+      let result: PluginDescription;
+      try { result = await this.#change(id,this.#record(staged,old),signal); }
+      catch (error) {
+        if (!installation) await this.catalog.announce({ type: 'PackageInstallationFailed', data });
+        throw error;
+      }
+      // Determine the outcome while still holding the mutation queue. Another
+      // operator could have installed or removed the package during download.
+      await this.catalog.announce({ type: old?.package ? 'PluginUpdateInstalled' : 'PackageInstallationCompleted', data });
+      return result;
     }finally{await this.#collectPackages();}
   }
   configurationSnapshot(id: string) {
@@ -1374,7 +1389,10 @@ export class PluginHost {
     return this.#enqueue(async () => {
       const current = this.#required(id, version);
       if (expected) this.#checkSelection(current, expected);
-      return this.#change(id, { ...current, retainedName: current.package.manifest.name, package: null, enabled: false });
+      const data = this.#nativeInfo(id);
+      const result = await this.#change(id, { ...current, retainedName: current.package.manifest.name, package: null, enabled: false });
+      await this.catalog.announce({ type: 'PackageUninstalled', data: { ...data, Status: 'Deleted' } });
+      return result;
     });
   }
   async #notify(id: string) {for (const listener of this.#listeners) try { await listener(this.get(id)); } catch (e) { this.onError(e); }}
