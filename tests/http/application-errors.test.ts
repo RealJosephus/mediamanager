@@ -109,6 +109,47 @@ test('a rejected response cleanup preserves completed bytes and its actual failu
   t.diagnostic(JSON.stringify({ failures: owned.diagnostics }));
 });
 
+test('a disconnect during route resolution drains the request without acquiring a stream', { timeout: 10000 }, async t => {
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const diagnostics: unknown[] = [];
+  let opened = 0;
+  const application = await createTestApplication({
+    configuration: { UICulture: 'en-US', IsStartupWizardCompleted: true },
+    authentication: { read: () => ({ Client: 'Jellyfin' }), authorize() {},
+      authenticate: async () => ({ IsAuthenticated: true, IsApiKey: true, IsAdministrator: true }) },
+    playback: { async file() {
+      entered.resolve();
+      await release.promise;
+      return BinaryResult.stream(async (_request, response) => {
+        opened++;
+        response.end(payload);
+      });
+    } },
+    onError: error => diagnostics.push(error),
+  });
+  const socket = testDouble<Socket>(new Duplex({ read() {}, write(_bytes, _encoding, done) { done(); } }));
+  const request = new IncomingMessage(socket);
+  request.method = 'GET'; request.url = route;
+  request.httpVersionMajor = 1; request.httpVersionMinor = 1;
+  request.headers.host = '127.0.0.1';
+  const response = new ServerResponse(request);
+  response.assignSocket(socket);
+  const handling = application.handler(request, response);
+  try {
+    await entered.promise;
+    const closed = once(response, 'close', { signal: t.signal });
+    socket.destroy();
+    await closed;
+    assert.equal(request.aborted, false);
+    release.resolve();
+    await handling;
+    application.beginClose();
+    await application.drainRequests();
+    assert.equal(opened, 0);
+    assert.deepEqual(diagnostics, []);
+  } finally { release.resolve(); socket.destroy(); await handling; }
+});
+
 for (const outcome of ['finish', 'disconnect', 'shutdown timeout']) test(`request drain honours ${outcome} under backpressure`, {
   timeout: 10000,
 }, async t => {

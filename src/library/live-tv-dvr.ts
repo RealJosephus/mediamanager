@@ -843,7 +843,7 @@ export class LiveTvDvr {
   streamFile(id: string) {
     const job = this.#jobs.get(key(id));
     if (!job?.writing) return null;
-    return new BinaryResult(async (request, response) => {
+    return BinaryResult.stream(async (request, response) => {
       if (!job.writing) throw libraryError(404, 'The active recording was not found.');
       const completion = Promise.withResolvers<void>();
       job.readers.add(completion.promise);

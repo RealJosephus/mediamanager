@@ -650,7 +650,7 @@ export class ImageService<Updates extends ImageUpdateHost = MetadataUpdateHost> 
     return { value, revision: [loaded.item.Id, loaded.item.Path, loaded.item.DateLastSaved, value, rows.map(row => row.identity)] };
   }
   result({ loaded, image, options, context, index, dlna = true }: ImageResult) {
-    return new BinaryResult((request, response) => this.#track(async () => {
+    return BinaryResult.stream((request, response) => this.#track(async () => {
       this.#lifetime.signal.throwIfAborted();
       const controller = new AbortController(), abort = () => controller.abort();
       this.#lifetime.signal.addEventListener('abort', abort, { once: true }); this.#responses.add(response);

@@ -3,7 +3,10 @@ import { fixtureField, requireFixture } from '../helpers/required-fixture.ts';
 import { failureProperty } from '../../src/core/operation-failure.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { request } from 'node:http';
+import { IncomingMessage, request, ServerResponse } from 'node:http';
+import { once } from 'node:events';
+import { Socket } from 'node:net';
+import { BinaryResult } from '../../src/http/binary-result.js';
 import { readFile, writeFile, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -148,6 +151,25 @@ test('PostgreSQL image HTTP reproduces native originals, conditions, binding, ch
   alternateLayout = false;
   runtime.networkHost.listeners.find(entry => entry.scheme === 'http' && entry.bound)!.server.removeListener('request', rewriteHeaders);
   const imageUrl = origin + `/Items/${input.id}/Images/Primary`;
+  // The Web client can leave a series before the image lookup completes.
+  // A full GET body can be complete even when its response is already gone.
+  const socket = new Socket();
+  const incoming = new IncomingMessage(socket);
+  incoming.method = 'GET';
+  const abandoned = new ServerResponse(incoming);
+  abandoned.assignSocket(socket);
+  const disconnected = once(abandoned, 'close', { signal: t.signal });
+  abandoned.destroy();
+  await disconnected;
+  assert.equal(incoming.aborted, false);
+  assert.equal(abandoned.destroyed, true);
+  const delayed = await runtime.images.item({ itemId: input.id, imageType: 'Primary' }, { query: new URLSearchParams() });
+  assert.ok(delayed instanceof BinaryResult);
+  const beforeAbandon = opens;
+  await delayed.send(incoming, abandoned);
+  assert.equal(opens, beforeAbandon, 'A response that already closed must not start a VFS read');
+  assert.equal(abandoned.listenerCount('drain'), 0);
+  assert.equal(abandoned.headersSent, false);
   const untagged = await rawHttp(imageUrl);
   assert.equal(untagged.headers['access-control-allow-origin'], '*');
   const poster = imageUrl + '?tag=provided';

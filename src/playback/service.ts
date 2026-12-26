@@ -685,8 +685,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const remux = this.remux;
     if (!remux) throw httpError(503, 'Media remuxing has not been configured.');
     const accessPath = openRead ? undefined : this.accessPath({ Id: source.Id, Path: source.Path });
-    return new BinaryResult(async (request, response) => {
-      if (request.aborted || response.destroyed) { response.destroy(); return; }
+    return BinaryResult.stream(async (request, response) => {
       const controller = new AbortController();
       const abort = () => controller.abort();
       request.once('aborted', abort); response.once('close', abort);
@@ -749,7 +748,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
         keyframeRequest = { itemId: sourceItemId, extract: kind === 'main' && extension === 'mkv' };
       }
     }
-    return new BinaryResult(async (request, response) => {
+    return BinaryResult.stream(async (request, response) => {
       const controller = new AbortController(), abort = () => { if (!response.writableFinished) controller.abort(); };
       request.once('aborted', abort); response.once('close', abort);
       try {
@@ -1003,7 +1002,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const extraction = this.extraction;
     if (!extraction) throw httpError(503, 'Media extraction has not been configured.');
     const accessPath = this.accessPath(source);
-    return new BinaryResult(async (request, response) => {
+    return BinaryResult.stream(async (request, response) => {
       const controller = new AbortController();
       const abort = () => controller.abort();
       request.once('aborted', abort);

@@ -314,7 +314,7 @@ export class LiveStreamsService {
 
   streamFile(uniqueId: string, contentType: string) {
     const entry = this.#unique.get(key(uniqueId)); if (!entry) throw libraryError(404, 'Live stream not found.');
-    return new BinaryResult(async (request, response) => {
+    return BinaryResult.stream(async (request, response) => {
       const lifetime = new AbortController(), signal = AbortSignal.any([lifetime.signal, entry.lifetime.signal]);
       let reader: LiveReadHandle | undefined;
       const aborted = () => { lifetime.abort(); void Promise.resolve(reader?.close()).catch(() => {}); };

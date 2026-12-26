@@ -19,6 +19,20 @@ export class BinaryResult<Result = unknown> {
   declare send: BinarySender<Result>;
 
   constructor(send: BinarySender<Result>) { this.send = send; }
+
+  /** Deferred streams acquire their reader only on send. The peer may have
+   * left during route resolution, before a sender could subscribe to close.
+   * Results with an existing reservation still own their own finalization. */
+  static stream(open: BinarySender<Promise<void>>) {
+    return new BinaryResult(async (request, response) => {
+      if (request.aborted || response.destroyed || response.closed || response.socket?.destroyed) {
+        if (!response.destroyed && !response.closed) response.destroy();
+        return;
+      }
+      await open(request, response);
+    });
+  }
+
   static bytes(bytes: Uint8Array, contentType: string, { knownLength = true, headers }: BinaryBytesOptions = {}) {
     return new BinaryResult(async (request, response) => {
       if (headers) for (const [name, value] of Object.entries(headers)) if (value !== undefined) response.setHeader(name, value);
