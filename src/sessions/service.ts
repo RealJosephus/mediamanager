@@ -419,20 +419,27 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     }
     return projected;
   }
-  async getSessions(auth: SessionAuthentication, { deviceId, activeWithinSeconds, controllableByUserId }:
-    { deviceId?: string | null; activeWithinSeconds?: number | null; controllableByUserId?: string | null } = {}) {
+  async getSessions(auth: SessionAuthentication, { deviceId, activeWithinSeconds, controllableByUserId, sessionId, isPlaying, includeAllSessionsIfAdmin }:
+    { deviceId?: string | null; activeWithinSeconds?: number | null; controllableByUserId?: string | null;
+      sessionId?: string | null; isPlaying?: boolean; includeAllSessionsIfAdmin?: boolean } = {}) {
     const user = auth.User;
     const admin = Boolean(auth.IsApiKey || user?.Policy?.IsAdministrator);
-    let result = [...this.#sessions.values()];
+    const target = sessionId && this.#sessions.get(sessionId);
+    let result = sessionId ? target ? [target] : [] : [...this.#sessions.values()];
     if (deviceId) result = result.filter((session) => insensitive(session.DeviceId, deviceId));
+    if (isPlaying !== undefined) result = result.filter(session => Boolean(session.NowPlayingItem) === isPlaying);
+    // The remote player's polling fallback must see only a target it could
+    // select through the controllable directory, even for an administrator.
+    if (sessionId && includeAllSessionsIfAdmin === false && !controllableByUserId) controllableByUserId = user?.Id;
     if (controllableByUserId && guidN(controllableByUserId) !== emptyGuid) {
       const controlled = await this.#user(controllableByUserId);
       if (!controlled) return [];
+      if (target && this.#sessions.get(target.Id) !== target) return [];
       result = result.filter((session) => this.#dto(session).SupportsRemoteControl);
       if (!controlled.Policy?.EnableSharedDeviceControl) result = result.filter((session) => session.UserId !== emptyGuid);
       if (!auth.IsApiKey && !user?.Policy?.EnableRemoteControlOfOtherUsers) result = result.filter((session) => session.UserId === emptyGuid || this.#contains(session, user?.Id));
       if (!auth.IsApiKey) result = result.filter((session) => user && (!session.DeviceId?.trim() || user.Policy?.EnableAllDevices || user.Policy?.IsAdministrator || user.Policy?.EnabledDevices?.some((id) => insensitive(id, session.DeviceId)) || !session.Capabilities.SupportsPersistentIdentifier));
-    } else if (!admin) result = result.filter((session) => session.UserId === emptyGuid || this.#contains(session, user?.Id));
+    } else if (!admin || includeAllSessionsIfAdmin === false) result = result.filter((session) => session.UserId === emptyGuid || this.#contains(session, user?.Id));
     if (activeWithinSeconds != null && activeWithinSeconds > 0) result = result.filter((session) => new Date(session.LastActivityDate).valueOf() >= this.clock().valueOf() - activeWithinSeconds * 1000);
     result.sort((left, right) => Date.parse(right.LastActivityDate) - Date.parse(left.LastActivityDate));
     return result.map((session) => this.#dto(session, { admin }));

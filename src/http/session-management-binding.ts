@@ -1,6 +1,6 @@
-import { BindingError, guidValue, queryValue, type QueryValues } from './binding.js';
+import { BindingError, booleanValue, guidValue, queryValue, type QueryValues } from './binding.js';
 
-export function bindSessionsQuery(context: { query: QueryValues }) {
+export function bindSessionsQuery(context: { query: QueryValues; embyClient?: boolean }) {
   const errors: Record<string, string[]> = {};
   const query = (name: string) => queryValue(context.query, name);
   const nullableGuid = (name: string) => {
@@ -37,5 +37,11 @@ export function bindSessionsQuery(context: { query: QueryValues }) {
     error.errors = errors;
     throw error;
   }
-  return result;
+  if (!context.embyClient) return result;
+  return {
+    ...result,
+    sessionId: optionalString('Id'),
+    isPlaying: booleanValue(query('IsPlaying'), 'IsPlaying'),
+    includeAllSessionsIfAdmin: booleanValue(query('IncludeAllSessionsIfAdmin'), 'IncludeAllSessionsIfAdmin'),
+  };
 }

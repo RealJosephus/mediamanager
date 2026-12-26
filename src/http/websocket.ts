@@ -8,6 +8,8 @@ import { UserDataChangeNotifier } from '../sessions/user-data-notifier.js';
 import { LibraryChangedNotifier } from '../sessions/library-changed-notifier.js';
 import { RefreshProgressNotifier } from '../sessions/refresh-progress-notifier.js';
 import { isEmbyClient } from './client-protocol.js';
+import { embySessionEvents } from './emby-session-events.js';
+import { booleanValue, integerValue } from './binding.js';
 import { baseUrlRedirect, requestIsLocal, requestNetworkInfo, requestPath, requestUrl } from '../network/http-request.js';
 import { failureProperty } from '../core/operation-failure.js';
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
@@ -38,7 +40,12 @@ const maxBufferedBytes = 64 * 1024 * 1024;
 const sendTimeoutMs = 10000;
 const clientDisconnectCodes: ReadonlySet<unknown> = new Set(['ECONNRESET', 'EPIPE', 'ECONNABORTED', 'ERR_STREAM_PREMATURE_CLOSE']);
 const safeHeaderValue = (value: unknown) => typeof value === 'string' && !/[\r\n\u0000]/u.test(value);
-interface Subscription { delay: bigint; interval: bigint; lastSent: number }
+interface Subscription {
+  delay: bigint;
+  interval: bigint;
+  lastSent: number;
+  dashboard?: { activeWithinSeconds?: number; includeAll?: boolean; playing?: boolean };
+}
 const pushSubscription = (list: Subscription[], entry: Subscription) => {
   if (list.length >= maxSubscriptionsPerType) list.shift();
   list.push(entry);
@@ -111,6 +118,7 @@ interface SocketConnection extends Record<SnapshotField, Subscription[]> {
   lastKeepAlive: number;
   activitySubscriptions: Subscription[];
   embyClient?: boolean;
+  player?: ReturnType<typeof embySessionEvents>;
   controller?: SocketController;
 }
 interface SocketController extends SessionController {
@@ -150,6 +158,7 @@ export function createWebSocketServer(options: WebSocketOptions) {
       return;
     }
     connection.auth = { ...connection.auth, User: user, IsAdministrator: user.Policy.IsAdministrator };
+    connection.player?.refresh();
   };
   const userChanged = (id: string, current: UserSnapshot | null) => {
     userRevision++;
@@ -272,7 +281,9 @@ export function createWebSocketServer(options: WebSocketOptions) {
       if (signal.aborted) abort();
     });
   };
-  function snapshotPublisher(subscriptionField: SnapshotField, type: string, getData: (auth: SocketAuthentication, locale: LocalizationContext) => unknown) {
+  function snapshotPublisher<T>(subscriptionField: SnapshotField, type: string,
+    getData: (auth: SocketAuthentication, locale: LocalizationContext) => Promise<T>,
+    project?: (data: T, filter: Subscription, auth: SocketAuthentication, now: number) => T) {
     const active = new WeakMap<SocketConnection, { force: boolean | null }>();
     return (force: boolean) => {
       for (const connection of connections) {
@@ -292,7 +303,7 @@ export function createWebSocketServer(options: WebSocketOptions) {
               const due = subscriptions.filter(subscription => forced || BigInt(now - subscription.lastSent) >= subscription.interval);
               if (!due.length) continue;
               const auth = connection.auth;
-              let data: unknown;
+              let data: T;
               try { data = await localization.run(connection.locale, () => getData(auth, connection.locale)); }
               catch (error) {
                 for (const subscription of due) unsubscribe(subscriptions, subscription);
@@ -301,7 +312,10 @@ export function createWebSocketServer(options: WebSocketOptions) {
               }
               if (auth !== connection.auth) { queued.force = true; continue; }
               await Promise.all(due.filter(subscription => subscriptions.includes(subscription)).map(async subscription => {
-                try { await send(connection, type, data); subscription.lastSent = clock(); }
+                try {
+                  await send(connection, type, project ? project(data, subscription, auth, now) : data);
+                  subscription.lastSent = clock();
+                }
                 catch (error) { unsubscribe(subscriptions, subscription); report(error); }
               }));
             }
@@ -322,9 +336,25 @@ export function createWebSocketServer(options: WebSocketOptions) {
     if (!user || auth.IsApiKey || user.Policy.IsAdministrator) return data;
     return data.filter(session => sameGuid(session.UserId, user.Id)
       || session.AdditionalUsers.some(member => sameGuid(member.UserId, user.Id)));
+  }, (rows, { dashboard }, auth, now) => {
+    if (!dashboard) return rows;
+    const { activeWithinSeconds, includeAll, playing } = dashboard;
+    return rows.filter(row => (playing === undefined || Boolean(row.NowPlayingItem) === playing)
+      && (!activeWithinSeconds || activeWithinSeconds < 0 || Date.parse(row.LastActivityDate) >= now - activeWithinSeconds * 1000)
+      && (includeAll !== false || sameGuid(row.UserId, auth.UserId)
+        || row.AdditionalUsers.some(member => sameGuid(member.UserId, auth.UserId))));
   });
   const listeners = eventForces.map(([name, force]) => {
-    const listener = (event: unknown) => publishSessions(typeof force === 'function' ? force(event) : force);
+    const listener = (event: unknown) => {
+      const immediate = typeof force === 'function' ? force(event) : force;
+      publishSessions(immediate);
+      if (name === 'SessionActivity') return;
+      const session = failureProperty(event, 'Session') ?? failureProperty(event, 'SessionInfo');
+      const id = failureProperty(session, 'Id');
+      if (typeof id !== 'string' || !id) return;
+      const kind = name === 'SessionEnded' ? 'ended' : name !== 'PlaybackProgress' ? 'state' : immediate ? 'progress' : 'automatic';
+      for (const connection of connections) connection.player?.refresh(id, kind);
+    };
     sessions.on(name, listener);
     return [name, listener] as const;
   });
@@ -467,12 +497,25 @@ export function createWebSocketServer(options: WebSocketOptions) {
           if (!('length' in bytes) || !bytes.length) { socket.close(1000); return; }
           const message = parseLosslessJson(Buffer.isBuffer(bytes) ? bytes.toString('utf8') : bytes.toString());
           if (!message || typeof message !== 'object') return;
-          const type = enumName(field(message, 'MessageType') ?? 'ForceKeepAlive', messageTypes);
+          const rawType = field(message, 'MessageType');
+          if (connection.embyClient && rawType === 'SessionEventsStart') {
+            connection.player ??= embySessionEvents(sessions, { clock, report, pending: pendingSnapshots,
+              auth: () => connection.auth, send: data => send(connection, 'SessionEvents', data) });
+            connection.player.start(field(message, 'Data'));
+            return;
+          }
+          if (connection.embyClient && rawType === 'SessionEventsStop') { connection.player?.stop(); return; }
+          const type = enumName(rawType ?? 'ForceKeepAlive', messageTypes);
           if (type === 'KeepAlive') { connection.lastKeepAlive = clock(); await send(connection, 'KeepAlive'); }
           else if (type === 'SessionsStart') {
             const values = String(field(message, 'Data')).split(',');
             const delay = int64(values[0]?.trim()), interval = int64(values[1]?.trim());
-            pushSubscription(connection.sessionSubscriptions, { delay, interval, lastSent: 0 });
+            const dashboard = connection.embyClient && values.length > 2 ? {
+              activeWithinSeconds: integerValue(values[2], 'ActiveWithinSeconds'),
+              includeAll: booleanValue(values[3], 'IncludeAllSessionsIfAdmin'),
+              playing: booleanValue(values[4], 'IsPlaying'),
+            } : undefined;
+            pushSubscription(connection.sessionSubscriptions, { delay, interval, lastSent: 0, dashboard });
           } else if (type === 'SessionsStop') connection.sessionSubscriptions.shift();
           else if (type === 'ScheduledTasksInfoStart') {
             if (!connection.auth.IsApiKey && !connection.auth.IsAdministrator) return;
@@ -543,6 +586,7 @@ export function createWebSocketServer(options: WebSocketOptions) {
         connections.add(connection);
         ws.once('close', () => {
           connections.delete(connection);
+          connection.player?.stop();
           connection.sessionSubscriptions.length = 0;
           connection.taskSubscriptions.length = 0;
           connection.activitySubscriptions.length = 0;
@@ -605,6 +649,7 @@ export function createWebSocketServer(options: WebSocketOptions) {
         transports.clear();
         for (const socket of upgradeSockets) socket.destroy();
         for (const [name, listener] of listeners) sessions.off(name, listener);
+        for (const connection of connections) connection.player?.stop();
         for (const [name, listener] of taskListeners) tasks?.off?.(name, listener);
         sessions.off('SessionEnded', ended);
         activities?.off('EntryCreated', publishActivityLog);

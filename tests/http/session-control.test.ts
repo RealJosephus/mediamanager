@@ -850,6 +850,141 @@ test('HTTP InstantMix sends source-first audio books over WebSocket and keeps fa
   } finally { socket?.terminate(); await runtime.close(); }
 });
 
+test('Emby Web session events and fallback polling follow only the selected controllable player', async t => {
+  const { runtime, origin } = await setup();
+  runtime.sessions.automaticProgress = false;
+  const sockets: WebSocket[] = [];
+  t.after(async () => {
+    for (const ws of sockets) ws.terminate();
+    await runtime.close();
+  });
+  const viewer = await runtime.users.createUser({ Name: 'RemoteViewer', Password: 'personal-device' });
+  const policy = { ...viewer.Policy, EnableRemoteControlOfOtherUsers: false };
+  await runtime.users.updatePolicy(viewer.Id, policy);
+  type Session = { Id: string; NowPlayingItem?: { Id: string; Path?: string }; PlayState: { IsPaused: boolean; VolumeLevel: number } };
+  type Update = { EventName: string; SessionInfo?: Session; PositionTicks?: number };
+  async function connect(device: string, admin = false) {
+    const login = await runtime.authentication.login(admin
+      ? { Username: 'CoreFlowAdmin', Pw: 'isolated-core-flow-password' } : { Username: 'RemoteViewer', Pw: 'personal-device' },
+    { Client: 'Emby Web', Device: 'Browser', DeviceId: device, Version: '4.9.5.0' }, { remoteEndPoint: '127.0.0.1' });
+    const headers = { Authorization: `MediaBrowser Client="Emby Web", Device="Browser", DeviceId="${device}", Version="4.9.5.0", Token="${login.AccessToken}"`,
+      'Content-Type': 'application/json' };
+    const ws = new WebSocket(origin.replace('http', 'ws') + '/emby/socket?api_key=' + login.AccessToken);
+    sockets.push(ws);
+    const events: Update[] = [], lists: Session[][] = [];
+    let barriers = 0;
+    ws.on('message', raw => {
+      const { MessageType, Data } = JSON.parse(raw.toString());
+      if (MessageType === 'SessionEvents') events.push(Data);
+      if (MessageType === 'Sessions') lists.push(Data);
+      if (MessageType === 'KeepAlive') barriers++;
+    });
+    await once(ws, 'message', { signal: AbortSignal.timeout(10000) });
+    const send = (MessageType: string, Data?: string) => ws.send(JSON.stringify({ MessageType, Data }));
+    async function barrier() {
+      const previous = barriers;
+      send('KeepAlive');
+      await until(() => barriers > previous);
+    }
+    async function post(path: string, body: object) {
+      const response = await fetch(origin + '/emby/Sessions/' + path, { method: 'POST', headers, body: JSON.stringify(body) });
+      assert.equal(response.status, 204, path);
+    }
+    async function sessions(query: string) {
+      const response = await fetch(origin + '/emby/Sessions?' + query, { headers });
+      assert.equal(response.status, 200);
+      return await response.json() as Session[];
+    }
+    const poll = (id: string) => sessions('Id=' + id + '&IncludeAllSessionsIfAdmin=false');
+    const next = async (name: string) => {
+      await until(() => events.length > 0);
+      const event = events.shift()!;
+      assert.equal(event.EventName, name);
+      return event;
+    };
+    const capabilities = (enabled: boolean) => post('Capabilities/Full', { SupportsMediaControl: enabled, PlayableMediaTypes: ['Video'] });
+    await capabilities(true);
+    return { id: login.SessionInfo.Id, ws, send, barrier, events, lists, next, post, sessions, poll, capabilities };
+  }
+  async function until(ready: () => boolean) {
+    const deadline = AbortSignal.timeout(10000);
+    while (!ready()) await delay(10, undefined, { signal: deadline });
+  }
+  const remote = await connect('remote'), screen = await connect('theater'), other = await connect('private-screen', true);
+  const id = movie().Id.replaceAll('-', '');
+  const playing = { ItemId: id, MediaSourceId: id, PlaySessionId: 'film', PositionTicks: 15000000, CanSeek: true,
+    IsPaused: false, VolumeLevel: 42, PlayMethod: 'DirectPlay' };
+  const start = (target: string) => remote.send('SessionEventsStart', '100,800,' + target);
+  assert.deepEqual(await remote.poll(other.id), []);
+  start(other.id);
+  assert.deepEqual(await remote.next('RemoteControlDisconnected'), { EventName: 'RemoteControlDisconnected' });
+  start(screen.id);
+  assert.equal((await remote.next('SessionStarted')).SessionInfo?.Id, screen.id);
+  other.send('SessionsStart', '0,1500,0,true,true');
+  await other.barrier();
+  await screen.post('Playing', playing);
+  const started = (await remote.next('PlaybackStart')).SessionInfo;
+  assert.equal(started?.Id, screen.id);
+  assert.equal(started?.NowPlayingItem?.Id, id);
+  assert.equal(started?.NowPlayingItem?.Path, undefined);
+  assert.deepEqual((await remote.poll(screen.id)).map(row => row.Id), [screen.id]);
+  assert.deepEqual((await other.sessions('IncludeAllSessionsIfAdmin=true&IsPlaying=true')).map(row => row.Id), [screen.id]);
+  assert.ok(!(await other.sessions('IsPlaying=false')).some(row => row.Id === screen.id));
+  await until(() => other.lists.some(rows => rows.some(row => row.Id === screen.id)));
+  assert.ok(other.lists.every(rows => rows.every(row => row.Id === screen.id && row.NowPlayingItem)));
+  other.send('SessionsStop');
+  await other.barrier();
+  playing.PositionTicks += 5000000;
+  await screen.post('Playing/Progress', playing);
+  assert.deepEqual(await remote.next('TimeUpdate'), { EventName: 'TimeUpdate', PositionTicks: playing.PositionTicks });
+  playing.IsPaused = true;
+  await screen.post('Playing/Progress', playing);
+  assert.equal((await remote.next('Pause')).SessionInfo?.PlayState.IsPaused, true);
+  playing.VolumeLevel = 23;
+  await screen.post('Playing/Progress', playing);
+  assert.equal((await remote.next('VolumeChange')).SessionInfo?.PlayState.VolumeLevel, 23);
+  assert.equal((await remote.poll(screen.id))[0].PlayState.VolumeLevel, 23);
+  playing.IsPaused = false;
+  await screen.post('Playing/Progress', playing);
+  assert.equal((await remote.next('Unpause')).SessionInfo?.PlayState.IsPaused, false);
+  await screen.post('Playing/Stopped', playing);
+  assert.ok(!(await remote.next('PlaybackStop')).SessionInfo?.NowPlayingItem);
+  await screen.capabilities(false);
+  await remote.next('RemoteControlDisconnected');
+  assert.deepEqual(await remote.poll(screen.id), []);
+  await screen.capabilities(true);
+  await runtime.users.updatePolicy(viewer.Id, { ...policy, EnableRemoteControlOfOtherUsers: true });
+  const read = runtime.sessions.getSessions.bind(runtime.sessions);
+  const waiting = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  runtime.sessions.getSessions = async (auth, options) => {
+    const result = await read(auth, options);
+    if (options?.sessionId === screen.id) { waiting.resolve(); await release.promise; }
+    return result;
+  };
+  try {
+    remote.send('SessionEventsStart', '0,800,' + screen.id);
+    await Promise.race([waiting.promise, delay(10000, undefined, { ref: false }).then(() => assert.fail('Missing player lookup'))]);
+    remote.send('SessionEventsStart', '0,800,' + other.id);
+    await remote.barrier();
+  } finally {
+    runtime.sessions.getSessions = read;
+    release.resolve();
+  }
+  assert.equal((await remote.next('SessionStarted')).SessionInfo?.Id, other.id);
+  await runtime.users.updatePolicy(viewer.Id, policy);
+  await remote.next('RemoteControlDisconnected');
+  assert.deepEqual(await remote.poll(other.id), []);
+  start(screen.id);
+  remote.send('SessionEventsStop');
+  await remote.barrier();
+  await screen.capabilities(true);
+  start(screen.id);
+  assert.equal((await remote.next('SessionStarted')).SessionInfo?.Id, screen.id);
+  screen.ws.close();
+  assert.deepEqual(await remote.next('SessionEnded'), { EventName: 'SessionEnded' });
+  assert.deepEqual(remote.events, []);
+});
+
 test('WebSocket authorization, cross-user control, subscription visibility and handshake cultures remain isolated', async () => {
   const { runtime, origin, user } = await setup();
   const sockets: Array<WebSocket> = [];

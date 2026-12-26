@@ -52,6 +52,13 @@ test('session listing, provider discovery and additional-user management match t
     const both = [admin.SessionInfo.Id, reader.SessionInfo.Id];
 
     await expectSessions('/Sessions', both);
+    await expectSessions('/Sessions?Id=unknown&IsPlaying=invalid&IncludeAllSessionsIfAdmin=false', both);
+    await expectSessions('/emby/Sessions?Id=' + reader.SessionInfo.Id, [reader.SessionInfo.Id]);
+    await expectSessions('/emby/Sessions?Id=unknown', []);
+    await expectSessions('/emby/Sessions?IsPlaying=true', []);
+    await expectSessions('/emby/Sessions?IsPlaying=false&IncludeAllSessionsIfAdmin=true', both);
+    await expectSessions('/emby/Sessions?IncludeAllSessionsIfAdmin=false', [admin.SessionInfo.Id]);
+    assert.equal((await call('/emby/Sessions?IsPlaying=invalid')).status, 400);
     await expectSessions('/Sessions?controllableByUserId=', both);
     await expectSessions('/Sessions?controllableByUserId=%20', both);
     await expectSessions('/Sessions?activeWithinSeconds=', both);
