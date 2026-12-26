@@ -1,7 +1,8 @@
 import { BindingError, booleanValue, guidValue, noContent, queryValue } from './binding.js';
 import { bindJsonModel, type JsonModelObject, type JsonModelObjectRule, type JsonModelRule, type JsonModelSchema } from './json-model-binding.js';
 import { embyTextResponse } from './client-protocol.js';
-import { changeHomeSections, getHomeSections, saveHomeSection } from '../users/emby-home-sections.js';
+import { changeHomeSections, getHomeSections, readHomeLayout, saveHomeSection } from '../users/emby-home-sections.js';
+import { sectionItems, type SectionServices } from './emby-section-items.js';
 import { failureProperty } from '../core/operation-failure.js';
 import type { RouteContext, RouteParameters, RouteRegistrar } from './route-contracts.js';
 
@@ -41,7 +42,7 @@ function bindSave(body: unknown, source: string): HomeSectionInput {
   return section;
 }
 
-export function registerEmbyHomeSectionRoutes(add: RouteRegistrar, services: Parameters<typeof getHomeSections>[0]) {
+export function registerEmbyHomeSectionRoutes(add: RouteRegistrar, services: Parameters<typeof getHomeSections>[0] & SectionServices) {
   const owner = (context: Pick<RouteContext, 'params' | 'auth'>) => {
     const requested = guidValue(context.params.userId, 'userId');
     return context.auth.IsAdministrator ? requested : context.auth.UserId;
@@ -63,6 +64,14 @@ export function registerEmbyHomeSectionRoutes(add: RouteRegistrar, services: Par
     catch { return embyTextResponse(500, `String '${value}' was not recognized as a valid Boolean.`); }
     return getHomeSections(services, userId, { isEditMode, displayMode: queryValue(context.query, 'DisplayMode') });
   }));
+  add('GET', '/Users/{userId}/Sections/{sectionId}/Items', run<undefined>(async (context, userId) => {
+    // Resolve the public layout for this viewer on every request. In particular,
+    // an expanded library ID is not a grant to read it after a policy change.
+    const { user, sections } = await readHomeLayout(services, userId);
+    const section = sections.find(row => row.Id === context.params.sectionId);
+    if (!section) return embyTextResponse(500, 'Object reference not set to an instance of an object.');
+    return sectionItems(services, user, section, context.query, context.signal);
+  }), { abortOnDisconnect: true });
   add('POST', '/Users/{userId}/HomeSections', run<HomeSectionInput>(async (context, userId) => {
     await saveHomeSection(services, userId, context.body); return noContent();
   }), { body: true, bindBody: bindSave });

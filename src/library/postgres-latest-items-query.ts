@@ -16,6 +16,7 @@ type LatestItemsOptions = {
   collectionType?: string | null;
   groupItems?: boolean;
   limit?: number;
+  startIndex?: number;
   channelQuery?: ChannelItemsQuery | null;
 };
 type LatestItemRow = { Id: Buffer; ChildCount: bigint };
@@ -27,7 +28,7 @@ type LatestItemRow = { Id: Buffer; ChildCount: bigint };
  */
 export async function queryPostgresLatestItems(database: PostgresDatabase, {
   query = {}, scope, userId, visibility, containerVisibility = visibility,
-  collectionType, groupItems = true, limit = 20, channelQuery,
+  collectionType, groupItems = true, limit = 20, startIndex = 0, channelQuery,
 }: LatestItemsOptions = {}) {
   const sql = nativeTextSql(database.schemaName);
   const items = `${q(database.schemaName)}.${q('BaseItems')}`;
@@ -46,7 +47,10 @@ export async function queryPostgresLatestItems(database: PostgresDatabase, {
   });
   const values = [...base.values];
   const bind = (value: unknown) => { values.push(value); return `$${values.length}`; };
-  const doubledLimit = (limit * 2) | 0;
+  // Skip complete groups at the SQL boundary. An offset on the underlying
+  // candidates would split an album or season across successive pages.
+  if (startIndex) limit += startIndex;
+  const doubledLimit = startIndex ? limit * 2 : (limit * 2) | 0;
   // SQLite's negative Take is unbounded; the manager then stops on its first
   // group for a negative requested limit. Enumerable.Take in movie/TV latest
   // returns no rows instead. Keep that observable distinction in bounded SQL.
@@ -211,7 +215,7 @@ export async function queryPostgresLatestItems(database: PostgresDatabase, {
     )`);
   } else ctes.push(`page AS (SELECT "Id", 0::bigint AS "ChildCount", __latest_order AS __ordinal
     FROM latest ORDER BY __latest_order LIMIT ${cap})`);
-  const text = `WITH RECURSIVE ${ctes.join(',\n')} SELECT * FROM page ORDER BY __ordinal`;
+  const text = `WITH RECURSIVE ${ctes.join(',\n')} SELECT * FROM page ORDER BY __ordinal${startIndex ? ' OFFSET ' + bind(startIndex) : ''}`;
   const result = await database.client.query<LatestItemRow>({ text, values });
   const selected = result.rows.map(row => ({ id: decodeNativeTextBytes(row.Id), childCount: Number(row.ChildCount) }));
   const rows = selected.length ? await database.rows('BaseItems', { whereIn: { Id: selected.map(row => row.id) } }) : [];

@@ -216,6 +216,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   requireRelatedNameAccess = false,
   searchScores = null,
   excludedSearchRoots = [],
+  randomSeed,
   searchCollation = null,
   resumableMode = 'repository',
   excludeVersionFamilyIds = [],
@@ -2155,6 +2156,8 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   }
   const requestedSorts = (query.sortby ?? []).map((name, index) => ({ name: String(name).toLowerCase(), index }))
     .filter(entry => entry.name !== 'default');
+  const randomOrder = () => randomSeed === undefined ? 'random()'
+    : `md5(${bind(String(randomSeed))}::text || ':' || ${normalizedId('i."Id"')}) COLLATE "C"`;
   let memoryRandomSource = false;
   let sorts = requestedSorts;
   if (resumableMode === 'memory') {
@@ -2183,7 +2186,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
       continue;
     }
     let dir = direction(query, index);
-    if (name === 'random') { order.push('random()'); continue; }
+    if (name === 'random') { order.push(randomOrder()); continue; }
     let expression = SORT_COLUMNS.get(name);
     if (name === 'premieredate') {
       expression = `COALESCE(${nativeDateKey('i."PremiereDate"')}, CASE WHEN i."ProductionYear" BETWEEN 1 AND 9999 THEN lpad(i."ProductionYear"::text, 4, '0') || '-01-01T00:00:00.0000000Z' ELSE NULL END) COLLATE "C"`;
@@ -2234,11 +2237,11 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
     if (name === 'sortname') order.push(`i."Name" ${dir} ${nulls(dir)}`);
   }
   if (resumableMode === 'memory' && !useMemoryInsertion) {
-    if (memoryRandomSource) order.push('random()');
+    if (memoryRandomSource) order.push(randomOrder());
     else {
       if (stableMemorySource && memoryPresort != null) {
         const name = memoryPresort.toLowerCase();
-        if (name === 'random') order.push('random()');
+        if (name === 'random') order.push(randomOrder());
         else {
           const expressions = memorySortExpressions(name);
           if (expressions === undefined || Array.isArray(expressions) && expressions.length === 0) {

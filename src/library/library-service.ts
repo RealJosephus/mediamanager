@@ -356,8 +356,14 @@ interface InstantMixRequest extends DiscoveryRequest {
   itemId?: string | null;
   genreName?: string;
 }
+interface HomeSectionOptions {
+  excludedFolders?: readonly string[];
+  collectionTypes?: readonly string[];
+  randomSeed?: number;
+}
 type ItemQueryRequestOptions = UserRequestOptions & {
   isApiKey?: boolean; fromUserViewChildren?: boolean; embyClient?: boolean;
+  homeSection?: HomeSectionOptions;
   aggregateFacets?: boolean;
   playedFolderScope?: ItemQueryOptions['playedFolderScope']; checkParentAccess?: boolean;
 };
@@ -365,7 +371,7 @@ type PageProjection<Result = unknown> = (database: PostgresDatabase, plan: ItemQ
   owner?: Pick<CachedFolderView, 'withSlot'>) => Result | PromiseLike<Result>;
 type ItemQueryExecutionOptions<Result> = ItemQueryRequestOptions & { project: boolean | PageProjection<Result> };
 type ProjectedItemQuery = PostgresItemQuery & DtoQuery;
-type EmbyResumeOptions = { includeNextUp: boolean; signal: AbortSignal };
+type EmbyResumeOptions = { includeNextUp: boolean; signal: AbortSignal; homeSection?: HomeSectionOptions };
 type MenuPageOptions = NonNullable<Parameters<typeof queryPostgresUserViewMenuPage>[3]>;
 interface VisibilityCheckOptions {
   checkStandaloneParents?: boolean;
@@ -1303,11 +1309,17 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       .filter(hasStringId).map(id => [idKey(id), id])).values()];
   }
 
-  #excludedSearchRoots(state: LibraryQueryState, user: LibraryUser | null | undefined) {
+  #excludedSearchRoots(state: LibraryQueryState, user: LibraryUser | null | undefined, section?: HomeSectionOptions) {
     const options = this.options.libraryOptions;
     const folders = state.items.filter(item => item.Type === 'CollectionFolder');
-    const excluded = new Set(folders.filter(({ Id }) => (options instanceof Map
-      ? options.get(idKey(Id)) ?? options.get(Id) : options[idKey(Id)] ?? options[Id])?.ExcludeFromSearch));
+    const identifiers = new Set(section?.excludedFolders?.map(idKey));
+    const types = new Set(section?.collectionTypes?.map(type => type.toLowerCase()));
+    const excluded = new Set(folders.filter(folder => {
+      const { Id } = folder;
+      if (section) return identifiers.has(idKey(Id)) || types.size > 0 && !types.has((collectionType(folder) ?? '').toLowerCase());
+      return (options instanceof Map
+        ? options.get(idKey(Id)) ?? options.get(Id) : options[idKey(Id)] ?? options[Id])?.ExcludeFromSearch;
+    }));
     if (!excluded.size) return [];
     // A physical folder can back several libraries. Keep a hit if the user
     // also has a searchable route to it, without widening their access.
@@ -1801,8 +1813,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return selected;
   }
 
-  async queryItems(input: RequestQuery = {}, { user = null, isApiKey = false, fromUserViewChildren = false, embyClient = false, signal }: ItemQueryRequestOptions = {}) {
-    return this.#queryItems<never>(input, { user, isApiKey, fromUserViewChildren, embyClient, signal }, true);
+  async queryItems(input: RequestQuery = {}, { user = null, isApiKey = false, fromUserViewChildren = false, embyClient = false, homeSection, signal }: ItemQueryRequestOptions = {}) {
+    return this.#queryItems<never>(input, { user, isApiKey, fromUserViewChildren, embyClient, homeSection, signal }, true);
   }
 
   async queryEmbyFacets(input: URLSearchParams, { user, signal, isApiKey }: ItemQueryRequestOptions, page: EmbyFacetPage) {
@@ -2791,10 +2803,10 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           if (!access) return { rows: [], childCounts: [] };
           return access.withLatestChannelItems({ User: user, ChannelIds: [parent.Id],
             IsPlayed: input.isPlayed ?? (configuration().HidePlayedInLatest ? false : undefined),
-            Limit: input.limit ?? 20, IncludeItemTypes: input.includeItemTypes ?? [], EnableTotalRecordCount: false },
+            Limit: (input.limit ?? 20) + (input.startIndex ?? 0), IncludeItemTypes: input.includeItemTypes ?? [], EnableTotalRecordCount: false },
             async channelQuery => channelQuery ? queryPostgresLatestItems(db, {
               ...await this.#channelQueryContext(db, channelQuery, user), channelQuery,
-              groupItems: input.groupItems !== false, limit: input.limit ?? 20,
+              groupItems: input.groupItems !== false, limit: input.limit ?? 20, startIndex: input.startIndex,
             }) : { rows: [], childCounts: [] });
         }
         let parents: readonly RootNavigationItem[] = parent?.IsFolder ? [parent] : [];
@@ -2859,7 +2871,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         if (!containerVisibility || !user) throw new TypeError('Latest items require an authoritative viewer.');
         const { topParentIds: _topParentIds, libraryTopParentIds: _libraryTopParentIds, ...visibility } = containerVisibility;
         return queryPostgresLatestItems(db, { query, scope, userId: user.Id, visibility, containerVisibility,
-          collectionType: parentType, groupItems: input.groupItems !== false, limit: input.limit ?? 20 });
+          collectionType: parentType, groupItems: input.groupItems !== false, limit: input.limit ?? 20, startIndex: input.startIndex });
       };
       const page = await selectPage();
       if (!page.rows.length) return [];
@@ -3411,17 +3423,17 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
 
   async #queryItems<Result>(input: RequestQuery, {
     user = null, isApiKey = false, fromUserViewChildren = false, playedFolderScope = null, checkParentAccess = true,
-    embyClient = false, aggregateFacets = false, signal,
+    embyClient = false, aggregateFacets = false, homeSection, signal,
   }: ItemQueryRequestOptions, project: boolean | PageProjection<Result>) {
     const query = resolveOfficialRatingRanges(parseQuery(input, { allowNegativePaging: true, embyClient }), this.options.configuration);
-    const searchSignal = aggregateFacets || clrTrim(query.searchterm ?? '') ? signal : undefined;
+    const searchSignal = aggregateFacets || homeSection || clrTrim(query.searchterm ?? '') ? signal : undefined;
     return this.#runWithStates(db => this.#queryItemsPostgres(db, query,
-      { user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, project, signal: searchSignal }),
+      { user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, homeSection, project, signal: searchSignal }),
     { signal: searchSignal, channelViews: Boolean(user), channelItems: project === true && requestsItemField(query, 'CanDelete') });
   }
   async #queryItemsPostgres<Result>(db: PostgresDatabase,
     query: ReturnType<typeof resolveOfficialRatingRanges> & Pick<PostgresItemQuery, 'artistcleannames'>, {
-    user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, project, signal,
+    user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, homeSection, project, signal,
   }: ItemQueryExecutionOptions<Result>) {
     const projectToMedia = embyClient && query.projecttomedia === true;
     delete query.projecttomedia;
@@ -3586,7 +3598,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     let searchCollation: Awaited<ReturnType<typeof resolvePostgresSearchCollation>> | undefined;
     // Apply the same exclusions before the provider's limit and on the
     // repository fallback when no provider returned matches.
-    const excludedSearchRoots = clrTrim(query.searchterm ?? '') ? this.#excludedSearchRoots(navigation, user) : undefined;
+    const excludedSearchRoots = homeSection ? this.#excludedSearchRoots(navigation, user, homeSection)
+      : clrTrim(query.searchterm ?? '') ? this.#excludedSearchRoots(navigation, user) : undefined;
     if (!fromUserViewChildren && clrTrim(query.searchterm ?? '')) {
       try {
         // SearchQueryAccessFilter configures the user's named views before
@@ -3865,6 +3878,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         ? { from: 'Folder', to: 'MusicAlbum', ids: embySpokenAlbumPlan(db, { userId: user?.Id, visibility: baseVisibility }) }
         : undefined,
       excludedSearchRoots,
+      randomSeed: homeSection?.randomSeed,
       userId: user?.Id,
       includeOwnedItems: tvRoot || repositoryQuery && (query.ishd !== undefined || query.is4k !== undefined || query.is3d !== undefined
         || Boolean(query.videotypes?.length || query.hassubtitles !== undefined || query.audiolanguages?.length || query.subtitlelanguages?.length)),
@@ -4387,7 +4401,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     if (emby) {
       const { signal, includeNextUp } = emby;
       signal.throwIfAborted();
-      const plan = buildEmbyResumePage(db, query, { userId: user.Id, scope, visibility, activeItemIds, includeNextUp });
+      const excludedSearchRoots = emby.homeSection ? this.#excludedSearchRoots(navigation, user, emby.homeSection) : undefined;
+      const plan = buildEmbyResumePage(db, query, { userId: user.Id, scope, visibility, activeItemIds, includeNextUp, excludedSearchRoots });
       const options = dtoOptions(query);
       if (readerPolicy(user).AllowedTags?.length) options.fields.add('tags');
       const Items: ItemDto[] = [];
@@ -5089,7 +5104,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     });
   }
 
-  async getViews(input: object = {}, { user, embyClient = false }: UserQueryOptions & { embyClient?: boolean } = {}) {
+  async getViews(input: object = {}, { user, embyClient = false, projection }: UserQueryOptions & {
+    embyClient?: boolean; projection?: DtoQuery;
+  } = {}) {
     if (!user) throw libraryError(400, 'userId is required');
     const query = Object.fromEntries(Object.entries(input).map(([key, value]) => [key.toLowerCase(), value]));
     for (const key of Object.keys(query)) if (!['includehidden', 'includeexternalcontent', 'presetviews', 'userid'].includes(key)) unsupported(`User view parameter '${key}' is not implemented.`);
@@ -5097,7 +5114,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const state = await this.load(db, user, { baseRows: await loadPostgresNavigationRows(db) });
       const items = await this.userViews.views(state, user, { includeHidden: query.includehidden === true,
         includeExternalContent: query.includeexternalcontent !== false, presetViews: query.presetviews ?? [] });
-      const options = dtoOptions({}, true);
+      const options = dtoOptions(projection, !projection);
       await this.#prefetchPostgresDtos(items, state, user, options);
       const dtos = [];
       const spoken: SpokenProjection[] = [];

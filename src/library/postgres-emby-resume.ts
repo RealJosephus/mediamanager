@@ -11,13 +11,13 @@ import { preferredEpisodeDataJoin } from './postgres-next-up-query.js';
 import { idKey } from './records.js';
 
 type Options = { userId: string; scope: ItemQueryScope; visibility: ItemVisibility; activeItemIds: readonly unknown[];
-  includeNextUp: boolean };
+  includeNextUp: boolean; excludedSearchRoots?: readonly string[] };
 
 // A home card represents one series, one spoken album, or one partially
 // played file. The details endpoint for a specific parent returns a queue
 // instead. Never cut the candidate list at the requested card count.
 export function buildEmbyResumePage(db: PostgresDatabase, query: PostgresItemQuery,
-  { userId, scope, visibility, activeItemIds, includeNextUp }: Options): ItemPagePlan {
+  { userId, scope, visibility, activeItemIds, includeNextUp, excludedSearchRoots }: Options): ItemPagePlan {
   const { limit, startindex: startIndex = 0, ...filters } = query;
   const types = filters.includeitemtypes ?? [], media = filters.mediatypes ?? [];
   const episodes = includeNextUp && (media.length === 1 && media[0] === 'Video'
@@ -30,7 +30,7 @@ export function buildEmbyResumePage(db: PostgresDatabase, query: PostgresItemQue
   const candidates = buildPostgresItemPageQuery(db, {
     ...filters, isfolder: false, sortby: ['ParentIndexNumber', 'IndexNumber', 'SortName'], sortorder: ['Ascending'],
   }, {
-    userId, scope, visibility, includeOrdinal: true, includeAlternateVersions: true,
+    userId, scope, visibility, excludedSearchRoots, includeOrdinal: true, includeAlternateVersions: true,
     excludeVersionFamilyIds: activeItemIds,
     itemIdsPlan: { text: 'SELECT "Id" FROM related_media', values: [] },
   });

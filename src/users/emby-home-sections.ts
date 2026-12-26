@@ -7,7 +7,7 @@ import { failureProperty } from '../core/operation-failure.js';
 import type { PostgresStore } from '../database/query-contracts.js';
 import type { CustomDisplayPreferenceRow, UserDatabase, UserSnapshot } from './user-contracts.js';
 
-type HomeSection = Record<string, unknown>;
+export type HomeSection = Record<string, unknown>;
 
 interface HomeSectionOwners {
   store: PostgresStore<UserDatabase>;
@@ -91,7 +91,7 @@ async function requireUser(users: HomeSectionOwners['users'], database: UserData
   return user;
 }
 
-export async function getHomeSections({ store, users, library }: HomeSectionOwners & {
+export async function readHomeLayout({ store, users, library }: HomeSectionOwners & {
   library: { getViews(query: object, options: { user: UserSnapshot }): Promise<{ Items: readonly HomeSectionParent[] }> };
 }, userId: unknown, { isEditMode = false, displayMode }: { isEditMode?: boolean; displayMode?: string | null } = {}) {
   const { user, sections } = await store.run(async database => {
@@ -118,7 +118,11 @@ export async function getHomeSections({ store, users, library }: HomeSectionOwne
         SectionType: 'latestmedia', CollectionType: parent.CollectionType, Monitor: ['markplayed'], ParentId: parent.Id, ParentItem: parent });
     }
   }
-  return result;
+  return { user, sections: result };
+}
+
+export async function getHomeSections(...args: Parameters<typeof readHomeLayout>) {
+  return (await readHomeLayout(...args)).sections;
 }
 
 export async function saveHomeSection({ store, users }: HomeSectionOwners, userId: unknown, input: HomeSectionInput) {

@@ -120,6 +120,10 @@ test('the offline API reference uses the live route table and combines both logi
   assert.equal(schemas.CreateUserByName.properties?.UserCopyOptions.items?.$ref, '#/components/schemas/UserCopyOption');
   assert.equal(spec.paths['/Users/{userId}/HomeSections/Delete'].post.requestBody?.content['application/json'].schema.$ref,
     '#/components/schemas/HomeSectionChange');
+  const section = spec.paths['/Users/{userId}/Sections/{sectionId}/Items'].get;
+  assert.equal(section.parameters.find(entry => entry.name === 'sectionId')?.schema.type, 'string');
+  assert.equal(section.parameters.find(entry => entry.name === 'randomSeed')?.schema.format, 'int32');
+  assert.equal(section.responses['200'].content?.['application/json'].schema.$ref, '#/components/schemas/QueryResultBaseItemDto');
   const ids = Object.values(spec.paths).flatMap(path => Object.values(path).map(operation => operation.operationId));
   assert.equal(new Set(ids).size, ids.length);
   assert.equal(spec.paths['/Users/{userId}/Configuration/Partial'].post.responses['204'].content, undefined);

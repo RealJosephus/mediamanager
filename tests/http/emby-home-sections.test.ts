@@ -41,7 +41,9 @@ function rebindSection<Value>(section: Value, identities: { users: Map<string, s
   // TextInfo, names and unknown content remain literal, even when GUID-shaped.
   return result;
 }
-const rebindRoute = (route: string, identities: { users: Map<string, string>; items: Map<string, string>; sections: unknown }) => route.replace(/^\/Users\/([^/?]+)/u, (_, userId) => '/Users/' + bound(userId, identities.users));
+const rebindRoute = (route: string, identities: { users: Map<string, string>; items: Map<string, string>; sections: Map<string, string> }) =>
+  route.replace(/^\/Users\/([^/?]+)/u, (_, userId) => '/Users/' + bound(userId, identities.users))
+    .replace(/^(\/Users\/[^/?]+\/Sections\/)([^/?]+)(?=\/Items(?:\?|$))/u, (_, path, id) => path + sectionId(id, identities));
 function rebindRequest(record: { route: string; requestBody?: unknown }, identities: { users: Map<string, string>; items: Map<string, string>; sections: Map<string, string>; }) {
   const route = record.route.split('?')[0], body = structuredClone(record.requestBody);
   if (/\/HomeSections$/u.test(route)) return rebindSection(body, identities);
@@ -93,6 +95,8 @@ test('Emby home layout identity bindings retain opaque text, request roles and C
   const record = { route: '/Users/' + reader + '/HomeSections', requestBody: section };
   assert.deepEqual(rebindRequest(record, identities), actual);
   assert.equal(rebindRoute(record.route + '?CustomName=' + reader, identities), '/Users/' + currentReader + '/HomeSections?CustomName=' + reader);
+  assert.equal(rebindRoute('/Users/' + reader + '/Sections/' + generated + '/Items?Name=' + generated, identities),
+    '/Users/' + currentReader + '/Sections/' + currentGenerated + '/Items?Name=' + generated);
   assert.deepEqual(rebindRequest({ route: record.route + '/Move', requestBody: { Ids: [generated], NewIndex: 3, CustomName: reader } }, identities),
     { Ids: [currentGenerated], NewIndex: 3, CustomName: reader });
   assert.deepEqual(rebindRequest({ route: '/Users/' + reader + '/CopyData', requestBody: { ToUserIds: [reader], CopyOptions: ['3'], Unknown: generated } }, identities),
@@ -129,6 +133,7 @@ test('Emby home section layouts preserve scoped edits, generated identities, dis
   const initialIds = { root: userRoot.Id,
     ...Object.fromEntries(['collection', 'folder'].map(key => [key, nativeGuid(randomUUID())] as const)) };
   const ids: typeof initialIds & { collection?: unknown; folder?: unknown } = initialIds;
+  const tracks = ['A', 'B', 'C'].map(letter => ({ Id: nativeGuid(randomUUID()), Name: 'Controlled audio ' + letter }));
   await database.insertBatch('BaseItems', [
     postgresTestRow('BaseItems', { Id: ids.root, Type: 'MediaBrowser.Controller.Entities.UserRootFolder', Name: 'Media Folders', Path: userRoot.Path, IsFolder: true, Data: '{}', PresentationUniqueKey: ids.root }),
     postgresTestRow('BaseItems', { Id: ids.collection, Type: 'MediaBrowser.Controller.Entities.CollectionFolder', Name: 'Controlled music', IsFolder: true,
@@ -136,11 +141,16 @@ test('Emby home section layouts preserve scoped edits, generated identities, dis
       Data: JSON.stringify({ CollectionType: 'music', PhysicalFolderIds: [ids.folder] }) }),
     postgresTestRow('BaseItems', { Id: ids.folder, Type: 'MediaBrowser.Controller.Entities.Folder', Name: 'Audio files', IsFolder: true,
       TopParentId: ids.folder, Data: '{}', PresentationUniqueKey: ids.folder }),
+    ...tracks.map(({ Id, Name }, index) => postgresTestRow('BaseItems', { Id, Name, Type: 'MediaBrowser.Controller.Entities.Audio.Audio',
+      ParentId: ids.folder, TopParentId: ids.folder, SortName: Name.toLowerCase(), CleanName: Name.toLowerCase(),
+      Path: path.join(root, Name + '.wav'), MediaType: 'Audio', IsFolder: false, RunTimeTicks: 10000000n, Data: '{}',
+      DateCreated: '2026-03-0' + (3 - index) + ' 00:00:00.0000000', PresentationUniqueKey: Id })),
   ]);
+  await database.insertBatch('AncestorIds', tracks.map(({ Id }) => postgresTestRow('AncestorIds', { ItemId: Id, ParentItemId: ids.folder })));
   clearFolderChildIds(userRoot);
   runtime!.libraryScanHost!.invalidateChildren(userRoot);
   const policy = requireFixture(await runtime!.users.getUser(source.Id), 'persisted test user').Policy;
-  await runtime!.users.updatePolicy(source.Id, { ...policy, EnableAllFolders: false, EnabledFolders: [ids.collection] });
+  await runtime!.users.updatePolicy(source.Id, { ...policy, EnableContentDownloading: true, EnableAllFolders: false, EnabledFolders: [ids.collection] });
   const identities = { users: new Map([[reference.source.identities.reader, source.Id], [reference.source.identities.other, target.Id],
     [model.source.identities.reader, source.Id]] satisfies [unknown, unknown][]), items: new Map([[reference.source.identities.homeLibraryId, wireGuid(ids.collection)]] satisfies [unknown, unknown][]), sections: new Map() };
   const route = (value: string) => rebindRoute(value, identities);
@@ -163,6 +173,33 @@ test('Emby home section layouts preserve scoped edits, generated identities, dis
     return { status: response.status, text, type, body: text && type?.includes('json') ? JSON.parse(text) : undefined };
   };
   const compare = (result: Awaited<ReturnType<typeof request>>, label: string) => compareLayoutResponse(result, requireFixture(native(label), "Emby response " + label), identities, label);
+  const consumed = new Set<string>();
+  const sectionPage = async (label: string) => {
+    const record = requireFixture(reference.records.find(row => row.label === label), label);
+    const result = await request(route(record.route));
+    assert.equal(result.status, record.status, label + ': ' + result.text.slice(0, 130));
+    assert.equal(result.type?.trim(), record.contentType?.trim(), label);
+    consumed.add(label);
+    if (record.status !== 200) { assert.equal(result.text, record.bodyText, label); return; }
+    const fields = (value: unknown) => {
+      const { Items, TotalRecordCount } = fixtureObject(value);
+      assert.ok(Array.isArray(Items), label);
+      return { TotalRecordCount, Items: Items.map(item => {
+        const { Name, Type, MediaType, RunTimeTicks, IsFolder, CollectionType, CanDownload, UserData } = fixtureObject(item);
+        const { Played, IsFavorite, PlaybackPositionTicks } = fixtureObject(UserData);
+        return { Name, Type, MediaType, RunTimeTicks, IsFolder, CollectionType, CanDownload, Played, IsFavorite, PlaybackPositionTicks };
+      }) };
+    };
+    assert.deepEqual(Object.keys(result.body).sort(), ['Items', 'TotalRecordCount'], label);
+    assert.deepEqual(fields(result.body), fields(record.bodyJson), label);
+    for (const item of result.body.Items) {
+      const expected = item.IsFolder ? ids.collection : requireFixture(tracks.find(track => track.Name === item.Name), label).Id;
+      assert.equal(item.Id, wireGuid(expected), label);
+      assert.equal(item.ServerId, options.serverId, label);
+      assert.equal(item.Path, undefined, label);
+      if (item.IsFolder) assert.equal(item.Guid, item.Id, label);
+    }
+  };
   const get = async (label: string, token: null | string = sourceToken) => {
     const record = native(label), result = await request(route(record!.route), { token });
     compare(result, label); return result;
@@ -184,17 +221,31 @@ test('Emby home section layouts preserve scoped edits, generated identities, dis
   for (const label of ['home-default-edit', 'home-default-expanded', 'home-default-desktop', 'home-default-tv', 'home-invalid-edit', 'home-unknown-mode', 'home-cross-read']) await get(label);
   await get('home-anonymous-read', null);
   await mutate('home-anonymous-save', null);
+  for (const record of reference.records.filter(row => row.label.startsWith('home-items-'))) await sectionPage(record.label);
   await mutate('home-save-custom-default');
   await persistedLayout(source.Id, 'saved default section');
   for (const label of ['home-after-custom-default', 'home-custom-default-mobile', 'home-custom-default-desktop', 'home-custom-default-tv']) await get(label);
   await mutate('home-update-unknown-id');
   await mutate('home-add-audio-query');
   await bindGenerated('home-after-audio-query', 'Controlled audio query');
+  for (const label of ['home-audio-query-items', 'home-audio-query-page', 'home-audio-query-no-count']) await sectionPage(label);
+  const audioId = identities.sections.get(reference.source.identities.controlledSectionId);
+  assert.ok(audioId);
+  const itemsPath = '/Users/' + source.Id + '/Sections/' + audioId + '/Items';
+  const restricted = await request(itemsPath + '?IsFavorite=true&SortBy=SortName&SortOrder=Ascending&IncludeItemTypes=Movie');
+  assert.deepEqual(restricted.body.Items.map((item: { Name: string }) => item.Name), tracks.map(track => track.Name).reverse());
+  assert.equal((await request(itemsPath, { token: null })).status, 401);
+  assert.equal((await request(itemsPath, { token: targetToken })).status, 500);
+  const redirected = await request(itemsPath.replace(source.Id, target.Id));
+  assert.deepEqual(redirected.body, restricted.body);
+  assert.equal((await request('/Users/' + source.Id + '/FavoriteItems/' + wireGuid(tracks[0].Id), { method: 'POST' })).status, 200);
   await mutate('home-update-audio-favorites');
   await get('home-after-query-filter');
+  await sectionPage('home-audio-query-favorites');
   await mutate('home-update-audio-exclude-library');
   const excluded = (await request(`/Users/${source.Id}/HomeSections?IsEditMode=true`)).body.find((section: { CustomName: string }) => section.CustomName === 'Controlled audio query');
   assert.deepEqual(excluded.ExcludedFolders, [wireGuid(ids.collection)]);
+  await sectionPage('home-audio-query-excluded');
   await mutate('home-restore-audio-query');
   await mutate('home-add-generated-id');
   await bindGenerated('home-after-generated-id', 'Generated section');
@@ -216,6 +267,8 @@ test('Emby home section layouts preserve scoped edits, generated identities, dis
   assert.equal(copied.Value, original.Value);
   await runtime!.users.updatePolicy(source.Id, { ...requireFixture(await runtime!.users.getUser(source.Id), 'persisted test user').Policy, EnableAllFolders: false, EnabledFolders: [] });
   await get('home-without-library-access');
+  await sectionPage('home-latest-without-library-access');
+  assert.deepEqual((await request(itemsPath)).body, { Items: [], TotalRecordCount: 0 });
   await runtime!.users.updatePolicy(source.Id, { ...requireFixture(await runtime!.users.getUser(source.Id), 'persisted test user').Policy, EnableAllFolders: false, EnabledFolders: [ids.collection] });
   const schema = database.schemaName;
   await runtime!.close(); runtime = null;
@@ -223,6 +276,19 @@ test('Emby home section layouts preserve scoped edits, generated identities, dis
   await persistedLayout(source.Id, 'source after cold restart');
   assert.equal((await persistedLayout(target.Id, 'copied target after cold restart')).Value, copied.Value);
   await get('home-after-restart');
+  await sectionPage('home-audio-query-after-restart');
+  assert.deepEqual([...consumed].sort(), reference.records.filter(row => row.route.includes('/Sections/')).map(row => row.label).sort());
+  const shuffle = await request('/Users/' + source.Id + '/HomeSections?IsEditMode=true');
+  const current = shuffle.body.find((row: { Id: string }) => row.Id === audioId);
+  assert.equal((await request('/Users/' + source.Id + '/HomeSections', { method: 'POST', body: { ...current, SortBy: 'Random' } })).status, 204);
+  const ordered = async (offset: number, limit: number) => {
+    const response = await request(itemsPath + '?RandomSeed=847&StartIndex=' + offset + '&Limit=' + limit);
+    assert.equal(response.status, 200);
+    return response.body.Items.map((item: { Id: string }) => item.Id);
+  };
+  const whole = await ordered(0, 3);
+  assert.deepEqual([...whole].sort(), tracks.map(track => wireGuid(track.Id)).sort());
+  assert.deepEqual([...await ordered(0, 1), ...await ordered(1, 2)], whole);
   await mutate('home-delete-all');
   await get('home-after-delete-all');
   await get('home-expanded-after-delete-all');

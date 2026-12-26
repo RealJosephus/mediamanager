@@ -26,6 +26,9 @@ TextInfo, unrelated Query values and unknown content stay literal. The layout
 consumer compares complete Content-Type parameters and checks the actual PG
 layout after saves, copy and cold reload for absence of contextual UserId.
 
-The recorded section item queries, paging/count differences, complete item DTOs
-and client UI remain separate consumers. A passing layout consumer alone does
-not establish complete HomeSections or Emby 4.10 compatibility.
+The HTTP test also consumes all 16 section item requests in `reference.json`.
+It verifies status, content type, error text, page order, counts, item type,
+duration, download permissions, user data and the local identity of each item.
+The Emby server uses numeric IDs. The test rebinds those to the corresponding
+library and track GUIDs in the PostgreSQL instance. Client rendering and other
+item DTO fields require independent checks.
