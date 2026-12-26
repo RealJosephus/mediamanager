@@ -1,6 +1,7 @@
 import { requireFixture } from '../helpers/required-fixture.ts';
 import type { PostgresQueryArguments } from '../../src/database/postgres-contracts.js';
 import { failureProperty } from '../../src/core/operation-failure.js';
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -10,7 +11,9 @@ import { tableDefinition } from '../../src/database/model.js';
 import { DomainStore } from '../../src/database/domain-store.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { createTestRuntime } from '../helpers/runtime.ts';
-import { nativeGuid } from '../../src/users/native.js';
+import { AUTHENTICATION_PROVIDER, nativeGuid } from '../../src/users/native.js';
+import { fixturePackage, readPluginEntry } from '../plugins/fixture.ts';
+import type { Controls } from '../plugins/fixtures/authentication.mts';
 import { UserService } from '../../src/users/user-service.js';
 import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestConnectionString, postgresTestRow } from '../database/postgres-fixture.ts';
 
@@ -27,7 +30,7 @@ type TestedUser = Awaited<ReturnType<UserService['createUser']>>;
 type Authentication = import('../../src/users/authentication-service.js').AuthenticationResult<TestedUser>;
 type BindingProblem = { errors: Record<string, string[]> };
 
-async function setup(t: import('node:test').TestContext) {
+async function setup(t: import('node:test').TestContext, options: Record<string, unknown> = {}) {
   const prefix = path.join(tmpdir(), 'mediamanager-http-users-');
   const root = await mkdtemp(prefix);
   const programDataPath = path.join(root, 'program');
@@ -44,7 +47,7 @@ async function setup(t: import('node:test').TestContext) {
   });
   database = await createPostgresTestDatabase(null, 'http_users');
   const logDirectoryPath = path.join(programDataPath, 'log');
-  runtime = await createTestRuntime({ database, logDirectoryPath,
+  runtime = await createTestRuntime({ database, logDirectoryPath, pluginOptions: { options },
     configuration: { IsStartupWizardCompleted: true, UICulture: 'en-US', CastReceiverApplications: [{ Id: 'F007D354' }] },
     serverId: '123456781234123412341234567890ab', serverName: 'Isolated Test', programDataPath, metadataPath: path.join(programDataPath, 'metadata'),
     imageOptions: { userImagePath: path.join(programDataPath, 'users') } });
@@ -69,8 +72,102 @@ async function setup(t: import('node:test').TestContext) {
   }
   const login = await request('/Users/AuthenticateByName', { method: 'POST', body: { Username: 'Administrator', Pw: 'admin password' }, device: 'admin-device' });
   assert.equal(login.status, 200);
-  return { runtime, request, admin, adminToken: login.data.AccessToken, logDirectoryPath };
+  return { runtime, request, admin, adminToken: login.data.AccessToken, logDirectoryPath, root };
 }
+
+async function directoryAccount(t: import('node:test').TestContext) {
+  const controls: Controls = { valid: randomUUID(), accounts: [], changes: 0, unavailable: false };
+  const { root, runtime, request, adminToken } = await setup(t, { fixture: controls });
+  const source = await fixturePackage(root);
+  await writeFile(path.join(source, 'index.js'), await readPluginEntry(new URL('../plugins/fixtures/authentication.mts', import.meta.url)));
+  assert.equal((await runtime.plugins.install(source)).status, 'active');
+  const elevated = { token: adminToken, device: 'admin-device' };
+  const providers = () => request<{ Id: string; Name: string }[]>('/Auth/Providers', elevated);
+  const catalog = await providers();
+  assert.equal(catalog.status, 200);
+  const providerId = 'MediaManager.Authentication.fixture.directory';
+  assert.deepEqual(catalog.data, [
+    { Id: AUTHENTICATION_PROVIDER, Name: 'Default' }, { Id: providerId, Name: 'Directory' },
+    { Id: 'MediaManager.Authentication.fixture.other', Name: 'Unrelated' },
+  ]);
+  const local = randomUUID();
+  const viewer = await runtime.users.createUser({ Name: 'Directory reader', Password: local });
+  const login = (Pw: string, device = 'first', Username = viewer.Name) =>
+    request('/Users/AuthenticateByName', { method: 'POST', device, body: { Username, Pw } });
+  assert.equal((await login(local, 'local')).status, 200);
+  assert.equal((await login(local, 'unknown', 'Unknown account')).status, 401);
+  assert.equal(controls.accounts.length, 0);
+  const bind = async (AuthenticationProviderId: string) => {
+    const policy = { ...viewer.Policy, AuthenticationProviderId, LoginAttemptsBeforeLockout: 10 };
+    const response = await request('/Users/' + viewer.Id + '/Policy', { method: 'POST', body: policy, ...elevated });
+    assert.equal(response.status, 204);
+  };
+  await bind(providerId);
+  return { controls, runtime, request, login, viewer, local, providers, bind, providerId };
+}
+
+test('native user policy binds only the selected directory and password changes revoke other devices', async t => {
+  const { controls, runtime, request, login, viewer, local } = await directoryAccount(t);
+  const stored = await runtime.users.getUser(viewer.Id);
+  assert.ok(stored?.Password);
+  assert.equal((await login(local)).status, 401);
+  assert.equal((await runtime.users.getUser(viewer.Id))?.InvalidLoginAttemptCount, 1);
+  assert.deepEqual(controls.accounts, [{ Id: nativeGuid(viewer.Id), Username: viewer.Name }]);
+  assert.ok(Object.isFrozen(controls.accounts[0]));
+  const original = controls.valid;
+  const first = await login(original, 'first', viewer.Name.toUpperCase());
+  const second = await login(original, 'second');
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  const session = { token: first.data.AccessToken, device: 'first' };
+  assert.equal((await request('/Auth/Providers', session)).status, 403);
+  const update = (CurrentPw: string, NewPw: string) =>
+    request('/Users/Password', { ...session, method: 'POST', body: { CurrentPw, NewPw } });
+  const next = randomUUID();
+  assert.equal((await update(local, next)).status, 403);
+  assert.equal(controls.changes, 0);
+  assert.equal((await update(original, 'short')).status, 400);
+  assert.equal(controls.changes, 1);
+  const other = { token: second.data.AccessToken, device: 'second' };
+  assert.equal((await request('/Users/Me', other)).status, 200);
+  assert.equal((await update(original, next)).status, 204);
+  assert.equal(controls.changes, 2);
+  assert.equal((await runtime.users.getUser(viewer.Id))?.Password, stored.Password);
+  assert.equal((await request('/Users/Me', session)).status, 200);
+  assert.equal((await request('/Users/Me', other)).status, 401);
+  assert.equal((await login(original, 'third')).status, 401);
+  assert.equal((await login(next, 'third')).status, 200);
+  controls.unavailable = true;
+  const denied = await login(next);
+  assert.equal(denied.status, 503);
+  assert.equal(JSON.stringify(denied.data).includes(next), false);
+  assert.doesNotMatch(JSON.stringify(denied.data), /Private directory/u);
+  assert.equal((await runtime.users.getUser(viewer.Id))?.InvalidLoginAttemptCount, 0);
+});
+
+test('a late authentication result cannot survive a policy rebind or disabled package', { timeout: 60000 }, async t => {
+  const { controls, runtime, login, viewer, local, bind, providerId, providers } = await directoryAccount(t);
+  const pause = () => controls.pause = { started: Promise.withResolvers<AbortSignal>(), release: Promise.withResolvers<void>() };
+  const previous = pause(), old = login(controls.valid);
+  await previous.started.promise;
+  await bind(AUTHENTICATION_PROVIDER);
+  previous.release.resolve();
+  assert.equal((await old).status, 401);
+  assert.equal((await login(local)).status, 200);
+  await bind(providerId);
+  const stopping = pause(), pending = login(controls.valid, 'second');
+  const signal = await stopping.started.promise;
+  await runtime.plugins.setEnabled('fixture', false);
+  assert.ok(signal.aborted);
+  assert.equal((await pending).status, 503);
+  assert.deepEqual((await providers()).data, [{ Id: AUTHENTICATION_PROVIDER, Name: 'Default' }]);
+  assert.equal((await login(local)).status, 401);
+  assert.equal((await login(controls.valid)).status, 401);
+  assert.equal((await runtime.users.getUser(viewer.Id))?.InvalidLoginAttemptCount, 0);
+  delete controls.pause;
+  await runtime.plugins.setEnabled('fixture', true);
+  assert.equal((await login(controls.valid)).status, 200);
+});
 
 test('Jellyfin policy replacement preserves both block lists unless an account revision matches', async t => {
   const { runtime, request, adminToken } = await setup(t);

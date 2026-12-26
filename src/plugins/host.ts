@@ -23,6 +23,7 @@ import { activeSegmentServices } from './domain-capabilities.js';
 import { PluginPageRegistry } from './configuration-pages.js';
 import { hostedSimilarProvider } from './similar-provider.js';
 import { hostedSearchProvider, type HostedSearchProvider } from './search-provider.js';
+import { hostedAuthenticationProvider, type HostedAuthenticationProvider } from './account-provider.js';
 import { copyIntroReferences, pluginIntroInput, pluginTaskInput } from './extension-inputs.js';
 import type { PluginExtensionMap } from './extension-contracts.js';
 import type { PluginMetadataContextProvider, PluginMetadataContribution, PluginImageRequest } from './metadata-context.js';
@@ -54,6 +55,7 @@ type WrapKind = PluginExtensionKind | 'adapter' | 'resource';
 type PluginExtensionKind = keyof PluginExtensionMap;
 type LiveSharing = NonNullable<OwnedLiveTvStream['sharing']>;
 const kinds: ReadonlySet<unknown> = new Set(Object.keys({
+  authentication: true,
   metadata: true, similar: true, search: true, intro: true, mediaSegment: true, storage: true, task: true, route: true,
   configurationPage: true, context: true, tuner: true, listings: true, channel: true, lyric: true, subtitle: true,
 } satisfies Record<PluginExtensionKind, true>));
@@ -71,6 +73,7 @@ const detachedProviders: Readonly<Partial<Record<WrapKind, {
 const signals: SignalPositions = { getMetadata:1, search:1, fetch:1, hasChanged:1, save:1, writeManagedFile:2, prepareSave:1, validateSave:1, preflight:1,
   getImages:1, getImage:1, getImageResponse:1, getIntros:1, run:0, extractMissing:0, enrich:1, handle:0, create:1 };
 const cursorSignals: SignalPositions = { getItems: 2, getReferences: 2, search: 1 };
+const accountSignals: SignalPositions = { authenticate: 2, changePassword: 2 };
 const storageSignals: SignalPositions = {stat:1,getSpace:1,listPage:1,openRead:1,openReadSnapshot:1,openResponse:1,write:2,mkdir:1,delete:1,rename:2,health:0,fileStat:1,openFile:2,watch:1};
 
 const callFunction = (() => {}).call;
@@ -657,6 +660,7 @@ function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScop
 }
 
 type PluginExtensions = Record<'similar', PluginFields> & {
+  authentication: HostedAuthenticationProvider;
   search: HostedSearchProvider;
   context: PluginMetadataContextProvider;
   metadata: MetadataExtension;
@@ -1038,9 +1042,15 @@ export class PluginHost {
           ? hostedSimilarProvider(value,cachePath,(method,args)=>scope.call(value,method,args,cursorSignals))
           : kind==='search' ? hostedSearchProvider(value,scope.admission.isAdmitted,
             (method,args)=>scope.call(value,method,args,cursorSignals))
+          : kind==='authentication' ? hostedAuthenticationProvider(id,value,scope.admission.isAdmitted,
+            (method,args)=>scope.call(value,method,args,accountSignals,false))
           : kind==='context' ? scope.metadataContext(value)
           : scope.wrap(value,kind);
         entry.value=wrapped;
+        if (isExtensionKind(entry, 'authentication') && active.entries.some(other =>
+          isExtensionKind(other, 'authentication') && other.value.id === entry.value.id)) {
+          throw new TypeError('Duplicate authentication provider key.');
+        }
         const removePage = kind === 'configurationPage'
           ? this.#pages.register(id, value, scope.admission.isAdmitted) : undefined;
         try {

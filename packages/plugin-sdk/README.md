@@ -48,6 +48,27 @@ HTTP routes accept GET, POST, PUT and DELETE. The server applies the declared au
 
 An `intro` provider receives a detached media description and viewer identity, then returns an iterable of item IDs or paths. The host resolves these references. A `task` factory receives worker paths, localization text lookup, error reporting and admission controls. The library scanner stays inside the host.
 
+## Account authentication
+
+Register an `authentication` provider to connect existing user accounts to a directory. Only administrators can list it through `GET /Auth/Providers` and assign it to an account through `Policy.AuthenticationProviderId`. The built-in provider stays first. The dashboard lists active extensions by display name. Each registration has the stable ID `MediaManager.Authentication.<plugin-id>.<key>`. Start the key with a lowercase ASCII letter and use up to 64 lowercase letters, digits or hyphens. Keep the key stable across updates.
+
+```ts
+await context.register('authentication', {
+  key: 'staff',
+  name: 'Staff directory',
+  authenticate(account, password, { signal }) {
+    return directory.verify(account.Id, account.Username, password, signal);
+  },
+  changePassword(account, password, { signal }) {
+    return directory.replacePassword(account.Id, password, signal);
+  },
+});
+```
+
+Both operations receive only the immutable account ID and current username, the submitted password and a cancellation signal. Only the assigned provider receives this input. Unknown accounts never trigger directory lookups. The server checks its own access policy and issues and revokes sessions. An unavailable assignment cannot fall back to a local password. Switching the policy back to the built-in provider explicitly restores use of the local credential.
+
+Return a boolean or a promise of one. Return `false` for invalid credentials or a rejected change and throw on service failures. Failed verification counts toward the account lockout threshold. Operational failures do not count as bad passwords. Accept an empty replacement only if your directory allows clearing the password. Honor the signal, never log or persist submitted passwords, and keep diagnostic errors free of credentials. The host checks the active registration and account revision before issuing a session. A successful directory change revokes other devices through the native user password route.
+
 ## Metadata defaults and media images
 
 Import the provider and extension types from `@mediamanager/plugin-sdk/metadata/contract`. Register the extension with `context.register('metadata', extension)` from an `onReady` handler when `metadataEnabled` is true. A provider can implement `defaultEnabledFor(itemType, kind)` to return a boolean synchronously for new libraries. Undeclared providers start unchecked. Existing libraries follow their saved choices and the global metadata configuration.

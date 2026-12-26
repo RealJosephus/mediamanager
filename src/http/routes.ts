@@ -19,6 +19,7 @@ import { programsBodyBinding } from './live-tv-binding.js';
 import { refreshItemDetail } from './item-detail-refresh.js';
 import { enumName, generalCommands, mediaTypes, itemKinds } from '../sessions/binding.js';
 import { AUTHENTICATION_PROVIDER, PASSWORD_RESET_PROVIDER } from '../users/native.js';
+import { isPluginAuthentication } from '../plugins/account-provider.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { itemFields, itemImageTypes, type DtoQuery } from '../library/dto.js';
 import { itemFilterNames, parseQuery, type EmbyFacetPage, type EmbyTagPage } from '../library/query.js';
@@ -98,13 +99,14 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
 
 export interface DomainRouteServices {
   authentication: {
-    login(request: unknown, auth: RouteAuthentication, options: { remoteEndPoint: string | null }): unknown;
+    login(request: unknown, auth: RouteAuthentication, options: { remoteEndPoint: string | null; signal?: AbortSignal }): unknown;
     consumePasswordLogin?(token: string, user: UserSnapshot, remoteEndPoint: string | null): boolean;
     revokeUserTokens(userId: unknown, exceptToken?: string | null): unknown;
     logout(token: string | null | undefined): unknown;
   };
   users: Pick<UserService, 'getUser' | 'getUserDto' | 'listUsers' | 'queryUsers' | 'createUser' | 'updatePolicy' | 'updateConfiguration'
-    | 'updateUser' | 'authenticateUser' | 'changePassword' | 'deleteUser' | 'embyPreferences'>;
+    | 'updateUser' | 'authenticateUser' | 'changePassword' | 'deleteUser' | 'embyPreferences'>
+    & Partial<Pick<UserService, 'authenticationProviders'>>;
   devices: Pick<DeviceService, 'list' | 'info' | 'options' | 'updateOptions' | 'delete'>;
   library: DomainLibrary;
   channels: Pick<ChannelService, 'getChannels' | 'getAllChannelFeatures' | 'getChannelFeatures'>
@@ -303,14 +305,16 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   const userResponse = async (context: UserContext, value: unknown) =>
     context.embyClient ? embyUserResponse(await value, users) : value;
   add('POST', '/Users/AuthenticateByName', context => {
-    return userResponse(context, authentication.login(validateUserBody('login', context.body), context.auth, { remoteEndPoint: context.remoteEndPoint }));
+    return userResponse(context, authentication.login(validateUserBody('login', context.body), context.auth,
+      { remoteEndPoint: context.remoteEndPoint, signal: context.signal }));
   }, { public: true, body: true, allowForm: true });
   add('POST', '/Users/{userId}/Authenticate', async context => {
     const user = await users.getUser(guid(context, 'userId'));
     if (!user) return new HttpResult(404, 'User not found');
     const pw = query(context, 'pw');
     if (!pw) throw new BindingError('pw', 'The pw field is required.');
-    return userResponse(context, authentication.login({ Username: user.Username, Pw: pw }, context.auth, { remoteEndPoint: context.remoteEndPoint }));
+    return userResponse(context, authentication.login({ Username: user.Username, Pw: pw }, context.auth,
+      { remoteEndPoint: context.remoteEndPoint, signal: context.signal }));
   }, { public: true });
   // An authenticated editor needs its own effective lyric grant. Directory
   // lookups, login responses and Emby clients keep the native projection.
@@ -380,13 +384,15 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const selfChange = context.auth.UserId && guidValue(user.Id, 'userId') === context.auth.UserId;
     const exceptToken = selfChange ? context.auth.Token : undefined;
     if (member(body, 'ResetPassword') === true) {
-      await users.changePassword(user.Id, '');
+      await users.changePassword(user.Id, '', { expectedAccount: user, signal: context.signal });
       await authentication.revokeUserTokens(user.Id, exceptToken);
     } else {
       const explicitId = context.params.userId ?? query(context, 'userId');
+      let verified: UserSnapshot | undefined;
       const newPassword = member(body, 'NewPw') ?? '';
       if (!context.auth.IsAdministrator || explicitId && guidValue(explicitId, 'userId') === context.auth.UserId) {
-        const recentLoginForm = user.Password && selfChange && context.embyClient && !context.auth.IsApiKey
+        const recentLoginForm = (user.Password || isPluginAuthentication(user.AuthenticationProviderId)) &&
+          selfChange && context.embyClient && !context.auth.IsApiKey
           && context.auth.Client?.toLowerCase() === 'emby web' && explicitId && typeof newPassword === 'string' && newPassword.length
           && /^application\/x-www-form-urlencoded(?:\s*;|$)/iu.test(context.request.headers['content-type'] ?? '')
           && member(context.body, 'CurrentPw') === undefined && member(context.body, 'CurrentPassword') === undefined;
@@ -395,11 +401,12 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
             return new HttpResult(403, 'Sign in again before changing your password.');
           }
         } else {
-          const verified = await users.authenticateUser(user.Username, member(body, 'CurrentPw') ?? '', { remoteEndPoint: context.remoteEndPoint, isUserSession: false });
+          verified = await users.authenticateUser(user.Username, member(body, 'CurrentPw') ?? '',
+            { remoteEndPoint: context.remoteEndPoint, isUserSession: false, signal: context.signal, expectedAccount: user }) ?? undefined;
           if (!verified) return new HttpResult(403, 'Invalid user or password entered.');
         }
       }
-      await users.changePassword(user.Id, newPassword, { expectedPassword: user.Password });
+      await users.changePassword(user.Id, newPassword, { expectedPassword: user.Password, expectedAccount: user, verified, signal: context.signal });
       await authentication.revokeUserTokens(user.Id, exceptToken);
     }
     return noContent();
@@ -428,7 +435,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     } });
     return deleted ? noContent() : new HttpResult(404);
   }, { policy: 'RequiresElevation' });
-  add('GET', '/Auth/Providers', () => [{ Name: 'Default', Id: AUTHENTICATION_PROVIDER }], { policy: 'RequiresElevation' });
+  add('GET', '/Auth/Providers', () => [{ Name: 'Default', Id: AUTHENTICATION_PROVIDER },
+    ...users.authenticationProviders?.() ?? []], { policy: 'RequiresElevation' });
   add('GET', '/Auth/PasswordResetProviders', () => [{ Name: 'Default Password Reset Provider', Id: PASSWORD_RESET_PROVIDER }], { policy: 'RequiresElevation' });
 
   add('GET', '/Devices', context => {

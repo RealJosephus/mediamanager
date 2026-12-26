@@ -339,6 +339,7 @@ export async function createRuntime(options: RuntimeOptions) {
   rollback.push(() => activities.close());
   const isLocalNetwork = (address?: string | null) => network.isInLocalNetwork(address);
   const users = new UserService({ store, serverId, activities, isLocalNetwork, logger: console, getCulture: () => localization.context.culture,
+    authenticationProviders: () => plugins.entries('authentication'),
     deleteExtensionState: (session, user) => deleteCrossSourceWatchStates({ client: session.client, controlSchema: database.controlSchema }, user.Id),
     get castReceiverApplications() { return currentConfiguration().CastReceiverApplications ?? []; } });
   const crossSourceWatch = new CrossSourceWatchStore(store);

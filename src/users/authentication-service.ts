@@ -7,6 +7,7 @@ import { domainError, nativeGuid, wireGuid, nativeDate, wireDate, equalsIgnoreCa
   normalizeMembers, permissionNames } from './native.js';
 import type { UserAccessSchedule, UserPermission, UserPolicy } from './native.js';
 import { isDefaultLocalNetwork } from './network.js';
+import { isPluginAuthentication } from '../plugins/account-provider.js';
 import { operationFailure } from '../core/operation-failure.js';
 import type { PostgresStore } from '../database/query-contracts.js';
 import type { DeviceDatabase, DeviceRow } from './device-contracts.js';
@@ -16,6 +17,7 @@ import type { SessionCapabilities } from '../sessions/binding.js';
 export interface AuthenticatedUser extends SessionUser {
   Username: string;
   Password?: string | null;
+  RowVersion?: bigint;
   AccessSchedules?: readonly UserAccessSchedule[] | null;
   Permissions: readonly { Kind: number; Value: boolean }[];
   Policy: UserPolicy;
@@ -30,6 +32,7 @@ export interface RequestAuthentication<User extends AuthenticatedUser = Authenti
 type AuthorizationSubject<User extends AuthenticatedUser> = RequestAuthentication<User> | (AuthorizationInfo & { IsAuthenticated: false });
 
 interface AuthorizationOptions {
+  signal?: AbortSignal;
   remoteEndPoint?: string | null;
   ignoreParentalControl?: boolean;
 }
@@ -56,8 +59,9 @@ interface AuthenticationUsers<Database extends DeviceDatabase, User extends Auth
   loadUser(database: Database, userId: string): Promise<User | null | undefined>;
   canAccessDevice?(user: NoInfer<User>, deviceId: string | null): boolean;
   authenticateUser(
-    username: unknown, password: unknown, options: { remoteEndPoint?: string | null; isUserSession: boolean }
+    username: unknown, password: unknown, options: { remoteEndPoint?: string | null; isUserSession: boolean; signal?: AbortSignal }
   ): Promise<User | null | undefined>;
+  authenticationValid?(authenticated: NoInfer<User>, current: NoInfer<User>): boolean;
   getUser(userId: string): Promise<User | null | undefined>;
   getUserDto(user: NoInfer<User>, administration?: boolean): Dto;
 }
@@ -129,7 +133,8 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
   #passwordLogins = new Map<string, { expires: number; stamp: string }>();
 
   #passwordStamp(user: AuthenticatedUser, remote?: string | null) {
-    return createHash('sha256').update(JSON.stringify([user.Id, user.Password, remote])).digest('hex');
+    return createHash('sha256').update(JSON.stringify([user.Id, user.Password, user.Policy.AuthenticationProviderId,
+      user.Username, user.RowVersion?.toString(), remote])).digest('hex');
   }
 
   consumePasswordLogin(token: string, user: AuthenticatedUser, remote?: string | null) {
@@ -308,23 +313,25 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
     return task;
   }
 
-  async login(request: unknown, authorization: AuthorizationInput, { remoteEndPoint }: AuthorizationOptions = {}) {
+  async login(request: unknown, authorization: AuthorizationInput, { remoteEndPoint, signal }: AuthorizationOptions = {}) {
     const input = normalizeMembers(request, { Username: null, Pw: null });
     const client = requireAuthorization(authorization, field => `Value cannot be null or empty. (Parameter '${field}')`);
-    const user = await this.users.authenticateUser(input.Username, input.Pw, { remoteEndPoint, isUserSession: true });
+    const user = await this.users.authenticateUser(input.Username, input.Pw, { remoteEndPoint, isUserSession: true, signal });
     if (!user) {
       await this.activities?.authenticationFailed(input.Username, remoteEndPoint);
       throw domainError(401, 'Invalid username or password entered.');
     }
     return this.#serializeLogin(user.Id, async () => {
       const current = typeof this.users.getUser === 'function' ? await this.users.getUser(user.Id) : user;
-      if (!current || current.Policy.IsDisabled || current.Password !== user.Password) {
+      if (!current || current.Policy.IsDisabled || current.Password !== user.Password ||
+          this.users.authenticationValid?.(user, current) === false) {
         throw domainError(401, 'Invalid username or password entered.');
       }
       const session = await this.#createSession(current, client, { remoteEndPoint, responseUser: user });
       // Emby Web hides its current-password field. Only a recent password login
       // can substitute for it, once, on the same connection identity and credential.
-      if (client.Client.toLowerCase() === 'emby web' && input.Pw && current.Password) {
+      if (client.Client.toLowerCase() === 'emby web' && input.Pw &&
+          (current.Password || isPluginAuthentication(current.Policy.AuthenticationProviderId))) {
         const now = this.now().getTime();
         for (const [token, login] of this.#passwordLogins) {
           if (login.expires > now && this.#passwordLogins.size < 1024) break;

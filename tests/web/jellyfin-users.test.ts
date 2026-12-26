@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, scryptSync } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -113,6 +113,23 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   const password = randomUUID();
   fixture.secrets.add(password);
   const createdName = 'Household', editedName = 'Living room';
+  const external = randomUUID(), salt = randomUUID();
+  fixture.secrets.add(external);
+  const loginPackage = await fixturePackage(directory, { id: 'directory-login' });
+  const digest = scryptSync(external, salt, 32).toString('hex');
+  await writeFile(path.join(loginPackage, 'index.js'), `import { scryptSync, timingSafeEqual } from 'node:crypto';
+    export async function activate(context) {
+      await context.register('authentication', {
+        key: 'main', name: 'Testing directory',
+        authenticate(account, password, { signal }) {
+          signal.throwIfAborted();
+          return account.Username === ${JSON.stringify(editedName)} &&
+            timingSafeEqual(scryptSync(password, '${salt}', 32), Buffer.from('${digest}', 'hex'));
+        },
+        changePassword() { return false; }
+      });
+    }`);
+  assert.equal((await fixture.application.plugins.install(loginPackage)).status, 'active');
   await homeMovie(page).waitFor();
   await painted(page);
   // Verify the same administrator list in two dashboard views. The user
@@ -163,6 +180,7 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   const profile = page.locator('form.editUserProfileForm');
   await page.waitForFunction(expected => document.querySelector<HTMLInputElement>('#txtUserName')?.value === expected, createdName);
   await profile.locator('#txtUserName').fill(editedName);
+  await profile.locator('#selectLoginProvider').selectOption({ label: 'Testing directory' });
   await profile.locator('#txtMaxActiveSessions').fill('2');
   await profile.locator('#txtRemoteClientBitrateLimit').fill('3.25');
   for (const [selector, value] of [['.chkIsHidden', true], ['.chkEnableDownloading', false],
@@ -186,13 +204,14 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   assert.equal(persisted.Name, editedName);
   const expected = { IsAdministrator: false, IsHidden: true, EnableAllFolders: false, EnabledFolders: [folderId],
     EnableMediaPlayback: true, EnableContentDownloading: false, EnableVideoPlaybackTranscoding: false,
+    AuthenticationProviderId: 'MediaManager.Authentication.directory-login.main',
     MaxActiveSessions: 2, RemoteClientBitrateLimit: 3250000 };
   for (const [key, value] of Object.entries(expected)) {
     assert.deepEqual(saved.request().postDataJSON()[key], value, key);
     assert.deepEqual(persisted.Policy[key], value, key);
   }
   step = 'viewer home';
-  const { page: viewer, views: initial } = await signIn(editedName, password, id);
+  const { page: viewer, views: initial } = await signIn(editedName, external, id);
   assert.ok(initial);
   assert.equal(initial.status(), 200);
   const before = namedItems((await initial.json()).Items);

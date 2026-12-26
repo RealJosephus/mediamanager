@@ -5,6 +5,7 @@ import { userInfo } from 'node:os';
 import { EventEmitter } from 'node:events';
 import { isDeepStrictEqual } from 'node:util';
 import { authenticatePassword, createPasswordHash, deriveUnavailablePassword } from '../core/password.js';
+import { isPluginAuthentication, type HostedAuthenticationProvider } from '../plugins/account-provider.js';
 import { nativeShadowViewIdentity, nativeUserViewIdentity } from '../library/identity.js';
 import { md5Guid } from '../core/identity.js';
 import { quoteIdentifier, tableDefinition } from '../database/model.js';
@@ -63,6 +64,7 @@ function persistedUserState(user: UserWithRelations) {
 type UserImage = Pick<UserImageRow, 'Path' | 'LastModified'>;
 
 interface UserServiceOptions {
+  authenticationProviders?: () => readonly HostedAuthenticationProvider[];
   logger?: Pick<Console, 'info'>;
   store?: UserStore;
   serverId?: string;
@@ -241,6 +243,7 @@ export function userImageTag(image: UserImage) {
 }
 
 export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnapshot | null]>> {
+  #authenticationProofs = new WeakMap<UserSnapshot, HostedAuthenticationProvider>();
   #snapshots = new WeakMap<UserWithRelations, ReturnType<typeof persistedUserState>>();
   declare readonly store: UserStore;
   declare readonly serverId: string;
@@ -260,6 +263,25 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     Object.assign(this, { store, serverId, activities, isLocalNetwork, now, getDeviceCapabilities, getImageTag, configurationOptions: options });
   }
   get castReceiverApplications() { const { castReceiverApplications = [] } = this.configurationOptions; return castReceiverApplications; }
+
+  authenticationProviders() {
+    return (this.configurationOptions.authenticationProviders?.() ?? [])
+      .filter(provider => provider.admitted()).map(({ id: Id, name: Name }) => ({ Id, Name }))
+      .sort((a, b) => a.Name.localeCompare(b.Name, this.configurationOptions.getCulture?.() || 'en-US') || a.Id.localeCompare(b.Id));
+  }
+
+  #provider(user: UserRow) {
+    return this.configurationOptions.authenticationProviders?.().find(provider =>
+      provider.admitted() && equalsIgnoreCase(provider.id, user.AuthenticationProviderId));
+  }
+
+  authenticationValid(authenticated: UserSnapshot, current: UserSnapshot) {
+    if (authenticated.Id !== current.Id || !equalsIgnoreCase(authenticated.AuthenticationProviderId, current.AuthenticationProviderId)) return false;
+    const proof = this.#authenticationProofs.get(authenticated);
+    if (!proof) return equalsIgnoreCase(authenticated.AuthenticationProviderId, AUTHENTICATION_PROVIDER);
+    return proof === this.#provider(current) && current.RowVersion === authenticated.RowVersion &&
+      current.Username === authenticated.Username;
+  }
 
   async loadUser(database: UserDatabase, id: unknown): Promise<UserSnapshot | null> {
     const normalized = nativeGuid(id);
@@ -667,7 +689,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     const dto = normalizeMembers(request, { Name: null, Configuration: defaultConfiguration() });
     const name = dto.Name;
     validateUsername(name);
-    const updated = await this.store.transaction(async database => {
+    const updated = await this.store.serializeUserAdministration(() => this.store.transaction(async database => {
       let user = await this.loadUser(database, id);
       if (!user) throw domainError(404, 'User not found');
       // The native rename DTO also replaces preferences. Check both the old
@@ -683,7 +705,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
       }
       await this.#applyConfiguration(database, user, dto.Configuration);
       return this.loadUser(database, id);
-    });
+    }));
     this.emit('UserUpdated', updated);
   }
 
@@ -738,17 +760,50 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     this.emit('UserUpdated', result.user);
   }
 
-  async changePassword(id: unknown, password: unknown, { expectedPassword }: { expectedPassword?: string | null } = {}) {
+  async changePassword(id: unknown, password: unknown, { expectedPassword, expectedAccount, verified, signal }: {
+    expectedPassword?: string | null; expectedAccount?: Pick<UserRow, 'Username' | 'AuthenticationProviderId' | 'RowVersion'>;
+    verified?: UserSnapshot; signal?: AbortSignal;
+  } = {}) {
     if (typeof password !== 'string') throw domainError(400, 'Password must be a string.');
     if (!password.isWellFormed()) throw domainError(400, 'Password contains invalid Unicode characters.');
     const existing = await this.store.run(database => this.loadUser(database, id), { readOnly: true });
     if (!existing) throw domainError(404, 'User not found');
+    const sameAccount = (user: UserRow, expected = expectedAccount) => !expected || user.Username === expected.Username &&
+      equalsIgnoreCase(user.AuthenticationProviderId, expected.AuthenticationProviderId);
+    if (!sameAccount(existing)) throw domainError(403, 'The account has changed.');
     if (existing.Policy.IsAdministrator && clrTrim(password) === '') throw domainError(400, 'Admin user passwords must not be empty');
+    if (isPluginAuthentication(existing.AuthenticationProviderId)) {
+      const provider = this.#provider(existing);
+      if (!provider) throw domainError(503, 'The authentication provider is unavailable.');
+      const changed = await this.store.serializeUserAdministration(async () => {
+        const current = await this.store.run(database => this.loadUser(database, id), { readOnly: true });
+        if (!current || !sameAccount(current, existing) || current.RowVersion !== (expectedAccount ?? existing).RowVersion ||
+          verified && !this.authenticationValid(verified, current) ||
+          expectedPassword !== undefined && expectedPassword !== current.Password || provider !== this.#provider(current)) {
+          throw domainError(403, 'The account has changed.');
+        }
+        let accepted: boolean;
+        try { accepted = await provider.changePassword(current, password, signal); }
+        catch { throw domainError(503, 'The authentication provider is unavailable.'); }
+        if (!accepted) throw domainError(400, 'The authentication provider rejected this password change.');
+        return this.store.transaction(async database => {
+          // Preferences can change independently while the directory is writing.
+          // Invalidate prior proofs without writing a provider password to Users.
+          const latest = await this.loadUser(database, current.Id);
+          if (!latest || !sameAccount(latest, current)) throw domainError(403, 'The account has changed.');
+          await database.update('Users', { Id: current.Id }, {}, { rowVersion: latest.RowVersion });
+          return this.loadUser(database, current.Id);
+        });
+      });
+      await this.#notifyPasswordChanged(changed);
+      return;
+    }
     const usesDefaultProvider = (user: UserRow) => !user.AuthenticationProviderId || equalsIgnoreCase(user.AuthenticationProviderId, AUTHENTICATION_PROVIDER);
     const hash = password && usesDefaultProvider(existing) ? await createPasswordHash(password) : null;
     const user = await this.store.transaction(async database => {
       const user = await this.loadUser(database, id);
       if (!user) throw domainError(404, 'User not found');
+      if (!sameAccount(user, existing)) throw domainError(403, 'The account has changed.');
       if (expectedPassword !== undefined && expectedPassword !== user.Password) throw domainError(403, 'The password has changed.');
       if (user.Policy.IsAdministrator && clrTrim(password) === '') throw domainError(400, 'Admin user passwords must not be empty');
       if (usesDefaultProvider(user)) {
@@ -798,22 +853,35 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
   }
 
   async authenticateUser(username: unknown, password: unknown, {
-    remoteEndPoint, isUserSession = true
-  }: { remoteEndPoint?: string | null; isUserSession?: boolean } = {}) {
+    remoteEndPoint, isUserSession = true, signal, expectedAccount
+  }: { remoteEndPoint?: string | null; isUserSession?: boolean; signal?: AbortSignal;
+    expectedAccount?: Pick<UserRow, 'Id' | 'AuthenticationProviderId'> } = {}) {
     if (typeof username !== 'string' || !username.trim()) throw domainError(400, 'Value cannot be null. (Parameter \'username\')');
     const candidate = await this.store.run(async database => {
       const row = (await database.rows('Users', { where: { NormalizedUsername: upperInvariant(username) }, limit: 1 }))[0];
       return row ? this.loadUser(database, row.Id) : null;
     }, { readOnly: true });
+    if (expectedAccount && (!candidate || candidate.Id !== expectedAccount.Id ||
+        !equalsIgnoreCase(candidate.AuthenticationProviderId, expectedAccount.AuthenticationProviderId))) {
+      throw domainError(403, 'The account has changed.');
+    }
     const candidatePassword = candidate?.Password;
     const validPassword = password == null || typeof password === 'string' && password.isWellFormed();
+    const provider = candidate ? this.#provider(candidate) : undefined;
     let success = false;
-    if (candidate && equalsIgnoreCase(candidate.AuthenticationProviderId, AUTHENTICATION_PROVIDER)
+    if (candidate && provider && validPassword && !candidate.Policy.IsDisabled &&
+        (candidate.Policy.EnableRemoteAccess || this.isLocalNetwork(remoteEndPoint)) && scheduleAllowed(candidate, this.now())) {
+      try { success = await provider.authenticate(candidate, password ?? '', signal); }
+      catch { throw domainError(503, 'The authentication provider is unavailable.'); }
+    } else if (candidate && equalsIgnoreCase(candidate.AuthenticationProviderId, AUTHENTICATION_PROVIDER)
       && validPassword && candidatePassword !== '' && (candidatePassword != null || !password)) {
       try { await authenticatePassword(username, password, candidate); success = true; }
       catch (error) { if (failureProperty(error, 'message') !== 'Invalid username or password') throw error; }
     } else {
       await deriveUnavailablePassword(validPassword ? password : null);
+      if (isPluginAuthentication(candidate?.AuthenticationProviderId) && !provider) {
+        throw domainError(401, 'Invalid username or password entered.');
+      }
     }
     if (!candidate) {
       this.configurationOptions.logger?.info('Authentication request denied for %j (IP: %j).', username, remoteEndPoint ?? null);
@@ -821,8 +889,9 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     }
     const result = await this.store.transaction(async database => {
       const user = await this.loadUser(database, candidate.Id);
-      if (!user || success && (user.Password !== candidatePassword
-        || !equalsIgnoreCase(user.AuthenticationProviderId, candidate.AuthenticationProviderId))) {
+      if (!user || !equalsIgnoreCase(user.AuthenticationProviderId, candidate.AuthenticationProviderId)
+        || user.Username !== candidate.Username || success && user.Password !== candidatePassword
+        || provider && (provider !== this.#provider(user) || user.RowVersion !== candidate.RowVersion)) {
         return { error: domainError(401, 'Invalid username or password entered.') };
       }
       let accessError;
@@ -840,6 +909,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
         if (!authenticated) throw new Error('Authenticated user is missing from its transaction.');
         authenticated.InvalidLoginAttemptCount = user.InvalidLoginAttemptCount;
         authenticated.Policy.InvalidLoginAttemptCount = user.InvalidLoginAttemptCount;
+        if (provider) this.#authenticationProofs.set(authenticated, provider);
         return { user: authenticated };
       }
       const attempts = user.InvalidLoginAttemptCount + 1;
