@@ -246,6 +246,58 @@ test('binding a parent library retains nested application defaults across restar
  assert.equal(await storage.fileSystem.readFile(path.join(options.dataPath,'retained.txt'),'utf8'),'retained application data');
 });
 
+test('nested storage views finish admitted listings on the old volume and resolve later calls on the replacement', { timeout: 30000 }, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'nested-storage-'));
+  const before = path.join(root, 'before'), after = path.join(root, 'after');
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  let host: Awaited<ReturnType<typeof openConfiguredPluginHost>>, storage: Awaited<ReturnType<typeof createConfiguredStorage>>;
+  t.after(async () => {
+    resume.resolve();
+    await storage?.close();
+    await host?.close();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  await Promise.all([fs.mkdir(before), fs.mkdir(after)]);
+  await fs.writeFile(path.join(before, 'original.txt'), 'before');
+  await fs.writeFile(path.join(after, 'replacement.txt'), 'after');
+  host = await openConfiguredPluginHost({ directory: path.join(root, 'host') });
+  storage = await createConfiguredStorage(undefined, { plugins: host });
+  const initial = storage.configuration();
+  initial.instances.push({ id: 'media', type: 'local', config: { root: before, writable: true } });
+  initial.mounts.push({ path: '/media', instanceId: 'media', capabilities });
+  const identityPath = 'Z:\\Media';
+  initial.prefixes.push({ identityRoot: identityPath, accessRoot: '/media', style: 'windows',
+    caseSensitive: false, returnAccess: 'Keep both drive paths mounted.', purpose: 'library' });
+  await storage.configure(initial);
+  const { vfs, identityMap } = storage.fileSystem;
+  const media = storage.mediaFileSystem.vfs;
+  const { adapter } = vfs.resolve('/media');
+  const listPage = adapter.listPage.bind(adapter);
+  t.mock.method(adapter, 'listPage', async (...args: Parameters<typeof listPage>) => {
+    entered.resolve();
+    await resume.promise;
+    return listPage(...args);
+  });
+  const prior = vfs.list(identityMap.resolve({ identityPath }), { signal: t.signal });
+  await entered.promise;
+  const swapped = storage.configuration();
+  swapped.instances = swapped.instances.map(row => row.id === 'media' ? { ...row, config: { root: after, writable: true } } : row);
+  swapped.mounts.push({ path: '/addition', instanceId: 'media', capabilities });
+  swapped.prefixes.push({ identityRoot: 'Z:\\Addition', accessRoot: '/addition', style: 'windows',
+    caseSensitive: false, returnAccess: 'Keep both drive paths mounted.', purpose: 'library' });
+  try {
+    await storage.configure(swapped);
+    assert.notEqual(media.resolve('/media').adapter, adapter);
+    assert.equal(identityMap.resolve({ identityPath: 'Z:\\Addition' }), '/addition');
+    for (const view of [vfs, media]) {
+      assert.deepEqual((await view.list('/media')).entries.map(entry => entry.name), ['replacement.txt']);
+    }
+  } finally { resume.resolve(); }
+  assert.deepEqual((await prior).entries.map(entry => entry.name), ['original.txt']);
+  await storage.close();
+  await assert.rejects(vfs.list('/media'), { code: 'closed' });
+});
+
 test('D-7: open local handles, spool handles, and directory leases finish cleanly across storage hot-swap without blocking configure', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'storage-d7-hotswap-'));
   const oldDir = path.join(root, 'old'), newDir = path.join(root, 'new'), spoolDir = path.join(root, 'spool');

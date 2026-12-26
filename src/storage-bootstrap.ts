@@ -203,7 +203,7 @@ async function persist(filename: string, value: StorageConfiguration) {
     }
   } finally { await fs.rm(temporary,{force:true}); }
 }
-const generationIo = new Set<PropertyKey>(['stat', 'lstat', 'list', 'readdir', 'readFile', 'realpath', 'getSpace',
+const generationIo = new Set<PropertyKey>(['stat', 'lstat', 'list', 'readdir', 'readFile', 'realpath', 'getSpace', 'resolveStreamDelivery', 'watch',
   'write', 'writeFile', 'copyFile', 'mkdir', 'mkdtemp', 'delete', 'unlink', 'rm', 'rmdir', 'rename']);
 const closedStorage = () => Object.assign(new StorageError('closed', 'Storage is closed.'), { status: 503 });
 function dynamic<T extends object>(resolve: () => T, methods: Partial<T> = {},
@@ -711,8 +711,11 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
     }, withIo);
     const identityMap = dynamic(()=>activeOwner().identityMap), ignoreIdentityMap = dynamic(()=>activeOwner().ignoreIdentityMap);
     const metadataIdentityMap=dynamic(()=>activeOwner().metadataIdentityMap);
-    const fileSystem = dynamic(()=>activeOwner().fileSystem, {}, withIo);
-    const mediaFileSystem = dynamic(()=>activeOwner().mediaFileSystem, {}, withIo);
+    // Consumers also keep references to files.vfs and files.identityMap
+    // (for example, when taking a directory snapshot). A raw nested object
+    // would bypass I/O retention and stay bound to a retired adapter.
+    const fileSystem = dynamic(() => activeOwner().fileSystem, { vfs, identityMap: metadataIdentityMap }, withIo);
+    const mediaFileSystem = dynamic(() => activeOwner().mediaFileSystem, { vfs, identityMap }, withIo);
     const metadataPath = (owner: StorageGeneration, access: string) => owner.identityMap.projectAccessPath(access, owner.metadataIdentityMap);
     const projectedMethods = new Set<PropertyKey>(['resolve', 'resolveFileHandle', 'capabilities', 'stat', 'list', 'write', 'mkdir', 'delete']);
     const metadataVfs = new Proxy({}, { get(_target, key) {
