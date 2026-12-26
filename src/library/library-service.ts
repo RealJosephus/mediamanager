@@ -3640,6 +3640,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     // repository fallback when no provider returned matches.
     const excludedSearchRoots = homeSection ? this.#excludedSearchRoots(navigation, user, homeSection)
       : clrTrim(query.searchterm ?? '') ? this.#excludedSearchRoots(navigation, user) : undefined;
+    const searchTv: ItemQueryOptions['liveTvSelection'] = !fromUserViewChildren && clrTrim(query.searchterm ?? '')
+      && ['livetvprogram', 'livetvchannel'].some(type => !excludedTypes.has(type) && (!groupTypes.length || groupTypes.includes(type)))
+      ? { schema: db.controlSchema, key: 'TvItem', searchView: user ? null : undefined } : undefined;
+    const searchVisibility = (source: LibraryItemVisibility | undefined) => source?.topParentIds && searchTv?.searchView
+      ? { ...source, topParentIds: [...source.topParentIds, searchTv.searchView] } : source;
     if (!fromUserViewChildren && clrTrim(query.searchterm ?? '')) {
       try {
         // SearchQueryAccessFilter configures the user's named views before
@@ -3647,14 +3652,18 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         // that call owns the observable lazy-creation lifecycle even when the
         // provider returns no rows.  The PostgreSQL provider applies the same
         // access predicate in SQL, but must still run the view builder here.
-        if (user) await this.userViews.views(navigation, user, { includeHidden: true });
+        if (user) {
+          const views = await this.userViews.views(navigation, user, { includeHidden: true });
+          if (searchTv) searchTv.searchView = views.find(view => view.Type === 'UserView' && collectionType(view) === 'livetv')?.Id ?? null;
+        }
         const results = await queryPostgresSearch(db, query, {
           signal,
           externalScores,
           playlistSharing: externalScores ? this.#playlistSharingOption(user) : null,
           userId: user?.Id,
           parentId: searchParentId,
-          visibility: baseVisibility,
+          visibility: searchVisibility(baseVisibility),
+          liveTvSelection: searchTv,
           excludedSearchRoots,
           nameAccessTypes: nonemptyId(searchParentId) ? explicitNameTypes
             : providerNameTypes.length ? providerNameTypes : explicitNameTypes,
@@ -3683,7 +3692,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       || dispatch.foldersView || dispatch.defaultViewChildren || dispatch.menuType)) {
       rootFolders = await this.navigationChildren(navigation, user);
     }
-    baseVisibility = await this.#postgresVisibility(navigation, user);
+    baseVisibility = searchVisibility(await this.#postgresVisibility(navigation, user));
     if (user && repositoryQuery && isUserRoot && !query.ids?.length && !searchScores) {
       // AddUserToQuery obtains named views for an otherwise unscoped user-root
       // repository request. The lazy view creation is observable even when a
@@ -3827,7 +3836,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       scope = topParents.length ? { topParentIds: topParents }
         : { ancestorId: nonemptyId(displayId) ? displayId : parent.Id };
     } else if (isUserRoot) {
-      scope = { topParentIds: physicalIds(rootFolders.filter(folder => folder.IsFolder)) };
+      const roots = physicalIds(rootFolders.filter(folder => folder.IsFolder));
+      scope = { topParentIds: searchTv?.searchView ? [...roots, searchTv.searchView] : roots };
     } else if (parent?.Type === 'BoxSet') {
       if (repositoryQuery) {
         scope = { boxSetRepositoryId: parent.Id };
@@ -3915,8 +3925,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const postgresQueryOptions: ItemQueryOptions & { countByType?: false } = {
       signal,
       scope,
-      liveTvSelection: tvRoot || groupTypes.some(type => type === 'livetvchannel' || type === 'livetvprogram')
-        ? { schema: db.controlSchema, key: 'TvItem' } : undefined,
+      liveTvSelection: searchTv ?? (tvRoot || groupTypes.some(type => type === 'livetvchannel' || type === 'livetvprogram')
+        ? { schema: db.controlSchema, key: 'TvItem' } : undefined),
       playlistMembers,
       projectedType: expandQueue
         ? { from: 'Folder', to: 'MusicAlbum', ids: embySpokenAlbumPlan(db, { userId: user?.Id, visibility: baseVisibility }) }

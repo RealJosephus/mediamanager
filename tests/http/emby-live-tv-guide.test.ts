@@ -146,6 +146,19 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
   assert.equal(stations.TotalRecordCount, 1);
   assert.equal(stations.Items[0].Id, first.Channel.Id);
   assert.equal(stations.Items[0].Type, 'TvChannel');
+  const checkMixed = async (visible: boolean) => {
+    for (const [term, type, id] of [['zin', 'TvChannel', first.Channel.Id], ['lat', 'TvProgram', first.Programs[1].Id]]) {
+      const expected = visible ? [id] : [];
+      const items = await json('/Users/' + reader.Id + '/Items?Recursive=true&Limit=1&SearchTerm=' + term
+        + '&ExcludeItemTypes=Season,Episode', { emby: false });
+      assert.deepEqual(items.Items.map((item: Channel) => item.Id), expected);
+      assert.equal(items.TotalRecordCount, expected.length);
+      const hints = await json('/Search/Hints?SearchTerm=' + term + '&IncludeItemTypes=' + type + '&Limit=1', { emby: false });
+      assert.deepEqual(hints.SearchHints.map((item: Channel) => item.Id), expected);
+      assert.equal(hints.TotalRecordCount, expected.length);
+    }
+  };
+  await checkMixed(true);
   const labels = await json('ChannelTags?SortBy=SortName&Limit=1');
   assert.equal(labels.TotalRecordCount, 1);
   assert.equal(labels.Items[0].Name, 'Kids');
@@ -219,6 +232,7 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
   assert.equal((await inventory()).Items[1].Disabled, true);
   assert.equal((await read('&StartIndex=1&Limit=1')).Items[0].Channel.Id, arrow.Id);
   assert.equal((await json('Channels', { emby: false })).TotalRecordCount, 2);
+  await checkMixed(false);
   assert.equal((await search('LiveTvProgram', 'lat')).TotalRecordCount, 0);
   assert.equal((await search('TvChannel', 'zin')).TotalRecordCount, 0);
   assert.equal((await request(editRoute, { token: owner })).status, 404);
@@ -258,6 +272,7 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
   await runtime.users.updatePolicy(reader.Id, { ...await policy(reader.Id), EnableLiveTvAccess: false });
   assert.equal((await json('Folder')).Id, folder.Id);
   assert.ok(!(await json('Info')).EnabledUsers.includes(reader.Id));
+  await checkMixed(false);
   assert.equal((await search('LiveTvProgram', 'lat')).TotalRecordCount, 0);
   assert.equal((await search('TvChannel', 'zin')).TotalRecordCount, 0);
   for (const route of ['EPG', 'Channels', 'ChannelTags', 'Programs', shelf + '&IsNewOrPremiere=true', onNow])

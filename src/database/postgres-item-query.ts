@@ -366,6 +366,11 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   const bindIdArray = (value: unknown, name: string) => bindTextArray(validateStringArray(value, name).map(idKey), name);
   const predicates = [includePlaceholderRows ? 'TRUE' : `i."Type" <> 'PLACEHOLDER'`];
   if (liveTvSelection) {
+    if (liveTvSelection.searchView !== undefined) {
+      const visible = liveTvSelection.searchView === null ? 'FALSE'
+        : `${normalizedId('i."TopParentId"')} = ${bind(idKey(liveTvSelection.searchView))}`;
+      predicates.push(`(${leafType('i')} NOT IN ('LiveTvProgram', 'LiveTvChannel') OR ${visible})`);
+    }
     const channel = liveTvSelection.key === 'TvItem'
       ? `CASE ${leafType('i')} WHEN 'LiveTvProgram' THEN i."ChannelId" WHEN 'LiveTvChannel' THEN i."Id" END`
       : 'i.' + q(liveTvSelection.key);

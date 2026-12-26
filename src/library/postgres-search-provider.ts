@@ -18,7 +18,7 @@ type CollationDatabase = Pick<PostgresDatabase, 'client' | 'dialect' | 'connecti
 type Culture = string | readonly string[] | null | undefined;
 type CatalogCollation = { Schema: string; Name: string; Locale: string; Rules: string | null;
   Encoding: number; Version: string | null; Owner: string; ActualVersion: string };
-type SearchScope = Pick<ItemPageOptions, 'userId' | 'visibility' | 'playlistSharing' | 'nameAccessTypes' | 'signal' | 'excludedSearchRoots'>
+type SearchScope = Pick<ItemPageOptions, 'userId' | 'visibility' | 'playlistSharing' | 'nameAccessTypes' | 'signal' | 'excludedSearchRoots' | 'liveTvSelection'>
   & { parentId?: string | null; limit?: number; externalScores?: ExternalCandidates };
 export interface SearchCollationScope {
   readonly schema: string;
@@ -163,7 +163,7 @@ export function buildPostgresSearchProviderPlan(database: Pick<SearchDatabase, '
     scope: nonemptyId(parentId) ? { parentOrAncestorId: parentId } : {},
     itemIdsPlan: { text: `SELECT source."Id" FROM ranked
       JOIN ${items} source ON ${sql.guidKey('source."Id"')} = ranked."Id"`, values: [] },
-    userId, visibility, excludedSearchRoots, nameAccessTypes, playlistSharing, includeOwnedItems: userId == null,
+    userId, visibility, liveTvSelection: scope.liveTvSelection, excludedSearchRoots, nameAccessTypes, playlistSharing, includeOwnedItems: userId == null,
     includeAlternateVersions: true, groupByPresentationKey: false, resumableMode: 'repository',
   });
   const values = [...access.values, scores.map(row => row.id), scores.map(row => row.score), scope.limit ?? 100];
@@ -195,7 +195,7 @@ export function buildPostgresSearchProviderPlan(database: Pick<SearchDatabase, '
 }
 
 function builtInPlan(database: Pick<SearchDatabase, 'dialect' | 'schemaName'>, query: PostgresItemQuery, {
-  userId, parentId, visibility, excludedSearchRoots, playlistSharing = null, nameAccessTypes = [], limit = 100,
+  userId, parentId, visibility, liveTvSelection, excludedSearchRoots, playlistSharing = null, nameAccessTypes = [], limit = 100,
 }: SearchScope = {}) {
   if (database?.dialect !== 'postgres') {
     throw new TypeError('PostgreSQL search-provider queries require a PostgreSQL database.');
@@ -214,6 +214,7 @@ function builtInPlan(database: Pick<SearchDatabase, 'dialect' | 'schemaName'>, q
   };
   const candidatePlan = buildPostgresItemPageQuery(database, providerQuery, {
     scope: nonemptyId(parentId) ? { parentOrAncestorId: parentId } : {},
+    liveTvSelection,
     excludedSearchRoots,
     userId,
     includeOwnedItems: userId == null,

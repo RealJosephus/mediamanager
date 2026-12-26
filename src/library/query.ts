@@ -15,6 +15,13 @@ import type { SeriesReferenceItem } from './series-reference.js';
 
 export const itemFilterNames = ['', 'IsFolder', 'IsNotFolder', 'IsUnplayed', 'IsPlayed', 'IsFavorite', '',
   'IsResumable', 'Likes', 'Dislikes', 'IsFavoriteOrLikes'];
+export function repositoryItemKind(value: string) {
+  switch (value.toLowerCase()) {
+    case 'tvchannel': return 'LiveTvChannel';
+    case 'tvprogram': return 'LiveTvProgram';
+    default: return value;
+  }
+}
 const arrays = {
   includeitemtypes: ',', excludeitemtypes: ',', ids: ',', excludeitemids: ',', mediatypes: ',', fields: ',', filters: ',',
   years: ',', locationtypes: ',', excludelocationtypes: ',',
@@ -363,16 +370,13 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
         // Jellyfin's ItemTypeLookup resolves the public TV aliases on both
         // sides of a filter. Emby also feeds its ItemTypes categories back in.
         const kinds = stringItems(items).flatMap(name => {
-          const type = name.toLowerCase();
-          if (type === 'tvchannel') return 'LiveTvChannel';
-          if (type === 'tvprogram') return 'LiveTvProgram';
-          if (!embyClient) return name;
-          switch (type) {
+          if (!embyClient) return repositoryItemKind(name);
+          switch (name.toLowerCase()) {
             case 'audio': return ['Audio', 'AudioBook'];
             case 'boxset': return 'BoxSet';
             case 'program': return 'LiveTvProgram';
             case 'manualplaylistsfolder': return 'PlaylistsFolder';
-            default: return name;
+            default: return repositoryItemKind(name);
           }
         });
         query[key] = [...query[key] ?? [], ...kinds];

@@ -6,6 +6,7 @@ import { buildPostgresNamedItemPlan } from './postgres-named-items-query.js';
 import { buildPostgresSearchProviderPlan } from './postgres-search-provider.js';
 import type { ExternalCandidates } from './external-search.js';
 import { NAME_TYPES, nonemptyId } from './records.js';
+import { repositoryItemKind } from './query.js';
 import { nativeItemTypes } from './native-item-entity.js';
 import type { PostgresDatabase } from '../database/postgres.js';
 import type { ItemQueryOptions, PostgresItemQuery } from '../database/postgres-item-query-contracts.js';
@@ -30,7 +31,8 @@ type SearchHintAccess = Pick<ItemQueryOptions, 'userId' | 'visibility' | 'playli
   & { externalScores?: ExternalCandidates };
 
 export function searchHintParameters(input: SearchHintInput) {
-  const include = new Set(input.includeItemTypes), exclude = new Set([...input.excludeItemTypes, 'Year', 'Folder', 'CollectionFolder']);
+  const include = new Set(input.includeItemTypes?.map(repositoryItemKind));
+  const exclude = new Set([...input.excludeItemTypes.map(repositoryItemKind), 'Year', 'Folder', 'CollectionFolder']);
   const inferTypes = input.includeMedia === false && include.size === 0;
   for (const [option, types] of namedTypes) {
     if (input[option] === false) for (const type of types) exclude.add(type);
@@ -58,6 +60,7 @@ export function buildSearchHintsPlan(db: PostgresDatabase, input: SearchHintInpu
   const limit = input.limit ?? (artistOnly ? undefined : 100), startIndex = Math.max(0, input.startIndex ?? 0);
   const candidates = buildPostgresSearchProviderPlan(db, provider, {
     userId, visibility, excludedSearchRoots, playlistSharing, nameAccessTypes, parentId: input.parentId,
+    liveTvSelection: { schema: db.controlSchema, key: 'TvItem' },
     limit: provider.limit, externalScores,
   });
   if (!candidates) return null;
