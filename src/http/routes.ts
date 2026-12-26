@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { accountRevisionCheck, configurationCheck, configurationSnapshot, entityTag, resourceSnapshot } from './configuration-revision.js';
 import { HttpResult, BindingError, noContent, notFound, badRequest, httpError, member, requireMember,
   queryValue, booleanValue, integerValue, guidValue, commaStringValues, commaGuidValues, commaInt32Values } from './binding.js';
@@ -11,7 +12,7 @@ import { parseInvariantDate } from '../core/invariant-date-parse.js';
 import { failureProperty } from '../core/operation-failure.js';
 import { validateClientCapabilitiesDto } from './client-capabilities-binding.js';
 import { bindSessionsQuery } from './session-management-binding.js';
-import { embyPlaybackReport, playerSession } from './session-queue-protocol.js';
+import { embyPlaybackReport, embyQueuePosition, playerSession, readPlayerQueue } from './session-queue-protocol.js';
 import { bindDevicesUserId, requiredDeviceId, deviceIds, validateDeviceOptionsBody } from './device-binding.js';
 import { bindUserDataBody } from './user-data-binding.js';
 import type { SpokenPreference } from '../sessions/spoken-preferences.js';
@@ -53,7 +54,8 @@ type PeopleQuery = PeopleDiscoveryInput & DtoQuery & { fields: readonly string[]
 interface ItemQueryResult { StartIndex?: number; TotalRecordCount: number }
 type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Parameters<typeof registerSuggestionsRoutes>[1]['library'] & {
   clock?: () => Date;
-  queryItems(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; embyClient: boolean; signal: AbortSignal }): PromiseLike<ItemQueryResult>;
+  queryItems(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; embyClient: boolean; signal: AbortSignal;
+    sessionQueue?: readonly { id: string; occurrence: string }[] }): PromiseLike<ItemQueryResult>;
   queryItemTypes(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; signal: AbortSignal }, page: ReturnType<typeof embyListOptions>): PromiseLike<ItemQueryResult>;
   queryEmbyFacets(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; signal: AbortSignal }, page: EmbyFacetPage): PromiseLike<ItemQueryResult>;
   queryRecommendedPrograms(input: DomainQuery, options: UserOptions): unknown;
@@ -1107,6 +1109,30 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const rows = await sessions.getSessions(context.auth, { ...options, controllableByUserId });
     return rows.map(row => playerSession(row, context.embyClient));
   });
+  add('GET', '/Sessions/PlayQueue', async context => {
+    if (!context.embyClient) return notFound();
+    const empty = { Items: [], TotalRecordCount: 0 };
+    const id = query(context, 'Id');
+    const target = await readPlayerQueue(sessions, context.auth, id);
+    if (!target?.entries.length || !context.auth.User) return empty;
+    // The Web player expects the full ordered list, including repeats.
+    // Project the caller's visible catalog and preferences. Never return
+    // paths, streams, or the receiver's private per-user data.
+    const fields = 'DateCreated,CanDelete,CanDownload,DisplayPreferencesId,Etag,ExternalUrls,ParentId,ProviderIds,SortName,Taglines,RemoteTrailers';
+    const result = await library.queryItems(new URLSearchParams({ fields,
+      ids: target.entries.map(entry => entry.id).join(','), collapseBoxSetItems: 'false' }), {
+      user: context.auth.User, embyClient: true, sessionQueue: target.entries, signal: context.signal,
+    });
+    const viewer = await users.getUser(context.auth.User.Id);
+    if (!viewer || !isDeepStrictEqual(viewer.Policy, context.auth.User.Policy)) return empty;
+    const latest = await readPlayerQueue(sessions, context.auth, id);
+    if (!isDeepStrictEqual(latest, target)) return empty;
+    if (result.TotalRecordCount !== target.entries.length) {
+      return embyTextResponse(500, 'Object reference not set to an instance of an object.');
+    }
+    delete result.StartIndex;
+    return embyLibraryPage(result);
+  }, { abortOnDisconnect: true });
   add('POST', '/Sessions/Capabilities/Full', async context => {
     const currentId = await currentSession(context);
     const requestedId = query(context, 'id');
@@ -1131,8 +1157,11 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     add('POST', `/Sessions/Playing${suffix}`, async context => {
       const playSessionId = member(context.body, 'PlaySessionId');
       if (method === 'playbackStopped' && typeof playSessionId === 'string' && playSessionId.trim()) await hls?.stop(context.auth.DeviceId, playSessionId);
-      const report = context.embyClient && method !== 'playbackStopped' ? embyPlaybackReport(context.body) : context.body;
-      await sessions[method](await currentSession(context), report); return noContent();
+      if (context.embyClient && method !== 'playbackStopped') {
+        const report = embyPlaybackReport(context.body);
+        await sessions[method](await currentSession(context), report, { queuePosition: embyQueuePosition(context.body) });
+      } else await sessions[method](await currentSession(context), context.body);
+      return noContent();
     }, { body: true });
   }
 }

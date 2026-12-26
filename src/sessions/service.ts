@@ -30,6 +30,11 @@ const parseStoredTimestampMs = (value: string | null | undefined) => {
 const HTTP_SESSION_IDLE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const MAX_CACHED_CAPABILITIES = 4096;
 const playbackEventNames = { start: 'PlaybackStart', progress: 'PlaybackProgress', stop: 'PlaybackStopped' } as const;
+interface PlaybackOptions {
+  automated?: boolean;
+  expectedGeneration?: number;
+  queuePosition?: { index: number; length: number };
+}
 
 function playStateFromReport(info: SessionPlaybackReport): SessionPlayState {
   return {
@@ -622,15 +627,18 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       const runtime = mediaProperty(session.NowPlayingItem, 'RunTimeTicks');
       if (next > 9223372036854775807n || runtime != null && next >= int64(runtime)) return;
       info.PositionTicks = next;
-      return this.#playback(sessionId, info, 'progress', true, info.PlaybackGeneration);
+      return this.#playback(sessionId, info, 'progress', { automated: true, expectedGeneration: info.PlaybackGeneration });
     });
   }
-  playbackStart(sessionId: string, info: unknown) { return this.#run(() => this.#playback(sessionId, info, 'start')); }
-  playbackProgress(sessionId: string, info: unknown, { automated = false } = {}) {
-    return this.#run(() => this.#playback(sessionId, info, 'progress', automated));
+  playbackStart(sessionId: string, info: unknown, options?: Pick<PlaybackOptions, 'queuePosition'>) {
+    return this.#run(() => this.#playback(sessionId, info, 'start', options));
+  }
+  playbackProgress(sessionId: string, info: unknown, options?: PlaybackOptions) {
+    return this.#run(() => this.#playback(sessionId, info, 'progress', options));
   }
   playbackStopped(sessionId: string, info: unknown) { return this.#run(() => this.#playback(sessionId, info, 'stop')); }
-  async #playback(sessionId: string, report: unknown, phase: PlaybackPhase, automated = false, expectedGeneration?: number) {
+  async #playback(sessionId: string, report: unknown, phase: PlaybackPhase,
+    { automated = false, expectedGeneration, queuePosition }: PlaybackOptions = {}) {
     const session = this.#session(sessionId, phase !== 'progress');
     if (!session) return;
     if (automated && (!session.NowPlayingItem || (expectedGeneration !== undefined && session.PlaybackGeneration !== expectedGeneration))) return;
@@ -683,6 +691,12 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       session.PlayState = playStateFromReport(info);
     }
     if (!automated && info.NowPlayingQueue != null) session.NowPlayingQueue = info.NowPlayingQueue;
+    if (!automated && queuePosition && info.PlaylistItemId == null && queuePosition.length === session.NowPlayingQueue.length) {
+      const entry = session.NowPlayingQueue[queuePosition.index];
+      if (entry && entry.Id === info.ItemId && typeof entry.PlaylistItemId === 'string' && entry.PlaylistItemId) {
+        info.PlaylistItemId = entry.PlaylistItemId;
+      }
+    }
     session.PlaylistItemId = info.PlaylistItemId ?? null;
     let completed = false;
     if (progressItem && !automated) for (const user of users) completed = await this.userData.playback(user, progressItem, phase, info);

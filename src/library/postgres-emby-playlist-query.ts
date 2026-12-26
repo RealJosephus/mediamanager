@@ -12,6 +12,25 @@ interface PlaylistSnapshot {
   DateLastSaved: string;
 }
 
+// A receiver supplies an ordered list of occurrences rather than a stored
+// playlist. Join only to the caller's visible rows, retaining repeats across
+// cursor pages. The slot carries the ordinal, never an untrusted SQL value.
+export function buildPostgresSessionQueuePage(db: PostgresDatabase, query: PostgresItemQuery,
+  options: ItemQueryOptions & { countByType?: false }, queue: readonly { id: string }[]): ItemPagePlan {
+  const items = buildPostgresItemPageQuery(db, query, { ...options, groupByPresentationKey: false,
+    includeAlternateVersions: true, collapseTypes: null });
+  const values = [...items.values, queue.map(entry => idKey(entry.id))];
+  const key = nativeTextSql(db.schemaName).guidKey('i."Id"');
+  const text = `WITH visible AS (${items.text}), entries AS (
+      SELECT i."Id", e.ordinal AS "__ordinal", e.ordinal::text AS "__SlotKey"
+      FROM unnest($${values.length}::text[]) WITH ORDINALITY AS e(id, ordinal)
+      JOIN visible i ON ${key} = e.id
+    ), totals AS (SELECT count(*)::bigint AS "TotalRecordCount" FROM entries)
+    SELECT e."Id", totals."TotalRecordCount", e."__SlotKey", e."__ordinal"
+    FROM totals LEFT JOIN entries e ON TRUE ORDER BY e."__ordinal" NULLS LAST`;
+  return { text, values, startIndex: 0 };
+}
+
 /** Emby Web reads a playlist via Items. Apply the usual item filters, but
  * count and page stored occurrences, including repeated media identifiers.
  * The Ids lookup before removing entries must remain inside this playlist. */

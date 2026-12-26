@@ -69,7 +69,7 @@ import { NativeItemJsonError } from './native-item-data.js';
 import { postgresUpcomingScope, queryPostgresSeriesSeasonPage, queryPostgresUpcomingEpisodePage } from './postgres-shows-query.js';
 import { queryPostgresNextUpPage } from './postgres-next-up-query.js';
 import { buildPostgresEmbyMediaPage, projectsContainers } from './postgres-emby-media-query.js';
-import { buildPostgresEmbyPlaylistPage } from './postgres-emby-playlist-query.js';
+import { buildPostgresEmbyPlaylistPage, buildPostgresSessionQueuePage } from './postgres-emby-playlist-query.js';
 import { canEditPlaylist } from './permissions.js';
 import { queryPostgresLatestItems } from './postgres-latest-items-query.js';
 import { liveTvChannelTagPlan, visitPostgresRecommendedPrograms, visitPostgresPrograms, queryPostgresChannels, queryPostgresCurrentPrograms,
@@ -367,6 +367,7 @@ interface HomeSectionOptions {
 }
 type ItemQueryRequestOptions = UserRequestOptions & {
   isApiKey?: boolean; fromUserViewChildren?: boolean; embyClient?: boolean;
+  sessionQueue?: readonly { id: string; occurrence: string }[];
   homeSection?: HomeSectionOptions;
   aggregateFacets?: boolean;
   playedFolderScope?: ItemQueryOptions['playedFolderScope']; checkParentAccess?: boolean;
@@ -1820,8 +1821,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return selected;
   }
 
-  async queryItems(input: RequestQuery = {}, { user = null, isApiKey = false, fromUserViewChildren = false, embyClient = false, homeSection, signal }: ItemQueryRequestOptions = {}) {
-    return this.#queryItems<never>(input, { user, isApiKey, fromUserViewChildren, embyClient, homeSection, signal }, true);
+  async queryItems(input: RequestQuery = {}, { user = null, isApiKey = false, fromUserViewChildren = false, embyClient = false, homeSection, sessionQueue, signal }: ItemQueryRequestOptions = {}) {
+    return this.#queryItems<never>(input, { user, isApiKey, fromUserViewChildren, embyClient, homeSection, sessionQueue, signal }, true);
   }
 
   async queryEmbyFacets(input: URLSearchParams, { user, signal, isApiKey }: ItemQueryRequestOptions, page: EmbyFacetPage) {
@@ -3440,20 +3441,20 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
 
   async #queryItems<Result>(input: RequestQuery, {
     user = null, isApiKey = false, fromUserViewChildren = false, playedFolderScope = null, checkParentAccess = true,
-    embyClient = false, aggregateFacets = false, homeSection, signal,
+    embyClient = false, aggregateFacets = false, homeSection, sessionQueue, signal,
   }: ItemQueryRequestOptions, project: boolean | PageProjection<Result>) {
     const query = resolveOfficialRatingRanges(parseQuery(input, { allowNegativePaging: true, embyClient }), this.options.configuration);
-    const searchSignal = aggregateFacets || homeSection || clrTrim(query.searchterm ?? '') ? signal : undefined;
+    const searchSignal = aggregateFacets || homeSection || sessionQueue || clrTrim(query.searchterm ?? '') ? signal : undefined;
     const externalScores = !fromUserViewChildren && clrTrim(query.searchterm ?? '')
       ? await this.#externalSearch({ ...query, limit: itemSearchLimit(query) }, user, searchSignal) : undefined;
     return this.#runWithStates(db => this.#queryItemsPostgres(db, query,
       { user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, homeSection,
-        project, signal: searchSignal, externalScores }),
+        project, signal: searchSignal, externalScores, sessionQueue }),
     { signal: searchSignal, channelViews: Boolean(user), channelItems: project === true && requestsItemField(query, 'CanDelete') });
   }
   async #queryItemsPostgres<Result>(db: PostgresDatabase,
     query: ReturnType<typeof resolveOfficialRatingRanges> & Pick<PostgresItemQuery, 'artistcleannames'>, {
-    user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, homeSection, project, signal, externalScores,
+    user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, homeSection, project, signal, externalScores, sessionQueue,
   }: ItemQueryExecutionOptions<Result>) {
     const projectToMedia = embyClient && query.projecttomedia === true;
     delete query.projecttomedia;
@@ -4007,7 +4008,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         'namestartswith', 'namestartswithorgreater', 'namelessthan', 'enabletotalrecordcount']);
       pageQuery = Object.fromEntries(Object.entries(pageQuery).filter(([key]) => afterCollapseKeys.has(key)));
     }
-    const pagePlan = playlist
+    const pagePlan = sessionQueue
+      ? buildPostgresSessionQueuePage(db, pageQuery, postgresQueryOptions, sessionQueue)
+      : playlist
       ? buildPostgresEmbyPlaylistPage(db, pageQuery, postgresQueryOptions, playlist,
         buildPostgresPlaylistVisibility(navigationRows, user, this.options.libraryOptions), descending)
       : expandQueue
@@ -4033,14 +4036,16 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       await withCleanup(async () => {
         const items: NativeItemEntity[] = [];
         const entryIds = new Map<string, string[]>();
-        if (playlist) {
+        if (playlist || sessionQueue) {
           for (const selected of page.slots ?? []) {
             const key = idKey(selected.id);
             const item = state.byId.get(key);
             if (!item) continue;
             if (!selected.slot) throw new Error('Missing playlist entry identifier.');
             const ids = entryIds.get(key) ?? [];
-            ids.push(selected.slot);
+            const entry = sessionQueue ? sessionQueue[Number(selected.slot) - 1]?.occurrence : selected.slot;
+            if (!entry) throw new Error('Missing playback queue occurrence.');
+            ids.push(entry);
             entryIds.set(key, ids);
             items.push(item);
           }
@@ -4076,10 +4081,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
             spoken.push(spokenProjection(item, dto, state));
           }
           if (embyClient && item.Type === 'Playlist') dto.CanEditItems = canEditPlaylist(item, user);
-          if (playlist) {
+          if (playlist || sessionQueue) {
             const entry = entryIds.get(idKey(item.Id))?.shift();
             if (!entry) throw new Error('Missing playlist entry identifier.');
-            dto.PlaylistItemId = dto.ListItemEntryId = entry;
+            dto.PlaylistItemId = entry;
+            if (playlist) dto.ListItemEntryId = entry;
           }
           Items.push(dto);
         }
@@ -4087,7 +4093,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         if (spoken.length) await attachEmbySpoken(db, { userId: user?.Id, visibility: baseVisibility }, spoken, state.getDtoArtists);
       }, [() => state.dispose({ session: db })], 'Item query page cleanup failed.');
     });
-    const totalRecordCount = !project || searchScores || projectToMedia ? total : dispatch.pageResult ? Items.length
+    const totalRecordCount = !project || searchScores || projectToMedia || sessionQueue ? total : dispatch.pageResult ? Items.length
       : query.enabletotalrecordcount === false && dispatch.postFilter ? 0
         : repositoryQuery && query.enabletotalrecordcount === false ? Items.length : total;
     return { Items, TotalRecordCount: totalRecordCount, StartIndex: startIndex };

@@ -1,5 +1,7 @@
 import { BindingError, member } from './binding.js';
 import type { SessionInfo } from '../sessions/session-contracts.js';
+import type { SessionService } from '../sessions/service.js';
+import type { RouteAuthentication } from './route-contracts.js';
 
 // Keep one playback order in the session. Hosted Emby Web reports a boolean,
 // while Jellyfin reports PlaybackOrder and uses ShuffleMode for commands.
@@ -8,6 +10,34 @@ export function embyPlaybackReport(body: object) {
   if (shuffle == null) return body;
   if (typeof shuffle !== 'boolean') throw new BindingError('Shuffle', 'The Shuffle field must be a boolean.');
   return { ...body, PlaybackOrder: shuffle ? 'Shuffle' : 'Default' };
+}
+
+// Hosted Web sends the occurrence index on every progress report, but only
+// transmits the list at start and when it changes. Resolve against the list
+// inside the session write queue, never against an earlier HTTP snapshot.
+export function embyQueuePosition(body: object) {
+  const index = member(body, 'PlaylistIndex'), length = member(body, 'PlaylistLength');
+  if (typeof index !== 'number' || typeof length !== 'number' || !Number.isSafeInteger(index) ||
+      !Number.isSafeInteger(length) || index < 0 || index >= length) return;
+  return { index, length };
+}
+
+export async function readPlayerQueue(sessions: Pick<SessionService, 'getSessions'>, auth: RouteAuthentication,
+  sessionId: string | undefined) {
+  if (!sessionId?.trim() || !auth.User?.Id) return;
+  const [target] = await sessions.getSessions(auth, {
+    sessionId, controllableByUserId: auth.User.Id, includeAllSessionsIfAdmin: false,
+  });
+  if (!target?.SupportsRemoteControl || !target.IsActive || target.Id !== sessionId) return;
+  const seen = new Set<string>();
+  const entries = [];
+  for (const entry of target.NowPlayingQueue) {
+    if (!entry || typeof entry.PlaylistItemId !== 'string' || !entry.PlaylistItemId ||
+        seen.has(entry.PlaylistItemId) || !/^[0-9a-f]{32}$/u.test(entry.Id)) return;
+    seen.add(entry.PlaylistItemId);
+    entries.push({ id: entry.Id, occurrence: entry.PlaylistItemId });
+  }
+  return { user: target.UserId, device: target.DeviceId, entries };
 }
 
 function supported(commands: SessionInfo['SupportedCommands'], emby: boolean) {

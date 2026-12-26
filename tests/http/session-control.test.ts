@@ -861,7 +861,7 @@ test('Emby Web session events and fallback polling follow only the selected cont
   const viewer = await runtime.users.createUser({ Name: 'RemoteViewer', Password: 'personal-device' });
   const policy = { ...viewer.Policy, EnableRemoteControlOfOtherUsers: false };
   await runtime.users.updatePolicy(viewer.Id, policy);
-  type Session = { Id: string; NowPlayingItem?: { Id: string; Path?: string }; PlaylistIndex?: number; PlaylistLength?: number;
+  type Session = { Id: string; NowPlayingItem?: { Id: string; Path?: string }; PlaylistIndex?: number; PlaylistLength?: number; PlaylistItemId?: string;
     SupportedCommands: string[]; PlayState: { IsPaused: boolean; VolumeLevel: number; PlaybackOrder?: string; Shuffle?: boolean } };
   type Update = { EventName: string; SessionInfo?: Session; PositionTicks?: number };
   async function connect(device: string, admin = false, client = 'Emby Web') {
@@ -902,6 +902,17 @@ test('Emby Web session events and fallback polling follow only the selected cont
       return await response.json() as Session[];
     }
     const poll = (id: string) => sessions('Id=' + id + '&IncludeAllSessionsIfAdmin=false');
+    async function queue(query: string, status = 200) {
+      const response = await fetch(origin + prefix + '/Sessions/PlayQueue?' + query, { headers });
+      assert.equal(response.status, status);
+      if (response.status !== 200) { await response.arrayBuffer(); return; }
+      const page = await response.json() as { Items: { Id: string; Name: string; PlaylistItemId: string; Path?: string }[];
+        TotalRecordCount: number };
+      assert.deepEqual(Object.keys(page).sort(), ['Items', 'TotalRecordCount']);
+      assert.equal(page.TotalRecordCount, page.Items.length);
+      assert.ok(page.Items.every(entry => entry.Name === 'Movie' && !entry.Path));
+      return page.Items.map(({ Id, PlaylistItemId }) => ({ Id, PlaylistItemId }));
+    }
     const next = async (name: string) => {
       await until(() => events.length > 0);
       const event = events.shift()!;
@@ -917,7 +928,7 @@ test('Emby Web session events and fallback polling follow only the selected cont
       await response.arrayBuffer();
       return response.status;
     }
-    return { id: login.SessionInfo.Id, ws, send, barrier, events, lists, commands, transports, seek, next, post, sessions, poll, capabilities };
+    return { id: login.SessionInfo.Id, ws, send, barrier, events, lists, commands, transports, seek, next, post, sessions, poll, capabilities, queue };
   }
   async function until(ready: () => boolean) {
     const deadline = AbortSignal.timeout(10000);
@@ -939,6 +950,11 @@ test('Emby Web session events and fallback polling follow only the selected cont
     PlaylistItemId: 'second', NowPlayingQueue: ['first', 'second'].map(PlaylistItemId => ({ Id: id, PlaylistItemId })), Shuffle: false,
     IsPaused: false, VolumeLevel: 42, PlayMethod: 'DirectPlay' };
   const start = (target: string) => remote.send('SessionEventsStart', '100,800,' + target);
+  const targetQueue = 'Id=' + screen.id;
+  assert.deepEqual(await remote.queue(targetQueue), []);
+  assert.deepEqual(await remote.queue(''), []);
+  assert.deepEqual(await remote.queue('Id=unknown'), []);
+  await native.queue(targetQueue, 404);
   assert.deepEqual(await remote.poll(other.id), []);
   start(other.id);
   assert.deepEqual(await remote.next('RemoteControlDisconnected'), { EventName: 'RemoteControlDisconnected' });
@@ -946,12 +962,20 @@ test('Emby Web session events and fallback polling follow only the selected cont
   assert.equal((await remote.next('SessionStarted')).SessionInfo?.Id, screen.id);
   other.send('SessionsStart', '0,1500,0,true,true');
   await other.barrier();
-  await screen.post('Playing', playing);
+  const indexed = { ...playing, PlaylistItemId: undefined, PlaylistIndex: 1, PlaylistLength: 2 };
+  await screen.post('Playing', indexed);
   const started = (await remote.next('PlaybackStart')).SessionInfo;
   assert.equal(started?.Id, screen.id);
   assert.equal(started?.NowPlayingItem?.Id, id);
   assert.equal(started?.NowPlayingItem?.Path, undefined);
   assert.deepEqual([started?.PlayState.Shuffle, started?.PlaylistIndex, started?.PlaylistLength], [false, 1, 2]);
+  assert.equal(started?.PlaylistItemId, 'second');
+  assert.deepEqual(await remote.queue('id=' + screen.id + '&Limit=1&StartIndex=1'), playing.NowPlayingQueue);
+  assert.equal((await native.sessions(grants)).find(row => row.Id === screen.id)?.PlaylistItemId, 'second');
+  await screen.post('Playing/Progress', { ...indexed, NowPlayingQueue: undefined });
+  await remote.next('TimeUpdate');
+  assert.equal((await remote.poll(screen.id))[0].PlaylistIndex, 1);
+  assert.deepEqual(await remote.queue(targetQueue), playing.NowPlayingQueue);
   assert.deepEqual((await remote.poll(screen.id)).map(row => row.Id), [screen.id]);
   assert.deepEqual((await other.sessions('IncludeAllSessionsIfAdmin=true&IsPlaying=true')).map(row => row.Id), [screen.id]);
   assert.ok(!(await other.sessions('IsPlaying=false')).some(row => row.Id === screen.id));
@@ -989,6 +1013,7 @@ test('Emby Web session events and fallback polling follow only the selected cont
   await screen.post('Playing/Progress', playing);
   const reordered = (await remote.next('ShuffleChange')).SessionInfo;
   assert.deepEqual([reordered?.PlayState.Shuffle, reordered?.PlaylistIndex, reordered?.PlaylistLength], [true, 0, 2]);
+  assert.deepEqual(await remote.queue(targetQueue), playing.NowPlayingQueue);
   assert.equal((await remote.poll(screen.id))[0].PlayState.Shuffle, true);
   const canonical = (await native.sessions(grants)).find(row => row.Id === screen.id)!;
   assert.equal(canonical.PlayState.PlaybackOrder, 'Shuffle');
@@ -1009,11 +1034,22 @@ test('Emby Web session events and fallback polling follow only the selected cont
   assert.equal((await remote.next('Unpause')).SessionInfo?.PlayState.IsPaused, false);
   await screen.post('Playing/Stopped', playing);
   assert.ok(!(await remote.next('PlaybackStop')).SessionInfo?.NowPlayingItem);
+  assert.deepEqual(await remote.queue(targetQueue), playing.NowPlayingQueue);
   await screen.capabilities(false);
   await remote.next('RemoteControlDisconnected');
   assert.deepEqual(await remote.poll(screen.id), []);
+  assert.deepEqual(await remote.queue(targetQueue), []);
   await screen.capabilities(true);
+  const many = Array.from({ length: 270 }, (_, index) => ({ Id: id, PlaylistItemId: 'entry-' + index }));
+  await other.post('Playing', { ...indexed, PlaylistLength: many.length, PlaylistIndex: 159, NowPlayingQueue: many });
+  assert.deepEqual(await remote.queue('Id=' + other.id), []);
   await runtime.users.updatePolicy(viewer.Id, { ...policy, EnableRemoteControlOfOtherUsers: true });
+  assert.deepEqual(await remote.queue('Id=' + other.id), many);
+  await other.post('Playing/Progress', { ...indexed, NowPlayingQueue: [many[0], many[0]] });
+  assert.deepEqual(await remote.queue('Id=' + other.id), []);
+  await other.post('Playing/Progress', { ...indexed, NowPlayingQueue: [many[0], { Id: '3'.repeat(32), PlaylistItemId: 'gone' }] });
+  await remote.queue('Id=' + other.id, 500);
+  await other.post('Playing/Stopped', playing);
   const read = runtime.sessions.getSessions.bind(runtime.sessions);
   const waiting = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   runtime.sessions.getSessions = async (auth, options) => {
@@ -1034,6 +1070,7 @@ test('Emby Web session events and fallback polling follow only the selected cont
   await runtime.users.updatePolicy(viewer.Id, policy);
   await remote.next('RemoteControlDisconnected');
   assert.deepEqual(await remote.poll(other.id), []);
+  assert.deepEqual(await remote.queue('Id=' + other.id), []);
   start(screen.id);
   remote.send('SessionEventsStop');
   await remote.barrier();
