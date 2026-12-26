@@ -370,6 +370,12 @@ async function editAudioPlaylist(page: Page, fixture: WebFixture, waitForView: (
   assert.deepEqual(new URL(removed.url()).searchParams.getAll('Ids'), [id]);
   await tracks.waitFor({ state: 'hidden' });
   assert.deepEqual(await members(), []);
+  const stale = await fixture.administratorRequest('/emby/Users/' + fixture.userId + '/Items?ParentId=' + id
+    + '&SortBy=ListItemOrder&SortOrder=Ascending&Limit=50');
+  assert.equal(stale.status, 200);
+  const refreshed = await stale.json();
+  assert.deepEqual(refreshed.Items, []);
+  assert.equal(refreshed.TotalRecordCount, 0);
   const read = (item: string) => fixture.administratorRequest('/Users/' + fixture.userId + '/Items/' + item);
   assert.equal((await read(id)).status, 404);
   assert.equal((await read(song.Id)).status, 200);

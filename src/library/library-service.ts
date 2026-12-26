@@ -3519,13 +3519,19 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const listOrder = embyClient && query.sortby?.some(sort => sort.toLowerCase() === 'listitemorder');
     const descending = query.sortorder?.[0]?.toLowerCase() === 'descending';
     if (listOrder) {
-      if (!playlist || query.sortby?.length !== 1) throw libraryError(400, 'ListItemOrder requires a playlist.');
+      if (query.sortby?.length !== 1 || !nonemptyId(query.parentid) || requestedParentRow && !playlist) {
+        throw libraryError(400, 'ListItemOrder requires a playlist.');
+      }
       delete query.sortby;
       delete query.sortorder;
     }
     if (query.ids?.length || suppliedParent?.Type !== 'UserView' || collectionType(suppliedParent) !== 'tvnextup') {
       for (const key of ['startindex', 'limit'] as const) if ((query[key] ?? 0) < 0) throw libraryError(400, `${key} must not be negative.`);
     }
+    // Emby Web refreshes the playlist's members while leaving its deleted
+    // detail page. Never let a vanished list turn into an unrestricted root
+    // query or an explicit-id lookup. Existing lists still require access.
+    if (listOrder && !requestedParentRow) return { Items: [], TotalRecordCount: 0, StartIndex: query.startindex ?? 0 };
 
     let explicitParent = requestedParent(query, navigation);
     // Sharing is committed with the playlist row. An older navigation

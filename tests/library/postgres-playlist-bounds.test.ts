@@ -413,6 +413,13 @@ test('postgres playlist pages hydrate bounded members and lifecycle changes pers
     const writable = { user: restrictedEditor, embyEntries: true };
     const readOnly = { user: reader, embyEntries: true };
     const denied = (status: number) => (error: unknown) => failureProperty(error, 'status') === status;
+    const absent = id(987654);
+    assert.deepEqual(await list(owner, { ParentId: absent, StartIndex: 2, Limit: 5, Ids: id(1) }),
+      { Items: [], TotalRecordCount: 0, StartIndex: 2 });
+    await assert.rejects(list(owner, { ParentId: absent, Limit: -1 }), denied(400));
+    await assert.rejects(list(owner, { ParentId: id(1) }), denied(400));
+    await assert.rejects(list(owner, { ParentId: absent, SortBy: 'ListItemOrder,Name' }), denied(400));
+    await assert.rejects(library.queryItems({ SortBy: 'ListItemOrder' }, { user: owner, embyClient: true }), denied(400));
     const newReader = account(93);
     // Prime the native cache before the grant, then keep reading through
     // the same library instance after both sharing changes.
