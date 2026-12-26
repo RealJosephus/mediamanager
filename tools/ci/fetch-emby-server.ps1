@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('contracts','contracts-4.9','4.9.1.0','latest')][string]$Channel = 'contracts',
+    [ValidateSet('contracts','contracts-4.9','contracts-4.11','4.9.1.0','latest')][string]$Channel = 'contracts',
     [switch]$Alternate,
     [string]$FreezeMigrationInputs
 )
@@ -86,6 +86,11 @@ if ($Channel -eq 'contracts-4.9') {
     $url = "https://github.com/MediaBrowser/Emby.Releases/releases/download/$version/embyserver-netcore_$version.zip"
     $expectedBytes = $fixedBytes
     $expected = $fixedSha
+} elseif ($Channel -eq 'contracts-4.11') {
+    $version = '4.11.0.28'
+    $url = "https://github.com/MediaBrowser/Emby.Releases/releases/download/$version/embyserver-netcore_$version.zip"
+    $expectedBytes = 766822155
+    $expected = '9418f2af50b9209ece81bbc85cd46c1dec58d906eb3d1e09165dd4f9d926f928'
 } elseif ($Channel -ne 'contracts') {
     if (-not $env:MEDIAMANAGER_EMBY_INPUTS) { throw 'The migration job requires the frozen Emby selection.' }
     $inputs = $env:MEDIAMANAGER_EMBY_INPUTS | ConvertFrom-Json

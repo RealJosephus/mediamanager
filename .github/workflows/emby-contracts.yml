@@ -8,6 +8,7 @@ on:
         type: choice
         default: '4.10.1.0'
         options:
+          - '4.11.0.28'
           - '4.10.1.0'
           - '4.9.1.0'
       scenario:
@@ -68,6 +69,8 @@ jobs:
         run: |
           if ($env:MEDIAMANAGER_EMBY_CAPTURE_SERVER -eq '4.9.1.0') {
             ./tools/ci/fetch-emby-server.ps1 -Channel contracts-4.9
+          } elseif ($env:MEDIAMANAGER_EMBY_CAPTURE_SERVER -eq '4.11.0.28') {
+            ./tools/ci/fetch-emby-server.ps1 -Channel contracts-4.11
           } else {
             ./tools/ci/fetch-emby-server.ps1
           }

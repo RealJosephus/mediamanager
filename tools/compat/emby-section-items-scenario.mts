@@ -255,5 +255,17 @@ export async function captureSectionItems({ call, reader, other, token, otherTok
     await readChoices('other-media', { Ids, IncludeItemTypes: media === 'Movie' ? 'Audio' : 'Movie' });
     await readChoices('mismatch', { Ids, SearchTerm: 'No match' });
     await readChoices('page', { Ids: list.bodyJson!.Items.map(item => item.Id).join(','), Limit: '1', StartIndex: '1' });
+    // The Web filter menu moves saved labels to OuterIds. Observe label and
+    // media selection independently, including simultaneous constraints.
+    const OuterIds = selected.Id;
+    await readChoices('outer', { OuterIds });
+    await readChoices('outer-by-media', { OuterIds, IncludeItemTypes: media });
+    await readChoices('outer-missing', { OuterIds: movie.Id, IncludeItemTypes: media });
+    await readChoices('outer-other-media', { OuterIds, IncludeItemTypes: media === 'Movie' ? 'Audio' : 'Movie' });
+    await readChoices('outer-search', { OuterIds, SearchTerm: 'No match' });
+    await readChoices('outer-page', { OuterIds: list.bodyJson!.Items.map(item => item.Id).join(','), Limit: '1', StartIndex: '1' });
+    await readChoices('media-id', { Ids: movie.Id, IncludeItemTypes: media });
+    await readChoices('both-ids', { Ids: movie.Id, OuterIds, IncludeItemTypes: media });
+    await readChoices('both-labels', { Ids, OuterIds, IncludeItemTypes: media });
   }
 }

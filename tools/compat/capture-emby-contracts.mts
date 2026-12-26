@@ -31,7 +31,7 @@ const dll = path.join(packageRoot, 'system/EmbyServer.dll');
 const input = JSON.parse(await readFile(path.join(receipts, 'reference-input.json'), 'utf8'));
 assert.equal(input.status, 'prepared');
 const selectedVersion = process.env.MEDIAMANAGER_EMBY_CAPTURE_SERVER || '4.10.1.0';
-assert.ok(['4.9.1.0', '4.10.1.0'].includes(selectedVersion));
+assert.ok(['4.9.1.0', '4.10.1.0', '4.11.0.28'].includes(selectedVersion));
 assert.equal(input.version, selectedVersion);
 assert.equal(input.commit, process.env.GITHUB_SHA);
 assert.equal(input.runId, process.env.GITHUB_RUN_ID);
