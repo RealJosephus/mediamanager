@@ -13,13 +13,12 @@ test('Jellyfin Web renames a second browser, restores its original name and revo
   let phase = 'administrator login';
   const actions: string[] = [];
   t.after(() => t.diagnostic(JSON.stringify({ phase, actions })));
-  const { fixture, client, page, signIn, check } = await administrator(t, undefined, false, browser => {
-    browser.on('response', reply => {
-      const url = new URL(reply.url());
-      if (url.origin === fixture.origin && /^\/Devices(?:\/|$)/iu.test(url.pathname)) {
-        actions.push([reply.request().method(), url.pathname, reply.status()].join(' '));
-      }
-    });
+  const { fixture, client, page, signIn, check } = await administrator(t);
+  page.on('response', reply => {
+    const url = new URL(reply.url());
+    if (url.origin === fixture.origin && /^\/Devices(?:\/|$)/iu.test(url.pathname)) {
+      actions.push([reply.request().method(), url.pathname, reply.status()].join(' '));
+    }
   });
   const password = randomUUID(), Name = 'Guest screen';
   fixture.secrets.add(password);
