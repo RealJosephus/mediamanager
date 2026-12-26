@@ -60,6 +60,8 @@ Optional `openResponse(path, { signal, rangeHeader, ifRange, requestHeaders, ide
 
 For `identityEncoding: true`, request `Accept-Encoding: identity` from HTTP origins and reject encoded media before decoding. A byte window indexes the original file. A single range must contain one contiguous sequence of bytes. Use `isMultipartResponse` from `@mediamanager/plugin-sdk/storage/range` to reject multipart bodies for single ranges even if their outer length and `Content-Range` look correct.
 
+For HTTP sources, call `validMediaVersion(headers)` from `@mediamanager/plugin-sdk/storage/range` before projecting response headers. Pass Fetch `Headers` or Node's `headersDistinct` to retain duplicates. Reject conflicting tags or dates before returning bytes. For a conditional 206, pass the requested `If-Range` as the second argument to verify a strong tag or the exact HTTP modification date. A full replacement response can have a different validator.
+
 ## Watch handles
 
 An adapter declaring `watch: true` implements `watch(path, { signal, onChange, onError })`. Change events have an absolute adapter `path` and a `type` of `'change'` or `'rename'`. They signal that the caller should refresh that path.

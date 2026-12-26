@@ -63,6 +63,13 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
       response.writeHead(200, { 'Content-Length': bytes.length, ETag: '"replacement"' }).end(bytes);
       return;
     }
+    if (fault === 'duplicate-tag' || fault === 'duplicate-date') {
+      const date = 'Sun, 06 Nov 1994 08:49:37 GMT';
+      response.writeHead(206, { 'Content-Range': `bytes 0-${end}/${bytes.length}`,
+        ETag: fault === 'duplicate-tag' ? ['"current"', '"other"'] : '"current"',
+        'Last-Modified': fault === 'duplicate-date' ? [date, date] : date }).end(bytes);
+      return;
+    }
     const body = fault === 'encoded' ? gzipSync(bytes) : bytes;
     if (fault === 'encoded') response.setHeader('Content-Encoding', 'gzip');
     response.setHeader('X-Stream-Stripped-Bytes', fault === 'stripped' ? '1' : '0');
@@ -80,6 +87,9 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
     async openResponse(path, options) {
       const handle = await storage.vfs.openResponse(path, options);
       const headers = fault === 'adapter' ? { ...handle.headers, 'content-type': ['video/x-matroska', 'multipart/mixed'] }
+        : fault === 'conflict' ? { ...handle.headers, ETag: '"different-version"' }
+        : fault === 'mixed-case' ? { ...handle.headers, 'Content-Encoding': 'gzip' }
+        : fault === 'repeated' ? { ...handle.headers, 'Content-Range': handle.headers['content-range'] }
         : fault === 'tracks' ? { ...handle.headers, 'X-Stream-Keep-Tracks': ['1', '2'] } : handle.headers;
       return { ...handle, headers, stream: (async function* () { pulls++; yield* handle.stream; })(),
         async close() { closes++; await handle.close(); } };
@@ -170,6 +180,18 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
     assert.equal((await read(beyond)).status, 502);
   }
   assert.equal(pulls, 5, 'Only the verified partial and full GETs pull media');
+  for (fault of ['conflict', 'mixed-case', 'repeated', 'duplicate-tag', 'duplicate-date']) {
+    const before = closes;
+    for (const method of ['GET', 'HEAD']) for (const route of ['/window', '/media']) {
+      const response = await fetch(app + route, { method, headers: route === '/media' ? { Range: 'bytes=0-' + end } : {} });
+      assert.equal(response.status, 502, method + ' ' + route + ' ' + fault);
+      assert.equal(response.headers.has('x-stream-source-etag'), false);
+      assert.equal(response.headers.has('etag'), false);
+      assert.equal((await response.arrayBuffer()).byteLength, 0);
+    }
+    assert.equal(pulls, 5);
+    assert.equal(closes - before, fault.startsWith('duplicate-') ? 0 : 4);
+  }
   assert.ok(encodings.every(value => value === 'identity'));
   assert.ok(requests.slice(mediaStart).every(row => Array.isArray(row) && row[0] === 'PrivateMediaClient/1' && row[3] === undefined));
 });
@@ -307,7 +329,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   let wrongLayout = false;
   let unknownTotal = false;
   const rawFaults = [undefined, 'offset', 'edition', 'length', 'encoding', 'ignored', 'shorter', 'unknown',
-    'mode', 'multipart', 'chunked', 'stripped', 'tracks', 'before', 'retained'] as const;
+    'mode', 'multipart', 'chunked', 'stripped', 'tracks', 'before', 'retained', 'date'] as const;
   let rawFault: typeof rawFaults[number];
   const proxy = await listen(t, createServer(async (req, res) => {
     proxyReads++;
@@ -330,6 +352,8 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
         { PROXY_SIGNING_SECRET: signingSecret, ALLOW_PRIVATE_UPSTREAM: true });
       const forwarded = Object.fromEntries(result.headers);
       if (windowFault.startsWith('x-stream-')) forwarded[windowFault] = '1';
+      if (windowFault === 'ambiguous') forwarded['x-stream-source-etag'] = '"fixture", "other"';
+      if (windowFault === 'date') forwarded['x-stream-source-last-modified'] = modified + ', ' + modified;
       if (unknownTotal) forwarded['x-stream-window-range'] = 'bytes 0-' + (bytes.length - 1) + '/*';
       if (staleWindow) forwarded['x-stream-source-etag'] = '"other-edition"';
       if (staleDate) forwarded['x-stream-source-last-modified'] = 'Sun, 06 Nov 1994 08:49:38 GMT';
@@ -347,6 +371,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       if (rawFault === 'multipart') forwarded['content-type'] = 'multipart/byteranges; boundary=part';
       if (rawFault === 'chunked') delete forwarded['content-length'];
       if (rawFault === 'edition') forwarded.etag = '"another-file"';
+      if (rawFault === 'date') forwarded['last-modified'] = modified + ', ' + modified;
       if (rawFault === 'length') forwarded['content-length'] = '4';
       if (rawFault === 'encoding') forwarded['content-encoding'] = 'gzip';
       res.writeHead(result.status, forwarded);
@@ -407,7 +432,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   assert.equal(recovered.headers.get('x-stream-strip-mode'), 'server');
   assert.deepEqual(Buffer.from(await recovered.arrayBuffer()), stripped);
   returnRawWindow = false;
-  for (windowFault of ['body', 'truncated', 'x-stream-retained-bytes', 'x-stream-stripped-tracks', 'x-stream-stripped-bytes']) {
+  for (windowFault of ['body', 'truncated', 'x-stream-retained-bytes', 'x-stream-stripped-tracks', 'x-stream-stripped-bytes', 'ambiguous', 'date']) {
     const result = await fetch(app + '/media/remote/movie.mkv?' + window);
     assert.equal(result.headers.get('x-stream-strip-mode'), 'server', windowFault);
     assert.deepEqual(Buffer.from(await result.arrayBuffer()), stripped);

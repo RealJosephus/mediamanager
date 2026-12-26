@@ -1,4 +1,4 @@
-import { hasMediaTransform } from '@mediamanager/proxy';
+import { hasMediaTransform, matchesMediaValidator } from '@mediamanager/proxy';
 import type { StorageHeaders } from './contracts.js';
 import { StorageError } from './errors.js';
 
@@ -13,6 +13,19 @@ export type ByteRangeInput = { start: ExactInteger; end?: ExactInteger | null; s
 export function isMultipartResponse(value: string | readonly string[] | null | undefined): boolean {
   const type = typeof value === 'string' ? value : value?.join(',');
   return /(?:^|,)\s*multipart\//iu.test(type ?? '');
+}
+
+/** Use the original headers (IncomingMessage.headersDistinct on Node).
+ * A projected dictionary can silently discard the second ETag or date. */
+export function validMediaVersion(headers: Headers | StorageHeaders, validator?: string): boolean {
+  if (headers instanceof Headers) return matchesMediaValidator(validator, headers);
+  const version = new Headers();
+  for (const [name, value] of Object.entries(headers)) {
+    if (value === undefined || !['etag', 'last-modified'].includes(name.toLowerCase())) continue;
+    if (typeof value !== 'string' && value.length !== 1) return false;
+    version.append(name, typeof value === 'string' ? value : value[0]);
+  }
+  return matchesMediaValidator(validator, version);
 }
 
 /** Check the upstream headers before an adapter projects its public response fields.

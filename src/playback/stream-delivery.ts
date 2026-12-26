@@ -1,11 +1,11 @@
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream, ReadableWritablePair as NodeStreamPair } from 'node:stream/web';
 import { buildSignedProxyUrl, confirmsEndOfMedia, createMatroskaStripStream, hasMediaTransform,
-  matchesMediaValidator, mediaModificationDate, mediaRangeLength, parseKeepTracksParam } from '@mediamanager/proxy';
+  matchesMediaValidator, mediaRangeLength, parseKeepTracksParam } from '@mediamanager/proxy';
 import { BinaryResult, binaryStreamResult, isEntityTag } from '../http/binary-result.js';
 import { BindingError, httpError, type QueryValues } from '../http/binding.js';
 import type { StorageResponseHandle, StorageResponseOptions, StorageStreamSource } from '../storage/contracts.js';
-import { isMultipartResponse, isTransformedResponse } from '../storage/range.js';
+import { isMultipartResponse } from '../storage/range.js';
 import type { StorageStreamMode, VirtualFileSystem } from '../storage/vfs.js';
 import { proxyMedia } from './proxy-media.js';
 import { validStreamUrl, type ProxyCredentials } from './stream-proxy.js';
@@ -70,30 +70,45 @@ function matchesWindow(contentRange: unknown, window: Window) {
     && BigInt(match[3]) > BigInt(window.end);
 }
 
-function matchesSource(ifRange: StorageResponseOptions['ifRange'], tag: unknown, modified: unknown) {
+function matchesSource(ifRange: StorageResponseOptions['ifRange'], tag: string | null, modified: string | null) {
   const expected = Array.isArray(ifRange) ? ifRange[0] : ifRange;
   const headers = new Headers();
-  if (isEntityTag(tag)) headers.set('ETag', tag);
-  const date = mediaModificationDate(modified);
-  if (date) headers.set('Last-Modified', date);
+  if (tag !== null) headers.set('ETag', tag);
+  if (modified !== null) headers.set('Last-Modified', modified);
   return matchesMediaValidator(expected, headers);
+}
+
+function storageMetadata(handle: StorageResponseHandle) {
+  const metadata = new Headers();
+  for (const [key, value] of Object.entries(handle.headers)) {
+    if (value !== undefined) metadata.append(key, typeof value === 'string' ? value : value.join(','));
+  }
+  // An adapter can also supply an opaque storage version. Only a genuine
+  // HTTP entity tag can be compared or forwarded to another reader.
+  if (isEntityTag(handle.entityTag)) {
+    if (metadata.has('etag') && metadata.get('etag') !== handle.entityTag) {
+      throw httpError(502, 'The storage source returned conflicting media versions.');
+    }
+    metadata.set('etag', handle.entityTag);
+  }
+  return metadata;
 }
 
 async function openClusterWindow(
   storage: DeliveryStorage, path: string, window: Window, options: StorageResponseOptions, headOnly: boolean,
 ): Promise<StorageResponseHandle> {
-  const handle = await storage.openResponse(path, { ...options, identityEncoding: true, rangeHeader: `bytes=${window.start}-${window.end}` });
+  const rangeHeader = `bytes=${window.start}-${window.end}`;
+  const handle = await storage.openResponse(path, { ...options, identityEncoding: true, rangeHeader });
   try {
-    const contentRange = handle.headers['content-range'];
-    const sourceTag = handle.headers.etag ?? handle.entityTag;
-    const sourceModified = mediaModificationDate(handle.headers['last-modified']);
+    const metadata = storageMetadata(handle);
+    const contentRange = metadata.get('content-range');
+    const sourceTag = metadata.get('etag');
+    const sourceModified = metadata.get('last-modified');
+    const validator = Array.isArray(options.ifRange) ? options.ifRange[0] : options.ifRange;
     const windowLength = window.end - window.start + 1;
-    if (handle.statusCode !== 206 || typeof contentRange !== 'string' || !matchesWindow(contentRange, window)
-      || String(handle.headers['content-encoding'] ?? 'identity').toLowerCase() !== 'identity'
-      || isMultipartResponse(handle.headers['content-type']) || isTransformedResponse(handle.headers)
-      || handle.headers['content-length'] !== undefined && handle.headers['content-length'] !== String(windowLength)
-      || !matchesSource(options.ifRange, sourceTag, sourceModified)
-      || handle.contentLength != null && Number(handle.contentLength) !== windowLength) {
+    if (handle.statusCode !== 206 || !contentRange || hasMediaTransform(metadata)
+      || mediaRangeLength(rangeHeader, validator, metadata, { exact: true, requireTotal: true }) !== BigInt(windowLength)
+      || handle.contentLength != null && BigInt(handle.contentLength) !== BigInt(windowLength)) {
       throw httpError(502, 'The storage source did not return the requested Cluster byte window.');
     }
     const headers = { ...modeHeaders('server'), 'X-Stream-Raw-Bytes': String(windowLength),
@@ -123,16 +138,7 @@ async function openClusterWindow(
 async function openRawMedia(storage: DeliveryStorage, path: string, options: StorageResponseOptions): Promise<StorageResponseHandle> {
   const handle = await storage.openResponse(path, { ...options, identityEncoding: true });
   try {
-    const metadata = new Headers();
-    for (const [key, value] of Object.entries(handle.headers)) {
-      if (value !== undefined) metadata.append(key, typeof value === 'string' ? value : value.join(','));
-    }
-    if (isEntityTag(handle.entityTag)) {
-      if (metadata.has('etag') && metadata.get('etag') !== handle.entityTag) {
-        throw httpError(502, 'The storage source returned conflicting media versions.');
-      }
-      metadata.set('etag', handle.entityTag);
-    }
+    const metadata = storageMetadata(handle);
     const validator = Array.isArray(options.ifRange) ? options.ifRange[0] : options.ifRange;
     const { statusCode } = handle;
     if (statusCode === 416 && !hasMediaTransform(metadata) && matchesMediaValidator(validator, metadata)
@@ -149,7 +155,7 @@ async function openRawMedia(storage: DeliveryStorage, path: string, options: Sto
     const declared = metadata.get('content-length');
     if (hasMediaTransform(metadata) || isMultipartResponse(metadata.get('content-type'))
       || (metadata.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity'
-      || (statusCode === 206 ? span === undefined : metadata.has('content-range'))
+      || (statusCode === 206 ? span === undefined : metadata.has('content-range') || !matchesMediaValidator(null, metadata))
       || declared !== null && !/^\d+$/u.test(declared)) {
       throw httpError(502, 'The storage source did not return the requested original bytes.');
     }
@@ -218,7 +224,8 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
         || upstream.headers.get('x-stream-window-layout') !== (window?.layout ?? null)
         || !window && (hasMediaTransform(upstream.headers)
           || upstream.status === 206 && contentLength === undefined
-          || upstream.status === 200 && (options.rangeHeader || upstream.headers.has('content-range')))) {
+          || upstream.status === 200 && (options.rangeHeader || upstream.headers.has('content-range')
+            || !matchesMediaValidator(null, upstream.headers)))) {
         throw httpError(502, 'The stream proxy did not return the requested media range.');
       }
       if (window && (upstream.status !== 200 || upstream.headers.has('content-range') || upstream.headers.has('etag')

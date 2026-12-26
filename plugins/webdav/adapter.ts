@@ -5,7 +5,7 @@ import type { ReadableStreamReadResult } from 'node:stream/web';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { StorageError, checkAbort, requireCapability, waitForStorageRead } from '@mediamanager/plugin-sdk/storage/errors';
 import { baseName, isWithin, normalizePath, parentPath, validateName } from '@mediamanager/plugin-sdk/storage/paths';
-import { isMultipartResponse, isTransformedResponse, normalizeRange, parseContentRange, rangeHeader, resolveRange, unsignedInteger } from '@mediamanager/plugin-sdk/storage/range';
+import { isMultipartResponse, isTransformedResponse, normalizeRange, parseContentRange, rangeHeader, resolveRange, unsignedInteger, validMediaVersion } from '@mediamanager/plugin-sdk/storage/range';
 import type {
   AdapterListOptions, StorageAdapter, StorageCapabilities, StorageDeleteOptions, StorageDirectoryEntry,
   StorageDirectoryPage, StorageMkdirOptions, StorageReadHandle, StorageReadOptions, StorageRenameOptions,
@@ -710,6 +710,7 @@ export class WebDavAdapter implements StorageAdapter {
         throw error;
       }
       if (isTransformedResponse(response.headers)) throw invalidResponse('WebDAV returned transformed media.');
+      if (!validMediaVersion(response.headers)) throw invalidResponse('WebDAV returned ambiguous media validators.');
       if ((response.headers.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity') {
         throw invalidResponse('WebDAV encoded a raw byte response.');
       }
@@ -717,18 +718,9 @@ export class WebDavAdapter implements StorageAdapter {
       if (options.ifMatch && version !== options.ifMatch) {
         throw new StorageError(version ? 'version-changed' : 'not-supported', 'WebDAV did not prove the requested object version.');
       }
-      if (response.status === 206 && typeof options.ifRange === 'string') {
-        if (/^"[^"\r\n\0]*"$/u.test(options.ifRange)) {
-          if (version !== options.ifRange) {
-            throw new StorageError(version ? 'version-changed' : 'not-supported', 'WebDAV returned a different entity for the conditional range.');
-          }
-        } else {
-          const modified = response.headers.get('last-modified');
-          const expectedTime = Date.parse(options.ifRange), actualTime = modified ? Date.parse(modified) : Number.NaN;
-          if (!Number.isFinite(actualTime) || actualTime !== expectedTime) {
-            throw new StorageError(modified ? 'version-changed' : 'not-supported', 'WebDAV returned a different modification date for the conditional range.');
-          }
-        }
+      if (response.status === 206 && typeof options.ifRange === 'string' && !validMediaVersion(response.headers, options.ifRange)) {
+        const actual = options.ifRange.startsWith('"') ? version : response.headers.get('last-modified');
+        throw new StorageError(actual ? 'version-changed' : 'not-supported', 'WebDAV did not confirm the requested range validator.');
       }
       const rangeHonored = response.status === 206;
       let range: ClosedByteRange | null = null;

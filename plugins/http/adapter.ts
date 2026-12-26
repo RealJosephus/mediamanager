@@ -6,7 +6,7 @@ import { isUint8Array } from 'node:util/types';
 import { Transform } from 'node:stream';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { StorageError, checkAbort } from '@mediamanager/plugin-sdk/storage/errors';
-import { isMultipartResponse, isTransformedResponse, normalizeRange, rangeHeader, parseContentRange, resolveRange } from '@mediamanager/plugin-sdk/storage/range';
+import { isMultipartResponse, isTransformedResponse, normalizeRange, rangeHeader, parseContentRange, resolveRange, validMediaVersion } from '@mediamanager/plugin-sdk/storage/range';
 import { sourceUriFromPath, sourceUriWithin } from '@mediamanager/plugin-sdk/storage/uri';
 import { approveOutboundDestination } from '@mediamanager/plugin-sdk/metadata/outbound-fetch';
 import type {
@@ -303,6 +303,10 @@ export class HttpAdapter implements StorageAdapter {
       if (statusCode === undefined) throw new StorageError('invalid-response', 'The HTTP source did not return a status code.');
       if (statusCode >= 200 && statusCode < 300 && isTransformedResponse(upstream.headersDistinct)) {
         throw new StorageError('invalid-response', 'The HTTP source returned transformed media.');
+      }
+      if ((options.identityEncoding || options.range) && (statusCode === 200 || statusCode === 206 || statusCode === 416)
+        && !validMediaVersion(upstream.headersDistinct)) {
+        throw new StorageError('invalid-response', 'The HTTP source returned ambiguous media validators.');
       }
       if (options.identityEncoding && statusCode >= 200 && statusCode < 300
         && (upstream.headers['content-encoding'] ?? 'identity').toLowerCase() !== 'identity') {

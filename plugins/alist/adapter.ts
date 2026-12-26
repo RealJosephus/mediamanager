@@ -3,7 +3,7 @@ import { finished } from 'node:stream/promises';
 import type { ReadableStreamReadResult } from 'node:stream/web';
 import { StorageError, checkAbort, requireCapability, waitForStorageRead } from '@mediamanager/plugin-sdk/storage/errors';
 import { baseName, normalizePath, parentPath, validateName } from '@mediamanager/plugin-sdk/storage/paths';
-import { isMultipartResponse, isTransformedResponse, normalizeRange, parseContentRange, rangeHeader, resolveRange, unsignedInteger } from '@mediamanager/plugin-sdk/storage/range';
+import { isMultipartResponse, isTransformedResponse, normalizeRange, parseContentRange, rangeHeader, resolveRange, unsignedInteger, validMediaVersion } from '@mediamanager/plugin-sdk/storage/range';
 import { approveOutboundDestination, fetchApprovedDestination } from '@mediamanager/plugin-sdk/metadata/outbound-fetch';
 import type {
   AdapterListOptions, StorageAdapter, StorageCapabilities, StorageDeleteOptions, StorageDirectoryEntry,
@@ -462,18 +462,15 @@ export class AListAdapter implements Omit<StorageAdapter, 'mkdir' | 'delete' | '
         throw error;
       }
       if (isTransformedResponse(response.headers)) throw new StorageError('invalid-response', 'The backend returned transformed media.');
+      if (!validMediaVersion(response.headers)) throw new StorageError('invalid-response', 'The backend returned ambiguous media validators.');
       if ((response.headers.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity') {
         throw new StorageError('invalid-response', 'The backend encoded a raw byte response.');
       }
       const version = response.headers.get('etag');
       if (options.ifMatch && version !== options.ifMatch) throw new StorageError(version ? 'version-changed' : 'not-supported', 'The backend did not prove the requested object version.');
       const rangeHonored = response.status === 206;
-      if (rangeHonored && options.ifRange) {
-        const condition = options.ifRange;
-        const matches = /^"[^"\r\n\0]*"$/u.test(condition)
-          ? version === condition
-          : !condition.startsWith('W/') && Date.parse(condition) === Date.parse(response.headers.get('last-modified') ?? '');
-        if (!matches) throw new StorageError('version-changed', 'AList did not confirm the requested range validator.');
+      if (rangeHonored && options.ifRange && !validMediaVersion(response.headers, options.ifRange)) {
+        throw new StorageError('version-changed', 'AList did not confirm the requested range validator.');
       }
       let range: ClosedByteRange | null = null;
       let totalSize: bigint | null = null;
