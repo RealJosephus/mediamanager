@@ -170,9 +170,22 @@ test('device listing, options and deletion match the recorded native controller 
       assert.equal((await revoke(before)).status, 412);
       assert.equal((await rename(before, 'Retired')).status, 412);
       const asReader = { token: replacement.AccessToken, device: id };
+      // Login reported "TV". The HTTP client now reports "Device", so a
+      // review of the former name must not authorize the latter.
+      assert.equal((await info()).Name, 'TV');
       assert.equal((await call('/Users/Me', asReader)).status, 200);
-      assert.equal(await inspect(), fresh);
-      assert.equal((await revoke(fresh)).status, 204);
+      assert.equal((await info()).Name, 'Device');
+      const current = await inspect();
+      assert.notEqual(current, fresh);
+      assert.equal((await revoke(fresh)).status, 412);
+      // Advance past the native activity write threshold without changing
+      // any identity fields. Presence alone must leave the review usable.
+      const activity = (await info()).DateLastActivity;
+      now = new Date(now.getTime() + 240000);
+      assert.equal((await call('/Users/Me', asReader)).status, 200);
+      assert.notEqual((await info()).DateLastActivity, activity);
+      assert.equal(await inspect(), current);
+      assert.equal((await revoke(current)).status, 204);
       assert.equal((await call('/Users/Me', asReader)).status, 401);
       assert.equal((await rename(fresh, 'Gone')).status, 412);
       await login();
