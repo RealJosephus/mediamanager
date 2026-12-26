@@ -52,7 +52,7 @@ import { registerEnvironmentRoutes } from './environment-routes.js';
 import { registerClientLogRoutes } from './client-log-routes.js';
 import { registerPluginRoutes } from './plugin-routes.js';
 import { serverFriendlyName } from '../configuration.js';
-import { applyCors } from './cors.js';
+import { allowsAnyOrigin, applyCors } from './cors.js';
 import { HttpMetrics } from './metrics.js';
 import { apiDocument, apiReference } from './api-docs.js';
 import { failureProperty } from '../core/operation-failure.js';
@@ -174,6 +174,7 @@ export interface RegisteredRoute {
   constraints: NonNullable<RouteOptions<unknown, unknown>['constraints']>;
   abortOnDisconnect: boolean;
   corsExposeHeaders?: readonly string[];
+  cachePublicImage?: boolean;
   isAdmitted?: () => boolean;
 }
 
@@ -190,7 +191,7 @@ export async function createApplication(services?: ApplicationServices) {
     run: RouteHandler<Body, QueryInput, Parameters>,
     { policy = 'Default', public: isPublic = false, body = false, allowForm = false, optionalBody = false, bindBody,
       bindQuery, bodyParameter, bodyType, bodyDocument = false, constraints = {}, abortOnDisconnect = false,
-      corsExposeHeaders, isAdmitted }: RouteOptions<unknown, QueryInput, Parameters> = {}) {
+      corsExposeHeaders, cachePublicImage, isAdmitted }: RouteOptions<unknown, QueryInput, Parameters> = {}) {
     for (const path of typeof paths === 'string' ? [paths] : paths) {
       const names: string[] = [];
       const expression = path.split(/(\{\w+\})/).map(part => {
@@ -204,7 +205,7 @@ export async function createApplication(services?: ApplicationServices) {
         const parameter = /^\{(\w+)\}$/.exec(segment);
         return parameter && !constraints[parameter[1]] ? '2' : '1';
       }).join('');
-      routes.push({ method, path, precedence, pattern: new RegExp(`^${expression}/?$`, 'i'), names, run, policy, isPublic, body, allowForm, optionalBody, bindBody, bindQuery, bodyParameter, bodyType, bodyDocument, constraints, abortOnDisconnect, corsExposeHeaders, isAdmitted });
+      routes.push({ method, path, precedence, pattern: new RegExp(`^${expression}/?$`, 'i'), names, run, policy, isPublic, body, allowForm, optionalBody, bindBody, bindQuery, bodyParameter, bodyType, bodyDocument, constraints, abortOnDisconnect, corsExposeHeaders, cachePublicImage, isAdmitted });
     }
   }
   const add: RouteRegistrar = register;
@@ -473,6 +474,13 @@ export async function createApplication(services?: ApplicationServices) {
           if (startupBlocked()) return;
           if (matching.length) response.setHeader('Allow', [...new Set(matching.map(route => route.method))].join(', '));
           send(new HttpResult(matching.length ? 405 : 404)); return;
+        }
+        // A poster loaded by an ordinary <img> can populate the immutable
+        // browser cache before Jellyfin Web asks for the same URL with CORS.
+        // Keep the wildcard representation identical with and without Origin.
+        // Restricted hosts already vary by Origin, including on a denial.
+        if (route.cachePublicImage && request.headers.origin === undefined && allowsAnyOrigin(services.configuration)) {
+          response.setHeader('Access-Control-Allow-Origin', '*');
         }
         if (route.corsExposeHeaders?.length && response.hasHeader('Access-Control-Allow-Origin')) {
           response.setHeader('Access-Control-Expose-Headers', route.corsExposeHeaders.join(', '));

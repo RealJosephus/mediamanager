@@ -149,6 +149,18 @@ test('PostgreSQL image HTTP reproduces native originals, conditions, binding, ch
   runtime.networkHost.listeners.find(entry => entry.scheme === 'http' && entry.bound)!.server.removeListener('request', rewriteHeaders);
   const imageUrl = origin + `/Items/${input.id}/Images/Primary`;
   const untagged = await rawHttp(imageUrl);
+  assert.equal(untagged.headers['access-control-allow-origin'], '*');
+  const poster = imageUrl + '?tag=provided';
+  for (const headers of [{}, { Origin: 'https://player.example' }]) {
+    const cached = await rawHttp(poster, { headers });
+    assert.equal(cached.status, 200);
+    assert.equal(cached.headers['access-control-allow-origin'], '*');
+    assert.equal(cached.headers['access-control-allow-credentials'], undefined);
+    assert.match(requireFixture(cached.headers['cache-control'], 'cache-control'), /immutable/);
+    const unchanged = await rawHttp(poster, { headers: { ...headers, 'If-None-Match': '"provided"' } });
+    assert.equal(unchanged.status, 304);
+    assert.equal(unchanged.headers['access-control-allow-origin'], '*');
+  }
   for (const tag of ['海报', 'multiple words', 'trailing newline\n']) {
     const invalidTag = await rawHttp(`${imageUrl}?tag=${encodeURIComponent(tag)}`);
     assert.equal(invalidTag.status, 200);
@@ -157,6 +169,11 @@ test('PostgreSQL image HTTP reproduces native originals, conditions, binding, ch
     assert.deepEqual(invalidTag.bytes, untagged.bytes);
   }
   runtime.configuration.CorsHosts = ['https://app.emby.media', 'https://another-client.invalid'];
+  for (const headers of [{}, { Origin: 'https://denied.invalid' }]) {
+    const denied = await rawHttp(poster, { headers });
+    assert.equal(denied.headers['access-control-allow-origin'], undefined);
+    assert.match(requireFixture(denied.headers.vary, 'vary'), /\bOrigin\b/);
+  }
   const corsImage = await rawHttp(origin + `/Items/${input.id}/Images/Primary?tag=provided`, {
     headers: { Origin: 'https://app.emby.media' }
   });

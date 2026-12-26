@@ -226,13 +226,13 @@ export function registerImageRoutes(add: RouteRegistrar, { images, users }: {
         if (context.embyClient || tag?.startsWith('p1.')) return thumbnail(context, tag ?? '');
       }
       return images.item(bindImageOptions(context), context);
-    }), { public: true });
+    }), { public: true, cachePublicImage: true });
     add(method, ['/UserImage', '/Users/{userId}/Images/{imageType}', '/Users/{userId}/Images/{imageType}/{imageIndex}'], context => {
       const options = bindImageOptions(context, { user: true });
       options.userId ??= context.auth.User?.Id;
       if (!options.userId || /^0+$/.test(options.userId.replaceAll('-', ''))) return new HttpResult(400, 'UserId is required if unauthenticated');
       return handled(() => images.user(options, context));
-    }, { public: true });
+    }, { public: true, cachePublicImage: true });
     for (const [group, lookup] of Object.entries({ Artists: 'getArtist', Genres: 'getGenre',
       MusicGenres: 'getMusicGenre', Persons: 'getPerson', Studios: 'getStudio' })) {
       const base = `/${group}/{name}/Images/{imageType}`;
@@ -241,7 +241,7 @@ export function registerImageRoutes(add: RouteRegistrar, { images, users }: {
         const { name } = context.params;
         if (name === undefined || clrTrim(name) === '') throw new BindingError('name', 'The name field is required.');
         return images.named(lookup, name, bindImageOptions(context), context);
-      }), { public: true });
+      }), { public: true, cachePublicImage: true });
     }
   }
 }

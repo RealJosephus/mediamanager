@@ -13,11 +13,15 @@ function normalizeOrigin(origin: string) {
 type CorsRequest = Pick<IncomingMessage, 'headers' | 'method'>;
 type CorsResponse = Pick<ServerResponse, 'appendHeader' | 'setHeader' | 'removeHeader' | 'end' | 'statusCode'>;
 
+export function allowsAnyOrigin({ CorsHosts: hosts }: { CorsHosts?: unknown }) {
+  return hosts === undefined || Array.isArray(hosts) && (hosts.length === 0 || hosts.length === 1 && hosts[0] === '*');
+}
+
 export function applyCors(request: CorsRequest, response: CorsResponse, configuration: { CorsHosts?: unknown }) {
   const origin = request.headers.origin;
-  const hosts = configuration.CorsHosts === undefined ? ['*'] : configuration.CorsHosts;
+  const hosts = configuration.CorsHosts;
   const configured = Array.isArray(hosts);
-  const anyOrigin = configured && (hosts.length === 0 || hosts.length === 1 && hosts[0] === '*');
+  const anyOrigin = allowsAnyOrigin(configuration);
   if (!anyOrigin) response.appendHeader('Vary', 'Origin');
   if (origin === undefined) return false;
   const preflight = request.method === 'OPTIONS' && Object.hasOwn(request.headers, 'access-control-request-method');
