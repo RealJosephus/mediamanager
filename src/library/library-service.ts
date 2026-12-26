@@ -95,7 +95,7 @@ import { channelCatalogRange, createPostgresChannelFeatureQuery, createPostgresC
 import { createPostgresChannelItemsQuery, createPostgresStaleChannelItemQuery } from './postgres-channel-items-query.js';
 import { itemSearchLimit, queryPostgresSearch, resolvePostgresSearchCollation } from './postgres-search-provider.js';
 import { buildSearchHintsPlan, searchHintParameters } from './search-hints.js';
-import { collectExternalSearch, type SearchScores } from './external-search.js';
+import { collectExternalSearch, type ExternalCandidates } from './external-search.js';
 import type { HostedSearchProvider } from '../plugins/search-provider.js';
 import { matchesPostgresUserViewGenre, queryPostgresUserViewGenrePage } from './postgres-user-view-genre-query.js';
 import { episodeVisibility, queryPostgresSeriesEpisodePage } from './postgres-series-episodes-query.js';
@@ -374,7 +374,7 @@ type ItemQueryRequestOptions = UserRequestOptions & {
 type PageProjection<Result = unknown> = (database: PostgresDatabase, plan: ItemQuerySql,
   owner?: Pick<CachedFolderView, 'withSlot'>) => Result | PromiseLike<Result>;
 type ItemQueryExecutionOptions<Result> = ItemQueryRequestOptions & {
-  project: boolean | PageProjection<Result>; externalScores?: SearchScores;
+  project: boolean | PageProjection<Result>; externalScores?: ExternalCandidates;
 };
 type ProjectedItemQuery = PostgresItemQuery & DtoQuery;
 type EmbyResumeOptions = { includeNextUp: boolean; signal: AbortSignal; homeSection?: HomeSectionOptions };
@@ -3621,7 +3621,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const explicitNameTypes = [...NAME_TYPES].filter(nameType => groupTypes.includes(nameType.toLowerCase()));
     const providerNameTypes = [...NAME_TYPES].filter(nameType => (!groupTypes.length || groupTypes.includes(nameType.toLowerCase()))
       && !excludedTypes.has(nameType.toLowerCase()));
-    let searchScores: SearchScores | undefined;
+    let searchScores: ReadonlyMap<string, number> | undefined;
     let searchCollation: Awaited<ReturnType<typeof resolvePostgresSearchCollation>> | undefined;
     // Apply the same exclusions before the provider's limit and on the
     // repository fallback when no provider returned matches.

@@ -105,6 +105,10 @@ test('installed indexes rank native items and hints without exposing inaccessibl
   }
   await get('/Items', 'custom', ['beta', 'alpha'], { ParentId: id('folder') });
   assert.equal(wireGuid(controls.seen.at(-1)!.parentId!), id('folder'));
+  controls.candidates.rank = [reference('beta', 0.625)];
+  await get('/Search/Hints', 'rank', ['alpha'], { Limit: '1' });
+  controls.candidates.rank = [reference('beta', 0.63)];
+  await get('/Search/Hints', 'rank', ['beta'], { Limit: '1' });
   await runtime.plugins.setEnabled('fixture', false);
   const calls = controls.seen.length;
   await get('/Items', 'beta', ['beta']);

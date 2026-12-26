@@ -10,7 +10,7 @@ import { failureProperty } from '../core/operation-failure.js';
 import { removeDiacritics } from '../sessions/user-data.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { cleanValue, EMPTY_ID, idKey, nonemptyId } from './records.js';
-import type { SearchScores } from './external-search.js';
+import type { ExternalCandidates } from './external-search.js';
 
 type SearchDatabase = Pick<PostgresDatabase, 'client' | 'dialect' | 'schemaName'>;
 type CollationDatabase = Pick<PostgresDatabase, 'client' | 'dialect' | 'connectionSession' | 'connectionActive'
@@ -19,7 +19,7 @@ type Culture = string | readonly string[] | null | undefined;
 type CatalogCollation = { Schema: string; Name: string; Locale: string; Rules: string | null;
   Encoding: number; Version: string | null; Owner: string; ActualVersion: string };
 type SearchScope = Pick<ItemPageOptions, 'userId' | 'visibility' | 'playlistSharing' | 'nameAccessTypes' | 'signal' | 'excludedSearchRoots'>
-  & { parentId?: string | null; limit?: number; externalScores?: SearchScores };
+  & { parentId?: string | null; limit?: number; externalScores?: ExternalCandidates };
 export interface SearchCollationScope {
   readonly schema: string;
   readonly name: string;
@@ -152,27 +152,33 @@ export function buildPostgresSearchProviderPlan(database: Pick<SearchDatabase, '
   query: PostgresItemQuery, scope: SearchScope) {
   const fallback = builtInPlan(database, query, scope);
   const { externalScores: scores, userId, parentId, visibility, excludedSearchRoots, playlistSharing, nameAccessTypes } = scope;
-  if (!scores?.size || (scope.limit ?? 100) <= 0) return fallback;
+  if (!scores?.length || (scope.limit ?? 100) <= 0) return fallback;
   // Keep the ID restriction on the SQL scope. Treating provider IDs as
   // explicitly requested items would bypass the user's library roots.
-  const ids = [...scores.keys()];
+  const sql = nativeTextSql(database.schemaName);
+  const items = table(database, 'BaseItems');
   const access = buildPostgresItemPageQuery(database, {
     ismissing: false, includeitemtypes: query.includeitemtypes, excludeitemtypes: query.excludeitemtypes, mediatypes: query.mediatypes,
   }, {
-    scope: { ids, ...nonemptyId(parentId) && { parentOrAncestorId: parentId } },
+    scope: nonemptyId(parentId) ? { parentOrAncestorId: parentId } : {},
+    itemIdsPlan: { text: `SELECT source."Id" FROM ranked
+      JOIN ${items} source ON ${sql.guidKey('source."Id"')} = ranked."Id"`, values: [] },
     userId, visibility, excludedSearchRoots, nameAccessTypes, playlistSharing, includeOwnedItems: userId == null,
     includeAlternateVersions: true, groupByPresentationKey: false, resumableMode: 'repository',
   });
-  const values = [...access.values, ids, [...scores.values()]];
-  const sql = nativeTextSql(database.schemaName);
+  const values = [...access.values, scores.map(row => row.id), scores.map(row => row.score), scope.limit ?? 100];
   // Filter the bounded union before choosing the source. Hidden or missing
   // references cannot suppress ordinary search. Keep an alternate when its
   // primary was not one of the visible candidates.
-  const external = `WITH allowed AS MATERIALIZED (${access.text}),
-    ranked("Id","Score") AS (SELECT * FROM unnest($${values.length - 1}::text[], $${values.length}::real[]))
+  const external = `WITH ranked AS MATERIALIZED (
+      SELECT hit."Id", max(hit."Score") AS "Score"
+      FROM unnest($${values.length - 2}::text[], $${values.length - 1}::real[]) WITH ORDINALITY AS hit("Id", "Score", "Ordinal")
+      GROUP BY hit."Id" ORDER BY max(hit."Score") DESC, min(hit."Ordinal")
+      LIMIT $${values.length}
+    ), allowed AS MATERIALIZED (${access.text})
     SELECT item."Id", ranked."Score"
     FROM allowed
-    JOIN ${table(database, 'BaseItems')} item ON item."Id" = allowed."Id"
+    JOIN ${items} item ON item."Id" = allowed."Id"
     JOIN ranked ON ranked."Id" = ${sql.guidKey('item."Id"')}
     WHERE item."PrimaryVersionId" IS NULL OR NOT EXISTS (
       SELECT 1 FROM allowed main WHERE ${sql.guidKey('main."Id"')} = ${sql.guidKey('item."PrimaryVersionId"')}

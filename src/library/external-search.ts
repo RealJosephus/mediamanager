@@ -3,13 +3,13 @@ import { clrTrim } from '../metadata/whitespace.js';
 import type { HostedSearchProvider, PluginSearchQuery } from '../plugins/search-provider.js';
 import { idKey, nonemptyId } from './records.js';
 
-export type SearchScores = ReadonlyMap<string, number>;
+export type ExternalCandidates = readonly { readonly id: string; readonly score: number }[];
 
 /** Consume separate bounded streams before taking a catalog connection.
  * A failed cursor contributes no prefix. Ties follow registration priority,
  * independent of network completion order. Access is checked later in SQL. */
 export async function collectExternalSearch(providers: readonly HostedSearchProvider[], input: PostgresItemQuery,
-  userId: string | undefined, signal: AbortSignal | undefined, warn: (message: string) => unknown): Promise<SearchScores | undefined> {
+  userId: string | undefined, signal: AbortSignal | undefined, warn: (message: string) => unknown): Promise<ExternalCandidates | undefined> {
   signal?.throwIfAborted();
   const limit = input.limit ?? 100;
   if (!providers.length || !input.searchterm || !clrTrim(input.searchterm) || limit <= 0) return;
@@ -23,15 +23,14 @@ export async function collectExternalSearch(providers: readonly HostedSearchProv
     try {
       cancellation.throwIfAborted();
       if (!provider.canSearch(query)) return;
-      const candidates = new Map<string, number>();
+      const candidates: { id: string; score: number }[] = [];
       let count = 0;
       for await (const row of await provider.search(query, cancellation)) {
         cancellation.throwIfAborted();
         const id = row?.ItemId, score = row?.Score;
         if (typeof id !== 'string' || !/^(?:[\da-f]{32}|[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/iu.test(id) ||
             typeof score !== 'number' || !Number.isFinite(Math.fround(score))) throw new TypeError('Invalid search reference.');
-        const key = idKey(id), rank = Math.fround(score);
-        if (nonemptyId(key) && rank > (candidates.get(key) ?? -Infinity)) candidates.set(key, rank);
+        if (nonemptyId(id)) candidates.push({ id: idKey(id), score: Math.fround(score) });
         if (++count >= limit) break;
       }
       return { provider, candidates };
@@ -43,10 +42,7 @@ export async function collectExternalSearch(providers: readonly HostedSearchProv
     }
   }));
   cancellation.throwIfAborted();
-  const scores = new Map<string, number>();
-  for (const batch of batches) {
-    if (!batch?.provider.admitted()) continue;
-    for (const [id, score] of batch.candidates) if (score > (scores.get(id) ?? -Infinity)) scores.set(id, score);
-  }
-  if (scores.size) return new Map([...scores].sort((a, b) => b[1] - a[1]).slice(0, limit));
+  // Keep the original occurrence order for PostgreSQL's tie breaker.
+  const rows = batches.flatMap(batch => batch?.provider.admitted() ? batch.candidates : []);
+  if (rows.length) return rows;
 }

@@ -4,7 +4,7 @@ import { nativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { buildPostgresNamedItemPlan } from './postgres-named-items-query.js';
 import { buildPostgresSearchProviderPlan } from './postgres-search-provider.js';
-import type { SearchScores } from './external-search.js';
+import type { ExternalCandidates } from './external-search.js';
 import { NAME_TYPES, nonemptyId } from './records.js';
 import { nativeItemTypes } from './native-item-entity.js';
 import type { PostgresDatabase } from '../database/postgres.js';
@@ -27,7 +27,7 @@ export type SearchHintInput = Partial<Record<(typeof namedTypes)[number][0] | (t
   startIndex?: number;
 };
 type SearchHintAccess = Pick<ItemQueryOptions, 'userId' | 'visibility' | 'playlistSharing' | 'excludedSearchRoots'>
-  & { externalScores?: SearchScores };
+  & { externalScores?: ExternalCandidates };
 
 export function searchHintParameters(input: SearchHintInput) {
   const include = new Set(input.includeItemTypes), exclude = new Set([...input.excludeItemTypes, 'Year', 'Folder', 'CollectionFolder']);

@@ -27,12 +27,13 @@ async function installed(t: TestContext) {
   return { host, controls, find, warnings, types };
 }
 
-test('independent catalog indexes merge fractional scores before truncating and close at the requested limit', async t => {
+test('independent indexes preserve priority and duplicate references for SQL and close at the requested limit', async t => {
   const { find, controls, warnings, types } = await installed(t);
   assert.equal(await find('skip'), undefined);
   assert.equal(await find('rank', undefined, 0), undefined);
   const result = await find('rank');
-  assert.deepEqual([...result!], [1, 2, 3].map(n => [item(n, 0).ItemId, 0.75]));
+  assert.deepEqual(result, [...controls.candidates.preferred, ...controls.candidates.rank.slice(0, 3)]
+    .map(row => ({ id: row.ItemId, score: row.Score })));
   assert.deepEqual(controls.seen, [{ searchTerm: 'rank', limit: 3, user: { Id: 'viewer' }, parentId: null,
     includeItemTypes: ['Movie'], excludeItemTypes: [], mediaTypes: [] }]);
   assert.deepEqual(types, ['Movie']);
@@ -71,7 +72,7 @@ test('disabling a search plugin waits for a late cursor and revokes its activati
   assert.deepEqual(controls.closed, ['late']);
   assert.deepEqual(warnings, []);
   await host.setEnabled('fixture', true);
-  assert.equal((await find('rank'))?.size, 3);
+  assert.equal((await find('rank'))?.length, 5);
 });
 
 test('invalid search contracts roll back earlier registrations', async t => {
