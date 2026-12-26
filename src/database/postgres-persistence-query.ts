@@ -217,20 +217,33 @@ async function deletePostgresItemRowsFromStableScope(database: PersistenceDataba
       AND data."CustomDataKey" = ranked."CustomDataKey"`, scope.values);
 
   const retainedKey = String(retainedItemId).replaceAll('-', '').toLowerCase();
+  const itemColumn = columnDefinition(tableDefinition('UserData'), 'ItemId');
+  const retainedId = encodeValue(itemColumn, retainedItemId, 'postgres');
+  // Jellyfin seeds this row through EF. A schema created without the seed still
+  // needs the FK target before the first detach. Preserve any imported row.
   await database.client.query(`
     WITH scope AS (${scope.text}),
     incoming AS (
       SELECT DISTINCT ${normalizedGuid(database, 'data."UserId"')} AS "UserKey", data."CustomDataKey"
       FROM ${userData} data
       JOIN scope ON ${normalizedGuid(database, 'data."ItemId"')} = scope."Key"
+    ),
+    seed AS (
+      INSERT INTO ${postgresTable(database, 'BaseItems')}
+        ("Id", "Type", "Name", "IsFolder", "IsInMixedFolder", "IsLocked", "IsMovie", "IsRepeat", "IsSeries", "IsVirtualItem")
+      SELECT ${parameter(2)}, ${parameter(3)}, ${parameter(4)}, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE
+      WHERE EXISTS (SELECT 1 FROM incoming)
+      ON CONFLICT ("Id") DO NOTHING
     )
     DELETE FROM ${userData} retained
     USING incoming
     WHERE ${normalizedGuid(database, 'retained."ItemId"')} = ${parameter(1)}
       AND ${normalizedGuid(database, 'retained."UserId"')} = incoming."UserKey"
-      AND retained."CustomDataKey" = incoming."CustomDataKey"`, [...scope.values, retainedKey]);
+      AND retained."CustomDataKey" = incoming."CustomDataKey"`, [
+    ...scope.values, retainedKey, retainedId, nativeTextBytes('PLACEHOLDER'),
+    nativeTextBytes('This is a placeholder item for UserData that has been detached from its original item'),
+  ]);
 
-  const itemColumn = columnDefinition(tableDefinition('UserData'), 'ItemId');
   const retentionColumn = columnDefinition(tableDefinition('UserData'), 'RetentionDate');
   await database.client.query(`
     WITH scope AS (${scope.text})
@@ -239,7 +252,7 @@ async function deletePostgresItemRowsFromStableScope(database: PersistenceDataba
     FROM scope
     WHERE ${normalizedGuid(database, 'data."ItemId"')} = scope."Key"`, [
     ...scope.values,
-    encodeValue(itemColumn, retainedItemId, 'postgres'),
+    retainedId,
     encodeValue(retentionColumn, retentionDate, 'postgres'),
   ]);
 

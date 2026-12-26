@@ -18,10 +18,40 @@ import {
 } from '../../src/database/postgres-persistence-query.js';
 import { postgresInvariantLowerFunctionName } from '../../src/database/postgres-runtime-schema.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
-import { deletePersistedItems, updateInheritedValues } from '../../src/library/item-persistence.js';
+import { deletePersistedItems, retainedUserDataItemId, updateInheritedValues } from '../../src/library/item-persistence.js';
 import { persistPeopleCredits } from '../../src/metadata/persistence.js';
 
 const postgresOptions = { skip: !process.env.MEDIAMANAGER_TEST_POSTGRES };
+
+test('a schema without the native seed retains viewing state only when needed and reattaches it on rediscovery', postgresOptions, async t => {
+  const { database, store } = await setup(t, 'missing_seed');
+  await insertItem(database, ids.oldOrphan, 'Unplayed');
+  await deletePersistedItems(store, [ids.oldOrphan]);
+  assert.deepEqual(await database.rows('BaseItems'), []);
+  await insertItem(database, ids.item, 'Played');
+  await database.insert('Users', { ...blank('Users'), Id: ids.keeper, Username: 'Viewer' });
+  await database.insert('UserData', { ...blank('UserData'), ItemId: ids.item, UserId: ids.keeper,
+    CustomDataKey: 'video-key', IsFavorite: true, PlayCount: 2, PlaybackPositionTicks: 45_000_000n });
+  const at = '2026-10-12 12:34:56.1234567';
+  await deletePersistedItems(store, [ids.item], { now: () => at });
+  const items = await database.rows('BaseItems');
+  assert.equal(items.length, 1);
+  assert.equal(items[0].Type, 'PLACEHOLDER');
+  assert.equal(items[0].Id, retainedUserDataItemId);
+  assert.equal(items[0].Path, null);
+  const [retained] = await database.rows('UserData');
+  assert.equal(retained.ItemId, retainedUserDataItemId);
+  assert.equal(retained.RetentionDate, at);
+  await insertItem(database, ids.newOrphan, 'Rediscovered');
+  const records = await store.transaction(db => reattachPostgresUserDataRows(db, ids.newOrphan, ['video-key']));
+  assert.equal(records.length, 1);
+  assert.equal(records[0].ItemId, ids.newOrphan);
+  assert.equal(records[0].UserId, ids.keeper);
+  assert.equal(records[0].RetentionDate, null);
+  assert.equal(records[0].IsFavorite, true);
+  assert.equal(records[0].PlayCount, 2);
+  assert.equal(records[0].PlaybackPositionTicks, 45_000_000n);
+});
 
 test('PostgreSQL relational deletion materializes a large closure and keeps all transfer bounded', postgresOptions, async t => {
   const { database, store, schema } = await setup(t, 'deletion_scope');
@@ -79,6 +109,7 @@ test('PostgreSQL relational deletion freezes parameterized roots through its fin
     '00000000-0000-0000-0000-000000000001', ids.keeper,
   ]);
   assert.equal((await database.rows('UserData'))[0].RetentionDate, '2026-10-12 12:34:56.7654321');
+  assert.equal((await database.rows('BaseItems', { where: { Id: retainedUserDataItemId } }))[0].Name, 'Retention placeholder');
   assert.deepEqual(await database.rows('MediaSegments'), []);
   assert.deepEqual(await database.rows('TrickplayInfos'), []);
 });
