@@ -21,7 +21,8 @@ const guid = (value: string) => value.replaceAll('-', '').toLowerCase();
 type Actor = 'receiver' | 'controller';
 type WebFixture = Awaited<ReturnType<typeof createWebServerFixture>>;
 interface PlaybackMessage { PlayMethod: string; ItemId: string; PlaySessionId: string; MediaSourceId: string; PositionTicks: number | string }
-interface PlaystateFrame { MessageType: 'Playstate'; Data: { Command: string; ControllingUserId: string } }
+interface PlaystateFrame { MessageType: 'Playstate'; Data: { Command: string; ControllingUserId: string; SeekPositionTicks?: number } }
+interface SoundMessage extends PlaybackMessage { IsMuted: boolean; VolumeLevel: number; EventName: string }
 interface SocketObservation extends ReturnType<typeof location> {
   actor: Actor; openedAt: string; closedAt?: string; error?: string; messages: unknown[];
 }
@@ -33,7 +34,7 @@ function playstateFrame(value: unknown): value is PlaystateFrame {
   return true;
 }
 
-test('two designated Jellyfin Web sessions remotely pause, resume and stop decoded video with persisted progress', {
+test('two designated Jellyfin Web sessions control volume, mute, seek, pause, resume and stop decoded video with persisted progress', {
   skip: !enabled, timeout: 360000,
 }, async t => {
   const output = path.join(validationOutputRoot(), 'jellyfin-remote-control-' + randomUUID());
@@ -47,12 +48,15 @@ test('two designated Jellyfin Web sessions remotely pause, resume and stop decod
     negotiation?: { MediaSources: Array<{ SupportsDirectPlay?: boolean }> }; started?: PlaybackMessage;
     mediaDelivery?: ReturnType<typeof location> & { playSessionId: string }; playing?: Awaited<ReturnType<typeof videoState>>;
     remoteUi?: { castEntry: string | null; targetLabel?: string };
-    targets?: Array<{ Id: string; DeviceId: string; DeviceName: string; Client?: string; SupportsRemoteControl: boolean; NowPlayingItem: { Id: string } }>;
+    targets?: Array<{ Id: string; DeviceId: string; DeviceName: string; Client?: string; SupportsRemoteControl: boolean;
+      NowPlayingItem: { Id: string; RunTimeTicks: number }; PlayState: { CanSeek: boolean }; SupportedCommands: string[] }>;
+    sound: Array<{ name: string; progress: SoundMessage; video: Awaited<ReturnType<typeof videoState>> }>;
+    seek?: { ticks: number; video: Awaited<ReturnType<typeof videoState>> };
     pause?: { route: ReturnType<typeof location>; progress: PlaybackMessage; video: Awaited<ReturnType<typeof videoState>> };
     resumed?: { progress: PlaybackMessage; video: Awaited<ReturnType<typeof videoState>> }; stopped?: PlaybackMessage;
     pausedUserData?: Awaited<ReturnType<WebFixture['savedUserData']>>; stoppedUserData?: Awaited<ReturnType<WebFixture['savedUserData']>>;
     receivedCommands?: PlaystateFrame[]; resources?: unknown; runtimeErrors?: readonly string[]; failure?: unknown;
-  } = { steps: [], actors: {}, requests: [], sockets: [], pageErrors: [], consoleErrors: [], preparation: {}, cleanup: [] };
+  } = { steps: [], actors: {}, requests: [], sockets: [], pageErrors: [], consoleErrors: [], preparation: {}, cleanup: [], sound: [] };
   let fixture: WebFixture | undefined, client: Awaited<ReturnType<typeof serveWebClient>> | undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined, failure: unknown, failed = false;
   const pages: Partial<Record<Actor, Page>> = {};
@@ -75,6 +79,7 @@ test('two designated Jellyfin Web sessions remotely pause, resume and stop decod
   };
   const videoState = () => pages.receiver!.locator('video.htmlvideoplayer').evaluate((video: HTMLVideoElement) => ({
     paused: video.paused, ended: video.ended, currentTime: video.currentTime, readyState: video.readyState,
+    volume: video.volume, muted: video.muted, duration: video.duration,
     width: video.videoWidth, height: video.videoHeight, error: video.error ? { code: video.error.code, message: video.error.message } : null,
   }));
   try {
@@ -187,6 +192,8 @@ test('two designated Jellyfin Web sessions remotely pause, resume and stop decod
     assert.equal(target.NowPlayingItem.Id, movieId);
     assert.equal(target.SupportsRemoteControl, true);
     assert.equal(target.DeviceId, report.actors.receiver.deviceId);
+    assert.equal(target.PlayState.CanSeek, true);
+    assert.ok(target.SupportedCommands.includes('Mute') && target.SupportedCommands.includes('SetVolume'));
     const targetLabel = target.Client ? `${target.DeviceName} - ${target.Client}` : target.DeviceName;
     report.remoteUi.targetLabel = targetLabel;
     await controller.locator('#app-remote-play-menu:visible').getByRole('menuitem').filter({ hasText: targetLabel }).click();
@@ -220,13 +227,63 @@ test('two designated Jellyfin Web sessions remotely pause, resume and stop decod
     report.steps.push('pause-ui-http-ws-video-and-postgres');
     await controller.screenshot({ path: path.join(output, 'paused-remote.png'), fullPage: true });
 
+    const soundRoute = new RegExp(`/Sessions/${targetId}/Command$`, 'iu');
+    const slider = remote.locator('.nowPlayingVolumeSlider');
+    const mute = remote.locator('.buttonMute');
+    const adjustSound = async (name: 'SetVolume' | 'ToggleMute', muted: boolean) => {
+      const [command, progress] = await Promise.all([
+        api(controller, soundRoute, 'POST', response => response.request().postDataJSON().Name === name),
+        api(receiver, /\/Sessions\/Playing\/Progress$/iu, 'POST', response => {
+          const value = response.request().postDataJSON();
+          return value.EventName === 'volumechange' && value.IsMuted === muted;
+        }),
+        (name === 'SetVolume' ? slider : mute).click(),
+      ]);
+      await body(command, 204);
+      await body(progress, 204);
+      const observed: SoundMessage = progress.request().postDataJSON();
+      const video = await videoState();
+      report.sound.push({ name, progress: observed, video });
+      assert.equal(observed.ItemId, movieId);
+      assert.equal(observed.MediaSourceId, report.started!.MediaSourceId);
+      assert.equal(observed.PlaySessionId, report.started!.PlaySessionId);
+      assert.equal(observed.IsMuted, muted);
+      assert.equal(video.muted, muted);
+      assert.equal(video.paused, true);
+      assert.equal(video.error, null);
+      const level = name === 'SetVolume' ? Number(command.request().postDataJSON().Arguments.Volume) : report.sound[0]!.progress.VolumeLevel;
+      // The unmodified Web player applies its cubic gain curve to the element.
+      assert.ok(level >= 47 && level <= 53);
+      assert.equal(observed.VolumeLevel, level);
+      assert.ok(Math.abs(video.volume - (level / 100) ** 3) < 0.00001);
+      await mute.locator(muted ? '.volume_off' : '.volume_up').waitFor({ state: 'visible' });
+    };
+    await adjustSound('SetVolume', false);
+    await adjustSound('ToggleMute', true);
+    await adjustSound('ToggleMute', false);
+    report.steps.push('remote-volume-and-mute-round-trip');
+    const [seek] = await Promise.all([
+      api(controller, new RegExp(`/Sessions/${targetId}/Playing/Seek$`, 'iu'), 'POST'),
+      remote.locator('.nowPlayingPositionSlider').click(),
+    ]);
+    await body(seek, 204);
+    const ticks = Number([...new URL(seek.url()).searchParams].find(([name]) => name.toLowerCase() === 'seekpositionticks')?.[1]);
+    assert.ok(ticks / target.NowPlayingItem.RunTimeTicks > 0.47 && ticks / target.NowPlayingItem.RunTimeTicks < 0.53);
+    await receiver.waitForFunction(time => {
+      const element = document.querySelector<HTMLVideoElement>('video.htmlvideoplayer');
+      return element && !element.seeking && !element.error && Math.abs(element.currentTime - time) < 0.25;
+    }, ticks / 10000000);
+    report.seek = { ticks, video: await videoState() };
+    assert.equal(report.seek.video.paused, true);
+    report.steps.push('remote-seek-decoded-frame');
+
     const [unpauseCommand, unpauseProgress] = await Promise.all([
       api(controller, remoteCommand, 'POST'),
       api(receiver, /\/Sessions\/Playing\/Progress$/iu, 'POST', response => response.request().postDataJSON().IsPaused === false),
       receiver.waitForFunction(position => {
         const video = document.querySelector<HTMLVideoElement>('video.htmlvideoplayer');
         return video && !video.paused && !video.error && video.currentTime >= position + 1;
-      }, report.pause.video.currentTime),
+      }, report.seek.video.currentTime),
       toggle.click(),
     ]);
     await body(unpauseCommand, 204); await body(unpauseProgress, 204);
@@ -253,16 +310,27 @@ test('two designated Jellyfin Web sessions remotely pause, resume and stop decod
     report.stoppedUserData = await fixture.savedUserData(movieId);
     assert.ok(report.stoppedUserData.length > 0);
     assert.ok(report.stoppedUserData.every(row => row.PlaybackPositionTicks === BigInt(report.stopped!.PositionTicks)
-      && row.PlaybackPositionTicks >= BigInt(report.pause!.progress.PositionTicks) && row.PlayCount === 1));
+      && row.PlaybackPositionTicks >= BigInt(report.pause!.progress.PositionTicks)
+      && row.PlaybackPositionTicks >= BigInt(ticks) && row.PlayCount === 1));
     await receiver.waitForFunction(() => {
       const video = document.querySelector<HTMLVideoElement>('video.htmlvideoplayer');
       return !video || video.paused;
     });
-    const commands = report.sockets.filter(socket => socket.actor === 'receiver').flatMap(socket => socket.messages)
-      .filter(playstateFrame);
+    const messages = report.sockets.filter(socket => socket.actor === 'receiver').flatMap(socket => socket.messages);
+    const commands = messages.filter(playstateFrame);
     report.receivedCommands = commands;
-    assert.deepEqual(commands.map(message => message.Data.Command), ['PlayPause', 'PlayPause', 'Stop']);
+    assert.deepEqual(commands.map(message => message.Data.Command), ['PlayPause', 'Seek', 'PlayPause', 'Stop']);
+    assert.equal(commands[1]!.Data.SeekPositionTicks, ticks);
     assert.ok(commands.every(message => guid(message.Data.ControllingUserId) === guid(fixture!.userId)));
+    const sound = messages.flatMap(message => {
+      if (!message || typeof message !== 'object' || !('MessageType' in message) || message.MessageType !== 'GeneralCommand') return [];
+      assert.ok('Data' in message && message.Data && typeof message.Data === 'object');
+      const data = message.Data as { Name: string; Arguments?: { Volume?: string }; ControllingUserId: string };
+      return ['SetVolume', 'ToggleMute'].includes(data.Name) ? [data] : [];
+    });
+    assert.deepEqual(sound.map(command => command.Name), ['SetVolume', 'ToggleMute', 'ToggleMute']);
+    assert.equal(sound[0]!.Arguments?.Volume, String(report.sound[0]!.progress.VolumeLevel));
+    assert.ok(sound.every(command => guid(command.ControllingUserId) === guid(fixture!.userId)));
     report.steps.push('stop-ui-http-ws-player-and-postgres', 'ordered-authorized-remote-commands');
     assertWebObservationsClean({
       fixture,
