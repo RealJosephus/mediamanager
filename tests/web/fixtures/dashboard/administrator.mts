@@ -162,7 +162,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     assert.equal(login.User.Policy.IsAdministrator, isAdministrator);
     await page.waitForURL(/#\/home(?:[?]|$)/u);
     await page.locator('#indexPage').waitFor({ state: 'visible' });
-    return { page, views };
+    return { page, views, sessionId: String(login.SessionInfo.Id), deviceId: String(login.SessionInfo.DeviceId) };
   }
   const waitForQueryExpiry = () => waitForDashboardQueryExpiry(web.root, t.signal);
   const { page } = await signIn(fixture.username, fixture.password, fixture.userId, true);

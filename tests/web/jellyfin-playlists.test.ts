@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
+import type { Page } from 'playwright';
 import { administrator } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
@@ -14,14 +15,15 @@ function parameter(url: URL, name: string) {
   return [...url.searchParams].find(([key]) => key.toLowerCase() === name)?.[1];
 }
 
-async function openMusic(t: TestContext, byGenre = false) {
+async function openMusic(t: TestContext, byGenre = false, cast = false) {
   const name = 'Evening programme';
   const genreName = 'Chamber music';
   let step = 'scan music and prepare the library', playlistId = '', genreId = '', albumId = '';
   const calls: Array<{ path: string; status: number; parent?: string; item?: string; position?: number }> = [];
   const order: Song[] = [];
   t.after(() => t.diagnostic(JSON.stringify({ step, playlistId, order: order.map(row => row.Id), calls })));
-  const { fixture, page, check } = await administrator(t, async server => {
+  const frames: Array<{ PlayCommand: string; ItemIds: string[]; ControllingUserId: string }> = [];
+  const { fixture, page, check, signIn } = await administrator(t, async server => {
     const tracks = await server.administratorRequest('/Items?Recursive=true&IncludeItemTypes=Audio&Fields=MediaSources');
     assert.equal(tracks.status, 200);
     const songs: Song[] = (await tracks.json()).Items;
@@ -73,15 +75,21 @@ async function openMusic(t: TestContext, byGenre = false) {
     assert.equal(created.status, 200);
     playlistId = (await created.json()).Id;
     assert.match(playlistId, /^[a-f0-9]{32}$/iu);
-  }, byGenre ? 'album' : 'concert', tab => tab.on('response', response => {
-    const url = new URL(response.url()), request = response.request();
-    if (request.method() !== 'OPTIONS' && /^\/(?:Playlists\/|Sessions\/Playing|Audio\/|(?:Users\/[^/]+\/)?Items(?:\/|$))/iu.test(url.pathname)) {
-      const report = request.method() === 'POST' && /^\/Sessions\/Playing/iu.test(url.pathname)
-        ? request.postDataJSON() as PlayReport : undefined;
-      calls.push({ path: url.pathname, status: response.status(), parent: parameter(url, 'parentid'),
-        item: report?.ItemId, position: report?.PositionTicks });
-    }
-  }));
+  }, byGenre ? 'album' : 'concert', tab => {
+    if (cast) tab.on('websocket', socket => socket.on('framereceived', ({ payload }) => {
+      const message = JSON.parse(String(payload));
+      if (message.MessageType === 'Play') frames.push(message.Data);
+    }));
+    tab.on('response', response => {
+      const url = new URL(response.url()), request = response.request();
+      if (request.method() !== 'OPTIONS' && /^\/(?:Playlists\/|Sessions\/Playing|Audio\/|(?:Users\/[^/]+\/)?Items(?:\/|$))/iu.test(url.pathname)) {
+        const report = request.method() === 'POST' && /^\/Sessions\/Playing/iu.test(url.pathname)
+          ? request.postDataJSON() as PlayReport : undefined;
+        calls.push({ path: url.pathname, status: response.status(), parent: parameter(url, 'parentid'),
+          item: report?.ItemId, position: report?.PositionTicks });
+      }
+    });
+  });
   const paint = () => page.evaluate(() =>
     new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   const delivered = (path: string, method = 'GET', match = (_url: URL) => true) =>
@@ -91,6 +99,24 @@ async function openMusic(t: TestContext, byGenre = false) {
         && response.request().method() === method && match(url);
     });
 
+  let receiver: { page: Page; sessionId: string; deviceId: string } | undefined;
+  if (cast) {
+    step = 'select a second signed-in music player';
+    receiver = await signIn(fixture.username, fixture.password, fixture.userId, true);
+    await receiver.page.locator('#indexPage a[aria-label="Universal Audio"]').waitFor();
+    const [sessions] = await Promise.all([delivered('/Sessions'),
+      page.getByRole('button', { name: 'Cast to Device', exact: true }).click()]);
+    assert.equal(sessions.status(), 200);
+    const rows: Array<{ Id: string; DeviceId: string; DeviceName: string; Client: string;
+      SupportsRemoteControl: boolean; PlayableMediaTypes: string[] }> = await sessions.json();
+    const target = rows.find(row => row.Id === receiver!.sessionId);
+    assert.ok(target?.SupportsRemoteControl);
+    assert.equal(target.DeviceId, receiver.deviceId);
+    assert.ok(target.PlayableMediaTypes.includes('Audio'));
+    const label = target.DeviceName + ' - ' + target.Client;
+    await page.locator('#app-remote-play-menu:visible').getByRole('menuitem').filter({ hasText: label }).click();
+    await page.locator('button[aria-controls="app-remote-play-active-menu"]:visible').waitFor();
+  }
   step = 'open the music library';
   const music = page.locator('#indexPage a[aria-label="Universal Audio"]');
   await music.waitFor();
@@ -123,7 +149,7 @@ async function openMusic(t: TestContext, byGenre = false) {
     await details.locator('.nameContainer').filter({ hasText: genreName }).waitFor();
     await details.locator('.btnInstantMix:visible').waitFor();
     await paint();
-    return { fixture, page, check, playlistId, genreId, order, calls, details, paint, delivered,
+    return { fixture, page, check, playlistId, genreId, order, calls, details, paint, delivered, receiver, frames,
       progress(value: string) { step = value; } };
   }
   step = 'open playlist in the music library';
@@ -140,9 +166,62 @@ async function openMusic(t: TestContext, byGenre = false) {
   await details.locator('.nameContainer').filter({ hasText: name }).waitFor();
   await details.locator('#childrenContent .listItem').nth(2).waitFor();
   await paint();
-  return { fixture, page, check, playlistId, genreId, order, calls, details, paint, delivered,
+  return { fixture, page, check, playlistId, genreId, order, calls, details, paint, delivered, receiver, frames,
     progress(value: string) { step = value; } };
 }
+
+test('Jellyfin Web casts a music playlist to a second browser and both recordings finish there in order', { timeout: 240000 }, async t => {
+  const { fixture, page, check, playlistId, order, details, delivered, receiver, frames, progress } = await openMusic(t, false, true);
+  assert.ok(receiver);
+  const target = receiver.page;
+  t.after(() => t.diagnostic(JSON.stringify({ frames })));
+  const expected = order.slice(0, 2).map(row => row.Id);
+  const reports = (event: string, id: string) => target.waitForResponse(response => {
+    const url = new URL(response.url()), request = response.request();
+    return url.origin === fixture.origin && url.pathname.toLowerCase() === '/sessions/playing' + event
+      && request.method() === 'POST' && request.postDataJSON()?.ItemId === id
+      && (!event || Number(request.postDataJSON().PositionTicks) >= order.find(row => row.Id === id)!.RunTimeTicks * 0.9);
+  });
+  progress('cast the playlist through the selected player');
+  const [sent, start] = await Promise.all([
+    delivered('/Sessions/' + receiver.sessionId + '/Playing', 'POST'),
+    reports('', expected[0]!),
+    details.locator('.btnPlay:visible').click(),
+  ]);
+  assert.equal(sent.status(), 204);
+  assert.equal(parameter(new URL(sent.url()), 'playcommand'), 'PlayNow');
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0]!.PlayCommand, 'PlayNow');
+  assert.equal(frames[0]!.ControllingUserId, fixture.userId);
+  assert.deepEqual(frames[0]!.ItemIds, expected);
+  const queue = (start.request().postDataJSON() as PlayReport).NowPlayingQueue;
+  assert.deepEqual(queue.map(row => row.Id), expected);
+  assert.equal(new Set(queue.map(row => row.PlaylistItemId)).size, 2);
+  let current = start;
+  for (const [index, id] of expected.entries()) {
+    progress('observe remote decoding and completion of recording ' + (index + 1));
+    assert.equal(current.status(), 204);
+    const started = current.request().postDataJSON() as PlayReport;
+    assert.equal(started.PlaylistItemId, queue[index]!.PlaylistItemId);
+    assert.deepEqual(started.NowPlayingQueue, queue);
+    const [ended, next] = await Promise.all([
+      reports('/stopped', id), index === 0 ? reports('', expected[1]!) : undefined,
+      target.waitForFunction(path => {
+        const audio = document.querySelector<HTMLAudioElement>('audio.mediaPlayerAudio');
+        return audio?.currentSrc && !audio.error && audio.readyState >= 2 && !audio.paused && audio.currentTime > 0
+          && new URL(audio.currentSrc).pathname.toLowerCase() === path;
+      }, '/audio/' + id.toLowerCase() + '/universal'),
+    ]);
+    assert.equal(ended.status(), 204);
+    assert.ok(Number(ended.request().postDataJSON().PositionTicks) >= order[index]!.RunTimeTicks * 0.9);
+    assert.equal(await page.locator('audio.mediaPlayerAudio').evaluateAll(nodes =>
+      nodes.some(value => value instanceof HTMLAudioElement && !value.paused)), false);
+    const saved = await fixture.savedUserData(id) as Array<{ PlayCount: number; Played: boolean }>;
+    assert.ok(saved.length && saved.every(row => row.PlayCount === 1 && row.Played));
+    if (next) current = next;
+  }
+  check({ playlistId, expected, queue, frames });
+});
 
 test('Jellyfin Web manages timed lyrics from the selected playlist member', { timeout: 240000 }, async t => {
   const { fixture, page, check, playlistId, order, details, paint, delivered, progress } = await openMusic(t);
