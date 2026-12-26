@@ -9,6 +9,7 @@ import { LibraryChangedNotifier } from '../sessions/library-changed-notifier.js'
 import { RefreshProgressNotifier } from '../sessions/refresh-progress-notifier.js';
 import { isEmbyClient } from './client-protocol.js';
 import { embySessionEvents } from './emby-session-events.js';
+import { playerCommand, playerSession } from './session-queue-protocol.js';
 import { booleanValue, integerValue } from './binding.js';
 import { baseUrlRedirect, requestIsLocal, requestNetworkInfo, requestPath, requestUrl } from '../network/http-request.js';
 import { failureProperty } from '../core/operation-failure.js';
@@ -282,7 +283,7 @@ export function createWebSocketServer(options: WebSocketOptions) {
     });
   };
   function snapshotPublisher<T>(subscriptionField: SnapshotField, type: string,
-    getData: (auth: SocketAuthentication, locale: LocalizationContext) => Promise<T>,
+    getData: (auth: SocketAuthentication, locale: LocalizationContext, emby: boolean) => Promise<T>,
     project?: (data: T, filter: Subscription, auth: SocketAuthentication, now: number) => T) {
     const active = new WeakMap<SocketConnection, { force: boolean | null }>();
     return (force: boolean) => {
@@ -304,7 +305,7 @@ export function createWebSocketServer(options: WebSocketOptions) {
               if (!due.length) continue;
               const auth = connection.auth;
               let data: T;
-              try { data = await localization.run(connection.locale, () => getData(auth, connection.locale)); }
+              try { data = await localization.run(connection.locale, () => getData(auth, connection.locale, !!connection.embyClient)); }
               catch (error) {
                 for (const subscription of due) unsubscribe(subscriptions, subscription);
                 report(error);
@@ -330,12 +331,12 @@ export function createWebSocketServer(options: WebSocketOptions) {
     const index = subscriptions.indexOf(subscription);
     if (index !== -1) subscriptions.splice(index, 1);
   };
-  const publishSessions = snapshotPublisher('sessionSubscriptions', 'Sessions', async auth => {
+  const publishSessions = snapshotPublisher('sessionSubscriptions', 'Sessions', async (auth, _locale, emby) => {
     const data = await sessions.getSessions(auth);
     const user = auth.User;
-    if (!user || auth.IsApiKey || user.Policy.IsAdministrator) return data;
-    return data.filter(session => sameGuid(session.UserId, user.Id)
+    const visible = !user || auth.IsApiKey || user.Policy.IsAdministrator ? data : data.filter(session => sameGuid(session.UserId, user.Id)
       || session.AdditionalUsers.some(member => sameGuid(member.UserId, user.Id)));
+    return visible.map(session => playerSession(session, emby));
   }, (rows, { dashboard }, auth, now) => {
     if (!dashboard) return rows;
     const { activeWithinSeconds, includeAll, playing } = dashboard;
@@ -482,7 +483,8 @@ export function createWebSocketServer(options: WebSocketOptions) {
               .sort((a, b) => b.lastActivity - a.lastActivity)[0];
             if (!target) return;
             const message = target.embyClient && embyMessage ? embyMessage : { type, data };
-            await localization.run(target.locale, () => send(target, message.type, message.data, id, { signal }));
+            const payload = message.type === 'GeneralCommand' ? playerCommand(message.data, !!target.embyClient) : message.data;
+            await localization.run(target.locale, () => send(target, message.type, payload, id, { signal }));
           }
         };
         controller.detach = sessions.attachController(session.Id, controller);

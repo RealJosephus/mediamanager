@@ -1,5 +1,6 @@
 import type { SessionAuthentication, SessionInfo } from '../sessions/session-contracts.js';
 import type { SessionService } from '../sessions/service.js';
+import { playerSession } from './session-queue-protocol.js';
 
 type PlayerEvent = { EventName: string; SessionInfo?: SessionInfo; PositionTicks?: bigint | null };
 type Subscription = {
@@ -18,7 +19,7 @@ function itemId(item: unknown) {
 // Emby Web's session player consumes a single selected target. A full
 // SessionInfo replaces its player state, while TimeUpdate advances its clock.
 function playerEvent(previous: SessionInfo | undefined, current: SessionInfo, progress: boolean): PlayerEvent {
-  const full = (EventName: string) => ({ EventName, SessionInfo: current });
+  const full = (EventName: string) => ({ EventName, SessionInfo: playerSession(current, true) });
   if (!previous) return full('SessionStarted');
   if (!current.NowPlayingItem && previous.NowPlayingItem) return full('PlaybackStop');
   if (current.NowPlayingItem && (!previous.NowPlayingItem || itemId(previous.NowPlayingItem) !== itemId(current.NowPlayingItem)
@@ -30,10 +31,14 @@ function playerEvent(previous: SessionInfo | undefined, current: SessionInfo, pr
   if (before.IsPaused !== after.IsPaused) changed.push(after.IsPaused ? 'Pause' : 'Unpause');
   if (before.VolumeLevel !== after.VolumeLevel || before.IsMuted !== after.IsMuted) changed.push('VolumeChange');
   if (before.RepeatMode !== after.RepeatMode) changed.push('RepeatModeChange');
+  if (before.PlaybackOrder !== after.PlaybackOrder) changed.push('ShuffleChange');
   if (before.AudioStreamIndex !== after.AudioStreamIndex) changed.push('AudioTrackChange');
   if (before.SubtitleStreamIndex !== after.SubtitleStreamIndex) changed.push('SubtitleTrackChange');
   if (before.CanSeek !== after.CanSeek || before.PlayMethod !== after.PlayMethod
-      || before.PlaybackOrder !== after.PlaybackOrder || before.LiveStreamId !== after.LiveStreamId) changed.push('StateChange');
+      || before.LiveStreamId !== after.LiveStreamId) changed.push('StateChange');
+  if (!changed.length && (previous.NowPlayingQueue.length !== current.NowPlayingQueue.length ||
+      current.NowPlayingQueue.some((item, index) => item?.Id !== previous.NowPlayingQueue[index]?.Id ||
+        item?.PlaylistItemId !== previous.NowPlayingQueue[index]?.PlaylistItemId))) return full('StateChange');
   if (changed.length) return full(changed.length === 1 ? changed[0] : 'StateChange');
   return { EventName: 'TimeUpdate', PositionTicks: after.PositionTicks };
 }

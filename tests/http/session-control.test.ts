@@ -861,21 +861,25 @@ test('Emby Web session events and fallback polling follow only the selected cont
   const viewer = await runtime.users.createUser({ Name: 'RemoteViewer', Password: 'personal-device' });
   const policy = { ...viewer.Policy, EnableRemoteControlOfOtherUsers: false };
   await runtime.users.updatePolicy(viewer.Id, policy);
-  type Session = { Id: string; NowPlayingItem?: { Id: string; Path?: string }; PlayState: { IsPaused: boolean; VolumeLevel: number } };
+  type Session = { Id: string; NowPlayingItem?: { Id: string; Path?: string }; PlaylistIndex?: number; PlaylistLength?: number;
+    SupportedCommands: string[]; PlayState: { IsPaused: boolean; VolumeLevel: number; PlaybackOrder?: string; Shuffle?: boolean } };
   type Update = { EventName: string; SessionInfo?: Session; PositionTicks?: number };
-  async function connect(device: string, admin = false) {
+  async function connect(device: string, admin = false, client = 'Emby Web') {
+    const prefix = client === 'Emby Web' ? '/emby' : '';
     const login = await runtime.authentication.login(admin
       ? { Username: 'CoreFlowAdmin', Pw: 'isolated-core-flow-password' } : { Username: 'RemoteViewer', Pw: 'personal-device' },
-    { Client: 'Emby Web', Device: 'Browser', DeviceId: device, Version: '4.9.5.0' }, { remoteEndPoint: '127.0.0.1' });
-    const headers = { Authorization: `MediaBrowser Client="Emby Web", Device="Browser", DeviceId="${device}", Version="4.9.5.0", Token="${login.AccessToken}"`,
+    { Client: client, Device: 'Browser', DeviceId: device, Version: '4.9.5.0' }, { remoteEndPoint: '127.0.0.1' });
+    const headers = { Authorization: `MediaBrowser Client="${client}", Device="Browser", DeviceId="${device}", Version="4.9.5.0", Token="${login.AccessToken}"`,
       'Content-Type': 'application/json' };
-    const ws = new WebSocket(origin.replace('http', 'ws') + '/emby/socket?api_key=' + login.AccessToken);
+    const ws = new WebSocket(origin.replace('http', 'ws') + prefix + '/socket?api_key=' + login.AccessToken);
     sockets.push(ws);
     const events: Update[] = [], lists: Session[][] = [];
+    const commands: { Name: string; Arguments: Record<string, string>; ControllingUserId: string }[] = [];
     let barriers = 0;
     ws.on('message', raw => {
       const { MessageType, Data } = JSON.parse(raw.toString());
       if (MessageType === 'SessionEvents') events.push(Data);
+      if (MessageType === 'GeneralCommand') commands.push(Data);
       if (MessageType === 'Sessions') lists.push(Data);
       if (MessageType === 'KeepAlive') barriers++;
     });
@@ -887,11 +891,11 @@ test('Emby Web session events and fallback polling follow only the selected cont
       await until(() => barriers > previous);
     }
     async function post(path: string, body: object) {
-      const response = await fetch(origin + '/emby/Sessions/' + path, { method: 'POST', headers, body: JSON.stringify(body) });
+      const response = await fetch(origin + prefix + '/Sessions/' + path, { method: 'POST', headers, body: JSON.stringify(body) });
       assert.equal(response.status, 204, path);
     }
     async function sessions(query: string) {
-      const response = await fetch(origin + '/emby/Sessions?' + query, { headers });
+      const response = await fetch(origin + prefix + '/Sessions?' + query, { headers });
       assert.equal(response.status, 200);
       return await response.json() as Session[];
     }
@@ -902,17 +906,29 @@ test('Emby Web session events and fallback polling follow only the selected cont
       assert.equal(event.EventName, name);
       return event;
     };
-    const capabilities = (enabled: boolean) => post('Capabilities/Full', { SupportsMediaControl: enabled, PlayableMediaTypes: ['Video'] });
+    const capabilities = (enabled: boolean) => post('Capabilities/Full', { SupportsMediaControl: enabled, PlayableMediaTypes: ['Video'],
+      SupportedCommands: [prefix ? 'SetShuffle' : 'SetShuffleQueue'] });
     await capabilities(true);
-    return { id: login.SessionInfo.Id, ws, send, barrier, events, lists, next, post, sessions, poll, capabilities };
+    return { id: login.SessionInfo.Id, ws, send, barrier, events, lists, commands, next, post, sessions, poll, capabilities };
   }
   async function until(ready: () => boolean) {
     const deadline = AbortSignal.timeout(10000);
     while (!ready()) await delay(10, undefined, { signal: deadline });
   }
   const remote = await connect('remote'), screen = await connect('theater'), other = await connect('private-screen', true);
+  const native = await connect('jellyfin', false, 'Jellyfin Web');
+  const grants = 'ControllableByUserId=' + viewer.Id;
+  assert.deepEqual((await remote.sessions(grants)).find(row => row.Id === native.id)?.SupportedCommands, ['SetShuffle']);
+  assert.deepEqual((await native.sessions(grants)).find(row => row.Id === screen.id)?.SupportedCommands, ['SetShuffleQueue']);
+  await remote.post(native.id + '/Command', { Name: 'SetShuffle', Arguments: { Shuffle: true } });
+  await native.post(screen.id + '/Command', { Name: 'SetShuffleQueue', Arguments: { ShuffleMode: 'Sorted' } });
+  await until(() => native.commands.length === 1 && screen.commands.length === 1);
+  const controlling = viewer.Id.replaceAll('-', '');
+  assert.deepEqual(native.commands[0], { Name: 'SetShuffleQueue', Arguments: { ShuffleMode: 'Shuffle' }, ControllingUserId: controlling });
+  assert.deepEqual(screen.commands[0], { Name: 'SetShuffle', Arguments: { Shuffle: 'false' }, ControllingUserId: controlling });
   const id = movie().Id.replaceAll('-', '');
   const playing = { ItemId: id, MediaSourceId: id, PlaySessionId: 'film', PositionTicks: 15000000, CanSeek: true,
+    PlaylistItemId: 'second', NowPlayingQueue: ['first', 'second'].map(PlaylistItemId => ({ Id: id, PlaylistItemId })), Shuffle: false,
     IsPaused: false, VolumeLevel: 42, PlayMethod: 'DirectPlay' };
   const start = (target: string) => remote.send('SessionEventsStart', '100,800,' + target);
   assert.deepEqual(await remote.poll(other.id), []);
@@ -927,6 +943,7 @@ test('Emby Web session events and fallback polling follow only the selected cont
   assert.equal(started?.Id, screen.id);
   assert.equal(started?.NowPlayingItem?.Id, id);
   assert.equal(started?.NowPlayingItem?.Path, undefined);
+  assert.deepEqual([started?.PlayState.Shuffle, started?.PlaylistIndex, started?.PlaylistLength], [false, 1, 2]);
   assert.deepEqual((await remote.poll(screen.id)).map(row => row.Id), [screen.id]);
   assert.deepEqual((await other.sessions('IncludeAllSessionsIfAdmin=true&IsPlaying=true')).map(row => row.Id), [screen.id]);
   assert.ok(!(await other.sessions('IsPlaying=false')).some(row => row.Id === screen.id));
@@ -937,6 +954,19 @@ test('Emby Web session events and fallback polling follow only the selected cont
   playing.PositionTicks += 5000000;
   await screen.post('Playing/Progress', playing);
   assert.deepEqual(await remote.next('TimeUpdate'), { EventName: 'TimeUpdate', PositionTicks: playing.PositionTicks });
+  playing.Shuffle = true;
+  playing.NowPlayingQueue.reverse();
+  await screen.post('Playing/Progress', playing);
+  const reordered = (await remote.next('ShuffleChange')).SessionInfo;
+  assert.deepEqual([reordered?.PlayState.Shuffle, reordered?.PlaylistIndex, reordered?.PlaylistLength], [true, 0, 2]);
+  assert.equal((await remote.poll(screen.id))[0].PlayState.Shuffle, true);
+  const canonical = (await native.sessions(grants)).find(row => row.Id === screen.id)!;
+  assert.equal(canonical.PlayState.PlaybackOrder, 'Shuffle');
+  assert.equal('Shuffle' in canonical.PlayState, false);
+  assert.equal('PlaylistIndex' in canonical, false);
+  playing.NowPlayingQueue.push({ Id: id, PlaylistItemId: 'third' });
+  await screen.post('Playing/Progress', playing);
+  assert.equal((await remote.next('StateChange')).SessionInfo?.PlaylistLength, 3);
   playing.IsPaused = true;
   await screen.post('Playing/Progress', playing);
   assert.equal((await remote.next('Pause')).SessionInfo?.PlayState.IsPaused, true);

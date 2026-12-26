@@ -11,6 +11,7 @@ import { parseInvariantDate } from '../core/invariant-date-parse.js';
 import { failureProperty } from '../core/operation-failure.js';
 import { validateClientCapabilitiesDto } from './client-capabilities-binding.js';
 import { bindSessionsQuery } from './session-management-binding.js';
+import { embyPlaybackReport, playerSession } from './session-queue-protocol.js';
 import { bindDevicesUserId, requiredDeviceId, deviceIds, validateDeviceOptionsBody } from './device-binding.js';
 import { bindUserDataBody } from './user-data-binding.js';
 import type { SpokenPreference } from '../sessions/spoken-preferences.js';
@@ -1098,12 +1099,13 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       context => preference(context, { likes: set ? boolean(context, 'likes', null) : null }));
   }
 
-  add('GET', '/Sessions', context => {
+  add('GET', '/Sessions', async context => {
     const options = bindSessionsQuery(context);
     let { controllableByUserId } = options;
     if (controllableByUserId && /^0{32}$/.test(controllableByUserId)) controllableByUserId = context.auth.UserId;
     if (controllableByUserId && controllableByUserId !== context.auth.UserId && !context.auth.IsAdministrator) throw httpError(403, 'Forbidden');
-    return sessions.getSessions(context.auth, { ...options, controllableByUserId });
+    const rows = await sessions.getSessions(context.auth, { ...options, controllableByUserId });
+    return rows.map(row => playerSession(row, context.embyClient));
   });
   add('POST', '/Sessions/Capabilities/Full', async context => {
     const currentId = await currentSession(context);
@@ -1129,7 +1131,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     add('POST', `/Sessions/Playing${suffix}`, async context => {
       const playSessionId = member(context.body, 'PlaySessionId');
       if (method === 'playbackStopped' && typeof playSessionId === 'string' && playSessionId.trim()) await hls?.stop(context.auth.DeviceId, playSessionId);
-      await sessions[method](await currentSession(context), context.body); return noContent();
+      const report = context.embyClient && method !== 'playbackStopped' ? embyPlaybackReport(context.body) : context.body;
+      await sessions[method](await currentSession(context), report); return noContent();
     }, { body: true });
   }
 }
