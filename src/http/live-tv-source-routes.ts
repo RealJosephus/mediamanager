@@ -10,7 +10,7 @@ import { defaultListingsProviderInfo, type LiveTvSourcesService } from '../libra
 import { clrTrim } from '../metadata/whitespace.js';
 import type { LiveTvTunerService } from '../library/live-tv-tuner-service.js';
 import type { QueryValues } from './binding.js';
-import type { RouteContext, RouteRegistrar } from './route-contracts.js';
+import type { RouteBodyBinder, RouteContext, RouteRegistrar } from './route-contracts.js';
 import type { PluginHost } from '../plugins/host.js';
 
 interface LiveTvSourceRouteServices {
@@ -119,15 +119,15 @@ export function registerLiveTvSourceRoutes(add: RouteRegistrar, { liveTvSources,
       Name: escapeXml(Name || Id || ''), Id: escapeXml(Id ?? ''),
     })) };
   }, elevated);
+  const bindMapping: RouteBodyBinder<ReturnType<typeof bindManagedChannelMapping>> = (body, source, binding) =>
+    binding?.embyClient && liveTvManagement ? bindManagedChannelMapping(body) : bindSetChannelMapping(body, source);
   add('POST', '/LiveTv/ChannelMappings', async context => {
     const { ProviderId, TunerChannelId, ProviderChannelId } = context.body;
     if (context.embyClient && liveTvManagement) {
       return managedChannel(await liveTvManagement.map(TunerChannelId, ProviderId, ProviderChannelId, condition(context), context.signal));
     }
     return liveTvSources.setChannelMapping(ProviderId, TunerChannelId, ProviderChannelId, condition(context));
-  }, { ...elevated, body: true, allowForm: 'emby', bodyParameter: 'dto',
-    bindBody: (body, source, binding) => binding?.embyClient && liveTvManagement
-      ? bindManagedChannelMapping(body) : bindSetChannelMapping(body, source) });
+  }, { ...elevated, body: true, allowForm: 'emby', bodyParameter: 'dto', bindBody: bindMapping });
   if (!liveTvManagement) return;
   add('GET', '/LiveTv/Manage/Channels', async context => {
     if (!context.embyClient) return notFound();
