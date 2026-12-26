@@ -52,6 +52,22 @@ const factories = {
 };
 const imageOwners = Object.keys(factories) as Array<keyof typeof factories>;
 
+test('view shutdown stops a pending user lookup before image selection and preserves plugin cancellation', async () => {
+  const views = new AbortController();
+  const stopped = new Error('View shutdown');
+  let lookups = 0;
+  const artwork = folderArtwork(testDouble<FolderArtworkOptions>({
+    library: { options: {} }, viewShutdown: views.signal,
+    users: { async getUser() { lookups++; views.abort(stopped); return null; } },
+  }));
+  const view = { ...item('UserView'), UserId: id(100) };
+  await assert.rejects(artwork.hasCandidates(view), error => error === stopped);
+  await assert.rejects(artwork.collage(view, {}, null), error => error === stopped);
+  assert.equal(lookups, 1);
+  const revoked = new Error('Plugin stopped');
+  await assert.rejects(artwork.hasCandidates(item('CollectionFolder'), AbortSignal.abort(revoked)), error => error === revoked);
+});
+
 test('UserView skips dynamic images when the instance has no metadata root', async () => {
   const value = { ...item('UserView'), UserId: id(100) };
   const library = { options: { fileSystem: testFileSystem } };
@@ -134,7 +150,10 @@ for (const type of imageOwners) test(`postgres: ${type} images save under the cu
   assert.equal(path.relative(second, current[0].Path).split(path.sep)[0], 'library');
   const currentBytes = await readFile(current[0].Path);
   const fromContext: CoverImage[] = [];
-  assert.equal(await provider.fetch(value, { metadataPath: explicit, images: fromContext }), expectedUpdate);
+  const draining = type === 'CollectionFolder' ? folderProvider(folderArtwork({
+    library, images, viewShutdown: AbortSignal.abort(),
+  }), 'CollectionFolder') : provider;
+  assert.equal(await draining.fetch(value, { metadataPath: explicit, images: fromContext }), expectedUpdate);
   assert.equal(fromContext.length, 1);
   assert.equal(path.relative(explicit, fromContext[0].Path).split(path.sep)[0], 'library');
   const contextBytes = await readFile(fromContext[0].Path);

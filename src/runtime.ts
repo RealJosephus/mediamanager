@@ -982,7 +982,7 @@ export async function createRuntime(options: RuntimeOptions) {
     channelImages: channelImages(channels),
     memberLinks: metadata ? memberLinks(linkedChildren) : undefined,
     externalIdInfos: (item: { Type: string }) => metadataEditor.externalIdInfos(item),
-    folderArtwork: folderArtwork({ library, users, images: metadataImages, shutdown: userViews.refreshSignal }),
+    folderArtwork: folderArtwork({ library, users, images: metadataImages, viewShutdown: userViews.refreshSignal }),
     albumArtwork: albumArtwork({ store, fileSystem, vfs, identityMap, metadataIdentityMap,
       get metadataPath() { return applicationPaths.metadataPath; },
       tempPath: applicationPaths.tempPath, images: metadataImages,
