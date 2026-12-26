@@ -58,8 +58,11 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     return () => { leaving = undefined; };
   }
   const socketEndpoint = fixture.origin.replace(/^http:/u, 'ws:') + '/socket';
-  const restart = { offlineAttempts: 0, authenticated: new Set<string>() };
+  const restart = { offlineAttempts: 0, offlineReads: [] as string[], authenticated: new Set<string>() };
+  const disconnected = new Set<object>(), offlineErrors = new Map<number, string>();
   let stopping: Fixture['application'] | undefined;
+  const offline = () => stopping && fixture.application === stopping
+    && stopping.networkHost.listeners.every(listener => !listener.server.listening);
   function observeRestart() {
     stopping = fixture.application;
     return restart;
@@ -96,17 +99,25 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
         signOutErrors.set(consoleErrors.length, new URL(message.location().url).pathname);
       }
       const refused = /^WebSocket connection to '([^']+)' failed: Error in connection establishment: net::ERR_CONNECTION_REFUSED$/u.exec(text);
-      if (stopping && fixture.application === stopping && refused && refused[1].startsWith(socketEndpoint + '?')
-        && stopping.networkHost.listeners.every(listener => !listener.server.listening)
+      if (offline() && refused && refused[1].startsWith(socketEndpoint + '?')
         && fixture.secrets.has(new URL(refused[1]).searchParams.get('ApiKey') ?? '')) {
         restart.offlineAttempts++;
         return;
+      }
+      if (offline() && text === 'Failed to load resource: net::ERR_CONNECTION_REFUSED'
+        && message.location().url.startsWith(fixture.origin + '/')) {
+        offlineErrors.set(consoleErrors.length, new URL(message.location().url).pathname);
       }
       consoleErrors.push(text.replace(/([?&]ApiKey=)[^&'\s]+/giu, '$1[redacted]'));
     });
     page.on('requestfailed', request => {
       const url = new URL(request.url());
-      requests.push({ origin: url.origin, path: url.pathname, method: request.method(), failure: request.failure()?.errorText });
+      const entry = { origin: url.origin, path: url.pathname, method: request.method(), failure: request.failure()?.errorText };
+      requests.push(entry);
+      if (offline() && entry.origin === fixture.origin && entry.method === 'GET' && entry.failure === 'net::ERR_CONNECTION_REFUSED') {
+        disconnected.add(entry);
+        restart.offlineReads.push(entry.path);
+      }
     });
     page.on('response', response => {
       const url = new URL(response.url());
@@ -164,9 +175,10 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     }));
     t.diagnostic(JSON.stringify({ source: web.receipt.sourceHead, browser: browser.version(),
       page: new URL(page.url()).hash, responses, runtimeErrors, ...details }));
-    const pending = [...rejectedPaths];
+    const remaining = [...rejectedPaths], interrupted = [...restart.offlineReads];
     const unexpected = consoleErrors.filter((_, index) => {
-      const path = signOutErrors.get(index);
+      const pending = offlineErrors.has(index) ? interrupted : remaining;
+      const path = offlineErrors.get(index) ?? signOutErrors.get(index);
       const position = path ? pending.indexOf(path) : -1;
       if (position === -1) return true;
       pending.splice(position, 1);
@@ -174,6 +186,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     });
     assertWebObservationsClean({
       fixture, client, pageErrors, consoleErrors: unexpected, requests,
+      allowedRequestFailure: entry => disconnected.has(entry),
       allowedPageError: (entry: { message?: string; stack?: string }) => entry?.message === 'CancelledError' && /tanstack\.query-core/iu.test(entry?.stack ?? ''),
       ...jellyfinWebObservationPolicy(client, fixture, {
         allowedHttpError: entry => denied.has(entry) || !!expectedMissingResource && entry.origin === fixture.origin

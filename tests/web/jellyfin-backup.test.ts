@@ -75,5 +75,6 @@ test('Jellyfin Web creates, inspects, cancels and then restores a backup across 
   assert.ok(!restored.includes(after.Id));
   assert.equal(responses.filter(r => r.method === 'POST' && r.path.toLowerCase() === '/backup/restore').length, 1);
   assert.ok(restart.authenticated.has(fixture.userId), 'The restored server must accept the dashboard WebSocket again.');
-  check({ archive: manifest.Path, options: manifest.Options, restored: true, offlineAttempts: restart.offlineAttempts });
+  check({ archive: manifest.Path, options: manifest.Options, restored: true,
+    offlineAttempts: restart.offlineAttempts, offlineReads: restart.offlineReads });
 });
