@@ -9,7 +9,7 @@ import type { ResolverControls } from './fixtures/item-resolver.mts';
 
 const collectionContext = { collectionType: 'books' };
 function entry(file: string, kind: 'file' | 'directory' = 'file') {
-  return { identityPath: path.win32.join('Z:\\Private\\Shelf', file), accessPath: '/private/' + file,
+  return { identityPath: path.win32.join('Z:\\Private\\Shelf', file), accessPath: path.posix.join('/private', ...file.split('\\')),
     entry: { name: path.win32.basename(file), kind, version: 'private-storage-version' } };
 }
 
@@ -71,9 +71,13 @@ test('installed directory resolvers use only direct filtered children and cannot
   assert.equal(claims[0].identityPath, child.identityPath);
   assert.deepEqual(claims[0].consumedPaths, [primary.identityPath, child.identityPath]);
   assert.equal(claims[0].draft.Name, 'Installed source');
+  assert.equal(claims[0].accessPath, '/private/Archive/page.xyz');
   const previous = state.observed[0];
   await assert.rejects(previous.children(previous.candidate), /no longer active/);
   assert.equal(reads, 2);
+  await assert.rejects(pipeline.resolve({ collectionContext, candidates: [primary],
+    peekDirectory: () => ({ listing: { deletionSafe: true }, candidates: [{ ...child, accessPath: '/private/Other/page.xyz' }] }),
+  }), /invalid item source/);
 });
 
 test('invalid claims and revoked providers abort the observation before deletion can be reconciled', async t => {
