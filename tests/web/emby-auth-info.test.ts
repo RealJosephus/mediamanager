@@ -334,6 +334,43 @@ async function editAudioPlaylist(page: Page, fixture: WebFixture, waitForView: (
   await menus.first().waitFor();
   assert.deepEqual(await members(), [nativeGuid(song.Id)]);
   steps.push('playlist-removed-second-copy');
+  const playlist = '/emby/items/' + id.toLowerCase();
+  const preview = async () => {
+    await waitForView();
+    await page.locator('.btnMoreCommands:visible').first().click();
+    const [review] = await Promise.all([
+      page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.origin === fixture.origin && url.pathname.toLowerCase() === playlist + '/deleteinfo'
+          && response.request().method() === 'GET';
+      }),
+      page.getByText('Delete', { exact: true }).filter({ visible: true }).first().click(),
+    ]);
+    assert.equal(review.status(), 200);
+    assert.deepEqual(await review.json(), { Paths: [] });
+    await page.locator('[data-id="ok"]:visible').waitFor();
+  };
+  await preview();
+  await page.locator('[data-id="cancel"]:visible').click();
+  await menus.first().waitFor();
+  assert.deepEqual(await members(), [nativeGuid(song.Id)]);
+  steps.push('playlist-delete-cancelled');
+  await preview();
+  const [removed] = await Promise.all([
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === fixture.origin && url.pathname.toLowerCase() === playlist + '/delete'
+        && response.request().method() === 'POST';
+    }),
+    page.locator('[data-id="ok"]:visible').click(),
+  ]);
+  assert.equal(removed.status(), 204);
+  await tracks.waitFor({ state: 'hidden' });
+  assert.deepEqual(await members(), []);
+  const read = (item: string) => fixture.administratorRequest('/Users/' + fixture.userId + '/Items/' + item);
+  assert.equal((await read(id)).status, 404);
+  assert.equal((await read(song.Id)).status, 200);
+  steps.push('playlist-delete-confirmed-and-song-retained');
 }
 
 async function playSeries(page: Page, fixture: WebFixture, waitForView: () => Promise<void>, steps: string[]) {

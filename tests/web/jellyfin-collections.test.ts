@@ -82,7 +82,7 @@ test('Jellyfin Web groups two movies from multi-select, switches editions and se
   check({ primary: primary.Id, alternate: alternate.Id, mutations });
 });
 
-test('Jellyfin Web creates and edits a collection and follows its surviving member in both directions', {
+test('Jellyfin Web creates, edits and deletes a collection without deleting either movie', {
   timeout: 240000,
 }, async t => {
   let step = 'sign in';
@@ -91,7 +91,8 @@ test('Jellyfin Web creates and edits a collection and follows its surviving memb
   const { fixture, page, check } = await administrator(t, undefined, 'collections', tab => {
     tab.on('response', response => {
       const path = new URL(response.url()).pathname, method = response.request().method();
-      if (/^\/Collections(?:\/|$)/iu.test(path) && ['POST', 'DELETE'].includes(method)) {
+      if (/^\/Collections(?:\/|$)/iu.test(path) && ['POST', 'DELETE'].includes(method)
+          || method === 'DELETE' && /^\/Items\/[\da-f-]+$/iu.test(path)) {
         mutations.push({ method, path, status: response.status() });
       }
     });
@@ -196,11 +197,39 @@ test('Jellyfin Web creates and edits a collection and follows its surviving memb
   await title(name);
   await card(second.Id).waitFor();
   assert.equal(await card(first.Id).count(), 0);
+  const remove = async () => {
+    await paint();
+    await itemPage.locator('.btnMoreCommands').click();
+    await page.locator('button[data-id="delete"]:visible').click();
+    await page.locator('.btnOption.button-delete[data-id="ok"]').waitFor();
+  };
+  step = 'cancel collection deletion';
+  await remove();
+  await page.locator('.btnOption[data-id="cancel"]').click();
+  await members([second.Id]);
+  assert.equal(mutations.length, 3);
+  step = 'confirm collection deletion';
+  await remove();
+  const [deleted] = await Promise.all([
+    page.waitForResponse(row => new URL(row.url()).pathname === '/Items/' + id && row.request().method() === 'DELETE'),
+    page.locator('.btnOption.button-delete[data-id="ok"]').click(),
+  ]);
+  assert.equal(deleted.status(), 204);
+  assert.equal((await fixture.administratorRequest('/Users/' + fixture.userId + '/Items/' + id)).status, 404);
+  for (const film of films) {
+    const retained = await fixture.administratorRequest('/Users/' + fixture.userId + '/Items/' + film.Id);
+    assert.equal(retained.status, 200);
+    assert.equal((await retained.json()).Name, film.Name);
+    const parents = await fixture.administratorRequest('/Items/' + film.Id + '/Collections?UserId=' + fixture.userId);
+    assert.equal(parents.status, 200);
+    assert.deepEqual((await parents.json()).Items, []);
+  }
   assert.deepEqual(mutations, [
     { method: 'POST', path: '/Collections', status: 200 },
     { method: 'POST', path, status: 204 },
     { method: 'DELETE', path, status: 204 },
+    { method: 'DELETE', path: '/Items/' + id, status: 204 },
   ]);
   step = 'verified';
-  check({ id, mutations, remaining: second.Id });
+  check({ id, mutations, retained: films.map(film => film.Id) });
 });
