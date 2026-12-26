@@ -1,6 +1,6 @@
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream, ReadableWritablePair as NodeStreamPair } from 'node:stream/web';
-import { buildSignedProxyUrl, confirmsEndOfMedia, createMatroskaStripStream, hasMediaTransform,
+import { buildSignedProxyUrl, confirmsEndOfMedia, createMatroskaStripStream, discardResponse, fetchForRequest, hasMediaTransform,
   matchesMediaValidator, mediaRangeLength, parseKeepTracksParam } from '@mediamanager/proxy';
 import { BinaryResult, binaryStreamResult, isEntityTag } from '../http/binary-result.js';
 import { BindingError, httpError, type QueryValues } from '../http/binding.js';
@@ -202,13 +202,16 @@ async function delegatedUrl(proxy: ProxyCredentials, source: StorageStreamSource
 function proxyResult(target: string, contentType: string | null, original: DeliveryResult, window?: Window) {
   return new BinaryResult(async (request, response) => {
     const lifetime = new AbortController();
+    let opened: Response | undefined;
     const tunneled = binaryStreamResult(async options => {
       const headers = new Headers();
       if (!window && options.rangeHeader) headers.set('Range', options.rangeHeader);
       if (typeof options.ifRange === 'string') headers.set('If-Range', options.ifRange);
       headers.set('Accept-Encoding', 'identity');
       const signal = options.signal ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal;
-      const upstream = await fetch(target, { method: request.method, headers, signal, redirect: 'error' });
+      const upstream = await fetchForRequest(fetch, target, { method: request.method, headers, signal, redirect: 'error' });
+      opened = upstream;
+      signal.throwIfAborted();
       // A stale proxy can return a well-formed 416 for a shorter version.
       // Let the mounted storage determine EOF using the original range and validator.
       if (upstream.status !== 200 && upstream.status !== 206) {
@@ -249,7 +252,13 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
     const opening = setTimeout(() => { if (!response.headersSent) lifetime.abort(); }, 10_000);
     try {
       try { await tunneled.send(request, response); }
-      finally { clearTimeout(opening); lifetime.abort(); }
+      finally {
+        clearTimeout(opening);
+        lifetime.abort();
+        // HEAD and rejected metadata never enter the body iterator. A fetch
+        // implementation may stop observing the signal as soon as it resolves.
+        if (opened && !opened.bodyUsed) discardResponse(opened);
+      }
     } catch (error) {
       if (request.aborted || response.headersSent || response.destroyed) throw error;
       await original.send(request, response);

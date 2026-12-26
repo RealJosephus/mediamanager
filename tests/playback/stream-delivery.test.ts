@@ -249,6 +249,57 @@ test('server relays release stalled, malformed and abandoned bodies without expi
   }
 });
 
+test('a late proxy open and unused HEAD or rejected bodies are released without delaying storage', { timeout: 15000 }, async t => {
+  const client = fetch;
+  const late = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  const released: string[] = [];
+  const requests: string[] = [];
+  let fallbacks = 0;
+  const storage: Pick<VirtualFileSystem, 'resolveStreamDelivery' | 'openResponse'> = {
+    async resolveStreamDelivery() {
+      return { mode: 'proxy-via-server', source: { url: 'https://storage.example/movie.mkv', redirectAllowed: false } };
+    },
+    async openResponse() {
+      fallbacks++;
+      return { statusCode: 200, headers: { 'content-length': '5' }, stream: [Buffer.from('local')], close() {} };
+    },
+  };
+  const source = await listen(t, createServer(async (req, res) => {
+    try {
+      const delivery = await negotiateStreamDelivery(storage, '/movie.mkv', 'video/x-matroska', { route: 'auto' },
+        { url: 'https://edge.example/', signingSecret: 'stream-delivery-fixture-signing-key' });
+      await delivery.send(req, res);
+    } catch { res.destroy(); }
+  }));
+  const unused = (name: string) => new Response(new ReadableStream<Uint8Array>({
+    cancel() { released.push(name); return new Promise<void>(() => {}); },
+  }, { highWaterMark: 0 }), { headers: { 'Content-Length': '5', 'X-Stream-Strip-Mode': name === 'invalid' ? 'unknown' : 'server-proxy' } });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(globalThis, 'fetch', async (_target: unknown, init: RequestInit) => {
+    requests.push(init.method ?? '');
+    if (requests.length === 1) {
+      started.resolve();
+      return late.promise;
+    }
+    return unused(init.method === 'HEAD' ? 'head' : 'invalid');
+  });
+  const opening = client(source);
+  await started.promise;
+  t.mock.timers.tick(10000);
+  assert.equal(await (await opening).text(), 'local');
+  assert.equal(await (await client(source)).text(), 'local');
+  const head = await client(source, { method: 'HEAD' });
+  assert.equal(head.headers.get('x-stream-strip-mode'), 'proxy-via-server');
+  assert.equal(head.headers.get('content-length'), '5');
+  assert.equal(await head.text(), '');
+  late.resolve(unused('late'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(released, ['invalid', 'head', 'late']);
+  assert.deepEqual(requests, ['GET', 'GET', 'HEAD']);
+  assert.equal(fallbacks, 2);
+});
+
 test('a stalled proxy falls back only before the first byte and disconnects abandoned reads', { timeout: 45000 }, async t => {
   const pending = Promise.withResolvers<void>(), abandoned = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>(), fail = Promise.withResolvers<void>();
