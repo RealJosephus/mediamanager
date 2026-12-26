@@ -14,6 +14,106 @@ function parameter(url: URL, name: string) {
   return [...url.searchParams].find(([key]) => key.toLowerCase() === name)?.[1];
 }
 
+test('Jellyfin Web saves episode visibility and reopens a watched successor on Home and the complete Next Up list', {
+  timeout: 240000,
+}, async t => {
+  let step = 'create a completed series with a recent replay';
+  const seen: Array<{ status: number; rewatch?: string; cutoff?: string; resumable?: string }> = [];
+  t.after(() => t.diagnostic(JSON.stringify({ step, seen })));
+  const episodes: Episode[] = [];
+  const { fixture, page, client, check } = await administrator(t, async server => {
+    const show = server.media?.item;
+    assert.ok(show);
+    const response = await server.administratorRequest('/Shows/' + show.Id + '/Episodes?UserId=' + server.userId);
+    assert.equal(response.status, 200);
+    episodes.push(...(await response.json()).Items);
+    assert.deepEqual(episodes.map(row => row.IndexNumber), [1, 2, 3]);
+    const day = 86400000;
+    for (const [index, ago] of [[0, 30], [1, 29], [2, 28], [0, 3]] as const) {
+      const date = new Date(Date.now() - ago * day).toISOString().replace(/\D/gu, '').slice(0, 14);
+      const mark = await server.administratorRequest('/Users/' + server.userId + '/PlayedItems/' + episodes[index]!.Id +
+        '?datePlayed=' + date, { method: 'POST' });
+      assert.equal(mark.status, 200);
+      assert.equal((await mark.json()).Played, true);
+    }
+    const results = async (options: string) => {
+      const read = await server.administratorRequest('/Shows/NextUp?UserId=' + server.userId + options);
+      assert.equal(read.status, 200);
+      return ((await read.json()).Items as Episode[]).map(row => row.Id);
+    };
+    assert.deepEqual(await results('&EnableRewatching=false'), []);
+    assert.deepEqual(await results('&EnableRewatching=true'), [episodes[1]!.Id]);
+    assert.deepEqual(await results('&EnableRewatching=true&NextUpDateCutoff=' + new Date().toISOString().slice(0, 10)), []);
+  }, 'series', tab => tab.on('response', response => {
+    const url = new URL(response.url());
+    if (url.pathname.toLowerCase() === '/shows/nextup' && response.request().method() === 'GET') {
+      seen.push({ status: response.status(), rewatch: parameter(url, 'enablerewatching'),
+        cutoff: parameter(url, 'nextupdatecutoff'), resumable: parameter(url, 'enableresumable') });
+    }
+  }));
+  step = 'save display preferences in the original client';
+  await page.locator('#indexPage a[aria-label="Web Shows"]').waitFor();
+  await page.locator('button[aria-controls="app-user-menu"]').click();
+  await page.locator('#app-user-menu a[href="#/mypreferencesmenu"]').click();
+  await page.locator('a.lnkDisplayPreferences:visible').click();
+  const form = page.locator('#displayPreferencesPage');
+  const missing = form.locator('input[name="displayMissingEpisodes"]');
+  const rewatch = form.locator('input[name="enableRewatchingInNextUp"]');
+  const days = form.locator('input[name="maxDaysForNextUp"]');
+  assert.equal(await missing.isChecked(), false);
+  assert.equal(await rewatch.isChecked(), false);
+  assert.equal(await days.inputValue(), '365');
+  await missing.check();
+  await rewatch.check();
+  await days.fill('7');
+  const posted = (path: RegExp) => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === fixture.origin && path.test(url.pathname) && response.request().method() === 'POST';
+  });
+  const [account, display] = await Promise.all([
+    posted(/^\/Users(?:\/[^/]+)?\/Configuration$/iu), posted(/^\/DisplayPreferences\/usersettings$/iu),
+    form.locator('button[type="submit"]').click(),
+  ]);
+  assert.equal(account.status(), 204);
+  assert.equal(display.status(), 204);
+  assert.equal(account.request().postDataJSON().DisplayMissingEpisodes, true);
+  const accountRead = await fixture.administratorRequest('/Users/' + fixture.userId);
+  assert.equal((await accountRead.json()).Configuration.DisplayMissingEpisodes, true);
+  for (const key of ['maxDaysForNextUp', 'enableRewatchingInNextUp']) {
+    assert.equal(Object.hasOwn(display.request().postDataJSON().CustomPrefs, key), false);
+    assert.deepEqual(await fixture.savedPreference(key), []);
+  }
+
+  step = 'read the watched successor on the dated home shelf';
+  const next = (home: boolean) => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === fixture.origin && url.pathname.toLowerCase() === '/shows/nextup' && response.request().method() === 'GET'
+      && parameter(url, 'enablerewatching') === 'true' && Boolean(parameter(url, 'nextupdatecutoff')) === home;
+  });
+  const expectedDate = () => page.evaluate(() => {
+    const date = new Date();
+    date.setDate(date.getDate() - 7);
+    return date.toISOString().slice(0, 10);
+  });
+  const before = await expectedDate();
+  const [shelf] = await Promise.all([next(true), page.goto(client.origin + '/index.html#/home')]);
+  assert.equal(shelf.status(), 200);
+  const homeUrl = new URL(shelf.url());
+  const cutoff = parameter(homeUrl, 'nextupdatecutoff');
+  assert.ok(cutoff === before || cutoff === await expectedDate());
+  assert.equal(parameter(homeUrl, 'enableresumable'), 'false');
+  const successor = episodes[1]!;
+  assert.deepEqual(((await shelf.json()).Items as Episode[]).map(item => [item.Id, item.UserData.Played]), [[successor.Id, true]]);
+  const card = '.card[data-id="' + successor.Id + '"]';
+  await page.locator('#indexPage ' + card).first().waitFor();
+  step = 'open the full list without the home cutoff';
+  const [full] = await Promise.all([next(false), page.locator('#indexPage a[href*="type=nextup"]').click()]);
+  assert.equal(full.status(), 200);
+  assert.deepEqual(((await full.json()).Items as Episode[]).map(item => item.Id), [successor.Id]);
+  await page.locator('.page:visible:has(.itemsViewSettingsContainer) ' + card).first().waitFor();
+  check({ step, successor: successor.Id, cutoff });
+});
+
 test('Jellyfin Web marks an episode watched and starts the series queue at the new Next Up item', {
   timeout: 240000,
 }, async t => {
