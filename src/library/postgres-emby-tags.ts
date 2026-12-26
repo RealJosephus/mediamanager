@@ -81,6 +81,7 @@ export async function queryEmbyTags(db: PostgresDatabase, plan: ItemQuerySql, pa
   const clean = `${sql.projection('tag."CleanValue"')} COLLATE "C"`;
   const conditions = ['tag."Type" = 4', 'tag."Value" IS NOT NULL', 'octet_length(tag."Value") > 0'];
   if (page.ids?.length) conditions.push(`${sql.guidKey('tag."ItemValueId"')} = ANY(${bind(page.ids.map(idKey))}::text[])`);
+  if (page.mediaIds?.length) conditions.push(`${sql.guidKey('link."ItemId"')} = ANY(${bind(page.mediaIds.map(idKey))}::text[])`);
   if (page.searchTerm) {
     // The full-text endpoint needs two characters in the whole query.
     // A one-letter prefix still participates alongside another word.

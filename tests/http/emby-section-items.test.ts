@@ -64,7 +64,7 @@ const { source, records }: { source: typeof import('./fixtures/emby-home-section
 const { identities } = source;
 const newId = () => nativeGuid(randomUUID());
 
-async function seed(database: PostgresDatabase, runtime: Awaited<ReturnType<typeof createTestRuntime>>, root: string) {
+async function seed(database: PostgresDatabase, runtime: Awaited<ReturnType<typeof createTestRuntime>>, root: string, withMovieGenres: boolean) {
   const keys = new Map<string, string>();
   const userRoot = await runtime.libraryScanHost!.getUserRootFolder();
   const base = (Id: string, type: string, Name: string, fields: Parameters<typeof postgresTestRow>[1]) => postgresTestRow('BaseItems', {
@@ -93,7 +93,7 @@ async function seed(database: PostgresDatabase, runtime: Awaited<ReturnType<type
         TopParentId: folderId, ParentId: folderId, IsFolder: false, RunTimeTicks: 10000000n, MediaType: movie ? 'Video' : 'Audio',
         Path: path.join(root, name, title + (movie ? '.mkv' : '.wav')),
         ...key === '6' ? { Genres: identities.selectors.Genres.Name, Tags: 'Sports|Repeat|' + identities.selectors.Tags.Name } : {},
-        ...movie ? { Studios: identities.selectors.Studios.Name } : {},
+        ...movie ? { Studios: identities.selectors.Studios.Name, ...withMovieGenres ? { Genres: 'Travel|Expedition' } : {} } : {},
       }));
       ancestors.push(postgresTestRow('AncestorIds', { ItemId: id, ParentItemId: folderId }));
     }
@@ -110,6 +110,13 @@ async function seed(database: PostgresDatabase, runtime: Awaited<ReturnType<type
     values.push({ ItemValueId, Type: type, Value: Name, CleanValue: Name.toLowerCase() });
     mappings.push({ ItemValueId, ItemId: native(item) });
   }
+  if (withMovieGenres) for (const Name of ['Travel', 'Expedition']) {
+    const Id = newId(), ItemValueId = newId();
+    keys.set(Name, Id);
+    rows.push(base(Id, 'Genre', Name, { IsFolder: false }));
+    values.push({ ItemValueId, Type: 2, Value: Name, CleanValue: Name.toLowerCase() });
+    mappings.push({ ItemValueId, ItemId: native('17') });
+  }
   await database.insertBatch('BaseItems', rows);
   await database.insertBatch('AncestorIds', ancestors);
   await database.insertBatch('ItemValues', values);
@@ -124,7 +131,7 @@ function itemState({ Id, Name, Type, RunTimeTicks, IsFolder, MediaType, UserData
   return { Id, Name, Type, RunTimeTicks, IsFolder, MediaType, Played, IsFavorite, PlaybackPositionTicks, PlayCount };
 }
 
-async function setup(t: TestContext, { withCollections = false } = {}) {
+async function setup(t: TestContext, { withCollections = false, withMovieGenres = false } = {}) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'mediamanager-section-items-')));
   const options = { serverId: wireGuid(randomUUID()), networkConfiguration: { BaseUrl: '/media' },
     configuration: { IsStartupWizardCompleted: true }, programDataPath: path.join(root, 'program'), configurationDirectoryPath: path.join(root, 'config') };
@@ -149,19 +156,19 @@ async function setup(t: TestContext, { withCollections = false } = {}) {
   const login = async (user: typeof reader) => (await runtime!.authentication.login({ Username: user.Name, Pw: password },
     { Client: 'Emby Web', Device: 'Controlled browser', DeviceId: user.Id, Version: '1.0' })).AccessToken;
   const readerToken = await login(reader), otherToken = await login(other);
-  const { native, wire } = await seed(database, runtime, root);
+  const { native, wire } = await seed(database, runtime, root, withMovieGenres);
   const policy = requireFixture(await runtime.users.getUser(reader.Id), 'persisted reader').Policy;
   const access = (folders: string[]) => runtime!.users.updatePolicy(reader.Id,
     { ...policy, EnableAllFolders: false, EnabledFolders: folders.map(native) });
   await access(Object.keys(identities.libraryNames));
   await runtime.userData.update(reader.Id, native('6'), { Played: true, IsFavorite: true, PlayCount: 0 });
   const request = async (route: string, token: string, body?: Section | PositionChange | { Ids: (string | null)[]; NewIndex?: number },
-    method = body ? 'POST' : 'GET') => {
+    method = body ? 'POST' : 'GET', version?: string) => {
     const port = runtime!.networkHost.listeners.find(listener => listener.scheme === 'http')!.port;
     const url = new URL('http://127.0.0.1:' + port + '/media/emby' + route);
     if (body) url.searchParams.set('reqformat', 'json');
     const reply = await fetch(url, { method, body: body && JSON.stringify(body), signal: t.signal,
-      headers: { Authorization: 'Emby Client="Emby Web", Token="' + token + '"', Accept: 'application/json',
+      headers: { Authorization: 'Emby Client="Emby Web", Token="' + token + '"' + (version ? ', Version="' + version + '"' : ''), Accept: 'application/json',
         'Content-Type': body ? 'text/plain' : 'application/json' } });
     return { status: reply.status, type: reply.headers.get('content-type'), text: await reply.text() };
   };
@@ -234,17 +241,19 @@ test('Emby section moves reproduce final positions, selection order, ignored tar
   assert.deepEqual(await order(), ['latestmediablock', ...survivors.slice(0, 3)]);
 });
 
-test('Emby saved choices use selector IDs under the current library policy', { timeout: 120000 }, async t => {
-  const { request, options, access, reader, readerToken, wire, native } = await setup(t);
+test('Emby saved choices use selector IDs under the current library policy', { timeout: 180000 }, async t => {
+  const { request, options, access, reader, readerToken, wire, native } = await setup(t, { withMovieGenres: true });
   // Official run 51897320495 distinguishes the identity of a label from
   // the identity of the media linking it. Parent access is still mandatory.
-  for (const [route, group, type] of [
-    ['MusicGenres', 'Genres', 'MusicGenre'], ['Studios', 'Studios', 'Studio'], ['Tags', 'Tags', undefined],
+  for (const [route, { Id, Name }, type, source] of [
+    ['MusicGenres', identities.selectors.Genres, 'MusicGenre', '6'],
+    ['Studios', identities.selectors.Studios, 'Studio', '17'],
+    ['Tags', identities.selectors.Tags, undefined, '6'],
+    ['Genres', { Id: 'Travel', Name: 'Travel' }, 'Genre', '17'],
   ] as const) {
-    const { Id, Name } = identities.selectors[group];
-    const find = async (query: string) => {
+    const find = async (query: string, version = '4.10.1.0') => {
       const result = await request('/' + route + '?UserId=' + reader.Id +
-        '&Recursive=true&EnableImages=false&EnableUserData=false&Limit=1&' + query, readerToken);
+        '&Recursive=true&EnableImages=false&EnableUserData=false&Limit=1&' + query, readerToken, undefined, 'GET', version);
       assert.equal(result.status, 200, route + ' ' + result.text);
       return JSON.parse(result.text);
     };
@@ -253,7 +262,7 @@ test('Emby saved choices use selector IDs under the current library policy', { t
     assert.deepEqual(await find('Ids=' + wire(Id)), expected, route);
     // Official run 51902682154 resolves the ID by label type as well as by
     // the type of media using that label. Both respect library visibility.
-    const media = group === 'Studios' ? 'Movie' : 'Audio', entity = type ?? 'Tag';
+    const media = source === '17' ? 'Movie' : 'Audio', entity = type ?? 'Tag';
     const byId = 'Ids=' + wire(Id) + '&SortBy=SortName&SortOrder=Ascending&EnableTotalRecordCount=true';
     for (const types of [media, entity, media + ',' + entity]) {
       assert.deepEqual(await find(byId + '&IncludeItemTypes=' + types), expected, route + ' by ' + types);
@@ -263,11 +272,36 @@ test('Emby saved choices use selector IDs under the current library policy', { t
     assert.deepEqual(await find('Ids=' + native('6')), empty, route);
     assert.deepEqual(await find('Ids=' + wire('6') + ',' + native(Id) + '&IncludeItemTypes=Audio,Movie'), expected, route);
     assert.deepEqual(await find('Ids=' + wire(Id) + '&StartIndex=1'), empty, route);
-    await access([group === 'Studios' ? '3' : '15']);
+    // Runs 51906274411 and 51906270404 separate the outer selector from
+    // the source items. In 4.11 Ids selects the latter, even without OuterIds.
+    const outer = 'OuterIds=' + wire(Id) + '&IncludeItemTypes=' + media;
+    const linked = outer + '&Ids=' + native(source);
+    const modern = (query: string) => find(query, '4.11.0.28');
+    for (const version of ['4.10.1.0', '4.11.0.28']) {
+      assert.deepEqual(await find(outer, version), expected, route + ' saved ' + version);
+      assert.deepEqual(await find('OuterIds=' + native(source), version), empty, route + ' unrelated ' + version);
+      assert.deepEqual(await find(outer + '&SearchTerm=Nonexistent', version), empty, route + ' search ' + version);
+      assert.deepEqual(await find(outer + '&StartIndex=1', version), empty, route + ' page ' + version);
+      if (route === 'Genres') {
+        assert.deepEqual(await find(outer.replace(wire(Id), wire(Id) + ',' + wire('Expedition')) +
+          '&StartIndex=1&SortBy=SortName&SortOrder=Ascending', version), { Items: [match], TotalRecordCount: 2 });
+      }
+    }
+    assert.deepEqual(await find(linked), empty, route + ' legacy Ids');
+    assert.deepEqual(await find(outer + '&Ids=' + wire(Id)), expected);
+    assert.deepEqual(await modern(linked), expected, route + ' source and label');
+    assert.deepEqual(await modern(outer + '&Ids=' + wire('5')), empty);
+    assert.deepEqual(await modern(outer + '&Ids=' + wire(Id)), empty);
+    assert.deepEqual(await modern(byId), empty);
+    assert.deepEqual(await modern(linked + '&ParentId=' + wire(source === '17' ? '3' : '15')), empty);
+    await access([source === '17' ? '3' : '15']);
     assert.deepEqual(await find('Ids=' + wire(Id)), empty, route + ' with library access revoked');
     assert.deepEqual(await find(byId + '&IncludeItemTypes=' + entity), empty, route + ' type with access revoked');
+    assert.deepEqual(await find(outer), empty, route + ' saved with access revoked');
+    assert.deepEqual(await modern(linked), empty, route + ' source with access revoked');
     await access(Object.keys(identities.libraryNames));
     assert.deepEqual(await find('Ids=' + wire(Id)), expected, route + ' with library access restored');
+    assert.deepEqual(await modern(linked), expected, route + ' source with access restored');
   }
 });
 

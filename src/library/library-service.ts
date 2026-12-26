@@ -315,7 +315,7 @@ interface DiscoveryRequest extends Readonly<Record<string, unknown>> {
   limit?: number;
 }
 interface NamedDiscoveryRequest extends DiscoveryRequest {
-  namedQuery?: PostgresItemQuery & { studios?: readonly string[] };
+  namedQuery?: PostgresItemQuery & { studios?: readonly string[]; mediaIds?: readonly string[] };
   includeItemTypes?: readonly string[];
   excludeItemTypes?: readonly string[];
   isFavorite?: boolean;
@@ -2548,7 +2548,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         extra.studioids = ids;
       }
       const mediaQuery = { includeitemtypes: input.includeItemTypes ?? [], excludeitemtypes: input.excludeItemTypes ?? [],
-        mediatypes: extra.mediatypes ?? [] };
+        mediatypes: extra.mediatypes ?? [], ids: extra.mediaIds };
       const nameFields = ['ids', 'tags', 'officialratings', 'genres', 'genreids', 'studioids', 'years', 'isplayed',
         'isfavorite', 'likes', 'favoriteorlikes', 'sortby', 'sortorder'] as const;
       const nameQuery: PostgresItemQuery = {

@@ -217,8 +217,16 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const id = optionalRequestUserId(context, requestedId);
     return id && !/^0{32}$/.test(id) ? await users.getUser(id) : null;
   }
-  const choiceIds = (context: QueryContext) => commaStringValues(context.query, 'ids').filter(Boolean)
-    .map(id => guidValue(id, 'ids', ''));
+  // Both generations of Emby Web send OuterIds when restoring a label.
+  // In 4.11 Ids switched from the label to the media linked to it. Keep
+  // unversioned consumers on the original contract advertised by the server.
+  const choiceIds = ({ auth, query }: UserContext) => {
+    const read = (key: string) => commaStringValues(query, key).filter(Boolean).map(id => guidValue(id, key, ''));
+    const ids = read('ids'), outer = read('outerIds');
+    const version = /^4\.(\d+)(?:\.|$)/u.exec(auth.Version ?? '');
+    if (version && Number(version[1]) >= 11) return { ids: outer, mediaIds: ids };
+    return { ids: ids.length ? ids : outer };
+  };
   // Emby accepts the label's own type here. Other types restrict the media
   // that link to the label. Jellyfin binds the whole list as media types.
   const choiceMediaTypes = (context: UserContext, kind: string) =>
@@ -226,7 +234,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       .filter(type => !context.embyClient || type !== kind);
   const embyTagsPage = (context: RouteContext): EmbyTagPage => ({
     ...embyListOptions(context.query), enableTotalRecordCount: boolean(context, 'enableTotalRecordCount', true), facet: 'tags',
-    ids: choiceIds(context),
+    ...choiceIds(context),
     startsWith: query(context, 'nameStartsWith'), lowerBound: query(context, 'nameStartsWithOrGreater'),
     upperBound: query(context, 'nameLessThan'),
   });
@@ -760,7 +768,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   add('GET', '/Studios', async context => {
     const input = {
       ...controllerDtoOptions(context),
-      ...(context.embyClient ? { namedQuery: { ids: choiceIds(context) } } : {}),
+      ...(context.embyClient ? { namedQuery: choiceIds(context) } : {}),
       parentId: guid(context, 'parentId'),
       startIndex: integer(context, 'startIndex'), limit: integer(context, 'limit'),
       includeItemTypes: choiceMediaTypes(context, 'Studio'),
@@ -808,7 +816,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     try {
       const filterQuery = new URLSearchParams([...context.query].filter(([key]) => allowed.has(key.toLowerCase())));
       const namedQuery: ReturnType<typeof parseQuery> & { mediatypes?: string[] } = parseQuery(filterQuery, { allowNegativePaging: true });
-      if (context.embyClient && !artist) namedQuery.ids = choiceIds(context);
+      if (context.embyClient && !artist) Object.assign(namedQuery, choiceIds(context));
       input.namedQuery = namedQuery;
       if (artist) {
         const filters = commaEnums(context, 'filters', itemFilterNames).map(String)
