@@ -1150,6 +1150,7 @@ export class PluginHost {
       const settings = record.package.manifest.mediamanager.settings;
       return { Name: manifest.name, Version: nativePluginVersion(manifest.version),
         ...(includeNodeDetails && { NodePackage: { id, version: manifest.version, digest: record.package.digest, enabled: record.enabled,
+          extensions: this.#summary(id, record).extensions.sort(),
           ...(settings && { settings: structuredClone(settings) }) } }),
         ConfigurationFileName: null, Description: manifest.description, Id: manifest.guid, CanUninstall: true,
         HasImage: Boolean(manifest.imagePath), Status: manifest.status };

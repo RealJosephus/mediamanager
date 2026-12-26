@@ -229,6 +229,10 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
  assert.deepEqual(defaults.EnabledMissingEpisodeLibraries,[]);
  assert.deepEqual(await (await request('GET','/Plugins/'+pluginGuid('m3u')+'/Configuration')).json(),{allowedPrivateOrigins:[]});
  const detailed=await (await request('GET','/Plugins?includeNodeDetails=true')).json();
+ assert.ok(JSON.parse(listedBody).every((row: object) => !Object.hasOwn(row, 'NodePackage')));
+ const extensions = (id: string) => detailed.find((row: {Id: string}) => row.Id === pluginGuid(id)).NodePackage.extensions;
+ assert.deepEqual(extensions('book-items'), ['itemResolver']);
+ assert.deepEqual(extensions('nfo'), ['context', 'metadata', 'recordingNfo']);
  const tmdbFields=detailed.find((plugin: { Id: string })=>plugin.Id===pluginGuid('tmdb')).NodePackage.settings;
  assert.deepEqual(tmdbFields.map((field: { id: string })=>field.id).sort(),Object.keys(defaults).sort());
  assert.equal(tmdbFields.find((field: { id: string })=>field.id==='TmdbApiKey').kind,'secret');
@@ -243,6 +247,7 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
  const ordinary=await runtime!.users.createUser({Name:'Plugin reader'});
  const login=await runtime!.authentication.login({Username:'Plugin reader',Pw:''},{Client:'test',Device:'test',DeviceId:'reader',Version:'1'});
  assert.equal((await request('GET','/Plugins',undefined,true,{token:login.AccessToken,failureStatus:403})).status,403);
+ assert.equal((await request('GET','/Plugins?includeNodeDetails=true',undefined,true,{token:login.AccessToken,failureStatus:403})).status,403);
  assert.ok(ordinary.Id);
  t.diagnostic('Management authorization checked.');
  for (const connection of [
