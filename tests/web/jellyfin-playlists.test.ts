@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
 import type { Page } from 'playwright';
 import { administrator } from './fixtures/dashboard/administrator.mts';
@@ -150,7 +151,7 @@ async function openMusic(t: TestContext, byGenre = false, cast = false) {
     await details.locator('.nameContainer').filter({ hasText: genreName }).waitFor();
     await details.locator('.btnInstantMix:visible').waitFor();
     await paint();
-    return { fixture, page, check, playlistId, genreId, order, calls, details, paint, delivered, receiver, frames,
+    return { fixture, page, check, signIn, playlistId, genreId, order, calls, details, paint, delivered, receiver, frames,
       progress(value: string) { step = value; } };
   }
   step = 'open playlist in the music library';
@@ -167,9 +168,84 @@ async function openMusic(t: TestContext, byGenre = false, cast = false) {
   await details.locator('.nameContainer').filter({ hasText: name }).waitFor();
   await details.locator('#childrenContent .listItem').nth(2).waitFor();
   await paint();
-  return { fixture, page, check, playlistId, genreId, order, calls, details, paint, delivered, receiver, frames,
+  return { fixture, page, check, signIn, playlistId, genreId, order, calls, details, paint, delivered, receiver, frames,
     progress(value: string) { step = value; } };
 }
+
+test('Jellyfin Web honors an ordinary listener’s private playlist grant when moving and removing linked songs', { timeout: 240000 }, async t => {
+  const { fixture, check, signIn, playlistId, order, progress } = await openMusic(t);
+  const path = '/Playlists/' + playlistId;
+  const password = randomUUID();
+  fixture.secrets.add(password);
+  const created = await fixture.administratorRequest('/Users/New', { method: 'POST', body: { Name: 'Listener', Password: password } });
+  assert.equal(created.status, 200);
+  const listener = await created.json();
+  assert.equal(listener.Policy.IsAdministrator, false);
+  const grant = path + '/Users/' + listener.Id;
+  const ids = order.map(song => song.Id);
+  const linked = path + '/Items';
+  const rows = (page: Page) => page.locator('#itemDetailPage:visible #childrenContent .listItem');
+  const response = (page: Page, route: string, method = 'GET') => page.waitForResponse(r => {
+    const url = new URL(r.url());
+    return url.origin === fixture.origin && url.pathname.toLowerCase() === route.toLowerCase() && r.request().method() === method;
+  });
+  async function visit(edit: boolean) {
+    progress('open the shared playlist with edit permission ' + edit);
+    const updated = await fixture.administratorRequest(grant, { method: 'POST', body: { CanEdit: edit } });
+    assert.equal(updated.status, 204);
+    const { page } = await signIn(listener.Name, password, listener.Id);
+    await page.locator('#indexPage a[aria-label="Universal Audio"]').click();
+    await page.locator('button[aria-controls="library-view-menu"]').click();
+    await page.getByRole('menuitem', { name: 'Playlists', exact: true }).click();
+    const link = page.locator('.card[data-id="' + playlistId + '"]:visible .cardText a').first();
+    const [access, content] = await Promise.all([response(page, grant), response(page, linked), link.click()]);
+    assert.equal(access.status(), 200);
+    assert.deepEqual(await access.json(), { UserId: listener.Id, CanEdit: edit });
+    assert.equal(content.status(), 200);
+    assert.deepEqual((await content.json()).Items.map((item: Song) => item.Id), ids);
+    await rows(page).nth(2).waitFor();
+    assert.equal(await rows(page).locator('.listViewDragHandle').count(), edit ? 3 : 0);
+    return page;
+  }
+  const reader = await visit(false);
+  const more = (page: Page, index: number) => rows(page).nth(index).locator('button.listItemButton:has(.more_vert)').click();
+  await more(reader, 1);
+  await reader.locator('button[data-id="playallfromhere"]:visible').waitFor();
+  assert.equal(await reader.locator('button[data-id="removefromplaylist"]:visible').count(), 0);
+  await reader.keyboard.press('Escape');
+  const editor = await visit(true);
+  const single = ids[1]!, repeated = ids[0]!;
+  async function edit(index: number, command: string, route: string, expected: string[]) {
+    progress('edit linked songs using ' + command);
+    await more(editor, index);
+    const [write, read] = await Promise.all([
+      response(editor, route, command === 'removefromplaylist' ? 'DELETE' : 'POST'), response(editor, linked),
+      editor.locator('button[data-id="' + command + '"]:visible').click()
+    ]);
+    assert.equal(write.status(), 204);
+    if (command === 'removefromplaylist') assert.equal(parameter(new URL(write.url()), 'entryids'), repeated);
+    assert.equal(read.status(), 200);
+    assert.deepEqual((await read.json()).Items.map((song: Song) => song.Id), expected);
+    await editor.waitForFunction(result => {
+      const current = Array.from(document.querySelectorAll('#itemDetailPage #childrenContent .listItem'));
+      return result.length === current.length && current.every((item, i) => item.getAttribute('data-id') === result[i]);
+    }, expected);
+  }
+  await edit(1, 'movetobottom', linked + '/' + single + '/Move/2', [repeated, repeated, single]);
+  await edit(2, 'movetotop', linked + '/' + single + '/Move/0', [single, repeated, repeated]);
+  // Jellyfin addresses playlist links by media ID. Removing one ID removes
+  // both copies. Emby occurrence commands have a different contract.
+  await edit(1, 'removefromplaylist', linked, [single]);
+  progress('verify owner readback and revoke sharing');
+  const saved = await fixture.administratorRequest(linked + '?userId=' + fixture.userId);
+  assert.equal(saved.status, 200);
+  assert.deepEqual((await saved.json()).Items.map((song: Song) => song.Id), [single]);
+  assert.equal((await fixture.administratorRequest(grant, { method: 'DELETE' })).status, 204);
+  const shares = await fixture.administratorRequest(path + '/Users');
+  assert.equal(shares.status, 200);
+  assert.deepEqual(await shares.json(), []);
+  check({ playlistId, ids, listener: listener.Id });
+});
 
 test('Jellyfin Web casts a playlist folder and the second browser decodes both songs in native remote sort order', { timeout: 240000 }, async t => {
   const { fixture, page, check, playlistId, order, details, delivered, receiver, frames, progress } = await openMusic(t, false, true);
