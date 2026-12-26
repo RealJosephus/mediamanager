@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
-import { administrator } from './fixtures/dashboard/administrator.mts';
+import { administrator, selectDashboardFile } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
@@ -71,18 +71,8 @@ test('Jellyfin Web selects a server certificate, updates network settings and st
     await page.goto(client.origin + '/index.html#/dashboard/networking');
     const panel = page.locator('#networkingPage');
     const selected = panel.locator('input[name="CertificatePath"]');
-    await selected.locator('..').getByRole('button').click();
-    const picker = page.locator('#txtDirectoryPickerPath');
-    await picker.waitFor({ state: 'visible' });
-    await page.locator('.lnkDirectory').filter({ hasText: root }).click();
-    await page.locator('.lnkDirectory').filter({ hasText: 'TLS & local' }).click();
-    await page.locator('.lnkFile').filter({ hasText: 'Dashboard certificate.pfx' }).click();
-    assert.equal(await picker.inputValue(), filename);
-    const [validated] = await Promise.all([posted('/Environment/ValidatePath'),
-      page.locator('form').filter({ has: picker }).locator('button[type="submit"]').click()]);
-    assert.equal(validated.status(), 204);
-    await picker.waitFor({ state: 'hidden' });
-    assert.equal(await selected.inputValue(), filename);
+    await selectDashboardFile(page, fixture.origin, selected.locator('..').getByRole('button'), selected,
+      root, 'TLS & local', path.basename(filename));
     phase = 'save network configuration';
     await panel.locator('input[name="CertificatePassword"]').fill(password);
     await panel.locator('input[name="InternalHttpPort"]').fill(new URL(fixture.origin).port);

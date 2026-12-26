@@ -3,13 +3,33 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { chromium, type Page, type Request } from 'playwright';
+import { chromium, type Locator, type Page, type Request } from 'playwright';
 import { failureProperty } from '../../../../src/core/operation-failure.js';
 import { browserInputs } from '../../../../tools/validation/browser-inputs.ts';
 import { jellyfinWebInputs } from '../../../../tools/validation/jellyfin-web-inputs.ts';
 import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservationPolicy, serveWebClient, type WebLibrary } from '../../web-fixture.ts';
 
 type Fixture = Awaited<ReturnType<typeof createWebServerFixture>>;
+
+export async function selectDashboardFile(page: Page, origin: string, button: Locator, field: Locator, root: string, ...segments: string[]) {
+  const filename = path.join(root, ...segments);
+  await button.click();
+  const picker = page.locator('#txtDirectoryPickerPath');
+  await picker.waitFor({ state: 'visible' });
+  for (const directory of [root, ...segments.slice(0, -1)]) {
+    await page.locator('.lnkDirectory').filter({ hasText: directory }).click();
+  }
+  await page.locator('.lnkFile').filter({ hasText: path.basename(filename) }).click();
+  assert.equal(await picker.inputValue(), filename);
+  const [validated] = await Promise.all([page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === origin && url.pathname.toLowerCase() === '/environment/validatepath' && response.request().method() === 'POST';
+  }), page.locator('form').filter({ has: picker }).locator('button[type="submit"]').click()]);
+  assert.equal(validated.status(), 204);
+  assert.equal(validated.request().postDataJSON().Path, filename);
+  await picker.waitFor({ state: 'hidden' });
+  assert.equal(await field.inputValue(), filename);
+}
 
 export async function waitForDashboardQueryExpiry(root: string, signal: AbortSignal) {
   const policy = await readFile(path.join(root, 'source/src/utils/query/queryClient.ts'), 'utf8');
