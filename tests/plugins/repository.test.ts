@@ -192,6 +192,74 @@ test('a package can publish a typed editor without publishing settings values or
   assert.deepEqual(restarted.get('preferences').configuration, overrides);
 });
 
+test('Emby discovers, upgrades, cancels and removes catalog packages without changing the Jellyfin representation', async t => {
+  const { root, request, host } = await pluginHttpFixture(t);
+  const repository = path.join(root, 'catalog');
+  async function publish(folder: string, version: string, changelog: string) {
+    const directory = path.join(repository, folder);
+    await mkdir(directory, { recursive: true });
+    for (const [file, bytes] of Object.entries(files)) await writeFile(path.join(directory, file), bytes);
+    await writeFile(path.join(directory, 'package.json'), JSON.stringify({ ...manifest, version,
+      mediamanager: { ...manifest.mediamanager, changelog } }));
+  }
+  await publish('first', '1.2.3', 'First release');
+  assert.equal((await request('POST', '/Repositories', [
+    { Name: 'Releases', Url: pathToFileURL(repository).href, Enabled: true },
+  ])).status, 204);
+  const read = async (path: string) => {
+    const response = await request('GET', path);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const [native] = await read('/Packages');
+  const [pkg] = await read('/emby/Packages?TargetSystems=Server&IsAdult=false&PackageType=UserInstalled');
+  assert.equal(pkg.guid, native.guid);
+  assert.equal(pkg.targetSystem, 'Server');
+    assert.equal(pkg.owner, 'Unknown');
+  assert.equal(pkg.shortDescription, manifest.description);
+  assert.equal(pkg.versions[0].versionStr, '1.2.3');
+  assert.equal(pkg.versions[0].classification, 'Release');
+  assert.equal(pkg.versions[0].description, 'First release');
+  assert.equal(Object.hasOwn(native, 'targetSystem'), false);
+  assert.equal(Object.hasOwn(native.versions[0], 'versionStr'), false);
+  const selector = 'AssemblyGuid=' + pkg.guid;
+  assert.deepEqual(await read('/emby/Packages/Example?' + selector), pkg);
+  assert.deepEqual(await read('/emby/Packages?TargetSystems=Client'), []);
+  const updates = '/emby/Packages/Updates?PackageType=UserInstalled';
+  assert.deepEqual(await read(updates), []);
+  const install = '/emby/Packages/Installed/Example?' + selector + '&version=';
+  const remove = '/Plugins/' + pkg.guid + '/Delete', cancel = '/Packages/Installing/' + pkg.guid + '/Delete';
+  assert.equal((await request('POST', cancel)).status, 404);
+  assert.equal((await request('POST', '/emby' + cancel, undefined, 'viewer')).status, 403);
+  assert.equal((await request('POST', install + '1.2.3&updateClass=Beta')).status, 404);
+  const started = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const off = host.catalog.subscribe(async event => {
+    if (event.type === 'PackageInstalling') { started.resolve(); await resume.promise; }
+  });
+  const first = request('POST', install + '1.2.3&updateClass=Release');
+  try {
+      await Promise.race([started.promise, first.then(result => assert.fail('Installation ended before admission: ' + result.status))]);
+    assert.equal((await request('POST', '/emby' + cancel)).status, 204);
+  } finally { off(); resume.resolve(); }
+  assert.equal((await first).status, 409);
+  assert.deepEqual(host.nativeList(), []);
+  assert.equal((await request('POST', install + '1.2.3&updateClass=Release')).status, 204);
+  await publish('second', '1.10.0', 'Updated editor');
+  const [upgrade] = await read(updates);
+  assert.equal(upgrade.assemblyGuid, pkg.guid);
+  assert.equal(upgrade.versionStr, '1.10.0');
+  assert.equal(upgrade.description, 'Updated editor');
+  assert.equal((await request('POST', install + '1.10.0&updateClass=Release')).status, 204);
+  assert.deepEqual(await read(updates), []);
+  await publish('fork', '1.10.0', 'Conflicting build');
+  assert.equal((await request('POST', install + '1.10.0&updateClass=Release')).status, 409);
+  assert.equal((await request('POST', remove)).status, 404);
+  assert.equal((await request('POST', '/emby' + remove, undefined, 'viewer')).status, 403);
+  assert.equal(host.get('example').version, '1.10.0');
+  assert.equal((await request('POST', '/emby' + remove)).status, 204);
+  assert.deepEqual(host.nativeList(), []);
+});
+
 test('Jellyfin repository and plugin HTTP actions persist, authenticate and operate on the selected Node release', async t => {
   const { root, host, store, request } = await pluginHttpFixture(t), repository = path.join(root, 'repository');
   await mkdir(path.join(repository, 'example'), { recursive: true });

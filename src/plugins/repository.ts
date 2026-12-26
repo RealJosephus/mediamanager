@@ -30,6 +30,8 @@ export interface PluginInstallSelection {
   version?: string | null;
   repositoryUrl?: string | null;
   checksum?: string;
+  /** A client without a repository selector cannot choose between distinct builds of the same version. */
+  requireUniqueBuild?: boolean;
   /** null pins a first installation. Omitted for ordinary Jellyfin requests. */
   installed?: InstalledSelection | null;
   serverVersion?: string;
@@ -60,7 +62,7 @@ interface CatalogRelease {
   repositoryUrl: string;
 }
 
-interface CatalogPackage {
+export interface CatalogPackage {
   name: string;
   guid: string;
   description: string;
@@ -108,6 +110,16 @@ function descending(a: string, b: string) {
     if (difference) return difference;
   }
   return 0;
+}
+export function newerPluginReleases(packages: readonly CatalogPackage[],
+  installed: readonly { Id: string; Version: string | null }[]) {
+  const versions = new Map(installed.map(row => [row.Id, row.Version]));
+  return packages.flatMap(pkg => {
+    const current = versions.get(pkg.guid);
+    if (!current) return [];
+    const releases = pkg.versions.filter(release => descending(release.version, current) < 0);
+    return releases.length ? [{ ...pkg, versions: releases }] : [];
+  });
 }
 export function compatiblePluginAbi(targetAbi: unknown, serverVersion = '13.0.0') {
   if (!targetAbi) return true;
@@ -308,7 +320,8 @@ export class PluginCatalog {
     }
     return [...packages.values()].map(pkg => ({ ...pkg, versions: pkg.versions.sort((a, b) => descending(a.version, b.version)) }));
   }
-  async install(repositories: PluginRepositories, { name, guid, installationId, version, repositoryUrl, checksum, installed, serverVersion = '13.0.0' }: PluginInstallSelection,
+  async install(repositories: PluginRepositories, { name, guid, installationId, version, repositoryUrl, checksum, installed,
+    requireUniqueBuild, serverVersion = '13.0.0' }: PluginInstallSelection,
     signal: AbortSignal = new AbortController().signal) {
     this.#lifetime.signal.throwIfAborted();
     if (installationId && !guid) throw failure(400, 'A scoped installation requires a package GUID.');
@@ -327,6 +340,10 @@ export class PluginCatalog {
       if (checksum !== undefined && (candidates.length !== 1 || selected?.version.checksum !== checksum))
         throw failure(409, 'The reviewed plugin release is no longer available or unique.');
       if (!selected) throw failure(404, 'Compatible Node plugin package not found.');
+      if (requireUniqueBuild && candidates.some(other => other.version.version === selected.version.version
+        && (other.id !== selected.id || other.version.checksum !== selected.version.checksum))) {
+        throw failure(409, 'Choose a repository for this plugin version.');
+      }
       return selected;
     };
     let byName: CatalogEntry | undefined, key: string;

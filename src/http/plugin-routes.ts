@@ -8,6 +8,7 @@ import { StorageError } from '../storage/errors.js';
 import { publicConfiguration } from '../storage/management.js';
 import type { PluginRepositoryConfiguration, ServerConfigurationStore, ServerConfigurationValues } from '../core/server-configuration-store.js';
 import type { PluginHost } from '../plugins/host.js';
+import { newerPluginReleases, type CatalogPackage } from '../plugins/repository.js';
 import type { ParsedRequestBody } from './binding.js';
 import type { RouteContext, RouteParameters, RouteRegistrar } from './route-contracts.js';
 
@@ -29,6 +30,19 @@ function packageVersion(value: string | undefined) {
   const parsed = parseConfigurationVersion(value);
   if (!parsed) throw new BindingError('version', 'A numeric plugin version is required.');
   return parsed;
+}
+
+// Emby Web hides installation for non-server packages and posts the selected
+// versionStr / classification pair. The catalog admits numeric releases only.
+function embyPackage(pkg: CatalogPackage) {
+  const versions = pkg.versions.map(release => ({ ...release, versionStr: release.version,
+    classification: 'Release', description: release.changelog }));
+  // Emby interprets an absent owner as its own team and skips confirmation
+  // for several internal accounts. Node package authors are self-declared.
+  const author = pkg.owner.trim();
+  const owner = !author ? 'Unknown' : /^(?:emby|luke|ebr|softworkz)$/iu.test(author) ? author + ' (Node)' : author;
+  return { ...pkg, owner, targetSystem: 'Server', packageType: 'UserInstalled', shortDescription: pkg.description,
+    isPremium: false, isAdult: false, versions };
 }
 
 interface PluginStorage {
@@ -146,15 +160,34 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     return id;
   };
   add('GET', '/Plugins', protect(context => plugins.nativeList(booleanValue(queryValue(context.query, 'includeNodeDetails'), 'includeNodeDetails', false))), options);
-  add('GET','/Packages',protect(context=>plugins.catalog.list(repositories(),context.signal,services.serverVersion)),options);
+  add('GET','/Packages',protect(async context=>{
+    if (context.embyClient) {
+      const targets = queryValue(context.query, 'targetSystems');
+      if (queryValue(context.query, 'packageType')?.toLowerCase() === 'system'
+        || targets && !targets.split(',').some(target => target.trim().toLowerCase() === 'server')) return [];
+    }
+    const packages = await plugins.catalog.list(repositories(), context.signal, services.serverVersion);
+    return context.embyClient ? packages.map(embyPackage) : packages;
+  }),options);
   add('GET','/Packages/{name}',protect(async (context: RouteContext<undefined, undefined, RouteParameters & { name: string }>)=>{
     const guid = packageId(context), name = context.params.name.toLowerCase();
-    const packages: readonly { guid?: string; name: string }[] = await plugins.catalog.list(repositories(),context.signal,services.serverVersion);
+    const updateType = context.embyClient && !guid && name === 'updates'
+      ? queryValue(context.query, 'packageType')?.toLowerCase() : undefined;
+    if (updateType === 'system') return [];
+    const packages = await plugins.catalog.list(repositories(),context.signal,services.serverVersion);
+    if (updateType === 'userinstalled') {
+      return newerPluginReleases(packages, plugins.nativeList()).map(pkg => {
+        const info = embyPackage(pkg);
+        return { ...info, ...info.versions[0], assemblyGuid: info.guid };
+      });
+    }
     const found = packages.find(pkg => guid ? pkg.guid === guid : pkg.name.toLowerCase() === name);
     if (!found) throw httpError(404,'Compatible Node plugin package not found.');
-    return found;
+    return context.embyClient ? embyPackage(found) : found;
   }),options);
   add('POST','/Packages/Installed/{name}',protect(async context=>{
+    const classification = context.embyClient ? queryValue(context.query, 'updateClass') : undefined;
+    if (classification && classification.toLowerCase() !== 'release') throw httpError(404, 'Plugin release channel not found.');
     const reviewed = queryValue(context.query, 'checksum');
     const previous = selectedInstallation(context);
     const installOnly = booleanValue(queryValue(context.query, 'installOnly'), 'installOnly', false);
@@ -163,15 +196,18 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     const receipt = await plugins.catalog.install(repositories(), { name: context.params.name, guid: packageId(context), installationId: installationId(context),
       version: packageVersion(queryValue(context.query,'version')), repositoryUrl: queryValue(context.query,'repositoryUrl'),
       ...(reviewed !== undefined && { checksum: checksum(reviewed) }),
-      installed: installOnly ? null : previous,
+      installed: installOnly ? null : previous, requireUniqueBuild: context.embyClient,
       serverVersion: services.serverVersion },
     context.signal);
     return details ? receipt : noContent();
   }),{...options,abortOnDisconnect:true});
-  add('DELETE','/Packages/Installing/{packageId}',protect(context=>{
+  const cancelPackage = protect((context: RouteContext) => {
+    if (context.request.method === 'POST' && !context.embyClient) throw httpError(404, 'Route not found.');
     plugins.catalog.cancel(guidValue(context.params.packageId,'packageId'), installationId(context));
     return noContent();
-  }),options);
+  });
+  add('DELETE','/Packages/Installing/{packageId}',cancelPackage,options);
+  add('POST','/Packages/Installing/{packageId}/Delete',cancelPackage,options);
   add('GET','/Repositories',protect(context => configurationSnapshot(context, 'repositories', repositories())),
     { ...options, corsExposeHeaders: ['ETag'] });
   add('POST','/Repositories',protect(async (context: RouteContext<PluginRepositoryConfiguration[], undefined>)=>{
@@ -232,10 +268,13 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
       installed: installedSelection(installedDigest, enabled), serverVersion: services.serverVersion });
     return noContent();
   }),body);
-  add('DELETE','/Plugins/{pluginId}',protect(async (context: PluginRouteContext)=>{
+  const removePlugin = protect(async (context: PluginRouteContext)=>{
+    if (context.request.method === 'POST' && !context.embyClient) throw httpError(404, 'Route not found.');
     await plugins.uninstall(installed(context), undefined, selectedInstallation(context));
     return noContent();
-  }),options);
+  });
+  add('DELETE','/Plugins/{pluginId}',removePlugin,options);
+  add('POST','/Plugins/{pluginId}/Delete',removePlugin,options);
   add('DELETE','/Plugins/{pluginId}/Cache',protect(async context=>{
     const expected = selectedInstallation(context);
     if (!expected) return plugins.clearCache(context.params.pluginId);
