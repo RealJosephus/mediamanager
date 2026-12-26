@@ -1,10 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeLanguage, selectDefaultTracks } from '../../src/library/media-streams.js';
+import { normalizeLanguage, projectStream, selectDefaultTracks } from '../../src/library/media-streams.js';
 import { inheritedOriginalLanguage } from '../../src/library/dto.js';
 import type { DtoItem } from '../../src/library/dto-contracts.js';
 import { newNativeItemEntity, cloneNativeItemEntity, withItemLocalization } from '../../src/library/native-item-entity.js';
 import { idKey, mapRecord } from '../../src/library/records.js';
+
+test('stream projection translates bibliographic codes and retains regional and legacy tags', () => {
+  for (const [source, expected] of [['Chi', 'zho'], ['fre', 'fra'], ['zh-hans', 'zh-hans'], ['pob', 'pob'],
+    ['und', 'und'], ['xx-private', 'xx-private'], [null, null]]) {
+    assert.equal(projectStream({ StreamType: 'Audio', StreamIndex: 1, Language: source }).Language, expected);
+  }
+});
 
 test('original language assignment, mapping and cloning use the same initialized culture table', async () => {
   const type = 'MediaBrowser.Controller.Entities.TV.Series';

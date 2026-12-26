@@ -11,6 +11,7 @@ export interface CultureInfo {
 
 const claimed = new Set<string>();
 const index = new Map<string, CultureInfo>();
+const bibliographic = new Map<string, string>();
 export const cultures: readonly CultureInfo[] = readFileSync(new URL('./resources/iso6392.txt', import.meta.url), 'utf8')
   .split(/\r?\n/u).filter(line => line.trim()).flatMap(line => {
     const parts = line.split('|');
@@ -18,6 +19,10 @@ export const cultures: readonly CultureInfo[] = readFileSync(new URL('./resource
     if (!parts[3].trim()) return [];
     const tag = parts[2].trim() ? parts[2] : '';
     const codes = parts[1].trim() ? [parts[0], parts[1]] : [parts[0]];
+    if (parts[1].trim()) {
+      const alias = ordinalIgnoreCaseKey(parts[1]);
+      if (!bibliographic.has(alias)) bibliographic.set(alias, parts[0]);
+    }
     // The first entry claims a shared code. Later regional variants expose
     // their tag first so language pickers can distinguish them.
     const key = ordinalIgnoreCaseKey(parts[0]);
@@ -43,4 +48,9 @@ for (const [name, tag] of Object.entries(legacyLanguageTags)) {
 
 export function findLanguage(value: unknown): CultureInfo | null {
   return typeof value === 'string' && value ? index.get(ordinalIgnoreCaseKey(value)) ?? null : null;
+}
+
+/** ISO 639-2/B to 639-2/T, preserving channel tags and unknown stream codes. */
+export function streamLanguage(value: string | null | undefined) {
+  return value ? bibliographic.get(ordinalIgnoreCaseKey(value)) ?? value : value;
 }

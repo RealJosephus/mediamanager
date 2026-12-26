@@ -1,6 +1,6 @@
 import { withNativeFloats } from '../core/json.js';
 import { applySubtitleIndexDefaults, hasStreamType } from '../media-execution/input.js';
-import { findLanguage } from '../core/languages.js';
+import { findLanguage, streamLanguage } from '../core/languages.js';
 import phrasesResource from './resources/stream-phrases.json' with { type: 'json' };
 import type { PostgresDatabase } from '../database/postgres.js';
 
@@ -183,8 +183,7 @@ export function projectStream(row: MediaStreamRow, options: StreamProjectionOpti
   for (const name of columns) copyStreamColumn(stream, row, name);
   for (const name of streamFlags) stream[name] = Boolean(row[name]);
   if (stream.Path && options.expandPath) stream.Path = options.expandPath(stream.Path);
-  const translated = cultures.find(entry => entry.bibliographic && equal(entry.bibliographic, stream.Language));
-  if (translated) stream.Language = translated.term;
+  stream.Language = streamLanguage(stream.Language);
   localizeMediaStream(stream, options);
   [stream.VideoRange, stream.VideoRangeType] = videoColorRange(stream);
   if (stream.RpuPresentFlag === 1 && stream.BlPresentFlag === 1 && knownDolbyProfiles.has(stream.DvProfile)) {
