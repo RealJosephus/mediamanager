@@ -16,7 +16,7 @@ import { browserInputs } from '../../tools/validation/browser-inputs.ts';
 import { embyWebInputs } from '../../tools/validation/emby-web-inputs.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
 import { assertWebObservationsClean, createWebServerFixture, serveWebClient } from './web-fixture.ts';
-import { trackEmbyView } from './fixtures/emby-connection.mts';
+import { embyRegistrationPolicy, trackEmbyView } from './fixtures/emby-connection.mts';
 import { installFilmCatalog } from './fixtures/dashboard/film-catalog.mts';
 
 export const requiredValidationServices = ['browser', 'embyWeb', 'currentNativeSqlite', 'postgres'];
@@ -1360,24 +1360,9 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'spo
     await Promise.all(resourceChecks);
     assert.deepEqual(report.infoErrors, []);
     assert.deepEqual(report.externalScriptErrors, []);
-    const isRegistration = (entry: { origin?: unknown; path?: unknown }) => entry.origin === 'https://mb3admin.com'
-      && entry.path === '/admin/service/registration/validateDevice';
-    const registrationResponses = report.requests.filter(entry => isRegistration(entry) && entry.method === 'POST'
-      && (entry.status === 401 || entry.status === 404));
-    const remainingResponses = [...registrationResponses];
-    const unexpectedConsole = report.consoleErrors.filter(entry => {
-      if (!isRegistration(entry)) return true;
-      const status = entry.text === 'Failed to load resource: the server responded with a status of 401 (Unauthorized)' ? 401
-        : entry.text === 'Failed to load resource: the server responded with a status of 404 (Not Found)' ? 404 : undefined;
-      if (status === undefined) return true;
-      const index = remainingResponses.findIndex(response => response.status === status);
-      if (index < 0) return true;
-      remainingResponses.splice(index, 1);
-      return false;
-    });
     assertWebObservationsClean({
-      fixture, client, pageErrors: report.pageErrors, consoleErrors: unexpectedConsole, requests: report.requests,
-      allowedHttpError: entry => isRegistration(entry) && 'method' in entry && entry.method === 'POST' && (entry.status === 401 || entry.status === 404),
+      fixture, client, pageErrors: report.pageErrors, requests: report.requests,
+      ...embyRegistrationPolicy(report.requests, report.consoleErrors),
     });
     assert.ok(report.sockets.every(socket => socket.errors.length === 0));
   } catch (error) {

@@ -197,6 +197,17 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     return structuredClone(stored ?? defaultCapabilities());
   }
 
+  getDeviceAddresses() {
+    const addresses = new Map<string, string>();
+    const activity = new Map<string, string>();
+    for (const { DeviceId, RemoteEndPoint, LastActivityDate } of this.#sessions.values()) {
+      if (!RemoteEndPoint || LastActivityDate <= (activity.get(DeviceId) ?? '')) continue;
+      activity.set(DeviceId, LastActivityDate);
+      addresses.set(DeviceId, RemoteEndPoint);
+    }
+    return addresses;
+  }
+
   getDeviceIdsWithoutPersistentIdentifier() {
     return [...this.#capabilities]
       .filter(([, capabilities]) => capabilities.SupportsPersistentIdentifier === false)

@@ -197,5 +197,73 @@ test('device listing, options and deletion match the recorded native controller 
       assert.equal((await call('/Devices?id=' + id, { method: 'DELETE' })).status, 204);
       assert.equal((await call('/Devices/Info?id=' + id)).status, 404);
     });
+    await t.test('Emby pages one device per reported ID, shares names with Jellyfin and revokes every login', async () => {
+      const reported = 'shared tv & mobile';
+      const login = async (device: string, owner = false) => {
+        now = new Date(now.getTime() + 300000);
+        const account = owner ? { Username: 'DeviceAdmin', Pw: 'admin-password' } : { Username: 'DeviceReader', Pw: 'reader-password' };
+        const session = await runtime.authentication.login(account,
+          { Client: 'DeviceTest', Device: 'Device', DeviceId: device, Version: '1' }, { remoteEndPoint: '127.0.0.1' });
+        return { token: session.AccessToken, device };
+      };
+      const list = async (query = '') => {
+        const result = await call('/emby/Devices' + query);
+        assert.equal(result.status, 200);
+        assert.doesNotMatch(JSON.stringify(result.body), /AccessToken|RegistrationId|DateCreated|Revision|StartIndex|Capabilities/u);
+        return fixtureArray(result.body, 'Items').map(row => fixtureObject(row));
+      };
+      const first = await login(reported);
+      const find = async () => {
+        const rows = (await list('?Limit=100')).filter(row => row.ReportedDeviceId === reported);
+        assert.equal(rows.length, 1);
+        return rows[0];
+      };
+      const key = fixtureString(await find(), 'Id');
+      assert.match(key, /^[1-9]\d*$/u);
+      const second = await login(reported, true);
+      const row = await find();
+      assert.equal(row.Id, key);
+      assert.equal(row.Name, 'Device');
+      assert.equal(row.LastUserId, adminUser.Id);
+      assert.equal(row.IpAddress, '127.0.0.1');
+      const nativeDevices = fixtureArray((await call('/Devices')).body, 'Items');
+      assert.equal(nativeDevices.filter(device => fixtureObject(device).Id === reported).length, 2);
+      assert.equal((await call('/emby/Devices/Info?Id=' + key, first)).status, 403);
+      assert.equal((await call('/emby/Devices/Options?Id=' + key, first)).status, 403);
+      assert.deepEqual((await call('/emby/Devices/Options?Id=' + key)).body, {});
+      assert.equal((await call('/Devices/Options?Id=' + encodeURIComponent(reported))).status, 404);
+      const rename = (target: string, CustomName: string) => call('/emby/Devices/Options?Id=' + encodeURIComponent(target),
+        { method: 'POST', source: JSON.stringify({ CustomName }) });
+      assert.equal((await rename(key, 'Alpine')).status, 204);
+      assert.equal((await find()).Name, 'Alpine');
+      assert.deepEqual((await call('/emby/Devices/Options?Id=' + encodeURIComponent(reported))).body, { CustomName: 'Alpine' });
+      assert.equal(fixtureObject((await call('/emby/Devices/Info?Id=' + key)).body).ReportedDeviceId, reported);
+      assert.equal(fixtureObject((await call('/Devices/Info?Id=' + encodeURIComponent(reported))).body).CustomName, 'Alpine');
+      const page = await call('/emby/Devices?SortBy=Name&SortOrder=Ascending&Limit=1');
+      assert.equal(fixtureObject(page.body).TotalRecordCount, 2);
+      assert.equal(fixtureObject(page.body, 'Items', 0).Id, key);
+      assert.equal((await list('?SortBy=Name&StartIndex=1&Limit=1'))[0].ReportedDeviceId, 'management-admin');
+      assert.deepEqual((await call('/emby/Devices?StartIndex=7&Limit=1')).body, { Items: [], TotalRecordCount: 0 });
+      assert.equal((await call('/emby/Devices?StartIndex=-1')).status, 400);
+      assert.equal((await rename(reported, '')).status, 204);
+      assert.equal((await find()).Name, 'Device');
+      const remove = (id: string) => call('/emby/Devices/Delete?Id=' + encodeURIComponent(id), { method: 'POST' });
+      const collision = await login(key);
+      assert.equal((await rename(key, 'Wrong name')).status, 409);
+      assert.equal((await remove(key)).status, 409);
+      assert.equal((await call('/Users/Me', collision)).status, 200);
+      assert.equal((await call('/Devices?Id=' + key, { method: 'DELETE' })).status, 204);
+      assert.equal((await call('/Users/Me', collision)).status, 401);
+      for (const login of [first, second]) assert.equal((await call('/Users/Me', login)).status, 200);
+      assert.equal((await remove(key)).status, 204);
+      for (const login of [first, second]) assert.equal((await call('/Users/Me', login)).status, 401);
+      assert.deepEqual((await list()).map(entry => entry.ReportedDeviceId), ['management-admin']);
+      const later = await login(key);
+      assert.equal((await remove(key)).status, 204);
+      assert.equal((await call('/Users/Me', later)).status, 200);
+      const next = (await list()).find(entry => entry.ReportedDeviceId === key);
+      assert.equal((await remove(fixtureString(next, 'Id'))).status, 204);
+      assert.equal((await call('/Users/Me', later)).status, 401);
+    });
   } finally { await runtime.close(); }
 });

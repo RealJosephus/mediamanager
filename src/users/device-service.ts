@@ -5,6 +5,7 @@ import type { UserPolicy } from './native.js';
 import type { PostgresStore } from '../database/query-contracts.js';
 import type { DeviceDatabase, DeviceOptionRow, DeviceRow } from './device-contracts.js';
 import type { SessionCapabilities } from '../sessions/binding.js';
+import { embyDirectory, resolveEmbyDevices, type EmbyDevicePage } from './emby-device-query.js';
 
 interface DeviceProjection extends Pick<DeviceRow, 'DeviceName' | 'DeviceId' | 'UserId' | 'AppName' | 'AppVersion' | 'DateLastActivity'> {
   LastUserName?: string | null;
@@ -13,7 +14,7 @@ interface DeviceProjection extends Pick<DeviceRow, 'DeviceName' | 'DeviceId' | '
 
 type EncodedDeviceProjection = {
   [Field in keyof DeviceProjection]: Exclude<DeviceProjection[Field], string> | Buffer
-} & { __TotalRecordCount?: bigint | number | string; RegistrationId: number; DateCreated: Buffer };
+} & { __TotalRecordCount?: bigint | number | string; RegistrationId: number; DateCreated: Buffer; WebId?: number | string };
 
 const registrationFields = `d."Id" AS "RegistrationId", d."DateCreated", d."DeviceName", d."DeviceId", d."UserId",
   d."AppName", d."AppVersion", d."DateLastActivity", u."Username" AS "LastUserName", device_option."CustomName"`;
@@ -23,6 +24,8 @@ const registrationJoin = `FROM "Devices" d
     SELECT o."CustomName" FROM "DeviceOptions" o
     WHERE o."DeviceId" = d."DeviceId" ORDER BY o."Id" ASC LIMIT 1
   ) device_option ON TRUE`;
+const webDirectory = `SELECT DISTINCT ON (d."DeviceId") ${registrationFields},
+  min(d."Id") OVER (PARTITION BY d."DeviceId") AS "WebId" ${registrationJoin}`;
 
 // A new sign-in can reuse the same device, user and client strings. The
 // registration changes independently of presence, progress and last activity.
@@ -49,6 +52,7 @@ interface DeviceServiceOptions<Database extends DeviceDatabase> {
   users?: { loadUser(database: Database, id: string): Promise<DeviceUser | null | undefined> };
   sessions?: {
     getDeviceCapabilities(deviceId: string): Partial<Pick<SessionCapabilities, 'IconUrl'>>;
+    getDeviceAddresses?(): ReadonlyMap<string, string>;
     getDeviceIdsWithoutPersistentIdentifier?: () => readonly string[];
     updateDeviceOptions(deviceId: string, customName: string | null): unknown;
     endByDevice(deviceId: string): unknown;
@@ -115,27 +119,46 @@ export class DeviceService<Database extends DeviceDatabase = DeviceDatabase> {
     };
   }
 
-  async list(userId?: string | null, revision?: (state: ReturnType<typeof registration>) => string) {
+  #webDevice(row: EncodedDeviceProjection, addresses?: ReadonlyMap<string, string>) {
+    const device = decodeDeviceProjection(row);
+    if (row.WebId == null) throw new Error('Missing device registration.');
+    return {
+      Id: String(row.WebId), ReportedDeviceId: device.DeviceId, Name: device.CustomName || device.DeviceName,
+      LastUserName: device.LastUserName, LastUserId: wireGuid(device.UserId),
+      AppName: device.AppName, AppVersion: device.AppVersion, DateLastActivity: wireDate(device.DateLastActivity),
+      IconUrl: this.sessions.getDeviceCapabilities(device.DeviceId).IconUrl, IpAddress: addresses?.get(device.DeviceId),
+    };
+  }
+
+  async list(userId?: string | null, revision?: (state: ReturnType<typeof registration>) => string, web?: EmbyDevicePage) {
     return this.store.run(async database => {
       let user = null;
       if (userId && userId !== emptyGuid) {
         user = await this.users.loadUser(database, userId);
         if (!user) throw domainError(404, 'User not found.');
       }
-      const parameters: Buffer[][] = [];
+      const parameters: unknown[] = [];
       let predicate = '';
       if (user && !user.Policy.EnableAllDevices && !user.Policy.IsAdministrator) {
         const transientIds = this.sessions.getDeviceIdsWithoutPersistentIdentifier?.() ?? [];
         const allowedKeys = [...new Set([...user.Policy.EnabledDevices, ...transientIds]
           .map(nativeTextOrdinalIgnoreCaseKey))];
-        if (allowedKeys.length === 0) return { Items: [], TotalRecordCount: 0, StartIndex: 0 };
+        if (allowedKeys.length === 0) return { Items: [], TotalRecordCount: 0, ...(!web && { StartIndex: 0 }) };
         parameters.push(allowedKeys);
         predicate = 'WHERE mm_ordinal_ignore_case_key(d."DeviceId") = ANY($1::bytea[])';
       }
-      const rows = (await database.client.query<EncodedDeviceProjection>(`SELECT ${registrationFields}, count(*) OVER () AS "__TotalRecordCount"
+      const statement = web ? embyDirectory(webDirectory + ' ' + predicate, web, parameters)
+        : `SELECT ${registrationFields}, count(*) OVER () AS "__TotalRecordCount"
         ${registrationJoin}
         ${predicate}
-        ORDER BY d."DateLastActivity" DESC, d."DeviceId" ASC, d."Id" ASC`, parameters)).rows;
+        ORDER BY d."DateLastActivity" DESC, d."DeviceId" ASC, d."Id" ASC`;
+      const rows = (await database.client.query<EncodedDeviceProjection>(statement, parameters)).rows;
+      const total = rows.length ? Number(rows[0].__TotalRecordCount) : 0;
+      if (!Number.isSafeInteger(total) || total < 0) throw new Error('PostgreSQL returned an invalid device count.');
+      if (web) {
+        const addresses = this.sessions.getDeviceAddresses?.();
+        return { Items: rows.map(row => this.#webDevice(row, addresses)), TotalRecordCount: total };
+      }
       const items = [];
       for (const rawDevice of rows) {
         const device = decodeDeviceProjection(rawDevice);
@@ -143,14 +166,19 @@ export class DeviceService<Database extends DeviceDatabase = DeviceDatabase> {
           device.CustomName == null ? null : { CustomName: device.CustomName }, new Map());
         items.push(revision ? { ...dto, Revision: revision(registration(rawDevice, device)) } : dto);
       }
-      const total = rows.length ? Number(rows[0].__TotalRecordCount) : 0;
-      if (!Number.isSafeInteger(total) || total < 0) throw new Error('PostgreSQL returned an invalid device count.');
       return { Items: items, TotalRecordCount: total, StartIndex: 0 };
     });
   }
 
-  async info(deviceId: string) {
+  async info(deviceId: string, web = false) {
     return this.store.run(async database => {
+      if (web) {
+        const [target] = await resolveEmbyDevices(database, [deviceId]);
+        if (!target) return null;
+        const row = (await database.client.query<EncodedDeviceProjection>(`${webDirectory}
+          WHERE d."DeviceId" = $1 ORDER BY d."DeviceId", d."DateLastActivity" DESC, d."Id" ASC`, [nativeTextBytes(target)])).rows.at(0);
+        return row ? this.#webDevice(row, this.sessions.getDeviceAddresses?.()) : null;
+      }
       const rawDevice = (await database.client.query<EncodedDeviceProjection>(`SELECT ${registrationFields} ${registrationJoin}
         WHERE d."DeviceId" = $1
         ORDER BY d."DateLastActivity" DESC, d."Id" ASC LIMIT 1`, [nativeTextBytes(deviceId)])).rows.at(0);
@@ -161,26 +189,34 @@ export class DeviceService<Database extends DeviceDatabase = DeviceDatabase> {
     });
   }
 
-  async options(deviceId: string) {
+  async options(deviceId: string, web = false) {
     return this.store.run(async database => {
-      const option = (await database.rows('DeviceOptions', { where: { DeviceId: deviceId }, limit: 1 }))[0];
+      const target = web ? (await resolveEmbyDevices(database, [deviceId]))[0] : deviceId;
+      if (!target) return null;
+      const option = (await database.rows('DeviceOptions', { where: { DeviceId: target }, limit: 1 }))[0];
+      if (web) return option?.CustomName ? { CustomName: option.CustomName } : {};
       return option ? { Id: option.Id, DeviceId: option.DeviceId, CustomName: option.CustomName } : null;
     });
   }
 
-  async updateOptions(deviceId: string, customName: string | null, check?: DeviceCheck) {
-    await this.store.transaction(async database => {
+  async updateOptions(deviceId: string, customName: string | null, check?: DeviceCheck, web = false) {
+    const changed = await this.store.transaction(async database => {
+      const target = web ? (await resolveEmbyDevices(database, [deviceId], true))[0] : deviceId;
+      if (!target) throw domainError(404, 'Device not found.');
       if (check) await checkDevice(database, deviceId, check);
-      const current = (await database.rows('DeviceOptions', { where: { DeviceId: deviceId }, limit: 1 }))[0];
+      const current = (await database.rows('DeviceOptions', { where: { DeviceId: target }, limit: 1 }))[0];
       if (current) await database.update('DeviceOptions', { Id: current.Id }, { CustomName: customName });
-      else await database.insert('DeviceOptions', { DeviceId: deviceId, CustomName: customName });
+      else await database.insert('DeviceOptions', { DeviceId: target, CustomName: customName });
+      return target;
     });
-    this.sessions.updateDeviceOptions(deviceId, customName);
+    this.sessions.updateDeviceOptions(changed, customName);
   }
 
-  async delete(ids: readonly string[], check?: DeviceCheck) {
-    const unique = [...new Set(ids)];
-    const deletedTokens = await this.store.transaction(async database => {
+  async delete(ids: readonly string[], check?: DeviceCheck, web = false) {
+    const deletion = await this.store.transaction(async database => {
+      const selected = web ? await resolveEmbyDevices(database, ids, true) : ids;
+      if (web && selected.length > 1 && selected.some(id => !id)) return null;
+      const unique = [...new Set(selected.filter((id): id is string => id !== undefined))];
       if (check) {
         if (unique.length !== 1) throw domainError(412, 'A revision requires one device.');
         await checkDevice(database, unique[0], check);
@@ -188,11 +224,13 @@ export class DeviceService<Database extends DeviceDatabase = DeviceDatabase> {
       const rows = unique.length ? await database.rows('Devices', {
         whereIn: { DeviceId: unique }, columns: ['DeviceId', 'AccessToken'],
       }) : [];
-      if (ids.some(id => !rows.some(device => device.DeviceId === id))) return null;
+      if (unique.some(id => !rows.some(device => device.DeviceId === id))) return null;
       if (unique.length) await database.deleteWhere('Devices', {}, { whereIn: { DeviceId: unique } });
-      return rows.map(device => device.AccessToken).filter((token): token is string => typeof token === 'string' && token.length > 0);
+      return { unique, deletedTokens: rows.map(device => device.AccessToken)
+        .filter((token): token is string => typeof token === 'string' && token.length > 0) };
     });
-    if (deletedTokens === null) return false;
+    if (deletion === null) return false;
+    const { unique, deletedTokens } = deletion;
     const failures: unknown[] = [];
     for (const token of deletedTokens) {
       try { this.onTokenRevoked?.(token); } catch (error) { failures.push(error); }

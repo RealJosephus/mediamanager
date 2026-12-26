@@ -2,6 +2,30 @@ import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Page, Request } from 'playwright';
 
+type RegistrationRequest = { origin?: string; path?: string; method?: string; status?: number };
+
+// The hosted application checks its own external registration service.
+// Match each console diagnostic to one observed response at that exact URL.
+export function embyRegistrationPolicy(requests: readonly RegistrationRequest[],
+  errors: readonly { origin: string; path: string; text: string }[]) {
+  const isRegistration = (entry: RegistrationRequest) => entry.origin === 'https://mb3admin.com'
+    && entry.path === '/admin/service/registration/validateDevice';
+  const allowedHttpError = (entry: RegistrationRequest) => isRegistration(entry) && entry.method === 'POST'
+    && (entry.status === 401 || entry.status === 404);
+  const pending = requests.filter(allowedHttpError);
+  const consoleErrors = errors.filter(entry => {
+    if (!isRegistration(entry)) return true;
+    const status = entry.text === 'Failed to load resource: the server responded with a status of 401 (Unauthorized)' ? 401
+      : entry.text === 'Failed to load resource: the server responded with a status of 404 (Not Found)' ? 404 : undefined;
+    if (status === undefined) return true;
+    const index = pending.findIndex(response => response.status === status);
+    if (index < 0) return true;
+    pending.splice(index, 1);
+    return false;
+  });
+  return { allowedHttpError, consoleErrors };
+}
+
 // Emby mounts controls before the view's delayed data reads finish.
 // Navigating away during those reads aborts the view's promises. Track
 // only view data, so keepalives and media transfers cannot stall the test.
