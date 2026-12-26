@@ -133,8 +133,13 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
   #passwordLogins = new Map<string, { expires: number; stamp: string }>();
 
   #passwordStamp(user: AuthenticatedUser, remote?: string | null) {
-    return createHash('sha256').update(JSON.stringify([user.Id, user.Password, user.Policy.AuthenticationProviderId,
-      user.Username, user.RowVersion?.toString(), remote])).digest('hex');
+    const provider = user.Policy.AuthenticationProviderId;
+    // Local passwords already have a persisted credential stamp. Last-activity
+    // updates must not consume the five-minute confirmation window. Delegated
+    // password changes leave the local hash untouched and advance RowVersion.
+    const revision = isPluginAuthentication(provider) ? user.RowVersion?.toString() : undefined;
+    return createHash('sha256').update(JSON.stringify([user.Id, user.Password, provider,
+      user.Username, revision, remote])).digest('hex');
   }
 
   consumePasswordLogin(token: string, user: AuthenticatedUser, remote?: string | null) {

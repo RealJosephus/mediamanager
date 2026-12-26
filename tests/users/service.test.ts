@@ -138,6 +138,19 @@ test('postgres: user DTO defaults match the real pinned Jellyfin HTTP response',
     assert.equal(authentication.consumePasswordLogin(rotated, user, network.remoteEndPoint), false);
     assert.equal(authentication.consumePasswordLogin(current, user, network.remoteEndPoint), true);
     assert.equal(authentication.consumePasswordLogin(current, user, network.remoteEndPoint), false);
+    const active = await login();
+    const beforeActivity = requireFixture(await users.getUser(created.Id), 'original session');
+    setTime('2026-09-26T01:08:13.123Z');
+    await authentication.authenticateDirect(created.Id, { ...web, DeviceId: 'other-screen' });
+    const reloaded = requireFixture(await users.getUser(created.Id), 'signed-in test user');
+    assert.notEqual(reloaded.RowVersion, beforeActivity.RowVersion);
+    assert.equal(authentication.consumePasswordLogin(active, reloaded, network.remoteEndPoint), true);
+    const renamed = await login();
+    assert.equal(authentication.consumePasswordLogin(renamed, { ...reloaded, Username: 'Different' }, network.remoteEndPoint), false);
+    const reassigned = await login();
+    assert.equal(authentication.consumePasswordLogin(reassigned, { ...reloaded,
+      Policy: { ...reloaded.Policy, AuthenticationProviderId: 'MediaManager.Authentication.external.directory' },
+    }, network.remoteEndPoint), false);
     const stale = await login();
     await users.changePassword(created.Id, 'updated password');
     const updated = requireFixture(await users.getUser(created.Id), 'updated user');
