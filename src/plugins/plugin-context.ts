@@ -15,8 +15,9 @@ import type { PluginMemberLinksCapability } from './member-links.js';
 import type { PluginArchiveCapability } from './archives.js';
 import type { TunerConfigurationService } from './tuner-provider-types.js';
 import type { ChannelProvider } from './live-tv-contract.js';
-import type { PluginSimilarProvider } from './similar-provider.js';
-import type { PluginMetadataContextProvider } from './metadata-context.js';
+import type { PluginExtensionMap } from './extension-contracts.js';
+export type { PluginExtensionMap, PluginIntroProvider, PluginIntroReference, PluginRouteContext, PluginRouteExtension,
+  PluginStorageExtension, PluginTaskExtension, PluginTaskOptions } from './extension-contracts.js';
 export type { PluginMetadataContext, PluginMetadataContribution, PluginMetadataContextProvider, PluginImageRequest } from './metadata-context.js';
 export type { PluginSimilarItem, PluginSimilarProvider, PluginSimilarQuery, PluginSimilarReference } from './similar-provider.js';
 
@@ -278,8 +279,7 @@ export interface PluginActivationContext<Options = Record<string, unknown>> {
   own(dispose: () => unknown): void;
   run<T>(operation: (signal: AbortSignal) => T): Promise<T>;
   onReady(callback: (capabilities: PluginCapabilities) => unknown): void;
-  register<Kind extends string>(kind: Kind, extension: Kind extends 'configurationPage' ? PluginConfigurationPage
-    : Kind extends 'similar' ? PluginSimilarProvider : Kind extends 'context' ? PluginMetadataContextProvider : object): Promise<unknown>;
+  register<Kind extends keyof PluginExtensionMap>(kind: Kind, extension: PluginExtensionMap[Kind]): Promise<unknown>;
 }
 
 /**

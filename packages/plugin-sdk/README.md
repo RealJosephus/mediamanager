@@ -38,6 +38,14 @@ Use three numeric version components, as in `1.2.3`. Each must fit a signed 32-b
 
 Place `package.json` at the root of the ZIP and omit the `scripts` field. Include only regular files and directories. Exclude `node_modules`, hidden entries and links. ZIP entries may be stored uncompressed or compressed with Deflate. The archive can contain up to 4,096 entries. The ZIP file and its total uncompressed contents are each limited to 32 MiB.
 
+## Extension contracts
+
+Import `PluginActivationContext` and `PluginExtensionMap` from `@mediamanager/plugin-sdk/plugin-context`. The first argument to `register` selects the exact registration contract. For example, a separately declared route can use `satisfies PluginExtensionMap['route']`.
+
+HTTP routes accept GET, POST, PUT and DELETE. The server applies the declared authorization policies before calling the handler. With no policy specified, it requires the default authorization. Use `body: true` to receive a parsed JSON body. The handler gets a cancellation signal, path parameters, a detached query preserving repeated entries, the remote endpoint, client compatibility flags and an authorization summary. The server keeps request headers, access tokens, raw sockets and user records private.
+
+An `intro` provider receives a detached media description and viewer identity, then returns an iterable of item IDs or paths. The host resolves these references. A `task` factory receives worker paths, localization text lookup, error reporting and admission controls. The library scanner stays inside the host.
+
 ## Metadata defaults and media images
 
 Import the provider and extension types from `@mediamanager/plugin-sdk/metadata/contract`. Register the extension with `context.register('metadata', extension)` from an `onReady` handler when `metadataEnabled` is true. A provider can implement `defaultEnabledFor(itemType, kind)` to return a boolean synchronously for new libraries. Undeclared providers start unchecked. Existing libraries follow their saved choices and the global metadata configuration.

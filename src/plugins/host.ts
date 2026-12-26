@@ -20,6 +20,8 @@ import { scopedArchives } from './archives.js';
 import { scopedMemberLinks } from './member-links.js';
 import { PluginPageRegistry } from './configuration-pages.js';
 import { hostedSimilarProvider } from './similar-provider.js';
+import { copyIntroReferences, pluginIntroInput, pluginTaskInput } from './extension-inputs.js';
+import type { PluginExtensionMap } from './extension-contracts.js';
 import type { PluginMetadataContextProvider, PluginMetadataContribution, PluginImageRequest } from './metadata-context.js';
 import { FilePluginStateStore } from './plugin-state-store.js';
 import { lyricSignalPositions, validateLyricExtension, copyLyricProviderResult } from '../lyrics/contract.js';
@@ -46,10 +48,12 @@ type Disposer = () => unknown;
 type Awaitable<T> = T | PromiseLike<T>;
 type SignalPositions = Readonly<Partial<Record<PropertyKey, number>>>;
 type WrapKind = PluginExtensionKind | 'adapter' | 'resource';
-type PluginExtensionKind = typeof extensionKinds[number];
+type PluginExtensionKind = keyof PluginExtensionMap;
 type LiveSharing = NonNullable<OwnedLiveTvStream['sharing']>;
-const extensionKinds = ['metadata','similar','intro','mediaSegment','storage','task','route','configurationPage','context','tuner','listings','channel','lyric','subtitle'] as const;
-const kinds: ReadonlySet<unknown> = new Set(extensionKinds);
+const kinds: ReadonlySet<unknown> = new Set(Object.keys({
+  metadata: true, similar: true, intro: true, mediaSegment: true, storage: true, task: true, route: true,
+  configurationPage: true, context: true, tuner: true, listings: true, channel: true, lyric: true, subtitle: true,
+} satisfies Record<PluginExtensionKind, true>));
 const error = (status: number, message: string) => Object.assign(new Error(message),{status,statusCode:status});
 const object = (value: unknown): value is PluginFields => value !== null && typeof value==='object' && !Array.isArray(value);
 const fields = (value: unknown): PluginFields => Object(value);
@@ -368,6 +372,18 @@ class PluginScope {
       if(liveTv&&!Object.hasOwn(liveTv,key))return undefined;
       if((kind==='adapter'||kind==='resource')&&key==='close')return property.bind(target);
       if(!wrappers.has(key))wrappers.set(key,(...args)=>{
+        if(kind==='task'&&key==='create'){
+          const options = pluginTaskInput((args[0] ?? {}) as Parameters<typeof pluginTaskInput>[0]);
+          return scope.call(target,key,[options],{},false);
+        }
+        if(kind==='intro'&&key==='getIntros'){
+          const [item,options] = pluginIntroInput(...args as Parameters<typeof pluginIntroInput>);
+          const signal = scopedSignal(options.signal, scope.controller.signal);
+          if(!scope.active||!scope.admitted)throw error(503,'The plugin is unavailable.');
+          signal.throwIfAborted();
+          const result = scope.call(target,key,[item,{...options,signal}],{},false);
+          return scope.track(Promise.resolve(result).then(batch=>copyIntroReferences(batch,signal)));
+        }
         const detachedPosition=detachedProvider && Object.hasOwn(detachedProvider.positions,key) ? detachedProvider.positions[key] : undefined;
         if(detachedProvider&&detachedPosition!==undefined) {
           const callerSignal=fields(args[detachedPosition]).signal;
@@ -477,7 +493,10 @@ class PluginScope {
         const descriptor=Reflect.getOwnPropertyDescriptor(value,key);if(!descriptor)return;
         if(liveTv){const wrapped=proxy[key];if(typeof descriptor.value==='function'&&wrapped===undefined)return;
           return {value:wrapped,writable:false,enumerable:descriptor.enumerable,configurable:true};}
-        return {...descriptor,configurable:true};
+        // Reflection must not expose the original method, accessor receiver
+        // or unwrapped provider list after normal reads have been scoped.
+        if ('value' in descriptor) return {value:proxy[key],writable:false,enumerable:descriptor.enumerable,configurable:true};
+        return {get:descriptor.get&&(()=>proxy[key]),enumerable:descriptor.enumerable,configurable:true};
       }});
   }
   async close() {
@@ -987,6 +1006,12 @@ export class PluginHost {
         if(!kinds.has(kind)||!object(value)||!scope.active)throw new TypeError('Invalid plugin extension registration.');
         const entry: RegisteredExtension={kind,value};
         if(isExtensionKind(entry,'metadata'))validateMetadataExtension(entry.value);
+        if(kind==='task'&&typeof fields(value).create!=='function')throw new TypeError('A scheduled task requires create.');
+        if(kind==='route'&&(!['GET','POST','PUT','DELETE'].includes(String(fields(value).method))||
+          typeof fields(value).path!=='string'||!String(fields(value).path).startsWith('/')||
+          typeof fields(value).handle!=='function'||fields(value).body!==undefined&&typeof fields(value).body!=='boolean')){
+          throw new TypeError('Invalid plugin HTTP route.');
+        }
         if(kind==='intro'&&typeof fields(value).getIntros!=='function')throw new TypeError('An intro provider requires getIntros.');
         if(kind==='mediaSegment' && (typeof value.name!=='string' || !value.name.trim()))throw new TypeError('A media segment provider requires a name.');
         if(kind==='mediaSegment' && value.extractMissing!==undefined && typeof value.extractMissing!=='function')throw new TypeError('A media segment extractor must be callable.');

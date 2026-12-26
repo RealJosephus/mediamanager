@@ -16,6 +16,11 @@ test('intro provider disable cancels and drains an admitted plugin call', async 
     export async function activate(context) {
       await context.register('intro', { async getIntros(item, { user, signal }) {
         if (user.Name !== 'Reader' || !signal) throw new Error('Missing intro context.');
+        if ('Password' in user || 'Policy' in user || 'Path' in item || 'UserData' in item) throw new Error('Received private fields.');
+        if (item.Name === 'Catalog') {
+          item.Tags.push('plugin');
+          return new Set([{ ItemId: 'intro', extra: { mutable: true } }]);
+        }
         const started = path.join(context.dataPath, 'started');
         // Publish admission after the marker contents have been written.
         await writeFile(started + '.pending', 'started');
@@ -28,6 +33,15 @@ test('intro provider disable cancels and drains an admitted plugin call', async 
     }`);
   await fixture.host.install(source);
   const provider = fixture.host.entries('intro')[0];
+  const tags = ['catalog'];
+  const viewer = { Id: 'reader', Name: 'Reader', Password: 'private', Policy: { IsAdministrator: true } };
+  const catalog = testDouble<import('../../src/library/native-item-entity-contracts.js').NativeItemEntity>({
+    Name: 'Catalog', Tags: tags, Path: 'private', UserData: [{ secret: true }],
+  });
+  const reflected = Object.getOwnPropertyDescriptor(provider, 'getIntros')!.value as typeof provider.getIntros;
+  assert.equal(reflected, provider.getIntros);
+  assert.deepEqual(await reflected(catalog, { user: viewer, signal: t.signal }), [{ ItemId: 'intro' }]);
+  assert.deepEqual(tags, ['catalog']);
   const pending = provider.getIntros(testDouble<import('../../src/library/native-item-entity-contracts.js').NativeItemEntity>({ Name: 'Feature' }), testDouble<NonNullable<Parameters<typeof provider.getIntros>[1]>>({ user: { Name: 'Reader' } }));
   let cancellation;
   const rejected = assert.rejects(Promise.resolve(pending), (error: { name: unknown }) => {
@@ -43,6 +57,7 @@ test('intro provider disable cancels and drains an admitted plugin call', async 
   assert.equal(admitted, 'started');
   await assert.rejects(readFile(started + '.pending'), { code: 'ENOENT' });
   await fixture.host.setEnabled('intro-cancel', false); await rejected;
+  assert.throws(() => reflected(catalog, { user: viewer, signal: t.signal }), { status: 503 });
   const providers = fixture.host.entries('intro');
   assert.deepEqual(providers, []);
   const drained = await readFile(path.join(fixture.host.directory, 'data/intro-cancel/drained'), 'utf8');

@@ -1,5 +1,13 @@
 export type {
   PluginActivationContext,
+  PluginExtensionMap,
+  PluginIntroProvider,
+  PluginIntroReference,
+  PluginRouteContext,
+  PluginRouteExtension,
+  PluginStorageExtension,
+  PluginTaskExtension,
+  PluginTaskOptions,
   PluginLifecycleItem,
   PluginSeriesNamingContext,
   PluginChildSequence,

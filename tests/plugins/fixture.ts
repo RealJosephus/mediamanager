@@ -42,6 +42,12 @@ export async function activate(context) {
   await context.register('metadata',{id:context.id,name:'Controlled test plugin',providers:[${frozen?'Object.freeze(provider)':'provider'}]});
   await context.register('route',{method:'GET',path:'/Fixture/Echo',handle:async()=>({label,message:context.getConfiguration().message??null})});
   ${summaryRoute ? "await context.register('route',{method:'GET',path:'/Plugins/LibrarySummary',handle:async()=>({summary:label})});" : ''}
+  if (${summaryRoute}) await context.register('route', { method:'POST', path:'/Fixture/Inspect/{id}', body:true,
+    handle(input) {
+      return { names:Object.keys(input).sort(), identity:Object.keys(input.auth).sort(), userId:input.auth.UserId,
+        administrator:input.auth.IsAdministrator, params:input.params, body:input.body, query:[...input.query],
+        frozen:Object.isFrozen(input.auth)&&Object.isFrozen(input.params), aborted:input.signal.aborted };
+    } });
   for (const route of ${JSON.stringify(routes)}) {
     await context.register('route', {method:'GET', ...route, handle:({params})=>({path:route.path,params})});
   }

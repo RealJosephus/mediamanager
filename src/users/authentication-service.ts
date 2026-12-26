@@ -96,13 +96,15 @@ function requireAuthorization(input: AuthorizationInput, message: (field: Author
 
 const empty = (value: string | null) => !value || !value.trim();
 const zeroGuid = '00000000000000000000000000000000';
-const authorizationPolicies = new Set([
+const policyNames = [
   'Default', 'RequiresElevation', 'IgnoreParentalControl', 'FirstTimeSetupOrDefault', 'FirstTimeSetupOrElevated',
   'FirstTimeSetupOrIgnoreParentalControl', 'LiveTvAccess', 'LiveTvManagement', 'CollectionManagement',
   'LyricManagement', 'SubtitleManagement', 'Download', 'SyncPlayHasAccess', 'SyncPlayCreateGroup',
   'SyncPlayJoinGroup', 'SyncPlayIsInGroup',
-]);
-export function isAuthorizationPolicy(value: unknown): value is string {
+] as const;
+export type AuthorizationPolicy = typeof policyNames[number];
+const authorizationPolicies: ReadonlySet<string> = new Set(policyNames);
+export function isAuthorizationPolicy(value: unknown): value is AuthorizationPolicy {
   return typeof value === 'string' && authorizationPolicies.has(value);
 }
 

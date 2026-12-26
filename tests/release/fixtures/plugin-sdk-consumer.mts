@@ -35,6 +35,29 @@ export async function activate(context: PluginActivationContext) {
     void inspect;
   });
   const guid: string = context.guid;
+  await context.register('route', {
+    method: 'GET', path: '/Example/Status', policy: ['Default', 'RequiresElevation'],
+    handle(input) {
+      // @ts-expect-error Raw request credentials remain inside the HTTP application.
+      void input.request;
+      // @ts-expect-error The API token is never forwarded.
+      void input.auth.Token;
+      return { user: input.auth.UserId, values: input.query.getAll('value') };
+    },
+  });
+  await context.register('intro', {
+    getIntros(item, { user }) {
+      // @ts-expect-error Intro providers have no access to a user's policy.
+      void user?.Policy;
+      return item.Type === 'Movie' ? [{ ItemId: 'intro' }] : [];
+    },
+  });
+  // @ts-expect-error Register only known extension types.
+  await context.register('arbitraryExtension', {});
+  // @ts-expect-error Every scheduled task requires a factory.
+  await context.register('task', { name: 'No factory' });
+  // @ts-expect-error A storage factory returns a complete storage adapter.
+  await context.register('storage', { type: 'test', create: () => ({}) });
   const page = { name: 'ExampleSettings', content: '<div data-role="page" data-plugin="' + guid + '">Settings</div>' } satisfies PluginConfigurationPage;
   await context.register('configurationPage', page);
   await context.register('context', {

@@ -64,6 +64,8 @@ import type { ServerConfigurationValues } from '../core/server-configuration-sto
 import type { NetworkHost } from '../network/host.js';
 import type { NetworkConfiguration, NetworkService } from '../network/network-service.js';
 import { isAuthorizationPolicy } from '../users/authentication-service.js';
+import { pluginRouteInput } from '../plugins/extension-inputs.js';
+import type { PluginRouteContext } from '../plugins/extension-contracts.js';
 import type { RouteAuthentication, RouteBodyBinder, RouteContext, RouteHandler, RouteOptions, RouteParameters,
   RoutePolicy, RoutePolicyContext, RoutePublicContext, RouteRegistrar } from './route-contracts.js';
 
@@ -119,7 +121,7 @@ interface ApplicationAuthentication {
 export interface RouteExtension {
   method: string;
   path: string;
-  handle(context: RouteContext): unknown;
+  handle(context: PluginRouteContext): unknown;
   policy?: RoutePolicy | null;
   body?: unknown;
 }
@@ -295,7 +297,7 @@ export async function createApplication(services?: ApplicationServices) {
       throw new TypeError('Invalid or conflicting plugin HTTP route.');
     }
     const first = routes.length;
-    add(extension.method, extension.path.replace(/\/$/u, '') || '/', context => extension.handle(context), {
+    add(extension.method, extension.path.replace(/\/$/u, '') || '/', context => extension.handle(pluginRouteInput(context)), {
       policy, body: extension.body === true, isAdmitted: admission?.isAdmitted,
     });
     const registered = routes.slice(first);

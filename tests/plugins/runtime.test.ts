@@ -348,6 +348,14 @@ test('real PostgreSQL runtime manages official and third-party packages with ind
  assert.equal((await request('GET','/Plugins/LibrarySummary',undefined,false,{failureStatus:401})).status,401);
  const summary=await request('GET','/plugins/librarysummary/',undefined,true,{token:login.AccessToken});
  assert.equal(summary.status,200);assert.deepEqual(await summary.json(),{summary:'initial'});
+ const inspectRoute='/Fixture/Inspect/item?ApiKey=unused&tag=one&API_KEY=unused&X-Emby-Token=unused&tag=two&access_token=unused';
+ const inspection=await request('POST',inspectRoute,{value:'matched'},true,{token:login.AccessToken});
+ assert.equal(inspection.status,200);
+ assert.deepEqual(await inspection.json(), {
+   names:['auth','body','embyClient','embyPath','params','query','remoteEndPoint','signal'],
+   identity:['IsAdministrator','IsApiKey','IsAuthenticated','UserId'], userId:ordinary.Id.replaceAll('-','').toLowerCase(),
+   administrator:false, params:{id:'item'}, body:{value:'matched'}, query:[['tag','one'],['tag','two']], frozen:true, aborted:false,
+ });
  for (const prefix of ['Catalog','ReverseCatalog']) {
    const generic=await request('GET','/'+prefix+'/Other/reader',undefined,true,{token:login.AccessToken});
    assert.deepEqual(await generic.json(),{path:'/'+prefix+'/{section}/{id}',params:{section:'Other',id:'reader'}});

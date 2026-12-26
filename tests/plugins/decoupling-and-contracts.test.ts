@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { FilePluginStateStore } from '../../src/plugins/plugin-state-store.js';
 import { buildPluginCapabilities } from '../../src/plugins/plugin-context.js';
+import { pluginTaskInput } from '../../src/plugins/extension-inputs.js';
 import { PluginHost } from '../../src/plugins/host.js';
 import { configuredTunerOrigins } from '../../src/core/live-tv-configuration-store.js';
 import { LiveTvSourcesService } from '../../src/library/live-tv-sources-service.js';
@@ -34,6 +35,17 @@ test('FilePluginStateStore persists atomically, prunes removed keys, and rejects
   await fs.writeFile(path.join(dir, 'plugin-state.v1.json'), JSON.stringify({ version: 2, entries: {} }));
   const invalid = new FilePluginStateStore(dir);
   await assert.rejects(invalid.get('item-a'), /Invalid plugin state store format/u);
+});
+
+test('scheduled plugins receive task options without the library scanner or the localization service', () => {
+  const localization = { secrets: ['private'], text(key: string) { return this.secrets.length + key; } };
+  const options = pluginTaskInput({ scanner: { runCompleteScan() {} }, dataPath: '/data', localization });
+  assert.ok(!('scanner' in options));
+  assert.ok(!('store' in options));
+  assert.ok(!('secrets' in options.localization!));
+  assert.equal(options.localization!.text!('name'), '1name');
+  assert.equal(options.dataPath, '/data');
+  assert.ok(Object.isFrozen(options.localization));
 });
 
 test('destructured file operations follow mount replacements and keep the live receiver', async () => {
