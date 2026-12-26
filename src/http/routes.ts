@@ -219,6 +219,11 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   }
   const choiceIds = (context: QueryContext) => commaStringValues(context.query, 'ids').filter(Boolean)
     .map(id => guidValue(id, 'ids', ''));
+  // Emby accepts the label's own type here. Other types restrict the media
+  // that link to the label. Jellyfin binds the whole list as media types.
+  const choiceMediaTypes = (context: UserContext, kind: string) =>
+    commaEnums(context, 'includeItemTypes', itemKinds).map(String)
+      .filter(type => !context.embyClient || type !== kind);
   const embyTagsPage = (context: RouteContext): EmbyTagPage => ({
     ...embyListOptions(context.query), enableTotalRecordCount: boolean(context, 'enableTotalRecordCount', true), facet: 'tags',
     ids: choiceIds(context),
@@ -755,7 +760,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       ...(context.embyClient ? { namedQuery: { ids: choiceIds(context) } } : {}),
       parentId: guid(context, 'parentId'),
       startIndex: integer(context, 'startIndex'), limit: integer(context, 'limit'),
-      includeItemTypes: commaEnums(context, 'includeItemTypes', itemKinds).map(String),
+      includeItemTypes: choiceMediaTypes(context, 'Studio'),
       excludeItemTypes: commaEnums(context, 'excludeItemTypes', itemKinds).map(String),
       isFavorite: boolean(context, 'isFavorite'), searchTerm: query(context, 'searchTerm'),
       nameStartsWith: query(context, 'nameStartsWith'),
@@ -789,7 +794,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const input: ControllerDtoQuery & { includeItemTypes: string[]; namedQuery?: object } = {
       ...controllerDtoOptions(context, { userData: artist || context.embyClient }),
       parentId: guid(context, 'parentId'), startIndex: integer(context, 'startIndex'), limit: integer(context, 'limit'),
-      includeItemTypes: commaEnums(context, 'includeItemTypes', itemKinds).map(String),
+      includeItemTypes: artist ? commaEnums(context, 'includeItemTypes', itemKinds).map(String) : choiceMediaTypes(context, kind),
       excludeItemTypes: commaEnums(context, 'excludeItemTypes', itemKinds).map(String),
       isFavorite: boolean(context, 'isFavorite'), searchTerm: query(context, 'searchTerm'),
       nameStartsWith: query(context, 'nameStartsWith'), nameStartsWithOrGreater: query(context, 'nameStartsWithOrGreater'),

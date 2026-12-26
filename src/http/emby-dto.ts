@@ -60,6 +60,12 @@ export function embyAudioSources(value: unknown, selected?: unknown): unknown {
 }
 
 export function embyLibraryItem(value: unknown): unknown {
+  if (isObject(value) && value.IsFolder === true && value.MediaType === 'Unknown') {
+    // The Emby catalog omits the placeholder media kind on containers.
+    // Keep an explicit media kind, including a playable folder's audio.
+    const { MediaType: _unknown, ...folder } = value;
+    value = folder;
+  }
   if (isObject(value) && value.Type === 'Program' && value.IsSeries === true && !value.IsRepeat) {
     return { ...value, IsNew: true };
   }

@@ -246,11 +246,21 @@ test('Emby saved choices use selector IDs under the current library policy', { t
     const match = { Id: wire(Id), Name, ...type ? { Type: type, ServerId: options.serverId } : {} };
     const expected = { Items: [match], TotalRecordCount: 1 }, empty = { Items: [], TotalRecordCount: 0 };
     assert.deepEqual(await find('Ids=' + wire(Id)), expected, route);
+    // Official run 51902682154 resolves the ID by label type as well as by
+    // the type of media using that label. Both respect library visibility.
+    const media = group === 'Studios' ? 'Movie' : 'Audio', entity = type ?? 'Tag';
+    const byId = 'Ids=' + wire(Id) + '&SortBy=SortName&SortOrder=Ascending&EnableTotalRecordCount=true';
+    for (const types of [media, entity, media + ',' + entity]) {
+      assert.deepEqual(await find(byId + '&IncludeItemTypes=' + types), expected, route + ' by ' + types);
+    }
+    assert.deepEqual(await find(byId + '&IncludeItemTypes=' + (media === 'Movie' ? 'Audio' : 'Movie')), empty, route);
+    assert.deepEqual(await find(byId + '&SearchTerm=Nonexistent'), empty, route);
     assert.deepEqual(await find('Ids=' + native('6')), empty, route);
     assert.deepEqual(await find('Ids=' + wire('6') + ',' + native(Id) + '&IncludeItemTypes=Audio,Movie'), expected, route);
     assert.deepEqual(await find('Ids=' + wire(Id) + '&StartIndex=1'), empty, route);
     await access([group === 'Studios' ? '3' : '15']);
     assert.deepEqual(await find('Ids=' + wire(Id)), empty, route + ' with library access revoked');
+    assert.deepEqual(await find(byId + '&IncludeItemTypes=' + entity), empty, route + ' type with access revoked');
     await access(Object.keys(identities.libraryNames));
     assert.deepEqual(await find('Ids=' + wire(Id)), expected, route + ' with library access restored');
   }

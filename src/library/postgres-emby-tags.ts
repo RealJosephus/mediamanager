@@ -56,7 +56,10 @@ export function embyTagScope(input: URLSearchParams) {
   for (const [name, raw] of input) {
     const key = name.toLowerCase(), value = raw.trim();
     if (!value) continue;
-    if (mediaScope.has(key)) media.append(key, value);
+    if (key === 'includeitemtypes') {
+      const types = value.split(',').filter(type => type.trim().toLowerCase() !== 'tag');
+      if (types.length) media.append(key, types.join(','));
+    } else if (mediaScope.has(key)) media.append(key, value);
     else if (key === 'recursive') nested = value.toLowerCase() === 'true';
     else if (missingLists.has(key) || key === 'isairing') matches = false;
     else if (missingIds.has(key) && value.split(',').some(id => !/^(?:0|-|\s)*$/.test(id))) matches = false;
