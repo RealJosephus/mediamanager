@@ -57,4 +57,22 @@ export async function capturePlayQueue({ call, reader, other, token, otherToken,
   await observe('partial', { EventName: 'pause' });
   await observe('unknown-track', { ...positions, NowPlayingQueue: [...entries.slice(0, 3), { Id: '2147483000', PlaylistItemId: 'missing' }] });
   await observe('stopped', { ...positions, NowPlayingQueue: entries }, '/Stopped');
+  // Compare Play requests with the actual Play payloads sent to the
+  // authenticated receiver. The last occurrence cannot be identified by ID.
+  const repeated = [ids[0], ids[1], ids[0]].join(',');
+  for (const [label, playCommand, itemIds, extra] of [
+    ['single', 'PlayNow', ids[0]!, {}],
+    ['pair', 'PlayNow', ids.slice(0, 2).join(','), { startIndex: '1' }],
+    ['repeat', 'PlayNow', repeated, { startIndex: '2' }],
+    ['version', 'PlayNow', repeated, { startIndex: '2', mediaSourceId: ids[0]!, startPositionTicks: '25000000' }],
+    ['next', 'PlayNext', repeated, {}],
+    ['last', 'PlayLast', repeated, {}],
+  ] as const) {
+    const query = new URLSearchParams({ playCommand, itemIds, ...extra });
+    const request = await call('send-' + label, '/Sessions/' + id + '/Playing?' + query, {
+      method: 'POST', token: otherToken,
+    });
+    assert.equal(request.status, 204);
+  }
+  await delay(400);
 }
