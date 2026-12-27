@@ -187,7 +187,7 @@ test('elevated folder Refresh scans folders and an ordinary root movie, then pub
   assert.equal(runtime.libraryScanner!.capabilities.scansMediaFiles, true);
   assert.equal(runtime.libraryScanner!.capabilities.resolvesProductionMediaFiles, true);
   assert.deepEqual(runtime.libraryScanner!.capabilities.productionMediaScopes,
-    ['playlist-files-and-logical-directories', 'book-files-and-single-file-directories', 'photos-and-homevideos-photo-albums',
+    ['playlist-files-and-logical-directories', 'photos-and-homevideos-photo-albums', 'plugin:book-items/books',
       'tv-ordinary-video-files', 'music-ordinary-tracks-and-conventional-albums',
       'ordinary-movies-homevideos-and-musicvideos', 'audiobook-files-and-single-file-directories']);
   assert.equal(runtime.libraryScanner!.capabilities.relationshipRows, true);
