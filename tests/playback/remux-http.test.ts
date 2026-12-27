@@ -18,6 +18,7 @@ import { createTestRuntime } from '../helpers/runtime.ts';
 import { IdentityAccessMap } from '../../src/storage/index.js';
 import { extractionFixture } from './extraction-fixture.ts';
 import { probeStreamRow } from '../../src/library/probe-service.js';
+import { mediaFrames } from '../../src/plugins/media-frames.js';
 import { TrickplayGeneration } from '../../src/library/trickplay-generation.js';
 import { trickplayDirectory } from '../../src/playback/trickplay.js';
 import { localStateStorage } from '../helpers/local-state-storage.ts';
@@ -244,6 +245,26 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
     fixture.replace('/version.mkv', Buffer.from(extracted.sources[0].media, 'base64'));
     for (const stream of extracted.sources[0].source.MediaStreams) await database.insert('MediaStreamInfos', probeStreamRow(alternateId, stream));
     for (const stream of extracted.sources[0].source.MediaAttachments) await database.insert('AttachmentStreamInfos', Object.fromEntries(tableDefinition('AttachmentStreamInfos').columns.map(column => [column.name, ({ ...stream, ItemId: alternateId, Filename: stream.FileName })[column.name] ?? null] as const)));
+    const edition = await info({ profile: directProfile, options: { MediaSourceId: alternate, EnableTranscoding: false } });
+    assert.equal(edition.MediaSources.length, 1);
+    assert.equal(edition.MediaSources[0].Id, alternate);
+    const [attachment] = edition.MediaSources[0].MediaAttachments;
+    const recorded = extracted.sources[0].source.MediaAttachments[0];
+    assert.equal(attachment.FileName, recorded.FileName);
+    assert.equal(attachment.MimeType, recorded.MimeType);
+    assert.equal(attachment.Index, recorded.Index);
+    assert.equal(Object.hasOwn(attachment, 'Filename'), false);
+    assert.equal(Object.hasOwn(attachment, 'ItemId'), false);
+    assert.equal(attachment.DeliveryUrl, `/Videos/${itemId}/${alternate}/Attachments/${recorded.Index}`);
+    const advertised = await fetch(origin + attachment.DeliveryUrl, { headers });
+    assert.equal(advertised.status, 200);
+    assert.equal(Buffer.from(await advertised.arrayBuffer()).toString('base64'), extracted.attachment);
+    const { playback, probe, configuration } = runtime;
+    assert.ok(probe);
+    const frames = mediaFrames({ playback, probe, getConfiguration: () => configuration });
+    assert.deepEqual((await frames.open(alternate, t.signal))?.MediaAttachments,
+      [{ ordinal: 0, FileName: recorded.FileName, MimeType: recorded.MimeType }]);
+    assert.deepEqual((await frames.open(id, t.signal))?.MediaAttachments, []);
     const versionPaths = [`/Videos/${id}/stream.mkv?static=true&mediaSourceId=${alternate}`, `/Videos/${id}/${alternate}/Subtitles/1/0/Stream.srt`, `/Videos/${id}/${alternate}/Attachments/3`];
     for (const url of versionPaths) { const response = await fetch(origin + url, { headers }); assert.equal(response.status, 200, url); await response.arrayBuffer(); }
     // Use the AV version for a genuine remux and the extraction version for subtitle/attachment reads.
@@ -269,6 +290,7 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
     assert.equal(automatic.MediaSources[1].DirectStreamUrl, undefined);
     const primaryOnly = await embyInfo(`MediaSourceId=${id}&MaxStreamingBitrate=10000000`);
     assert.deepEqual(primaryOnly.MediaSources.map((source: { Id: string }) => source.Id), [id]);
+    assert.deepEqual(primaryOnly.MediaSources[0].MediaAttachments, []);
     await database.update('BaseItems', { Id: itemId }, { TotalBitrate: primary.TotalBitrate });
     const selectedRemux = `/Videos/${id}/stream.mp4?mediaSourceId=${alternate}`;
     const selectedResponse = await fetch(origin + selectedRemux, { headers }); assert.equal(selectedResponse.status, 200); await selectedResponse.arrayBuffer();

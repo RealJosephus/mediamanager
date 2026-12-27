@@ -1,4 +1,4 @@
-import { fixtureValue, requireFixture } from '../helpers/required-fixture.ts';
+import { fixtureObject, fixtureValue, requireFixture } from '../helpers/required-fixture.ts';
 
 import type { PostgresQueryArguments } from '../../src/database/postgres-contracts.js';
 
@@ -265,6 +265,7 @@ test('real PostgreSQL item DTO pages batch every requested relation independentl
   const creditId = syntheticId(850);
   await db.insert('Peoples', { ...empty('Peoples'), Id: creditId, Name: personName, PersonType: 'Actor' });
   const movieIds: Array<string> = [];
+  const attachmentName = (index: number) => index % 2 ? `attachment-${index}.bin` : `Résumé-${index}.ttf`;
   for (let index = 0; index < 6; index++) {
     const itemId = await insertItem(db, {
       Type: 'Movie', Name: `Batch movie ${index}`, Path: `C:\\media\\batch-${index}.mkv`,
@@ -276,7 +277,7 @@ test('real PostgreSQL item DTO pages batch every requested relation independentl
     await db.insert('MediaStreamInfos', { ...empty('MediaStreamInfos'), ItemId: itemId,
       StreamIndex: 0, StreamType: 1, Width: 1920, Height: 1080 });
     await db.insert('AttachmentStreamInfos', { ...empty('AttachmentStreamInfos'), ItemId: itemId,
-      Index: 0, Filename: `attachment-${index}.bin` });
+      Index: 0, Filename: attachmentName(index) });
     await db.insert('MediaSegments', { ...empty('MediaSegments'), Id: syntheticId(1000 + index),
       ItemId: itemId });
     await db.insert('TrickplayInfos', { ...empty('TrickplayInfos'), ItemId: itemId, Width: 320 });
@@ -329,6 +330,14 @@ test('real PostgreSQL item DTO pages batch every requested relation independentl
   });
 
   assert.equal(result.Items.length, movieIds.length);
+  for (const movie of result.Items) {
+    const index = movieIds.findIndex(id => idKey(id) === idKey(fixtureValue(movie, 'Id')));
+    assert.ok(index >= 0);
+    const attachment = fixtureObject(movie, 'MediaSources', 0, 'MediaAttachments', 0);
+    assert.equal(attachment.FileName, attachmentName(index));
+    assert.equal(Object.hasOwn(attachment, 'Filename'), false);
+    assert.equal(Object.hasOwn(attachment, 'ItemId'), false);
+  }
   assert.equal(captured.filter(text => /FROM "MediaStreamInfos"/u.test(text)).length, 1);
   assert.equal(captured.filter(text => /FROM "AttachmentStreamInfos"/u.test(text)).length, 1);
   assert.equal(captured.filter(text => /FROM "MediaSegments"/u.test(text)).length, 1);

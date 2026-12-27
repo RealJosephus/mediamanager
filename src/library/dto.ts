@@ -471,7 +471,8 @@ async function mediaSource(item: DtoItem, queriedItem: DtoItem, type: MediaVersi
     ? substitutePath(item.Path, options.configuration?.PathSubstitutions) : item.Path;
   const attachments = (await relationRows(state, item, 'attachmentRowsByItem',
     ItemId => state.db.rows('AttachmentStreamInfos', { where: { ItemId } })))
-    .map(({ ItemId, ...entry }) => entry);
+    .map(({ Codec, CodecTag, Comment, Index, Filename, MimeType }) =>
+      ({ Codec, CodecTag, Comment, Index, FileName: Filename, MimeType }));
   const container = item.Container || (protocol === 'File' && item.Path ? path.win32.extname(item.Path).slice(1) : undefined);
   const name = mediaSourceName(item, queriedItem, state, prefix);
   const source = {
