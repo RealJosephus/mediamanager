@@ -309,6 +309,13 @@ test('postgres: inherited tag visibility accepts compact and dashed library and 
   const blocked = await queryPostgresItemPage(database, query, { visibility: { blockedTags: ['curated'] } });
   assert.deepEqual(allowed.rows.map(row => row.Id), [id(402), id(403)]);
   assert.deepEqual(blocked.rows.map(row => row.Id), [id(404)]);
+  for (const [tags, expected] of [[{ allowedTags: ['curated'] }, allowed], [{ blockedTags: ['curated'] }, blocked]] as const) {
+    const queue = await queryPostgresItemPage(database, query, {
+      resumableMode: 'memory', visibility: { itemMode: 'repository', ...tags },
+    });
+    assert.deepEqual(queue.rows.map(row => row.Id).sort(), expected.rows.map(row => row.Id).sort());
+    assert.equal(queue.total, expected.total);
+  }
   const episodes = (visibility: NonNullable<Parameters<typeof queryPostgresSeriesEpisodePage>[1]>['visibility']) => queryPostgresSeriesEpisodePage(database, { seriesId: parent, visibility });
   assert.deepEqual((await episodes({ allowedTags: ['curated'] })).rows.map(row => row.Id), [id(402)]);
   assert.equal((await episodes({ blockedTags: ['curated'] })).total, 0);

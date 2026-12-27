@@ -671,7 +671,7 @@ test('Jellyfin and Emby casts resolve years, artists and same-name music and fil
   const id = (value: number) => 'aa910000-0000-0000-0000-' + String(value).padStart(12, '0');
   const film = movie().Id, track = id(1), clip = id(2), unrelated = id(3), virtual = id(4);
   const genre = id(10), musicGenre = id(11), artist = id(12), year = id(13), invalidYear = id(14);
-  const studio = id(15), person = id(16), folder = id(17);
+  const studio = id(15), person = id(16), folder = id(17), videos = id(18);
   const row = (Id: string, type: string, Name: string) => ({
     ...movie(), Id, Type: 'MediaBrowser.Controller.Entities.' + type, Name, CleanName: Name.toLowerCase(), SortName: Name.toLowerCase(),
     Path: null, MediaType: 'Unknown', PresentationUniqueKey: Id.replaceAll('-', ''),
@@ -679,13 +679,15 @@ test('Jellyfin and Emby casts resolve years, artists and same-name music and fil
   await database.update('BaseItems', { Id: film }, { ProductionYear: 1998, PresentationUniqueKey: film.replaceAll('-', '') });
   await database.insertBatch('BaseItems', [
     { ...row(folder, 'Folder', 'Physical artist directory'), IsFolder: true },
+    { ...row(videos, 'Folder', 'Music videos'), IsFolder: true },
     { ...row(artist, 'Audio.MusicArtist', 'North'), IsFolder: true, ParentId: folder },
     { ...row(genre, 'Genre', 'Journey'), ProductionYear: 1998 },
     row(musicGenre, 'Audio.MusicGenre', 'Journey'),
     row(year, 'Year', '\t+01998 '), row(invalidYear, 'Year', '2147483648'),
     row(studio, 'Studio', 'Beacon'), row(person, 'Person', 'Morgan'),
     { ...row(track, 'Audio.Audio', 'Alpha'), MediaType: 'Audio', ProductionYear: 1998, Path: 'Z:\\Isolated\\alpha.flac' },
-    { ...row(clip, 'MusicVideo', 'Bravo'), MediaType: 'Video', ProductionYear: 2001, Path: 'Z:\\Isolated\\bravo.mkv' },
+    { ...row(clip, 'MusicVideo', 'Bravo'), MediaType: 'Video', ProductionYear: 2001, Path: 'Z:\\Isolated\\bravo.mkv',
+      ParentId: videos, TopParentId: videos },
     { ...row(unrelated, 'Audio.Audio', 'Uncredited child'), MediaType: 'Audio', ParentId: artist, Path: 'Z:\\Isolated\\child.flac' },
     { ...row(virtual, 'Movies.Movie', 'Missing'), MediaType: 'Video', ProductionYear: 1998, IsVirtualItem: true },
   ]);
@@ -693,6 +695,7 @@ test('Jellyfin and Emby casts resolve years, artists and same-name music and fil
     [id(20), 2, 'Journey', [film, track, clip, artist, virtual]],
     [id(21), 0, 'North', [film, track]], [id(22), 1, 'North', [clip]],
     [id(23), 3, 'Beacon', [film, track]], [id(24), 4, 'hidden', [clip]],
+    [id(26), 4, 'restricted', [videos]],
   ] as const) {
     await database.insert('ItemValues', { ItemValueId, Type, Value, CleanValue: Value.toLowerCase() });
     for (const ItemId of members) await database.insert('ItemValuesMap', { ItemId, ItemValueId });
@@ -718,6 +721,10 @@ test('Jellyfin and Emby casts resolve years, artists and same-name music and fil
   const { Policy } = requireFixture(await runtime.users.getUser(user.Id), 'persisted test user');
   await runtime.users.updatePolicy(user.Id, { ...Policy, BlockedTags: ['hidden'] });
   await cast([genre, musicGenre, artist, year], [film, track, track, track, film]);
+  await runtime.users.updatePolicy(user.Id, { ...Policy, BlockedTags: ['restricted'] });
+  await cast([artist, videos, musicGenre, artist], [track, track, track], true);
+  await runtime.users.updatePolicy(user.Id, Policy);
+  await cast([artist, videos, musicGenre], [track, clip, clip, track, clip], true);
 });
 
 test('remote playback appends the remaining physical episodes in native aired order', async () => {

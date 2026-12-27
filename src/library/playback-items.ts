@@ -252,6 +252,7 @@ async function queryPostgresPlaybackExpansion(database: PostgresDatabase, items:
     includeAlternateVersions: true,
     includeOrdinal: true,
     resumableMode: 'memory',
+    visibility: selection.visibility && { ...selection.visibility, itemMode: 'repository' },
     itemIdsPlan: { text: 'SELECT "Id" FROM distinct_expansion', values: [] },
   });
   const playable = selectionPlan.text.replace(/\$(\d+)/gu, (_match, ordinal) => `$${Number(ordinal) + values.length}`);

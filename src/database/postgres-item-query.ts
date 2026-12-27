@@ -1592,7 +1592,10 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
       throw new TypeError('visibility.scopeTopParentAccess must be boolean.');
     }
     validateRatingContext(visibility.ratingContext, 'visibility.ratingContext');
-    const standaloneItemVisibility = visibility.itemMode === 'standalone';
+    // A translated play queue uses the in-memory SortName comparer on
+    // repository results. Its access checks still belong to the repository.
+    const itemVisibilityMode = visibility.itemMode ?? resumableMode;
+    const standaloneItemVisibility = itemVisibilityMode === 'standalone';
     let standaloneMembershipIsEmpty: string | null = null;
     const { boxSetUserRootIds, boxSetRootFolders, boxSetRootFoldersPlan, boxSetPathExpansion, boxSetChildRatingMode } = visibility;
     if (boxSetUserRootIds !== undefined) validateStringArray(boxSetUserRootIds, 'visibility.boxSetUserRootIds');
@@ -1899,7 +1902,7 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
     if (visibility.blockedTags?.length) {
       if (standaloneItemVisibility) {
         parentalPredicate(`NOT ${standaloneTagExists(visibility.blockedTags)}`);
-      } else if (resumableMode === 'memory') {
+      } else if (itemVisibilityMode === 'memory') {
         parentalPredicate(`NOT ${memoryTagExists(visibility.blockedTags)}`);
       } else {
         const standaloneBlocked = visibility.boxSetStandalone
@@ -1913,7 +1916,7 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
       const parentExempt = postgresAllowedTagRoot(database.schemaName, 'i');
       if (standaloneItemVisibility) {
         parentalPredicate(`(${person} OR ${parentExempt} OR ${standaloneTagExists(visibility.allowedTags)})`);
-      } else if (resumableMode === 'memory') {
+      } else if (itemVisibilityMode === 'memory') {
         parentalPredicate(`(${person} OR ${parentExempt} OR ${memoryTagExists(visibility.allowedTags)})`);
       } else {
         const standaloneAllowed = visibility.boxSetStandalone
@@ -1943,7 +1946,7 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
       if (!boxSetLookupOnly && boxSetChildRatingMode !== 'memory') {
         // A repository filter checks every manual link owner. A standalone
         // BoxSet can additionally need this gate before its in-memory checks.
-        if (resumableMode === 'repository' && !standaloneItemVisibility) {
+        if (itemVisibilityMode === 'repository') {
           predicates.push(ratingLimit().members);
         } else if (boxSetChildRatingMode === 'repository' || boxSetChildRatingMode === 'both') {
           predicates.push(`(${leafType('i')} <> 'BoxSet' OR ${ratingLimit().members})`);
