@@ -2,6 +2,8 @@ import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import type { LookupFunction } from 'node:net';
 import { Agent } from 'undici';
+import { currentOutboundTransport } from '../network/outbound-transport.js';
+export { outboundHttpOptions } from '../network/outbound-transport.js';
 
 export interface OutboundUrlOptions {
   allowPrivateAddresses?: boolean;
@@ -234,7 +236,8 @@ export async function fetchApprovedDestination(destination: ApprovedOutboundDest
   options?: RequestInit): Promise<Response> {
   // Keep the original URL and TLS server name while using only the already
   // approved addresses for every connection on this hop.
-  const dispatcher = destination.approvedLookup && new Agent({ connect: { lookup: destination.approvedLookup } });
+  const lookup = destination.approvedLookup;
+  const dispatcher = lookup && (currentOutboundTransport()?.pinned(lookup, options?.signal) ?? new Agent({ connect: { lookup } }));
   try {
     return await fetchImpl(destination.url.toString(), { ...options, redirect: 'manual', ...(dispatcher && { dispatcher }) });
   } finally {

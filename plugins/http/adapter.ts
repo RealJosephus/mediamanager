@@ -8,7 +8,7 @@ import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { StorageError, checkAbort } from '@mediamanager/plugin-sdk/storage/errors';
 import { isMultipartResponse, isTransformedResponse, normalizeRange, rangeHeader, parseContentRange, resolveRange, validMediaVersion } from '@mediamanager/plugin-sdk/storage/range';
 import { sourceUriFromPath, sourceUriWithin } from '@mediamanager/plugin-sdk/storage/uri';
-import { approveOutboundDestination } from '@mediamanager/plugin-sdk/metadata/outbound-fetch';
+import { approveOutboundDestination, outboundHttpOptions } from '@mediamanager/plugin-sdk/metadata/outbound-fetch';
 import type {
   StorageAdapter, StorageCapabilities, StorageFactoryContext, StorageReadHandle, StorageReadOptions, StorageRequest, StorageResponseHandle,
   StorageResponseOptions, StorageStat
@@ -215,8 +215,8 @@ export class HttpAdapter implements StorageAdapter {
       // NamedClient.Default selects UTF-8 for request header values. Node writes
       // HTTP/1 header strings as Latin-1, so supply their actual UTF-8 octets.
       const encodedHeaders = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, Buffer.from(String(value), 'utf8').toString('latin1')]));
-      const request = scope.own(transport.request(url, { method: 'GET', headers: encodedHeaders, signal: scope.signal, agent: false,
-        ...(lookup && { lookup }) }, response => resolve(scope.own(response))));
+      const request = scope.own(transport.request(url, { method: 'GET', headers: encodedHeaders, signal: scope.signal,
+        ...outboundHttpOptions(url, lookup, scope.signal) }, response => resolve(scope.own(response))));
       request.once('socket', socket => scope.own(socket));
       request.once('error', reject);
       request.end();

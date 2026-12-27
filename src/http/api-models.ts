@@ -32,6 +32,10 @@ export interface ApiSchema {
 
 const models: Record<string, Model> = {
   ...projection.models,
+  OutboundProxyMode: { values: ['system', 'manual', 'direct'] },
+  OutboundProxySettings: { fields: { Mode: 'OutboundProxyMode', Url: 'string', Bypass: 'string[]', HasCredentials: 'bool' } },
+  OutboundProxyUpdate: { fields: { Mode: 'OutboundProxyMode', Url: 'string', Bypass: 'string[]', Credentials: 'OutboundProxyCredentials?' } },
+  OutboundProxyCredentials: { fields: { Username: 'string', Password: 'string' } },
   ListAddition: { fields: { Ids: 'string', UserId: 'Guid?', SkipDuplicates: 'bool?' } },
   ListAdditionResult: { fields: { ItemAddedCount: 'int' } },
   PlaylistAdditionInfo: { fields: { ContainsDuplicates: 'bool', ItemCount: 'int' } },
@@ -159,6 +163,10 @@ const extra: Record<string, Contract> = {
 
 export function apiContract(method: string, path: string): Contract {
   const shape = path.toLowerCase().replace(/\{\w+\}/gu, '{}');
+  if (shape === '/system/configuration/outboundproxy' || shape === '/jellyfin/system/configuration/outboundproxy') {
+    if (method === 'POST') return { body: 'OutboundProxyUpdate', status: ['204', '400', '401', '403', '412', '503'] };
+    if (method === 'GET') return { result: 'OutboundProxySettings', status: ['200', '304', '401', '403', '412'] };
+  }
   const key = method + ' ' + shape;
   const contract = native[key] ?? extra[key];
   if (method === 'GET' || method === 'HEAD') {

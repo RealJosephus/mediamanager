@@ -50,7 +50,11 @@ export function startMediaProcess(executable: string | null, args: readonly stri
     throw Object.assign(new TypeError('The "file" argument must be of type string. Received null'), { code: 'ERR_INVALID_ARG_TYPE' });
   }
   if (cwd && /[\\/]/u.test(executable) && !path.isAbsolute(executable)) executable = path.resolve(executable);
-  return spawn(executable, args, { shell: false, windowsHide: true, env: environment, cwd, stdio: [input, output, 'pipe'] });
+  // HTTP media reaches FFmpeg through a loopback bridge. Only the server
+  // decides the upstream route, never an inherited proxy for a local URL.
+  const env = Object.fromEntries(Object.entries(environment ?? process.env)
+    .filter(([name]) => !/^(?:http|https|all|no)_proxy$/iu.test(name)));
+  return spawn(executable, args, { shell: false, windowsHide: true, env, cwd, stdio: [input, output, 'pipe'] });
 }
 
 const failure = (code: string, message: string, cause?: unknown) =>

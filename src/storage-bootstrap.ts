@@ -15,6 +15,7 @@ import { openCredentials, type Credentials } from './storage/credentials.js';
 import { describeConnection, instanceScope, secretNames } from './storage/instance-settings.js';
 import { managedConfiguration, managementView, restoreCredentials } from './storage/management.js';
 import { failureProperty, operationFailure, withCleanup } from './core/operation-failure.js';
+import { writePrivateJson } from './core/private-json.js';
 import type { BigIntStats, Stats } from 'node:fs';
 import type {
   MountCapabilityDeclaration, StorageAdapter, StorageFactoryContext, StorageInstanceSettings, StorageReadHandle, StorageReadOptions,
@@ -186,23 +187,6 @@ function storageNamespace(definition: StorageConfiguration, registry: StorageReg
 
 export const defaultStorageConfigurationPath = (pluginDirectory: string) => path.join(pluginDirectory, 'storage.json');
 
-async function persist(filename: string, value: StorageConfiguration) {
-  await fs.mkdir(path.dirname(filename), { recursive: true });
-  const temporary = filename + '.' + randomUUID() + '.tmp';
-  try {
-    const file = await fs.open(temporary, 'wx', 0o600);
-    try { await file.writeFile(JSON.stringify(value,null,2)+'\n'); await file.sync(); } finally { await file.close(); }
-    for (let attempt = 0; ; attempt++) {
-      try { await fs.rename(temporary, filename); break; }
-      catch (error) {
-        if (process.platform !== 'win32') throw error;
-        const code = failureProperty(error, 'code');
-        if ((code !== 'EPERM' && code !== 'EACCES') || attempt >= 5) throw error;
-        await new Promise(resolve => setTimeout(resolve, 20 * (attempt + 1)));
-      }
-    }
-  } finally { await fs.rm(temporary,{force:true}); }
-}
 const generationIo = new Set<PropertyKey>(['stat', 'lstat', 'list', 'readdir', 'readFile', 'realpath', 'getSpace', 'resolveStreamDelivery', 'watch',
   'write', 'writeFile', 'copyFile', 'mkdir', 'mkdtemp', 'delete', 'unlink', 'rm', 'rmdir', 'rename']);
 const closedStorage = () => Object.assign(new StorageError('closed', 'Storage is closed.'), { status: 503 });
@@ -628,7 +612,7 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
       tolerateUnavailable: initializing || !save || !recover, strictType, spoolRoot: current?.fileSystem.spoolRoot, openPinnedRead, retainLazyStream });
     try {
       if (save && !initializing) await prepareConfiguration?.(candidate.fileSystem);
-      if (save) await persist(configurationFile, candidate.definition);
+      if (save) await writePrivateJson(configurationFile, candidate.definition);
     } catch (error) { await retire(candidate); throw error; }
     // A transfer notification admits observers to the published replacement
     // while owners of unfinished uploads can still drain their old generation.

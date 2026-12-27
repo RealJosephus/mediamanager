@@ -1,5 +1,5 @@
 import { HttpResult, httpError, noContent } from './binding.js';
-import { configurationCheck, configurationSnapshot } from './configuration-revision.js';
+import { configurationCheck, configurationSnapshot, resourceSnapshot } from './configuration-revision.js';
 import { embyConfiguration, saveEmbyConfiguration } from './emby-configuration.js';
 import { codecDefaults, codecEditor, embyEncodingConfiguration, embyEncodingUpdate, toneEditor, toneOptions,
   updateCodec, updateTone, videoCodecs } from './emby-encoding.js';
@@ -11,10 +11,12 @@ import { namedConfigurationRoots, type NamedConfigurationStore } from '../core/n
 import type { ConfigurationValues } from '../core/configuration-contract.js';
 import type { LiveTvConfigurationAccess } from '../core/live-tv-configuration-store.js';
 import type { ServerConfigurationStore } from '../core/server-configuration-store.js';
+import type { OutboundProxyStore } from '../network/outbound-proxy.js';
 import type { RouteBindingContext, RouteContext, RouteRegistrar } from './route-contracts.js';
 
 interface ConfigurationRouteServices {
   configuration: Readonly<ConfigurationValues>;
+  outboundProxy?: OutboundProxyStore;
   configurationStore?: Pick<ServerConfigurationStore, 'replaceConfiguration'>;
   liveTv?: LiveTvConfigurationAccess;
   mediaEncoder?: { readonly ready: boolean; readonly capabilities: VideoCapabilities };
@@ -28,9 +30,21 @@ function configurationRequest<T>(bindNative: (body: unknown, source: string) => 
 }
 
 export function registerConfigurationRoutes(add: RouteRegistrar, services: ConfigurationRouteServices) {
-  const { configurationStore, liveTv, namedConfiguration } = services;
+  const { configurationStore, liveTv, namedConfiguration, outboundProxy } = services;
   // The controller's default authorization also applies to elevated actions.
   const elevated = ['Default', 'RequiresElevation'];
+  if (outboundProxy) {
+    const scope = 'outbound-proxy';
+    const paths = ['/System/Configuration/OutboundProxy', '/jellyfin/System/Configuration/OutboundProxy'] as const;
+    add('GET', paths, ({ request }) => {
+      const { value, revision } = outboundProxy.snapshot;
+      return resourceSnapshot(request, scope, value, revision);
+    }, { policy: elevated, corsExposeHeaders: ['ETag'] });
+    add('POST', paths, async ({ request, body }) => {
+      await outboundProxy.save(body, configurationCheck<string>(request, scope, current => current));
+      return noContent();
+    }, { policy: elevated, body: true, bodyDocument: true, bodyType: 'OutboundProxyUpdate' });
+  }
   // ConfigurationController.GetConfiguration uses ordinary authentication.
   // Runtime-only network/path helpers do not belong to ServerConfiguration.
   let pending = Promise.resolve();

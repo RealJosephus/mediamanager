@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { failureProperty, withCleanup } from '../core/operation-failure.js';
+import { captureOutboundScope } from '../network/outbound-dispatcher.js';
 import { validateMetadataExtension } from '../metadata/registry.js';
 import { pluginSettingsDocument, pluginSettingOverrides } from './settings.js';
 import { acquireOperationLease } from '../migration/operation-lease.js';
@@ -149,6 +150,7 @@ async function atomicJson(filename: string, value: unknown) {
 const retainedLiveFailureLimit = 64;
 
 class PluginScope {
+  #outbound = captureOutboundScope();
   readonly segmentProviders: SegmentProviderActivation;
   constructor(registry = new SegmentProviderRegistry()) {
     this.segmentProviders = registry.activation();
@@ -195,7 +197,7 @@ class PluginScope {
       const signal = scopedSignal(caller,this.controller.signal);
       signal.throwIfAborted();
       args[position]=signal;
-      const result=callMember(target,key,args);
+      const result=this.#outbound(()=>callMember(target,key,args));
       const admit = (batch: unknown) => this.#iterator(batch,signal,caller instanceof AbortSignal ? caller : undefined);
       // Similarity and search providers may acquire their cursor asynchronously.
       // Hold the activation until a late cursor is either admitted or returned.
@@ -204,7 +206,7 @@ class PluginScope {
     if(position!==undefined) {
       const options=fields(args[position]); args[position]={...options,signal:scopedSignal(options.signal,this.controller.signal)};
     }
-    const result=callMember(target,key,args);
+    const result=this.#outbound(()=>callMember(target,key,args));
     if(iterate&&fields(result)[Symbol.asyncIterator])return this.#iterator(result,this.controller.signal);
     return this.track(result);
   }
@@ -238,7 +240,7 @@ class PluginScope {
         if(done)return Promise.resolve({done:true});
         return scope.track(Promise.resolve().then(()=>{
           signal.throwIfAborted();
-          return callMember(iterator,method,args);
+          return scope.#outbound(()=>callMember(iterator,method,args));
         }).then(async value=>{
           signal.throwIfAborted();
           if(value == null) throw new TypeError(`Cannot read properties of ${value} (reading 'done')`);
@@ -308,7 +310,7 @@ class PluginScope {
       signal.throwIfAborted();
       const available=()=>{if(closing||!scope.active||!scope.admitted)throw error(503,'The live stream lease is closed.');signal.throwIfAborted();};
       const stream=iterator&&{[Symbol.asyncIterator](){return this;},
-        next(...args: unknown[]){return scope.track(Promise.resolve().then(()=>{available();return callMember(iterator,'next',args);}).then(value=>{
+        next(...args: unknown[]){return scope.track(Promise.resolve().then(()=>{available();return scope.#outbound(()=>callMember(iterator,'next',args));}).then(value=>{
           available();if(value == null)throw new TypeError(`Cannot read properties of ${value} (reading 'done')`);
           const entry=fields(value);
           if(!entry.done&&!(entry.value instanceof Uint8Array))throw new TypeError('A live stream body must yield bytes.');return value;
@@ -375,7 +377,7 @@ class PluginScope {
       if(kind==='listings'&&key==='programEtagPrefix')return programEtagPrefix;
       if(kind==='adapter'&&key===storageOwnership)return ()=>{
         if(!scope.active||!scope.admitted)throw error(503,'The plugin is unavailable.');
-        const owner=new PluginScope();owner.admit();
+        const owner=scope.#outbound(()=>new PluginScope());owner.admit();
         let closing: Promise<void> | undefined;
         const close=(): Promise<void>=>closing??=owner.close().finally(()=>scope.resources.delete(close));
         scope.resources.add(close);

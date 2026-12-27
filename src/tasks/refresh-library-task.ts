@@ -7,6 +7,7 @@ import { parseJsonDateTime } from '../http/json-date-time.js';
 import { formatComposite } from '../core/composite-format.js';
 import { wireDate } from '../users/native.js';
 import { failureProperty } from '../core/operation-failure.js';
+import { captureOutboundScope } from '../network/outbound-dispatcher.js';
 import type { Localization } from '../core/i18n.js';
 import type { ScheduledTaskClock, ScheduledTaskTimerApi, ScheduledTaskTimerOptions, ScheduledTaskTrigger } from './scheduled-task-triggers.js';
 
@@ -219,6 +220,7 @@ function persistedResult(value: unknown, id: string): ScheduledTaskResult {
  * workers remain explicitly ephemeral.
  */
 export class ScheduledTaskWorker extends EventEmitter<ScheduledTaskEvents> {
+  #outbound = captureOutboundScope();
   #active: ActiveTask | null = null;
   #generation = randomUUID();
   #closed = false;
@@ -521,7 +523,7 @@ export class ScheduledTaskWorker extends EventEmitter<ScheduledTaskEvents> {
         if (runtimeError) throw runtimeError;
         if (runtimeMilliseconds != null && runtimeMilliseconds >= 0n) this.#armMaximumRuntime(active, runtimeMilliseconds);
         controller.signal.throwIfAborted();
-        return this.run({ signal: controller.signal, reportProgress });
+        return this.#outbound(() => this.run({ signal: controller.signal, reportProgress }));
       }));
     active.promise = operation.finally(() => {
       active.context.active = false;

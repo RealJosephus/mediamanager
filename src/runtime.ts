@@ -122,6 +122,7 @@ import { networkConfigurationBaseUrl } from './core/network-configuration.js';
 import { identityPathStyle, parseSourceUri } from './storage/uri.js';
 import { NetworkService } from './network/network-service.js';
 import { NetworkHost } from './network/host.js';
+import { OutboundProxyStore } from './network/outbound-proxy.js';
 import { failureProperty } from './core/operation-failure.js';
 import type { IncomingMessage } from 'node:http';
 import type { PostgresDatabase } from './database/postgres.js';
@@ -201,6 +202,12 @@ function absoluteApplicationPath(value: unknown, name: string, api = path) {
 
 export async function createRuntime(options: RuntimeOptions) {
   if (options === undefined) throw new TypeError('A pooled PostgreSQL database is required.');
+  const outboundProxy = new OutboundProxyStore(options.environment);
+  try { return await outboundProxy.run(() => buildRuntime(options, outboundProxy)); }
+  catch (error) { await outboundProxy.close(); throw error; }
+}
+
+async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProxyStore) {
   let { database, configuration, serverId, serverName = configuration?.ServerName || 'MediaManager', serverVersion = '13.0.0',
   networkConfiguration, publicAddress,
   programDataPath: initialProgramDataPath, configurationDirectoryPath: initialConfigurationDirectoryPath,
@@ -237,6 +244,7 @@ export async function createRuntime(options: RuntimeOptions) {
   await linkedChildren.initialize();
   const logger = { error: (error: unknown) => onError?.(error), warn: (error: unknown) => onError?.(error) };
   configurationDirectoryPath ??= programDataPath && path.resolve(programDataPath, '..', 'config');
+  await outboundProxy.initialize(configurationDirectoryPath);
   dataPath ??= programDataPath && path.join(programDataPath, 'data');
   metadataPath ??= programDataPath && path.join(programDataPath, 'metadata');
   cachePath ??= programDataPath && path.join(programDataPath, 'cache');
@@ -977,8 +985,8 @@ export async function createRuntime(options: RuntimeOptions) {
   // Event delivery outlives its producer. Give notifier SQL and metadata work
   // their own scopes before timers or immediate batch sends can inherit a
   // request's read-only transaction, writer connection or release boundary.
-  const runBackground = <Result>(operation: () => Result) => store.runDetached(() => contextLoader
-    ? contextLoader.withDetachedScope(operation) : operation());
+  const runBackground = <Result>(operation: () => Result) => outboundProxy.run(() => store.runDetached(() => contextLoader
+    ? contextLoader.withDetachedScope(operation) : operation()));
   type SegmentItem = { Id: string; Path?: string | null };
   const mediaServices = Object.assign(baseServices, {
     mediaSegments: new MediaSegmentService({ store, library, skipperProjection, providers: () => [...readers, ...plugins.entries('mediaSegment')] }),
@@ -1017,7 +1025,7 @@ export async function createRuntime(options: RuntimeOptions) {
   const libraryObservers = observeLibrary(library, catalogReader(store), logger.warn);
   rollback.push(libraryObservers.close);
   await plugins.bind('libraryObserver', libraryObservers.add);
-  application = await createApplication({ ...services, get configuration() { return currentConfiguration(); },
+  application = await createApplication({ ...services, outboundProxy, get configuration() { return currentConfiguration(); },
     webClientUrl: environment?.MEDIAMANAGER_WEB_CLIENT_URL, onError });
   rollback.push(async () => { application.beginClose(); await application.drainRequests(); });
   const webSockets = application.webSockets;
@@ -1234,6 +1242,7 @@ export async function createRuntime(options: RuntimeOptions) {
       await attempt(() => linkedChildren.flushReleases());
       await attempt(() => linkedChildren.close());
       await attempt(() => store.close());
+      await attempt(() => outboundProxy.close());
       if (errors.length) throw new AggregateError(errors, 'The runtime could not close every resource.');
     })();
   const start = () => {
@@ -1279,7 +1288,11 @@ export async function createRuntime(options: RuntimeOptions) {
     })();
   };
   rollback.length = 0;
-  return { ...application, ...services, networkHost: listenerHost, get configuration() { return currentConfiguration(); }, get networkConfiguration() { return getNetworkConfiguration(); }, get implementedRoutes() { return application.implementedRoutes; }, start, startAutoDiscovery, close };
+  return { ...application, ...services, networkHost: listenerHost,
+    get configuration() { return currentConfiguration(); }, get networkConfiguration() { return getNetworkConfiguration(); },
+    get implementedRoutes() { return application.implementedRoutes; },
+    start: () => outboundProxy.run(start), startAutoDiscovery: () => outboundProxy.run(startAutoDiscovery),
+    close: () => outboundProxy.run(close) };
   } catch (error) {
     const errors = [error];
     // Late initialization may already have admitted a provider through the

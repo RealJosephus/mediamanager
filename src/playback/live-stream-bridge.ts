@@ -2,6 +2,7 @@ import http from 'node:http';
 import { createHmac, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { failureProperty } from '../core/operation-failure.js';
+import { captureOutboundScope } from '../network/outbound-dispatcher.js';
 import { StorageError } from '../storage/errors.js';
 import { joinPath, normalizePath, validateName } from '../storage/paths.js';
 import { parseContentRange, rangeHeader, singleRange } from '../storage/range.js';
@@ -129,6 +130,7 @@ async function* mappedHlsBody(stream: StorageBytes, url: URL, root: string, mapR
 /** Private forward-only original bytes for ffprobe. Each HTTP request owns an
  * independent byte reader; it never creates another public open consumer. */
 export class LiveStreamReadBridge {
+  #outbound = captureOutboundScope();
   #server: Server | undefined;
   #starting: Promise<void> | undefined;
   #origin: string | undefined;
@@ -143,7 +145,7 @@ export class LiveStreamReadBridge {
     if (!this.#starting) {
       const pending = (async () => {
         const server = http.createServer((request, response) => {
-          const handled = this.#serve(request, response); this.#requests.add(handled);
+          const handled = this.#outbound(() => this.#serve(request, response)); this.#requests.add(handled);
           void handled.finally(() => this.#requests.delete(handled)).catch(() => {});
         });
         server.requestTimeout = 0; server.headersTimeout = 10000;

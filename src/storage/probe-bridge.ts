@@ -7,6 +7,7 @@ import { conditionalReadVersion } from './read-version.js';
 import { readProperty } from './property.js';
 import { stageReadSnapshot } from './read-snapshot.js';
 import { withCleanup } from '../core/operation-failure.js';
+import { captureOutboundScope } from '../network/outbound-dispatcher.js';
 import type { StorageAdapter, StorageCapabilities, StorageReadHandle } from './contracts.js';
 import type { ByteRange } from './range.js';
 import type { ResolvedStorageMount } from './vfs.js';
@@ -108,6 +109,7 @@ function parseRange(header: string | undefined): ByteRange | undefined {
 
 // Private seekable VFS transport for probing and copy-only stream extraction.
 export class ProbeReadBridge {
+  #outbound = captureOutboundScope();
   #vfs: ProbeStorage;
   #server: http.Server | undefined;
   #origin: string | undefined;
@@ -129,7 +131,7 @@ export class ProbeReadBridge {
     if (this.#closed) throw new StorageError('closed', 'The probe bridge is closed.');
     if (this.#starting) return this.#starting;
     this.#starting = (async () => {
-      this.#server = http.createServer((request, response) => { void this.#serve(request, response); });
+      this.#server = http.createServer((request, response) => { void this.#outbound(() => this.#serve(request, response)); });
       this.#server.requestTimeout = 30000;
       this.#server.headersTimeout = 10000;
       this.#server.listen(0, '127.0.0.1');
