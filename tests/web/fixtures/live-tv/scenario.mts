@@ -218,7 +218,7 @@ export async function serveOriginal(bytes: Buffer, records: Array<{ closed: unkn
 }
 
 export async function configureLiveTv(fixture: WebFixture, upstream: { origin: string; name: string },
-  report: { tuner?: { Type: string; AllowStreamSharing: boolean }; guide?: unknown }) {
+  report: { tuner?: { Type: string; AllowStreamSharing: boolean }; guide?: unknown }, { kids = false } = {}) {
   const probe = fixture.application.liveStreamProbe;
   assert.ok(probe);
   const cachePath = probe.cachePath;
@@ -246,7 +246,8 @@ export async function configureLiveTv(fixture: WebFixture, upstream: { origin: s
   const xml = path.join(cachePath, 'web-original.xml');
   await writeFile(xml, '<tv><channel id="web-original"><display-name>' + upstream.name + '</display-name></channel>' +
     '<programme channel="web-original" start="' + stamp(start) + '" stop="' + stamp(stop) + '">' +
-    '<title>Coastal railway journal</title><desc>A journey along the coast.</desc><category>News</category></programme></tv>');
+    '<title>Coastal railway journal</title><desc>A journey along the coast.</desc><category>News</category>' +
+    (kids ? '<category>kids</category>' : '') + '</programme></tv>');
   const added = await fixture.administratorRequest('/LiveTv/ListingProviders?ValidateListings=true', {
     method: 'POST', body: { Type: 'xmltv', Path: xml, EnableAllTuners: true },
   });

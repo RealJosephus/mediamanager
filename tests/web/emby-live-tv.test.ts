@@ -145,7 +145,7 @@ test('hosted Emby Web reads the configured XMLTV guide and enforces the original
     const media = own(await prepareOriginal({}, { signal: t.signal }));
     const upstream = own(await serveOriginal(media.bytes, []));
     fixture = own(await createWebServerFixture({ populated: false, legacyAuthorization: false, signal: t.signal }));
-    const channel = await configureLiveTv(fixture, upstream, {});
+    const channel = await configureLiveTv(fixture, upstream, {}, { kids: true });
     steps.push('mapped-xmltv');
     const client = own(await serveWebClient(web.runtime));
     const browser = own(await chromium.launch({ headless: true, executablePath: browserInput.executable }));
@@ -186,13 +186,22 @@ test('hosted Emby Web reads the configured XMLTV guide and enforces the original
     const [folder, tags, series] = await Promise.all([responseFor(/\/LiveTv\/Folder$/iu),
       responseFor(/\/LiveTv\/ChannelTags$/iu), premieres, visible('Live TV').click()]);
     assert.equal(tags.status(), 200);
-    assert.ok(Array.isArray((await tags.json()).Items));
+    const labels: { Id: string; Name: string }[] = (await tags.json()).Items;
+    assert.deepEqual(labels.map(row => row.Name), ['Kids']);
     assert.equal(series.status(), 200);
     assert.ok(Array.isArray((await series.json()).Items));
     await waitForView();
     assert.equal(folder.status(), 200);
-    assert.equal((await folder.json()).CollectionType, 'livetv');
+    const tv = await folder.json();
+    assert.equal(tv.CollectionType, 'livetv');
+    assert.ok(tv.Subviews.includes('tags'));
     steps.push('live-tv-folder');
+    const [tagPage] = await Promise.all([responseFor(/\/LiveTv\/ChannelTags$/iu), visible('Tags').click()]);
+    assert.equal(tagPage.status(), 200);
+    assert.equal((await tagPage.json()).Items[0].Id, labels[0].Id);
+    await visible('Kids').waitFor();
+    await waitForView();
+    steps.push('channel-tag-library');
     const [response] = await Promise.all([responseFor(/\/LiveTv\/EPG$/iu), visible('Guide').click()]);
     assert.equal(response.status(), 200);
     const schedule: { Channel: { Id: string }; Programs: { Id: string; ChannelId: string }[] }[] = (await response.json()).Items;

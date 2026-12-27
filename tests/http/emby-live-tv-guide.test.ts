@@ -95,7 +95,7 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
   }
   const folder = await json('Folder');
   assert.equal(folder.Type, 'UserView'); assert.equal(folder.CollectionType, 'livetv');
-  assert.deepEqual(folder.Subviews, ['folders']); assert.equal(folder.IsFolder, true);
+  assert.deepEqual(folder.Subviews, ['tags', 'folders']); assert.equal(folder.IsFolder, true);
   const params = 'EnableUserData=false&Fields=PrimaryImageAspectRatio&ProgramFields=Overview,IsHD,Width&AddCurrentProgram=false'
     + '&EnableImageTypes=Primary&MinEndDate=' + date(0) + '&MaxStartDate=' + date(120);
   const read = (suffix = ''): Promise<Guide> => json('EPG?' + params + suffix);
@@ -250,6 +250,7 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
   assert.deepEqual((await json('Programs')).Items.map((item: Program) => item.Name), ['Scores']);
   assert.equal((await json(shelf + '&IsNewOrPremiere=false')).TotalRecordCount, 0);
   assert.equal((await json('ChannelTags')).TotalRecordCount, 0);
+  assert.deepEqual((await json('Folder')).Subviews, ['folders']);
   const mapping = (providerId: string, providerChannelId: string, token = owner) =>
     request('ChannelMappings', { token, body: new URLSearchParams({ providerId, tunerChannelId: zinc.ManagementId, providerChannelId }) });
   assert.equal((await mapping(provider.Id, 'c10')).status, 409);
@@ -281,6 +282,7 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
   assert.equal((await read()).Items[0].Channel.Id, zinc.Id);
   await runtime.users.updatePolicy(reader.Id, { ...await policy(reader.Id), EnableLiveTvAccess: false });
   assert.equal((await json('Folder')).Id, folder.Id);
+  assert.deepEqual((await json('Folder')).Subviews, ['folders']);
   assert.ok(!(await json('Info')).EnabledUsers.includes(reader.Id));
   await checkMixed(false);
   assert.equal((await search('LiveTvProgram', 'lat')).TotalRecordCount, 0);

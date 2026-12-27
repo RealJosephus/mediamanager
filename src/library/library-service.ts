@@ -1897,22 +1897,33 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     for (const item of visible) state.dtoCurrentPrograms.set(idKey(item.ChannelId), await projectItem(item, programState, user, options, this.options));
   }
 
-  async getLiveTvView({ user = null }: UserQueryOptions = {}) {
+  async getLiveTvView({ user = null, includeChannelTags = false, signal }: ItemQueryRequestOptions & { includeChannelTags?: boolean } = {}) {
     return this.#runWithStates(async db => {
       const state = await this.load(db, user, { baseRows: await loadPostgresNavigationRows(db) });
       const root = await this.userViews.global('livetv', this.options.localization?.text('HeaderLiveTV') ?? 'Live TV', db, state);
       const options = dtoOptions({}, true);
       await this.#prefetchPostgresDtos([root], state, user, options);
-      return projectItem(root, state, user, options, this.options);
-    });
+      const view = await projectItem(root, state, user, options, this.options);
+      if (!includeChannelTags) return { view, hasChannelTags: false };
+      // Do not expose a tab for labels that exist only on inaccessible channels.
+      const plan = liveTvChannelTagPlan(db, {}, {
+        rootId: root.Id, userId: user?.Id, visibility: await this.#channelVisibility(state, user),
+      });
+      const tags = await queryEmbyTags(db, plan, { facet: 'tags', startIndex: 0, limit: 1, descending: false, enableTotalRecordCount: false });
+      return { view, hasChannelTags: tags.Items.length > 0 };
+    }, { signal });
+  }
+
+  async #channelVisibility(state: LibraryQueryState, user: LibraryUser | null) {
+    const { topParentIds: _topParents, libraryTopParentIds: _libraries, ...visibility } = await this.#postgresVisibility(state, user) ?? {};
+    return visibility;
   }
 
   async #liveTvScope(db: PostgresDatabase, user: LibraryUser | null) {
     const navigationRows = await loadPostgresNavigationRows(db);
     const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows });
     const root = await this.userViews.global('livetv', this.options.localization?.text('HeaderLiveTV') ?? 'Live TV', db, navigation);
-    const { topParentIds: _topParents, libraryTopParentIds: _libraries, ...visibility } = await this.#postgresVisibility(navigation, user) ?? {};
-    return { navigationRows, rootId: root.Id, userId: user?.Id, visibility };
+    return { navigationRows, rootId: root.Id, userId: user?.Id, visibility: await this.#channelVisibility(navigation, user) };
   }
 
   async queryLiveTvChannels(input: LiveTvItemsInput = {}, { user = null }: UserQueryOptions = {}) {

@@ -63,7 +63,7 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   queryLiveTvChannels(input: DomainQuery, options: UserOptions): unknown;
   queryLiveTvChannelTags(input: DomainQuery, options: UserOptions & { signal: AbortSignal }, page: EmbyTagPage): unknown;
   queryLiveTvGuide(channels: DomainQuery, programs: DomainQuery, options: UserOptions): unknown;
-  getLiveTvView(options: UserOptions): unknown;
+  getLiveTvView(options: UserOptions & { includeChannelTags: boolean; signal: AbortSignal }): Promise<{ view: unknown; hasChannelTags: boolean }>;
   queryLiveTvPrograms(input: DomainQuery, options: UserOptions): unknown;
   getItem(id: string | undefined, options: UserOptions & { embyClient?: boolean }): unknown;
   updateEmbyAlbumPreference(id: string, user: UserSnapshot, change: SpokenPreference): PromiseLike<boolean>;
@@ -532,8 +532,11 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   add('GET', '/LiveTv/Folder', async context => {
     if (!context.embyClient) return notFound();
     const user = await requestUser(context, { required: false, currentEmbyUser: true });
-    return embyLibraryItem(await library.getLiveTvView({ user }));
-  });
+    const { view, hasChannelTags } = await library.getLiveTvView({ user, signal: context.signal,
+      includeChannelTags: !tvRestricted(context) && (!user || user.Policy.IsAdministrator || user.Policy.EnableLiveTvAccess === true) });
+    const folder = embyLibraryItem(view);
+    return hasChannelTags && folder && typeof folder === 'object' ? { ...folder, Subviews: ['tags', 'folders'] } : folder;
+  }, { abortOnDisconnect: true });
   add('GET', '/LiveTv/GuideInfo', () => liveTv.getGuideInfo(), { policy: 'LiveTvAccess' });
   add('GET', '/LiveTv/Programs/Recommended', async context => {
     const input: ControllerDtoQuery = {
