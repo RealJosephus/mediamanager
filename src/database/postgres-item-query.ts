@@ -206,7 +206,12 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   options?: ItemQueryOptions & { countByType?: false }): ItemPagePlan;
 export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: PostgresItemQuery,
   options: ItemQueryOptions): ItemQuerySql | ItemPagePlan;
-export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: PostgresItemQuery, {
+export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: PostgresItemQuery,
+  options: ItemQueryOptions = {}): ItemQuerySql | ItemPagePlan {
+  return planItems(database, query, options);
+}
+
+function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
   scope = {},
   userId,
   includeOwnedItems = false,
@@ -245,7 +250,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   canManageCollections = false,
   nativeVisibilityProjections = null,
   visibility,
-}: ItemQueryOptions = {}): ItemQuerySql | ItemPagePlan {
+}: ItemQueryOptions, playbackLeaves = false): ItemQuerySql | ItemPagePlan {
   if (database?.dialect !== 'postgres') throw new TypeError('PostgreSQL item queries require a PostgreSQL database.');
   if (!supportsPostgresItemQuery(query, { userId, repository: resumableMode === 'repository',
     allowMissingUserSorts: Boolean(searchScores?.length) })) {
@@ -1174,9 +1179,10 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
       : `EXISTS (SELECT 1 FROM ${images} image WHERE ${nativeTextSql(database.schemaName).guidLower("image.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND image."ImageType" = ANY(${selected}::integer[]))`);
   }
 
-  const virtual = locationFilter(query) ?? query.ismissing;
-  // Resume queries force physical items and override LocationTypes and IsMissing.
-  if (virtual !== undefined && !(query.isresumable && resumableMode === 'repository')) {
+  // The repository forces physical items for resumable queries, including
+  // Series and Season rows. This overrides both LocationTypes and IsMissing.
+  const virtual = query.isresumable && resumableMode === 'repository' ? false : locationFilter(query) ?? query.ismissing;
+  if (virtual !== undefined) {
     predicates.push(`i."IsVirtualItem" IS ${virtual ? 'TRUE' : 'FALSE'}`);
   }
 
@@ -1457,33 +1463,8 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   const preferredMemoryPosition = () => memoryUserViewFilter
     ? preferredFilterUserValue('PlaybackPositionTicks')
     : `(SELECT preferred_data."PlaybackPositionTicks" FROM ${userData} preferred_data WHERE ${nativeTextSql(database.schemaName).guidLower("preferred_data.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND ${normalizedId('preferred_data."UserId"')} = ${bind(idKey(userId))} ORDER BY CASE WHEN ${nativeTextSql(database.schemaName).guidLower("preferred_data.\"CustomDataKey\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} THEN 0 ELSE 1 END, preferred_data."CustomDataKey" LIMIT 1)`;
-  if (query.isresumable !== undefined && (query.isresumable || memoryUserViewFilter)) {
-    if (resumableMode === 'memory') {
-      const resumable = `COALESCE(${preferredMemoryPosition()}, 0) > 0`;
-      predicates.push(query.isresumable ? resumable : `NOT (${resumable})`);
-    } else {
-      const resumeUser = bind(idKey(userId));
-      const lastPlayedOrder = nativeDateKey('resume_data."LastPlayedDate"');
-      const lastPlayed = `(array_agg(${lastPlayedOrder} ORDER BY ${lastPlayedOrder} COLLATE "C" DESC NULLS LAST))[1]`;
-      const globalWinners = `SELECT ${nativeTextSql(database.schemaName).guidLower("resume_ranked.\"Id\"")} FROM (SELECT resume_item."Id", row_number() OVER (PARTITION BY ${familyExpression('resume_item')}, CASE WHEN ${lastPlayed} IS NULL THEN 0 ELSE 1 END ORDER BY ${lastPlayed} COLLATE "C" DESC NULLS LAST, ${nativeTextSql(database.schemaName).guidLower("resume_item.\"Id\"")} ASC) AS __resume_rank FROM ${baseItems} resume_item JOIN ${userData} resume_data ON ${nativeTextSql(database.schemaName).guidLower("resume_data.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("resume_item.\"Id\"")} WHERE ${normalizedId('resume_data."UserId"')} = ${resumeUser} AND resume_data."PlaybackPositionTicks" > 0 GROUP BY resume_item."Id", resume_item."PrimaryVersionId") resume_ranked WHERE resume_ranked.__resume_rank = 1`;
-      // Resume eligibility is evaluated against this concrete folder only.
-      // Presentation-key replicas are merged later for DTO counters, not for
-      // deciding whether each replica itself belongs in the result set.
-      const folderMember = `SELECT i."Id"`;
-      const folderCandidateIds = `SELECT resume_ancestor."ItemId" FROM ${ancestors} resume_ancestor WHERE ${nativeTextSql(database.schemaName).guidLower("resume_ancestor.\"ParentItemId\"")} IN (SELECT ${nativeTextSql(database.schemaName).guidLower("folder_id.\"Id\"")} FROM (${folderMember}) folder_id) UNION SELECT resume_link."ChildId" FROM ${links} resume_link WHERE ${nativeTextSql(database.schemaName).guidLower("resume_link.\"ParentId\"")} IN (SELECT ${nativeTextSql(database.schemaName).guidLower("folder_id.\"Id\"")} FROM (${folderMember}) folder_id) UNION SELECT linked_ancestor."ItemId" FROM ${links} resume_link JOIN ${ancestors} linked_ancestor ON ${nativeTextSql(database.schemaName).guidLower("linked_ancestor.\"ParentItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("resume_link.\"ChildId\"")} WHERE ${nativeTextSql(database.schemaName).guidLower("resume_link.\"ParentId\"")} IN (SELECT ${nativeTextSql(database.schemaName).guidLower("folder_id.\"Id\"")} FROM (${folderMember}) folder_id)`;
-      const leafBase = `${nativeTextSql(database.schemaName).guidLower("resume_leaf.\"Id\"")} IN (SELECT ${nativeTextSql(database.schemaName).guidLower("folder_candidate.\"ItemId\"")} FROM (${folderCandidateIds}) folder_candidate) AND resume_leaf."IsFolder" IS FALSE AND resume_leaf."IsVirtualItem" IS FALSE`;
-      const defaultLeaf = `${leafBase} AND (resume_leaf."OwnerId" IS NULL OR resume_leaf."ExtraType" IS NOT NULL) AND ${postgresExcludeAlternateVersions(database.schemaName, baseItems, 'resume_leaf')}`;
-      const leafPlayed = (alias: string) => `EXISTS (SELECT 1 FROM ${baseItems} played_version JOIN ${userData} played_data ON ${nativeTextSql(database.schemaName).guidLower("played_data.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("played_version.\"Id\"")} WHERE ${familyExpression('played_version')} = ${familyExpression(alias)} AND ${normalizedId('played_data."UserId"')} = ${resumeUser} AND played_data."Played" IS TRUE)`;
-      const progressFolder = `EXISTS (SELECT 1 FROM ${baseItems} resume_leaf JOIN ${userData} leaf_progress ON ${nativeTextSql(database.schemaName).guidLower("leaf_progress.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("resume_leaf.\"Id\"")} WHERE ${leafBase} AND ${normalizedId('leaf_progress."UserId"')} = ${resumeUser} AND leaf_progress."PlaybackPositionTicks" > 0)`;
-      const mixedFolder = `EXISTS (SELECT 1 FROM ${baseItems} resume_leaf WHERE ${defaultLeaf} AND ${leafPlayed('resume_leaf')}) AND EXISTS (SELECT 1 FROM ${baseItems} resume_leaf WHERE ${defaultLeaf} AND NOT ${leafPlayed('resume_leaf')})`;
-      predicates.push(`((i."IsFolder" IS FALSE AND i."IsVirtualItem" IS FALSE AND ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} IN (${globalWinners})) OR (${leafType('i')} IN ('Series', 'Season') AND (${progressFolder} OR (${mixedFolder}))))`);
-    }
-  }
-  if (excludeVersionFamilyIds.length) {
-    const activeIds = bindTextArray(excludeVersionFamilyIds.map(idKey), 'excludeVersionFamilyIds');
-    predicates.push(`(i."IsFolder" IS TRUE OR ${familyExpression('i')} NOT IN (SELECT ${familyExpression('active_item')} FROM ${baseItems} active_item WHERE replace(${nativeTextSql(database.schemaName).guidLower("active_item.\"Id\"")}, '-', '') = ANY(${activeIds})))`);
-  }
-  let repositoryPlayedLeaves: string | undefined, repositoryPlaybackUser: string | undefined;
+  let playbackAccessPlanned = false;
+  let repositoryPlaybackUser: string | undefined;
   const repositoryLeafPlayed = (alias: string) => {
     if (userId == null) return 'FALSE';
     repositoryPlaybackUser ??= bind(idKey(userId));
@@ -1496,32 +1477,74 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
           OR ${normalizedId('native_played_data."ItemId"')} IN (SELECT ${normalizedId('played_sibling."Id"')} FROM ${baseItems} played_sibling
             WHERE ${same('played_sibling."PrimaryVersionId"', `${alias}."PrimaryVersionId"`)}))))`;
   };
-  const repositoryPlayed = (alias: string) => {
-    if (userId == null) return 'FALSE';
-    if (!repositoryPlayedLeaves) {
+  // Match a fresh InternalItemsQuery(user), without inheriting the caller's
+  // parent, text, media or presentation filters. Owned and alternate versions
+  // count for progress only. Played and unplayed use the same default leaves.
+  const hasPlaybackDescendant = (alias: string, match: string, includeOwned = false) => {
+    if (!playbackAccessPlanned) {
       const leafVisibility = visibility ? Object.fromEntries(
         (['blockedTags', 'allowedTags', 'maxRating', 'maxSubRating', 'blockUnratedTypes'] as const)
           .filter(key => visibility[key] !== undefined)
           .map(key => [key, visibility[key]]),
       ) : {};
-      const plan = buildPostgresItemPageQuery(database, { isfolder: false, ismissing: false }, {
-        userId, visibility: leafVisibility,
-      });
-      repositoryPlayedLeaves = plan.text.replace(/\$(\d+)/gu, (_, index: string) => `$${Number(index) + values.length}`);
+      const plan = planItems(database, { isfolder: false, ismissing: false }, {
+        userId, visibility: leafVisibility, includeOwnedItems: true,
+      }, true);
+      const access = plan.text.replace(/\$(\d+)/gu, (_, index: string) => `$${Number(index) + values.length}`);
       values.push(...plan.values);
+      relationalCtes.push(`playback_leaves AS NOT MATERIALIZED (${access})`);
+      playbackAccessPlanned = true;
     }
-    const same = (a: string, b: string) => `${normalizedId(a)} = ${normalizedId(b)}`;
-    const descendant = `EXISTS (SELECT 1 FROM ${ancestors} played_ancestor
-        WHERE ${same('played_ancestor."ParentItemId"', `${alias}."Id"`)} AND ${same('played_ancestor."ItemId"', 'played_leaf."Id"')})
-      OR EXISTS (SELECT 1 FROM ${links} played_link WHERE ${same('played_link."ParentId"', `${alias}."Id"`)}
-        AND (${same('played_link."ChildId"', 'played_leaf."Id"')} OR EXISTS (SELECT 1 FROM ${ancestors} played_link_ancestor
-          WHERE ${same('played_link_ancestor."ParentItemId"', 'played_link."ChildId"')}
-            AND ${same('played_link_ancestor."ItemId"', 'played_leaf."Id"')})))`;
-    return `((${alias}."IsFolder" IS TRUE AND NOT EXISTS (SELECT 1 FROM ${baseItems} played_leaf
-      WHERE played_leaf."Id" IN (SELECT "Id" FROM (${repositoryPlayedLeaves}) played_access)
-        AND (${descendant}) AND NOT ${repositoryLeafPlayed('played_leaf')}))
+    const parent = normalizedId(`${alias}."Id"`);
+    const defaultLeaves = includeOwned ? '' : `AND ${postgresExcludeOwnedItems('played_leaf')}
+      AND ${postgresExcludeAlternateVersions(database.schemaName, baseItems, 'played_leaf')}`;
+    return `EXISTS (SELECT 1 FROM LATERAL (
+        SELECT ${normalizedId('direct."ItemId"')} AS "ItemKey" FROM ${ancestors} direct
+          WHERE ${normalizedId('direct."ParentItemId"')} = ${parent}
+        UNION ALL SELECT ${normalizedId('member."ChildId"')} FROM ${links} member
+          WHERE ${normalizedId('member."ParentId"')} = ${parent}
+        UNION ALL SELECT ${normalizedId('nested."ItemId"')} FROM ${links} member
+          JOIN ${ancestors} nested ON ${normalizedId('nested."ParentItemId"')} = ${normalizedId('member."ChildId"')}
+          WHERE ${normalizedId('member."ParentId"')} = ${parent}
+      ) candidate JOIN playback_leaves played_leaf ON ${normalizedId('played_leaf."Id"')} = candidate."ItemKey"
+      WHERE (${match}) ${defaultLeaves})`;
+  };
+  const repositoryPlayed = (alias: string) => {
+    if (userId == null) return 'FALSE';
+    const unplayed = hasPlaybackDescendant(alias, `NOT ${repositoryLeafPlayed('played_leaf')}`);
+    return `((${alias}."IsFolder" IS TRUE AND NOT ${unplayed})
       OR (${alias}."IsFolder" IS FALSE AND ${repositoryLeafPlayed(alias)}))`;
   };
+  if (query.isresumable !== undefined && (query.isresumable || memoryUserViewFilter)) {
+    if (resumableMode === 'memory') {
+      const resumable = `COALESCE(${preferredMemoryPosition()}, 0) > 0`;
+      predicates.push(query.isresumable ? resumable : `NOT (${resumable})`);
+    } else {
+      const resumeUser = bind(idKey(userId));
+      const lastPlayedOrder = nativeDateKey('resume_data."LastPlayedDate"');
+      const lastPlayed = `(array_agg(${lastPlayedOrder} ORDER BY ${lastPlayedOrder} COLLATE "C" DESC NULLS LAST))[1]`;
+      const globalWinners = `SELECT ${nativeTextSql(database.schemaName).guidLower("resume_ranked.\"Id\"")} FROM (SELECT resume_item."Id", row_number() OVER (PARTITION BY ${familyExpression('resume_item')}, CASE WHEN ${lastPlayed} IS NULL THEN 0 ELSE 1 END ORDER BY ${lastPlayed} COLLATE "C" DESC NULLS LAST, ${nativeTextSql(database.schemaName).guidLower("resume_item.\"Id\"")} ASC) AS __resume_rank FROM ${baseItems} resume_item JOIN ${userData} resume_data ON ${nativeTextSql(database.schemaName).guidLower("resume_data.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("resume_item.\"Id\"")} WHERE ${normalizedId('resume_data."UserId"')} = ${resumeUser} AND resume_data."PlaybackPositionTicks" > 0 GROUP BY resume_item."Id", resume_item."PrimaryVersionId") resume_ranked WHERE resume_ranked.__resume_rank = 1`;
+      // Resume eligibility is evaluated against this concrete folder only.
+      // Presentation-key replicas are merged later for DTO counters, not for
+      // deciding whether each replica itself belongs in the result set.
+      const resumeItem = `(i."IsFolder" IS FALSE AND ${sql.guidLower('i."Id"')} IN (${globalWinners}))`;
+      if (query.isfolder === false) predicates.push(resumeItem);
+      else {
+        const progress = hasPlaybackDescendant('i', `EXISTS (SELECT 1 FROM ${userData} leaf_progress
+          WHERE ${normalizedId('leaf_progress."ItemId"')} = ${normalizedId('played_leaf."Id"')}
+            AND ${normalizedId('leaf_progress."UserId"')} = ${resumeUser}
+            AND leaf_progress."PlaybackPositionTicks" > 0)`, true);
+        const played = repositoryLeafPlayed('played_leaf');
+        const mixed = `(${hasPlaybackDescendant('i', played)} AND ${hasPlaybackDescendant('i', `NOT ${played}`)})`;
+        predicates.push(`(${resumeItem} OR (i."IsFolder" IS TRUE AND ${leafType('i')} IN ('Series', 'Season')
+          AND (${progress} OR ${mixed})))`);
+      }
+    }
+  }
+  if (excludeVersionFamilyIds.length) {
+    const activeIds = bindTextArray(excludeVersionFamilyIds.map(idKey), 'excludeVersionFamilyIds');
+    predicates.push(`(i."IsFolder" IS TRUE OR ${familyExpression('i')} NOT IN (SELECT ${familyExpression('active_item')} FROM ${baseItems} active_item WHERE replace(${nativeTextSql(database.schemaName).guidLower("active_item.\"Id\"")}, '-', '') = ANY(${activeIds})))`);
+  }
   if (query.isplayed !== undefined) {
     const played = repositoryFolderPlayback ? repositoryPlayed('i') : resumableMode === 'memory' && memoryFolderPlayback
       ? memoryPlayed('i')
@@ -2026,6 +2049,13 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   if (!includeOwnedItems) predicates.push(postgresExcludeOwnedItems('i'));
   if (!includeOwnedItems && !includeAlternateVersions && !(query.isresumable && resumableMode === 'repository')) {
     predicates.push(postgresExcludeAlternateVersions(database.schemaName, baseItems, 'i'));
+  }
+  if (playbackLeaves) {
+    // GetAccessFilteredLeafItemsQuery is an unordered relation. Leave it
+    // inlineable so each ancestor/link lookup can reach the matching leaves
+    // without ranking, counting or materializing an entire user's library.
+    return { text: `SELECT i."Id", i."PrimaryVersionId", i."TopParentId", i."OwnerId", i."ExtraType"
+      FROM ${baseItems} i WHERE ${predicates.join('\n        AND ')}`, values };
   }
 
   // LibraryManager sorts live entities, whose scalar getters differ from the

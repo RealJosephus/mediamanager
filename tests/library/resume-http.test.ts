@@ -304,6 +304,66 @@ resumeTest('Resume includes only resumable Series and Season folders and aggrega
   ]);
 });
 
+resumeTest('Resume and recursive Items count accessible episodes before qualifying or paging physical series and seasons', async (t, dialect) => {
+  const { database, runtime, request, token, userId, viewer } = await setup(t, dialect);
+  const id = (index: number) => fixtureId('F', index);
+  const add = (index: number, type: string, name: string, parent: number, extra?: Record<string, unknown>) =>
+    addFixtureItem(database, { id: id(index), type, name, parentId: parent ? id(parent) : ids.movieFolder, extra });
+  await add(1, 'Folder', 'Access checks', 0);
+  await add(2, 'Series', 'Adult series', 1);
+  await add(3, 'Episode', 'High rating', 2, { InheritedParentalRatingValue: 16 });
+  await addUserData(database, userId, id(3), { position: 1000n });
+  await add(4, 'Season', 'Blocked season', 1);
+  await add(5, 'Episode', 'Finished', 4);
+  await addUserData(database, userId, id(5), { played: true });
+  await add(6, 'Episode', 'Restricted episode', 4, { Tags: 'restricted' });
+  await database.insert('ItemValues', { ItemValueId: id(90), Type: 4, Value: 'restricted', CleanValue: 'restricted' });
+  await database.insert('ItemValuesMap', { ItemValueId: id(90), ItemId: id(6) });
+  await add(7, 'Season', 'Virtual season', 1, { IsVirtualItem: true, Path: null });
+  await add(8, 'Episode', 'Real episode', 7);
+  await addUserData(database, userId, id(8), { position: 1000n });
+  await add(9, 'Series', 'Visible series', 1);
+  await add(10, 'Episode', 'Visible primary', 9);
+  await add(11, 'Episode', 'Other edit', 9, { PrimaryVersionId: id(10), InheritedParentalRatingValue: 12,
+    InheritedParentalRatingSubValue: 1 });
+  await addUserData(database, userId, id(11), { position: 1000n });
+  await add(12, 'Series', 'Linked series', 1);
+  await add(13, 'Folder', 'Linked folder', 0);
+  await add(14, 'Episode', 'Linked episode', 13, { InheritedParentalRatingValue: 12, InheritedParentalRatingSubValue: 2 });
+  await addUserData(database, userId, id(14), { position: 1000n });
+  await database.insert('LinkedChildren', { ParentId: id(12), ChildId: id(13), ChildType: 0, SortOrder: 0 });
+
+  const scope = `ParentId=${id(1)}&IncludeItemTypes=Season,Series`;
+  const pages = [`/UserItems/Resume?${scope}`, `/Users/${viewer.Id}/Items/Resume?${scope}`,
+    `/Items?${scope}&Recursive=true&Filters=IsResumable,IsFolder&LocationTypes=Virtual&SortBy=SortName`];
+  const check = async (expected: string[]) => {
+    for (const route of pages) {
+      const current = await request(route, { token });
+      assert.equal(current.status, 200);
+      assert.equal(current.data.TotalRecordCount, expected.length, route);
+      assert.deepEqual(current.data.Items.map(row => row.Name).sort(), expected, route);
+    }
+  };
+  const all = ['Adult series', 'Blocked season', 'Linked series', 'Visible series'];
+  await check(all);
+  const original = requireFixture(await runtime.users.getUser(viewer.Id), 'persisted test user').Policy;
+  await runtime.users.updatePolicy(viewer.Id, { ...original, MaxParentalRating: 12, MaxParentalSubRating: 1,
+    BlockedTags: ['RESTRICTED'] });
+  await check(['Visible series']);
+  const page = await request(pages[2] + '&Limit=1', { token });
+  assert.equal(page.status, 200);
+  assert.deepEqual(page.data.Items.map(row => row.Name), ['Visible series']);
+  assert.equal(page.data.TotalRecordCount, 1);
+  const watched = await request(`/Items?ParentId=${id(1)}&Recursive=true&Filters=IsPlayed&IncludeItemTypes=Season&IsMissing=false`, { token });
+  assert.equal(watched.status, 200);
+  assert.deepEqual(watched.data.Items.map(row => row.Name), ['Blocked season']);
+  await runtime.users.updatePolicy(viewer.Id, original);
+  await check(all);
+  const restored = await request(`/Items?ParentId=${id(1)}&Recursive=true&Filters=IsUnplayed&IncludeItemTypes=Season&IsMissing=false`, { token });
+  assert.equal(restored.status, 200);
+  assert.deepEqual(restored.data.Items.map(row => row.Name), ['Blocked season']);
+});
+
 resumeTest('Resume uses every UserData row for eligibility, version winners, and DatePlayed ordering without changing DTO key precedence', async (t, dialect) => {
   const { database, request, token, userId } = await setup(t, dialect);
   const scope = fixtureId('E', 1);
