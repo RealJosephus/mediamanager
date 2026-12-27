@@ -278,10 +278,17 @@ export class PlaylistService<State extends PlaylistState<State>> {
     return this.#own(await this.library.load(db,user,{includeUserData,baseRows,includeLinkGraph:false}),value=>value.dispose());
   }
 
-  async #expand(itemIds: readonly string[], user: PlaylistUser, { deferRelatedNameAccess = false }: { deferRelatedNameAccess?: boolean } = {}) {
+  async #expand(itemIds: readonly string[], user: PlaylistUser,
+    { deferRelatedNameAccess = false, review = false }: { deferRelatedNameAccess?: boolean; review?: boolean } = {}) {
     const children=await this.#cohort();let ordinal=0n,mediaType: Text = null;
+    const expanded = review ? createHash('sha256') : undefined;
     const links=await this.store.run(async session=>{const writer=await this.linkedChildren.createWriter({session});let finishing=false;
-    const add=async (item: DtoItem)=>{await writer.append({ItemId:item.Id,Type:0});await children.capture(item,{ordinal:++ordinal});if(mediaType==null&&item.MediaType&&item.MediaType!=='Unknown')mediaType=item.MediaType;};
+    const add = async (item: DtoItem) => {
+      await writer.append({ ItemId: item.Id, Type: 0 });
+      expanded?.update(wireGuid(item.Id));
+      await children.capture(item, { ordinal: ++ordinal });
+      if (mediaType == null && item.MediaType && item.MediaType !== 'Unknown') mediaType = item.MediaType;
+    };
     try{
     for (const value of itemIds) await this.library.store.run(async db => {
       const localState=await this.library.load(db,user,{includeUserData:false,includeLinkGraph:false,baseRows:await loadPostgresPageGraph(db,await loadPostgresRowsByIds(db,[value]),await loadPostgresNavigationRows(db),{includeManualLinks:false})});
@@ -316,7 +323,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
     finishing=true;return await writer.finish();}catch(error){const errors=[error];
       if(!finishing)try{await writer.abort();}catch(cleanup){errors.push(cleanup);}
       throw operationFailure(errors,'Playlist expansion cleanup failed.');}});
-    return {links:this.#ownLinks(links),children,count:ordinal,mediaType};
+    return {links:this.#ownLinks(links),children,count:ordinal,mediaType, digest: expanded?.digest('hex')};
   }
 
   async #visible(playlist: PlaylistItem, user: PlaylistUser, state: State) {
@@ -890,34 +897,54 @@ export class PlaylistService<State extends PlaylistState<State>> {
     } finally { await channelAccess?.release(); }
   }
 
-  async addInfo(id: string, itemIds: readonly unknown[], { user }: UserOptions = {}) {
+  // Bind the review to the ordered selection and the actual children it
+  // expands to. Replacing a track in an album need not change its track count.
+  async #additionRevision(db: PostgresDatabase, playlist: OwnedPlaylist, user: PlaylistUser,
+    ids: readonly string[], digest: string) {
+    const { revision } = await this.#playlistSnapshot(db, playlist, false);
+    return [revision, wireGuid(user!.Id), ids, digest];
+  }
+
+  async getAdditionSnapshot(id: string, itemIds: readonly unknown[], { user }: UserOptions = {}) {
     return this.#enqueue(async db => {
       const { playlist } = await this.#playlist(db, nativeGuid(id), user);
       if (!this.#canEdit(playlist, user)) throw new PlaylistAccessError('Forbidden');
-      const additions = await this.#expand(itemIds.map(nativeGuid), user, { deferRelatedNameAccess: true });
-      if (!additions.count) return { ContainsDuplicates: false, ItemCount: 0 };
-      const current = await this.#currentLinks(db, playlist.Id);
-      const fresh = this.#ownLinks(await newPlaylistLinks(db, this.linkedChildren, current, additions.links));
-      return { ContainsDuplicates: await this.linkedChildren.count(fresh) < additions.count, ItemCount: Number(additions.count) };
+      const ids = itemIds.map(nativeGuid);
+      const additions = await this.#expand(ids, user, { deferRelatedNameAccess: true, review: true });
+      let containsDuplicates = false;
+      if (additions.count) {
+        const current = await this.#currentLinks(db, playlist.Id);
+        const fresh = this.#ownLinks(await newPlaylistLinks(db, this.linkedChildren, current, additions.links));
+        containsDuplicates = await this.linkedChildren.count(fresh) < additions.count;
+      }
+      const revision = await this.store.run(session => this.#additionRevision(session, playlist, user, ids, additions.digest!),
+        { readOnly: true, lockTimeoutMs: 250 });
+      return { value: { ContainsDuplicates: containsDuplicates, ItemCount: Number(additions.count) }, revision };
     });
   }
 
-  async add(id: string, itemIds: readonly unknown[], options: UserOptions & { position?: number | null; skipDuplicates?: boolean } = {}) {
+  async add(id: string, itemIds: readonly unknown[], options: UserOptions & PlaylistCondition & { position?: number | null; skipDuplicates?: boolean } = {}) {
     return this.#enqueue(() => this.#add(id, itemIds, options));
   }
 
-  async #add(id: string, itemIds: readonly unknown[], { user, position, signal, target, skipDuplicates }:
+  async #add(id: string, itemIds: readonly unknown[], { user, position, signal, target, skipDuplicates, check }:
     PlaylistEditOptions & { position?: number | null; skipDuplicates?: boolean } = {}) {
     const nativeItemIds = itemIds.map(nativeGuid);
     const { playlist, state, additions } = await this.store.run(async db => {
       const { playlist, state } = await this.#playlist(db, nativeGuid(id), user);
       if (!this.#canEdit(playlist, user)) throw new PlaylistAccessError('Forbidden');
-      const additions = await this.#expand(nativeItemIds, user, { deferRelatedNameAccess: true });
+      const additions = await this.#expand(nativeItemIds, user, { deferRelatedNameAccess: true, review: !!check });
       return { playlist, state, additions };
     });
-    if (!additions.count) return 0;
+    if (!additions.count && !check) return 0;
     let count = additions.count;
     const committed = await this.#editMembership(async db => {
+      if (check) {
+        const current = await this.#postgresPlaylistRead(db, playlist.Id, user);
+        if (!this.#canEdit(current.playlist, user)) throw new PlaylistAccessError('Forbidden');
+        check(await this.#additionRevision(db, current.playlist, user, nativeItemIds, additions.digest!));
+        if (!count) return null;
+      }
       if (target && playlist.Path !== target.plan.identityPath) throw libraryError(409, 'The playlist path changed before saving.');
       const destination = target ?? await this.#writeTarget(playlist);
       const currentLinks=await this.#currentLinks(db,playlist.Id);

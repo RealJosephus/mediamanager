@@ -503,6 +503,7 @@ test('postgres playlist pages hydrate bounded members and lifecycle changes pers
     let viewer = owner;
     const app = await createTestApplication({
       playlists, configuration: { IsStartupWizardCompleted: true },
+      users: { async getUser(key: string) { return key === idKey(viewer.Id) ? viewer : null; } },
       authentication: {
         authenticate: async () => ({ IsAuthenticated: true, IsAdministrator: false, IsApiKey: false,
           UserId: idKey(viewer.Id), User: viewer }),
@@ -567,6 +568,46 @@ test('postgres playlist pages hydrate bounded members and lifecycle changes pers
       assert.equal(await save({ Name: 'Stale after reorder' }, published.tag), 412);
       assert.equal((await row()).Name, saved.Name);
       assert.deepEqual((await snapshot()).body, { ...published.body, ItemIds: keys(2, 1) });
+
+      const additions = keys(1, 100);
+      const preview = async () => {
+        const response = await fetch(origin + '/emby' + route + '/AddToPlaylistInfo?Ids=' + additions.join(','),
+          { headers: { Origin: 'https://player.example' } });
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get('access-control-expose-headers'), 'ETag');
+        const tag = response.headers.get('etag');
+        assert.ok(tag && /^"[a-f0-9]{64}"$/.test(tag));
+        assert.deepEqual(await response.json(), { ContainsDuplicates: true, ItemCount: 2 });
+        return tag;
+      };
+      const append = async (tag: string, ids = additions) => {
+        const response = await fetch(origin + '/emby' + route + '/Items', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'If-Match': tag },
+          body: JSON.stringify({ Ids: ids.join(','), SkipDuplicates: true }),
+        });
+        if (response.status === 200) assert.deepEqual(await response.json(), { ItemAddedCount: 1 });
+        else await response.arrayBuffer();
+        return response.status;
+      };
+      const tag = await preview();
+      const beforeAppend = await readFile(xml);
+      assert.equal(await append(tag, keys(1, 101)), 412);
+      assert.equal(await append(tag, keys(100, 1)), 412);
+      assert.equal(await append('W/' + tag), 412);
+      assert.equal(await append('invalid'), 400);
+      viewer = editor;
+      assert.equal(await append(tag), 403);
+      viewer = reader;
+      assert.equal(await append(tag), 412);
+      viewer = owner;
+      assert.deepEqual(await readFile(xml), beforeAppend);
+      assert.equal(await preview(), tag);
+      assert.deepEqual((await Promise.all([append(tag), append(tag)])).sort(), [200, 412]);
+      assert.deepEqual((await snapshot()).body.ItemIds, keys(2, 1, 100));
+      const committed = await readFile(xml);
+      assert.notDeepEqual(committed, beforeAppend);
+      assert.equal(await append(tag), 412);
+      assert.deepEqual(await readFile(xml), committed);
     } finally {
       await new Promise<void>(resolve => app.server.close(() => resolve()));
     }
