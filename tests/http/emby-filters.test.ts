@@ -18,6 +18,13 @@ test('Emby artist roles, initials and jump counts use the same visible recording
       MediaType: 'Audio', Tags: blocked ? 'secret' : '', Artists: artist, AlbumArtists: album,
       Path: 'Z:\\EditMedia\\' + artist + '.flac', PresentationUniqueKey: Id }));
     await database.insert('AncestorIds', postgresTestRow('AncestorIds', { ItemId: Id, ParentItemId: ids.folder }));
+    if (blocked) {
+      // The repository checks the native inherited tag index, including on
+      // recordings selected through an artist or album artist relation.
+      const ItemValueId = randomUUID();
+      await database.insert('ItemValues', { ItemValueId, Type: 4, Value: 'secret', CleanValue: 'secret' });
+      await database.insert('ItemValuesMap', { ItemId: Id, ItemValueId });
+    }
     for (const [Type, Value] of [artist, album].entries()) {
       const ItemValueId = randomUUID(), CleanValue = Value.toLowerCase();
       await database.insert('ItemValues', { ItemValueId, Type, Value, CleanValue });
@@ -42,6 +49,8 @@ test('Emby artist roles, initials and jump counts use the same visible recording
   const page = await read('Artists?ArtistType=Artist,AlbumArtist&IncludeItemTypes=Audio&SortBy=SortName&Limit=1');
   assert.equal(page.TotalRecordCount, 4);
   assert.equal(page.Items[0].Name, 'April');
+  const restricted = await read('Artists?ArtistType=Artist,AlbumArtist&IncludeItemTypes=Audio&SortBy=SortName', login.AccessToken);
+  assert.deepEqual(restricted.Items.map((item: { Name: string }) => item.Name), ['April', 'Western']);
   for (const role of ['Artist', 'AlbumArtist']) {
     const count = 'Items?Recursive=true&IncludeItemTypes=Audio&Limit=0&SortBy=' + role + '&' + role + 'StartsWithOrGreater=R';
     assert.deepEqual(await read(count), { Items: [], TotalRecordCount: 1 });
@@ -57,6 +66,8 @@ test('Emby film facets page only the labels from the authorized media query', as
     [ids.movie, 'Winter crossings', 2025, 'PG', ['Alpine', 'Snow', 'Snow country', 'Snow valley', 'Southern snow']],
     [ids.hidden, 'Summer roads', 2024, 'PG-13', ['secret', 'Coast', 'Snow', 'Country snowfall', 'Ice-Snow', 'Snow bloom']],
   ] as const) {
+    // Two distinct movies must not collapse into one null presentation group.
+    await database.update('BaseItems', { Id: id }, { PresentationUniqueKey: id.replaceAll('-', '') });
     const response = await post(id, JSON.stringify({ Name, ProductionYear, OfficialRating, Tags }), key.AccessToken);
     assert.equal(response.status, 204, await response.text());
   }
@@ -72,6 +83,8 @@ test('Emby film facets page only the labels from the authorized media query', as
     return JSON.parse(text);
   };
   const movies = 'IncludeItemTypes=Movie';
+  const titles = await (await get('/Items?Recursive=true&' + movies + '&SortBy=SortName')).json();
+  assert.deepEqual(titles.Items.map((item: { Name: string }) => item.Name), ['Summer roads', 'Winter crossings']);
   assert.deepEqual(await prefixes(movies), [{ Name: 'S' }, { Name: 'W' }]);
   assert.deepEqual(await prefixes(movies + '&SearchTerm=Winter'), [{ Name: 'W' }]);
   assert.deepEqual(await prefixes(movies + '&Ids=' + ids.hidden), [{ Name: 'S' }]);
@@ -81,6 +94,11 @@ test('Emby film facets page only the labels from the authorized media query', as
   assert.deepEqual(await prefixes('IncludeItemTypes=Tag&SearchTerm=Snow'), [{ Name: 'C' }, { Name: 'I' }, { Name: 'S' }]);
   const jump = await get('/Items?Recursive=true&' + movies + '&SortBy=SortName&NameStartsWithOrGreater=W&Limit=0');
   assert.deepEqual(await jump.json(), { Items: [], TotalRecordCount: 1 });
+  // Facets must still include values on every visible member of a shared
+  // presentation group, even when the item list has a single representative.
+  for (const Id of [ids.movie, ids.hidden]) await database.update('BaseItems', { Id }, { PresentationUniqueKey: null });
+  assert.equal((await prefixes(movies)).length, 1);
+  assert.deepEqual(await prefixes('IncludeItemTypes=Tag&SearchTerm=Snow'), [{ Name: 'C' }, { Name: 'I' }, { Name: 'S' }]);
   assert.equal((await get('/Items/Prefixes', login.AccessToken, false)).status, 400);
   assert.equal((await get('/Users/Prefixes', login.AccessToken, false)).status, 400);
   assert.equal((await get('/Users/Prefixes')).status, 403);
