@@ -14,6 +14,26 @@ export function postgresExcludeAlternateVersions(schema: string, items: string, 
     AND ${sql.guidKey('primary_item."TopParentId"')} IS NOT DISTINCT FROM ${sql.guidKey(`${alias}."TopParentId"`)}))`;
 }
 
+// The repository tests an item's own inherited score and, independently,
+// whether at least one of its manual links resolves to an allowed member.
+// Shortcut and version links do not make an item a manual collection.
+export function postgresRatingLimit(schema: string, alias: string, maximum: string, subScore: string) {
+  const namespace = quoteIdentifier(schema);
+  const sql = nativeTextSql(schema);
+  const within = (row: string) => `(${row}."InheritedParentalRatingValue" IS NULL
+    OR ${row}."InheritedParentalRatingValue" < ${maximum}
+    OR (${row}."InheritedParentalRatingValue" = ${maximum}
+      AND COALESCE(${row}."InheritedParentalRatingSubValue", 0) <= ${subScore}))`;
+  const manual = `${sql.guidKey('rating_link."ParentId"')} = ${sql.guidKey(`${alias}."Id"`)} AND rating_link."ChildType" = 0`;
+  return {
+    own: within(alias),
+    members: `(NOT EXISTS (SELECT 1 FROM ${namespace}."LinkedChildren" rating_link WHERE ${manual})
+      OR EXISTS (SELECT 1 FROM ${namespace}."LinkedChildren" rating_link
+        JOIN ${namespace}."BaseItems" rating_child ON ${sql.guidKey('rating_child."Id"')} = ${sql.guidKey('rating_link."ChildId"')}
+        WHERE ${manual} AND ${within('rating_child')}))`,
+  };
+}
+
 export function postgresAllowedTagRoot(schema: string, alias: string) {
   const sql = nativeTextSql(schema);
   const parentType = `(SELECT p."Type" FROM ${quoteIdentifier(schema)}."BaseItems" p

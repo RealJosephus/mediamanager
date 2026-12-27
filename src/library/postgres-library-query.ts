@@ -11,7 +11,7 @@ import type { ItemVisibility, NativeItemRow } from '../database/postgres-item-qu
 import { quoteIdentifier as q } from '../database/model.js';
 import { lowerInvariant } from '../core/identity.js';
 import { postgresInvariantLowerFunctionName, postgresNativePathKeyFunctionName } from '../database/postgres-runtime-schema.js';
-import { postgresAliasedVersionFamilyKey, postgresInheritedTagExists } from '../database/postgres-query-expressions.js';
+import { postgresAliasedVersionFamilyKey, postgresInheritedTagExists, postgresRatingLimit } from '../database/postgres-query-expressions.js';
 import { nativePathKey } from './native-path.js';
 import { queryPostgresSeriesEpisodePage } from './postgres-series-episodes-query.js';
 import { resolveSeries } from './series-reference.js';
@@ -787,12 +787,8 @@ export async function queryPostgresFolderStats(database: PostgresDatabase, folde
     if (visibility.blockedTags?.length) predicates.push(`NOT ${inheritedTagExists(visibility.blockedTags)}`);
     if (visibility.allowedTags?.length) predicates.push(inheritedTagExists(visibility.allowedTags));
     if (visibility.maxRating != null) {
-      const maxRating = bind(visibility.maxRating);
-      const maxSub = bind(visibility.maxSubRating ?? 0);
-      predicates.push(`(${alias}."InheritedParentalRatingValue" IS NULL
-        OR ${alias}."InheritedParentalRatingValue" < ${maxRating}
-        OR (${alias}."InheritedParentalRatingValue" = ${maxRating}
-          AND COALESCE(${alias}."InheritedParentalRatingSubValue", 0) <= ${maxSub}))`);
+      const limit = postgresRatingLimit(database.schemaName, alias, bind(visibility.maxRating), bind(visibility.maxSubRating ?? 0));
+      predicates.push(limit.own, limit.members);
     }
     if (visibility.blockUnratedTypes?.length) {
       const blockedTypes = `${bind(visibility.blockUnratedTypes.map(nativeTextBytes))}::bytea[]`;

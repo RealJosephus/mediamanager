@@ -907,10 +907,46 @@ test('real PostgreSQL repository parental-rating branches honor native HasParent
   assert.deepEqual(hasFalse.rows.map(row => row.Id), ids.slice(1), 'BlockUnrated overrides Has=false');
   const noPolicy = await queryPostgresItemPage(postgres, { ...query, hasparentalrating: false });
   assert.deepEqual(noPolicy.rows.map(row => row.Id), [ids[0]]);
+  const limited = await queryPostgresItemPage(postgres, { ...query, hasparentalrating: false },
+    { visibility: { maxRating: 5 } });
+  assert.deepEqual(limited.rows.map(row => row.Id), ids.slice(0, 2), 'a user rating limit also takes precedence over Has=false');
   const ranged = await queryPostgresItemPage(postgres, {
     ...query, hasparentalrating: false, minparentalrating: { score: 5 },
   });
   assert.deepEqual(ranged.rows.map(row => row.Id), ids, 'an explicit range takes precedence over Has=false');
+});
+
+test('repository rating limits apply to all manual link owners and ignore shortcut and version links', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
+}, async t => {
+  const postgres = await createPostgresTestDatabase(t, 'manual_member_rating');
+  const id = (index: number) => `20260000-0000-0000-0001-${String(index).padStart(12, '0')}`;
+  const ids = Array.from({ length: 7 }, (_, index) => id(index));
+  await postgres.insertBatch('BaseItems', [
+    ...ids.map((key, index) => item(key, index === 1 ? 'Movies.BoxSet' : 'Playlists.Playlist', {
+      SortName: String(index), IsFolder: true, InheritedParentalRatingValue: index === 5 ? 13 : null,
+    })),
+    item(id(7), 'Movies.Movie', { InheritedParentalRatingValue: 12, InheritedParentalRatingSubValue: 2 }),
+    item(id(8), 'Movies.Movie', { InheritedParentalRatingValue: 12, InheritedParentalRatingSubValue: 1 }),
+  ]);
+  const link = (parent: number, child: number, ChildType = 0, SortOrder = 0) =>
+    ({ ParentId: id(parent), ChildId: id(child), ChildType, SortOrder });
+  await postgres.insertBatch('LinkedChildren', [
+    link(1, 7), link(2, 7), link(2, 8, 0, 1), link(3, 7, 1), link(3, 7, 3, 1),
+    link(4, 99), link(5, 8), link(6, 7), link(6, 8, 1, 1),
+  ]);
+  const query = { ids, sortby: ['SortName'] };
+  for (const [filters, options] of [
+    [{ maxparentalrating: { score: 12, subScore: 1 } }, {}],
+    [{}, { visibility: { maxRating: 12, maxSubRating: 1 } }],
+    [{ hasparentalrating: true }, { visibility: { maxRating: 12, maxSubRating: 1, boxSetChildRatingMode: 'repository' } }],
+  ] as const) {
+    const all = await queryPostgresItemPage(postgres, { ...query, ...filters }, options);
+    assert.deepEqual(all.rows.map(row => row.Id), [id(0), id(2), id(3)]);
+    const page = await queryPostgresItemPage(postgres, { ...query, ...filters, startindex: 1, limit: 1 }, options);
+    assert.equal(page.total, 3);
+    assert.deepEqual(page.rows.map(row => row.Id), [id(2)]);
+  }
 });
 
 test('real PostgreSQL played ordering derives folder state before counting and paging', {

@@ -10,7 +10,7 @@ import type {
   ItemSelectionRow, ItemSortConfiguration, ItemVisibility, NativeItemRow, PostgresItemQuery,
 } from './postgres-item-query-contracts.js';
 import { postgresAllowedTagRoot, postgresAliasedVersionFamilyKey, postgresExcludeAlternateVersions, postgresExcludeOwnedItems, postgresInheritedTagExists,
-  postgresRegularEpisodeOrder, postgresSignedPaddedInteger, postgresWrappedInt32 as int32 } from './postgres-query-expressions.js';
+  postgresRatingLimit, postgresRegularEpisodeOrder, postgresSignedPaddedInteger, postgresWrappedInt32 as int32 } from './postgres-query-expressions.js';
 import { withPostgresNativeQueryJitOff } from './postgres-native-query-jit.js';
 import {
   postgresCleanValueFunctionName,
@@ -1032,23 +1032,14 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
     const hasRating = `(COALESCE(i."CustomRating", '') <> '' OR COALESCE(i."OfficialRating", '') <> '')`;
     predicates.push(query.hasparentalrating ? hasRating : `NOT ${hasRating}`);
   } else if (query.hasparentalrating === false && query.minparentalrating == null
-    && query.maxparentalrating == null && !visibility?.blockUnratedTypes?.length) {
+    && query.maxparentalrating == null && visibility?.maxRating == null && !visibility?.blockUnratedTypes?.length) {
     predicates.push('i."InheritedParentalRatingValue" IS NULL');
   }
   if (query.minparentalrating != null) predicates.push(`(i."InheritedParentalRatingValue" IS NULL OR i."InheritedParentalRatingValue" > ${bind(query.minparentalrating.score)} OR (i."InheritedParentalRatingValue" = ${bind(query.minparentalrating.score)} AND COALESCE(i."InheritedParentalRatingSubValue", 0) >= ${bind(query.minparentalrating.subScore ?? 0)}))`);
   if (query.maxparentalrating != null) {
-    const score = bind(query.maxparentalrating.score), subScore = bind(query.maxparentalrating.subScore ?? 0);
-    const withinRating = (alias: string) => `(${alias}."InheritedParentalRatingValue" IS NULL
-      OR ${alias}."InheritedParentalRatingValue" < ${score}
-      OR (${alias}."InheritedParentalRatingValue" = ${score}
-        AND COALESCE(${alias}."InheritedParentalRatingSubValue", 0) <= ${subScore}))`;
-    const manualMembers = `SELECT 1 FROM ${links} max_rating_link
-      WHERE ${nativeTextSql(database.schemaName).guidLower("max_rating_link.\"ParentId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND max_rating_link."ChildType" = 0`;
-    predicates.push(`${withinRating('i')} AND (NOT EXISTS (${manualMembers}) OR EXISTS (
-      SELECT 1 FROM ${links} max_rating_link JOIN ${baseItems} max_rating_child
-        ON ${nativeTextSql(database.schemaName).guidLower("max_rating_child.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("max_rating_link.\"ChildId\"")}
-      WHERE ${nativeTextSql(database.schemaName).guidLower("max_rating_link.\"ParentId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND max_rating_link."ChildType" = 0
-        AND ${withinRating('max_rating_child')}))`);
+    const limit = postgresRatingLimit(database.schemaName, 'i',
+      bind(query.maxparentalrating.score), bind(query.maxparentalrating.subScore ?? 0));
+    predicates.push(limit.own, limit.members);
   }
   if (query.seriesstatuses?.length) {
     const parts = query.seriesstatuses.map(String);
@@ -1932,6 +1923,9 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
       }
     }
     if (visibility.maxRating != null) {
+      const max = visibility.maxRating;
+      let limit: ReturnType<typeof postgresRatingLimit> | undefined;
+      const ratingLimit = () => limit ??= postgresRatingLimit(database.schemaName, 'i', bind(max), bind(visibility.maxSubRating ?? 0));
       if (standaloneItemVisibility) {
         const direct = standaloneRating();
         const maximum = bind(visibility.maxRating);
@@ -1944,23 +1938,16 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
           CROSS JOIN LATERAL (SELECT ${direct.score} AS "Score" OFFSET 0) direct_score
           WHERE direct_score."Score" IS NULL OR ${withinScore})`);
       } else {
-        parentalPredicate(`(i."InheritedParentalRatingValue" IS NULL OR i."InheritedParentalRatingValue" < ${bind(visibility.maxRating)} OR (i."InheritedParentalRatingValue" = ${bind(visibility.maxRating)} AND COALESCE(i."InheritedParentalRatingSubValue", 0) <= ${bind(visibility.maxSubRating ?? 0)}))`);
+        parentalPredicate(ratingLimit().own);
       }
-      if (!boxSetLookupOnly && (boxSetChildRatingMode === 'repository' || boxSetChildRatingMode === 'both')) {
-        const childMax = bind(visibility.maxRating), childSub = bind(visibility.maxSubRating ?? 0);
-        // The repository's manual-member rating filter precedes standalone
-        // BoxSet.IsVisible. Empty library membership only bypasses the latter.
-        predicates.push(`(${leafType('i')} <> 'BoxSet' OR NOT EXISTS (
-          SELECT 1 FROM ${links} rating_link
-          WHERE ${normalizedId("rating_link.\"ParentId\"")} = ${normalizedId("i.\"Id\"")}
-            AND rating_link."ChildType" = 0) OR EXISTS (
-          SELECT 1 FROM ${links} rating_link JOIN ${baseItems} rating_child
-            ON ${normalizedId("rating_child.\"Id\"")} = ${normalizedId("rating_link.\"ChildId\"")}
-          WHERE ${normalizedId("rating_link.\"ParentId\"")} = ${normalizedId("i.\"Id\"")}
-            AND rating_link."ChildType" = 0 AND (rating_child."InheritedParentalRatingValue" IS NULL
-              OR rating_child."InheritedParentalRatingValue" < ${childMax}
-              OR (rating_child."InheritedParentalRatingValue" = ${childMax}
-                AND COALESCE(rating_child."InheritedParentalRatingSubValue", 0) <= ${childSub}))))`);
+      if (!boxSetLookupOnly && boxSetChildRatingMode !== 'memory') {
+        // A repository filter checks every manual link owner. A standalone
+        // BoxSet can additionally need this gate before its in-memory checks.
+        if (resumableMode === 'repository' && !standaloneItemVisibility) {
+          predicates.push(ratingLimit().members);
+        } else if (boxSetChildRatingMode === 'repository' || boxSetChildRatingMode === 'both') {
+          predicates.push(`(${leafType('i')} <> 'BoxSet' OR ${ratingLimit().members})`);
+        }
       }
       if (!boxSetLookupOnly && (boxSetChildRatingMode === 'memory' || boxSetChildRatingMode === 'both')) {
         const rawRating = `(WITH RECURSIVE rating_display_chain("Id", "ParentId", "SeasonId", "SeriesId", "Type", "CustomRating", "OfficialRating", "Depth", "Seen") AS (
