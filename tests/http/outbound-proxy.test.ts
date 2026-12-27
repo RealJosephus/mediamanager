@@ -57,6 +57,7 @@ test('outbound proxy is administrator-only, write-only for credentials and seria
     const text = await response.text();
     assert.doesNotMatch(text + JSON.stringify([...response.headers]), hidden);
     return { status: response.status, tag: response.headers.get('etag') ?? '',
+      exposed: response.headers.get('access-control-expose-headers'), cache: response.headers.get('cache-control'),
       data: response.status === 200 ? JSON.parse(text) : text };
   }
   for (const prefix of ['', '/emby', '/jellyfin']) {
@@ -89,15 +90,32 @@ test('outbound proxy is administrator-only, write-only for credentials and seria
     request({ url: prefix + endpoint, body: draft, headers: { 'If-Match': initial.tag } })));
   assert.deepEqual(attempts.map(result => result.status).sort(), [204, 412]);
   const saved = await request({ url: '/jellyfin' + endpoint });
+  assert.equal(attempts.find(result => result.status === 204)?.tag, saved.tag);
+  assert.equal(attempts.find(result => result.status === 412)?.tag, '');
   assert.deepEqual(saved.data, { Mode: 'manual', Url: 'https://gateway.example', Bypass: bypass, HasCredentials: true });
   assert.notEqual(saved.tag, initial.tag);
   const camel = await request({ url: '/emby' + endpoint, headers: { Accept: 'application/json;profile=CamelCase' } });
   assert.deepEqual(camel.data, { mode: 'manual', url: saved.data.Url, bypass, hasCredentials: true });
-  assert.equal((await request({ body: { ...saved.data, Credentials: { ...credentials, Password: '' } },
-    headers: { 'If-Match': saved.tag } })).status, 204);
+  const passwordEdit = await request({ body: { ...saved.data, Credentials: { ...credentials, Password: '' } },
+    headers: { 'If-Match': saved.tag, Origin: 'https://player.example' } });
+  assert.equal(passwordEdit.status, 204);
+  assert.equal(passwordEdit.data, '');
+  assert.match(passwordEdit.exposed ?? '', /\betag\b/iu);
+  assert.match(passwordEdit.cache ?? '', /\bno-store\b/u);
   const changed = await request();
   assert.deepEqual(changed.data, saved.data);
+  assert.equal(passwordEdit.tag, changed.tag);
   assert.notEqual(changed.tag, saved.tag);
+  assert.equal((await request({ headers: { 'If-Match': saved.tag } })).status, 412);
+  assert.deepEqual((await request({ headers: { 'If-Match': passwordEdit.tag } })).data, saved.data);
+  const simultaneous = await Promise.all(['first', 'second'].map(Password => request({
+    body: { ...saved.data, Credentials: { ...credentials, Password } }
+  })));
+  assert.ok(simultaneous.every(result => result.status === 204 && result.tag && result.tag !== changed.tag));
+  assert.notEqual(simultaneous[0].tag, simultaneous[1].tag);
+  const effective = await request();
+  assert.deepEqual(effective.data, saved.data);
+  assert.equal(simultaneous.filter(result => result.tag === effective.tag).length, 1);
   assert.equal((await request({ body: saved.data, headers: { 'If-Match': saved.tag } })).status, 412);
   assert.equal((await request({ body: { ...camel.data, mode: 'direct' } })).status, 204);
   assert.equal((await request()).data.HasCredentials, true);

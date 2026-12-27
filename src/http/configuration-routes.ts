@@ -1,5 +1,5 @@
 import { HttpResult, httpError, noContent } from './binding.js';
-import { configurationCheck, configurationSnapshot, resourceSnapshot } from './configuration-revision.js';
+import { configurationCheck, configurationSnapshot, entityTag, resourceSnapshot } from './configuration-revision.js';
 import { embyConfiguration, saveEmbyConfiguration } from './emby-configuration.js';
 import { codecDefaults, codecEditor, embyEncodingConfiguration, embyEncodingUpdate, toneEditor, toneOptions,
   updateCodec, updateTone, videoCodecs } from './emby-encoding.js';
@@ -41,9 +41,11 @@ export function registerConfigurationRoutes(add: RouteRegistrar, services: Confi
       return resourceSnapshot(request, scope, value, revision);
     }, { policy: elevated, corsExposeHeaders: ['ETag'] });
     add('POST', paths, async ({ request, body }) => {
-      await outboundProxy.save(body, configurationCheck<string>(request, scope, current => current));
-      return noContent();
-    }, { policy: elevated, body: true, bodyDocument: true, bodyType: 'OutboundProxyUpdate' });
+      const revision = await outboundProxy.save(body, configurationCheck<string>(request, scope, current => current));
+      return new HttpResult(204, undefined, { headers: {
+        ETag: entityTag(request, scope, revision), 'Cache-Control': 'private, no-store'
+      } });
+    }, { policy: elevated, body: true, bodyDocument: true, bodyType: 'OutboundProxyUpdate', corsExposeHeaders: ['ETag'] });
   }
   // ConfigurationController.GetConfiguration uses ordinary authentication.
   // Runtime-only network/path helpers do not belong to ServerConfiguration.

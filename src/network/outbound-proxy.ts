@@ -74,8 +74,11 @@ export class OutboundProxyStore {
       this.#routing.replace(settings, environment);
       this.#settings = settings;
       this.#revision = revision;
+      // Capture the committed generation inside the queue. A later write
+      // may already be in progress when the HTTP response is serialized.
+      return revision;
     });
-    this.#pending = update.catch(() => {});
+    this.#pending = update.then(() => {}, () => {});
     return update;
   }
 
