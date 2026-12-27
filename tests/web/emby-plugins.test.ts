@@ -41,7 +41,7 @@ test('Emby Web discovers and confirms a server package, then removes it from My 
     url.hash = '!/plugins?tab=' + tab + '&serverId=' + fixture.source.serverId;
     await page.goto(url.href);
   };
-  const enabled = () => fixture.application.plugins.list().some(item => item.id === 'harbour-reader');
+  const record = () => fixture.application.plugins.list().find(item => item.id === 'harbour-reader');
   const ok = page.locator('.btnOption[data-id="ok"]:visible');
   progress.phase = 'publish catalog';
   const repositoryUrl = pathToFileURL(repository).href;
@@ -89,14 +89,16 @@ test('Emby Web discovers and confirms a server package, then removes it from My 
   progress.phase = 'confirm third party installation';
   await form.locator('.btnInstall').click();
   await page.locator('.btnOption[data-id="cancel"]:visible').waitFor();
-  assert.equal(enabled(), false);
+  assert.equal(record(), undefined);
   const [install] = await Promise.all([reply('/Packages/Installed/' + name, 'POST'), ok.click()]);
   assert.equal(install.status(), 204);
   const selected = new URL(install.url()).searchParams;
   assert.equal(selected.get('version'), version);
   assert.equal(selected.get('AssemblyGuid'), pkg.guid);
   assert.equal(selected.get('updateClass'), 'Release');
-  assert.equal(enabled(), true);
+  assert.equal(record()?.installed, true);
+  assert.equal(record()?.enabled, true);
+  assert.deepEqual(record()?.extensions, ['configurationPage']);
   await ok.click();
   await settled();
   progress.phase = 'check installed plugin and its active configuration page';
@@ -115,10 +117,20 @@ test('Emby Web discovers and confirms a server package, then removes it from My 
   progress.phase = 'uninstall through plugin menu';
   await plugin.click({ button: 'right' });
   await page.getByText('Uninstall', { exact: true }).filter({ visible: true }).first().click();
-  const [remove] = await Promise.all([reply('/Plugins/' + pkg.guid + '/Delete', 'POST'), ok.click()]);
+  const [remove, refreshed] = await Promise.all([reply('/Plugins/' + pkg.guid + '/Delete', 'POST'), reply('/Plugins'), ok.click()]);
   assert.equal(remove.status(), 204);
+  assert.equal(refreshed.status(), 200);
+  assert.equal((await refreshed.json()).some((row: { Id: string }) => row.Id === pkg.guid), false);
   await plugin.waitFor({ state: 'hidden' });
-  assert.equal(enabled(), false);
+  // The host retains the id and configuration for reinstallation, without an
+  // executable package, admitted entries or a visible configuration page.
+  const removed = record();
+  assert.ok(removed);
+  assert.equal(removed.installed, false);
+  assert.equal(removed.enabled, false);
+  assert.equal(removed.version, null);
+  assert.equal(removed.digest, null);
+  assert.deepEqual(removed.extensions, []);
   const remaining = await administratorRequest('/web/ConfigurationPages');
   assert.equal(remaining.status, 200);
   assert.equal((await remaining.json()).some((row: { PluginId: string }) => row.PluginId === pkg.guid), false);
