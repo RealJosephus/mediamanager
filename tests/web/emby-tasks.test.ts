@@ -56,7 +56,10 @@ test('Emby Web runs and cancels an installed task, then manages its interval and
   progress.phase = 'start task and observe progress';
   const [started] = await Promise.all([reply(execution, 'POST'), task.locator('[data-action="scheduledtask_start"]').click()]);
   assert.equal(started.status(), 204);
-  await task.getByText(/37%/u).first().waitFor();
+  await task.getByText(/37\.0%/u).first().waitFor();
+  const bar = task.locator('.itemProgressBar[title="37.0%"] .itemProgressBarForeground');
+  await bar.waitFor();
+  assert.equal(await bar.evaluate(element => (element as HTMLElement).style.width), '37%');
   assert.ok(snapshots.has('Running/37/'));
   progress.phase = 'cancel from task list';
   const [stopped] = await Promise.all([reply(execution + '/Delete', 'POST'), task.locator('[data-action="scheduledtask_stop"]').click()]);

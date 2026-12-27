@@ -105,7 +105,7 @@ test('direct account writes notify only the affected clients with the appropriat
   }
   assert.equal('IntroSkipMode' in changed.Configuration, false);
   assert.equal(applied.Configuration.IntroSkipMode, 'ShowButton');
-  const rename = { Name: 'West room', Configuration: { ...initial.Configuration, AudioLanguagePreference: 'jpn' } };
+  const rename = { ...initial, Name: 'West room', Configuration: { ...initial.Configuration, AudioLanguagePreference: 'jpn' } };
   assert.equal((await request('', rename)).status, 204);
   const named = await jf.next('UserUpdated'), refreshed = await emby.next('UserUpdated');
   assert.equal(named.Name, rename.Name);
