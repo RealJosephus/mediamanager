@@ -35,18 +35,21 @@ export interface PluginInstallSelection {
   version?: string | null;
   repositoryUrl?: string | null;
   checksum?: string;
+  catalogOwner?: string;
   /** A client without a repository selector cannot choose between distinct builds of the same version. */
   requireUniqueBuild?: boolean;
-  /** null pins a first installation. Omitted for ordinary Jellyfin requests. */
+  /** null pins an absent installation. Omitted for ordinary Jellyfin requests. */
   installed?: InstalledSelection | null;
+  retained?: boolean;
   serverVersion?: string;
 }
 
 interface CatalogHost {
   preinstalled?: string | false | null;
   onError(error: unknown): unknown;
+  retainsSettings(id: string): boolean;
   installRelease(inspected: InspectedPluginPackage, signal: AbortSignal, installed?: InstalledSelection | null,
-    installation?: InstallationInfo, source?: string): Promise<{ enabled: boolean }>;
+    options?: { installation: InstallationInfo; source: string; retained?: boolean }): Promise<{ enabled: boolean }>;
 }
 
 interface InstallationReceipt extends InstalledSelection {
@@ -56,6 +59,8 @@ interface InstallationReceipt extends InstalledSelection {
 }
 
 interface CatalogRelease {
+  name?: string;
+  owner?: string;
   version: string;
   VersionNumber: string;
   changelog: string;
@@ -68,6 +73,7 @@ interface CatalogRelease {
 }
 
 export interface CatalogPackage {
+  NodePackage?: { id: string; retained: boolean };
   name: string;
   guid: string;
   description: string;
@@ -341,20 +347,26 @@ export class PluginCatalog {
     }
     return results.filter(entry => compatiblePluginAbi(entry.version.targetAbi, serverVersion));
   }
-  async list(repositories: PluginRepositories, signal: AbortSignal = new AbortController().signal, serverVersion = '13.0.0', source?: string) {
+  async list(repositories: PluginRepositories, signal: AbortSignal = new AbortController().signal, serverVersion = '13.0.0', source?: string,
+    includeNodeDetails = false) {
     const packages = new Map<string, CatalogPackage>();
     for (const { id, info, version } of await this.#entries(repositories, signal, serverVersion, source)) {
-      const pkg = packages.get(id) ?? info;
+      const pkg = packages.get(id) ?? (includeNodeDetails
+        ? { ...info, NodePackage: { id, retained: this.host.retainsSettings(id) } } : info);
       packages.set(id, pkg);
-      pkg.versions.push(version);
+      // Catalogs can describe the same plugin differently. Never attribute a
+      // release from another repository to the first catalog's publisher.
+      pkg.versions.push(includeNodeDetails ? { ...version, name: info.name, owner: info.owner } : version);
     }
     return [...packages.values()].map(pkg => ({ ...pkg, versions: pkg.versions.sort((a, b) => descending(a.version, b.version)) }));
   }
-  async install(repositories: PluginRepositories, { name, guid, installationId, version, repositoryUrl, checksum, installed,
+  async install(repositories: PluginRepositories, { name, guid, installationId, version, repositoryUrl, checksum, catalogOwner, installed, retained,
     requireUniqueBuild, serverVersion = '13.0.0' }: PluginInstallSelection,
     signal: AbortSignal = new AbortController().signal) {
     this.#lifetime.signal.throwIfAborted();
     if (installationId && !guid) throw failure(400, 'A scoped installation requires a package GUID.');
+    if (retained !== undefined && installed !== null) throw failure(400, 'Only an absent installation can have retained settings.');
+    if (catalogOwner !== undefined && (!name || installed === undefined)) throw failure(400, 'A publisher requires a reviewed installation.');
     if (installed !== undefined && (!guid || !checksum)) throw failure(400, 'A reviewed installation requires a package GUID and checksum.');
     const matches = (entry: CatalogEntry) => {
       if (guid) return entry.info.guid === guid;
@@ -370,6 +382,8 @@ export class PluginCatalog {
       if (checksum !== undefined && (candidates.length !== 1 || selected?.version.checksum !== checksum))
         throw failure(409, 'The reviewed plugin release is no longer available or unique.');
       if (!selected) throw failure(404, 'Compatible Node plugin package not found.');
+      if (catalogOwner !== undefined && (selected.info.name !== name || selected.info.owner !== catalogOwner))
+        throw failure(409, 'The reviewed plugin name or publisher changed.');
       if (requireUniqueBuild && candidates.some(other => other.version.version === selected.version.version
         && (other.id !== selected.id || other.version.checksum !== selected.version.checksum))) {
         throw failure(409, 'Choose a repository for this plugin version.');
@@ -414,7 +428,8 @@ export class PluginCatalog {
         throw failure(400, 'The downloaded Node plugin identity or version differs from the repository.');
       if (!compatiblePluginAbi(inspected.manifest.mediamanager.targetAbi, serverVersion))
         throw failure(400, 'The downloaded Node plugin requires an incompatible server version.');
-      const applied = await this.host.installRelease(inspected, admitted, installed, announcement, repositoryIdentity(release.repositoryUrl));
+      const applied = await this.host.installRelease(inspected, admitted, installed,
+        { installation: announcement, source: repositoryIdentity(release.repositoryUrl), retained });
       // The catalog checksum can describe an archive. Report the installed
       // package bytes and activation decision from this mutation only.
       return { id: selected.id, guid: selected.info.guid, version: release.version,

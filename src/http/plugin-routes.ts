@@ -169,13 +169,16 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     }
     return rows;
   }), options);
+  const catalog = (context: Pick<RouteContext, 'signal' | 'query' | 'embyClient'>) =>
+    plugins.catalog.list(repositories(), context.signal, services.serverVersion, undefined,
+      !context.embyClient && booleanValue(queryValue(context.query, 'includeNodeDetails'), 'includeNodeDetails', false));
   add('GET','/Packages',protect(async context=>{
     if (context.embyClient) {
       const targets = queryValue(context.query, 'targetSystems');
       if (queryValue(context.query, 'packageType')?.toLowerCase() === 'system'
         || targets && !targets.split(',').some(target => target.trim().toLowerCase() === 'server')) return [];
     }
-    const packages = await plugins.catalog.list(repositories(), context.signal, services.serverVersion);
+    const packages = await catalog(context);
     return context.embyClient ? packages.map(embyPackage) : packages;
   }),options);
   add('GET','/Packages/{name}',protect(async (context: RouteContext<undefined, undefined, RouteParameters & { name: string }>)=>{
@@ -183,7 +186,7 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     const updateType = context.embyClient && !guid && name === 'updates'
       ? queryValue(context.query, 'packageType')?.toLowerCase() : undefined;
     if (updateType === 'system') return [];
-    const packages = await plugins.catalog.list(repositories(),context.signal,services.serverVersion);
+    const packages = await catalog(context);
     if (updateType === 'userinstalled') {
       return newerPluginReleases(packages, plugins.nativeList()).map(pkg => {
         const info = embyPackage(pkg);
@@ -200,12 +203,15 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     const reviewed = queryValue(context.query, 'checksum');
     const previous = selectedInstallation(context);
     const installOnly = booleanValue(queryValue(context.query, 'installOnly'), 'installOnly', false);
+    const retained = queryValue(context.query, 'retained');
+    if (retained === '') throw httpError(400, 'A retained settings selection is required.');
     const details = booleanValue(queryValue(context.query, 'includeNodeDetails'), 'includeNodeDetails', false);
     if (installOnly && previous) throw httpError(400, 'Choose a first installation or an update.');
     const receipt = await plugins.catalog.install(repositories(), { name: context.params.name, guid: packageId(context), installationId: installationId(context),
       version: packageVersion(queryValue(context.query,'version')), repositoryUrl: queryValue(context.query,'repositoryUrl'),
       ...(reviewed !== undefined && { checksum: checksum(reviewed) }),
-      installed: installOnly ? null : previous, requireUniqueBuild: context.embyClient,
+      installed: installOnly ? null : previous, retained: booleanValue(retained, 'retained'), catalogOwner: queryValue(context.query, 'catalogOwner'),
+      requireUniqueBuild: context.embyClient,
       serverVersion: services.serverVersion },
     context.signal);
     return details ? receipt : noContent();

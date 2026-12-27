@@ -1303,6 +1303,7 @@ export class PluginHost {
     await this.#notify(id);
     return this.get(id);
   }
+  retainsSettings(id: string) { return this.#state.plugins[id]?.package === null; }
   async inspectDirectory(source: string, serverVersion?: string) {
     // Review package data without importing code or allocating an installation.
     const { manifest, digest, hasImage } = await inspectPackage(source);
@@ -1310,7 +1311,7 @@ export class PluginHost {
     const previous = this.#state.plugins[manifest.mediamanager.id];
     return { id: manifest.mediamanager.id, guid, name, version, owner, targetAbi, digest,
       packageName: manifest.name, sameOwner: !packageConflict(manifest, previous),
-      installedDigest: previous?.package?.digest ?? null, retained: previous?.package === null,
+      installedDigest: previous?.package?.digest ?? null, retained: this.retainsSettings(manifest.mediamanager.id),
       enabled: previous?.enabled ?? manifest.mediamanager.defaultEnabled ?? true,
       compatible: compatiblePluginAbi(manifest.mediamanager.targetAbi, serverVersion) };
   }
@@ -1351,7 +1352,7 @@ export class PluginHost {
       const inspected = await inspectPackage(source);
       if (inspected.digest !== review.checksum) throw error(409, 'The reviewed package changed.');
       if (!update && review.retained !== undefined &&
-          review.retained !== (this.#state.plugins[inspected.manifest.mediamanager.id]?.package === null))
+          review.retained !== this.retainsSettings(inspected.manifest.mediamanager.id))
         throw error(409, 'Retained plugin settings changed after inspection.');
       if (!compatiblePluginAbi(inspected.manifest.mediamanager.targetAbi, review.serverVersion))
         throw error(400, 'The plugin requires an incompatible server version.');
@@ -1359,14 +1360,17 @@ export class PluginHost {
     });
   }
   installRelease(inspected: InspectedPluginPackage, signal: AbortSignal, installed?: InstalledSelection | null,
-    installation?: InstallationInfo, source?: string) { return this.#enqueue(async () => {
+    options?: { installation: InstallationInfo; source: string; retained?: boolean }) { return this.#enqueue(async () => {
     signal.throwIfAborted();
+    const { installation, source, retained } = options ?? {};
     // Repository lookup and download run outside the mutation queue. Recheck
     // the reviewed installation while holding the same queue as enable/remove.
     if (installed !== undefined) {
       const current = this.#state.plugins[inspected.manifest.mediamanager.id];
       if (installed === null) {
         if (isInstalled(current)) throw error(409, 'Plugin is already installed.');
+        if (retained !== undefined && retained !== this.retainsSettings(inspected.manifest.mediamanager.id))
+          throw error(409, 'The retained plugin settings changed.');
       } else {
         if (!isInstalled(current)) throw error(409, 'The installed plugin changed.');
         this.#checkSelection(current, installed);

@@ -402,6 +402,13 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   const [pkg] = await (await request('GET', '/Packages')).json();
   assert.equal(pkg.name, 'Example'); assert.match(pkg.guid, /^[0-9a-f]{32}$/u);
   assert.equal(pkg.versions[0].version, '1.2.3');
+  assert.equal(Object.hasOwn(pkg, 'NodePackage'), false);
+  assert.equal(Object.hasOwn(pkg.versions[0], 'owner'), false);
+  const [discovered] = await (await request('GET', '/Packages?includeNodeDetails=true')).json();
+  assert.deepEqual(discovered.NodePackage, { id: 'example', retained: false });
+  assert.equal(discovered.versions[0].name, pkg.name);
+  assert.equal(discovered.versions[0].owner, pkg.owner);
+  assert.equal((await request('GET', '/Packages?includeNodeDetails=true', undefined, 'viewer')).status, 403);
   assert.equal((await request('GET', '/Packages/other?assemblyGuid='+pkg.guid)).status, 200);
   assert.equal((await request('POST', '/Packages/Installed/Example?version=1.2.4')).status, 404);
   const select = '/Packages/Installed/Example?version=1.2.3&repositoryUrl=' + encodeURIComponent(feeds[0].Url) + '&checksum=';
@@ -412,10 +419,16 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   const pinnedUpdate = pinned + '&installedDigest=' + pkg.versions[0].checksum + '&enabled=true';
   assert.equal((await request('POST', select + pkg.versions[0].checksum + '&installOnly=true')).status, 400);
   assert.equal((await request('POST', pinnedUpdate + '&installOnly=true')).status, 400);
+  assert.equal((await request('POST', pinnedUpdate + '&retained=false')).status, 400);
+  assert.equal((await request('POST', pinned + '&retained=false')).status, 400);
+  assert.equal((await request('POST', pinned + '&installOnly=true&retained=bad')).status, 400);
+  assert.equal((await request('POST', pinned + '&installOnly=true&retained=')).status, 400);
+  assert.equal((await request('POST', pinned + '&installOnly=true&catalogOwner=Another')).status, 409);
+  assert.equal((await request('POST', pinned + '&installOnly=true&retained=true')).status, 409);
   assert.equal((await request('POST', pinnedUpdate)).status, 409);
   assert.equal((await request('POST', pinned + '&installOnly=true&includeNodeDetails=bad')).status, 400);
   assert.deepEqual(host.nativeList(), []);
-  const first = await request('POST', pinned + '&installOnly=true&includeNodeDetails=true');
+  const first = await request('POST', pinned + '&installOnly=true&retained=false&catalogOwner=&includeNodeDetails=true');
   assert.equal(first.status, 200);
   assert.deepEqual(await first.json(), { id: 'example', guid: pkg.guid, version: manifest.version,
     digest: pkg.versions[0].checksum, enabled: true });
@@ -497,7 +510,11 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal((await request('DELETE', '/Packages/Installing/' + pkg.guid + '?installationId=bad')).status, 400);
   assert.equal((await request('DELETE', '/Packages/Installing/' + pkg.guid + '?installationId=' + attempt)).status, 409);
   assert.equal((await request('POST', '/Packages/Installed/Example?installationId=' + attempt)).status, 400);
-  const restored = await request('POST', pinned + '&installOnly=true&includeNodeDetails=true');
+  const absent = await (await request('GET', '/Packages/Example?includeNodeDetails=true')).json();
+  assert.deepEqual(absent.NodePackage, { id: 'example', retained: true });
+  assert.equal((await request('POST', pinned + '&installOnly=true&retained=false')).status, 409);
+  assert.deepEqual(host.nativeList(), []);
+  const restored = await request('POST', pinned + '&installOnly=true&retained=true&includeNodeDetails=true');
   assert.equal(restored.status, 200);
   assert.deepEqual(await restored.json(), { id: 'example', guid: pkg.guid, version: manifest.version,
     digest: pkg.versions[0].checksum, enabled: false });
@@ -555,6 +572,47 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal((await request('DELETE', base + '/1.2.4?installedDigest=' + review.digest + '&enabled=false')).status, 409);
   assert.equal(host.get('example').enabled, false);
   assert.deepEqual(host.get('example').configuration, { retained: true });
+});
+
+test('a reviewed catalog installation pins the release publisher and checks retained settings after download', async t => {
+  const { host, root } = await pluginFixture(t), bytes = await zipPackage();
+  const repositories = ['first', 'second'].map(name => ({ Name: name, Url: 'https://' + name + '.example/list', Enabled: true }));
+  const release = { version: manifest.version, sourceUrl: './example.zip', checksum: createHash('sha256').update(bytes).digest('hex') };
+  const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  const catalog = new PluginCatalog(host, { request: async url => {
+    const repository = repositories.find(entry => entry.Url === url);
+    if (repository) return Response.json([{ name: 'Example ' + repository.Name, owner: repository.Name, mediamanager: { id: 'example' },
+      versions: [{ ...release, version: repository === repositories[0] ? '1.0.0' : manifest.version }] }]);
+    assert.equal(url, 'https://second.example/example.zip');
+    started.resolve();
+    await finish.promise;
+    return new Response(bytes);
+  } });
+  const [pkg] = await catalog.list(repositories, t.signal, undefined, undefined, true);
+  assert.deepEqual(pkg.NodePackage, { id: 'example', retained: false });
+  assert.deepEqual(pkg.versions.map(row => [row.version, row.name, row.owner]), [
+    ['1.2.3', 'Example second', 'second'], ['1.0.0', 'Example first', 'first'],
+  ]);
+  const selection = { name: 'Example second', catalogOwner: 'second', guid: pkg.guid, version: release.version, repositoryUrl: repositories[1].Url,
+    checksum: release.checksum, installed: null, retained: false };
+  await assert.rejects(catalog.install(repositories, { ...selection, name: pkg.name }), { status: 409 });
+  await assert.rejects(catalog.install(repositories, { ...selection, catalogOwner: pkg.owner }), { status: 409 });
+  const pending = catalog.install(repositories, selection, t.signal);
+  await Promise.race([started.promise, pending.then(() => assert.fail('Expected a pending download'))]);
+  const source = path.join(root, 'local');
+  try {
+    await mkdir(source);
+    for (const [file, contents] of Object.entries(files)) await writeFile(path.join(source, file), contents);
+    await host.install(source);
+    await host.configure('example', { saved: 'operator' });
+    await host.uninstall('example');
+  } finally { finish.resolve(); }
+  await assert.rejects(pending, { status: 409 });
+  assert.deepEqual(host.nativeList(), []);
+  assert.deepEqual(host.configurationPages(), []);
+  const receipt = await catalog.install(repositories, { ...selection, retained: true }, t.signal);
+  assert.equal(receipt.enabled, false);
+  assert.deepEqual(host.get('example').configuration, { saved: 'operator' });
 });
 
 test('an explicitly declared remote Node archive is verified, cancellable, and installed by its package identity', async t => {
