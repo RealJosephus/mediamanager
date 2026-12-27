@@ -24,8 +24,8 @@ function item<Overrides extends object>(overrides: Overrides) {
     Data: '{}', MediaType: 'Unknown', Path: 'Z:\\UserData', IsFolder: true, ...overrides };
 }
 
-async function connect(origin: string, token: string) {
-  const ws = new WebSocket(origin.replace('http', 'ws') + `/socket?ApiKey=${token}`);
+async function connect(origin: string, token: string, emby = false) {
+  const ws = new WebSocket(origin.replace('http', 'ws') + (emby ? '/embywebsocket?api_key=' : '/socket?ApiKey=') + token);
   const messages: LosslessJsonValue[] = [];
   ws.on('message', bytes => messages.push(parseLosslessJson(bytes.toString())));
   await new Promise<void>((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
@@ -61,8 +61,8 @@ userDataWebSocketTest('UserDataChanged WebSocket batches fresh item and parent d
       SortName: 'movie', MediaType: 'Video', Path: 'Z:\\UserData\\movie.mkv', IsFolder: false, ParentId: folderId, TopParentId: folderId, RunTimeTicks: 100000000000n }));
     const firstUser = await runtime.users.createUser({ Name: 'SocketFirst', Password: 'password' });
     const secondUser = await runtime.users.createUser({ Name: 'SocketSecond', Password: 'password' });
-    const login = (name: string, deviceId: string) => runtime.authentication.login({ Username: name, Pw: 'password' },
-      { Client: 'UserDataSocketTest', Device: 'Device', DeviceId: deviceId, Version: '1.0' }, { remoteEndPoint: '127.0.0.1' });
+    const login = (name: string, deviceId: string, Client = 'UserDataSocketTest') => runtime.authentication.login({ Username: name, Pw: 'password' },
+      { Client, Device: 'Device', DeviceId: deviceId, Version: '1.0' }, { remoteEndPoint: '127.0.0.1' });
     const firstLogin = await login('SocketFirst', 'user-data-first');
     const secondLogin = await login('SocketSecond', 'user-data-second');
     const origin = `http://127.0.0.1:${runtime.networkHost.listeners.find(listener => listener.scheme === 'http')!.port}`;
@@ -114,6 +114,35 @@ userDataWebSocketTest('UserDataChanged WebSocket batches fresh item and parent d
     assert.equal((fixtureValue(additionalChange!, "Data") as Record<string, unknown>).UserId, guidN(secondUser.Id));
     assert.equal((fixtureValue(ownChange!, "Data") as Record<string, unknown>).UserId, guidN(secondUser.Id));
     assert.equal((additionalChange! as Record<string, unknown>).MessageId, (ownChange! as Record<string, unknown>).MessageId, 'one native message id is shared across all target sessions');
+
+    const embyLogin = await login('SocketSecond', 'user-data-emby', 'Emby Web');
+    const emby = await connect(origin, embyLogin.AccessToken, true); sockets.push(emby.ws);
+    // Remove the additional viewer through the real HTTP controller after
+    // recipient selection and before the committed batch is read back.
+    const read = runtime.userData.getMany.bind(runtime.userData);
+    let detached = false;
+    runtime.userData.getMany = async (userId, references) => {
+      if (!detached && guidN(userId) === guidN(secondUser.Id)) {
+        const path = '/Sessions/' + firstLogin.SessionInfo.Id + '/User/' + secondUser.Id;
+        const result = await fetch(origin + path, { method: 'DELETE', headers: {
+          Authorization: `MediaBrowser Client="UserDataSocketTest", Device="Device", DeviceId="user-data-first", Version="1.0", Token="${firstLogin.AccessToken}"`,
+        } });
+        detached = result.status === 204;
+      }
+      return read(userId, references);
+    };
+    await runtime.userData.setFavorite(secondUser.Id, movieId, false);
+    const [ownAfter, embyAfter] = await Promise.all([
+      nextMessage(second.messages, 'UserDataChanged'), nextMessage(emby.messages, 'UserDataChanged')
+    ]);
+    assert.ok(detached);
+    assert.deepEqual(runtime.sessions.getSession(firstLogin.SessionInfo.Id).AdditionalUsers, []);
+    assert.deepEqual(embyAfter, ownAfter);
+    const changes = fixtureValue(ownAfter!, 'Data', 'UserDataList') as Array<Record<string, unknown>>;
+    assert.equal(changes.find(dto => dto.ItemId === guidN(movieId))?.IsFavorite, false);
+    first.ws.send(JSON.stringify({ MessageType: 'KeepAlive' }));
+    await nextMessage(first.messages, 'KeepAlive');
+    assert.equal(first.messages.some(message => fixtureValue(message!, 'MessageType') === 'UserDataChanged'), false);
   } finally {
     const closing = runtime.close();
     try {

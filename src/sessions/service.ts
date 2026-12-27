@@ -252,12 +252,24 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
   }
   async sendMessageToUserSessions<Value>(userIds: readonly string[], messageType: string, data: MessageData<Value>,
     options?: SessionMessageOptions) {
-    const normalized = userIds.map(guidN);
-    const targets = [...this.#sessions.values()].filter(session => normalized.some(userId => this.#contains(session, userId)));
+    const normalized = new Set(userIds.map(guidN));
+    const targets = [];
+    for (const session of this.#sessions.values()) {
+      const primary = normalized.has(session.UserId);
+      const additional = primary ? [] : session.AdditionalUsers.filter(member => normalized.has(member.UserId));
+      if (primary || additional.length) targets.push({ session, primary, additional, controllers: [...session.Controllers] });
+    }
     if (!targets.length) return;
     const payload: unknown = messageFactory(data) ? await data() : data;
     const messageId = randomUUID().replaceAll('-', '');
-    await this.#deliver(targets.flatMap(session => session.Controllers), messageType, messageId, payload, options);
+    // UserDataChanged can load a batch from PostgreSQL while the viewer leaves
+    // a shared screen. A later sign-in on the same device reuses its session id.
+    const controllers = targets.flatMap(({ session, primary, additional, controllers }) => {
+      if (this.#sessions.get(session.Id) !== session ||
+          !primary && !additional.some(member => session.AdditionalUsers.includes(member))) return [];
+      return controllers.filter(controller => session.Controllers.includes(controller));
+    });
+    await this.#deliver(controllers, messageType, messageId, payload, options);
   }
   sendMessageToAdminSessions<Value>(messageType: string, data: MessageData<Value>) {
     const candidates = [...this.#sessions.values()].map(session => ({

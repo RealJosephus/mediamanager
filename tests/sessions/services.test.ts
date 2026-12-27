@@ -453,6 +453,33 @@ test('user session messages are lazy, include additional-user sessions and share
     assert.equal(primaryMessages[0].messageId, ownMessages[0].messageId);
     assert.match(primaryMessages[0].messageId, /^[0-9a-f]{32}$/);
     assert.deepEqual(primaryMessages[0].data, { UserId: guidN(SECOND) });
+
+    primaryMessages.length = ownMessages.length = 0;
+    const later: unknown[] = [];
+    const attach = (id: string) => sessions.attachController(id, { isActive: () => true,
+      sendMessage: (_type, _id, value) => { later.push(value); } });
+    await sessions.sendMessageToUserSessions([SECOND], 'UserDataChanged', async () => {
+      await sessions.removeUser(primary.Id, SECOND);
+      await sessions.addUser(primary.Id, SECOND);
+      attach(own.Id);
+      return { UserId: guidN(SECOND) };
+    });
+    assert.deepEqual(primaryMessages, [], 'a new membership cannot receive a batch for the previous one');
+    assert.deepEqual(later, [], 'a controller attached during the read waits for the next update');
+    assert.equal(ownMessages.length, 1);
+    await sessions.sendMessageToUserSessions([SECOND], 'UserDataChanged', async () => {
+      await sessions.endSession(own.Id);
+      const replacement = await session(SECOND, 'own');
+      assert.equal(replacement.Id, own.Id);
+      attach(replacement.Id);
+      return { UserId: guidN(SECOND) };
+    });
+    assert.equal(ownMessages.length, 1, 'a retired session cannot complete an in-flight delivery');
+    assert.deepEqual(later, []);
+    assert.equal(primaryMessages.length, 1, 'the rejoined user receives subsequent batches');
+    await sessions.sendMessageToUserSessions([USER, SECOND], 'UserDataChanged', { UserId: guidN(SECOND) });
+    assert.equal(primaryMessages.length, 2, 'overlapping recipients receive one message per session');
+    assert.equal(later.length, 1);
   } finally { await sessions.close(); db.close(); }
 });
 
