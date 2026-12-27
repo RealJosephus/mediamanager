@@ -107,6 +107,15 @@ test('Library Refresh queues and replaces the real task while scheduled refresh 
     assert.equal(refreshTask.Key, 'RefreshLibrary');
     assert.equal(refreshTask.State, 'Idle');
     assert.equal(Object.hasOwn(refreshTask, 'LastExecutionResult'), false);
+    const theme = (token: string, id = refreshLibraryTaskId, client = 'Emby Web', resource = 'ThemeMedia') =>
+      fetch(origin + '/emby/Items/' + id + '/' + resource, {
+        headers: { Authorization: 'MediaBrowser Client="' + client + '", Token="' + token + '"' },
+      });
+    assert.equal((await theme(adminLogin.AccessToken)).status, 200);
+    assert.equal((await theme(readerLogin.AccessToken)).status, 404);
+    assert.equal((await theme(adminLogin.AccessToken, '1'.repeat(32))).status, 404);
+    assert.equal((await theme(adminLogin.AccessToken, refreshLibraryTaskId, 'Jellyfin Web')).status, 404);
+    assert.equal((await theme(adminLogin.AccessToken, refreshLibraryTaskId, 'Emby Web', 'ThemeSongs')).status, 404);
     const collectionPath = path.join(programDataPath, 'root', 'default', 'Movies');
     await fs.mkdir(collectionPath, { recursive: true });
     await fs.writeFile(path.join(collectionPath, 'movies.collection'), '');

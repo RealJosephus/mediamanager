@@ -28,17 +28,6 @@ test('Emby Web runs and cancels an installed task, then manages its interval and
         });
       });
     });
-  // A rejected promise without an Error object loses its origin in pageerror.
-  // Observe Chromium's source locations without changing the hosted page.
-  const runtime = await page.context().newCDPSession(page);
-  runtime.on('Runtime.exceptionThrown', ({ exceptionDetails: error }) => {
-    const sources = error.stackTrace?.callFrames.slice(0, 8).map(frame => ({
-      script: frame.url.split(/[?#]/u)[0].split('/').pop(), line: frame.lineNumber, column: frame.columnNumber,
-    }));
-    t.diagnostic(JSON.stringify({ phase: progress.phase, type: error.exception?.type, sources,
-      line: error.lineNumber, column: error.columnNumber }));
-  });
-  await runtime.send('Runtime.enable');
   const task = page.locator('.listItem:visible').filter({ hasText: name });
   const trigger = page.locator('.listItem:visible:has(button[data-action="delete"])');
   inspectOnFailure(async () => t.diagnostic(JSON.stringify({
@@ -78,7 +67,12 @@ test('Emby Web runs and cancels an installed task, then manages its interval and
   await task.getByText(/Cancelled/u).first().waitFor();
   assert.ok(snapshots.has('Idle//Cancelled'));
   progress.phase = 'open task details';
-  const [detail] = await Promise.all([reply(endpoint), task.getByText(name, { exact: true }).click()]);
+  const [detail, theme] = await Promise.all([
+    reply(endpoint), reply('/Items/' + id + '/ThemeMedia'), task.getByText(name, { exact: true }).click(),
+  ]);
+  assert.equal(theme.status(), 200);
+  const empty = { OwnerId: 0, Items: [], TotalRecordCount: 0 };
+  assert.deepEqual(await theme.json(), { ThemeSongsResult: empty, ThemeVideosResult: empty, SoundtrackSongsResult: empty });
   assert.equal(detail.status(), 200);
   const initial = await detail.json();
   assert.equal(initial.LastExecutionResult.Status, 'Cancelled');

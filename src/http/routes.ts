@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import type { ScheduledTaskManager } from '../tasks/scheduled-task-manager.js';
 import { accountRevisionCheck, configurationCheck, configurationSnapshot, entityTag, resourceSnapshot } from './configuration-revision.js';
 import { HttpResult, BindingError, noContent, notFound, badRequest, httpError, member, requireMember,
   queryValue, booleanValue, integerValue, guidValue, commaStringValues, commaGuidValues, commaInt32Values } from './binding.js';
@@ -119,6 +120,7 @@ export interface DomainRouteServices {
     & Parameters<typeof registerChannelItemRoutes>[1]['channels'];
   liveTv: { getInfo(): PromiseLike<{ IsEnabled: boolean; EnabledUsers: readonly string[] }>; getGuideInfo(): unknown };
   liveTvManagement?: Pick<LiveTvChannelManagement, 'detail'>;
+  tasks?: Pick<ScheduledTaskManager, 'has'>;
   playlists?: { removeForDeletedUser(user: UserSnapshot): unknown };
   mediaSegments?: SegmentReader;
   sessions: Pick<SessionService, 'logActivity' | 'getSessions' | 'reportCapabilities' | 'addUser' | 'removeUser'
@@ -1088,7 +1090,16 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
           sortBy: commaEnums(context, 'sortBy', itemSortNames).map(String),
           sortOrder: commaEnums(context, 'sortOrder', ['Ascending', 'Descending']).map(String) });
         return context.embyClient ? embyThemeMedia(page) : page;
-      } catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
+      } catch (error) {
+        if (failureProperty(error, 'status') !== 404) throw error;
+        // Emby Web announces task details to its theme player as a media item.
+        // Prefer actual media and keep task discovery behind dashboard access.
+        if (kind === 'all' && context.embyClient && context.auth.IsAdministrator && itemId && services.tasks?.has(itemId)) {
+          const empty = { OwnerId: 0, Items: [], TotalRecordCount: 0 };
+          return { ThemeSongsResult: empty, ThemeVideosResult: empty, SoundtrackSongsResult: empty };
+        }
+        return notFound();
+      }
     });
   }
   const albumUserData = async (itemId: string, user: UserSnapshot, notify: boolean) => {
