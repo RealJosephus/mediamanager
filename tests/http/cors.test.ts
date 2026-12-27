@@ -9,6 +9,56 @@ import { createTestApplication } from '../helpers/application.ts';
 import { recordOracle } from '../../tools/validation/oracle.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
 
+test('approved Web origins can read conditional editing tags on fresh and revalidated resources', async t => {
+  const allowed = 'https://player.example', id = '1'.repeat(32);
+  const user = { Id: id, Policy: { IsAdministrator: true } };
+  const snapshot = async () => ({ value: { Name: 'Opening night' }, revision: ['edition', 1] });
+  const app = await createTestApplication({
+    configuration: { IsStartupWizardCompleted: true, CorsHosts: [allowed] },
+    authentication: {
+      async authenticate() { return { IsAuthenticated: true, IsAdministrator: true, UserId: id, User: user }; },
+      authorize() {},
+    },
+    users: { async getUser() { return user; } },
+    playlists: { getSnapshot: snapshot },
+    metadataEditor: { getSnapshot: snapshot },
+    library: { async getDeletionItem() { return { item: { Type: 'Playlist' }, canDelete: true, revision: [1] }; } },
+    images: { infoSnapshot: snapshot },
+    liveTvTimers: { getTimer: () => ({ Id: 'once' }), getSeriesTimer: () => ({ Id: 'series' }) },
+  });
+  await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => app.server.close(() => resolve())));
+  const origin = 'http://127.0.0.1:' + listeningPort(app.server);
+  const read = async (path: string, headers: Record<string, string>) => {
+    const response = await fetch(origin + path, { headers });
+    await response.arrayBuffer();
+    return response;
+  };
+  for (const path of ['/Playlists/' + id, '/Items/' + id + '/MetadataEditor', '/Items/' + id + '/DeleteInfo',
+    '/Items/' + id + '/Images?EnableImageRevision=true', '/LiveTv/Timers/once', '/LiveTv/SeriesTimers/series']) {
+    const fresh = await read(path, { Origin: allowed });
+    assert.equal(fresh.status, 200, path);
+    const tag = fresh.headers.get('etag');
+    assert.ok(tag, path);
+    const cached = await read(path, { Origin: allowed, 'If-None-Match': tag });
+    assert.equal(cached.status, 304, path);
+    for (const response of [fresh, cached]) {
+      assert.equal(response.headers.get('access-control-allow-origin'), allowed, path);
+      assert.equal(response.headers.get('access-control-expose-headers'), 'ETag', path);
+      assert.equal(response.headers.get('etag'), tag, path);
+    }
+    for (const other of ['', 'https://elsewhere.example']) {
+      const response = await read(path, other ? { Origin: other } : {});
+      assert.equal(response.headers.has('access-control-allow-origin'), false, path);
+      assert.equal(response.headers.has('access-control-expose-headers'), false, path);
+    }
+  }
+  const plain = await read('/emby/Playlists/' + id, { Origin: allowed });
+  assert.equal(plain.status, 200);
+  assert.equal(plain.headers.has('etag'), false);
+  assert.equal(plain.headers.has('access-control-expose-headers'), false);
+});
+
 test('HTTP CORS matches the supplied native policy and middleware before authentication', async t => {
   const inputFile = new URL('./fixtures/cors/input.json', import.meta.url);
   const bytes = await readFile(inputFile), inputs: typeof import('./fixtures/cors/input.json') = JSON.parse(bytes.toString('utf8'));

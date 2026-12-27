@@ -377,6 +377,14 @@ export async function createApplication(services?: ApplicationServices) {
         const result = value instanceof HttpResult ? value : new HttpResult(200, value);
         response.statusCode = result.status;
         if (result.headers) for (const [name, header] of Object.entries(result.headers)) response.setHeader(name, header);
+        // A separately hosted Web client needs the same validator on a
+        // snapshot and its 304. Only expose it on an admitted CORS response.
+        if (result.headers?.ETag && response.hasHeader('Access-Control-Allow-Origin')) {
+          const exposed = String(response.getHeader('Access-Control-Expose-Headers') ?? '').split(',');
+          if (!exposed.some(name => name.trim().toLowerCase() === 'etag')) {
+            response.appendHeader('Access-Control-Expose-Headers', 'ETag');
+          }
+        }
         if (result.body === undefined || result.status === 204) { response.end(); return; }
         const accept = request.headers.accept ?? '';
         const json = !result.text || accept.toLowerCase().includes('application/json');
